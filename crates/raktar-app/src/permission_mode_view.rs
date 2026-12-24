@@ -1,7 +1,7 @@
 //! Pure permission mode view, rows and the mode command before a thread send.
 //! Spec 10 B12 to B15, B79, E14 and 04 B125.
 
-use raktar_client::PermissionMode;
+use raktar_client::{PermissionMode, SetThreadPermissionModeInput};
 
 use crate::chooser_texts;
 use crate::local_state::Draft;
@@ -108,13 +108,12 @@ pub fn mode_placement(started_thread: bool, shown: PermissionMode) -> ModePlacem
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionModeCommand {
     pub command_id: String,
-    pub thread_id: String,
-    pub mode: PermissionMode,
+    pub input: SetThreadPermissionModeInput,
 }
 
 /// Interface of the mode command until the command of spec 04 B125 lands. Value only.
 pub trait SetPermissionModeCall: Send + Sync + 'static {
-    fn start_set_permission_mode(&self, command: PermissionModeCommand);
+    fn start_set_permission_mode(&self, command_id: String, input: SetThreadPermissionModeInput);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,8 +179,10 @@ impl ThreadModeState {
         };
         let command = PermissionModeCommand {
             command_id,
-            thread_id: self.thread_id.clone(),
-            mode,
+            input: SetThreadPermissionModeInput {
+                thread_id: self.thread_id.clone(),
+                permission_mode: mode,
+            },
         };
         self.in_flight = Some(command.clone());
         self.awaiting_send = true;
@@ -204,14 +205,15 @@ impl ThreadModeState {
         let waiting = std::mem::take(&mut self.awaiting_send);
         match result {
             Ok(()) => {
-                self.confirmed_mode = command.mode;
-                if self.pending_mode == Some(command.mode) {
+                let mode = command.input.permission_mode;
+                self.confirmed_mode = mode;
+                if self.pending_mode == Some(mode) {
                     self.pending_mode = None;
                 }
                 if !waiting {
                     return ModeCommandOutcome::Ignored;
                 }
-                if current_thread_id == Some(command.thread_id.as_str()) {
+                if current_thread_id == Some(command.input.thread_id.as_str()) {
                     ModeCommandOutcome::SendMessage
                 } else {
                     ModeCommandOutcome::DroppedWrongThread
@@ -323,8 +325,8 @@ mod tests {
             ModeSendDecision::StartModeCommand(command) => command,
             _ => unreachable!("the test expects a mode command"),
         };
-        assert_eq!(command.thread_id, "t1");
-        assert_eq!(command.mode, AskFirst);
+        assert_eq!(command.input.thread_id, "t1");
+        assert_eq!(command.input.permission_mode, AskFirst);
         assert_eq!(
             state.begin_send("c2".to_string()),
             ModeSendDecision::DoNothing
@@ -379,8 +381,11 @@ mod tests {
         let ModeSendDecision::StartModeCommand(command) = decision else {
             return;
         };
-        stand_in.start_set_permission_mode(command.clone());
-        assert_eq!(stand_in.calls(), vec![command]);
+        stand_in.start_set_permission_mode(command.command_id.clone(), command.input.clone());
+        assert_eq!(
+            stand_in.calls(),
+            vec![(command.command_id.clone(), command.input.clone())]
+        );
     }
 
     #[test]
@@ -439,18 +444,22 @@ mod tests {
 
     #[derive(Default)]
     struct StandInCall {
-        calls: Arc<Mutex<Vec<PermissionModeCommand>>>,
+        calls: Arc<Mutex<Vec<(String, SetThreadPermissionModeInput)>>>,
     }
 
     impl StandInCall {
-        fn calls(&self) -> Vec<PermissionModeCommand> {
+        fn calls(&self) -> Vec<(String, SetThreadPermissionModeInput)> {
             self.calls.lock().expect("calls").clone()
         }
     }
 
     impl SetPermissionModeCall for StandInCall {
-        fn start_set_permission_mode(&self, command: PermissionModeCommand) {
-            self.calls.lock().expect("calls").push(command);
+        fn start_set_permission_mode(
+            &self,
+            command_id: String,
+            input: SetThreadPermissionModeInput,
+        ) {
+            self.calls.lock().expect("calls").push((command_id, input));
         }
     }
 }

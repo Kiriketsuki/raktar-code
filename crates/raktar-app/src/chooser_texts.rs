@@ -4,7 +4,6 @@
 use raktar_client::{PermissionMode, ProviderStatus};
 
 pub const DEFAULT_AGENT_NAME: &str = "Local agent";
-pub const MESSAGE_LIMIT_UTF16: usize = 120_000;
 pub const AGENT_NOTICE_MESSAGE_MAX_GRAPHEMES: usize = 160;
 
 pub const PROVIDER_STATUS_READY: &str = "Ready";
@@ -44,15 +43,6 @@ pub const AGENT_NOTICE_CHECKING_MESSAGE: &str = "The agent is being checked.";
 pub const AGENT_NOTICE_GENERIC_MESSAGE: &str = "The agent reported a problem.";
 pub const AGENT_NOTICE_SEPARATOR: &str = ": ";
 pub const AGENT_NOTICE_ELLIPSIS: &str = "…";
-
-pub const SEND_OFF_BLANK: &str = "Disabled. Enter a message to send.";
-pub const SEND_OFF_CONNECTION: &str = "Disabled. The local connection is not ready.";
-pub const SEND_OFF_PROVIDER: &str = "Disabled. No agent is available.";
-pub const SEND_OFF_SCOPE: &str = "Disabled. This connection cannot change threads.";
-pub const SEND_OFF_PROJECT: &str = "The project is not available.";
-pub const SEND_OFF_MODE_PENDING: &str = "Disabled. The app changes the permission mode first.";
-pub const SEND_OFF_SENDING: &str = "Disabled. The app still sends the previous message.";
-pub const SEND_OFF_PROMOTING: &str = "Disabled. The draft is sending.";
 
 pub const fn permission_mode_label(mode: PermissionMode) -> &'static str {
     match mode {
@@ -95,16 +85,6 @@ pub fn agent_notice_aria(name: &str, message: &str) -> String {
     format!("{name}{AGENT_NOTICE_SEPARATOR}{message}")
 }
 
-pub fn send_too_long_text(excess: usize) -> String {
-    if excess == 1 {
-        format!("The message is 1 character over the {MESSAGE_LIMIT_UTF16} character limit.")
-    } else {
-        format!(
-            "The message is {excess} characters over the {MESSAGE_LIMIT_UTF16} character limit."
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,13 +108,6 @@ mod tests {
             permission_mode_aria(PermissionMode::AskFirst),
             "Permission mode: Ask first"
         );
-    }
-
-    #[test]
-    fn b8_send_too_long_text_counts_the_excess() {
-        assert!(send_too_long_text(1).contains("1 character"));
-        assert!(send_too_long_text(2).contains("2 characters"));
-        assert!(send_too_long_text(2).contains("120000"));
     }
 
     #[test]

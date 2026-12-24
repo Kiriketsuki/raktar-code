@@ -6,6 +6,7 @@ use raktar_client::{ProviderRecord, ProviderStatus, SignInStatus};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::chooser_texts;
+use crate::providers_form_rows::record_is_checking;
 
 const ELLIPSIS_GRAPHEMES: usize = 1;
 
@@ -95,10 +96,6 @@ impl fmt::Debug for AgentNoticeView {
 
 fn notice_status(status: ProviderStatus) -> bool {
     matches!(status, ProviderStatus::Warning | ProviderStatus::Error)
-}
-
-pub fn record_is_checking(record: &ProviderRecord) -> bool {
-    record.status == ProviderStatus::Warning && !record.found && record.message.is_none()
 }
 
 pub fn raw_message(record: &ProviderRecord) -> String {

@@ -6,7 +6,6 @@ use raktar_client::{CatalogPhase, MessageDelivery, ThreadPhase};
 use serde_json::Value;
 
 use crate::catalog_data::CatalogData;
-use crate::environment_data::EnvironmentViewData;
 use crate::local_state::ThreadTextKey;
 use crate::preferences::SendShortcut;
 use crate::saved_text::LiveDataFacts;
@@ -20,12 +19,6 @@ const STATUS_FIELD: &str = "status";
 const ITEM_ID_FIELD: &str = "item_id";
 const QUEUED_MESSAGE_FIELD: &str = "queued_message";
 const MESSAGE_ID_FIELD: &str = "message_id";
-const PROVIDER_ID_FIELD: &str = "provider_id";
-const PROVIDER_STATUS_FIELD: &str = "status";
-const PROVIDER_READY: &str = "ready";
-const PROVIDER_WARNING: &str = "warning";
-const PROVIDER_ERROR: &str = "error";
-const PROVIDER_DISABLED: &str = "disabled";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextCheck {
@@ -99,6 +92,11 @@ pub enum SendBlocker {
     TooLong { excess: usize },
     NoConnection,
     NoProvider,
+    NoOperateScope,
+    NoProject,
+    ModeChangePending,
+    Sending,
+    Promoting,
 }
 
 /// Trim the ECMAScript white space and line terminator set at both ends.
@@ -327,75 +325,6 @@ pub fn send_blocker_from_check(
             }
         }
     }
-}
-
-/// Provider availability of spec 10 B10, B20 and B84 from the environment data.
-pub fn provider_available(
-    environment: &EnvironmentViewData,
-    in_started_thread: bool,
-    draft_has_model_choice: bool,
-) -> bool {
-    let Some(parts) = environment.parts() else {
-        return true;
-    };
-    let records = provider_statuses(&parts.provider_records);
-    let settings = &parts.local_agent_settings;
-    if records.is_empty() && settings.is_empty() {
-        return true;
-    }
-    if records.is_empty() {
-        return settings.iter().any(|setting| setting.enabled);
-    }
-    let enabled_ids = enabled_provider_ids(settings, &records);
-    if enabled_ids.is_empty() {
-        return false;
-    }
-    records.iter().any(|(provider_id, status)| {
-        if !enabled_ids.iter().any(|id| id == provider_id) {
-            return false;
-        }
-        match status.as_str() {
-            PROVIDER_READY | PROVIDER_WARNING => true,
-            PROVIDER_ERROR => in_started_thread || draft_has_model_choice,
-            PROVIDER_DISABLED => false,
-            _ => true,
-        }
-    })
-}
-
-fn provider_statuses(value: &Value) -> Vec<(String, String)> {
-    let Some(records) = value.as_array() else {
-        return Vec::new();
-    };
-    records
-        .iter()
-        .filter_map(|record| {
-            let provider_id = record.get(PROVIDER_ID_FIELD).and_then(Value::as_str)?;
-            let status = record
-                .get(PROVIDER_STATUS_FIELD)
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            Some((provider_id.to_string(), status.to_string()))
-        })
-        .collect()
-}
-
-fn enabled_provider_ids(
-    settings: &[crate::environment_parts::LocalAgentSettings],
-    records: &[(String, String)],
-) -> Vec<String> {
-    if settings.is_empty() {
-        return records
-            .iter()
-            .filter(|(_, status)| status != PROVIDER_DISABLED)
-            .map(|(provider_id, _)| provider_id.clone())
-            .collect();
-    }
-    settings
-        .iter()
-        .filter(|setting| setting.enabled)
-        .map(|setting| setting.provider_id.clone())
-        .collect()
 }
 
 /// Build live data facts of saved text recovery from the loaded data. Spec 14 B168.

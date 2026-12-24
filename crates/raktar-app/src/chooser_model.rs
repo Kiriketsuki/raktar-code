@@ -5,9 +5,12 @@ use raktar_client::{PermissionMode, ProviderRecord, ProviderStatus};
 
 use crate::agent_notice::{self, AgentNoticeState, AgentNoticeView};
 use crate::chooser_texts;
+use crate::composer_model::SendBlocker;
+use crate::composer_texts;
 use crate::environment_parts::LocalAgentSettings;
 use crate::model_choice::{self, ModelSelection, ProviderView, StoredModelChoice};
 use crate::permission_mode_view::{self, ModePlacement, ModeRow};
+use crate::providers_form_rows::record_is_checking;
 
 const MODEL_ROW_ID_PREFIX: &str = "chooser-model-";
 const MODEL_ROW_ARIA_SEPARATOR: &str = ". ";
@@ -75,39 +78,10 @@ pub struct ProviderLine {
     pub show_settings_control: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SendOffReason {
-    Sending,
-    Promoting,
-    ModeChangePending,
-    Blank,
-    TooLong { excess: usize },
-    NoOperateScope,
-    NoConnection,
-    NoProvider,
-    NoProject,
-}
-
-impl SendOffReason {
-    pub fn text(self) -> String {
-        match self {
-            Self::Sending => chooser_texts::SEND_OFF_SENDING.to_string(),
-            Self::Promoting => chooser_texts::SEND_OFF_PROMOTING.to_string(),
-            Self::ModeChangePending => chooser_texts::SEND_OFF_MODE_PENDING.to_string(),
-            Self::Blank => chooser_texts::SEND_OFF_BLANK.to_string(),
-            Self::TooLong { excess } => chooser_texts::send_too_long_text(excess),
-            Self::NoOperateScope => chooser_texts::SEND_OFF_SCOPE.to_string(),
-            Self::NoConnection => chooser_texts::SEND_OFF_CONNECTION.to_string(),
-            Self::NoProvider => chooser_texts::SEND_OFF_PROVIDER.to_string(),
-            Self::NoProject => chooser_texts::SEND_OFF_PROJECT.to_string(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendControl {
     pub enabled: bool,
-    pub reason: Option<SendOffReason>,
+    pub reason: Option<SendBlocker>,
     pub reason_text: Option<String>,
 }
 
@@ -364,7 +338,7 @@ fn provider_line(
         .or_else(|| selected_provider.map(str::to_string));
     let name = model_choice::agent_display_name(settings, provider_id.as_deref())
         .unwrap_or_else(|| chooser_texts::DEFAULT_AGENT_NAME.to_string());
-    let checking = check_running || record.is_some_and(agent_notice::record_is_checking);
+    let checking = check_running || record.is_some_and(record_is_checking);
     let status_words =
         record.map(|record| chooser_texts::provider_status_text(record.status, checking));
     ProviderLine {
@@ -394,34 +368,34 @@ fn send_off_reason(
     input: &ChooserInput<'_>,
     started: bool,
     provider_is_available: bool,
-) -> Option<SendOffReason> {
+) -> Option<SendBlocker> {
     if input.sending {
-        return Some(SendOffReason::Sending);
+        return Some(SendBlocker::Sending);
     }
     if input.promoting {
-        return Some(SendOffReason::Promoting);
+        return Some(SendBlocker::Promoting);
     }
     if started && input.mode_command_pending {
-        return Some(SendOffReason::ModeChangePending);
+        return Some(SendBlocker::ModeChangePending);
     }
     match input.text {
-        ComposerTextState::Blank => return Some(SendOffReason::Blank),
+        ComposerTextState::Blank => return Some(SendBlocker::Blank),
         ComposerTextState::TooLong { excess } => {
-            return Some(SendOffReason::TooLong { excess });
+            return Some(SendBlocker::TooLong { excess });
         }
         ComposerTextState::Ok => {}
     }
     if !input.can_operate {
-        return Some(SendOffReason::NoOperateScope);
+        return Some(SendBlocker::NoOperateScope);
     }
     if !input.connected {
-        return Some(SendOffReason::NoConnection);
+        return Some(SendBlocker::NoConnection);
     }
     if !provider_is_available {
-        return Some(SendOffReason::NoProvider);
+        return Some(SendBlocker::NoProvider);
     }
     if !started && !input.has_project {
-        return Some(SendOffReason::NoProject);
+        return Some(SendBlocker::NoProject);
     }
     None
 }
@@ -508,7 +482,7 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
     let send = SendControl {
         enabled: reason.is_none(),
         reason,
-        reason_text: reason.map(SendOffReason::text),
+        reason_text: reason.map(composer_texts::send_disabled_reason),
     };
     ChooserViewModel {
         provider_line: resolved.provider_line,

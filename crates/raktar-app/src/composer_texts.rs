@@ -11,6 +11,10 @@ pub const COMPOSER_LIMIT_NOTICE_ID: &str = "composer-limit-notice";
 pub const SEND_DISABLED_BLANK: &str = "Disabled. Enter a message to send.";
 pub const SEND_DISABLED_CONNECTION: &str = "Disabled. The local connection is not ready.";
 pub const SEND_DISABLED_PROVIDER: &str = "Disabled. No agent is available.";
+pub const SEND_DISABLED_SCOPE: &str = "Disabled. This connection cannot change threads.";
+pub const SEND_DISABLED_PROJECT: &str = "The project is not available.";
+pub const SEND_DISABLED_MODE_PENDING: &str = "Disabled. The app changes the permission mode first.";
+pub const SEND_DISABLED_PROMOTING: &str = "Disabled. The draft is sending.";
 pub const SEND_PENDING_NOTICE_TEXT: &str = "The app still sends the previous message.";
 pub const SEND_DISABLED_PENDING: &str = "Disabled. The app still sends the previous message.";
 pub const SEND_PENDING_NOTICE_ID: &str = "send-pending";
@@ -23,6 +27,11 @@ pub fn send_disabled_reason(blocker: SendBlocker) -> String {
         SendBlocker::TooLong { excess } => too_long_notice(excess),
         SendBlocker::NoConnection => SEND_DISABLED_CONNECTION.to_string(),
         SendBlocker::NoProvider => SEND_DISABLED_PROVIDER.to_string(),
+        SendBlocker::NoOperateScope => SEND_DISABLED_SCOPE.to_string(),
+        SendBlocker::NoProject => SEND_DISABLED_PROJECT.to_string(),
+        SendBlocker::ModeChangePending => SEND_DISABLED_MODE_PENDING.to_string(),
+        SendBlocker::Sending => SEND_DISABLED_PENDING.to_string(),
+        SendBlocker::Promoting => SEND_DISABLED_PROMOTING.to_string(),
     }
 }
 

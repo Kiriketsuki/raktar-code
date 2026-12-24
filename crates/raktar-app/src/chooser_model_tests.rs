@@ -2,6 +2,8 @@ use super::*;
 use crate::chooser_keys::{
     ChooserAction, ChooserKey, ChooserOpenState, OpenPanel, chooser_key_action,
 };
+use crate::composer_model::SendBlocker;
+use crate::composer_texts;
 use crate::local_state::Draft;
 use crate::model_choice::LastModelChoice;
 use raktar_client::{PermissionMode, ProviderModel, SignInStatus};
@@ -212,7 +214,7 @@ fn b10_a4_disabled_provider_shows_settings_and_disables_send() {
     let view = chooser_view_model(fixture.input(draft_context(None, None, None), &notices));
     assert!(!view.provider_line.available);
     assert!(view.provider_line.show_settings_control);
-    assert_eq!(view.send.reason, Some(SendOffReason::NoProvider));
+    assert_eq!(view.send.reason, Some(SendBlocker::NoProvider));
 }
 
 #[test]
@@ -289,7 +291,7 @@ fn assert_send_case(
     connected: bool,
     can_operate: bool,
     has_project: bool,
-    want: Option<SendOffReason>,
+    want: Option<SendBlocker>,
 ) {
     let mut input = fixture.input(draft_context(None, None, None), notices);
     input.text = text;
@@ -301,7 +303,7 @@ fn assert_send_case(
     assert_eq!(view.send.enabled, want.is_none());
     if let Some(reason) = want {
         assert!(view.send.reason_text.is_some());
-        assert!(!reason.text().is_empty());
+        assert!(!composer_texts::send_disabled_reason(reason).is_empty());
     }
 }
 
@@ -316,7 +318,7 @@ fn b20_send_reasons_cover_blank_and_too_long_text() {
         true,
         true,
         true,
-        Some(SendOffReason::Blank),
+        Some(SendBlocker::Blank),
     );
     assert_send_case(
         &fixture,
@@ -325,7 +327,7 @@ fn b20_send_reasons_cover_blank_and_too_long_text() {
         true,
         true,
         true,
-        Some(SendOffReason::TooLong { excess: 2 }),
+        Some(SendBlocker::TooLong { excess: 2 }),
     );
 }
 
@@ -339,21 +341,21 @@ fn b20_b61_send_reasons_cover_connection_scope_and_project() {
             false,
             true,
             true,
-            Some(SendOffReason::NoConnection),
+            Some(SendBlocker::NoConnection),
         ),
         (
             ComposerTextState::Ok,
             true,
             false,
             true,
-            Some(SendOffReason::NoOperateScope),
+            Some(SendBlocker::NoOperateScope),
         ),
         (
             ComposerTextState::Ok,
             true,
             true,
             false,
-            Some(SendOffReason::NoProject),
+            Some(SendBlocker::NoProject),
         ),
     ];
     for (text, connected, can_operate, has_project, want) in cases {
@@ -379,7 +381,7 @@ fn b15_mode_command_in_flight_blocks_a_second_send() {
     );
     input.mode_command_pending = true;
     let view = chooser_view_model(input);
-    assert_eq!(view.send.reason, Some(SendOffReason::ModeChangePending));
+    assert_eq!(view.send.reason, Some(SendBlocker::ModeChangePending));
     assert_eq!(view.shown_mode, PermissionMode::AskFirst);
 }
 
@@ -597,7 +599,7 @@ fn b84_a22_p1_new_draft_without_choice_stays_off_on_error_agent() {
         draft_context(choice.provider_id.as_deref(), choice.model.as_deref(), None),
         &notices,
     ));
-    assert_eq!(view.send.reason, Some(SendOffReason::NoProvider));
+    assert_eq!(view.send.reason, Some(SendBlocker::NoProvider));
     assert!(!view.send.enabled);
 }
 

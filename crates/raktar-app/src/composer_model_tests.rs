@@ -1,6 +1,8 @@
 use super::*;
 use crate::catalog_data::{ProjectRow, ThreadRow};
+use crate::environment_data::EnvironmentViewData;
 use crate::environment_parts::{EnvironmentParts, LocalAgentSettings};
+use crate::model_choice::{ProviderData, provider_available};
 use crate::shortcuts::Platform;
 use serde_json::json;
 use std::sync::Arc;
@@ -287,19 +289,20 @@ fn b20_b84_a22_send_blocker_and_provider_availability() {
         thread_send_blocker(&"a".repeat(TEXT_LIMIT_UTF16 + 1), true, true),
         Some(SendBlocker::TooLong { excess: 1 })
     );
-    assert!(provider_available(
-        &EnvironmentViewData::NotReadYet,
-        false,
-        false
-    ));
+    assert!(availability(&EnvironmentViewData::NotReadYet, false, false));
     let error = environment("error", "local", true);
-    assert!(!provider_available(&error, false, false));
-    assert!(provider_available(&error, true, false));
-    assert!(provider_available(&error, false, true));
+    assert!(!availability(&error, false, false));
+    assert!(availability(&error, true, false));
+    assert!(availability(&error, false, true));
     let warning = environment("warning", "local", true);
-    assert!(provider_available(&warning, false, false));
+    assert!(availability(&warning, false, false));
     let disabled = environment("disabled", "local", false);
-    assert!(!provider_available(&disabled, true, true));
+    assert!(!availability(&disabled, true, true));
+}
+
+fn availability(environment: &EnvironmentViewData, started: bool, model_choice: bool) -> bool {
+    let data = ProviderData::from_environment(environment);
+    provider_available(data.view(), started, model_choice, None)
 }
 
 fn environment(status: &str, provider: &str, enabled: bool) -> EnvironmentViewData {

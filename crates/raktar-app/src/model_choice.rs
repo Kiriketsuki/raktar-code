@@ -4,7 +4,8 @@
 use raktar_client::{ProviderModel, ProviderRecord, ProviderStatus};
 use serde::{Deserialize, Serialize};
 
-use crate::environment_parts::LocalAgentSettings;
+use crate::environment_data::EnvironmentViewData;
+use crate::environment_parts::{LocalAgentSettings, parse_provider_records};
 use crate::local_state::Draft;
 
 pub const DEFAULT_MODEL_ID: &str = "default";
@@ -85,6 +86,35 @@ impl<'a> ProviderView<'a> {
             records,
             settings,
         }
+    }
+}
+
+/// Provider data of one environment, owned for one rule call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderData<'a> {
+    loaded: bool,
+    records: Vec<ProviderRecord>,
+    settings: &'a [LocalAgentSettings],
+}
+
+impl<'a> ProviderData<'a> {
+    pub fn from_environment(environment: &'a EnvironmentViewData) -> Self {
+        match environment.parts() {
+            Some(parts) => Self {
+                loaded: true,
+                records: parse_provider_records(&parts.provider_records),
+                settings: parts.local_agent_settings.as_slice(),
+            },
+            None => Self {
+                loaded: false,
+                records: Vec::new(),
+                settings: &[],
+            },
+        }
+    }
+
+    pub fn view(&self) -> ProviderView<'_> {
+        ProviderView::new(self.loaded, &self.records, self.settings)
     }
 }
 

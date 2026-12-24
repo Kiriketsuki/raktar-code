@@ -361,6 +361,11 @@ pub(crate) fn set_draft_text(cx: &mut App, draft_id: &str, text: String) {
         .set_draft_text(draft_id, text, now_ms);
 }
 
+pub(crate) fn drafts_revision(cx: &App) -> u64 {
+    cx.try_global::<AppRuntime>()
+        .map_or(0, |runtime| runtime.state_writer.drafts_revision())
+}
+
 pub(crate) fn set_thread_texts(cx: &mut App, thread_texts: SavedThreadTexts) {
     if !cx.has_global::<AppRuntime>() {
         return;

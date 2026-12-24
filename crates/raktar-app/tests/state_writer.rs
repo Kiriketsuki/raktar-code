@@ -491,6 +491,54 @@ fn s6_saved_recovery_needed_only_for_earlier_copy_or_promoting_draft() {
 }
 
 #[test]
+fn b66_drafts_revision_raises_for_draft_map_changes_only() {
+    let dir = TempDir::new("drafts-revision");
+    let store = FileStateStore::new(dir.path());
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    assert_eq!(runner.drafts_revision(), 0);
+    let mut drafts = BTreeMap::new();
+    drafts.insert("draft-1".to_string(), sample_draft());
+    runner.set_drafts(drafts, START_MS);
+    assert_eq!(runner.drafts_revision(), 1);
+    runner.set_draft_text("draft-1", "typed".to_string(), START_MS + 1);
+    assert_eq!(runner.drafts_revision(), 1);
+    let mut promoting = sample_draft();
+    promoting.promotion_target = Some(PromotionTarget {
+        environment_id: "env-1".to_string(),
+        thread_id: "thread-1".to_string(),
+    });
+    let mut next = BTreeMap::new();
+    next.insert("draft-1".to_string(), promoting);
+    runner.set_drafts(next, START_MS + 2);
+    assert_eq!(runner.drafts_revision(), 2);
+    runner.shutdown(START_MS + 100);
+}
+
+#[test]
+fn b66_link_draft_now_raises_the_drafts_revision() {
+    let dir = TempDir::new("link-draft-revision");
+    let store = FileStateStore::new(dir.path());
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    let mut drafts = BTreeMap::new();
+    drafts.insert("draft-1".to_string(), sample_draft());
+    runner.set_drafts(drafts, START_MS);
+    let before = runner.drafts_revision();
+    runner.link_draft_now(
+        "draft-1",
+        PromotionTarget {
+            environment_id: "env-1".to_string(),
+            thread_id: "thread-1".to_string(),
+        },
+        "message-1",
+    );
+    assert_eq!(runner.drafts_revision(), before + 1);
+    assert!(runner.state().drafts.get("draft-1").is_some_and(|draft| {
+        draft.promotion_target.is_some() && draft.first_message_id.as_deref() == Some("message-1")
+    }));
+    runner.shutdown(START_MS + 100);
+}
+
+#[test]
 fn s7_set_thread_text_changes_one_thread_and_persists() {
     let dir = TempDir::new("thread-key");
     let store = FileStateStore::new(dir.path());

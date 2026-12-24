@@ -1,5 +1,9 @@
 mod common;
 
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
 use common::http::{request, request_with_declared_length, send_command, start_session};
 use common::{TempHome, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret};
 use raktar_server::profile::build_environment_profile_with_display_name;
@@ -12,6 +16,11 @@ use serde_json::{Value, json};
 const HOST: &str = "127.0.0.1";
 const CARD_PATH: &str = "/v1/environment/card";
 const OVERSIZE_REPEAT_COUNT: usize = 3;
+const CHUNK_FRAME_BYTES: usize = 64 * 1024;
+const HEADER_END: &[u8] = b"\r\n\r\n";
+const RAW_READ_BUFFER_BYTES: usize = 8 * 1024;
+const SLOW_CLIENT_PREFIX: &[u8] = b"{\"version\":1,\"a\"";
+const SLOW_CLIENT_DRAIN_BOUND: Duration = Duration::from_secs(3);
 
 fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
     let port = free_loopback_port(HOST);
@@ -201,4 +210,153 @@ fn fixed_routes_use_operation_envelope_names() {
     let history = request(port, "GET", "/v1/threads/thread-1/history", &[], None).json();
     assert_eq!(history["name"], HISTORY_PAGE);
     let _ = process.finish();
+}
+
+#[test]
+fn e8_chunked_body_over_limit_without_content_length_gets_413_payload_too_large() {
+    let home = TempHome::new("http-limit-chunked");
+    let (process, port, _token) = spawn_test_server(&home);
+    let mut stream = open_http_stream(port);
+    let head = format!(
+        "POST /v1/commands HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/json\r\n\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(head.as_bytes())
+        .expect("write chunked head");
+    write_chunked_oversize_body(&mut stream, MAX_HTTP_BODY_BYTES + 1);
+    let response = read_raw_response(&mut stream);
+    assert_eq!(response.status, 413);
+    assert_error_envelope(&response, "payload-too-large");
+    let _ = process.finish();
+}
+
+#[test]
+fn e8_slow_oversize_client_gets_413_within_drain_bound() {
+    let home = TempHome::new("http-limit-slow");
+    let (process, port, _token) = spawn_test_server(&home);
+    let mut stream = open_http_stream(port);
+    let declared = MAX_HTTP_BODY_BYTES + 1;
+    let head = format!(
+        "POST /v1/commands HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/json\r\n\
+         Content-Length: {declared}\r\nConnection: close\r\n\r\n"
+    );
+    let started = Instant::now();
+    stream
+        .write_all(head.as_bytes())
+        .expect("write slow request head");
+    stream
+        .write_all(SLOW_CLIENT_PREFIX)
+        .expect("write slow request prefix");
+    let response = read_raw_response(&mut stream);
+    let elapsed = started.elapsed();
+    assert_eq!(response.status, 413);
+    assert_error_envelope(&response, "payload-too-large");
+    assert!(
+        elapsed < SLOW_CLIENT_DRAIN_BOUND,
+        "slow oversize client took {elapsed:?}, expected under {SLOW_CLIENT_DRAIN_BOUND:?}"
+    );
+    let _ = process.finish();
+}
+
+fn open_http_stream(port: u16) -> TcpStream {
+    let stream = TcpStream::connect((HOST, port)).expect("connect to server");
+    stream
+        .set_read_timeout(Some(common::WAIT_TIMEOUT))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(common::WAIT_TIMEOUT))
+        .expect("write timeout");
+    stream
+}
+
+fn write_is_early_close(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+    )
+}
+
+fn write_chunked_oversize_body(stream: &mut TcpStream, total_bytes: usize) {
+    let chunk_data = vec![b'a'; CHUNK_FRAME_BYTES];
+    let mut remaining = total_bytes;
+    while remaining > 0 {
+        let len = remaining.min(CHUNK_FRAME_BYTES);
+        let frame_head = format!("{len:x}\r\n");
+        if let Err(error) = stream
+            .write_all(frame_head.as_bytes())
+            .and_then(|()| stream.write_all(&chunk_data[..len]))
+            .and_then(|()| stream.write_all(b"\r\n"))
+        {
+            assert!(write_is_early_close(&error), "write chunk frame: {error}");
+            return;
+        }
+        remaining -= len;
+    }
+    if let Err(error) = stream.write_all(b"0\r\n\r\n") {
+        assert!(write_is_early_close(&error), "write chunk end: {error}");
+    }
+}
+
+fn read_raw_response(stream: &mut TcpStream) -> common::http::Response {
+    let mut raw = Vec::new();
+    let mut buffer = [0_u8; RAW_READ_BUFFER_BYTES];
+    loop {
+        if raw_reply_complete(&raw) {
+            return parse_raw_response(&raw);
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => return parse_raw_response(&raw),
+            Ok(count) => raw.extend_from_slice(&buffer[..count]),
+            Err(error) => panic!("read response cleanly: {error}"),
+        }
+    }
+}
+
+fn raw_reply_complete(raw: &[u8]) -> bool {
+    let Some(split) = raw
+        .windows(HEADER_END.len())
+        .position(|window| window == HEADER_END)
+    else {
+        return false;
+    };
+    let Ok(head) = std::str::from_utf8(&raw[..split]) else {
+        return false;
+    };
+    let Some(length) = head.split("\r\n").find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if !name.eq_ignore_ascii_case("content-length") {
+            return None;
+        }
+        value.trim().parse::<usize>().ok()
+    }) else {
+        return false;
+    };
+    raw.len() >= split + HEADER_END.len() + length
+}
+
+fn parse_raw_response(raw: &[u8]) -> common::http::Response {
+    let split = raw
+        .windows(HEADER_END.len())
+        .position(|window| window == HEADER_END)
+        .expect("response header terminator");
+    let head = std::str::from_utf8(&raw[..split]).expect("response head UTF-8");
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().expect("response status line");
+    let mut parts = status_line.split_whitespace();
+    assert_eq!(parts.next(), Some("HTTP/1.1"));
+    let status: u16 = parts
+        .next()
+        .expect("response status code")
+        .parse()
+        .expect("numeric status code");
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+        .collect();
+    common::http::Response {
+        status,
+        headers,
+        body: raw[split + HEADER_END.len()..].to_vec(),
+    }
 }

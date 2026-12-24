@@ -18,8 +18,8 @@ const RETRY_AFTER_VALUE: &str = "1";
 const CONNECTION_CLOSE: &str = "close";
 const BEARER_PREFIX: &str = "Bearer ";
 const OVERSIZE_BODY_DRAIN_BYTES: usize = 2 * MAX_HTTP_BODY_BYTES;
-const OVERSIZE_BODY_DRAIN_IDLE_TIMEOUT: Duration = Duration::from_millis(20);
-const OVERSIZE_BODY_DRAIN_TOTAL_TIMEOUT: Duration = Duration::from_millis(100);
+const OVERSIZE_BODY_DRAIN_IDLE_TIMEOUT: Duration = Duration::from_millis(100);
+const OVERSIZE_BODY_DRAIN_TOTAL_TIMEOUT: Duration = Duration::from_millis(500);
 const FALLBACK_INTERNAL_ERROR: &[u8] = br#"{"version":1,"kind":"error","id":null,"name":"internal","payload":{"tag":"internal-error","message":"internal server error","retryable":true}}"#;
 pub const REASON_UNKNOWN_THREAD: &str = "unknown-thread";
 pub const REASON_INVALID_CURSOR: &str = "invalid-cursor";
@@ -157,7 +157,7 @@ async fn read_body_stream(mut stream: BodyDataStream) -> Result<Vec<u8>, WireFai
     while let Some(item) = stream.next().await {
         let chunk = match item {
             Ok(chunk) => chunk,
-            Err(_) => return Err(WireFailure::TooLarge),
+            Err(_) => return Err(WireFailure::InvalidEnvelope),
         };
         if bytes.len().saturating_add(chunk.len()) > MAX_HTTP_BODY_BYTES {
             let overflow_len = chunk.len();

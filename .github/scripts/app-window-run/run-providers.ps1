@@ -194,6 +194,9 @@ function Invoke-ProvidersLightRun {
     }
     Add-SummaryLine "- Providers light start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
     Start-Sleep -Seconds $SettleSeconds
+    if (-not (Leave-WelcomeGate -Handle $run.Handle)) {
+        Add-Failure 'Providers light start: the runner did not leave the welcome gate.'
+    }
     if (Open-ProvidersPage -Handle $run.Handle) {
         Save-ProvidersScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'providers-light' -Points @()
     }
@@ -222,6 +225,9 @@ function Invoke-ProvidersDarkEmptyNameRun {
     }
     Add-SummaryLine "- Providers dark start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
     Start-Sleep -Seconds $SettleSeconds
+    if (-not (Leave-WelcomeGate -Handle $run.Handle)) {
+        Add-Failure 'Providers dark start: the runner did not leave the welcome gate.'
+    }
     if (Open-ProvidersPage -Handle $run.Handle) {
         $addClicked = Send-LogicalClick -Handle $run.Handle -LogicalX 330 -LogicalY 660
         if (-not $addClicked) {
@@ -271,6 +277,9 @@ function Invoke-ProvidersNarrowRun {
     }
     Add-SummaryLine "- Providers narrow start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
     Start-Sleep -Seconds $SettleSeconds
+    if (-not (Leave-WelcomeGate -Handle $run.Handle)) {
+        Add-Failure 'Providers narrow start: the runner did not leave the welcome gate.'
+    }
     if (Open-ProvidersPageNarrow -Handle $run.Handle) {
         Save-ProvidersScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'providers-narrow' -Points @()
     }

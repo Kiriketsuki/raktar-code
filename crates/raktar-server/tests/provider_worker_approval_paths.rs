@@ -440,7 +440,7 @@ async fn b193_a70_earlier_tool_call_fields_fill_the_request() {
         expected_kind: RequestKind::Command,
         answer: Some(ApprovalDecision::Approve),
         expected: "Permission choice: allow-once",
-        expected_prompt: Some("Earlier edit title"),
+        expected_prompt: Some("echo hello"),
         expect_pending: true,
     };
     run_case(&rig, 1, earlier_title).await;

@@ -187,7 +187,7 @@ impl AsyncRead for ChildReader {
 fn assert_full_turn(events: &[TurnEvent], approvals: &[ApprovalRequest]) {
     assert_eq!(approvals.len(), 1);
     assert_eq!(approvals[0].kind, ApprovalKind::Command);
-    assert_eq!(approvals[0].prompt, "Run scripted tool");
+    assert_eq!(approvals[0].prompt, "echo hello");
     assert_end(events);
     assert_streamed_text(events);
     assert_tool(events);
@@ -262,11 +262,7 @@ fn assert_tool(events: &[TurnEvent]) {
             ..
         } => {
             assert_eq!(title, "Run scripted tool");
-            assert!(
-                input
-                    .as_deref()
-                    .is_some_and(|value| value.contains("echo hello"))
-            );
+            assert_eq!(input.as_deref(), Some("echo hello"));
             assert_eq!(output.as_deref(), Some("hello"));
         }
         other => panic!("expected tool body, got {other:?}"),

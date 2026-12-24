@@ -329,6 +329,22 @@ fn b13_a9_open_thread_has_mark_and_screen_reader_state() {
     assert_eq!(finished.screen_reader_name, "Alpha, Working, 12s, Open");
 }
 
+fn row_by_id<'a>(result: &'a ThreadList, id: &str) -> &'a ThreadListRow {
+    result
+        .rows
+        .iter()
+        .find(|row| row.thread_id == id)
+        .expect("row")
+}
+
+fn check_label(result: &ThreadList, id: &str, expected: (Option<&str>, Option<&str>)) {
+    let found = row_by_id(result, id);
+    assert_eq!(
+        (found.label.as_deref(), found.time_text.as_deref()),
+        expected
+    );
+}
+
 #[test]
 fn label_order_table_follows_connection_pending_active_unread_activity() {
     let rows = label_order_rows();
@@ -337,30 +353,16 @@ fn label_order_table_follows_connection_pending_active_unread_activity() {
     visits.insert("done".to_string(), at(150).as_millisecond());
     let away = list(&rows, ConnectionState::Reconnecting, None, &visits, 112);
     let ready = list(&rows, ConnectionState::Connected, None, &visits, 112);
-    let find = |result: &ThreadList, id: &str| {
-        result
-            .rows
-            .iter()
-            .find(|row| row.thread_id == id)
-            .expect("row")
-    };
-    let check = |result: &ThreadList, id: &str, expected: (Option<&str>, Option<&str>)| {
-        let found = find(result, id);
-        assert_eq!(
-            (found.label.as_deref(), found.time_text.as_deref()),
-            expected
-        );
-        found
-    };
-    let away_row = check(&away, "away", (Some("Reconnecting"), None));
+    check_label(&away, "away", (Some("Reconnecting"), None));
+    let away_row = row_by_id(&away, "away");
     assert!(away_row.mark.pending_request);
-    let pending = check(&ready, "pending", (None, None));
-    assert!(pending.mark.pending_request);
-    check(&ready, "preparing", (Some("Setting up"), None));
-    check(&ready, "running", (Some("Working"), Some("12s")));
-    check(&ready, "failed", (Some("Failed"), None));
-    check(&ready, "done", (Some("Done"), None));
-    check(&ready, "activity", (None, Some("now")));
+    check_label(&ready, "pending", (None, None));
+    assert!(row_by_id(&ready, "pending").mark.pending_request);
+    check_label(&ready, "preparing", (Some("Setting up"), None));
+    check_label(&ready, "running", (Some("Working"), Some("12s")));
+    check_label(&ready, "failed", (Some("Failed"), None));
+    check_label(&ready, "done", (Some("Done"), None));
+    check_label(&ready, "activity", (None, Some("now")));
 }
 
 fn label_order_rows() -> Vec<ThreadRow> {

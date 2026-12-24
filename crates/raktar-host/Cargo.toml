@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
 serde = { version = "1.0.230", features = ["derive"] }

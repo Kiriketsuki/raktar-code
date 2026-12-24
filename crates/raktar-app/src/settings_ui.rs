@@ -1,0 +1,104 @@
+//! Main window wiring for the settings screen, its control and its notice.
+
+use gpui::prelude::*;
+use gpui::{AppContext, Context, Div, Entity, FocusHandle, Stateful, Window};
+
+use crate::app_lifecycle::preference_writes_pending;
+use crate::appearance::apply_theme;
+use crate::main_window::MainWindow;
+use crate::notices::{Notice, NoticeKind};
+use crate::open_parts_state::OpenPartsState;
+use crate::preferences::PreferenceWriteOutcome;
+use crate::settings_model::{SettingsPageId, resolve_preference_write};
+use crate::settings_screen::{SettingsScreen, current_preferences};
+use crate::settings_texts as texts;
+
+pub struct SettingsUi {
+    pub(crate) screen: Entity<SettingsScreen>,
+    pub(crate) sidebar_focus: FocusHandle,
+}
+
+impl SettingsUi {
+    pub fn new(
+        cx: &mut Context<MainWindow>,
+        open_parts: Entity<OpenPartsState>,
+        fallback_focus: FocusHandle,
+    ) -> Self {
+        let screen = cx.new(|cx| SettingsScreen::new(cx, open_parts, fallback_focus));
+        Self {
+            screen,
+            sidebar_focus: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    pub(crate) fn with_screen(&self, mut root: Stateful<Div>) -> Stateful<Div> {
+        root = root.child(self.screen.clone());
+        root
+    }
+}
+
+impl MainWindow {
+    pub(crate) fn apply_preference_outcomes(
+        &mut self,
+        outcomes: Vec<PreferenceWriteOutcome>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for outcome in outcomes {
+            let current = current_preferences(cx);
+            let resolution = resolve_preference_write(current, outcome);
+            if resolution.show_theme_notice {
+                self.push_notice(
+                    Notice::timed(
+                        texts::THEME_NOTICE_ID,
+                        NoticeKind::Error,
+                        texts::THEME_NOT_SAVED_NOTICE,
+                    ),
+                    cx,
+                );
+                changed = true;
+            }
+            if resolution.preferences != current {
+                cx.set_global(resolution.preferences);
+                apply_theme(cx, &resolution.preferences);
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn open_settings(
+        &mut self,
+        page: Option<SettingsPageId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_overlay_for_navigation(window, cx);
+        let screen = self.settings_ui.screen.clone();
+        screen.update(cx, |screen, cx| screen.open(page, window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn on_sidebar_settings_click(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.settings_ui.sidebar_focus, cx);
+        self.open_settings(None, window, cx);
+    }
+
+    pub fn settings_screen(&self) -> &Entity<SettingsScreen> {
+        &self.settings_ui.screen
+    }
+
+    pub fn sidebar_settings_focus(&self) -> &FocusHandle {
+        &self.settings_ui.sidebar_focus
+    }
+
+    pub fn preference_writes_pending(&self, cx: &mut Context<Self>) -> bool {
+        preference_writes_pending(cx)
+    }
+}

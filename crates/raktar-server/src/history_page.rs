@@ -256,28 +256,40 @@ async fn hidden_item_runs(
     store: &StoreHandle,
     thread_id: &str,
 ) -> Result<HashSet<String>, ThreadPartsError> {
-    let rows = store
-        .read_model_rows(RUN_RECORD_KIND)
-        .await
-        .map_err(ThreadPartsError::Store)?;
     let mut hidden = HashSet::new();
-    for row in rows {
-        if row.thread_id.as_deref() != Some(thread_id) {
-            continue;
-        }
-        let run = read_run_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?;
-        if run.status == THREAD_STATUS_QUEUED {
-            hidden.insert(run.run_id);
-        } else if run.status == THREAD_STATUS_CANCELLED && run.started_at.is_none() {
-            let notice_id = recovery_notice_item_id(&run.run_id);
-            let notice = store
-                .read_model_row(ACTIVITY_ITEM_RECORD_KIND, &notice_id)
-                .await
-                .map_err(ThreadPartsError::Store)?;
-            if notice.is_none() {
+    let batch = THREAD_ROW_READ_BATCH;
+    let batch_len = usize::try_from(batch).map_err(|_| ThreadPartsError::Decode)?;
+    let mut below_place: Option<i64> = None;
+    loop {
+        let snapshot = store
+            .read_model_thread_rows_snapshot(RUN_RECORD_KIND, thread_id, below_place, batch)
+            .await
+            .map_err(ThreadPartsError::Store)?;
+        let row_count = snapshot.rows.len();
+        let mut last_place = None;
+        for row in snapshot.rows {
+            last_place = row.place;
+            let run = read_run_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?;
+            if run.status == THREAD_STATUS_QUEUED {
                 hidden.insert(run.run_id);
+            } else if run.status == THREAD_STATUS_CANCELLED && run.started_at.is_none() {
+                let notice_id = recovery_notice_item_id(&run.run_id);
+                let notice = store
+                    .read_model_row(ACTIVITY_ITEM_RECORD_KIND, &notice_id)
+                    .await
+                    .map_err(ThreadPartsError::Store)?;
+                if notice.is_none() {
+                    hidden.insert(run.run_id);
+                }
             }
         }
+        if row_count < batch_len {
+            break;
+        }
+        let Some(place) = last_place else {
+            return Err(ThreadPartsError::Decode);
+        };
+        below_place = Some(place);
     }
     Ok(hidden)
 }

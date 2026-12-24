@@ -426,10 +426,14 @@ fn a18_a20_enter_and_add_button_send_create_and_open_draft(cx: &mut TestAppConte
     assert!(missing.is_dir());
     assert!(!step_model(&mut visual, window).is_open());
     assert!(matches!(route_of(&mut visual, window), Route::Draft { .. }));
-    let focused = with_main_view(&mut visual, window, |view, window, _cx| {
-        view.root_focus().is_focused(window)
+    let focused = with_main_view(&mut visual, window, |view, window, cx| {
+        view.composer_view().is_some_and(|composer| {
+            composer.read_with(cx, |composer, cx| {
+                composer.focus_handle(cx).is_focused(window)
+            })
+        })
     });
-    assert!(focused, "the window root has focus after success");
+    assert!(focused, "the composer has focus after success");
     let existing = dir.path.join("existing-project");
     fs::create_dir_all(&existing).expect("create existing");
     open_step_direct(&mut visual, window);

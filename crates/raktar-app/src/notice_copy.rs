@@ -73,11 +73,14 @@ pub struct SelectableNoticeTextProps<'a> {
     pub single_line: bool,
 }
 
+pub type TextOffsetAction = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub type TextUnitAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub struct SelectableNoticeTextActions {
-    pub on_begin: Rc<dyn Fn(usize, &mut Window, &mut App)>,
-    pub on_extend: Rc<dyn Fn(usize, &mut Window, &mut App)>,
-    pub on_finish: Rc<dyn Fn(&mut Window, &mut App)>,
-    pub on_copy: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_begin: TextOffsetAction,
+    pub on_extend: TextOffsetAction,
+    pub on_finish: TextUnitAction,
+    pub on_copy: TextUnitAction,
 }
 
 /// Render notice text that supports pointer drag selection and secondary-C copy.

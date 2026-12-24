@@ -16,7 +16,7 @@ use crate::file_preview_view::{FilePreviewHandlers, render_file_preview};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
 use crate::theme::{
-    CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
+    CONTROL_PADDING_X, OVERLAY_DIM_RGBA, TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
     WORK_PANEL_BODY_PADDING, WORK_PANEL_HEADER_HEIGHT, WORK_PANEL_TAB_HEIGHT,
 };
 use crate::work_panel_model::{

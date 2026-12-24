@@ -76,6 +76,13 @@ pub struct NoticeHost {
     _activation: Subscription,
 }
 
+#[derive(Clone, Copy)]
+struct NoticeRenderCtx {
+    palette: Palette,
+    origin: FocusOrigin,
+    now: Duration,
+}
+
 impl NoticeHost {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let start = cx.background_executor().now();
@@ -428,16 +435,20 @@ impl NoticeHost {
         index: usize,
         notice: &Notice,
         item: &NoticeItem,
-        palette: Palette,
-        origin: FocusOrigin,
-        now: Duration,
+        ctx: NoticeRenderCtx,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         if let (Some(copy_text), Some(copy_focus)) =
             (notice.copy_text.clone(), item.copy_focus.as_ref())
         {
             return Some(render_message_copy(
-                index, &notice.id, copy_text, copy_focus, palette, origin, cx,
+                index,
+                &notice.id,
+                copy_text,
+                copy_focus,
+                ctx.palette,
+                ctx.origin,
+                cx,
             ));
         }
         let reason = notice.copy_reason().map(str::to_string)?;
@@ -447,10 +458,10 @@ impl NoticeHost {
             id: format!("notice-reason-copy-{}", notice.id),
             debug_id: format!("notice-reason-copy-{index}"),
             aria_label: COPY_REASON_ARIA_LABEL,
-            copied: self.copy_feedback.is_copied(&notice.id, now),
+            copied: self.copy_feedback.is_copied(&notice.id, ctx.now),
             focus: reason_focus,
-            palette,
-            origin,
+            palette: ctx.palette,
+            origin: ctx.origin,
             bordered: false,
         };
         Some(render_notice_copy_control(
@@ -466,9 +477,7 @@ impl NoticeHost {
         index: usize,
         notice: &Notice,
         item: &NoticeItem,
-        palette: Palette,
-        origin: FocusOrigin,
-        now: Duration,
+        ctx: NoticeRenderCtx,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = notice.id.clone();
@@ -478,7 +487,7 @@ impl NoticeHost {
                 debug_id: format!("notice-text-{index}"),
                 text: notice.text.clone(),
                 selection: self.selection.selected_range(&notice.id, &notice.text),
-                palette,
+                palette: ctx.palette,
                 focus: &item.text_focus,
                 single_line: false,
             },
@@ -497,13 +506,13 @@ impl NoticeHost {
             .justify_between()
             .items_center()
             .gap(px(theme::CONTENT_GAP))
-            .bg(rgb(palette.panel))
-            .text_color(rgb(palette.foreground))
+            .bg(rgb(ctx.palette.panel))
+            .text_color(rgb(ctx.palette.foreground))
             .child(text_el);
-        if let Some(copy) = self.render_copy_slot(index, notice, item, palette, origin, now, cx) {
+        if let Some(copy) = self.render_copy_slot(index, notice, item, ctx, cx) {
             row = row.child(copy);
         }
-        row.child(Self::render_close(index, item, palette, origin, cx))
+        row.child(Self::render_close(index, item, ctx.palette, ctx.origin, cx))
     }
 }
 
@@ -532,9 +541,11 @@ fn render_message_copy(
 
 impl Render for NoticeHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = theme::palette_for(cx);
-        let origin = window_focus_origin(window, cx);
-        let now = self.now(cx);
+        let render_ctx = NoticeRenderCtx {
+            palette: theme::palette_for(cx),
+            origin: window_focus_origin(window, cx),
+            now: self.now(cx),
+        };
         let rows: Vec<AnyElement> = self
             .list
             .notices()
@@ -542,7 +553,7 @@ impl Render for NoticeHost {
             .zip(self.items.iter())
             .enumerate()
             .map(|(index, (notice, item))| {
-                self.render_notice(index, notice, item, palette, origin, now, cx)
+                self.render_notice(index, notice, item, render_ctx, cx)
                     .into_any_element()
             })
             .collect();

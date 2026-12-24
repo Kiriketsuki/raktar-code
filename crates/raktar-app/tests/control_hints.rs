@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TestAppContext,
-    TouchPhase, VisualTestContext, point, px,
+    AnyWindowHandle, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
+    VisualTestContext, point, px,
 };
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
 use raktar_app::control_hint::{
@@ -426,11 +426,12 @@ fn b65_a34_closes_on_escape_scroll_and_removal_without_stealing_escape(cx: &mut 
             .update(|w, cx| active_control_hint_text(w, cx))
             .is_some()
     );
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: point(px(500.0), px(300.0)),
         delta: ScrollDelta::Lines(point(0.0, -2.0)),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        ..Default::default()
     });
     support::draw(&mut visual);
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);

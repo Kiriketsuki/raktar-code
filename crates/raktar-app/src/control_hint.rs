@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, AvailableSpace, Bounds, DispatchPhase, Div, Element,
     EntityId, FocusHandle, Global, GlobalElementId, InspectorElementId, InteractiveElement,
     IntoElement, KeyDownEvent, LayoutId, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Position, ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
+    Position, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
     Window, canvas, deferred, div, point, px, rgb,
 };
 
@@ -455,15 +455,19 @@ fn ensure_hint_global(cx: &mut App) {
     }
 }
 
-struct HintFrameResetElement;
-
-impl IntoElement for HintFrameResetElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
+fn zero_absolute_layout(window: &mut Window, cx: &mut App) -> LayoutId {
+    let style = gpui::Style {
+        position: Position::Absolute,
+        size: gpui::Size {
+            width: px(0.0).into(),
+            height: px(0.0).into(),
+        },
+        ..Default::default()
+    };
+    window.request_layout(style, [], cx)
 }
+
+struct HintFrameResetElement;
 
 impl Element for HintFrameResetElement {
     type RequestLayoutState = ();
@@ -484,11 +488,7 @@ impl Element for HintFrameResetElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut style = gpui::Style::default();
-        style.position = Position::Absolute;
-        style.size.width = px(0.0).into();
-        style.size.height = px(0.0).into();
-        (window.request_layout(style, [], cx), ())
+        (zero_absolute_layout(window, cx), ())
     }
 
     fn prepaint(
@@ -548,7 +548,7 @@ fn register_hint_window_listeners(window: &mut Window) {
             apply_window_step(window, cx, ControlHintState::on_press);
         }
     });
-    window.on_mouse_event(|_: &ScrollWheelEvent, phase, window, cx| {
+    window.on_mouse_event(|_: &ScrollEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture {
             apply_window_step(window, cx, ControlHintState::on_scroll);
         }
@@ -556,14 +556,6 @@ fn register_hint_window_listeners(window: &mut Window) {
 }
 
 struct ControlHintLayerElement;
-
-impl IntoElement for ControlHintLayerElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
 
 impl Element for ControlHintLayerElement {
     type RequestLayoutState = ();
@@ -584,11 +576,7 @@ impl Element for ControlHintLayerElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut style = gpui::Style::default();
-        style.position = Position::Absolute;
-        style.size.width = px(0.0).into();
-        style.size.height = px(0.0).into();
-        (window.request_layout(style, [], cx), ())
+        (zero_absolute_layout(window, cx), ())
     }
 
     fn prepaint(

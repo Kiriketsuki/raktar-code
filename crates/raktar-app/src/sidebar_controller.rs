@@ -174,12 +174,12 @@ impl MainWindow {
         let start_move = !overlay_open;
         let actions = TopBarActions {
             overlay_open,
-            drag_press: move |window| {
+            drag_press: move |window: &mut Window| {
                 if start_move {
                     window.start_window_move();
                 }
             },
-            double_click: move |action, window| {
+            double_click: move |action, window: &mut Window| {
                 if start_move {
                     apply_top_bar_double_click(action, window);
                 }

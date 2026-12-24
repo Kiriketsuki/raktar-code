@@ -1,4 +1,5 @@
 use super::*;
+use gpui::prelude::*;
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size};
 
 use crate::chooser_model::{ModelRowState, ProviderLine};

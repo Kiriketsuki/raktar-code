@@ -645,10 +645,11 @@ pub(crate) fn render_composer_row(
         ));
     }
     let mut popup = Some(popup);
-    if popup_anchor == PopupAnchor::Mode && layout.mode_width > 0.0 {
-        if let Some(popup) = popup.take() {
-            mode_dom = mode_dom.child(popup);
-        }
+    if popup_anchor == PopupAnchor::Mode
+        && layout.mode_width > 0.0
+        && let Some(popup) = popup.take()
+    {
+        mode_dom = mode_dom.child(popup);
     }
     if let Some(popup) = popup.take() {
         chooser_slot = chooser_slot.child(popup);

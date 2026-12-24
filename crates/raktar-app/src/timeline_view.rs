@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ListAlignment, ListOffset, ListState,
-    ParentElement, Render, Styled, Subscription, Window, div, list, px,
+    App, AppContext, Context, Entity, IntoElement, ListAlignment, ListState, Render, Styled,
+    Subscription, Window, div, list, px,
 };
 use raktar_client::ThreadNote;
 
@@ -18,21 +18,16 @@ use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
 use crate::route_view::ThreadData;
-use crate::texts;
-use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT, TIMELINE_SCROLL_INSET, Theme};
+use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_follow::KeptPlace;
 use crate::timeline_layout::column_layout;
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
-use crate::timeline_row_view::{
-    RenderContext, TimelineEntry, copy_notice_line, note_line, notice_close_button, render_row,
-    scroll_to_end_button,
-};
+use crate::timeline_row_view::{RenderContext, TimelineEntry, render_row};
 use crate::timeline_rows::{EarlyMessage, TimelineRow, TimelineRow::Assistant};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_blocks,
-    build_entries_and_ranges, centered_note, centered_row, clock_style, distance_from_end,
-    ensure_focus_in, entry_identity, entry_position, focus_handle, note_text, place_from_top,
+    build_entries_and_ranges, clock_style, distance_from_end, ensure_focus_in, place_from_top,
     prune_focus, restore_parsed_place, restore_place, row_entries, row_id, text_message,
 };
 
@@ -311,6 +306,7 @@ impl TimelineView {
             self.full_sync_count = self.full_sync_count.saturating_add(1);
         }
         let previous_entry = self.scroll_identity();
+        let previous_visible = self.previous_visible_rows();
         let next_rows = self.model.rows().to_vec();
         self.row_positions.clear();
         for (index, row) in next_rows.iter().enumerate() {
@@ -346,7 +342,7 @@ impl TimelineView {
         let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
         self.approval.retain_ids(&keep_ids);
         self.text_heights.borrow_mut().retain_ids(&keep_ids);
-        self.restore_or_follow(previous_entry);
+        self.restore_or_follow(previous_entry, previous_visible);
     }
 
     fn resolve_parsed_place(&mut self, id: &str) {
@@ -364,14 +360,11 @@ impl TimelineView {
         self.pending_place = None;
     }
 
-    fn scroll_identity(&self) -> Option<(String, Option<usize>, gpui::Pixels)> {
-        let top = self.list.logical_scroll_top();
-        let entries = self.entries.borrow();
-        let rows = self.rows.borrow();
-        entry_identity(&entries, &rows, top.item_ix, top.offset_in_item)
-    }
-
-    fn restore_or_follow(&mut self, previous_entry: Option<(String, Option<usize>, gpui::Pixels)>) {
+    fn restore_or_follow(
+        &mut self,
+        previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
+        previous_visible: Vec<String>,
+    ) {
         if self.model.follow().is_following() {
             self.pending_place = None;
             if self.entry_count > 0 {
@@ -381,15 +374,8 @@ impl TimelineView {
             if self.try_restore_place(&place) {
                 self.pending_place = None;
             }
-        } else if let Some((row, block, offset)) = previous_entry {
-            let entries = self.entries.borrow();
-            let rows = self.rows.borrow();
-            if let Some(index) = entry_position(&entries, &rows, &row, block) {
-                self.list.scroll_to(ListOffset {
-                    item_ix: index,
-                    offset_in_item: offset,
-                });
-            }
+        } else {
+            self.restore_previous_place(previous_entry, previous_visible);
         }
     }
 
@@ -728,63 +714,6 @@ impl TimelineView {
         .flex_1()
         .w_full()
     }
-
-    fn add_notice(
-        &self,
-        mut root: gpui::Div,
-        theme: &Theme,
-        notice: Option<String>,
-        focus: &FocusMap,
-        weak: &gpui::WeakEntity<Self>,
-    ) -> gpui::Div {
-        if let Some(reason) = notice {
-            let close = focus_handle(focus, "notice-close")
-                .map(|handle| notice_close_button(theme, &handle, weak))
-                .unwrap_or_else(|| div().into_any_element());
-            root = root.child(copy_notice_line(theme, &reason, close));
-        }
-        root
-    }
-
-    fn add_body(&self, mut root: gpui::Div, theme: &Theme, list_el: gpui::List) -> gpui::Div {
-        if self.model.shows_empty_note() {
-            root = root.child(centered_note(
-                theme,
-                "timeline-empty",
-                texts::TIMELINE_EMPTY_NOTE,
-            ));
-        } else {
-            root = root.child(list_el);
-        }
-        root
-    }
-
-    fn add_note(&self, mut root: gpui::Div, theme: &Theme) -> gpui::Div {
-        if let Some(text) = self.note.map(note_text) {
-            root = root.child(centered_row(note_line(theme, "timeline-note", text)));
-        }
-        root
-    }
-
-    fn add_scroll_control(
-        &self,
-        mut root: gpui::Div,
-        theme: &Theme,
-        show_scroll: bool,
-        focus: &FocusMap,
-        weak: &gpui::WeakEntity<Self>,
-    ) -> gpui::Div {
-        if show_scroll && let Some(handle) = focus_handle(focus, "scroll-end") {
-            root = root.child(
-                div()
-                    .absolute()
-                    .bottom(px(TIMELINE_SCROLL_INSET))
-                    .right(px(TIMELINE_SCROLL_INSET))
-                    .child(scroll_to_end_button(theme, &handle, weak)),
-            );
-        }
-        root
-    }
 }
 
 #[cfg(test)]
@@ -798,5 +727,9 @@ mod tool_tests;
 mod timeline_scroll;
 
 mod timeline_render;
+
+mod timeline_chrome;
+
+mod timeline_place;
 
 mod tool_row_host;

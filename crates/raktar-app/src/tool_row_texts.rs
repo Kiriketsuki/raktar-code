@@ -16,7 +16,7 @@ pub const KIND_STATUS: &str = "Working";
 pub const KIND_THINKING: &str = "Thinking";
 pub const KIND_INTERRUPTED_RUN: &str = "Run stopped";
 
-pub const ICON_COMMAND: &str = "›";
+pub const ICON_COMMAND: &str = "$";
 pub const ICON_FILE_READ: &str = "▤";
 pub const ICON_FILE_CHANGE: &str = "✎";
 pub const ICON_SEARCH: &str = "⌕";
@@ -29,20 +29,28 @@ pub const ICON_STATUS: &str = "•";
 pub const ICON_THINKING: &str = "…";
 pub const ICON_STOP: &str = "■";
 pub const ICON_PLAN: &str = "☰";
+pub const MARK_CLOSED: &str = "▸";
+pub const MARK_OPEN: &str = "▾";
 
 pub const STATE_RUNNING: &str = "Running";
 pub const STATE_WAITING: &str = "Waiting";
 pub const STATE_FAILED: &str = "Failed";
 pub const STATE_STOPPED: &str = "Stopped";
+pub const STATE_DECLINED: &str = "Declined";
 pub const ROW_OPEN_STATE: &str = "Open";
 pub const ROW_CLOSED_STATE: &str = "Closed";
 
 pub const DETAIL_INPUT_LABEL: &str = "Input";
 pub const DETAIL_OUTPUT_LABEL: &str = "Output";
+pub const DETAIL_CHANGED_FILES_LABEL: &str = "Changed files";
 pub const CUT_MARKER: &str = "\n[cut]";
 
 pub const THINKING_START: &str = "Starting the agent";
 pub const THINKING_WORKING: &str = "The agent is working";
+
+pub const fn disclosure_mark(open: bool) -> &'static str {
+    if open { MARK_OPEN } else { MARK_CLOSED }
+}
 
 pub const STEP_PENDING_WORD: &str = "Pending";
 pub const STEP_RUNNING_WORD: &str = "Running";
@@ -152,5 +160,20 @@ mod tests {
         assert_eq!(interrupted_label(None), STOPPED_BY_PERSON);
         assert_eq!(interrupted_label(Some("person")), STOPPED_BY_PERSON);
         assert_eq!(interrupted_label(Some("agent")), STOPPED_GENERIC);
+    }
+
+    #[test]
+    fn nit_disclosure_mark_points_down_only_when_open() {
+        assert_eq!(disclosure_mark(false), MARK_CLOSED);
+        assert_eq!(disclosure_mark(true), MARK_OPEN);
+        assert_ne!(disclosure_mark(true), disclosure_mark(false));
+    }
+
+    #[test]
+    fn l12_command_sign_is_not_an_arrow() {
+        assert_eq!(ICON_COMMAND, "$");
+        assert!(!ICON_COMMAND.contains(['▸', '▾', '›']));
+        assert_ne!(ICON_COMMAND, MARK_CLOSED);
+        assert_ne!(ICON_COMMAND, MARK_OPEN);
     }
 }

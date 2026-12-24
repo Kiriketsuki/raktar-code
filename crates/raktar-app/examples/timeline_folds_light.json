@@ -1,0 +1,65 @@
+{
+  "project": {"project_id": "harbor", "title": "Harbor"},
+  "thread": {"thread_id": "release-plan", "title": "Release plan"},
+  "runs": [
+    {
+      "run_id": "run-1", "thread_id": "release-plan", "ordinal": 1,
+      "status": "completed", "user_message_id": "msg-1",
+      "started_at": "2026-12-24T04:00:00Z", "completed_at": "2026-12-24T04:02:05Z"
+    }
+  ],
+  "pending_requests": [],
+  "items": [
+    {
+      "item_id": "msg-1", "thread_id": "release-plan", "run_id": "run-1",
+      "ordinal": 1, "type": "message", "status": "completed",
+      "body": {
+        "role": "user", "maker": "user",
+        "text": "Build the release package.",
+        "created_at": "2026-12-24T03:59:50Z"
+      },
+      "updated_at": "2026-12-24T03:59:50Z"
+    },
+    {
+      "item_id": "thought-1", "thread_id": "release-plan", "run_id": "run-1",
+      "ordinal": 2, "type": "reasoning", "status": "completed",
+      "body": {
+        "text": "# Release checks\nRun the checks for the release. Then tag the build.",
+        "created_at": "2026-12-24T04:00:01Z"
+      },
+      "updated_at": "2026-12-24T04:00:01Z"
+    },
+    {
+      "item_id": "cmd-tests", "thread_id": "release-plan", "run_id": "run-1",
+      "ordinal": 3, "type": "command", "status": "completed",
+      "body": {
+        "title": "Run the tests",
+        "input": "cargo test --workspace",
+        "output": "test result: ok",
+        "created_at": "2026-12-24T04:00:02Z"
+      },
+      "updated_at": "2026-12-24T04:00:10Z"
+    },
+    {
+      "item_id": "cmd-package", "thread_id": "release-plan", "run_id": "run-1",
+      "ordinal": 4, "type": "command", "status": "completed",
+      "body": {
+        "title": "Package the build",
+        "input": "cargo package",
+        "output": "archive ready",
+        "created_at": "2026-12-24T04:00:11Z"
+      },
+      "updated_at": "2026-12-24T04:02:04Z"
+    },
+    {
+      "item_id": "msg-final", "thread_id": "release-plan", "run_id": "run-1",
+      "ordinal": 5, "type": "message", "status": "completed",
+      "body": {
+        "role": "assistant", "maker": "agent",
+        "text": "The release package is ready.",
+        "created_at": "2026-12-24T04:02:05Z"
+      },
+      "updated_at": "2026-12-24T04:02:05Z"
+    }
+  ]
+}

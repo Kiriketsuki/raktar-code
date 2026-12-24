@@ -424,6 +424,11 @@ fn b60_a17_user_and_last_agent_message_copy_controls(cx: &mut TestAppContext) {
     assert_eq!(copied.as_deref(), Some("typed\ntext"));
     let copied = copy_flow(&mut visual, "timeline-row-a2", "timeline-copy-a2");
     assert_eq!(copied.as_deref(), Some("**last**"));
+    let fold = visual
+        .debug_bounds("timeline-fold-row-fold:run:r1")
+        .expect("run fold");
+    visual.simulate_click(center(fold), Modifiers::default());
+    draw(&mut visual);
     let row = visual
         .debug_bounds("timeline-row-a1")
         .expect("first agent row");

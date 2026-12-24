@@ -1,4 +1,4 @@
-use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px, size};
+use gpui::{KeyUpEvent, Keystroke, ListOffset, TestAppContext, VisualTestContext, px, size};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 

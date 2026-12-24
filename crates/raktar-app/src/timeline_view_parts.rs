@@ -23,6 +23,7 @@ use crate::timeline_model::ClipboardPort;
 use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{TimelineRow, TimelineRow::Assistant, TimelineRow::User};
 use crate::timeline_view::TimelineView;
+use crate::tool_rows::ToolDetail;
 
 pub(crate) type FocusMap = Rc<RefCell<HashMap<String, FocusHandle>>>;
 pub(crate) type TextBlocks = Rc<RefCell<HashMap<String, Vec<Entity<MessageTextBlockView>>>>>;
@@ -90,8 +91,24 @@ pub(crate) struct TextHeightCache {
     entries: HashMap<String, HeightEntry>,
 }
 
+// The content that a height belongs to. A new pointer is a new content.
+enum HeightSource {
+    Text(Arc<str>),
+    Detail(ToolDetail),
+}
+
+impl HeightSource {
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(own), Self::Text(new)) => Arc::ptr_eq(own, new),
+            (Self::Detail(own), Self::Detail(new)) => Arc::ptr_eq(own, new),
+            _ => false,
+        }
+    }
+}
+
 struct HeightEntry {
-    text: Arc<str>,
+    source: HeightSource,
     width_bits: u32,
     font: Font,
     scale_bits: u32,
@@ -120,13 +137,39 @@ impl TextHeightCache {
         scale_factor: f32,
         measure: impl FnOnce() -> f32,
     ) -> f32 {
+        let source = HeightSource::Text(text.clone());
+        self.keyed(item_id, source, width, font, scale_factor, measure)
+    }
+
+    pub(crate) fn detail_height(
+        &mut self,
+        item_id: &str,
+        detail: &ToolDetail,
+        width: f32,
+        font: &Font,
+        scale_factor: f32,
+        measure: impl FnOnce() -> f32,
+    ) -> f32 {
+        let source = HeightSource::Detail(detail.clone());
+        self.keyed(item_id, source, width, font, scale_factor, measure)
+    }
+
+    fn keyed(
+        &mut self,
+        item_id: &str,
+        source: HeightSource,
+        width: f32,
+        font: &Font,
+        scale_factor: f32,
+        measure: impl FnOnce() -> f32,
+    ) -> f32 {
         let width_bits = width.to_bits();
         let scale_bits = scale_factor.to_bits();
         if let Some(entry) = self.entries.get(item_id)
             && entry.width_bits == width_bits
             && entry.scale_bits == scale_bits
             && entry.font == *font
-            && Arc::ptr_eq(&entry.text, text)
+            && entry.source.is(&source)
         {
             return entry.height;
         }
@@ -134,7 +177,7 @@ impl TextHeightCache {
         self.entries.insert(
             item_id.to_string(),
             HeightEntry {
-                text: text.clone(),
+                source,
                 width_bits,
                 font: font.clone(),
                 scale_bits,

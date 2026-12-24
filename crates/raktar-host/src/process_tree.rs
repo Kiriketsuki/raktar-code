@@ -5,11 +5,11 @@ use std::time::Duration;
 
 #[cfg(all(windows, feature = "test-support"))]
 use process_wrap::tokio::CommandWrapper;
-#[cfg(windows)]
-use process_wrap::tokio::JobObject;
 #[cfg(unix)]
 use process_wrap::tokio::ProcessGroup;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+#[cfg(windows)]
+use process_wrap::tokio::{CreationFlags, JobObject};
 #[cfg(windows)]
 use std::ffi::OsString;
 #[cfg(windows)]
@@ -239,8 +239,6 @@ fn base_command(request: &StartProcess) -> Command {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
     command
 }
 
@@ -311,6 +309,7 @@ fn spawn_child(
 fn build_windows_command(request: &StartProcess, use_job: bool) -> CommandWrap {
     let mut wrapped = CommandWrap::from(base_command(request));
     wrapped.wrap(KillOnDrop);
+    wrapped.wrap(CreationFlags(CREATE_NO_WINDOW));
     #[cfg(feature = "test-support")]
     if use_job {
         wrapped.wrap(SuspendedSpawnWait::from_env());

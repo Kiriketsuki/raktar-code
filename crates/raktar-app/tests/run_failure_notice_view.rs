@@ -139,7 +139,7 @@ fn b47_a15_reason_close_switch_new_failure_and_run_start(cx: &mut TestAppContext
         window,
         failed_projection(RUN_ID, "agent-error", "model refused"),
     );
-    assert!(support::a11y_tree(&mut visual).contains("agent-error: model refused"));
+    assert!(support::a11y_tree(&mut visual).contains("Agent error: model refused"));
     click_selector(&mut visual, texts::CLOSE_ID);
     assert!(visual.debug_bounds(texts::NOTICE_ID).is_none());
     open_thread(&mut visual, window, OTHER_THREAD_ID);
@@ -164,7 +164,7 @@ fn b47_a15_reason_close_switch_new_failure_and_run_start(cx: &mut TestAppContext
         window,
         failed_projection("r2", "second", "failure two"),
     );
-    assert!(support::a11y_tree(&mut visual).contains("second: failure two"));
+    assert!(support::a11y_tree(&mut visual).contains("Agent error: failure two"));
     apply_catalog(&mut visual, window, catalog("r3", "preparing"));
     assert!(visual.debug_bounds(texts::NOTICE_ID).is_none());
 }
@@ -187,7 +187,7 @@ fn b47_notice_follows_catalog_after_thread_data(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds(texts::NOTICE_ID).is_none());
     apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
     assert!(visual.debug_bounds(texts::NOTICE_ID).is_some());
-    assert!(support::a11y_tree(&mut visual).contains("agent-error: model refused"));
+    assert!(support::a11y_tree(&mut visual).contains("Agent error: model refused"));
     apply_catalog(&mut visual, window, catalog("r2", "preparing"));
     assert!(visual.debug_bounds(texts::NOTICE_ID).is_none());
 }
@@ -219,7 +219,7 @@ fn b47_plain_copy_control_pictures_and_bounded_display(cx: &mut TestAppContext) 
         .read_from_clipboard()
         .and_then(|item| item.text())
         .expect("copy");
-    assert!(copied.starts_with("The run failed: agent-error: first\u{2400}line "));
+    assert!(copied.starts_with("The run failed: Agent error: first\u{2400}line "));
     assert!(copied.len() > 100_000);
 }
 

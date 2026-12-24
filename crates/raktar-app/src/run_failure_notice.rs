@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::control_pictures::control_pictures;
 use crate::run_failure_texts as texts;
 use crate::thread_status::ThreadStatus;
+use crate::tool_row_texts::error_label;
 
 const RUNS_FIELD: &str = "runs";
 const ITEMS_FIELD: &str = "items";
@@ -209,11 +210,12 @@ fn error_reason(item: Option<&Value>) -> Option<String> {
     let body = item.get(BODY_FIELD)?;
     let tag = text_field(body, TAG_FIELD).map(str::trim).unwrap_or("");
     let message = text_field(body, MESSAGE_FIELD).map(str::trim).unwrap_or("");
-    let reason = match (tag.is_empty(), message.is_empty()) {
-        (false, false) => format!("{tag}{}{message}", texts::SEPARATOR),
-        (false, true) => tag.to_string(),
-        (true, false) => message.to_string(),
-        (true, true) => return None,
+    let label = (!tag.is_empty()).then(|| error_label(tag));
+    let reason = match (label, message.is_empty()) {
+        (Some(label), false) => format!("{label}{}{message}", texts::SEPARATOR),
+        (Some(label), true) => label.to_string(),
+        (None, false) => message.to_string(),
+        (None, true) => return None,
     };
     Some(one_line_plain(&control_pictures(&reason)))
 }

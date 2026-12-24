@@ -28,7 +28,7 @@ fn b47_a15_failed_run_shows_reason_from_tag_and_message_of_error_item() {
     let mut model = RunFailureNoticeModel::new();
     let items = json!([
         error_item("r0", "old-error", "old message"),
-        error_item("r1", "agent-error", "model refused")
+        error_item("r1", "transport-closed", "model refused")
     ]);
     let data = projection(
         json!([{"run_id": "r1", "ordinal": 1, "status": "failed"}]),
@@ -40,7 +40,10 @@ fn b47_a15_failed_run_shows_reason_from_tag_and_message_of_error_item() {
     assert_eq!(notice.id, texts::NOTICE_ID);
     assert_eq!(notice.thread_id, "t1");
     assert_eq!(notice.run_id, "r1");
-    assert_eq!(notice.text, "The run failed: agent-error: model refused");
+    assert_eq!(
+        notice.text,
+        "The run failed: Connection closed: model refused"
+    );
 }
 
 #[test]
@@ -59,7 +62,7 @@ fn b47_no_error_item_shows_plain_text_then_reason_arrives() {
     let notice = model
         .notice("t1", 1, failed_presented(), Some(&with_item))
         .expect("notice");
-    assert_eq!(notice.text, "The run failed: prompt-error: bad prompt");
+    assert_eq!(notice.text, "The run failed: Agent error: bad prompt");
 }
 
 #[test]
@@ -186,7 +189,7 @@ fn b47_last_error_item_of_the_run_gives_the_reason() {
     let notice = model
         .notice("t1", 1, failed_presented(), Some(&data))
         .expect("notice");
-    assert_eq!(notice.text, "The run failed: last: final");
+    assert_eq!(notice.text, "The run failed: Agent error: final");
 }
 
 #[test]
@@ -212,7 +215,7 @@ fn b47_model_cache_uses_revision_and_error_item() {
     let third = model
         .notice("t1", 2, failed_presented(), Some(&changed))
         .expect("third");
-    assert_eq!(third.text, "The run failed: agent-error: another reason");
+    assert_eq!(third.text, "The run failed: Agent error: another reason");
     assert_eq!(model.builds(), 2);
     let same_revision_changed_item = projection(
         json!([{"run_id": "r1", "ordinal": 1, "status": "failed"}]),
@@ -226,7 +229,7 @@ fn b47_model_cache_uses_revision_and_error_item() {
             Some(&same_revision_changed_item),
         )
         .expect("fourth");
-    assert_eq!(fourth.text, "The run failed: agent-error: third reason");
+    assert_eq!(fourth.text, "The run failed: Agent error: third reason");
     assert_eq!(model.builds(), 3);
     let fifth = model
         .notice(

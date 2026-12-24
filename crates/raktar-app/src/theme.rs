@@ -1,4 +1,4 @@
-use gpui::{App, Global};
+use gpui::{App, Font, Global, font};
 
 use crate::code_tokenizer::TokenKind;
 use crate::preferences::AppearanceMode;
@@ -86,6 +86,13 @@ pub const TIMELINE_NARROW_MARGIN: f32 = 12.0;
 pub const TIMELINE_MESSAGE_BOX_FRACTION: f32 = 0.8;
 pub const TIMELINE_MESSAGE_FOLD_THRESHOLD: f32 = 352.0;
 pub const TIMELINE_MESSAGE_FOLD_HEIGHT: f32 = 176.0;
+pub const TIMELINE_APPROVAL_TEXT_MAX_HEIGHT: f32 = 160.0;
+#[cfg(target_os = "windows")]
+pub const CODE_FONT_FAMILY: &str = "Consolas";
+#[cfg(target_os = "macos")]
+pub const CODE_FONT_FAMILY: &str = "Menlo";
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+pub const CODE_FONT_FAMILY: &str = "monospace";
 pub const TIMELINE_END_BAND: f32 = 48.0;
 pub const TIMELINE_ROW_HEIGHT_HINT: f32 = 48.0;
 pub const TIMELINE_FOOTER_HEIGHT: f32 = 38.0;
@@ -107,12 +114,27 @@ pub const TEXT_FIELD_CARET_WIDTH: f32 = 1.0;
 pub const TEXT_FIELD_MARK_THICKNESS: f32 = 1.0;
 pub const TEXT_FIELD_MIN_CONTENT_WIDTH: f32 = 1.0;
 pub const TEXT_FIELD_SELECTION_OPACITY: f32 = 0.25;
+pub const DRAFT_COMPOSER_MIN_WINDOW_HEIGHT: f32 = 544.0;
+pub const DRAFT_COMPOSER_MIDDLE_OFFSET: f32 = 80.0;
+pub const DRAFT_COMPOSER_LOW_OFFSET: f32 = 192.0;
 pub const SIDEBAR_WIDTH: f32 = 256.0;
 pub const SIDEBAR_OVERLAY_RIGHT_GAP: f32 = 12.0;
 pub const SIDEBAR_DOCK_MIN_WIDTH: i32 = 768;
 pub const SIDEBAR_PART_PADDING_X: f32 = 12.0;
 pub const SIDEBAR_PART_PADDING_Y: f32 = 8.0;
 pub const SIDEBAR_PART_HEIGHT: f32 = 39.0;
+pub const WORK_PANEL_WIDTH: i32 = 540;
+pub const WORK_PANEL_CHAT_MIN_WIDTH: i32 = 360;
+pub const WORK_PANEL_OVERLAY_MAX_WINDOW_WIDTH: i32 = 980;
+pub const WORK_PANEL_NARROW_WINDOW_WIDTH: i32 = 760;
+pub const WORK_PANEL_OVERLAY_PERCENT: i32 = 42;
+pub const WORK_PANEL_OVERLAY_MIN_WIDTH: i32 = 320;
+pub const WORK_PANEL_OVERLAY_MAX_WIDTH: i32 = 448;
+pub const WORK_PANEL_NARROW_PERCENT: i32 = 88;
+pub const WORK_PANEL_NARROW_MAX_WIDTH: i32 = 384;
+pub const WORK_PANEL_HEADER_HEIGHT: f32 = 39.0;
+pub const WORK_PANEL_TAB_HEIGHT: f32 = 32.0;
+pub const WORK_PANEL_BODY_PADDING: f32 = 12.0;
 pub const SETTINGS_MODAL_MIN_WIDTH: f32 = 640.0;
 pub const SETTINGS_NARROW_WIDTH: f32 = 768.0;
 pub const SETTINGS_WIDE_MARGIN_WIDTH: f32 = 1024.0;
@@ -267,6 +289,10 @@ pub fn palette_for(cx: &App) -> Palette {
         Some(theme) => theme.palette,
         None => LIGHT_PALETTE,
     }
+}
+
+pub fn code_font() -> Font {
+    font(CODE_FONT_FAMILY)
 }
 
 pub const fn code_color(palette: Palette, kind: TokenKind) -> u32 {

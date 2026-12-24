@@ -88,7 +88,7 @@ Main window and startup:
 - B3. The main window can show before the local server reports ready. While waiting, it shows the boot screen or the connection state of area 14.
 - B4. The boot screen shows the app icon. During server database migrations it also shows the step count and elapsed time. How the boot screen shows the progress is a build choice.
 - B5. A fatal startup error before the main window shows an error dialog and quits the app.
-- B6. The main window opens at 1100 by 780 logical pixels when no saved placement applies. It cannot shrink below 400 by 360 logical pixels.
+- B6. When no saved placement applies, the main window opens at 1100 by 780 logical pixels. It is never larger than the free area of the main display, and it stands in the middle of this area. The free area leaves out the taskbar, the dock and the menu bar. The window cannot shrink below 400 by 360 logical pixels, also when the free area is smaller. This is baseline behaviour.
 - B7. The shell saves placement 500 milliseconds after a change and on close. It flushes on quit. Normal bounds save while the window holds the maximized state.
 - B8. The shell restores saved bounds only when the whole rectangle fits one connected display. It allows one pixel at an edge and restores the maximized state.
 - B9. The main window shows no title bar of the operating system. The top bar of the app takes its place.
@@ -246,7 +246,7 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 
 ## Errors and edge cases
 
-- E1. Saved placement is missing, invalid or off every display. The window opens at 1100 by 780 with no saved position.
+- E1. Saved placement is missing, invalid, off every display, or it fits no connected display under B8. The window opens with the size and the place of B6.
 - E2. The window closes during startup on macOS. The app keeps no main window. Activation later creates and shows one.
 - E3. A fatal startup error occurs before the main window. The app shows an error dialog and quits.
 - E4. The window has a blank title. The desktop shell falls back to the app display name.
@@ -267,7 +267,7 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 
 - A1. (B1, B2, B3, B4) Slow server: start order, hidden window, boot screen, migration progress, reveal.
 - A2. (B5, E3) Fatal startup error: error dialog and quit.
-- A3. (B6, E1) First size, minimum size, bad placement fallback.
+- A3. (B6, E1) Start the app with no saved placement on a large display. Check that the window is 1100 by 780 logical pixels large and stands in the middle of the free area. Start the app with no saved placement on a display of 1366 by 768 logical pixels with a taskbar. Check that the window is 1100 logical pixels wide, fills the height of the free area and ends above the taskbar. Check that the settings control of `09-sidebar-and-threads.md` B65 shows. Make the window as small as it goes. Check that it stays at 400 by 360. Save a placement of 1600 by 1000 on a large display. Start the app with the display of 1366 by 768 only. Check the size and the place of B6. Put an invalid value into the window placement record. Start the app again and check the size and the place of B6.
 - A4. (B7, B8, E1) Move, resize, maximize, close, restart, display removal: bounds, maximized state, fallback.
 - A5. (B9, B10, B11) Title bar and top bar per platform: no title bar of the operating system, place and symbols of the window buttons. Check that a drag on the top bar moves the window. Check that a drag from a control of the top bar does not move it.
 - A6. (B12, B13, E2) Last window close per platform: quit, kept app, reopened window, close shortcut scope.

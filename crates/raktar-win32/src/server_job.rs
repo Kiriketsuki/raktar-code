@@ -23,8 +23,9 @@ pub fn begin_server_job() -> Result<(), &'static str> {
         },
         ..Default::default()
     };
-    // SAFETY: The job calls receive null optional inputs and valid handles that this function owns.
-    // The new job handle stays open in the process handle table on purpose until the server dies.
+    // SAFETY: The job handle is owned and stays open on purpose until the server dies.
+    // The GetCurrentProcess pseudo handle is not owned and needs no close.
+    // The job calls receive null optional inputs and the valid handles named here.
     unsafe {
         let job: HANDLE = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {

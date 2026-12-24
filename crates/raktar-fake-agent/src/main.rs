@@ -185,8 +185,8 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
 
 mod session_calls;
 use session_calls::{
-    handle_close_session, handle_delete_session, handle_load_session, handle_open_items_prompt,
-    handle_resume_session, wait_for_handshake,
+    handle_close_session, handle_delete_session, handle_file_change_prompt, handle_load_session,
+    handle_open_items_prompt, handle_resume_session, wait_for_handshake,
 };
 
 async fn handle_set_config(
@@ -409,6 +409,7 @@ async fn handle_prompt(
         TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
+        TurnScript::FileChange => handle_file_change_prompt(responder, cx, options),
     }
 }
 

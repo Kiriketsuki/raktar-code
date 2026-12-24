@@ -186,19 +186,24 @@ fn b32_a27_format_copied_path_uses_environment_os() {
         "src\\main.rs"
     );
     assert_eq!(
-        format_copied_path("src\\main.rs", Some("linux")),
-        "src/main.rs"
+        format_copied_path("src/sub/file.rs", Some("windows")),
+        "src\\sub\\file.rs"
     );
     assert_eq!(
-        format_copied_path("src\\main.rs", Some("macos")),
-        "src/main.rs"
+        format_copied_path("src/sub/file.rs", Some("linux")),
+        "src/sub/file.rs"
     );
-    let tab = FileDiffTab::new(1, "src/sub/file.rs".into(), "/repo/src/sub/file.rs".into());
     assert_eq!(
-        tab.copy_path(Some("windows")),
-        Some("src\\sub\\file.rs".into())
+        format_copied_path("src/a\\b.rs", Some("linux")),
+        "src/a\\b.rs"
     );
-    assert_eq!(tab.copy_path(Some("linux")), Some("src/sub/file.rs".into()));
+    assert_eq!(
+        format_copied_path("src/a\\b.rs", Some("macos")),
+        "src/a\\b.rs"
+    );
+    let tab = FileDiffTab::new(1, "src/a\\b.rs".into(), "/repo/src/a\\b.rs".into());
+    assert_eq!(tab.copy_path(Some("windows")), Some("src\\a\\b.rs".into()));
+    assert_eq!(tab.copy_path(Some("linux")), Some("src/a\\b.rs".into()));
     assert_eq!(FileDiffTab::default().copy_path(Some("linux")), None);
 }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::{AppContext, Context};
 
-use super::TimelineView;
+use super::{TimelineEvent, TimelineView};
 use crate::message_text_view::MessageTextView;
 use crate::run_status_row::RUN_STATUS_TICK;
 use crate::timeline_rows::TimelineRow;
@@ -13,6 +13,10 @@ use crate::tool_row_view::ReasoningView;
 use crate::tool_rows::ToolRowKind;
 
 impl TimelineView {
+    pub(crate) fn open_diff_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        cx.emit(TimelineEvent::OpenDiffFile(path.to_string()));
+    }
+
     pub(crate) fn prepare_tool_rows(&mut self, cx: &mut Context<Self>) {
         self.sync_reasoning_views(cx);
         self.ensure_run_status_timer(cx);

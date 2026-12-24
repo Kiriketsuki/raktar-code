@@ -29,7 +29,13 @@ function Get-StartupToken {
 }
 
 function Invoke-ProjectCreate {
-    param([int]$Port, [string]$StartupToken, [string]$WorkspaceRoot, [string]$AgentExe)
+    param(
+        [int]$Port,
+        [string]$StartupToken,
+        [string]$WorkspaceRoot,
+        [string]$AgentExe,
+        [string[]]$AgentArguments = @('--turn-script', 'end-turn', '--models', 'model-1=Model 1,model-2=Model 2')
+    )
     $startEnvelope = @{
         version = 1
         kind = 'command'
@@ -47,7 +53,7 @@ function Invoke-ProjectCreate {
         throw 'seed session start returned no session token.'
     }
     if ($AgentExe) {
-        Invoke-AgentSettingsUpdate -Port $Port -Session $session -AgentExe $AgentExe
+        Invoke-AgentSettingsUpdate -Port $Port -Session $session -AgentExe $AgentExe -AgentArguments $AgentArguments
     }
     $commandEnvelope = @{
         version = 1
@@ -112,7 +118,12 @@ function Invoke-ThreadCreates {
 }
 
 function Invoke-AgentSettingsUpdate {
-    param([int]$Port, [string]$Session, [string]$AgentExe)
+    param(
+        [int]$Port,
+        [string]$Session,
+        [string]$AgentExe,
+        [string[]]$AgentArguments = @('--turn-script', 'end-turn', '--models', 'model-1=Model 1,model-2=Model 2')
+    )
     $agentEnvelope = @{
         version = 1
         kind = 'command'
@@ -121,7 +132,7 @@ function Invoke-AgentSettingsUpdate {
         payload = @{
             enabled = $true
             executable = $AgentExe
-            arguments = @('--turn-script', 'end-turn', '--models', 'model-1=Model 1,model-2=Model 2')
+            arguments = @($AgentArguments)
             environment_variables = @()
         }
     } | ConvertTo-Json -Depth 6 -Compress
@@ -134,7 +145,13 @@ function Invoke-AgentSettingsUpdate {
 }
 
 function Invoke-SeedProjectServer {
-    param([string]$StateHome, [string]$LocalAppData, [string]$WorkspaceRoot, [string]$AgentExe = '')
+    param(
+        [string]$StateHome,
+        [string]$LocalAppData,
+        [string]$WorkspaceRoot,
+        [string]$AgentExe = '',
+        [string[]]$AgentArguments = @('--turn-script', 'end-turn', '--models', 'model-1=Model 1,model-2=Model 2')
+    )
     New-Item -ItemType Directory -Force -Path $StateHome, $LocalAppData, $WorkspaceRoot | Out-Null
     $port = Get-FreeLoopbackPort
     $secret = Get-RandomHex -ByteCount 32
@@ -183,7 +200,7 @@ function Invoke-SeedProjectServer {
         if (-not $ready) {
             throw 'seed server gave no readiness report.'
         }
-        Invoke-ProjectCreate -Port $port -StartupToken $token -WorkspaceRoot $WorkspaceRoot -AgentExe $AgentExe
+        Invoke-ProjectCreate -Port $port -StartupToken $token -WorkspaceRoot $WorkspaceRoot -AgentExe $AgentExe -AgentArguments $AgentArguments
         $process.StandardInput.WriteLine('{"request":"stop"}')
         $process.StandardInput.Flush()
         $process.StandardInput.Close()

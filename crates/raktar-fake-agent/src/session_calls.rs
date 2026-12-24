@@ -5,8 +5,8 @@ use agent_client_protocol::v1::schema::{
     CloseSessionRequest, CloseSessionResponse, Content, ContentBlock, DeleteSessionRequest,
     DeleteSessionResponse, LoadSessionRequest, LoadSessionResponse, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PlanUpdate, PlanUpdateContent, PromptResponse, ResumeSessionRequest,
-    ResumeSessionResponse, SessionUpdate, TextContent, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    ResumeSessionResponse, SessionUpdate, StopReason, TextContent, ToolCall, ToolCallContent,
+    ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
@@ -28,6 +28,9 @@ const OPEN_ITEMS_PENDING_TOOL_INPUT: &str = "read open";
 const OPEN_ITEMS_PENDING_PLAN_ID: &str = "pending-plan";
 const OPEN_ITEMS_PENDING_PLAN_STEP_ONE: &str = "Pending plan step one";
 const OPEN_ITEMS_PENDING_PLAN_STEP_TWO: &str = "Pending plan step two";
+const FILE_CHANGE_TOOL_ID: &str = "file-change-1";
+const FILE_CHANGE_DEFAULT_TITLE: &str = "Update file";
+const FILE_CHANGE_MESSAGE: &str = "Updated the report file.";
 
 pub(crate) async fn handle_load_session(
     request: LoadSessionRequest,
@@ -220,4 +223,35 @@ pub(crate) fn handle_open_items_prompt(
         std::future::pending::<()>().await;
         Ok(())
     })
+}
+
+pub(crate) fn handle_file_change_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    let title = options
+        .tool_call_title
+        .clone()
+        .unwrap_or_else(|| FILE_CHANGE_DEFAULT_TITLE.to_owned());
+    let locations: Vec<ToolCallLocation> = options
+        .tool_call_locations
+        .iter()
+        .map(|path| ToolCallLocation::new(path.as_str()))
+        .collect();
+    let updates = [
+        SessionUpdate::ToolCall(
+            ToolCall::new(FILE_CHANGE_TOOL_ID, title)
+                .kind(ToolKind::Edit)
+                .status(ToolCallStatus::InProgress)
+                .locations(locations),
+        ),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new(FILE_CHANGE_TOOL_ID),
+            ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+        )),
+        message_chunk(FILE_CHANGE_MESSAGE),
+    ];
+    send_updates(&cx, &updates)?;
+    responder.respond(PromptResponse::new(StopReason::EndTurn))
 }

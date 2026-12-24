@@ -94,6 +94,7 @@ pub enum TurnScript {
     AskThenEnd,
     StreamText,
     OpenItems,
+    FileChange,
 }
 
 impl TurnScript {
@@ -117,6 +118,7 @@ impl TurnScript {
             "ask-then-end" => Ok(Self::AskThenEnd),
             "stream-text" => Ok(Self::StreamText),
             "open-items" => Ok(Self::OpenItems),
+            "file-change" => Ok(Self::FileChange),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -565,4 +567,32 @@ fn parse_millis_for_flag(flag: &str, value: Option<String>) -> Result<Duration, 
         .parse::<u64>()
         .map_err(|_| format!("invalid millisecond value: {value}"))?;
     Ok(Duration::from_millis(millis))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScriptOptions, TurnScript};
+
+    #[test]
+    fn from_args_parses_file_change_turn_script() {
+        let args = [
+            "--turn-script",
+            "file-change",
+            "--tool-call-title",
+            "Update src/report.rs",
+            "--tool-call-locations",
+            "src/report.rs",
+        ]
+        .into_iter()
+        .map(str::to_owned);
+
+        let options = ScriptOptions::from_args(args).expect("parse file-change options");
+
+        assert_eq!(options.turn_script, TurnScript::FileChange);
+        assert_eq!(
+            options.tool_call_title.as_deref(),
+            Some("Update src/report.rs")
+        );
+        assert_eq!(options.tool_call_locations, vec!["src/report.rs"]);
+    }
 }

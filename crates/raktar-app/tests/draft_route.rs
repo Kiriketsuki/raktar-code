@@ -105,6 +105,7 @@ fn project(id: &str, title: &str) -> ProjectRow {
     ProjectRow {
         project_id: id.to_string(),
         title: title.to_string(),
+        workspace_root: String::new(),
         updated_at: "2027-01-01T00:00:00Z".parse().ok(),
     }
 }

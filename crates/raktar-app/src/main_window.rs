@@ -281,7 +281,8 @@ impl MainWindow {
         let focus_lost = cx.on_focus_lost(window, |view, window, cx| {
             view.restore_focus_after_loss(window, cx);
         });
-        self.install_drafts(window, cx, focus_lost);
+        self._subscriptions.push(focus_lost);
+        self.install_drafts(window, cx);
         self.install_add_step_events(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);

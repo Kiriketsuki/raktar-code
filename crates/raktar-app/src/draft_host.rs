@@ -36,7 +36,6 @@ impl DraftHost {
         window: &mut Window,
         cx: &mut Context<MainWindow>,
         open_parts: Entity<OpenPartsState>,
-        focus_lost: Subscription,
     ) {
         let composer =
             cx.new(move |composer_cx| ComposerView::new(window, composer_cx, open_parts, ""));
@@ -44,20 +43,14 @@ impl DraftHost {
         let composer_subscription = cx.subscribe(&composer, |this, _composer, event, cx| {
             this.on_composer_event(event, cx);
         });
-        self.subscriptions.push(focus_lost);
         self.subscriptions.push(composer_subscription);
     }
 }
 
 impl MainWindow {
-    pub(crate) fn install_drafts(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        focus_lost: Subscription,
-    ) {
+    pub(crate) fn install_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open_parts = self.open_parts.clone();
-        self.drafts.install(window, cx, open_parts, focus_lost);
+        self.drafts.install(window, cx, open_parts);
     }
 
     pub(crate) fn apply_snapshot_with_draft_cleanup(

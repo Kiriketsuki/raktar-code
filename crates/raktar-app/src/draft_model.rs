@@ -112,6 +112,7 @@ mod tests {
                     .map(|(id, title)| crate::catalog_data::ProjectRow {
                         project_id: id.to_string(),
                         title: title.to_string(),
+                        workspace_root: String::new(),
                         updated_at: None,
                     })
                     .collect(),

@@ -90,6 +90,7 @@ fn project(id: &str, title: &str, updated_at: &str) -> ProjectRow {
     ProjectRow {
         project_id: id.to_string(),
         title: title.to_string(),
+        workspace_root: String::new(),
         updated_at: updated_at.parse().ok(),
     }
 }
@@ -99,6 +100,7 @@ fn thread_row(id: &str, project_id: &str, title: &str) -> ThreadRow {
         thread_id: id.to_string(),
         project_id: project_id.to_string(),
         title: title.to_string(),
+        retired: false,
         created_at: "2027-01-01T00:00:00Z".parse().ok(),
         last_person_message_at: None,
     }

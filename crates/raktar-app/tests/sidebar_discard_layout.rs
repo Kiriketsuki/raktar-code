@@ -247,17 +247,15 @@ fn approval_thread_data() -> ThreadData {
 }
 
 fn hover_and_check_draft_row_layout(visual: &mut VisualTestContext, draft_id: &str) {
-    let draft_bounds = visual
-        .debug_bounds(&draft_row_id(draft_id))
-        .expect("draft row bounds");
+    let draft_bounds =
+        support::bounds_of(visual, &draft_row_id(draft_id)).expect("draft row bounds");
     visual.simulate_mouse_move(draft_bounds.center(), None, Modifiers::none());
     draw_settled(visual);
     let first_line = visual
         .debug_bounds(DRAFT_ROW_FIRST_LINE_ID)
         .expect("draft first line bounds");
-    let draft_discard = visual
-        .debug_bounds(&draft_discard_id(draft_id))
-        .expect("draft discard bounds");
+    let draft_discard =
+        support::bounds_of(visual, &draft_discard_id(draft_id)).expect("draft discard bounds");
     assert!(
         first_line.size.width > px(0.0),
         "draft first line shrank to zero: {first_line:?}, discard={draft_discard:?}"
@@ -271,20 +269,16 @@ fn hover_and_check_draft_row_layout(visual: &mut VisualTestContext, draft_id: &s
 }
 
 fn hover_and_discard_thread_row_layout(visual: &mut VisualTestContext, thread_id: &str) {
-    let thread_bounds = visual
-        .debug_bounds(&thread_row_id(thread_id))
-        .expect("thread row bounds");
+    let thread_bounds =
+        support::bounds_of(visual, &thread_row_id(thread_id)).expect("thread row bounds");
     visual.simulate_mouse_move(thread_bounds.center(), None, Modifiers::none());
     draw_settled(visual);
-    let title = visual
-        .debug_bounds(&thread_row_title_id(thread_id))
-        .expect("thread title bounds");
-    let mark = visual
-        .debug_bounds(&thread_draft_mark_id(thread_id))
+    let title =
+        support::bounds_of(visual, &thread_row_title_id(thread_id)).expect("thread title bounds");
+    let mark = support::bounds_of(visual, &thread_draft_mark_id(thread_id))
         .expect("thread draft mark bounds");
-    let thread_discard = visual
-        .debug_bounds(&thread_discard_id(thread_id))
-        .expect("thread discard bounds");
+    let thread_discard =
+        support::bounds_of(visual, &thread_discard_id(thread_id)).expect("thread discard bounds");
     assert!(
         title.size.width > px(0.0),
         "thread title shrank to zero: {title:?}, mark={mark:?}, discard={thread_discard:?}"
@@ -460,14 +454,12 @@ fn b71_overflowing_sidebar_keeps_footer_undo_visible_and_inside_window(cx: &mut 
     });
     draw_settled(&mut visual);
 
-    let draft_bounds = visual
-        .debug_bounds(&draft_row_id("d1"))
-        .expect("draft row bounds");
+    let draft_bounds =
+        support::bounds_of(&mut visual, &draft_row_id("d1")).expect("draft row bounds");
     visual.simulate_mouse_move(draft_bounds.center(), None, Modifiers::none());
     draw_settled(&mut visual);
-    let discard = visual
-        .debug_bounds(&draft_discard_id("d1"))
-        .expect("draft discard bounds");
+    let discard =
+        support::bounds_of(&mut visual, &draft_discard_id("d1")).expect("draft discard bounds");
     visual.simulate_click(discard.center(), Modifiers::none());
     visual.run_until_parked();
     draw_settled(&mut visual);

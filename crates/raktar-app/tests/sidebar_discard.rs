@@ -280,14 +280,14 @@ fn undo_count(visual: &mut VisualTestContext, window: AnyWindowHandle) -> usize 
 }
 
 fn click_id(visual: &mut VisualTestContext, selector: &str) {
-    let bounds = visual.debug_bounds(selector).expect(selector);
+    let bounds = support::bounds_of(visual, selector).expect(selector);
     visual.simulate_click(bounds.center(), Modifiers::none());
     visual.run_until_parked();
     draw_settled(visual);
 }
 
 fn hover_id(visual: &mut VisualTestContext, selector: &str) {
-    let bounds = visual.debug_bounds(selector).expect(selector);
+    let bounds = support::bounds_of(visual, selector).expect(selector);
     visual.simulate_mouse_move(bounds.center(), None, Modifiers::none());
     draw_settled(visual);
 }
@@ -379,8 +379,8 @@ fn check_two_discards_and_expiry(v: &mut VisualTestContext, w: AnyWindowHandle) 
     tick_clock(v, BASE_UNIX_SEC + (EXTEND_SECS * 2) as i64, EXTEND_SECS);
     assert_undo_state(v, w, true, 2);
     click_id(v, SIDEBAR_DISCARD_UNDO_ID);
-    assert!(v.debug_bounds(&draft_row_id(DRAFT_ONE)).is_some());
-    assert!(v.debug_bounds(&draft_row_id(DRAFT_TWO)).is_some());
+    assert!(support::bounds_of(v, &draft_row_id(DRAFT_ONE)).is_some());
+    assert!(support::bounds_of(v, &draft_row_id(DRAFT_TWO)).is_some());
     let tree = support::a11y_tree(v);
     assert!(tree.contains(FIRST_TEXT) && tree.contains(SECOND_TEXT));
     assert_undo_state(v, w, false, 0);
@@ -389,7 +389,7 @@ fn check_two_discards_and_expiry(v: &mut VisualTestContext, w: AnyWindowHandle) 
     let end_sec = BASE_UNIX_SEC + (EXTEND_SECS * 2) as i64 + UNDO_SECS as i64;
     tick_clock(v, end_sec, UNDO_SECS);
     assert_undo_state(v, w, false, 0);
-    assert!(v.debug_bounds(&draft_row_id(DRAFT_ONE)).is_none());
+    assert!(support::bounds_of(v, &draft_row_id(DRAFT_ONE)).is_none());
 }
 
 // 09 B70, B71, A36: mouse discard, undo with choices, extended 5s timer and expiry.
@@ -412,13 +412,13 @@ fn a36_mouse_discard_non_open_draft_undo_two_discards_and_five_second_expiry(
     assert!(!timer_active(&mut v, w));
     hover_id(&mut v, &draft_row_id(DRAFT_ONE));
     let discard_id = draft_discard_id(DRAFT_ONE);
-    assert!(v.debug_bounds(&discard_id).is_some());
+    assert!(support::bounds_of(&mut v, &discard_id).is_some());
     assert!(has_aria_label(
         &support::a11y_tree(&mut v),
         DISCARD_DRAFT_LABEL
     ));
     click_id(&mut v, &discard_id);
-    assert!(v.debug_bounds(&draft_row_id(DRAFT_ONE)).is_none());
+    assert!(support::bounds_of(&mut v, &draft_row_id(DRAFT_ONE)).is_none());
     assert!(!has_dialog_role(&support::a11y_tree(&mut v)));
     assert!(with_main_view(&mut v, w, |view, _, cx| view
         .notice_texts(cx)
@@ -427,7 +427,7 @@ fn a36_mouse_discard_non_open_draft_undo_two_discards_and_five_second_expiry(
     assert_undo_state(&mut v, w, true, 1);
 
     click_id(&mut v, SIDEBAR_DISCARD_UNDO_ID);
-    assert!(v.debug_bounds(&draft_row_id(DRAFT_ONE)).is_some());
+    assert!(support::bounds_of(&mut v, &draft_row_id(DRAFT_ONE)).is_some());
     assert_undo_state(&mut v, w, false, 0);
     click_id(&mut v, &draft_row_id(DRAFT_ONE));
     assert_eq!(composer_text(&mut v, w).as_deref(), Some(FIRST_TEXT));
@@ -472,9 +472,9 @@ fn a36_thread_draft_mark_discard_and_undo_conflict_notice(cx: &mut TestAppContex
     apply_catalog(&mut v, w, two_threads_catalog());
     open_thread_view(&mut v, w, THREAD_ID);
     type_in_composer(&mut v, w, UNSENT_TEXT);
-    assert!(v.debug_bounds(&thread_draft_mark_id(THREAD_ID)).is_none());
+    assert!(support::bounds_of(&mut v, &thread_draft_mark_id(THREAD_ID)).is_none());
     open_thread_view(&mut v, w, OTHER_THREAD_ID);
-    assert!(v.debug_bounds(&thread_draft_mark_id(THREAD_ID)).is_some());
+    assert!(support::bounds_of(&mut v, &thread_draft_mark_id(THREAD_ID)).is_some());
     assert!(has_aria_pair(
         &support::a11y_tree(&mut v),
         "Alpha",
@@ -482,13 +482,13 @@ fn a36_thread_draft_mark_discard_and_undo_conflict_notice(cx: &mut TestAppContex
     ));
     hover_id(&mut v, &thread_row_id(THREAD_ID));
     let discard_id = thread_discard_id(THREAD_ID);
-    assert!(v.debug_bounds(&discard_id).is_some());
+    assert!(support::bounds_of(&mut v, &discard_id).is_some());
     assert!(has_aria_label(
         &support::a11y_tree(&mut v),
         DISCARD_THREAD_TEXT_LABEL
     ));
     click_id(&mut v, &discard_id);
-    assert!(v.debug_bounds(&thread_draft_mark_id(THREAD_ID)).is_none());
+    assert!(support::bounds_of(&mut v, &thread_draft_mark_id(THREAD_ID)).is_none());
     assert_eq!(route(&mut v, w), thread_route(OTHER_THREAD_ID));
     assert_undo_state(&mut v, w, true, 1);
 
@@ -524,12 +524,12 @@ fn a36_keyboard_discard_and_undo_do_not_open_row_with_enter_or_space(cx: &mut Te
         view.draft_row_focus_handle(DRAFT_ONE).unwrap()
     });
     focus_handle(&mut v, w, &d_row);
-    assert!(v.debug_bounds(&draft_discard_id(DRAFT_ONE)).is_some());
+    assert!(support::bounds_of(&mut v, &draft_discard_id(DRAFT_ONE)).is_some());
     let d_btn = with_main_view(&mut v, w, |view, _, _| {
         view.draft_discard_focus_handle(DRAFT_ONE).unwrap()
     });
     press_on_handle(&mut v, w, &d_btn, "enter");
-    assert!(v.debug_bounds(&draft_row_id(DRAFT_ONE)).is_none());
+    assert!(support::bounds_of(&mut v, &draft_row_id(DRAFT_ONE)).is_none());
     assert_eq!(route(&mut v, w), thread_route(OTHER_THREAD_ID));
     assert_undo_state(&mut v, w, true, 1);
 
@@ -537,7 +537,7 @@ fn a36_keyboard_discard_and_undo_do_not_open_row_with_enter_or_space(cx: &mut Te
         view.discard_undo_focus_handle().clone()
     });
     press_on_handle(&mut v, w, &undo, "space");
-    assert!(v.debug_bounds(&draft_row_id(DRAFT_ONE)).is_some());
+    assert!(support::bounds_of(&mut v, &draft_row_id(DRAFT_ONE)).is_some());
     assert_eq!(route(&mut v, w), thread_route(OTHER_THREAD_ID));
     assert_undo_state(&mut v, w, false, 0);
 
@@ -545,24 +545,22 @@ fn a36_keyboard_discard_and_undo_do_not_open_row_with_enter_or_space(cx: &mut Te
         view.thread_row_focus_handle(THREAD_ID).unwrap()
     });
     focus_handle(&mut v, w, &t_row);
-    assert!(v.debug_bounds(&thread_discard_id(THREAD_ID)).is_some());
+    assert!(support::bounds_of(&mut v, &thread_discard_id(THREAD_ID)).is_some());
     let t_btn = with_main_view(&mut v, w, |view, _, _| {
         view.thread_discard_focus_handle(THREAD_ID).unwrap()
     });
     press_on_handle(&mut v, w, &t_btn, "space");
-    assert!(v.debug_bounds(&thread_draft_mark_id(THREAD_ID)).is_none());
+    assert!(support::bounds_of(&mut v, &thread_draft_mark_id(THREAD_ID)).is_none());
     assert_eq!(route(&mut v, w), thread_route(OTHER_THREAD_ID));
     assert_undo_state(&mut v, w, true, 1);
 }
 
 fn check_tie_order(visual: &mut VisualTestContext) {
-    let low_y = visual
-        .debug_bounds(&thread_row_id(THREAD_LOW))
+    let low_y = support::bounds_of(visual, &thread_row_id(THREAD_LOW))
         .expect("low bounds")
         .origin
         .y;
-    let high_y = visual
-        .debug_bounds(&thread_row_id(THREAD_HIGH))
+    let high_y = support::bounds_of(visual, &thread_row_id(THREAD_HIGH))
         .expect("high bounds")
         .origin
         .y;
@@ -588,7 +586,7 @@ fn discard_open_and_undo_with_new_text(
     assert_eq!(composer_text(v, w).as_deref(), Some(""));
     type_in_composer(v, w, NEW_TEXT);
     click_id(v, SIDEBAR_DISCARD_UNDO_ID);
-    assert!(v.debug_bounds(&draft_row_id(first_id)).is_some());
+    assert!(support::bounds_of(v, &draft_row_id(first_id)).is_some());
     assert!(support::a11y_tree(v).contains(OPEN_TEXT));
     assert_eq!(
         route(v, w),
@@ -685,11 +683,8 @@ fn check_env_identity_change_clears_undo(v: &mut VisualTestContext, w: AnyWindow
         );
     });
     draw_settled(v);
-    assert!(v.debug_bounds(&draft_row_id(DRAFT_ONE)).is_none());
-    assert!(
-        v.debug_bounds(&thread_draft_mark_id(OTHER_THREAD_ID))
-            .is_none()
-    );
+    assert!(support::bounds_of(v, &draft_row_id(DRAFT_ONE)).is_none());
+    assert!(support::bounds_of(v, &thread_draft_mark_id(OTHER_THREAD_ID)).is_none());
 }
 
 fn check_restart_within_five_seconds(cx: &mut TestAppContext) {
@@ -718,7 +713,7 @@ fn check_restart_within_five_seconds(cx: &mut TestAppContext) {
         reopened,
         catalog_with(vec![thread_row(OTHER_THREAD_ID, "Beta", BASE_UNIX_SEC)]),
     );
-    assert!(v2.debug_bounds(&draft_row_id(DRAFT_RESTART)).is_none());
+    assert!(support::bounds_of(&mut v2, &draft_row_id(DRAFT_RESTART)).is_none());
     assert_undo_state(&mut v2, reopened, false, 0);
     drop(v2);
     cx.update(|app| app.shutdown());

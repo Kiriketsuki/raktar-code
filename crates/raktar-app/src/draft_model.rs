@@ -18,6 +18,7 @@ pub enum DraftHeading {
 pub struct DraftViewContent {
     pub draft_id: String,
     pub heading: DraftHeading,
+    pub promoting: bool,
 }
 
 pub fn draft_content(
@@ -33,6 +34,7 @@ pub fn draft_content(
     Some(DraftViewContent {
         draft_id: draft.draft_id.clone(),
         heading,
+        promoting: draft.is_promoting() && draft.promotion_started_this_run,
     })
 }
 

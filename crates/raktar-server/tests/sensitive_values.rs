@@ -21,7 +21,7 @@ pub(crate) const REPORT_ENV: &str = "RAKTAR_TEST_AGENT_REPORT";
 pub(crate) const TARGET_NAME_ENV: &str = "RAKTAR_TEST_TARGET_NAME";
 const BASE_SECONDS: i64 = 1_798_761_600;
 pub(crate) const SUBSCRIPTION_ID: &str = "env-sub";
-const FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const FRAME_TIMEOUT: std::time::Duration = common::WAIT_TIMEOUT;
 pub(crate) const WARNING_EVENT: &str = "sensitive_value_migration_unreadable";
 
 /// Helper executable path: this same test binary runs only this ignored test.

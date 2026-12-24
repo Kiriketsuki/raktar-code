@@ -1,11 +1,11 @@
 mod common;
+mod orphan_support;
 mod provider_worker_support;
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,11 +16,12 @@ use common::process::{
     processes_with_marker, wait_child_exit, wait_no_processes_with_marker, wait_process_gone,
 };
 #[cfg(windows)]
-use common::spawn_server;
+use common::spawn_ready_reports_in_folder_with_env;
 use common::{
-    TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, owner_record,
-    spawn_ready, unique_secret,
+    TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, spawn_ready,
+    unique_secret,
 };
+use orphan_support::{kill_desktop_parent, spawn_desktop_parent};
 use provider_worker_support::{agent_settings, args, fake_agent_path};
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_NOTICE, Command as CoreCommand, CreateProject,
@@ -47,14 +48,14 @@ const MESSAGE_ID: &str = "message-1";
 const TIME: &str = "2027-01-01T00:00:00Z";
 const WORKSPACE_FOLDER: &str = "workspace";
 const REQUEST_LOG_NAME: &str = "requests-orphan.txt";
-const LAUNCH_FILE_NAME: &str = "launch-message.json";
 const STDERR_LOG_NAME: &str = "server-stderr.log";
 const STOP_WAIT: Duration = Duration::from_secs(12);
-const FORCED_STOP_WAIT: Duration = Duration::from_secs(8);
-const AGENT_WAIT: Duration = Duration::from_secs(10);
+const FORCED_STOP_WAIT: Duration = WAIT_TIMEOUT;
+const AGENT_WAIT: Duration = WAIT_TIMEOUT;
 const LOG_POLL: Duration = Duration::from_millis(20);
 const AGENT_MODELS: &[&str] = &["--models", "a=Alpha,b=Beta"];
-const DESKTOP_PARENT_EXAMPLE: &str = "desktop_parent";
+// Far past FORCED_STOP_WAIT, so only a forced end lets the test pass.
+const AGENT_CLOSE_DELAY_MS: &str = "300000";
 #[cfg(windows)]
 const SUSPENDED_SPAWN_MARKER_EXTENSION: &str = "suspended";
 #[cfg(windows)]
@@ -62,71 +63,6 @@ const SUSPENDED_SPAWN_RELEASE_NAME: &str = "suspended-spawn-release";
 
 fn server_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_raktar-server"))
-}
-
-fn desktop_parent_binary() -> PathBuf {
-    let server = server_binary();
-    let profile = server.parent().expect("server profile folder");
-    let helper = profile.join("examples").join(format!(
-        "{DESKTOP_PARENT_EXAMPLE}{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    assert!(
-        helper.is_file(),
-        "missing desktop parent helper binary at {}",
-        helper.display()
-    );
-    helper
-}
-
-fn spawn_desktop_parent(home: &TempHome) -> (Child, u32, u16, String) {
-    let port = free_loopback_port("127.0.0.1");
-    let secret = unique_secret("orphan-secret");
-    let token = derive_token(&secret);
-    let launch_file = home.path.join(LAUNCH_FILE_NAME);
-    let line = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
-    fs::write(&launch_file, line).expect("write launch message");
-    let mut child = Command::new(desktop_parent_binary())
-        .arg(server_binary())
-        .arg(&launch_file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("spawn desktop parent");
-    let stdout = child.stdout.take().expect("parent stdout piped");
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let mut line = String::new();
-        let result = BufReader::new(stdout).read_line(&mut line);
-        let _ = sender.send(result.map(|_| line));
-    });
-    let ready = receiver.recv_timeout(WAIT_TIMEOUT);
-    match ready {
-        Ok(Ok(line)) if line.trim() == "ready" => {}
-        _ => {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("desktop parent did not report readiness");
-        }
-    }
-    let record = owner_record(&home.path);
-    let server_pid = record["process_id"]
-        .as_u64()
-        .expect("owner process id")
-        .try_into()
-        .expect("process id fits u32");
-    let port = record["port"]
-        .as_u64()
-        .expect("owner port")
-        .try_into()
-        .expect("port fits u16");
-    (child, server_pid, port, token)
-}
-
-fn kill_desktop_parent(mut parent: Child) {
-    parent.kill().expect("end the desktop parent by force");
-    parent.wait().expect("reap the desktop parent");
 }
 
 fn owner_record_path(home: &TempHome) -> PathBuf {
@@ -365,7 +301,7 @@ fn idle_close_agent_settings(request_log: &str) -> LocalAgentSettings {
     arguments.extend_from_slice(&[
         "--close-session",
         "--close-session-delay-ms",
-        "30000",
+        AGENT_CLOSE_DELAY_MS,
         "--request-log",
         request_log,
     ]);
@@ -649,43 +585,54 @@ fn a31_delayed_close_force_ends_server_and_agent_after_the_limit() {
 #[test]
 fn app_end_before_readiness_exits_with_readiness_write_failed() {
     let home = TempHome::new("orphan-early");
-    let port = free_loopback_port("127.0.0.1");
-    let secret = unique_secret("orphan-early-secret");
-    let token = derive_token(&secret);
-    let line = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
-    let log_path = home.path.join(STDERR_LOG_NAME);
-    let log_file = File::create(&log_path).expect("create server log");
-    let mut child = Command::new(server_binary())
-        .current_dir(&home.path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::from(log_file))
-        .spawn()
-        .expect("spawn server");
-    drop(child.stdout.take());
-    let mut stdin = child.stdin.take().expect("stdin piped");
-    stdin
-        .write_all(line.as_bytes())
-        .expect("write launch message");
-    stdin.flush().expect("flush launch message");
-    drop(stdin);
-    let Some(status) = wait_child_exit(&mut child, WAIT_TIMEOUT) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("server stayed alive after the app ended before readiness");
-    };
-    assert_eq!(status.code(), Some(i32::from(EXIT_STARTUP_FAILURE)));
-    let text = fs::read_to_string(&log_path).expect("read server log");
-    let logs: Vec<JsonValue> = text
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    assert!(
-        logs.iter()
-            .any(|log| log["error_tag"].as_str() == Some("readiness-write-failed")),
-        "server log did not hold readiness-write-failed: {text}"
-    );
-    assert!(!owner_record_path(&home).exists(), "owner record stayed");
+    for attempt in 1..=common::MAX_START_ATTEMPTS {
+        let port = free_loopback_port("127.0.0.1");
+        let secret = unique_secret("orphan-early-secret");
+        let token = derive_token(&secret);
+        let line = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
+        let log_path = home.path.join(format!("{STDERR_LOG_NAME}-{attempt}"));
+        let log_file = File::create(&log_path).expect("create server log");
+        let mut child = Command::new(server_binary())
+            .current_dir(&home.path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn server");
+        drop(child.stdout.take());
+        let mut stdin = child.stdin.take().expect("stdin piped");
+        stdin
+            .write_all(line.as_bytes())
+            .expect("write launch message");
+        stdin.flush().expect("flush launch message");
+        drop(stdin);
+        let Some(status) = wait_child_exit(&mut child, WAIT_TIMEOUT) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("server stayed alive after the app ended before readiness");
+        };
+        let text = fs::read_to_string(&log_path).expect("read server log");
+        let logs: Vec<JsonValue> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        if logs
+            .iter()
+            .any(|log| log["error_tag"].as_str() == Some("listener-bind-failed"))
+            && attempt < common::MAX_START_ATTEMPTS
+        {
+            continue;
+        }
+        assert_eq!(status.code(), Some(i32::from(EXIT_STARTUP_FAILURE)));
+        assert!(
+            logs.iter()
+                .any(|log| log["error_tag"].as_str() == Some("readiness-write-failed")),
+            "server log did not hold readiness-write-failed: {text}"
+        );
+        assert!(!owner_record_path(&home).exists(), "owner record stayed");
+        return;
+    }
+    unreachable!("bounded start attempts return or panic");
 }
 
 #[cfg(windows)]
@@ -709,12 +656,15 @@ fn b504_server_job_ends_suspended_agent_when_server_is_killed() {
     let port = free_loopback_port("127.0.0.1");
     let secret = unique_secret("sleeping-secret");
     let token = derive_token(&secret);
-    let line = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
-    let mut process = spawn_server(
-        Some(&line),
+    let (mut process, _, _line) = spawn_ready_reports_in_folder_with_env(
+        &home.path,
+        None,
+        "127.0.0.1",
+        port,
+        &secret,
+        &token,
         &[(raktar_host::SUSPENDED_SPAWN_WAIT_ENV, release_text.as_str())],
     );
-    let _ = process.wait_for_readiness_line(WAIT_TIMEOUT);
     let marker = release.with_extension(SUSPENDED_SPAWN_MARKER_EXTENSION);
     let agent_pid = wait_suspended_marker(&marker, AGENT_WAIT);
     assert!(

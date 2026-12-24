@@ -33,7 +33,7 @@ use serde_json::{Value as JsonValue, json};
 use tracing_subscriber::fmt::MakeWriter;
 
 const BASE_SECONDS: i64 = 1_798_761_600;
-const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+const FRAME_TIMEOUT: Duration = WAIT_TIMEOUT;
 const AGENT_WAIT: Duration = Duration::from_millis(10);
 const THREAD_ID: &str = "thread-error-463";
 const FIELDS_THREAD_ID: &str = "thread-fields-463";

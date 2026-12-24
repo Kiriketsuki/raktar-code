@@ -46,6 +46,11 @@ async fn by_hand_answer_streams_the_rich_markdown_text() {
             "notes.md:3",
         ],
     );
+    let unicode_line = "\u{4e2d}\u{6587}\u{6d4b}\u{8bd5} \u{1f600}";
+    assert!(
+        text.lines().any(|line| line == unicode_line),
+        "unicode line missing: {text:?}"
+    );
 }
 
 #[tokio::test]

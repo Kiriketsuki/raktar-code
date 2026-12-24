@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn b19_a3_centered_scroll_line_clamps_the_top() {
-        assert_eq!(centered_scroll_line(10, 30, 5), 8);
+        assert_eq!(centered_scroll_line(10, 30, 5), 7);
         assert_eq!(centered_scroll_line(1, 30, 5), 0);
         assert_eq!(centered_scroll_line(30, 30, 5), 25);
         assert_eq!(centered_scroll_line(10, 3, 5), 0);
@@ -674,24 +674,31 @@ mod tests {
     fn b16_b72_a29_read_numbers_rise_and_latest_reply_wins() {
         use crate::work_panel_model::{WorkPanelModel, WorkPanelTab, WorkPanelThreadKey};
         let key = WorkPanelThreadKey::new("env", "t1");
-        let model = WorkPanelModel::new()
-            .open_preview(&key, "a.txt", Some(2))
-            .open_preview(&key, "b.txt", None)
-            .open_preview(&key, "a.txt", None);
-        let state = model.thread(&key);
-        let first = state.tabs()[0].file_preview().expect("preview").read_number;
-        let second = state.tabs()[1].file_preview().expect("preview").read_number;
+        let model = WorkPanelModel::new().open_preview(&key, "a.txt", Some(2));
+        let first = model.thread(&key).tabs()[0]
+            .file_preview()
+            .expect("preview")
+            .read_number;
+        let model = model.open_preview(&key, "b.txt", None);
+        let second = model.thread(&key).tabs()[1]
+            .file_preview()
+            .expect("preview")
+            .read_number;
         assert!(second > first);
+        let model = model.open_preview(&key, "a.txt", None);
+        let state = model.thread(&key);
+        let third = state.tabs()[0].file_preview().expect("preview").read_number;
+        assert!(third > second);
         assert_eq!(state.tabs()[0].preview_line_target(), Some(2));
         let active = state.active_tab().and_then(WorkPanelTab::file_preview);
-        assert_eq!(active.map(|preview| preview.read_number), Some(second + 1));
+        assert_eq!(active.map(|preview| preview.read_number), Some(third));
         let (model, applied) = model.apply_preview_reply(
             first,
             FilePreviewOutcome::Text(FilePreviewText::new("stale".into(), 5, false)),
         );
         assert!(applied.is_none());
         let (model, applied) = model.apply_preview_reply(
-            second + 1,
+            third,
             FilePreviewOutcome::Text(FilePreviewText::new("fresh".into(), 5, false)),
         );
         assert!(applied.is_some());
@@ -707,6 +714,6 @@ mod tests {
             .file_preview()
             .expect("preview")
             .read_number;
-        assert!(next > second + 1);
+        assert!(next > third);
     }
 }

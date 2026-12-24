@@ -97,6 +97,7 @@ fn render_loading(theme: &Theme) -> AnyElement {
 
 fn render_error(theme: &Theme, error: &FilePreviewError) -> AnyElement {
     let reason = file_preview_texts::reason_text(&error.reason);
+    let reason_label = reason.clone();
     let mut details = div()
         .id(FILE_PREVIEW_ERROR_ID)
         .debug_selector(|| FILE_PREVIEW_ERROR_ID.to_string())
@@ -115,18 +116,24 @@ fn render_error(theme: &Theme, error: &FilePreviewError) -> AnyElement {
             div()
                 .id(FILE_PREVIEW_REASON_ID)
                 .debug_selector(|| FILE_PREVIEW_REASON_ID.to_string())
+                .role(Role::Label)
+                .aria_label(reason_label)
                 .child(reason),
         );
     if error.shows_attempted_path() {
-        details = details.child(file_preview_texts::attempted_path_text(
-            &error.attempted_path,
-        ));
+        let text = file_preview_texts::attempted_path_text(&error.attempted_path);
+        let label = text.clone();
+        details = details.child(div().role(Role::Label).aria_label(label).child(text));
     }
     if let Some(folder) = error.folder_path.as_deref() {
-        details = details.child(file_preview_texts::folder_path_text(folder));
+        let text = file_preview_texts::folder_path_text(folder);
+        let label = text.clone();
+        details = details.child(div().role(Role::Label).aria_label(label).child(text));
     }
     if let Some(resolved) = error.resolved_path.as_deref() {
-        details = details.child(file_preview_texts::resolved_path_text(resolved));
+        let text = file_preview_texts::resolved_path_text(resolved);
+        let label = text.clone();
+        details = details.child(div().role(Role::Label).aria_label(label).child(text));
     }
     details.into_any_element()
 }
@@ -360,7 +367,8 @@ fn render_line_row(theme: &Theme, line: &PreviewLine, wrap_on: bool) -> AnyEleme
             },
         ));
     }
-    let styled = StyledText::new(SharedString::from(text)).with_highlights(highlights);
+    let label = SharedString::from(text);
+    let styled = StyledText::new(label.clone()).with_highlights(highlights);
     let row_bg = if line.marked {
         palette.selection_background
     } else {
@@ -370,7 +378,10 @@ fn render_line_row(theme: &Theme, line: &PreviewLine, wrap_on: bool) -> AnyEleme
     if !wrap_on {
         text_element = text_element.whitespace_nowrap();
     }
-    let text_element = text_element.child(styled);
+    let text_element = text_element
+        .role(Role::Label)
+        .aria_label(label)
+        .child(styled);
     div()
         .flex()
         .flex_row()

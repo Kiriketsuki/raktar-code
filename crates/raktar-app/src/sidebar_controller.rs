@@ -102,15 +102,6 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key.as_str() == "tab" {
-            cx.stop_propagation();
-            if event.keystroke.modifiers.shift {
-                window.focus_prev(cx);
-            } else {
-                window.focus_next(cx);
-            }
-            return;
-        }
         if handle_escape_key(&self.open_parts, event, window, cx) {
             cx.stop_propagation();
         }

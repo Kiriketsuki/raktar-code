@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1";
 const CARD_PATH: &str = "/v1/environment/card";
+const OVERSIZE_REPEAT_COUNT: usize = 3;
 
 fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
     let port = free_loopback_port(HOST);
@@ -123,6 +124,27 @@ fn e8_body_over_limit_gets_413_payload_too_large_before_reading_it() {
         );
         assert_eq!(response.status, 413, "path {path}");
         assert_error_envelope(&response, "payload-too-large");
+    }
+    let _ = process.finish();
+}
+
+#[test]
+fn e8_full_body_over_limit_gets_413_payload_too_large() {
+    let home = TempHome::new("http-limit-full");
+    let (process, port, _token) = spawn_test_server(&home);
+    let body = vec![b'a'; MAX_HTTP_BODY_BYTES + 1];
+    for attempt in 0..OVERSIZE_REPEAT_COUNT {
+        for path in ["/v1/commands", "/v1/session/start"] {
+            let response = request(
+                port,
+                "POST",
+                path,
+                &[("Content-Type", "application/json")],
+                Some(&body),
+            );
+            assert_eq!(response.status, 413, "attempt {attempt}, path {path}");
+            assert_error_envelope(&response, "payload-too-large");
+        }
     }
     let _ = process.finish();
 }

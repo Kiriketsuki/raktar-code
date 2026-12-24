@@ -1,17 +1,25 @@
 //! HTTP response building and request boundary helpers.
 
-use axum::body::Body;
+use std::time::Duration;
+
+use axum::body::{Body, BodyDataStream};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
+use futures::StreamExt;
 use raktar_wire::{
     Envelope, EnvelopeKind, ErrorPayload, ErrorTag, MAX_HTTP_BODY_BYTES, PAYLOAD_FIELD_REASON,
     PAYLOAD_FIELD_REQUIRED_SCOPE, WireFailure, encode_http_reply,
 };
 use serde_json::{Map, Value};
+use tokio::time::{Instant, timeout};
 
 const CONTENT_TYPE_JSON: &str = "application/json";
 const RETRY_AFTER_VALUE: &str = "1";
+const CONNECTION_CLOSE: &str = "close";
 const BEARER_PREFIX: &str = "Bearer ";
+const OVERSIZE_BODY_DRAIN_BYTES: usize = 2 * MAX_HTTP_BODY_BYTES;
+const OVERSIZE_BODY_DRAIN_IDLE_TIMEOUT: Duration = Duration::from_millis(20);
+const OVERSIZE_BODY_DRAIN_TOTAL_TIMEOUT: Duration = Duration::from_millis(100);
 const FALLBACK_INTERNAL_ERROR: &[u8] = br#"{"version":1,"kind":"error","id":null,"name":"internal","payload":{"tag":"internal-error","message":"internal server error","retryable":true}}"#;
 pub const REASON_UNKNOWN_THREAD: &str = "unknown-thread";
 pub const REASON_INVALID_CURSOR: &str = "invalid-cursor";
@@ -138,11 +146,53 @@ pub fn internal_error_response(id: Option<String>, name: &str) -> Response {
 
 pub async fn read_limited_body(headers: &HeaderMap, body: Body) -> Result<Vec<u8>, WireFailure> {
     if content_length(headers).is_some_and(|length| length > MAX_HTTP_BODY_BYTES) {
+        drain_oversize_body(body).await;
         return Err(WireFailure::TooLarge);
     }
-    match axum::body::to_bytes(body, MAX_HTTP_BODY_BYTES).await {
-        Ok(bytes) => Ok(bytes.to_vec()),
-        Err(_) => Err(WireFailure::TooLarge),
+    read_body_stream(body.into_data_stream()).await
+}
+
+async fn read_body_stream(mut stream: BodyDataStream) -> Result<Vec<u8>, WireFailure> {
+    let mut bytes = Vec::new();
+    while let Some(item) = stream.next().await {
+        let chunk = match item {
+            Ok(chunk) => chunk,
+            Err(_) => return Err(WireFailure::TooLarge),
+        };
+        if bytes.len().saturating_add(chunk.len()) > MAX_HTTP_BODY_BYTES {
+            let overflow_len = chunk.len();
+            drop(bytes);
+            drop(chunk);
+            drain_oversize_stream(stream, overflow_len).await;
+            return Err(WireFailure::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn drain_oversize_body(body: Body) {
+    drain_oversize_stream(body.into_data_stream(), 0).await;
+}
+
+// Drain queued body bytes so closing after 413 sends FIN instead of TCP RST.
+async fn drain_oversize_stream(mut stream: BodyDataStream, initial_drained: usize) {
+    let mut drained = initial_drained;
+    let deadline = Instant::now() + OVERSIZE_BODY_DRAIN_TOTAL_TIMEOUT;
+    while drained < OVERSIZE_BODY_DRAIN_BYTES {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        let wait = OVERSIZE_BODY_DRAIN_IDLE_TIMEOUT.min(remaining);
+        match timeout(wait, stream.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                drained = drained.saturating_add(chunk.len());
+            }
+            Ok(None) | Ok(Some(Err(_))) | Err(_) => break,
+        }
     }
 }
 
@@ -180,6 +230,12 @@ fn json_response(status: StatusCode, body: Vec<u8>, retry_after: bool) -> Respon
         headers.insert(
             header::RETRY_AFTER,
             HeaderValue::from_static(RETRY_AFTER_VALUE),
+        );
+    }
+    if status == StatusCode::PAYLOAD_TOO_LARGE {
+        headers.insert(
+            header::CONNECTION,
+            HeaderValue::from_static(CONNECTION_CLOSE),
         );
     }
     response

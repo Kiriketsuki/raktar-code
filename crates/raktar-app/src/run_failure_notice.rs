@@ -42,16 +42,20 @@ pub struct RunFailureNotice {
     pub run_id: String,
     pub text: String,
     pub display: String,
+    pub reason: Option<String>,
 }
 
 impl fmt::Debug for RunFailureNotice {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print raw failure reasons in debug output.
         formatter
             .debug_struct("RunFailureNotice")
             .field("id", &self.id)
             .field("thread_id", &self.thread_id)
             .field("run_id", &self.run_id)
             .field("text_len", &self.text.len())
+            .field("has_reason", &self.reason.is_some())
+            .field("reason_len", &self.reason.as_ref().map(String::len))
             .finish()
     }
 }
@@ -126,6 +130,7 @@ impl RunFailureNoticeModel {
             run_id: failed_run_id.clone(),
             text,
             display,
+            reason,
         };
         #[cfg(test)]
         {

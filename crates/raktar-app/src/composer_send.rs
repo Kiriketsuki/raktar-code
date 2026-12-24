@@ -254,7 +254,8 @@ impl MainWindow {
                 SEND_ID_NOTICE_ID,
                 NoticeKind::Error,
                 format!("The message was not sent: {reason}"),
-            ),
+            )
+            .with_reason(reason),
             cx,
         );
     }
@@ -575,6 +576,8 @@ impl MainWindow {
             self.composer
                 .notice_copies
                 .insert(spec.id.clone(), (copy.key.clone(), copy.message_id.clone()));
+        } else if let Some(reason) = notice_cause_reason(&spec.cause) {
+            notice = notice.with_reason(reason);
         }
         self.push_notice(notice, cx);
     }
@@ -650,6 +653,16 @@ impl MainWindow {
             self.apply_send_actions(actions, cx);
         }
         self.complete_promoting_drafts_for_current_thread(cx);
+    }
+}
+
+pub(crate) fn notice_cause_reason(cause: &crate::send_machine::NoticeCause) -> Option<&str> {
+    use crate::send_machine::NoticeCause;
+    match cause {
+        NoticeCause::SaveFailed { reason }
+        | NoticeCause::SendRefused { reason }
+        | NoticeCause::ConnectionLost { reason } => Some(reason.as_str()),
+        NoticeCause::NotConfirmed => None,
     }
 }
 

@@ -592,7 +592,8 @@ impl MainWindow {
                 MODE_FAILED_NOTICE_ID,
                 NoticeKind::Error,
                 failure_notice(reason),
-            ),
+            )
+            .with_reason(reason),
             cx,
         );
     }
@@ -603,7 +604,8 @@ impl MainWindow {
                 MODE_FAILED_NOTICE_ID,
                 NoticeKind::Error,
                 uncertain_notice(reason),
-            ),
+            )
+            .with_reason(reason),
             cx,
         );
     }
@@ -698,14 +700,7 @@ impl MainWindow {
         let command_id = match new_command_id(random_id_source) {
             Ok(id) => id,
             Err(error) => {
-                self.push_notice(
-                    Notice::timed(
-                        AGENT_CHECK_FAILED_NOTICE_ID,
-                        NoticeKind::Error,
-                        format!("The agent check failed: {}", error.message()),
-                    ),
-                    cx,
-                );
+                self.push_notice(agent_check_failed_notice(error.message()), cx);
                 return;
             }
         };
@@ -716,14 +711,7 @@ impl MainWindow {
         if !request_check(cx, command_id.clone(), input) {
             self.composer.notice_check = None;
             let error = ClientError::runtime(SHELL_UNAVAILABLE_MESSAGE);
-            self.push_notice(
-                Notice::timed(
-                    AGENT_CHECK_FAILED_NOTICE_ID,
-                    NoticeKind::Error,
-                    format!("The agent check failed: {}", error.message()),
-                ),
-                cx,
-            );
+            self.push_notice(agent_check_failed_notice(error.message()), cx);
         } else if had_focus {
             record_pending_check_return(self.composer.notice_check_focus.clone(), window, cx);
         }
@@ -746,17 +734,19 @@ impl MainWindow {
         }
         self.composer.notice_check = None;
         if let Err(error) = result {
-            self.push_notice(
-                Notice::timed(
-                    AGENT_CHECK_FAILED_NOTICE_ID,
-                    NoticeKind::Error,
-                    format!("The agent check failed: {}", error.message()),
-                ),
-                cx,
-            );
+            self.push_notice(agent_check_failed_notice(error.message()), cx);
         }
         cx.notify();
     }
+}
+
+fn agent_check_failed_notice(reason: &str) -> Notice {
+    Notice::timed(
+        AGENT_CHECK_FAILED_NOTICE_ID,
+        NoticeKind::Error,
+        format!("The agent check failed: {reason}"),
+    )
+    .with_reason(reason)
 }
 
 fn finish_mode_command(

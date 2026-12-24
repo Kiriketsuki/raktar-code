@@ -442,7 +442,8 @@ impl MainWindow {
                 stop_texts::STOP_FAILED_NOTICE_ID,
                 NoticeKind::Error,
                 stop_texts::stop_failed_notice_text(reason),
-            ),
+            )
+            .with_reason(reason),
             cx,
         );
     }

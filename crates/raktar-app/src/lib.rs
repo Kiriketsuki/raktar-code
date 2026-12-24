@@ -116,6 +116,8 @@ mod message_text_view_tests;
 pub mod mode_view;
 pub mod model_choice;
 pub mod new_thread;
+pub mod notice_copy;
+pub mod notice_copy_rule;
 pub(crate) mod notice_layer;
 pub mod notice_view;
 pub mod notices;

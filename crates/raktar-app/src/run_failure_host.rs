@@ -1,11 +1,18 @@
 //! Main window wiring of the failed run notice and its place under the top bar.
 
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
 use gpui::prelude::*;
-use gpui::{ClipboardItem, Context, Div, FocusHandle, div};
+use gpui::{App, ClipboardItem, Context, Div, FocusHandle, div};
 
 use crate::control_look::{control_focus_handle, window_focus_origin};
 use crate::main_window::MainWindow;
+use crate::notice_copy::SelectableNoticeTextActions;
+use crate::notice_copy_rule::{NOTICE_COPIED_DURATION, NoticeCopyFeedback, NoticeTextSelection};
 use crate::run_failure_notice::{PresentedRunRef, RunFailureNotice, RunFailureNoticeModel};
+use crate::run_failure_notice_view::{RunFailureNoticeProps, render_run_failure_notice};
+use crate::run_failure_texts as texts;
 use crate::theme::Theme;
 use crate::top_notice_height::TopNoticeHeight;
 
@@ -36,6 +43,11 @@ pub struct RunFailureHost {
     pub(crate) column: TopNoticeHeight,
     pub(crate) close_focus: FocusHandle,
     pub(crate) copy_focus: FocusHandle,
+    pub(crate) text_focus: FocusHandle,
+    pub(crate) copy_feedback: NoticeCopyFeedback,
+    pub(crate) copy_timer_generation: u64,
+    pub(crate) text_selection: NoticeTextSelection,
+    pub(crate) clock_start: Instant,
 }
 
 impl RunFailureHost {
@@ -46,8 +58,18 @@ impl RunFailureHost {
             column: TopNoticeHeight::default(),
             close_focus: control_focus_handle(cx),
             copy_focus: control_focus_handle(cx),
+            // Plain focus handle so selectable text does not add a Tab stop.
+            text_focus: cx.focus_handle(),
+            copy_feedback: NoticeCopyFeedback::new(),
+            copy_timer_generation: 0,
+            text_selection: NoticeTextSelection::new(),
+            clock_start: cx.background_executor().now(),
         }
     }
+}
+
+fn run_failure_feedback_id(notice: &RunFailureNotice) -> String {
+    format!("{}:{}", notice.thread_id, notice.run_id)
 }
 
 impl MainWindow {
@@ -73,6 +95,16 @@ impl MainWindow {
             model.notice(thread_id, revision, presented, projection)
         });
         if self.run_failure.notice != next {
+            self.run_failure.text_selection.clear();
+            let same_key = match (self.run_failure.notice.as_ref(), next.as_ref()) {
+                (Some(prev), Some(curr)) => {
+                    run_failure_feedback_id(prev) == run_failure_feedback_id(curr)
+                }
+                _ => false,
+            };
+            if !same_key {
+                self.run_failure.copy_feedback = NoticeCopyFeedback::new();
+            }
             self.run_failure.notice = next;
             cx.notify();
         }
@@ -80,6 +112,12 @@ impl MainWindow {
 
     pub(crate) fn top_notice_height(&self) -> f32 {
         self.run_failure.column.height()
+    }
+
+    fn run_failure_now(&self, cx: &App) -> Duration {
+        cx.background_executor()
+            .now()
+            .saturating_duration_since(self.run_failure.clock_start)
     }
 
     fn thread_timeline_shown(&self) -> bool {
@@ -127,9 +165,41 @@ impl MainWindow {
     }
 
     pub(crate) fn copy_run_failure_notice(&mut self, cx: &mut Context<Self>) {
-        if let Some(notice) = self.run_failure.notice.as_ref() {
-            cx.write_to_clipboard(ClipboardItem::new_string(notice.text.clone()));
-        }
+        let Some(notice) = self.run_failure.notice.as_ref() else {
+            return;
+        };
+        let Some(reason) = notice.reason.clone() else {
+            return;
+        };
+        let feedback_id = run_failure_feedback_id(notice);
+        cx.write_to_clipboard(ClipboardItem::new_string(reason));
+        let now = self.run_failure_now(cx);
+        self.run_failure
+            .copy_feedback
+            .mark_copied(&feedback_id, now);
+        self.schedule_run_failure_copy_expiry(cx);
+        cx.notify();
+    }
+
+    fn schedule_run_failure_copy_expiry(&mut self, cx: &mut Context<Self>) {
+        self.run_failure.copy_timer_generation =
+            self.run_failure.copy_timer_generation.wrapping_add(1);
+        let generation = self.run_failure.copy_timer_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTICE_COPIED_DURATION).await;
+            let updated = this.update(cx, |view, cx| {
+                if view.run_failure.copy_timer_generation == generation {
+                    let now = view.run_failure_now(cx);
+                    if view.run_failure.copy_feedback.expire(now) {
+                        cx.notify();
+                    }
+                }
+            });
+            if updated.is_err() {
+                // The window is gone, so the timer stops.
+            }
+        })
+        .detach();
     }
 
     /// The column under the top bar. It is in the tree without a notice too, so
@@ -169,6 +239,46 @@ impl MainWindow {
         })
     }
 
+    fn run_failure_text_actions(
+        &self,
+        display: String,
+        cx: &Context<Self>,
+    ) -> SelectableNoticeTextActions {
+        let (wb, bt) = (cx.weak_entity(), display.clone());
+        let (we, et) = (cx.weak_entity(), display.clone());
+        let (wf, wc) = (cx.weak_entity(), cx.weak_entity());
+        SelectableNoticeTextActions {
+            on_begin: Rc::new(move |offset, _window, cx| {
+                let _ = wb.update(cx, |this, cx| {
+                    this.run_failure
+                        .text_selection
+                        .begin(texts::TEXT_ID, offset, &bt);
+                    cx.notify();
+                });
+            }),
+            on_extend: Rc::new(move |offset, _window, cx| {
+                let _ = we.update(cx, |this, cx| {
+                    let sel = &mut this.run_failure.text_selection;
+                    if sel.extend(texts::TEXT_ID, offset, &et) {
+                        cx.notify();
+                    }
+                });
+            }),
+            on_finish: Rc::new(move |_window, cx| {
+                let _ = wf.update(cx, |this, _cx| this.run_failure.text_selection.finish());
+            }),
+            on_copy: Rc::new(move |_window, cx| {
+                let _ = wc.update(cx, |this, cx| {
+                    let sel = &this.run_failure.text_selection;
+                    if let Some(selected) = sel.selected_text(texts::TEXT_ID, &display) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
+                        cx.stop_propagation();
+                    }
+                });
+            }),
+        }
+    }
+
     fn run_failure_element(
         &self,
         theme: &Theme,
@@ -182,15 +292,23 @@ impl MainWindow {
         let copy = cx.listener(|this: &mut MainWindow, _: &gpui::ClickEvent, _window, cx| {
             this.copy_run_failure_notice(cx);
         });
-        Some(crate::run_failure_notice_view::render_run_failure_notice(
+        let feedback_id = run_failure_feedback_id(notice);
+        let now = self.run_failure_now(cx);
+        let props = RunFailureNoticeProps {
             theme,
             notice,
-            &self.run_failure.close_focus,
-            &self.run_failure.copy_focus,
-            window_focus_origin(window, cx),
-            close,
-            copy,
-        ))
+            close_focus: &self.run_failure.close_focus,
+            copy_focus: &self.run_failure.copy_focus,
+            text_focus: &self.run_failure.text_focus,
+            origin: window_focus_origin(window, cx),
+            copied: self.run_failure.copy_feedback.is_copied(&feedback_id, now),
+            selection: self
+                .run_failure
+                .text_selection
+                .selected_range(texts::TEXT_ID, &notice.display),
+        };
+        let actions = self.run_failure_text_actions(notice.display.clone(), cx);
+        Some(render_run_failure_notice(props, actions, close, copy))
     }
 }
 

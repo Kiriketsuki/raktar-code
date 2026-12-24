@@ -455,15 +455,17 @@ impl MainWindow {
         match notice {
             DeclineNotice::SecondSendWhileDeclining => self.push_pending_send_notice(cx),
             other => {
+                let reason = decline_notice_reason(&other).map(str::to_string);
                 let text = decline_notice_text(other);
-                self.push_notice(
-                    Notice::timed(
-                        approval_decline_texts::DECLINE_STOPPED_NOTICE_ID,
-                        NoticeKind::Error,
-                        text,
-                    ),
-                    cx,
+                let mut item = Notice::timed(
+                    approval_decline_texts::DECLINE_STOPPED_NOTICE_ID,
+                    NoticeKind::Error,
+                    text,
                 );
+                if let Some(reason) = reason {
+                    item = item.with_reason(reason);
+                }
+                self.push_notice(item, cx);
             }
         }
     }
@@ -548,6 +550,15 @@ pub(crate) fn decline_outcome_from_answer_error(error: ApprovalAnswerError) -> D
         ApprovalAnswerError::RequestEnded => DeclineOutcome::RequestEnded,
         ApprovalAnswerError::RequestUnavailable => DeclineOutcome::RequestUnavailable,
         ApprovalAnswerError::Message(reason) => DeclineOutcome::Refused { reason },
+    }
+}
+
+fn decline_notice_reason(notice: &DeclineNotice) -> Option<&str> {
+    match notice {
+        DeclineNotice::AnswerFailed { reason } | DeclineNotice::ConnectionLost { reason } => {
+            Some(reason.as_str())
+        }
+        _ => None,
     }
 }
 

@@ -1,0 +1,167 @@
+//! Shared notice reason copy control and selectable notice text. Spec 08 B72 and A38.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{
+    App, ClickEvent, Div, FocusHandle, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Role, SharedString, Stateful, StyledText, Window, div, px, rgb,
+};
+
+use crate::control_look::{ControlLook, apply_control_look, apply_selectable_text_cursor};
+use crate::control_look_rule::FocusOrigin;
+use crate::notice_copy_rule::{COPIED_REASON_LABEL, clamp_char_boundary, notice_copy_label};
+use crate::theme::{self, Palette};
+
+pub struct NoticeCopyControlProps<'a> {
+    pub id: String,
+    pub debug_id: String,
+    pub aria_label: &'static str,
+    pub copied: bool,
+    pub focus: &'a FocusHandle,
+    pub palette: Palette,
+    pub origin: FocusOrigin,
+    pub bordered: bool,
+}
+
+/// Render the shared copy control used by floating and run failure notices.
+pub fn render_notice_copy_control(
+    props: NoticeCopyControlProps<'_>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let debug_id = props.debug_id;
+    let aria_label = if props.copied {
+        COPIED_REASON_LABEL
+    } else {
+        props.aria_label
+    };
+    let mut button = div()
+        .id(SharedString::from(props.id))
+        .debug_selector(move || debug_id.clone())
+        .role(Role::Button)
+        .aria_label(aria_label)
+        .flex_none()
+        .on_click(on_click)
+        .child(notice_copy_label(props.copied));
+    let look = if props.bordered {
+        button = button
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(theme::CONTROL_PADDING_X))
+            .py(px(theme::CONTROL_PADDING_Y))
+            .border_1()
+            .border_color(rgb(props.palette.border))
+            .rounded_sm()
+            .text_size(px(theme::TEXT_SIZE_BODY))
+            .text_color(rgb(props.palette.foreground));
+        ControlLook::button(props.palette, props.origin, true)
+    } else {
+        ControlLook::borderless_button(props.palette, props.origin, true)
+    };
+    apply_control_look(button, Some(props.focus), look)
+}
+
+pub struct SelectableNoticeTextProps<'a> {
+    pub id: String,
+    pub debug_id: String,
+    pub text: String,
+    pub selection: Option<Range<usize>>,
+    pub palette: Palette,
+    pub focus: &'a FocusHandle,
+    pub single_line: bool,
+}
+
+pub struct SelectableNoticeTextActions {
+    pub on_begin: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    pub on_extend: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    pub on_finish: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_copy: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+/// Render notice text that supports pointer drag selection and secondary-C copy.
+pub fn render_selectable_notice_text(
+    props: SelectableNoticeTextProps<'_>,
+    actions: SelectableNoticeTextActions,
+) -> Stateful<Div> {
+    let highlights = selection_highlights(&props.text, props.selection, props.palette);
+    let styled = StyledText::new(SharedString::from(props.text)).with_highlights(highlights);
+    let debug_id = props.debug_id;
+    let mut element = div()
+        .id(SharedString::from(props.id))
+        .debug_selector(move || debug_id.clone())
+        .flex_1()
+        .min_w(px(0.0))
+        .track_focus(props.focus);
+    element = attach_text_handlers(element, styled, props.focus.clone(), actions);
+    if props.single_line {
+        element = element.overflow_hidden().whitespace_nowrap();
+    }
+    apply_selectable_text_cursor(element)
+}
+
+fn attach_text_handlers(
+    element: Stateful<Div>,
+    styled: StyledText,
+    focus: FocusHandle,
+    actions: SelectableNoticeTextActions,
+) -> Stateful<Div> {
+    let down_layout = styled.layout().clone();
+    let move_layout = styled.layout().clone();
+    let on_finish_move = Rc::clone(&actions.on_finish);
+    element
+        .on_mouse_down(
+            MouseButton::Left,
+            move |event: &MouseDownEvent, window, cx| {
+                window.focus(&focus, cx);
+                let index = match down_layout.index_for_position(event.position) {
+                    Ok(i) | Err(i) => i,
+                };
+                (actions.on_begin)(index, window, cx);
+            },
+        )
+        .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+            if event.pressed_button == Some(MouseButton::Left) {
+                let index = match move_layout.index_for_position(event.position) {
+                    Ok(i) | Err(i) => i,
+                };
+                (actions.on_extend)(index, window, cx);
+            } else {
+                on_finish_move(window, cx);
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
+            (actions.on_finish)(window, cx)
+        })
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key.eq_ignore_ascii_case("c")
+                && event.keystroke.modifiers.secondary(cx)
+            {
+                (actions.on_copy)(window, cx);
+            }
+        })
+        .child(styled)
+}
+
+fn selection_highlights(
+    text: &str,
+    selection: Option<Range<usize>>,
+    palette: Palette,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(range) = selection else {
+        return Vec::new();
+    };
+    let start = clamp_char_boundary(text, range.start);
+    let end = clamp_char_boundary(text, range.end);
+    if start >= end {
+        return Vec::new();
+    }
+    vec![(
+        start..end,
+        HighlightStyle {
+            background_color: Some(rgb(palette.selection_background).into()),
+            ..Default::default()
+        },
+    )]
+}

@@ -150,7 +150,8 @@ impl MainWindow {
                     ADD_STEP_ERROR_NOTICE_ID,
                     NoticeKind::Error,
                     no_project_notice_text(&message),
-                );
+                )
+                .with_reason(message);
                 self.show_notice(notice, window, cx);
             }
         }

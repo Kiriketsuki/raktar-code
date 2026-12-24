@@ -78,6 +78,7 @@ fn thread(
         retired: false,
         created_at: Some(time(created_at)),
         last_person_message_at: last_person_message_at.map(time),
+        ..Default::default()
     }
 }
 

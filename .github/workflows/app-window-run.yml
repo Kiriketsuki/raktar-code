@@ -2,6 +2,16 @@ name: App window run
 
 on:
   workflow_dispatch:
+    inputs:
+      short_run:
+        description: 'Run the short manual check walk (on, off, only)'
+        required: false
+        default: 'on'
+        type: choice
+        options:
+          - 'on'
+          - 'off'
+          - 'only'
 
 permissions:
   contents: read
@@ -30,6 +40,8 @@ jobs:
         run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example timeline_picture --example work_panel_picture
       - name: Run the app in a window
         shell: pwsh
+        env:
+          APP_WINDOW_RUN_SHORT_RUN: ${{ inputs.short_run || 'on' }}
         run: |
           & "$env:GITHUB_WORKSPACE/.github/scripts/app-window-run.ps1"
       - name: Upload the run artifacts

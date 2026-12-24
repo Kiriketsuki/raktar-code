@@ -68,6 +68,12 @@ function Invoke-AppWindowRun {
         Add-Failure "The runner did not draw a GPUI window in $($Attempts.Count) attempts. This is a valid runner limit. See the app output above."
         return
     }
+    if ((Get-ShortRunMode) -eq 'only') {
+        Update-ServerProcesses -Run $successful.Run
+        [void](Invoke-CloseAndReport -Run $successful.Run -Label 'Attempt probe close')
+        Invoke-ShortRun -Successful $successful -ArtifactRoot $ArtifactDir
+        return
+    }
     $first = Invoke-FirstRun -Successful $successful -ArtifactRoot $ArtifactDir
     if (-not $first.Passed) {
         Add-SummaryLine '- Second start: skipped because the first run did not pass every check.'
@@ -96,6 +102,7 @@ function Invoke-AppWindowRun {
     Invoke-ChooserNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FolderDialogChooseRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FolderDialogCancelRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-ShortRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
 }
 

@@ -16,9 +16,10 @@ $FolderDialogServerLineWaitMilliseconds = 5000
 $FolderDialogServerReadyLines = 120
 $FolderDialogPollMilliseconds = 150
 $FolderDialogDialogCleanupSeconds = 3.0
-$FolderDialogEditAutomationId = '1152'
-$FolderDialogAcceptAutomationId = '1'
-$FolderDialogCancelAutomationId = '2'
+$FolderDialogEditCtrlId = 1152
+$FolderDialogComboCtrlId = 1148
+$FolderDialogAcceptCtrlId = 1
+$FolderDialogCancelCtrlId = 2
 $FolderDialogSocketBufferBytes = 65536
 $FolderDialogWelcomeGateId = 'welcome-start-primary'
 $FolderDialogWelcomeCheckingId = 'welcome-agent-checking'
@@ -50,49 +51,63 @@ function Find-WindowElementById {
     }
 }
 
-function Find-DialogElement {
+function Wait-DialogChildControl {
     param(
         [IntPtr]$DialogHandle,
-        [string]$AutomationId,
-        [System.Windows.Automation.ControlType]$ControlType
-    )
-    try {
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle($DialogHandle)
-        if ($null -eq $root) {
-            return $null
-        }
-        $idCond = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
-            $AutomationId
-        )
-        $typeCond = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-            $ControlType
-        )
-        $both = New-Object System.Windows.Automation.AndCondition($idCond, $typeCond)
-        return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $both)
-    } catch {
-        return $null
-    }
-}
-
-function Wait-DialogElement {
-    param(
-        [IntPtr]$DialogHandle,
-        [string]$AutomationId,
-        [System.Windows.Automation.ControlType]$ControlType,
+        [string]$ClassName,
+        [int]$ControlId,
         [double]$TimeoutSeconds
     )
-    Initialize-UiAutomationTypes
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while ([DateTime]::UtcNow -lt $deadline) {
-        $element = Find-DialogElement -DialogHandle $DialogHandle -AutomationId $AutomationId -ControlType $ControlType
-        if ($null -ne $element) {
-            return $element
+        $child = [AppWindowRunNative]::FindChildControl($DialogHandle, $ClassName, $ControlId)
+        if ($child -ne [IntPtr]::Zero) {
+            return $child
         }
         Start-Sleep -Milliseconds $FolderDialogPollMilliseconds
     }
-    return $null
+    return [IntPtr]::Zero
+}
+
+function Wait-DialogFolderEditControl {
+    param([IntPtr]$DialogHandle, [double]$TimeoutSeconds)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $edit = [AppWindowRunNative]::FindDialogFolderEdit($DialogHandle, $FolderDialogEditCtrlId, $FolderDialogComboCtrlId)
+        if ($edit -ne [IntPtr]::Zero) {
+            return $edit
+        }
+        Start-Sleep -Milliseconds $FolderDialogPollMilliseconds
+    }
+    return [IntPtr]::Zero
+}
+
+function Send-NativeControlClick {
+    param([IntPtr]$WindowHandle, [IntPtr]$ControlHandle)
+    try {
+        [void][AppWindowRunNative]::SetForegroundWindow($WindowHandle)
+        Start-Sleep -Milliseconds 120
+        $rect = [AppWindowRunNative+WindowRect]::new()
+        if (-not [AppWindowRunNative]::GetWindowRect($ControlHandle, [ref]$rect)) {
+            return $false
+        }
+        if ($rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) {
+            return $false
+        }
+        $x = [int][Math]::Round(($rect.Left + $rect.Right) / 2.0)
+        $y = [int][Math]::Round(($rect.Top + $rect.Bottom) / 2.0)
+        [void][AppWindowRunNative]::SetCursorPos($x - 1, $y)
+        Start-Sleep -Milliseconds 80
+        [void][AppWindowRunNative]::SetCursorPos($x, $y)
+        Start-Sleep -Milliseconds 100
+        [AppWindowRunNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        [AppWindowRunNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 120
+        return $true
+    } catch {
+        return $false
+    }
 }
 
 function Wait-WelcomeGateReady {
@@ -177,25 +192,6 @@ function Test-FolderDialogInFront {
     }
 }
 
-function Get-ElementValueText {
-    param($Element)
-    if ($null -eq $Element) {
-        return $null
-    }
-    try {
-        $pattern = $Element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        return [string]$pattern.Current.Value
-    } catch {
-        return $null
-    }
-}
-
-function Invoke-ButtonElement {
-    param($Element)
-    $pattern = $Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-    $pattern.Invoke()
-}
-
 function Close-LingeringFolderDialog {
     param([IntPtr]$DialogHandle)
     if ($DialogHandle -eq [IntPtr]::Zero) {
@@ -205,14 +201,10 @@ function Close-LingeringFolderDialog {
         return
     }
     try {
-        $cancel = Wait-DialogElement -DialogHandle $DialogHandle -AutomationId $FolderDialogCancelAutomationId `
-            -ControlType ([System.Windows.Automation.ControlType]::Button) -TimeoutSeconds 1.0
-        if ($null -ne $cancel) {
-            Invoke-ButtonElement -Element $cancel
-            [void](Wait-WindowClosed -Handle $DialogHandle -TimeoutSeconds $FolderDialogDialogCleanupSeconds)
-        }
+        [void][AppWindowRunNative]::PostCloseWindow($DialogHandle)
+        [void](Wait-WindowClosed -Handle $DialogHandle -TimeoutSeconds $FolderDialogDialogCleanupSeconds)
     } catch {
-        # App cleanup ends the process tree if the dialog refuses cancel.
+        # App cleanup ends the process tree if the dialog refuses close.
     }
 }
 
@@ -224,80 +216,35 @@ function Close-FolderDialogRun {
     [void](Invoke-CloseAndReport -Run $Run -Label $Label)
 }
 
-function Find-FolderDialogEdit {
-    param([IntPtr]$DialogHandle)
-    $byId = Find-DialogElement -DialogHandle $DialogHandle -AutomationId $FolderDialogEditAutomationId `
-        -ControlType ([System.Windows.Automation.ControlType]::Edit)
-    if ($null -ne $byId) {
-        return $byId
-    }
-    try {
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle($DialogHandle)
-        if ($null -eq $root) {
-            return $null
-        }
-        $editCond = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [System.Windows.Automation.ControlType]::Edit
-        )
-        $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
-        for ($index = 0; $index -lt $edits.Count; $index++) {
-            $candidate = $edits.Item($index)
-            if ([string]$candidate.Current.Name -match '^Folder') {
-                return $candidate
-            }
-        }
-    } catch {
-        return $null
-    }
-    return $null
-}
-
-function Wait-FolderDialogEdit {
-    param([IntPtr]$DialogHandle, [double]$TimeoutSeconds)
-    Initialize-UiAutomationTypes
-    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        $element = Find-FolderDialogEdit -DialogHandle $DialogHandle
-        if ($null -ne $element) {
-            return $element
-        }
-        Start-Sleep -Milliseconds $FolderDialogPollMilliseconds
-    }
-    return $null
-}
-
 function Set-FolderDialogPathAndAccept {
     param(
         [IntPtr]$DialogHandle,
         [string]$TargetFolder,
         [string]$StepLabel
     )
-    $edit = Wait-FolderDialogEdit -DialogHandle $DialogHandle -TimeoutSeconds $FolderDialogElementTimeoutSeconds
-    if ($null -eq $edit) {
-        return "${StepLabel}: folder edit box $FolderDialogEditAutomationId did not appear."
+    $edit = Wait-DialogFolderEditControl -DialogHandle $DialogHandle -TimeoutSeconds $FolderDialogElementTimeoutSeconds
+    if ($edit -eq [IntPtr]::Zero) {
+        $controls = [AppWindowRunNative]::DescribeChildControls($DialogHandle)
+        Add-SummaryLine "- $StepLabel dialog controls: $controls"
+        return "${StepLabel}: folder edit box $FolderDialogEditCtrlId did not appear."
     }
-    $initialValue = Get-ElementValueText -Element $edit
-    if ($null -eq $initialValue) {
-        $initialValue = ''
+    [void](Send-NativeControlClick -WindowHandle $DialogHandle -ControlHandle $edit)
+    if (-not [AppWindowRunNative]::SetControlText($edit, $TargetFolder)) {
+        return "${StepLabel}: could not set folder path in edit box $FolderDialogEditCtrlId."
     }
-    try {
-        $valuePattern = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        $valuePattern.SetValue($TargetFolder)
-    } catch {
-        return "${StepLabel}: could not set folder path in edit box: $($_.Exception.Message)"
+    $actualEdit = [AppWindowRunNative]::GetControlText($edit)
+    if ($actualEdit -ne $TargetFolder) {
+        return "${StepLabel}: folder edit box text was '$actualEdit', expected '$TargetFolder'."
     }
-    $accept = Wait-DialogElement -DialogHandle $DialogHandle -AutomationId $FolderDialogAcceptAutomationId `
-        -ControlType ([System.Windows.Automation.ControlType]::Button) -TimeoutSeconds $FolderDialogElementTimeoutSeconds
-    if ($null -eq $accept) {
-        return "${StepLabel}: Select Folder button $FolderDialogAcceptAutomationId did not appear."
+    $accept = Wait-DialogChildControl -DialogHandle $DialogHandle -ClassName 'Button' -ControlId $FolderDialogAcceptCtrlId -TimeoutSeconds $FolderDialogElementTimeoutSeconds
+    if ($accept -eq [IntPtr]::Zero) {
+        $controls = [AppWindowRunNative]::DescribeChildControls($DialogHandle)
+        Add-SummaryLine "- $StepLabel dialog controls: $controls"
+        return "${StepLabel}: Select Folder button $FolderDialogAcceptCtrlId did not appear."
     }
-    try {
-        Invoke-ButtonElement -Element $accept
-    } catch {
-        return "${StepLabel}: could not invoke Select Folder button: $($_.Exception.Message)"
+    if (-not (Send-NativeControlClick -WindowHandle $DialogHandle -ControlHandle $accept)) {
+        return "${StepLabel}: could not click Select Folder button $FolderDialogAcceptCtrlId."
     }
-    $leafName = Split-Path -Leaf $TargetFolder
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
     $retried = $false
     while ($timer.Elapsed.TotalSeconds -lt $FolderDialogCloseTimeoutSeconds) {
@@ -305,19 +252,9 @@ function Set-FolderDialogPathAndAccept {
             return $null
         }
         if (-not $retried -and $timer.Elapsed.TotalSeconds -ge $FolderDialogRetryInvokeSeconds) {
-            $currentEdit = Find-FolderDialogEdit -DialogHandle $DialogHandle
-            $currentValue = Get-ElementValueText -Element $currentEdit
-            $navigated = ($currentValue -eq $leafName) -or ($null -ne $currentValue -and $currentValue -ne $initialValue -and $currentValue.Length -gt 0)
-            if ($navigated) {
-                $retryButton = Find-DialogElement -DialogHandle $DialogHandle -AutomationId $FolderDialogAcceptAutomationId `
-                    -ControlType ([System.Windows.Automation.ControlType]::Button)
-                if ($null -ne $retryButton) {
-                    try {
-                        Invoke-ButtonElement -Element $retryButton
-                    } catch {
-                        return "${StepLabel}: second Select Folder invoke failed: $($_.Exception.Message)"
-                    }
-                }
+            $retryButton = [AppWindowRunNative]::FindChildControl($DialogHandle, 'Button', $FolderDialogAcceptCtrlId)
+            if ($retryButton -ne [IntPtr]::Zero) {
+                [void](Send-NativeControlClick -WindowHandle $DialogHandle -ControlHandle $retryButton)
             }
             $retried = $true
         }
@@ -328,15 +265,14 @@ function Set-FolderDialogPathAndAccept {
 
 function Cancel-FolderDialog {
     param([IntPtr]$DialogHandle, [string]$StepLabel)
-    $cancel = Wait-DialogElement -DialogHandle $DialogHandle -AutomationId $FolderDialogCancelAutomationId `
-        -ControlType ([System.Windows.Automation.ControlType]::Button) -TimeoutSeconds $FolderDialogElementTimeoutSeconds
-    if ($null -eq $cancel) {
-        return "${StepLabel}: Cancel button $FolderDialogCancelAutomationId did not appear."
+    $cancel = Wait-DialogChildControl -DialogHandle $DialogHandle -ClassName 'Button' -ControlId $FolderDialogCancelCtrlId -TimeoutSeconds $FolderDialogElementTimeoutSeconds
+    if ($cancel -eq [IntPtr]::Zero) {
+        $controls = [AppWindowRunNative]::DescribeChildControls($DialogHandle)
+        Add-SummaryLine "- $StepLabel dialog controls: $controls"
+        return "${StepLabel}: Cancel button $FolderDialogCancelCtrlId did not appear."
     }
-    try {
-        Invoke-ButtonElement -Element $cancel
-    } catch {
-        return "${StepLabel}: could not invoke Cancel button: $($_.Exception.Message)"
+    if (-not (Send-NativeControlClick -WindowHandle $DialogHandle -ControlHandle $cancel)) {
+        return "${StepLabel}: could not click Cancel button $FolderDialogCancelCtrlId."
     }
     if (-not (Wait-WindowClosed -Handle $DialogHandle -TimeoutSeconds $FolderDialogCloseTimeoutSeconds)) {
         return "${StepLabel}: folder dialog did not close after Cancel within $FolderDialogCloseTimeoutSeconds seconds."

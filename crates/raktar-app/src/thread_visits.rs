@@ -166,6 +166,11 @@ impl ThreadVisits {
         self
     }
 
+    pub fn clear_reported_change(mut self) -> Self {
+        self.reported_change = None;
+        self
+    }
+
     pub fn record_changed(
         mut self,
         at: Duration,
@@ -335,7 +340,21 @@ impl VisitOutbox {
         if !connected {
             return Vec::new();
         }
-        std::mem::take(&mut self.pending).into_values().collect()
+        let pending = std::mem::take(&mut self.pending);
+        for visit in pending.values() {
+            self.last_delivered
+                .insert(visit.thread_id.clone(), visit.visit_ms);
+        }
+        pending.into_values().collect()
+    }
+
+    pub fn clear_last_delivered(&mut self) {
+        self.last_delivered.clear();
+    }
+
+    pub fn forget_thread(&mut self, thread_id: &str) {
+        self.last_delivered.remove(thread_id);
+        self.pending.remove(thread_id);
     }
 
     pub fn started(&mut self, command_id: String, visit: PendingVisit) {

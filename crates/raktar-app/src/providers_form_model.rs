@@ -121,6 +121,7 @@ pub struct ProvidersFormModel {
     pub(crate) variable_note: Option<String>,
     in_flight: Option<SaveInFlight>,
     waiting: Waiting,
+    unsent: PartSet,
     pub(crate) check_request: Option<String>,
 }
 
@@ -149,6 +150,7 @@ impl ProvidersFormModel {
             variable_note: None,
             in_flight: None,
             waiting: Waiting::default(),
+            unsent: PartSet::default(),
             check_request: None,
         }
     }
@@ -221,12 +223,20 @@ impl ProvidersFormModel {
     ) {
         match event {
             ProvidersEvent::SwitchToggled(value) => self.toggle_switch(value, id_source, actions),
-            ProvidersEvent::DisplayNameChanged(text) => self.draft.display_name = text,
+            ProvidersEvent::DisplayNameChanged(text) => {
+                self.draft.display_name = text;
+                self.unsent.insert(PartSet::DISPLAY_NAME);
+            }
             ProvidersEvent::DisplayNameSubmitted => {
+                self.unsent.remove(PartSet::DISPLAY_NAME);
                 self.trigger_part(PartSet::DISPLAY_NAME, id_source, actions);
             }
-            ProvidersEvent::ExecutableChanged(text) => self.draft.executable = text,
+            ProvidersEvent::ExecutableChanged(text) => {
+                self.draft.executable = text;
+                self.unsent.insert(PartSet::EXECUTABLE);
+            }
             ProvidersEvent::ExecutableSubmitted => {
+                self.unsent.remove(PartSet::EXECUTABLE);
                 self.trigger_part(PartSet::EXECUTABLE, id_source, actions);
             }
             argument => self.apply_argument_or_variable(argument, id_source, actions),
@@ -267,6 +277,7 @@ impl ProvidersFormModel {
         self.argument_note = None;
         self.variable_note = None;
         self.reset_draft_from_stored();
+        self.unsent = PartSet::default();
     }
 
     fn leave_page(
@@ -275,18 +286,33 @@ impl ProvidersFormModel {
         actions: &mut Vec<ProviderAction>,
     ) {
         if self.editable() {
-            self.trigger_part(PartSet::DISPLAY_NAME, id_source, actions);
-            self.trigger_part(PartSet::EXECUTABLE, id_source, actions);
-            self.trigger_part(PartSet::ARGUMENTS, id_source, actions);
-            if validate_variables(&mut self.draft) {
-                self.trigger_part(PartSet::VARIABLES, id_source, actions);
-            }
+            self.submit_unsent_on_leave(id_source, actions);
         }
         self.argument_note = None;
         self.variable_note = None;
         self.open = false;
         self.epoch = self.epoch.wrapping_add(1);
         self.reset_draft_from_stored();
+        self.unsent = PartSet::default();
+    }
+
+    fn submit_unsent_on_leave(
+        &mut self,
+        id_source: &mut dyn FnMut() -> Result<String, IdError>,
+        actions: &mut Vec<ProviderAction>,
+    ) {
+        if self.unsent.contains(PartSet::DISPLAY_NAME) {
+            self.trigger_part(PartSet::DISPLAY_NAME, id_source, actions);
+        }
+        if self.unsent.contains(PartSet::EXECUTABLE) {
+            self.trigger_part(PartSet::EXECUTABLE, id_source, actions);
+        }
+        if self.unsent.contains(PartSet::ARGUMENTS) {
+            self.trigger_part(PartSet::ARGUMENTS, id_source, actions);
+        }
+        if self.unsent.contains(PartSet::VARIABLES) && validate_variables(&mut self.draft) {
+            self.trigger_part(PartSet::VARIABLES, id_source, actions);
+        }
     }
 
     fn set_environment(&mut self, env: ProviderEnvironment, actions: &mut Vec<ProviderAction>) {
@@ -297,6 +323,7 @@ impl ProvidersFormModel {
             self.connection_lost(actions);
         } else if was_configure && !self.env.can_configure {
             self.reset_draft_from_stored();
+            self.unsent = PartSet::default();
             self.argument_note = None;
             self.variable_note = None;
             self.waiting = Waiting::default();
@@ -316,6 +343,7 @@ impl ProvidersFormModel {
         self.variable_note = None;
         self.epoch = self.epoch.wrapping_add(1);
         self.reset_draft_from_stored();
+        self.unsent = PartSet::default();
     }
 
     fn apply_stored(&mut self, new_stored: StoredSettings) {
@@ -361,6 +389,7 @@ impl ProvidersFormModel {
             id,
             text: String::new(),
         });
+        self.unsent.remove(PartSet::ARGUMENTS);
         self.trigger_part(PartSet::ARGUMENTS, id_source, actions);
     }
 
@@ -374,12 +403,14 @@ impl ProvidersFormModel {
             return;
         };
         self.draft.arguments.remove(index);
+        self.unsent.remove(PartSet::ARGUMENTS);
         self.trigger_part(PartSet::ARGUMENTS, id_source, actions);
     }
 
     fn change_argument(&mut self, id: RowId, text: String) {
         if let Some(row) = self.draft.arguments.iter_mut().find(|row| row.id == id) {
             row.text = text;
+            self.unsent.insert(PartSet::ARGUMENTS);
         }
     }
 
@@ -390,6 +421,7 @@ impl ProvidersFormModel {
         actions: &mut Vec<ProviderAction>,
     ) {
         if self.draft.arguments.iter().any(|row| row.id == id) {
+            self.unsent.remove(PartSet::ARGUMENTS);
             self.trigger_part(PartSet::ARGUMENTS, id_source, actions);
         }
     }
@@ -409,6 +441,7 @@ impl ProvidersFormModel {
             return;
         };
         self.draft.variables.remove(index);
+        self.unsent.remove(PartSet::VARIABLES);
         self.trigger_variables(id_source, actions);
     }
 
@@ -421,6 +454,7 @@ impl ProvidersFormModel {
         }
         row.name = text;
         row.touched = true;
+        self.unsent.insert(PartSet::VARIABLES);
         if row.name_mark.is_some() {
             row.name_mark = check_variable_name(&row.name).err();
         }
@@ -430,6 +464,7 @@ impl ProvidersFormModel {
         if let Some(row) = self.draft.variables.iter_mut().find(|row| row.id == id) {
             row.value = text;
             row.touched = true;
+            self.unsent.insert(PartSet::VARIABLES);
         }
     }
 
@@ -440,6 +475,7 @@ impl ProvidersFormModel {
         actions: &mut Vec<ProviderAction>,
     ) {
         if self.draft.variables.iter().any(|row| row.id == id) {
+            self.unsent.remove(PartSet::VARIABLES);
             self.trigger_variables(id_source, actions);
         }
     }
@@ -462,6 +498,7 @@ impl ProvidersFormModel {
             row.redacted = false;
         }
         row.touched = true;
+        self.unsent.remove(PartSet::VARIABLES);
         self.trigger_variables(id_source, actions);
     }
 
@@ -639,7 +676,7 @@ impl ProvidersFormModel {
             texts::save_refusal_notice(&words),
         )));
         if self.open && in_flight.epoch == self.epoch {
-            self.revert_refused_single_parts(in_flight.parts);
+            self.revert_refused_single_parts(in_flight);
             if in_flight.parts.contains(PartSet::ARGUMENTS) {
                 self.argument_note = Some(texts::list_refusal_note(&words));
             }
@@ -647,17 +684,20 @@ impl ProvidersFormModel {
                 self.variable_note = Some(texts::list_refusal_note(&words));
             }
         }
-        self.waiting.parts = self.waiting.parts.without(in_flight.parts);
     }
 
-    fn revert_refused_single_parts(&mut self, parts: PartSet) {
-        if parts.contains(PartSet::ENABLED) {
+    fn revert_refused_single_parts(&mut self, in_flight: &SaveInFlight) {
+        let parts = in_flight.parts;
+        if parts.contains(PartSet::ENABLED) && self.draft.enabled == in_flight.sent.enabled {
             self.draft.enabled = self.stored.enabled;
         }
-        if parts.contains(PartSet::DISPLAY_NAME) {
+        if parts.contains(PartSet::DISPLAY_NAME)
+            && self.draft.display_name == in_flight.sent.display_name
+        {
             self.draft.display_name = self.stored.display_name.clone().unwrap_or_default();
         }
-        if parts.contains(PartSet::EXECUTABLE) {
+        if parts.contains(PartSet::EXECUTABLE) && self.draft.executable == in_flight.sent.executable
+        {
             self.draft.executable = self.stored.executable.clone();
         }
     }

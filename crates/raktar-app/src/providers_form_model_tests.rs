@@ -95,6 +95,12 @@ fn first_save(actions: &[ProviderAction]) -> SaveRequest {
         .expect("save action")
 }
 
+fn has_save(actions: &[ProviderAction]) -> bool {
+    actions
+        .iter()
+        .any(|action| matches!(action, ProviderAction::Save(_)))
+}
+
 fn first_notice(actions: &[ProviderAction]) -> Notice {
     actions
         .iter()

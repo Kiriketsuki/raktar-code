@@ -24,7 +24,9 @@ use crate::providers_page_controls::{
     label_element, labeled_field, note_element, plain_control, record_field, record_line,
     section_heading, toggle_control,
 };
-use crate::providers_page_fields::{default_stored_settings, environment_name, stored_and_record};
+use crate::providers_page_fields::{
+    default_stored_settings, environment_name, local_session_environment, stored_and_record,
+};
 use crate::providers_texts as texts;
 use crate::settings_controls::render_page_heading;
 use crate::settings_texts;
@@ -163,12 +165,10 @@ impl ProvidersPage {
         if self.last_connected != Some(connected)
             || self.last_name.as_deref() != Some(name.as_str())
         {
-            events.push(ProvidersEvent::Environment(ProviderEnvironment {
+            events.push(ProvidersEvent::Environment(local_session_environment(
                 connected,
-                can_configure: true,
-                can_operate: true,
-                environment_name: name.clone(),
-            }));
+                name.clone(),
+            )));
             self.last_connected = Some(connected);
             self.last_name = Some(name);
         }

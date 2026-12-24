@@ -1,6 +1,315 @@
 use super::*;
 
 #[test]
+fn e28_refusal_keeps_newer_submitted_text_change_and_sends_it() {
+    let model = open_model(stored());
+    let mut ids = source();
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ExecutableChanged("a".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::ExecutableSubmitted, &mut ids);
+    let first = first_save(&actions);
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ExecutableChanged("b".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::ExecutableSubmitted, &mut ids);
+    assert!(actions.is_empty());
+    let (model, actions) = run(
+        model,
+        refused_reply(&first.command_id, invalid_refusal()),
+        &mut ids,
+    );
+    let second = first_save(&actions);
+    assert_eq!(second.input.executable, "b");
+    assert_eq!(model.draft().executable, "b");
+    let (model, _) = run(model, ok_reply(&second.command_id, &second.input), &mut ids);
+    assert_eq!(model.stored().executable, "b");
+}
+
+#[test]
+fn e28_refusal_keeps_newer_unsent_text_change_and_leave_saves_it() {
+    let model = open_model(stored());
+    let mut ids = source();
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ExecutableChanged("a".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::ExecutableSubmitted, &mut ids);
+    let first = first_save(&actions);
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ExecutableChanged("b".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(
+        model,
+        refused_reply(&first.command_id, invalid_refusal()),
+        &mut ids,
+    );
+    assert!(!has_save(&actions));
+    assert_eq!(model.draft().executable, "b");
+    let (_, actions) = run(model, ProvidersEvent::Leave, &mut ids);
+    assert_eq!(first_save(&actions).input.executable, "b");
+}
+
+#[test]
+fn e28_refusal_keeps_newer_submitted_argument_change_and_sends_it() {
+    let model = open_model(stored());
+    let mut ids = source();
+    let id = model.arguments()[0].id;
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ArgumentChanged(id, "a".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::ArgumentSubmitted(id), &mut ids);
+    let first = first_save(&actions);
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ArgumentChanged(id, "b".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::ArgumentSubmitted(id), &mut ids);
+    assert!(actions.is_empty());
+    let (model, actions) = run(
+        model,
+        refused_reply(&first.command_id, invalid_refusal()),
+        &mut ids,
+    );
+    let second = first_save(&actions);
+    assert_eq!(second.input.arguments, vec!["b"]);
+    assert_eq!(model.arguments()[0].text, "b");
+}
+
+#[test]
+fn e28_refusal_keeps_newer_unsent_argument_change_and_leave_saves_it() {
+    let model = open_model(stored());
+    let mut ids = source();
+    let id = model.arguments()[0].id;
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ArgumentChanged(id, "a".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::ArgumentSubmitted(id), &mut ids);
+    let first = first_save(&actions);
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ArgumentChanged(id, "b".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(
+        model,
+        refused_reply(&first.command_id, invalid_refusal()),
+        &mut ids,
+    );
+    assert!(!has_save(&actions));
+    assert_eq!(model.arguments()[0].text, "b");
+    let (_, actions) = run(model, ProvidersEvent::Leave, &mut ids);
+    assert_eq!(first_save(&actions).input.arguments, vec!["b"]);
+}
+
+#[test]
+fn e28_refusal_keeps_newer_submitted_variable_change_and_sends_it() {
+    let model = open_model(stored());
+    let mut ids = source();
+    let id = model.variables()[0].id;
+    let (model, _) = run(
+        model,
+        ProvidersEvent::VariableValueChanged(id, "a".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::VariableValueSubmitted(id), &mut ids);
+    let first = first_save(&actions);
+    let (model, _) = run(
+        model,
+        ProvidersEvent::VariableValueChanged(id, "b".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::VariableValueSubmitted(id), &mut ids);
+    assert!(actions.is_empty());
+    let (model, actions) = run(
+        model,
+        refused_reply(&first.command_id, invalid_refusal()),
+        &mut ids,
+    );
+    let second = first_save(&actions);
+    assert_eq!(
+        second.input.environment_variables,
+        vec![
+            ClientVariable::plain("API", "b"),
+            ClientVariable::redacted("TOKEN")
+        ]
+    );
+    assert_eq!(model.variables()[0].value, "b");
+}
+
+#[test]
+fn e28_refusal_keeps_newer_unsent_variable_change_and_leave_saves_it() {
+    let model = open_model(stored());
+    let mut ids = source();
+    let id = model.variables()[0].id;
+    let (model, _) = run(
+        model,
+        ProvidersEvent::VariableValueChanged(id, "a".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::VariableValueSubmitted(id), &mut ids);
+    let first = first_save(&actions);
+    let (model, _) = run(
+        model,
+        ProvidersEvent::VariableValueChanged(id, "b".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(
+        model,
+        refused_reply(&first.command_id, invalid_refusal()),
+        &mut ids,
+    );
+    assert!(!has_save(&actions));
+    assert_eq!(model.variables()[0].value, "b");
+    let (_, actions) = run(model, ProvidersEvent::Leave, &mut ids);
+    assert_eq!(
+        first_save(&actions).input.environment_variables,
+        vec![
+            ClientVariable::plain("API", "b"),
+            ClientVariable::redacted("TOKEN")
+        ]
+    );
+}
+
+#[test]
+fn e28_a70_leave_does_not_resend_refused_argument_list() {
+    let model = open_model(stored());
+    let mut ids = source();
+    let id = model.arguments()[0].id;
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ArgumentChanged(id, "refused".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::ArgumentSubmitted(id), &mut ids);
+    let first = first_save(&actions);
+    let (model, _) = run(
+        model,
+        refused_reply(&first.command_id, invalid_refusal()),
+        &mut ids,
+    );
+    assert!(model.argument_note().is_some());
+    let (model, actions) = run(model, ProvidersEvent::Leave, &mut ids);
+    assert!(actions.is_empty());
+    assert_eq!(model.stored().arguments, vec!["--one"]);
+    let (model, _) = run(model, ProvidersEvent::Open, &mut ids);
+    assert_eq!(model.arguments()[0].text, "--one");
+    assert!(model.argument_note().is_none());
+}
+
+#[test]
+fn e28_a70_leave_does_not_resend_refused_variable_list() {
+    let model = open_model(stored());
+    let mut ids = source();
+    let id = model.variables()[0].id;
+    let (model, _) = run(
+        model,
+        ProvidersEvent::VariableValueChanged(id, "refused".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::VariableValueSubmitted(id), &mut ids);
+    let first = first_save(&actions);
+    let (model, _) = run(
+        model,
+        refused_reply(&first.command_id, invalid_refusal()),
+        &mut ids,
+    );
+    assert!(model.variable_note().is_some());
+    let (model, actions) = run(model, ProvidersEvent::Leave, &mut ids);
+    assert!(actions.is_empty());
+    assert_eq!(
+        model.stored().environment_variables[0].value.as_deref(),
+        Some("v1")
+    );
+    let (model, _) = run(model, ProvidersEvent::Open, &mut ids);
+    assert_eq!(model.variables()[0].value, "v1");
+    assert!(model.variable_note().is_none());
+}
+
+#[test]
+fn e28_a70_leave_saves_unsent_field_and_not_refused_list() {
+    let model = open_model(stored());
+    let mut ids = source();
+    let id = model.arguments()[0].id;
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ArgumentChanged(id, "refused".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::ArgumentSubmitted(id), &mut ids);
+    let first = first_save(&actions);
+    let (model, _) = run(
+        model,
+        refused_reply(&first.command_id, invalid_refusal()),
+        &mut ids,
+    );
+    let (model, _) = run(
+        model,
+        ProvidersEvent::ExecutableChanged("new".to_string()),
+        &mut ids,
+    );
+    let (model, actions) = run(model, ProvidersEvent::Leave, &mut ids);
+    let save = first_save(&actions);
+    assert_eq!(save.input.executable, "new");
+    assert_eq!(save.input.arguments, vec!["--one"]);
+    assert_eq!(model.stored().arguments, vec!["--one"]);
+}
+
+#[test]
+fn e28_a61_scope_denied_shows_words_for_the_missing_right() {
+    let account = server_refusal(
+        ErrorTag::ScopeDenied,
+        None,
+        Some(Scope::ProvidersConfigure),
+        "scope denied",
+    );
+    let model = open_model(stored());
+    let mut ids = source();
+    let (model, actions) = run(model, ProvidersEvent::SwitchToggled(false), &mut ids);
+    let request = first_save(&actions);
+    let (model, refused) = run(model, refused_reply(&request.command_id, account), &mut ids);
+    let text = first_notice(&refused).text;
+    assert!(text.contains("This connection cannot change the local agent settings."));
+    assert!(!text.contains("scope denied"));
+    let check = server_refusal(
+        ErrorTag::ScopeDenied,
+        None,
+        Some(Scope::StateOperate),
+        "scope denied",
+    );
+    let (model, actions) = run(model, ProvidersEvent::CheckPressed, &mut ids);
+    let command_id = match actions.first() {
+        Some(ProviderAction::Check(request)) => request.command_id.clone(),
+        _ => panic!("expected check action"),
+    };
+    let (_, actions) = run(
+        model,
+        ProvidersEvent::CheckReply {
+            command_id,
+            result: Err(check),
+        },
+        &mut ids,
+    );
+    assert!(
+        first_notice(&actions)
+            .text
+            .contains("This connection cannot run a check.")
+    );
+}
+
+#[test]
 fn b208_b209_live_update_rebuilds_unedited_rows_and_keeps_ids() {
     let mut settings = stored();
     settings.arguments = vec!["a".to_string(), "b".to_string(), "c".to_string()];

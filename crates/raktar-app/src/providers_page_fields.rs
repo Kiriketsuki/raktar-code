@@ -8,7 +8,7 @@ use raktar_client::ProviderRecord;
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_parts::{EnvironmentParts, LocalAgentSettings as StoredSettings};
 use crate::open_parts_state::OpenPartsState;
-use crate::providers_form_model::{DEFAULT_PROVIDER_ID, ProvidersEvent};
+use crate::providers_form_model::{DEFAULT_PROVIDER_ID, ProviderEnvironment, ProvidersEvent};
 use crate::providers_form_rows::{RowId, VariableRow, variable_identity_locked};
 use crate::providers_page::{FieldKind, FieldSlot, ProvidersPage};
 use crate::providers_texts as texts;
@@ -461,5 +461,18 @@ pub(crate) fn environment_name(environment: &EnvironmentViewData) -> String {
         ENVIRONMENT_FALLBACK_NAME.to_string()
     } else {
         name.to_string()
+    }
+}
+
+// Slice 1 local sessions get every scope. The client does not expose session scopes.
+pub(crate) fn local_session_environment(
+    connected: bool,
+    environment_name: String,
+) -> ProviderEnvironment {
+    ProviderEnvironment {
+        connected,
+        can_configure: true,
+        can_operate: true,
+        environment_name,
     }
 }

@@ -125,6 +125,7 @@ async fn thread_projection(rig: &WorkerRig, thread_id: &str) -> ThreadProjection
     .await
     .expect("projection timeout")
     .expect("projection result")
+    .expect("projection present")
 }
 
 async fn wait_projection<F>(rig: &WorkerRig, thread_id: &str, mut predicate: F) -> ThreadProjection

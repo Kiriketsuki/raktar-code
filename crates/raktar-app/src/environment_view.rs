@@ -8,21 +8,27 @@ use crate::environment_data::EnvironmentViewData;
 use crate::main_window::MainWindow;
 use crate::new_thread::NewThread;
 use crate::shortcuts::{
-    Chord, Platform, chord_keybinding_text, effective_new_thread_chords,
-    effective_sidebar_toggle_chord, effective_sidebar_toggle_chords,
+    Chord, Platform, chord_keybinding_text, effective_close_panel_tab_chords,
+    effective_new_thread_chords, effective_sidebar_toggle_chord, effective_sidebar_toggle_chords,
+    effective_work_panel_toggle_chords,
 };
 use crate::sidebar_view::ToggleSidebar;
+use crate::work_panel_view::{ClosePanelTab, ToggleWorkPanel};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedShortcuts {
     pub sidebar: Vec<String>,
     pub new_thread: Vec<String>,
+    pub work_panel_toggle: Vec<String>,
+    pub close_panel_tab: Vec<String>,
 }
 
 pub(crate) fn default_shortcuts() -> AppliedShortcuts {
     AppliedShortcuts {
         sidebar: sidebar_shortcut_texts(None),
         new_thread: new_thread_shortcut_texts(None),
+        work_panel_toggle: work_panel_toggle_shortcut_texts(None),
+        close_panel_tab: close_panel_tab_shortcut_texts(None),
     }
 }
 
@@ -35,6 +41,8 @@ pub(crate) fn bind_default_shortcuts(cx: &mut App) -> Result<(), String> {
     let mut bindings = Vec::new();
     collect_missing_bindings::<ToggleSidebar>(cx, &defaults.sidebar, &mut bindings)?;
     collect_missing_bindings::<NewThread>(cx, &defaults.new_thread, &mut bindings)?;
+    collect_missing_bindings::<ToggleWorkPanel>(cx, &defaults.work_panel_toggle, &mut bindings)?;
+    collect_missing_bindings::<ClosePanelTab>(cx, &defaults.close_panel_tab, &mut bindings)?;
     if !bindings.is_empty() {
         cx.bind_keys(bindings);
     }
@@ -60,17 +68,16 @@ impl MainWindow {
         let next = AppliedShortcuts {
             sidebar: sidebar_shortcut_texts(bindings),
             new_thread: new_thread_shortcut_texts(bindings),
+            work_panel_toggle: work_panel_toggle_shortcut_texts(bindings),
+            close_panel_tab: close_panel_tab_shortcut_texts(bindings),
         };
         let previous = self.applied_shortcuts.clone();
         if previous == next {
             return;
         }
-        let applied = rebind_shortcuts(cx, &previous, &next)
-            .or_else(|| rebind_shortcuts(cx, &previous, &default_shortcuts()));
-        if let Some(applied) = applied {
-            self.applied_shortcuts = applied.clone();
-            set_shortcut_bindings(cx, applied);
-        }
+        let applied = rebind_shortcuts(cx, &previous, &next);
+        self.applied_shortcuts = applied.clone();
+        set_shortcut_bindings(cx, applied);
     }
 }
 
@@ -80,6 +87,14 @@ fn sidebar_shortcut_texts(bindings: Option<&KeyboardBindings>) -> Vec<String> {
 
 fn new_thread_shortcut_texts(bindings: Option<&KeyboardBindings>) -> Vec<String> {
     shortcut_texts(effective_new_thread_chords(bindings))
+}
+
+fn work_panel_toggle_shortcut_texts(bindings: Option<&KeyboardBindings>) -> Vec<String> {
+    shortcut_texts(effective_work_panel_toggle_chords(bindings))
+}
+
+fn close_panel_tab_shortcut_texts(bindings: Option<&KeyboardBindings>) -> Vec<String> {
+    shortcut_texts(effective_close_panel_tab_chords(bindings))
 }
 
 fn shortcut_texts(chords: Vec<Chord>) -> Vec<String> {
@@ -106,6 +121,18 @@ impl BoundAction for ToggleSidebar {
 impl BoundAction for NewThread {
     fn new_action() -> Self {
         NewThread
+    }
+}
+
+impl BoundAction for ToggleWorkPanel {
+    fn new_action() -> Self {
+        ToggleWorkPanel
+    }
+}
+
+impl BoundAction for ClosePanelTab {
+    fn new_action() -> Self {
+        ClosePanelTab
     }
 }
 
@@ -158,16 +185,82 @@ fn rebind_shortcuts(
     cx: &mut App,
     previous: &AppliedShortcuts,
     next: &AppliedShortcuts,
-) -> Option<AppliedShortcuts> {
-    let mut bindings =
-        action_shortcut_changes::<ToggleSidebar>(cx, &previous.sidebar, &next.sidebar)?;
-    bindings.extend(action_shortcut_changes::<NewThread>(
+) -> AppliedShortcuts {
+    let mut applied = next.clone();
+    let mut bindings = Vec::new();
+    rebind_action::<ToggleSidebar>(
+        cx,
+        &previous.sidebar,
+        &next.sidebar,
+        &mut applied.sidebar,
+        &mut bindings,
+    );
+    rebind_action::<NewThread>(
         cx,
         &previous.new_thread,
         &next.new_thread,
-    )?);
+        &mut applied.new_thread,
+        &mut bindings,
+    );
+    rebind_action::<ToggleWorkPanel>(
+        cx,
+        &previous.work_panel_toggle,
+        &next.work_panel_toggle,
+        &mut applied.work_panel_toggle,
+        &mut bindings,
+    );
+    rebind_action::<ClosePanelTab>(
+        cx,
+        &previous.close_panel_tab,
+        &next.close_panel_tab,
+        &mut applied.close_panel_tab,
+        &mut bindings,
+    );
     if !bindings.is_empty() {
         cx.bind_keys(bindings);
     }
-    Some(next.clone())
+    applied
+}
+
+fn rebind_action<A: BoundAction>(
+    cx: &App,
+    previous: &[String],
+    next: &[String],
+    applied: &mut Vec<String>,
+    bindings: &mut Vec<KeyBinding>,
+) {
+    match action_shortcut_changes::<A>(cx, previous, next) {
+        Some(changes) => bindings.extend(changes),
+        None => *applied = previous.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    fn shortcuts(
+        new_thread: &str,
+        work_panel_toggle: &str,
+        close_panel_tab: &str,
+    ) -> AppliedShortcuts {
+        AppliedShortcuts {
+            sidebar: vec!["ctrl+b".to_string()],
+            new_thread: vec![new_thread.to_string()],
+            work_panel_toggle: vec![work_panel_toggle.to_string()],
+            close_panel_tab: vec![close_panel_tab.to_string()],
+        }
+    }
+
+    #[gpui::test]
+    fn b236_bad_panel_binding_keeps_other_action_changes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let previous = shortcuts("ctrl+n", "ctrl-alt-b", "ctrl-w");
+            let next = shortcuts("ctrl+k", "ctrl-alt-b", "not a chord");
+            let applied = rebind_shortcuts(cx, &previous, &next);
+            assert_eq!(applied.new_thread, vec!["ctrl+k".to_string()]);
+            assert_eq!(applied.close_panel_tab, previous.close_panel_tab);
+        });
+    }
 }

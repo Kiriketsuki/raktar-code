@@ -1,3 +1,4 @@
+use super::group::GroupMember;
 use super::*;
 use crate::fold_texts::{
     COUNT_WORDS, count_words, ended_run_label, fold_counts_label, run_duration_seconds,
@@ -198,6 +199,10 @@ pub(super) fn thought_row(id: &str, status: &str, thought: Option<&str>) -> Tool
     row
 }
 
+pub(super) fn tool_members<'a>(tools: &[&'a ToolRow]) -> Vec<GroupMember<'a>> {
+    tools.iter().map(|tool| GroupMember::Tool(tool)).collect()
+}
+
 pub(super) fn assert_call_case(
     status: &str,
     raw_mark: ToolStateMark,
@@ -208,10 +213,13 @@ pub(super) fn assert_call_case(
 ) {
     let mut last = tool_row("c1", ToolRowKind::Command, status, "Run tests");
     last.state_mark = Some(raw_mark);
-    assert!(active_group_display(&[&last], Some("The agent is working")).is_none());
+    assert!(active_group_display(&tool_members(&[&last]), Some("The agent is working")).is_none());
     let earlier = thought_row("t0", "completed", Some("Check the plan."));
-    let display = active_group_display(&[&earlier, &last], Some("The agent is working"))
-        .expect("group display");
+    let display = active_group_display(
+        &tool_members(&[&earlier, &last]),
+        Some("The agent is working"),
+    )
+    .expect("group display");
     assert_eq!(display.label, label, "{status}");
     assert_eq!(display.above.as_deref(), above, "{status}");
     assert_eq!(display.state_mark, mark, "{status}");
@@ -222,14 +230,18 @@ pub(super) fn assert_call_case(
 pub(super) fn assert_thought_cases() {
     let earlier = thought_row("t0", "completed", Some("Check the plan."));
     let with_text = thought_row("t1", "completed", Some("Next step."));
-    let display = active_group_display(&[&earlier, &with_text], Some("note")).expect("thought");
+    let display = active_group_display(&tool_members(&[&earlier, &with_text]), Some("note"))
+        .expect("thought");
     assert_eq!(display.label, "Next step.");
     assert_eq!(display.above, None);
     assert_eq!(display.state_mark, Some(ToolStateMark::Running));
     assert!(!display.note_control);
     let no_text = thought_row("t2", "running", None);
-    let display = active_group_display(&[&earlier, &no_text], Some("The agent is working"))
-        .expect("empty thought");
+    let display = active_group_display(
+        &tool_members(&[&earlier, &no_text]),
+        Some("The agent is working"),
+    )
+    .expect("empty thought");
     assert_eq!(display.label, "Reasoning");
     assert_eq!(display.above, None);
     assert_eq!(display.state_mark, Some(ToolStateMark::Running));

@@ -2,7 +2,8 @@ use super::tests::*;
 use super::*;
 use crate::fold_texts::COUNT_WORDS;
 use crate::timeline_rows::timeline_rows;
-use crate::tool_rows::ToolRowKind;
+use crate::tool_row_texts as texts;
+use crate::tool_rows::{ToolRowKind, ToolStateMark};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 fn stopped_run(id: &str) -> Value {
@@ -209,12 +210,12 @@ fn s6_steer_keeps_the_person_message_and_one_fold_row() {
 fn l7_failed_call_without_a_note_shows_the_counts() {
     let thought = thought_row("t0", "completed", Some("Check the plan."));
     let failed = tool_row("c1", ToolRowKind::Command, "failed", "bad");
-    assert!(active_group_display(&[&thought, &failed], None).is_none());
+    assert!(active_group_display(&tool_members(&[&thought, &failed]), None).is_none());
     let (fold, hides_note) = build_group_fold(
         "fold:group:r1:t0",
         "r1",
         "1 command",
-        &[&thought, &failed],
+        &tool_members(&[&thought, &failed]),
         true,
         None,
     );
@@ -460,4 +461,91 @@ fn t2_a_waiting_request_in_the_middle_splits_the_group() {
     assert!(has_id(&outcome.rows, "req2"));
     assert!(!has_id(&outcome.rows, "req1"));
     assert!(!has_id(&outcome.rows, "c2"));
+}
+
+#[test]
+fn ask_first_group_shows_the_tool_not_the_counts() {
+    let u1 = message("u1", "r1", 1, "user", "completed", "start");
+    assert_group_case(
+        vec![
+            u1.clone(),
+            request("req1", 2, "completed"),
+            ask_command("running", 3),
+        ],
+        "Run tests",
+        Some(ToolStateMark::Running),
+        false,
+    );
+    assert_group_case(
+        vec![
+            u1.clone(),
+            request("req1", 2, "completed"),
+            ask_command("completed", 3),
+        ],
+        "Run tests",
+        Some(ToolStateMark::Running),
+        false,
+    );
+    assert_group_case(
+        vec![
+            u1.clone(),
+            request("req1", 2, "completed"),
+            ask_command("failed", 3),
+        ],
+        texts::THINKING_WORKING,
+        None,
+        true,
+    );
+    assert_group_case(
+        vec![
+            u1.clone(),
+            ask_command("completed", 2),
+            request("req1", 3, "completed"),
+        ],
+        "Run tests",
+        Some(ToolStateMark::Running),
+        false,
+    );
+    assert_group_case(
+        vec![
+            u1.clone(),
+            request("req1", 2, "completed"),
+            request("req2", 3, "completed"),
+            ask_command("running", 4),
+        ],
+        "Run tests",
+        Some(ToolStateMark::Running),
+        false,
+    );
+    assert_group_case(
+        vec![
+            u1,
+            request("req1", 2, "completed"),
+            ask_command("completed", 3),
+            request("req2", 4, "completed"),
+        ],
+        "Run tests",
+        Some(ToolStateMark::Running),
+        false,
+    );
+}
+
+fn ask_command(status: &str, ordinal: u64) -> Value {
+    item(
+        "c1",
+        "r1",
+        ordinal,
+        "command",
+        status,
+        json!({"title": "Run tests"}),
+    )
+}
+
+fn assert_group_case(items: Vec<Value>, label: &str, mark: Option<ToolStateMark>, note: bool) {
+    let runs = vec![run("r1", 1, "running")];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
+    assert_eq!(fold.label, label);
+    assert_eq!(fold.state_mark, mark);
+    assert_eq!(fold.activity_note, note);
 }

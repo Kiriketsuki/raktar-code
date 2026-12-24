@@ -93,9 +93,8 @@ impl<'a> GroupPass<'a> {
         } else {
             None
         };
-        let tools = group_tools(&group);
         let (fold, hides_note) =
-            build_group_fold(&key, run_id, &summary, &tools, active_end, note.as_ref());
+            build_group_fold(&key, run_id, &summary, &group, active_end, note.as_ref());
         if hides_note && let Some((note_id, _)) = &note {
             self.skipped.insert(note_id.clone());
             self.owners.insert(note_id.clone(), key.clone());
@@ -125,7 +124,7 @@ impl<'a> GroupPass<'a> {
     }
 }
 
-enum GroupMember<'a> {
+pub(crate) enum GroupMember<'a> {
     Tool(&'a ToolRow),
     Approval(&'a crate::approval_card::ApprovalRow),
 }
@@ -286,7 +285,7 @@ pub(super) fn build_group_fold(
     key: &str,
     run_id: &str,
     summary: &str,
-    group: &[&ToolRow],
+    group: &[GroupMember<'_>],
     active_end: bool,
     note: Option<&(String, String)>,
 ) -> (FoldRow, bool) {
@@ -327,15 +326,16 @@ pub(super) fn build_group_fold(
     )
 }
 
-pub fn active_group_display(
-    group: &[&ToolRow],
+pub(crate) fn active_group_display(
+    group: &[GroupMember<'_>],
     note_label: Option<&str>,
 ) -> Option<ActiveGroupDisplay> {
     if group.len() < 2 {
         return None;
     }
-    let last = group.last().copied()?;
-    if last.kind != ToolRowKind::Error && tool_failed(last) {
+    let tools = group_tools(group);
+    let last_tool = tools.last().copied()?;
+    if last_tool.kind != ToolRowKind::Error && tool_failed(last_tool) {
         let note_label = note_label?;
         return Some(ActiveGroupDisplay {
             label: note_label.to_string(),
@@ -345,18 +345,18 @@ pub fn active_group_display(
             hides_note: true,
         });
     }
-    let selected = group
+    let selected = tools
         .iter()
         .rev()
         .find(|row| row.item_status.as_deref() == Some(STATUS_RUNNING))
         .copied()
-        .unwrap_or(last);
+        .unwrap_or(last_tool);
     if selected.kind == ToolRowKind::Reasoning {
         return Some(thought_group_display(selected));
     }
     Some(ActiveGroupDisplay {
         label: selected.label.clone(),
-        above: last_thought_text(group),
+        above: last_thought_text(&tools),
         state_mark: selected_mark(selected),
         note_control: false,
         hides_note: false,

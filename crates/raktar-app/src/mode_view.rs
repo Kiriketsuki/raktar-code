@@ -76,6 +76,11 @@ pub(crate) fn mode_control(
     } else {
         label.to_string()
     };
+    let text = div()
+        .min_w(px(0.0))
+        .max_w_full()
+        .truncate()
+        .child(label.to_string());
     let mut button = div()
         .id(chooser_texts::MODE_CONTROL_ID)
         .debug_selector(|| chooser_texts::MODE_CONTROL_ID.to_string())
@@ -84,6 +89,7 @@ pub(crate) fn mode_control(
         .aria_label(aria)
         .w(px(width))
         .h(px(COMPOSER_ROW_HEIGHT))
+        .overflow_hidden()
         .flex()
         .items_center()
         .justify_center()
@@ -94,7 +100,7 @@ pub(crate) fn mode_control(
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
-        .child(label.to_string());
+        .child(text);
     if enabled {
         button = button.on_click(click);
     } else {

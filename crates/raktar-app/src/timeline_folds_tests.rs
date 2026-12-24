@@ -454,15 +454,16 @@ fn b18_b19_key_stays_when_group_grows_page_loads_and_run_ends() {
         cmd("c1", 2),
         cmd("c2", 3),
     ];
-    let rows = base(&running, &items);
+    let rows = folded(&running, &items, &BTreeSet::new()).rows;
     let key = fold_key_of(&rows, FoldKind::Group, "r1").expect("group key");
     items.push(cmd("c3", 4));
-    let grown = base(&running, &items);
+    let grown = folded(&running, &items, &BTreeSet::new()).rows;
     assert_eq!(
         fold_key_of(&grown, FoldKind::Group, "r1"),
         Some(key.clone())
     );
-    let loaded = older_page(&items);
+    let loaded_rows = older_page(&items);
+    let loaded = apply_folds(&loaded_rows, &running, &BTreeSet::new()).rows;
     assert_eq!(
         fold_key_of(&loaded, FoldKind::Group, "r1"),
         Some(key.clone())
@@ -471,7 +472,8 @@ fn b18_b19_key_stays_when_group_grows_page_loads_and_run_ends() {
     let mut ended_items = items;
     ended_items.push(message("a1", "r1", 5, "assistant", "completed", "done"));
     let ended = base(&ended_runs, &ended_items);
-    let run_fold = fold_key_of(&ended, FoldKind::Run, "r1").expect("run fold");
+    let closed = apply_folds(&ended, &ended_runs, &BTreeSet::new());
+    let run_fold = fold_key_of(&closed.rows, FoldKind::Run, "r1").expect("run fold");
     let open = BTreeSet::from([key.clone(), run_fold]);
     let opened = apply_folds(&ended, &ended_runs, &open);
     assert_eq!(fold_key_of(&opened.rows, FoldKind::Group, "r1"), Some(key));

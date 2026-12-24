@@ -130,7 +130,8 @@ fn l5_run_key_is_the_run_and_an_older_page_keeps_the_group_open() {
         cmd("c2", 3),
         cmd("c3", 4),
     ];
-    let old_key = fold_key_of(&base(&running, &current), FoldKind::Group, "r1").expect("group key");
+    let current_rows = folded(&running, &current, &BTreeSet::new()).rows;
+    let old_key = fold_key_of(&current_rows, FoldKind::Group, "r1").expect("group key");
     let older_items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
         cmd("c1", 2),

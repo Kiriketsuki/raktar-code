@@ -25,7 +25,7 @@ fn b16_b17_a6_tool_row_keyboard_toggles_detail_and_box_has_its_limit(cx: &mut Te
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -65,7 +65,7 @@ fn b17_b178_a6_closed_row_copies_no_output_and_open_row_builds_detail(cx: &mut T
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -101,7 +101,7 @@ fn b17_a6_row_opening_above_reading_place_keeps_the_text_place(cx: &mut TestAppC
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             items,
         ),
     );
@@ -140,7 +140,7 @@ fn b17_a6_open_row_height_counts_for_follow(cx: &mut TestAppContext) {
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -199,7 +199,7 @@ fn b14_b17_a6_reasoning_row_opens_its_markdown_detail(cx: &mut TestAppContext) {
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -227,7 +227,7 @@ fn g1_open_detail_height_comes_from_the_cache_on_a_second_drawing(cx: &mut TestA
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -341,7 +341,7 @@ fn g8_long_detail_shows_its_last_line_after_a_scroll(cx: &mut TestAppContext) {
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );

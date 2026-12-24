@@ -223,7 +223,7 @@ fn b17_older_file_change_without_list_has_no_paths_or_detail() {
 #[test]
 fn b17_long_changed_files_detail_stays_lazy_and_cuts() {
     let paths: Vec<String> = (0..4_000)
-        .map(|index| format!("src/file-{index:04}.rs"))
+        .map(|index| format!("src/segment-{index:04}-{}.rs", "segment".repeat(8)))
         .collect();
     let item = tool_item(
         "f1",

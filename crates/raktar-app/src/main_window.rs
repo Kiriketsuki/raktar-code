@@ -19,9 +19,7 @@ use crate::app_lifecycle::{
     save_placement_on_close, saved_sidebar_open, snapshot_error, window_bounds_of,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
-use crate::boot_view::{
-    BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
-};
+use crate::boot_view::{BootContent, ConnectionContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_view::{AppliedShortcuts, initial_shortcuts};
@@ -372,8 +370,8 @@ impl MainWindow {
             }
             ShellEvent::Effects(effects) => {
                 self.state.apply_effects(&effects);
-                if let Some(message) = fatal_effect_message(&effects) {
-                    open_error_window(cx, ErrorOrigin::Startup, message.to_string());
+                if let Some(message) = crate::second_start::fatal_effect_message(&effects) {
+                    open_error_window(cx, ErrorOrigin::Startup, message);
                 }
                 true
             }

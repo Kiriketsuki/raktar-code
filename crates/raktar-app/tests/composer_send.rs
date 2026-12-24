@@ -309,8 +309,9 @@ fn b90_sidebar_row_focused_by_key_keeps_focus_on_activation(cx: &mut TestAppCont
 fn b90_sidebar_row_pressed_by_pointer_gives_focus_to_composer(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window(cx, "b90-pointer-row", |_| {});
     setup_thread(&mut visual, window, json!({"runs": [], "items": []}));
-    let row_id = format!("thread-row:{OTHER_THREAD_ID}");
-    let bounds = visual.debug_bounds(&row_id).expect("thread row bounds");
+    let bounds = visual
+        .debug_bounds("thread-row:t2")
+        .expect("thread row bounds");
     visual.simulate_click(bounds.center(), gpui::Modifiers::none());
     support::draw(&mut visual);
     let row_handle = with_main_view(&mut visual, window, |view, _window, _cx| {

@@ -134,6 +134,10 @@ mod timeline_view_parts;
 pub mod top_bar;
 pub mod window_placement;
 pub mod window_title;
+pub(crate) mod work_panel_controller;
+pub mod work_panel_model;
+pub mod work_panel_texts;
+pub mod work_panel_view;
 
 pub use app_log_writer::log_event;
 pub use open_parts_state::{OpenPartsState, escape_is_free};

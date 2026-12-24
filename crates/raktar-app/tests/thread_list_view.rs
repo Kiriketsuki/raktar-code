@@ -104,11 +104,11 @@ fn draw(visual: &mut VisualTestContext) {
     support::draw(visual);
 }
 
-fn set_connected(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+fn set_connection(visual: &mut VisualTestContext, window: AnyWindowHandle, state: ConnectionState) {
     with_main_view(visual, window, |view, _window, cx| {
         let snapshot = ShellSnapshot {
             view: LocalConnectionView {
-                state: ConnectionState::Connected,
+                state,
                 identity: Some("env-1".to_string()),
                 ..LocalConnectionView::initial()
             },
@@ -118,6 +118,10 @@ fn set_connected(visual: &mut VisualTestContext, window: AnyWindowHandle) {
         view.apply_shell_event(ShellEvent::Snapshot(snapshot), Duration::ZERO, cx);
     });
     draw(visual);
+}
+
+fn set_connected(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    set_connection(visual, window, ConnectionState::Connected);
 }
 
 fn apply_catalog(visual: &mut VisualTestContext, window: AnyWindowHandle, data: CatalogData) {
@@ -487,8 +491,8 @@ fn o2_o3_open_row_sets_aria_selected_and_keeps_open_for_a_screen_reader(cx: &mut
 }
 
 #[gpui::test]
-fn v1_server_reached_visit_clears_saved_time_and_allows_unread(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_at(cx, "save-release");
+fn v1_connection_away_keeps_row_unread_until_server_reports_visit(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "visit-away");
     let finish = ts(-10_000);
     let mut failed = row("newest", "Alpha", 1_000);
     failed.presented_run = Some(PresentedRunRow {
@@ -498,6 +502,8 @@ fn v1_server_reached_visit_clears_saved_time_and_allows_unread(cx: &mut TestAppC
         started_at: Some(ts(-30_000)),
         completed_at: Some(finish),
     });
+    failed.last_visited_at = raktar_app::catalog_data::ServerVisitTime::Value(Some(ts(-20_000)));
+    set_connection(&mut visual, window, ConnectionState::Reconnecting);
     apply_catalog(&mut visual, window, catalog(vec![failed.clone()]));
     assert!(support::a11y_tree(&mut visual).contains("Failed"));
     support::activate(&mut visual);
@@ -512,12 +518,11 @@ fn v1_server_reached_visit_clears_saved_time_and_allows_unread(cx: &mut TestAppC
         );
     });
     draw(&mut visual);
-    assert!(!support::a11y_tree(&mut visual).contains("Failed"));
-    let mut reached = failed.clone();
-    reached.last_visited_at = raktar_app::catalog_data::ServerVisitTime::Value(Some(finish));
-    apply_catalog(&mut visual, window, catalog(vec![reached]));
-    let mut back = failed;
-    back.last_visited_at = raktar_app::catalog_data::ServerVisitTime::Value(Some(ts(-20_000)));
-    apply_catalog(&mut visual, window, catalog(vec![back]));
     assert!(support::a11y_tree(&mut visual).contains("Failed"));
+    set_connected(&mut visual, window);
+    assert!(support::a11y_tree(&mut visual).contains("Failed"));
+    let mut reported = failed;
+    reported.last_visited_at = raktar_app::catalog_data::ServerVisitTime::Value(Some(finish));
+    apply_catalog(&mut visual, window, catalog(vec![reported]));
+    assert!(!support::a11y_tree(&mut visual).contains("Failed"));
 }

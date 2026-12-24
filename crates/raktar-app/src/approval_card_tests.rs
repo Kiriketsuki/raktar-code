@@ -179,6 +179,57 @@ fn command_calls(calls: &Calls) -> Vec<ApprovalAnswerCall> {
 }
 
 #[gpui::test]
+fn b66_b67_a35_long_command_box_is_a_tab_stop_and_scrolls_by_keys(cx: &mut TestAppContext) {
+    let (view, visual) = open_view(cx);
+    set_thread(&view, visual, "t1", command_card(1, &long_command(), None));
+    assert!(
+        visual
+            .debug_bounds("scroll-bar-approval-detail-request:req-1")
+            .is_some()
+    );
+    let focus = view
+        .read_with(visual, |view, _| {
+            view.approval_focus_handle("scroll-detail:request:req-1")
+        })
+        .expect("box focus");
+    assert!(focus.tab_stop);
+    visual.update(|window, cx| window.focus(&focus, cx));
+    let offset = |visual: &mut VisualTestContext| {
+        view.read_with(visual, |view, _| {
+            view.approval
+                .scroll
+                .borrow()
+                .get("request:req-1")
+                .map_or(0.0, |handles| -handles.detail.offset().y.as_f32())
+        })
+    };
+    press_key(visual, "pagedown");
+    let paged = offset(visual);
+    assert!(paged > 0.0);
+    press_key(visual, "end");
+    let named = view.read_with(visual, |view, _| {
+        view.approval
+            .scroll
+            .borrow()
+            .get("request:req-1")
+            .map_or(0.0, |handles| handles.detail.max_offset().y.as_f32())
+    });
+    assert!(offset(visual) >= named - 1.0);
+    set_thread(&view, visual, "t1", command_card(2, "cargo test", None));
+    assert!(
+        visual
+            .debug_bounds("scroll-bar-approval-detail-request:req-1")
+            .is_none()
+    );
+    assert!(
+        view.read_with(visual, |view, _| {
+            view.approval_focus_handle("scroll-detail:request:req-1")
+        })
+        .is_none()
+    );
+}
+
+#[gpui::test]
 fn b2_b3_b4_b29_b30_b31_b34_a1_a16_command_card_shows_box_hint_names(cx: &mut TestAppContext) {
     let (view, visual) = open_view(cx);
     let _ = install_port(&view, visual);

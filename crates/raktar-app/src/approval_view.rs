@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{App, Context, ScrollHandle};
+use gpui::{App, Context, Entity, ScrollHandle};
 use raktar_client::ApprovalDecision;
 
 use crate::app_lifecycle::start_approval_answer;
@@ -15,6 +15,7 @@ use crate::approval_card::{
 use crate::approval_card_view::ApprovalTextCache;
 use crate::approval_texts::APPROVAL_SHELL_UNAVAILABLE_REASON;
 use crate::client_ids::{new_command_id, random_id_source};
+use crate::scroll_bar_view::ScrollBarView;
 use crate::timeline_model::TimelineModel;
 use crate::timeline_view::TimelineView;
 
@@ -24,6 +25,8 @@ type ApprovalScroll = Rc<RefCell<HashMap<String, ItemScrollHandles>>>;
 pub(crate) struct ItemScrollHandles {
     pub detail: ScrollHandle,
     pub reason: Option<ScrollHandle>,
+    pub detail_bar: Option<Entity<ScrollBarView>>,
+    pub reason_bar: Option<Entity<ScrollBarView>>,
 }
 
 #[derive(Clone)]

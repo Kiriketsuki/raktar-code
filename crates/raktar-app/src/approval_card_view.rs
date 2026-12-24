@@ -6,9 +6,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FocusHandle, Font, FontStyle, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledText, Window, div, px, rgb,
+    AnyElement, App, AppContext, ClickEvent, Div, Entity, FocusHandle, Font, FontStyle, FontWeight,
+    HighlightStyle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window,
+    div, px, rgb,
 };
 
 use raktar_client::ApprovalDecision;
@@ -16,8 +17,11 @@ use raktar_client::ApprovalDecision;
 use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
+use crate::approval_scroll::box_shell;
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
+use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
+use crate::scroll_keys_model::ScrollFocus;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
 use crate::theme::{
@@ -26,6 +30,7 @@ use crate::theme::{
     Theme, code_font,
 };
 use crate::timeline_row_view::{RenderContext, measured_text_height_in_font};
+use crate::timeline_view_parts::ensure_focus_in;
 
 #[derive(Clone, Default)]
 pub(crate) struct ApprovalDisplay {
@@ -158,7 +163,7 @@ pub(crate) fn render_approval_row(
     {
         return render_card(approval, record, context, window, cx);
     }
-    render_plain_row(approval, context, window)
+    render_plain_row(approval, context, window, cx)
 }
 
 fn render_card(
@@ -185,8 +190,8 @@ fn render_card(
     let reason_parsed = reason.as_ref().map(|value| value.parsed.clone());
     let card = card_form(approval, record, context, detail_parsed, reason_parsed);
     let handle = detail_scroll_handle(context, &approval.item_id);
-    let mut root = card_shell(approval, &card, &detail, &handle, context);
-    root = card_notes(root, approval, &card, reason.as_deref(), context);
+    let mut root = card_shell(approval, &card, &detail, &handle, context, cx);
+    root = card_notes(root, approval, &card, reason.as_deref(), context, cx);
     root = card_feedback(root, request_id, &card, context);
     if card.actions_visible {
         root = root.child(actions_row(approval, &card, context, cx));
@@ -263,6 +268,7 @@ fn card_shell(
     detail: &CachedApprovalText,
     handle: &ScrollHandle,
     context: &RenderContext,
+    cx: &mut App,
 ) -> Stateful<Div> {
     let request_id = approval.request_id.as_str();
     let selector = request_id.to_string();
@@ -289,6 +295,9 @@ fn card_shell(
             handle,
             context,
             true,
+            &approval.item_id,
+            TextBoxSlot::Detail,
+            cx,
         ));
     if detail.overflows {
         root = root.child(note_line(
@@ -306,10 +315,11 @@ fn card_notes(
     card: &ApprovalCard,
     reason: Option<&CachedApprovalText>,
     context: &RenderContext,
+    cx: &mut App,
 ) -> Stateful<Div> {
     let request_id = approval.request_id.as_str();
     if let Some(reason) = reason {
-        root = root.child(reason_block(approval, reason, context));
+        root = root.child(reason_block(approval, reason, context, cx));
     }
     if let Some(note) = card.paths_note {
         root = root.child(note_line(
@@ -350,51 +360,140 @@ fn kind_line(request_id: &str, word: &'static str, theme: &Theme) -> Div {
         .child(word)
 }
 
+pub(crate) fn styled_text(display: &ApprovalDisplay) -> StyledText {
+    StyledText::new(SharedString::from(display.text.clone()))
+        .with_highlights(display.highlights.clone())
+}
+
+#[derive(Clone, Copy)]
+enum TextBoxSlot {
+    Detail,
+    Reason,
+}
+
+impl TextBoxSlot {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Detail => "detail",
+            Self::Reason => "reason",
+        }
+    }
+}
+
+fn box_focus(
+    context: &RenderContext,
+    item_id: &str,
+    slot: TextBoxSlot,
+    cx: &mut App,
+) -> FocusHandle {
+    let key = format!("scroll-{}:{item_id}", slot.key());
+    let handle = ensure_focus_in(&context.focus, &key, || cx.focus_handle()).tab_stop(true);
+    context.focus.borrow_mut().insert(key, handle.clone());
+    handle
+}
+
+fn remove_box_stop(context: &RenderContext, item_id: &str, slot: TextBoxSlot) {
+    let key = format!("scroll-{}:{item_id}", slot.key());
+    context.focus.borrow_mut().remove(&key);
+}
+
+fn existing_bar(
+    context: &RenderContext,
+    item_id: &str,
+    slot: TextBoxSlot,
+) -> Option<Entity<ScrollBarView>> {
+    let map = context.approval.scroll.borrow();
+    let handles = map.get(item_id)?;
+    match slot {
+        TextBoxSlot::Detail => handles.detail_bar.clone(),
+        TextBoxSlot::Reason => handles.reason_bar.clone(),
+    }
+}
+
+fn ensure_box_bar(
+    context: &RenderContext,
+    item_id: &str,
+    slot: TextBoxSlot,
+    handle: &ScrollHandle,
+    cx: &mut App,
+) -> Entity<ScrollBarView> {
+    if let Some(bar) = existing_bar(context, item_id, slot) {
+        return bar;
+    }
+    let weak = context.weak.clone();
+    let callback: crate::scroll_bar_view::ScrollBarCallback = Rc::new(move |_, cx| {
+        let _ = weak.update(cx, |_view, cx| cx.notify());
+    });
+    let id = format!("scroll-bar-approval-{}-{item_id}", slot.key());
+    let source = ScrollSource::Handle(handle.clone());
+    let bar = cx.new(|_| ScrollBarView::new(source, id, Some(callback)));
+    let mut map = context.approval.scroll.borrow_mut();
+    let handles = map.entry(item_id.to_string()).or_default();
+    match slot {
+        TextBoxSlot::Detail => handles.detail_bar = Some(bar.clone()),
+        TextBoxSlot::Reason => handles.reason_bar = Some(bar.clone()),
+    }
+    bar
+}
+
+#[allow(clippy::too_many_arguments)]
 fn text_box(
     selector: String,
     cached: &CachedApprovalText,
     handle: &ScrollHandle,
     context: &RenderContext,
     code: bool,
+    item_id: &str,
+    slot: TextBoxSlot,
+    cx: &mut App,
 ) -> AnyElement {
-    let aria = SharedString::from(cached.display.text.as_str());
-    let debug = selector.clone();
-    let mut text_box = div()
-        .id(selector)
-        .debug_selector(move || debug.clone())
-        .role(Role::Label)
-        .aria_label(aria)
-        .w_full()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(context.theme.palette.border))
-        .bg(rgb(context.theme.palette.code_background))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(context.theme.palette.foreground));
-    if code {
-        text_box = text_box.font(code_font());
-    }
-    if cached.overflows {
-        text_box = text_box
-            .h(px(TIMELINE_APPROVAL_TEXT_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .track_scroll(handle);
-    }
+    let shell = box_shell(selector.clone(), cached, context, code);
     let styled = styled_text(&cached.display);
-    text_box.child(styled).into_any_element()
-}
-
-fn styled_text(display: &ApprovalDisplay) -> StyledText {
-    StyledText::new(SharedString::from(display.text.clone()))
-        .with_highlights(display.highlights.clone())
+    if !cached.overflows {
+        remove_box_stop(context, item_id, slot);
+        if let Some(bar) = existing_bar(context, item_id, slot) {
+            bar.update(cx, |bar, cx| bar.cancel_drag(cx));
+        }
+        let content = div()
+            .w_full()
+            .px(px(CONTROL_PADDING_X))
+            .py(px(CONTROL_PADDING_Y))
+            .child(styled);
+        return shell.child(content).into_any_element();
+    }
+    let focus = box_focus(context, item_id, slot, cx);
+    let bar = ensure_box_bar(context, item_id, slot, handle, cx);
+    let source = ScrollSource::Handle(handle.clone());
+    let key_bar = bar.clone();
+    shell
+        .h(px(TIMELINE_APPROVAL_TEXT_MAX_HEIGHT))
+        .track_focus(&focus)
+        .tab_stop(true)
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            let focus = ScrollFocus::Part;
+            if handle_scroll_key(&source, &key_bar, event, focus, window, cx) {
+                cx.stop_propagation();
+            }
+        })
+        .child(
+            div()
+                .id(format!("{selector}-scroll"))
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(handle)
+                .px(px(CONTROL_PADDING_X))
+                .py(px(CONTROL_PADDING_Y))
+                .child(styled),
+        )
+        .child(bar)
+        .into_any_element()
 }
 
 fn reason_block(
     approval: &ApprovalRow,
     reason: &CachedApprovalText,
     context: &RenderContext,
+    cx: &mut App,
 ) -> Div {
     let request_id = approval.request_id.as_str();
     let handle = reason_scroll_handle(context, &approval.item_id);
@@ -416,6 +515,9 @@ fn reason_block(
             &handle,
             context,
             false,
+            &approval.item_id,
+            TextBoxSlot::Reason,
+            cx,
         ));
     if reason.overflows {
         block = block.child(note_line(
@@ -560,6 +662,7 @@ fn render_plain_row(
     approval: &ApprovalRow,
     context: &RenderContext,
     window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let text_width = text_content_width(context.column_width);
     let detail = cached_detail(
@@ -587,6 +690,9 @@ fn render_plain_row(
             &handle,
             context,
             true,
+            &approval.item_id,
+            TextBoxSlot::Detail,
+            cx,
         ));
     if detail.overflows {
         row = row.child(note_line(

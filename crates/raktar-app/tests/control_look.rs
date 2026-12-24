@@ -100,12 +100,12 @@ impl Render for ControlLookHarness {
                 .debug_selector(|| "disabled-reason-button".to_string())
                 .role(Role::Button)
                 .aria_label("Busy action")
-                .aria_description("Busy right now")
                 .px(px(12.0))
                 .py(px(4.0))
                 .child("Busy"),
             None,
-            ControlLook::button(palette, origin, false),
+            ControlLook::button(palette, origin, false)
+                .with_disabled_reason(Some("Busy right now")),
         );
         let free_space = div()
             .id("free-space")

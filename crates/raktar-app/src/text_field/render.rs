@@ -94,6 +94,7 @@ fn field_element(
         .aria_label(view.props.label.clone())
         .key_context(field_key_context(role))
         .debug_selector(|| FIELD_DEBUG_SELECTOR.to_string());
+    let disabled_reason = (!look.enabled).then(|| description.clone()).flatten();
     if let Some(description) = description {
         element = element.aria_description(description);
     }
@@ -120,7 +121,7 @@ fn field_element(
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.on_scroll(event, window, cx)
             }));
-    style_field(element, view, shared, total_height, look)
+    style_field(element, view, shared, total_height, disabled_reason, look)
 }
 
 fn style_field(
@@ -128,6 +129,7 @@ fn style_field(
     view: &TextFieldView,
     shared: PaintShared,
     total_height: f32,
+    disabled_reason: Option<String>,
     look: FieldLook,
 ) -> Stateful<Div> {
     let styled = element
@@ -150,7 +152,8 @@ fn style_field(
             look.origin,
             look.enabled,
             view.props.composer_mode,
-        ),
+        )
+        .with_disabled_reason(disabled_reason),
     )
 }
 

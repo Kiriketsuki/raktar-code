@@ -101,14 +101,9 @@ fn emergency_button(
     if line.emergency_enabled {
         button = button.on_click(on_emergency);
     }
-    if let Some(reason) = line.emergency_disabled_reason {
-        button = button.aria_description(reason);
-    }
-    apply_control_look(
-        button,
-        Some(focus),
-        ControlLook::button(theme.palette, origin, line.emergency_enabled),
-    )
+    let look = ControlLook::button(theme.palette, origin, line.emergency_enabled)
+        .with_disabled_reason(line.emergency_disabled_reason);
+    apply_control_look(button, Some(focus), look)
 }
 
 pub fn render_composer_stop_button(
@@ -136,12 +131,8 @@ pub fn render_composer_stop_button(
         .child(stop_texts::STOP_LABEL);
     if stop.enabled {
         button = button.on_click(on_stop);
-    } else if let Some(reason) = stop.disabled_reason.as_ref() {
-        button = button.aria_description(reason.clone());
     }
-    apply_control_look(
-        button,
-        Some(focus),
-        ControlLook::button(theme.palette, origin, stop.enabled),
-    )
+    let look = ControlLook::button(theme.palette, origin, stop.enabled)
+        .with_disabled_reason(stop.disabled_reason.clone());
+    apply_control_look(button, Some(focus), look)
 }

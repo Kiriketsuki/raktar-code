@@ -493,7 +493,7 @@ fn render_scroll_box(
     context: &RenderContext,
     cx: &mut App,
 ) -> AnyElement {
-    let shell = detail_shell(spec.id, spec.aria_label, context);
+    let shell = detail_shell(spec.id, spec.aria_label.clone(), context);
     if !spec.overflows {
         context.focus.borrow_mut().remove(spec.focus_key);
         cancel_tool_bar(context, spec.id, cx);

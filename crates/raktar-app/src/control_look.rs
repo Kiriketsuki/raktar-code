@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use gpui::{
     AnyElement, AnyWindowHandle, App, BorderStyle, BoxShadow, DispatchPhase, Div, Edges,
     FocusHandle, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
-    ParentElement, Position, Stateful, StyleRefinement, Styled, Subscription, Window, canvas,
-    outline, point, px, rgb,
+    ParentElement, Position, SharedString, Stateful, StyleRefinement, Styled, Subscription, Window,
+    canvas, outline, point, px, rgb,
 };
 
 use crate::control_look_rule::{
@@ -51,13 +51,14 @@ struct FocusOriginGlobal {
 
 impl Global for FocusOriginGlobal {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlLook {
     pub palette: Palette,
     pub kind: ControlKind,
     pub origin: FocusOrigin,
     pub enabled: bool,
     pub bordered: bool,
+    pub disabled_reason: Option<SharedString>,
 }
 
 impl ControlLook {
@@ -68,6 +69,7 @@ impl ControlLook {
             origin,
             enabled,
             bordered: true,
+            disabled_reason: None,
         }
     }
 
@@ -78,6 +80,7 @@ impl ControlLook {
             origin,
             enabled,
             bordered: false,
+            disabled_reason: None,
         }
     }
 
@@ -88,6 +91,7 @@ impl ControlLook {
             origin,
             enabled,
             bordered: false,
+            disabled_reason: None,
         }
     }
 
@@ -98,6 +102,7 @@ impl ControlLook {
             origin,
             enabled,
             bordered: false,
+            disabled_reason: None,
         }
     }
 
@@ -118,6 +123,7 @@ impl ControlLook {
             origin,
             enabled,
             bordered: true,
+            disabled_reason: None,
         }
     }
 
@@ -128,7 +134,13 @@ impl ControlLook {
             origin,
             enabled: true,
             bordered: true,
+            disabled_reason: None,
         }
+    }
+
+    pub fn with_disabled_reason(mut self, reason: Option<impl Into<SharedString>>) -> Self {
+        self.disabled_reason = reason.map(Into::into);
+        self
     }
 }
 
@@ -396,8 +408,9 @@ pub fn apply_control_look(
         ControlCursor::Default => element.cursor_default(),
     };
     if !look.enabled {
-        ensure_disabled_aria_description(&mut element);
+        let description = disabled_aria_description(look.disabled_reason.as_deref());
         return element
+            .aria_description(description)
             .opacity(DISABLED_CONTROL_OPACITY)
             .text_color(rgb(look.palette.muted_foreground));
     }
@@ -422,16 +435,13 @@ pub fn apply_control_look(
     element
 }
 
-fn ensure_disabled_aria_description(element: &mut Stateful<Div>) {
-    let description = &mut element.interactivity().aria.description;
-    match description {
-        Some(existing) if existing.contains(DISABLED_DESCRIPTION) => {}
+fn disabled_aria_description(reason: Option<&str>) -> SharedString {
+    match reason {
+        Some(existing) if existing.contains(DISABLED_DESCRIPTION) => existing.to_string().into(),
         Some(existing) if !existing.is_empty() => {
-            *description = Some(format!("{DISABLED_DESCRIPTION}, {existing}").into());
+            format!("{DISABLED_DESCRIPTION}, {existing}").into()
         }
-        _ => {
-            *description = Some(DISABLED_DESCRIPTION.into());
-        }
+        _ => DISABLED_DESCRIPTION.into(),
     }
 }
 

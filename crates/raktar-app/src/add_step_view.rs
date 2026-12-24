@@ -781,16 +781,12 @@ fn control_button(
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(palette.foreground));
-    if let Some(description) = description {
-        button = button.aria_description(description);
-    }
     if enabled {
+        if let Some(description) = description.as_ref() {
+            button = button.aria_description(description.clone());
+        }
         button = button.on_click(click);
     }
-    apply_control_look(
-        button,
-        enabled.then_some(focus),
-        ControlLook::button(palette, origin, enabled),
-    )
-    .child(label.to_string())
+    let look = ControlLook::button(palette, origin, enabled).with_disabled_reason(description);
+    apply_control_look(button, enabled.then_some(focus), look).child(label.to_string())
 }

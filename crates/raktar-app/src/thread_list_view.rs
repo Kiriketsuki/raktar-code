@@ -155,16 +155,16 @@ impl MainWindow {
             .text_color(rgb(theme.palette.foreground))
             .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
             .child(texts::SIDEBAR_NEW_THREAD_LABEL);
-        button = if enabled {
-            button.aria_description(tooltip).on_click(cx.listener(
+        let disabled_reason = (!enabled).then(|| format!("{tooltip}, {DISABLED_DESCRIPTION}"));
+        if enabled {
+            button = button.aria_description(tooltip).on_click(cx.listener(
                 |this: &mut MainWindow, _: &ClickEvent, window, cx| {
                     this.on_new_thread_action(&NewThread, window, cx);
                 },
-            ))
-        } else {
-            button.aria_description(format!("{tooltip}, {DISABLED_DESCRIPTION}"))
-        };
-        let look = ControlLook::button(theme.palette, origin, enabled);
+            ));
+        }
+        let look = ControlLook::button(theme.palette, origin, enabled)
+            .with_disabled_reason(disabled_reason);
         apply_control_look(button, Some(&focus), look).into_any_element()
     }
 

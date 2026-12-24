@@ -90,16 +90,9 @@ pub(crate) fn model_row_element(
                 .child(reason.clone()),
         );
     }
-    if !row.enabled
-        && let Some(reason) = &row.reason
-    {
-        element = element.aria_description(reason.clone());
-    }
-    apply_control_look(
-        element,
-        None,
-        ControlLook::row(theme.palette, origin, row.enabled),
-    )
+    let look = ControlLook::row(theme.palette, origin, row.enabled)
+        .with_disabled_reason((!row.enabled).then(|| row.reason.clone()).flatten());
+    apply_control_look(element, None, look)
 }
 
 pub(crate) fn model_header(
@@ -197,15 +190,10 @@ fn row_button(
         button = button.on_click(
             move |event: &ClickEvent, window: &mut Window, cx: &mut App| click(event, window, cx),
         );
-    } else if let Some(reason) = disabled_reason {
-        // Set the reason before apply_control_look so it keeps the disabled state text.
-        button = button.aria_description(reason);
     }
-    apply_control_look(
-        button,
-        Some(focus),
-        ControlLook::button(theme.palette, origin, enabled),
-    )
+    let look =
+        ControlLook::button(theme.palette, origin, enabled).with_disabled_reason(disabled_reason);
+    apply_control_look(button, Some(focus), look)
 }
 
 pub(crate) fn chooser_button(

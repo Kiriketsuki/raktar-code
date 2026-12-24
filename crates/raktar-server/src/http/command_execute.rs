@@ -3,6 +3,9 @@
 use axum::response::Response;
 use raktar_wire::ErrorTag;
 
+use super::check_in_flight::{
+    CheckRequestOutcome, CheckRunGuard, CheckSlot, InFlightCheckRequests,
+};
 use super::commands::{self, CommandOperation, SendMessageOperation};
 use super::respond;
 use super::state::HttpState;
@@ -15,6 +18,8 @@ use crate::thread_parts::thread_projection;
 const UNKNOWN_PROVIDER_REASON: &str = "unknown-provider";
 const READY_CHECK_UNAVAILABLE_EVENT: &str = "ready-check-unavailable";
 const READY_CHECK_FAILED_EVENT: &str = "ready-check-request-failed";
+const PROVIDER_RECORDS_ENCODE_FAILED: &str = "provider-records-encode-failed";
+const PROVIDER_RECORDS_DECODE_FAILED: &str = "provider-records-decode-failed";
 
 pub(super) async fn execute_command(
     state: &HttpState,
@@ -121,7 +126,7 @@ pub(super) async fn execute_command(
             update_local_agent_settings(state, &commands, id, name, command_id, settings).await
         }
         CommandOperation::CheckRequest { provider_id } => {
-            check_request(state, &commands, id, name, provider_id).await
+            check_request(state, &commands, id, name, command_id, provider_id).await
         }
     }
 }
@@ -256,30 +261,175 @@ async fn check_request(
     commands: &CommandHandle,
     id: Option<String>,
     name: &str,
+    command_id: &str,
     provider_id: Option<String>,
 ) -> Response {
+    let outcome = match state.check_in_flight.claim(command_id) {
+        CheckSlot::Leader { guard, waiter } => {
+            spawn_check_request(
+                state.clone(),
+                commands.clone(),
+                command_id.to_string(),
+                provider_id,
+                guard,
+            );
+            InFlightCheckRequests::wait(waiter).await
+        }
+        CheckSlot::Waiter(waiter) => InFlightCheckRequests::wait(waiter).await,
+    };
+    check_request_outcome_response(state, id, name, command_id, outcome)
+}
+
+fn spawn_check_request(
+    state: HttpState,
+    commands: CommandHandle,
+    command_id: String,
+    provider_id: Option<String>,
+    guard: CheckRunGuard,
+) {
+    tokio::spawn(async move {
+        let outcome = execute_check_request(&state, &commands, &command_id, provider_id).await;
+        guard.finish(outcome);
+    });
+}
+
+async fn execute_check_request(
+    state: &HttpState,
+    commands: &CommandHandle,
+    command_id: &str,
+    provider_id: Option<String>,
+) -> CheckRequestOutcome {
+    match commands.stored_check_request(command_id).await {
+        Ok(Some((reply_text, outcome_sequence))) => {
+            return CheckRequestOutcome::Stored {
+                outcome_sequence,
+                reply_text,
+            };
+        }
+        Ok(None) => {}
+        Err(CommandError::Conflict) => return CheckRequestOutcome::Conflict,
+        Err(error) => {
+            return CheckRequestOutcome::CommandFailed {
+                error_tag: error.tag(),
+            };
+        }
+    }
+    run_check_request(state, commands, command_id, provider_id).await
+}
+
+async fn run_check_request(
+    state: &HttpState,
+    commands: &CommandHandle,
+    command_id: &str,
+    provider_id: Option<String>,
+) -> CheckRequestOutcome {
     let Some(ready_check) = state.ready_check_handle() else {
-        return state.failed(READY_CHECK_UNAVAILABLE_EVENT, id, name);
+        return CheckRequestOutcome::Failed {
+            error_tag: READY_CHECK_UNAVAILABLE_EVENT,
+        };
     };
     if let Err(error) = ready_check.request_check(provider_id.as_deref()).await {
         if error.reason == UNKNOWN_PROVIDER_REASON {
-            let payload =
-                respond::reason_payload(ErrorTag::NotFound, &error.message, &error.reason);
-            return respond::error_response(id, name, payload);
+            return CheckRequestOutcome::UnknownProvider {
+                message: error.message,
+                reason: error.reason,
+            };
         }
-        return state.failed(READY_CHECK_FAILED_EVENT, id, name);
+        return CheckRequestOutcome::Failed {
+            error_tag: READY_CHECK_FAILED_EVENT,
+        };
     }
+    store_check_request(state, commands, command_id).await
+}
+
+async fn store_check_request(
+    state: &HttpState,
+    commands: &CommandHandle,
+    command_id: &str,
+) -> CheckRequestOutcome {
     let records = match environment_parts::provider_records(&commands.store_handle()).await {
         Ok(records) => records,
-        Err(error) => return state.failed(error.tag(), id, name),
+        Err(error) => {
+            return CheckRequestOutcome::Failed {
+                error_tag: error.tag(),
+            };
+        }
     };
-    let records_json = match serde_json::to_value(records) {
-        Ok(value) => value,
-        Err(_) => return state.failed("provider-records-encode-failed", id, name),
+    let reply_text = match serde_json::to_string(&records) {
+        Ok(text) => text,
+        Err(_) => {
+            return CheckRequestOutcome::Failed {
+                error_tag: PROVIDER_RECORDS_ENCODE_FAILED,
+            };
+        }
     };
-    let cursor = match commands.latest_sequence().await {
-        Ok(cursor) => cursor,
-        Err(error) => return state.failed(error.tag(), id, name),
+    let accepted_at = match state.clock.now() {
+        Ok(time) => time.unix_seconds,
+        Err(error) => {
+            return CheckRequestOutcome::CommandFailed {
+                error_tag: error.tag(),
+            };
+        }
     };
-    commands::check_request_records_response(id, name, cursor, records_json)
+    match commands
+        .record_check_request(command_id, accepted_at, reply_text)
+        .await
+    {
+        Ok((reply_text, outcome_sequence)) => CheckRequestOutcome::Stored {
+            outcome_sequence,
+            reply_text,
+        },
+        Err(CommandError::Conflict) => CheckRequestOutcome::Conflict,
+        Err(error) => CheckRequestOutcome::CommandFailed {
+            error_tag: error.tag(),
+        },
+    }
+}
+
+fn check_request_outcome_response(
+    state: &HttpState,
+    id: Option<String>,
+    name: &str,
+    command_id: &str,
+    outcome: CheckRequestOutcome,
+) -> Response {
+    match outcome {
+        CheckRequestOutcome::Stored {
+            outcome_sequence,
+            reply_text,
+        } => check_request_stored_response(
+            state,
+            id,
+            name,
+            command_id,
+            outcome_sequence,
+            &reply_text,
+        ),
+        CheckRequestOutcome::Conflict => commands::conflict_response(id, name),
+        CheckRequestOutcome::UnknownProvider { message, reason } => {
+            let payload = respond::reason_payload(ErrorTag::NotFound, &message, &reason);
+            respond::error_response(id, name, payload)
+        }
+        CheckRequestOutcome::Failed { error_tag } => state.failed(error_tag, id, name),
+        CheckRequestOutcome::CommandFailed { error_tag } => {
+            state.command_failed(error_tag, command_id, id, name)
+        }
+    }
+}
+
+fn check_request_stored_response(
+    state: &HttpState,
+    id: Option<String>,
+    name: &str,
+    command_id: &str,
+    outcome_sequence: i64,
+    reply_text: &str,
+) -> Response {
+    let records = match serde_json::from_str(reply_text) {
+        Ok(records) => records,
+        Err(_) => {
+            return state.command_failed(PROVIDER_RECORDS_DECODE_FAILED, command_id, id, name);
+        }
+    };
+    commands::check_request_records_response(id, name, outcome_sequence, records)
 }

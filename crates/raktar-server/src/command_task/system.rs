@@ -1,4 +1,5 @@
 mod agent_hosts;
+mod check_request;
 mod emergency_stop;
 mod permission_mode;
 
@@ -306,12 +307,28 @@ impl CommandSystem {
     }
 
     pub async fn shutdown(&mut self) {
-        if let Some(ready_check) = self.ready_check.take() {
-            ready_check.shutdown().await;
+        self.shutdown_ready_check().await;
+        self.shutdown_follow_up().await;
+        self.shutdown_command_task().await;
+        self.shutdown_provider_workers().await;
+        self.shutdown_store().await;
+    }
+
+    pub(crate) async fn shutdown_ready_check(&mut self) {
+        if let Some(ready_check) = self.ready_check.as_mut() {
+            ready_check.shutdown_in_place().await;
         }
-        if let Some(mut follow_up) = self.follow_up.take() {
+        self.ready_check = None;
+    }
+
+    pub(crate) async fn shutdown_follow_up(&mut self) {
+        if let Some(follow_up) = self.follow_up.as_mut() {
             follow_up.shutdown().await;
         }
+        self.follow_up = None;
+    }
+
+    pub(crate) async fn shutdown_command_task(&mut self) {
         self.provider_slot.clear();
         if let Some(sender) = self.shutdown.take()
             && sender.send(()).is_err()
@@ -324,34 +341,50 @@ impl CommandSystem {
             );
         }
         if let Some(join) = self.command_join.take() {
-            match join.await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    // The command task logged this failure when it stopped.
-                    tracing::debug!(
-                        component = COMPONENT,
-                        event = "command_task_join_error",
-                        error_tag = error.tag(),
-                        command_id = error.command_id(),
-                        message = error.message()
-                    );
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        component = COMPONENT,
-                        event = "command_task_join_failed",
-                        message = "command task did not exit cleanly"
-                    );
-                }
-            }
+            log_command_join(join.await);
         }
-        if let Some(workers) = self.provider_workers.take() {
-            workers.shutdown().await;
+    }
+
+    pub(crate) async fn shutdown_provider_workers(&mut self) {
+        if let Some(workers) = self.provider_workers.as_mut() {
+            workers.shutdown_in_place().await;
         }
+        self.provider_workers = None;
+    }
+
+    pub(crate) fn release_agent_hosts(&mut self) {
+        self.ready_check = None;
+        self.provider_workers = None;
+    }
+
+    pub(crate) async fn shutdown_store(&mut self) {
         super::value_lifecycle::stop_value_records(&self.store_handle).await;
         self.store_handle.shutdown().await;
         if let Some(join) = self.store_join.take() {
             log_store_join(join.await);
+        }
+    }
+}
+
+fn log_command_join(result: Result<Result<(), CommandTaskError>, tokio::task::JoinError>) {
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            // The command task logged this failure when it stopped.
+            tracing::debug!(
+                component = COMPONENT,
+                event = "command_task_join_error",
+                error_tag = error.tag(),
+                command_id = error.command_id(),
+                message = error.message()
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                component = COMPONENT,
+                event = "command_task_join_failed",
+                message = "command task did not exit cleanly"
+            );
         }
     }
 }

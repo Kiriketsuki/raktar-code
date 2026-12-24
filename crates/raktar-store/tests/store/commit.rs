@@ -312,6 +312,34 @@ fn a7_repeat_command_returns_record_reply_and_events() {
 }
 
 #[test]
+fn b47_a23_same_command_id_with_another_command_name_gets_conflict_and_keeps_first_record() {
+    let folder = TempFolder::new("b47-a23");
+    let mut store = Store::open(folder.db_path()).expect("open");
+    let mut first = cmd("cmd-reused", TargetKind::Thread, "t1");
+    first.command_name = "rename-thread".to_string();
+    first.reply_text = Some("rename reply".to_string());
+    first.events = vec![ev("e1", "t1", 1, "renamed", "one")];
+    let original = store.commit(first.clone()).expect("first commit");
+    let mut other_name = cmd("cmd-reused", TargetKind::Thread, "t1");
+    other_name.command_name = "retire-thread".to_string();
+    other_name.reply_text = Some("retire reply".to_string());
+    other_name.events = vec![ev("e2", "t1", 2, "retired", "two")];
+    let conflict = store.commit(other_name).expect_err("name conflict");
+    assert_eq!(conflict.kind(), ErrorKind::Conflict);
+    assert_eq!(store.latest_sequence().expect("latest"), 1);
+    assert_eq!(seqs(&store, &EventFilter::default()), vec![1]);
+    let stored = store
+        .command_record("cmd-reused")
+        .expect("record")
+        .expect("stored");
+    assert_eq!(stored, original.command_record);
+    let repeated = store.commit(first).expect("same name repeat");
+    assert!(repeated.repeat);
+    assert_eq!(repeated.command_record, original.command_record);
+    assert_eq!(event_seqs(&repeated.events), vec![1]);
+}
+
+#[test]
 fn a8_rejected_command_repeats_and_conflicts() {
     let folder = TempFolder::new("a8");
     let path = folder.db_path();

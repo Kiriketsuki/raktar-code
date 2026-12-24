@@ -94,6 +94,8 @@ function Invoke-AppWindowRun {
     Invoke-ChooserDraftLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ChooserModesDarkRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ChooserNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-FolderDialogChooseRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-FolderDialogCancelRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
 }
 

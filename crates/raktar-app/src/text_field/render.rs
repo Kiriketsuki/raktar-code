@@ -20,6 +20,9 @@ use super::view::{
     CachedShape, FieldGeometry, GeometryRow, PaintMarks, RenderStats, ShapeCache, TextFieldView,
     field_height,
 };
+use crate::scroll_bar_view::{
+    MULTI_LINE_TEXT_FIELD_KEY_CONTEXT, SINGLE_LINE_TEXT_FIELD_KEY_CONTEXT,
+};
 use crate::theme;
 
 const FIELD_DEBUG_SELECTOR: &str = "text-field";
@@ -74,6 +77,7 @@ fn field_element(
         .id(selector)
         .role(role)
         .aria_label(view.props.label.clone())
+        .key_context(field_key_context(role))
         .debug_selector(|| FIELD_DEBUG_SELECTOR.to_string());
     if let Some(description) = description {
         element = element.aria_description(description);
@@ -139,6 +143,13 @@ fn field_role(model: &TextModel) -> Role {
         Role::MultilineTextInput
     } else {
         Role::TextInput
+    }
+}
+
+fn field_key_context(role: Role) -> &'static str {
+    match role {
+        Role::MultilineTextInput => MULTI_LINE_TEXT_FIELD_KEY_CONTEXT,
+        _ => SINGLE_LINE_TEXT_FIELD_KEY_CONTEXT,
     }
 }
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
-    Render, Role, ScrollHandle, Subscription, Window, div, px,
+    KeyDownEvent, Render, Role, ScrollHandle, Subscription, Window, div, px,
 };
 use raktar_client::ConnectionState;
 
@@ -29,6 +29,7 @@ use crate::providers_page_fields::{
 };
 use crate::providers_page_layout::{content_width as page_content_width, record_below_form};
 use crate::providers_texts as texts;
+use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::settings_controls::render_page_heading;
 use crate::settings_texts;
 use crate::text_field::TextFieldView;
@@ -59,6 +60,7 @@ pub struct ProvidersPage {
     open: bool,
     pub(crate) open_parts: Entity<OpenPartsState>,
     page_scroll: ScrollHandle,
+    page_bar: Entity<ScrollBarView>,
     pub(crate) display_name: Option<FieldSlot>,
     pub(crate) executable: Option<FieldSlot>,
     pub(crate) arguments: HashMap<RowId, FieldSlot>,
@@ -88,11 +90,20 @@ impl ProvidersPage {
             ProviderEnvironment::default(),
             0,
         );
+        let owner = cx.entity_id();
+        let page_scroll = ScrollHandle::new();
+        let page_bar = ScrollBarView::spawn(
+            ScrollSource::Handle(page_scroll.clone()),
+            "scroll-bar-providers-page",
+            owner,
+            cx,
+        );
         Self {
             model,
             open: false,
             open_parts,
-            page_scroll: ScrollHandle::new(),
+            page_scroll,
+            page_bar,
             display_name: None,
             executable: None,
             arguments: HashMap::new(),
@@ -134,6 +145,8 @@ impl ProvidersPage {
             return;
         }
         self.open = false;
+        let bar = self.page_bar.clone();
+        bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         self.tick_generation = self.tick_generation.wrapping_add(1);
         self.apply_event_in_page(ProvidersEvent::Leave, cx);
         self.clear_fields();
@@ -283,13 +296,39 @@ impl ProvidersPage {
 
 impl Render for ProvidersPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.render_content(window, cx);
+        let source = ScrollSource::Handle(self.page_scroll.clone());
+        let bar = self.page_bar.clone();
+        div()
+            .id(PAGE_ID)
+            .debug_selector(|| PAGE_ID.to_string())
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .on_key_down(cx.listener(
+                move |_this: &mut ProvidersPage, event: &KeyDownEvent, window, cx| {
+                    if handle_scroll_key(&source, &bar, event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                },
+            ))
+            .child(content)
+            .child(self.page_bar.clone())
+            .into_any_element()
+    }
+}
+
+impl ProvidersPage {
+    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let viewport = window.viewport_size();
         let content_width = page_content_width(viewport.width.as_f32(), viewport.height.as_f32());
         self.sync_fields(window, cx, content_width);
         let theme = current_theme(cx);
-        let mut root = div()
-            .id(PAGE_ID)
-            .debug_selector(|| PAGE_ID.to_string())
+        let mut content = div()
+            .id("providers-scroll-content")
             .flex()
             .flex_col()
             .flex_1()
@@ -305,30 +344,32 @@ impl Render for ProvidersPage {
                 settings_texts::PAGE_PROVIDERS_TITLE,
             ));
         if let Some(note) = self.model.connection_note() {
-            root = root.child(note_element(theme.palette, CONNECTION_NOTE_ID, note, false));
-            return root.into_any_element();
+            content = content.child(note_element(theme.palette, CONNECTION_NOTE_ID, note, false));
+        } else {
+            content = content.child(self.render_header(&theme, cx));
+            if let Some(note) = self.model.runs_note() {
+                content = content.child(note_element(theme.palette, RUNS_NOTE_ID, note, false));
+            }
+            if let Some(note) = self.model.read_only_note() {
+                content = content.child(note_element(
+                    theme.palette,
+                    READ_ONLY_NOTE_ID,
+                    note.to_string(),
+                    false,
+                ));
+            }
+            content = content.child(self.render_body(&theme, cx, content_width));
         }
-        root = root.child(self.render_header(&theme, cx));
-        if let Some(note) = self.model.runs_note() {
-            root = root.child(note_element(theme.palette, RUNS_NOTE_ID, note, false));
-        }
-        if let Some(note) = self.model.read_only_note() {
-            root = root.child(note_element(
-                theme.palette,
-                READ_ONLY_NOTE_ID,
-                note.to_string(),
-                false,
-            ));
-        }
-        root.child(self.render_body(&theme, cx, content_width))
-            .into_any_element()
+        content.into_any_element()
     }
-}
-
-impl ProvidersPage {
     fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.model.check_enabled();
         let label = self.model.check_label().to_string();
+        let aria_label = if self.model.check_running() {
+            label.clone()
+        } else {
+            texts::CHECK_ARIA_LABEL.to_string()
+        };
         let click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
             this.dispatch(ProvidersEvent::CheckPressed, cx);
         });
@@ -336,7 +377,7 @@ impl ProvidersPage {
             theme.palette,
             "providers-check".to_string(),
             label,
-            texts::CHECK_ARIA_LABEL.to_string(),
+            aria_label,
             enabled,
             &self.check_focus,
             click,

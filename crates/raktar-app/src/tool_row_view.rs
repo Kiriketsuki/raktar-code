@@ -181,11 +181,32 @@ fn row_header(
 }
 
 fn icon_element(row: &ToolRow, theme: &Theme) -> Div {
+    let id = row.item_id.clone();
+    let kind = icon_kind_slug(row.kind);
     div()
+        .debug_selector(move || format!("timeline-tool-icon-{kind}-{id}"))
         .w(px(TIMELINE_TOOL_ICON_WIDTH))
         .flex_none()
         .text_color(rgb(theme.palette.muted_foreground))
         .child(row.icon)
+}
+
+const fn icon_kind_slug(kind: ToolRowKind) -> &'static str {
+    match kind {
+        ToolRowKind::Command => "command",
+        ToolRowKind::FileRead => "file-read",
+        ToolRowKind::FileChange => "file-change",
+        ToolRowKind::Search => "search",
+        ToolRowKind::WebSearch => "web-search",
+        ToolRowKind::OtherTool => "other-tool",
+        ToolRowKind::Reasoning => "reasoning",
+        ToolRowKind::Error => "error",
+        ToolRowKind::Notice => "notice",
+        ToolRowKind::Plan => "plan",
+        ToolRowKind::Status => "status",
+        ToolRowKind::Thinking => "thinking",
+        ToolRowKind::InterruptedRun => "interrupted-run",
+    }
 }
 
 fn disclosure_element(row: &ToolRow, open: bool, theme: &Theme) -> Option<AnyElement> {

@@ -401,7 +401,7 @@ fn tool_activity_row(
     waiting_for_approval: bool,
     time: Option<String>,
 ) -> ToolRow {
-    let label = label_from_title(text_field(body, TITLE_FIELD), kind.fallback_label());
+    let label = label_from_title(text_field(body, TITLE_FIELD), kind.fallback_label(), kind);
     ToolRow {
         item_id: item_id.to_string(),
         run_id,
@@ -434,8 +434,15 @@ fn has_tool_detail(body: &Value) -> bool {
         || text_field(body, OUTPUT_FIELD).is_some_and(|text| !text.is_empty())
 }
 
-fn label_from_title(title: Option<&str>, fallback: &str) -> String {
-    match title.map(single_line_label) {
+fn label_from_title(title: Option<&str>, fallback: &str, kind: ToolRowKind) -> String {
+    let label = title.map(|text| {
+        if kind == ToolRowKind::Command {
+            command_label(text)
+        } else {
+            single_line_label(text)
+        }
+    });
+    match label {
         Some(label) if !label.is_empty() => label,
         _ => fallback.to_string(),
     }
@@ -447,6 +454,20 @@ pub(crate) fn single_line_label(text: &str) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+fn command_label(text: &str) -> String {
+    let flattened: String = text
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '\t' | '\n' | '\r') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    control_pictures(&flattened).trim().to_string()
 }
 
 pub(crate) fn build_detail(item: &Value, kind: ToolRowKind) -> Option<Arc<str>> {
@@ -641,6 +662,17 @@ mod tests {
         let running = tool_item("c3", "command", "running", json!({"title": "wait"}));
         let row = tool_row_from_item(&running, KnownItemType::Command, true).expect("row");
         assert_eq!(row.state_mark, Some(ToolStateMark::Waiting));
+    }
+
+    #[test]
+    fn b66_a18_g3_command_title_shows_control_pictures_and_other_kinds_use_spaces() {
+        let title = "echo\u{001B}test\nnext\ttab\u{007F}";
+        let command = tool_item("c1", "command", "completed", json!({"title": title}));
+        let row = tool_row_from_item(&command, KnownItemType::Command, false).expect("row");
+        assert_eq!(row.label, "echo\u{241B}test next tab\u{2421}");
+        let other = tool_item("c2", "other_tool", "completed", json!({"title": title}));
+        let row = tool_row_from_item(&other, KnownItemType::OtherTool, false).expect("row");
+        assert_eq!(row.label, "echo test next tab");
     }
 
     #[test]

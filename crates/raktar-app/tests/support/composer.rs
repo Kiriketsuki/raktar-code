@@ -14,7 +14,7 @@ use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::storage::{FileStateStore, LocalStateStore};
-use raktar_app::window_placement::{PlacementTracker, default_placement};
+use raktar_app::window_placement::{PlacementTracker, initial_placement};
 use raktar_client::{
     CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, FailureReason, SendMessageInput,
     ThreadPhase,
@@ -107,7 +107,7 @@ pub fn install_runtime(cx: &mut TestAppContext, store: FileStateStore) {
     cx.update(|app| {
         app.set_global(AppRuntime::new(
             None::<raktar_app::shell_runner::ShellHandle>,
-            PlacementTracker::new(default_placement(None)),
+            PlacementTracker::new(initial_placement(None, None, None, &[])),
             Some(store),
             Instant::now(),
         ));

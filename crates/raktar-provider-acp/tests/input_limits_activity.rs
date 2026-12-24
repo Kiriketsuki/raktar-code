@@ -352,7 +352,7 @@ fn tool_call_input_and_plan_text_have_no_bound() {
             ToolCall::new("t1", "Run")
                 .kind(ToolKind::Execute)
                 .status(ToolCallStatus::InProgress)
-                .raw_input(serde_json::Value::String(long_input.clone())),
+                .raw_input(json!({"command": long_input.clone()})),
         ),
         SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
             "p2",
@@ -369,7 +369,7 @@ fn tool_call_input_and_plan_text_have_no_bound() {
     ]);
     let tools = changes_of(&events, ActivityKind::Command);
     let input = tool_input_of(tools.last().expect("tool change")).expect("tool input");
-    assert!(input.contains(&long_input));
+    assert_eq!(input, long_input);
     let plans = changes_of(&events, ActivityKind::Plan);
     let steps = match &plans.last().expect("plan change").body {
         ActivityBody::Plan { steps } => steps,
@@ -392,21 +392,31 @@ fn a58_b180_tool_input_cut_keeps_start_and_end_marker() {
     let prefix_len = MAX_TOOL_OUTPUT_BYTES - TOOL_OUTPUT_END_MARKER.len();
     let at_bound = "a".repeat(MAX_TOOL_OUTPUT_BYTES);
     let one_past = "a".repeat(MAX_TOOL_OUTPUT_BYTES + 1);
-    for kind in [ToolKind::Execute, ToolKind::Other] {
-        assert_eq!(
-            tool_input_for(kind, json!(at_bound.clone())).expect("at bound input"),
-            at_bound
-        );
-        let input = tool_input_for(kind, json!(one_past.clone())).expect("one past input");
-        assert_eq!(input.len(), MAX_TOOL_OUTPUT_BYTES);
-        assert!(input.ends_with(TOOL_OUTPUT_END_MARKER));
-        assert_eq!(
-            input.get(..prefix_len).expect("prefix"),
-            "a".repeat(prefix_len).as_str()
-        );
-    }
+    let prefix = "a".repeat(prefix_len);
+    assert_eq!(
+        tool_input_for(ToolKind::Other, json!(at_bound.clone())).expect("at bound input"),
+        at_bound
+    );
+    let generic = tool_input_for(ToolKind::Other, json!(one_past.clone())).expect("one past input");
+    assert_eq!(generic.len(), MAX_TOOL_OUTPUT_BYTES);
+    assert!(generic.ends_with(TOOL_OUTPUT_END_MARKER));
+    assert_eq!(generic.get(..prefix_len).expect("prefix"), prefix.as_str());
+    assert_eq!(
+        tool_input_for(ToolKind::Execute, json!({"command": at_bound.clone()}))
+            .expect("command at bound"),
+        at_bound
+    );
+    let command_over = tool_input_for(ToolKind::Execute, json!({"command": one_past.clone()}))
+        .expect("command over");
+    assert_eq!(command_over.len(), MAX_TOOL_OUTPUT_BYTES);
+    assert!(command_over.ends_with(TOOL_OUTPUT_END_MARKER));
+    assert_eq!(
+        command_over.get(..prefix_len).expect("prefix"),
+        prefix.as_str()
+    );
     let command = format!("START{}", "c".repeat(300_000));
-    let input = tool_input_for(ToolKind::Execute, json!(command)).expect("command input");
+    let input =
+        tool_input_for(ToolKind::Execute, json!({"command": command})).expect("command input");
     assert!(input.starts_with("START"));
     assert_eq!(input.len(), MAX_TOOL_OUTPUT_BYTES);
     assert!(input.ends_with(TOOL_OUTPUT_END_MARKER));

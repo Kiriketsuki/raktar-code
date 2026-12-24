@@ -52,7 +52,7 @@ async fn one_turn_through_internal_exchanges_streams_activity_answers_one_approv
             } if event_turn == turn_id => items.push(item),
             ProviderEvent::ApprovalRequested(record) => {
                 assert_eq!(record.kind, RequestKind::Command);
-                assert_eq!(record.prompt, "Run scripted tool");
+                assert_eq!(record.prompt, "echo hello");
                 let reply = rig
                     .workers
                     .answer_request(RequestAnswer {

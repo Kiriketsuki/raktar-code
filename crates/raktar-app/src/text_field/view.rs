@@ -435,6 +435,18 @@ impl TextFieldView {
         cx.notify();
     }
 
+    /// Set a new value at its start with a fresh undo history and no window notification.
+    pub fn set_value_quiet_at_start(&mut self, text: &str, cx: &mut Context<Self>) {
+        let now = self.now_ms(cx);
+        let current = self.take_model();
+        let next = current.set_value_at_start(text, now);
+        *self.model.borrow_mut() = next;
+        self.scroll_remainder = 0.0;
+        self.layout.borrow_mut().follow_cursor();
+        self.sync_layout();
+        cx.notify();
+    }
+
     /// Restores a value that comes back.
     ///
     /// The cursor moves to the end and the undo history keeps one new step.

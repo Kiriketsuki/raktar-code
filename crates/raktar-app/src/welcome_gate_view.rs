@@ -30,6 +30,7 @@ pub const WELCOME_START_ACTIONS_ID: &str = "welcome-start-actions";
 pub const WELCOME_START_WITHOUT_AGENT_ID: &str = "welcome-start-without-agent";
 pub const WELCOME_START_PRIMARY_ID: &str = "welcome-start-primary";
 pub const WELCOME_RECOVERY_ID: &str = "welcome-recovery";
+pub const WELCOME_RECOVERY_COLUMN_ID: &str = "welcome-recovery-column";
 pub const WELCOME_RETRY_ID: &str = "welcome-recovery-retry";
 pub const WELCOME_SETTINGS_PATH_ID: &str = "welcome-settings-path";
 pub const WELCOME_RELOAD_ID: &str = "welcome-recovery-reload";
@@ -321,25 +322,25 @@ fn render_settings_recovery(
     let focus = retry_enabled.then_some(focus);
     let click = retry_enabled.then_some(click);
     recovery_root()
-        .child(heading_text(
-            theme,
-            WELCOME_RECOVERY_ID,
-            gate_texts::SETTINGS_RECOVERY_HEADING,
-        ))
-        .child(body_text(
-            theme,
-            gate_texts::settings_recovery_text(settings_path),
-        ))
-        .child(render_path_field(theme, settings_path, settings_path_field))
-        .child(control_button(
-            theme,
-            WELCOME_RETRY_ID,
-            gate_texts::RETRY_LABEL,
-            gate_texts::RETRY_ARIA_LABEL,
-            retry_enabled,
-            focus,
-            click,
-        ))
+        .child(
+            recovery_column()
+                .child(heading_text(
+                    theme,
+                    WELCOME_RECOVERY_ID,
+                    gate_texts::SETTINGS_RECOVERY_HEADING,
+                ))
+                .child(body_text(theme, gate_texts::settings_recovery_text(settings_path)).w_full())
+                .child(render_path_field(theme, settings_path, settings_path_field))
+                .child(control_button(
+                    theme,
+                    WELCOME_RETRY_ID,
+                    gate_texts::RETRY_LABEL,
+                    gate_texts::RETRY_ARIA_LABEL,
+                    retry_enabled,
+                    focus,
+                    click,
+                )),
+        )
         .into_any_element()
 }
 
@@ -370,6 +371,17 @@ fn recovery_root() -> Stateful<Div> {
         .h_full()
         .items_center()
         .justify_center()
+}
+
+fn recovery_column() -> Stateful<Div> {
+    div()
+        .id(WELCOME_RECOVERY_COLUMN_ID)
+        .debug_selector(|| WELCOME_RECOVERY_COLUMN_ID.to_string())
+        .flex()
+        .flex_col()
+        .w_full()
+        .max_w(px(WELCOME_COLUMN_MAX_WIDTH))
+        .items_center()
         .gap(px(CONTENT_GAP))
 }
 
@@ -388,17 +400,20 @@ fn render_recovery(
     let focus = button_enabled.then_some(focus);
     let click = button_enabled.then_some(click);
     recovery_root()
-        .child(heading_text(theme, WELCOME_RECOVERY_ID, heading))
-        .child(body_text(theme, text))
-        .child(control_button(
-            theme,
-            button_id,
-            button_label,
-            button_aria_label,
-            button_enabled,
-            focus,
-            click,
-        ))
+        .child(
+            recovery_column()
+                .child(heading_text(theme, WELCOME_RECOVERY_ID, heading))
+                .child(body_text(theme, text).w_full())
+                .child(control_button(
+                    theme,
+                    button_id,
+                    button_label,
+                    button_aria_label,
+                    button_enabled,
+                    focus,
+                    click,
+                )),
+        )
         .into_any_element()
 }
 

@@ -51,6 +51,7 @@ pub(crate) fn bind_default_shortcuts(cx: &mut App) -> Result<(), String> {
 
 impl MainWindow {
     pub fn apply_environment_data(&mut self, data: EnvironmentViewData, cx: &mut Context<Self>) {
+        self.welcome_gate.record_environment_data();
         if self.environment == data {
             return;
         }

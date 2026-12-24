@@ -30,7 +30,7 @@ use raktar_app::project_path::PathPlatform;
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
-use raktar_app::window_placement::{PlacementTracker, default_placement};
+use raktar_app::window_placement::{PlacementTracker, initial_placement};
 use raktar_client::{CatalogPhase, ClientError, ConnectionState, ConnectionUpdate};
 use raktar_wire::{
     ErrorPayload, ErrorReason, ErrorTag, PAYLOAD_FIELD_REASON, PAYLOAD_FIELD_REQUIRED_SCOPE, Scope,
@@ -223,7 +223,7 @@ fn open_empty_home(
     cx.update(|app| {
         app.set_global(AppRuntime::new(
             None::<raktar_app::shell_runner::ShellHandle>,
-            PlacementTracker::new(default_placement(None)),
+            PlacementTracker::new(initial_placement(None, None, None, &[])),
             Some(store),
             Instant::now(),
         ));

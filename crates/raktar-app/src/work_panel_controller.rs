@@ -39,7 +39,6 @@ pub(crate) struct WorkPanelRuntime {
     model: WorkPanelModel,
     toggle_focus: FocusHandle,
     panel_focus: FocusHandle,
-    conversation_focus: FocusHandle,
     tab_focuses: BTreeMap<WorkPanelTabKey, WorkPanelTabFocus>,
     overlay_focus_return: FocusReturn,
     overlay_registered: bool,
@@ -53,7 +52,6 @@ impl WorkPanelRuntime {
             model: WorkPanelModel::new(),
             toggle_focus: cx.focus_handle(),
             panel_focus: cx.focus_handle(),
-            conversation_focus: cx.focus_handle(),
             tab_focuses: BTreeMap::new(),
             overlay_focus_return: FocusReturn::new(),
             overlay_registered: false,
@@ -236,10 +234,6 @@ impl MainWindow {
 
     pub fn work_panel_panel_focus(&self) -> &FocusHandle {
         &self.work_panel.panel_focus
-    }
-
-    pub fn work_panel_conversation_focus(&self) -> &FocusHandle {
-        &self.work_panel.conversation_focus
     }
 
     pub fn work_panel_has_focus(&self, window: &Window) -> bool {
@@ -604,9 +598,7 @@ impl MainWindow {
         if let Some(composer) = self.composer_view() {
             let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
             window.focus(&handle, cx);
-            return;
         }
-        window.focus(&self.work_panel.conversation_focus, cx);
     }
 
     fn on_work_panel_outside_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {

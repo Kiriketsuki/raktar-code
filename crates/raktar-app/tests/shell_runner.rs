@@ -1,5 +1,6 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,7 +11,8 @@ use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::LocalConnectionShell;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_client::{
-    AnswerApprovalRequestInput, ApprovalDecision, ConnectionState, CreateProjectInput,
+    AnswerApprovalRequestInput, ApprovalDecision, CatalogPhase, ConnectionState,
+    CreateProjectInput, CreateThreadInput, CreateThreadMessage, PermissionMode, WorkStyle,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -146,7 +148,7 @@ fn b12_request_snapshot_resends_catalog_and_environment_data() {
     }
     handle.request_snapshot().expect("request snapshot");
     assert!(
-        wait_for_reopen_data(&handle),
+        wait_for_catalog_and_environment(&handle),
         "snapshot request did not resend data"
     );
     handle.shutdown().expect("shutdown worker");
@@ -167,7 +169,7 @@ fn wait_for_live_environment(handle: &ShellHandle) -> bool {
     false
 }
 
-fn wait_for_reopen_data(handle: &ShellHandle) -> bool {
+fn wait_for_catalog_and_environment(handle: &ShellHandle) -> bool {
     let deadline = Instant::now() + TEST_TIMEOUT;
     let mut catalog = false;
     let mut environment = false;
@@ -184,6 +186,348 @@ fn wait_for_reopen_data(handle: &ShellHandle) -> bool {
         }
     }
     catalog && environment
+}
+
+fn drain_quiet(handle: &ShellHandle) {
+    let quiet_until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < quiet_until {
+        drop(handle.drain_events());
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn is_live_stream_data(event: &ShellEvent) -> bool {
+    matches!(event, ShellEvent::Catalog(data) if data.phase == CatalogPhase::Live)
+        || matches!(event, ShellEvent::Environment(EnvironmentViewData::Live(_)))
+}
+
+fn collect_retry_until_live(handle: &ShellHandle) -> Vec<ShellEvent> {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut events = Vec::new();
+    let mut mark = false;
+    let mut live_catalog = false;
+    let mut live_environment = false;
+    while Instant::now() < deadline && !(mark && live_catalog && live_environment) {
+        for event in handle.drain_events() {
+            if matches!(event, ShellEvent::RetryStarted) {
+                mark = true;
+            }
+            if mark {
+                match &event {
+                    ShellEvent::Catalog(data) if data.phase == CatalogPhase::Live => {
+                        live_catalog = true;
+                    }
+                    ShellEvent::Environment(EnvironmentViewData::Live(_)) => {
+                        live_environment = true;
+                    }
+                    _ => {}
+                }
+            }
+            events.push(event);
+        }
+        if !(mark && live_catalog && live_environment) {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    events
+}
+
+#[test]
+fn e14_worker_emits_retry_started_after_closing_old_streams() {
+    let home = TempHome::new("retry-order");
+    let handle = start_worker(&home);
+    assert!(
+        wait_for_catalog_and_environment(&handle),
+        "worker did not report initial data"
+    );
+    drain_quiet(&handle);
+    handle.request_retry().expect("request retry");
+    let events = collect_retry_until_live(&handle);
+    let mark = events
+        .iter()
+        .position(|event| matches!(event, ShellEvent::RetryStarted))
+        .expect("worker did not emit RetryStarted");
+    assert!(
+        events[..mark]
+            .iter()
+            .all(|event| !is_live_stream_data(event)),
+        "live stream data before RetryStarted"
+    );
+    assert!(
+        events[mark + 1..].iter().any(|event| {
+            matches!(event, ShellEvent::Catalog(data) if data.phase == CatalogPhase::Live)
+        }),
+        "no live catalog data after RetryStarted"
+    );
+    assert!(
+        events[mark + 1..]
+            .iter()
+            .any(|event| matches!(event, ShellEvent::Environment(EnvironmentViewData::Live(_)))),
+        "no live environment data after RetryStarted"
+    );
+    handle.shutdown().expect("shutdown worker");
+}
+
+fn start_worker(home: &TempHome) -> ShellHandle {
+    let launcher = LocalServerLauncher::with_binary(
+        LauncherConfig::new(home.path.clone()),
+        find_server_binary().expect("find server binary"),
+    )
+    .expect("create launcher");
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start shell");
+    ShellHandle::spawn(shell, Instant::now()).expect("spawn worker")
+}
+
+fn wait_for_project_create(handle: &ShellHandle, command_id: &str) {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    loop {
+        for event in handle.drain_events() {
+            if let ShellEvent::ProjectCreate {
+                command_id: got,
+                result,
+            } = event
+                && got == command_id
+            {
+                assert!(!result.expect("project create result").is_empty());
+                return;
+            }
+        }
+        assert!(Instant::now() < deadline, "project create timed out");
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn wait_for_thread_create(handle: &ShellHandle, command_id: &str) {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    loop {
+        for event in handle.drain_events() {
+            if let ShellEvent::CreateThread {
+                command_id: got,
+                result,
+            } = event
+                && got == command_id
+            {
+                result.expect("create thread result");
+                return;
+            }
+        }
+        assert!(Instant::now() < deadline, "thread create timed out");
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn wait_for_seeded_rows(handle: &ShellHandle) -> bool {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut catalog = false;
+    let mut thread = false;
+    while Instant::now() < deadline && !(catalog && thread) {
+        for event in handle.drain_events() {
+            match event {
+                ShellEvent::Catalog(data)
+                    if data.project("p1").is_some() && data.thread("t1").is_some() =>
+                {
+                    catalog = true;
+                }
+                ShellEvent::Thread(Some(data))
+                    if data.thread_id == "t1"
+                        && data.has_projection
+                        && data.content().is_some() =>
+                {
+                    thread = true;
+                }
+                _ => {}
+            }
+        }
+        if !(catalog && thread) {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    catalog && thread
+}
+
+fn seed_rows_and_thread(handle: &ShellHandle, home: &Path) -> bool {
+    let workspace = home.join("workspace");
+    fs::create_dir_all(&workspace).expect("create workspace");
+    handle
+        .start_project_create("cmd-project".to_string(), project_input("p1", &workspace))
+        .expect("start project create");
+    wait_for_project_create(handle, "cmd-project");
+    let input = CreateThreadInput {
+        thread_id: Some("t1".to_string()),
+        project_id: "p1".to_string(),
+        title: "Alpha".to_string(),
+        provider_id: "local-acp".to_string(),
+        model: "default".to_string(),
+        permission_mode: PermissionMode::Unrestricted,
+        work_style: WorkStyle::NormalWork,
+        first_message: Some(CreateThreadMessage {
+            message_id: Some("m1".to_string()),
+            text: "Hello".to_string(),
+        }),
+    };
+    handle
+        .start_create_thread("cmd-thread".to_string(), input)
+        .expect("start thread create");
+    wait_for_thread_create(handle, "cmd-thread");
+    handle
+        .set_thread(Some("t1".to_string()))
+        .expect("set thread");
+    handle.request_snapshot().expect("request snapshot");
+    wait_for_seeded_rows(handle)
+}
+
+fn server_pid(home: &Path) -> u32 {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    loop {
+        if let Ok(text) = fs::read_to_string(home.join(OWNER_RECORD_FILE))
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(pid) = value.get("process_id").and_then(serde_json::Value::as_u64)
+        {
+            return u32::try_from(pid).expect("server pid fits u32");
+        }
+        assert!(Instant::now() < deadline, "owner record did not appear");
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn stop_server_process(home: &Path) {
+    let pid = server_pid(home).to_string();
+    if cfg!(target_os = "windows") {
+        let _ = Command::new("taskkill")
+            .args(["/PID", pid.as_str(), "/F"])
+            .status();
+    } else {
+        let _ = Command::new("kill").args(["-9", pid.as_str()]).status();
+    }
+}
+
+fn wait_for_connection_state(handle: &ShellHandle, state: ConnectionState) -> bool {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    while Instant::now() < deadline {
+        for event in handle.drain_events() {
+            if let ShellEvent::Snapshot(snapshot) = event
+                && snapshot.view.state == state
+            {
+                return true;
+            }
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    false
+}
+
+fn assert_retry_events_keep_rows(events: &[ShellEvent]) {
+    for event in events {
+        match event {
+            ShellEvent::Catalog(data) => {
+                assert!(data.project("p1").is_some(), "catalog lost project row");
+                assert!(data.thread("t1").is_some(), "catalog lost thread row");
+            }
+            ShellEvent::Thread(data) => {
+                let data = data.as_ref().expect("thread event has no data");
+                assert_eq!(data.thread_id, "t1");
+                assert!(
+                    data.has_projection && data.content().is_some(),
+                    "thread content was lost"
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn h1_retry_with_server_away_keeps_rows_and_thread_content() {
+    let home = TempHome::new("retry-away-rows");
+    let handle = start_worker(&home);
+    wait_connected(&handle);
+    assert!(seed_rows_and_thread(&handle, &home.path), "row seed failed");
+    drain_quiet(&handle);
+    stop_server_process(&home.path);
+    assert!(
+        wait_for_connection_state(&handle, ConnectionState::Reconnecting),
+        "worker did not report a lost connection"
+    );
+    handle.drain_events();
+    handle.request_retry().expect("request retry");
+    let events = collect_retry_until_live(&handle);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ShellEvent::RetryStarted)),
+        "worker did not emit RetryStarted"
+    );
+    assert_retry_events_keep_rows(&events);
+    handle.shutdown().expect("shutdown worker");
+}
+
+#[test]
+fn h1_connected_retry_keeps_rows_and_sends_live_data_after_mark() {
+    let home = TempHome::new("retry-connected-rows");
+    let handle = start_worker(&home);
+    wait_connected(&handle);
+    assert!(seed_rows_and_thread(&handle, &home.path), "row seed failed");
+    drain_quiet(&handle);
+    handle.request_retry().expect("request retry");
+    let events = collect_retry_until_live(&handle);
+    let mark = events
+        .iter()
+        .position(|event| matches!(event, ShellEvent::RetryStarted))
+        .expect("worker did not emit RetryStarted");
+    assert_retry_events_keep_rows(&events);
+    assert!(
+        events[mark + 1..].iter().any(|event| matches!(
+            event,
+            ShellEvent::Catalog(data)
+                if data.phase == CatalogPhase::Live && data.thread("t1").is_some()
+        )),
+        "no live catalog after RetryStarted"
+    );
+    assert!(
+        events[mark + 1..]
+            .iter()
+            .any(|event| matches!(event, ShellEvent::Environment(EnvironmentViewData::Live(_)))),
+        "no live environment after RetryStarted"
+    );
+    handle.shutdown().expect("shutdown worker");
+}
+
+fn wait_for_thread_lookup(handle: &ShellHandle, thread_id: &str) -> bool {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    while Instant::now() < deadline {
+        for event in handle.drain_events() {
+            if let ShellEvent::ThreadLookup { thread_id: got, .. } = event
+                && got == thread_id
+            {
+                return true;
+            }
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    false
+}
+
+#[test]
+fn h1_lookup_waiting_during_retry_gets_an_answer() {
+    let home = TempHome::new("retry-lookup");
+    let handle = start_worker(&home);
+    wait_connected(&handle);
+    stop_server_process(&home.path);
+    assert!(
+        wait_for_connection_state(&handle, ConnectionState::Reconnecting),
+        "worker did not report a lost connection"
+    );
+    handle.drain_events();
+    handle
+        .lookup_thread("missing-thread".to_string(), None)
+        .expect("lookup thread");
+    handle.request_retry().expect("request retry");
+    assert!(
+        wait_for_thread_lookup(&handle, "missing-thread"),
+        "lookup had no answer after the retry"
+    );
+    handle.shutdown().expect("shutdown worker");
 }
 
 fn wait_connected(handle: &ShellHandle) {

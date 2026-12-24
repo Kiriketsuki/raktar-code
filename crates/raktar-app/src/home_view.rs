@@ -97,9 +97,12 @@ fn body_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
         .child(text)
 }
 
-fn heading_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
+fn heading_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> impl IntoElement {
     let text: gpui::SharedString = text.into();
     div()
+        .id(format!("home-heading-{text}"))
+        .role(Role::Heading)
+        .aria_label(text.clone())
         .text_size(px(crate::theme::TEXT_SIZE_HEADING))
         .text_color(rgb(theme.palette.foreground))
         .child(text)

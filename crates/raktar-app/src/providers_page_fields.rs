@@ -11,13 +11,10 @@ use crate::open_parts_state::OpenPartsState;
 use crate::providers_form_model::{DEFAULT_PROVIDER_ID, ProviderEnvironment, ProvidersEvent};
 use crate::providers_form_rows::{RowId, VariableRow, variable_identity_locked};
 use crate::providers_page::{FieldKind, FieldSlot, ProvidersPage};
+use crate::providers_page_layout::{argument_field_width, half_field_width, variable_field_widths};
 use crate::providers_texts as texts;
 use crate::text_field::{
     FieldMode, TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey, TextModel,
-};
-use crate::theme::{
-    PROVIDERS_ARGUMENT_WIDTH, PROVIDERS_HALF_FIELD_WIDTH, PROVIDERS_NAME_WIDTH,
-    PROVIDERS_VALUE_WIDTH,
 };
 
 const ENVIRONMENT_FALLBACK_NAME: &str = "The environment";
@@ -27,7 +24,12 @@ fn numbered_label(label: &str, index: usize) -> String {
 }
 
 impl ProvidersPage {
-    pub(crate) fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn sync_fields(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        content_width: f32,
+    ) {
         let display_value = self.model.draft().display_name.clone();
         let executable_value = self.model.draft().executable.clone();
         let arguments: Vec<(RowId, String)> = self
@@ -37,15 +39,22 @@ impl ProvidersPage {
             .map(|row| (row.id, row.text.clone()))
             .collect();
         let variables: Vec<VariableRow> = self.model.variables().to_vec();
-        self.ensure_single_fields(&display_value, &executable_value, window, cx);
-        self.ensure_argument_fields(&arguments, window, cx);
-        self.ensure_variable_fields(&variables, window, cx);
+        let half_width = half_field_width(content_width);
+        let argument_width = argument_field_width(content_width);
+        let (name_width, value_width) = variable_field_widths(content_width);
+        self.ensure_single_fields(&display_value, &executable_value, half_width, window, cx);
+        self.ensure_argument_fields(&arguments, argument_width, window, cx);
+        self.ensure_variable_fields(&variables, name_width, value_width, window, cx);
         self.prune_fields(&arguments, &variables);
         self.sync_text_fields(
             &display_value,
             &executable_value,
+            half_width,
             &arguments,
+            argument_width,
             &variables,
+            name_width,
+            value_width,
             window,
             cx,
         );
@@ -56,6 +65,7 @@ impl ProvidersPage {
         &mut self,
         display_value: &str,
         executable_value: &str,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -66,7 +76,7 @@ impl ProvidersPage {
                 self.open_parts.clone(),
                 FieldKind::DisplayName,
                 texts::DISPLAY_NAME_LABEL,
-                PROVIDERS_HALF_FIELD_WIDTH,
+                width,
                 TextConfig::single_line(),
                 display_value,
             );
@@ -79,7 +89,7 @@ impl ProvidersPage {
                 self.open_parts.clone(),
                 FieldKind::Executable,
                 texts::EXECUTABLE_LABEL,
-                PROVIDERS_HALF_FIELD_WIDTH,
+                width,
                 TextConfig::single_line(),
                 executable_value,
             );
@@ -90,6 +100,7 @@ impl ProvidersPage {
     fn ensure_argument_fields(
         &mut self,
         arguments: &[(RowId, String)],
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -104,7 +115,7 @@ impl ProvidersPage {
                 self.open_parts.clone(),
                 FieldKind::Argument(*id),
                 &label,
-                PROVIDERS_ARGUMENT_WIDTH,
+                width,
                 TextConfig::single_line(),
                 text,
             );
@@ -115,6 +126,8 @@ impl ProvidersPage {
     fn ensure_variable_fields(
         &mut self,
         variables: &[VariableRow],
+        name_width: f32,
+        value_width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -127,7 +140,7 @@ impl ProvidersPage {
                     self.open_parts.clone(),
                     FieldKind::VariableName(row.id),
                     &label,
-                    PROVIDERS_NAME_WIDTH,
+                    name_width,
                     TextConfig::single_line(),
                     &row.name,
                 );
@@ -146,7 +159,7 @@ impl ProvidersPage {
                     self.open_parts.clone(),
                     FieldKind::VariableValue(row.id),
                     &label,
-                    PROVIDERS_VALUE_WIDTH,
+                    value_width,
                     config,
                     &row.value,
                 );
@@ -196,8 +209,12 @@ impl ProvidersPage {
         &self,
         display_value: &str,
         executable_value: &str,
+        single_width: f32,
         arguments: &[(RowId, String)],
+        argument_width: f32,
         variables: &[VariableRow],
+        name_width: f32,
+        value_width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -207,15 +224,31 @@ impl ProvidersPage {
         } else {
             FieldMode::Disabled
         };
-        self.sync_single_fields(display_value, executable_value, mode, window, cx);
-        self.sync_argument_fields(arguments, mode, window, cx);
-        self.sync_variable_fields(variables, editable, mode, window, cx);
+        self.sync_single_fields(
+            display_value,
+            executable_value,
+            single_width,
+            mode,
+            window,
+            cx,
+        );
+        self.sync_argument_fields(arguments, argument_width, mode, window, cx);
+        self.sync_variable_fields(
+            variables,
+            name_width,
+            value_width,
+            editable,
+            mode,
+            window,
+            cx,
+        );
     }
 
     fn sync_single_fields(
         &self,
         display_value: &str,
         executable_value: &str,
+        width: f32,
         mode: FieldMode,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -224,6 +257,8 @@ impl ProvidersPage {
             sync_field_entity(
                 &slot.entity,
                 display_value,
+                false,
+                width,
                 mode,
                 false,
                 false,
@@ -236,6 +271,8 @@ impl ProvidersPage {
             sync_field_entity(
                 &slot.entity,
                 executable_value,
+                false,
+                width,
                 mode,
                 false,
                 false,
@@ -249,6 +286,7 @@ impl ProvidersPage {
     fn sync_argument_fields(
         &self,
         arguments: &[(RowId, String)],
+        width: f32,
         mode: FieldMode,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -256,7 +294,18 @@ impl ProvidersPage {
         for (index, (id, text)) in arguments.iter().enumerate() {
             if let Some(slot) = self.arguments.get(id) {
                 let label = numbered_label(texts::ARGUMENT_LABEL, index);
-                sync_field_entity(&slot.entity, text, mode, false, false, &label, window, cx);
+                sync_field_entity(
+                    &slot.entity,
+                    text,
+                    false,
+                    width,
+                    mode,
+                    false,
+                    false,
+                    &label,
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -264,14 +313,14 @@ impl ProvidersPage {
     fn sync_variable_fields(
         &self,
         variables: &[VariableRow],
+        name_width: f32,
+        value_width: f32,
         editable: bool,
         mode: FieldMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         for (index, row) in variables.iter().enumerate() {
-            let name_label = numbered_label(texts::VARIABLE_NAME_FIELD_LABEL, index);
-            let value_label = numbered_label(texts::VARIABLE_VALUE_FIELD_LABEL, index);
             if let Some(slot) = self.variable_names.get(&row.id) {
                 let name_mode = if !editable {
                     FieldMode::Disabled
@@ -283,10 +332,12 @@ impl ProvidersPage {
                 sync_field_entity(
                     &slot.entity,
                     &row.name,
+                    false,
+                    name_width,
                     name_mode,
                     false,
                     row.name_mark.is_some(),
-                    &name_label,
+                    &numbered_label(texts::VARIABLE_NAME_FIELD_LABEL, index),
                     window,
                     cx,
                 );
@@ -295,10 +346,12 @@ impl ProvidersPage {
                 sync_field_entity(
                     &slot.entity,
                     &row.value,
+                    row.sensitive,
+                    value_width,
                     mode,
                     row.sensitive,
                     false,
-                    &value_label,
+                    &numbered_label(texts::VARIABLE_VALUE_FIELD_LABEL, index),
                     window,
                     cx,
                 );
@@ -390,6 +443,8 @@ fn make_field_slot(
 fn sync_field_entity(
     field: &Entity<TextFieldView>,
     value: &str,
+    fresh_history: bool,
+    width: f32,
     mode: FieldMode,
     hidden: bool,
     invalid: bool,
@@ -400,8 +455,17 @@ fn sync_field_entity(
     let value = value.to_string();
     let label = label.to_string();
     field.update(cx, |field, cx| {
-        if field.value().as_str() != value {
-            field.restore_value(&value, window, cx);
+        if (field.width() - width).abs() > 0.01 {
+            field.set_width_quiet(width, cx);
+        }
+        let clear_history =
+            fresh_history && value.is_empty() && (field.undo_depth() > 0 || field.redo_depth() > 0);
+        if field.value().as_str() != value || clear_history {
+            if fresh_history {
+                field.set_value(&value, window, cx);
+            } else {
+                field.restore_value(&value, window, cx);
+            }
         }
         if field.mode() != mode {
             field.set_mode(mode, window, cx);

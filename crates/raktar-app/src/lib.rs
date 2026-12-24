@@ -80,7 +80,10 @@ mod providers_form_read;
 pub mod providers_form_rows;
 pub mod providers_page;
 mod providers_page_controls;
+#[cfg(test)]
+mod providers_page_field_tests;
 mod providers_page_fields;
+mod providers_page_layout;
 pub mod providers_texts;
 pub mod refusal_words;
 pub mod route_history;
@@ -93,7 +96,6 @@ mod server_process;
 mod settings_basic_page;
 mod settings_composer_page;
 mod settings_controls;
-mod settings_keyboard_page;
 mod settings_look_page;
 pub mod settings_model;
 pub mod settings_screen;

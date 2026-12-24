@@ -17,7 +17,6 @@ use crate::preferences::{DevicePreferences, DeviceSetting};
 use crate::providers_page::ProvidersPage;
 use crate::settings_basic_page;
 use crate::settings_composer_page;
-use crate::settings_keyboard_page;
 use crate::settings_look_page;
 use crate::settings_model::{
     APPEARANCE_MODES, CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice, SEND_SHORTCUTS,
@@ -73,9 +72,18 @@ fn page_drawer(id: SettingsPageId) -> PageDraw {
         SettingsPageId::BasicPreferences => settings_basic_page::render,
         SettingsPageId::LookSettings => settings_look_page::render,
         SettingsPageId::ComposerPreferences => settings_composer_page::render,
-        SettingsPageId::KeyboardBindings => settings_keyboard_page::render,
+        SettingsPageId::KeyboardBindings => render_missing_page,
         SettingsPageId::Providers => render_providers_page,
     }
+}
+
+fn render_missing_page(
+    _screen: &SettingsScreen,
+    _theme: &Theme,
+    _preferences: &DevicePreferences,
+    _cx: &mut Context<SettingsScreen>,
+) -> AnyElement {
+    div().into_any_element()
 }
 
 fn render_providers_page(

@@ -149,7 +149,7 @@ fn record() -> Value {
     })
 }
 
-fn environment() -> EnvironmentViewData {
+fn environment_with(settings: LocalAgentSettings) -> EnvironmentViewData {
     EnvironmentViewData::Live(Arc::new(EnvironmentParts {
         environment_profile: Arc::new(json!({
             "environment_identity": "env-1",
@@ -158,12 +158,24 @@ fn environment() -> EnvironmentViewData {
         server_settings: Arc::new(json!({"display_name": "Work"})),
         keyboard_bindings: Arc::new(KeyboardBindings::default()),
         provider_records: Arc::new(json!([record()])),
-        local_agent_settings: Arc::new(vec![settings()]),
+        local_agent_settings: Arc::new(vec![settings]),
         startup_report: Arc::new(None),
     }))
 }
 
+fn environment() -> EnvironmentViewData {
+    environment_with(settings())
+}
+
 fn connect(view: &mut MainWindow, cx: &mut gpui::Context<MainWindow>) {
+    connect_environment(view, environment(), cx);
+}
+
+fn connect_environment(
+    view: &mut MainWindow,
+    environment: EnvironmentViewData,
+    cx: &mut gpui::Context<MainWindow>,
+) {
     let snapshot = ShellSnapshot {
         view: LocalConnectionView {
             state: ConnectionState::Connected,
@@ -176,7 +188,7 @@ fn connect(view: &mut MainWindow, cx: &mut gpui::Context<MainWindow>) {
         readiness_seen: true,
     };
     view.apply_shell_event(ShellEvent::Snapshot(snapshot), Duration::from_secs(0), cx);
-    view.apply_environment_data(environment(), cx);
+    view.apply_environment_data(environment, cx);
     view.poll_at(Duration::from_secs(0), cx);
 }
 
@@ -191,21 +203,16 @@ fn open_providers(visual: &mut VisualTestContext, window: AnyWindowHandle) {
 }
 
 #[gpui::test]
-fn b212_a62_providers_and_keyboard_pages_show_connection_note(cx: &mut TestAppContext) {
+fn b212_a62_providers_page_shows_connection_note(cx: &mut TestAppContext) {
     let (_dir, _window, mut visual) = open_at(cx, "disconnected");
     click(&mut visual, SIDEBAR_SETTINGS_ID);
     click(&mut visual, "settings-nav-providers");
     assert!(visual.debug_bounds("settings-page-providers").is_some());
     assert!(visual.debug_bounds("providers-enabled").is_none());
+    assert!(visual.debug_bounds("settings-nav-keyboard").is_none());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("not connected"));
     assert!(!tree.contains("Display name"));
-    click(&mut visual, "settings-nav-keyboard");
-    assert!(visual.debug_bounds("settings-page-keyboard").is_some());
-    assert!(visual.debug_bounds("settings-page-providers").is_none());
-    let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains("Keyboard bindings"));
-    assert!(tree.contains("not connected"));
 }
 
 #[gpui::test]
@@ -273,4 +280,22 @@ fn b200_b209_providers_page_marks_empty_name_words_and_hides_secret(cx: &mut Tes
     assert!(tree.contains("Invalid value"));
     assert!(!tree.contains("visible-value"));
     assert!(!tree.contains("super-secret"));
+}
+
+#[gpui::test]
+fn o2_b200_providers_page_shows_both_secret_marks_in_tree(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "two-secrets");
+    let mut settings = settings();
+    settings.environment_variables = vec![redacted("TOKEN_A"), redacted("TOKEN_B")];
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        connect_environment(view, environment_with(settings), cx);
+    });
+    support::draw(&mut visual);
+    open_providers(&mut visual, window);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("TOKEN_A") && tree.contains("TOKEN_B"));
+    assert!(
+        tree.matches("The server holds a value").count() >= 2,
+        "expected two redacted marks in the tree"
+    );
 }

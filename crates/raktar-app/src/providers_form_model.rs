@@ -286,7 +286,19 @@ impl ProvidersFormModel {
         actions: &mut Vec<ProviderAction>,
     ) {
         if self.editable() {
-            self.submit_unsent_on_leave(id_source, actions);
+            let parts = [
+                PartSet::DISPLAY_NAME,
+                PartSet::EXECUTABLE,
+                PartSet::ARGUMENTS,
+                PartSet::VARIABLES,
+            ];
+            for part in parts {
+                if self.unsent.contains(part)
+                    && (part != PartSet::VARIABLES || validate_variables(&mut self.draft))
+                {
+                    self.trigger_part(part, id_source, actions);
+                }
+            }
         }
         self.argument_note = None;
         self.variable_note = None;
@@ -294,25 +306,6 @@ impl ProvidersFormModel {
         self.epoch = self.epoch.wrapping_add(1);
         self.reset_draft_from_stored();
         self.unsent = PartSet::default();
-    }
-
-    fn submit_unsent_on_leave(
-        &mut self,
-        id_source: &mut dyn FnMut() -> Result<String, IdError>,
-        actions: &mut Vec<ProviderAction>,
-    ) {
-        if self.unsent.contains(PartSet::DISPLAY_NAME) {
-            self.trigger_part(PartSet::DISPLAY_NAME, id_source, actions);
-        }
-        if self.unsent.contains(PartSet::EXECUTABLE) {
-            self.trigger_part(PartSet::EXECUTABLE, id_source, actions);
-        }
-        if self.unsent.contains(PartSet::ARGUMENTS) {
-            self.trigger_part(PartSet::ARGUMENTS, id_source, actions);
-        }
-        if self.unsent.contains(PartSet::VARIABLES) && validate_variables(&mut self.draft) {
-            self.trigger_part(PartSet::VARIABLES, id_source, actions);
-        }
     }
 
     fn set_environment(&mut self, env: ProviderEnvironment, actions: &mut Vec<ProviderAction>) {

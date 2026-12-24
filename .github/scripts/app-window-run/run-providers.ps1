@@ -152,6 +152,29 @@ function Open-ProvidersPage {
     return $true
 }
 
+function Open-ProvidersPageNarrow {
+    param([IntPtr]$Handle)
+    if (-not (Send-OverlayToggleKey -Handle $Handle)) {
+        Add-Failure 'Providers narrow page: the runner did not open the sidebar.'
+        return $false
+    }
+    Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+    $height = $ProvidersNarrowPlacement.Height
+    $first = Send-LogicalClick -Handle $Handle -LogicalX 40 -LogicalY ($height - 20)
+    if (-not $first) {
+        Add-Failure 'Providers narrow page: the runner did not click the settings control.'
+        return $false
+    }
+    Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+    $second = Send-LogicalClick -Handle $Handle -LogicalX 52 -LogicalY 232
+    if (-not $second) {
+        Add-Failure 'Providers narrow page: the runner did not click the providers entry.'
+        return $false
+    }
+    Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+    return $true
+}
+
 function Invoke-ProvidersLightRun {
     param($Successful, [string]$ArtifactRoot)
     $base = Join-Path $RunRoot 'providers-light'
@@ -227,4 +250,31 @@ function Invoke-ProvidersDarkEmptyNameRun {
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'Providers dark close'
     [void](Invoke-CloseAndReport -Run $run -Label 'Providers dark close')
+}
+
+function Invoke-ProvidersNarrowRun {
+    param($Successful, [string]$ArtifactRoot)
+    $base = Join-Path $RunRoot 'providers-narrow'
+    $localAppData = Join-Path $base 'localappdata'
+    $stateHome = Join-Path $localAppData 'raktar-code'
+    try {
+        Invoke-SeedProvidersServer -StateHome $stateHome -LocalAppData $localAppData
+    } catch {
+        Add-Failure "Providers narrow seed: $($_.Exception.Message)"
+        return
+    }
+    Write-PlacementFile -Path (Join-Path $stateHome 'window-placement.json') -Values $ProvidersNarrowPlacement
+    $run = Start-AppRun -Tag 'run-providers-narrow' -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
+    if (-not $run.Visible) {
+        Complete-FailedStart -Run $run -Heading 'Providers narrow start'
+        return
+    }
+    Add-SummaryLine "- Providers narrow start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
+    Start-Sleep -Seconds $SettleSeconds
+    if (Open-ProvidersPageNarrow -Handle $run.Handle) {
+        Save-ProvidersScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'providers-narrow' -Points @()
+    }
+    Update-ServerProcesses -Run $run
+    Report-ServerBeforeClose -Run $run -Label 'Providers narrow close'
+    [void](Invoke-CloseAndReport -Run $run -Label 'Providers narrow close')
 }

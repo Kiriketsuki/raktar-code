@@ -70,14 +70,13 @@ fn b3_b4_b217_navigation_order_groups_and_available_pages() {
             SettingsPageId::BasicPreferences,
             SettingsPageId::LookSettings,
             SettingsPageId::ComposerPreferences,
-            SettingsPageId::KeyboardBindings,
             SettingsPageId::Providers,
         ]
     );
     assert!(
         pages
             .iter()
-            .take(4)
+            .take(3)
             .all(|page| page.group == SettingsGroup::General)
     );
     assert!(
@@ -95,7 +94,7 @@ fn b3_b4_b217_navigation_order_groups_and_available_pages() {
         pages.get(1).copied()
     );
     assert!(page_def(SettingsPageId::Providers).is_some());
-    assert!(page_def(SettingsPageId::KeyboardBindings).is_some());
+    assert!(page_def(SettingsPageId::KeyboardBindings).is_none());
 }
 
 #[test]
@@ -116,7 +115,7 @@ fn b216_a65_settings_model_opens_on_basic_and_resets_each_time() {
     let look = closed.open(Some(SettingsPageId::LookSettings));
     assert_eq!(look.page(), SettingsPageId::LookSettings);
     let unknown = closed.select(SettingsPageId::KeyboardBindings);
-    assert_eq!(unknown.page(), SettingsPageId::KeyboardBindings);
+    assert_eq!(unknown.page(), SettingsPageId::BasicPreferences);
 }
 
 #[test]

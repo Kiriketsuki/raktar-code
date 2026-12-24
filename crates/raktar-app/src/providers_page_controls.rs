@@ -32,12 +32,12 @@ pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) 
 
 pub(crate) fn note_element(
     palette: crate::theme::Palette,
+    id: impl Into<String>,
     text: String,
     error: bool,
 ) -> Stateful<Div> {
-    let id = format!("providers-note-{text}");
     div()
-        .id(id)
+        .id(id.into())
         .role(Role::Label)
         .aria_label(text.clone())
         .text_size(px(TEXT_SIZE_BODY))

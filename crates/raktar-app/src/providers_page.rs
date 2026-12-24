@@ -27,6 +27,7 @@ use crate::providers_page_controls::{
 use crate::providers_page_fields::{
     default_stored_settings, environment_name, local_session_environment, stored_and_record,
 };
+use crate::providers_page_layout::{content_width as page_content_width, record_below_form};
 use crate::providers_texts as texts;
 use crate::settings_controls::render_page_heading;
 use crate::settings_texts;
@@ -34,6 +35,9 @@ use crate::text_field::TextFieldView;
 use crate::theme::{CONTENT_GAP, PROVIDERS_RECORD_WIDTH, SETTINGS_CONTENT_PADDING, Theme};
 
 const PAGE_ID: &str = "settings-page-providers";
+const CONNECTION_NOTE_ID: &str = "providers-note-connection";
+const RUNS_NOTE_ID: &str = "providers-note-runs";
+const READ_ONLY_NOTE_ID: &str = "providers-note-read-only";
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -279,7 +283,9 @@ impl ProvidersPage {
 
 impl Render for ProvidersPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_fields(window, cx);
+        let viewport = window.viewport_size();
+        let content_width = page_content_width(viewport.width.as_f32(), viewport.height.as_f32());
+        self.sync_fields(window, cx, content_width);
         let theme = current_theme(cx);
         let mut root = div()
             .id(PAGE_ID)
@@ -299,17 +305,23 @@ impl Render for ProvidersPage {
                 settings_texts::PAGE_PROVIDERS_TITLE,
             ));
         if let Some(note) = self.model.connection_note() {
-            root = root.child(note_element(theme.palette, note, false));
+            root = root.child(note_element(theme.palette, CONNECTION_NOTE_ID, note, false));
             return root.into_any_element();
         }
         root = root.child(self.render_header(&theme, cx));
         if let Some(note) = self.model.runs_note() {
-            root = root.child(note_element(theme.palette, note, false));
+            root = root.child(note_element(theme.palette, RUNS_NOTE_ID, note, false));
         }
         if let Some(note) = self.model.read_only_note() {
-            root = root.child(note_element(theme.palette, note.to_string(), false));
+            root = root.child(note_element(
+                theme.palette,
+                READ_ONLY_NOTE_ID,
+                note.to_string(),
+                false,
+            ));
         }
-        root.child(self.render_body(&theme, cx)).into_any_element()
+        root.child(self.render_body(&theme, cx, content_width))
+            .into_any_element()
     }
 }
 
@@ -331,6 +343,7 @@ impl ProvidersPage {
         );
         let time = note_element(
             theme.palette,
+            "providers-note-check-time".to_string(),
             self.model.checked_text(jiff::Timestamp::now()),
             false,
         );
@@ -344,25 +357,31 @@ impl ProvidersPage {
             .into_any_element()
     }
 
-    fn render_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(px(CONTENT_GAP))
-            .child(self.render_form(theme, cx))
-            .child(self.render_record(theme))
+    fn render_body(&self, theme: &Theme, cx: &mut Context<Self>, content_width: f32) -> AnyElement {
+        let stacked = record_below_form(content_width);
+        let mut body = div().flex().gap(px(CONTENT_GAP));
+        body = if stacked {
+            body.flex_col()
+        } else {
+            body.flex_row().items_start()
+        };
+        body.child(self.render_form(theme, cx, stacked))
+            .child(self.render_record(theme, stacked))
             .into_any_element()
     }
 
-    fn render_form(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_form(&self, theme: &Theme, cx: &mut Context<Self>, stacked: bool) -> AnyElement {
         let mut form = div()
             .flex()
             .flex_col()
-            .flex_1()
             .min_w(px(0.0))
             .gap(px(CONTENT_GAP))
             .child(self.render_switch_row(theme, cx));
+        form = if stacked {
+            form.w_full()
+        } else {
+            form.flex_1()
+        };
         let mut name_row = div().flex().flex_row().gap(px(CONTENT_GAP));
         if let Some(slot) = self.display_name.as_ref() {
             name_row = name_row.child(labeled_field(
@@ -426,7 +445,12 @@ impl ProvidersPage {
         }
         column = column.child(self.render_add_argument(theme, cx));
         if let Some(note) = self.model.argument_note() {
-            column = column.child(note_element(theme.palette, note.to_string(), true));
+            column = column.child(note_element(
+                theme.palette,
+                "providers-argument-note".to_string(),
+                note.to_string(),
+                true,
+            ));
         }
         column.into_any_element()
     }
@@ -497,7 +521,12 @@ impl ProvidersPage {
             add_click,
         ));
         if let Some(note) = self.model.variable_note() {
-            column = column.child(note_element(theme.palette, note.to_string(), true));
+            column = column.child(note_element(
+                theme.palette,
+                "providers-variable-note".to_string(),
+                note.to_string(),
+                true,
+            ));
         }
         column.into_any_element()
     }
@@ -518,6 +547,7 @@ impl ProvidersPage {
         if row.redacted && row.value.is_empty() {
             column = column.child(note_element(
                 theme.palette,
+                format!("providers-redacted-mark-{}", row.id),
                 texts::REDACTED_MARK.to_string(),
                 false,
             ));
@@ -525,6 +555,7 @@ impl ProvidersPage {
         if let Some(issue) = row.name_mark {
             column = column.child(note_element(
                 theme.palette,
+                format!("providers-name-mark-{}", row.id),
                 texts::variable_name_mark_text(issue).to_string(),
                 true,
             ));
@@ -601,16 +632,19 @@ impl ProvidersPage {
         .into_any_element()
     }
 
-    fn render_record(&self, theme: &Theme) -> AnyElement {
+    fn render_record(&self, theme: &Theme, stacked: bool) -> AnyElement {
         let palette = theme.palette;
         let mut column = div()
             .flex()
             .flex_col()
-            .w(px(PROVIDERS_RECORD_WIDTH))
-            .flex_none()
             .gap(px(CONTENT_GAP))
             .child(section_heading(theme, texts::RECORD_HEADING))
             .child(record_line(theme, self.model.agent_name()));
+        column = if stacked {
+            column.w_full()
+        } else {
+            column.w(px(PROVIDERS_RECORD_WIDTH)).flex_none()
+        };
         match self.model.record() {
             Some(record) => {
                 column = column.child(record_field(
@@ -635,6 +669,7 @@ impl ProvidersPage {
             None => {
                 column = column.child(note_element(
                     palette,
+                    "providers-note-record-empty".to_string(),
                     texts::RECORD_EMPTY.to_string(),
                     false,
                 ));

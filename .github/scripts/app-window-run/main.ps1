@@ -71,6 +71,7 @@ function Invoke-AppWindowRun {
     Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersDarkEmptyNameRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-ProvidersNarrowRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
 }
 

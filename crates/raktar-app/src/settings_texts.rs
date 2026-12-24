@@ -16,7 +16,6 @@ pub const PAGE_PROVIDERS_TITLE: &str = "Providers";
 pub const PAGE_BASIC_ICON: &str = "≡";
 pub const PAGE_LOOK_ICON: &str = "◐";
 pub const PAGE_COMPOSER_ICON: &str = "↵";
-pub const PAGE_KEYBOARD_ICON: &str = "⌨";
 pub const PAGE_PROVIDERS_ICON: &str = "⚙";
 pub const SETTING_LANGUAGE: &str = "Interface language";
 pub const SETTING_CLOCK: &str = "Clock format";
@@ -41,10 +40,6 @@ pub const THEME_NOTICE_ID: &str = "settings-theme-not-saved";
 pub const THEME_NOT_SAVED_NOTICE: &str = "The theme selection was not saved.";
 pub const SELECTED_MARK: &str = "●";
 pub const UNSELECTED_MARK: &str = "○";
-
-pub fn keyboard_not_connected_note(environment_name: &str) -> String {
-    format!("{environment_name} is not connected. Reconnect it to change the keyboard bindings.")
-}
 
 pub const fn appearance_label(mode: AppearanceMode) -> &'static str {
     match mode {

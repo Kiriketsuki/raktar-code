@@ -335,6 +335,7 @@ fn b216_b217_b218_a65_navigation_start_page_and_narrow_strip(cx: &mut TestAppCon
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(texts::GROUP_GENERAL_LABEL));
     assert!(tree.contains(texts::GROUP_AGENTS_LABEL));
+    assert!(visual.debug_bounds("settings-nav-keyboard").is_none());
     visual.simulate_resize(size(px(767.0), px(700.0)));
     visual.run_until_parked();
     support::draw(&mut visual);
@@ -583,7 +584,7 @@ fn s1_low_window_scrolls_page_and_keyboard_focus_comes_into_view(cx: &mut TestAp
     let screen = visual
         .debug_bounds("settings-screen")
         .expect("settings screen");
-    for _ in 0..12 {
+    for _ in 0..11 {
         support::press(&mut visual, "tab");
         support::draw(&mut visual);
     }

@@ -178,6 +178,7 @@ pub mod sidebar_discard_host;
 pub mod sidebar_discard_model;
 pub mod sidebar_discard_texts;
 mod sidebar_focus;
+pub mod sidebar_focus_rule;
 pub mod sidebar_frame;
 pub mod sidebar_view;
 pub mod startup_secret;

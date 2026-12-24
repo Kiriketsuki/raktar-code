@@ -1,6 +1,7 @@
 //! GPUI view for the one-file diff tab of spec 16 B30 to B42, B54, E10 to E14 and E24.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, FocusHandle, Font, HighlightStyle, InteractiveElement,
@@ -562,7 +563,7 @@ fn render_hunks(
 ) -> AnyElement {
     let lines = match diff.layout {
         DiffLayout::OneColumn => {
-            let rows = hunks.unified_rows.clone();
+            let rows = Arc::clone(&hunks.unified_rows);
             let spec = ListSpec {
                 id: UNIFIED_LIST_ID,
                 count: rows.len(),
@@ -575,7 +576,7 @@ fn render_hunks(
             })
         }
         DiffLayout::Split => {
-            let rows = hunks.split_rows.clone();
+            let rows = Arc::clone(&hunks.split_rows);
             let spec = ListSpec {
                 id: SPLIT_LIST_ID,
                 count: rows.len(),

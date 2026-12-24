@@ -1,5 +1,7 @@
 //! Unit tests for the pure one-file diff view model.
 
+use std::sync::Arc;
+
 use raktar_client::{ClientError, FileChange, FileChangeKind, FileDiffResult};
 use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::json;
@@ -208,6 +210,36 @@ fn b33_tokenize_diff_text_runs_once_per_visible_line() {
     let tokens = tokenize_diff_text(CodeLanguage::Rust, "fn main() {}");
     assert_eq!(tokenize_call_count(), 1);
     assert!(tokens.iter().any(|token| token.kind == TokenKind::Keyword));
+}
+
+#[test]
+fn f1_cloning_diff_tab_shares_row_buffers() {
+    let mut tab = FileDiffTab::new(1, "src/main.rs".into(), "/repo/src/main.rs".into());
+    let patch = "@@ -1,1 +1,1 @@\n-old\n+new\n";
+    assert!(tab.apply_reply(
+        1,
+        FileDiffOutcome::Result(sample_result(FileChangeKind::Changed, patch, false)),
+    ));
+    let cloned = tab.clone();
+    let (DiffViewState::Rendered(first), DiffViewState::Rendered(second)) =
+        (&tab.state, &cloned.state)
+    else {
+        panic!("expected rendered diff states");
+    };
+    let (ParsedDiffContent::Hunks(first_hunks), ParsedDiffContent::Hunks(second_hunks)) =
+        (&first.content, &second.content)
+    else {
+        panic!("expected parsed hunks");
+    };
+    assert!(Arc::ptr_eq(&first_hunks.hunks, &second_hunks.hunks));
+    assert!(Arc::ptr_eq(
+        &first_hunks.unified_rows,
+        &second_hunks.unified_rows
+    ));
+    assert!(Arc::ptr_eq(
+        &first_hunks.split_rows,
+        &second_hunks.split_rows
+    ));
 }
 
 #[test]

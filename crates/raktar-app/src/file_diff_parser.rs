@@ -1,6 +1,7 @@
 //! Pure unified patch parser for one-file diff views. Spec 16 B33, B40, B41, E12 to E14.
 
 use std::fmt;
+use std::sync::Arc;
 
 use raktar_client::FileChange;
 
@@ -179,9 +180,9 @@ impl fmt::Debug for DiffSplitRow {
 /// Parsed hunks with prebuilt rows and longest row indices.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ParsedHunks {
-    pub hunks: Vec<DiffHunk>,
-    pub unified_rows: Vec<DiffUnifiedRow>,
-    pub split_rows: Vec<DiffSplitRow>,
+    pub hunks: Arc<[DiffHunk]>,
+    pub unified_rows: Arc<[DiffUnifiedRow]>,
+    pub split_rows: Arc<[DiffSplitRow]>,
     pub longest_unified_index: Option<usize>,
     pub longest_split_index: Option<usize>,
 }
@@ -471,9 +472,9 @@ fn parse_digits(text: &str) -> Option<u32> {
 
 fn empty_parsed_hunks() -> ParsedHunks {
     ParsedHunks {
-        hunks: Vec::new(),
-        unified_rows: Vec::new(),
-        split_rows: Vec::new(),
+        hunks: Arc::from(Vec::new()),
+        unified_rows: Arc::from(Vec::new()),
+        split_rows: Arc::from(Vec::new()),
         longest_unified_index: None,
         longest_split_index: None,
     }
@@ -485,9 +486,9 @@ fn build_parsed_hunks(hunks: Vec<DiffHunk>) -> ParsedHunks {
     let longest_unified_index = longest_index(&unified_rows, unified_row_width);
     let longest_split_index = longest_index(&split_rows, split_row_width);
     ParsedHunks {
-        hunks,
-        unified_rows,
-        split_rows,
+        hunks: Arc::from(hunks),
+        unified_rows: Arc::from(unified_rows),
+        split_rows: Arc::from(split_rows),
         longest_unified_index,
         longest_split_index,
     }

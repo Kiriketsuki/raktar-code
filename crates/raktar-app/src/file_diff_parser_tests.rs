@@ -1,5 +1,7 @@
 //! Unit tests for the pure unified patch parser.
 
+use std::sync::Arc;
+
 use raktar_client::{FileChange, FileChangeKind};
 
 use super::*;
@@ -242,6 +244,16 @@ fn longest_row_uses_column_width_and_first_row_wins_ties() {
     let tie = expect_hunks(parse_unified_patch(&tie_patch, None, false));
     assert_eq!(tie.longest_unified_index, Some(1));
     assert_eq!(tie.longest_split_index, Some(1));
+}
+
+#[test]
+fn f1_cloning_parsed_hunks_shares_arc_buffers() {
+    let patch = "@@ -1,2 +1,2 @@\n-old\n+new\n keep\n";
+    let parsed = expect_hunks(parse_unified_patch(patch, None, false));
+    let cloned = parsed.clone();
+    assert!(Arc::ptr_eq(&parsed.hunks, &cloned.hunks));
+    assert!(Arc::ptr_eq(&parsed.unified_rows, &cloned.unified_rows));
+    assert!(Arc::ptr_eq(&parsed.split_rows, &cloned.split_rows));
 }
 
 #[test]

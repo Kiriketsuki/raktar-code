@@ -26,31 +26,98 @@ pub enum FocusInputKind {
     PointerMove,
 }
 
+/// Tracks the origin of the current focus step.
+/// The origin locks when focus moves to a control and stays until focus moves again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FocusOriginState {
-    origin: FocusOrigin,
+    last_input: FocusOrigin,
+    focus_origin: FocusOrigin,
+    focused_id: Option<u64>,
 }
 
 impl FocusOriginState {
     pub const fn new() -> Self {
         Self {
-            origin: FocusOrigin::Pointer,
+            last_input: FocusOrigin::Pointer,
+            focus_origin: FocusOrigin::Pointer,
+            focused_id: None,
         }
     }
 
     pub const fn origin(self) -> FocusOrigin {
-        self.origin
+        self.focus_origin
+    }
+
+    pub const fn last_input(self) -> FocusOrigin {
+        self.last_input
     }
 
     pub const fn on_input(self, input: FocusInputKind) -> Self {
-        match input {
-            FocusInputKind::Key => Self {
-                origin: FocusOrigin::Keyboard,
-            },
-            FocusInputKind::PointerPress => Self {
-                origin: FocusOrigin::Pointer,
-            },
-            FocusInputKind::PointerMove => self,
+        let last_input = match input {
+            FocusInputKind::Key => FocusOrigin::Keyboard,
+            FocusInputKind::PointerPress => FocusOrigin::Pointer,
+            FocusInputKind::PointerMove => self.last_input,
+        };
+        Self { last_input, ..self }
+    }
+
+    pub const fn on_focus_change(self, focused_id: Option<u64>) -> Self {
+        if self.focused_id == focused_id {
+            return self;
+        }
+        let focus_origin = match focused_id {
+            Some(_) => self.last_input,
+            None => FocusOrigin::Pointer,
+        };
+        Self {
+            last_input: self.last_input,
+            focus_origin,
+            focused_id,
+        }
+    }
+
+    pub const fn on_keyboard_step(self, focused_id: Option<u64>) -> Self {
+        let focus_origin = match focused_id {
+            Some(_) => FocusOrigin::Keyboard,
+            None => FocusOrigin::Pointer,
+        };
+        Self {
+            last_input: FocusOrigin::Keyboard,
+            focus_origin,
+            focused_id,
+        }
+    }
+}
+
+/// Pure rule for returning focus when a temporarily disabled or hidden control comes back (B73).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PendingFocusReturn {
+    lost_id: Option<u64>,
+}
+
+impl PendingFocusReturn {
+    pub const fn new() -> Self {
+        Self { lost_id: None }
+    }
+
+    pub const fn record_loss(self, control_id: u64) -> Self {
+        Self {
+            lost_id: Some(control_id),
+        }
+    }
+
+    pub const fn on_user_move(self) -> Self {
+        Self { lost_id: None }
+    }
+
+    pub const fn pending_id(self) -> Option<u64> {
+        self.lost_id
+    }
+
+    pub const fn take_if_returned(self, returned_available: bool) -> (Self, Option<u64>) {
+        match self.lost_id {
+            Some(id) if returned_available => (Self { lost_id: None }, Some(id)),
+            _ => (self, None),
         }
     }
 }
@@ -151,6 +218,9 @@ pub enum FocusArea {
     Timeline,
     Composer,
     WorkPanel,
+    SettingsDialog,
+    SettingsScreen,
+    AddStepDialog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -158,6 +228,9 @@ pub struct RecoveryAvailability {
     pub sidebar_rows: usize,
     pub has_composer: bool,
     pub has_work_panel: bool,
+    pub settings_dialog_open: bool,
+    pub settings_open: bool,
+    pub add_step_open: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +240,9 @@ pub enum RecoveryTarget {
     SidebarFallback,
     WorkPanelFallback,
     TopBarFallback,
+    SettingsDialogFallback,
+    SettingsScreenFallback,
+    AddStepFallback,
     AreaOrRoot,
 }
 
@@ -185,6 +261,15 @@ pub const fn focus_recovery_target(
     area: FocusArea,
     availability: RecoveryAvailability,
 ) -> RecoveryTarget {
+    if availability.settings_dialog_open {
+        return RecoveryTarget::SettingsDialogFallback;
+    }
+    if availability.settings_open {
+        return RecoveryTarget::SettingsScreenFallback;
+    }
+    if availability.add_step_open {
+        return RecoveryTarget::AddStepFallback;
+    }
     match area {
         FocusArea::Timeline | FocusArea::Composer => {
             if availability.has_composer {
@@ -210,6 +295,9 @@ pub const fn focus_recovery_target(
             }
         }
         FocusArea::TopBar => RecoveryTarget::TopBarFallback,
+        FocusArea::SettingsDialog => RecoveryTarget::SettingsDialogFallback,
+        FocusArea::SettingsScreen => RecoveryTarget::SettingsScreenFallback,
+        FocusArea::AddStepDialog => RecoveryTarget::AddStepFallback,
         FocusArea::Other => RecoveryTarget::AreaOrRoot,
     }
 }
@@ -246,15 +334,52 @@ mod tests {
     use crate::theme::{DARK_PALETTE, LIGHT_PALETTE, control_backgrounds};
 
     #[test]
-    fn b61_focus_origin_switches_on_key_and_pointer_press_not_pointer_move() {
-        let state = FocusOriginState::new();
+    fn b61_k1_focus_origin_locks_on_focus_step_not_raw_key_or_free_press() {
+        // Click button 1 -> origin is Pointer. Press Shift or shortcut (focus stays on 1) -> stays Pointer.
+        let state = FocusOriginState::new()
+            .on_input(FocusInputKind::PointerPress)
+            .on_focus_change(Some(1));
         assert_eq!(state.origin(), FocusOrigin::Pointer);
-        let after_key = state.on_input(FocusInputKind::Key);
-        assert_eq!(after_key.origin(), FocusOrigin::Keyboard);
-        let after_move = after_key.on_input(FocusInputKind::PointerMove);
+        let after_key_same_focus = state.on_input(FocusInputKind::Key).on_focus_change(Some(1));
+        assert_eq!(after_key_same_focus.origin(), FocusOrigin::Pointer);
+
+        // Move focus by Tab to button 2 -> origin is Keyboard.
+        let after_tab = after_key_same_focus
+            .on_input(FocusInputKind::Key)
+            .on_focus_change(Some(2));
+        assert_eq!(after_tab.origin(), FocusOrigin::Keyboard);
+
+        // Click a free place that takes no focus (focus stays on 2) -> stays Keyboard.
+        let after_free_press = after_tab
+            .on_input(FocusInputKind::PointerPress)
+            .on_focus_change(Some(2));
+        assert_eq!(after_free_press.origin(), FocusOrigin::Keyboard);
+
+        // App moves focus after Enter (last input Key) to composer 3 -> Keyboard.
+        let after_enter_move = after_free_press
+            .on_input(FocusInputKind::Key)
+            .on_focus_change(Some(3));
+        assert_eq!(after_enter_move.origin(), FocusOrigin::Keyboard);
+
+        // Pointer move never alters last_input or focus_origin.
+        let after_move = after_enter_move.on_input(FocusInputKind::PointerMove);
         assert_eq!(after_move.origin(), FocusOrigin::Keyboard);
-        let after_press = after_move.on_input(FocusInputKind::PointerPress);
-        assert_eq!(after_press.origin(), FocusOrigin::Pointer);
+        assert_eq!(after_move.last_input(), FocusOrigin::Keyboard);
+    }
+
+    #[test]
+    fn b73_k3_pending_focus_return_restores_same_control_unless_user_moves() {
+        let pending = PendingFocusReturn::new().record_loss(42);
+        let (still_pending, none) = pending.take_if_returned(false);
+        assert_eq!(none, None);
+        assert_eq!(still_pending.pending_id(), Some(42));
+        let (cleared, restored) = still_pending.take_if_returned(true);
+        assert_eq!(restored, Some(42));
+        assert_eq!(cleared.pending_id(), None);
+
+        let moved = PendingFocusReturn::new().record_loss(42).on_user_move();
+        let (_, skipped) = moved.take_if_returned(true);
+        assert_eq!(skipped, None);
     }
 
     #[test]
@@ -309,11 +434,14 @@ mod tests {
     }
 
     #[test]
-    fn b73_a33_focus_recovery_chooses_composer_nearest_sidebar_row_or_area() {
+    fn b73_a33_k3_focus_recovery_keeps_modals_and_chooses_area_targets() {
         let ready = RecoveryAvailability {
             sidebar_rows: 3,
             has_composer: true,
             has_work_panel: true,
+            settings_dialog_open: false,
+            settings_open: false,
+            add_step_open: false,
         };
         assert_eq!(
             focus_recovery_target(FocusArea::Timeline, ready),
@@ -329,22 +457,34 @@ mod tests {
         );
         assert_eq!(
             focus_recovery_target(
-                FocusArea::SidebarRow { index: 0 },
+                FocusArea::Other,
                 RecoveryAvailability {
-                    sidebar_rows: 0,
-                    has_composer: true,
-                    has_work_panel: false,
+                    settings_open: true,
+                    ..ready
                 }
             ),
-            RecoveryTarget::SidebarFallback
+            RecoveryTarget::SettingsScreenFallback
         );
         assert_eq!(
-            focus_recovery_target(FocusArea::WorkPanel, ready),
-            RecoveryTarget::WorkPanelFallback
+            focus_recovery_target(
+                FocusArea::Other,
+                RecoveryAvailability {
+                    settings_open: true,
+                    settings_dialog_open: true,
+                    ..ready
+                }
+            ),
+            RecoveryTarget::SettingsDialogFallback
         );
         assert_eq!(
-            focus_recovery_target(FocusArea::TopBar, ready),
-            RecoveryTarget::TopBarFallback
+            focus_recovery_target(
+                FocusArea::Other,
+                RecoveryAvailability {
+                    add_step_open: true,
+                    ..ready
+                }
+            ),
+            RecoveryTarget::AddStepFallback
         );
     }
 }

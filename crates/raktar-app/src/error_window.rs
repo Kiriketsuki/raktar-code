@@ -9,7 +9,7 @@ use gpui::{
 use crate::app_lifecycle::claim_fatal_error;
 use crate::control_look::{
     ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
-    focus_origin_watcher, handle_window_tab, install_focus_origin,
+    focus_origin_watcher, handle_window_tab, install_focus_origin, sync_focus_origin,
 };
 use crate::error_notice::ErrorOrigin;
 use crate::main_window::{body_text, current_theme, heading_text};
@@ -54,7 +54,8 @@ impl ErrorDialog {
 }
 
 impl Render for ErrorDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_focus_origin(window, cx);
         let theme = current_theme(cx);
         let focus_origin = current_focus_origin(cx);
         let quit_click =

@@ -10,8 +10,10 @@ use gpui::{
 };
 use raktar_app::control_look::{
     ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
-    focus_origin_watcher, handle_window_tab, install_focus_origin,
+    focus_mark_visible, focus_origin_watcher, handle_window_tab, install_focus_origin,
+    sync_focus_origin,
 };
+use raktar_app::control_look_rule::ControlKind;
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::error_window::ErrorDialog;
 use raktar_app::theme::{DARK_PALETTE, LIGHT_PALETTE, Palette, Theme};
@@ -38,7 +40,8 @@ impl ControlLookHarness {
 }
 
 impl Render for ControlLookHarness {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_focus_origin(window, cx);
         let palette = raktar_app::theme::palette_for(cx);
         let origin = current_focus_origin(cx);
         let clicks = self.button_clicks.clone();
@@ -63,32 +66,42 @@ impl Render for ControlLookHarness {
                 .debug_selector(|| "test-row".to_string())
                 .role(Role::Button)
                 .aria_label("Row")
-                .h(px(32.0))
                 .px(px(12.0))
+                .py(px(4.0))
                 .child("Row"),
             Some(&self.row_focus),
             ControlLook::row(palette, origin, true),
         );
-        let disabled = apply_control_look(
+        let baseline_row = div()
+            .id("baseline-row")
+            .debug_selector(|| "baseline-row".to_string())
+            .px(px(12.0))
+            .py(px(4.0))
+            .child("Row");
+        let disabled_row = apply_control_look(
             div()
-                .id("test-disabled")
-                .debug_selector(|| "test-disabled".to_string())
+                .id("disabled-row")
+                .debug_selector(|| "disabled-row".to_string())
                 .role(Role::Button)
-                .aria_label("Disabled")
+                .aria_label("Row")
                 .px(px(12.0))
-                .py(px(6.0))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .child("Disabled"),
+                .py(px(4.0))
+                .child("Row"),
             Some(&self.disabled_focus),
-            ControlLook::button(palette, origin, false),
+            ControlLook::row(palette, origin, false),
         );
+        let free_space = div()
+            .id("free-space")
+            .debug_selector(|| "free-space".to_string())
+            .h(px(40.0))
+            .w_full();
         div()
             .id("harness-root")
             .relative()
             .size_full()
             .flex()
             .flex_col()
+            .items_start()
             .gap(px(8.0))
             .bg(rgb(palette.background))
             .on_key_down(|event, window, cx| {
@@ -99,12 +112,18 @@ impl Render for ControlLookHarness {
             .child(focus_origin_watcher())
             .child(button)
             .child(row)
-            .child(disabled)
+            .child(baseline_row)
+            .child(disabled_row)
+            .child(free_space)
     }
 }
 
 fn is_focused(cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {
     cx.update(|window, _| handle.is_focused(window))
+}
+
+fn mark_visible(cx: &mut VisualTestContext, handle: &FocusHandle, kind: ControlKind) -> bool {
+    cx.update(|window, cx| focus_mark_visible(handle, kind, window, cx))
 }
 
 fn has_focus_mark_quad(
@@ -128,26 +147,21 @@ fn has_focus_mark_quad(
     })
 }
 
-fn assert_same_bounds(
+fn assert_same_size(
     label: &str,
-    before: gpui::Bounds<gpui::Pixels>,
-    after: gpui::Bounds<gpui::Pixels>,
+    expected: gpui::Bounds<gpui::Pixels>,
+    actual: gpui::Bounds<gpui::Pixels>,
 ) {
-    let dx = (before.origin.x.as_f32() - after.origin.x.as_f32()).abs();
-    let dy = (before.origin.y.as_f32() - after.origin.y.as_f32()).abs();
-    let dw = (before.size.width.as_f32() - after.size.width.as_f32()).abs();
-    let dh = (before.size.height.as_f32() - after.size.height.as_f32()).abs();
+    let dw = (expected.size.width.as_f32() - actual.size.width.as_f32()).abs();
+    let dh = (expected.size.height.as_f32() - actual.size.height.as_f32()).abs();
     assert!(
-        dx <= PLACE_TOLERANCE
-            && dy <= PLACE_TOLERANCE
-            && dw <= PLACE_TOLERANCE
-            && dh <= PLACE_TOLERANCE,
-        "{label} moved or resized: before={before:?} after={after:?}",
+        dw <= PLACE_TOLERANCE && dh <= PLACE_TOLERANCE,
+        "{label} changed size: expected={expected:?} actual={actual:?}",
     );
 }
 
 #[gpui::test]
-fn b60_b61_b63_tab_round_focus_mark_pointer_suppression_and_disabled_skip(cx: &mut TestAppContext) {
+fn b60_b61_b63_k1_k2_focus_step_origin_and_borderless_size_match_main(cx: &mut TestAppContext) {
     cx.update(|app| app.set_global(Theme::light()));
     let clicks = Rc::new(Cell::new(0));
     let clicks_in = clicks.clone();
@@ -159,18 +173,25 @@ fn b60_b61_b63_tab_round_focus_mark_pointer_suppression_and_disabled_skip(cx: &m
     let row_focus = view.read_with(visual, |v, _| v.row_focus.clone());
     let disabled_focus = view.read_with(visual, |v, _| v.disabled_focus.clone());
 
-    let button_before = visual.debug_bounds("test-button").expect("button before");
-    let row_before = visual.debug_bounds("test-row").expect("row before");
+    // K2: borderless control has the exact same size as main's plain borderless div
+    // without focus, with focus, and when disabled.
+    let baseline = visual.debug_bounds("baseline-row").expect("baseline row");
+    let row_unfocused = visual.debug_bounds("test-row").expect("row unfocused");
+    let row_disabled = visual.debug_bounds("disabled-row").expect("row disabled");
+    assert_same_size("borderless unfocused", baseline, row_unfocused);
+    assert_same_size("borderless disabled", baseline, row_disabled);
 
     support::press(visual, "tab");
     support::draw(visual);
     assert!(is_focused(visual, &button_focus));
     assert!(has_focus_mark_quad(visual, "test-button", LIGHT_PALETTE));
-    assert_same_bounds(
-        "test-button",
-        button_before,
-        visual.debug_bounds("test-button").expect("button focused"),
-    );
+
+    // K1 example 2: press a free place that takes no focus -> button keeps focus and mark.
+    let free = visual.debug_bounds("free-space").expect("free space");
+    visual.simulate_click(free.center(), Modifiers::none());
+    support::draw(visual);
+    assert!(is_focused(visual, &button_focus));
+    assert!(has_focus_mark_quad(visual, "test-button", LIGHT_PALETTE));
 
     support::press(visual, "enter");
     support::draw(visual);
@@ -182,14 +203,11 @@ fn b60_b61_b63_tab_round_focus_mark_pointer_suppression_and_disabled_skip(cx: &m
     support::press(visual, "tab");
     support::draw(visual);
     assert!(is_focused(visual, &row_focus));
-    assert!(has_focus_mark_quad(visual, "test-row", LIGHT_PALETTE));
-    assert_same_bounds(
-        "test-row",
-        row_before,
-        visual.debug_bounds("test-row").expect("row focused"),
-    );
+    assert!(mark_visible(visual, &row_focus, ControlKind::Row));
+    let row_focused = visual.debug_bounds("test-row").expect("row focused");
+    assert_same_size("borderless focused", baseline, row_focused);
 
-    // Next Tab skips the disabled control and wraps back to button.
+    // Tab skips disabled control and wraps back to button.
     support::press(visual, "tab");
     support::draw(visual);
     assert!(is_focused(visual, &button_focus));
@@ -200,22 +218,28 @@ fn b60_b61_b63_tab_round_focus_mark_pointer_suppression_and_disabled_skip(cx: &m
     support::draw(visual);
     assert!(is_focused(visual, &row_focus));
 
-    // Clicking button suppresses focus mark; clicking disabled does not focus it.
+    // Click button -> no focus mark.
     let button_bounds = visual.debug_bounds("test-button").expect("button bounds");
     visual.simulate_click(button_bounds.center(), Modifiers::none());
     support::draw(visual);
     assert!(is_focused(visual, &button_focus));
     assert!(!has_focus_mark_quad(visual, "test-button", LIGHT_PALETTE));
 
+    // K1 example 1: press a key that does not move focus -> mark stays hidden.
+    support::press(visual, "a");
+    support::draw(visual);
+    assert!(is_focused(visual, &button_focus));
+    assert!(!has_focus_mark_quad(visual, "test-button", LIGHT_PALETTE));
+
+    // Click row -> no focus mark.
     let row_bounds = visual.debug_bounds("test-row").expect("row bounds");
     visual.simulate_click(row_bounds.center(), Modifiers::none());
     support::draw(visual);
     assert!(is_focused(visual, &row_focus));
-    assert!(!has_focus_mark_quad(visual, "test-row", LIGHT_PALETTE));
+    assert!(!mark_visible(visual, &row_focus, ControlKind::Row));
 
-    let disabled_bounds = visual
-        .debug_bounds("test-disabled")
-        .expect("disabled bounds");
+    // Click disabled row -> does not focus it.
+    let disabled_bounds = visual.debug_bounds("disabled-row").expect("disabled row");
     visual.simulate_click(disabled_bounds.center(), Modifiers::none());
     support::draw(visual);
     assert!(!is_focused(visual, &disabled_focus));

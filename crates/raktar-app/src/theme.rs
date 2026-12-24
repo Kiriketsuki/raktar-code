@@ -201,6 +201,7 @@ pub const STRIKETHROUGH_THICKNESS: f32 = 1.0;
 pub const RULE_THICKNESS: f32 = 1.0;
 pub const DISABLED_CONTROL_OPACITY: f32 = 0.55;
 pub const FOCUS_MARK_RING_SPREAD: f32 = 1.0;
+pub const FOCUS_MARK_BORDERLESS_SPREAD: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemAppearance {

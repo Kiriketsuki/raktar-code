@@ -49,6 +49,11 @@ struct PollState {
     opening_main_window: bool,
 }
 
+struct ShowRequestState {
+    foreground_passed: bool,
+    guard: Option<File>,
+}
+
 /// Decide whether this process starts the app, answers as a second start or shows an error.
 pub fn check_start(state_home: &Path) -> StartOutcome {
     let deadline = Instant::now() + SECOND_START_WAIT;
@@ -280,13 +285,16 @@ fn wait_for_server_lock(state_home: &Path, app_lock: File, deadline: Instant) ->
 }
 
 fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
-    let mut request_guard: Option<File> = None;
+    let mut show = ShowRequestState {
+        foreground_passed: false,
+        guard: None,
+    };
     loop {
-        let show_answered = request_guard.is_some() && show_request_answered(state_home);
+        let show_answered = show.guard.is_some() && show_request_answered(state_home);
         let deadline_passed = Instant::now() >= deadline;
         match try_acquire_existing_app_lock(state_home) {
             Ok(Some(file)) => {
-                drop(request_guard.take());
+                drop(show.guard.take());
                 return start_first(state_home, file, deadline);
             }
             Ok(None) => {
@@ -298,15 +306,15 @@ fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
                 });
                 match decision {
                     StartDecision::ExitSecond => {
-                        drop(request_guard.take());
+                        drop(show.guard.take());
                         return StartOutcome::Second;
                     }
                     StartDecision::ShowError => {
-                        drop(request_guard.take());
+                        drop(show.guard.take());
                         return StartOutcome::TimedOut(error_message_for_state_home(state_home));
                     }
                     StartDecision::Wait => {
-                        request_show(state_home, &mut request_guard);
+                        request_show(state_home, &mut show);
                         std::thread::sleep(start_wait_poll_interval());
                     }
                     StartDecision::StartFirst => {}
@@ -329,22 +337,42 @@ fn try_acquire_existing_app_lock(state_home: &Path) -> io::Result<Option<File>> 
     }
 }
 
-fn request_show(state_home: &Path, request_guard: &mut Option<File>) {
-    if request_guard.is_none()
-        && let Some(file) = lock_show_request(state_home)
-    {
-        *request_guard = Some(file);
-        pass_foreground_for_first(state_home);
+/// Pass the foreground right before the request lock, one time for each second start.
+fn request_show(state_home: &Path, show: &mut ShowRequestState) {
+    with_foreground_first(
+        &mut show.foreground_passed,
+        &mut show.guard,
+        || pass_foreground_for_first(state_home),
+        || lock_show_request(state_home),
+    );
+}
+
+/// Run the show steps so a test can record the order: foreground right, then request lock.
+fn with_foreground_first<T>(
+    foreground_passed: &mut bool,
+    request_guard: &mut Option<T>,
+    pass_foreground: impl FnOnce() -> Result<(), String>,
+    lock_request: impl FnOnce() -> Option<T>,
+) {
+    if !*foreground_passed {
+        // A failed pass does not stop the show request. The first app still raises
+        // its window, and the second start must give the signal.
+        let _foreground_error = pass_foreground();
+        *foreground_passed = true;
+    }
+    if request_guard.is_none() {
+        *request_guard = lock_request();
     }
 }
 
-fn pass_foreground_for_first(state_home: &Path) {
-    let Ok(text) = fs::read_to_string(state_home.join(APP_PID_FILE)) else {
-        return;
-    };
-    if let Ok(pid) = text.trim().parse::<u32>() {
-        let _ = pass_foreground_right(pid);
-    }
+fn pass_foreground_for_first(state_home: &Path) -> Result<(), String> {
+    let text =
+        fs::read_to_string(state_home.join(APP_PID_FILE)).map_err(|error| error.to_string())?;
+    let pid = text
+        .trim()
+        .parse::<u32>()
+        .map_err(|error| error.to_string())?;
+    pass_foreground_right(pid)
 }
 
 fn lock_show_request(state_home: &Path) -> Option<File> {
@@ -435,8 +463,9 @@ fn read_owner_details(state_home: &Path) -> Option<OwnerDetails> {
 mod tests {
     use super::{
         FIRST_APP_SHOW_POLL_INTERVAL, SECOND_START_POLL_INTERVAL, first_app_poll_interval,
-        start_wait_poll_interval,
+        start_wait_poll_interval, with_foreground_first,
     };
+    use std::cell::RefCell;
     use std::time::Duration;
 
     #[test]
@@ -446,5 +475,73 @@ mod tests {
         assert_eq!(first_app_poll_interval(), Duration::from_millis(250));
         assert_eq!(start_wait_poll_interval(), Duration::from_millis(50));
         assert!(first_app_poll_interval() > start_wait_poll_interval());
+    }
+
+    #[test]
+    fn b57_second_start_passes_the_foreground_right_before_the_request_lock() {
+        let calls = RefCell::new(Vec::new());
+        let mut foreground_passed = false;
+        let mut request_guard: Option<u8> = None;
+        with_foreground_first(
+            &mut foreground_passed,
+            &mut request_guard,
+            || {
+                calls.borrow_mut().push("pass");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("lock");
+                Some(1)
+            },
+        );
+        assert_eq!(*calls.borrow(), vec!["pass", "lock"]);
+        assert_eq!(request_guard, Some(1));
+    }
+
+    #[test]
+    fn b57_second_start_passes_the_foreground_right_one_time() {
+        let calls = RefCell::new(Vec::new());
+        let mut foreground_passed = false;
+        let mut request_guard: Option<u8> = None;
+        with_foreground_first(
+            &mut foreground_passed,
+            &mut request_guard,
+            || {
+                calls.borrow_mut().push("pass");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("lock");
+                None
+            },
+        );
+        with_foreground_first(
+            &mut foreground_passed,
+            &mut request_guard,
+            || {
+                calls.borrow_mut().push("pass-again");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("lock");
+                Some(2)
+            },
+        );
+        assert_eq!(*calls.borrow(), vec!["pass", "lock", "lock"]);
+        assert_eq!(request_guard, Some(2));
+    }
+
+    #[test]
+    fn b57_failed_foreground_pass_does_not_stop_the_show_request() {
+        let mut foreground_passed = false;
+        let mut request_guard: Option<u8> = None;
+        with_foreground_first(
+            &mut foreground_passed,
+            &mut request_guard,
+            || Err(String::from("no right")),
+            || Some(3),
+        );
+        assert!(foreground_passed);
+        assert_eq!(request_guard, Some(3));
     }
 }

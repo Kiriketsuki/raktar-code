@@ -462,9 +462,8 @@ fn k4_timeline_press_keeps_root_focus_selection_scroll_and_composer_typing(
         Some("q")
     );
 
-    // Home and Page Up scroll the timeline when focus is in the composer or root.
+    // Home scrolls the timeline when the empty composer has focus (spec 11 B75).
     support::composer::set_composer_text(&mut visual, window, "");
-    support::composer::focus_root(&mut visual, window);
     assert!(visual.debug_bounds("timeline-row-m-1").is_none());
     support::press(&mut visual, "home");
     support::draw(&mut visual);

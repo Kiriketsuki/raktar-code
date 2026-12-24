@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use super::TimelineView;
-use crate::approval_card::{ApprovalCard, ApprovalCardInputs};
+use crate::approval_card::{APPROVAL_ROW_STATUS_WAITING, ApprovalCard, ApprovalKind};
 use crate::control_look::{
     ApprovalActionStamp, update_window_approval_actions, window_focus_origin,
 };
@@ -30,33 +30,25 @@ impl TimelineView {
             };
             let id = approval.item_id.as_str();
             let req = approval.request_id.as_str();
-            let card = ApprovalCard::build(ApprovalCardInputs {
-                row: approval,
-                record,
-                has_state_operate: approval_ctx.has_state_operate,
-                connection_ready: approval_ctx.connection_ready,
-                answer_unavailable: approval_ctx.answers.answer_unavailable(req),
-                running_answer: approval_ctx.answers.running(req),
-                failed_answer: approval_ctx.answers.failed_reason(req),
-            });
-            if !card.actions_visible {
+            let live = record.is_live() && !approval_ctx.answers.answer_unavailable(req);
+            let enabled = live
+                && approval.status == APPROVAL_ROW_STATUS_WAITING
+                && approval_ctx.has_state_operate
+                && approval_ctx.answers.running(req).is_none();
+            if !enabled {
                 continue;
             }
             let stamp = ApprovalActionStamp {
                 item_id: approval.item_id.clone(),
                 request_id: approval.request_id.clone(),
-                kind_word: card.kind_word,
+                kind_word: ApprovalKind::from_wire(&approval.kind).kind_word(),
                 detail: ApprovalCard::detail_source(approval).to_string(),
                 reason: approval.reason.clone(),
             };
-            if card.approve_enabled
-                && let Some(handle) = focus.get(&format!("approve:{id}"))
-            {
+            if let Some(handle) = focus.get(&format!("approve:{id}")) {
                 actions.push((handle.clone(), stamp.clone()));
             }
-            if card.decline_enabled
-                && let Some(handle) = focus.get(&format!("decline:{id}"))
-            {
+            if let Some(handle) = focus.get(&format!("decline:{id}")) {
                 actions.push((handle.clone(), stamp));
             }
         }

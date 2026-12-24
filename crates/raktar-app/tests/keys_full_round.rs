@@ -752,7 +752,7 @@ fn b60_u10_full_round_diff_tab_copy_ended_run_and_overflow_box(cx: &mut TestAppC
     );
     open_thread(&mut visual, window, sample_catalog(true), "t1", data);
     support::draw(&mut visual);
-    click_control(&mut visual, "timeline-fold-r1");
+    click_control(&mut visual, "timeline-fold-row-fold:run:r1");
     click_control(&mut visual, "timeline-tool-row-c1");
     with_main_view(&mut visual, window, |view, window, cx| {
         view.open_work_panel_diff_file("src/lib.rs", window, cx);

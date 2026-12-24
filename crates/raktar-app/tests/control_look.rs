@@ -117,8 +117,7 @@ impl Render for ControlLookHarness {
             .debug_selector(|| "free-space".to_string())
             .h(px(40.0))
             .w_full();
-        div()
-            .id("harness-root")
+        let body = div()
             .relative()
             .size_full()
             .flex()
@@ -126,11 +125,8 @@ impl Render for ControlLookHarness {
             .items_start()
             .gap(px(8.0))
             .bg(rgb(palette.background))
-            .track_focus(&self.root_focus)
-            .on_key_down(|event, window, cx| {
-                if handle_window_tab(event, window, cx) {
-                    cx.stop_propagation();
-                }
+            .on_any_mouse_down(|_event, window, _cx| {
+                window.prevent_default();
             })
             .child(focus_origin_watcher())
             .child(button)
@@ -138,7 +134,17 @@ impl Render for ControlLookHarness {
             .child(baseline_row)
             .child(disabled_row)
             .child(disabled_reason_button)
-            .child(free_space)
+            .child(free_space);
+        div()
+            .id("harness-root")
+            .size_full()
+            .track_focus(&self.root_focus)
+            .on_key_down(|event, window, cx| {
+                if handle_window_tab(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(body)
     }
 }
 

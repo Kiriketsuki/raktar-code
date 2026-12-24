@@ -88,8 +88,7 @@ impl Render for ErrorDialog {
             Some(&self.quit_focus),
             ControlLook::button(theme.palette, focus_origin, true),
         );
-        div()
-            .id("error-dialog-root")
+        let body = div()
             .relative()
             .flex()
             .flex_col()
@@ -99,13 +98,21 @@ impl Render for ErrorDialog {
             .gap(px(CONTENT_GAP))
             .p(px(ERROR_DIALOG_PADDING))
             .bg(rgb(theme.palette.background))
-            .track_focus(&self.root_focus)
-            .on_key_down(cx.listener(ErrorDialog::on_key_down))
+            // Keep R1 rule 2: clicking free space must not let root_focus steal focus from Quit.
+            .on_any_mouse_down(|_event, window, _cx| {
+                window.prevent_default();
+            })
             .child(focus_origin_watcher())
             .child(heading_text(&theme, texts::error_heading(self.origin)))
             .child(body_text(&theme, self.message.clone()))
             .child(body_text(&theme, log_folder_line()))
-            .child(quit)
+            .child(quit);
+        div()
+            .id("error-dialog-root")
+            .size_full()
+            .track_focus(&self.root_focus)
+            .on_key_down(cx.listener(ErrorDialog::on_key_down))
+            .child(body)
     }
 }
 

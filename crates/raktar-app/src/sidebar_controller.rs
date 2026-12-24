@@ -49,6 +49,12 @@ impl MainWindow {
     }
 
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .open_parts
+            .read_with(cx, |state, _| state.modal_is_open())
+        {
+            return;
+        }
         let overlay_before = self.frame.overlay_open();
         let (next, saved) = self.frame.clone().toggle();
         self.frame = next;

@@ -517,30 +517,17 @@ fn r5_messages_thread(user_text: &str) -> ThreadData {
     thread_data(runs, Vec::new(), items)
 }
 
+fn msg_item(id: &str, ordinal: u64, text: &str) -> Value {
+    json!({"item_id": id, "thread_id": "t1", "run_id": "r1", "ordinal": ordinal, "type": "message", "status": "completed", "body": {"role": "assistant", "maker": "assistant", "text": text, "created_at": MESSAGE_TIME_TEXT}, "updated_at": MESSAGE_TIME_TEXT})
+}
+
 fn two_tool_details_thread() -> ThreadData {
     let output = "line\n".repeat(TOOL_OUTPUT_LINES);
     let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})];
     let items = vec![
-        json!({
-            "item_id": "c1",
-            "thread_id": "t1",
-            "run_id": "r1",
-            "ordinal": 1,
-            "type": "command",
-            "status": "completed",
-            "body": {"title": "Long command", "output": output},
-            "updated_at": MESSAGE_TIME_TEXT
-        }),
-        json!({
-            "item_id": "c2",
-            "thread_id": "t1",
-            "run_id": "r1",
-            "ordinal": 2,
-            "type": "command",
-            "status": "completed",
-            "body": {"title": "Short command", "output": SHORT_TOOL_OUTPUT},
-            "updated_at": MESSAGE_TIME_TEXT
-        }),
+        json!({"item_id": "c1", "thread_id": "t1", "run_id": "r1", "ordinal": 1, "type": "command", "status": "completed", "body": {"title": "Long command", "output": output}, "updated_at": MESSAGE_TIME_TEXT}),
+        msg_item("m-sep", 2, "Next check"),
+        json!({"item_id": "c2", "thread_id": "t1", "run_id": "r1", "ordinal": 3, "type": "command", "status": "completed", "body": {"title": "Short command", "output": SHORT_TOOL_OUTPUT}, "updated_at": MESSAGE_TIME_TEXT}),
     ];
     thread_data(runs, Vec::new(), items)
 }
@@ -549,26 +536,9 @@ fn two_thoughts_thread() -> ThreadData {
     let long_thought = "thought line\n\n".repeat(THOUGHT_LINES);
     let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})];
     let items = vec![
-        json!({
-            "item_id": "th1",
-            "thread_id": "t1",
-            "run_id": "r1",
-            "ordinal": 1,
-            "type": "reasoning",
-            "status": "completed",
-            "body": {"text": long_thought},
-            "updated_at": MESSAGE_TIME_TEXT
-        }),
-        json!({
-            "item_id": "th2",
-            "thread_id": "t1",
-            "run_id": "r1",
-            "ordinal": 2,
-            "type": "reasoning",
-            "status": "completed",
-            "body": {"text": SHORT_THOUGHT_TEXT},
-            "updated_at": MESSAGE_TIME_TEXT
-        }),
+        json!({"item_id": "th1", "thread_id": "t1", "run_id": "r1", "ordinal": 1, "type": "reasoning", "status": "completed", "body": {"text": long_thought}, "updated_at": MESSAGE_TIME_TEXT}),
+        msg_item("m-sep-th", 2, "Next thought"),
+        json!({"item_id": "th2", "thread_id": "t1", "run_id": "r1", "ordinal": 3, "type": "reasoning", "status": "completed", "body": {"text": SHORT_THOUGHT_TEXT}, "updated_at": MESSAGE_TIME_TEXT}),
     ];
     thread_data(runs, Vec::new(), items)
 }

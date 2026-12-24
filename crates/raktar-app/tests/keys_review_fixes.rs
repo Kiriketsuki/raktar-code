@@ -391,11 +391,19 @@ fn u3_narrow_single_overlay_modal_blocks_sidebar_and_last_tab_stays_in_overlay(
     support::press(&mut visual, "escape");
     draw_frames(&mut visual);
 
-    // U3b: while a modal part is open, toggle_sidebar does nothing.
+    // U3b: while a modal part is open, the sidebar shortcut and toggle do nothing.
     with_main(&mut visual, window, |view, window, cx| {
         view.open_settings(Some(SettingsPageId::BasicPreferences), window, cx);
     });
     draw_frames(&mut visual);
+    let toggle = if cfg!(target_os = "macos") {
+        "cmd-b"
+    } else {
+        "ctrl-b"
+    };
+    support::press(&mut visual, toggle);
+    draw_frames(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
     with_main(&mut visual, window, |view, window, cx| {
         view.toggle_sidebar(window, cx);
     });
@@ -592,7 +600,7 @@ fn u9_notice_above_settings_dialog_and_add_step_is_in_tab_round_after_modal(
         );
     });
     draw_frames(&mut visual);
-    tab_until_id(&mut visual, "notice-close-0");
+    tab_until_id(&mut visual, "notice-close-u9-1");
 
     // Open Restore Defaults dialog above Settings while notice is visible.
     let restore = visual
@@ -617,5 +625,5 @@ fn u9_notice_above_settings_dialog_and_add_step_is_in_tab_round_after_modal(
         add_step::open_add_project(view, window, cx);
     });
     draw_frames(&mut visual);
-    tab_until_id(&mut visual, "notice-close-0");
+    tab_until_id(&mut visual, "notice-close-u9-1");
 }

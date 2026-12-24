@@ -280,16 +280,19 @@ function Sample-TopBarTileColor {
 }
 
 function Test-ShortRunMessageBoxPixels {
-    param([IntPtr]$Handle, [string]$WindowImagePath, $AnswerElement)
+    param([IntPtr]$Handle, [string]$WindowImagePath, $AnswerBounds)
     Add-Type -AssemblyName System.Drawing
-    $bounds = Get-ElementBounds -Element $AnswerElement
-    if ($null -eq $bounds) { return $null }
+    Add-Type -AssemblyName System.Windows.Forms
+    if ($null -eq $AnswerBounds) { return $null }
     $metrics = Get-WindowMetrics -Handle $Handle
+    $virtualScreen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $cropLeft = [Math]::Max($metrics.Left, [int]$virtualScreen.Left)
+    $cropTop = [Math]::Max($metrics.Top, [int]$virtualScreen.Top)
     $scale = $metrics.Dpi / 96.0
     $bitmap = [System.Drawing.Bitmap]::new($WindowImagePath)
     try {
-        $midY = [int][Math]::Min($bitmap.Height - 1, [Math]::Max(0, [Math]::Round((($bounds.Top + $bounds.Bottom) / 2.0) - $metrics.Top)))
-        $leftX = [int][Math]::Round($bounds.Left - $metrics.Left)
+        $midY = [int][Math]::Min($bitmap.Height - 1, [Math]::Max(0, [Math]::Round((($AnswerBounds.Top + $AnswerBounds.Bottom) / 2.0) - $cropTop)))
+        $leftX = [int][Math]::Round($AnswerBounds.Left - $cropLeft)
         $bgX = [int][Math]::Max(0, $leftX - [int][Math]::Round($ShortRunBoxBackgroundOffsetLogicalPx * $scale))
         $inX = [int][Math]::Max(0, $leftX - [int][Math]::Round($ShortRunBoxInsideOffsetLogicalPx * $scale))
         $bg = $bitmap.GetPixel($bgX, $midY)

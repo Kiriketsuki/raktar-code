@@ -65,6 +65,7 @@ $ShortRunPart3RememberWord = 'remember'
 $ShortRunPart3DraftKeepText = 'this text stays'
 $ShortRunPart3WorkingRegex = 'Working for (\d+)s'
 $ShortRunPart3AnswerReplyText = 'This answer shows bold, slanted, and struck words with inline code.'
+$ShortRunPart3ServerAnswerReplyText = 'This answer shows **bold**, *slanted*, and ~~struck~~ words with `inline code`.'
 $ShortRunPart3WaitingText = 'Waiting for the stop.'
 $ShortRunPart3StoppedText = 'Stopped by a person'
 $ShortRunPart3YesReplyText = 'You said yes.'
@@ -411,7 +412,7 @@ function Test-ShortRunCheckpoint1Thread {
     foreach ($word in @($ShortRunPart3AnswerWord, $ShortRunPart3AskWord, $ShortRunPart3WaitWord)) {
         if (-not (Test-ShortRunPart3ItemMatch -Items $items -RequiredRole 'user' -ExpectedText $word)) { $Mismatches.Add("missing user item '$word'") }
     }
-    if (-not (Test-ShortRunPart3ItemMatch -Items $items -RequiredRole 'assistant' -ExpectedText $ShortRunPart3AnswerReplyText)) { $Mismatches.Add('missing first run assistant reply') }
+    if (-not (Test-ShortRunPart3ItemMatch -Items $items -RequiredRole 'assistant' -ExpectedText $ShortRunPart3ServerAnswerReplyText)) { $Mismatches.Add('missing first run assistant reply') }
     if (-not (Test-ShortRunPart3ItemMatch -Items $items -RequiredRole 'assistant' -ExpectedText $ShortRunPart3YesReplyText)) { $Mismatches.Add("missing assistant item '$ShortRunPart3YesReplyText'") }
     if (-not (Test-ShortRunPart3ItemMatch -Items $items -RequiredRole '' -ExpectedText $ShortRunPart3AskCommandText)) { $Mismatches.Add("missing approval item containing '$ShortRunPart3AskCommandText'") }
     return $runCount

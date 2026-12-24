@@ -684,11 +684,19 @@ function Invoke-ShortRunStep14 {
     } else {
         $answerEl = Test-ShortRunStep14State -Handle $h -Context $Context -Issues $issues
     }
+    $ansBounds = if ($null -ne $answerEl) { Get-ElementBounds -Element $answerEl } else { $null }
     $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step14-sent-answer'
     $passNote = ''
-    if ($null -ne $answerEl -and $pic) {
-        $boxCheck = Test-ShortRunMessageBoxPixels -Handle $h `
-            -WindowImagePath (Join-Path $Context.ArtifactRoot $pic) -AnswerElement $answerEl
+    if ($null -ne $ansBounds -and $pic) {
+        $imgPath = Join-Path $Context.ArtifactRoot $pic
+        $boxCheck = Test-ShortRunMessageBoxPixels -Handle $h -WindowImagePath $imgPath -AnswerBounds $ansBounds
+        if ($null -ne $boxCheck -and (-not $boxCheck.HasBox)) {
+            $afterBounds = Get-ElementBounds -Element $answerEl
+            if ($null -ne $afterBounds -and ([Math]::Abs($afterBounds.Top - $ansBounds.Top) -gt 4.0)) {
+                $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step14-sent-answer'
+                $boxCheck = Test-ShortRunMessageBoxPixels -Handle $h -WindowImagePath (Join-Path $Context.ArtifactRoot $pic) -AnswerBounds $afterBounds
+            }
+        }
         if ($null -eq $boxCheck) {
             $issues.Add('could not read sent message box pixels')
         } elseif (-not $boxCheck.HasBox) {

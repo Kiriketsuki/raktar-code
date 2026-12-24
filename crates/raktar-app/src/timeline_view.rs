@@ -276,7 +276,7 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn sync_clock(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_clock(&mut self, cx: &mut Context<Self>) {
         self.model.set_clock_style(clock_style(cx));
         let now = {
             #[cfg(test)]

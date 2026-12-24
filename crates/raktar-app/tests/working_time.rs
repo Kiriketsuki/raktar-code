@@ -643,3 +643,104 @@ fn b21_overflowing_timeline_counts_on_at_live_end(cx: &mut TestAppContext) {
         assert!(has_aria_label(&support::a11y_tree(&mut visual), &expected));
     }
 }
+
+fn held_approval_projection() -> Arc<Value> {
+    Arc::new(json!({
+        "thread": {"thread_id": THREAD_ID, "title": THREAD_TITLE},
+        "runs": [run_json("r1", 1, "running", "u1", BASE_TS, None)],
+        "pending_requests": [{
+            "request_id": "req-1",
+            "kind": "command",
+            "state": "pending",
+            "answer_state": "live",
+            "created_at": BASE_TS
+        }],
+        "items": [
+            msg("u1", "r1", "user", 1, "completed", "ask"),
+            {
+                "item_id": "request:req-1",
+                "thread_id": THREAD_ID,
+                "run_id": "r1",
+                "ordinal": 2,
+                "type": "approval_request",
+                "status": "waiting",
+                "body": {
+                    "request_id": "req-1",
+                    "kind": "command",
+                    "detail": "cargo check",
+                    "reason": "Need permission to run this command.",
+                    "paths_unknown": false,
+                    "started_at": BASE_TS
+                },
+                "updated_at": BASE_TS
+            }
+        ]
+    }))
+}
+
+// 11 B21: an approval card held while typing and then revealed keeps the working time counting on.
+#[gpui::test]
+fn b21_held_approval_card_shows_while_working_time_counts_on(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_timed_window(cx, "approval-hold-time", BASE_UNIX_SEC);
+    let cat = catalog_for("r1", "running", Some(BASE_UNIX_SEC));
+    apply_state(
+        &mut visual,
+        window,
+        cat.clone(),
+        thread_data_with(THREAD_ID, 1, active_run_projection(), None),
+    );
+    support::stop::focus_composer(&mut visual, window);
+    visual.simulate_input("note");
+    draw_settled(&mut visual);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(
+            Some(thread_data_with(
+                THREAD_ID,
+                2,
+                held_approval_projection(),
+                None,
+            )),
+            cx,
+        );
+    });
+    draw_settled(&mut visual);
+    assert!(
+        visual
+            .debug_bounds("timeline-approval-card-req-1")
+            .is_none()
+    );
+    assert!(has_aria_label(
+        &support::a11y_tree(&mut visual),
+        "Working for 0s"
+    ));
+    tick_clock(&mut visual, BASE_UNIX_SEC + 1, 1);
+    assert!(
+        visual
+            .debug_bounds("timeline-approval-card-req-1")
+            .is_none()
+    );
+    assert!(has_aria_label(
+        &support::a11y_tree(&mut visual),
+        "Working for 1s"
+    ));
+    tick_clock(&mut visual, BASE_UNIX_SEC + 2, 1);
+    assert!(
+        visual
+            .debug_bounds("timeline-approval-card-req-1")
+            .is_some()
+    );
+    assert!(has_aria_label(
+        &support::a11y_tree(&mut visual),
+        "Working for 2s"
+    ));
+    tick_clock(&mut visual, BASE_UNIX_SEC + 3, 1);
+    assert!(
+        visual
+            .debug_bounds("timeline-approval-card-req-1")
+            .is_some()
+    );
+    assert!(has_aria_label(
+        &support::a11y_tree(&mut visual),
+        "Working for 3s"
+    ));
+}

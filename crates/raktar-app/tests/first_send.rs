@@ -315,6 +315,7 @@ fn assert_first_send_accepted(
         }
     );
     assert_eq!(composer_text(visual, window).as_deref(), Some("ab"));
+    assert!(composer_focused(visual, window));
     assert_eq!(
         with_main_view(visual, window, |view, _window, cx| {
             view.timeline_early_message_id(cx)
@@ -328,6 +329,41 @@ fn assert_first_send_accepted(
             .drafts
             .contains_key(DRAFT_ID)
     }));
+}
+
+#[gpui::test]
+fn b87_first_send_after_failure_uses_new_ids(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = setup_draft(
+        cx,
+        "first-retry-new-ids",
+        vec![draft(DRAFT_ID, "try")],
+        DRAFT_ID,
+    );
+    let call = Arc::new(RecordingCreateCall::new(dir.path()));
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_create_thread_call(call.clone());
+    });
+    support::press(&mut visual, "enter");
+    let first = wait_create_calls(&mut visual, window, &call, 1);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_create_thread_result(&first[0].0, Err(ClientError::runtime("refused")), cx);
+    });
+    support::draw(&mut visual);
+    support::press(&mut visual, "enter");
+    let second = wait_create_calls(&mut visual, window, &call, 2);
+    assert_ne!(second[1].0, first[0].0);
+    assert_ne!(second[1].1.thread_id, first[0].1.thread_id);
+    let first_message = first[0]
+        .1
+        .first_message
+        .as_ref()
+        .and_then(|m| m.message_id.clone());
+    let second_message = second[1]
+        .1
+        .first_message
+        .as_ref()
+        .and_then(|m| m.message_id.clone());
+    assert_ne!(second_message, first_message);
 }
 
 #[gpui::test]

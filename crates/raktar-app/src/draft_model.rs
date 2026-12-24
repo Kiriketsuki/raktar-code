@@ -83,9 +83,7 @@ pub fn draft_composer_width(window_width: f32, area_width: f32) -> f32 {
     } else {
         theme::COMPOSER_COLUMN_MARGIN
     };
-    (area_width - 2.0 * margin)
-        .max(0.0)
-        .min(theme::COMPOSER_COLUMN_MAX_WIDTH)
+    (area_width - 2.0 * margin).clamp(0.0, theme::COMPOSER_COLUMN_MAX_WIDTH)
 }
 
 #[cfg(test)]
@@ -155,8 +153,8 @@ mod tests {
         let base = draft_composer_top(area_height, window_height, 54.0);
         let grown = draft_composer_top(area_height, window_height, 154.0);
         assert_eq!(grown, base);
-        let moved = draft_composer_top(area_height, window_height, 300.0);
-        assert_eq!(moved + 300.0, area_height);
+        let moved = draft_composer_top(area_height, window_height, 450.0);
+        assert_eq!(moved + 450.0, area_height);
         let low = draft_composer_top(508.0, 544.0, 208.0);
         assert_eq!(low + 208.0, 508.0);
     }
@@ -213,7 +211,8 @@ mod tests {
         };
         assert!(draft_route_missing(&route, &drafts));
         assert!(draft_content(DRAFT_ID, &catalog(Vec::new()), &drafts).is_none());
-        let drafts = put_draft(LocalState::default(), draft(DRAFT_ID, PROJECT_ID, "")).drafts;
+        let mut drafts = BTreeMap::new();
+        drafts.insert(DRAFT_ID.to_string(), draft(DRAFT_ID, PROJECT_ID, ""));
         assert!(!draft_route_missing(&route, &drafts));
     }
 

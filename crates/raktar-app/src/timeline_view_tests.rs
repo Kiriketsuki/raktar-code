@@ -1,4 +1,7 @@
-use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    KeyUpEvent, Keystroke, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    point, px, size,
+};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
@@ -821,4 +824,63 @@ fn g2_status_tick_uses_the_app_clock_not_a_fixed_step(cx: &mut TestAppContext) {
     assert_eq!(label, "Working for 17s");
     let present = view.read_with(cx, |view, _| view.model.present().unix_seconds());
     assert_eq!(present, 1_768_496_417);
+}
+
+#[gpui::test]
+fn g8_long_detail_shows_its_last_line_after_a_scroll(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let mut output: String = (0..300).map(|line| format!("line {line}\n")).collect();
+    output.push_str("last line");
+    let item = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "cmd", "output": output}),
+    );
+    set_thread(
+        &view,
+        cx,
+        "t1",
+        thread_data(
+            "t1",
+            1,
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![item],
+        ),
+    );
+    view.update(cx, |view, cx| view.toggle_tool_row("c1", cx));
+    draw(cx);
+    let box_before = cx.debug_bounds("timeline-tool-detail-c1").expect("box");
+    let text_before = cx
+        .debug_bounds("timeline-tool-detail-text-c1")
+        .expect("text");
+    assert!(box_before.size.height.as_f32() <= 161.0);
+    assert!(text_before.size.height.as_f32() > 4_000.0);
+    let inside = point(box_before.left() + px(20.0), box_before.top() + px(20.0));
+    cx.simulate_mouse_move(inside, None::<gpui::MouseButton>, Modifiers::default());
+    cx.simulate_event(ScrollEvent {
+        position: inside,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-6000.0))),
+        ..Default::default()
+    });
+    draw(cx);
+    let handle = view.read_with(cx, |view, _| {
+        view.tool_views.scroll.borrow().get("c1").cloned()
+    });
+    let handle = handle.expect("scroll handle");
+    let offset = handle.offset();
+    assert!(offset.y <= px(0.0));
+    assert!(offset.y < px(0.0));
+    assert!(
+        (offset.y.as_f32() + handle.max_offset().y.as_f32()).abs() < 1.0,
+        "offset {:?} max {:?}",
+        offset.y,
+        handle.max_offset().y
+    );
+    let box_after = cx.debug_bounds("timeline-tool-detail-c1").expect("box");
+    let text_after = cx
+        .debug_bounds("timeline-tool-detail-text-c1")
+        .expect("text");
+    assert!(text_after.bottom().as_f32() <= box_after.bottom().as_f32() + 1.0);
+    assert!(text_after.bottom().as_f32() >= box_after.bottom().as_f32() - 24.0);
 }

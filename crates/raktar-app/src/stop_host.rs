@@ -299,7 +299,7 @@ impl MainWindow {
         StopFocusPlace::Other
     }
 
-    fn press_stop_current(&mut self, cx: &mut Context<Self>) {
+    pub fn press_stop_current(&mut self, cx: &mut Context<Self>) {
         let Some(thread_id) = self.route_thread_id() else {
             return;
         };

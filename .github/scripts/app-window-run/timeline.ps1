@@ -3,6 +3,8 @@ $TimelinePictureDataRelativePath = 'crates\raktar-app\examples\timeline_picture.
 $TimelineDarkDataRelativePath = 'crates\raktar-app\examples\timeline_picture_dark.json'
 $TimelineApprovalLightDataRelativePath = 'crates\raktar-app\examples\timeline_approval_light.json'
 $TimelineApprovalDarkDataRelativePath = 'crates\raktar-app\examples\timeline_approval_dark.json'
+$TimelineStopLightDataRelativePath = 'crates\raktar-app\examples\timeline_stop_light.json'
+$TimelineStopDarkDataRelativePath = 'crates\raktar-app\examples\timeline_stop_dark.json'
 
 function Invoke-PictureRun {
     param(
@@ -11,7 +13,8 @@ function Invoke-PictureRun {
         [string]$WindowName,
         [string]$ScreenName,
         [string]$DataRelativePath,
-        [string]$ArtifactRoot
+        [string]$ArtifactRoot,
+        [int]$WaitSeconds = 0
     )
     $exe = Join-Path $RepoRoot $TimelinePictureRelativePath
     $data = Join-Path $RepoRoot $DataRelativePath
@@ -37,7 +40,8 @@ function Invoke-PictureRun {
         return
     }
     Add-SummaryLine "- Timeline picture ($Tag): visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds."
-    Start-Sleep -Seconds $SettleSeconds
+    $wait = if ($WaitSeconds -gt 0) { $WaitSeconds } else { $SettleSeconds }
+    Start-Sleep -Seconds $wait
     try {
         Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName $ScreenName -WindowName $WindowName
         $path = Join-Path $ArtifactRoot $WindowName
@@ -61,4 +65,6 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-dark' -WindowName 'thread-answer-banner-dark.png' -ScreenName 'timeline-screen-dark.png' -DataRelativePath $TimelineDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-approval-light' -WindowName 'timeline-approval.png' -ScreenName 'timeline-approval-screen-light.png' -DataRelativePath $TimelineApprovalLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-approval-dark' -WindowName 'timeline-approval-dark.png' -ScreenName 'timeline-approval-screen-dark.png' -DataRelativePath $TimelineApprovalDarkDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'stop-line-light' -WindowName 'stop-line-light.png' -ScreenName 'stop-line-screen-light.png' -DataRelativePath $TimelineStopLightDataRelativePath -ArtifactRoot $ArtifactRoot -WaitSeconds 12
+    Invoke-PictureRun -Palette 'dark' -Tag 'stop-composer-dark' -WindowName 'stop-composer-dark.png' -ScreenName 'stop-composer-screen-dark.png' -DataRelativePath $TimelineStopDarkDataRelativePath -ArtifactRoot $ArtifactRoot
 }

@@ -1,7 +1,7 @@
 //! Notice layer of the main window of spec 08 B49 and B50.
 
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, Stateful, Subscription, Window, div, px};
+use gpui::{App, Context, Div, Entity, Stateful, Subscription, Window, div, px};
 
 use crate::main_window::MainWindow;
 use crate::notice_view::{NoticeDismissed, NoticeHost};
@@ -35,6 +35,18 @@ impl NoticeLayer {
         self.pending.push(notice);
     }
 
+    pub(crate) fn ids(&self, cx: &App) -> Vec<String> {
+        let Some(host) = &self.host else {
+            return Vec::new();
+        };
+        host.read_with(cx, |host, _| {
+            host.notices()
+                .iter()
+                .map(|notice| notice.id.clone())
+                .collect()
+        })
+    }
+
     pub(crate) fn with_layer(
         &mut self,
         root: Stateful<Div>,
@@ -63,5 +75,9 @@ impl MainWindow {
     pub fn push_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
         self.notice_layer.push(notice);
         cx.notify();
+    }
+
+    pub fn notice_ids(&self, cx: &App) -> Vec<String> {
+        self.notice_layer.ids(cx)
     }
 }

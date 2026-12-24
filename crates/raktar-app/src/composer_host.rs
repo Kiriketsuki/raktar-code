@@ -29,9 +29,7 @@ use crate::route_view::Route;
 use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start};
 use crate::send_machine::{SendMachine, SendOutcome};
 use crate::shortcuts::Platform;
-use crate::theme::{
-    COMPOSER_ROW_HEIGHT, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme,
-};
+use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 use crate::timeline_layout::column_layout;
 use crate::timeline_rows::EarlyMessage;
 
@@ -505,6 +503,7 @@ fn render_thread_composer(
         .items_center()
         .child(div().w_full().h(px(0.0)))
         .child(column)
+        .child(div().w_full().h(px(CONTENT_GAP)))
         .on_children_prepainted(move |bounds, _window, cx| {
             let width = bounds
                 .iter()
@@ -530,7 +529,6 @@ fn send_row(
         .items_center()
         .justify_end()
         .w_full()
-        .h(px(COMPOSER_ROW_HEIGHT))
         .child(send_button(theme, enabled, disabled_reason, focus, click))
 }
 

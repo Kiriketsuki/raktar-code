@@ -68,8 +68,13 @@ fn s3_pending_send_blocks_same_thread_and_allows_another_thread(cx: &mut TestApp
     support::draw(&mut visual);
     assert_eq!(call.requests().len(), 1);
     assert_eq!(composer_text(&mut visual, window).as_deref(), Some("more"));
-    let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains(composer_texts::SEND_PENDING_NOTICE_TEXT));
+    support::draw(&mut visual);
+    let notice_ids = with_main_view(&mut visual, window, |view, _window, cx| view.notice_ids(cx));
+    assert!(
+        notice_ids
+            .iter()
+            .any(|id| id == composer_texts::SEND_PENDING_NOTICE_ID)
+    );
     open_thread(
         &mut visual,
         window,
@@ -258,8 +263,13 @@ fn o2_second_enter_with_empty_text_does_nothing_and_shows_no_warning(cx: &mut Te
     support::press(&mut visual, "enter");
     wait_send_calls(&mut visual, window, &call, 1);
     support::press(&mut visual, "enter");
-    let tree = support::a11y_tree(&mut visual);
-    assert!(!tree.contains(composer_texts::SEND_PENDING_NOTICE_TEXT));
+    let _ = support::a11y_tree(&mut visual);
+    let notice_ids = with_main_view(&mut visual, window, |view, _window, cx| view.notice_ids(cx));
+    assert!(
+        !notice_ids
+            .iter()
+            .any(|id| id == composer_texts::SEND_PENDING_NOTICE_ID)
+    );
     assert_eq!(call.requests().len(), 1);
     assert_eq!(composer_text(&mut visual, window).as_deref(), Some(""));
 }
@@ -296,4 +306,30 @@ fn w1_accepted_early_row_drops_when_the_thread_closes(cx: &mut TestAppContext) {
         view.timeline_early_message_id(cx)
     });
     assert_eq!(early, None);
+}
+
+fn assert_send_bottom_gap(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    support::draw(visual);
+    let button = visual.debug_bounds("composer-send").expect("send button");
+    let viewport = with_main_view(visual, window, |_view, window, _cx| {
+        window.viewport_size().height.as_f32()
+    });
+    let bottom = button.origin.y.as_f32() + button.size.height.as_f32();
+    let gap = viewport - bottom;
+    assert!(
+        gap >= raktar_app::theme::CONTENT_GAP - 0.5,
+        "send bottom gap {gap}"
+    );
+}
+
+#[gpui::test]
+fn send_button_keeps_bottom_gap_at_two_window_sizes(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "send-bottom-gap", |_| {});
+    setup_thread(&mut visual, window, json!({"runs": [], "items": []}));
+    visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(780.0)));
+    visual.run_until_parked();
+    assert_send_bottom_gap(&mut visual, window);
+    visual.simulate_resize(gpui::size(gpui::px(400.0), gpui::px(360.0)));
+    visual.run_until_parked();
+    assert_send_bottom_gap(&mut visual, window);
 }

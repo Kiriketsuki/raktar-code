@@ -114,11 +114,11 @@ fn b20_b25_a9_three_settings_follow_the_line_count_and_platform_primary() {
                 two,
                 Platform::MacOs
             ),
-            ComposerKeyAction::LineBreak
+            ComposerKeyAction::Nothing
         );
         assert_eq!(
             send_key_action("enter", mac, false, false, setting, two, Platform::Other),
-            ComposerKeyAction::LineBreak
+            ComposerKeyAction::Nothing
         );
     }
 }

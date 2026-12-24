@@ -92,14 +92,27 @@ fn base(
         .apply(WelcomeEvent::LocalSettings(local), ZERO)
         .apply(
             WelcomeEvent::Catalog {
+                connection: 0,
                 phase: CatalogPhase::Live,
                 projects,
                 threads,
             },
             ZERO,
         )
-        .apply(WelcomeEvent::EnvironmentLive(true), ZERO)
-        .apply(WelcomeEvent::StartupReport(Some(report)), ZERO)
+        .apply(
+            WelcomeEvent::EnvironmentLive {
+                connection: 0,
+                live: true,
+            },
+            ZERO,
+        )
+        .apply(
+            WelcomeEvent::StartupReport {
+                connection: 0,
+                report: Some(report),
+            },
+            ZERO,
+        )
 }
 
 fn ready_base() -> WelcomeGateModel {
@@ -149,14 +162,27 @@ fn apply_fact(
         0 => model.apply(WelcomeEvent::LocalSettings(LocalSettingsState::Ready), ZERO),
         1 => model.apply(
             WelcomeEvent::Catalog {
+                connection: 0,
                 phase: CatalogPhase::Live,
                 projects,
                 threads,
             },
             ZERO,
         ),
-        2 => model.apply(WelcomeEvent::EnvironmentLive(true), ZERO),
-        3 => model.apply(WelcomeEvent::StartupReport(Some(empty_report())), ZERO),
+        2 => model.apply(
+            WelcomeEvent::EnvironmentLive {
+                connection: 0,
+                live: true,
+            },
+            ZERO,
+        ),
+        3 => model.apply(
+            WelcomeEvent::StartupReport {
+                connection: 0,
+                report: Some(empty_report()),
+            },
+            ZERO,
+        ),
         _ => model,
     }
 }
@@ -403,6 +429,7 @@ fn b24_b25_start_without_agent_leaves_gate_and_ignores_workspace_changes() {
     assert_eq!(model.output(ZERO), WelcomeOutput::Skipped);
     let changed = model.apply(
         WelcomeEvent::Catalog {
+            connection: 0,
             phase: CatalogPhase::Live,
             projects: Vec::new(),
             threads: Vec::new(),
@@ -537,21 +564,30 @@ fn e14_four_seconds_start_when_local_settings_ready() {
         WelcomeOutput::RecoveryReload
     );
     let recovered = model.apply(
-        WelcomeEvent::StartupReport(Some(empty_report())),
+        WelcomeEvent::StartupReport {
+            connection: 0,
+            report: Some(empty_report()),
+        },
         Duration::from_secs(14),
     );
     assert_eq!(
         recovered.output(Duration::from_secs(14)),
         WelcomeOutput::RecoveryReload
     );
-    let still_partial =
-        recovered.apply(WelcomeEvent::EnvironmentLive(true), Duration::from_secs(14));
+    let still_partial = recovered.apply(
+        WelcomeEvent::EnvironmentLive {
+            connection: 0,
+            live: true,
+        },
+        Duration::from_secs(14),
+    );
     assert_eq!(
         still_partial.output(Duration::from_secs(14)),
         WelcomeOutput::RecoveryReload
     );
     let catalog = still_partial.apply(
         WelcomeEvent::Catalog {
+            connection: 0,
             phase: CatalogPhase::Live,
             projects: Vec::new(),
             threads: Vec::new(),
@@ -592,12 +628,22 @@ fn e14_data_after_notice_clears_it_and_reload_restarts_timer() {
     let arrived = reloaded
         .clone()
         .apply(
-            WelcomeEvent::StartupReport(Some(empty_report())),
+            WelcomeEvent::StartupReport {
+                connection: 1,
+                report: Some(empty_report()),
+            },
             Duration::from_secs(8),
         )
-        .apply(WelcomeEvent::EnvironmentLive(true), Duration::from_secs(8))
+        .apply(
+            WelcomeEvent::EnvironmentLive {
+                connection: 1,
+                live: true,
+            },
+            Duration::from_secs(8),
+        )
         .apply(
             WelcomeEvent::Catalog {
+                connection: 1,
                 phase: CatalogPhase::Live,
                 projects: Vec::new(),
                 threads: Vec::new(),
@@ -687,6 +733,7 @@ fn o1_o2_finished_mark_keeps_the_gate_final_and_stops_fact_sync() {
     assert!(!skipped.needs_fact_sync());
     let changed = skipped.apply(
         WelcomeEvent::Catalog {
+            connection: 0,
             phase: CatalogPhase::Live,
             projects: Vec::new(),
             threads: Vec::new(),

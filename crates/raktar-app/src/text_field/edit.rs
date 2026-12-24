@@ -463,6 +463,11 @@ impl TextModel {
         next
     }
 
+    /// Replaces the whole value and puts the cursor at its start.
+    pub fn set_value_at_start(self, text: &str, now_ms: u64) -> Self {
+        self.set_value(text, now_ms).move_doc_start(false)
+    }
+
     /// Replaces the whole value with a text that comes back.
     ///
     /// The cursor moves to the end and the selection clears.

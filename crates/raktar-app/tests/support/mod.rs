@@ -3,15 +3,25 @@
 pub mod composer;
 pub mod timeline_model;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
 };
 use raktar_app::OpenPartsState;
+use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
+use raktar_app::main_window::AppRuntime;
+use raktar_app::shell_connection::LocalConnectionShell;
+use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
+use raktar_app::storage::FileStateStore;
+use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{ConnectionState, ConnectionUpdate};
+
+const FIRST_SNAPSHOT_LIMIT: Duration = Duration::from_secs(5);
+const FIRST_SNAPSHOT_STEP: Duration = Duration::from_millis(10);
 
 pub fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
@@ -64,6 +74,57 @@ pub fn connected_snapshot_optional(identity: Option<&str>) -> ShellEvent {
         server_ready: true,
         readiness_seen: true,
     })
+}
+
+pub fn wait_for_first_worker_snapshot(handle: &ShellHandle) {
+    let deadline = Instant::now() + FIRST_SNAPSHOT_LIMIT;
+    while Instant::now() < deadline {
+        if handle
+            .drain_events()
+            .into_iter()
+            .any(|event| matches!(event, ShellEvent::Snapshot(_)))
+        {
+            return;
+        }
+        thread::sleep(FIRST_SNAPSHOT_STEP);
+    }
+    panic!("the shell worker did not send its first snapshot");
+}
+
+pub fn spawn_unstarted_worker(path: &Path) -> ShellHandle {
+    let launcher = LocalServerLauncher::with_binary(
+        LauncherConfig::new(path.to_path_buf()),
+        PathBuf::from("unused-server.exe"),
+    )
+    .expect("create launcher");
+    let shell = LocalConnectionShell::new(launcher);
+    let handle = ShellHandle::spawn(shell, Instant::now()).expect("spawn shell worker");
+    wait_for_first_worker_snapshot(&handle);
+    handle
+}
+
+pub fn install_shell_runtime(
+    cx: &mut TestAppContext,
+    path: &Path,
+    width: i32,
+    height: i32,
+    shell: ShellHandle,
+) {
+    let placement = Placement {
+        x: 0,
+        y: 0,
+        width,
+        height,
+        maximized: false,
+    };
+    cx.update(|app| {
+        app.set_global(AppRuntime::new(
+            Some(shell),
+            PlacementTracker::new(placement),
+            Some(FileStateStore::new(path)),
+            Instant::now(),
+        ));
+    });
 }
 
 pub fn a11y_tree(cx: &mut VisualTestContext) -> String {

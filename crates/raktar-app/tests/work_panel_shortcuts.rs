@@ -160,7 +160,7 @@ fn open_thread(
         );
         view.apply_catalog_data(catalog(), cx);
         view.apply_thread_data(Some(thread_data()), cx);
-        let focus = view.work_panel_conversation_focus().clone();
+        let focus = view.root_focus().clone();
         window.focus(&focus, cx);
     });
     support::draw(&mut visual);
@@ -175,7 +175,7 @@ fn open_panel_with_tabs(
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let (dir, window, mut visual) = open_thread(cx, name, width);
     with_main_view(&mut visual, window, |view, window, cx| {
-        let focus = view.work_panel_conversation_focus().clone();
+        let focus = view.root_focus().clone();
         window.focus(&focus, cx);
         for index in 0..count {
             view.open_work_panel_preview(&format!("src/file_{index}.rs"), None, window, cx);
@@ -414,7 +414,7 @@ fn b222_a68_shortcuts_do_nothing_behind_menu_list_dialog_and_settings(cx: &mut T
     press_key(&mut visual, close_tab_key());
     assert_eq!(tab_count(&mut visual, window), 2);
     with_main_view(&mut visual, window, |view, window, cx| {
-        let focus = view.work_panel_conversation_focus().clone();
+        let focus = view.root_focus().clone();
         window.focus(&focus, cx);
     });
 }

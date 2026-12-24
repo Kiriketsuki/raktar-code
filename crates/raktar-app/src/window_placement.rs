@@ -54,28 +54,9 @@ impl Rect {
     pub fn bottom(&self) -> i32 {
         self.y.saturating_add(self.height)
     }
-}
 
-/// Default placement of B6 and E1, centered when the display is larger.
-/// The size stays the default and the top left corner stays on the display.
-pub fn default_placement(primary_display: Option<Rect>) -> Placement {
-    let (x, y) = match primary_display {
-        Some(display) => (
-            display
-                .x
-                .saturating_add(center_offset(display.width, WINDOW_DEFAULT_WIDTH)),
-            display
-                .y
-                .saturating_add(center_offset(display.height, WINDOW_DEFAULT_HEIGHT)),
-        ),
-        None => (0, 0),
-    };
-    Placement {
-        x,
-        y,
-        width: WINDOW_DEFAULT_WIDTH,
-        height: WINDOW_DEFAULT_HEIGHT,
-        maximized: false,
+    fn has_size(&self) -> bool {
+        self.width > 0 && self.height > 0
     }
 }
 
@@ -83,16 +64,44 @@ fn center_offset(outer: i32, inner: i32) -> i32 {
     outer.saturating_sub(inner).max(0) / 2
 }
 
-/// Restore a saved placement only when it fits one connected display. Spec 08 B8 and E1.
-pub fn restore_placement(
-    record: Option<Placement>,
+/// Placement of the main window on start of spec 08 B6, B8 and E1.
+///
+/// A saved placement wins only when it fits one connected display.
+/// The first start uses the free area of the main display.
+pub fn initial_placement(
+    free_area: Option<Rect>,
+    main_display: Option<Rect>,
+    saved: Option<Placement>,
     displays: &[Rect],
-    primary_display: Option<Rect>,
 ) -> Placement {
-    record
+    let restored = saved
         .filter(Placement::is_valid)
-        .filter(|placement| fits_one_display(&placement.rect(), displays))
-        .unwrap_or_else(|| default_placement(primary_display))
+        .filter(|placement| fits_one_display(&placement.rect(), displays));
+    restored.unwrap_or_else(|| first_start_placement(free_area, main_display))
+}
+
+fn first_start_placement(free_area: Option<Rect>, main_display: Option<Rect>) -> Placement {
+    let Some(display) = main_display.filter(Rect::has_size) else {
+        return Placement {
+            x: 0,
+            y: 0,
+            width: WINDOW_DEFAULT_WIDTH,
+            height: WINDOW_DEFAULT_HEIGHT,
+            maximized: false,
+        };
+    };
+    let area = free_area.filter(Rect::has_size).unwrap_or(display);
+    let width = WINDOW_DEFAULT_WIDTH.min(area.width).max(WINDOW_MIN_WIDTH);
+    let height = WINDOW_DEFAULT_HEIGHT
+        .min(area.height)
+        .max(WINDOW_MIN_HEIGHT);
+    Placement {
+        x: area.x.saturating_add(center_offset(area.width, width)),
+        y: area.y.saturating_add(center_offset(area.height, height)),
+        width,
+        height,
+        maximized: false,
+    }
 }
 
 /// Whether the whole rectangle fits one display with the one pixel edge allowance of B8.
@@ -214,21 +223,32 @@ mod tests {
         }
     }
 
+    fn first_start(area: Rect) -> Placement {
+        initial_placement(Some(area), Some(display()), None, &[])
+    }
+
+    fn restore(saved: Option<Placement>, displays: &[Rect]) -> Placement {
+        initial_placement(Some(display()), Some(display()), saved, displays)
+    }
+
     #[test]
     fn b6_a3_e1_default_and_minimum_sizes_match_the_spec() {
-        let default = default_placement(Some(display()));
+        let default = first_start(display());
         assert_eq!(
             (default.x, default.y, default.width, default.height),
             (410, 150, 1100, 780)
         );
         assert_eq!((WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT), (400, 360));
         assert!(!default.maximized);
-        assert_eq!(default_placement(None).x, 0);
+        assert_eq!(
+            initial_placement(None, None, None, &[]),
+            placement(0, 0, 1100, 780, false)
+        );
     }
 
     #[test]
     fn b7_save_waits_500_ms_and_a_new_change_restarts_the_delay() {
-        let mut tracker = PlacementTracker::new(default_placement(Some(display())));
+        let mut tracker = PlacementTracker::new(first_start(display()));
         let bounds = |x, width| Rect {
             x,
             y: 100,
@@ -256,7 +276,7 @@ mod tests {
 
     #[test]
     fn b7_e15_a20_flush_on_quit_and_close_use_the_latest_bounds() {
-        let mut tracker = PlacementTracker::new(default_placement(Some(display())));
+        let mut tracker = PlacementTracker::new(first_start(display()));
         tracker.bounds_changed(
             Rect {
                 x: 50,
@@ -298,39 +318,22 @@ mod tests {
             },
         ];
         let inside = placement(1920 - 1, 0, 800, 600, false);
-        assert_eq!(
-            restore_placement(Some(inside), &displays, Some(display())),
-            inside
-        );
+        assert_eq!(restore(Some(inside), &displays), inside);
         let outside = placement(1920 - 2, 0, 800, 600, false);
-        assert_eq!(
-            restore_placement(Some(outside), &displays, Some(display())),
-            default_placement(Some(display()))
-        );
+        assert_eq!(restore(Some(outside), &displays), first_start(display()));
         let maximized = placement(100, 120, 900, 700, true);
-        let restored = restore_placement(Some(maximized), &[display()], None);
+        let restored = restore(Some(maximized), &[display()]);
         assert!(restored.maximized);
         assert_eq!((restored.x, restored.y), (100, 120));
         assert_eq!((restored.width, restored.height), (900, 700));
-        let default = default_placement(Some(display()));
+        let default = first_start(display());
+        assert_eq!(restore(None, &[display()]), default);
         assert_eq!(
-            restore_placement(None, &[display()], Some(display())),
+            restore(Some(placement(5000, 5000, 800, 600, false)), &[display()]),
             default
         );
         assert_eq!(
-            restore_placement(
-                Some(placement(5000, 5000, 800, 600, false)),
-                &[display()],
-                Some(display())
-            ),
-            default
-        );
-        assert_eq!(
-            restore_placement(
-                Some(placement(0, 0, 399, 600, false)),
-                &[display()],
-                Some(display())
-            ),
+            restore(Some(placement(0, 0, 399, 600, false)), &[display()]),
             default
         );
     }
@@ -347,13 +350,18 @@ mod tests {
         let displays = [primary, left_display];
         let fits = placement(-1400, 100, 800, 600, false);
         assert_eq!(
-            restore_placement(Some(fits), &displays, Some(primary)),
+            initial_placement(Some(primary), Some(primary), Some(fits), &displays),
             fits
         );
         let crosses_left_edge = placement(-1922, 100, 800, 600, false);
         assert_eq!(
-            restore_placement(Some(crosses_left_edge), &displays, Some(primary)),
-            default_placement(Some(primary))
+            initial_placement(
+                Some(primary),
+                Some(primary),
+                Some(crosses_left_edge),
+                &displays
+            ),
+            first_start(primary)
         );
     }
 
@@ -365,28 +373,87 @@ mod tests {
     }
 
     #[test]
-    fn b6_r1_9_default_placement_keeps_the_top_left_corner_on_small_displays() {
+    fn b6_a3_free_area_cuts_the_window_and_centers_it() {
+        let cases = [
+            (1366, 728, (133, 0, 1100, 728)),
+            (1024, 728, (0, 0, 1024, 728)),
+        ];
+        for (width, height, expected) in cases {
+            let area = Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            let placed = first_start(area);
+            assert_eq!((placed.x, placed.y, placed.width, placed.height), expected);
+            assert!(placed.x.saturating_add(placed.width) <= area.right());
+            assert!(placed.y.saturating_add(placed.height) <= area.bottom());
+        }
+    }
+
+    #[test]
+    fn b6_a3_free_area_below_minimum_keeps_minimum_at_top_left() {
+        let area = Rect {
+            x: 10,
+            y: 20,
+            width: 320,
+            height: 240,
+        };
+        assert_eq!(first_start(area), placement(10, 20, 400, 360, false));
+    }
+
+    #[test]
+    fn b6_e1_missing_or_zero_free_area_uses_whole_display() {
+        let main = Rect {
+            x: 0,
+            y: 0,
+            width: 1366,
+            height: 768,
+        };
+        let expected = placement(133, 0, 1100, 768, false);
+        assert_eq!(initial_placement(None, Some(main), None, &[]), expected);
+        let zero = Rect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        assert_eq!(
+            initial_placement(Some(zero), Some(main), None, &[]),
+            expected
+        );
+    }
+
+    #[test]
+    fn b6_e1_negative_origin_free_area_centers_within_it() {
+        let area = Rect {
+            x: -1366,
+            y: 0,
+            width: 1366,
+            height: 728,
+        };
+        assert_eq!(first_start(area), placement(-1233, 0, 1100, 728, false));
+    }
+
+    #[test]
+    fn b8_e1_saved_larger_display_placement_opens_like_first_start() {
         let small = Rect {
             x: 0,
             y: 0,
-            width: 1024,
+            width: 1366,
             height: 768,
         };
-        let placement = default_placement(Some(small));
-        assert_eq!((placement.x, placement.y), (0, 0));
-        assert_eq!((placement.width, placement.height), (1100, 780));
-        assert!(placement.x >= small.x && placement.y >= small.y);
-        assert!(placement.x < small.right() && placement.y < small.bottom());
-        let negative = Rect {
-            x: -1920,
-            y: -200,
-            width: 1024,
-            height: 768,
+        let free = Rect {
+            x: 0,
+            y: 0,
+            width: 1366,
+            height: 728,
         };
-        let placement = default_placement(Some(negative));
-        assert_eq!((placement.x, placement.y), (-1920, -200));
-        assert_eq!((placement.width, placement.height), (1100, 780));
-        assert!(placement.x >= negative.x && placement.y >= negative.y);
-        assert!(placement.x < negative.right() && placement.y < negative.bottom());
+        let saved = placement(0, 0, 1600, 1000, false);
+        assert_eq!(
+            initial_placement(Some(free), Some(small), Some(saved), &[small]),
+            placement(133, 0, 1100, 728, false)
+        );
     }
 }

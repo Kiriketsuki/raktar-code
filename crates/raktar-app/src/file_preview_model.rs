@@ -8,6 +8,7 @@ use raktar_client::{ClientError, ClientErrorKind};
 use crate::code_tokenizer::{
     CodeLanguage, CodeState, TokenKind, language_from_info, tokenize_line,
 };
+use crate::file_preview_lines::FilePreviewLines;
 
 /// Raw reason text of a failed read. Spec 16 E1.
 pub const REASON_FILE_ACCESS_FAILED: &str = "file-access-failed";
@@ -41,13 +42,6 @@ pub struct FilePreviewText {
     lines: Arc<FilePreviewLines>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct FilePreviewLines {
-    starts: Vec<usize>,
-    ends: Vec<usize>,
-    longest: Option<usize>,
-}
-
 impl fmt::Debug for FilePreviewText {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -61,7 +55,7 @@ impl fmt::Debug for FilePreviewText {
 
 impl FilePreviewText {
     pub fn new(contents: String, size_in_bytes: u64, is_truncated: bool) -> Self {
-        let lines = index_lines(&contents);
+        let lines = FilePreviewLines::new(&contents);
         Self {
             contents: Arc::from(contents),
             size_in_bytes,
@@ -71,23 +65,19 @@ impl FilePreviewText {
     }
 
     pub fn lines(&self) -> Vec<&str> {
-        (0..self.line_count())
-            .filter_map(|index| self.line(index))
-            .collect()
+        self.lines.lines(&self.contents)
     }
 
     pub fn line(&self, index: usize) -> Option<&str> {
-        let start = *self.lines.starts.get(index)?;
-        let end = *self.lines.ends.get(index)?;
-        self.contents.get(start..end)
+        self.lines.line(&self.contents, index)
     }
 
     pub fn longest_line_index(&self) -> Option<usize> {
-        self.lines.longest
+        self.lines.longest_line_index()
     }
 
     pub fn line_count(&self) -> usize {
-        self.lines.starts.len()
+        self.lines.line_count()
     }
 
     pub fn copy_text(&self) -> Option<&str> {
@@ -96,37 +86,6 @@ impl FilePreviewText {
         } else {
             Some(self.contents.as_ref())
         }
-    }
-}
-
-fn index_lines(contents: &str) -> FilePreviewLines {
-    let mut starts = Vec::new();
-    let mut ends = Vec::new();
-    let mut longest = None;
-    let mut longest_len = 0usize;
-    let mut start = 0usize;
-    for part in contents.split_inclusive('\n') {
-        let end = match part.strip_suffix('\n') {
-            Some(line) => {
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                start.saturating_add(line.len())
-            }
-            None => start.saturating_add(part.len()),
-        };
-        let index = starts.len();
-        starts.push(start);
-        ends.push(end);
-        let length = end.saturating_sub(start);
-        if index == 0 || length > longest_len {
-            longest = Some(index);
-            longest_len = length;
-        }
-        start = start.saturating_add(part.len());
-    }
-    FilePreviewLines {
-        starts,
-        ends,
-        longest,
     }
 }
 
@@ -337,46 +296,6 @@ pub fn language_for_path(file_path: &str) -> CodeLanguage {
 }
 
 /// Tokenize only the lines in the visible range. Spec 16 B18.
-pub fn visible_lines(
-    language: CodeLanguage,
-    contents: &str,
-    first_line: usize,
-    count: usize,
-    marked_line: Option<u32>,
-) -> Vec<PreviewLine> {
-    if contents.is_empty() || count == 0 {
-        return Vec::new();
-    }
-    let source_lines: Vec<&str> = contents.lines().collect();
-    let end = first_line.saturating_add(count).min(source_lines.len());
-    let mut state = CodeState::default();
-    let mut lines = Vec::new();
-    for (offset, line) in source_lines
-        .iter()
-        .skip(first_line)
-        .take(end.saturating_sub(first_line))
-        .enumerate()
-    {
-        let number =
-            u32::try_from(first_line.saturating_add(offset).saturating_add(1)).unwrap_or(u32::MAX);
-        let (tokens, next_state) = tokenize_line(language, line, state);
-        state = next_state;
-        let tokens = tokens
-            .into_iter()
-            .map(|token| PreviewToken {
-                text: token.text.to_string(),
-                kind: token.kind,
-            })
-            .collect();
-        lines.push(PreviewLine {
-            number,
-            tokens,
-            marked: marked_line == Some(number),
-        });
-    }
-    lines
-}
-
 pub fn visible_text_lines(
     language: CodeLanguage,
     text: &FilePreviewText,
@@ -482,7 +401,8 @@ mod tests {
     #[test]
     fn b18_b19_e9_visible_lines_mark_and_clamp() {
         let contents = "fn main() {\n    let x = 1;\n}\n";
-        let lines = visible_lines(CodeLanguage::Rust, contents, 0, 2, Some(99));
+        let text = FilePreviewText::new(contents.to_string(), contents.len() as u64, false);
+        let lines = visible_text_lines(CodeLanguage::Rust, &text, 0, 2, Some(99));
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].number, 1);
         assert_eq!(lines[1].number, 2);
@@ -513,26 +433,6 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].number, 11);
         assert_eq!(crate::code_tokenizer::tokenize_call_count(), 3);
-    }
-
-    #[test]
-    fn q3_line_index_counts_longest_and_slices_lines() {
-        let contents = "short\n\nlonger\r\nx\n";
-        let text = FilePreviewText::new(contents.to_string(), contents.len() as u64, false);
-        assert_eq!(text.line_count(), 4);
-        assert_eq!(text.line(0), Some("short"));
-        assert_eq!(text.line(1), Some(""));
-        assert_eq!(text.line(2), Some("longer"));
-        assert_eq!(text.line(3), Some("x"));
-        assert_eq!(text.line(4), None);
-        assert_eq!(text.lines(), vec!["short", "", "longer", "x"]);
-        assert_eq!(text.longest_line_index(), Some(2));
-        let empty = FilePreviewText::new(String::new(), 0, false);
-        assert_eq!(empty.line_count(), 0);
-        assert_eq!(empty.longest_line_index(), None);
-        let newline = FilePreviewText::new("\n".to_string(), 1, false);
-        assert_eq!(newline.line_count(), 1);
-        assert_eq!(newline.line(0), Some(""));
     }
 
     #[test]
@@ -681,7 +581,8 @@ mod tests {
         assert_eq!(language_for_path("docs/readme.md"), CodeLanguage::Markdown);
         assert_eq!(language_for_path("data.json"), CodeLanguage::Json);
         assert_eq!(language_for_path("Makefile"), CodeLanguage::Plain);
-        assert!(visible_lines(CodeLanguage::Rust, "", 0, 10, None).is_empty());
+        let empty = FilePreviewText::new(String::new(), 0, false);
+        assert!(visible_text_lines(CodeLanguage::Rust, &empty, 0, 10, None).is_empty());
         let text = FilePreviewText::new("\n".into(), 1, false);
         assert_eq!(text.line_count(), 1);
     }

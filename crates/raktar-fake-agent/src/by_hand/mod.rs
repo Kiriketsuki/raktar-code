@@ -234,7 +234,7 @@ fn spawn_stream(context: PromptContext) -> Result<()> {
     let PromptContext { word, turn, growth } = context;
     let (text, default_growth, chunk_count) = match word {
         ByHandWord::Answer => (
-            answer::ANSWER_TEXT.to_owned(),
+            answer::answer_text(),
             answer::ANSWER_GROWTH,
             answer::ANSWER_CHUNK_COUNT,
         ),

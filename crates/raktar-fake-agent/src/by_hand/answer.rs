@@ -8,7 +8,7 @@ pub const ANSWER_CHUNK_COUNT: usize = 12;
 pub const LONG_CHUNK_COUNT: usize = 30;
 const LONG_LINE_COUNT: usize = 220;
 
-pub const ANSWER_TEXT: &str = r#"This answer shows **bold**, *slanted*, and ~~struck~~ words with `inline code`.
+const ANSWER_TEXT: &str = r#"This answer shows **bold**, *slanted*, and ~~struck~~ words with `inline code`.
 
 > This is a quote.
 
@@ -28,6 +28,12 @@ fn main() {
 
 See [the example site](https://example.com) and the note in `notes.md:3`.
 "#;
+
+const ANSWER_UNICODE_LINE: &str = "\u{4e2d}\u{6587}\u{6d4b}\u{8bd5} \u{1f600}";
+
+pub fn answer_text() -> String {
+    format!("{ANSWER_TEXT}{ANSWER_UNICODE_LINE}\n")
+}
 
 pub fn long_text() -> String {
     let mut text = String::new();
@@ -64,5 +70,11 @@ mod tests {
         let chunks = split_chunks(&text, LONG_CHUNK_COUNT);
         assert_eq!(chunks.concat(), text);
         assert!(chunks.len() > 1);
+    }
+
+    #[test]
+    fn answer_text_holds_the_unicode_line() {
+        let text = answer_text();
+        assert!(text.lines().any(|line| line == ANSWER_UNICODE_LINE));
     }
 }

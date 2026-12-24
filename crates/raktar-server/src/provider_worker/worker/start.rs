@@ -23,9 +23,9 @@ use super::{
     AgentRuntime, DriverStartOutcome, MSG_CONVERSATION_RECORD_FAILED, MSG_EXECUTABLE_EMPTY,
     MSG_FOLDER_MISSING, MSG_INTERRUPTED, MSG_REQUEST_NOT_FOUND, MSG_RESOLVE_FAILED,
     MSG_RESOLVE_TIMEOUT, MSG_TURN_ALREADY_ACTIVE, MSG_WORKER_CLOSED, StartPrepared, StartStep,
-    TAG_AGENT_START_FAILED, TAG_CONVERSATION_RECORD_FAILED, TAG_INTERRUPTED, TAG_INVALID_FOLDER,
-    TAG_REQUEST_NOT_FOUND, TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE, TAG_WORKER_CLOSED,
-    WorkerActor, WorkerCommand,
+    TAG_AGENT_START_FAILED, TAG_CONVERSATION_OPEN_FAILED, TAG_CONVERSATION_RECORD_FAILED,
+    TAG_CONVERSATION_RESUME_FAILED, TAG_INTERRUPTED, TAG_INVALID_FOLDER, TAG_REQUEST_NOT_FOUND,
+    TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE, TAG_WORKER_CLOSED, WorkerActor, WorkerCommand,
 };
 use crate::command_task::ProviderInputReply;
 use crate::host_link::{HostProcess, environment_variables};
@@ -243,8 +243,13 @@ impl WorkerActor {
         let mut connection = match AcpConnection::open(writer, reader, options).await {
             Ok(connection) => connection,
             Err(error) => {
+                let exit = process.exit_code();
                 process.stop().await;
-                return Err(self.fail_worker(acp_failure(&error)));
+                return Err(self.fail_worker(failed_start(
+                    StartStepKind::OpenConversation,
+                    &error,
+                    exit,
+                )));
             }
         };
         match connection.initialize().await {
@@ -261,13 +266,14 @@ impl WorkerActor {
                 Ok(())
             }
             Err(error) => {
+                let exit = process.exit_code();
                 self.close_runtime(AgentRuntime {
                     process,
                     connection,
                     loaded_conversation: false,
                 })
                 .await;
-                Err(self.fail_worker(acp_failure(&error)))
+                Err(self.fail_worker(failed_start(StartStepKind::OpenConversation, &error, exit)))
             }
         }
     }
@@ -313,13 +319,18 @@ impl WorkerActor {
                 Ok(())
             }
             Err(failure) => {
+                let exit = self
+                    .agent
+                    .as_ref()
+                    .and_then(|agent| agent.process.exit_code());
                 let log_text = load_error_log_text(&failure.error, failure.agent_text.as_deref());
                 let error = failure.error;
                 self.log_conversation_load_failed(error.tag(), &log_text);
                 if can_open_new_after_load_error(&error) {
                     self.open_new_conversation(folder, run_id).await
                 } else {
-                    self.handle_session_error(&error).await
+                    self.handle_session_error(&error, StartStepKind::ResumeConversation, exit)
+                        .await
                 }
             }
         }
@@ -336,7 +347,14 @@ impl WorkerActor {
         let result = agent.connection.open_session(Path::new(folder)).await;
         match result {
             Ok(start) => self.adopt_new_conversation(start, run_id).await,
-            Err(error) => self.handle_session_error(&error).await,
+            Err(error) => {
+                let exit = self
+                    .agent
+                    .as_ref()
+                    .and_then(|agent| agent.process.exit_code());
+                self.handle_session_error(&error, StartStepKind::OpenConversation, exit)
+                    .await
+            }
         }
     }
 
@@ -379,10 +397,15 @@ impl WorkerActor {
         self.publish_conversation();
     }
 
-    async fn handle_session_error(&mut self, error: &AcpError) -> Result<(), FailureItem> {
+    async fn handle_session_error(
+        &mut self,
+        error: &AcpError,
+        step: StartStepKind,
+        exit: Option<Option<i32>>,
+    ) -> Result<(), FailureItem> {
         self.conversation.status = ConversationStatus::Error;
         self.publish_conversation();
-        let failure_item = acp_failure(error);
+        let failure_item = failed_start(step, error, exit);
         if is_fatal_connection_error(error) {
             if let Some(runtime) = self.agent.take() {
                 self.close_runtime(runtime).await;
@@ -429,6 +452,50 @@ impl WorkerActor {
                 },
             }
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StartStepKind {
+    OpenConversation,
+    ResumeConversation,
+}
+
+impl StartStepKind {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::OpenConversation => TAG_CONVERSATION_OPEN_FAILED,
+            Self::ResumeConversation => TAG_CONVERSATION_RESUME_FAILED,
+        }
+    }
+
+    fn step_message(self) -> &'static str {
+        match self {
+            Self::OpenConversation => "The agent could not open a conversation.",
+            Self::ResumeConversation => "The agent could not resume a conversation.",
+        }
+    }
+}
+
+fn failed_start(step: StartStepKind, error: &AcpError, exit: Option<Option<i32>>) -> FailureItem {
+    let Some(exit_code) = exit else {
+        return acp_failure(error);
+    };
+    let (code, ending) = match exit_code {
+        Some(code) => (
+            Some(code.to_string()),
+            format!("The agent process ended with exit code {code}."),
+        ),
+        None => (None, "The agent process ended by a signal.".to_string()),
+    };
+    FailureItem {
+        tag: step.tag().to_string(),
+        code,
+        message: format!(
+            "{} Check the agent installation and try again. {}",
+            step.step_message(),
+            ending
+        ),
     }
 }
 

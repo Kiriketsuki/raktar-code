@@ -32,7 +32,7 @@ const OPEN_ITEMS_PENDING_PLAN_STEP_TWO: &str = "Pending plan step two";
 pub(crate) async fn handle_load_session(
     request: LoadSessionRequest,
     responder: Responder<LoadSessionResponse>,
-    _cx: ConnectionTo<Client>,
+    cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/load");
@@ -40,7 +40,7 @@ pub(crate) async fn handle_load_session(
     if options.exit_on_load {
         std::process::exit(0);
     }
-    if !options.load_session {
+    if !options.load_session && options.by_hand.is_none() {
         return responder.respond_with_error(Error::method_not_found());
     }
     if options.fail_load {
@@ -52,6 +52,9 @@ pub(crate) async fn handle_load_session(
     }
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
+    }
+    if let Some(folder) = &options.by_hand {
+        return crate::by_hand::handle_load_session(request, responder, cx, folder);
     }
     responder.respond(LoadSessionResponse::new().config_options(options.model_config_options()))
 }

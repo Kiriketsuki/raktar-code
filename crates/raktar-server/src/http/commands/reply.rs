@@ -6,10 +6,10 @@ use raktar_core::{Reply, RunReply};
 use raktar_messages::{LocalAgentSettings, ToValue};
 use raktar_wire::{
     ErrorPayload, ErrorTag, PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
-    PAYLOAD_FIELD_CURSOR, PAYLOAD_FIELD_PROJECT, PAYLOAD_FIELD_PROJECTION,
-    PAYLOAD_FIELD_PROVIDER_RECORDS, PAYLOAD_FIELD_REASON, PAYLOAD_FIELD_REPEAT,
-    PAYLOAD_FIELD_SETTINGS, PAYLOAD_FIELD_THREAD_ID, SETTINGS_FILE_NOT_REJECTED,
-    SETTINGS_FILE_REJECTED,
+    PAYLOAD_FIELD_CURSOR, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_PROJECT,
+    PAYLOAD_FIELD_PROJECTION, PAYLOAD_FIELD_PROVIDER_RECORDS, PAYLOAD_FIELD_REASON,
+    PAYLOAD_FIELD_REPEAT, PAYLOAD_FIELD_SETTINGS, PAYLOAD_FIELD_THREAD_ID,
+    SETTINGS_FILE_NOT_REJECTED, SETTINGS_FILE_REJECTED,
 };
 use serde_json::{Map, Value, json};
 
@@ -70,7 +70,7 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
             name,
             json!({
                 PAYLOAD_FIELD_CURSOR: cursor,
-                PAYLOAD_FIELD_SETTINGS: { "display_name": display_name },
+                PAYLOAD_FIELD_SETTINGS: { PAYLOAD_FIELD_DISPLAY_NAME: display_name },
             }),
         ),
         Reply::BindingRuleSaved {

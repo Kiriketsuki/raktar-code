@@ -356,6 +356,7 @@ pub(crate) fn cancel_run_and_attempt(
     updated_run.completed_at = Some(builder.occurred_at.clone());
     if clear_queued_message {
         updated_run.queued_message = None;
+        updated_run.on_hold = false;
     }
     builder.emit(
         RUN_UPDATED_EVENT,

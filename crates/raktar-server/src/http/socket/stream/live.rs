@@ -1,5 +1,7 @@
 //! Live event fan out, lag fill and subscription error frames.
 
+use std::collections::HashSet;
+
 use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{CatalogChange, Envelope, ErrorPayload, ErrorTag};
 
@@ -13,12 +15,14 @@ use super::catalog_row;
 use super::catalog_row_resolve::{resolve_legacy_live_changes, resolve_live_changes};
 use super::environment::{self, parts_for_event, read_part_value, update_envelope};
 use super::replay::{ReplayError, live_envelope, stored_envelope};
+use super::thread;
 use super::{
     CatalogSubscription, ERROR_EVENT_DECODE, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ,
     ERROR_UPDATE_ENCODE, StreamState, SubscriptionKind, queue_error,
 };
 use crate::command_task::{CatalogRowRef, CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
+use crate::thread_parts;
 
 const ERROR_EVENT_SEQUENCE: &str = "committed event sequence is out of range";
 const ERROR_ENVIRONMENT_READ: &str = "the environment part could not be read";
@@ -48,7 +52,7 @@ type ResolvedCatalogChanges = Result<Vec<CatalogChange>, ReplayError>;
 
 #[cfg(test)]
 pub(super) fn dispatch_live_event(state: StreamState, live: LiveEvent) -> (StreamState, bool) {
-    dispatch_live_event_inner(state, &live, None, None)
+    dispatch_live_event_inner(state, &live, None, None, Ok(false))
 }
 
 pub(super) async fn dispatch_live_event_with_commands(
@@ -79,7 +83,34 @@ pub(super) async fn dispatch_live_event_with_commands(
             }
         }
     }
-    dispatch_live_event_inner(state, &live, hint.as_deref(), resolved.as_ref())
+    let thread_item_hidden = resolve_thread_item_hidden(commands, &state, &live).await;
+    dispatch_live_event_inner(
+        state,
+        &live,
+        hint.as_deref(),
+        resolved.as_ref(),
+        thread_item_hidden,
+    )
+}
+
+async fn resolve_thread_item_hidden(
+    commands: &CommandHandle,
+    state: &StreamState,
+    live: &LiveEvent,
+) -> Result<bool, ()> {
+    let has_thread_sub = state.subscriptions.iter().any(|sub| {
+        sub.kind == SubscriptionKind::Thread
+            && sub.event_stream.as_deref() == Some(live.event.stream.as_str())
+    });
+    if !has_thread_sub {
+        return Ok(false);
+    }
+    let Some(run_id) = thread::hidden_item_run_id(&live.event) else {
+        return Ok(false);
+    };
+    thread_parts::run_items_hidden_for_run(&commands.store_handle(), &run_id)
+        .await
+        .map_err(|_| log_lag_read_failed())
 }
 
 fn dispatch_live_event_inner(
@@ -87,6 +118,7 @@ fn dispatch_live_event_inner(
     live: &LiveEvent,
     hint: Option<&[CatalogRowRef]>,
     resolved: Option<&ResolvedCatalogChanges>,
+    thread_item_hidden: Result<bool, ()>,
 ) -> (StreamState, bool) {
     let Ok(sequence) = u64::try_from(live.sequence) else {
         log_sequence_invalid();
@@ -95,7 +127,14 @@ fn dispatch_live_event_inner(
     let subscriptions = std::mem::take(&mut state.subscriptions);
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        match forward_subscription_live(subscription, sequence, live, hint, resolved) {
+        match forward_subscription_live(
+            subscription,
+            sequence,
+            live,
+            hint,
+            resolved,
+            thread_item_hidden,
+        ) {
             LiveStep::Sent(next) => kept.push(next),
             LiveStep::Failed { id, name, payload } => {
                 if !queue_error(&mut state, Some(id), name, payload) {
@@ -110,11 +149,12 @@ fn dispatch_live_event_inner(
 }
 
 fn forward_subscription_live(
-    subscription: CatalogSubscription,
+    mut subscription: CatalogSubscription,
     sequence: u64,
     live: &LiveEvent,
     hint: Option<&[CatalogRowRef]>,
     resolved: Option<&ResolvedCatalogChanges>,
+    thread_item_hidden: Result<bool, ()>,
 ) -> LiveStep {
     match subscription.kind {
         SubscriptionKind::Catalog => {
@@ -138,7 +178,14 @@ fn forward_subscription_live(
             {
                 return LiveStep::Sent(subscription);
             }
-            forward_live_update(subscription, sequence, live)
+            match thread_item_hidden {
+                Ok(true) => {
+                    subscription.cursor = sequence;
+                    LiveStep::Sent(subscription)
+                }
+                Ok(false) => forward_live_update(subscription, sequence, live),
+                Err(()) => fail_subscription(subscription, internal_error(ERROR_STORE_READ)),
+            }
         }
         SubscriptionKind::Environment => LiveStep::Sent(subscription),
     }
@@ -436,10 +483,26 @@ async fn fill_subscription(
         SubscriptionKind::Catalog => {
             fill_catalog_from_events(commands, subscription, &events).await
         }
-        SubscriptionKind::Thread | SubscriptionKind::Environment => {
-            fill_from_events(subscription, &events)
-        }
+        SubscriptionKind::Thread => fill_thread_from_events(commands, subscription, &events).await,
+        SubscriptionKind::Environment => fill_from_events(subscription, &events, &HashSet::new()),
     }
+}
+
+async fn fill_thread_from_events(
+    commands: &CommandHandle,
+    subscription: CatalogSubscription,
+    events: &[StoredEvent],
+) -> FillOutcome {
+    let hidden_runs = match thread::collect_hidden_item_runs(commands, events).await {
+        Ok(hidden_runs) => hidden_runs,
+        Err(ReplayError::Parse) => {
+            return failed_subscription(subscription, internal_error(ERROR_EVENT_DECODE));
+        }
+        Err(_) => {
+            return failed_subscription(subscription, internal_error(ERROR_STORE_READ));
+        }
+    };
+    fill_from_events(subscription, events, &hidden_runs)
 }
 
 async fn fill_catalog_from_events(
@@ -510,7 +573,11 @@ fn lag_read_filter(cursor: u64, latest: u64, stream: Option<&str>) -> Result<Eve
     })
 }
 
-fn fill_from_events(mut subscription: CatalogSubscription, events: &[StoredEvent]) -> FillOutcome {
+fn fill_from_events(
+    mut subscription: CatalogSubscription,
+    events: &[StoredEvent],
+    hidden_runs: &HashSet<String>,
+) -> FillOutcome {
     for stored in events {
         let Ok(sequence) = u64::try_from(stored.seq) else {
             log_sequence_invalid();
@@ -518,6 +585,21 @@ fn fill_from_events(mut subscription: CatalogSubscription, events: &[StoredEvent
         };
         if sequence <= subscription.cursor {
             continue;
+        }
+        if subscription.kind == SubscriptionKind::Thread {
+            match thread::stored_event_is_hidden_item(stored, hidden_runs) {
+                Ok(true) => {
+                    subscription.cursor = sequence;
+                    continue;
+                }
+                Ok(false) => {}
+                Err(ReplayError::Parse) => {
+                    return failed_subscription(subscription, internal_error(ERROR_EVENT_DECODE));
+                }
+                Err(_) => {
+                    return failed_subscription(subscription, internal_error(ERROR_STORE_READ));
+                }
+            }
         }
         match forward_stored_event(subscription, sequence, stored) {
             LiveStep::Sent(next) => subscription = next,

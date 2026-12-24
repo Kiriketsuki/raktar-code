@@ -6,7 +6,7 @@ use raktar_wire::ErrorTag;
 use super::check_in_flight::{
     CheckRequestOutcome, CheckRunGuard, CheckSlot, InFlightCheckRequests,
 };
-use super::commands::{self, CommandOperation, SendMessageOperation};
+use super::commands::{self, CommandOperation, EditQueuedMessageOperation, SendMessageOperation};
 use super::respond;
 use super::state::HttpState;
 use crate::command_task::{
@@ -186,6 +186,16 @@ async fn dispatch_thread_command(call: CommandCall<'_>, op: CommandOperation) ->
 async fn dispatch_run_or_provider_command(call: CommandCall<'_>, op: CommandOperation) -> Response {
     match op {
         CommandOperation::SendMessage(operation) => send_message(call, operation).await,
+        CommandOperation::EditQueuedMessage(operation) => {
+            edit_queued_message(call, operation).await
+        }
+        CommandOperation::RemoveQueuedMessage { thread_id, run_id } => {
+            let result = call
+                .commands
+                .remove_queued_message(call.command_id, &thread_id, &run_id)
+                .await;
+            call.run_reply(result)
+        }
         CommandOperation::StopThread { thread_id } => {
             let result = call.commands.stop_thread(call.command_id, &thread_id).await;
             call.run_reply(result)
@@ -274,6 +284,22 @@ async fn send_message(call: CommandCall<'_>, operation: SendMessageOperation) ->
             &operation.message_id,
             &operation.text,
             operation.delivery,
+        )
+        .await;
+    call.run_reply(result)
+}
+
+async fn edit_queued_message(
+    call: CommandCall<'_>,
+    operation: EditQueuedMessageOperation,
+) -> Response {
+    let result = call
+        .commands
+        .edit_queued_message(
+            call.command_id,
+            &operation.thread_id,
+            &operation.run_id,
+            &operation.text,
         )
         .await;
     call.run_reply(result)

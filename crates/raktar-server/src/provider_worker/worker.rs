@@ -355,7 +355,7 @@ impl WorkerActor {
         ));
     }
 
-    fn upsert_approval_record(&self, record: &ApprovalRequestRecord) {
+    pub(super) fn upsert_approval_record(&self, record: &ApprovalRequestRecord) {
         upsert_approval(&self.state, record);
     }
 

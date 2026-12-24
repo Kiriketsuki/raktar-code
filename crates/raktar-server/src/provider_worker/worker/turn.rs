@@ -85,8 +85,14 @@ impl WorkerActor {
                     }
                     return false;
                 }
-                TurnExit::Closed => {
-                    self.close_runtime(runtime).await;
+                TurnExit::Closed { reply, send_close } => {
+                    if send_close {
+                        self.close_runtime_idle(runtime).await;
+                    } else {
+                        self.close_runtime(runtime).await;
+                    }
+                    self.finish_worker_close().await;
+                    let _ = reply.send(());
                     return true;
                 }
             }
@@ -139,12 +145,17 @@ impl WorkerActor {
                 self.stop_active_turn(runtime, turn, &request, reply).await
             }
             WorkerCommand::Close { reply } => {
+                let had_pending = !self.pending.is_empty();
+                if let Err(error) = runtime.connection.close_active_turn() {
+                    self.log_event(EVENT_PENDING_CANCEL_FAILED, error.tag());
+                }
                 self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
                     .await;
                 self.finish_cancelled_turn(turn).await;
-                self.finish_worker_close().await;
-                let _ = reply.send(());
-                TurnExit::Closed
+                TurnExit::Closed {
+                    reply,
+                    send_close: !had_pending,
+                }
             }
         }
     }

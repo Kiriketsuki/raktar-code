@@ -45,6 +45,7 @@ const SETTINGS_FILE_NOT_REJECTED_MESSAGE: &str = "the server holds no rejected s
 const PROJECT_CREATED_REPLY_TAG: &str = "project_created";
 const THREAD_CREATED_REPLY_TAG: &str = "thread_created";
 const THREAD_RENAMED_REPLY_TAG: &str = "thread_renamed";
+const THREAD_PERMISSION_MODE_SET_REPLY_TAG: &str = "thread_permission_mode_set";
 const THREAD_DELETED_REPLY_TAG: &str = "thread_deleted";
 const THREAD_RETIRED_REPLY_TAG: &str = "thread_retired";
 const BINDING_RULE_SAVED_REPLY_TAG: &str = "binding_rule_saved";

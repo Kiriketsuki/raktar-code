@@ -12,13 +12,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, decode_local_agent_settings};
+use raktar_core::{
+    EmergencyStopOutcome, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, decode_local_agent_settings,
+};
 use raktar_host::HostForceHandle;
 use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, LocalAgentSettings, RequestAnswer, RequestAnswerReply,
     TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest,
 };
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 use crate::command_task::CommandHandle;
@@ -29,10 +31,10 @@ use crate::value_records::read_value_record;
 use worker::{SharedState, WorkerCommand, WorkerInit, run_worker};
 
 pub use config::{
-    CONNECTION_CLOSE_TIMEOUT, EXECUTABLE_RESOLVE_TIMEOUT, ORDERLY_CLOSE_TIMEOUT,
-    PROMPT_ERROR_CODE_MAX_CHARS, PROMPT_ERROR_EMPTY_MESSAGE, PROMPT_ERROR_MESSAGE_MAX_CHARS,
-    ProviderWorkerConfig, SECRET_MARK, STARTUP_CALL_TIMEOUT, STOP_CONFIRMATION_TIMEOUT,
-    STOP_GRACE_MS, UNREADABLE_URL_MARK,
+    CONNECTION_CLOSE_TIMEOUT, EMERGENCY_STOP_WAIT, EXECUTABLE_RESOLVE_TIMEOUT,
+    ORDERLY_CLOSE_TIMEOUT, PROMPT_ERROR_CODE_MAX_CHARS, PROMPT_ERROR_EMPTY_MESSAGE,
+    PROMPT_ERROR_MESSAGE_MAX_CHARS, ProviderWorkerConfig, SECRET_MARK, STARTUP_CALL_TIMEOUT,
+    STOP_CONFIRMATION_TIMEOUT, STOP_GRACE_MS, UNREADABLE_URL_MARK,
 };
 pub use data::{
     ActivityBody, ActivityKind, ActivityStatus, ApprovalRequestRecord, ApprovalStatus,
@@ -78,6 +80,8 @@ struct WorkerSlot {
 struct RouterState {
     slots: HashMap<String, WorkerSlot>,
     thread_slot: HashMap<String, String>,
+    closing: HashMap<String, (u64, watch::Sender<bool>)>,
+    next_close_id: u64,
 }
 
 #[derive(Clone)]
@@ -312,18 +316,77 @@ impl ProviderWorkerHandle {
     }
 
     pub async fn close_worker_for_thread(&self, thread_id: &str) -> bool {
-        let worker_id = {
-            let router = self.router.lock().await;
-            router
-                .slots
-                .iter()
-                .find(|(_, slot)| slot.thread_id == thread_id && slot.alive.load(Ordering::SeqCst))
-                .map(|(worker_id, _)| worker_id.clone())
-        };
-        let Some(worker_id) = worker_id else {
+        let Some(mut receiver) = self.start_thread_worker_close(thread_id).await else {
             return false;
         };
-        self.close_worker(&worker_id).await
+        matches!(
+            timeout(SHUTDOWN_WAIT, receiver.wait_for(|done| *done)).await,
+            Ok(Ok(_))
+        )
+    }
+
+    pub async fn release_thread_worker(&self, thread_id: &str) -> bool {
+        let Some(mut receiver) = self.start_thread_worker_close(thread_id).await else {
+            return true;
+        };
+        receiver.wait_for(|done| *done).await.is_ok()
+    }
+
+    pub async fn emergency_stop_thread(&self, thread_id: &str) -> EmergencyStopOutcome {
+        let Some(mut receiver) = self.start_thread_worker_close(thread_id).await else {
+            return EmergencyStopOutcome::Released;
+        };
+        match timeout(
+            self.config.emergency_stop_wait,
+            receiver.wait_for(|done| *done),
+        )
+        .await
+        {
+            Ok(Ok(_)) => EmergencyStopOutcome::Released,
+            Ok(Err(_)) | Err(_) => EmergencyStopOutcome::Releasing,
+        }
+    }
+
+    async fn start_thread_worker_close(&self, thread_id: &str) -> Option<watch::Receiver<bool>> {
+        let mut router = self.router.lock().await;
+        if let Some(worker_id) = router.thread_slot.get(thread_id).cloned() {
+            let alive = router
+                .slots
+                .get(&worker_id)
+                .is_some_and(|slot| slot.alive.load(Ordering::SeqCst));
+            if alive {
+                let Some(slot) = router.slots.remove(&worker_id) else {
+                    return None;
+                };
+                if router
+                    .thread_slot
+                    .get(thread_id)
+                    .is_some_and(|stored| stored == &worker_id)
+                {
+                    router.thread_slot.remove(thread_id);
+                }
+                let close_id = router.next_close_id;
+                router.next_close_id = router.next_close_id.wrapping_add(1);
+                let (sender, receiver) = watch::channel(false);
+                router
+                    .closing
+                    .insert(thread_id.to_string(), (close_id, sender.clone()));
+                drop(router);
+                spawn_thread_worker_close(
+                    slot.commands,
+                    sender,
+                    thread_id.to_string(),
+                    Arc::clone(&self.router),
+                    close_id,
+                );
+                return Some(receiver);
+            }
+            router.remove_thread(thread_id);
+        }
+        router
+            .closing
+            .get(thread_id)
+            .map(|(_, sender)| sender.subscribe())
     }
 
     pub async fn answer_request(&self, answer: RequestAnswer) -> RequestAnswerReply {
@@ -502,6 +565,30 @@ fn spawn_worker(init: WorkerInit, inbox: mpsc::Receiver<WorkerCommand>, alive: A
     tokio::spawn(async move {
         let _record = run_worker(init, inbox).await;
         alive.store(false, Ordering::SeqCst);
+    });
+}
+
+fn spawn_thread_worker_close(
+    commands: mpsc::Sender<WorkerCommand>,
+    sender: watch::Sender<bool>,
+    thread_id: String,
+    router: Arc<tokio::sync::Mutex<RouterState>>,
+    close_id: u64,
+) {
+    tokio::spawn(async move {
+        let (reply, reply_rx) = oneshot::channel();
+        if commands.send(WorkerCommand::Close { reply }).await.is_ok() {
+            let _ = reply_rx.await;
+        }
+        sender.send_replace(true);
+        let mut router = router.lock().await;
+        if router
+            .closing
+            .get(&thread_id)
+            .is_some_and(|(id, _)| *id == close_id)
+        {
+            router.closing.remove(&thread_id);
+        }
     });
 }
 

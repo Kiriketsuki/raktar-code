@@ -138,6 +138,14 @@ impl AcpConnection {
         }
     }
 
+    /// End the active turn and answer pending requests cancelled before a worker close.
+    /// Spec 05 B197.
+    pub fn close_active_turn(&self) -> Result<(), AcpError> {
+        let result = self.shared.cancel_pending();
+        self.shared.end_turn();
+        result
+    }
+
     async fn apply_turn_setup(
         &mut self,
         session_id: &SessionId,

@@ -5,18 +5,19 @@ use raktar_core::{DeliveryChoice, is_valid_provider_id, trim_white_space};
 use raktar_messages::{ApprovalDecision, LocalAgentEnvironmentVariable, LocalAgentSettings};
 use raktar_wire::{
     ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, CREATE_THREAD, DELIVERY_AUTOMATIC, DELIVERY_QUEUE,
-    DELIVERY_STEER, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, LOCAL_AGENT_SETTINGS_UPDATE,
-    PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_APPROVAL_DECISION, PAYLOAD_FIELD_ARGUMENTS,
-    PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
+    DELIVERY_STEER, EMERGENCY_STOP, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE,
+    LOCAL_AGENT_SETTINGS_UPDATE, PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_APPROVAL_DECISION,
+    PAYLOAD_FIELD_ARGUMENTS, PAYLOAD_FIELD_BINDING, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
     PAYLOAD_FIELD_CREATE_FOLDER, PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DELIVERY,
     PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_ENABLED, PAYLOAD_FIELD_ENVIRONMENT_VARIABLES,
     PAYLOAD_FIELD_EXECUTABLE, PAYLOAD_FIELD_FIRST_MESSAGE, PAYLOAD_FIELD_MESSAGE_ID,
     PAYLOAD_FIELD_MODEL, PAYLOAD_FIELD_NAME, PAYLOAD_FIELD_PERMISSION_MODE,
     PAYLOAD_FIELD_PROJECT_ID, PAYLOAD_FIELD_PROVIDER_ID, PAYLOAD_FIELD_REDACTED,
-    PAYLOAD_FIELD_REPLACED_BINDING, PAYLOAD_FIELD_REQUEST_ID, PAYLOAD_FIELD_SENSITIVE,
-    PAYLOAD_FIELD_TEXT, PAYLOAD_FIELD_THREAD_ID, PAYLOAD_FIELD_TITLE, PAYLOAD_FIELD_VALUE,
-    PAYLOAD_FIELD_WORK_STYLE, PAYLOAD_FIELD_WORKSPACE_ROOT, PROJECT_CREATE, SEND_MESSAGE,
-    SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE, STOP_THREAD,
+    PAYLOAD_FIELD_REPLACED_BINDING, PAYLOAD_FIELD_REQUEST_ID, PAYLOAD_FIELD_RUN_ID,
+    PAYLOAD_FIELD_SENSITIVE, PAYLOAD_FIELD_TEXT, PAYLOAD_FIELD_THREAD_ID, PAYLOAD_FIELD_TITLE,
+    PAYLOAD_FIELD_VALUE, PAYLOAD_FIELD_WORK_STYLE, PAYLOAD_FIELD_WORKSPACE_ROOT, PROJECT_CREATE,
+    SEND_MESSAGE, SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE, SET_THREAD_PERMISSION_MODE,
+    STOP_THREAD,
 };
 use serde_json::{Map, Value};
 
@@ -56,6 +57,14 @@ pub(crate) enum CommandOperation {
     SendMessage(SendMessageOperation),
     StopThread {
         thread_id: String,
+    },
+    EmergencyStop {
+        thread_id: String,
+        run_id: Option<String>,
+    },
+    SetThreadPermissionMode {
+        thread_id: String,
+        permission_mode: String,
     },
     AnswerApprovalRequest {
         thread_id: String,
@@ -107,9 +116,13 @@ pub(crate) fn required_scopes(name: &str) -> Option<&'static [&'static str]> {
             Some(SETTINGS_UPDATE_SCOPES)
         }
         SERVER_SETTINGS_RESET => Some(SETTINGS_RESET_SCOPES),
-        PROJECT_CREATE | CREATE_THREAD | SEND_MESSAGE | STOP_THREAD | ANSWER_APPROVAL_REQUEST => {
-            Some(STATE_OPERATE_SCOPES)
-        }
+        PROJECT_CREATE
+        | CREATE_THREAD
+        | SEND_MESSAGE
+        | STOP_THREAD
+        | EMERGENCY_STOP
+        | SET_THREAD_PERMISSION_MODE
+        | ANSWER_APPROVAL_REQUEST => Some(STATE_OPERATE_SCOPES),
         LOCAL_AGENT_SETTINGS_UPDATE => Some(PROVIDERS_CONFIGURE_SCOPES),
         CHECK_REQUEST => Some(CHECK_REQUEST_SCOPES),
         _ => None,
@@ -130,6 +143,8 @@ pub(crate) fn parse_operation(
         CREATE_THREAD => parse_create_thread(payload),
         SEND_MESSAGE => parse_send_message(payload),
         STOP_THREAD => parse_stop_thread(payload),
+        EMERGENCY_STOP => parse_emergency_stop(payload),
+        SET_THREAD_PERMISSION_MODE => parse_set_thread_permission_mode(payload),
         ANSWER_APPROVAL_REQUEST => parse_answer_approval_request(payload),
         LOCAL_AGENT_SETTINGS_UPDATE => parse_local_agent_settings_update(payload),
         CHECK_REQUEST => parse_check_request(payload),
@@ -239,6 +254,24 @@ fn parse_stop_thread(payload: &Value) -> Result<CommandOperation, CommandParseEr
     let object = payload_object(payload)?;
     Ok(CommandOperation::StopThread {
         thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+    })
+}
+
+fn parse_emergency_stop(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    Ok(CommandOperation::EmergencyStop {
+        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+        run_id: optional_string(object, PAYLOAD_FIELD_RUN_ID)?,
+    })
+}
+
+fn parse_set_thread_permission_mode(
+    payload: &Value,
+) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    Ok(CommandOperation::SetThreadPermissionMode {
+        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+        permission_mode: required_string(object, PAYLOAD_FIELD_PERMISSION_MODE)?,
     })
 }
 

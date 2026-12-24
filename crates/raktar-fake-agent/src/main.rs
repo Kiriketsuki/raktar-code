@@ -416,6 +416,7 @@ fn handle_legacy_prompt(
         cx,
         permission_request_for(options, ToolKind::Read, TOOL_TITLE),
         responder,
+        options,
         move |task_cx, responder, choice, cancelled| {
             send_updates(
                 &task_cx,
@@ -519,12 +520,13 @@ fn handle_full_prompt(
             agent_client_protocol::__private::serde_json::Value,
         >(raw)
         .map_err(|_| Error::invalid_params().data("bad raw permission json"))?;
-        request_raw_permission_after(cx, tool_call, responder, after)
+        request_raw_permission_after(cx, tool_call, responder, options, after)
     } else {
         request_permission_after(
             cx,
             permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE),
             responder,
+            options,
             after,
         )
     }

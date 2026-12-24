@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use common::{block_on, fake_agent_path, start_real_client, wait_provider_status};
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, ApprovalDecision, CheckRequestInput,
-    ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
-    LocalAgentSettingsUpdate, LocalAgentVariable, MessageDelivery, PermissionMode, ProviderStatus,
-    SendMessageInput, StopThreadInput, Subscription, ThreadStreamEvent, WorkStyle,
+    ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply, EmergencyStopInput,
+    EmergencyStopOutcome, EmergencyStopReply, LocalAgentSettingsUpdate, LocalAgentVariable,
+    MessageDelivery, PermissionMode, ProviderStatus, SendMessageInput,
+    SetThreadPermissionModeInput, SetThreadPermissionModeReply, StopThreadInput, Subscription,
+    ThreadStreamEvent, WorkStyle,
 };
 use raktar_wire::{ErrorReason, ErrorTag};
 
@@ -260,6 +262,68 @@ fn send_message_and_stop_thread_calls_use_delivery_and_map_refusals() {
         },
     ))
     .expect_err("unknown thread stop must be refused");
+    let refusal = error.refusal().expect("server refusal");
+    assert_eq!(refusal.tag, ErrorTag::NotFound);
+    assert_eq!(refusal.reason, Some(ErrorReason::UnknownThread));
+    client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn b27_b45_e8_emergency_stop_call_returns_released_and_refuses_superseded() {
+    let (server, client) = start_real_client("typed-emergency-stop");
+    let root = workspace_folder(&server, "workspace");
+    create_project(&client, &root);
+    create_thread(&client, "thread-1");
+    let reply: EmergencyStopReply = block_on(client.emergency_stop(
+        "cmd-emergency",
+        EmergencyStopInput {
+            thread_id: "thread-1".to_string(),
+            run_id: None,
+        },
+    ))
+    .expect("emergency stop");
+    assert!(reply.cursor > 0);
+    assert_eq!(reply.outcome, EmergencyStopOutcome::Released);
+    assert!(reply.shared_thread_ids.is_empty());
+
+    let error = block_on(client.emergency_stop(
+        "cmd-emergency-superseded",
+        EmergencyStopInput {
+            thread_id: "thread-1".to_string(),
+            run_id: Some("missing-run".to_string()),
+        },
+    ))
+    .expect_err("run id that is not the target must be refused");
+    let refusal = error.refusal().expect("server refusal");
+    assert_eq!(refusal.tag, ErrorTag::Conflict);
+    assert_eq!(refusal.reason, Some(ErrorReason::Superseded));
+    client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn b125_b122_set_thread_permission_mode_call_sets_and_refuses_unknown_thread() {
+    let (server, client) = start_real_client("typed-permission-mode");
+    let root = workspace_folder(&server, "workspace");
+    create_project(&client, &root);
+    create_thread(&client, "thread-1");
+    let reply: SetThreadPermissionModeReply = block_on(client.set_thread_permission_mode(
+        "cmd-mode",
+        SetThreadPermissionModeInput {
+            thread_id: "thread-1".to_string(),
+            permission_mode: PermissionMode::AskFirst,
+        },
+    ))
+    .expect("set thread permission mode");
+    assert!(reply.cursor > 0);
+
+    let error = block_on(client.set_thread_permission_mode(
+        "cmd-mode-missing",
+        SetThreadPermissionModeInput {
+            thread_id: "missing-thread".to_string(),
+            permission_mode: PermissionMode::Unrestricted,
+        },
+    ))
+    .expect_err("unknown thread must be refused");
     let refusal = error.refusal().expect("server refusal");
     assert_eq!(refusal.tag, ErrorTag::NotFound);
     assert_eq!(refusal.reason, Some(ErrorReason::UnknownThread));

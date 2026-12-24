@@ -19,6 +19,7 @@
 mod action_queue;
 mod approval;
 pub mod binding_rules;
+mod emergency_stop;
 mod local_agent_settings;
 mod model_list;
 mod permission;
@@ -59,6 +60,7 @@ pub use approval::{
     approval_request_row_id, decide_answer_approval_request, decide_approval_request_ended,
     decide_approval_request_pending, record_request_row,
 };
+pub use emergency_stop::{EmergencyStop, decide_emergency_stop};
 pub use local_agent_settings::{
     ENVIRONMENT_NAME_MAX_CHARS, LOCAL_AGENT_DISPLAY_NAME_MIN_CHARS, LOCAL_AGENT_SETTINGS_KIND,
     LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, LocalAgentSettingsDecision,
@@ -120,15 +122,15 @@ pub use run_types::{
     ATTEMPT_RECORD_KIND, ATTEMPT_STATUS_CANCELLED, ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_FAILED,
     ATTEMPT_STATUS_INTERRUPTED, ATTEMPT_STATUS_PENDING, ATTEMPT_STATUS_RUNNING,
     ATTEMPT_STATUS_SUPERSEDED, ATTEMPT_UPDATED_EVENT, DeliveryChoice, EMERGENCY_STOP_ACTION_KIND,
-    FIRST_ATTEMPT_ORDINAL, FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL, MESSAGE_MAKER_AGENT,
-    MESSAGE_MAKER_USER, MESSAGE_ROLE_ASSISTANT, MESSAGE_ROLE_USER, MESSAGE_TEXT_MAX_UTF16,
-    NOTICE_MARK_WARNING, PENDING_REQUEST_MARK_RECORD_KIND, RELEASE_WORKER_ACTION_KIND,
-    RESTART_NOTICE_TEXT, RUN_CREATED_EVENT, RUN_ORDINAL_STRIDE, RUN_RECORD_KIND, RUN_UPDATED_EVENT,
-    RetireBlocker, RunDecision, RunError, RunReply, START_TURN_ACTION_KIND,
-    THREAD_CATALOG_RECORD_KIND, THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED,
-    THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE, THREAD_STATUS_INTERRUPTED,
-    THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING,
-    TurnEndState,
+    EmergencyStopOutcome, FIRST_ATTEMPT_ORDINAL, FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL,
+    MESSAGE_MAKER_AGENT, MESSAGE_MAKER_USER, MESSAGE_ROLE_ASSISTANT, MESSAGE_ROLE_USER,
+    MESSAGE_TEXT_MAX_UTF16, NOTICE_MARK_WARNING, PENDING_REQUEST_MARK_RECORD_KIND,
+    RELEASE_WORKER_ACTION_KIND, RESTART_NOTICE_TEXT, RUN_CREATED_EVENT, RUN_ORDINAL_STRIDE,
+    RUN_RECORD_KIND, RUN_UPDATED_EVENT, RetireBlocker, RunDecision, RunError, RunReply,
+    START_TURN_ACTION_KIND, THREAD_CATALOG_RECORD_KIND, THREAD_REACTIVATED_EVENT,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE,
+    THREAD_STATUS_INTERRUPTED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED,
+    THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, TurnEndState,
 };
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
@@ -151,10 +153,11 @@ pub use thread::{
     ACTIVITY_ITEM_CHANGED_EVENT, CreateThread, DEFAULT_THREAD_PAGE_SIZE, DeleteThread,
     PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS,
     PERMISSION_MODE_UNRESTRICTED, PERMISSION_MODES, RenameThread, RetireThread,
-    THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_ID_NAMESPACE,
-    THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
-    THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL,
-    WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record, thread_stream,
+    SetThreadPermissionMode, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES,
+    THREAD_ID_NAMESPACE, THREAD_MODEL_MAX_CHARS, THREAD_PERMISSION_MODE_SET_EVENT,
+    THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_STREAM_PREFIX,
+    THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES,
+    read_thread_record, thread_stream,
 };
 pub use thread_catalog::{thread_catalog_changes, thread_catalog_summary};
 
@@ -189,6 +192,7 @@ pub enum Command {
     CreateProject(CreateProject),
     CreateThread(CreateThread),
     RenameThread(RenameThread),
+    SetThreadPermissionMode(SetThreadPermissionMode),
     DeleteThread(DeleteThread),
     RetireThread(RetireThread),
 }
@@ -223,6 +227,7 @@ pub enum Reply {
         thread: ThreadRecord,
     },
     ThreadRenamed,
+    ThreadPermissionModeSet,
     ThreadDeleted,
     ThreadRetired,
 }
@@ -427,6 +432,9 @@ pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, Core
         Command::CreateProject(command) => project::decide_create_project(state, command),
         Command::CreateThread(command) => thread::decide_create_thread(state, command),
         Command::RenameThread(command) => thread::decide_rename_thread(state, command),
+        Command::SetThreadPermissionMode(command) => {
+            thread::decide_set_thread_permission_mode(state, command)
+        }
         Command::DeleteThread(command) => thread::decide_delete_thread(state, command),
         Command::RetireThread(command) => thread::decide_retire_thread(state, command),
     }
@@ -487,6 +495,7 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
         PROJECT_CREATED_EVENT => project::apply_project_created(state, event),
         THREAD_CREATED_EVENT
         | THREAD_RENAMED_EVENT
+        | THREAD_PERMISSION_MODE_SET_EVENT
         | THREAD_RETIRED_EVENT
         | THREAD_DELETED_EVENT
         | THREAD_REACTIVATED_EVENT => thread::apply_thread_event(state, event),

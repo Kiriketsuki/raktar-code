@@ -19,12 +19,14 @@ pub use crate::run_types::THREAD_STATUS_IDLE;
 
 pub const THREAD_CREATED_EVENT: &str = "thread.created";
 pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
+pub const THREAD_PERMISSION_MODE_SET_EVENT: &str = "thread.permission_mode_set";
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
-pub const THREAD_EVENT_TYPES: [&str; 12] = [
+pub const THREAD_EVENT_TYPES: [&str; 13] = [
     THREAD_CREATED_EVENT,
     THREAD_RENAMED_EVENT,
+    THREAD_PERMISSION_MODE_SET_EVENT,
     THREAD_RETIRED_EVENT,
     THREAD_DELETED_EVENT,
     THREAD_REACTIVATED_EVENT,
@@ -82,6 +84,15 @@ pub struct RenameThread {
     pub occurred_at: String,
     pub thread_id: String,
     pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetThreadPermissionMode {
+    pub command_id: String,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub thread_id: String,
+    pub permission_mode: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +201,40 @@ pub(crate) fn decide_rename_thread(
         queued_actions: Vec::new(),
         cancelled_action_ids: Vec::new(),
         reply: Reply::ThreadRenamed,
+        dropped_rule_count: 0,
+    })
+}
+
+pub(crate) fn decide_set_thread_permission_mode(
+    state: &DecisionState,
+    command: &SetThreadPermissionMode,
+) -> Result<Decision, CoreError> {
+    validate_common_ids(&command.command_id, &command.thread_id)?;
+    let permission_mode = validate_permission_mode(&command.permission_mode)?;
+    let current = require_thread(state, &command.thread_id)?.clone();
+    let record = ThreadRecord {
+        permission_mode,
+        updated_at: command.occurred_at.clone(),
+        ..current
+    };
+    let position = state.next_thread_stream_position(&record.thread_id)?;
+    let event = thread_event(
+        &EventInput {
+            command_id: &command.command_id,
+            event_id: &command.event_id,
+            occurred_at: &command.occurred_at,
+            event_type: THREAD_PERMISSION_MODE_SET_EVENT,
+        },
+        &record,
+        position,
+    );
+    let change = thread_read_model_change(&record)?;
+    Ok(Decision {
+        events: vec![event],
+        read_model_changes: vec![change],
+        queued_actions: Vec::new(),
+        cancelled_action_ids: Vec::new(),
+        reply: Reply::ThreadPermissionModeSet,
         dropped_rule_count: 0,
     })
 }

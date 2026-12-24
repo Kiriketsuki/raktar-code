@@ -378,6 +378,11 @@ impl WorkerActor {
 
 enum TurnExit {
     Continue,
-    Ended { close_connection: bool },
-    Closed,
+    Ended {
+        close_connection: bool,
+    },
+    Closed {
+        reply: oneshot::Sender<()>,
+        send_close: bool,
+    },
 }

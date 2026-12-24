@@ -1,4 +1,6 @@
 mod agent_hosts;
+mod emergency_stop;
+mod permission_mode;
 
 use std::sync::Arc;
 
@@ -55,6 +57,7 @@ pub struct CommandHandle {
     pub(super) catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     environment_target: EnvironmentTarget,
     store: StoreHandle,
+    provider_slot: ProviderSlot,
 }
 
 pub(super) enum CommandMessage {
@@ -203,14 +206,15 @@ impl CommandSystem {
             kind: ENVIRONMENT_TARGET_KIND,
             id: environment_identity.clone(),
         };
+        let provider_slot = ProviderSlot::default();
         let commands = CommandHandle {
             inbox: inbox_tx,
             live: live.clone(),
             catalog_hints: catalog_hints.clone(),
             environment_target,
             store: store_handle.clone(),
+            provider_slot: provider_slot.clone(),
         };
-        let provider_slot = ProviderSlot::default();
         let mut provider_workers = None;
         if let Some(provider_config) = provider_config {
             let system = ProviderWorkerSystem::start_connected(

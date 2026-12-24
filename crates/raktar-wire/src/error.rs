@@ -83,6 +83,7 @@ pub enum ErrorReason {
     InvalidCursor,
     InvalidLocalAgentSettings,
     InvalidProviderId,
+    Superseded,
     Other(String),
 }
 
@@ -103,6 +104,7 @@ impl ErrorReason {
             "invalid-cursor" => Self::InvalidCursor,
             "invalid-local-agent-settings" => Self::InvalidLocalAgentSettings,
             "invalid-provider-id" => Self::InvalidProviderId,
+            "superseded" => Self::Superseded,
             other => Self::Other(other.to_string()),
         }
     }
@@ -123,6 +125,7 @@ impl ErrorReason {
             Self::InvalidCursor => "invalid-cursor",
             Self::InvalidLocalAgentSettings => "invalid-local-agent-settings",
             Self::InvalidProviderId => "invalid-provider-id",
+            Self::Superseded => "superseded",
             Self::Other(text) => text.as_str(),
         }
     }

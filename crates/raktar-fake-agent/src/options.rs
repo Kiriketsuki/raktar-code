@@ -62,6 +62,7 @@ const PROMPT_ERROR_DATA_FLAG: &str = "--prompt-error-data";
 const STREAM_PARTS_FLAG: &str = "--stream-parts";
 const STREAM_PART_BYTES_FLAG: &str = "--stream-part-bytes";
 const STREAM_FIRST_BLOCK_FLAG: &str = "--stream-first-block";
+const PERMISSION_OUTCOME_FILE_FLAG: &str = "--permission-outcome-file";
 const MODEL_CONFIG_ID: &str = "model";
 const MODEL_CONFIG_NAME: &str = "Model";
 
@@ -177,6 +178,7 @@ pub struct ScriptOptions {
     pub stream_parts: usize,
     pub stream_part_bytes: usize,
     pub stream_first_block: bool,
+    pub permission_outcome_file: Option<String>,
 }
 
 impl ScriptOptions {
@@ -351,6 +353,10 @@ impl ScriptOptions {
                         parse_count_arg(STREAM_PART_BYTES_FLAG, args.next())?;
                 }
                 STREAM_FIRST_BLOCK_FLAG => options.stream_first_block = true,
+                PERMISSION_OUTCOME_FILE_FLAG => {
+                    options.permission_outcome_file =
+                        Some(parse_text_arg(PERMISSION_OUTCOME_FILE_FLAG, args.next())?);
+                }
                 other => return Err(format!("unknown argument: {other}")),
             }
         }

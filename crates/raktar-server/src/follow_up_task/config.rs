@@ -32,11 +32,14 @@ pub trait ActionExecutor: Send + Sync + 'static {
 pub(crate) fn with_turn_action_kinds(kinds: QueueKinds) -> QueueKinds {
     kinds
         .with_stop(STOP_ACTION_KIND)
+        .with_stop(RELEASE_WORKER_ACTION_KIND)
+        .with_stop(EMERGENCY_STOP_ACTION_KIND)
         .with_steer(STEER_ACTION_KIND)
         .with_start_run(START_TURN_ACTION_KIND)
         .with_start_override(STOP_ACTION_KIND)
         .with_start_override(RELEASE_WORKER_ACTION_KIND)
         .with_start_override(EMERGENCY_STOP_ACTION_KIND)
+        .with_abort(EMERGENCY_STOP_ACTION_KIND)
 }
 
 #[derive(Clone)]

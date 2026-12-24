@@ -13,7 +13,8 @@ use crate::thread_status::{
     STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PENDING,
     STATUS_RUNNING, STATUS_WAITING,
 };
-pub(crate) use crate::tool_row_detail::{ToolDetailCache, sync_tool_details};
+pub use crate::tool_row_detail::DetailSection;
+pub(crate) use crate::tool_row_detail::{ToolDetail, ToolDetailCache, sync_tool_details};
 use crate::tool_row_texts as texts;
 
 pub const LABEL_MAX_CHARS: usize = 300;

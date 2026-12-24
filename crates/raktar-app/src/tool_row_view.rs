@@ -15,16 +15,16 @@ use crate::message_text_view::MessageTextView;
 use crate::theme::code_font;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_MESSAGE_PADDING_X,
-    TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
+    TIMELINE_TEXT_LINE_HEIGHT, TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
 };
 use crate::timeline_folds::FoldRow;
 use crate::timeline_model::TimelineModel;
-use crate::timeline_row_view::{RenderContext, cached_text_height};
+use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
 use crate::timeline_view::TimelineView;
 use crate::timeline_view_parts::ensure_focus_in;
-use crate::tool_row_detail::detail_parts;
+use crate::tool_row_detail::{DetailSection, detail_height};
 use crate::tool_row_texts as texts;
-use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
+use crate::tool_rows::{ToolDetail, ToolRow, ToolRowKind, ToolStateMark};
 
 pub(crate) struct ReasoningView {
     pub(crate) text: Arc<str>,
@@ -87,7 +87,7 @@ impl ToolViewState {
 pub(crate) struct ToolRenderState {
     pub(crate) open_rows: Rc<BTreeSet<String>>,
     pub(crate) open_folds: Rc<BTreeSet<String>>,
-    pub(crate) details: Rc<HashMap<String, Arc<str>>>,
+    pub(crate) details: Rc<HashMap<String, ToolDetail>>,
     pub(crate) reasoning: HashMap<String, Entity<MessageTextView>>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
 }
@@ -406,7 +406,7 @@ fn scroll_handle(context: &RenderContext, id: &str) -> ScrollHandle {
 
 fn planned_or_plain_detail(
     row: &ToolRow,
-    detail: &Arc<str>,
+    detail: &ToolDetail,
     context: &RenderContext,
     window: &Window,
 ) -> AnyElement {
@@ -414,19 +414,16 @@ fn planned_or_plain_detail(
     let handle = scroll_handle(context, id);
     let width =
         (context.column_width - CONTROL_PADDING_X * 2.0 - TIMELINE_MESSAGE_PADDING_X).max(0.0);
-    let height = cached_text_height(context, window, id, detail, width);
+    let height = cached_detail_height(context, window, id, detail, width);
     let overflows = height > TIMELINE_TOOL_DETAIL_MAX_HEIGHT;
     let text_selector = format!("timeline-tool-detail-text-{id}");
     let mut body = div()
         .debug_selector(move || text_selector.clone())
         .flex()
-        .flex_col();
-    for part in detail_parts(detail, row.kind) {
-        let mut line = div().child(SharedString::from(part.text));
-        if part.code {
-            line = line.font(code_font());
-        }
-        body = body.child(line);
+        .flex_col()
+        .gap(px(TIMELINE_TEXT_LINE_HEIGHT));
+    for section in detail.iter() {
+        body = body.child(detail_section(section));
     }
     let mut box_el = detail_shell(id, context).child(body);
     box_el = if overflows {
@@ -438,6 +435,47 @@ fn planned_or_plain_detail(
         box_el.max_h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
     };
     box_el.into_any_element()
+}
+
+fn detail_section(section: &DetailSection) -> Div {
+    let mut block = div().flex().flex_col();
+    if let Some(label) = &section.label {
+        block = block.child(div().child(SharedString::from(label.clone())));
+    }
+    let mut text = div().child(SharedString::from(section.text.clone()));
+    if section.code {
+        text = text.font(code_font());
+    }
+    block.child(text)
+}
+
+// Counts the same texts, fonts and gaps as `detail_section` draws.
+fn cached_detail_height(
+    context: &RenderContext,
+    window: &Window,
+    item_id: &str,
+    detail: &ToolDetail,
+    width: f32,
+) -> f32 {
+    let font = window.text_style().font();
+    let scale_factor = window.scale_factor();
+    let measure = || {
+        detail_height(detail, TIMELINE_TEXT_LINE_HEIGHT, |text, code| {
+            if code {
+                measured_text_height_in_font(window, text, width, &code_font())
+            } else {
+                measured_text_height(window, text, width)
+            }
+        })
+    };
+    context.text_heights.borrow_mut().detail_height(
+        item_id,
+        detail,
+        width,
+        &font,
+        scale_factor,
+        measure,
+    )
 }
 
 fn reasoning_detail(row: &ToolRow, context: &RenderContext) -> AnyElement {

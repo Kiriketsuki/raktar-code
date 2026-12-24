@@ -465,7 +465,7 @@ fn b17_a6_open_row_detail_keeps_open_on_update_and_closes_when_detail_goes() {
     assert!(
         model
             .tool_detail("c1")
-            .is_some_and(|text| text.contains("second"))
+            .is_some_and(|detail| detail.iter().any(|part| part.text.contains("second")))
     );
     let mut gone = changed;
     gone.revision = 3;

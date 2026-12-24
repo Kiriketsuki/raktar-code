@@ -73,8 +73,9 @@ impl TimelineView {
             if tool.kind != ToolRowKind::Reasoning || !open.contains(&tool.item_id) {
                 continue;
             }
-            if let Some(text) = self.model.tool_detail(&tool.item_id) {
-                wanted.push((tool.item_id.clone(), text));
+            let detail = self.model.tool_detail(&tool.item_id);
+            if let Some(section) = detail.as_ref().and_then(|detail| detail.first()) {
+                wanted.push((tool.item_id.clone(), section.text.clone()));
             }
         }
         let wanted_ids: HashSet<String> = wanted.iter().map(|(id, _)| id.clone()).collect();

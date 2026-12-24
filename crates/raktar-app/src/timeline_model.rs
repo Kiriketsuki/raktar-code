@@ -21,7 +21,7 @@ use crate::timeline_follow::{FollowEvent, FollowMode, FollowState, KeptPlace, Ke
 use crate::timeline_rows::{
     EarlyMessage, RowContext, TimelineRow, shows_empty_note, timeline_rows_with_context,
 };
-use crate::tool_rows::{ToolDetailCache, sync_tool_details};
+use crate::tool_rows::{DetailSection, ToolDetailCache, sync_tool_details};
 
 mod folds;
 
@@ -247,7 +247,7 @@ impl TimelineModel {
         &self.open_rows
     }
 
-    pub fn tool_detail(&self, item_id: &str) -> Option<Arc<str>> {
+    pub fn tool_detail(&self, item_id: &str) -> Option<Arc<[DetailSection]>> {
         self.tool_details.detail(item_id).cloned()
     }
 

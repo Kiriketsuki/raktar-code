@@ -21,7 +21,7 @@ $FolderDialogAcceptAutomationId = '1'
 $FolderDialogCancelAutomationId = '2'
 $FolderDialogSocketBufferBytes = 65536
 $FolderDialogWelcomeGateId = 'welcome-start-primary'
-$FolderDialogWelcomeStatusId = 'welcome-agent-status'
+$FolderDialogWelcomeCheckingId = 'welcome-agent-checking'
 $FolderDialogHomeAddId = 'home-add-project'
 $FolderDialogPanelId = 'add-step-panel'
 $FolderDialogButtonId = 'add-step-folder-dialog'
@@ -100,15 +100,14 @@ function Wait-WelcomeGateReady {
     Initialize-UiAutomationTypes
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while ([DateTime]::UtcNow -lt $deadline) {
-        $status = Find-WindowElementById -Handle $Handle -AutomationId $FolderDialogWelcomeStatusId
+        $checking = Find-WindowElementById -Handle $Handle -AutomationId $FolderDialogWelcomeCheckingId
         $button = Find-WindowElementById -Handle $Handle -AutomationId $FolderDialogWelcomeGateId
-        if ($null -ne $status -and $null -ne $button) {
+        if ($null -eq $checking -and $null -ne $button) {
             try {
-                $statusName = [string]$status.Current.Name
                 $focusable = [bool]$button.Current.IsKeyboardFocusable
                 $rect = $button.Current.BoundingRectangle
                 $hasBounds = (-not [double]::IsInfinity($rect.Left)) -and $rect.Width -gt 0 -and $rect.Height -gt 0
-                if ($statusName -match 'Ready' -and $focusable -and $hasBounds) {
+                if ($focusable -and $hasBounds) {
                     return $button
                 }
             } catch {

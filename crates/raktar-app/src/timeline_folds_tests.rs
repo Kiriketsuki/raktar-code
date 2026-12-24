@@ -3,6 +3,7 @@ use crate::fold_texts::{
     COUNT_WORDS, count_words, ended_run_label, fold_counts_label, run_duration_seconds,
 };
 use crate::timeline_rows::timeline_rows;
+use crate::tool_row_texts as texts;
 use crate::tool_rows::ToolRow;
 use serde_json::{Value, json};
 
@@ -688,12 +689,12 @@ fn s5_items() -> Vec<Value> {
 }
 #[test]
 fn l5_run_key_is_the_run_and_an_older_page_keeps_the_group_open() {
-    let run = ended("r1", 12);
+    let ended_r1 = ended("r1", 12);
     let page = vec![
         cmd("c1", 2),
         message("a1", "r1", 3, "assistant", "completed", "done"),
     ];
-    let first = folded(&[run.clone()], &page, &BTreeSet::new());
+    let first = folded(&[ended_r1.clone()], &page, &BTreeSet::new());
     let key = fold_row(&first.rows, FoldKind::Run)
         .expect("run fold")
         .item_id
@@ -701,7 +702,7 @@ fn l5_run_key_is_the_run_and_an_older_page_keeps_the_group_open() {
     assert_eq!(key, "fold:run:r1");
     let mut older = vec![message("u1", "r1", 1, "user", "completed", "start")];
     older.extend(page);
-    let opened = folded(&[run.clone()], &older, &BTreeSet::from([key.clone()]));
+    let opened = folded(&[ended_r1.clone()], &older, &BTreeSet::from([key.clone()]));
     let fold = fold_row(&opened.rows, FoldKind::Run).expect("run fold");
     assert_eq!(fold.item_id, key);
     assert!(has_id(&opened.rows, "c1"));

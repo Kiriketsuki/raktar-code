@@ -25,6 +25,8 @@ use crate::tool_rows::{ToolDetailCache, sync_tool_details};
 
 mod folds;
 
+use folds::{FoldEvents, fold_events};
+
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
 const RUNS_FIELD: &str = "runs";

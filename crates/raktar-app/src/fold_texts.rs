@@ -10,7 +10,7 @@ use crate::tool_row_texts as texts;
 
 pub const FOLD_KIND_GROUP: &str = "group";
 pub const FOLD_KIND_RUN: &str = "run";
-const KEY_PREFIX: &str = "fold";
+pub const KEY_PREFIX: &str = "fold";
 const KEY_SEPARATOR: &str = ":";
 const COUNT_SEPARATOR: &str = ", ";
 const STARTED_AT_FIELD: &str = "started_at";

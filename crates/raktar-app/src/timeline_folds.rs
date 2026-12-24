@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 
 use crate::fold_texts::{
-    FOLD_KIND_GROUP, ended_run_label, fold_counts_label, fold_key, run_duration_seconds, run_key,
+    FOLD_KIND_GROUP, KEY_PREFIX, ended_run_label, fold_counts_label, fold_key,
+    run_duration_seconds, run_key,
 };
 use crate::thread_status::{
     STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PREPARING,

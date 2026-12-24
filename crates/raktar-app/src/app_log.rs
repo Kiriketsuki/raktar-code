@@ -12,6 +12,7 @@ pub const LOG_FOLDER_NAME: &str = "logs";
 const LOG_FILE_PREFIX: &str = "server-log";
 const LOG_FILE_SUFFIX: &str = ".log";
 const QUOTE_CHARS: [char; 3] = ['"', '\'', '`'];
+const UNIX_EPOCH_LOG_TIME: &str = "1970-01-01T00:00:00.000000Z";
 
 pub fn log_folder(state_home: &Path) -> PathBuf {
     state_home.join(LOG_FOLDER_NAME)
@@ -96,12 +97,28 @@ pub fn format_event_line(event: &str, fields: &[(&str, &str)]) -> String {
     line
 }
 
+pub fn timestamp_text(timestamp: &jiff::Timestamp) -> String {
+    format!("{timestamp:.6}")
+}
+
+pub fn now_timestamp_text() -> String {
+    match jiff::Timestamp::try_from(std::time::SystemTime::now()) {
+        Ok(timestamp) => timestamp_text(&timestamp),
+        Err(_) => String::from(UNIX_EPOCH_LOG_TIME),
+    }
+}
+
+pub fn timed_line(timestamp: &str, line: &str) -> String {
+    format!("{timestamp} {line}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         MAX_LOG_FILE_BYTES, MAX_LOG_FILES, dropped_lines_line, fit_line_to_limit,
         format_event_line, header_line, log_file_name, log_folder, needs_new_file,
-        oldest_log_files_to_remove, panic_log_line, panic_text_prefix,
+        now_timestamp_text, oldest_log_files_to_remove, panic_log_line, panic_text_prefix,
+        timed_line, timestamp_text,
     };
     use std::path::Path;
 
@@ -170,5 +187,24 @@ mod tests {
         assert!(line.contains("connection_closed"));
         assert!(line.contains("environment_id=env-1"));
         assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn b56_500_timed_line_starts_with_utc_time_in_server_form() {
+        let timestamp: jiff::Timestamp = "2026-12-23T22:15:00.123456Z".parse().expect("timestamp");
+        assert_eq!(timestamp_text(&timestamp), "2026-12-23T22:15:00.123456Z");
+        assert_eq!(
+            timed_line(&timestamp_text(&timestamp), "event=sample"),
+            "2026-12-23T22:15:00.123456Z event=sample"
+        );
+    }
+
+    #[test]
+    fn b56_500_now_timestamp_text_has_six_fraction_digits_and_zulu() {
+        let text = now_timestamp_text();
+        let timestamp: jiff::Timestamp = text.parse().expect("current timestamp");
+        assert_eq!(timestamp_text(&timestamp), text);
+        assert!(text.ends_with('Z'));
+        assert_eq!(text.len(), 27);
     }
 }

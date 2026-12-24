@@ -33,12 +33,12 @@ The table lists each crate, its purpose, its allowed dependencies and the later 
 | `raktar-launch` | One protocol between a parent process and its child over private streams: the local launch message, the readiness report, the startup secret rules and the startup token check. | `serde`, `serde_json`, `hmac`, `sha2` | Rust |
 | `raktar-wire` | Wire protocol envelope, framing limits and version rules for clients and server. | `serde`, `serde_json` | Rust |
 | `raktar-store` | SQLite event log, read models, repeat-safe command records and follow-up action queue. It stores text and holds no rule. | `rusqlite` | Rust |
-| `raktar-host` | One message interface for process control, pseudo-terminals, Git commands and file watching. | `process-wrap`, `serde`, `serde_json`, `tokio`, `winapi-util` on Windows, later `portable-pty` and `notify` | Blood |
+| `raktar-host` | One message interface for process control, pseudo-terminals, Git commands and file watching. | `process-wrap`, `serde`, `serde_json`, `tokio`, `winapi-util` on Windows, `libc` on Unix for constants only, later `portable-pty` and `notify` | Blood |
 | `raktar-provider-acp` | ACP provider protocol driver for one provider worker. It uses the official ACP types and connection engine. | `agent-client-protocol` without default features with `unstable_session_fork`, `futures`, `serde_json` | Rust |
 | `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp`, `tokio`, `axum`, `futures`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
 | `raktar-client` | Client side of the wire protocol for the desktop app and tests. It owns connection, access session, subscriptions and cursor resume. | `raktar-wire`, `serde`, `serde_json`, `tokio`, `futures`, `reqwest`, `tokio-tungstenite` | Rust |
 | `raktar-fake-agent` | Small fake ACP agent binary. Tests use it as one local ACP agent. | `agent-client-protocol` with `stdio`, `tokio` | Rust |
-| `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `unicode-segmentation` | Rust |
+| `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `jiff`, `unicode-segmentation`, `windows-registry` (Windows only) | Rust |
 
 ### Core and message rules for Rattle
 
@@ -75,12 +75,12 @@ The core depends on no other crate.
 | `raktar-launch` | None | `serde`, `serde_json`, `hmac`, `sha2` |
 | `raktar-wire` | None | `serde`, `serde_json` |
 | `raktar-store` | None | `rusqlite` with `bundled` |
-| `raktar-host` | None | `process-wrap`, `serde`, `serde_json`, `tokio`, `winapi-util` on Windows, later `portable-pty` and `notify` |
+| `raktar-host` | None | `process-wrap`, `serde`, `serde_json`, `tokio`, `winapi-util` on Windows, `libc` on Unix for constants only, later `portable-pty` and `notify` |
 | `raktar-provider-acp` | None | `agent-client-protocol` without default features with `unstable_session_fork`, `futures`, `serde_json` |
 | `raktar-server` | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `futures` without default features, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
 | `raktar-client` | `raktar-wire` | `tokio`, `futures` without default features, `reqwest` without default features, `tokio-tungstenite`, `serde`, `serde_json` |
 | `raktar-fake-agent` | None | `agent-client-protocol` with `stdio`, `tokio` |
-| `raktar-app` | `raktar-client`, `raktar-wire` | `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `unicode-segmentation` |
+| `raktar-app` | `raktar-client`, `raktar-wire` | `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `jiff`, `unicode-segmentation`, `windows-registry` (Windows only) |
 
 ```text
 raktar-app -> raktar-client -> raktar-wire
@@ -397,6 +397,7 @@ The bundled SQLite binding also appears because the store enables it.
 | `notify` | 9.0.1 | CC0-1.0 | host, later | File watching outside the first slice. |
 | `process-wrap` | 11.1.0 | Apache-2.0 OR MIT | host | Process groups on Unix and job objects on Windows with a safe API. |
 | `winapi-util` | 0.1.11 | Unlicense OR MIT | host, Windows only | Safe Windows file identity data for the file content read check. |
+| `libc` | 0.2.192 | MIT OR Apache-2.0 | host, Unix only | Open flags as constants only, with no unsafe code in the host. |
 | `tracing` | 0.1.45 | MIT | server | Structured fields and spans for logs. |
 | `tracing-subscriber` | 0.3.24 | MIT | server | JSON log output and filtering. |
 | `getrandom` | 0.4.4 | MIT OR Apache-2.0 | server, app | OS random bytes for startup secrets and connection passes. |
@@ -405,6 +406,8 @@ The bundled SQLite binding also appears because the store enables it.
 | `gpui_platform` | 0.3.0 | Apache-2.0 | app | Existing Win32 and Direct3D 11 backend selector. |
 | `unicode-segmentation` | 1.14.0 | MIT OR Apache-2.0 | app | Grapheme cluster boundaries for the text field cursor and selection. |
 | `pulldown-cmark` | 0.13.6 | MIT | app | Markdown event parser for message text. |
+| `jiff` | 0.2.46 | Unlicense OR MIT | app | Local time zones and time formatting for the timeline. |
+| `windows-registry` | 0.6.1 | MIT OR Apache-2.0 | app, Windows only | Read the operating system clock preference. |
 
 Every listed license allows use in an MIT project.
 

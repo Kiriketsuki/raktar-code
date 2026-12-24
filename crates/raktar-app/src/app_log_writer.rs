@@ -6,12 +6,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::app_log;
 
+/// Issue #500: the panic hook waits at most this long for the writer to flush.
+pub const PANIC_FLUSH_WAIT: Duration = Duration::from_millis(250);
+
+enum LogMessage {
+    Line(String),
+    Flush(SyncSender<()>),
+}
+
 struct LogSink {
-    queue: SyncSender<String>,
+    queue: SyncSender<LogMessage>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -43,7 +51,7 @@ pub fn start_app_log(state_home: &Path) {
 /// Log one app event with plain ids and names only.
 /// The caller must never pass person text, prompts, file content, tool output or secrets.
 pub fn log_event(event: &str, fields: &[(&str, &str)]) {
-    send_line(app_log::format_event_line(event, fields));
+    send_app_line(app_log::format_event_line(event, fields));
 }
 
 pub(crate) fn log_server_line(line: &str) {
@@ -54,10 +62,10 @@ pub(crate) fn log_server_line(line: &str) {
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let line = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| panic_log_line(info)));
-        if let Ok(line) = line {
-            send_line(line);
-        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            send_app_line(panic_log_line(info));
+            wait_for_writer();
+        }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| previous(info)));
     }));
 }
@@ -90,8 +98,28 @@ fn send_line(line: String) {
     queue_line(&sink.queue, &sink.dropped, line);
 }
 
-fn queue_line(queue: &SyncSender<String>, dropped: &AtomicU64, line: String) {
-    match queue.try_send(line) {
+fn send_app_line(line: String) {
+    let timestamp = app_log::now_timestamp_text();
+    send_line(app_log::timed_line(&timestamp, &line));
+}
+
+fn wait_for_writer() {
+    let Some(sink) = LOG_SINK.get() else {
+        return;
+    };
+    if let Some(done) = request_flush(&sink.queue) {
+        let _ = done.recv_timeout(PANIC_FLUSH_WAIT);
+    }
+}
+
+fn request_flush(queue: &SyncSender<LogMessage>) -> Option<Receiver<()>> {
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    let queued = queue.try_send(LogMessage::Flush(done_tx)).is_ok();
+    queued.then_some(done_rx)
+}
+
+fn queue_line(queue: &SyncSender<LogMessage>, dropped: &AtomicU64, line: String) {
+    match queue.try_send(LogMessage::Line(line)) {
         Ok(()) => {}
         Err(TrySendError::Full(_)) => {
             dropped.fetch_add(1, Ordering::Relaxed);
@@ -105,7 +133,7 @@ fn run_writer(
     header: String,
     started_millis: u64,
     pid: u32,
-    receiver: Receiver<String>,
+    receiver: Receiver<LogMessage>,
     dropped: Arc<AtomicU64>,
 ) {
     if fs::create_dir_all(&folder).is_err() {
@@ -115,17 +143,27 @@ fn run_writer(
         Ok(files) => files,
         Err(_) => return,
     };
-    while let Ok(line) = receiver.recv() {
-        let missing = dropped.swap(0, Ordering::Relaxed);
-        if missing > 0
-            && files
-                .write_line(&app_log::dropped_lines_line(missing))
-                .is_err()
-        {
-            return;
-        }
-        if files.write_line(&line).is_err() {
-            return;
+    while let Ok(message) = receiver.recv() {
+        match message {
+            LogMessage::Line(line) => {
+                let missing = dropped.swap(0, Ordering::Relaxed);
+                if missing > 0
+                    && files
+                        .write_line(&app_log::timed_line(
+                            &app_log::now_timestamp_text(),
+                            &app_log::dropped_lines_line(missing),
+                        ))
+                        .is_err()
+                {
+                    return;
+                }
+                if files.write_line(&line).is_err() {
+                    return;
+                }
+            }
+            LogMessage::Flush(done) => {
+                let _ = done.try_send(());
+            }
         }
     }
 }
@@ -227,7 +265,7 @@ fn now_millis() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{LogFiles, queue_line, run_writer};
+    use super::{LogFiles, LogMessage, queue_line, request_flush, run_writer};
     use crate::app_log;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -259,6 +297,10 @@ mod tests {
         folder.join(names.pop().expect("log file"))
     }
 
+    fn line(text: &str) -> LogMessage {
+        LogMessage::Line(text.to_string())
+    }
+
     #[test]
     fn b56_writer_writes_header_and_lines() {
         let root = temp_folder("write");
@@ -270,8 +312,8 @@ mod tests {
             let dropped = Arc::clone(&dropped);
             move || run_writer(logs, "header line".to_string(), 1, 42, receiver, dropped)
         });
-        sender.send("first line".to_string()).expect("send first");
-        sender.send("second line".to_string()).expect("send second");
+        sender.send(line("first line")).expect("send first");
+        sender.send(line("second line")).expect("send second");
         drop(sender);
         handle.join().expect("writer join");
         let text = fs::read_to_string(latest_file(&logs)).expect("read log");
@@ -291,7 +333,7 @@ mod tests {
             move || run_writer(logs, "header".to_string(), 1, 7, receiver, dropped)
         });
         dropped.store(3, Ordering::Relaxed);
-        sender.send("next".to_string()).expect("send next");
+        sender.send(line("next")).expect("send next");
         drop(sender);
         handle.join().expect("writer join");
         let text = fs::read_to_string(latest_file(&logs)).expect("read log");
@@ -307,6 +349,16 @@ mod tests {
         queue_line(&sender, &dropped, "one".to_string());
         queue_line(&sender, &dropped, "two".to_string());
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn b56_500_full_or_closed_queue_ends_flush_request() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let dropped = AtomicU64::new(0);
+        queue_line(&sender, &dropped, "one".to_string());
+        assert!(request_flush(&sender).is_none());
+        drop(receiver);
+        assert!(request_flush(&sender).is_none());
     }
 
     #[test]

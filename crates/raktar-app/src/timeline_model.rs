@@ -1,0 +1,523 @@
+//! Pure timeline view model of spec 11 B7 to B13, B23 to B29, B36 and B60.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::local_time::{
+    ClockConfig, ClockStyle, LocalZone, PresentTime, ServerTimeText, TimeDisplay,
+    format_server_time,
+};
+use crate::route_view::{ItemOverrides, ThreadData};
+use crate::timeline_follow::{FollowEvent, FollowMode, FollowState, KeptPlace, KeptPlaces};
+use crate::timeline_rows::{
+    EarlyMessage, RowContext, TimelineRow, shows_empty_note, timeline_rows_with_context,
+};
+
+pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
+
+const RUNS_FIELD: &str = "runs";
+const ITEMS_FIELD: &str = "items";
+
+pub trait ClipboardPort {
+    fn write(&mut self, text: &str) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineNotice {
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TimelineChange {
+    pub rows_reset: bool,
+    pub changed_row: Option<usize>,
+    pub first_load: bool,
+}
+
+impl TimelineChange {
+    pub fn rows_changed(self) -> bool {
+        self.rows_reset || self.changed_row.is_some()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CopiedMark {
+    item_id: String,
+    until: Duration,
+}
+
+pub struct TimelineModel {
+    thread_id: Option<String>,
+    loaded_revision: Option<u64>,
+    content: Option<Arc<Value>>,
+    item_overrides: Option<Arc<ItemOverrides>>,
+    rows: Vec<TimelineRow>,
+    row_positions: HashMap<String, usize>,
+    row_context: RowContext,
+    empty_note: bool,
+    follow: FollowState,
+    kept: KeptPlaces,
+    open_rows: BTreeSet<String>,
+    expanded_rows: BTreeSet<String>,
+    early: Option<EarlyMessage>,
+    notice: Option<TimelineNotice>,
+    copied: Option<CopiedMark>,
+    clock_style: ClockStyle,
+    zone: LocalZone,
+    present: PresentTime,
+    time_text: ServerTimeText,
+}
+
+impl Default for TimelineModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TimelineModel {
+    pub fn new() -> Self {
+        Self {
+            thread_id: None,
+            loaded_revision: None,
+            content: None,
+            item_overrides: None,
+            rows: Vec::new(),
+            row_positions: HashMap::new(),
+            row_context: RowContext::default(),
+            empty_note: false,
+            follow: FollowState::new(),
+            kept: KeptPlaces::new(),
+            open_rows: BTreeSet::new(),
+            expanded_rows: BTreeSet::new(),
+            early: None,
+            notice: None,
+            copied: None,
+            clock_style: ClockStyle::TwentyFourHour,
+            zone: LocalZone::system(),
+            present: PresentTime::now().unwrap_or(PresentTime::from_unix_seconds(0)),
+            time_text: format_server_time,
+        }
+    }
+
+    pub fn with_clock_source(
+        mut self,
+        zone: LocalZone,
+        present: PresentTime,
+        time_text: ServerTimeText,
+    ) -> Self {
+        self.zone = zone;
+        self.present = present;
+        self.time_text = time_text;
+        self
+    }
+
+    pub fn thread_id(&self) -> Option<&str> {
+        self.thread_id.as_deref()
+    }
+
+    pub fn rows(&self) -> &[TimelineRow] {
+        &self.rows
+    }
+
+    pub fn shows_empty_note(&self) -> bool {
+        self.empty_note
+    }
+
+    pub fn follow(&self) -> FollowState {
+        self.follow
+    }
+
+    pub fn kept_places(&self) -> &KeptPlaces {
+        &self.kept
+    }
+
+    pub fn early(&self) -> Option<&EarlyMessage> {
+        self.early.as_ref()
+    }
+
+    pub fn notice(&self) -> Option<&TimelineNotice> {
+        self.notice.as_ref()
+    }
+
+    pub fn clock_style(&self) -> ClockStyle {
+        self.clock_style
+    }
+
+    pub fn clock_config(&self) -> ClockConfig {
+        ClockConfig {
+            zone: self.zone.clone(),
+            present: self.present,
+            style: self.clock_style,
+            time_text: self.time_text,
+        }
+    }
+
+    pub fn set_clock_style(&mut self, clock_style: ClockStyle) {
+        self.clock_style = clock_style;
+    }
+
+    pub fn set_present(&mut self, present: PresentTime) {
+        self.present = present;
+    }
+
+    pub fn time_display(&self, server_time: &str) -> Option<TimeDisplay> {
+        (self.time_text)(server_time, &self.zone, self.present, self.clock_style)
+    }
+
+    pub fn is_expanded(&self, item_id: &str) -> bool {
+        self.expanded_rows.contains(item_id)
+    }
+
+    pub fn expanded_rows(&self) -> &BTreeSet<String> {
+        &self.expanded_rows
+    }
+
+    pub fn toggle_expanded(&mut self, item_id: &str) {
+        if !self.expanded_rows.remove(item_id) {
+            self.expanded_rows.insert(item_id.to_string());
+        }
+    }
+
+    pub fn is_row_open(&self, row_id: &str) -> bool {
+        self.open_rows.contains(row_id)
+    }
+
+    pub fn toggle_open_row(&mut self, row_id: &str) {
+        if !self.open_rows.remove(row_id) {
+            self.open_rows.insert(row_id.to_string());
+        }
+    }
+
+    pub fn leave_thread(&mut self, first_row: &str, block_index: Option<usize>, offset: i32) {
+        let Some(thread_id) = self.thread_id.clone() else {
+            return;
+        };
+        let at_end = match self.follow.mode() {
+            FollowMode::Following => true,
+            FollowMode::Released { at_end } => at_end,
+        };
+        let place = KeptPlace {
+            first_row: first_row.to_string(),
+            block_index,
+            offset,
+            open_rows: self.open_rows.clone(),
+            expanded_rows: self.expanded_rows.clone(),
+            follow_was_on: self.follow.is_following(),
+            at_end,
+        };
+        self.kept.put(&thread_id, place);
+    }
+
+    pub(crate) fn keep_place(&mut self, place: KeptPlace) {
+        if let Some(thread_id) = self.thread_id.clone() {
+            self.kept.put(&thread_id, place);
+        }
+    }
+
+    pub fn open_thread(&mut self, thread_id: Option<String>) -> Option<KeptPlace> {
+        self.thread_id = thread_id;
+        self.loaded_revision = None;
+        self.content = None;
+        self.item_overrides = None;
+        self.rows.clear();
+        self.row_positions.clear();
+        self.row_context = RowContext::default();
+        self.empty_note = false;
+        self.notice = None;
+        self.copied = None;
+        self.early = None;
+        let saved = self.thread_id.as_deref().and_then(|id| self.kept.take(id));
+        self.open_rows = saved
+            .as_ref()
+            .map(|place| place.open_rows.clone())
+            .unwrap_or_default();
+        self.expanded_rows = saved
+            .as_ref()
+            .map(|place| place.expanded_rows.clone())
+            .unwrap_or_default();
+        let event = saved
+            .as_ref()
+            .map(KeptPlace::return_event)
+            .unwrap_or(FollowEvent::ThreadOpened);
+        self.follow = FollowState::new().apply(event);
+        saved
+    }
+
+    /// Apply one thread data value. It returns true when the row content changed.
+    pub fn apply_thread_data(&mut self, data: Option<&ThreadData>) -> bool {
+        self.apply_thread_data_change(data).rows_changed()
+    }
+
+    pub(crate) fn apply_thread_data_change(&mut self, data: Option<&ThreadData>) -> TimelineChange {
+        let Some(data) = data else {
+            return TimelineChange::default();
+        };
+        if self.thread_id.as_deref() != Some(data.thread_id.as_str()) {
+            return TimelineChange::default();
+        }
+        if self.loaded_revision == Some(data.revision) {
+            return TimelineChange::default();
+        }
+        let first_load = self.loaded_revision.is_none();
+        self.loaded_revision = Some(data.revision);
+        let content_same = match (&self.content, &data.projection) {
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        };
+        if first_load || !content_same {
+            self.content = data.projection.clone();
+            self.item_overrides = data.item_overrides.clone();
+            return self.replace_all_rows(first_load);
+        }
+        self.apply_same_content_change(data)
+    }
+
+    fn apply_same_content_change(&mut self, data: &ThreadData) -> TimelineChange {
+        let changed = changed_override_ids(
+            self.item_overrides.as_deref(),
+            data.item_overrides.as_deref(),
+        );
+        if changed.len() == 1
+            && let Some(id) = changed.first()
+            && let Some(change) = self.apply_one_override(id, data)
+        {
+            return change;
+        }
+        if changed.is_empty() {
+            self.item_overrides = data.item_overrides.clone();
+            return TimelineChange::default();
+        }
+        self.item_overrides = data.item_overrides.clone();
+        self.replace_all_rows(false)
+    }
+
+    fn apply_one_override(&mut self, id: &str, data: &ThreadData) -> Option<TimelineChange> {
+        let entry = data.item_overrides.as_ref()?.get_entry(id)?;
+        let row_index = *self.row_positions.get(id)?;
+        let next_row = self.row_context.row_for_item(&entry.item)?;
+        if !same_row_kind(self.rows.get(row_index), &next_row) {
+            return None;
+        }
+        let row_changed = self.rows.get(row_index) != Some(&next_row);
+        if let Some(slot) = self.rows.get_mut(row_index) {
+            *slot = next_row;
+        }
+        self.item_overrides = data.item_overrides.clone();
+        if !row_changed {
+            return Some(TimelineChange::default());
+        }
+        self.follow = self.follow.apply(FollowEvent::NewContent);
+        Some(TimelineChange {
+            rows_reset: false,
+            changed_row: Some(row_index),
+            first_load: false,
+        })
+    }
+
+    fn replace_all_rows(&mut self, first_load: bool) -> TimelineChange {
+        self.log_unknown_timeline_items();
+        let (rows, context) = self.build_rows_with_context();
+        let rows_changed = rows != self.rows;
+        self.rows = rows;
+        self.row_context = context;
+        self.rebuild_row_positions();
+        self.empty_note = self.compute_empty_note();
+        if rows_changed && !first_load {
+            self.follow = self.follow.apply(FollowEvent::NewContent);
+        }
+        TimelineChange {
+            rows_reset: rows_changed || first_load,
+            changed_row: None,
+            first_load,
+        }
+    }
+
+    fn rebuild_row_positions(&mut self) {
+        self.row_positions.clear();
+        for (index, row) in self.rows.iter().enumerate() {
+            self.row_positions.insert(row.item_id().to_string(), index);
+        }
+    }
+
+    fn log_unknown_timeline_items(&self) {
+        let Some(thread_id) = self.thread_id.as_deref() else {
+            return;
+        };
+        let Some(content) = self.content.as_deref() else {
+            return;
+        };
+        let items = array_field(content, ITEMS_FIELD);
+        crate::timeline_rows::log_unknown_item_types(thread_id, items);
+    }
+
+    pub fn set_early(&mut self, early: Option<EarlyMessage>) -> bool {
+        if self.early == early {
+            return false;
+        }
+        self.early = early;
+        let (rows, context) = self.build_rows_with_context();
+        let rows_changed = rows != self.rows;
+        self.rows = rows;
+        self.row_context = context;
+        self.rebuild_row_positions();
+        self.empty_note = self.compute_empty_note();
+        if rows_changed && !self.rows.is_empty() {
+            self.follow = self.follow.apply(FollowEvent::NewContent);
+        }
+        rows_changed
+    }
+
+    pub fn person_scrolled(&mut self, distance_from_end: f32) {
+        self.follow = self
+            .follow
+            .apply(FollowEvent::PersonScrolled { distance_from_end });
+    }
+
+    pub fn viewport_moved(&mut self, distance_from_end: f32) {
+        if let FollowMode::Released { at_end: true } = self.follow.mode()
+            && distance_from_end > crate::timeline_follow::END_BAND
+        {
+            self.follow = FollowState::new().apply(FollowEvent::Returned {
+                follow_was_on: false,
+                at_end: false,
+            });
+        }
+    }
+
+    pub fn jump_to_end(&mut self) {
+        self.follow = self.follow.apply(FollowEvent::JumpToEnd);
+    }
+
+    pub fn copy_row(
+        &mut self,
+        item_id: &str,
+        clipboard: &mut impl ClipboardPort,
+        now: Duration,
+    ) -> bool {
+        let Some(text) = self.copy_source(item_id).map(str::to_string) else {
+            return false;
+        };
+        match clipboard.write(&text) {
+            Ok(()) => {
+                self.copied = Some(CopiedMark {
+                    item_id: item_id.to_string(),
+                    until: now.saturating_add(COPY_FEEDBACK),
+                });
+                true
+            }
+            Err(reason) => {
+                self.copied = None;
+                self.notice = Some(TimelineNotice { reason });
+                false
+            }
+        }
+    }
+
+    pub fn is_copied(&self, item_id: &str, now: Duration) -> bool {
+        self.copied
+            .as_ref()
+            .is_some_and(|mark| mark.item_id == item_id && now < mark.until)
+    }
+
+    pub fn copied_item(&self, now: Duration) -> Option<&str> {
+        self.copied
+            .as_ref()
+            .filter(|mark| now < mark.until)
+            .map(|mark| mark.item_id.as_str())
+    }
+
+    pub fn expire_copied(&mut self, now: Duration) {
+        if self.copied.as_ref().is_some_and(|mark| now >= mark.until) {
+            self.copied = None;
+        }
+    }
+
+    pub fn dismiss_notice(&mut self) {
+        self.notice = None;
+    }
+
+    fn copy_source(&self, item_id: &str) -> Option<&str> {
+        self.rows.iter().find_map(|row| match row {
+            TimelineRow::User(message) | TimelineRow::Assistant(message)
+                if message.item_id == item_id && message.copy_source =>
+            {
+                Some(message.text.as_ref())
+            }
+            _ => None,
+        })
+    }
+
+    fn build_rows_with_context(&self) -> (Vec<TimelineRow>, RowContext) {
+        let Some(content) = self.content.as_deref() else {
+            return match &self.early {
+                Some(early) => (
+                    timeline_rows_with_context(&[], &[], Some(early), None).0,
+                    RowContext::default(),
+                ),
+                None => (Vec::new(), RowContext::default()),
+            };
+        };
+        let runs = array_field(content, RUNS_FIELD);
+        let items = array_field(content, ITEMS_FIELD);
+        timeline_rows_with_context(
+            runs,
+            items,
+            self.early.as_ref(),
+            self.item_overrides.as_deref(),
+        )
+    }
+
+    fn compute_empty_note(&self) -> bool {
+        if self.rows.is_empty() && self.content.is_none() {
+            return false;
+        }
+        let Some(content) = self.content.as_deref() else {
+            return false;
+        };
+        shows_empty_note(&self.rows, array_field(content, RUNS_FIELD))
+    }
+}
+
+fn array_field<'a>(content: &'a Value, field: &str) -> &'a [Value] {
+    content
+        .get(field)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn changed_override_ids(old: Option<&ItemOverrides>, new: Option<&ItemOverrides>) -> Vec<String> {
+    let mut changed = Vec::new();
+    if let Some(new) = new {
+        for (id, entry) in new.entries() {
+            let same = old
+                .and_then(|old| old.get_entry(id))
+                .is_some_and(|old_entry| Arc::ptr_eq(old_entry, entry));
+            if !same {
+                changed.push(id.clone());
+            }
+        }
+    }
+    if let Some(old) = old {
+        for (id, _) in old.entries() {
+            let removed = !new.is_some_and(|new| new.get_entry(id).is_some());
+            if removed {
+                changed.push(id.clone());
+            }
+        }
+    }
+    changed
+}
+
+fn same_row_kind(left: Option<&TimelineRow>, right: &TimelineRow) -> bool {
+    matches!(
+        (left, right),
+        (Some(TimelineRow::User(_)), TimelineRow::User(_))
+            | (Some(TimelineRow::Assistant(_)), TimelineRow::Assistant(_))
+            | (Some(TimelineRow::Tool(_)), TimelineRow::Tool(_))
+    )
+}

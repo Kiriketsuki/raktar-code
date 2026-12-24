@@ -48,6 +48,7 @@ pub struct ScriptOptions {
     pub pre_set_config_events: Vec<(String, SessionUpdate)>,
     pub post_set_config_events: Vec<(String, SessionUpdate)>,
     pub pre_set_mode_events: Vec<(String, SessionUpdate)>,
+    pub fail_set_mode: bool,
     pub turn: turn::TurnScript,
 }
 
@@ -80,6 +81,7 @@ impl Default for ScriptOptions {
             pre_set_config_events: Vec::new(),
             post_set_config_events: Vec::new(),
             pre_set_mode_events: Vec::new(),
+            fail_set_mode: false,
             turn: turn::TurnScript::default(),
         }
     }
@@ -95,6 +97,7 @@ pub struct ScriptLog {
     pub set_config_requests: Vec<SetSessionConfigOptionRequest>,
     pub set_mode_requests: Vec<SetSessionModeRequest>,
     pub prompt_requests: Vec<PromptRequest>,
+    pub request_order: Vec<&'static str>,
     pub permission_requests: Vec<RequestPermissionRequest>,
     pub permission_outcomes: Vec<RequestPermissionOutcome>,
     pub cancel_notifications: usize,

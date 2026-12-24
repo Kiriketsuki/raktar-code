@@ -165,5 +165,12 @@ fn is_terminal(event: &EnvironmentStreamEvent) -> bool {
 }
 
 fn write_log(log: &EnvironmentLog) {
-    eprintln!("{}", log.render());
+    match log.action.as_deref() {
+        Some(action) => {
+            crate::app_log_writer::log_event(log.event, &[("action", action)]);
+        }
+        None => {
+            crate::app_log_writer::log_event(log.event, &[]);
+        }
+    }
 }

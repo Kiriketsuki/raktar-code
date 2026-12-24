@@ -51,6 +51,11 @@ const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
 const PROMPT_COUNTER_FLAG: &str = "--prompt-counter";
 const HANG_FIRST_SET_CONFIG_FLAG: &str = "--hang-first-set-config";
 const FAIL_SET_CONFIG_FLAG: &str = "--fail-set-config";
+const FAIL_SET_CONFIG_ON_FLAG: &str = "--fail-set-config-on";
+const EXIT_ON_SET_CONFIG_FLAG: &str = "--exit-on-set-config";
+const CLOSE_ARRIVED_FILE_FLAG: &str = "--close-arrived-file";
+const CLOSE_WAIT_FOR_FLAG: &str = "--close-wait-for";
+const CLOSE_REPLIED_FILE_FLAG: &str = "--close-replied-file";
 const PROMPT_ERROR_MESSAGE_FLAG: &str = "--prompt-error-message";
 const PROMPT_ERROR_CODE_FLAG: &str = "--prompt-error-code";
 const PROMPT_ERROR_DATA_FLAG: &str = "--prompt-error-data";
@@ -161,6 +166,11 @@ pub struct ScriptOptions {
     pub prompt_counter: Option<String>,
     pub hang_first_set_config: bool,
     pub fail_set_config: bool,
+    pub fail_set_config_on: Option<usize>,
+    pub exit_on_set_config: Option<usize>,
+    pub close_arrived_file: Option<String>,
+    pub close_wait_for: Option<String>,
+    pub close_replied_file: Option<String>,
     pub prompt_error_message: Option<String>,
     pub prompt_error_code: Option<i32>,
     pub prompt_error_data: Option<String>,
@@ -301,6 +311,26 @@ impl ScriptOptions {
                 }
                 HANG_FIRST_SET_CONFIG_FLAG => options.hang_first_set_config = true,
                 FAIL_SET_CONFIG_FLAG => options.fail_set_config = true,
+                FAIL_SET_CONFIG_ON_FLAG => {
+                    options.fail_set_config_on =
+                        Some(parse_count_arg(FAIL_SET_CONFIG_ON_FLAG, args.next())?);
+                }
+                EXIT_ON_SET_CONFIG_FLAG => {
+                    options.exit_on_set_config =
+                        Some(parse_count_arg(EXIT_ON_SET_CONFIG_FLAG, args.next())?);
+                }
+                CLOSE_ARRIVED_FILE_FLAG => {
+                    options.close_arrived_file =
+                        Some(parse_text_arg(CLOSE_ARRIVED_FILE_FLAG, args.next())?);
+                }
+                CLOSE_WAIT_FOR_FLAG => {
+                    options.close_wait_for =
+                        Some(parse_text_arg(CLOSE_WAIT_FOR_FLAG, args.next())?);
+                }
+                CLOSE_REPLIED_FILE_FLAG => {
+                    options.close_replied_file =
+                        Some(parse_text_arg(CLOSE_REPLIED_FILE_FLAG, args.next())?);
+                }
                 PROMPT_ERROR_MESSAGE_FLAG => {
                     options.prompt_error_message =
                         Some(parse_text_arg(PROMPT_ERROR_MESSAGE_FLAG, args.next())?);

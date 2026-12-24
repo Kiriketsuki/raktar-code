@@ -30,7 +30,7 @@ pub struct ShellSnapshot {
     pub readiness_seen: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ShellEvent {
     Migration(MigrationReport),
     ProcessEnded,

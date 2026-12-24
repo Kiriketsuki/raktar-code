@@ -1,5 +1,6 @@
 //! GPUI view for the draft route of spec 10 B1 to B5, B34, B67 and B70 to B75.
 
+use gpui::prelude::*;
 use gpui::{
     Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, WeakEntity, div, px, rgb,
 };
@@ -183,7 +184,10 @@ fn render_promoting_draft(
     parts: DraftComposerParts,
     on_area_width: WeakEntity<MainWindow>,
 ) -> Div {
-    let timeline = parts.timeline.clone();
+    let timeline = match parts.timeline.clone() {
+        Some(timeline) => div().child(timeline),
+        None => div(),
+    };
     let composer_column = draft_composer_column(theme, parts);
     let area = div()
         .id(DRAFT_VIEW_ID)
@@ -204,7 +208,15 @@ fn render_promoting_draft(
                 .flex_none()
                 .items_center()
                 .child(composer_column),
-        )
+        );
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .child(area)
         .on_children_prepainted(move |bounds, _window, cx| {
             let width = bounds
                 .iter()
@@ -214,15 +226,7 @@ fn render_promoting_draft(
                 let _ =
                     on_area_width.update(cx, |view, cx| view.observe_draft_area_width(width, cx));
             }
-        });
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .child(area)
+        })
 }
 
 fn provider_line_view(theme: &Theme, text: String) -> Stateful<Div> {

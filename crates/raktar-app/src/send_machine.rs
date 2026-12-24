@@ -400,7 +400,7 @@ impl SendMachine {
                     key: draft.key,
                 }]
             }
-            SendOutcome::ConnectionLost { reason } if draft.retries_left > 0 => {
+            SendOutcome::ConnectionLost { .. } if draft.retries_left > 0 => {
                 let mut retry = draft;
                 retry.retries_left = retry.retries_left.saturating_sub(1);
                 self.state = SendState::Sent(SendRequest::Draft(retry.clone()));

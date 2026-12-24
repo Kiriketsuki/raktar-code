@@ -644,6 +644,7 @@ fn poll_lookup(lookup: &mut ThreadLookup) -> LookupOutcome {
             }
             Polled::Event(ThreadStreamEvent::Update(_))
             | Polled::Event(ThreadStreamEvent::Marker) => {}
+            Polled::Event(ThreadStreamEvent::Closed) => return LookupOutcome::Drop,
         }
     }
 }

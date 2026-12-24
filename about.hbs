@@ -1,0 +1,25 @@
+Raktar Code third-party licences
+================================
+
+This file holds the licence texts of the third-party libraries in raktar.exe
+and raktar-server.exe. The licence of Raktar Code is in LICENSE.
+
+Overview
+--------
+{{#each overview}}
+{{name}} ({{count}})
+{{/each}}
+
+Licence texts
+-------------
+{{#each licenses}}
+{{{name}}} ({{id}})
+Used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{{text}}}
+
+--------------------------------------------------------------------------------
+{{/each}}

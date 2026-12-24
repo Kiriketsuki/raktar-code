@@ -1,0 +1,182 @@
+name: Windows package
+
+# Builds the Windows package of the desktop app.
+# The Release workflow calls this workflow on a tag.
+# A daily run builds only when main changed since the last daily package.
+# A run by hand always builds.
+# The build job has read rights only.
+# The publish job in release.yml has the only write right.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      version:
+        description: Workspace version of the package
+        value: ${{ jobs.package.outputs.version }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-package-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changed:
+    name: Check main changes
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - name: Compare main with the last daily package
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW: windows-package.yml
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          run=true
+          last=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?event=schedule&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          if [ -n "$last" ] && [ "$last" = "$HEAD_SHA" ]; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  package:
+    name: Build the Windows package
+    needs: changed
+    if: github.event_name != 'schedule' || needs.changed.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          cache: false
+      - name: Restore and save the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Read the workspace version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inSection = $false
+          $version = ''
+          foreach ($line in (Get-Content -LiteralPath 'Cargo.toml')) {
+              if ($line -match '^\[(.+)\]$') {
+                  $inSection = ($Matches[1] -eq 'workspace.package')
+                  continue
+              }
+              if ($inSection -and $line -match '^version\s*=\s*"([^"]+)"') {
+                  $version = $Matches[1]
+                  break
+              }
+          }
+          if (-not $version) { throw 'Could not read the workspace version from Cargo.toml' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+              throw "The tag $env:GITHUB_REF_NAME does not match workspace version $version"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Output "Workspace version: $version"
+      - name: Install cargo-about
+        shell: pwsh
+        env:
+          CARGO_ABOUT_VERSION: 0.9.3
+          CARGO_ABOUT_SHA256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "cargo-about-$env:CARGO_ABOUT_VERSION-x86_64-pc-windows-msvc.tar.gz"
+          $url = "https://github.com/EmbarkStudios/cargo-about/releases/download/$env:CARGO_ABOUT_VERSION/$archive"
+          $folder = Join-Path $env:RUNNER_TEMP 'cargo-about'
+          New-Item -ItemType Directory -Force -Path $folder | Out-Null
+          $path = Join-Path $folder $archive
+          & curl.exe -fsSL --retry 3 --retry-delay 5 --proto '=https' -o $path $url
+          if ($LASTEXITCODE -ne 0) { throw "cargo-about download failed with exit code $LASTEXITCODE" }
+          $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:CARGO_ABOUT_SHA256) {
+              throw "cargo-about SHA-256 mismatch: expected $($env:CARGO_ABOUT_SHA256), got $actual"
+          }
+          & tar.exe -xf $path -C $folder
+          if ($LASTEXITCODE -ne 0) { throw "cargo-about unpack failed with exit code $LASTEXITCODE" }
+          $exe = Get-ChildItem -LiteralPath $folder -Recurse -Filter 'cargo-about.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'cargo-about.exe missing after unpack' }
+          (Split-Path -Parent $exe.FullName) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build the release programs
+        run: cargo build --release --locked --bin raktar --bin raktar-server --bin raktar-fake-agent
+      - name: Make the package files
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'package'
+          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          $stage = Join-Path $root 'stage'
+          $package = Join-Path $root 'dist\package'
+          $fakeAgent = Join-Path $root 'dist\fake-agent'
+          New-Item -ItemType Directory -Force -Path $stage, $package, $fakeAgent | Out-Null
+          Copy-Item -LiteralPath 'target\release\raktar.exe' -Destination $stage
+          Copy-Item -LiteralPath 'target\release\raktar-server.exe' -Destination $stage
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE')
+          & cargo about generate --workspace --locked --fail --config about.toml --output-file (Join-Path $stage 'THIRD-PARTY-LICENSES.txt') about.hbs
+          if ($LASTEXITCODE -ne 0) { throw "cargo-about failed with exit code $LASTEXITCODE" }
+          $zipName = "raktar-$env:VERSION-windows-x64.zip"
+          $zipPath = Join-Path $package $zipName
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hashName = "$zipName.sha256"
+          [System.IO.File]::WriteAllText((Join-Path $package $hashName), "$hash  $zipName`n", [System.Text.Encoding]::ASCII)
+          Copy-Item -LiteralPath 'target\release\raktar-fake-agent.exe' -Destination (Join-Path $fakeAgent 'raktar-fake-agent.exe')
+      - name: Upload the package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: raktar-${{ steps.version.outputs.version }}-windows-x64
+          path: |
+            ${{ runner.temp }}/package/dist/package/raktar-${{ steps.version.outputs.version }}-windows-x64.zip
+            ${{ runner.temp }}/package/dist/package/raktar-${{ steps.version.outputs.version }}-windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload the fake agent
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: raktar-fake-agent-${{ steps.version.outputs.version }}-windows-x64
+          path: ${{ runner.temp }}/package/dist/fake-agent/raktar-fake-agent.exe
+          if-no-files-found: error
+          retention-days: 30
+      - name: Run the app in a window with the packaged programs
+        shell: pwsh
+        env:
+          APP_WINDOW_RUN_PROGRAMS_DIR: ${{ runner.temp }}\package\check\app
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $appDir = $env:APP_WINDOW_RUN_PROGRAMS_DIR
+          if (Test-Path -LiteralPath $appDir) { Remove-Item -LiteralPath $appDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $appDir | Out-Null
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\package\dist\package\raktar-${{ steps.version.outputs.version }}-windows-x64.zip" -DestinationPath $appDir -Force
+          & "$env:GITHUB_WORKSPACE/.github/scripts/app-window-run.ps1"
+      - name: Upload the window run artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app-window-run
+          path: ${{ runner.temp }}/app-window-run/artifact
+          if-no-files-found: error
+          retention-days: 7

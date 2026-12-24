@@ -609,6 +609,16 @@ fn v1_double_click_on_stop_sends_nothing_and_single_click_stops(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn b46_stop_line_uses_the_same_column_as_the_composer(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual, _calls) = open_running_thread(cx, "stop-line-column");
+    click_selector(&mut visual, "composer-stop");
+    let line = visual.debug_bounds("stop-line").expect("stop line");
+    let field = visual.debug_bounds("text-field").expect("composer field");
+    assert!((line.size.width.as_f32() - field.size.width.as_f32()).abs() < 0.5);
+    assert!((line.origin.x.as_f32() - field.origin.x.as_f32()).abs() < 0.5);
+}
+
+#[gpui::test]
 fn u2_stop_line_at_live_end_keeps_last_row_above_line(cx: &mut TestAppContext) {
     let (_dir, _window, mut visual, _calls) =
         open_running_thread_with_items(cx, "stop-line-live-end", long_items());
@@ -666,4 +676,34 @@ fn u2_stop_line_above_live_end_keeps_first_visible_row(cx: &mut TestAppContext) 
         (after_end.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5,
         "first visible row stays when line leaves"
     );
+}
+
+#[gpui::test]
+fn b47_failed_notice_keeps_first_visible_row_when_it_comes_and_goes(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "notice-keeps-place", long_items());
+    let scroll_at = point(px(600.0), px(300.0));
+    visual.simulate_mouse_move(scroll_at, None::<MouseButton>, Modifiers::default());
+    support::draw(&mut visual);
+    visual.simulate_event(ScrollEvent {
+        position: scroll_at,
+        delta: ScrollDelta::Lines(point(0.0, 20.0)),
+        ..Default::default()
+    });
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    let (selector, before) = first_visible_row(&mut visual);
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(RUN_ID, "failed", long_items()),
+    );
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    let with_notice = visual.debug_bounds(selector).expect("row with notice");
+    assert!((with_notice.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
+    click_selector(&mut visual, "run-failure-notice-close");
+    assert!(visual.debug_bounds("run-failure-notice").is_none());
+    let without_notice = visual.debug_bounds(selector).expect("row after notice");
+    assert!((without_notice.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
 }

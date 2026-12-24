@@ -215,6 +215,7 @@ pub struct MainWindow {
     pub(crate) drafts: crate::draft_host::DraftHost,
     pub(crate) composer: crate::composer_host::ComposerHost,
     pub(crate) stop: crate::stop_host::StopHost,
+    pub(crate) run_failure: crate::run_failure_host::RunFailureHost,
     pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
@@ -261,6 +262,7 @@ impl MainWindow {
             drafts: crate::draft_host::DraftHost::new(),
             composer: crate::composer_host::ComposerHost::new(cx),
             stop: crate::stop_host::StopHost::new(cx),
+            run_failure: crate::run_failure_host::RunFailureHost::new(cx),
             work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
@@ -537,6 +539,11 @@ impl Render for MainWindow {
             )
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(top_bar);
+        if self.app_shown
+            && let Some(notices) = self.render_top_notices(&theme, cx)
+        {
+            root = root.child(notices);
+        }
         if self.app_shown
             && !self.route_has_composer()
             && let Some(notice) = self.notice_view.clone()

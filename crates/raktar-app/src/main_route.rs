@@ -65,6 +65,7 @@ impl MainWindow {
         self.sync_thread_visit(Some(window.is_window_active()), cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
+        self.sync_run_failure_notice(cx);
         self.sync_composer_for_route(cx);
         cx.notify();
     }
@@ -82,6 +83,7 @@ impl MainWindow {
         self.sync_thread_visit(Some(window.is_window_active()), cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
+        self.sync_run_failure_notice(cx);
         self.sync_composer_for_route(cx);
         cx.notify();
     }
@@ -94,6 +96,7 @@ impl MainWindow {
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
+        self.sync_run_failure_notice(cx);
         self.apply_saved_text_recovery(cx);
         cx.notify();
     }
@@ -270,6 +273,7 @@ impl MainWindow {
         self.timeline
             .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
         self.sync_stop_state(cx);
+        self.sync_run_failure_notice(cx);
     }
 }
 

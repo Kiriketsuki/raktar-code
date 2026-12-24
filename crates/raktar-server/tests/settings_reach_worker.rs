@@ -186,6 +186,7 @@ fn check_reactivate_and_disable(
         "reload one",
         DELIVERY_AUTOMATIC,
     );
+    wait_completed_count(server, THREAD_ONE, COUNT_THREE);
     send_message(
         server,
         "cmd-t2-m2",
@@ -194,6 +195,7 @@ fn check_reactivate_and_disable(
         "reload two",
         DELIVERY_AUTOMATIC,
     );
+    wait_completed_count(server, THREAD_TWO, COUNT_TWO);
     let pids_2 = wait_pid_log_len(&paths.pid_two, COUNT_TWO);
     let (pid_3, pid_4) = (pids_2[COUNT_ZERO], pids_2[COUNT_ONE]);
     assert_ne!(pid_3, pid_4);
@@ -201,8 +203,6 @@ fn check_reactivate_and_disable(
     assert!(pid_4 != pid_1 && pid_4 != pid_2);
     assert!(process_alive(pid_3));
     assert!(process_alive(pid_4));
-    wait_completed_count(server, THREAD_ONE, COUNT_THREE);
-    wait_completed_count(server, THREAD_TWO, COUNT_TWO);
     assert!(count_log_line(&paths.req_two, REQ_SESSION_LOAD) >= COUNT_TWO);
     assert_eq!(
         count_log_line(&paths.req_two, REQ_SESSION_PROMPT),

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use raktar_app::approval_card::{
     ApprovalAnswerCall, ApprovalAnswerPort, ApprovalCard, ApprovalCardInputs, ApprovalPressOutcome,
+    LOCAL_SESSION_CAN_OPERATE,
 };
 use raktar_app::approval_texts::APPROVAL_PATHS_UNKNOWN_NOTE;
 use raktar_app::route_view::ThreadData;
@@ -138,7 +139,7 @@ fn card_for(model: &TimelineModel, request_id: &str) -> ApprovalCard {
     ApprovalCard::build(ApprovalCardInputs {
         row: &row,
         record,
-        has_state_operate: model.has_state_operate(),
+        has_state_operate: LOCAL_SESSION_CAN_OPERATE,
         connection_ready: model.connection_ready(),
         running_answer: answers.running(request_id),
         failed_answer: answers.failed_reason(request_id),

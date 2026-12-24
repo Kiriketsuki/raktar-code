@@ -10,7 +10,7 @@ use raktar_client::ApprovalDecision;
 
 use crate::approval_card::{
     ApprovalAnswerPort, ApprovalAnswers, ApprovalCard, ApprovalCardInputs, ApprovalPressOutcome,
-    ApprovalPressRequest,
+    ApprovalPressRequest, LOCAL_SESSION_CAN_OPERATE,
 };
 use crate::local_time::{
     ClockConfig, ClockStyle, LocalZone, PresentTime, ServerTimeText, TimeDisplay,
@@ -78,7 +78,6 @@ pub struct TimelineModel {
     present: PresentTime,
     time_text: ServerTimeText,
     answers: ApprovalAnswers,
-    has_state_operate: bool,
     connection_ready: bool,
 }
 
@@ -111,7 +110,6 @@ impl TimelineModel {
             present: PresentTime::now().unwrap_or(PresentTime::from_unix_seconds(0)),
             time_text: format_server_time,
             answers: ApprovalAnswers::new(),
-            has_state_operate: true,
             connection_ready: true,
         }
     }
@@ -160,20 +158,16 @@ impl TimelineModel {
         &self.answers
     }
 
-    pub fn has_state_operate(&self) -> bool {
-        self.has_state_operate
-    }
-
     pub fn connection_ready(&self) -> bool {
         self.connection_ready
     }
 
-    pub fn set_state_operate(&mut self, value: bool) {
-        self.has_state_operate = value;
-    }
-
-    pub fn set_connection_ready(&mut self, value: bool) {
+    pub fn set_connection_ready(&mut self, value: bool) -> bool {
+        if self.connection_ready == value {
+            return false;
+        }
         self.connection_ready = value;
+        true
     }
 
     pub fn clock_style(&self) -> ClockStyle {
@@ -503,7 +497,7 @@ impl TimelineModel {
         let card = ApprovalCard::build(ApprovalCardInputs {
             row: &approval,
             record: &record,
-            has_state_operate: self.has_state_operate,
+            has_state_operate: LOCAL_SESSION_CAN_OPERATE,
             connection_ready: self.connection_ready,
             running_answer: self.answers.running(request_id),
             failed_answer: self.answers.failed_reason(request_id),
@@ -521,7 +515,7 @@ impl TimelineModel {
             request_id: request_id.to_string(),
             decision,
             click_count,
-            has_state_operate: self.has_state_operate,
+            has_state_operate: LOCAL_SESSION_CAN_OPERATE,
             live_answer: record.is_live(),
             connection_ready: self.connection_ready,
         };

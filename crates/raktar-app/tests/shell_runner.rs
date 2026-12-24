@@ -9,7 +9,9 @@ use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::LocalConnectionShell;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
-use raktar_client::{ConnectionState, CreateProjectInput};
+use raktar_client::{
+    AnswerApprovalRequestInput, ApprovalDecision, ConnectionState, CreateProjectInput,
+};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -288,4 +290,51 @@ fn a1_a18_shell_worker_quit_drops_a_pending_project_call() {
         started.elapsed() < Duration::from_secs(5),
         "shutdown waited for the pending call"
     );
+}
+
+fn answer_input(request_id: &str) -> AnswerApprovalRequestInput {
+    AnswerApprovalRequestInput {
+        thread_id: "missing-thread".to_string(),
+        request_id: request_id.to_string(),
+        decision: ApprovalDecision::Approve,
+    }
+}
+
+#[test]
+fn b35_e7_shell_worker_reports_answer_calls_with_command_ids() {
+    let home = TempHome::new("two-answer-calls");
+    let launcher = LocalServerLauncher::with_binary(
+        LauncherConfig::new(home.path.clone()),
+        find_server_binary().expect("find server binary"),
+    )
+    .expect("create launcher");
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start shell");
+    let origin = Instant::now();
+    let handle = ShellHandle::spawn(shell, origin).expect("spawn worker");
+    wait_connected(&handle);
+    handle
+        .start_approval_answer("cmd-answer-one".to_string(), answer_input("missing-one"))
+        .expect("start first answer");
+    handle
+        .start_approval_answer("cmd-answer-two".to_string(), answer_input("missing-two"))
+        .expect("start second answer");
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut seen = Vec::new();
+    while Instant::now() < deadline && seen.len() < 2 {
+        for event in handle.drain_events() {
+            if let ShellEvent::ApprovalAnswer { command_id, result } = event {
+                assert!(result.is_err(), "missing request must be refused");
+                assert!(result.err().is_some_and(|error| error.refusal().is_some()));
+                seen.push(command_id);
+            }
+        }
+        if seen.len() < 2 {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    assert_eq!(seen.len(), 2);
+    assert!(seen.contains(&"cmd-answer-one".to_string()));
+    assert!(seen.contains(&"cmd-answer-two".to_string()));
+    handle.shutdown().expect("shutdown worker");
 }

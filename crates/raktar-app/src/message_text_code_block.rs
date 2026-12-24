@@ -36,6 +36,7 @@ pub(crate) fn render_code_block(
         .items_stretch()
         .px(px(theme::CONTROL_PADDING_X))
         .py(px(theme::CONTROL_PADDING_Y))
+        .font(theme::code_font())
         .overflow_x_scroll()
         .child(text_element);
     if !wrap {

@@ -1,9 +1,12 @@
 //! GPUI rendering of approval cards and ended request rows of spec 12.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FocusHandle, FontStyle, FontWeight, HighlightStyle,
+    AnyElement, App, ClickEvent, Div, FocusHandle, Font, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledText, Window, div, px, rgb,
 };
@@ -20,15 +23,128 @@ use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MESSAGE_BLOCK_GAP, TEXT_SIZE_BODY,
     TIMELINE_APPROVAL_TEXT_MAX_HEIGHT, TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y,
-    Theme,
+    Theme, code_font,
 };
-use crate::timeline_row_view::{RenderContext, measured_text_height};
-use crate::timeline_view_parts::ensure_focus_in;
+use crate::timeline_row_view::{RenderContext, measured_text_height_in_font};
+
+#[derive(Clone, Default)]
+pub(crate) struct ApprovalDisplay {
+    pub text: String,
+    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
+}
+
+#[derive(Clone, Copy)]
+enum TextSlot {
+    Detail,
+    Reason,
+}
+
+pub(crate) struct CachedApprovalText {
+    pub parsed: Arc<ApprovalText>,
+    pub display: ApprovalDisplay,
+    pub overflows: bool,
+}
+
+struct CachedSlot {
+    source: String,
+    width_bits: u32,
+    theme: Theme,
+    font: Font,
+    value: Rc<CachedApprovalText>,
+}
+
+struct TextMeasure<'a> {
+    width: f32,
+    theme: &'a Theme,
+    font: &'a Font,
+    window: &'a Window,
+}
 
 #[derive(Default)]
-struct ApprovalDisplay {
-    text: String,
-    highlights: Vec<(Range<usize>, HighlightStyle)>,
+struct ItemTextCache {
+    detail: Option<CachedSlot>,
+    reason: Option<CachedSlot>,
+}
+
+#[derive(Default)]
+pub(crate) struct ApprovalTextCache {
+    items: HashMap<String, ItemTextCache>,
+}
+
+impl ApprovalTextCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub(crate) fn retain_ids(&mut self, keep: &HashSet<String>) {
+        self.items.retain(|id, _| keep.contains(id));
+    }
+
+    fn text(
+        &mut self,
+        item_id: &str,
+        slot: TextSlot,
+        source: &str,
+        measure: TextMeasure<'_>,
+    ) -> Rc<CachedApprovalText> {
+        if let Some(value) = self.cached(item_id, slot, source, &measure) {
+            return value;
+        }
+        let value = build_cached_text(source, &measure);
+        let entry = CachedSlot {
+            source: source.to_string(),
+            width_bits: measure.width.to_bits(),
+            theme: *measure.theme,
+            font: measure.font.clone(),
+            value: value.clone(),
+        };
+        let item = self.items.entry(item_id.to_string()).or_default();
+        match slot {
+            TextSlot::Detail => item.detail = Some(entry),
+            TextSlot::Reason => item.reason = Some(entry),
+        }
+        value
+    }
+
+    fn cached(
+        &self,
+        item_id: &str,
+        slot: TextSlot,
+        source: &str,
+        measure: &TextMeasure<'_>,
+    ) -> Option<Rc<CachedApprovalText>> {
+        let item = self.items.get(item_id)?;
+        let entry = match slot {
+            TextSlot::Detail => item.detail.as_ref(),
+            TextSlot::Reason => item.reason.as_ref(),
+        }?;
+        let same_width = entry.width_bits == measure.width.to_bits();
+        if entry.source == source
+            && same_width
+            && entry.theme == *measure.theme
+            && entry.font == *measure.font
+        {
+            Some(entry.value.clone())
+        } else {
+            None
+        }
+    }
+}
+
+fn build_cached_text(source: &str, measure: &TextMeasure<'_>) -> Rc<CachedApprovalText> {
+    let parsed = Arc::new(ApprovalText::parse(source));
+    let display = approval_display(&parsed, measure.theme);
+    let height =
+        measured_text_height_in_font(measure.window, &display.text, measure.width, measure.font);
+    Rc::new(CachedApprovalText {
+        parsed,
+        display,
+        overflows: height > TIMELINE_APPROVAL_TEXT_MAX_HEIGHT,
+    })
 }
 
 pub(crate) fn render_approval_row(
@@ -42,7 +158,7 @@ pub(crate) fn render_approval_row(
     {
         return render_card(approval, record, context, window, cx);
     }
-    render_plain_row(approval, context)
+    render_plain_row(approval, context, window)
 }
 
 fn render_card(
@@ -52,15 +168,25 @@ fn render_card(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let card = card_form(approval, record, context);
     let request_id = approval.request_id.as_str();
-    let display = approval_display(&card.detail, &context.theme);
     let text_width = text_content_width(context.column_width);
-    let overflows =
-        measured_text_height(window, &display.text, text_width) > TIMELINE_APPROVAL_TEXT_MAX_HEIGHT;
-    let handle = scroll_handle(context, &approval.item_id);
-    let mut root = card_shell(approval, &card, &display, overflows, &handle, context);
-    root = card_notes(root, approval, &card, context);
+    let detail = cached_detail(
+        context,
+        &approval.item_id,
+        ApprovalCard::detail_source(approval),
+        text_width,
+        window,
+    );
+    let reason = approval
+        .reason
+        .as_deref()
+        .map(|source| cached_reason(context, &approval.item_id, source, text_width, window));
+    let detail_parsed = detail.parsed.clone();
+    let reason_parsed = reason.as_ref().map(|value| value.parsed.clone());
+    let card = card_form(approval, record, context, detail_parsed, reason_parsed);
+    let handle = detail_scroll_handle(context, &approval.item_id);
+    let mut root = card_shell(approval, &card, &detail, &handle, context);
+    root = card_notes(root, approval, &card, reason.as_deref(), context);
     root = card_feedback(root, request_id, &card, context);
     if card.actions_visible {
         root = root.child(actions_row(approval, &card, context, cx));
@@ -68,11 +194,72 @@ fn render_card(
     root.into_any_element()
 }
 
+fn cached_detail(
+    context: &RenderContext,
+    item_id: &str,
+    source: &str,
+    width: f32,
+    window: &Window,
+) -> Rc<CachedApprovalText> {
+    let font = code_font();
+    context.approval.texts.borrow_mut().text(
+        item_id,
+        TextSlot::Detail,
+        source,
+        TextMeasure {
+            width,
+            theme: &context.theme,
+            font: &font,
+            window,
+        },
+    )
+}
+
+fn cached_reason(
+    context: &RenderContext,
+    item_id: &str,
+    source: &str,
+    width: f32,
+    window: &Window,
+) -> Rc<CachedApprovalText> {
+    let font = window.text_style().font();
+    context.approval.texts.borrow_mut().text(
+        item_id,
+        TextSlot::Reason,
+        source,
+        TextMeasure {
+            width,
+            theme: &context.theme,
+            font: &font,
+            window,
+        },
+    )
+}
+
+fn card_form(
+    approval: &ApprovalRow,
+    record: &PendingApprovalRequest,
+    context: &RenderContext,
+    detail: Arc<ApprovalText>,
+    reason: Option<Arc<ApprovalText>>,
+) -> ApprovalCard {
+    let request_id = approval.request_id.as_str();
+    let answers = &context.approval.answers;
+    let input = ApprovalCardInputs {
+        row: approval,
+        record,
+        has_state_operate: context.approval.has_state_operate,
+        connection_ready: context.approval.connection_ready,
+        running_answer: answers.running(request_id),
+        failed_answer: answers.failed_reason(request_id),
+    };
+    ApprovalCard::build_with_texts(input, detail, reason)
+}
+
 fn card_shell(
     approval: &ApprovalRow,
     card: &ApprovalCard,
-    display: &ApprovalDisplay,
-    overflows: bool,
+    detail: &CachedApprovalText,
     handle: &ScrollHandle,
     context: &RenderContext,
 ) -> Stateful<Div> {
@@ -95,14 +282,14 @@ fn card_shell(
         .role(Role::Alert)
         .aria_label(label)
         .child(kind_line(request_id, card.kind_word, &context.theme))
-        .child(detail_box(
-            request_id,
-            display,
-            overflows,
+        .child(text_box(
+            format!("timeline-approval-text-{request_id}"),
+            detail,
             handle,
-            &context.theme,
+            context,
+            true,
         ));
-    if overflows {
+    if detail.overflows {
         root = root.child(note_line(
             format!("timeline-approval-hint-{request_id}"),
             approval_texts::APPROVAL_SCROLL_HINT,
@@ -112,32 +299,16 @@ fn card_shell(
     root
 }
 
-fn card_form(
-    approval: &ApprovalRow,
-    record: &PendingApprovalRequest,
-    context: &RenderContext,
-) -> ApprovalCard {
-    let request_id = approval.request_id.as_str();
-    let answers = &context.approval.answers;
-    ApprovalCard::build(ApprovalCardInputs {
-        row: approval,
-        record,
-        has_state_operate: context.approval.has_state_operate,
-        connection_ready: context.approval.connection_ready,
-        running_answer: answers.running(request_id),
-        failed_answer: answers.failed_reason(request_id),
-    })
-}
-
 fn card_notes(
     mut root: Stateful<Div>,
     approval: &ApprovalRow,
     card: &ApprovalCard,
+    reason: Option<&CachedApprovalText>,
     context: &RenderContext,
 ) -> Stateful<Div> {
     let request_id = approval.request_id.as_str();
-    if let Some(reason) = card.reason.as_ref() {
-        root = root.child(reason_block(request_id, reason, context));
+    if let Some(reason) = reason {
+        root = root.child(reason_block(approval, reason, context));
     }
     if let Some(note) = card.paths_note {
         root = root.child(note_line(
@@ -178,36 +349,39 @@ fn kind_line(request_id: &str, word: &'static str, theme: &Theme) -> Div {
         .child(word)
 }
 
-fn detail_box(
-    request_id: &str,
-    display: &ApprovalDisplay,
-    overflows: bool,
+fn text_box(
+    selector: String,
+    cached: &CachedApprovalText,
     handle: &ScrollHandle,
-    theme: &Theme,
+    context: &RenderContext,
+    code: bool,
 ) -> AnyElement {
-    let selector = request_id.to_string();
-    let aria = SharedString::from(display.text.clone());
+    let aria = SharedString::from(cached.display.text.as_str());
+    let debug = selector.clone();
     let mut text_box = div()
-        .id(format!("timeline-approval-text-{request_id}"))
-        .debug_selector(move || format!("timeline-approval-text-{selector}"))
+        .id(selector)
+        .debug_selector(move || debug.clone())
         .role(Role::Label)
         .aria_label(aria)
         .w_full()
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
-        .border_color(rgb(theme.palette.border))
-        .bg(rgb(theme.palette.code_background))
+        .border_color(rgb(context.theme.palette.border))
+        .bg(rgb(context.theme.palette.code_background))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground));
-    if overflows {
+        .text_color(rgb(context.theme.palette.foreground));
+    if code {
+        text_box = text_box.font(code_font());
+    }
+    if cached.overflows {
         text_box = text_box
             .h(px(TIMELINE_APPROVAL_TEXT_MAX_HEIGHT))
             .overflow_y_scroll()
             .track_scroll(handle);
     }
-    let styled = styled_text(display);
+    let styled = styled_text(&cached.display);
     text_box.child(styled).into_any_element()
 }
 
@@ -216,12 +390,14 @@ fn styled_text(display: &ApprovalDisplay) -> StyledText {
         .with_highlights(display.highlights.clone())
 }
 
-fn reason_block(request_id: &str, reason: &ApprovalText, context: &RenderContext) -> Div {
-    let display = approval_display(reason, &context.theme);
-    let styled = styled_text(&display);
-    let selector = request_id.to_string();
-    let aria = SharedString::from(display.text);
-    div()
+fn reason_block(
+    approval: &ApprovalRow,
+    reason: &CachedApprovalText,
+    context: &RenderContext,
+) -> Div {
+    let request_id = approval.request_id.as_str();
+    let handle = reason_scroll_handle(context, &approval.item_id);
+    let mut block = div()
         .flex()
         .flex_col()
         .gap(px(CONTENT_GAP / 2.0))
@@ -233,15 +409,21 @@ fn reason_block(request_id: &str, reason: &ApprovalText, context: &RenderContext
             approval_texts::APPROVAL_REASON_LABEL,
             context.theme.palette.muted_foreground,
         ))
-        .child(
-            div()
-                .id(format!("timeline-approval-reason-{request_id}"))
-                .debug_selector(move || format!("timeline-approval-reason-{selector}"))
-                .role(Role::Label)
-                .aria_label(aria)
-                .w_full()
-                .child(styled),
-        )
+        .child(text_box(
+            format!("timeline-approval-reason-{request_id}"),
+            reason,
+            &handle,
+            context,
+            false,
+        ));
+    if reason.overflows {
+        block = block.child(note_line(
+            format!("timeline-approval-reason-hint-{request_id}"),
+            approval_texts::APPROVAL_SCROLL_HINT,
+            context.theme.palette.muted_foreground,
+        ));
+    }
+    block
 }
 
 fn error_block(request_id: &str, error: &ApprovalText, context: &RenderContext) -> AnyElement {
@@ -298,9 +480,13 @@ fn actions_row(
 }
 
 fn action_focus(context: &RenderContext, item_id: &str, suffix: &str, cx: &mut App) -> FocusHandle {
-    ensure_focus_in(&context.focus, &format!("{suffix}:{item_id}"), || {
-        cx.focus_handle()
-    })
+    let key = format!("{suffix}:{item_id}");
+    if let Some(handle) = context.focus.borrow().get(&key) {
+        return handle.clone();
+    }
+    let handle = cx.focus_handle().tab_stop(true);
+    context.focus.borrow_mut().insert(key, handle.clone());
+    handle
 }
 
 struct ActionButton<'a> {
@@ -329,7 +515,6 @@ fn action_button(spec: ActionButton<'_>) -> AnyElement {
         .role(Role::Button)
         .aria_label(spec.aria_label)
         .track_focus(spec.focus)
-        .tab_stop(true)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -370,20 +555,24 @@ fn note_line(selector: String, text: &str, color: u32) -> Stateful<Div> {
         .child(child)
 }
 
-fn render_plain_row(approval: &ApprovalRow, context: &RenderContext) -> AnyElement {
+fn render_plain_row(
+    approval: &ApprovalRow,
+    context: &RenderContext,
+    window: &mut Window,
+) -> AnyElement {
     let kind = ApprovalKind::from_wire(&approval.kind);
-    let detail = if approval.detail.is_empty() {
-        approval_texts::APPROVAL_NO_TEXT
-    } else {
-        approval.detail.as_str()
-    };
-    let parsed = ApprovalText::parse(detail);
-    let display = approval_display(&parsed, &context.theme);
-    let styled = styled_text(&display);
+    let text_width = text_content_width(context.column_width);
+    let detail = cached_detail(
+        context,
+        &approval.item_id,
+        ApprovalCard::detail_source(approval),
+        text_width,
+        window,
+    );
+    let handle = detail_scroll_handle(context, &approval.item_id);
     let selector = approval.request_id.clone();
-    let aria = SharedString::from(display.text.clone());
     let status = status_text(&approval.status);
-    div()
+    let mut row = div()
         .id(format!("timeline-approval-done-{}", approval.item_id))
         .debug_selector(move || format!("timeline-approval-done-{selector}"))
         .w_full()
@@ -404,18 +593,21 @@ fn render_plain_row(approval: &ApprovalRow, context: &RenderContext) -> AnyEleme
                         .child(text)
                 })),
         )
-        .child(
-            div()
-                .id(format!(
-                    "timeline-approval-done-text-{}",
-                    approval.request_id
-                ))
-                .role(Role::Label)
-                .aria_label(aria)
-                .w_full()
-                .child(styled),
-        )
-        .into_any_element()
+        .child(text_box(
+            format!("timeline-approval-done-text-{}", approval.request_id),
+            &detail,
+            &handle,
+            context,
+            true,
+        ));
+    if detail.overflows {
+        row = row.child(note_line(
+            format!("timeline-approval-done-hint-{}", approval.request_id),
+            approval_texts::APPROVAL_SCROLL_HINT,
+            context.theme.palette.muted_foreground,
+        ));
+    }
+    row.into_any_element()
 }
 
 fn status_text(status: &str) -> Option<&'static str> {
@@ -478,12 +670,19 @@ fn text_content_width(column_width: f32) -> f32 {
     (column_width - TIMELINE_MESSAGE_PADDING_X * 2.0 - CONTROL_PADDING_X * 2.0).max(0.0)
 }
 
-fn scroll_handle(context: &RenderContext, item_id: &str) -> ScrollHandle {
+fn detail_scroll_handle(context: &RenderContext, item_id: &str) -> ScrollHandle {
     context
         .approval
         .scroll
         .borrow_mut()
         .entry(item_id.to_string())
         .or_default()
+        .detail
         .clone()
+}
+
+fn reason_scroll_handle(context: &RenderContext, item_id: &str) -> ScrollHandle {
+    let mut map = context.approval.scroll.borrow_mut();
+    let handles = map.entry(item_id.to_string()).or_default();
+    handles.reason.get_or_insert_with(ScrollHandle::new).clone()
 }

@@ -1,17 +1,22 @@
 //! Pure approval card view model and answer state of spec 12.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use raktar_client::{AnswerApprovalRequestInput, ApprovalDecision};
+use raktar_client::{AnswerApprovalRequestInput, ApprovalDecision, ClientError};
+use raktar_wire::ErrorTag;
 
 use crate::approval_text::ApprovalText;
 use crate::approval_texts::{
-    APPROVAL_CONNECTION_NOT_READY_REASON, APPROVAL_NO_TEXT, APPROVAL_PATHS_UNKNOWN_NOTE,
-    APPROVAL_STALE_NOTICE, APPROVAL_UNAVAILABLE_REASON, answer_error_text,
+    APPROVAL_CONNECTION_NOT_READY_REASON, APPROVAL_MISSING_RIGHT_REASON, APPROVAL_NO_TEXT,
+    APPROVAL_PATHS_UNKNOWN_NOTE, APPROVAL_STALE_NOTICE, answer_error_text,
 };
 
 pub const APPROVAL_ROW_STATUS_WAITING: &str = "waiting";
 pub const APPROVAL_ANSWER_LIVE: &str = "live";
+/// The slice-1 local server grants every scope to the local desktop session.
+/// The add step uses the same value for its operate checks until scopes arrive here.
+pub const LOCAL_SESSION_CAN_OPERATE: bool = true;
 const KIND_COMMAND: &str = "command";
 const KIND_FILE_CHANGE: &str = "file change";
 const KIND_FILE_READ: &str = "file read";
@@ -100,26 +105,43 @@ pub struct ApprovalCard {
     pub kind: ApprovalKind,
     pub kind_word: &'static str,
     pub kind_name: &'static str,
-    pub detail: ApprovalText,
-    pub reason: Option<ApprovalText>,
+    pub detail: Arc<ApprovalText>,
+    pub reason: Option<Arc<ApprovalText>>,
     pub paths_note: Option<&'static str>,
     pub stale_notice: Option<&'static str>,
     pub actions_visible: bool,
     pub approve_enabled: bool,
     pub decline_enabled: bool,
-    pub answer_error: Option<ApprovalText>,
+    pub answer_error: Option<Arc<ApprovalText>>,
     pub connection_ready: bool,
     pub sending: Option<ApprovalDecision>,
 }
 
 impl ApprovalCard {
-    pub fn build(input: ApprovalCardInputs<'_>) -> Self {
-        let kind = ApprovalKind::from_wire(&input.row.kind);
-        let detail_text = if input.row.detail.is_empty() {
+    pub fn detail_source(row: &ApprovalRow) -> &str {
+        if row.detail.is_empty() {
             APPROVAL_NO_TEXT
         } else {
-            input.row.detail.as_str()
-        };
+            row.detail.as_str()
+        }
+    }
+
+    pub fn build(input: ApprovalCardInputs<'_>) -> Self {
+        let detail = Arc::new(ApprovalText::parse(Self::detail_source(input.row)));
+        let reason = input
+            .row
+            .reason
+            .as_deref()
+            .map(|text| Arc::new(ApprovalText::parse(text)));
+        Self::build_with_texts(input, detail, reason)
+    }
+
+    pub(crate) fn build_with_texts(
+        input: ApprovalCardInputs<'_>,
+        detail: Arc<ApprovalText>,
+        reason: Option<Arc<ApprovalText>>,
+    ) -> Self {
+        let kind = ApprovalKind::from_wire(&input.row.kind);
         let live = input.record.is_live();
         let actions_visible = live && input.row.status == APPROVAL_ROW_STATUS_WAITING;
         let enabled = actions_visible && input.has_state_operate && input.running_answer.is_none();
@@ -129,8 +151,8 @@ impl ApprovalCard {
             kind,
             kind_word: kind.kind_word(),
             kind_name: kind.kind_name(),
-            detail: ApprovalText::parse(detail_text),
-            reason: input.row.reason.as_deref().map(ApprovalText::parse),
+            detail,
+            reason,
             paths_note: needs_paths_note.then_some(APPROVAL_PATHS_UNKNOWN_NOTE),
             stale_notice: (!live).then_some(APPROVAL_STALE_NOTICE),
             actions_visible,
@@ -138,7 +160,7 @@ impl ApprovalCard {
             decline_enabled: enabled,
             answer_error: input
                 .failed_answer
-                .map(|reason| ApprovalText::parse(&answer_error_text(reason))),
+                .map(|reason| Arc::new(ApprovalText::parse(&answer_error_text(reason)))),
             connection_ready: input.connection_ready,
             sending: input.running_answer,
         }
@@ -159,11 +181,14 @@ pub trait ApprovalAnswerPort {
     fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String>;
 }
 
-pub struct UnavailableAnswerPort;
-
-impl ApprovalAnswerPort for UnavailableAnswerPort {
-    fn start_answer(&mut self, _call: ApprovalAnswerCall) -> Result<(), String> {
-        Err(APPROVAL_UNAVAILABLE_REASON.to_string())
+pub fn answer_failure_reason(error: &ClientError) -> String {
+    let missing_right = error
+        .refusal()
+        .is_some_and(|refusal| refusal.tag == ErrorTag::ScopeDenied);
+    if missing_right {
+        APPROVAL_MISSING_RIGHT_REASON.to_string()
+    } else {
+        error.message().to_string()
     }
 }
 
@@ -687,5 +712,24 @@ mod tests {
         assert!(answers.running("r1").is_some());
         assert!(answers.running("r2").is_none());
         assert!(!answers.is_running("r2"));
+    }
+
+    #[test]
+    fn b6_e7_scope_denied_tag_shows_missing_right_words() {
+        use raktar_wire::ErrorPayload;
+
+        let denied = ClientError::server(ErrorPayload::new(
+            ErrorTag::ScopeDenied,
+            "the session lacks the right",
+        ));
+        assert_eq!(
+            answer_failure_reason(&denied),
+            APPROVAL_MISSING_RIGHT_REASON.to_string()
+        );
+        let other = ClientError::server(ErrorPayload::new(
+            ErrorTag::NotFound,
+            "the request is not found",
+        ));
+        assert_eq!(answer_failure_reason(&other), "the request is not found");
     }
 }

@@ -1,6 +1,8 @@
 //! Visible text of an approval card. Spec 12 B29 to B31 and B34.
 
-use icu_properties::props::{DefaultIgnorableCodePoint, Emoji, GeneralCategory};
+use icu_properties::props::{
+    DefaultIgnorableCodePoint, EmojiModifier, ExtendedPictographic, GeneralCategory,
+};
 use icu_properties::{CodePointMapData, CodePointSetData};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -11,6 +13,27 @@ pub const END_MAX_NAMES: usize = 200;
 const ZERO_WIDTH_JOINER: char = '\u{200D}';
 const VARIATION_SELECTOR_TEXT: char = '\u{FE0E}';
 const VARIATION_SELECTOR_EMOJI: char = '\u{FE0F}';
+const COMBINING_KEYCAP: char = '\u{20E3}';
+
+#[cfg(test)]
+thread_local! {
+    static PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_parse() {
+    PARSE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(crate) fn reset_parse_count() {
+    PARSE_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn parse_count() -> usize {
+    PARSE_COUNT.with(std::cell::Cell::get)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalTextPart {
@@ -27,6 +50,8 @@ pub struct ApprovalText {
 
 impl ApprovalText {
     pub fn parse(text: &str) -> Self {
+        #[cfg(test)]
+        note_parse();
         let chars: Vec<char> = text.chars().collect();
         let names: Vec<Option<String>> = classify_names(&chars);
         let spans = grapheme_spans(text, &names);
@@ -72,14 +97,20 @@ struct CharSpan {
 fn classify_names(chars: &[char]) -> Vec<Option<String>> {
     let categories = CodePointMapData::<GeneralCategory>::new();
     let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
-    let emoji = CodePointSetData::new::<Emoji>();
+    let pictographic = CodePointSetData::new::<ExtendedPictographic>();
+    let modifiers = CodePointSetData::new::<EmojiModifier>();
     chars
         .iter()
         .enumerate()
         .map(|(index, ch)| {
-            let previous = index.checked_sub(1).and_then(|at| chars.get(at)).copied();
-            let next = chars.get(index.saturating_add(1)).copied();
-            if is_named(*ch, previous, next, &categories, &ignorable, &emoji) {
+            if is_named(
+                chars,
+                index,
+                &categories,
+                &ignorable,
+                &pictographic,
+                &modifiers,
+            ) {
                 Some(name_of(*ch))
             } else {
                 None
@@ -89,27 +120,80 @@ fn classify_names(chars: &[char]) -> Vec<Option<String>> {
 }
 
 fn is_named(
-    ch: char,
-    previous: Option<char>,
-    next: Option<char>,
+    chars: &[char],
+    index: usize,
     categories: &icu_properties::CodePointMapDataBorrowed<'static, GeneralCategory>,
     ignorable: &icu_properties::CodePointSetDataBorrowed<'static>,
-    emoji: &icu_properties::CodePointSetDataBorrowed<'static>,
+    pictographic: &icu_properties::CodePointSetDataBorrowed<'static>,
+    modifiers: &icu_properties::CodePointSetDataBorrowed<'static>,
 ) -> bool {
+    let Some(ch) = chars.get(index).copied() else {
+        return false;
+    };
     if ch == '\n' || ch == '\t' {
         return false;
     }
     if ch == ZERO_WIDTH_JOINER {
-        return !(emoji_char(previous, emoji) && emoji_char(next, emoji));
+        return !(pictograph_before_joiner(chars, index, pictographic, modifiers)
+            && next_is_pictograph(chars, index, pictographic));
     }
     if ch == VARIATION_SELECTOR_TEXT || ch == VARIATION_SELECTOR_EMOJI {
-        return !emoji_char(previous, emoji);
+        return !(previous_is_pictograph(chars, index, pictographic)
+            || is_keycap_selector(chars, index));
     }
     is_invisible_property(ch, categories, ignorable)
 }
 
-fn emoji_char(ch: Option<char>, emoji: &icu_properties::CodePointSetDataBorrowed<'static>) -> bool {
-    ch.is_some_and(|value| emoji.contains(value))
+fn pictograph_before_joiner(
+    chars: &[char],
+    index: usize,
+    pictographic: &icu_properties::CodePointSetDataBorrowed<'static>,
+    modifiers: &icu_properties::CodePointSetDataBorrowed<'static>,
+) -> bool {
+    let mut cursor = index;
+    while cursor > 0 {
+        cursor = cursor.saturating_sub(1);
+        let Some(ch) = chars.get(cursor).copied() else {
+            return false;
+        };
+        if ch == VARIATION_SELECTOR_EMOJI || ch == VARIATION_SELECTOR_TEXT || modifiers.contains(ch)
+        {
+            continue;
+        }
+        return pictographic.contains(ch);
+    }
+    false
+}
+
+fn previous_is_pictograph(
+    chars: &[char],
+    index: usize,
+    pictographic: &icu_properties::CodePointSetDataBorrowed<'static>,
+) -> bool {
+    index
+        .checked_sub(1)
+        .and_then(|at| chars.get(at))
+        .is_some_and(|ch| pictographic.contains(*ch))
+}
+
+fn next_is_pictograph(
+    chars: &[char],
+    index: usize,
+    pictographic: &icu_properties::CodePointSetDataBorrowed<'static>,
+) -> bool {
+    chars
+        .get(index.saturating_add(1))
+        .is_some_and(|ch| pictographic.contains(*ch))
+}
+
+fn is_keycap_selector(chars: &[char], index: usize) -> bool {
+    let previous = index.checked_sub(1).and_then(|at| chars.get(at)).copied();
+    let next = chars.get(index.saturating_add(1)).copied();
+    previous.is_some_and(is_keycap_base) && next == Some(COMBINING_KEYCAP)
+}
+
+fn is_keycap_base(ch: char) -> bool {
+    matches!(ch, '0'..='9' | '#' | '*')
 }
 
 fn is_invisible_property(
@@ -366,6 +450,15 @@ mod tests {
         assert_eq!(names_of("\u{FE0F}"), vec!["U+FE0F".to_string()]);
         assert_eq!(names_of("\u{FE0E}"), vec!["U+FE0E".to_string()]);
         assert_eq!(names_of("a\u{FE0F}b"), vec!["U+FE0F".to_string()]);
+        assert_eq!(names_of("kill 1\u{200D}2"), vec!["U+200D".to_string()]);
+        assert_eq!(names_of("rm file1\u{FE0F}"), vec!["U+FE0F".to_string()]);
+        assert!(names_of("❤\u{FE0F}\u{200D}🔥").is_empty());
+        assert!(names_of("👩🏽\u{200D}💻").is_empty());
+        assert!(names_of("1\u{FE0F}\u{20E3}").is_empty());
+        assert!(names_of("#\u{FE0F}\u{20E3}").is_empty());
+        assert!(names_of("*\u{FE0F}\u{20E3}").is_empty());
+        assert_eq!(names_of("1\u{FE0F}x"), vec!["U+FE0F".to_string()]);
+        assert_eq!(names_of("1\u{200D}2\u{20E3}"), vec!["U+200D".to_string()]);
     }
 
     #[test]

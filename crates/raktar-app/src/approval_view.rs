@@ -4,17 +4,27 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{Context, ScrollHandle};
+use gpui::{App, Context, ScrollHandle};
 use raktar_client::ApprovalDecision;
 
+use crate::app_lifecycle::start_approval_answer;
 use crate::approval_card::{
-    ApprovalAnswerPort, ApprovalAnswers, ApprovalPressOutcome, UnavailableAnswerPort,
+    ApprovalAnswerCall, ApprovalAnswerPort, ApprovalAnswers, ApprovalPressOutcome,
+    LOCAL_SESSION_CAN_OPERATE,
 };
+use crate::approval_card_view::ApprovalTextCache;
+use crate::approval_texts::APPROVAL_SHELL_UNAVAILABLE_REASON;
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::timeline_model::TimelineModel;
 use crate::timeline_view::TimelineView;
 
-type ApprovalScroll = Rc<RefCell<HashMap<String, ScrollHandle>>>;
+type ApprovalScroll = Rc<RefCell<HashMap<String, ItemScrollHandles>>>;
+
+#[derive(Default)]
+pub(crate) struct ItemScrollHandles {
+    pub detail: ScrollHandle,
+    pub reason: Option<ScrollHandle>,
+}
 
 #[derive(Clone)]
 pub(crate) struct ApprovalRenderContext {
@@ -22,11 +32,13 @@ pub(crate) struct ApprovalRenderContext {
     pub has_state_operate: bool,
     pub connection_ready: bool,
     pub scroll: ApprovalScroll,
+    pub texts: Rc<RefCell<ApprovalTextCache>>,
 }
 
 pub(crate) struct ApprovalViewState {
     scroll: ApprovalScroll,
-    port: Box<dyn ApprovalAnswerPort>,
+    texts: Rc<RefCell<ApprovalTextCache>>,
+    port: Option<Box<dyn ApprovalAnswerPort>>,
 }
 
 impl Default for ApprovalViewState {
@@ -39,33 +51,53 @@ impl ApprovalViewState {
     pub(crate) fn new() -> Self {
         Self {
             scroll: Rc::new(RefCell::new(HashMap::new())),
-            port: Box::new(UnavailableAnswerPort),
+            texts: Rc::new(RefCell::new(ApprovalTextCache::new())),
+            port: None,
         }
     }
 
     pub(crate) fn clear(&mut self) {
         self.scroll.borrow_mut().clear();
+        self.texts.borrow_mut().clear();
     }
 
     pub(crate) fn retain_ids(&mut self, keep: &HashSet<String>) {
         self.scroll.borrow_mut().retain(|id, _| keep.contains(id));
+        self.texts.borrow_mut().retain_ids(keep);
     }
 
     pub(crate) fn render_context(&self, model: &TimelineModel) -> ApprovalRenderContext {
         ApprovalRenderContext {
             answers: model.approval_answers().clone(),
-            has_state_operate: model.has_state_operate(),
+            has_state_operate: LOCAL_SESSION_CAN_OPERATE,
             connection_ready: model.connection_ready(),
             scroll: self.scroll.clone(),
+            texts: self.texts.clone(),
         }
     }
 
     pub(crate) fn set_port(&mut self, port: Box<dyn ApprovalAnswerPort>) {
-        self.port = port;
+        self.port = Some(port);
     }
 
-    pub(crate) fn port_mut(&mut self) -> &mut dyn ApprovalAnswerPort {
-        &mut *self.port
+    pub(crate) fn port_mut(&mut self) -> Option<&mut dyn ApprovalAnswerPort> {
+        self.port
+            .as_mut()
+            .map(|port| &mut **port as &mut dyn ApprovalAnswerPort)
+    }
+}
+
+struct ShellAnswerPort<'a> {
+    app: &'a App,
+}
+
+impl ApprovalAnswerPort for ShellAnswerPort<'_> {
+    fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String> {
+        if start_approval_answer(self.app, call.command_id, call.input) {
+            Ok(())
+        } else {
+            Err(APPROVAL_SHELL_UNAVAILABLE_REASON.to_string())
+        }
     }
 }
 
@@ -83,9 +115,15 @@ impl TimelineView {
     ) {
         let mut make_id =
             || new_command_id(random_id_source).map_err(|error| error.message().to_string());
-        let model = &mut self.model;
-        let port = self.approval.port_mut();
-        let outcome = model.press_approval(request_id, decision, click_count, &mut make_id, port);
+        let outcome = if let Some(port) = self.approval.port_mut() {
+            let model = &mut self.model;
+            model.press_approval(request_id, decision, click_count, &mut make_id, port)
+        } else {
+            let app: &App = cx;
+            let mut port = ShellAnswerPort { app };
+            self.model
+                .press_approval(request_id, decision, click_count, &mut make_id, &mut port)
+        };
         if !matches!(outcome, ApprovalPressOutcome::Ignored) {
             cx.notify();
         }
@@ -103,13 +141,9 @@ impl TimelineView {
     }
 
     pub fn set_approval_connection_ready(&mut self, ready: bool, cx: &mut Context<Self>) {
-        self.model.set_connection_ready(ready);
-        cx.notify();
-    }
-
-    pub fn set_state_operate(&mut self, value: bool, cx: &mut Context<Self>) {
-        self.model.set_state_operate(value);
-        cx.notify();
+        if self.model.set_connection_ready(ready) {
+            cx.notify();
+        }
     }
 
     pub fn approval_focus_handle(&self, key: &str) -> Option<gpui::FocusHandle> {

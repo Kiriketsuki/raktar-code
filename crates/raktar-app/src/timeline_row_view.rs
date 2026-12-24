@@ -5,9 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, div, px, rgb,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Font,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, TextRun, WeakEntity, Window, div, px, rgb,
 };
 
 use crate::approval_card_view::render_approval_row;
@@ -471,10 +471,28 @@ fn cached_text_height(
 }
 
 pub(crate) fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
+    let font = window.text_style().font();
+    measured_text_height_in_font(window, text, width, &font)
+}
+
+pub(crate) fn measured_text_height_in_font(
+    window: &Window,
+    text: &str,
+    width: f32,
+    font: &Font,
+) -> f32 {
     if text.is_empty() || width <= 0.0 {
         return 0.0;
     }
-    let runs = [window.text_style().to_run(text.len())];
+    let style = window.text_style();
+    let runs = [TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }];
     match window.text_system().shape_text(
         text.to_string().into(),
         px(TEXT_SIZE_BODY),

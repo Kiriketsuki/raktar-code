@@ -423,3 +423,99 @@ fn b27_card_above_reader_keeps_the_view_place(cx: &mut TestAppContext) {
     assert!((top_before.offset_in_item.as_f32() - top_after.offset_in_item.as_f32()).abs() < 0.1);
     assert!(!view.read_with(visual, |view, _| view.model.follow().is_following()));
 }
+
+#[gpui::test]
+fn b29_b31_a16_long_reason_gets_bounded_box_and_hint(cx: &mut TestAppContext) {
+    let (view, visual) = open_view(cx);
+    let _ = install_port(&view, visual);
+    let reason = long_command();
+    set_thread(
+        &view,
+        visual,
+        "t1",
+        command_card(1, "cargo test", Some(&reason)),
+    );
+    let bounds = visual
+        .debug_bounds("timeline-approval-reason-req-1")
+        .expect("reason box");
+    assert!(bounds.size.height.as_f32() <= 161.0);
+    assert!(
+        visual
+            .debug_bounds("timeline-approval-reason-hint-req-1")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("timeline-approval-approve-req-1")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn a6_a16_ended_row_keeps_bounded_text_box_and_hint(cx: &mut TestAppContext) {
+    let (view, visual) = open_view(cx);
+    let detail = long_command();
+    let ended = build_thread(
+        "t1",
+        1,
+        Vec::new(),
+        vec![approval_item(
+            "req-1",
+            "command",
+            &detail,
+            None,
+            false,
+            "cancelled",
+            1,
+        )],
+    );
+    set_thread(&view, visual, "t1", ended);
+    let bounds = visual
+        .debug_bounds("timeline-approval-done-text-req-1")
+        .expect("ended text box");
+    assert!(bounds.size.height.as_f32() <= 161.0);
+    assert!(
+        visual
+            .debug_bounds("timeline-approval-done-hint-req-1")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn b30_two_draws_of_one_card_parse_the_text_once(cx: &mut TestAppContext) {
+    let (view, visual) = open_view(cx);
+    let _ = install_port(&view, visual);
+    crate::approval_text::reset_parse_count();
+    set_thread(&view, visual, "t1", command_card(1, "cargo test", None));
+    draw(visual);
+    assert_eq!(crate::approval_text::parse_count(), 1);
+}
+
+#[gpui::test]
+fn a16_tab_focus_reaches_both_actions(cx: &mut TestAppContext) {
+    let (view, visual) = open_view(cx);
+    let _ = install_port(&view, visual);
+    set_thread(&view, visual, "t1", command_card(1, "cargo test", None));
+    let approve = view
+        .read_with(visual, |view, _| {
+            view.approval_focus_handle("approve:request:req-1")
+        })
+        .expect("approve focus");
+    let decline = view
+        .read_with(visual, |view, _| {
+            view.approval_focus_handle("decline:request:req-1")
+        })
+        .expect("decline focus");
+    let first = visual.update(|window, cx| {
+        window.focus_next(cx);
+        (approve.is_focused(window), decline.is_focused(window))
+    });
+    draw(visual);
+    let second = visual.update(|window, cx| {
+        window.focus_next(cx);
+        (approve.is_focused(window), decline.is_focused(window))
+    });
+    assert!(first.0 || first.1);
+    assert!(second.0 || second.1);
+    assert_ne!(first, second);
+}

@@ -376,6 +376,7 @@ impl MainWindow {
             }
             ShellEvent::Snapshot(snapshot) => {
                 self.state.apply_snapshot(snapshot);
+                self.sync_approval_connection(cx);
                 true
             }
             ShellEvent::Catalog(data) => {
@@ -399,6 +400,10 @@ impl MainWindow {
             ShellEvent::Error(error) => {
                 open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
                 false
+            }
+            ShellEvent::ApprovalAnswer { command_id, result } => {
+                self.apply_approval_answer(command_id, result, cx);
+                true
             }
         }
     }

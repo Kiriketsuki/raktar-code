@@ -1,6 +1,7 @@
 mod by_hand;
 mod child_proc;
 mod options;
+mod options_parse_values;
 mod permissions;
 mod plan_scripts;
 mod prompt_error;
@@ -350,31 +351,11 @@ fn dispatch_turn_script(
     match options.turn_script {
         TurnScript::Legacy => handle_legacy_prompt(responder, cx, options),
         TurnScript::Full => handle_full_prompt(responder, cx, options),
-        TurnScript::EndTurn => handle_simple_prompt(
-            responder,
-            cx,
-            &[message_chunk("Done.")],
-            StopReason::EndTurn,
-        ),
-        TurnScript::Reasoning => handle_simple_prompt(
-            responder,
-            cx,
-            &[
-                thought_chunk("Thinking "),
-                thought_chunk("through the turn."),
-                message_chunk("Done."),
-            ],
-            StopReason::EndTurn,
-        ),
+        TurnScript::EndTurn | TurnScript::ExitPermission => handle_end_turn(responder, cx),
+        TurnScript::Reasoning => handle_reasoning_prompt(responder, cx),
         TurnScript::Plan => handle_plan_prompt(responder, cx),
         TurnScript::ToolFailure => handle_tool_failure_prompt(responder, cx),
         TurnScript::ExitDuringTurn => handle_exit_prompt(responder, cx),
-        TurnScript::ExitPermission => handle_simple_prompt(
-            responder,
-            cx,
-            &[message_chunk("Done.")],
-            StopReason::EndTurn,
-        ),
         TurnScript::AnswerThenExit => handle_answer_then_exit(responder, cx, options),
         TurnScript::AskThenEnd => handle_ask_then_end(responder, cx, options),
         TurnScript::WaitCancel => handle_wait_cancel(responder, cx, options),
@@ -392,6 +373,27 @@ fn dispatch_turn_script(
         TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),
         TurnScript::PlanRemoved => plan_scripts::handle_plan_removed_prompt(responder, cx),
     }
+}
+
+fn handle_end_turn(responder: Responder<PromptResponse>, cx: ConnectionTo<Client>) -> Result<()> {
+    handle_simple_prompt(
+        responder,
+        cx,
+        &[message_chunk("Done.")],
+        StopReason::EndTurn,
+    )
+}
+
+fn handle_reasoning_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+) -> Result<()> {
+    let updates = [
+        thought_chunk("Thinking "),
+        thought_chunk("through the turn."),
+        message_chunk("Done."),
+    ];
+    handle_simple_prompt(responder, cx, &updates, StopReason::EndTurn)
 }
 
 fn next_prompt_count(options: &ScriptOptions) -> usize {

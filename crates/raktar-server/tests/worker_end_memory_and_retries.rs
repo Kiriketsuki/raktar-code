@@ -1,56 +1,40 @@
 mod common;
 mod provider_worker_support;
 mod turn_support;
+mod worker_end_retry_support;
 
-use std::fs;
-use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{TempHome, WAIT_TIMEOUT};
-use provider_worker_support::{
-    WorkerRig, agent_settings, args, fake_agent_path, fast_config, start_rig, stop_rig,
-};
+use common::WAIT_TIMEOUT;
+use provider_worker_support::{WorkerRig, fast_config, start_rig, stop_rig};
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_MESSAGE,
-    ATTEMPT_RECORD_KIND, ATTEMPT_STATUS_FAILED, DeliveryChoice, LOCAL_PROVIDER_ID,
-    MESSAGE_MAKER_AGENT, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED,
-    ProviderCheckResult, QueueKinds, QueuedAction, RUN_RECORD_KIND, RecordProviderCheck,
-    START_TURN_ACTION_KIND, THREAD_RECORD_KIND, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED,
-    ThreadRecord, WORK_STYLE_NORMAL, read_activity_item_record, read_attempt_record,
-    read_run_record, read_thread_record, thread_stream,
+    ATTEMPT_RECORD_KIND, ATTEMPT_STATUS_FAILED, DeliveryChoice, MESSAGE_MAKER_AGENT,
+    PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED, RUN_RECORD_KIND,
+    START_TURN_ACTION_KIND, STEER_ACTION_KIND, THREAD_CONVERSATION_EVENT,
+    THREAD_CONVERSATION_RECORD_KIND, THREAD_RECORD_KIND, THREAD_STATUS_COMPLETED,
+    THREAD_STATUS_FAILED, ThreadRecord, decode_start_turn_ids, read_activity_item_record,
+    read_attempt_record, read_run_record, read_thread_record, thread_stream,
 };
-use raktar_messages::{ActivityItemRecord, ApprovalDecision, AttemptRecord, RunRecord};
-use raktar_server::command_task::{
-    CommandOutcome, CommandSystem, CreateThreadInput, RunCommandOutcome, SettingsSaveOutcome,
-    ThreadCreateOutcome,
+use raktar_messages::{
+    ActivityItemRecord, ApprovalDecision, AttemptRecord, RunRecord, VALUE_VERSION, Value, read,
+    write,
 };
-use raktar_server::follow_up_task::{ActionExecutor, FollowUpConfig};
-use raktar_server::identity::load_or_create_environment_identity;
+use raktar_server::command_task::{CommandSystem, RunCommandOutcome};
 use raktar_server::provider_worker::{
-    ApprovalStatus, PROVIDER_INPUT_RETRY_BASE_DELAY, ProviderTurnStatus, ProviderWorkerConfig,
+    ApprovalStatus, PROVIDER_INPUT_RETRY_BASE_DELAY, ProviderTurnStatus,
 };
-use raktar_server::state_home;
 use raktar_server::thread_parts::ThreadProjection;
-use raktar_server::timestamp::SystemClock;
 use raktar_store::{
-    ActionRecord, ActionStatus, CommandStatus, CommitRequest, ReadModelChange, TargetKind,
+    ActionRecord, ActionStatus, CommandStatus, CommitRequest, ReadModelChange, ReadModelRow,
+    TargetKind,
 };
-use tokio::sync::Notify;
+use worker_end_retry_support::{
+    ACTIVITY_ITEM_COMMAND_NAME, GatedSystem, PROJECT_ID, SNAPSHOT_POLL_INTERVAL, THREAD_ID,
+    TURN_ENDED_COMMAND_NAME, TURN_SCRIPT_END_TURN, TURN_SCRIPT_FULL, action_by_kind,
+    save_script_agent_args, seed_system_thread, send_turn, wait_pending_request,
+};
 
-const PROJECT_ID: &str = "project-1";
-const THREAD_ID: &str = "thread-1";
-const WORKSPACE_FOLDER: &str = "workspace";
-const GATE_KIND: &str = "test.gate";
-const GATE_ACTION_ID: &str = "gate-action";
-const GATE_COMMAND_ID: &str = "cmd-gate";
-const GATE_CREATED_AT: i64 = 1_000;
-const GATE_BODY: &str = "rkm1 1 (\"body\":{})";
-const OWNER_PREFIX: &str = "worker-end-test";
-const TURN_SCRIPT_FULL: &str = "full";
-const TURN_SCRIPT_END_TURN: &str = "end-turn";
 const MANY_TURNS: usize = 12;
 const FINAL_TURN_NUMBER: usize = MANY_TURNS + 1;
 const STORE_FAULT_COUNT: usize = 2;
@@ -58,8 +42,6 @@ const MIN_STORE_RETRY_ATTEMPTS: i64 = 3;
 const EXPECTED_UNREADABLE_ATTEMPTS: i64 = 1;
 const NO_RETRY_SETTLE_DELAY: Duration = Duration::from_millis(200);
 const TURN_START_INPUTS_INVALID_TAG: &str = "turn-start-inputs-invalid";
-const ACTIVITY_ITEM_COMMAND_NAME: &str = "activity.item.changed";
-const TURN_ENDED_COMMAND_NAME: &str = "turn.ended";
 const MIN_INPUT_RETRY_MULTIPLIER: u32 = 2;
 const FIRST_MESSAGE_ID: &str = "message-1";
 const FIRST_SEND_COMMAND_ID: &str = "cmd-send-1";
@@ -68,198 +50,26 @@ const TEST_MUTATE_COMMAND_NAME: &str = "test.mutate_message";
 const CORRUPT_MESSAGE_TEXT: &str = "not valid message text";
 const MISSING_REASON_PART: &str = "user message";
 const CORRUPT_REASON_PART: &str = "decoded";
+const STEER_REASON_PART: &str = "do not match";
+const STEER_ACTION_ID: &str = "steer-corrupt-action";
+const STEER_COMMAND_ID: &str = "cmd-steer-corrupt";
+const STEER_CREATED_AT: i64 = 2_000;
+const INVALID_STEER_MODE: &str = "invalid-mode";
 const DONE_TEXT: &str = "Done.";
 const FIELD_MAKER: &str = "maker";
 const FIELD_TEXT: &str = "text";
 const FIELD_TAG: &str = "tag";
 const FIELD_MESSAGE: &str = "message";
 
-struct Gate {
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
-}
-
-impl Gate {
-    fn new() -> Self {
-        Self {
-            entered: Arc::new(Notify::new()),
-            release: Arc::new(Notify::new()),
-        }
-    }
-
-    fn release(&self) {
-        self.release.notify_one();
-    }
-}
-
-struct GateExecutor {
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
-}
-
-impl ActionExecutor for GateExecutor {
-    fn can_run(&self, kind: &str) -> bool {
-        kind == GATE_KIND
-    }
-
-    fn execute<'a>(
-        &'a self,
-        _action: &'a QueuedAction,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-        let entered = Arc::clone(&self.entered);
-        let release = Arc::clone(&self.release);
-        Box::pin(async move {
-            entered.notify_one();
-            release.notified().await;
-            Ok(())
-        })
-    }
-}
-
-struct GatedSystem {
-    home: TempHome,
-    system: CommandSystem,
-    workspace: PathBuf,
-    gate: Gate,
-}
-
-impl GatedSystem {
-    async fn start(name: &str) -> Self {
-        let home = TempHome::new(name);
-        let workspace = home.path.join(WORKSPACE_FOLDER);
-        fs::create_dir_all(&workspace).expect("create workspace");
-        let identity = load_or_create_environment_identity(&home.path).expect("identity");
-        let store =
-            raktar_store::Store::open(state_home::database_path(&home.path)).expect("store");
-        let gate = Gate::new();
-        let executor = Arc::new(GateExecutor {
-            entered: Arc::clone(&gate.entered),
-            release: Arc::clone(&gate.release),
-        });
-        let config = FollowUpConfig {
-            clock: Arc::new(SystemClock),
-            executor,
-            kinds: QueueKinds::default(),
-            owner_id: format!("{OWNER_PREFIX}-{name}"),
-        };
-        let system =
-            CommandSystem::start_with_follow_up(store, identity, config).expect("command system");
-        let gated = Self {
-            home,
-            system,
-            workspace,
-            gate,
-        };
-        gated.engage_gate().await;
-        gated
-    }
-
-    async fn engage_gate(&self) {
-        let action = ActionRecord {
-            action_id: GATE_ACTION_ID.to_string(),
-            command_id: GATE_COMMAND_ID.to_string(),
-            thread_id: THREAD_ID.to_string(),
-            kind: GATE_KIND.to_string(),
-            request_body: GATE_BODY.to_string(),
-            status: ActionStatus::Pending,
-            attempt_count: 0,
-            available_at: GATE_CREATED_AT,
-            owner: None,
-            created_at: GATE_CREATED_AT,
-            updated_at: GATE_CREATED_AT,
-            completed_at: None,
-            last_error: None,
-        };
-        tokio::time::timeout(
-            WAIT_TIMEOUT,
-            self.system
-                .handle()
-                .commit_test_action_batch(GATE_COMMAND_ID, THREAD_ID, vec![action]),
-        )
-        .await
-        .expect("gate commit timeout")
-        .expect("gate commit result");
-        tokio::time::timeout(WAIT_TIMEOUT, self.gate.entered.notified())
-            .await
-            .expect("gate enter timeout");
-    }
-
-    fn into_rig(mut self, config: ProviderWorkerConfig) -> (WorkerRig, Gate) {
-        let workers = self.system.start_provider_workers(config);
-        let rig = WorkerRig {
-            home: self.home,
-            system: self.system,
-            workers,
-            workspace: self.workspace,
-        };
-        (rig, self.gate)
-    }
+struct FailedStartSnapshot {
+    thread: ThreadRecord,
+    runs: Vec<RunRecord>,
+    attempts: Vec<AttemptRecord>,
+    items: Vec<ActivityItemRecord>,
 }
 
 async fn save_script_agent(system: &CommandSystem, script: &str) {
-    let settings = agent_settings(&fake_agent_path(), &args(&["--turn-script", script]));
-    let outcome = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        system
-            .handle()
-            .save_local_agent_settings("cmd-settings", settings),
-    )
-    .await
-    .expect("save settings timeout")
-    .expect("save settings result");
-    assert!(
-        matches!(outcome, SettingsSaveOutcome::Saved(_)),
-        "settings save must be accepted: {outcome:?}"
-    );
-}
-
-async fn seed_system_thread(system: &CommandSystem, workspace: &Path, permission_mode: &str) {
-    let handle = system.handle();
-    let check = RecordProviderCheck {
-        command_id: "cmd-provider".to_string(),
-        event_id: "evt-provider".to_string(),
-        stream: String::new(),
-        occurred_at: turn_support::FIXED_TIME.to_string(),
-        provider_id: LOCAL_PROVIDER_ID.to_string(),
-        checked_at: turn_support::FIXED_TIME.to_string(),
-        result: ProviderCheckResult::CheckSuccess {
-            agent_version: None,
-            models: None,
-        },
-    };
-    tokio::time::timeout(WAIT_TIMEOUT, handle.record_provider_check(check))
-        .await
-        .expect("provider check timeout")
-        .expect("provider check result");
-    let root = workspace.to_string_lossy().into_owned();
-    let project = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        handle.create_project("cmd-project", PROJECT_ID, "Project", &root, false),
-    )
-    .await
-    .expect("project create timeout")
-    .expect("project create result");
-    assert!(matches!(project.outcome, CommandOutcome::Accepted { .. }));
-    let thread = tokio::time::timeout(
-        WAIT_TIMEOUT,
-        handle.create_thread(CreateThreadInput {
-            command_id: "cmd-thread",
-            thread_id: Some(THREAD_ID),
-            project_id: PROJECT_ID,
-            title: "Thread",
-            provider: LOCAL_PROVIDER_ID,
-            model: turn_support::MODEL,
-            permission_mode,
-            work_style: WORK_STYLE_NORMAL,
-        }),
-    )
-    .await
-    .expect("thread create timeout")
-    .expect("thread create result");
-    assert!(matches!(
-        thread.outcome,
-        ThreadCreateOutcome::Accepted { .. }
-    ));
+    save_script_agent_args(system, &["--turn-script", script]).await;
 }
 
 async fn start_script_rig(name: &str, script: &str, permission_mode: &str) -> WorkerRig {
@@ -267,28 +77,6 @@ async fn start_script_rig(name: &str, script: &str, permission_mode: &str) -> Wo
     save_script_agent(&rig.system, script).await;
     turn_support::seed_ready_with_mode(&rig, PROJECT_ID, THREAD_ID, permission_mode).await;
     rig
-}
-
-async fn send_turn(rig: &WorkerRig, number: usize) -> String {
-    let command_id = format!("cmd-send-{number}");
-    let message_id = format!("message-{number}");
-    let text = format!("Prompt {number}");
-    turn_support::send_run_id(
-        &rig.system.handle(),
-        &command_id,
-        THREAD_ID,
-        &message_id,
-        &text,
-        DeliveryChoice::Automatic,
-    )
-    .await
-}
-
-async fn wait_pending_request(rig: &WorkerRig) -> String {
-    let projection =
-        turn_support::wait_projection(rig, THREAD_ID, |proj| proj.pending_requests.len() == 1)
-            .await;
-    projection.pending_requests[0].request_id.clone()
 }
 
 async fn approve_request(rig: &WorkerRig, command_id: &str, request_id: &str) {
@@ -308,13 +96,6 @@ async fn approve_request(rig: &WorkerRig, command_id: &str, request_id: &str) {
         matches!(reply.outcome, RunCommandOutcome::Accepted { .. }),
         "approval answer must be accepted: {reply:?}"
     );
-}
-
-fn start_turn_action(home: &TempHome) -> ActionRecord {
-    turn_support::stored_actions(home)
-        .into_iter()
-        .find(|action| action.kind == START_TURN_ACTION_KIND)
-        .expect("turn start action")
 }
 
 async fn mutate_message_row(system: &CommandSystem, change: ReadModelChange) {
@@ -338,13 +119,6 @@ async fn mutate_message_row(system: &CommandSystem, change: ReadModelChange) {
         .expect("mutate row result");
 }
 
-struct FailedStartSnapshot {
-    thread: ThreadRecord,
-    runs: Vec<RunRecord>,
-    attempts: Vec<AttemptRecord>,
-    items: Vec<ActivityItemRecord>,
-}
-
 async fn read_start_snapshot(rig: &WorkerRig) -> FailedStartSnapshot {
     let queries = [
         (RUN_RECORD_KIND, None),
@@ -363,33 +137,40 @@ async fn read_start_snapshot(rig: &WorkerRig) -> FailedStartSnapshot {
     .await
     .expect("snapshot timeout")
     .expect("snapshot result");
-    let thread_row = snapshot.row.expect("thread row");
-    let thread = read_thread_record(&thread_row.record_text).expect("thread record");
-    let mut runs = Vec::new();
-    let mut attempts = Vec::new();
-    let mut items = Vec::new();
+    let thread =
+        read_thread_record(&snapshot.row.expect("thread row").record_text).expect("thread record");
+    let (mut runs, mut attempts, mut items) = (Vec::new(), Vec::new(), Vec::new());
     for row in snapshot.parts {
-        match row.kind.as_str() {
-            RUN_RECORD_KIND => runs.push(read_run_record(&row.record_text).expect("run record")),
-            ATTEMPT_RECORD_KIND => {
-                attempts.push(read_attempt_record(&row.record_text).expect("attempt record"))
-            }
-            ACTIVITY_ITEM_RECORD_KIND => match read_activity_item_record(&row.record_text) {
-                Ok(item) => items.push(item),
-                Err(_) if row.key == FIRST_MESSAGE_ID => {}
-                Err(error) => panic!(
-                    "unexpected activity decode error for {}: {error:?}",
-                    row.key
-                ),
-            },
-            other => panic!("unexpected record kind {other}"),
-        }
+        push_snapshot_row(row, &mut runs, &mut attempts, &mut items);
     }
     FailedStartSnapshot {
         thread,
         runs,
         attempts,
         items,
+    }
+}
+
+fn push_snapshot_row(
+    row: ReadModelRow,
+    runs: &mut Vec<RunRecord>,
+    attempts: &mut Vec<AttemptRecord>,
+    items: &mut Vec<ActivityItemRecord>,
+) {
+    match row.kind.as_str() {
+        RUN_RECORD_KIND => runs.push(read_run_record(&row.record_text).expect("run record")),
+        ATTEMPT_RECORD_KIND => {
+            attempts.push(read_attempt_record(&row.record_text).expect("attempt record"))
+        }
+        ACTIVITY_ITEM_RECORD_KIND => match read_activity_item_record(&row.record_text) {
+            Ok(item) => items.push(item),
+            Err(_) if row.key == FIRST_MESSAGE_ID => {}
+            Err(error) => panic!(
+                "unexpected activity decode error for {}: {error:?}",
+                row.key
+            ),
+        },
+        other => panic!("unexpected record kind {other}"),
     }
 }
 
@@ -408,7 +189,7 @@ async fn wait_failed_start_snapshot(rig: &WorkerRig, run_id: &str) -> FailedStar
             tokio::time::Instant::now() < deadline,
             "timed out waiting for failed start snapshot"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(SNAPSHOT_POLL_INTERVAL).await;
     }
 }
 
@@ -476,19 +257,56 @@ async fn run_unreadable_start_case(name: &str, change: ReadModelChange, expected
     )
     .await;
     mutate_message_row(&gated.system, change).await;
-    // Start workers only after the row fault is committed so the gate releases straight into the real executor.
+    // Start workers after committing the row fault so the gate releases into the real executor.
     let (rig, gate) = gated.into_rig(fast_config());
     gate.release();
     let snapshot = wait_failed_start_snapshot(&rig, &run_id).await;
     assert_failed_start_snapshot(&snapshot, &run_id, expected_reason);
-    let action = start_turn_action(&rig.home);
-    assert_eq!(action.status, ActionStatus::Succeeded);
+    let action = turn_support::wait_action(&rig.home, |action| {
+        action.kind == START_TURN_ACTION_KIND && action.status == ActionStatus::Succeeded
+    })
+    .await;
     assert_eq!(action.attempt_count, EXPECTED_UNREADABLE_ATTEMPTS);
     tokio::time::sleep(NO_RETRY_SETTLE_DELAY).await;
-    let settled = start_turn_action(&rig.home);
+    let settled = action_by_kind(&rig.home, START_TURN_ACTION_KIND);
     assert_eq!(settled.status, ActionStatus::Succeeded);
     assert_eq!(settled.attempt_count, EXPECTED_UNREADABLE_ATTEMPTS);
     stop_rig(rig).await;
+}
+
+fn corrupt_steer_action(run_id: &str, attempt_id: &str) -> ActionRecord {
+    let body = Value::Record(vec![
+        ("thread_id".to_string(), Value::Text(THREAD_ID.to_string())),
+        ("run_id".to_string(), Value::Text(run_id.to_string())),
+        (
+            "attempt_id".to_string(),
+            Value::Text(attempt_id.to_string()),
+        ),
+        (
+            "user_message_id".to_string(),
+            Value::Text(FIRST_MESSAGE_ID.to_string()),
+        ),
+        (
+            "mode".to_string(),
+            Value::Text(INVALID_STEER_MODE.to_string()),
+        ),
+    ]);
+    let request_body = write(&body, VALUE_VERSION).expect("encode steer body");
+    ActionRecord {
+        action_id: STEER_ACTION_ID.to_string(),
+        command_id: STEER_COMMAND_ID.to_string(),
+        thread_id: THREAD_ID.to_string(),
+        kind: STEER_ACTION_KIND.to_string(),
+        request_body,
+        status: ActionStatus::Pending,
+        attempt_count: 0,
+        available_at: STEER_CREATED_AT,
+        owner: None,
+        created_at: STEER_CREATED_AT,
+        updated_at: STEER_CREATED_AT,
+        completed_at: None,
+        last_error: None,
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -563,6 +381,56 @@ async fn review_431_unreadable_start_action_fails_run_with_reason_without_retryi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_431_unreadable_steer_action_fails_run_with_reason_without_retrying() {
+    let gated = GatedSystem::start("worker-end-unreadable-steer").await;
+    seed_system_thread(
+        &gated.system,
+        &gated.workspace,
+        PERMISSION_MODE_UNRESTRICTED,
+    )
+    .await;
+    let run_id = turn_support::send_run_id(
+        &gated.system.handle(),
+        FIRST_SEND_COMMAND_ID,
+        THREAD_ID,
+        FIRST_MESSAGE_ID,
+        FIRST_PROMPT,
+        DeliveryChoice::Automatic,
+    )
+    .await;
+    let start_action = action_by_kind(&gated.home, START_TURN_ACTION_KIND);
+    let decoded = read(&start_action.request_body).expect("decode start action");
+    let ids = decode_start_turn_ids(&decoded.value).expect("start turn ids");
+    // Use an earlier created_at so the steer action runs before the queued start action.
+    let steer_action = corrupt_steer_action(&run_id, &ids.attempt_id);
+    tokio::time::timeout(
+        WAIT_TIMEOUT,
+        gated.system.handle().commit_test_action_batch(
+            STEER_COMMAND_ID,
+            THREAD_ID,
+            vec![steer_action],
+        ),
+    )
+    .await
+    .expect("steer commit timeout")
+    .expect("steer commit result");
+    let (rig, gate) = gated.into_rig(fast_config());
+    gate.release();
+    let snapshot = wait_failed_start_snapshot(&rig, &run_id).await;
+    assert_failed_start_snapshot(&snapshot, &run_id, STEER_REASON_PART);
+    let action = turn_support::wait_action(&rig.home, |action| {
+        action.kind == STEER_ACTION_KIND && action.status == ActionStatus::Succeeded
+    })
+    .await;
+    assert_eq!(action.attempt_count, EXPECTED_UNREADABLE_ATTEMPTS);
+    tokio::time::sleep(NO_RETRY_SETTLE_DELAY).await;
+    let settled = action_by_kind(&rig.home, STEER_ACTION_KIND);
+    assert_eq!(settled.status, ActionStatus::Succeeded);
+    assert_eq!(settled.attempt_count, EXPECTED_UNREADABLE_ATTEMPTS);
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn review_431_start_action_retries_only_on_store_error_and_completes() {
     let gated = GatedSystem::start("worker-end-start-retry").await;
     save_script_agent(&gated.system, TURN_SCRIPT_END_TURN).await;
@@ -595,8 +463,10 @@ async fn review_431_start_action_retries_only_on_store_error_and_completes() {
             .read_failure_count(ACTIVITY_ITEM_RECORD_KIND),
         STORE_FAULT_COUNT
     );
-    let action = start_turn_action(&rig.home);
-    assert_eq!(action.status, ActionStatus::Succeeded);
+    let action = turn_support::wait_action(&rig.home, |action| {
+        action.kind == START_TURN_ACTION_KIND && action.status == ActionStatus::Succeeded
+    })
+    .await;
     assert!(action.attempt_count >= MIN_STORE_RETRY_ATTEMPTS);
     stop_rig(rig).await;
 }
@@ -634,5 +504,32 @@ async fn review_431_provider_input_commit_failure_retries_with_delay_and_loses_n
         .expect("run record");
     assert_eq!(run.status, THREAD_STATUS_COMPLETED);
     assert!(has_assistant_done(&projection));
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_431_transient_conversation_opened_commit_fault_retries_and_completes() {
+    let rig = start_script_rig(
+        "worker-end-conversation-retry",
+        TURN_SCRIPT_END_TURN,
+        PERMISSION_MODE_UNRESTRICTED,
+    )
+    .await;
+    let store = rig.system.store_handle();
+    store.fail_next_commits_for_command(THREAD_CONVERSATION_EVENT, STORE_FAULT_COUNT);
+    let run_id = send_turn(&rig, 1).await;
+    turn_support::wait_run_status(&rig, THREAD_ID, &run_id, THREAD_STATUS_COMPLETED).await;
+    assert_eq!(
+        store.commit_failure_count(THREAD_CONVERSATION_EVENT),
+        STORE_FAULT_COUNT
+    );
+    let conversation = tokio::time::timeout(
+        WAIT_TIMEOUT,
+        store.read_model_row(THREAD_CONVERSATION_RECORD_KIND, THREAD_ID),
+    )
+    .await
+    .expect("read conversation timeout")
+    .expect("read conversation result");
+    assert!(conversation.is_some());
     stop_rig(rig).await;
 }

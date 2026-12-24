@@ -36,20 +36,35 @@ const MSG_UNKNOWN_STOP: &str = "The agent stopped with an unknown reason.";
 impl AcpConnection {
     /// Start one turn with a prompt and preflight model and mode setup.
     pub async fn start_turn(&mut self, request: TurnRequest) -> Result<(), AcpError> {
+        self.prepare_turn_setup(&request).await?;
+        self.send_prepared_prompt(request.message)
+    }
+
+    /// Run preflight model and mode setup calls before opening a turn.
+    pub async fn prepare_turn_setup(&mut self, request: &TurnRequest) -> Result<(), AcpError> {
         if self.turn.is_some() {
             return Err(AcpError::TurnAlreadyActive);
         }
         let session_id = self.session_id.clone().ok_or(AcpError::NotInitialized)?;
         let setup = self.shared.setup();
         let copilot_cli = is_copilot_cli(self.options.agent_program.as_deref());
-        let plan = plan_turn_setup(&setup, &request, &self.turn_setup, copilot_cli)?;
+        let plan = plan_turn_setup(&setup, request, &self.turn_setup, copilot_cli)?;
         self.apply_turn_setup(&session_id, &setup, &plan).await?;
         self.turn_setup = plan.next_state;
+        Ok(())
+    }
+
+    /// Send the prompt for a turn after preflight setup succeeds.
+    pub fn send_prepared_prompt(&mut self, message: String) -> Result<(), AcpError> {
+        if self.turn.is_some() {
+            return Err(AcpError::TurnAlreadyActive);
+        }
+        let session_id = self.session_id.clone().ok_or(AcpError::NotInitialized)?;
         let (tx, rx) = mpsc::unbounded();
         self.shared.start_turn(tx.clone())?;
         let prompt = PromptRequest::new(
             session_id,
-            vec![ContentBlock::Text(TextContent::new(request.message))],
+            vec![ContentBlock::Text(TextContent::new(message))],
         );
         let sent = self.cx.send_request(prompt);
         let fail_state = self.shared.clone();

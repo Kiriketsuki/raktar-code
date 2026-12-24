@@ -31,13 +31,13 @@ use self::settings::load_provider;
 use self::system::{SHUTDOWN_WAIT, settings_close_wait};
 use worker::{
     CloseReason, MSG_SETTINGS_CHANGED, ProviderMemory, SharedState, TAG_SETTINGS_CHANGED,
-    WorkerCommand, WorkerInit, WorkerStartReply, run_worker,
+    WorkerCommand, WorkerInit, WorkerStartReply, spawn_worker,
 };
 
 pub use config::{
-    CONNECTION_CLOSE_TIMEOUT, EMERGENCY_STOP_WAIT, EXECUTABLE_RESOLVE_TIMEOUT,
-    ORDERLY_CLOSE_TIMEOUT, PROMPT_ERROR_CODE_MAX_CHARS, PROMPT_ERROR_EMPTY_MESSAGE,
-    PROMPT_ERROR_MESSAGE_MAX_CHARS, PROVIDER_INPUT_RETRY_BASE_DELAY,
+    CONNECTION_CLOSE_TIMEOUT, CONVERSATION_RECORD_MAX_ATTEMPTS, EMERGENCY_STOP_WAIT,
+    EXECUTABLE_RESOLVE_TIMEOUT, ORDERLY_CLOSE_TIMEOUT, PROMPT_ERROR_CODE_MAX_CHARS,
+    PROMPT_ERROR_EMPTY_MESSAGE, PROMPT_ERROR_MESSAGE_MAX_CHARS, PROVIDER_INPUT_RETRY_BASE_DELAY,
     PROVIDER_INPUT_RETRY_MAX_DELAY, ProviderWorkerConfig, SECRET_MARK, STARTUP_CALL_TIMEOUT,
     STOP_CONFIRMATION_TIMEOUT, STOP_GRACE_MS, UNREADABLE_URL_MARK,
 };
@@ -221,19 +221,18 @@ impl ProviderWorkerHandle {
             &request.configured_provider,
             stored_native,
         );
-        let native_conversation_id = conversation.native_conversation_id.clone();
         let worker_id = uuid::Uuid::new_v4().to_string();
-        let Some(worker_link) = lock_links(&self.links) else {
-            return Err(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
-        };
+        let worker_link =
+            lock_links(&self.links).ok_or_else(|| failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED))?;
         let (commands, inbox) = mpsc::channel(WORKER_COMMAND_CAPACITY);
+        let (close_signal_tx, close_signal_rx) = watch::channel(false);
         let alive = Arc::new(AtomicBool::new(true));
         spawn_worker(
             WorkerInit {
                 worker_id: worker_id.clone(),
                 conversation_id: conversation.id,
                 thread_id: request.thread_id.clone(),
-                native_conversation_id,
+                native_conversation_id: conversation.native_conversation_id,
                 folder: request.folder.clone(),
                 provider,
                 config: self.config.clone(),
@@ -241,6 +240,7 @@ impl ProviderWorkerHandle {
                 state: Arc::clone(&self.state),
                 events: self.events.clone(),
                 commands: self.commands.clone(),
+                close_signal: close_signal_rx,
             },
             inbox,
             Arc::clone(&alive),
@@ -251,6 +251,7 @@ impl ProviderWorkerHandle {
             request.configured_provider.clone(),
             alive,
             commands.clone(),
+            close_signal_tx,
         );
         Ok(commands)
     }
@@ -496,6 +497,9 @@ impl ProviderWorkerHandle {
             slots
         };
         let mut receivers = Vec::with_capacity(slots.len());
+        for slot in &slots {
+            slot.close_signal.send_replace(true);
+        }
         for slot in slots {
             let (reply, reply_rx) = oneshot::channel();
             if slot
@@ -562,13 +566,6 @@ impl ProviderWorkerHandle {
             },
         }
     }
-}
-
-fn spawn_worker(init: WorkerInit, inbox: mpsc::Receiver<WorkerCommand>, alive: Arc<AtomicBool>) {
-    tokio::spawn(async move {
-        let _record = run_worker(init, inbox).await;
-        alive.store(false, Ordering::SeqCst);
-    });
 }
 
 fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, ProviderMemory> {

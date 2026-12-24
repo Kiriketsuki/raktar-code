@@ -5,11 +5,13 @@ use super::DriverStartOutcome;
 use super::state::failure;
 
 const MAX_NEW_WORKER_START_TRIES: usize = 5;
+const LIVE_WORKER_START_TRIES: usize = 1;
 const TAG_MODEL_NOT_ADVERTISED: &str = "model-not-advertised";
+const TAG_STARTUP_TIMEOUT: &str = "startup-timeout";
 
-pub(super) fn max_start_tries(worker_opened: bool) -> usize {
-    if worker_opened {
-        1
+pub(super) fn max_start_tries(has_live_worker: bool) -> usize {
+    if has_live_worker {
+        LIVE_WORKER_START_TRIES
     } else {
         MAX_NEW_WORKER_START_TRIES
     }
@@ -49,7 +51,7 @@ pub(super) fn acp_failure(error: &AcpError) -> FailureItem {
         AcpError::InitializeTimeout
         | AcpError::SessionNewTimeout
         | AcpError::SessionLoadTimeout
-        | AcpError::SessionResumeTimeout => "startup-timeout",
+        | AcpError::SessionResumeTimeout => TAG_STARTUP_TIMEOUT,
         AcpError::ModelNotAdvertised { .. } | AcpError::ModelRefused { .. } => {
             TAG_MODEL_NOT_ADVERTISED
         }

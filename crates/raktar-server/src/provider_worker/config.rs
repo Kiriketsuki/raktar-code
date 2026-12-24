@@ -30,7 +30,9 @@ pub const UNREADABLE_URL_MARK: &str = "[unreadable-url]";
 /// Base delay before retrying a provider input whose commit failed.
 pub const PROVIDER_INPUT_RETRY_BASE_DELAY: Duration = Duration::from_millis(50);
 /// Maximum delay between retries of a provider input whose commit failed.
-pub const PROVIDER_INPUT_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
+pub const PROVIDER_INPUT_RETRY_MAX_DELAY: Duration = Duration::from_millis(250);
+/// Maximum attempts to save a newly opened conversation record.
+pub const CONVERSATION_RECORD_MAX_ATTEMPTS: usize = 5;
 
 #[derive(Clone)]
 pub struct ProviderWorkerConfig {

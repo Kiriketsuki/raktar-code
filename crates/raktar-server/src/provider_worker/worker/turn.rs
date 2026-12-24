@@ -180,6 +180,7 @@ impl WorkerActor {
         reply: oneshot::Sender<()>,
         reason: CloseReason,
     ) -> TurnExit {
+        self.closing = true;
         let had_pending = !self.pending.is_empty();
         let (changes, cancel_error) = runtime
             .connection
@@ -458,6 +459,29 @@ impl WorkerActor {
     ) {
         self.flush_held_text(turn, provider_activity_status(status))
             .await;
+        self.publish_completed_turn_state(turn, status, keep_worker);
+        self.send_provider_input(ProviderInput::TurnEnded {
+            thread_id: turn.request.thread_id.clone(),
+            run_id: turn.request.run_id.clone(),
+            attempt_id: turn.request.attempt_id.clone(),
+            status,
+        })
+        .await;
+        self.publish(ProviderEvent::TurnEnded {
+            thread_id: self.thread_id.clone(),
+            conversation_id: self.conversation_id.clone(),
+            turn_id: turn.turn_id.clone(),
+            status,
+            error,
+        });
+    }
+
+    fn publish_completed_turn_state(
+        &mut self,
+        turn: &TurnContext,
+        status: ProviderTurnStatus,
+        keep_worker: bool,
+    ) {
         let completed_at = timestamp(&self.config);
         let record = TurnRecord {
             id: turn.turn_id.clone(),
@@ -484,20 +508,6 @@ impl WorkerActor {
         }
         self.active_turn = None;
         self.streaming_text = StreamingText::default();
-        self.send_provider_input(ProviderInput::TurnEnded {
-            thread_id: turn.request.thread_id.clone(),
-            run_id: turn.request.run_id.clone(),
-            attempt_id: turn.request.attempt_id.clone(),
-            status,
-        })
-        .await;
-        self.publish(ProviderEvent::TurnEnded {
-            thread_id: self.thread_id.clone(),
-            conversation_id: self.conversation_id.clone(),
-            turn_id: turn.turn_id.clone(),
-            status,
-            error,
-        });
     }
 }
 

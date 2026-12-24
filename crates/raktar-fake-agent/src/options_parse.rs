@@ -1,10 +1,11 @@
-use std::time::Duration;
+use super::{ScriptOptions, TurnScript};
+use crate::options_parse_values::{
+    BY_HAND_FLAG_PREFIX, EXIT_ON_PROMPT_FLAG, MODELS_FLAG, MODES_FLAG, SLOW_HANDSHAKE_FLAG,
+    parse_by_hand_arg, parse_count_arg, parse_env_pair, parse_i32_arg, parse_locations,
+    parse_millis_arg, parse_millis_for_flag, parse_models_arg, parse_models_arg_into,
+    parse_modes_arg, parse_permission_options, parse_prompt_count, parse_text_arg, parse_tool_kind,
+};
 
-use agent_client_protocol::v1::schema::{PermissionOptionKind, ToolKind};
-
-use super::{ModelEntry, ScriptOptions, TurnScript};
-
-const MODELS_FLAG: &str = "--models";
 const UPDATE_MODELS_FLAG: &str = "--update-models";
 const MODEL_UPDATE_DELAY_FLAG: &str = "--model-update-delay-ms";
 const UPDATE_SESSION_ID_FLAG: &str = "--update-session-id";
@@ -13,7 +14,6 @@ const LOAD_SESSION_FLAG: &str = "--load-session";
 const DELETE_SESSION_FLAG: &str = "--delete-session";
 const DELETE_MARKER_FLAG: &str = "--delete-marker";
 const DELETE_DELAY_FLAG: &str = "--delete-delay-ms";
-const SLOW_HANDSHAKE_FLAG: &str = "--slow-handshake-ms";
 const HANDSHAKE_WAIT_FOR_FLAG: &str = "--handshake-wait-for";
 const REQUIRE_SIGN_IN_FLAG: &str = "--require-sign-in";
 const EXIT_ON_SIGN_IN_FLAG: &str = "--exit-on-sign-in";
@@ -52,7 +52,6 @@ const TOOL_CALL_TITLE_FLAG: &str = "--tool-call-title";
 const TOOL_CALL_LOCATIONS_FLAG: &str = "--tool-call-locations";
 const EARLIER_UNKNOWN_CONTENT_FLAG: &str = "--earlier-unknown-content";
 const REQUIRE_ENV_FLAG: &str = "--require-env";
-const EXIT_ON_PROMPT_FLAG: &str = "--exit-on-prompt";
 const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
 const PROMPT_WAIT_FOR_FLAG: &str = "--prompt-wait-for";
 const PROMPT_COUNTER_FLAG: &str = "--prompt-counter";
@@ -65,7 +64,6 @@ const EXIT_ON_SET_CONFIG_FLAG: &str = "--exit-on-set-config";
 const EXIT_ON_SET_CONFIG_RUNS_FLAG: &str = "--exit-on-set-config-runs";
 const SET_CONFIG_ARRIVED_FLAG: &str = "--set-config-arrived";
 const SET_CONFIG_WAIT_FOR_FLAG: &str = "--set-config-wait-for";
-const MODES_FLAG: &str = "--modes";
 const FAIL_SET_MODE_FLAG: &str = "--fail-set-mode";
 const FAIL_SET_MODE_ON_FLAG: &str = "--fail-set-mode-on";
 const FAIL_SET_MODE_RUNS_FLAG: &str = "--fail-set-mode-runs";
@@ -87,7 +85,6 @@ const STREAM_PARTS_FLAG: &str = "--stream-parts";
 const STREAM_PART_BYTES_FLAG: &str = "--stream-part-bytes";
 const STREAM_FIRST_BLOCK_FLAG: &str = "--stream-first-block";
 const PERMISSION_OUTCOME_FILE_FLAG: &str = "--permission-outcome-file";
-const BY_HAND_FLAG_PREFIX: &str = "--by-hand=";
 const BY_HAND_GROWTH_FLAG: &str = "--by-hand-growth-ms";
 
 pub(super) fn apply_arg(
@@ -463,163 +460,4 @@ fn apply_misc_flag(
         _ => return Ok(false),
     }
     Ok(true)
-}
-
-fn parse_tool_kind(value: &str) -> Result<ToolKind, String> {
-    match value {
-        "read" => Ok(ToolKind::Read),
-        "edit" => Ok(ToolKind::Edit),
-        "delete" => Ok(ToolKind::Delete),
-        "move" => Ok(ToolKind::Move),
-        "search" => Ok(ToolKind::Search),
-        "execute" => Ok(ToolKind::Execute),
-        "think" => Ok(ToolKind::Think),
-        "switch-mode" => Ok(ToolKind::SwitchMode),
-        "fetch" => Ok(ToolKind::Fetch),
-        "other" => Ok(ToolKind::Other),
-        other => Err(format!("unknown tool kind: {other}")),
-    }
-}
-
-fn parse_permission_options(value: &str) -> Result<Vec<PermissionOptionKind>, String> {
-    if value == "none" {
-        return Ok(Vec::new());
-    }
-    let mut kinds = Vec::new();
-    for item in value.split(',') {
-        let kind = match item {
-            "allow-once" => PermissionOptionKind::AllowOnce,
-            "allow-always" => PermissionOptionKind::AllowAlways,
-            "reject-once" => PermissionOptionKind::RejectOnce,
-            "reject-always" => PermissionOptionKind::RejectAlways,
-            other => return Err(format!("unknown permission option: {other}")),
-        };
-        kinds.push(kind);
-    }
-    Ok(kinds)
-}
-
-fn parse_locations(value: &str) -> Vec<String> {
-    value
-        .split('|')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-fn parse_env_pair(value: &str) -> Result<(String, String), String> {
-    let Some((name, expected)) = value.split_once('=') else {
-        return Err(format!("invalid environment check: {value}"));
-    };
-    if name.is_empty() {
-        return Err(format!("invalid environment check: {value}"));
-    }
-    Ok((name.to_owned(), expected.to_owned()))
-}
-
-fn parse_models_arg(options: &mut ScriptOptions, value: Option<String>) -> Result<(), String> {
-    parse_models_arg_into(&mut options.models, value)
-}
-
-fn parse_models_arg_into(
-    target: &mut Vec<ModelEntry>,
-    value: Option<String>,
-) -> Result<(), String> {
-    let value = value.ok_or_else(|| format!("missing value for {MODELS_FLAG}"))?;
-    for item in value.split(',') {
-        let Some((id, name)) = item.split_once('=') else {
-            return Err(format!("invalid model entry: {item}"));
-        };
-        if id.is_empty() || name.is_empty() {
-            return Err(format!("invalid model entry: {item}"));
-        }
-        target.push(ModelEntry {
-            id: id.to_owned(),
-            name: name.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-fn parse_prompt_count(value: Option<String>) -> Result<usize, String> {
-    let value = parse_text_arg(EXIT_ON_PROMPT_FLAG, value)?;
-    let count = value
-        .parse::<usize>()
-        .map_err(|_| format!("invalid prompt count: {value}"))?;
-    if count == 0 {
-        return Err("prompt count must be positive".to_string());
-    }
-    Ok(count)
-}
-
-fn parse_millis_arg(value: Option<String>) -> Result<Duration, String> {
-    let value = value.ok_or_else(|| format!("missing value for {SLOW_HANDSHAKE_FLAG}"))?;
-    let millis = value
-        .parse::<u64>()
-        .map_err(|_| format!("invalid millisecond value: {value}"))?;
-    Ok(Duration::from_millis(millis))
-}
-
-fn parse_i32_arg(flag: &str, value: Option<String>) -> Result<i32, String> {
-    let value = parse_text_arg(flag, value)?;
-    value
-        .parse::<i32>()
-        .map_err(|_| format!("invalid integer value: {value}"))
-}
-
-fn parse_count_arg(flag: &str, value: Option<String>) -> Result<usize, String> {
-    let value = value.ok_or_else(|| format!("missing value for {flag}"))?;
-    value
-        .parse::<usize>()
-        .map_err(|_| format!("invalid count value: {value}"))
-}
-
-fn parse_text_arg(flag: &str, value: Option<String>) -> Result<String, String> {
-    let Some(value) = value else {
-        return Err(format!("missing value for {flag}"));
-    };
-    if value.is_empty() {
-        return Err(format!("empty value for {flag}"));
-    }
-    Ok(value)
-}
-
-fn parse_by_hand_arg(arg: &str) -> Result<String, String> {
-    let Some(folder) = arg.strip_prefix(BY_HAND_FLAG_PREFIX) else {
-        return Err(format!("unknown argument: {arg}"));
-    };
-    if folder.trim().is_empty() {
-        return Err(format!("empty value for {BY_HAND_FLAG_PREFIX}"));
-    }
-    Ok(folder.to_owned())
-}
-
-fn parse_millis_for_flag(flag: &str, value: Option<String>) -> Result<Duration, String> {
-    let value = parse_text_arg(flag, value)?;
-    let millis = value
-        .parse::<u64>()
-        .map_err(|_| format!("invalid millisecond value: {value}"))?;
-    Ok(Duration::from_millis(millis))
-}
-
-fn parse_modes_arg(value: Option<String>) -> Result<(String, Vec<(String, String)>), String> {
-    let value = parse_text_arg(MODES_FLAG, value)?;
-    let Some((current, list)) = value.split_once(':') else {
-        return Err(format!("invalid modes value: {value}"));
-    };
-    if current.is_empty() || list.is_empty() {
-        return Err(format!("invalid modes value: {value}"));
-    }
-    let mut entries = Vec::new();
-    for item in list.split(',') {
-        let Some((id, name)) = item.split_once('=') else {
-            return Err(format!("invalid mode entry: {item}"));
-        };
-        if id.is_empty() || name.is_empty() {
-            return Err(format!("invalid mode entry: {item}"));
-        }
-        entries.push((id.to_owned(), name.to_owned()));
-    }
-    Ok((current.to_owned(), entries))
 }

@@ -100,9 +100,7 @@ impl AcpError {
                 "agent answered initialize in the protocol version 2 form".to_owned()
             }
             Self::ModelNotAdvertised { model } | Self::ModelRefused { model } => {
-                format!(
-                    "The agent does not offer model {model}. Choose another model. Start a new thread with another model, or use an agent that offers this model."
-                )
+                format!("The agent does not offer model {model}. Choose another model.")
             }
             Self::TurnAlreadyActive => "a turn is already active".to_owned(),
             Self::NoActiveTurn => "no turn is active".to_owned(),

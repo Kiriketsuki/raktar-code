@@ -7,66 +7,9 @@ use std::path::{Path, PathBuf};
 use provider_worker_support::*;
 use raktar_core::{RequestKind, ToolKind};
 use raktar_messages::{
-    ApprovalDecision, FailureItem, PermissionMode, RequestAnswer, RequestAnswerReply, WorkStyle,
+    ApprovalDecision, PermissionMode, RequestAnswer, RequestAnswerReply, WorkStyle,
 };
-use raktar_server::provider_worker::{ProviderActivityItem, ProviderEvent, ProviderTurnStatus};
-use tokio::sync::broadcast::{self, error::RecvError};
-
-struct TurnEndResult {
-    status: ProviderTurnStatus,
-    error: Option<FailureItem>,
-    items: Vec<ProviderActivityItem>,
-    resolved: bool,
-}
-
-async fn wait_turn_end_and_approval(
-    events: &mut broadcast::Receiver<ProviderEvent>,
-    turn_id: &str,
-    expected_request: Option<&str>,
-) -> TurnEndResult {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    let mut items = Vec::new();
-    let mut resolved = false;
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        assert!(!remaining.is_zero(), "timed out waiting for turn end");
-        let event = match tokio::time::timeout(remaining, events.recv()).await {
-            Ok(Ok(event)) => event,
-            Ok(Err(RecvError::Lagged(_))) => continue,
-            Ok(Err(RecvError::Closed)) => panic!("provider event channel closed"),
-            Err(_) => panic!("timed out waiting for turn end"),
-        };
-        match event {
-            ProviderEvent::Activity {
-                turn_id: id, item, ..
-            } if id == turn_id => items.push(item),
-            ProviderEvent::ApprovalRequested(record)
-                if expected_request.is_none() && record.turn_id == turn_id =>
-            {
-                panic!("unexpected approval request for turn {turn_id}")
-            }
-            ProviderEvent::ApprovalResolved { request_id }
-                if expected_request == Some(request_id.as_str()) =>
-            {
-                resolved = true
-            }
-            ProviderEvent::TurnEnded {
-                turn_id: id,
-                status,
-                error,
-                ..
-            } if id == turn_id => {
-                return TurnEndResult {
-                    status,
-                    error,
-                    items,
-                    resolved,
-                };
-            }
-            _ => {}
-        }
-    }
-}
+use raktar_server::provider_worker::{ProviderEvent, ProviderTurnStatus};
 
 struct ApprovalCase {
     args: Vec<String>,
@@ -138,6 +81,40 @@ async fn answer_card(
     record.request_id
 }
 
+fn assert_case_result(
+    rig: &WorkerRig,
+    index: usize,
+    case: &ApprovalCase,
+    outcome: &TurnEndResult,
+    approvals_before: usize,
+) {
+    assert_eq!(
+        outcome.status,
+        ProviderTurnStatus::Completed,
+        "case {index}"
+    );
+    assert!(outcome.error.is_none(), "case {index}");
+    assert!(
+        has_text(&outcome.items, case.expected),
+        "case {index} expected {:?}",
+        case.expected
+    );
+    let snapshot = rig.workers.snapshot();
+    if case.expect_pending {
+        assert!(
+            outcome.resolved,
+            "case {index} expected approval resolved event"
+        );
+        assert!(snapshot.approvals.is_empty(), "case {index}");
+    } else {
+        assert_eq!(
+            snapshot.approvals.len(),
+            approvals_before,
+            "case {index} must create no approval request"
+        );
+    }
+}
+
 async fn run_case(rig: &WorkerRig, index: usize, case: ApprovalCase) {
     let binary = fake_agent_path();
     let full_args = case_args(&case);
@@ -162,31 +139,7 @@ async fn run_case(rig: &WorkerRig, index: usize, case: ApprovalCase) {
         None
     };
     let outcome = wait_turn_end_and_approval(&mut events, &turn_id, pending_id.as_deref()).await;
-    assert_eq!(
-        outcome.status,
-        ProviderTurnStatus::Completed,
-        "case {index}"
-    );
-    assert!(outcome.error.is_none(), "case {index}");
-    assert!(
-        has_text(&outcome.items, case.expected),
-        "case {index} expected {:?}",
-        case.expected
-    );
-    let snapshot = rig.workers.snapshot();
-    if pending_id.is_some() {
-        assert!(
-            outcome.resolved,
-            "case {index} expected approval resolved event"
-        );
-        assert!(snapshot.approvals.is_empty(), "case {index}");
-    } else {
-        assert_eq!(
-            snapshot.approvals.len(),
-            approvals_before,
-            "case {index} must create no approval request"
-        );
-    }
+    assert_case_result(rig, index, &case, &outcome, approvals_before);
 }
 
 fn accept_case(locations: Vec<String>, tool_kind: ToolKind, expect_pending: bool) -> ApprovalCase {

@@ -24,9 +24,7 @@ const AGENT_VERSION: &str = "1.0.0";
 const MODEL_ALPHA: &str = "model-a";
 const MODEL_BETA: &str = "model-b";
 const MODEL_OTHER: &str = "model-other";
-const MSG_ANOTHER_MODEL: &str = "another model";
-const MSG_NEW_THREAD: &str = "new thread";
-const MSG_AGENT_OFFERS: &str = "agent that offers";
+const MSG_CHOOSE_ANOTHER: &str = "Choose another model.";
 const TAG_MODEL_NOT_ADVERTISED: &str = "model-not-advertised";
 
 fn normal(model: &str) -> TurnRequest {
@@ -253,19 +251,13 @@ async fn run_refuse_model_peer(mut peer: PipeEnd, prompt_sent: Arc<AtomicBool>) 
 fn assert_e20_message(error: &AcpError, model: &str) {
     assert_eq!(error.tag(), TAG_MODEL_NOT_ADVERTISED);
     let message = error.message();
+    let expected = format!("The agent does not offer model {model}. Choose another model.");
     assert!(message.contains(model), "missing model in: {message}");
     assert!(
-        message.contains(MSG_ANOTHER_MODEL),
-        "missing another model in: {message}"
+        message.contains(MSG_CHOOSE_ANOTHER),
+        "missing guidance in: {message}"
     );
-    assert!(
-        message.contains(MSG_NEW_THREAD),
-        "missing new thread in: {message}"
-    );
-    assert!(
-        message.contains(MSG_AGENT_OFFERS),
-        "missing agent offer guidance in: {message}"
-    );
+    assert_eq!(message, expected);
 }
 
 #[test]
@@ -401,7 +393,7 @@ fn b25_a84_removed_itemized_plan_keeps_steps_and_supersedes() {
 
 #[test]
 // Spec 05 E20.
-fn e20_unlisted_model_message_names_both_ways_to_continue() {
+fn e20_unlisted_model_returns_choose_another_model_message() {
     let script = ScriptOptions {
         config_options: flat_model_options(MODEL_ALPHA, &[(MODEL_ALPHA, "Alpha")]),
         ..ScriptOptions::default()

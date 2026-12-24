@@ -12,6 +12,7 @@ use super::{
 
 impl WorkerActor {
     pub(super) async fn close_worker(&mut self, reason: CloseReason) {
+        self.closing = true;
         let had_pending = !self.pending.is_empty();
         self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
             .await;

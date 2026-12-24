@@ -230,7 +230,6 @@ fn composer_field_key(visual: &mut VisualTestContext, window: AnyWindowHandle, t
                         composer.read_with(cx, |composer, _| composer.field().clone())
                     })
                 })
-                .and_then(|field| field)
                 .expect("composer field");
             field.update_in(cx, |field, window, cx| {
                 field.replace_and_mark_text_in_range(None, text, None, window, cx);

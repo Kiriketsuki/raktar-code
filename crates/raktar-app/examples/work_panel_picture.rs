@@ -20,6 +20,10 @@ const OVERLAY_WIDTH: i32 = 950;
 const WINDOW_HEIGHT: i32 = 850;
 const WINDOW_X: i32 = 60;
 const WINDOW_Y: i32 = 40;
+const EIGHT_WINDOW_WIDTH: i32 = 960;
+const EIGHT_WINDOW_HEIGHT: i32 = 700;
+const EIGHT_WINDOW_X: i32 = 30;
+const EIGHT_WINDOW_Y: i32 = 20;
 const SAMPLE_SOURCE: &str = "//! Sample preview.\n\nfn main() {\n    let value = 1;\n    let total = add(value, 2);\n    println!(\"{total}\");\n}\n\nfn add(left: i32, right: i32) -> i32 {\n    let sum = left + right;\n    sum\n}\n";
 const SAMPLE_README: &str = "# Raktar Code\n\nA small sample file for the preview picture.\n";
 
@@ -126,14 +130,29 @@ fn start_picture(cx: &mut App, options: Options) {
     let preferences = DevicePreferences::default().with_appearance_mode(options.palette);
     cx.set_global(preferences);
     apply_theme(cx, &preferences);
+    let (x, y, width, height) = if options.eight {
+        (
+            EIGHT_WINDOW_X,
+            EIGHT_WINDOW_Y,
+            EIGHT_WINDOW_WIDTH,
+            EIGHT_WINDOW_HEIGHT,
+        )
+    } else {
+        (
+            WINDOW_X,
+            WINDOW_Y,
+            match options.mode {
+                PanelMode::Docked => DOCKED_WIDTH,
+                PanelMode::Overlay => OVERLAY_WIDTH,
+            },
+            WINDOW_HEIGHT,
+        )
+    };
     let placement = Placement {
-        x: WINDOW_X,
-        y: WINDOW_Y,
-        width: match options.mode {
-            PanelMode::Docked => DOCKED_WIDTH,
-            PanelMode::Overlay => OVERLAY_WIDTH,
-        },
-        height: WINDOW_HEIGHT,
+        x,
+        y,
+        width,
+        height,
         maximized: false,
     };
     cx.set_global(AppRuntime::new(

@@ -23,6 +23,7 @@ const PID_FILE_FLAG: &str = "--pid-file";
 const STRICT_READY_CHECK_FLAG: &str = "--strict-ready-check";
 const RESUME_SESSION_FLAG: &str = "--resume-session";
 const CLOSE_SESSION_FLAG: &str = "--close-session";
+const CLOSE_SESSION_DELAY_FLAG: &str = "--close-session-delay-ms";
 const REQUEST_LOG_FLAG: &str = "--request-log";
 const FAIL_LOAD_FLAG: &str = "--fail-load";
 const IGNORE_CANCEL_FLAG: &str = "--ignore-cancel";
@@ -134,6 +135,7 @@ pub struct ScriptOptions {
     pub strict_ready_check: bool,
     pub resume_session: bool,
     pub close_session: bool,
+    pub close_session_delay: Option<Duration>,
     pub request_log: Option<String>,
     pub fail_load: bool,
     pub ignore_cancel: bool,
@@ -218,6 +220,9 @@ impl ScriptOptions {
                 STRICT_READY_CHECK_FLAG => options.strict_ready_check = true,
                 RESUME_SESSION_FLAG => options.resume_session = true,
                 CLOSE_SESSION_FLAG => options.close_session = true,
+                CLOSE_SESSION_DELAY_FLAG => {
+                    options.close_session_delay = Some(parse_millis_arg(args.next())?);
+                }
                 REQUEST_LOG_FLAG => {
                     options.request_log = Some(parse_text_arg(REQUEST_LOG_FLAG, args.next())?);
                 }
@@ -362,6 +367,12 @@ impl ScriptOptions {
         default: Vec<PermissionOptionKind>,
     ) -> Vec<PermissionOptionKind> {
         self.permission_options.clone().unwrap_or(default)
+    }
+
+    pub async fn sleep_before_close_session(&self) {
+        if let Some(delay) = self.close_session_delay {
+            tokio::time::sleep(delay).await;
+        }
     }
 }
 

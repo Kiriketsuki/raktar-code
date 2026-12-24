@@ -234,6 +234,7 @@ pub(super) fn finish_new_run_commit(
         result.outcome_sequence,
         result,
         &decision.events,
+        &decision.read_model_changes,
     )
     .err();
     Ok((next_state, broadcast_error))

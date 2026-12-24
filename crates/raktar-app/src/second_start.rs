@@ -24,7 +24,6 @@ const OWNER_RECORD_FILE: &str = "owner-runtime.json";
 #[cfg(unix)]
 const UNIX_DATA_FOLDER_MODE: u32 = 0o700;
 const DATA_FOLDER_FAILED_MESSAGE: &str = "the app data folder could not be used";
-const FOREGROUND_PASS_EVENT: &str = "second_start_foreground_pass_waiting";
 
 #[derive(Debug, Deserialize)]
 struct OwnerRecord {
@@ -82,11 +81,16 @@ pub fn start_poll(cx: &mut App, guard: StartGuard) {
 }
 
 /// Pass the Windows foreground right to the running app before the show request.
-/// Issue #504 adds the safe Win32 call to raktar-win32. This stub waits for that crate.
 pub fn pass_foreground_right(first_app_pid: u32) -> Result<(), String> {
-    let _ = first_app_pid;
-    crate::app_log_writer::log_event(FOREGROUND_PASS_EVENT, &[]);
-    Ok(())
+    #[cfg(windows)]
+    {
+        raktar_win32::allow_foreground(first_app_pid).map_err(str::to_string)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = first_app_pid;
+        Ok(())
+    }
 }
 
 /// Fatal refusal message with owner process and port only while the server lock is held.

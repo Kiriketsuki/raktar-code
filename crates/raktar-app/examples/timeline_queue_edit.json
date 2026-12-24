@@ -1,0 +1,65 @@
+{
+  "project": {"project_id": "harbor", "title": "Harbor"},
+  "thread": {"thread_id": "release-plan", "title": "Release plan"},
+  "presented_run": {"run_id": "run-1", "status": "running"},
+  "runs": [
+    {
+      "run_id": "run-1",
+      "thread_id": "release-plan",
+      "ordinal": 1,
+      "status": "running",
+      "started_at": "2026-12-23T18:00:01Z"
+    },
+    {
+      "run_id": "run-2",
+      "thread_id": "release-plan",
+      "ordinal": 2,
+      "status": "queued",
+      "on_hold": false,
+      "queued_message": {
+        "message_id": "msg-2",
+        "maker": "user",
+        "text": "Check the Windows package checksum after the build finishes.",
+        "created_at": "2026-12-23T18:00:10Z"
+      }
+    },
+    {
+      "run_id": "run-3",
+      "thread_id": "release-plan",
+      "ordinal": 3,
+      "status": "queued",
+      "on_hold": false,
+      "queued_message": {
+        "message_id": "msg-3",
+        "maker": "user",
+        "text": "Draft the release note for the tag once the checks are green.",
+        "created_at": "2026-12-23T18:00:20Z"
+      }
+    }
+  ],
+  "pending_requests": [],
+  "items": [
+    {
+      "item_id": "item-1",
+      "thread_id": "release-plan",
+      "run_id": "run-1",
+      "ordinal": 1,
+      "type": "message",
+      "status": "completed",
+      "body": {"role": "user", "maker": "user", "text": "Run the release checklist for Harbor.", "created_at": "2026-12-23T18:00:00Z"},
+      "updated_at": "2026-12-23T18:00:00Z"
+    },
+    {
+      "item_id": "item-2",
+      "thread_id": "release-plan",
+      "run_id": "run-1",
+      "ordinal": 2,
+      "type": "message",
+      "status": "running",
+      "body": {"role": "assistant", "maker": "agent", "text": "Checking the release artifacts now.", "created_at": "2026-12-23T18:00:02Z"},
+      "updated_at": "2026-12-23T18:00:05Z"
+    }
+  ],
+  "edit_queue_run_id": "run-2",
+  "edit_queue_text": "Check both the Windows and Linux package checksums after the build finishes."
+}

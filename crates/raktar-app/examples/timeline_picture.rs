@@ -1,6 +1,6 @@
 //! Opens the real main window on one thread from a local JSON file.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, QuitMode, Window};
@@ -12,6 +12,7 @@ use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::{Draft, LocalState, PromotionTarget, ThreadTextKey};
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
+use raktar_app::queue_host::QueueCall;
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::saved_text::set_thread_text;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
@@ -22,9 +23,10 @@ use raktar_app::text_field::{TextConfig, TextModel};
 use raktar_app::timeline_rows::EarlyMessage;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{
-    CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, EmergencyStopInput,
-    FailureReason, StopThreadInput, ThreadPhase,
+    CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, EditQueuedMessageInput,
+    EmergencyStopInput, FailureReason, RemoveQueuedMessageInput, StopThreadInput, ThreadPhase,
 };
+use raktar_wire::{ErrorPayload, ErrorTag};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -78,6 +80,12 @@ struct PictureFile {
     open_folds: Vec<String>,
     #[serde(default)]
     draft: Option<DraftFile>,
+    #[serde(default)]
+    edit_queue_run_id: Option<String>,
+    #[serde(default)]
+    edit_queue_text: Option<String>,
+    #[serde(default)]
+    edit_queue_refusal: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -102,6 +110,9 @@ struct PictureData {
     open_rows: Vec<String>,
     open_folds: Vec<String>,
     draft: Option<DraftFile>,
+    edit_queue_run_id: Option<String>,
+    edit_queue_text: Option<String>,
+    edit_queue_refusal: Option<String>,
 }
 
 struct Options {
@@ -178,6 +189,9 @@ impl PictureData {
             open_rows: file.open_rows,
             open_folds: file.open_folds,
             draft: file.draft,
+            edit_queue_run_id: file.edit_queue_run_id,
+            edit_queue_text: file.edit_queue_text,
+            edit_queue_refusal: file.edit_queue_refusal,
         }
     }
 }
@@ -368,7 +382,60 @@ fn inject_picture(
         view.set_stop_call(Arc::new(PictureStopCall));
         view.press_stop_current(cx);
     }
+    inject_queue_picture(view, window, data, cx);
     window.activate_window();
+}
+
+fn inject_queue_picture(
+    view: &mut MainWindow,
+    window: &mut Window,
+    data: &PictureData,
+    cx: &mut Context<MainWindow>,
+) {
+    let Some(run_id) = data.edit_queue_run_id.as_deref() else {
+        return;
+    };
+    let call = Arc::new(PictureQueueCall::default());
+    view.set_queue_call(call.clone());
+    view.start_editing_queued_message(run_id, window, cx);
+    if let Some(text) = data.edit_queue_text.as_deref() {
+        view.replace_composer_text(text, cx);
+    }
+    if let Some(reason) = data.edit_queue_refusal.as_deref() {
+        view.submit_queue_edit_for_picture(cx);
+        if let Some(command_id) = call.last_edit_command_id() {
+            let error = ClientError::server(ErrorPayload::new(ErrorTag::Conflict, reason));
+            view.apply_shell_event(
+                ShellEvent::EditQueuedMessage {
+                    command_id,
+                    result: Err(error),
+                },
+                Duration::ZERO,
+                cx,
+            );
+        }
+    }
+}
+
+#[derive(Default)]
+struct PictureQueueCall {
+    last_edit: Mutex<Option<String>>,
+}
+
+impl PictureQueueCall {
+    fn last_edit_command_id(&self) -> Option<String> {
+        self.last_edit.lock().ok().and_then(|guard| guard.clone())
+    }
+}
+
+impl QueueCall for PictureQueueCall {
+    fn start_edit_queued_message(&self, command_id: String, _input: EditQueuedMessageInput) {
+        if let Ok(mut guard) = self.last_edit.lock() {
+            *guard = Some(command_id);
+        }
+    }
+
+    fn start_remove_queued_message(&self, _command_id: String, _input: RemoveQueuedMessageInput) {}
 }
 
 struct PictureStopCall;

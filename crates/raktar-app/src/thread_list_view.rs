@@ -114,7 +114,13 @@ impl MainWindow {
     }
 
     pub fn thread_list_first_visible_thread(&self) -> Option<String> {
-        let offset = self.thread_list.scroll_handle.base_handle.offset();
+        let offset = self
+            .thread_list
+            .scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .offset();
         let scroll_top = (-offset.y.as_f32()).max(0.0);
         let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
         self.thread_list
@@ -516,7 +522,13 @@ impl MainWindow {
     }
 
     fn thread_list_scroll_anchor(&self) -> Option<(String, f32, f32)> {
-        let offset = self.thread_list.scroll_handle.base_handle.offset();
+        let offset = self
+            .thread_list
+            .scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .offset();
         let scroll_top = -offset.y.as_f32();
         if scroll_top <= 0.0 {
             return None;
@@ -542,10 +554,14 @@ impl MainWindow {
             return;
         };
         let scroll_top = index as f32 * SIDEBAR_ROW_HEIGHT + within;
-        self.thread_list
+        let base = self
+            .thread_list
             .scroll_handle
+            .0
+            .borrow()
             .base_handle
-            .set_offset(point(px(x), px(-scroll_top)));
+            .clone();
+        base.set_offset(point(px(x), px(-scroll_top)));
     }
 
     fn desired_timer(&self) -> ThreadListTimer {

@@ -20,7 +20,9 @@ use raktar_app::queue_texts;
 use raktar_app::route_view::{ThreadData, ThreadFailure};
 use raktar_app::settings_model::SettingsPageId;
 use raktar_app::shell_runner::ShellEvent;
+use raktar_app::sidebar_discard_host::{SIDEBAR_DISCARD_UNDO_ID, thread_discard_id};
 use raktar_app::storage::{FileStateStore, LocalStateStore};
+use raktar_app::thread_list_view::thread_row_id;
 use raktar_client::{ClientError, EditQueuedMessageReply, RemoveQueuedMessageReply, ThreadPhase};
 use raktar_wire::ErrorTag;
 use serde_json::Value;
@@ -689,4 +691,40 @@ fn q10_late_accepted_disconnect_remove_notice_and_left_queue_focus(cx: &mut Test
         focused_label(&h.tree()).as_deref(),
         Some(queue_texts::EDIT_ARIA_LABEL)
     );
+}
+
+#[gpui::test]
+fn undo_sidebar_discard_during_edit_keeps_edit_and_restores_on_cancel(cx: &mut TestAppContext) {
+    let mut h = Round2Harness::open(cx, "undo-discard-edit", two_queued(TEXT_1, TEXT_2));
+    apply_catalog(
+        &mut h.visual,
+        h.window,
+        live_catalog(&[THREAD_ID, OTHER_THREAD_ID]),
+    );
+    h.set_text("discarded earlier text");
+    with_main_view(&mut h.visual, h.window, |view, window, cx| {
+        view.open_route(thread_route(OTHER_THREAD_ID), window, cx);
+    });
+    draw_settled(&mut h.visual);
+    let row_bounds = h.expect_bounds(&thread_row_id(THREAD_ID));
+    h.visual
+        .simulate_mouse_move(row_bounds.center(), None::<MouseButton>, Modifiers::none());
+    draw_settled(&mut h.visual);
+    h.click(&thread_discard_id(THREAD_ID));
+    with_main_view(&mut h.visual, h.window, |view, window, cx| {
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    draw_settled(&mut h.visual);
+    h.apply_proj(two_queued(TEXT_1, TEXT_2));
+    assert_eq!(h.text().as_deref(), Some(""));
+    h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
+    assert!(h.focused());
+    h.type_text(" still");
+    assert_eq!(h.text().as_deref(), Some("first queued note still"));
+    h.click(SIDEBAR_DISCARD_UNDO_ID);
+    assert!(h.is_editing());
+    assert!(h.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_some());
+    assert_eq!(h.text().as_deref(), Some("first queued note still"));
+    h.click_q(queue_texts::QUEUE_CANCEL_PREFIX, Q1);
+    assert_eq!(h.text().as_deref(), Some("discarded earlier text"));
 }

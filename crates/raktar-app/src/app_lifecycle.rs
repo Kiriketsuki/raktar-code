@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
+use raktar_client::CreateProjectInput;
 
 use crate::environment_view::default_sidebar_shortcut_text;
 use crate::local_state::{Draft, LocalState};
+use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::StateWriteRunner;
 use crate::storage::{FileStateStore, LocalStateStore};
@@ -111,6 +113,20 @@ pub(crate) fn set_shell_thread(cx: &App, route: Option<String>) -> Option<String
         .map(|error| error.message().to_string())
 }
 
+pub(crate) fn start_project_create(
+    cx: &App,
+    command_id: String,
+    input: CreateProjectInput,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_project_create(command_id, input).is_ok()
+}
+
 pub(crate) fn local_state(cx: &App) -> Option<LocalState> {
     cx.try_global::<AppRuntime>()
         .map(|runtime| runtime.state_writer.state().clone())
@@ -204,12 +220,32 @@ pub(crate) fn poll_placement(now: Duration, cx: &mut App) {
     }
 }
 
-pub(crate) fn poll_state_writer(now: Duration, cx: &mut App) {
+pub(crate) fn poll_state_writer(now: Duration, cx: &mut App) -> Vec<PreferenceWriteOutcome> {
+    if !cx.has_global::<AppRuntime>() {
+        return Vec::new();
+    }
+    let now_ms = duration_ms(now);
+    let runtime = cx.global_mut::<AppRuntime>();
+    runtime.state_writer.poll(now_ms);
+    runtime.state_writer.take_preference_outcomes()
+}
+
+pub(crate) fn preference_writes_pending(cx: &App) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.state_writer.has_pending_preferences())
+}
+
+pub(crate) fn save_preferences_now(
+    cx: &mut App,
+    preferences: DevicePreferences,
+    changed: DeviceSetting,
+) {
     if !cx.has_global::<AppRuntime>() {
         return;
     }
-    let now_ms = duration_ms(now);
-    cx.global_mut::<AppRuntime>().state_writer.poll(now_ms);
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .save_preferences_now(preferences, changed);
 }
 
 pub(crate) fn save_placement_on_close(window: &mut Window, cx: &mut App) {

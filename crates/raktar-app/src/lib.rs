@@ -10,7 +10,11 @@
 
 //! Desktop shell modules for the local server launch and saved local state.
 
-mod add_step;
+pub mod add_step;
+pub mod add_step_model;
+pub mod add_step_texts;
+pub mod add_step_view;
+mod add_step_worker;
 mod app_lifecycle;
 pub mod app_log;
 pub mod app_log_writer;
@@ -27,6 +31,7 @@ pub mod catalog_data;
 pub mod client_ids;
 mod code_language;
 pub mod code_tokenizer;
+pub mod command_runner;
 pub mod connection_notice;
 pub mod dialog;
 pub mod draft_view;
@@ -62,6 +67,7 @@ pub mod message_text_texts;
 pub mod message_text_view;
 #[cfg(test)]
 mod message_text_view_tests;
+pub(crate) mod notice_layer;
 pub mod notice_view;
 pub mod notices;
 pub mod open_parts;
@@ -70,11 +76,20 @@ pub(crate) mod panel_model;
 pub mod picker_list;
 pub mod port_scan;
 pub mod preferences;
+pub mod project_path;
 pub mod route_history;
 pub mod route_view;
 pub mod saved_text;
 pub mod server_binary;
 mod server_process;
+mod settings_basic_page;
+mod settings_composer_page;
+mod settings_controls;
+mod settings_look_page;
+pub mod settings_model;
+pub mod settings_screen;
+pub mod settings_texts;
+pub(crate) mod settings_ui;
 pub mod shared_texts;
 pub mod shell_connection;
 pub mod shell_runner;

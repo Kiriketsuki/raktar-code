@@ -23,7 +23,10 @@ pub struct StartupRecovery {
     /// Runs with a begun start action are cleared by the turn start recovery.
     pub begun_start_run_ids: Vec<String>,
     /// The user message of each starting run that goes back to the queue.
+    /// A starting run with no message ends cancelled with the restart notice.
     pub queued_messages: Vec<QueuedMessage>,
+    /// Open items of the runs in flight. 04 B127 and 11 B16 end them cancelled.
+    pub open_items: Vec<ActivityItemRecord>,
 }
 
 /// Recover the runs in flight when the server starts. Spec 04 B34 to B37.
@@ -72,7 +75,7 @@ fn recover_thread(
             }
             THREAD_STATUS_STARTING => {}
             THREAD_STATUS_PREPARING | THREAD_STATUS_RUNNING => {
-                cancel_in_flight(builder, thread_id, &run)?;
+                cancel_in_flight(builder, thread_id, &run, &input.open_items)?;
             }
             THREAD_STATUS_QUEUED => hold_queued(builder, thread_id, &run)?,
             _ => {}
@@ -87,12 +90,14 @@ fn requeue_starting(
     run: &RunRecord,
     input: &StartupRecovery,
 ) -> Result<(), CoreError> {
-    let message = input
+    let Some(message) = input
         .queued_messages
         .iter()
         .find(|message| message.message_id == run.user_message_id)
         .cloned()
-        .ok_or(CoreError::Run(RunError::MessageNotFound))?;
+    else {
+        return cancel_in_flight(builder, thread_id, run, &input.open_items);
+    };
     let attempt_id = run
         .current_attempt
         .clone()
@@ -117,8 +122,10 @@ fn cancel_in_flight(
     builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &RunRecord,
+    open_items: &[ActivityItemRecord],
 ) -> Result<(), CoreError> {
     cancel_run_and_attempt(builder, thread_id, run, true)?;
+    cancel_open_items(builder, thread_id, run, open_items)?;
     let ordinal = builder.state.next_item_ordinal(&run.run_id)?;
     let item = restart_notice_item(thread_id, &run.run_id, ordinal, &builder.occurred_at);
     builder.emit(
@@ -130,6 +137,43 @@ fn cancel_in_flight(
             continues_from: None,
         }
         .to_value(),
+    )
+}
+
+fn cancel_open_items(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    run: &RunRecord,
+    open_items: &[ActivityItemRecord],
+) -> Result<(), CoreError> {
+    for item in open_items {
+        if item.run_id.as_deref() != Some(run.run_id.as_str())
+            || item.item_type == ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST
+            || !is_open_item_status(&item.status)
+        {
+            continue;
+        }
+        let mut updated = item.clone();
+        updated.status = ACTIVITY_ITEM_STATUS_CANCELLED.to_string();
+        updated.updated_at = builder.occurred_at.clone();
+        builder.emit(
+            ACTIVITY_ITEM_CHANGED_EVENT,
+            thread_id,
+            Some(&run.run_id),
+            ActivityItemChanged {
+                item: updated,
+                continues_from: None,
+            }
+            .to_value(),
+        )?;
+    }
+    Ok(())
+}
+
+fn is_open_item_status(status: &str) -> bool {
+    matches!(
+        status,
+        ACTIVITY_ITEM_STATUS_PENDING | ACTIVITY_ITEM_STATUS_RUNNING | ACTIVITY_ITEM_STATUS_WAITING
     )
 }
 

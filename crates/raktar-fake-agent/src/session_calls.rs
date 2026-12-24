@@ -2,31 +2,53 @@ use std::path::Path;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    CloseSessionRequest, CloseSessionResponse, DeleteSessionRequest, DeleteSessionResponse,
-    LoadSessionRequest, LoadSessionResponse, ResumeSessionRequest, ResumeSessionResponse,
+    CloseSessionRequest, CloseSessionResponse, Content, ContentBlock, DeleteSessionRequest,
+    DeleteSessionResponse, LoadSessionRequest, LoadSessionResponse, PlanEntry, PlanEntryPriority,
+    PlanEntryStatus, PlanUpdate, PlanUpdateContent, PromptResponse, ResumeSessionRequest,
+    ResumeSessionResponse, SessionUpdate, TextContent, ToolCall, ToolCallContent, ToolCallId,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
 
-use crate::log_request;
 use crate::options::ScriptOptions;
+use crate::{log_request, message_chunk, send_updates};
 
 const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
 const CLOSE_MARKER_POLL: Duration = Duration::from_millis(2);
+const OPEN_ITEMS_TEXT: &str = "Growing text.\n\n";
+const OPEN_ITEMS_TOOL_ID: &str = "open-tool";
+const OPEN_ITEMS_TOOL_TITLE: &str = "Open tool call";
+const OPEN_ITEMS_TOOL_INPUT: &str = "echo open";
+const OPEN_ITEMS_TOOL_OUTPUT: &str = "partial output";
+const OPEN_ITEMS_PLAN_ID: &str = "open-plan";
+const OPEN_ITEMS_PENDING_TOOL_ID: &str = "pending-tool";
+const OPEN_ITEMS_PENDING_TOOL_TITLE: &str = "Pending tool call";
+const OPEN_ITEMS_PENDING_TOOL_INPUT: &str = "read open";
+const OPEN_ITEMS_PENDING_PLAN_ID: &str = "pending-plan";
+const OPEN_ITEMS_PENDING_PLAN_STEP_ONE: &str = "Pending plan step one";
+const OPEN_ITEMS_PENDING_PLAN_STEP_TWO: &str = "Pending plan step two";
 
 pub(crate) async fn handle_load_session(
-    _request: LoadSessionRequest,
+    request: LoadSessionRequest,
     responder: Responder<LoadSessionResponse>,
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/load");
+    log_request(options, &format!("session/load id={}", request.session_id));
+    if options.exit_on_load {
+        std::process::exit(0);
+    }
     if !options.load_session {
         return responder.respond_with_error(Error::method_not_found());
     }
     if options.fail_load {
-        return responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
+        let message = options
+            .load_error_message
+            .as_deref()
+            .unwrap_or(LOAD_ERROR_MESSAGE);
+        return responder.respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, message));
     }
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
@@ -35,18 +57,28 @@ pub(crate) async fn handle_load_session(
 }
 
 pub(crate) async fn handle_resume_session(
-    _request: ResumeSessionRequest,
+    request: ResumeSessionRequest,
     responder: Responder<ResumeSessionResponse>,
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/resume");
+    log_request(
+        options,
+        &format!("session/resume id={}", request.session_id),
+    );
+    if options.exit_on_load {
+        std::process::exit(0);
+    }
     if !options.resume_session {
         return responder.respond_with_error(Error::method_not_found());
     }
     if options.fail_load {
-        return responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
+        let message = options
+            .load_error_message
+            .as_deref()
+            .unwrap_or(LOAD_ERROR_MESSAGE);
+        return responder.respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, message));
     }
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
@@ -107,4 +139,72 @@ async fn wait_for_path(path: &str) -> Result<()> {
         tokio::time::sleep(CLOSE_MARKER_POLL).await;
     }
     Ok(())
+}
+
+pub(crate) fn handle_open_items_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+) -> Result<()> {
+    let updates = [
+        SessionUpdate::ToolCall(
+            ToolCall::new(OPEN_ITEMS_TOOL_ID, OPEN_ITEMS_TOOL_TITLE)
+                .kind(ToolKind::Execute)
+                .status(ToolCallStatus::InProgress)
+                .raw_input(OPEN_ITEMS_TOOL_INPUT),
+        ),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new(OPEN_ITEMS_TOOL_ID),
+            ToolCallUpdateFields::new().content(vec![ToolCallContent::Content(Content::new(
+                ContentBlock::Text(TextContent::new(OPEN_ITEMS_TOOL_OUTPUT)),
+            ))]),
+        )),
+        SessionUpdate::ToolCall(
+            ToolCall::new(OPEN_ITEMS_PENDING_TOOL_ID, OPEN_ITEMS_PENDING_TOOL_TITLE)
+                .kind(ToolKind::Read)
+                .status(ToolCallStatus::Pending)
+                .raw_input(OPEN_ITEMS_PENDING_TOOL_INPUT),
+        ),
+        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
+            OPEN_ITEMS_PLAN_ID,
+            vec![
+                PlanEntry::new(
+                    "Pending step",
+                    PlanEntryPriority::High,
+                    PlanEntryStatus::Pending,
+                ),
+                PlanEntry::new(
+                    "Running step",
+                    PlanEntryPriority::Medium,
+                    PlanEntryStatus::InProgress,
+                ),
+                PlanEntry::new(
+                    "Done step",
+                    PlanEntryPriority::Low,
+                    PlanEntryStatus::Completed,
+                ),
+            ],
+        ))),
+        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
+            OPEN_ITEMS_PENDING_PLAN_ID,
+            vec![
+                PlanEntry::new(
+                    OPEN_ITEMS_PENDING_PLAN_STEP_ONE,
+                    PlanEntryPriority::High,
+                    PlanEntryStatus::Pending,
+                ),
+                PlanEntry::new(
+                    OPEN_ITEMS_PENDING_PLAN_STEP_TWO,
+                    PlanEntryPriority::Low,
+                    PlanEntryStatus::Pending,
+                ),
+            ],
+        ))),
+        message_chunk(OPEN_ITEMS_TEXT),
+    ];
+    send_updates(&cx, &updates)?;
+    cx.spawn(async move {
+        let _pending = responder;
+        std::future::pending::<()>().await;
+        Ok(())
+    })
 }

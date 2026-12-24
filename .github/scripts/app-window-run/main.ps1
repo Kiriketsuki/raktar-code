@@ -7,13 +7,8 @@ function Initialize-ArtifactPrograms {
     if (-not (Test-Path -LiteralPath $serverExe)) {
         throw "The server program is missing at $serverExe."
     }
-    $prepareExe = Join-Path $RepoRoot $PrepareHomeRelativePath
-    if (-not (Test-Path -LiteralPath $prepareExe)) {
-        throw "The prepared state home program is missing at $prepareExe."
-    }
     Copy-Item -LiteralPath $appExe -Destination (Join-Path $ProgramDir 'raktar.exe') -Force
     Copy-Item -LiteralPath $serverExe -Destination (Join-Path $ProgramDir 'raktar-server.exe') -Force
-    Copy-Item -LiteralPath $prepareExe -Destination (Join-Path $ProgramDir 'prepare_state_home.exe') -Force
 }
 
 function Find-VisibleAttempt {
@@ -73,6 +68,7 @@ function Invoke-AppWindowRun {
     Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-FourthRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
 }
 

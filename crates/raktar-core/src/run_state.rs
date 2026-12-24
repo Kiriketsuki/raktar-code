@@ -443,7 +443,7 @@ pub(crate) fn apply_run_event(
     record_stream_position(next, event)
 }
 
-fn record_stream_position(
+pub(crate) fn record_stream_position(
     mut state: DecisionState,
     event: &raktar_messages::Event,
 ) -> Result<DecisionState, CoreError> {

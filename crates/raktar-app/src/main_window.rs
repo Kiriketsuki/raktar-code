@@ -10,6 +10,7 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
 };
 
+use crate::add_step_view::AddStepView;
 pub use crate::app_lifecycle::AppRuntime;
 pub use crate::app_lifecycle::install_quit_observer;
 use crate::app_lifecycle::{
@@ -27,10 +28,12 @@ use crate::environment_view::initial_sidebar_shortcuts;
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
+use crate::notice_layer::NoticeLayer;
 use crate::notice_view::StandingNoticeView;
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
 use crate::route_view::{RouteContent, RouteResult, RouteView};
+use crate::settings_ui::SettingsUi;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
 use crate::sidebar_controller::bind_sidebar_shortcut;
@@ -198,6 +201,9 @@ pub struct MainWindow {
     pub(crate) home_note: Option<&'static str>,
     pub(crate) frame: SidebarFrame,
     pub(crate) open_parts: Entity<OpenPartsState>,
+    pub(crate) settings_ui: SettingsUi,
+    pub(crate) add_step: Entity<AddStepView>,
+    pub(crate) notice_layer: NoticeLayer,
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
@@ -215,30 +221,16 @@ pub struct MainWindow {
     pub(crate) notice_focus: FocusHandle,
     pub(crate) root_focus: FocusHandle,
     _poll_task: Task<()>,
-    _subscriptions: Vec<Subscription>,
+    pub(crate) _subscriptions: Vec<Subscription>,
 }
 
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let should_poll = has_shell(cx);
-        let poll_task = if should_poll {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(SHELL_POLL_INTERVAL).await;
-                    let alive = this
-                        .update(&mut *cx, |view, cx| {
-                            let now = runtime_now(&*cx);
-                            view.poll_at(now, cx);
-                        })
-                        .is_ok();
-                    if !alive {
-                        break;
-                    }
-                }
-            })
-        } else {
-            Task::ready(())
-        };
+        let poll_task = shell_poll_task(cx);
+        let root_focus = cx.focus_handle();
+        let open_parts = cx.new(|_| OpenPartsState::new());
+        let settings_ui = SettingsUi::new(cx, open_parts.clone(), root_focus.clone());
+        let add_step = cx.new(|cx| AddStepView::new(cx, open_parts.clone()));
         Self {
             state: MainViewState::new(),
             view: RouteView::new(),
@@ -246,7 +238,10 @@ impl MainWindow {
             app_shown: false,
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
-            open_parts: cx.new(|_| OpenPartsState::new()),
+            open_parts,
+            settings_ui,
+            add_step,
+            notice_layer: NoticeLayer::new(),
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
@@ -262,7 +257,7 @@ impl MainWindow {
             retry_focus: cx.focus_handle(),
             home_focus: cx.focus_handle(),
             notice_focus: cx.focus_handle(),
-            root_focus: cx.focus_handle(),
+            root_focus,
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         }
@@ -270,6 +265,13 @@ impl MainWindow {
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.frame = self.frame.clone().resized(viewport_width(window));
+        self.notice_layer.install(window, cx);
+        let preferences = cx.observe_global::<DevicePreferences>(|view, cx| {
+            view.timeline
+                .update(cx, |timeline, cx| timeline.refresh_clock(cx));
+            cx.notify();
+        });
+        self._subscriptions.push(preferences);
         let subscription = cx.observe_window_bounds(window, |view, window, cx| {
             view.on_bounds_changed(window, cx);
         });
@@ -278,6 +280,7 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
+        self.install_add_step_events(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);
         });
@@ -323,6 +326,8 @@ impl MainWindow {
     }
 
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
+        self.sync_add_step_environment(cx);
+        self.poll_add_step(cx);
         let events = drain_shell_events(cx);
         let mut changed = false;
         for event in events {
@@ -333,7 +338,7 @@ impl MainWindow {
             changed = true;
         }
         self.refresh_connection_notice(now, cx);
-        poll_state_writer(now, cx);
+        self.apply_preference_outcomes(poll_state_writer(now, cx), cx);
         poll_placement(now, cx);
         let migrating = matches!(
             self.state.content(now),
@@ -385,6 +390,12 @@ impl MainWindow {
                 self.apply_environment_data(data, cx);
                 true
             }
+            ShellEvent::ProjectCreate { command_id, result } => {
+                self.add_step.update(cx, |step, cx| {
+                    step.apply_project_result(&command_id, result, cx);
+                });
+                true
+            }
             ShellEvent::Error(error) => {
                 open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
                 false
@@ -431,8 +442,10 @@ impl Render for MainWindow {
         let top_bar = self.render_top_bar_with_control(&theme, cx);
         let mut root = div()
             .id("main-window-root")
+            .relative()
             .flex()
             .flex_col()
+            .relative()
             .size_full()
             .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))
@@ -455,7 +468,9 @@ impl Render for MainWindow {
         } else {
             self.render_frame_content(&theme, main_area, cx)
         };
-        root.child(content_row)
+        let root = root.child(content_row).child(self.add_step.clone());
+        let root = self.settings_ui.with_screen(root);
+        self.notice_layer.with_layer(root, window, cx)
     }
 }
 
@@ -467,6 +482,26 @@ impl MainWindow {
                 RouteResult::Ready(RouteContent::Thread { .. })
             )
     }
+}
+
+fn shell_poll_task(cx: &mut Context<MainWindow>) -> Task<()> {
+    if !has_shell(cx) {
+        return Task::ready(());
+    }
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(SHELL_POLL_INTERVAL).await;
+            let alive = this
+                .update(&mut *cx, |view, cx| {
+                    let now = runtime_now(&*cx);
+                    view.poll_at(now, cx);
+                })
+                .is_ok();
+            if !alive {
+                break;
+            }
+        }
+    })
 }
 
 pub(crate) fn main_content_area(child: impl IntoElement) -> Div {

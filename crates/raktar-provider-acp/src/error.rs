@@ -33,6 +33,22 @@ pub enum AcpError {
     Internal,
 }
 
+/// Driver failure together with the raw agent error text, when one exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpErrorDetail {
+    pub error: AcpError,
+    pub agent_text: Option<String>,
+}
+
+impl AcpErrorDetail {
+    pub fn without_text(error: AcpError) -> Self {
+        Self {
+            error,
+            agent_text: None,
+        }
+    }
+}
+
 impl AcpError {
     /// Stable kebab-case tag of the error value.
     pub const fn tag(&self) -> &'static str {

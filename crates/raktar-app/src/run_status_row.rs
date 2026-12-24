@@ -356,7 +356,7 @@ mod tests {
         let ended = run("r1", 1, "completed", "t");
         let t = texts::THINKING_WORKING;
         let s = texts::THINKING_START;
-        let cases: Vec<(&str, &Value, Option<Value>, bool, Option<&str>)> = vec![
+        let cases = vec![
             ("start of turn", &starting, None, false, Some(s)),
             ("turn working", &working, None, false, Some(t)),
             ("turn ended", &ended, None, false, None),

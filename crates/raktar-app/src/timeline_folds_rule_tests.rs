@@ -385,7 +385,8 @@ fn l11_ended_run_plans_follow_the_order_of_the_runs() {
     ];
     let rows = base(&runs, &items);
     let (infos, order) = run_infos(&runs);
-    let (plans, _) = ended_plans(&rows, &infos, &order, &HashMap::new(), &BTreeSet::new());
+    let mut lookup = split::ItemTimeLookup::new(&[], None);
+    let (plans, _) = ended_plans(&rows, &infos, &order, &mut lookup, &BTreeSet::new());
     let plan_runs: Vec<&str> = plans.iter().map(|plan| plan.row.run_id.as_str()).collect();
     assert_eq!(plan_runs, vec!["r1", "r2"]);
 }

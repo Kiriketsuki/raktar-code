@@ -145,8 +145,9 @@ pub fn apply_folds_with_items(
     open_folds: &BTreeSet<String>,
 ) -> FoldOutcome {
     let (infos, run_order) = run_infos(runs);
-    let item_times = split::item_end_times(items, item_overrides);
-    let (plans, standalone) = ended_plans(base_rows, &infos, &run_order, &item_times, open_folds);
+    let mut item_times = split::ItemTimeLookup::new(items, item_overrides);
+    let (plans, standalone) =
+        ended_plans(base_rows, &infos, &run_order, &mut item_times, open_folds);
     let (run_rows, mut owners) = fold_ended_runs(base_rows, &plans);
     let (rows, group_owners) = fold_tool_groups(&run_rows, &infos, open_folds, &standalone);
     owners.extend(group_owners);
@@ -193,7 +194,7 @@ fn ended_plans(
     base_rows: &[TimelineRow],
     infos: &HashMap<String, RunInfo>,
     run_order: &[String],
-    item_times: &HashMap<&str, i64>,
+    item_times: &mut split::ItemTimeLookup<'_>,
     open_folds: &BTreeSet<String>,
 ) -> (Vec<EndedPlan>, HashSet<String>) {
     let index = RowIndex::build(base_rows);
@@ -219,16 +220,18 @@ fn ended_plans(
         // A stopped run folds later, while it is the presented run (spec 11 B20).
         let presented_stop = info.status == STATUS_INTERRUPTED
             && newest_run.is_some_and(|newest| newest.run_id == info.run_id);
-        let (run_plans, run_standalone) = split::build_run_plans(&split::SplitPlanInput {
-            info,
-            rows,
-            final_index,
-            first_row,
-            row_ids: &index.row_ids,
+        let (run_plans, run_standalone) = split::build_run_plans(
+            &split::SplitPlanInput {
+                info,
+                rows,
+                final_index,
+                first_row,
+                row_ids: &index.row_ids,
+                open_folds,
+                presented_stop,
+            },
             item_times,
-            open_folds,
-            presented_stop,
-        });
+        );
         standalone.extend(run_standalone);
         plans.extend(run_plans);
     }

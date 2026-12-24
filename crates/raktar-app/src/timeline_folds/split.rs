@@ -19,35 +19,49 @@ struct RunSegment<'a> {
     hidden: HashSet<String>,
 }
 
-pub(super) fn item_end_times<'a>(
+pub(super) struct ItemTimeLookup<'a> {
     items: &'a [Value],
     overrides: Option<&'a ItemOverrides>,
-) -> HashMap<&'a str, i64> {
-    let mut times = HashMap::new();
-    for item in items {
-        if let Some((id, time)) = item_end_time(item) {
-            times.insert(id, time);
-        }
-    }
-    if let Some(overrides) = overrides {
-        for (id, entry) in overrides.entries() {
-            if let Some((_, time)) = item_end_time(&entry.item) {
-                times.insert(id.as_str(), time);
-            }
-        }
-    }
-    times
+    by_id: Option<HashMap<&'a str, &'a Value>>,
 }
 
-fn item_end_time(item: &Value) -> Option<(&str, i64)> {
-    let id = text_field(item, ITEM_ID_FIELD)?;
+impl<'a> ItemTimeLookup<'a> {
+    pub(super) fn new(items: &'a [Value], overrides: Option<&'a ItemOverrides>) -> Self {
+        Self {
+            items,
+            overrides,
+            by_id: None,
+        }
+    }
+
+    fn end_time(&mut self, id: &str) -> Option<i64> {
+        if let Some(item) = self.overrides.and_then(|overrides| overrides.get(id))
+            && let Some(time) = item_end_time(item)
+        {
+            return Some(time);
+        }
+        let by_id = self.by_id.get_or_insert_with(|| index_items(self.items));
+        by_id.get(id).and_then(|item| item_end_time(item))
+    }
+}
+
+fn index_items(items: &[Value]) -> HashMap<&str, &Value> {
+    let mut map = HashMap::with_capacity(items.len());
+    for item in items {
+        if let Some(id) = text_field(item, ITEM_ID_FIELD) {
+            map.insert(id, item);
+        }
+    }
+    map
+}
+
+fn item_end_time(item: &Value) -> Option<i64> {
     let updated = text_field(item, UPDATED_AT_FIELD).and_then(parse_timestamp_seconds);
     let created = item
         .get(BODY_FIELD)
         .and_then(|body| text_field(body, CREATED_AT_FIELD))
         .and_then(parse_timestamp_seconds);
-    let time = max_time(updated, created)?;
-    Some((id, time))
+    max_time(updated, created)
 }
 
 pub(super) struct SplitPlanInput<'a> {
@@ -56,18 +70,20 @@ pub(super) struct SplitPlanInput<'a> {
     pub(super) final_index: Option<usize>,
     pub(super) first_row: Option<&'a str>,
     pub(super) row_ids: &'a HashSet<&'a str>,
-    pub(super) item_times: &'a HashMap<&'a str, i64>,
     pub(super) open_folds: &'a BTreeSet<String>,
     pub(super) presented_stop: bool,
 }
 
-pub(super) fn build_run_plans(input: &SplitPlanInput<'_>) -> (Vec<EndedPlan>, HashSet<String>) {
+pub(super) fn build_run_plans(
+    input: &SplitPlanInput<'_>,
+    item_times: &mut ItemTimeLookup<'_>,
+) -> (Vec<EndedPlan>, HashSet<String>) {
     let (segments, standalone) = partition_segments(input.info, input.rows, input.final_index);
     let any_hidden = segments.iter().any(|segment| !segment.hidden.is_empty());
     if input.presented_stop || !any_hidden {
         return (Vec::new(), standalone);
     }
-    let plans = plans_from_segments(input, segments);
+    let plans = plans_from_segments(input, segments, item_times);
     (plans, standalone)
 }
 
@@ -115,6 +131,7 @@ fn empty_segment(message: Option<&MessageRow>) -> RunSegment<'_> {
 fn plans_from_segments(
     input: &SplitPlanInput<'_>,
     segments: Vec<RunSegment<'_>>,
+    item_times: &mut ItemTimeLookup<'_>,
 ) -> Vec<EndedPlan> {
     let count = segments.len();
     let mut plans = Vec::new();
@@ -141,7 +158,7 @@ fn plans_from_segments(
             message,
             &segment,
             is_last,
-            input.item_times,
+            item_times,
             input.open_folds,
         ));
     }
@@ -170,7 +187,7 @@ fn split_run_plan(
     message: &MessageRow,
     segment: &RunSegment<'_>,
     is_last: bool,
-    item_times: &HashMap<&str, i64>,
+    item_times: &mut ItemTimeLookup<'_>,
     open_folds: &BTreeSet<String>,
 ) -> EndedPlan {
     let key = split_run_key(&info.run_id, &message.item_id);
@@ -209,13 +226,13 @@ fn split_duration(
     rows: &[&TimelineRow],
     run_completed_at: Option<i64>,
     is_last: bool,
-    item_times: &HashMap<&str, i64>,
+    item_times: &mut ItemTimeLookup<'_>,
 ) -> Option<u64> {
     let start = message
         .time
         .as_deref()
         .and_then(parse_timestamp_seconds)
-        .or_else(|| item_times.get(message.item_id.as_str()).copied());
+        .or_else(|| item_times.end_time(message.item_id.as_str()));
     let mut end = if is_last { run_completed_at } else { None };
     for row in rows {
         if !is_agent_row(row) {
@@ -227,8 +244,8 @@ fn split_duration(
     duration_between_seconds(start, end)
 }
 
-fn row_end_time(row: &TimelineRow, item_times: &HashMap<&str, i64>) -> Option<i64> {
-    let from_items = item_times.get(row.item_id()).copied();
+fn row_end_time(row: &TimelineRow, item_times: &mut ItemTimeLookup<'_>) -> Option<i64> {
+    let from_items = item_times.end_time(row.item_id());
     let from_row = match row {
         TimelineRow::Assistant(message) => {
             message.time.as_deref().and_then(parse_timestamp_seconds)

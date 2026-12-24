@@ -110,6 +110,13 @@ fn interrupted_record(id: &str, ordinal: u64, user: &str) -> Value {
     })
 }
 
+fn queued_record(id: &str, ordinal: u64, user: &str) -> Value {
+    json!({
+        "run_id": id, "ordinal": ordinal, "status": "queued",
+        "user_message_id": user, "on_hold": true
+    })
+}
+
 fn open_run_and_group(model: &mut TimelineModel) {
     let run_key = find_fold(model.rows(), FoldKind::Run)
         .expect("run fold")
@@ -563,4 +570,100 @@ fn l5_older_page_migrates_the_open_group_key() {
     assert!(model.is_fold_open(&new_key));
     assert!(!model.is_fold_open(&old_key));
     assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
+}
+
+#[test]
+fn stopped_newest_run_waits_for_a_held_queued_run_to_start() {
+    let items = vec![
+        user_message("u1", "r1", 1, "start"),
+        command("c1", "r1", 2, "completed"),
+        assistant_message("a1", "r1", 3, "interrupted", "partial"),
+        user_message("u2", "r2", 4, "next"),
+    ];
+    let held = thread_data(
+        1,
+        vec![
+            interrupted_record("r1", 1, "u1"),
+            queued_record("r2", 2, "u2"),
+        ],
+        items.clone(),
+    );
+    let mut model = model_with(held);
+    assert!(find_fold(model.rows(), FoldKind::Run).is_none());
+    assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
+    let started = thread_data(
+        2,
+        vec![
+            interrupted_record("r1", 1, "u1"),
+            running_record("r2", 2, "u2"),
+        ],
+        items,
+    );
+    model.apply_thread_data(Some(&started));
+    let fold = find_fold(model.rows(), FoldKind::Run).expect("run fold");
+    assert_eq!(fold.label, "Stopped by a person after 5s");
+    assert!(!model.is_fold_open(&fold.item_id));
+    assert!(!model.rows().iter().any(|row| row.item_id() == "c1"));
+}
+
+#[test]
+fn a_queued_run_does_not_close_an_open_fold_until_it_starts() {
+    let base = single_fold_base();
+    let mut model = model_with(base.clone());
+    let key = find_fold(model.rows(), FoldKind::Run)
+        .expect("run fold")
+        .item_id
+        .clone();
+    assert!(model.toggle_fold_key(&key));
+    assert!(model.is_fold_open(&key));
+    let items = vec![
+        user_message("u1", "r1", 1, "start"),
+        command("c1", "r1", 2, "completed"),
+        assistant_message("a1", "r1", 3, "completed", "done"),
+        user_message("u2", "r2", 4, "next"),
+    ];
+    let queued = thread_data(
+        2,
+        vec![
+            ended_run("r1", 1, "completed"),
+            queued_record("r2", 2, "u2"),
+        ],
+        items.clone(),
+    );
+    model.apply_thread_data(Some(&queued));
+    assert!(model.is_fold_open(&key));
+    assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
+    let started = thread_data(
+        3,
+        vec![
+            ended_run("r1", 1, "completed"),
+            running_record("r2", 2, "u2"),
+        ],
+        items,
+    );
+    model.apply_thread_data(Some(&started));
+    assert!(!model.is_fold_open(&key));
+    assert!(!model.rows().iter().any(|row| row.item_id() == "c1"));
+}
+
+#[test]
+fn cancelled_before_start_run_does_not_count_as_newer() {
+    let data = thread_data(
+        1,
+        vec![
+            interrupted_record("r1", 1, "u1"),
+            json!({
+                "run_id": "r2", "ordinal": 2, "status": "cancelled",
+                "user_message_id": "u2"
+            }),
+        ],
+        vec![
+            user_message("u1", "r1", 1, "start"),
+            command("c1", "r1", 2, "completed"),
+            assistant_message("a1", "r1", 3, "interrupted", "partial"),
+            user_message("u2", "r2", 4, "next"),
+        ],
+    );
+    let model = model_with(data);
+    assert!(find_fold(model.rows(), FoldKind::Run).is_none());
 }

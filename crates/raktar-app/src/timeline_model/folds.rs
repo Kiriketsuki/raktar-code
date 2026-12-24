@@ -2,7 +2,7 @@
 
 use super::*;
 
-use crate::timeline_folds::{FoldKind, apply_folds, migrate_open_group_keys};
+use crate::timeline_folds::{FoldKind, apply_folds, migrate_open_group_keys, run_has_started};
 
 const RUN_ID_FIELD: &str = "run_id";
 const RUN_ORDINAL_FIELD: &str = "ordinal";
@@ -321,13 +321,22 @@ fn close_fold_key(
     new_runs: &[Value],
     old_rows: &[TimelineRow],
 ) -> Option<String> {
-    let old_max = old_runs.iter().filter_map(run_ordinal).max()?;
-    let new_max = new_runs.iter().filter_map(run_ordinal).max()?;
+    let old_max = old_runs
+        .iter()
+        .filter(|run| run_has_started(run))
+        .filter_map(run_ordinal)
+        .max()?;
+    let new_max = new_runs
+        .iter()
+        .filter(|run| run_has_started(run))
+        .filter_map(run_ordinal)
+        .max()?;
     if new_max <= old_max {
         return None;
     }
     let previous = old_runs
         .iter()
+        .filter(|run| run_has_started(run))
         .find(|run| run_ordinal(run) == Some(old_max))?;
     let previous_id = field(previous, RUN_ID_FIELD)?;
     run_fold_key(old_rows, previous_id)

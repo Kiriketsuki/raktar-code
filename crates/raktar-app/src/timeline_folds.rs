@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::fold_texts::{ended_run_label, run_duration_seconds, run_key};
 use crate::thread_status::{
     STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PREPARING,
-    STATUS_RUNNING, STATUS_STARTING,
+    STATUS_QUEUED, STATUS_RUNNING, STATUS_STARTING,
 };
 use crate::timeline_rows::TimelineRow;
 use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
@@ -17,6 +17,7 @@ const STATUS_FIELD: &str = "status";
 const ORDINAL_FIELD: &str = "ordinal";
 const USER_MESSAGE_ID_FIELD: &str = "user_message_id";
 const STOPPED_BY_FIELD: &str = "stopped_by";
+const STARTED_AT_FIELD: &str = "started_at";
 const STATUS_DECLINED: &str = "declined";
 const STATUS_STOPPED: &str = "stopped";
 const STATUS_ID_PREFIX: &str = "run-status:";
@@ -64,6 +65,7 @@ struct RunInfo {
     run_id: String,
     ordinal: u64,
     status: String,
+    started: bool,
     active: bool,
     ended: bool,
     stopped_by: Option<String>,
@@ -151,6 +153,7 @@ fn run_infos(runs: &[Value]) -> (HashMap<String, RunInfo>, Vec<String>) {
             ended: CLOSED_STATUSES.contains(&status.as_str()),
             active,
             status,
+            started: run_has_started(run),
             stopped_by: text_field(run, STOPPED_BY_FIELD).map(str::to_string),
             duration: run_duration_seconds(run),
             user_message_id: text_field(run, USER_MESSAGE_ID_FIELD).map(str::to_string),
@@ -159,6 +162,17 @@ fn run_infos(runs: &[Value]) -> (HashMap<String, RunInfo>, Vec<String>) {
         infos.insert(run_id.to_string(), info);
     }
     (infos, order)
+}
+
+pub(crate) fn run_has_started(run: &Value) -> bool {
+    let status = text_field(run, STATUS_FIELD).unwrap_or("");
+    if status == STATUS_QUEUED {
+        return false;
+    }
+    if status == STATUS_CANCELLED {
+        return text_field(run, STARTED_AT_FIELD).is_some();
+    }
+    true
 }
 
 fn is_work_status(status: &str) -> bool {
@@ -175,6 +189,7 @@ fn ended_plans(
     let newest_run = run_order
         .iter()
         .filter_map(|run_id| infos.get(run_id))
+        .filter(|info| info.started)
         .max_by_key(|info| info.ordinal);
     let mut plans = Vec::new();
     let mut standalone = HashSet::new();
@@ -394,7 +409,7 @@ fn push_plans(rows: &mut Vec<TimelineRow>, plans: &[&EndedPlan], inserted: &mut 
 
 mod group;
 
-pub use group::active_group_display;
+pub(crate) use group::active_group_display;
 #[cfg(test)]
 use group::build_group_fold;
 use group::fold_tool_groups;

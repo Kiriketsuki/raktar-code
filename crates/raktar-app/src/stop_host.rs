@@ -112,10 +112,6 @@ impl MainWindow {
         self.sync_stop_state_inner(false, cx);
     }
 
-    pub(crate) fn sync_stop_state(&mut self, cx: &mut Context<Self>) {
-        self.sync_stop_state_inner(true, cx);
-    }
-
     fn sync_stop_state_inner(&mut self, update_tail: bool, cx: &mut Context<Self>) {
         let clock = stop_clock(cx, self.stop.clock_start);
         let active = self.route_thread_id();

@@ -171,6 +171,7 @@ impl TimelineView {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.sync_clock(cx);
         let next_note = data.as_ref().and_then(|value| value.note);

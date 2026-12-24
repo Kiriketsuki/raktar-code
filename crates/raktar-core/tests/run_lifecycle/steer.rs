@@ -418,8 +418,8 @@ fn a6_b20_b119_b40_steer_restart_supersedes_attempt_starts_new_attempt_and_cance
         attempt_id: Some(ATTEMPT_ID.to_string()),
         item_id: "late-item".to_string(),
         item_type: ACTIVITY_ITEM_TYPE_MESSAGE.to_string(),
-        status: ACTIVITY_ITEM_STATUS_COMPLETED.to_string(),
-        body: agent_body("Late chunk"),
+        status: ACTIVITY_ITEM_STATUS_RUNNING.to_string(),
+        body: agent_message_body("Late chunk"),
         previous: None,
     };
     assert_eq!(

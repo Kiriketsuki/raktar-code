@@ -6,6 +6,28 @@ use crate::read_models;
 use crate::types::{ReadModelChange, StoredEdit};
 
 impl Store {
+    /// Replace the stored reply text of one command record.
+    pub fn update_command_reply_text(
+        &mut self,
+        command_id: &str,
+        reply_text: &str,
+    ) -> Result<(), StoreError> {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE command_records SET reply_text = ?1 WHERE command_id = ?2",
+                params![reply_text, command_id],
+            )
+            .map_err(StoreError::from_rusqlite)?;
+        if changed == 0 {
+            return Err(StoreError::new(
+                crate::error::ErrorKind::CorruptRow,
+                "command record was not found",
+            ));
+        }
+        Ok(())
+    }
+
     /// True when one named data migration ran already.
     pub fn data_migration_done(&self, name: &str) -> Result<bool, StoreError> {
         let found = self

@@ -1,7 +1,8 @@
 use raktar_core::{
-    AnswerApprovalRequest, CoreError, DecisionState, DeliveryChoice, RunDecision, RunError,
-    RunReply, SendMessage, StopThread, decide_answer_approval_request, decide_send_message,
-    decide_stop_thread, thread_stream,
+    AnswerApprovalRequest, CoreError, DecisionState, DeliveryChoice, EmergencyStop,
+    EmergencyStopOutcome, RunDecision, RunError, RunReply, SendMessage, StopThread,
+    decide_answer_approval_request, decide_emergency_stop, decide_send_message, decide_stop_thread,
+    thread_stream,
 };
 use raktar_messages::{
     ApprovalDecision, ErrorKind, FromValue, MessageError, VALUE_VERSION, Value, read, record_field,
@@ -20,11 +21,13 @@ use super::types::{CommandError, CommandTaskError, Rejection, RunCommandOutcome,
 
 const MESSAGE_SENT_REPLY_TAG: &str = "message_sent";
 const THREAD_STOPPED_REPLY_TAG: &str = "thread_stopped";
+const EMERGENCY_STOPPED_REPLY_TAG: &str = "emergency_stopped";
 const APPROVAL_REQUEST_ANSWERED_REPLY_TAG: &str = "approval_request_answered";
 const FIELD_THREAD_ID: &str = "thread_id";
 const FIELD_MESSAGE_ID: &str = "message_id";
 const FIELD_RUN_ID: &str = "run_id";
 const FIELD_REQUEST_ID: &str = "request_id";
+const FIELD_OUTCOME: &str = "outcome";
 const INVALID_REQUEST_TAG: &str = "invalid-request";
 const INVALID_REQUEST_MESSAGE: &str = "the message input is not valid";
 const CONFLICT_TAG: &str = "conflict";
@@ -38,6 +41,8 @@ const REQUEST_ENDED_MESSAGE: &str = "the approval request has ended";
 const REQUEST_UNAVAILABLE_TAG: &str = "request-unavailable";
 const REQUEST_UNAVAILABLE_MESSAGE: &str = "the approval request has no live answer path";
 const CANCEL_ACTION_REASON: &str = "turn start cancelled";
+const SUPERSEDED_TAG: &str = "superseded";
+const SUPERSEDED_MESSAGE: &str = "the emergency stop run is superseded";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RunAction {
@@ -47,6 +52,9 @@ pub(super) enum RunAction {
         delivery: DeliveryChoice,
     },
     StopThread,
+    EmergencyStop {
+        run_id: Option<String>,
+    },
     AnswerApprovalRequest {
         request_id: String,
         decision: ApprovalDecision,
@@ -110,6 +118,16 @@ fn decide_run_command(
                 event_id: uuid::Uuid::new_v4().to_string(),
                 occurred_at: time.timestamp.clone(),
                 thread_id: request.thread_id.clone(),
+            },
+        ),
+        RunAction::EmergencyStop { run_id } => decide_emergency_stop(
+            state,
+            &EmergencyStop {
+                command_id: request.command_id.clone(),
+                event_id: uuid::Uuid::new_v4().to_string(),
+                occurred_at: time.timestamp.clone(),
+                thread_id: request.thread_id.clone(),
+                run_id: run_id.clone(),
             },
         ),
         RunAction::AnswerApprovalRequest {
@@ -314,6 +332,7 @@ pub(super) fn run_rejection(error: &CoreError) -> Rejection {
         CoreError::Run(RunError::RequestUnavailable) => {
             Rejection::new(REQUEST_UNAVAILABLE_TAG, REQUEST_UNAVAILABLE_MESSAGE)
         }
+        CoreError::Run(RunError::Superseded) => Rejection::new(SUPERSEDED_TAG, SUPERSEDED_MESSAGE),
         CoreError::Run(
             RunError::RunNotFound | RunError::AttemptNotFound | RunError::MessageNotFound,
         ) => Rejection::new(NOT_FOUND_TAG, RUN_NOT_FOUND_MESSAGE),
@@ -332,6 +351,7 @@ pub(super) fn rejection_from_tag(tag: &str) -> Option<Rejection> {
             REQUEST_UNAVAILABLE_TAG,
             REQUEST_UNAVAILABLE_MESSAGE,
         )),
+        SUPERSEDED_TAG => Some(Rejection::new(SUPERSEDED_TAG, SUPERSEDED_MESSAGE)),
         _ => None,
     }
 }
@@ -410,6 +430,13 @@ fn encode_run_reply(reply: &RunReply) -> Result<String, CommandError> {
                 value: Box::new(Value::Record(fields)),
             }
         }
+        RunReply::ThreadEmergencyStopped { outcome } => Value::Variant {
+            tag: EMERGENCY_STOPPED_REPLY_TAG.to_string(),
+            value: Box::new(Value::Record(vec![(
+                FIELD_OUTCOME.to_string(),
+                Value::Text(outcome.as_str().to_string()),
+            )])),
+        },
         RunReply::ApprovalRequestAnswered { request_id } => Value::Variant {
             tag: APPROVAL_REQUEST_ANSWERED_REPLY_TAG.to_string(),
             value: Box::new(Value::Record(vec![(
@@ -442,6 +469,9 @@ fn decode_run_reply(text: &str) -> Result<RunReply, CommandError> {
             THREAD_STOPPED_REPLY_TAG => Ok(RunReply::ThreadStopped {
                 run_id: optional_text_field(value, FIELD_RUN_ID)?,
             }),
+            EMERGENCY_STOPPED_REPLY_TAG => Ok(RunReply::ThreadEmergencyStopped {
+                outcome: emergency_stop_outcome(&text_field(value, FIELD_OUTCOME)?)?,
+            }),
             APPROVAL_REQUEST_ANSWERED_REPLY_TAG => Ok(RunReply::ApprovalRequestAnswered {
                 request_id: text_field(value, FIELD_REQUEST_ID)?,
             }),
@@ -449,6 +479,16 @@ fn decode_run_reply(text: &str) -> Result<RunReply, CommandError> {
         },
         _ => Err(CommandError::UnknownStoredReply),
     }
+}
+
+pub(super) fn encode_emergency_stop_reply(
+    outcome: EmergencyStopOutcome,
+) -> Result<String, CommandError> {
+    encode_run_reply(&RunReply::ThreadEmergencyStopped { outcome })
+}
+
+fn emergency_stop_outcome(text: &str) -> Result<EmergencyStopOutcome, CommandError> {
+    EmergencyStopOutcome::from_wire(text).ok_or(CommandError::UnknownStoredReply)
 }
 
 fn text_field(value: &Value, name: &str) -> Result<String, CommandError> {

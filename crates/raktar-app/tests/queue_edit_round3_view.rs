@@ -3,6 +3,7 @@
 mod support;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use gpui::{
     TestAppContext, VisualTestContext, point, px,
 };
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
-use raktar_app::local_state::{LocalState, ThreadTextKey, make_empty_project_draft};
+use raktar_app::local_state::{ThreadTextKey, make_empty_project_draft};
 use raktar_app::queue_texts;
 use raktar_app::route_view::{Route, ThreadData};
 use raktar_app::settings_model::SettingsPageId;
@@ -351,11 +352,13 @@ fn absent_thread(revision: u64) -> ThreadData {
 const HOME_DRAFT_SPACES: &str = "   ";
 
 fn seed_reusable_home_draft(dir: &TempDir) {
-    let mut state = LocalState::default();
+    let mut drafts = BTreeMap::new();
     let mut draft = make_empty_project_draft("d-home".to_string(), ENVIRONMENT_ID, PROJECT_ID, 1);
     draft.text = HOME_DRAFT_SPACES.to_string();
-    state.drafts.insert(draft.draft_id.clone(), draft);
-    let _ = FileStateStore::new(dir.path()).save_state(&state);
+    drafts.insert(draft.draft_id.clone(), draft);
+    FileStateStore::new(dir.path())
+        .save_drafts(&drafts)
+        .expect("save reusable home draft");
 }
 
 fn return_home_check(cx: &mut TestAppContext, name: &str, catalog_first: bool, with_project: bool) {

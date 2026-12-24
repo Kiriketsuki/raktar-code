@@ -3,6 +3,7 @@
 mod support;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +14,7 @@ use gpui::{
 };
 use raktar_app::catalog_data::CatalogData;
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::local_state::{Draft, LocalState, ThreadTextKey};
+use raktar_app::local_state::{ThreadTextKey, make_empty_project_draft};
 use raktar_app::queue_texts;
 use raktar_app::route_view::{Route, ThreadData};
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
@@ -375,21 +376,14 @@ fn u2_early_message_first_keeps_normal_row(cx: &mut TestAppContext) {
 fn u3_missing_draft_route_ends_edit_and_restores_prior_on_return(cx: &mut TestAppContext) {
     let mut h =
         Round4Harness::open_with_state(cx, "u3-missing-draft", two_queued(TEXT_1, TEXT_2), |dir| {
-            let mut state = LocalState::default();
-            state.drafts.insert(
-                "d-filled".to_string(),
-                Draft {
-                    draft_id: "d-filled".to_string(),
-                    environment_id: ENVIRONMENT_ID.to_string(),
-                    project_id: PROJECT_ID.to_string(),
-                    created_at_ms: 1,
-                    text: "existing draft text".to_string(),
-                    configured_provider: None,
-                    model: None,
-                    promoting: None,
-                },
-            );
-            let _ = FileStateStore::new(dir.path()).save_state(&state);
+            let mut drafts = BTreeMap::new();
+            let mut draft =
+                make_empty_project_draft("d-filled".to_string(), ENVIRONMENT_ID, PROJECT_ID, 1);
+            draft.text = "existing draft text".to_string();
+            drafts.insert(draft.draft_id.clone(), draft);
+            FileStateStore::new(dir.path())
+                .save_drafts(&drafts)
+                .expect("save filled draft");
         });
     h.set_text(PRIOR_TEXT);
     h.wait_saved_text(Some(PRIOR_TEXT));

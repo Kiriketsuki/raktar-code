@@ -11,7 +11,7 @@ use crate::providers_form_rows::record_is_checking;
 const ELLIPSIS_GRAPHEMES: usize = 1;
 
 /// The fields that bring a closed notice back. Spec 10 B82.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AgentNoticeKey {
     pub provider_id: String,
     pub status: ProviderStatus,
@@ -19,9 +19,30 @@ pub struct AgentNoticeKey {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+impl fmt::Debug for AgentNoticeKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AgentNoticeKey")
+            .field("provider_id", &self.provider_id)
+            .field("status", &self.status)
+            .field("sign_in_status", &self.sign_in_status)
+            .field("message_len", &self.message.chars().count())
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct AgentNoticeState {
     dismissed: Option<AgentNoticeKey>,
+}
+
+impl fmt::Debug for AgentNoticeState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AgentNoticeState")
+            .field("dismissed", &self.dismissed)
+            .finish()
+    }
 }
 
 impl AgentNoticeState {
@@ -339,6 +360,21 @@ mod tests {
                 .view(Some(&second), "Other agent", false, true)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn f2_notice_key_and_state_debug_hide_the_agent_message() {
+        let secret = "secret agent text";
+        let record = record(ProviderStatus::Error, false, Some(secret));
+        let key = key_for(&record);
+        let key_debug = format!("{key:?}");
+        assert!(!key_debug.contains(secret));
+        assert!(key_debug.contains("message_len"));
+        let mut state = AgentNoticeState::new();
+        state.dismiss(key);
+        let state_debug = format!("{state:?}");
+        assert!(!state_debug.contains(secret));
+        assert!(state_debug.contains("message_len"));
     }
 
     #[test]

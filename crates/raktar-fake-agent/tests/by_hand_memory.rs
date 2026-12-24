@@ -151,3 +151,36 @@ async fn by_hand_new_sessions_have_ids_of_their_own() {
     assert_eq!(first.new_session_config_options, Some(0));
     assert_eq!(first.initialize_load_session, Some(true));
 }
+
+#[tokio::test]
+async fn by_hand_deleted_folder_does_not_repeat_session_id() {
+    let sessions = TestFolder::new("deleted-folder-sessions");
+    let project = TestFolder::new("deleted-folder-project");
+    let first = tokio::time::timeout(
+        TEST_TIMEOUT,
+        run_scenario(
+            &folder_args(&sessions),
+            project.path(),
+            Start::New,
+            &[],
+            None,
+        ),
+    )
+    .await
+    .expect("first session timed out");
+    fs::remove_dir_all(sessions.path()).expect("delete session folder");
+    let second = tokio::time::timeout(
+        TEST_TIMEOUT,
+        run_scenario(
+            &folder_args(&sessions),
+            project.path(),
+            Start::New,
+            &[],
+            None,
+        ),
+    )
+    .await
+    .expect("second session timed out");
+    assert_ne!(first.session_id, second.session_id);
+    assert_eq!(files_in(sessions.path()).len(), 1);
+}

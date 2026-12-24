@@ -441,6 +441,7 @@ fn b51_a21_open_providers_control_returns_to_gate_with_new_state(cx: &mut TestAp
     deliver_gate_facts(&mut visual, window, checking_record(), Some("Agent"));
     click(&mut visual, WELCOME_OPEN_PROVIDERS_ID);
     assert!(visual.debug_bounds("settings-screen").is_some());
+    assert!(visual.debug_bounds("settings-page-providers").is_some());
     let history = with_main_view(&mut visual, window, |view, _window, _cx| {
         view.route_history().entries().len()
     });

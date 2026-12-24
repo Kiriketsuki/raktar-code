@@ -64,7 +64,7 @@ function Invoke-SeedLocalAgentServer {
         startup_secret = $secret
         startup_token = $token
     } | ConvertTo-Json -Compress
-    $serverExe = Join-Path $RepoRoot $ServerRelativePath
+    $serverExe = $ServerProgramPath
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $serverExe
     $psi.WorkingDirectory = $RepoRoot
@@ -137,9 +137,9 @@ function Invoke-WelcomeGateReadyRun {
     $base = Join-Path $RunRoot 'welcome-gate-ready'
     $localAppData = Join-Path $base 'localappdata'
     $stateHome = Join-Path $localAppData 'raktar-code'
-    $fakeAgent = Join-Path $RepoRoot $FakeAgentRelativePath
+    $fakeAgent = $FakeAgentProgramPath
     if (-not (Test-Path -LiteralPath $fakeAgent)) {
-        Add-Failure 'Welcome gate ready seed: the fake agent program is missing.'
+        Add-Failure "Welcome gate ready seed: the fake agent program is missing at $fakeAgent."
         return
     }
     try {

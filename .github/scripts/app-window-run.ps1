@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $moduleDir = Join-Path $PSScriptRoot 'app-window-run'
 $modules = @(
     'setup.ps1',
+    'package-mode.ps1',
     'summary.ps1',
     'logs.ps1',
     'placement.ps1',
@@ -18,6 +19,7 @@ $modules = @(
     'run-home-project.ps1',
     'run-welcome-gate.ps1',
     'run-settings-light.ps1',
+    'run-providers.ps1',
     'timeline.ps1',
     'work_panel.ps1',
     'main.ps1'

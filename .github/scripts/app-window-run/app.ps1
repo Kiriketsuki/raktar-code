@@ -11,7 +11,7 @@ function New-AppProcess {
     if ($ExecutablePath) {
         $psi.FileName = $ExecutablePath
     } else {
-        $psi.FileName = Join-Path $RepoRootPath $AppRelativePath
+        $psi.FileName = $AppProgramPath
     }
     $psi.WorkingDirectory = $RepoRootPath
     $psi.UseShellExecute = $false

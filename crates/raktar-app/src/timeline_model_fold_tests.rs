@@ -232,6 +232,8 @@ fn growing_last_thought_rebuilds_only_while_the_label_changes() {
             let next_builds = model.full_build_count;
             assert_eq!(next_builds > builds, step <= 9, "open={open} step={step}");
             builds = next_builds;
+            let full = p1_model(open, &p1_data(&p1_text(step)));
+            assert_eq!(model.rows(), full.rows(), "rows open={open} step={step}");
         }
     }
 }

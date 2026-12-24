@@ -68,6 +68,7 @@ impl TimelineModel {
         if self.hidden_change_affects_folds(base_index, old_tool, next_tool) {
             return None;
         }
+        let next_row = keep_active_label(old_tool, next_row);
         if let Some(slot) = self.base_rows.get_mut(base_index) {
             *slot = next_row;
         }
@@ -136,6 +137,10 @@ impl TimelineModel {
         next_row: TimelineRow,
         data: &ThreadData,
     ) -> Option<TimelineChange> {
+        let next_row = match self.rows.get(row_index) {
+            Some(TimelineRow::Tool(old_tool)) => keep_active_label(old_tool, next_row),
+            _ => next_row,
+        };
         let row_changed = self.rows.get(row_index) != Some(&next_row);
         if let Some(&base_index) = self.base_row_positions.get(id)
             && let Some(base_slot) = self.base_rows.get_mut(base_index)
@@ -394,8 +399,23 @@ fn reasoning_fold_text_same(
 ) -> bool {
     old.kind == crate::tool_rows::ToolRowKind::Reasoning
         && new.kind == crate::tool_rows::ToolRowKind::Reasoning
-        && old.label == new.label
         && old.thought == new.thought
+}
+
+/// The active mark of the run writes the thought into the label. A row that
+/// replaces a marked row in place keeps this label, as a full build gives it.
+fn keep_active_label(old: &crate::tool_rows::ToolRow, next: TimelineRow) -> TimelineRow {
+    match next {
+        TimelineRow::Tool(mut tool) => {
+            if old.thought.as_deref() == Some(old.label.as_str())
+                && let Some(thought) = tool.thought.clone()
+            {
+                tool.label = thought;
+            }
+            TimelineRow::Tool(tool)
+        }
+        other => other,
+    }
 }
 
 fn is_active_group_row(row: &TimelineRow, active_id: &str) -> bool {

@@ -112,10 +112,24 @@ pub enum DiffViewState {
 }
 
 /// One reply of a file diff read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum FileDiffOutcome {
     Result(FileDiffResult),
     Error(FileDiffError),
+}
+
+impl fmt::Debug for FileDiffOutcome {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Result(result) => formatter
+                .debug_struct("Result")
+                .field("has_file_change", &result.file_change.is_some())
+                .field("is_truncated", &result.is_truncated)
+                .field("patch", &REDACTED)
+                .finish(),
+            Self::Error(error) => formatter.debug_tuple("Error").field(error).finish(),
+        }
+    }
 }
 
 /// Per-thread state of the one-file diff tab. Spec 16 B34 to B37, B65, B66.

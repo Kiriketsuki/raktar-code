@@ -243,6 +243,30 @@ fn f1_cloning_diff_tab_shares_row_buffers() {
 }
 
 #[test]
+fn f2_file_diff_outcome_debug_redacts_paths_and_patch() {
+    let outcome = FileDiffOutcome::Result(FileDiffResult {
+        file_change: Some(FileChange {
+            path: "secret/key.txt".into(),
+            previous_path: Some("secret/old.txt".into()),
+            change_kind: FileChangeKind::Renamed,
+            added_lines: 1,
+            removed_lines: 1,
+        }),
+        patch: "@@ -1 +1 @@\n-old_secret\n+new_secret\n".into(),
+        is_truncated: false,
+    });
+    let debug = format!("{outcome:?}");
+    assert!(!debug.contains("secret/key.txt"));
+    assert!(!debug.contains("secret/old.txt"));
+    assert!(!debug.contains("old_secret"));
+    assert!(!debug.contains("new_secret"));
+    let error = FileDiffOutcome::Error(FileDiffError {
+        reason: REASON_GIT_ERROR.to_string(),
+    });
+    assert!(format!("{error:?}").contains(REASON_GIT_ERROR));
+}
+
+#[test]
 fn debug_output_hides_all_paths_and_content() {
     let mut tab = FileDiffTab::new(
         7,

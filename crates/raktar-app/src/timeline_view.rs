@@ -47,6 +47,7 @@ pub struct TimelineView {
     pub(crate) tool_views: crate::tool_row_view::ToolViewState,
     pub(crate) history_port: Option<Box<dyn HistoryLoadPort>>,
     pub(crate) history_header: bool,
+    pub(crate) pending_anchor_gap: Option<(String, f32)>,
     pub(crate) list: ListState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
@@ -99,6 +100,7 @@ impl TimelineView {
             tool_views: crate::tool_row_view::ToolViewState::new(),
             history_port: None,
             history_header: false,
+            pending_anchor_gap: None,
             list,
             rows: Rc::new(RefCell::new(Vec::new())),
             entries: Rc::new(RefCell::new(Vec::new())),
@@ -170,6 +172,7 @@ impl TimelineView {
         self.hovered = None;
         self.note = None;
         self.history_header = false;
+        self.pending_anchor_gap = None;
         self.list.reset(0);
         cx.notify();
     }
@@ -246,6 +249,7 @@ impl TimelineView {
 
     pub(crate) fn jump_to_end(&mut self, cx: &mut Context<Self>) {
         self.pending_place = None;
+        self.pending_anchor_gap = None;
         self.model.jump_to_end();
         self.list.scroll_to_end();
         cx.notify();
@@ -282,6 +286,7 @@ impl TimelineView {
 
     fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
         self.pending_place = None;
+        self.pending_anchor_gap = None;
         let distance = distance_from_end(list, self.list_item_count());
         self.model.person_scrolled(distance);
         self.maybe_auto_load_older(list, cx);
@@ -340,6 +345,11 @@ impl TimelineView {
         }
         let previous_entry = self.scroll_identity();
         let previous_visible = self.previous_visible_rows();
+        let header_gap = if preserve_anchor {
+            self.capture_header_gap()
+        } else {
+            None
+        };
         let next_rows = self.model.rows().to_vec();
         self.row_positions.clear();
         for (index, row) in next_rows.iter().enumerate() {
@@ -370,7 +380,9 @@ impl TimelineView {
         if preserve_anchor {
             self.pending_place = None;
             self.restore_previous_place(previous_entry, previous_visible);
+            self.apply_header_gap(header_gap);
         } else {
+            self.pending_anchor_gap = None;
             self.restore_or_follow(previous_entry, previous_visible);
         }
     }
@@ -711,9 +723,12 @@ impl Render for TimelineView {
                 .iter()
                 .map(|bounds| bounds.size.width.as_f32())
                 .fold(0.0, f32::max);
-            if width > 0.0 {
-                let _ = area_weak.update(cx, |view, cx| view.observe_area_width(width, cx));
-            }
+            let _ = area_weak.update(cx, |view, cx| {
+                view.settle_anchor_gap(cx);
+                if width > 0.0 {
+                    view.observe_area_width(width, cx);
+                }
+            });
         })
     }
 }

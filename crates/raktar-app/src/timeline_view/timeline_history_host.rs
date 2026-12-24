@@ -11,7 +11,7 @@ use crate::timeline_history_texts as history_texts;
 use crate::timeline_history_view::{HistoryHeaderRender, render_history_header};
 use crate::timeline_model::HistoryApplyChange;
 use crate::timeline_row_view::{RenderContext, render_row};
-use crate::timeline_view_parts::{distance_from_top, ensure_focus_in};
+use crate::timeline_view_parts::{distance_from_top, ensure_focus_in, entry_position, row_id};
 
 const HISTORY_UNAVAILABLE_REASON: &str = "the connection client is not running";
 
@@ -30,6 +30,61 @@ impl TimelineView {
 
     pub(crate) fn list_item_count(&self) -> usize {
         self.entry_count.saturating_add(self.header_offset())
+    }
+
+    pub(super) fn capture_header_gap(&self) -> Option<(String, f32)> {
+        if !self.history_header || self.list.logical_scroll_top().item_ix != 0 {
+            return None;
+        }
+        let bounds = self.list.bounds_for_item(1)?;
+        let viewport = self.list.viewport_bounds();
+        let gap = (bounds.top().as_f32() - viewport.top().as_f32()).max(0.0);
+        if gap <= 0.5 {
+            return None;
+        }
+        let rows = self.rows.borrow();
+        let first_id = rows.first().map(row_id)?;
+        Some((first_id, gap))
+    }
+
+    pub(super) fn apply_header_gap(&mut self, gap: Option<(String, f32)>) {
+        self.pending_anchor_gap = None;
+        let Some((row, wanted_gap)) = gap else {
+            return;
+        };
+        let has_prepended = {
+            let entries = self.entries.borrow();
+            let rows = self.rows.borrow();
+            entry_position(&entries, &rows, &row, None).is_some_and(|index| index > 0)
+        };
+        if has_prepended {
+            self.list.scroll_by(px(-wanted_gap));
+            self.pending_anchor_gap = Some((row, wanted_gap));
+        }
+    }
+
+    pub(super) fn settle_anchor_gap(&mut self, cx: &mut Context<Self>) {
+        let Some((row, wanted_gap)) = self.pending_anchor_gap.take() else {
+            return;
+        };
+        let index = {
+            let entries = self.entries.borrow();
+            let rows = self.rows.borrow();
+            entry_position(&entries, &rows, &row, None)
+        };
+        let Some(entry_ix) = index else {
+            return;
+        };
+        let list_ix = entry_ix.saturating_add(self.header_offset());
+        let Some(bounds) = self.list.bounds_for_item(list_ix) else {
+            return;
+        };
+        let actual_gap = bounds.top().as_f32() - self.list.viewport_bounds().top().as_f32();
+        let error = actual_gap - wanted_gap;
+        if error.abs() > 0.5 {
+            self.list.scroll_by(px(error));
+            cx.notify();
+        }
     }
 
     pub(super) fn adjusted_scroll_top(&self) -> ListOffset {

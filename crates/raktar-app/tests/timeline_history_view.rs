@@ -137,6 +137,28 @@ fn long_message(ordinal: usize) -> Value {
     })
 }
 
+fn short_message(ordinal: usize) -> Value {
+    json!({
+        "item_id": format!("m{ordinal}"),
+        "thread_id": "t1",
+        "run_id": format!("r{ordinal}"),
+        "ordinal": ordinal as u64,
+        "type": "message",
+        "status": "completed",
+        "body": {
+            "role": "user",
+            "maker": "user",
+            "text": format!("Message {ordinal}"),
+            "created_at": "2027-01-15T08:00:00Z"
+        },
+        "updated_at": "2027-01-15T08:00:00Z"
+    })
+}
+
+fn short_page(start: usize, end: usize) -> Vec<Value> {
+    (start..=end).map(short_message).collect()
+}
+
 fn long_page(start: usize, end: usize) -> Vec<Value> {
     (start..=end).map(long_message).collect()
 }
@@ -188,6 +210,8 @@ fn setup_thread(
         );
         view.apply_catalog_data(catalog(), cx);
         view.apply_thread_data(Some(data), cx);
+        view.apply_shell_event(support::connected_snapshot("env-1"), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
     });
     draw(&mut visual);
     (window, visual, port)
@@ -277,15 +301,12 @@ fn a9_b30_b31_b33_b34_multi_page_long_rows_keep_screen_place_and_order(cx: &mut 
     assert!(applied_one);
     draw(&mut visual);
     let after_page_one = wait_for_selector(&mut visual, anchor_id);
-    if support::bounds_of(&mut visual, texts::HISTORY_LOAD_CONTROL_ID).is_none() {
-        assert!(
-            (after_page_one.top().as_f32() - before_page_one.top().as_f32()).abs()
-                <= PIXEL_TOLERANCE,
-            "visible row {anchor_id} jumped after first older page: before={} after={}",
-            before_page_one.top().as_f32(),
-            after_page_one.top().as_f32()
-        );
-    }
+    assert!(
+        (after_page_one.top().as_f32() - before_page_one.top().as_f32()).abs() <= PIXEL_TOLERANCE,
+        "visible row {anchor_id} jumped after first older page: before={} after={}",
+        before_page_one.top().as_f32(),
+        after_page_one.top().as_f32()
+    );
 
     // Scroll up toward the new top to verify page 1 older rows render and trigger page 2.
     for _ in 0..60 {
@@ -301,7 +322,6 @@ fn a9_b30_b31_b33_b34_multi_page_long_rows_keep_screen_place_and_order(cx: &mut 
     assert_eq!(requests[1].token, "21");
 
     let before_page_two = wait_for_selector(&mut visual, "timeline-row-m22");
-    let header_was_visible = support::bounds_of(&mut visual, texts::HISTORY_LOADING_ID).is_some();
 
     let applied_two = with_main(&mut visual, window, |view, _window, cx| {
         view.finish_timeline_history_load(
@@ -320,15 +340,12 @@ fn a9_b30_b31_b33_b34_multi_page_long_rows_keep_screen_place_and_order(cx: &mut 
     draw(&mut visual);
 
     let after_page_two = wait_for_selector(&mut visual, "timeline-row-m22");
-    if !header_was_visible {
-        assert!(
-            (after_page_two.top().as_f32() - before_page_two.top().as_f32()).abs()
-                <= PIXEL_TOLERANCE,
-            "visible row m22 jumped after second older page: before={} after={}",
-            before_page_two.top().as_f32(),
-            after_page_two.top().as_f32()
-        );
-    }
+    assert!(
+        (after_page_two.top().as_f32() - before_page_two.top().as_f32()).abs() <= PIXEL_TOLERANCE,
+        "visible row m22 jumped after second older page: before={} after={}",
+        before_page_two.top().as_f32(),
+        after_page_two.top().as_f32()
+    );
 
     // Control disappears after the last older page (B34).
     assert!(support::bounds_of(&mut visual, texts::HISTORY_LOAD_CONTROL_ID).is_none());
@@ -345,7 +362,7 @@ fn a9_b30_b31_b33_b34_multi_page_long_rows_keep_screen_place_and_order(cx: &mut 
 
 #[gpui::test]
 fn a9_b31_b32_control_and_near_top_ignore_repeat_requests_while_loading(cx: &mut TestAppContext) {
-    let initial = thread_snapshot(1, long_page(21, 23), true, Some("21"));
+    let initial = thread_snapshot(1, short_page(21, 22), true, Some("21"));
     let (window, mut visual, port) = setup_thread(cx, initial);
 
     let button = wait_for_selector(&mut visual, texts::HISTORY_LOAD_CONTROL_ID);
@@ -366,7 +383,7 @@ fn a9_b31_b32_control_and_near_top_ignore_repeat_requests_while_loading(cx: &mut
 
 #[gpui::test]
 fn a9_b35_e12_failed_load_shows_notice_keeps_rows_waits_and_retries(cx: &mut TestAppContext) {
-    let initial = thread_snapshot(1, long_page(11, 13), true, Some("11"));
+    let initial = thread_snapshot(1, short_page(11, 12), true, Some("11"));
     let (window, mut visual, port) = setup_thread(cx, initial);
 
     let button = wait_for_selector(&mut visual, texts::HISTORY_LOAD_CONTROL_ID);
@@ -431,7 +448,7 @@ fn a9_b35_e12_failed_load_shows_notice_keeps_rows_waits_and_retries(cx: &mut Tes
 
 #[gpui::test]
 fn a9_e13_stale_reply_after_newer_snapshot_is_dropped_in_view(cx: &mut TestAppContext) {
-    let first_snapshot = thread_snapshot(1, long_page(11, 13), true, Some("11"));
+    let first_snapshot = thread_snapshot(1, short_page(11, 12), true, Some("11"));
     let (window, mut visual, port) = setup_thread(cx, first_snapshot);
 
     let button = wait_for_selector(&mut visual, texts::HISTORY_LOAD_CONTROL_ID);
@@ -439,7 +456,7 @@ fn a9_e13_stale_reply_after_newer_snapshot_is_dropped_in_view(cx: &mut TestAppCo
     let stale_req = port.requests()[0].clone();
 
     // A newer snapshot replaces the older page token while the first request is in flight.
-    let newer_snapshot = thread_snapshot(2, long_page(16, 18), true, Some("16"));
+    let newer_snapshot = thread_snapshot(2, short_page(16, 17), true, Some("16"));
     with_main(&mut visual, window, |view, _window, cx| {
         view.apply_thread_data(Some(newer_snapshot), cx);
     });
@@ -476,7 +493,7 @@ fn a9_e13_stale_reply_after_newer_snapshot_is_dropped_in_view(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a9_b30_history_button_center_matches_window_run_click_target(cx: &mut TestAppContext) {
-    let initial = thread_snapshot(1, long_page(3, 4), true, Some("3"));
+    let initial = thread_snapshot(1, short_page(3, 4), true, Some("3"));
     let (window, mut visual, _port) = setup_thread(cx, initial);
     visual.simulate_resize(size(px(1000.0), px(700.0)));
     draw(&mut visual);
@@ -491,7 +508,7 @@ fn a9_b30_history_button_center_matches_window_run_click_target(cx: &mut TestApp
 
 #[gpui::test]
 fn a9_e14_empty_end_page_removes_control_and_keeps_rows_in_view(cx: &mut TestAppContext) {
-    let initial = thread_snapshot(1, long_page(1, 3), true, Some("1"));
+    let initial = thread_snapshot(1, short_page(1, 2), true, Some("1"));
     let (window, mut visual, port) = setup_thread(cx, initial);
 
     let button = wait_for_selector(&mut visual, texts::HISTORY_LOAD_CONTROL_ID);
@@ -518,5 +535,4 @@ fn a9_e14_empty_end_page_removes_control_and_keeps_rows_in_view(cx: &mut TestApp
     assert!(support::bounds_of(&mut visual, texts::HISTORY_LOADING_ID).is_none());
     assert!(support::bounds_of(&mut visual, "timeline-row-m1").is_some());
     assert!(support::bounds_of(&mut visual, "timeline-row-m2").is_some());
-    assert!(support::bounds_of(&mut visual, "timeline-row-m3").is_some());
 }

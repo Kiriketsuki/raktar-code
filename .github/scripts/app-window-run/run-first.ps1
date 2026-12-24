@@ -30,11 +30,12 @@ function Invoke-FirstRun {
         Add-Failure "Pictures failed: $($_.Exception.Message)"
         Add-SummaryLine "- Pictures: not saved. $($_.Exception.Message)"
     }
+    $secondStartPassed = Invoke-SecondStartCheck -Run $run -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -RepoRootPath $RepoRoot
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'First close'
     $close = Invoke-CloseAndReport -Run $run -Label 'First close'
     $placement = Save-RunPlacement -PlacementPath $placementPath -ArtifactRoot $ArtifactRoot -ArtifactName 'window-placement-first-run.json' -Heading 'Placement file after first close'
-    $passed = $close.AppEnded -and $close.ServersEnded -and ($close.ExitCode -eq 0) -and ($null -ne $placement) -and ($null -ne $defaultMetrics)
+    $passed = $close.AppEnded -and $close.ServersEnded -and ($close.ExitCode -eq 0) -and ($null -ne $placement) -and ($null -ne $defaultMetrics) -and $secondStartPassed
     return [pscustomobject]@{
         Passed = $passed
         LocalAppData = $localAppData

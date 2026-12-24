@@ -92,6 +92,22 @@ function Send-OverlayToggleKey {
     }
 }
 
+function Send-DraftLines {
+    param([IntPtr]$Handle, [string]$Keys)
+    try {
+        [void][AppWindowRunNative]::SetForegroundWindow($Handle)
+        Start-Sleep -Milliseconds 150
+        if ([AppWindowRunNative]::GetForegroundWindow().ToInt64() -ne $Handle.ToInt64()) {
+            return $false
+        }
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.SendKeys]::SendWait($Keys)
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 function Send-LogicalClick {
     param([IntPtr]$Handle, [double]$LogicalX, [double]$LogicalY)
     try {

@@ -17,13 +17,14 @@ use crate::main_window::MainWindow;
 use crate::route_view::Route;
 use crate::texts;
 use crate::theme::{
-    RULE_THICKNESS, SIDEBAR_OPEN_BAR_WIDTH, SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT,
-    SIDEBAR_ROW_PADDING_X, SIDEBAR_STATUS_FONT_SIZE, TEXT_SIZE_BODY, Theme,
+    RULE_THICKNESS, SIDEBAR_DRAFT_PROJECT_MAX_WIDTH, SIDEBAR_OPEN_BAR_WIDTH, SIDEBAR_ROW_GAP,
+    SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_X, SIDEBAR_STATUS_FONT_SIZE, TEXT_SIZE_BODY, Theme,
 };
 use crate::thread_list_view::{EMPTY_NOTE_ID, thread_row_id};
 
 const DRAFT_ROW_ID_PREFIX: &str = "draft-row:";
 pub const DRAFT_ROWS_SEPARATOR_ID: &str = "draft-rows-separator";
+pub const DRAFT_ROW_FIRST_LINE_ID: &str = "draft-row-first-line";
 
 struct DraftRowsSourceKey {
     drafts_revision: u64,
@@ -368,6 +369,8 @@ fn attach_draft_content(
         )
         .child(
             div()
+                .id(format!("draft-row-first-line:{}", row.draft_id))
+                .debug_selector(|| DRAFT_ROW_FIRST_LINE_ID.to_string())
                 .flex_1()
                 .min_w(px(0.0))
                 .truncate()
@@ -376,6 +379,8 @@ fn attach_draft_content(
         .child(
             div()
                 .flex_none()
+                .max_w(px(SIDEBAR_DRAFT_PROJECT_MAX_WIDTH))
+                .truncate()
                 .text_size(px(SIDEBAR_STATUS_FONT_SIZE))
                 .text_color(rgb(theme.palette.muted_foreground))
                 .child(row.project_name.clone()),

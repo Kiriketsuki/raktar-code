@@ -290,7 +290,46 @@ fn ordered_items<'a>(
         })
         .collect();
     ordered.sort_by_key(|(ordinal, _)| *ordinal);
+    let text_runs: HashSet<String> = ordered
+        .iter()
+        .filter_map(|(_, item)| assistant_text_run(item))
+        .map(str::to_string)
+        .collect();
+    if !text_runs.is_empty() {
+        ordered.retain(|(_, item)| !hid_empty_assistant(item, &text_runs));
+    }
     ordered
+}
+
+fn assistant_text_run(item: &Value) -> Option<&str> {
+    if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE) {
+        return None;
+    }
+    let body = item.get(BODY_FIELD)?;
+    if text_field(body, ROLE_FIELD) != Some(ROLE_ASSISTANT) {
+        return None;
+    }
+    if text_field(body, TEXT_FIELD).unwrap_or("").is_empty() {
+        return None;
+    }
+    text_field(item, RUN_ID_FIELD)
+}
+
+fn hid_empty_assistant(item: &Value, text_runs: &HashSet<String>) -> bool {
+    if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE)
+        || text_field(item, STATUS_FIELD) != Some(ITEM_STATUS_COMPLETED)
+    {
+        return false;
+    }
+    let Some(body) = item.get(BODY_FIELD) else {
+        return false;
+    };
+    if text_field(body, ROLE_FIELD) != Some(ROLE_ASSISTANT)
+        || !text_field(body, TEXT_FIELD).unwrap_or("").is_empty()
+    {
+        return false;
+    }
+    text_field(item, RUN_ID_FIELD).is_some_and(|run_id| text_runs.contains(run_id))
 }
 
 fn last_ordinal_by_run<'a>(ordered: &[(u64, &'a Value)]) -> HashMap<&'a str, u64> {

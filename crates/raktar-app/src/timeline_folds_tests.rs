@@ -901,6 +901,31 @@ fn t3_counts_name_thoughts_and_requests_when_they_are_alone() {
 }
 
 #[test]
+fn t4_empty_last_message_after_a_text_shows_no_row() {
+    let runs = vec![ended("r1", 12)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        message("a1", "r1", 3, "assistant", "completed", "text"),
+        message("a2", "r1", 4, "assistant", "completed", ""),
+    ];
+    let rows = base(&runs, &items);
+    assert!(!rows.iter().any(|row| row.item_id() == "a2"));
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    assert!(!has_id(&outcome.rows, "a2"));
+    assert!(has_id(&outcome.rows, "a1"));
+    let only = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a2", "r1", 2, "assistant", "completed", ""),
+    ];
+    let rows = base(&runs, &only);
+    assert!(rows.iter().any(|row| matches!(
+        row,
+        TimelineRow::Assistant(message) if message.item_id == "a2" && message.empty_response
+    )));
+}
+
+#[test]
 fn l11_ended_run_plans_follow_the_order_of_the_runs() {
     let runs = vec![
         json!({"run_id": "r1", "ordinal": 1, "status": "completed", "user_message_id": "u1",

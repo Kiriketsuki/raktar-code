@@ -38,6 +38,7 @@ Waiting for later parts of this area:
 
 - Project and shared scopes wait for a later part of this area.
 - Inheritance and the conflict display for scoped values wait with those scopes.
+- The second interface language waits for a later part of this area.
 - All other settings pages wait for a later part of this area.
 - More parts of the providers page wait for a later part of this area. They are the control that adds an agent, the choice of a registry agent, the accent color and the choices on the model list.
 - The control for the environment display name waits. In the baseline it stands on the environments page, which comes in Slice 2.
@@ -136,7 +137,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B13. The desktop window chrome follows the resolved appearance.
 - B14. The basic preferences page offers interface language values System default and each supported language.
 - B15. The default interface language is English.
-- B16. System default interface language follows the language of the operating system.
+- B16. System default interface language follows the language of the operating system. Slice 1 has English only, so System default shows English there. This rule starts to count with the second language.
 - B17. The basic preferences page offers clock format values System default, 12 hour and 24 hour.
 - B18. The default clock format is System default.
 - B19. System default clock format follows the clock preference of the operating system.
@@ -687,7 +688,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A4. (B9, B10, B11) Read the look settings page. Check the values, the System default and both palettes.
 - A5. (B12) Change the operating system appearance while System is active. Check the live update with no restart.
 - A6. (B13) Check the window chrome color against the resolved appearance for each mode.
-- A7. (B14, B15, B16) Read language values and default. Select System default under two operating system languages.
+- A7. (B14, B15, B16) Read language values and default. Select System default and check that the app shows English. With a second language, select it under two operating system languages.
 - A8. (B17, B18, B19) Read clock format values and default. Change the operating system clock preference under System default.
 - A9. (B20, B21, B22, B23, B24, B25) Read send shortcut values and default. Check all three values in the composer.
 - A10. (B26, B27, B28) Change each device preference and restart. Check the value on the same device only.

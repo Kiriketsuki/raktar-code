@@ -586,6 +586,9 @@ mod tests {
         assert_eq!(no_choice.model.as_deref(), Some("m1"));
         let reopened = new_draft_choice(env, None, Some(&saved_last));
         assert_eq!(reopened.model.as_deref(), Some("m2"));
+        let thread = StoredModelChoice::from_thread("local", "m1");
+        let from_thread = new_draft_choice(env, Some(&thread), Some(&saved_last));
+        assert_eq!(from_thread.model.as_deref(), Some("m1"));
     }
 
     #[test]

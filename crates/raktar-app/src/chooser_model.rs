@@ -544,6 +544,7 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
     let draft_has_fixed = !started && stored.fixed_model().is_some();
     let available = model_choice::provider_available(input.providers, started, draft_has_fixed);
     let resolved = resolved_rows(&input, &stored, available);
+    let provider_ready = available && (started || resolve_context(&input, &stored).is_some());
     let record = resolved.record.as_ref();
     let record_modes = record
         .map(|record| record.permission_modes.as_slice())
@@ -554,7 +555,7 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
     let mode_placement = permission_mode_view::mode_placement(started, shown_mode);
     let mode_label = mode_label_for(mode_placement, shown_mode);
     let agent_notice = notice_view(&input, record, resolved.provider_id.as_deref());
-    let reason = send_off_reason(&input, started, available);
+    let reason = send_off_reason(&input, started, provider_ready);
     let send = SendControl {
         enabled: reason.is_none(),
         reason,

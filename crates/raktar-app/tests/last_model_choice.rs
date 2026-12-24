@@ -9,7 +9,7 @@ use raktar_app::storage::{FileStateStore, LAST_CHOICE_FILE, LocalStateStore};
 
 static CASE_COUNTER: AtomicU64 = AtomicU64::new(0);
 const NOW_MS: i64 = 1_000;
-const DUE_MS: i64 = 1_400;
+const DUE_MS: i64 = 1_300;
 
 struct TempDir {
     path: PathBuf,

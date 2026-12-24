@@ -1,10 +1,11 @@
 use raktar_app::client_ids::IdError;
 use raktar_app::local_state::{
-    Draft, DraftOpenError, DueWrites, LOCAL_STATE_RETRY_DELAY_MS, LocalState, PromotionTarget,
-    SidebarState, THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule, complete_draft_promotion,
-    flush_writes, link_draft_for_send, open_or_create_project_draft, put_draft, remove_draft,
-    retry_failed_writes, revert_draft_promotion, schedule_draft_write, schedule_sidebar_write,
-    schedule_thread_text_write, set_sidebar, take_due_writes,
+    Draft, DraftOpenError, DueWrites, LOCAL_STATE_RETRY_DELAY_MS, LOCAL_STATE_RETRY_LIMIT,
+    LOCAL_STATE_SLOW_RETRY_DELAY_MS, LocalState, PromotionTarget, SidebarState,
+    THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule, complete_draft_promotion, flush_writes,
+    link_draft_for_send, open_or_create_project_draft, put_draft, record_write_outcomes,
+    remove_draft, retry_failed_writes, revert_draft_promotion, schedule_draft_write,
+    schedule_sidebar_write, schedule_thread_text_write, set_sidebar, take_due_writes,
 };
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 
@@ -297,6 +298,97 @@ fn spec14_e12_failed_writes_retry_after_the_delay_and_keep_pending_deadlines() {
     );
     let clean = retry_failed_writes(WriteSchedule::default(), DueWrites::default(), START_MS);
     assert!(!clean.has_pending());
+}
+
+#[test]
+fn spec14_e12_retry_limit_notifies_once_and_keeps_slow_retries_until_success() {
+    let failed = DueWrites {
+        drafts: true,
+        ..DueWrites::default()
+    };
+    let written = DueWrites {
+        drafts: true,
+        ..DueWrites::default()
+    };
+    let mut schedule = schedule_draft_write(WriteSchedule::default(), START_MS);
+    let mut now = START_MS + DRAFT_DELAY_MS;
+    assert_eq!(schedule.max_due_at_ms(), Some(now));
+    for _ in 0..LOCAL_STATE_RETRY_LIMIT {
+        let (next, due) = take_due_writes(schedule, now);
+        assert!(due.drafts);
+        let (retried, notify) = record_write_outcomes(next, DueWrites::default(), failed, now);
+        assert!(!notify.any());
+        now += LOCAL_STATE_RETRY_DELAY_MS;
+        assert_eq!(retried.drafts_due_at_ms(), Some(now));
+        schedule = retried;
+    }
+    let (next, due) = take_due_writes(schedule, now);
+    assert!(due.drafts);
+    let (slow, notify) = record_write_outcomes(next, DueWrites::default(), failed, now);
+    assert!(notify.drafts && !notify.sidebar);
+    assert!(slow.has_pending());
+    assert_eq!(
+        slow.drafts_due_at_ms(),
+        Some(now + LOCAL_STATE_SLOW_RETRY_DELAY_MS)
+    );
+    let (_, flushed) = flush_writes(slow);
+    assert!(flushed.drafts);
+    let edited = schedule_draft_write(slow, now + 10);
+    assert_eq!(edited.drafts_due_at_ms(), Some(now + 10 + DRAFT_DELAY_MS));
+    let (after_edit, due) = take_due_writes(edited, now + 10 + DRAFT_DELAY_MS);
+    assert!(due.drafts);
+    let (still_slow, second_notify) = record_write_outcomes(
+        after_edit,
+        DueWrites::default(),
+        failed,
+        now + 10 + DRAFT_DELAY_MS,
+    );
+    assert!(!second_notify.any());
+    let slow_due = now + 10 + DRAFT_DELAY_MS + LOCAL_STATE_SLOW_RETRY_DELAY_MS;
+    assert_eq!(still_slow.drafts_due_at_ms(), Some(slow_due));
+    let (after_slow, due) = take_due_writes(still_slow, slow_due);
+    assert!(due.drafts);
+    let (reset, _) = record_write_outcomes(after_slow, written, DueWrites::default(), slow_due);
+    let (retried, notify_after_reset) =
+        record_write_outcomes(reset, DueWrites::default(), failed, slow_due);
+    assert!(!notify_after_reset.any());
+    assert_eq!(
+        retried.drafts_due_at_ms(),
+        Some(slow_due + LOCAL_STATE_RETRY_DELAY_MS)
+    );
+}
+
+#[test]
+fn spec14_e12_success_resets_retry_count_and_allows_second_notice() {
+    let failed = DueWrites {
+        sidebar: true,
+        ..DueWrites::default()
+    };
+    let written = DueWrites {
+        sidebar: true,
+        ..DueWrites::default()
+    };
+    let mut schedule = WriteSchedule::default();
+    let mut now = START_MS;
+    for _ in 0..=LOCAL_STATE_RETRY_LIMIT {
+        let (next, _) = record_write_outcomes(schedule, DueWrites::default(), failed, now);
+        now = next.sidebar_due_at_ms().expect("pending retry");
+        let (next, _) = take_due_writes(next, now);
+        schedule = next;
+    }
+    let (mut reset, notify) = record_write_outcomes(schedule, written, DueWrites::default(), now);
+    assert!(!notify.any());
+    let mut notices = 0_usize;
+    for _ in 0..=LOCAL_STATE_RETRY_LIMIT {
+        let (next, alert) = record_write_outcomes(reset, DueWrites::default(), failed, now);
+        if alert.sidebar {
+            notices += 1;
+        }
+        now = next.sidebar_due_at_ms().expect("pending retry");
+        let (next, _) = take_due_writes(next, now);
+        reset = next;
+    }
+    assert_eq!(notices, 1);
 }
 
 #[test]

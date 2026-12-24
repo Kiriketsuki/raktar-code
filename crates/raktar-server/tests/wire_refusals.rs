@@ -12,11 +12,13 @@ use raktar_client::{
     ConnectionState, ConnectionUpdate, CreateProjectInput, CreateThreadInput, HttpClient,
     KeepAliveTiming, PermissionMode, WorkStyle,
 };
+use raktar_core::{LOCAL_PROVIDER_ID, ProviderCheckResult, RecordProviderCheck};
 use raktar_wire::{ErrorReason, ErrorTag, SEND_MESSAGE, Scope, SessionToken, StartupToken};
 use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(10);
 const SESSION_TOKEN: &str = "read-only";
+const PROVIDER_TIME: &str = "2027-01-01T00:00:00Z";
 const REQUEST_UNAVAILABLE_MESSAGE: &str = "the approval request has no live answer path";
 const SCOPE_DENIED_MESSAGE: &str = "the session lacks the required scope";
 
@@ -61,12 +63,32 @@ fn thread_input(thread_id: &str) -> CreateThreadInput {
         thread_id: Some(thread_id.to_string()),
         project_id: "project-1".to_string(),
         title: "Thread".to_string(),
-        provider_id: "local-acp".to_string(),
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
         model: "default".to_string(),
         permission_mode: PermissionMode::Unrestricted,
         work_style: WorkStyle::NormalWork,
         first_message: None,
     }
+}
+
+async fn seed_provider(rig: &Rig) {
+    let input = RecordProviderCheck {
+        command_id: "cmd-provider".to_string(),
+        event_id: "evt-provider".to_string(),
+        stream: String::new(),
+        occurred_at: PROVIDER_TIME.to_string(),
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        checked_at: PROVIDER_TIME.to_string(),
+        result: ProviderCheckResult::CheckSuccess {
+            agent_version: None,
+            models: None,
+        },
+    };
+    rig.system
+        .handle()
+        .record_provider_check(input)
+        .await
+        .expect("provider check");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -120,6 +142,7 @@ async fn answer_unavailable_request_reaches_the_typed_client_refusal() {
         )
         .await
         .expect("create project");
+    seed_provider(&rig).await;
     client
         .create_thread("cmd-thread", thread_input("thread-1"))
         .await

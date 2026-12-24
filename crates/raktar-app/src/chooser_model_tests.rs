@@ -137,7 +137,8 @@ fn w3_thread_without_data_has_no_mode() {
     assert!(view.mode_rows.is_empty());
     assert_eq!(view.mode_label, None);
     assert_eq!(view.mode_placement, ModePlacement::BesideChooser);
-    assert!(view.send.enabled);
+    assert_eq!(view.send.reason, Some(SendBlocker::ThreadLoading));
+    assert!(!view.send.enabled);
 }
 
 #[test]

@@ -361,7 +361,7 @@ fn w1_open_list_closes_when_the_route_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn w3_thread_without_data_disables_mode_and_send_waits(cx: &mut TestAppContext) {
+fn z1_thread_without_data_disables_send_and_data_does_not_send_itself(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window(cx, "thread-loading-mode", |_| {});
     send_event(&mut visual, window, connected_snapshot());
     let mut catalog = live_catalog(&[THREAD_ID]);
@@ -384,6 +384,7 @@ fn w3_thread_without_data_disables_mode_and_send_waits(cx: &mut TestAppContext) 
     assert!(!tree.contains("Unrestricted"), "{tree}");
     assert!(!tree.contains("Ask first"), "{tree}");
     assert!(tree.contains("Permission mode"), "{tree}");
+    assert!(tree.contains(composer_texts::SEND_DISABLED_THREAD_LOADING));
     let send_call = Arc::new(RecordingSendCall::new(std::env::temp_dir().as_path()));
     with_main_view(&mut visual, window, |view, _window, _cx| {
         view.set_send_call(send_call.clone());
@@ -401,9 +402,16 @@ fn w3_thread_without_data_disables_mode_and_send_waits(cx: &mut TestAppContext) 
         );
     });
     support::draw(&mut visual);
+    assert!(send_call.requests().is_empty());
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some("waits"));
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
     let requests = wait_send_calls(&mut visual, window, &send_call, 1);
     assert_eq!(requests[0].1.text, "waits");
     assert_eq!(composer_text(&mut visual, window).as_deref(), Some(""));
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    assert_eq!(send_call.requests().len(), 1);
 }
 
 #[gpui::test]

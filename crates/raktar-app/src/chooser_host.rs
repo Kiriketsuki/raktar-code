@@ -407,10 +407,8 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> ModeSendDecision {
         if !self.thread_has_data(thread_id) {
-            self.composer.awaiting_thread_send = Some(thread_id.to_string());
             return ModeSendDecision::DoNothing;
         }
-        self.composer.awaiting_thread_send = None;
         let command_id = match new_command_id(random_id_source) {
             Ok(id) => id,
             Err(error) => {
@@ -419,21 +417,6 @@ impl MainWindow {
             }
         };
         self.thread_mode_state_mut(thread_id).begin_send(command_id)
-    }
-
-    pub(crate) fn resume_waiting_thread_send(&mut self, cx: &mut Context<Self>) {
-        let Some(waiting) = self.composer.awaiting_thread_send.clone() else {
-            return;
-        };
-        if self.current_thread_id().as_deref() != Some(waiting.as_str()) {
-            self.composer.awaiting_thread_send = None;
-            return;
-        }
-        if !self.thread_has_data(&waiting) {
-            return;
-        }
-        self.composer.awaiting_thread_send = None;
-        self.on_thread_composer_send(cx);
     }
 
     pub(crate) fn start_mode_command(

@@ -376,6 +376,7 @@ fn send_off_reason(
     input: &ChooserInput<'_>,
     started: bool,
     provider_is_available: bool,
+    mode_known: bool,
 ) -> Option<SendBlocker> {
     if input.sending {
         return Some(SendBlocker::Sending);
@@ -392,6 +393,9 @@ fn send_off_reason(
             return Some(SendBlocker::TooLong { excess });
         }
         ComposerTextState::Ok => {}
+    }
+    if started && !mode_known {
+        return Some(SendBlocker::ThreadLoading);
     }
     if !input.can_operate {
         return Some(SendBlocker::NoOperateScope);
@@ -497,7 +501,7 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
         (true, _) => Some(chooser_texts::permission_mode_label(shown_mode)),
     };
     let agent_notice = notice_view(&input, record, resolved.provider_id.as_deref());
-    let reason = send_off_reason(&input, started, provider_ready);
+    let reason = send_off_reason(&input, started, provider_ready, mode_known);
     let send = SendControl {
         enabled: reason.is_none(),
         reason,

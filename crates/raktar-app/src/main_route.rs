@@ -109,7 +109,6 @@ impl MainWindow {
         self.sync_thread(before, cx);
         self.apply_saved_text_recovery(cx);
         self.check_abandoned_messages(cx);
-        self.resume_waiting_thread_send(cx);
         cx.notify();
     }
 

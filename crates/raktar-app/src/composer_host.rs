@@ -699,6 +699,10 @@ impl MainWindow {
         ) {
             return;
         }
+        self.clear_open_thread_composer(cx);
+    }
+
+    pub(crate) fn clear_open_thread_composer(&mut self, cx: &mut Context<Self>) {
         self.composer.text_check = TextCheck::Empty;
         self.composer.reset_pending = true;
         if let Some(composer) = self.drafts.composer.clone() {

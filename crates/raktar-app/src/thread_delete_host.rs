@@ -17,7 +17,6 @@ use crate::app_lifecycle::{
 use crate::approval_card::LOCAL_SESSION_CAN_OPERATE;
 use crate::catalog_data::CatalogData;
 use crate::client_ids::{new_command_id, random_id_source};
-use crate::composer_model::text_check;
 use crate::control_look::{cycle_focus_handles, record_keyboard_focus_step, sync_focus_origin};
 use crate::dialog::{Dialog, DialogEvent, DialogView};
 use crate::local_state::ThreadTextKey;
@@ -623,7 +622,7 @@ impl MainWindow {
             DeleteEffect::ClearSavedText {
                 environment_id,
                 thread_id,
-            } => self.clear_deleted_thread_text(environment_id, thread_id, window, cx),
+            } => self.clear_deleted_thread_text(environment_id, thread_id, cx),
             DeleteEffect::ShowError { id, text, reason } => {
                 self.push_notice(
                     Notice::timed(id, NoticeKind::Error, text).with_copy(reason),
@@ -638,22 +637,13 @@ impl MainWindow {
         &mut self,
         environment_id: String,
         thread_id: String,
-        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let key = ThreadTextKey::new(environment_id, thread_id.clone());
         delete_thread_saved_texts(cx, &key);
         self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
-        if self.current_thread_key().as_ref() == Some(&key)
-            && let Some(composer) = self.drafts.composer.clone()
-        {
-            let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
-            self.composer.text_check = text_check("");
-            composer.update(cx, |composer, cx| composer.set_text("", cx));
-            if let Some(window) = window {
-                window.notify_text_input_changed(&handle);
-                window.notify_text_selection_changed(&handle);
-            }
+        if self.current_thread_key().as_ref() == Some(&key) {
+            self.clear_open_thread_composer(cx);
         }
     }
 

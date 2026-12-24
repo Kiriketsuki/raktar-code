@@ -136,12 +136,15 @@ impl Fix {
         self.with(|v, _, cx| v.apply_catalog_data(catalog(rows), cx));
         self.draw();
     }
-    fn switch_env(&mut self, env: &str) {
+    fn reconnect(&mut self, env: &str) {
         self.with(|v, _, cx| {
-            set_conn(v, env, ConnectionState::Connected, cx);
-            v.apply_catalog_data(catalog(base_rows()), cx);
+            set_conn(v, None, ConnectionState::Reconnecting, cx);
+            set_conn(v, Some(env), ConnectionState::Connected, cx);
         });
-        self.draw();
+    }
+    fn switch_env(&mut self, env: &str) {
+        self.reconnect(env);
+        self.cat(base_rows());
     }
     fn start_ren(&mut self, id: &str, target: RenameTarget) {
         self.with(|v, w, cx| v.start_thread_rename(id, target, w, cx));
@@ -288,10 +291,15 @@ fn tdata(id: &str, title: &str, proj: Option<Value>) -> ThreadData {
         item_overrides: None,
     }
 }
-fn set_conn(v: &mut MainWindow, env: &str, state: ConnectionState, cx: &mut Context<MainWindow>) {
+fn set_conn(
+    v: &mut MainWindow,
+    env: Option<&str>,
+    state: ConnectionState,
+    cx: &mut Context<MainWindow>,
+) {
     let view = LocalConnectionView {
         state,
-        identity: Some(env.into()),
+        identity: env.map(str::to_string),
         ..LocalConnectionView::initial()
     };
     let snap = ShellSnapshot {
@@ -378,7 +386,7 @@ fn open_fix_with(
         calls: calls.clone(),
     };
     fix.with(|v, _, cx| {
-        set_conn(v, ENV_ONE, ConnectionState::Connected, cx);
+        set_conn(v, Some(ENV_ONE), ConnectionState::Connected, cx);
         v.welcome_start_without_agent(cx);
         v.set_rename_call(calls.clone());
         v.set_delete_call(calls);
@@ -406,6 +414,8 @@ fn d1_environment_identity_change_closes_menu_rename_and_dialog_and_blocks_cross
 
     fix.req_del(T1, true);
     assert!(fix.flags().2);
+    fix.switch_env("env-3");
+    assert!(fix.flags().2);
     fix.switch_env("env-4");
     assert!(!fix.flags().2);
 
@@ -426,11 +436,7 @@ fn d2_lost_connection_delete_resolves_on_reconnect_catalog_and_allows_retry(
         s.save_thread_texts(&seeded).expect("seed")
     });
     fix.req_del(T1, false);
-    fix.with(|v, _, cx| {
-        set_conn(v, ENV_ONE, ConnectionState::Reconnecting, cx);
-        set_conn(v, ENV_ONE, ConnectionState::Connected, cx);
-    });
-    fix.cat(base_rows());
+    fix.switch_env(ENV_ONE);
     assert!(
         fix.with(|v, _, cx| v.notice_ids(cx))
             .iter()
@@ -441,10 +447,7 @@ fn d2_lost_connection_delete_resolves_on_reconnect_catalog_and_allows_retry(
 
     fix.open_thread(ENV_ONE, T2, TITLE2, None);
     fix.req_del(T2, false);
-    fix.with(|v, _, cx| {
-        set_conn(v, ENV_ONE, ConnectionState::Reconnecting, cx);
-        set_conn(v, ENV_ONE, ConnectionState::Connected, cx);
-    });
+    fix.reconnect(ENV_ONE);
     let rem = vec![base_rows()[0].clone(), base_rows()[2].clone()];
     fix.cat(rem.clone());
     fix.cat(rem);

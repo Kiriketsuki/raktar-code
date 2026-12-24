@@ -274,6 +274,52 @@ fn w1_open_list_closes_when_the_route_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn w3_thread_without_data_disables_mode_and_send_waits(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "thread-loading-mode", |_| {});
+    send_event(&mut visual, window, connected_snapshot());
+    let mut catalog = live_catalog(&[THREAD_ID]);
+    Arc::make_mut(&mut catalog.threads)[0].provider = "local".to_string();
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_catalog_data(catalog, cx);
+    });
+    send_event(
+        &mut visual,
+        window,
+        ShellEvent::Environment(local_environment("ready", None, true)),
+    );
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    support::draw(&mut visual);
+    support::activate(&mut visual);
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(!tree.contains("Unrestricted"), "{tree}");
+    assert!(!tree.contains("Ask first"), "{tree}");
+    assert!(tree.contains("Permission mode"), "{tree}");
+    let send_call = Arc::new(RecordingSendCall::new(std::env::temp_dir().as_path()));
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_send_call(send_call.clone());
+    });
+    set_composer_text(&mut visual, window, "waits");
+    click(&mut visual, "text-field");
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    assert!(send_call.requests().is_empty());
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some("waits"));
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(
+            Some(thread_data(THREAD_ID, thread_projection("ask_first"))),
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    let requests = wait_send_calls(&mut visual, window, &send_call, 1);
+    assert_eq!(requests[0].1.text, "waits");
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some(""));
+}
+
+#[gpui::test]
 fn loading_hides_agent_name_and_lists_return_focus(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) =
         setup_draft(cx, "draft-loading", draft(None, None, None, "hello"), None);

@@ -118,6 +118,38 @@ fn thread_context(model: &str, mode: &str, pending: Option<PermissionMode>) -> C
         choice: StoredModelChoice::from_thread("local", model),
         permission_mode: mode.to_string(),
         pending_mode: pending,
+        has_data: true,
+    }
+}
+
+#[test]
+fn w3_thread_without_data_has_no_mode() {
+    let fixture = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
+    let notices = AgentNoticeState::new();
+    let context = ChoiceContext::Thread {
+        choice: StoredModelChoice::from_thread("local", "m1"),
+        permission_mode: String::new(),
+        pending_mode: None,
+        has_data: false,
+    };
+    let view = chooser_view_model(fixture.input(context, &notices));
+    assert!(!view.mode_known);
+    assert!(view.mode_rows.is_empty());
+    assert_eq!(view.mode_label, None);
+    assert_eq!(view.mode_placement, ModePlacement::BesideChooser);
+    assert!(view.send.enabled);
+}
+
+#[test]
+fn w3_thread_record_without_or_unknown_mode_is_ask_first() {
+    let fixture = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
+    let notices = AgentNoticeState::new();
+    for mode in ["", "future_mode"] {
+        let view = chooser_view_model(fixture.input(thread_context("m1", mode, None), &notices));
+        assert!(view.mode_known);
+        assert_eq!(view.shown_mode, PermissionMode::AskFirst);
+        assert_eq!(view.mode_label, Some("Ask first"));
+        assert!(view.mode_rows[0].selected);
     }
 }
 

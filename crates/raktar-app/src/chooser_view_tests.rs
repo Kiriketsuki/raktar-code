@@ -69,6 +69,7 @@ fn chooser_popup_scrolls_sixty_models_at_window_height_600(cx: &mut TestAppConte
             }),
             mode_label: "Unrestricted".to_string(),
             mode_changing: false,
+            mode_known: true,
         },
         return_focus,
     };

@@ -42,6 +42,11 @@ pub fn stored_mode(text: Option<&str>) -> PermissionMode {
     }
 }
 
+/// A thread record without a known mode runs as Ask first. Spec 10 B12.
+pub fn thread_record_mode(text: Option<&str>) -> PermissionMode {
+    parse_mode(text).unwrap_or(PermissionMode::AskFirst)
+}
+
 pub fn supported_modes(record_modes: &[PermissionMode]) -> Vec<PermissionMode> {
     if record_modes.is_empty() {
         return MODE_ORDER.to_vec();

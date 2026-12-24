@@ -20,15 +20,18 @@ pub(crate) fn mode_control(
     focus: FocusHandle,
     click: ClickAction,
     width: f32,
+    enabled: bool,
 ) -> Stateful<Div> {
-    let aria = format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label);
-    div()
+    let aria = if enabled {
+        format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label)
+    } else {
+        label.to_string()
+    };
+    let mut button = div()
         .id(chooser_texts::MODE_CONTROL_ID)
         .debug_selector(|| chooser_texts::MODE_CONTROL_ID.to_string())
         .role(Role::Button)
         .aria_label(aria)
-        .track_focus(&focus)
-        .tab_stop(true)
         .w(px(width))
         .h(px(COMPOSER_ROW_HEIGHT))
         .flex()
@@ -40,14 +43,28 @@ pub(crate) fn mode_control(
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .on_click(click)
-        .child(label.to_string())
+        .child(label.to_string());
+    if enabled {
+        button = button
+            .track_focus(&focus)
+            .tab_stop(true)
+            .text_color(rgb(theme.palette.foreground))
+            .on_click(click);
+    } else {
+        button = button
+            .aria_description(DISABLED_DESCRIPTION)
+            .text_color(rgb(theme.palette.muted_foreground));
+    }
+    button
 }
 
-pub(crate) fn mode_header_control(theme: &Theme, label: &str) -> Stateful<Div> {
-    let aria = format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label);
-    div()
+pub(crate) fn mode_header_control(theme: &Theme, label: &str, enabled: bool) -> Stateful<Div> {
+    let aria = if enabled {
+        format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label)
+    } else {
+        label.to_string()
+    };
+    let mut control = div()
         .id(chooser_texts::CHOOSER_MODE_CONTROL_ID)
         .debug_selector(|| chooser_texts::CHOOSER_MODE_CONTROL_ID.to_string())
         .role(Role::Button)
@@ -58,8 +75,15 @@ pub(crate) fn mode_header_control(theme: &Theme, label: &str) -> Stateful<Div> {
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .child(label.to_string())
+        .child(label.to_string());
+    if enabled {
+        control = control.text_color(rgb(theme.palette.foreground));
+    } else {
+        control = control
+            .aria_description(DISABLED_DESCRIPTION)
+            .text_color(rgb(theme.palette.muted_foreground));
+    }
+    control
 }
 
 pub(crate) fn mode_row(theme: &Theme, row: &ModeRow, active: bool) -> Stateful<Div> {

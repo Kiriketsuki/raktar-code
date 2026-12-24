@@ -44,6 +44,7 @@ pub(crate) struct PopupData {
     pub provider_line: Option<ProviderLine>,
     pub mode_label: String,
     pub mode_changing: bool,
+    pub mode_known: bool,
 }
 
 pub(crate) struct PopupContent {
@@ -58,6 +59,7 @@ pub struct ChooserPopupView {
     provider_line: Option<ProviderLine>,
     mode_label: Option<String>,
     mode_changing: bool,
+    mode_known: bool,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
     open_parts: Entity<OpenPartsState>,
@@ -75,6 +77,7 @@ impl ChooserPopupView {
             provider_line: None,
             mode_label: None,
             mode_changing: false,
+            mode_known: false,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle().tab_stop(true),
             open_parts,
@@ -97,6 +100,7 @@ impl ChooserPopupView {
         self.provider_line = content.data.provider_line;
         self.mode_label = Some(content.data.mode_label);
         self.mode_changing = content.data.mode_changing;
+        self.mode_known = content.data.mode_known;
         self.return_focus = Some(content.return_focus);
         self.open = ChooserOpenState::open_models(&self.model_rows);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -116,6 +120,7 @@ impl ChooserPopupView {
         self.provider_line = content.data.provider_line;
         self.mode_label = Some(content.data.mode_label);
         self.mode_changing = content.data.mode_changing;
+        self.mode_known = content.data.mode_known;
         self.return_focus = Some(content.return_focus);
         self.open = ChooserOpenState::open_modes(&self.mode_rows);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -130,6 +135,7 @@ impl ChooserPopupView {
         self.provider_line = data.provider_line;
         self.mode_label = Some(data.mode_label);
         self.mode_changing = data.mode_changing;
+        self.mode_known = data.mode_known;
         self.open = self
             .open
             .clone()
@@ -261,11 +267,14 @@ impl ChooserPopupView {
                 if self.mode_changing {
                     mode_text.push_str(chooser_texts::MODE_CHANGING_LABEL);
                 }
-                let mode_control = mode_view::mode_header_control(theme, &mode_text).on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.show_modes(window, cx);
-                    }),
-                );
+                let mut mode_control =
+                    mode_view::mode_header_control(theme, &mode_text, self.mode_known);
+                if self.mode_known {
+                    mode_control =
+                        mode_control.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.show_modes(window, cx);
+                        }));
+                }
                 children.push(model_header(theme, &line, mode_control).into_any_element());
             }
             render_model_rows(theme, self, cx, &mut children);
@@ -737,7 +746,7 @@ fn mode_slot(
     if mode_changing {
         label.push_str(chooser_texts::MODE_CHANGING_LABEL);
     }
-    mode_view::mode_control(theme, &label, focus, click, width)
+    mode_view::mode_control(theme, &label, focus, click, width, view.mode_known)
 }
 
 fn action_slot(

@@ -34,7 +34,7 @@ use crate::model_choice::{
 use crate::notices::{Notice, NoticeKind};
 use crate::permission_mode_view::{
     ModeCommandOutcome, ModePlacement, ModeSendDecision, PermissionModeCommand,
-    SetPermissionModeCall, ThreadModeState, failure_notice, stored_mode,
+    SetPermissionModeCall, ThreadModeState, failure_notice, thread_record_mode,
     with_draft_permission_mode,
 };
 use crate::route_view::Route;
@@ -120,28 +120,34 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn thread_projection_mode(&self, thread_id: &str) -> (PermissionMode, u64) {
+    fn thread_has_data(&self, thread_id: &str) -> bool {
+        self.view
+            .thread()
+            .filter(|thread| thread.thread_id == thread_id)
+            .and_then(ThreadData::content)
+            .and_then(|projection| projection.get("thread"))
+            .is_some()
+    }
+
+    fn thread_projection_mode(&self, thread_id: &str) -> Option<(PermissionMode, u64)> {
         let projection = self
             .view
             .thread()
             .filter(|thread| thread.thread_id == thread_id)
-            .and_then(ThreadData::content);
-        let Some(projection) = projection else {
-            return (stored_mode(None), 0);
-        };
-        let text = projection
-            .get("thread")
-            .and_then(|thread| thread.get("permission_mode"))
-            .and_then(Value::as_str);
+            .and_then(ThreadData::content)?;
+        let thread = projection.get("thread")?;
+        let text = thread.get("permission_mode").and_then(Value::as_str);
         let order = projection
             .get("position")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        (stored_mode(text), order)
+        Some((thread_record_mode(text), order))
     }
 
     fn thread_mode_state_mut(&mut self, thread_id: &str) -> &mut ThreadModeState {
-        let (mode, order) = self.thread_projection_mode(thread_id);
+        let (mode, order) = self
+            .thread_projection_mode(thread_id)
+            .unwrap_or((PermissionMode::AskFirst, 0));
         self.composer
             .mode_states
             .entry(thread_id.to_string())
@@ -160,14 +166,10 @@ impl MainWindow {
         else {
             return;
         };
-        let Some(mode_text) = projection
-            .get("thread")
-            .and_then(|thread| thread.get("permission_mode"))
-            .and_then(Value::as_str)
-        else {
+        let Some(thread) = projection.get("thread") else {
             return;
         };
-        let mode = stored_mode(Some(mode_text));
+        let mode = thread_record_mode(thread.get("permission_mode").and_then(Value::as_str));
         let order = projection
             .get("position")
             .and_then(Value::as_u64)
@@ -219,15 +221,26 @@ impl MainWindow {
     }
 
     fn thread_mode_context(&self, thread_id: &str) -> (String, Option<PermissionMode>, bool) {
+        let mode_pending = self
+            .composer
+            .mode_states
+            .get(thread_id)
+            .is_some_and(|state| state.in_flight.is_some());
+        if !self.thread_has_data(thread_id) {
+            return (String::new(), None, mode_pending);
+        }
         if let Some(state) = self.composer.mode_states.get(thread_id) {
             return (
                 state.confirmed_mode.as_str().to_string(),
                 state.pending_mode,
-                state.in_flight.is_some(),
+                mode_pending,
             );
         }
-        let (mode, _) = self.thread_projection_mode(thread_id);
-        (mode.as_str().to_string(), None, false)
+        let mode = self
+            .thread_projection_mode(thread_id)
+            .map(|(mode, _)| mode)
+            .unwrap_or(PermissionMode::AskFirst);
+        (mode.as_str().to_string(), None, mode_pending)
     }
 
     fn chooser_route_facts(&self, cx: &App) -> Option<ChooserRouteFacts> {
@@ -256,6 +269,7 @@ impl MainWindow {
                     choice,
                     permission_mode,
                     pending_mode,
+                    has_data: self.thread_has_data(thread_id),
                 };
                 let key = self.current_thread_key();
                 let sending = key
@@ -339,6 +353,7 @@ impl MainWindow {
             provider_line: Some(view.provider_line),
             mode_label,
             mode_changing: changing,
+            mode_known: view.mode_known,
         }
     }
 
@@ -477,6 +492,11 @@ impl MainWindow {
         thread_id: &str,
         cx: &mut Context<Self>,
     ) -> ModeSendDecision {
+        if !self.thread_has_data(thread_id) {
+            self.composer.awaiting_thread_send = Some(thread_id.to_string());
+            return ModeSendDecision::DoNothing;
+        }
+        self.composer.awaiting_thread_send = None;
         let command_id = match new_command_id(random_id_source) {
             Ok(id) => id,
             Err(error) => {
@@ -485,6 +505,21 @@ impl MainWindow {
             }
         };
         self.thread_mode_state_mut(thread_id).begin_send(command_id)
+    }
+
+    pub(crate) fn resume_waiting_thread_send(&mut self, cx: &mut Context<Self>) {
+        let Some(waiting) = self.composer.awaiting_thread_send.clone() else {
+            return;
+        };
+        if self.current_thread_id().as_deref() != Some(waiting.as_str()) {
+            self.composer.awaiting_thread_send = None;
+            return;
+        }
+        if !self.thread_has_data(&waiting) {
+            return;
+        }
+        self.composer.awaiting_thread_send = None;
+        self.on_thread_composer_send(cx);
     }
 
     pub(crate) fn start_mode_command(

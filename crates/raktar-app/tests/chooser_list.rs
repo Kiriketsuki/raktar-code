@@ -2,11 +2,17 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use gpui::{
     AnyWindowHandle, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, point, px,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use raktar_app::chooser_texts;
+use raktar_app::local_state::Draft;
+use raktar_app::route_view::Route;
+use raktar_app::storage::{FileStateStore, LocalStateStore};
 use serde_json::{Value, json};
 use support::agent::*;
 use support::composer::*;
@@ -110,4 +116,77 @@ fn g1_wheel_over_the_list_does_not_move_the_timeline(cx: &mut TestAppContext) {
     draw_settled(&mut visual);
     let after = visual.debug_bounds(selector).expect("row after the wheel");
     assert!((after.origin.y - before.origin.y).abs() < px(0.5));
+}
+
+const DRAFT_ID: &str = "draft-1";
+
+fn open_long_list(
+    cx: &mut TestAppContext,
+    name: &str,
+    model: &str,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let draft = Draft {
+        draft_id: DRAFT_ID.to_string(),
+        environment_id: ENVIRONMENT_ID.to_string(),
+        project_id: PROJECT_ID.to_string(),
+        created_at_ms: 1,
+        text: "hello".to_string(),
+        configured_provider: Some("local".to_string()),
+        model: Some(model.to_string()),
+        permission_mode: None,
+        promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
+    };
+    let (dir, window, mut visual) = open_window(cx, name, move |dir| {
+        FileStateStore::new(dir.path())
+            .save_drafts(&BTreeMap::from([(DRAFT_ID.to_string(), draft)]))
+            .expect("save drafts");
+    });
+    visual.simulate_resize(size(px(1200.0), px(600.0)));
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.apply_catalog_data(live_catalog(&[]), cx);
+    });
+    apply_environment(&mut visual, window, agent_environment("ready", 60));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Draft {
+                draft_id: DRAFT_ID.to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    draw_settled(&mut visual);
+    click(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
+    (dir, window, visual)
+}
+
+fn assert_in_list(visual: &mut VisualTestContext, selector: &'static str) {
+    let list = visual
+        .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+        .expect("list");
+    let row = visual.debug_bounds(selector).expect(selector);
+    assert!(
+        row.origin.y >= list.origin.y - px(0.5) && row.bottom() <= list.bottom() + px(0.5),
+        "row outside of the list: row={row:?} list={list:?}"
+    );
+}
+
+#[gpui::test]
+fn g2_end_and_home_scroll_to_the_marked_model(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual) = open_long_list(cx, "list-keys", "m0");
+    support::press(&mut visual, "end");
+    draw_settled(&mut visual);
+    assert_in_list(&mut visual, "chooser-model-59");
+    support::press(&mut visual, "home");
+    draw_settled(&mut visual);
+    assert_in_list(&mut visual, "chooser-model-0");
+}
+
+#[gpui::test]
+fn g2_list_opens_at_the_chosen_model(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual) = open_long_list(cx, "list-chosen", "m50");
+    assert_in_list(&mut visual, "chooser-model-50");
 }

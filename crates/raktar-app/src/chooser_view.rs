@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::chooser_keys::{
     ChooserAction, ChooserKey, ChooserOpenState, OpenPanel, chooser_key_action,
+    highlight_child_index,
 };
 use crate::chooser_list_view::{list_max_height, model_header, model_row_element, panel_ids};
 use crate::chooser_model::{ChooserViewModel, ModelRow, ProviderLine};
@@ -144,17 +145,22 @@ impl ChooserPopupView {
             _ => ChooserOpenState::open_modes(&self.mode_rows),
         };
         self.scroll.set_offset(point(px(0.0), px(0.0)));
+        self.scroll_to_mark();
         self.register_part(cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
     pub(crate) fn refresh(&mut self, data: PopupData, cx: &mut Context<Self>) {
+        let marked = self.open.highlighted_id.clone();
         self.apply_data(data);
         self.open = self
             .open
             .clone()
             .reconcile(&self.model_rows, &self.mode_rows);
+        if self.open.highlighted_id != marked {
+            self.scroll_to_mark();
+        }
         cx.notify();
     }
 
@@ -188,8 +194,18 @@ impl ChooserPopupView {
         }
         self.open = ChooserOpenState::open_modes(&self.mode_rows);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
+        self.scroll_to_mark();
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    fn scroll_to_mark(&self) {
+        let has_header = self.provider_line.is_some();
+        if let Some(index) =
+            highlight_child_index(&self.open, &self.model_rows, &self.mode_rows, has_header)
+        {
+            self.scroll.scroll_to_item(index);
+        }
     }
 
     fn register_part(&self, cx: &mut Context<Self>) {
@@ -268,6 +284,7 @@ impl ChooserPopupView {
         match action {
             ChooserAction::None => {}
             ChooserAction::Highlighted(_) => {
+                self.scroll_to_mark();
                 cx.notify();
                 cx.stop_propagation();
             }

@@ -270,24 +270,39 @@ fn wheel_diff(visual: &mut VisualTestContext, x: f32, y: f32) {
     support::draw(visual);
 }
 
+fn last_line_in_view(visual: &mut VisualTestContext) -> bool {
+    let Some(view) = visual.debug_bounds(FILE_DIFF_LINES_ID) else {
+        return false;
+    };
+    let Some(last) = visual.debug_bounds(FILE_DIFF_LAST_LINE_ID) else {
+        return false;
+    };
+    last.origin.y.as_f32() + last.size.height.as_f32()
+        <= view.origin.y.as_f32() + view.size.height.as_f32() + BOUNDS_TOLERANCE
+}
+
 fn wheel_diff_to_end(visual: &mut VisualTestContext) {
     for _ in 0..VERTICAL_WHEEL_STEPS {
-        if visual.debug_bounds(FILE_DIFF_LAST_LINE_ID).is_some() {
+        if last_line_in_view(visual) {
             return;
         }
         wheel_diff(visual, 0.0, VERTICAL_WHEEL_STEP);
     }
     assert!(
-        visual.debug_bounds(FILE_DIFF_LAST_LINE_ID).is_some(),
+        last_line_in_view(visual),
         "the last diff line must come into view"
     );
 }
 
 fn assert_vertically_inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) {
-    assert!(inner.origin.y.as_f32() >= outer.origin.y.as_f32() - BOUNDS_TOLERANCE);
+    assert!(
+        inner.origin.y.as_f32() >= outer.origin.y.as_f32() - BOUNDS_TOLERANCE,
+        "inner={inner:?} outer={outer:?}"
+    );
     assert!(
         inner.origin.y.as_f32() + inner.size.height.as_f32()
-            <= outer.origin.y.as_f32() + outer.size.height.as_f32() + BOUNDS_TOLERANCE
+            <= outer.origin.y.as_f32() + outer.size.height.as_f32() + BOUNDS_TOLERANCE,
+        "inner={inner:?} outer={outer:?}"
     );
 }
 

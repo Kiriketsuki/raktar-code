@@ -294,8 +294,8 @@ async fn a7_a9_b28_b29_b33_e15_e16_edit_keeps_place_hold_model_and_repeats() {
     assert_eq!(assert_reply_cursor(&repeated), cursor);
     let conflict = rig.send(
         "cmd-edit-middle",
-        REMOVE_QUEUED_MESSAGE,
-        remove_payload(THREAD_ID, middle_id),
+        EDIT_QUEUED_MESSAGE,
+        edit_payload("other-thread", middle_id, "Conflict text"),
     );
     assert_error(&conflict, 409, "conflict");
     let projection = thread_projection(&rig.workers, THREAD_ID).await;
@@ -585,9 +585,6 @@ fn check_bad_input_refusals(rig: &RouteRig, target_run: &str, running_run: &str)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a7_b30_b34_b41_b42_e1_e2_e3_scope_and_validation_refusals() {
     let rig = start_route_rig("queued-refusals", fast_config()).await;
-    rig.state
-        .install_test_session(READ_ONLY_SESSION, &["state-read"], BASE_SECONDS + 1_000)
-        .await;
     let queued = seed_running_with_three_queued(&rig, "cmd-agent-refusals").await;
     let running_run = thread_projection(&rig.workers, THREAD_ID)
         .await
@@ -596,8 +593,11 @@ async fn a7_b30_b34_b41_b42_e1_e2_e3_scope_and_validation_refusals() {
         .find(|run| run.status == THREAD_STATUS_RUNNING)
         .expect("running run")
         .run_id;
-    check_scope_denied(&rig, &queued[0]);
     check_bad_input_refusals(&rig, &queued[0], &running_run);
+    rig.state
+        .install_test_session(READ_ONLY_SESSION, &["state-read"], BASE_SECONDS + 1_000)
+        .await;
+    check_scope_denied(&rig, &queued[0]);
     rig.shutdown().await;
 }
 

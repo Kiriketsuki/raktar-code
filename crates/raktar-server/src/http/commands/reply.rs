@@ -34,6 +34,7 @@ const UNKNOWN_REQUEST_TAG: &str = "unknown-request";
 const REQUEST_ENDED_TAG: &str = "request-ended";
 const REQUEST_UNAVAILABLE_TAG: &str = "request-unavailable";
 const SUPERSEDED_TAG: &str = "superseded";
+const RUN_NOT_QUEUED_TAG: &str = "run-not-queued";
 
 const CONFLICT_REASONS: &[&str] = &[
     CONFLICT_TAG,
@@ -44,6 +45,7 @@ const CONFLICT_REASONS: &[&str] = &[
     REQUEST_ENDED_TAG,
     REQUEST_UNAVAILABLE_TAG,
     SUPERSEDED_TAG,
+    RUN_NOT_QUEUED_TAG,
     RETIRE_BLOCKED,
 ];
 const NOT_FOUND_REASONS: &[&str] = &[
@@ -214,6 +216,8 @@ pub(crate) fn run_command_response(
     match outcome {
         RunCommandOutcome::Accepted { reply, cursor } => match reply {
             RunReply::MessageSent { .. }
+            | RunReply::QueuedMessageEdited { .. }
+            | RunReply::QueuedMessageRemoved { .. }
             | RunReply::ThreadStopped { .. }
             | RunReply::ApprovalRequestAnswered { .. } => {
                 respond::reply_response(id, name, json!({ PAYLOAD_FIELD_CURSOR: cursor }))

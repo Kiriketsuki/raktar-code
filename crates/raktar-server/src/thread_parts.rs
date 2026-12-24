@@ -8,6 +8,7 @@ use raktar_core::{
     THREAD_CAPABILITIES_RECORD_KIND, THREAD_RECORD_KIND, THREAD_STATUS_CANCELLED,
     THREAD_STATUS_QUEUED, ThreadRecord, read_activity_item_record, read_approval_request_record,
     read_attempt_record, read_run_record, read_thread_capabilities_record, read_thread_record,
+    recovery_notice_item_id,
 };
 use raktar_messages::{
     APPROVAL_REQUEST_STATE_PENDING, ActivityItemRecord, ApprovalRequestRecord, AttemptRecord,
@@ -531,6 +532,33 @@ fn run_items_hidden(run: &RunRecord, notice_runs: &HashSet<&str>) -> bool {
     run.status == THREAD_STATUS_CANCELLED
         && run.started_at.is_none()
         && !notice_runs.contains(run.run_id.as_str())
+}
+
+/// Check whether non-notice activity items of one run are hidden from the timeline.
+pub(crate) async fn run_items_hidden_for_run(
+    store: &StoreHandle,
+    run_id: &str,
+) -> Result<bool, ThreadPartsError> {
+    let Some(row_text) = store
+        .read_model_row(RUN_RECORD_KIND, run_id)
+        .await
+        .map_err(ThreadPartsError::Store)?
+    else {
+        return Ok(false);
+    };
+    let run = read_run_record(&row_text).map_err(|_| ThreadPartsError::Decode)?;
+    if run.status == THREAD_STATUS_QUEUED {
+        return Ok(true);
+    }
+    if run.status == THREAD_STATUS_CANCELLED && run.started_at.is_none() {
+        let notice_id = recovery_notice_item_id(run_id);
+        let notice = store
+            .read_model_row(ACTIVITY_ITEM_RECORD_KIND, &notice_id)
+            .await
+            .map_err(ThreadPartsError::Store)?;
+        return Ok(notice.is_none());
+    }
+    Ok(false)
 }
 
 /// Read one older page of thread history items. Spec 02 B36.

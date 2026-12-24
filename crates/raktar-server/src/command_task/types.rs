@@ -325,6 +325,8 @@ fn thread_error_text(error: &ThreadError) -> (&'static str, &'static str) {
 fn run_error_text(error: &RunError) -> (&'static str, &'static str) {
     match error {
         RunError::MessageTooLong { .. } => ("invalid-request", "the message input is not valid"),
+        RunError::BlankEditText => ("invalid-request", "the edited message text cannot be blank"),
+        RunError::InvalidRunState { .. } => ("run-not-queued", "the run is not queued"),
         RunError::MessageIdExists => ("conflict", "the message id already exists"),
         RunError::SteerStopReached => ("conflict", "the run is stopping and cannot be steered"),
         RunError::SteerUnavailable => ("conflict", "the provider cannot steer this run"),

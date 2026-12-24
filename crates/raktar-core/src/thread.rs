@@ -372,6 +372,7 @@ pub(crate) fn cancel_run_and_attempt(
     updated_run.steer_when_running = false;
     if clear_queued_message {
         updated_run.queued_message = None;
+        updated_run.on_hold = false;
     }
     builder.emit(
         RUN_UPDATED_EVENT,

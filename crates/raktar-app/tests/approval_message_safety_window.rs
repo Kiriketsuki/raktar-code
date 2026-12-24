@@ -446,14 +446,14 @@ fn d2_typing_hold_uses_real_focus_on_first_open_and_after_thread_switch(cx: &mut
         projection(
             THREAD_ID,
             "ask_first",
-            vec![pending_entry("req-t1")],
-            vec![approval_item("req-t1", "echo t1", 1)],
+            vec![pending_entry("req-one")],
+            vec![approval_item("req-one", "echo one", 1)],
             2,
         ),
     );
     assert!(
         visual
-            .debug_bounds("timeline-approval-card-req-t1")
+            .debug_bounds("timeline-approval-card-req-one")
             .is_none()
     );
 
@@ -466,7 +466,7 @@ fn d2_typing_hold_uses_real_focus_on_first_open_and_after_thread_switch(cx: &mut
     assert!(composer_focused(&mut visual, window));
     visual.simulate_input("b");
     support::draw(&mut visual);
-    let mut item = approval_item("req-t2", "echo t2", 1);
+    let mut item = approval_item("req-two", "echo two", 1);
     item["thread_id"] = json!(OTHER_THREAD_ID);
     apply_revision(
         &mut visual,
@@ -476,14 +476,14 @@ fn d2_typing_hold_uses_real_focus_on_first_open_and_after_thread_switch(cx: &mut
         projection(
             OTHER_THREAD_ID,
             "ask_first",
-            vec![pending_entry("req-t2")],
-            vec![item],
+            vec![pending_entry("req-two")],
+            vec![item.clone()],
             2,
         ),
     );
     assert!(
         visual
-            .debug_bounds("timeline-approval-card-req-t2")
+            .debug_bounds("timeline-approval-card-req-two")
             .is_none()
     );
 
@@ -493,13 +493,13 @@ fn d2_typing_hold_uses_real_focus_on_first_open_and_after_thread_switch(cx: &mut
     support::draw(&mut visual);
     assert!(
         visual
-            .debug_bounds("timeline-approval-card-req-t2")
+            .debug_bounds("timeline-approval-card-req-two")
             .is_some()
     );
 
     visual.simulate_input("c");
     support::draw(&mut visual);
-    let mut item_three = approval_item("req-t3", "echo t3", 2);
+    let mut item_three = approval_item("req-three", "echo three", 2);
     item_three["thread_id"] = json!(OTHER_THREAD_ID);
     apply_revision(
         &mut visual,
@@ -509,14 +509,14 @@ fn d2_typing_hold_uses_real_focus_on_first_open_and_after_thread_switch(cx: &mut
         projection(
             OTHER_THREAD_ID,
             "ask_first",
-            vec![pending_entry("req-t2"), pending_entry("req-t3")],
+            vec![pending_entry("req-two"), pending_entry("req-three")],
             vec![item.clone(), item_three.clone()],
             3,
         ),
     );
     assert!(
         visual
-            .debug_bounds("timeline-approval-card-req-t3")
+            .debug_bounds("timeline-approval-card-req-three")
             .is_none()
     );
 
@@ -524,7 +524,7 @@ fn d2_typing_hold_uses_real_focus_on_first_open_and_after_thread_switch(cx: &mut
     support::draw(&mut visual);
     assert!(
         visual
-            .debug_bounds("timeline-approval-card-req-t3")
+            .debug_bounds("timeline-approval-card-req-three")
             .is_some()
     );
 
@@ -533,7 +533,7 @@ fn d2_typing_hold_uses_real_focus_on_first_open_and_after_thread_switch(cx: &mut
     support::draw(&mut visual);
     visual.simulate_input("d");
     support::draw(&mut visual);
-    let mut item_four = approval_item("req-t4", "echo t4", 3);
+    let mut item_four = approval_item("req-four", "echo four", 3);
     item_four["thread_id"] = json!(OTHER_THREAD_ID);
     apply_revision(
         &mut visual,
@@ -544,9 +544,9 @@ fn d2_typing_hold_uses_real_focus_on_first_open_and_after_thread_switch(cx: &mut
             OTHER_THREAD_ID,
             "ask_first",
             vec![
-                pending_entry("req-t2"),
-                pending_entry("req-t3"),
-                pending_entry("req-t4"),
+                pending_entry("req-two"),
+                pending_entry("req-three"),
+                pending_entry("req-four"),
             ],
             vec![item, item_three, item_four],
             4,
@@ -554,7 +554,7 @@ fn d2_typing_hold_uses_real_focus_on_first_open_and_after_thread_switch(cx: &mut
     );
     assert!(
         visual
-            .debug_bounds("timeline-approval-card-req-t4")
+            .debug_bounds("timeline-approval-card-req-four")
             .is_none()
     );
 }

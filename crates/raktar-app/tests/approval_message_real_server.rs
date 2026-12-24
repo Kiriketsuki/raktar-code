@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, AppContext, TestAppContext, VisualTestContext};
+use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use raktar_app::approval_decline_texts;
 use raktar_app::composer_host::SendMessageCall;
@@ -458,19 +458,17 @@ impl Harness {
             let Some(ids) = harness.latest_projection.as_ref().and_then(two_pending_ids) else {
                 return false;
             };
-            let first_card = format!("timeline-approval-card-{}", ids.0);
-            let second_card = format!("timeline-approval-card-{}", ids.1);
-            let has_first = harness.visual.debug_bounds(&first_card).is_some();
-            let has_second = harness.visual.debug_bounds(&second_card).is_some();
             let has_note = harness
                 .visual
                 .debug_bounds(approval_decline_texts::COMPOSER_APPROVAL_NOTE_ID)
                 .is_some();
-            if !has_first || !has_second || !has_note {
+            if !has_note {
                 return false;
             }
             let tree = support::a11y_tree(&mut harness.visual);
-            if !tree.contains(approval_decline_texts::COMPOSER_APPROVAL_NOTE_MANY) {
+            if tree.matches("Command approval request").count() != 2
+                || !tree.contains(approval_decline_texts::COMPOSER_APPROVAL_NOTE_MANY)
+            {
                 return false;
             }
             pair = Some(ids);

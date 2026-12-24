@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, EntityInputHandler, TestAppContext, VisualTestContext};
+use gpui::{AnyWindowHandle, AppContext, EntityInputHandler, TestAppContext, VisualTestContext};
 use raktar_app::composer_host::CreateThreadCall;
 use raktar_app::draft_view::{DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::local_state::{
@@ -417,7 +417,7 @@ fn o2_acceptance_keeps_an_open_composition(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn o5_promoting_draft_shows_the_early_row_with_height(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual, _call, _command_id, input) = start_send(cx, "o5-early-bounds");
+    let (_dir, _window, mut visual, _call, _command_id, input) = start_send(cx, "o5-early-bounds");
     support::draw(&mut visual);
     assert!(
         visual.debug_bounds(DRAFT_HEADING_ID).is_none(),
@@ -429,9 +429,8 @@ fn o5_promoting_draft_shows_the_early_row_with_height(cx: &mut TestAppContext) {
         .as_ref()
         .and_then(|message| message.message_id.clone())
         .expect("message id");
-    let row = visual
-        .debug_bounds(&format!("timeline-user-box-{message_id}"))
-        .expect("early row box");
+    let selector = format!("timeline-user-box-{message_id}");
+    let row = visual.debug_bounds(&selector).expect("early row box");
     assert!(row.size.height.as_f32() > 1.0, "early row has height");
     assert!(row.origin.y.as_f32() >= area.origin.y.as_f32());
     assert!(
@@ -486,9 +485,6 @@ fn o7_early_row_waits_for_the_message_id(cx: &mut TestAppContext) {
         view.timeline_early_message_id(cx)
     });
     assert_eq!(early, None);
-    assert!(
-        visual
-            .debug_bounds(&format!("timeline-user-text-{message_id}"))
-            .is_some()
-    );
+    let selector = format!("timeline-user-text-{message_id}");
+    assert!(visual.debug_bounds(&selector).is_some());
 }

@@ -89,7 +89,6 @@ pub(crate) struct ThreadListView {
 }
 
 struct RowFocusSubscriptions {
-    _focus_in: Subscription,
     _blur: Subscription,
 }
 
@@ -555,17 +554,11 @@ impl MainWindow {
             return handle.clone();
         }
         let handle = cx.focus_handle().tab_stop(true);
-        let enter_id = thread_id.to_string();
-        let focus_in = cx.on_focus_in(&handle, window, move |this, window, cx| {
-            if window.last_input_was_keyboard() {
-                this.thread_list.row_focus_from_pointer = None;
-            } else {
-                this.thread_list.row_focus_from_pointer = Some(enter_id.clone());
-            }
-            cx.notify();
-        });
         let leave_id = thread_id.to_string();
-        let blur = cx.on_blur(&handle, window, move |this, _window, cx| {
+        let blur = cx.on_blur(&handle, window, move |this, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
             if this.thread_list.row_focus_from_pointer.as_deref() == Some(leave_id.as_str()) {
                 this.thread_list.row_focus_from_pointer = None;
                 cx.notify();
@@ -574,13 +567,9 @@ impl MainWindow {
         self.thread_list
             .focus_handles
             .insert(thread_id.to_string(), handle.clone());
-        self.thread_list.row_focus_subscriptions.insert(
-            thread_id.to_string(),
-            RowFocusSubscriptions {
-                _focus_in: focus_in,
-                _blur: blur,
-            },
-        );
+        self.thread_list
+            .row_focus_subscriptions
+            .insert(thread_id.to_string(), RowFocusSubscriptions { _blur: blur });
         handle
     }
 

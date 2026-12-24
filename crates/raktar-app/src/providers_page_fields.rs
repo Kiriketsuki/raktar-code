@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use gpui::{AppContext, Context, Entity, Subscription, Window};
+use gpui::{AppContext, Context, Entity, Window};
 use raktar_client::ProviderRecord;
 
 use crate::environment_data::EnvironmentViewData;
@@ -138,7 +138,11 @@ impl ProvidersPage {
                     texts::VARIABLE_VALUE_FIELD_LABEL,
                     index.saturating_add(1)
                 );
-                let config = TextConfig::single_line().hidden(row.sensitive);
+                let config = if row.sensitive {
+                    TextConfig::single_line().hidden()
+                } else {
+                    TextConfig::single_line()
+                };
                 let slot = make_field_slot(
                     cx,
                     window,
@@ -209,6 +213,19 @@ impl ProvidersPage {
         } else {
             FieldMode::Disabled
         };
+        self.sync_single_fields(display_value, executable_value, mode, window, cx);
+        self.sync_argument_fields(arguments, mode, window, cx);
+        self.sync_variable_fields(variables, editable, mode, window, cx);
+    }
+
+    fn sync_single_fields(
+        &self,
+        display_value: &str,
+        executable_value: &str,
+        mode: FieldMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(slot) = self.display_name.as_ref() {
             sync_field_entity(
                 &slot.entity,
@@ -233,12 +250,31 @@ impl ProvidersPage {
                 cx,
             );
         }
+    }
+
+    fn sync_argument_fields(
+        &self,
+        arguments: &[(RowId, String)],
+        mode: FieldMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for (index, (id, text)) in arguments.iter().enumerate() {
             if let Some(slot) = self.arguments.get(id) {
                 let label = format!("{} {}", texts::ARGUMENT_LABEL, index.saturating_add(1));
                 sync_field_entity(&slot.entity, text, mode, false, false, &label, window, cx);
             }
         }
+    }
+
+    fn sync_variable_fields(
+        &self,
+        variables: &[VariableRow],
+        editable: bool,
+        mode: FieldMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for (index, row) in variables.iter().enumerate() {
             let name_label = format!(
                 "{} {}",

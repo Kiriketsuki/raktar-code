@@ -22,6 +22,7 @@ const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
 
 pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) -> Div {
     div()
+        .id(text)
         .role(Role::Label)
         .aria_label(text)
         .text_size(px(TEXT_SIZE_BODY))
@@ -30,7 +31,9 @@ pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) 
 }
 
 pub(crate) fn note_element(palette: crate::theme::Palette, text: String, error: bool) -> Div {
+    let id = format!("providers-note-{text}");
     div()
+        .id(id)
         .role(Role::Label)
         .aria_label(text.clone())
         .text_size(px(TEXT_SIZE_BODY))
@@ -43,7 +46,9 @@ pub(crate) fn note_element(palette: crate::theme::Palette, text: String, error: 
 }
 
 pub(crate) fn record_line(theme: &Theme, text: String) -> Div {
+    let id = format!("providers-record-{text}");
     div()
+        .id(id)
         .role(Role::Label)
         .aria_label(text.clone())
         .text_size(px(TEXT_SIZE_BODY))
@@ -53,6 +58,7 @@ pub(crate) fn record_line(theme: &Theme, text: String) -> Div {
 
 pub(crate) fn section_heading(theme: &Theme, title: &'static str) -> Div {
     div()
+        .id(title)
         .role(Role::Heading)
         .aria_label(title)
         .child(heading_text(theme, title))

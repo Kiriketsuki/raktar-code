@@ -35,6 +35,7 @@ pub(crate) fn render(
         let note = texts::keyboard_not_connected_note(&environment.environment_name);
         column = column.child(
             div()
+                .id("settings-keyboard-note")
                 .role(Role::Label)
                 .aria_label(note.clone())
                 .text_size(px(TEXT_SIZE_BODY))

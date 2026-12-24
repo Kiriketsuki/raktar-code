@@ -64,7 +64,7 @@ impl TimelineView {
     }
 
     pub(super) fn settle_anchor_gap(&mut self, cx: &mut Context<Self>) {
-        let Some((row, wanted_gap)) = self.pending_anchor_gap.take() else {
+        let Some((row, wanted_gap)) = self.pending_anchor_gap.clone() else {
             return;
         };
         let index = {
@@ -73,16 +73,27 @@ impl TimelineView {
             entry_position(&entries, &rows, &row, None)
         };
         let Some(entry_ix) = index else {
+            self.pending_anchor_gap = None;
             return;
         };
         let list_ix = entry_ix.saturating_add(self.header_offset());
-        let Some(bounds) = self.list.bounds_for_item(list_ix) else {
+        if let Some(bounds) = self.list.bounds_for_item(list_ix) {
+            let actual_gap = bounds.top().as_f32() - self.list.viewport_bounds().top().as_f32();
+            let error = actual_gap - wanted_gap;
+            if error.abs() > 0.5 {
+                self.list.scroll_by(px(error));
+                cx.notify();
+            }
             return;
-        };
-        let actual_gap = bounds.top().as_f32() - self.list.viewport_bounds().top().as_f32();
-        let error = actual_gap - wanted_gap;
-        if error.abs() > 0.5 {
-            self.list.scroll_by(px(error));
+        }
+        if list_ix > 0
+            && let Some(prev_bounds) = self.list.bounds_for_item(list_ix - 1)
+        {
+            let offset = (prev_bounds.size.height.as_f32() - wanted_gap).max(0.0);
+            self.list.scroll_to(ListOffset {
+                item_ix: list_ix - 1,
+                offset_in_item: px(offset),
+            });
             cx.notify();
         }
     }

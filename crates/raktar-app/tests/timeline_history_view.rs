@@ -354,9 +354,10 @@ fn a9_b30_b31_b33_b34_multi_page_long_rows_keep_screen_place_and_order(cx: &mut 
     // Scroll to the very top and verify the oldest rows render in ascending order.
     let m1 = scroll_until_selector(&mut visual, "timeline-row-m1", 20.0);
     let m2 = wait_for_selector(&mut visual, "timeline-row-m2");
-    let m3 = wait_for_selector(&mut visual, "timeline-row-m3");
     assert!(m1.top() < m2.top());
-    assert!(m2.top() < m3.top());
+    let m3 = scroll_until_selector(&mut visual, "timeline-row-m3", -6.0);
+    let m2_after = wait_for_selector(&mut visual, "timeline-row-m2");
+    assert!(m2_after.top() < m3.top());
     assert!(support::bounds_of(&mut visual, texts::HISTORY_LOAD_CONTROL_ID).is_none());
 }
 
@@ -499,7 +500,7 @@ fn a9_b30_history_button_center_matches_window_run_click_target(cx: &mut TestApp
     draw(&mut visual);
     let _ = window;
     let bounds = wait_for_selector(&mut visual, texts::HISTORY_LOAD_CONTROL_ID);
-    let target = point(px(628.0), px(60.0));
+    let target = point(px(628.0), px(99.0));
     assert!(
         bounds.contains(&target),
         "window run click target {target:?} must fall inside {bounds:?}"

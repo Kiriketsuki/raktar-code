@@ -26,6 +26,7 @@ impl TimelineView {
     }
 
     pub(crate) fn adjust_for_notice(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.pending_anchor_gap = None;
         if self.model.follow().is_following() {
             if self.entry_count > 0 {
                 self.list.scroll_to_end();
@@ -50,6 +51,7 @@ impl TimelineView {
     fn scroll_page(&mut self, down: bool, cx: &mut Context<Self>) {
         let page = self.list.viewport_bounds().size.height.as_f32() * PAGE_SCROLL_FRACTION;
         self.pending_place = None;
+        self.pending_anchor_gap = None;
         if !down {
             self.model.person_scrolled(f32::INFINITY);
         }
@@ -65,6 +67,7 @@ impl TimelineView {
 
     fn scroll_home(&mut self, cx: &mut Context<Self>) {
         self.pending_place = None;
+        self.pending_anchor_gap = None;
         self.model.person_scrolled(f32::INFINITY);
         if self.list_item_count() > 0 {
             self.list.scroll_to(ListOffset {

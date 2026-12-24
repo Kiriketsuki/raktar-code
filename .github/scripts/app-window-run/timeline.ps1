@@ -120,7 +120,7 @@ function Invoke-HistoryPictureRun {
     } catch {
         Add-Failure "Timeline picture ($tag): the before picture failed: $($_.Exception.Message)"
     }
-    $clicked = Send-LogicalClick -Handle $run.Handle -LogicalX 628 -LogicalY 60
+    $clicked = Send-LogicalClick -Handle $run.Handle -LogicalX 628 -LogicalY 99
     if ($clicked) {
         Start-Sleep -Seconds 2
         try {

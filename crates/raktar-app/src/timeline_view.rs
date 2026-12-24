@@ -236,6 +236,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_fold(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        self.pending_anchor_gap = None;
         self.model.toggle_expanded(item_id);
         self.expanded = Rc::new(self.model.expanded_rows().clone());
         if self.entry_count > 0 {
@@ -525,7 +526,9 @@ impl TimelineView {
         if self.dirty_sources.is_empty() {
             return;
         }
-        let keep_anchor = !self.model.follow().is_following() && self.pending_place.is_none();
+        let keep_anchor = !self.model.follow().is_following()
+            && self.pending_place.is_none()
+            && self.pending_anchor_gap.is_none();
         let anchor = keep_anchor.then(|| self.scroll_identity()).flatten();
         #[cfg(test)]
         {

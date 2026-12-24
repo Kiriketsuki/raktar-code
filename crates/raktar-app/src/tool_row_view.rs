@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::message_text_view::MessageTextView;
+use crate::theme::code_font;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_MESSAGE_PADDING_X,
     TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
@@ -21,6 +22,7 @@ use crate::timeline_model::TimelineModel;
 use crate::timeline_row_view::{RenderContext, cached_text_height};
 use crate::timeline_view::TimelineView;
 use crate::timeline_view_parts::ensure_focus_in;
+use crate::tool_row_detail::detail_parts;
 use crate::tool_row_texts as texts;
 use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
 
@@ -399,11 +401,18 @@ fn planned_or_plain_detail(
     let height = cached_text_height(context, window, id, detail, width);
     let overflows = height > TIMELINE_TOOL_DETAIL_MAX_HEIGHT;
     let text_selector = format!("timeline-tool-detail-text-{id}");
-    let mut box_el = detail_shell(id, context).child(
-        div()
-            .debug_selector(move || text_selector.clone())
-            .child(SharedString::from(detail.clone())),
-    );
+    let mut body = div()
+        .debug_selector(move || text_selector.clone())
+        .flex()
+        .flex_col();
+    for part in detail_parts(detail, row.kind) {
+        let mut line = div().child(SharedString::from(part.text));
+        if part.code {
+            line = line.font(code_font());
+        }
+        body = body.child(line);
+    }
+    let mut box_el = detail_shell(id, context).child(body);
     box_el = if overflows {
         box_el
             .h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))

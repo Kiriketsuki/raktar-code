@@ -1,7 +1,7 @@
 use super::*;
 use crate::item_kinds::KNOWN_ITEM_TYPES;
 use crate::timeline_rows::TimelineRow;
-use crate::tool_row_detail::{MAX_DETAIL_BYTES, build_detail, limit_utf8};
+use crate::tool_row_detail::{MAX_DETAIL_BYTES, build_detail, detail_parts, limit_utf8};
 use crate::tool_row_texts as texts;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -260,4 +260,53 @@ fn b17_long_changed_files_detail_stays_lazy_and_cuts() {
     );
     let detail = cache.detail("f1").expect("detail");
     assert!(detail.ends_with(texts::CUT_MARKER));
+}
+
+#[test]
+fn owner_tool_detail_uses_code_font_for_command_output_and_changed_text() {
+    let command = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "cmd", "input": "cargo test", "output": "test result: ok"}),
+    );
+    let detail = build_detail(&command, ToolRowKind::Command).expect("detail");
+    let parts = detail_parts(&detail, ToolRowKind::Command);
+    let normal: Vec<&str> = parts
+        .iter()
+        .filter(|part| !part.code)
+        .map(|part| part.text.as_str())
+        .collect();
+    let code: Vec<&str> = parts
+        .iter()
+        .filter(|part| part.code)
+        .map(|part| part.text.as_str())
+        .collect();
+    assert!(normal.contains(&"Input:\n"));
+    assert!(normal.contains(&"Output:\n"));
+    assert!(code.contains(&"cargo test"));
+    assert!(code.contains(&"test result: ok"));
+    let file = tool_item(
+        "f1",
+        "file_change",
+        "completed",
+        json!({"title": "Edit", "input": "- old\n+ new", "changed_files": ["src/a.rs"]}),
+    );
+    let detail = build_detail(&file, ToolRowKind::FileChange).expect("detail");
+    let parts = detail_parts(&detail, ToolRowKind::FileChange);
+    assert!(
+        parts
+            .iter()
+            .any(|part| part.code && part.text == "- old\n+ new")
+    );
+    assert!(
+        parts
+            .iter()
+            .any(|part| !part.code && part.text == "Input:\n")
+    );
+    assert!(
+        parts
+            .iter()
+            .any(|part| !part.code && part.text.contains("Changed files:\nsrc/a.rs"))
+    );
 }

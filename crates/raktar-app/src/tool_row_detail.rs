@@ -20,6 +20,12 @@ const TEXT_FIELD: &str = "text";
 const ITEM_ID_FIELD: &str = "item_id";
 const CHANGED_FILES_FIELD: &str = "changed_files";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailPart {
+    pub text: String,
+    pub code: bool,
+}
+
 pub(crate) fn build_detail(item: &Value, kind: ToolRowKind) -> Option<Arc<str>> {
     let body = item.get(BODY_FIELD)?;
     let text = match kind {
@@ -177,4 +183,47 @@ fn item_source<'a>(
 
 fn text_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
+}
+
+pub fn detail_parts(detail: &str, kind: ToolRowKind) -> Vec<DetailPart> {
+    if !matches!(kind, ToolRowKind::Command | ToolRowKind::FileChange) {
+        return vec![DetailPart {
+            text: detail.to_string(),
+            code: false,
+        }];
+    }
+    let input_label = format!("{}:", texts::DETAIL_INPUT_LABEL);
+    let output_label = format!("{}:", texts::DETAIL_OUTPUT_LABEL);
+    let mut parts: Vec<DetailPart> = Vec::new();
+    for (index, section) in detail.split("\n\n").enumerate() {
+        if index > 0
+            && let Some(last) = parts.last_mut()
+        {
+            last.text.push_str("\n\n");
+        }
+        let Some((label, content)) = section.split_once('\n') else {
+            parts.push(DetailPart {
+                text: section.to_string(),
+                code: false,
+            });
+            continue;
+        };
+        let is_code = label == input_label || label == output_label;
+        if is_code {
+            parts.push(DetailPart {
+                text: format!("{label}\n"),
+                code: false,
+            });
+            parts.push(DetailPart {
+                text: content.to_string(),
+                code: true,
+            });
+        } else {
+            parts.push(DetailPart {
+                text: section.to_string(),
+                code: false,
+            });
+        }
+    }
+    parts
 }

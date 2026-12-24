@@ -14,6 +14,7 @@ use gpui::{
 use raktar_client::ThreadNote;
 
 use crate::approval_view::ApprovalViewState;
+#[cfg(test)]
 use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
@@ -183,6 +184,10 @@ impl TimelineView {
         }
     }
 
+    pub fn run_status_timer_active(&self) -> bool {
+        self.tool_views.timer_active
+    }
+
     pub(crate) fn refresh_clock(&mut self, cx: &mut Context<Self>) {
         self.sync_clock(cx);
         cx.notify();
@@ -269,11 +274,12 @@ impl TimelineView {
         let now = {
             #[cfg(test)]
             {
-                self.test_present.or_else(PresentTime::now)
+                self.test_present
+                    .or_else(|| crate::system_clock::current_present_time(cx))
             }
             #[cfg(not(test))]
             {
-                PresentTime::now()
+                crate::system_clock::current_present_time(cx)
             }
         };
         if let Some(now) = now {

@@ -140,6 +140,10 @@ impl MainWindow {
         timeline.update(cx, |timeline, cx| timeline.open_fold_keys(keys, cx));
     }
 
+    pub fn timeline_timer_active(&self, cx: &App) -> bool {
+        self.timeline.read(cx).run_status_timer_active()
+    }
+
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_route(Route::Home, window, cx);
     }

@@ -214,6 +214,7 @@ pub struct MainWindow {
     pub(crate) overlay_focus_return: FocusReturn,
     pub(crate) drafts: crate::draft_host::DraftHost,
     pub(crate) composer: crate::composer_host::ComposerHost,
+    pub(crate) stop: crate::stop_host::StopHost,
     pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
@@ -234,6 +235,7 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        crate::text_field::install_text_field_focus(cx);
         let poll_task = shell_poll_task(cx);
         let root_focus = cx.focus_handle();
         let open_parts = cx.new(|_| OpenPartsState::new());
@@ -258,6 +260,7 @@ impl MainWindow {
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
             composer: crate::composer_host::ComposerHost::new(cx),
+            stop: crate::stop_host::StopHost::new(cx),
             work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
@@ -378,6 +381,7 @@ impl MainWindow {
         self.apply_snapshot_with_draft_cleanup(snapshot, cx);
         self.apply_saved_text_recovery(cx);
         self.sync_approval_connection(cx);
+        self.sync_stop_connection(cx);
         self.sync_pending_thread_visits(cx);
         true
     }
@@ -466,6 +470,14 @@ impl MainWindow {
                 self.apply_visit_thread_result(&command_id, result);
                 false
             }
+            ShellEvent::StopThread { command_id, result } => {
+                self.apply_stop_reply(command_id, result, cx)
+            }
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result,
+            } => self.apply_emergency_reply(command_id, input, result, cx),
         }
     }
 

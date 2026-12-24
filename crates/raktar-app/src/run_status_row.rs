@@ -7,10 +7,12 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::thought_label::thought_label;
-use crate::timeline_rows::TimelineRow::Tool;
-use crate::timeline_rows::{
-    RUN_STATUS_PREPARING, RUN_STATUS_RUNNING, RUN_STATUS_STARTING, TimelineRow,
+use crate::thread_status::{
+    STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PENDING,
+    STATUS_PREPARING, STATUS_RUNNING, STATUS_STARTING, STATUS_WAITING,
 };
+use crate::timeline_rows::TimelineRow;
+use crate::timeline_rows::TimelineRow::Tool;
 use crate::tool_row_texts as texts;
 use crate::tool_rows::{KnownItemType, ToolRow, ToolRowKind, ToolStateMark};
 
@@ -37,19 +39,7 @@ const ITEM_TYPE_REASONING: &str = "reasoning";
 const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
 const ROLE_USER: &str = "user";
 const ROLE_ASSISTANT: &str = "assistant";
-const RUN_STATUS_INTERRUPTED: &str = "interrupted";
-const STATUS_FAILED: &str = "failed";
-const STATUS_INTERRUPTED: &str = "interrupted";
-const STATUS_CANCELLED: &str = "cancelled";
-const STATUS_COMPLETED: &str = "completed";
-const STATUS_RUNNING: &str = "running";
-const STATUS_PENDING: &str = "pending";
-const STATUS_WAITING: &str = "waiting";
-const WORK_STATUSES: [&str; 3] = [
-    RUN_STATUS_PREPARING,
-    RUN_STATUS_STARTING,
-    RUN_STATUS_RUNNING,
-];
+const WORK_STATUSES: [&str; 3] = [STATUS_PREPARING, STATUS_STARTING, STATUS_RUNNING];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderState {
@@ -102,7 +92,7 @@ pub fn status_row(run: &Value, now_seconds: i64) -> Option<ToolRow> {
 
 pub fn provider_state(run: &Value, now_seconds: i64) -> ProviderState {
     match field(run, STATUS_FIELD) {
-        Some(RUN_STATUS_PREPARING) | Some(RUN_STATUS_STARTING)
+        Some(STATUS_PREPARING) | Some(STATUS_STARTING)
             if start_age_seconds(run, now_seconds) >= START_WAIT_SECONDS =>
         {
             ProviderState::Start
@@ -324,7 +314,7 @@ pub fn interrupted_run_row(run: &Value) -> Option<ToolRow> {
 
 pub fn interrupted_runs(runs: &[Value]) -> Vec<&Value> {
     runs.iter()
-        .filter(|run| field(run, STATUS_FIELD) == Some(RUN_STATUS_INTERRUPTED))
+        .filter(|run| field(run, STATUS_FIELD) == Some(STATUS_INTERRUPTED))
         .collect()
 }
 

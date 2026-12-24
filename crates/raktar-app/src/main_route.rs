@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
@@ -172,6 +172,14 @@ impl MainWindow {
         self.apply_draft_composer_requests(window, cx);
         self.apply_thread_composer_requests(window, cx);
         let thread_composer = self.thread_composer_element(theme, window, cx);
+        let stop_line = self.stop_line().cloned().map(|line| {
+            let run_id = line.run_id.clone();
+            let focus = self.stop.emergency_focus.clone();
+            let click = cx.listener(move |this: &mut MainWindow, _: &ClickEvent, _window, cx| {
+                this.handle_emergency_stop_click(run_id.clone(), cx);
+            });
+            crate::stop_line_view::render_stop_line(theme, &line, &focus, click).into_any_element()
+        });
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
         let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
@@ -187,6 +195,7 @@ impl MainWindow {
             retry_click: Box::new(retry_click),
             draft: self.draft_render_input(theme, window, cx),
             thread_composer,
+            stop_line,
             home_note: self.home_note,
             timeline: &self.timeline,
         };
@@ -265,6 +274,7 @@ impl MainWindow {
         let data = self.view.thread().cloned();
         self.timeline
             .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
+        self.sync_stop_state(cx);
     }
 }
 
@@ -289,6 +299,7 @@ pub(crate) struct RouteRenderInput<'a> {
     pub retry_click: ClickAction,
     pub draft: Option<DraftRenderInput>,
     pub thread_composer: Option<Div>,
+    pub stop_line: Option<AnyElement>,
     pub home_note: Option<&'static str>,
     pub timeline: &'a Entity<TimelineView>,
 }
@@ -315,13 +326,21 @@ pub(crate) fn render_route_content(
             None => div(),
         },
         RouteResult::Ready(RouteContent::Thread { .. }) => {
+            let timeline = div()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.0))
+                .child(input.timeline.clone());
             let mut column = div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .w_full()
                 .min_h(px(0.0))
-                .child(input.timeline.clone());
+                .child(timeline);
+            if let Some(stop_line) = input.stop_line {
+                column = column.child(stop_line);
+            }
             if let Some(composer) = input.thread_composer {
                 column = column.child(composer);
             }

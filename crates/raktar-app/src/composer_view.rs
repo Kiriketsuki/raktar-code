@@ -61,6 +61,10 @@ impl ComposerView {
         self.field.read_with(cx, |field, _| field.undo_depth())
     }
 
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.field.read_with(cx, |field, _| field.is_composing())
+    }
+
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         let handle = self
             .field

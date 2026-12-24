@@ -9,6 +9,10 @@ use crate::control_pictures::control_pictures;
 pub(crate) use crate::item_kinds::{KnownItemType, log_unknown_item_types};
 use crate::plan_row::plan_summary;
 use crate::thought_label::thought_label;
+use crate::thread_status::{
+    STATUS_CANCELLED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PENDING, STATUS_RUNNING,
+    STATUS_WAITING,
+};
 pub(crate) use crate::tool_row_detail::{ToolDetailCache, sync_tool_details};
 use crate::tool_row_texts as texts;
 
@@ -27,12 +31,6 @@ const CREATED_AT_FIELD: &str = "created_at";
 const TAG_FIELD: &str = "tag";
 const MESSAGE_FIELD: &str = "message";
 const REQUEST_ID_FIELD: &str = "request_id";
-const STATUS_RUNNING: &str = "running";
-const STATUS_PENDING: &str = "pending";
-const STATUS_WAITING: &str = "waiting";
-const STATUS_FAILED: &str = "failed";
-const STATUS_INTERRUPTED: &str = "interrupted";
-const STATUS_CANCELLED: &str = "cancelled";
 const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

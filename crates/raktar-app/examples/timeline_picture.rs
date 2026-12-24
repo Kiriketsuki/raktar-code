@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, Context, QuitMode, Window};
 use gpui_platform::application;
 use raktar_app::appearance::apply_theme;
+use raktar_app::catalog_data::PresentedRunRow;
 use raktar_app::composer_view::ComposerView;
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::{Draft, LocalState, PromotionTarget, ThreadTextKey};
@@ -15,12 +16,14 @@ use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadR
 use raktar_app::saved_text::set_thread_text;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::state_writer::StateWriteRunner;
+use raktar_app::stop_host::StopCall;
 use raktar_app::system_clock::SystemClockFormat;
 use raktar_app::text_field::{TextConfig, TextModel};
 use raktar_app::timeline_rows::EarlyMessage;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{
-    CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, FailureReason, ThreadPhase,
+    CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, EmergencyStopInput,
+    FailureReason, StopThreadInput, ThreadPhase,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,6 +49,12 @@ struct EarlyFile {
     text: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct PictureRun {
+    run_id: String,
+    status: String,
+}
+
 #[derive(Clone, Deserialize)]
 struct PictureFile {
     project: ProjectFile,
@@ -59,6 +68,10 @@ struct PictureFile {
     early_message: Option<EarlyFile>,
     #[serde(default)]
     banner: bool,
+    #[serde(default)]
+    presented_run: Option<PictureRun>,
+    #[serde(default)]
+    stop_picture: bool,
     #[serde(default)]
     open_rows: Vec<String>,
     #[serde(default)]
@@ -85,6 +98,7 @@ struct PictureData {
     composer_text: Option<String>,
     early_message: Option<EarlyMessage>,
     banner: bool,
+    stop_picture: bool,
     open_rows: Vec<String>,
     open_folds: Vec<String>,
     draft: Option<DraftFile>,
@@ -160,6 +174,7 @@ impl PictureData {
                 created_at: None,
             }),
             banner: file.banner,
+            stop_picture: file.stop_picture,
             open_rows: file.open_rows,
             open_folds: file.open_folds,
             draft: file.draft,
@@ -177,14 +192,18 @@ fn picture_catalog(file: &PictureFile) -> CatalogData {
             updated_at: None,
         }]
         .into(),
-        threads: vec![ThreadRow {
-            thread_id: file.thread.thread_id.clone(),
-            project_id: file.project.project_id.clone(),
-            title: file.thread.title.clone(),
-            retired: false,
-            created_at: None,
-            last_person_message_at: None,
-            ..Default::default()
+        threads: vec![{
+            let mut row = ThreadRow::plain(
+                file.thread.thread_id.clone(),
+                file.project.project_id.clone(),
+                file.thread.title.clone(),
+            );
+            row.presented_run = file.presented_run.as_ref().map(|run| PresentedRunRow {
+                run_id: run.run_id.clone(),
+                status: run.status.clone(),
+                ..PresentedRunRow::default()
+            });
+            row
         }]
         .into(),
     }
@@ -345,7 +364,19 @@ fn inject_picture(
     view.apply_shell_event(snapshot, Duration::ZERO, cx);
     view.poll_at(Duration::ZERO, cx);
     view.poll_at(Duration::from_secs(3), cx);
+    if data.stop_picture {
+        view.set_stop_call(Arc::new(PictureStopCall));
+        view.press_stop_current(cx);
+    }
     window.activate_window();
+}
+
+struct PictureStopCall;
+
+impl StopCall for PictureStopCall {
+    fn start_stop(&self, _command_id: String, _input: StopThreadInput) {}
+
+    fn start_emergency_stop(&self, _command_id: String, _input: EmergencyStopInput) {}
 }
 
 fn set_picture_composer_text(composer: gpui::Entity<ComposerView>, text: &str, cx: &mut App) {

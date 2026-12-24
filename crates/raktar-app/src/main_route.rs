@@ -56,6 +56,7 @@ impl MainWindow {
     pub fn open_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
         self.close_overlay_for_navigation(window, cx);
+        let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
         if self.route_is_missing_draft(cx) {
@@ -67,12 +68,16 @@ impl MainWindow {
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
         self.sync_composer_for_route(cx);
+        if popup_open {
+            self.focus_after_popup_route_change(window, cx);
+        }
         cx.notify();
     }
 
     pub fn replace_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
         self.close_overlay_for_navigation(window, cx);
+        let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
         if self.route_is_missing_draft(cx) {
@@ -84,6 +89,9 @@ impl MainWindow {
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
         self.sync_composer_for_route(cx);
+        if popup_open {
+            self.focus_after_popup_route_change(window, cx);
+        }
         cx.notify();
     }
 

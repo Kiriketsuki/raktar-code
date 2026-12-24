@@ -358,6 +358,9 @@ fn w1_open_list_closes_when_the_route_changes(cx: &mut TestAppContext) {
             .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
             .is_none()
     );
+    assert!(with_main_view(&mut visual, window, |view, window, _cx| {
+        view.root_focus().is_focused(window)
+    }));
 }
 
 #[gpui::test]

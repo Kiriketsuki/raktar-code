@@ -13,6 +13,27 @@ use crate::theme::{
 };
 
 impl MainWindow {
+    pub(crate) fn chooser_popup_open(&self, cx: &gpui::App) -> bool {
+        self.composer
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.read_with(cx, |popup, _| popup.is_open()))
+    }
+
+    pub(crate) fn focus_after_popup_route_change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.route_has_composer()
+            && let Some(handle) = self.composer_focus_handle(cx)
+        {
+            window.focus(&handle, cx);
+            return;
+        }
+        window.focus(&self.root_focus, cx);
+    }
+
     fn chooser_route_key(&self) -> Option<String> {
         match self.view.route() {
             Route::Draft { draft_id } => Some(format!("draft:{draft_id}")),

@@ -9,7 +9,7 @@ use crate::approval_card::{ApprovalRow, PendingApprovalRequest};
 use crate::route_view::{ItemOverride, ItemOverrides};
 use crate::run_status_row::{
     StatusPlace, active_work_run, append_thinking_row, interrupted_run_row, interrupted_runs,
-    run_started_seconds, status_place_for, status_row,
+    mark_active_row, run_started_seconds, status_place_for, status_row,
 };
 pub use crate::tool_rows::ToolRow;
 pub(crate) use crate::tool_rows::log_unknown_item_types;
@@ -269,6 +269,7 @@ pub fn timeline_rows_with_context(
     {
         rows.push(TimelineRow::Tool(row.clone()));
     }
+    mark_active_row(&mut rows, runs, &ordered_refs);
     append_thinking_row(
         &mut rows,
         runs,

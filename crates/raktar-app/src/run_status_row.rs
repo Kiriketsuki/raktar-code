@@ -11,7 +11,7 @@ use crate::timeline_rows::{
     RUN_STATUS_PREPARING, RUN_STATUS_RUNNING, RUN_STATUS_STARTING, TimelineRow,
 };
 use crate::tool_row_texts as texts;
-use crate::tool_rows::{KnownItemType, ToolRow, ToolRowKind};
+use crate::tool_rows::{KnownItemType, ToolRow, ToolRowKind, ToolStateMark};
 
 pub const RUN_STATUS_TICK: Duration = Duration::from_secs(1);
 pub const START_WAIT_SECONDS: i64 = 1;
@@ -144,6 +144,47 @@ pub fn thinking_row_for(
     ))
 }
 
+pub fn mark_active_row(rows: &mut [TimelineRow], runs: &[Value], ordered_items: &[&Value]) {
+    let Some(run) = active_work_run(runs) else {
+        return;
+    };
+    let Some(run_id) = field(run, RUN_ID_FIELD) else {
+        return;
+    };
+    let Some(last_item) = last_item_for_run(ordered_items, run_id) else {
+        return;
+    };
+    if !is_active_item(last_item) {
+        return;
+    }
+    let Some(item_id) = field(last_item, ITEM_ID_FIELD) else {
+        return;
+    };
+    for row in rows {
+        let Tool(tool) = row else {
+            continue;
+        };
+        if tool.item_id != item_id {
+            continue;
+        }
+        if tool.state_mark.is_none() {
+            tool.state_mark = Some(ToolStateMark::Running);
+        }
+        return;
+    }
+}
+
+fn is_active_item(item: &Value) -> bool {
+    let item_type = field(item, ITEM_TYPE_FIELD).unwrap_or("");
+    let status = field(item, STATUS_FIELD).unwrap_or("");
+    if is_tool_type(item_type) {
+        return matches!(status, STATUS_RUNNING | STATUS_COMPLETED);
+    }
+    item_type == ITEM_TYPE_REASONING
+        && matches!(status, STATUS_RUNNING | STATUS_COMPLETED)
+        && reasoning_has_text(item)
+}
+
 fn thinking_allowed_after(item: &Value) -> bool {
     let item_type = field(item, ITEM_TYPE_FIELD).unwrap_or("");
     let status = field(item, STATUS_FIELD).unwrap_or("");
@@ -155,7 +196,7 @@ fn thinking_allowed_after(item: &Value) -> bool {
     }
     match item_type {
         ITEM_TYPE_REASONING => match status {
-            STATUS_COMPLETED => false,
+            STATUS_COMPLETED => !reasoning_has_text(item),
             STATUS_RUNNING | STATUS_PENDING | STATUS_WAITING => !reasoning_has_text(item),
             _ => true,
         },

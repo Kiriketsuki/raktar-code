@@ -742,6 +742,131 @@ fn b21_h7_run_that_starts_in_a_third_of_a_second_never_shows_the_start_label() {
 }
 
 #[test]
+fn b76_h8_active_mark_stays_on_the_last_well_ended_row() {
+    let items = vec![
+        message("u1", "user", 1, "completed", "start", "t", "t"),
+        item(
+            "c1",
+            "r1",
+            2,
+            "command",
+            "completed",
+            json!({"title": "cmd", "output": "ok"}),
+        ),
+    ];
+    let running = [json!({"run_id": "r1", "ordinal": 1, "status": "running"})];
+    let rows = timeline_rows(&Value::Null, &running, &[], &items, None);
+    let tools = tool_rows(&rows);
+    let command = tools
+        .iter()
+        .find(|tool| tool.item_id == "c1")
+        .expect("command");
+    assert_eq!(command.state_mark, Some(ToolStateMark::Running));
+    assert!(!tools.iter().any(|tool| tool.kind == ToolRowKind::Thinking));
+    let mut next_items = items.clone();
+    next_items.push(message("u2", "user", 3, "completed", "next", "t", "t"));
+    let rows = timeline_rows(&Value::Null, &running, &[], &next_items, None);
+    let tools = tool_rows(&rows);
+    assert_eq!(
+        tools
+            .iter()
+            .find(|tool| tool.item_id == "c1")
+            .map(|tool| tool.state_mark),
+        Some(None)
+    );
+    assert!(tools.iter().any(|tool| tool.kind == ToolRowKind::Thinking));
+    let ended = [json!({"run_id": "r1", "ordinal": 1, "status": "completed"})];
+    let rows = timeline_rows(&Value::Null, &ended, &[], &items, None);
+    let tools = tool_rows(&rows);
+    assert_eq!(
+        tools
+            .iter()
+            .find(|tool| tool.item_id == "c1")
+            .map(|tool| tool.state_mark),
+        Some(None)
+    );
+    let failed_items = vec![
+        message("u1", "user", 1, "completed", "start", "t", "t"),
+        item("c1", "r1", 2, "command", "failed", json!({"title": "cmd"})),
+    ];
+    let rows = timeline_rows(&Value::Null, &running, &[], &failed_items, None);
+    let tools = tool_rows(&rows);
+    assert_eq!(
+        tools
+            .iter()
+            .find(|tool| tool.item_id == "c1")
+            .map(|tool| tool.state_mark),
+        Some(Some(ToolStateMark::Failed))
+    );
+    assert!(tools.iter().any(|tool| tool.kind == ToolRowKind::Thinking));
+}
+
+#[test]
+fn b76_h8_short_way_gives_the_same_rows_as_a_full_build() {
+    let base = thread_data(
+        1,
+        vec![run("r1", "running")],
+        vec![
+            message("u1", "user", 1, "completed", "start", "t", "t"),
+            item(
+                "a1",
+                "r1",
+                2,
+                "message",
+                "completed",
+                json!({"role": "assistant", "maker": "agent", "text": "old",
+                    "created_at": "t"}),
+            ),
+            item(
+                "c1",
+                "r1",
+                3,
+                "command",
+                "completed",
+                json!({"title": "cmd"}),
+            ),
+        ],
+    );
+    let mut model = model_with(base.clone());
+    let changed = item(
+        "a1",
+        "r1",
+        2,
+        "message",
+        "completed",
+        json!({"role": "assistant", "maker": "agent", "text": "new",
+            "created_at": "t"}),
+    );
+    let mut overrides = ItemOverrides::new();
+    overrides.insert(Arc::new(ItemOverride {
+        item_id: "a1".to_string(),
+        item: changed.clone(),
+    }));
+    let mut with_override = base;
+    with_override.revision = 2;
+    with_override.item_overrides = Some(Arc::new(overrides));
+    let _ = model.apply_thread_data(Some(&with_override));
+    let full = thread_data(
+        2,
+        vec![run("r1", "running")],
+        vec![
+            message("u1", "user", 1, "completed", "start", "t", "t"),
+            changed,
+            item(
+                "c1",
+                "r1",
+                3,
+                "command",
+                "completed",
+                json!({"title": "cmd"}),
+            ),
+        ],
+    );
+    let expected = model_with(full);
+    assert_eq!(model.rows(), expected.rows());
+}
+
+#[test]
 fn b64_a18_interrupted_run_row_stands_at_run_end_and_stays_later() {
     let runs = vec![
         json!({"run_id": "r1", "ordinal": 1, "status": "interrupted", "stopped_by": "person"}),

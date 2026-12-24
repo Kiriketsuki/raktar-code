@@ -59,6 +59,8 @@ struct PictureFile {
     early_message: Option<EarlyFile>,
     #[serde(default)]
     banner: bool,
+    #[serde(default)]
+    open_rows: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -69,6 +71,7 @@ struct PictureData {
     composer_text: Option<String>,
     early_message: Option<EarlyMessage>,
     banner: bool,
+    open_rows: Vec<String>,
 }
 
 struct Options {
@@ -135,6 +138,7 @@ impl PictureData {
                 created_at: None,
             }),
             banner: file.banner,
+            open_rows: file.open_rows,
         }
     }
 }
@@ -277,6 +281,9 @@ fn inject_picture(
     view.open_route(data.route.clone(), window, cx);
     view.apply_catalog_data(data.catalog.clone(), cx);
     view.apply_thread_data(Some(data.thread.clone()), cx);
+    if !data.open_rows.is_empty() {
+        view.open_timeline_rows(&data.open_rows, cx);
+    }
     if let Some(early) = data.early_message.clone() {
         view.set_early_message(Some(early), cx);
     }

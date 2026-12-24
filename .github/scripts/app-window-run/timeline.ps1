@@ -3,6 +3,8 @@ $TimelinePictureDataRelativePath = 'crates\raktar-app\examples\timeline_picture.
 $TimelineDarkDataRelativePath = 'crates\raktar-app\examples\timeline_picture_dark.json'
 $TimelineApprovalLightDataRelativePath = 'crates\raktar-app\examples\timeline_approval_light.json'
 $TimelineApprovalDarkDataRelativePath = 'crates\raktar-app\examples\timeline_approval_dark.json'
+$TimelineToolsLightDataRelativePath = 'crates\raktar-app\examples\timeline_tools_light.json'
+$TimelineToolsDarkDataRelativePath = 'crates\raktar-app\examples\timeline_tools_dark.json'
 
 function Invoke-PictureRun {
     param(
@@ -61,4 +63,6 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-dark' -WindowName 'thread-answer-banner-dark.png' -ScreenName 'timeline-screen-dark.png' -DataRelativePath $TimelineDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-approval-light' -WindowName 'timeline-approval.png' -ScreenName 'timeline-approval-screen-light.png' -DataRelativePath $TimelineApprovalLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-approval-dark' -WindowName 'timeline-approval-dark.png' -ScreenName 'timeline-approval-screen-dark.png' -DataRelativePath $TimelineApprovalDarkDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-tools-light' -WindowName 'timeline-tools-light.png' -ScreenName 'timeline-tools-screen-light.png' -DataRelativePath $TimelineToolsLightDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'timeline-tools-dark' -WindowName 'timeline-tools-dark.png' -ScreenName 'timeline-tools-screen-dark.png' -DataRelativePath $TimelineToolsDarkDataRelativePath -ArtifactRoot $ArtifactRoot
 }

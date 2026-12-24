@@ -15,7 +15,7 @@ use crate::client_ids::{new_command_id, new_message_id, random_id_source};
 use crate::composer_host::SendMessageCall;
 use crate::composer_model::{
     TextCheck, delivery_for_projection, projection_message_ids, send_blocker_from_check,
-    text_check, trimmed_send_text,
+    text_check, thread_provider, trimmed_send_text,
 };
 use crate::composer_texts;
 use crate::first_send_host::FirstSendFailure;
@@ -185,11 +185,7 @@ impl MainWindow {
 
     fn thread_can_send(&self, check: TextCheck, key: &ThreadTextKey) -> bool {
         let connected = self.state.connection.state == ConnectionState::Connected;
-        let chosen_provider = self
-            .view
-            .catalog()
-            .thread(&key.thread_id)
-            .map(|row| row.provider.as_str());
+        let chosen_provider = thread_provider(self.view.catalog(), &key.thread_id);
         let providers = ProviderData::from_environment(&self.environment);
         let available = provider_available(providers.view(), true, false, chosen_provider);
         send_blocker_from_check(check, connected, available).is_none()

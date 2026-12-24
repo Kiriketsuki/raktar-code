@@ -332,6 +332,33 @@ fn availability(environment: &EnvironmentViewData, started: bool, model_choice: 
     provider_available(data.view(), started, model_choice, None)
 }
 
+#[test]
+fn b51_p11_thread_row_with_empty_provider_uses_the_ready_agent() {
+    let mut row = ThreadRow::plain("t1", "p1", "Thread");
+    let catalog = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: Arc::new(Vec::new()),
+        threads: Arc::new(vec![row.clone()]),
+    };
+    assert_eq!(thread_provider(&catalog, "t1"), None);
+    let env = environment("ready", "local-acp", true);
+    let data = ProviderData::from_environment(&env);
+    let chosen = thread_provider(&catalog, "t1");
+    let available = provider_available(data.view(), true, false, chosen);
+    assert!(available);
+    assert_eq!(
+        send_blocker_from_check(TextCheck::Ok, true, available),
+        None
+    );
+    row.provider = "local-acp".to_string();
+    let catalog = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: Arc::new(Vec::new()),
+        threads: Arc::new(vec![row]),
+    };
+    assert_eq!(thread_provider(&catalog, "t1"), Some("local-acp"));
+}
+
 fn environment(status: &str, provider: &str, enabled: bool) -> EnvironmentViewData {
     let parts = EnvironmentParts {
         environment_profile: Arc::new(json!({})),

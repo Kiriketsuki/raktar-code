@@ -16,7 +16,7 @@ use crate::app_lifecycle::{
 use crate::composer_model::{
     ActivationFocus, FocusPlace, KeyModifiers, RecoveryFactsKey, ScrollAction, SendBlocker,
     TextCheck, UnfocusedDecision, activation_focus_target, live_data_facts, recovery_facts_key,
-    send_blocker_from_check, text_check, thread_text_key, unfocused_key_decision,
+    send_blocker_from_check, text_check, thread_provider, thread_text_key, unfocused_key_decision,
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
@@ -590,14 +590,11 @@ impl MainWindow {
             .and_then(|key| self.composer.machines.get(&key))
             .is_some_and(SendMachine::is_sending);
         let connected = self.state.connection.state == raktar_client::ConnectionState::Connected;
-        let chosen_provider = match self.view.route() {
-            Route::Thread { thread_id, .. } => self
-                .view
-                .catalog()
-                .thread(thread_id)
-                .map(|row| row.provider.as_str()),
-            Route::Home | Route::Draft { .. } | Route::Unknown => None,
-        };
+        let chosen_provider = self
+            .view
+            .route()
+            .thread_id()
+            .and_then(|thread_id| thread_provider(self.view.catalog(), thread_id));
         let providers = ProviderData::from_environment(&self.environment);
         let blocker = send_blocker_from_check(
             self.composer.text_check,

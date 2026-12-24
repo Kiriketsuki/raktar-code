@@ -298,6 +298,13 @@ pub fn delivery_for_projection(projection: Option<&Value>) -> MessageDelivery {
     }
 }
 
+/// Agent of one thread row. Empty provider text means no choice. Spec 10 B51.
+pub fn thread_provider<'a>(catalog: &'a CatalogData, thread_id: &str) -> Option<&'a str> {
+    let provider = catalog.thread(thread_id)?.provider.as_str();
+    let trimmed = provider.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 /// Send blocker of one started thread. Spec 10 B20, B24, B84 and 14 B9.
 pub fn thread_send_blocker(
     text: &str,

@@ -255,6 +255,20 @@ impl StateWriteRunner {
         self.set_sidebar(sidebar, now_ms);
     }
 
+    pub fn set_thread_visit(&mut self, thread_id: &str, visited_at_ms: i64, now_ms: i64) {
+        let sidebar = self
+            .state
+            .sidebar
+            .clone()
+            .record_thread_visit(thread_id, visited_at_ms);
+        self.set_sidebar(sidebar, now_ms);
+    }
+
+    pub fn clear_thread_visit(&mut self, thread_id: &str, now_ms: i64) {
+        let sidebar = self.state.sidebar.clone().clear_thread_visit(thread_id);
+        self.set_sidebar(sidebar, now_ms);
+    }
+
     pub fn set_drafts(&mut self, drafts: BTreeMap<String, Draft>, now_ms: i64) {
         self.state.drafts = drafts;
         self.schedule = schedule_draft_write(self.schedule, now_ms);

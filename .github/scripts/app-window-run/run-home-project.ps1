@@ -71,6 +71,44 @@ function Invoke-ProjectCreate {
     if ($reply.kind -ne 'reply') {
         throw 'seed project create returned no reply.'
     }
+    Invoke-ThreadCreates -Port $Port -Session $session
+}
+
+function Invoke-ThreadCreates {
+    param([int]$Port, [string]$Session)
+    $threads = @(
+        @{ Id = 'thread-harbor-1'; Title = 'Plan the release' },
+        @{ Id = 'thread-harbor-2'; Title = 'Fix the login bug' },
+        @{ Id = 'thread-harbor-3'; Title = 'Write the notes' }
+    )
+    $index = 0
+    foreach ($thread in $threads) {
+        $index++
+        $envelope = @{
+            version = 1
+            kind = 'command'
+            id = "cmd-seed-thread-$index"
+            name = 'create-thread'
+            payload = @{
+                thread_id = $thread.Id
+                project_id = 'project-harbor'
+                title = $thread.Title
+                provider_id = 'local-acp'
+                model = 'default'
+                permission_mode = 'unrestricted'
+                work_style = 'normal_work'
+            }
+        } | ConvertTo-Json -Depth 6 -Compress
+        $reply = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/commands" `
+            -Method Post -ContentType 'application/json' -Body $envelope -NoProxy `
+            -Headers @{ Authorization = "Bearer $Session" }
+        if ($reply.StatusCode -ne 200) {
+            throw "seed thread create failed with status $($reply.StatusCode)."
+        }
+        if ((($reply.Content | ConvertFrom-Json).kind) -ne 'reply') {
+            throw 'seed thread create returned no reply.'
+        }
+    }
 }
 
 function Invoke-AgentSettingsUpdate {
@@ -188,8 +226,8 @@ function Invoke-PreparedHomeRun {
     Add-SummaryLine "- Seeded project start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
     Start-Sleep -Seconds $SettleSeconds
     try {
-        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-home-project.png' -WindowName 'home-project.png'
-        Add-SummaryLine '- Project pictures: home-project.png and screen-home-project.png.'
+        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-thread-list-light.png' -WindowName 'thread-list-light.png'
+        Add-SummaryLine '- Thread list pictures: thread-list-light.png and screen-thread-list-light.png.'
     } catch {
         Add-Failure "Project pictures failed: $($_.Exception.Message)"
     }
@@ -209,6 +247,36 @@ function Invoke-PreparedHomeRun {
     Report-ServerBeforeClose -Run $run -Label 'Prepared project close'
     [void](Invoke-CloseAndReport -Run $run -Label 'Prepared project close')
     Invoke-PreparedDraftDarkRun -Successful $Successful -ArtifactRoot $ArtifactRoot
+    Invoke-DarkNarrowThreadListRun -LocalAppData $localAppData -StateHome $stateHome -ExtraEnv $Successful.Attempt.Env -ArtifactRoot $ArtifactRoot
+}
+
+function Invoke-DarkNarrowThreadListRun {
+    param([string]$LocalAppData, [string]$StateHome, [hashtable]$ExtraEnv, [string]$ArtifactRoot)
+    $placement = @{ X = 60; Y = 40; Width = 700; Height = 600; Maximized = $false }
+    Write-PlacementFile -Path (Join-Path $StateHome 'window-placement.json') -Values $placement
+    [void](Write-DarkPreferences -StateHome $StateHome)
+    $run = Start-AppRun -Tag 'run-home-project-dark' -LocalAppData $LocalAppData -ExtraEnv $ExtraEnv -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
+    if (-not $run.Visible) {
+        Complete-FailedStart -Run $run -Heading 'Seeded dark narrow start'
+        return
+    }
+    Add-SummaryLine "- Seeded dark narrow start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds."
+    Start-Sleep -Seconds $SettleSeconds
+    $sent = Send-OverlayToggleKey -Handle $run.Handle
+    if ($sent) {
+        Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+        try {
+            Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-thread-list-narrow-dark.png' -WindowName 'thread-list-narrow-dark.png'
+            Add-SummaryLine '- Thread list dark narrow open pictures: thread-list-narrow-dark.png and screen-thread-list-narrow-dark.png.'
+        } catch {
+            Add-Failure "Dark narrow pictures failed: $($_.Exception.Message)"
+        }
+    } else {
+        Add-SummaryLine '- Thread list dark narrow open picture: skipped because the runner did not send the key press.'
+    }
+    Update-ServerProcesses -Run $run
+    Report-ServerBeforeClose -Run $run -Label 'Prepared project dark close'
+    [void](Invoke-CloseAndReport -Run $run -Label 'Prepared project dark close')
 }
 
 function Invoke-PreparedDraftDarkRun {

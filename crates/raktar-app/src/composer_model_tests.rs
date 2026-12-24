@@ -365,14 +365,7 @@ fn b168_live_facts_take_catalog_threads_loaded_messages_queue_and_unknown() {
             workspace_root: String::new(),
             updated_at: None,
         }]),
-        threads: Arc::new(vec![ThreadRow {
-            thread_id: "t1".to_string(),
-            project_id: "p".to_string(),
-            title: "T".to_string(),
-            retired: false,
-            created_at: None,
-            last_person_message_at: None,
-        }]),
+        threads: Arc::new(vec![ThreadRow::plain("t1", "p", "T")]),
     };
     let projection = json!({
         "items": [{"item_id": "m1"}],
@@ -413,14 +406,7 @@ fn recovery_catalog(phase: CatalogPhase, thread_ids: &[&str]) -> CatalogData {
         threads: Arc::new(
             thread_ids
                 .iter()
-                .map(|id| ThreadRow {
-                    thread_id: id.to_string(),
-                    project_id: "p".to_string(),
-                    title: "T".to_string(),
-                    retired: false,
-                    created_at: None,
-                    last_person_message_at: None,
-                })
+                .map(|id| ThreadRow::plain(*id, "p", "T"))
                 .collect(),
         ),
     }

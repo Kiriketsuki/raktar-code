@@ -11,7 +11,7 @@ use crate::run_status_row::{
     StatusPlace, active_work_run, append_thinking_row, interrupted_run_row, interrupted_runs,
     mark_active_row, run_started_seconds, status_place_for, status_row,
 };
-use crate::timeline_folds::FoldRow;
+use crate::timeline_folds::{FoldRow, cut_fold_assistant_ids};
 pub use crate::tool_rows::ToolRow;
 pub(crate) use crate::tool_rows::log_unknown_item_types;
 use crate::tool_rows::{KnownItemType, approval_waits, tool_row_from_item};
@@ -251,8 +251,9 @@ pub fn timeline_rows_with_context(
     item_overrides: Option<&ItemOverrides>,
 ) -> (Vec<TimelineRow>, RowContext) {
     let mut context = RowContext::new(runs, items, pending_requests);
-    let ordered = ordered_items(items, item_overrides);
-    context.last_assistant = last_assistant_messages(&ordered, &context.queued_runs);
+    let (ordered, cut_assistants) = ordered_items(runs, items, item_overrides);
+    context.last_assistant =
+        last_assistant_messages(&ordered, &context.queued_runs, &cut_assistants);
     let ordered_refs: Vec<&Value> = ordered.iter().map(|(_, item)| *item).collect();
     let mut pass = RowPass::new(runs, &context, &ordered, &ordered_refs);
     let mut rows = Vec::new();
@@ -277,9 +278,10 @@ pub fn timeline_rows_with_context(
 }
 
 fn ordered_items<'a>(
+    runs: &[Value],
     items: &'a [Value],
     item_overrides: Option<&'a ItemOverrides>,
-) -> Vec<(u64, &'a Value)> {
+) -> (Vec<(u64, &'a Value)>, HashSet<&'a str>) {
     let mut ordered: Vec<(u64, &Value)> = items
         .iter()
         .filter_map(|item| {
@@ -290,15 +292,16 @@ fn ordered_items<'a>(
         })
         .collect();
     ordered.sort_by_key(|(ordinal, _)| *ordinal);
+    let cut_assistants = cut_fold_assistant_ids(runs, &ordered);
     let text_runs: HashSet<String> = ordered
         .iter()
-        .filter_map(|(_, item)| assistant_text_run(item))
+        .filter_map(|(_, item)| assistant_text_run(item, &cut_assistants))
         .map(str::to_string)
         .collect();
     if !text_runs.is_empty() {
         ordered.retain(|(_, item)| !hid_empty_assistant(item, &text_runs));
     }
-    ordered
+    (ordered, cut_assistants)
 }
 
 // An agent can send white space after its answer. That must not replace the answer.
@@ -306,7 +309,10 @@ fn has_visible_text(text: &str) -> bool {
     !text.trim().is_empty()
 }
 
-fn assistant_text_run(item: &Value) -> Option<&str> {
+fn assistant_text_run<'a>(item: &'a Value, cut_assistants: &HashSet<&str>) -> Option<&'a str> {
+    if text_field(item, ITEM_ID_FIELD).is_some_and(|id| cut_assistants.contains(id)) {
+        return None;
+    }
     if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE) {
         return None;
     }
@@ -516,12 +522,16 @@ fn run_is_active(run: &Value) -> bool {
 fn last_assistant_messages(
     ordered: &[(u64, &Value)],
     queued_runs: &HashSet<String>,
+    cut_assistants: &HashSet<&str>,
 ) -> HashMap<String, String> {
     let mut result = HashMap::new();
     for (_, item) in ordered {
         let Some(item_id) = text_field(item, ITEM_ID_FIELD) else {
             continue;
         };
+        if cut_assistants.contains(item_id) {
+            continue;
+        }
         let Some(run_id) = text_field(item, RUN_ID_FIELD) else {
             continue;
         };

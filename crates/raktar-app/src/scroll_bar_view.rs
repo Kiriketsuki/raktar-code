@@ -353,35 +353,65 @@ impl Render for ScrollBarView {
             self.end_drag_state();
         }
         let thumb = match self.drag {
-            Some(drag) => drag.thumb_at(metrics.offset),
-            None => match scroll_bar_model::thumb(
-                metrics.part_height,
-                metrics.content_height,
-                metrics.offset,
-            ) {
-                Some(thumb) => thumb,
-                None => return div().absolute().size(px(0.0)).into_any_element(),
-            },
+            Some(drag) => Some(drag.thumb_at(metrics.offset)),
+            None => {
+                scroll_bar_model::thumb(metrics.part_height, metrics.content_height, metrics.offset)
+            }
         };
-        self.bar_element(thumb, cx)
+        self.bar_element(thumb, metrics, cx)
     }
 }
 
 impl ScrollBarView {
     fn bar_element(
         &self,
-        thumb: scroll_bar_model::ScrollThumb,
+        thumb: Option<scroll_bar_model::ScrollThumb>,
+        rendered: ScrollMetrics,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let palette = theme::palette_for(cx);
+        let capture = self.capture_element(rendered, cx);
+        match thumb {
+            Some(thumb) => self.hit_element(thumb, capture, cx),
+            None => div()
+                .absolute()
+                .size(px(0.0))
+                .child(capture)
+                .into_any_element(),
+        }
+    }
+
+    fn capture_element(&self, rendered: ScrollMetrics, cx: &mut Context<Self>) -> gpui::AnyElement {
         let bounds_cell = self.bounds.clone();
         let weak = cx.weak_entity();
-        let capture = canvas(
-            move |bounds, _, _| *bounds_cell.borrow_mut() = Some(bounds),
+        let source = self.source.clone();
+        let owner = self.on_change.clone();
+        let bar_id = cx.entity_id();
+        canvas(
+            move |bounds, window, cx| {
+                *bounds_cell.borrow_mut() = Some(bounds);
+                if source.metrics() != rendered {
+                    window.on_next_frame(move |window, cx| {
+                        cx.notify(bar_id);
+                        if let Some(callback) = owner {
+                            callback(window, cx);
+                        }
+                    });
+                }
+            },
             move |_, _, window, _| register_drag_listeners(window, weak.clone()),
         )
         .absolute()
-        .size_full();
+        .size_full()
+        .into_any_element()
+    }
+
+    fn hit_element(
+        &self,
+        thumb: scroll_bar_model::ScrollThumb,
+        capture: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let palette = theme::palette_for(cx);
         let hit_id = format!("{}-hit", self.id);
         let hit_debug = self.id.clone();
         let thumb_id = format!("{}-thumb", self.id);

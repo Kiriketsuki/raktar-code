@@ -24,8 +24,8 @@ const LONG_ANSWER_BYTES: usize = 100_008;
 const WRITE_TEST_PARTS: usize = 20_000;
 const WRITE_TEST_PART_BYTES: usize = 5;
 const WRITE_TEST_TEXT_BYTES: usize = 100_000;
-// Fixed clock stops the 400 ms step and the 800 ms quiet release, so one step and three turn writes remain.
-const STORE_WRITE_BOUND_100KB: usize = 4;
+// Fixed clock stops the 400 ms step and the 800 ms quiet release. One conversation, one step, and three turn writes remain.
+const STORE_WRITE_BOUND_100KB: usize = 5;
 const STORE_ACTIVITY_WRITE_BOUND_100KB: usize = 1;
 // B140 stores the full text in the event payload and the row, so one step writes two copies of the text.
 const STORE_BYTE_BOUND_100KB: usize = 2 * STORE_ACTIVITY_WRITE_BOUND_100KB * WRITE_TEST_TEXT_BYTES

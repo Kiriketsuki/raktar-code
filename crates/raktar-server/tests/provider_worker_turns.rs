@@ -613,6 +613,11 @@ async fn b126_b127_stop_during_a_setup_call_ends_the_start_and_next_turn_retries
         WorkStyle::Normal,
     );
     request.model = "a".to_string();
+    rig.system
+        .handle()
+        .seed_test_turn(&request.thread_id, &request.run_id, &request.attempt_id)
+        .await
+        .expect("seed test turn");
     let handle = rig.workers.clone();
     let first_request = request.clone();
     let first_start = tokio::spawn(async move { handle.start_turn(first_request).await });

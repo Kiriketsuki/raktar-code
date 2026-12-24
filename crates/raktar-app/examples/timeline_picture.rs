@@ -82,7 +82,6 @@ struct PictureData {
     composer_text: Option<String>,
     early_message: Option<EarlyMessage>,
     banner: bool,
-    presented_run: Option<PictureRun>,
     stop_picture: bool,
 }
 
@@ -150,7 +149,6 @@ impl PictureData {
                 created_at: None,
             }),
             banner: file.banner,
-            presented_run: file.presented_run,
             stop_picture: file.stop_picture,
         }
     }

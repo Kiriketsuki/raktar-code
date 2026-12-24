@@ -120,7 +120,7 @@ fn b3_b36_a2_sort_uses_later_of_creation_and_revival_then_id() {
     let mut old = row("t2", "p1");
     old.created_at = Some(at(100));
     old.revived_at = Some(at(500));
-    let mut new = row("t3", "p1");
+    let mut new = row("newest", "p1");
     new.created_at = Some(at(400));
     let mut tie_b = row("b", "p1");
     tie_b.created_at = Some(at(400));
@@ -142,7 +142,7 @@ fn b3_b36_a2_sort_uses_later_of_creation_and_revival_then_id() {
         .iter()
         .map(|row| row.thread_id.as_str())
         .collect();
-    assert_eq!(ids, ["t2", "a", "b", "t3"]);
+    assert_eq!(ids, ["t2", "a", "b", "newest"]);
 }
 
 #[test]

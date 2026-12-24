@@ -280,7 +280,11 @@ impl MainWindow {
 
     pub(crate) fn chooser_view_model(&self, cx: &App) -> Option<ChooserViewModel> {
         let providers = ProviderData::from_environment(&self.environment);
-        let text = match self.drafts.text_check {
+        let text_check = match self.view.route() {
+            Route::Thread { .. } => self.composer.text_check,
+            Route::Home | Route::Draft { .. } | Route::Unknown => self.drafts.text_check,
+        };
+        let text = match text_check {
             TextCheck::Empty => ComposerTextState::Blank,
             TextCheck::Ok => ComposerTextState::Ok,
             TextCheck::TooLong { excess } => ComposerTextState::TooLong { excess },

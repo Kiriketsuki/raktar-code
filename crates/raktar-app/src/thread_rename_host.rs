@@ -4,10 +4,7 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Subscription, Window, div,
-    px,
-};
+use gpui::{AnyElement, Context, Entity, KeyDownEvent, MouseButton, Subscription, Window, div, px};
 use raktar_client::{ClientError, ConnectionState, RenameThreadInput, RenameThreadReply};
 
 use crate::app_lifecycle::{has_shell, start_rename_thread};
@@ -272,13 +269,6 @@ impl MainWindow {
         self.apply_rename_effects(effects, Some(window), cx);
     }
 
-    pub(crate) fn rename_field_focus_handle(&self, cx: &gpui::App) -> Option<FocusHandle> {
-        self.thread_rename
-            .field
-            .as_ref()
-            .map(|field| field.read(cx).focus_handle().clone())
-    }
-
     fn flush_pending_rename_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.thread_rename.pending_focus {
             return;
@@ -487,7 +477,7 @@ impl MainWindow {
             &self.home_focus,
             &self.notice_focus,
         ];
-        if known_buttons.iter().any(|handle| *handle == &focused) {
+        if known_buttons.contains(&&focused) {
             return true;
         }
         if self.discard_row_key_for_handle(&focused).is_some() {

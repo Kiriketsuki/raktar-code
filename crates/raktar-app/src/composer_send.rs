@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use raktar_client::{
-    ClientError, ClientErrorKind, ConnectionState, FailureReason, MessageDelivery,
-    SendMessageInput, SendMessageReply,
+    ClientError, ClientErrorKind, FailureReason, MessageDelivery, SendMessageInput,
+    SendMessageReply,
 };
 
 use crate::app_lifecycle::{

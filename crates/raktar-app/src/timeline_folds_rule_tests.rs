@@ -258,7 +258,7 @@ fn l7_approval_wait_group_shows_counts_not_the_note() {
 }
 
 #[test]
-fn t3_counts_leave_out_requests_and_thoughts() {
+fn counts_leave_out_requests_and_thoughts() {
     let runs = vec![run("r1", 1, "running")];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
@@ -281,7 +281,7 @@ fn t3_counts_leave_out_requests_and_thoughts() {
 }
 
 #[test]
-fn t3_counts_name_thoughts_and_requests_when_they_are_alone() {
+fn counts_name_thoughts_and_requests_when_they_are_alone() {
     let runs = vec![run("r1", 1, "running")];
     let thoughts = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
@@ -318,7 +318,7 @@ fn t3_counts_name_thoughts_and_requests_when_they_are_alone() {
 }
 
 #[test]
-fn t4_empty_last_message_after_a_text_shows_no_row() {
+fn empty_last_message_after_a_text_shows_no_row() {
     let runs = vec![ended("r1", 12)];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
@@ -371,7 +371,7 @@ fn l11_ended_run_plans_follow_the_order_of_the_runs() {
 }
 
 #[test]
-fn t1_error_item_between_calls_stands_alone_and_splits_the_group() {
+fn error_item_between_calls_stands_alone_and_splits_the_group() {
     let runs = vec![run("r1", 1, "running")];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
@@ -411,7 +411,7 @@ fn request(id: &str, ordinal: u64, status: &str) -> Value {
 }
 
 #[test]
-fn t2_ask_first_three_calls_and_answered_requests_form_one_group() {
+fn ask_first_three_calls_and_answered_requests_form_one_group() {
     let runs = vec![run("r1", 1, "running")];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
@@ -438,7 +438,7 @@ fn t2_ask_first_three_calls_and_answered_requests_form_one_group() {
 }
 
 #[test]
-fn t2_a_waiting_request_in_the_middle_splits_the_group() {
+fn waiting_request_in_the_middle_splits_the_group() {
     let runs = vec![run("r1", 1, "running")];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
@@ -466,6 +466,11 @@ fn t2_a_waiting_request_in_the_middle_splits_the_group() {
 #[test]
 fn ask_first_group_shows_the_tool_not_the_counts() {
     let u1 = message("u1", "r1", 1, "user", "completed", "start");
+    assert_ask_first_single_tool(&u1);
+    assert_ask_first_two_requests(&u1);
+}
+
+fn assert_ask_first_single_tool(u1: &Value) {
     assert_group_case(
         vec![
             u1.clone(),
@@ -506,6 +511,9 @@ fn ask_first_group_shows_the_tool_not_the_counts() {
         Some(ToolStateMark::Running),
         false,
     );
+}
+
+fn assert_ask_first_two_requests(u1: &Value) {
     assert_group_case(
         vec![
             u1.clone(),
@@ -519,7 +527,7 @@ fn ask_first_group_shows_the_tool_not_the_counts() {
     );
     assert_group_case(
         vec![
-            u1,
+            u1.clone(),
             request("req1", 2, "completed"),
             ask_command("completed", 3),
             request("req2", 4, "completed"),

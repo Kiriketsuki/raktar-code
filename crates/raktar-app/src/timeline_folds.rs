@@ -438,7 +438,6 @@ fn text_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 #[path = "timeline_folds_tests.rs"]
 mod tests;
 

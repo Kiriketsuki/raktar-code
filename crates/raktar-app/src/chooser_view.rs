@@ -37,6 +37,15 @@ pub enum ChooserEvent {
     ModeChosen(raktar_client::PermissionMode),
 }
 
+pub(crate) struct PopupContent {
+    pub models: Vec<ModelRow>,
+    pub modes: Vec<ModeRow>,
+    pub provider_line: Option<ProviderLine>,
+    pub mode_label: String,
+    pub mode_changing: bool,
+    pub return_focus: FocusHandle,
+}
+
 pub struct ChooserPopupView {
     model_rows: Vec<ModelRow>,
     mode_rows: Vec<ModeRow>,
@@ -74,21 +83,16 @@ impl ChooserPopupView {
 
     pub(crate) fn open_models(
         &mut self,
-        models: Vec<ModelRow>,
-        modes: Vec<ModeRow>,
-        provider_line: ProviderLine,
-        mode_label: String,
-        mode_changing: bool,
-        return_focus: FocusHandle,
+        content: PopupContent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model_rows = models;
-        self.mode_rows = modes;
-        self.provider_line = Some(provider_line);
-        self.mode_label = Some(mode_label);
-        self.mode_changing = mode_changing;
-        self.return_focus = Some(return_focus);
+        self.model_rows = content.models;
+        self.mode_rows = content.modes;
+        self.provider_line = content.provider_line;
+        self.mode_label = Some(content.mode_label);
+        self.mode_changing = content.mode_changing;
+        self.return_focus = Some(content.return_focus);
         self.open = ChooserOpenState::open_models(&self.model_rows);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.register_part(cx);
@@ -98,19 +102,16 @@ impl ChooserPopupView {
 
     pub(crate) fn open_modes(
         &mut self,
-        modes: Vec<ModeRow>,
-        mode_label: String,
-        mode_changing: bool,
-        return_focus: FocusHandle,
+        content: PopupContent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model_rows = Vec::new();
-        self.mode_rows = modes;
-        self.provider_line = None;
-        self.mode_label = Some(mode_label);
-        self.mode_changing = mode_changing;
-        self.return_focus = Some(return_focus);
+        self.model_rows = content.models;
+        self.mode_rows = content.modes;
+        self.provider_line = content.provider_line;
+        self.mode_label = Some(content.mode_label);
+        self.mode_changing = content.mode_changing;
+        self.return_focus = Some(content.return_focus);
         self.open = ChooserOpenState::open_modes(&self.mode_rows);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.register_part(cx);

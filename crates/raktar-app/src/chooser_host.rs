@@ -20,7 +20,7 @@ use crate::chooser_model::{
     ChoiceContext, ChooserInput, ChooserViewModel, ComposerTextState, chooser_view_model,
 };
 use crate::chooser_texts;
-use crate::chooser_view::{ChooserEvent, ComposerRowTargets, render_composer_row};
+use crate::chooser_view::{ChooserEvent, ComposerRowTargets, PopupContent, render_composer_row};
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::{TextCheck, thread_provider};
 use crate::composer_row_layout::composer_row_layout;
@@ -304,18 +304,15 @@ impl MainWindow {
             .mode_label
             .unwrap_or(chooser_texts::PERMISSION_MODE_LABEL)
             .to_string();
-        popup.update(cx, |popup, cx| {
-            popup.open_models(
-                view.model_rows,
-                view.mode_rows,
-                view.provider_line,
-                mode_label,
-                changing,
-                focus,
-                window,
-                cx,
-            );
-        });
+        let content = PopupContent {
+            models: view.model_rows,
+            modes: view.mode_rows,
+            provider_line: Some(view.provider_line),
+            mode_label,
+            mode_changing: changing,
+            return_focus: focus,
+        };
+        popup.update(cx, |popup, cx| popup.open_models(content, window, cx));
     }
 
     pub(crate) fn open_mode_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -333,9 +330,15 @@ impl MainWindow {
             .mode_label
             .unwrap_or(chooser_texts::PERMISSION_MODE_LABEL)
             .to_string();
-        popup.update(cx, |popup, cx| {
-            popup.open_modes(view.mode_rows, mode_label, changing, focus, window, cx);
-        });
+        let content = PopupContent {
+            models: Vec::new(),
+            modes: view.mode_rows,
+            provider_line: None,
+            mode_label,
+            mode_changing: changing,
+            return_focus: focus,
+        };
+        popup.update(cx, |popup, cx| popup.open_modes(content, window, cx));
     }
 
     pub(crate) fn open_provider_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

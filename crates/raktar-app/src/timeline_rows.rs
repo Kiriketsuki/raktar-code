@@ -11,6 +11,7 @@ use crate::run_status_row::{
     StatusPlace, active_work_run, append_thinking_row, interrupted_run_row, interrupted_runs,
     mark_active_row, run_started_seconds, status_place_for, status_row,
 };
+use crate::timeline_folds::FoldRow;
 pub use crate::tool_rows::ToolRow;
 pub(crate) use crate::tool_rows::log_unknown_item_types;
 use crate::tool_rows::{KnownItemType, approval_waits, tool_row_from_item};
@@ -154,6 +155,7 @@ pub enum TimelineRow {
     Assistant(MessageRow),
     Tool(ToolRow),
     Approval(ApprovalRow),
+    Fold(FoldRow),
 }
 
 impl TimelineRow {
@@ -162,6 +164,7 @@ impl TimelineRow {
             TimelineRow::User(message) | TimelineRow::Assistant(message) => &message.item_id,
             TimelineRow::Tool(tool) => &tool.item_id,
             TimelineRow::Approval(approval) => &approval.item_id,
+            TimelineRow::Fold(fold) => &fold.item_id,
         }
     }
 }
@@ -287,7 +290,52 @@ fn ordered_items<'a>(
         })
         .collect();
     ordered.sort_by_key(|(ordinal, _)| *ordinal);
+    let text_runs: HashSet<String> = ordered
+        .iter()
+        .filter_map(|(_, item)| assistant_text_run(item))
+        .map(str::to_string)
+        .collect();
+    if !text_runs.is_empty() {
+        ordered.retain(|(_, item)| !hid_empty_assistant(item, &text_runs));
+    }
     ordered
+}
+
+// An agent can send white space after its answer. That must not replace the answer.
+fn has_visible_text(text: &str) -> bool {
+    !text.trim().is_empty()
+}
+
+fn assistant_text_run(item: &Value) -> Option<&str> {
+    if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE) {
+        return None;
+    }
+    let body = item.get(BODY_FIELD)?;
+    if text_field(body, ROLE_FIELD) != Some(ROLE_ASSISTANT) {
+        return None;
+    }
+    let grows = text_field(item, STATUS_FIELD) == Some(ITEM_STATUS_RUNNING);
+    if !grows && !has_visible_text(text_field(body, TEXT_FIELD).unwrap_or("")) {
+        return None;
+    }
+    text_field(item, RUN_ID_FIELD)
+}
+
+fn hid_empty_assistant(item: &Value, text_runs: &HashSet<String>) -> bool {
+    if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE)
+        || text_field(item, STATUS_FIELD) != Some(ITEM_STATUS_COMPLETED)
+    {
+        return false;
+    }
+    let Some(body) = item.get(BODY_FIELD) else {
+        return false;
+    };
+    if text_field(body, ROLE_FIELD) != Some(ROLE_ASSISTANT)
+        || has_visible_text(text_field(body, TEXT_FIELD).unwrap_or(""))
+    {
+        return false;
+    }
+    text_field(item, RUN_ID_FIELD).is_some_and(|run_id| text_runs.contains(run_id))
 }
 
 fn last_ordinal_by_run<'a>(ordered: &[(u64, &'a Value)]) -> HashMap<&'a str, u64> {
@@ -585,6 +633,7 @@ fn approval_row(
     let pending = pending_requests.get(request_id).cloned();
     Some(ApprovalRow {
         item_id: item_id.to_string(),
+        run_id: text_field(item, RUN_ID_FIELD).map(str::to_string),
         request_id: request_id.to_string(),
         kind: text_field(body, KIND_FIELD).unwrap_or_default().to_string(),
         detail: text_field(body, DETAIL_FIELD)
@@ -641,7 +690,7 @@ fn assistant_row(
         .get(run_id.as_deref().unwrap_or(""))
         .is_some_and(|last_id| last_id == &item_id);
     let ended = run_id.as_deref().is_some_and(|id| ended_runs.contains(id));
-    let copy_source = last && ended && !text.is_empty();
+    let copy_source = last && ended && has_visible_text(&text);
     MessageRow {
         item_id,
         role: MessageRole::Assistant,
@@ -652,7 +701,7 @@ fn assistant_row(
             None
         },
         status_mark: status_mark(&status),
-        empty_response: completed && text.is_empty(),
+        empty_response: completed && !has_visible_text(&text),
         copy_source,
         text,
         status,

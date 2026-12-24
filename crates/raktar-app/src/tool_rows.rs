@@ -8,11 +8,13 @@ use serde_json::Value;
 use crate::control_pictures::control_pictures;
 pub(crate) use crate::item_kinds::{KnownItemType, log_unknown_item_types};
 use crate::plan_row::plan_summary;
+use crate::thought_label::thought_label;
 use crate::thread_status::{
-    STATUS_CANCELLED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PENDING, STATUS_RUNNING,
-    STATUS_WAITING,
+    STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PENDING,
+    STATUS_RUNNING, STATUS_WAITING,
 };
-pub(crate) use crate::tool_row_detail::{ToolDetailCache, sync_tool_details};
+pub use crate::tool_row_detail::DetailSection;
+pub(crate) use crate::tool_row_detail::{ToolDetail, ToolDetailCache, sync_tool_details};
 use crate::tool_row_texts as texts;
 
 pub const LABEL_MAX_CHARS: usize = 300;
@@ -25,11 +27,18 @@ const TITLE_FIELD: &str = "title";
 const INPUT_FIELD: &str = "input";
 const OUTPUT_FIELD: &str = "output";
 const TEXT_FIELD: &str = "text";
+const CHANGED_FILES_FIELD: &str = "changed_files";
 const CREATED_AT_FIELD: &str = "created_at";
 const TAG_FIELD: &str = "tag";
 const MESSAGE_FIELD: &str = "message";
 const REQUEST_ID_FIELD: &str = "request_id";
 const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
+const PLAN_ENDED_STATUSES: [&str; 4] = [
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    STATUS_CANCELLED,
+    STATUS_INTERRUPTED,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolRowKind {
@@ -129,6 +138,12 @@ pub struct ToolRow {
     pub has_detail: bool,
     pub time: Option<String>,
     pub text: Option<Arc<str>>,
+    pub changed_files: Vec<String>,
+    pub item_status: Option<String>,
+    pub thought: Option<String>,
+    /// A plan with an open step whose item is not yet ended. Spec 11 B19 keeps
+    /// such a row visible below the final message of an ended run.
+    pub plan_open: bool,
 }
 
 pub(crate) struct ApprovalWaits {
@@ -205,7 +220,7 @@ pub(crate) fn tool_row_from_item(
         KnownItemType::Reasoning => reasoning_row(body, item_id, run_id, status, time),
         KnownItemType::Error => error_row(body, item_id, run_id, status, time),
         KnownItemType::Notice => notice_row(body, item_id, run_id, time),
-        KnownItemType::Plan => plan_row_item(item, item_id, run_id, time)?,
+        KnownItemType::Plan => plan_row_item(item, item_id, run_id, status, time)?,
         KnownItemType::Command
         | KnownItemType::FileRead
         | KnownItemType::FileChange
@@ -242,7 +257,8 @@ fn reasoning_row(
     status: &str,
     time: Option<String>,
 ) -> ToolRow {
-    let has_text = text_field(body, TEXT_FIELD).is_some_and(|text| !text.is_empty());
+    let raw = text_field(body, TEXT_FIELD).filter(|text| !text.is_empty());
+    let has_text = raw.is_some();
     ToolRow {
         item_id: item_id.to_string(),
         run_id,
@@ -253,6 +269,10 @@ fn reasoning_row(
         has_detail: has_text,
         time,
         text: None,
+        changed_files: Vec::new(),
+        item_status: Some(status.to_string()),
+        thought: raw.map(thought_label),
+        plan_open: false,
     }
 }
 
@@ -275,6 +295,10 @@ fn error_row(
         has_detail: false,
         time,
         text: (!message.is_empty()).then(|| Arc::from(message)),
+        changed_files: Vec::new(),
+        item_status: Some(status.to_string()),
+        thought: None,
+        plan_open: false,
     }
 }
 
@@ -295,6 +319,10 @@ fn notice_row(
         has_detail: false,
         time,
         text: (!text.is_empty()).then(|| Arc::from(text)),
+        changed_files: Vec::new(),
+        item_status: None,
+        thought: None,
+        plan_open: false,
     }
 }
 
@@ -302,9 +330,11 @@ fn plan_row_item(
     item: &Value,
     item_id: &str,
     run_id: Option<String>,
+    status: &str,
     time: Option<String>,
 ) -> Option<ToolRow> {
     let summary = plan_summary(item)?;
+    let plan_open = summary.done < summary.total && !PLAN_ENDED_STATUSES.contains(&status);
     Some(ToolRow {
         item_id: item_id.to_string(),
         run_id,
@@ -319,6 +349,10 @@ fn plan_row_item(
         has_detail: true,
         time,
         text: None,
+        changed_files: Vec::new(),
+        item_status: None,
+        thought: None,
+        plan_open,
     })
 }
 
@@ -333,6 +367,11 @@ fn tool_activity_row(
     time: Option<String>,
 ) -> ToolRow {
     let label = label_from_title(text_field(body, TITLE_FIELD), kind.fallback_label(), kind);
+    let changed_files = if kind == ToolRowKind::FileChange {
+        changed_file_values(body)
+    } else {
+        Vec::new()
+    };
     ToolRow {
         item_id: item_id.to_string(),
         run_id,
@@ -343,7 +382,24 @@ fn tool_activity_row(
         has_detail: has_tool_detail(body),
         time,
         text: None,
+        changed_files,
+        item_status: Some(status.to_string()),
+        thought: None,
+        plan_open: false,
     }
+}
+
+fn changed_file_values(body: &Value) -> Vec<String> {
+    body.get(CHANGED_FILES_FIELD)
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn tool_state_mark(status: &str, waiting_for_approval: bool) -> Option<ToolStateMark> {
@@ -363,6 +419,10 @@ fn tool_state_mark(status: &str, waiting_for_approval: bool) -> Option<ToolState
 fn has_tool_detail(body: &Value) -> bool {
     text_field(body, INPUT_FIELD).is_some_and(|text| !text.is_empty())
         || text_field(body, OUTPUT_FIELD).is_some_and(|text| !text.is_empty())
+        || body
+            .get(CHANGED_FILES_FIELD)
+            .and_then(Value::as_array)
+            .is_some_and(|files| files.iter().any(Value::is_string))
 }
 
 fn label_from_title(title: Option<&str>, fallback: &str, kind: ToolRowKind) -> String {

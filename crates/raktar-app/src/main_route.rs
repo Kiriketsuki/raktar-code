@@ -124,6 +124,11 @@ impl MainWindow {
         timeline.update(cx, |timeline, cx| timeline.open_tool_rows(ids, cx));
     }
 
+    pub fn open_timeline_folds(&mut self, keys: &[String], cx: &mut Context<Self>) {
+        let timeline = self.timeline.clone();
+        timeline.update(cx, |timeline, cx| timeline.open_fold_keys(keys, cx));
+    }
+
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_route(Route::Home, window, cx);
     }

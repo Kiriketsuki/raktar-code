@@ -12,16 +12,19 @@ use gpui::{
 };
 
 use crate::message_text_view::MessageTextView;
+use crate::theme::code_font;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_MESSAGE_PADDING_X,
-    TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
+    TIMELINE_TEXT_LINE_HEIGHT, TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
 };
+use crate::timeline_folds::FoldRow;
 use crate::timeline_model::TimelineModel;
-use crate::timeline_row_view::{RenderContext, cached_text_height};
+use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
 use crate::timeline_view::TimelineView;
 use crate::timeline_view_parts::ensure_focus_in;
+use crate::tool_row_detail::{DetailSection, detail_height};
 use crate::tool_row_texts as texts;
-use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
+use crate::tool_rows::{ToolDetail, ToolRow, ToolRowKind, ToolStateMark};
 
 pub(crate) struct ReasoningView {
     pub(crate) text: Arc<str>,
@@ -59,6 +62,7 @@ impl ToolViewState {
 
     pub(crate) fn render_state(&self, model: &TimelineModel) -> ToolRenderState {
         let open_rows = model.open_rows();
+        let open_folds = model.open_folds().clone();
         let details = open_rows
             .iter()
             .filter_map(|id| model.tool_detail(id).map(|text| (id.clone(), text)))
@@ -71,6 +75,7 @@ impl ToolViewState {
             .collect();
         ToolRenderState {
             open_rows: Rc::new(open_rows.clone()),
+            open_folds: Rc::new(open_folds),
             details: Rc::new(details),
             reasoning,
             scroll: self.scroll.clone(),
@@ -81,7 +86,8 @@ impl ToolViewState {
 #[derive(Clone, Default)]
 pub(crate) struct ToolRenderState {
     pub(crate) open_rows: Rc<BTreeSet<String>>,
-    pub(crate) details: Rc<HashMap<String, Arc<str>>>,
+    pub(crate) open_folds: Rc<BTreeSet<String>>,
+    pub(crate) details: Rc<HashMap<String, ToolDetail>>,
     pub(crate) reasoning: HashMap<String, Entity<MessageTextView>>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
 }
@@ -148,6 +154,7 @@ fn row_header(
         .w_full()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(context.theme.palette.foreground))
+        .children(disclosure_element(row, open, &context.theme))
         .child(icon_element(row, &context.theme))
         .child(label_element(&label, row.kind, &context.theme))
         .children(state_mark_element(row, &context.theme))
@@ -181,6 +188,21 @@ fn icon_element(row: &ToolRow, theme: &Theme) -> Div {
         .child(row.icon)
 }
 
+fn disclosure_element(row: &ToolRow, open: bool, theme: &Theme) -> Option<AnyElement> {
+    if !row.has_detail {
+        return None;
+    }
+    let id = row.item_id.clone();
+    Some(
+        div()
+            .debug_selector(move || format!("timeline-tool-disclosure-{id}"))
+            .flex_none()
+            .text_color(rgb(theme.palette.muted_foreground))
+            .child(texts::disclosure_mark(open))
+            .into_any_element(),
+    )
+}
+
 fn label_element(text: &str, kind: ToolRowKind, theme: &Theme) -> Div {
     let mut label = div()
         .flex_1()
@@ -202,7 +224,10 @@ fn display_label(row: &ToolRow, open: bool) -> String {
 }
 
 fn state_mark_element(row: &ToolRow, theme: &Theme) -> Option<AnyElement> {
-    let mark = row.state_mark?;
+    mark_element(row.state_mark?, theme)
+}
+
+fn mark_element(mark: ToolStateMark, theme: &Theme) -> Option<AnyElement> {
     let color = match mark {
         ToolStateMark::Running => theme.palette.accent,
         ToolStateMark::Failed => theme.palette.danger,
@@ -215,6 +240,93 @@ fn state_mark_element(row: &ToolRow, theme: &Theme) -> Option<AnyElement> {
             .child(mark.word())
             .into_any_element(),
     )
+}
+
+pub(crate) fn render_fold_row(row: &FoldRow, context: &RenderContext, cx: &mut App) -> AnyElement {
+    let open = context.tool.open_folds.contains(&row.item_id);
+    let id = row.item_id.as_str();
+    let handle = ensure_focus_in(&context.focus, &format!("fold:{id}"), || cx.focus_handle());
+    let mut container = div()
+        .debug_selector({
+            let id = id.to_string();
+            move || format!("timeline-fold-row-{id}")
+        })
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(CONTENT_GAP / 2.0));
+    if let Some(above) = &row.above {
+        container = container.child(fold_above(id, above, &context.theme));
+    }
+    let header = fold_header(row, open, &handle, context, context.weak.clone());
+    container.child(header).into_any_element()
+}
+
+fn fold_above(id: &str, above: &str, theme: &Theme) -> Div {
+    let selector = format!("timeline-fold-above-{id}");
+    div()
+        .debug_selector(move || selector.clone())
+        .w_full()
+        .truncate()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.muted_foreground))
+        .child(above.to_string())
+}
+
+fn fold_header(
+    row: &FoldRow,
+    open: bool,
+    handle: &gpui::FocusHandle,
+    context: &RenderContext,
+    weak: WeakEntity<TimelineView>,
+) -> Stateful<Div> {
+    let id = row.item_id.as_str();
+    let key = row.item_id.clone();
+    div()
+        .id(format!("timeline-fold-header-{id}"))
+        .flex()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .w_full()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(context.theme.palette.foreground))
+        .child(
+            div()
+                .w(px(TIMELINE_TOOL_ICON_WIDTH))
+                .flex_none()
+                .text_color(rgb(context.theme.palette.muted_foreground))
+                .child(texts::disclosure_mark(open)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .child(row.label.clone()),
+        )
+        .children(
+            row.state_mark
+                .and_then(|mark| mark_element(mark, &context.theme)),
+        )
+        .role(Role::Button)
+        .aria_label(row.aria_label.clone())
+        .aria_expanded(open)
+        .aria_description(fold_state_text(open))
+        .track_focus(handle)
+        .tab_stop(true)
+        .on_click(
+            move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.toggle_fold_key(&key, cx));
+            },
+        )
+}
+
+fn fold_state_text(open: bool) -> &'static str {
+    if open {
+        texts::ROW_OPEN_STATE
+    } else {
+        texts::ROW_CLOSED_STATE
+    }
 }
 
 fn time_element(row: &ToolRow, context: &RenderContext) -> Option<AnyElement> {
@@ -294,7 +406,7 @@ fn scroll_handle(context: &RenderContext, id: &str) -> ScrollHandle {
 
 fn planned_or_plain_detail(
     row: &ToolRow,
-    detail: &Arc<str>,
+    detail: &ToolDetail,
     context: &RenderContext,
     window: &Window,
 ) -> AnyElement {
@@ -302,14 +414,18 @@ fn planned_or_plain_detail(
     let handle = scroll_handle(context, id);
     let width =
         (context.column_width - CONTROL_PADDING_X * 2.0 - TIMELINE_MESSAGE_PADDING_X).max(0.0);
-    let height = cached_text_height(context, window, id, detail, width);
+    let height = cached_detail_height(context, window, id, detail, width);
     let overflows = height > TIMELINE_TOOL_DETAIL_MAX_HEIGHT;
     let text_selector = format!("timeline-tool-detail-text-{id}");
-    let mut box_el = detail_shell(id, context).child(
-        div()
-            .debug_selector(move || text_selector.clone())
-            .child(SharedString::from(detail.clone())),
-    );
+    let mut body = div()
+        .debug_selector(move || text_selector.clone())
+        .flex()
+        .flex_col()
+        .gap(px(TIMELINE_TEXT_LINE_HEIGHT));
+    for section in detail.iter() {
+        body = body.child(detail_section(section));
+    }
+    let mut box_el = detail_shell(id, context).child(body);
     box_el = if overflows {
         box_el
             .h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
@@ -319,6 +435,47 @@ fn planned_or_plain_detail(
         box_el.max_h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
     };
     box_el.into_any_element()
+}
+
+fn detail_section(section: &DetailSection) -> Div {
+    let mut block = div().flex().flex_col();
+    if let Some(label) = &section.label {
+        block = block.child(div().child(SharedString::from(label.clone())));
+    }
+    let mut text = div().child(SharedString::from(section.text.clone()));
+    if section.code {
+        text = text.font(code_font());
+    }
+    block.child(text)
+}
+
+// Counts the same texts, fonts and gaps as `detail_section` draws.
+fn cached_detail_height(
+    context: &RenderContext,
+    window: &Window,
+    item_id: &str,
+    detail: &ToolDetail,
+    width: f32,
+) -> f32 {
+    let font = window.text_style().font();
+    let scale_factor = window.scale_factor();
+    let measure = || {
+        detail_height(detail, TIMELINE_TEXT_LINE_HEIGHT, |text, code| {
+            if code {
+                measured_text_height_in_font(window, text, width, &code_font())
+            } else {
+                measured_text_height(window, text, width)
+            }
+        })
+    };
+    context.text_heights.borrow_mut().detail_height(
+        item_id,
+        detail,
+        width,
+        &font,
+        scale_factor,
+        measure,
+    )
 }
 
 fn reasoning_detail(row: &ToolRow, context: &RenderContext) -> AnyElement {
@@ -350,6 +507,10 @@ mod tests {
             has_detail: true,
             time: None,
             text: None,
+            changed_files: Vec::new(),
+            item_status: Some("running".to_string()),
+            thought: None,
+            plan_open: false,
         };
         assert!(row_aria_label_for(&row, &row.label).contains(texts::STATE_RUNNING));
     }
@@ -366,6 +527,10 @@ mod tests {
             has_detail: true,
             time: None,
             text: None,
+            changed_files: Vec::new(),
+            item_status: Some("completed".to_string()),
+            thought: None,
+            plan_open: false,
         };
         assert_eq!(display_label(&row, false), "First sentence.");
         assert_eq!(display_label(&row, true), texts::KIND_REASONING);

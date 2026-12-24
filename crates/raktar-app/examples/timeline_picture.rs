@@ -75,6 +75,8 @@ struct PictureFile {
     #[serde(default)]
     open_rows: Vec<String>,
     #[serde(default)]
+    open_folds: Vec<String>,
+    #[serde(default)]
     draft: Option<DraftFile>,
 }
 
@@ -98,6 +100,7 @@ struct PictureData {
     banner: bool,
     stop_picture: bool,
     open_rows: Vec<String>,
+    open_folds: Vec<String>,
     draft: Option<DraftFile>,
 }
 
@@ -173,6 +176,7 @@ impl PictureData {
             banner: file.banner,
             stop_picture: file.stop_picture,
             open_rows: file.open_rows,
+            open_folds: file.open_folds,
             draft: file.draft,
         }
     }
@@ -343,6 +347,9 @@ fn inject_picture(
         view.apply_thread_data(Some(data.thread.clone()), cx);
         if !data.open_rows.is_empty() {
             view.open_timeline_rows(&data.open_rows, cx);
+        }
+        if !data.open_folds.is_empty() {
+            view.open_timeline_folds(&data.open_folds, cx);
         }
     }
     if let Some(early) = data.early_message.clone() {

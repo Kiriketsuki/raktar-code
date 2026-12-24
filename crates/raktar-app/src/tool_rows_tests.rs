@@ -1,7 +1,9 @@
 use super::*;
 use crate::item_kinds::KNOWN_ITEM_TYPES;
 use crate::timeline_rows::TimelineRow;
-use crate::tool_row_detail::{MAX_DETAIL_BYTES, build_detail, limit_utf8};
+use crate::tool_row_detail::{
+    DetailSection, MAX_DETAIL_BYTES, build_detail, detail_height, limit_utf8, plain_text,
+};
 use crate::tool_row_texts as texts;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -39,7 +41,7 @@ fn b15_b16_b17_b22_b66_tool_rows_have_label_mark_detail_and_pictures() {
     assert_eq!(row.label, "Run checks");
     assert!(row.has_detail);
     assert_eq!(row.state_mark, None);
-    let detail = build_detail(&item, row.kind).expect("detail");
+    let detail = plain_text(&build_detail(&item, row.kind).expect("detail"));
     assert!(detail.contains('\u{241B}') || detail.contains("cargo"));
     assert!(detail.contains("ok"));
 
@@ -93,8 +95,8 @@ fn b14_b22_b67_reasoning_error_and_notice_rows() {
     assert_eq!(row.kind, ToolRowKind::Reasoning);
     assert!(row.has_detail);
     assert_eq!(
-        build_detail(&reasoning, row.kind).as_deref(),
-        Some("**think**")
+        build_detail(&reasoning, row.kind).map(|detail| plain_text(&detail)),
+        Some("**think**".to_string())
     );
 
     let error = tool_item(
@@ -190,4 +192,163 @@ fn b17_open_row_detail_is_lazy_and_a_live_update_keeps_it_open() {
     );
     assert!(!open.contains("c1"));
     assert!(cache.detail("c1").is_none());
+}
+
+#[test]
+fn b17_changed_files_stay_separate_and_open_detail_lists_them() {
+    let item = tool_item(
+        "f1",
+        "file_change",
+        "completed",
+        json!({"title": "Edit", "changed_files": ["src/a.rs", "src/\u{1b}b.rs"]}),
+    );
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    assert_eq!(row.changed_files, vec!["src/a.rs", "src/\u{1b}b.rs"]);
+    assert!(row.has_detail);
+    let detail = plain_text(&build_detail(&item, ToolRowKind::FileChange).expect("detail"));
+    let lines: Vec<&str> = detail.lines().collect();
+    assert_eq!(
+        lines,
+        vec!["Changed files:", "src/a.rs", "src/\u{241b}b.rs"]
+    );
+}
+
+#[test]
+fn b17_older_file_change_without_list_has_no_paths_or_detail() {
+    let item = tool_item("f1", "file_change", "completed", json!({"title": "Edit"}));
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    assert!(row.changed_files.is_empty());
+    assert!(!row.has_detail);
+    assert!(build_detail(&item, ToolRowKind::FileChange).is_none());
+}
+
+#[test]
+fn b17_long_changed_files_detail_stays_lazy_and_cuts() {
+    let paths: Vec<String> = (0..4_000)
+        .map(|index| format!("src/segment-{index:04}-{}.rs", "segment".repeat(8)))
+        .collect();
+    let item = tool_item(
+        "f1",
+        "file_change",
+        "completed",
+        json!({"title": "Edit", "changed_files": paths}),
+    );
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    assert_eq!(row.changed_files.len(), 4_000);
+    let rows = vec![TimelineRow::Tool(row)];
+    crate::timeline_rows::reset_copied_text_bytes();
+    let mut open = BTreeSet::new();
+    let mut cache = ToolDetailCache::new();
+    sync_tool_details(
+        &mut open,
+        &mut cache,
+        &rows,
+        std::slice::from_ref(&item),
+        None,
+        1,
+        true,
+    );
+    assert_eq!(crate::timeline_rows::copied_text_bytes(), 0);
+    assert!(cache.detail("f1").is_none());
+    open.insert("f1".to_string());
+    sync_tool_details(
+        &mut open,
+        &mut cache,
+        &rows,
+        std::slice::from_ref(&item),
+        None,
+        1,
+        true,
+    );
+    let detail = plain_text(cache.detail("f1").expect("detail"));
+    assert!(detail.ends_with(texts::CUT_MARKER));
+}
+
+fn texts_of(sections: &[DetailSection], code: bool) -> Vec<&str> {
+    sections
+        .iter()
+        .filter(|section| section.code == code)
+        .map(|section| section.text.as_ref())
+        .collect()
+}
+
+#[test]
+fn owner_tool_detail_uses_code_font_for_command_output_and_changed_text() {
+    let command = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "cmd", "input": "cargo test", "output": "test result: ok"}),
+    );
+    let detail = build_detail(&command, ToolRowKind::Command).expect("detail");
+    let labels: Vec<Option<&str>> = detail.iter().map(|part| part.label.as_deref()).collect();
+    assert_eq!(labels, vec![Some("Input:"), Some("Output:")]);
+    assert_eq!(
+        texts_of(&detail, true),
+        vec!["cargo test", "test result: ok"]
+    );
+    let file = tool_item(
+        "f1",
+        "file_change",
+        "completed",
+        json!({"title": "Edit", "input": "- old\n+ new", "changed_files": ["src/a.rs"]}),
+    );
+    let detail = build_detail(&file, ToolRowKind::FileChange).expect("detail");
+    assert_eq!(texts_of(&detail, true), vec!["- old\n+ new"]);
+    assert_eq!(texts_of(&detail, false), vec!["src/a.rs"]);
+}
+
+#[test]
+fn b17_output_with_blank_lines_is_one_code_part() {
+    let output = "one\n\ntwo\n\nthree";
+    let item = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "cmd", "output": output}),
+    );
+    let detail = build_detail(&item, ToolRowKind::Command).expect("detail");
+    assert_eq!(detail.len(), 1);
+    assert_eq!(texts_of(&detail, true), vec![output]);
+}
+
+#[test]
+fn b17_a_label_inside_of_an_output_starts_no_new_part() {
+    let output = "done\n\nInput:\nfake";
+    let item = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "cmd", "output": output}),
+    );
+    let detail = build_detail(&item, ToolRowKind::Command).expect("detail");
+    assert_eq!(detail.len(), 1);
+    assert_eq!(texts_of(&detail, true), vec![output]);
+}
+
+#[test]
+fn b17_detail_height_counts_the_texts_fonts_and_gaps_of_the_parts() {
+    let item = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "cmd", "input": "ls", "output": "a\n\nb"}),
+    );
+    let detail = build_detail(&item, ToolRowKind::Command).expect("detail");
+    let mut measured = Vec::new();
+    let height = detail_height(&detail, 5.0, |text, code| {
+        measured.push((text.to_string(), code));
+        10.0
+    });
+    let expected = [
+        ("Input:", false),
+        ("ls", true),
+        ("Output:", false),
+        ("a\n\nb", true),
+    ];
+    assert_eq!(
+        measured,
+        expected.map(|(text, code)| (text.to_string(), code))
+    );
+    assert_eq!(height, 45.0);
 }

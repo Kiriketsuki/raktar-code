@@ -1,0 +1,76 @@
+//! Timeline chrome layers: notice, body, loading note and scroll control.
+
+use gpui::{IntoElement, ParentElement, Styled, div, px};
+
+use super::TimelineView;
+use crate::texts;
+use crate::theme::{TIMELINE_SCROLL_INSET, Theme};
+use crate::timeline_row_view::{
+    copy_notice_line, note_line, notice_close_button, scroll_to_end_button,
+};
+use crate::timeline_view::FocusMap;
+use crate::timeline_view_parts::{centered_note, centered_row, focus_handle, note_text};
+
+impl TimelineView {
+    pub(super) fn add_notice(
+        &self,
+        mut root: gpui::Div,
+        theme: &Theme,
+        notice: Option<String>,
+        focus: &FocusMap,
+        weak: &gpui::WeakEntity<Self>,
+    ) -> gpui::Div {
+        if let Some(reason) = notice {
+            let close = focus_handle(focus, "notice-close")
+                .map(|handle| notice_close_button(theme, &handle, weak))
+                .unwrap_or_else(|| div().into_any_element());
+            root = root.child(copy_notice_line(theme, &reason, close));
+        }
+        root
+    }
+
+    pub(super) fn add_body(
+        &self,
+        mut root: gpui::Div,
+        theme: &Theme,
+        list_el: gpui::List,
+    ) -> gpui::Div {
+        if self.model.shows_empty_note() {
+            root = root.child(centered_note(
+                theme,
+                "timeline-empty",
+                texts::TIMELINE_EMPTY_NOTE,
+            ));
+        } else {
+            root = root.child(list_el);
+        }
+        root
+    }
+
+    pub(super) fn add_note(&self, mut root: gpui::Div, theme: &Theme) -> gpui::Div {
+        if let Some(text) = self.note.map(note_text) {
+            root = root.child(centered_row(note_line(theme, "timeline-note", text)));
+        }
+        root
+    }
+
+    pub(super) fn add_scroll_control(
+        &self,
+        mut root: gpui::Div,
+        theme: &Theme,
+        show_scroll: bool,
+        focus: &FocusMap,
+        weak: &gpui::WeakEntity<Self>,
+    ) -> gpui::Div {
+        if show_scroll && let Some(handle) = focus_handle(focus, "scroll-end") {
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(TIMELINE_SCROLL_INSET))
+                    .right(px(TIMELINE_SCROLL_INSET))
+                    .child(scroll_to_end_button(theme, &handle, weak)),
+            );
+        }
+        root
+    }
+}

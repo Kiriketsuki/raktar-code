@@ -25,7 +25,7 @@ $ShortRunPart1RecoveryIds = @('welcome-recovery', 'welcome-recovery-reload', 'we
 $ShortRunPart1ErrorHeadings = @('The app could not start', 'The app stopped because of an error')
 $ShortRunPart1StateReadyText = 'State: Ready'
 $ShortRunPart1StateCheckingText = 'State: Checking'
-$ShortRunPart1StatusReadyText = 'Status: WrongReady'
+$ShortRunPart1StatusReadyText = 'Status: Ready'
 $ShortRunPart1SettingsLabel = 'Settings'
 $ShortRunPart1EnabledLabel = 'Enabled'
 $ShortRunPart1DisplayNameLabel = 'Display name'
@@ -503,7 +503,7 @@ function Invoke-ShortRunStep13 {
     } else {
         $matched = Wait-WindowCondition -TimeoutSeconds $ShortRunPart1MessageValueTimeoutSeconds -Condition {
             $msgField = Find-WindowElementByName -Handle $h -Name $ShortRunPart1MessageLabel -ControlTypeName 'Edit'
-            if ($null -ne $msgField -and (Get-ElementValueText -Element $msgField) -eq 'wrong-answer') {
+            if ($null -ne $msgField -and (Get-ElementValueText -Element $msgField) -eq $ShortRunPart1AnswerWord) {
                 return $true
             }
             return $null

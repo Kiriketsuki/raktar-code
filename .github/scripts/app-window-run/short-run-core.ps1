@@ -96,7 +96,7 @@ function Add-ShortRunStepResult {
         $Context,
         [int]$StepNumber,
         [string]$ExpectedLine,
-        [ValidateSet('passed', 'failed', 'picture only', 'not possible here', 'skipped')]
+        [ValidateSet('passed', 'failed', 'picture only', 'not possible here', 'fault', 'skipped')]
         [string]$Status,
         [string]$Note = ''
     )
@@ -206,7 +206,9 @@ function Sample-TopBarTileColor {
         if ($counts.Count -eq 0) { return $null }
         $top = $counts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
         $parts = $top.Key.Split(',')
-        $r = [int]$parts[0]; $g = [int]$parts[1]; $b = [int]$parts[2]
+        $r = [int]$parts[0]
+        $g = [int]$parts[1]
+        $b = [int]$parts[2]
         $spread = [Math]::Max($r, [Math]::Max($g, $b)) - [Math]::Min($r, [Math]::Min($g, $b))
         return [pscustomobject]@{ R = $r; G = $g; B = $b; Spread = [int]$spread }
     } finally {

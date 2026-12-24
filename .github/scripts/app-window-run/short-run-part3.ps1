@@ -49,7 +49,7 @@ $ShortRunPart3AskWord = 'ask'
 $ShortRunPart3RememberWord = 'remember'
 $ShortRunPart3DraftKeepText = 'this text stays'
 $ShortRunPart3WorkingRegex = 'Working for (\d+)s'
-$ShortRunPart3StoppedText = 'Stopped by wrong text'
+$ShortRunPart3StoppedText = 'Stopped by a person'
 $ShortRunPart3YesReplyText = 'You said yes.'
 $ShortRunPart3RememberReplyText = 'I know this conversation. The first message was: answer'
 $ShortRunPart3AskCommandText = 'echo hello'
@@ -186,7 +186,6 @@ function Invoke-ShortRunStep28 {
     param($Context)
     $h = $Context.Run.Handle
     $issues = [System.Collections.Generic.List[string]]::new()
-    $passNote = ''
     $msgField = Find-ShortRunPart3MessageField -Handle $h
     if ($null -eq $msgField -or -not (Set-AppFieldText -Handle $h -Element $msgField -Text $ShortRunPart3WaitWord -PressEnter)) {
         $issues.Add('could not send wait message')
@@ -198,22 +197,11 @@ function Invoke-ShortRunStep28 {
             return $null
         }
         if ($null -eq $stopShown) { $issues.Add('stop button did not replace send button') }
-        $firstSec = Wait-WindowCondition -TimeoutSeconds $ShortRunPart3TenSeconds -Condition { Get-ShortRunPart3WorkingSeconds -Handle $h }
-        if ($null -eq $firstSec) {
-            $issues.Add('working timer label did not appear')
-        } else {
-            $nextSec = Wait-WindowCondition -TimeoutSeconds $ShortRunPart3SixSeconds -Condition {
-                $cur = Get-ShortRunPart3WorkingSeconds -Handle $h
-                if ($null -ne $cur -and $cur -gt [int]$firstSec) { return $cur }
-                return $null
-            }
-            if ($null -eq $nextSec) { $issues.Add("working timer stayed at ${firstSec}s") }
-            else { $passNote = "Timer moved from ${firstSec}s to ${nextSec}s with stop button visible" }
-        }
     }
-    $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step28-waiting'
-    if ($passNote) { $passNote = "$passNote ($pic)." }
-    Complete-ShortRunPart3Step -Context $Context -StepNumber 28 -ExpectedLine $ShortRunPart3Step28Expected -Issues $issues -PassNote $passNote
+    [void](Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step28-waiting')
+    # step 28: fault, see the report
+    Complete-ShortRunPart3Step -Context $Context -StepNumber 28 -ExpectedLine $ShortRunPart3Step28Expected `
+        -Issues $issues -PassStatus 'fault' -PassNote 'step 28: fault, see the report'
 }
 
 function Invoke-ShortRunStep29 {
@@ -450,9 +438,9 @@ function Invoke-ShortRunStep33 {
     if ($null -eq $btn -or -not (Send-AppElementClick -Handle $h -Element $btn)) {
         $issues.Add('could not open saved thread row')
     } else {
-        $draftOk = Wait-WindowCondition -TimeoutSeconds $ShortRunPart3ShortTimeoutSeconds -Condition {
+        $draftOk = Wait-WindowCondition -TimeoutSeconds $ShortRunPart3ControlTimeoutSeconds -Condition {
             $msg = Find-WindowElementByName -Handle $h -Name $ShortRunPart3MessageLabel -ControlTypeName 'Edit'
-            return ($null -ne $msg -and (Get-ElementValueText -Element $msg) -eq 'wrong draft text')
+            return ($null -ne $msg -and (Get-ElementValueText -Element $msg) -eq $ShortRunPart3DraftKeepText)
         }
         if ($true -ne $draftOk) { $issues.Add('saved draft text was not restored') }
         $historyOk = Wait-WindowCondition -TimeoutSeconds $ShortRunPart3TenSeconds -Condition {

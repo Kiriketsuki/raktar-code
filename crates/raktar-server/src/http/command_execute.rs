@@ -1,6 +1,8 @@
 //! Execution of parsed command operations and response mapping.
 
 use axum::response::Response;
+use raktar_core::binding_rules::BindingRule;
+use raktar_messages::ApprovalDecision;
 use raktar_wire::ErrorTag;
 
 use super::check_in_flight::{
@@ -151,8 +153,8 @@ async fn save_server_settings(ctx: CommandContext<'_>, display_name: Option<Stri
 
 async fn save_keyboard_binding(
     ctx: CommandContext<'_>,
-    binding: raktar_messages::KeyboardBindingRecord,
-    replaced_binding: Option<raktar_messages::KeyboardBindingRecord>,
+    binding: BindingRule,
+    replaced_binding: Option<BindingRule>,
 ) -> Response {
     let result = ctx
         .commands
@@ -163,8 +165,8 @@ async fn save_keyboard_binding(
 
 async fn reset_keyboard_binding(
     ctx: CommandContext<'_>,
-    default_binding: Option<raktar_messages::KeyboardBindingRecord>,
-    replaced_binding: Option<raktar_messages::KeyboardBindingRecord>,
+    default_binding: BindingRule,
+    replaced_binding: BindingRule,
 ) -> Response {
     let result = ctx
         .commands
@@ -229,7 +231,7 @@ async fn answer_approval(
     ctx: CommandContext<'_>,
     thread_id: &str,
     request_id: &str,
-    decision: raktar_core::ApprovalDecision,
+    decision: ApprovalDecision,
 ) -> Response {
     let result = ctx
         .commands

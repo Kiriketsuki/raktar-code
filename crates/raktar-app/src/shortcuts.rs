@@ -1,8 +1,8 @@
 //! Shortcut chords and platform labels of spec 08 B22, B34 and A19.
 
 use crate::environment_bindings::{
-    DEFAULT_BINDINGS, KeyboardBindingRule, KeyboardBindings, NEW_THREAD_ACTION,
-    SIDEBAR_SHOW_HIDE_ACTION, effective_chords_for_action,
+    CLOSE_PANEL_TAB_ACTION, DEFAULT_BINDINGS, KeyboardBindings, NEW_THREAD_ACTION,
+    SIDEBAR_SHOW_HIDE_ACTION, WORK_PANEL_SHOW_HIDE_ACTION, effective_chords_for_action,
 };
 
 pub const PRIMARY_MODIFIER_MACOS_LABEL: &str = "Command";
@@ -80,21 +80,28 @@ pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> V
     }
 }
 
-/// The default work panel shortcut of spec 16 B3.
-pub fn effective_work_panel_toggle_chord() -> Chord {
-    Chord {
-        primary: true,
-        command: false,
-        control: false,
-        alt: true,
-        shift: false,
-        key: WORK_PANEL_TOGGLE_KEY.to_string(),
-    }
+/// All effective work panel toggle shortcuts of the local environment bindings.
+pub fn effective_work_panel_toggle_chords(bindings: Option<&KeyboardBindings>) -> Vec<Chord> {
+    action_chords(bindings, WORK_PANEL_SHOW_HIDE_ACTION)
 }
 
-/// The default close panel tab shortcut of spec 15.
-pub fn effective_close_panel_tab_chord() -> Chord {
-    Chord::primary(CLOSE_PANEL_TAB_KEY)
+/// The effective work panel shortcut of spec 16 B3.
+pub fn effective_work_panel_toggle_chord(bindings: Option<&KeyboardBindings>) -> Option<Chord> {
+    effective_work_panel_toggle_chords(bindings)
+        .into_iter()
+        .next()
+}
+
+/// All effective close panel tab shortcuts of the local environment bindings.
+pub fn effective_close_panel_tab_chords(bindings: Option<&KeyboardBindings>) -> Vec<Chord> {
+    action_chords(bindings, CLOSE_PANEL_TAB_ACTION)
+}
+
+/// The effective close panel tab shortcut of spec 15.
+pub fn effective_close_panel_tab_chord(bindings: Option<&KeyboardBindings>) -> Option<Chord> {
+    effective_close_panel_tab_chords(bindings)
+        .into_iter()
+        .next()
 }
 
 /// All effective new thread shortcuts of the local environment bindings.
@@ -103,11 +110,10 @@ pub fn effective_new_thread_chords(bindings: Option<&KeyboardBindings>) -> Vec<C
 }
 
 fn action_chords(bindings: Option<&KeyboardBindings>, action: &str) -> Vec<Chord> {
-    let server: &[KeyboardBindingRule] = match bindings {
-        Some(bindings) => bindings.effective.as_slice(),
-        None => &[],
-    };
-    effective_chords_for_action(&DEFAULT_BINDINGS, server, action)
+    match bindings {
+        None => effective_chords_for_action(&DEFAULT_BINDINGS, &[], action),
+        Some(bindings) => effective_chords_for_action(&[], &bindings.effective, action),
+    }
 }
 
 /// Turn one chord and platform into the words that a control label shows.
@@ -218,7 +224,7 @@ mod tests {
 
     #[test]
     fn b3_b13_a1_a2_work_panel_chords_match_the_default_bindings() {
-        let toggle = effective_work_panel_toggle_chord();
+        let toggle = effective_work_panel_toggle_chord(None).expect("default toggle chord");
         assert!(toggle.primary && toggle.alt && !toggle.control && !toggle.shift);
         assert_eq!(toggle.key, "b");
         assert_eq!(shortcut_label(&toggle, Platform::MacOs), "Command+Alt+B");
@@ -228,7 +234,7 @@ mod tests {
             chord_keybinding_text(&toggle, Platform::Other),
             "ctrl-alt-b"
         );
-        let close = effective_close_panel_tab_chord();
+        let close = effective_close_panel_tab_chord(None).expect("default close chord");
         assert!(close.primary && !close.alt && !close.control && !close.shift);
         assert_eq!(close.key, "w");
         assert_eq!(chord_keybinding_text(&close, Platform::MacOs), "cmd-w");

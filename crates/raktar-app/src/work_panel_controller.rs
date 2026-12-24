@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Context, Div, FocusHandle, Global, InteractiveElement, KeyBinding,
-    MouseDownEvent, ParentElement, Stateful, Styled, Window, div, px, rgb,
+    App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, KeyBinding, KeyDownEvent,
+    Keystroke, MouseDownEvent, ParentElement, ScrollHandle, Stateful, Styled, Window, div, px, rgb,
 };
 
 use crate::app_lifecycle::fatal_shown;
@@ -20,8 +20,8 @@ use crate::shortcuts::{
 use crate::sidebar_frame::SidebarMode;
 use crate::theme::{CONTROL_PADDING_X, Theme, WORK_PANEL_HEADER_HEIGHT};
 use crate::work_panel_model::{
-    WorkPanelFrameView, WorkPanelModel, WorkPanelPlacement, WorkPanelTabKey, WorkPanelThreadKey,
-    WorkPanelThreadState,
+    WorkPanelFrameView, WorkPanelModel, WorkPanelPlacement, WorkPanelTab, WorkPanelTabKey,
+    WorkPanelThreadKey, WorkPanelThreadState,
 };
 
 use crate::work_panel_view::{
@@ -32,6 +32,9 @@ use crate::work_panel_view::{
 
 const OVERLAY_PART_ID: &str = WORK_PANEL_OVERLAY_ID;
 
+mod file_preview_controller;
+use file_preview_controller::FilePreviewRuntime;
+
 pub(crate) struct WorkPanelRuntime {
     model: WorkPanelModel,
     toggle_focus: FocusHandle,
@@ -40,6 +43,8 @@ pub(crate) struct WorkPanelRuntime {
     tab_focuses: BTreeMap<WorkPanelTabKey, WorkPanelTabFocus>,
     overlay_focus_return: FocusReturn,
     overlay_registered: bool,
+    preview: FilePreviewRuntime,
+    tab_strip_scroll: ScrollHandle,
 }
 
 impl WorkPanelRuntime {
@@ -52,11 +57,14 @@ impl WorkPanelRuntime {
             tab_focuses: BTreeMap::new(),
             overlay_focus_return: FocusReturn::new(),
             overlay_registered: false,
+            preview: FilePreviewRuntime::new(),
+            tab_strip_scroll: ScrollHandle::default(),
         }
     }
 
     fn ensure_tab_focuses(&mut self, cx: &mut Context<MainWindow>) {
         let keys = self.model.tab_keys();
+        self.preview.ensure_for_keys(&keys, cx);
         for key in keys {
             self.tab_focuses.entry(key).or_insert_with(|| {
                 let tab = cx.focus_handle().tab_stop(true);
@@ -67,53 +75,10 @@ impl WorkPanelRuntime {
     }
 }
 
-struct WorkPanelActionsBound;
-
-impl Global for WorkPanelActionsBound {}
-
 pub(crate) fn bind_work_panel_shortcuts(cx: &mut App) -> Result<(), String> {
     bind_work_panel_toggle(cx)?;
     bind_close_panel_tab(cx)?;
-    if !cx.has_global::<WorkPanelActionsBound>() {
-        cx.set_global(WorkPanelActionsBound);
-        cx.on_action(|_: &ToggleWorkPanel, cx| dispatch_work_panel_toggle(cx));
-        cx.on_action(|_: &ClosePanelTab, cx| dispatch_close_panel_tab(cx));
-    }
     Ok(())
-}
-
-fn dispatch_work_panel_toggle(cx: &mut App) {
-    cx.defer(apply_work_panel_toggle);
-}
-
-fn dispatch_close_panel_tab(cx: &mut App) {
-    cx.defer(apply_close_panel_tab);
-}
-
-fn apply_work_panel_toggle(cx: &mut App) {
-    let windows = cx.windows();
-    for window in windows {
-        if let Some(handle) = window.downcast::<MainWindow>() {
-            let _ = handle.update(cx, |view, window, cx| {
-                if view.work_panel_shortcut_allowed(cx) {
-                    view.toggle_work_panel(window, cx);
-                }
-            });
-        }
-    }
-}
-
-fn apply_close_panel_tab(cx: &mut App) {
-    let windows = cx.windows();
-    for window in windows {
-        if let Some(handle) = window.downcast::<MainWindow>() {
-            let _ = handle.update(cx, |view, window, cx| {
-                if view.work_panel_shortcut_allowed(cx) {
-                    view.close_active_work_panel_tab(window, cx);
-                }
-            });
-        }
-    }
 }
 
 fn bind_work_panel_toggle(cx: &mut App) -> Result<(), String> {
@@ -126,7 +91,9 @@ fn bind_work_panel_toggle(cx: &mut App) -> Result<(), String> {
     if already_bound {
         return Ok(());
     }
-    let chord = effective_work_panel_toggle_chord();
+    let Some(chord) = effective_work_panel_toggle_chord(None) else {
+        return Ok(());
+    };
     let text = chord_keybinding_text(&chord, Platform::current());
     let binding = match KeyBinding::load(&text, Box::new(ToggleWorkPanel), None, false, None, cx) {
         Ok(binding) => binding,
@@ -146,7 +113,9 @@ fn bind_close_panel_tab(cx: &mut App) -> Result<(), String> {
     if already_bound {
         return Ok(());
     }
-    let chord = effective_close_panel_tab_chord();
+    let Some(chord) = effective_close_panel_tab_chord(None) else {
+        return Ok(());
+    };
     let text = chord_keybinding_text(&chord, Platform::current());
     let binding = match KeyBinding::load(&text, Box::new(ClosePanelTab), None, false, None, cx) {
         Ok(binding) => binding,
@@ -154,6 +123,33 @@ fn bind_close_panel_tab(cx: &mut App) -> Result<(), String> {
     };
     cx.bind_keys([binding]);
     Ok(())
+}
+
+fn keystroke_matches_binding_text(keystroke: &Keystroke, text: &str) -> bool {
+    let mut parts = text.split('-');
+    let Some(key) = parts.next_back() else {
+        return false;
+    };
+    let mut control = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut platform = false;
+    for part in parts {
+        match part {
+            "ctrl" => control = true,
+            "alt" => alt = true,
+            "shift" => shift = true,
+            "cmd" | "super" | "win" => platform = true,
+            _ => return false,
+        }
+    }
+    let modifiers = &keystroke.modifiers;
+    modifiers.control == control
+        && modifiers.alt == alt
+        && modifiers.shift == shift
+        && modifiers.platform == platform
+        && !modifiers.function
+        && keystroke.key.eq_ignore_ascii_case(key)
 }
 
 impl MainWindow {
@@ -196,6 +192,44 @@ impl MainWindow {
         !fatal_shown(cx)
     }
 
+    fn work_panel_close_shortcut_allowed(&self, cx: &Context<Self>) -> bool {
+        self.work_panel_shortcut_allowed(cx)
+            && self.work_panel_has_project()
+            && self.current_work_panel_state().is_open()
+    }
+
+    pub(crate) fn handle_work_panel_shortcut_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let keystroke = &event.keystroke;
+        if self
+            .applied_shortcuts
+            .work_panel_toggle
+            .iter()
+            .any(|text| keystroke_matches_binding_text(keystroke, text))
+        {
+            if !event.is_held && self.work_panel_shortcut_allowed(cx) {
+                self.toggle_work_panel(window, cx);
+            }
+            return true;
+        }
+        if self
+            .applied_shortcuts
+            .close_panel_tab
+            .iter()
+            .any(|text| keystroke_matches_binding_text(keystroke, text))
+        {
+            if !event.is_held && self.work_panel_close_shortcut_allowed(cx) {
+                self.close_active_work_panel_tab(window, cx);
+            }
+            return true;
+        }
+        false
+    }
+
     pub fn work_panel_toggle_focus(&self) -> &FocusHandle {
         &self.work_panel.toggle_focus
     }
@@ -229,8 +263,13 @@ impl MainWindow {
             return;
         };
         let next = self.work_panel.model.clone().toggle(&key, true);
+        let opened = next.thread(&key).is_open();
         self.work_panel.model = next;
+        self.mark_work_panel_front_context();
         self.sync_work_panel_overlay(Some(&mut *window), cx);
+        if opened {
+            self.refresh_work_panel_preview_read(cx);
+        }
         cx.notify();
     }
 
@@ -253,9 +292,11 @@ impl MainWindow {
             .clone()
             .open_preview(&key, file_path, line_target);
         self.work_panel.model = next;
+        self.mark_work_panel_front_context();
         self.work_panel.ensure_tab_focuses(cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.focus_work_panel_active_tab(window, cx);
+        self.start_work_panel_preview_read(cx);
         cx.notify();
     }
 
@@ -285,10 +326,13 @@ impl MainWindow {
         };
         let next = self.work_panel.model.clone().activate(&key, index);
         self.work_panel.model = next;
+        self.mark_work_panel_front_context();
         let state = self.current_work_panel_state();
         if state.is_open() {
             self.focus_work_panel_active_tab(window, cx);
         }
+        self.reveal_active_work_panel_tab();
+        self.start_work_panel_preview_read(cx);
         cx.notify();
     }
 
@@ -310,6 +354,7 @@ impl MainWindow {
         let next = before.close(index);
         self.work_panel.model = self.work_panel.model.clone().set_thread(&key, next);
         self.work_panel.tab_focuses.remove(&closed_key);
+        self.work_panel.preview.forget(&closed_key);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         if focused_before {
             self.focus_work_panel_after_close(window, cx);
@@ -319,6 +364,9 @@ impl MainWindow {
 
     pub fn close_active_work_panel_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.current_work_panel_state();
+        if !state.is_open() {
+            return;
+        }
         let Some(index) = state.active_index() else {
             return;
         };
@@ -330,7 +378,9 @@ impl MainWindow {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.refresh_work_panel_preview_on_front_change(cx);
         self.work_panel.ensure_tab_focuses(cx);
+        self.reveal_active_work_panel_tab();
         let view = self.work_panel_frame_view();
         let should_register = view.placement == WorkPanelPlacement::Overlay;
         if should_register && !self.work_panel.overlay_registered {
@@ -412,9 +462,16 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let frame = self.work_panel_frame_view();
+        let preview_key = state
+            .active_tab()
+            .filter(|tab| tab.file_preview().is_some())
+            .map(WorkPanelTab::key);
+        let preview = preview_key.and_then(|key| self.work_panel.preview.handlers_for(&key, cx));
         let handlers = WorkPanelTabHandlers {
             select: tab_select_action(cx),
             close: tab_close_action(cx),
+            tab_scroll: self.work_panel.tab_strip_scroll.clone(),
+            preview,
         };
         match frame.placement {
             WorkPanelPlacement::Docked => row.child(render_work_panel_panel(
@@ -451,7 +508,6 @@ impl MainWindow {
         open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let platform = Platform::current();
         let toggle_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
             this.toggle_work_panel(window, cx);
         });
@@ -459,7 +515,7 @@ impl MainWindow {
             theme,
             has_project,
             open,
-            platform,
+            self.environment.keyboard_bindings(),
             self.work_panel_toggle_focus(),
             toggle_click,
         );
@@ -515,6 +571,13 @@ impl MainWindow {
             .iter()
             .filter_map(|tab| self.work_panel.tab_focuses.get(&tab.key()).cloned())
             .collect()
+    }
+
+    fn reveal_active_work_panel_tab(&self) {
+        let state = self.current_work_panel_state();
+        if let Some(index) = state.active_index() {
+            self.work_panel.tab_strip_scroll.scroll_to_item(index);
+        }
     }
 
     fn focus_work_panel_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -620,131 +683,4 @@ fn tab_close_action(cx: &mut Context<MainWindow>) -> WorkPanelTabAction {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::main_window::AppRuntime;
-    use crate::route_view::{CatalogData, ProjectRow, ThreadData, ThreadRow};
-    use crate::shell_runner::ShellHandle;
-    use crate::storage::FileStateStore;
-    use crate::window_placement::{Placement, PlacementTracker};
-    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
-    use raktar_client::{CatalogPhase, ThreadPhase};
-    use std::time::Instant;
-
-    fn toggle_key() -> &'static str {
-        if cfg!(target_os = "macos") {
-            "cmd-alt-b"
-        } else {
-            "ctrl-alt-b"
-        }
-    }
-
-    fn close_tab_key() -> &'static str {
-        if cfg!(target_os = "macos") {
-            "cmd-w"
-        } else {
-            "ctrl-w"
-        }
-    }
-
-    fn draw(cx: &mut VisualTestContext) {
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-    }
-
-    fn press(cx: &mut VisualTestContext, key: &'static str) {
-        cx.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse(key).expect("keystroke"),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(KeyUpEvent {
-            keystroke: Keystroke::parse(key).expect("keystroke"),
-        });
-        cx.run_until_parked();
-    }
-
-    fn open_ready_panel(view: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) {
-        view.install_window(window, cx);
-        view.open_route(
-            Route::Thread {
-                environment_id: "env-1".to_string(),
-                thread_id: "t1".to_string(),
-            },
-            window,
-            cx,
-        );
-        let catalog = CatalogData {
-            phase: CatalogPhase::Live,
-            projects: vec![ProjectRow {
-                project_id: "p1".to_string(),
-                title: "Work".to_string(),
-                workspace_root: String::new(),
-                updated_at: None,
-            }]
-            .into(),
-            threads: vec![ThreadRow::plain("t1", "p1", "Alpha")].into(),
-        };
-        view.apply_catalog_data(catalog, cx);
-        view.apply_thread_data(
-            Some(ThreadData {
-                thread_id: "t1".to_string(),
-                revision: 0,
-                phase: ThreadPhase::Live,
-                has_projection: true,
-                failure: None,
-                absent: false,
-                title: Some("Alpha".to_string()),
-                note: None,
-                projection: None,
-                item_overrides: None,
-            }),
-            cx,
-        );
-        view.open_work_panel_preview("a.rs", None, window, cx);
-        view.open_work_panel_preview("b.rs", None, window, cx);
-        view.app_shown = false;
-        let root = view.root_focus().clone();
-        window.focus(&root, cx);
-    }
-
-    #[gpui::test]
-    fn b222_boot_shortcuts_do_nothing_with_a_ready_thread(cx: &mut TestAppContext) {
-        cx.update(|app| {
-            app.set_global(AppRuntime::new(
-                None::<ShellHandle>,
-                PlacementTracker::new(Placement {
-                    x: 0,
-                    y: 0,
-                    width: 1400,
-                    height: 800,
-                    maximized: false,
-                }),
-                None::<FileStateStore>,
-                Instant::now(),
-            ));
-        });
-        let (view, visual) = cx.add_window_view(|_, cx| MainWindow::new(cx));
-        view.update_in(visual, |view, window, cx| {
-            open_ready_panel(view, window, cx);
-        });
-        visual.update(|_window, app| {
-            bind_work_panel_shortcuts(app).expect("bind shortcuts");
-        });
-        draw(visual);
-        press(visual, toggle_key());
-        draw(visual);
-        let state = view.read_with(visual, |view, _| view.current_work_panel_state());
-        assert!(state.is_open());
-        assert_eq!(state.tabs().len(), 2);
-        assert_eq!(state.active_index(), Some(1));
-        press(visual, close_tab_key());
-        draw(visual);
-        let state = view.read_with(visual, |view, _| view.current_work_panel_state());
-        assert!(state.is_open());
-        assert_eq!(state.tabs().len(), 2);
-        assert_eq!(state.active_index(), Some(1));
-    }
-}
+mod tests;

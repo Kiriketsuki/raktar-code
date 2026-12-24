@@ -19,6 +19,7 @@ mod failure;
 mod file_content;
 mod file_diff;
 mod http;
+mod read_call;
 mod settings;
 mod socket;
 mod streams;

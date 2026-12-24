@@ -4,10 +4,12 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::client_ids::IdError;
+use crate::model_choice::LastModelChoice;
 
 pub const SIDEBAR_WRITE_DELAY_MS: i64 = 500;
 pub const DRAFT_WRITE_DELAY_MS: i64 = 300;
 pub const THREAD_TEXT_WRITE_DELAY_MS: i64 = 300;
+pub const LAST_CHOICE_WRITE_DELAY_MS: i64 = 300;
 pub const LOCAL_STATE_RETRY_DELAY_MS: i64 = 500;
 pub const DEFAULT_PROJECT_EXPANDED: bool = true;
 pub const DEFAULT_SIDEBAR_OPEN: bool = true;
@@ -244,10 +246,21 @@ pub struct LocalState {
     pub sidebar: SidebarState,
     pub drafts: BTreeMap<String, Draft>,
     pub thread_texts: SavedThreadTexts,
+    pub last_model_choice: Option<LastModelChoice>,
 }
 
 pub fn set_sidebar(state: LocalState, sidebar: SidebarState) -> LocalState {
     LocalState { sidebar, ..state }
+}
+
+pub fn set_last_model_choice(
+    state: LocalState,
+    last_model_choice: Option<LastModelChoice>,
+) -> LocalState {
+    LocalState {
+        last_model_choice,
+        ..state
+    }
 }
 
 pub fn put_draft(state: LocalState, draft: Draft) -> LocalState {
@@ -261,20 +274,11 @@ pub fn put_draft(state: LocalState, draft: Draft) -> LocalState {
 }
 
 /// Change the text of one draft. The draft stays in memory even when it becomes empty.
-pub fn set_draft_text(state: LocalState, draft_id: &str, text: String) -> LocalState {
-    let LocalState {
-        sidebar,
-        mut drafts,
-        thread_texts,
-    } = state;
-    if let Some(draft) = drafts.get_mut(draft_id) {
+pub fn set_draft_text(mut state: LocalState, draft_id: &str, text: String) -> LocalState {
+    if let Some(draft) = state.drafts.get_mut(draft_id) {
         draft.text = text;
     }
-    LocalState {
-        sidebar,
-        drafts,
-        thread_texts,
-    }
+    state
 }
 
 pub fn find_empty_project_draft<'a>(
@@ -382,6 +386,7 @@ where
         sidebar: state.sidebar,
         drafts,
         thread_texts: state.thread_texts,
+        last_model_choice: state.last_model_choice,
     }
 }
 
@@ -390,6 +395,7 @@ pub fn prune_empty_drafts(state: LocalState) -> LocalState {
         sidebar,
         drafts,
         thread_texts,
+        last_model_choice,
     } = state;
     let drafts = drafts
         .into_iter()
@@ -399,6 +405,7 @@ pub fn prune_empty_drafts(state: LocalState) -> LocalState {
         sidebar,
         drafts,
         thread_texts,
+        last_model_choice,
     }
 }
 
@@ -407,6 +414,7 @@ pub struct WriteSchedule {
     sidebar_due_at_ms: Option<i64>,
     drafts_due_at_ms: Option<i64>,
     thread_texts_due_at_ms: Option<i64>,
+    last_choice_due_at_ms: Option<i64>,
 }
 
 impl WriteSchedule {
@@ -422,10 +430,15 @@ impl WriteSchedule {
         self.thread_texts_due_at_ms
     }
 
+    pub fn last_choice_due_at_ms(&self) -> Option<i64> {
+        self.last_choice_due_at_ms
+    }
+
     pub fn has_pending(&self) -> bool {
         self.sidebar_due_at_ms.is_some()
             || self.drafts_due_at_ms.is_some()
             || self.thread_texts_due_at_ms.is_some()
+            || self.last_choice_due_at_ms.is_some()
     }
 }
 
@@ -434,11 +447,12 @@ pub struct DueWrites {
     pub sidebar: bool,
     pub drafts: bool,
     pub thread_texts: bool,
+    pub last_choice: bool,
 }
 
 impl DueWrites {
     pub fn any(self) -> bool {
-        self.sidebar || self.drafts || self.thread_texts
+        self.sidebar || self.drafts || self.thread_texts || self.last_choice
     }
 }
 
@@ -463,6 +477,13 @@ pub fn schedule_thread_text_write(state: WriteSchedule, now_ms: i64) -> WriteSch
     }
 }
 
+pub fn schedule_last_choice_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule {
+    WriteSchedule {
+        last_choice_due_at_ms: Some(now_ms.saturating_add(LAST_CHOICE_WRITE_DELAY_MS)),
+        ..state
+    }
+}
+
 pub fn cancel_thread_text_write(state: WriteSchedule) -> WriteSchedule {
     WriteSchedule {
         thread_texts_due_at_ms: None,
@@ -481,15 +502,18 @@ pub fn take_due_writes(state: WriteSchedule, now_ms: i64) -> (WriteSchedule, Due
     let sidebar_due = is_due(state.sidebar_due_at_ms, now_ms);
     let drafts_due = is_due(state.drafts_due_at_ms, now_ms);
     let thread_texts_due = is_due(state.thread_texts_due_at_ms, now_ms);
+    let last_choice_due = is_due(state.last_choice_due_at_ms, now_ms);
     let next = WriteSchedule {
         sidebar_due_at_ms: keep_pending(state.sidebar_due_at_ms, sidebar_due),
         drafts_due_at_ms: keep_pending(state.drafts_due_at_ms, drafts_due),
         thread_texts_due_at_ms: keep_pending(state.thread_texts_due_at_ms, thread_texts_due),
+        last_choice_due_at_ms: keep_pending(state.last_choice_due_at_ms, last_choice_due),
     };
     let due = DueWrites {
         sidebar: sidebar_due,
         drafts: drafts_due,
         thread_texts: thread_texts_due,
+        last_choice: last_choice_due,
     };
     (next, due)
 }
@@ -499,6 +523,7 @@ pub fn flush_writes(state: WriteSchedule) -> (WriteSchedule, DueWrites) {
         sidebar: state.sidebar_due_at_ms.is_some(),
         drafts: state.drafts_due_at_ms.is_some(),
         thread_texts: state.thread_texts_due_at_ms.is_some(),
+        last_choice: state.last_choice_due_at_ms.is_some(),
     };
     (WriteSchedule::default(), due)
 }
@@ -512,6 +537,11 @@ pub fn retry_failed_writes(state: WriteSchedule, failed: DueWrites, now_ms: i64)
         thread_texts_due_at_ms: retry_deadline(
             state.thread_texts_due_at_ms,
             failed.thread_texts,
+            retry_at,
+        ),
+        last_choice_due_at_ms: retry_deadline(
+            state.last_choice_due_at_ms,
+            failed.last_choice,
             retry_at,
         ),
     }

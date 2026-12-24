@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::{
     AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, CreateThreadInput,
-    LocalAgentSettingsUpdate, SendMessageInput, VisitThreadInput,
+    EmergencyStopInput, LocalAgentSettingsUpdate, SendMessageInput, StopThreadInput,
+    VisitThreadInput,
 };
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
@@ -190,6 +191,23 @@ pub(crate) fn start_project_create(
     shell.start_project_create(command_id, input).is_ok()
 }
 
+pub(crate) fn start_file_content_read(
+    cx: &App,
+    read_id: u64,
+    folder: String,
+    file_path: String,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell
+        .start_file_content_read(read_id, folder, file_path)
+        .is_ok()
+}
+
 pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
     let Some(shell) = cx
         .try_global::<AppRuntime>()
@@ -218,6 +236,30 @@ pub(crate) fn start_thread_visit(cx: &App, command_id: String, input: VisitThrea
         return false;
     };
     shell.start_thread_visit(command_id, input).is_ok()
+}
+
+pub(crate) fn start_stop_thread(cx: &App, command_id: String, input: StopThreadInput) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_stop_thread(command_id, input).is_ok()
+}
+
+pub(crate) fn start_emergency_stop(
+    cx: &App,
+    command_id: String,
+    input: EmergencyStopInput,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_emergency_stop(command_id, input).is_ok()
 }
 
 pub(crate) fn link_draft_for_save(
@@ -359,6 +401,11 @@ pub(crate) fn set_draft_text(cx: &mut App, draft_id: &str, text: String) {
     cx.global_mut::<AppRuntime>()
         .state_writer
         .set_draft_text(draft_id, text, now_ms);
+}
+
+pub(crate) fn drafts_revision(cx: &App) -> u64 {
+    cx.try_global::<AppRuntime>()
+        .map_or(0, |runtime| runtime.state_writer.drafts_revision())
 }
 
 pub(crate) fn set_thread_texts(cx: &mut App, thread_texts: SavedThreadTexts) {

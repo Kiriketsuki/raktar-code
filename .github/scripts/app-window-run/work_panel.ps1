@@ -2,7 +2,8 @@ $WorkPanelPictureRelativePath = 'target\debug\examples\work_panel_picture.exe'
 $WorkPanelPictures = @(
     @{ Tag = 'work-panel-light'; Palette = 'light'; Mode = 'docked'; WindowName = 'work-panel.png' },
     @{ Tag = 'work-panel-dark'; Palette = 'dark'; Mode = 'docked'; WindowName = 'work-panel-dark.png' },
-    @{ Tag = 'work-panel-overlay'; Palette = 'light'; Mode = 'overlay'; WindowName = 'work-panel-overlay.png' }
+    @{ Tag = 'work-panel-overlay'; Palette = 'light'; Mode = 'overlay'; WindowName = 'work-panel-overlay.png' },
+    @{ Tag = 'work-panel-eight'; Palette = 'light'; Mode = 'docked'; Eight = 'eight'; WindowName = 'work-panel-eight.png' }
 )
 
 function Invoke-WorkPanelPicture {
@@ -14,7 +15,11 @@ function Invoke-WorkPanelPicture {
     }
     $localAppData = Join-Path $RunRoot "work-panel\$($Picture.Tag)\localappdata"
     New-Item -ItemType Directory -Force -Path $localAppData | Out-Null
-    $run = Start-AppRun -Tag $Picture.Tag -LocalAppData $localAppData -ExtraEnv @{} -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir -ExecutablePath $exe -Arguments @($Picture.Palette, $Picture.Mode)
+    $arguments = @($Picture.Palette, $Picture.Mode)
+    if ($Picture.ContainsKey('Eight')) {
+        $arguments += $Picture.Eight
+    }
+    $run = Start-AppRun -Tag $Picture.Tag -LocalAppData $localAppData -ExtraEnv @{} -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir -ExecutablePath $exe -Arguments $arguments
     if (-not $run.Visible) {
         Add-SummaryLine "- Work panel picture ($($Picture.Tag)): no visible window within $WindowWaitSeconds seconds."
         Stop-AppRun -Run $run -Reason "Work panel picture $($Picture.Tag)"

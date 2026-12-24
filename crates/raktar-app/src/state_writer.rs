@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use crate::local_state::{
     Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, ThreadTextKey, WriteSchedule,
     cancel_thread_text_write, flush_writes, link_draft_for_send, reschedule_thread_text_now,
-    retry_failed_writes, schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write,
-    set_draft_text as set_draft_text_in_state, take_due_writes,
+    retry_failed_writes, schedule_draft_write, schedule_last_choice_write, schedule_sidebar_write,
+    schedule_thread_text_write, set_draft_text as set_draft_text_in_state, take_due_writes,
 };
+use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::saved_text::{
     SaveBeforeSendError, SavedTextEffect, SendSave, accept_send_copy, dismiss_send_copy, fail_send,
@@ -37,6 +38,7 @@ struct WriteTask {
     sidebar: Option<SidebarState>,
     drafts: Option<BTreeMap<String, Draft>>,
     thread_texts: Option<SavedThreadTexts>,
+    last_choice: Option<Option<LastModelChoice>>,
 }
 
 enum WriteCommand {
@@ -72,6 +74,7 @@ struct PreferenceWrites {
 /// State plus the delayed, flushed and retried save runner of spec 14.
 pub struct StateWriteRunner {
     state: LocalState,
+    drafts_revision: u64,
     schedule: WriteSchedule,
     commands: Option<Sender<WriteCommand>>,
     outcomes: Receiver<DueWrites>,
@@ -123,6 +126,7 @@ impl StateWriteRunner {
         };
         Self {
             state,
+            drafts_revision: 0,
             schedule: WriteSchedule::default(),
             commands,
             outcomes,
@@ -149,6 +153,7 @@ impl StateWriteRunner {
         let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
             state,
+            drafts_revision: 0,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
@@ -181,6 +186,7 @@ impl StateWriteRunner {
         let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
             state,
+            drafts_revision: 0,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
@@ -201,6 +207,10 @@ impl StateWriteRunner {
 
     pub fn state(&self) -> &LocalState {
         &self.state
+    }
+
+    pub fn drafts_revision(&self) -> u64 {
+        self.drafts_revision
     }
 
     pub fn has_pending_writes(&self) -> bool {
@@ -264,12 +274,23 @@ impl StateWriteRunner {
         self.set_sidebar(sidebar, now_ms);
     }
 
+    /// Change the drafts and raise their revision. Spec 09 B66.
+    fn change_drafts(&mut self, change: impl FnOnce(LocalState) -> LocalState) {
+        let state = std::mem::take(&mut self.state);
+        self.state = change(state);
+        self.drafts_revision = self.drafts_revision.wrapping_add(1);
+    }
+
     pub fn set_drafts(&mut self, drafts: BTreeMap<String, Draft>, now_ms: i64) {
-        self.state.drafts = drafts;
+        self.change_drafts(|mut state| {
+            state.drafts = drafts;
+            state
+        });
         self.schedule = schedule_draft_write(self.schedule, now_ms);
     }
 
     pub fn set_draft_text(&mut self, draft_id: &str, text: String, now_ms: i64) {
+        // A composer key press changes only the open draft text. Its row keeps its snapshot text.
         let state = std::mem::take(&mut self.state);
         self.state = set_draft_text_in_state(state, draft_id, text);
         self.schedule = schedule_draft_write(self.schedule, now_ms);
@@ -282,13 +303,17 @@ impl StateWriteRunner {
         target: crate::local_state::PromotionTarget,
         message_id: &str,
     ) {
-        let state = std::mem::take(&mut self.state);
-        self.state = link_draft_for_send(state, draft_id, target, message_id);
+        self.change_drafts(|state| link_draft_for_send(state, draft_id, target, message_id));
     }
 
     pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {
         self.state.thread_texts = thread_texts;
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn set_last_model_choice(&mut self, choice: Option<LastModelChoice>, now_ms: i64) {
+        self.state.last_model_choice = choice;
+        self.schedule = schedule_last_choice_write(self.schedule, now_ms);
     }
 
     pub fn set_thread_text(&mut self, key: &ThreadTextKey, text: String, now_ms: i64) {
@@ -599,6 +624,9 @@ impl StateWriteRunner {
             sidebar: due.sidebar.then(|| self.state.sidebar.clone()),
             drafts: due.drafts.then(|| self.state.drafts.clone()),
             thread_texts: due.thread_texts.then(|| self.state.thread_texts.clone()),
+            last_choice: due
+                .last_choice
+                .then(|| self.state.last_model_choice.clone()),
         }
     }
 }
@@ -672,6 +700,7 @@ fn write_task(store: &SharedStore, task: WriteTask) -> DueWrites {
         sidebar: task.sidebar.is_some(),
         drafts: task.drafts.is_some(),
         thread_texts: task.thread_texts.is_some(),
+        last_choice: task.last_choice.is_some(),
     };
     let Ok(guard) = store.lock() else {
         return failed;
@@ -690,6 +719,11 @@ fn write_task(store: &SharedStore, task: WriteTask) -> DueWrites {
         && guard.save_thread_texts(thread_texts).is_ok()
     {
         failed.thread_texts = false;
+    }
+    if let Some(choice) = task.last_choice.as_ref()
+        && guard.save_last_choice(choice.as_ref()).is_ok()
+    {
+        failed.last_choice = false;
     }
     failed
 }
@@ -728,6 +762,14 @@ mod tests {
         }
 
         fn save_thread_texts(&self, _thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn load_last_choice(&self) -> Option<LastModelChoice> {
+            None
+        }
+
+        fn save_last_choice(&self, _choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
             Ok(())
         }
 

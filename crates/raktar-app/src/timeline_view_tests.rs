@@ -1,11 +1,18 @@
-use gpui::{TestAppContext, VisualTestContext, px, size};
+use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px, size};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::route_view::{ItemOverride, ItemOverrides};
 
-fn message(id: &str, role: &str, ordinal: u64, status: &str, text: &str, updated: &str) -> Value {
+pub(super) fn message(
+    id: &str,
+    role: &str,
+    ordinal: u64,
+    status: &str,
+    text: &str,
+    updated: &str,
+) -> Value {
     json!({
         "item_id": id,
         "thread_id": "t1",
@@ -18,7 +25,12 @@ fn message(id: &str, role: &str, ordinal: u64, status: &str, text: &str, updated
     })
 }
 
-fn thread_data(thread_id: &str, revision: u64, runs: Vec<Value>, items: Vec<Value>) -> ThreadData {
+pub(super) fn thread_data(
+    thread_id: &str,
+    revision: u64,
+    runs: Vec<Value>,
+    items: Vec<Value>,
+) -> ThreadData {
     let projection = json!({
         "thread": {"thread_id": thread_id, "title": "Alpha"},
         "runs": runs,
@@ -39,7 +51,7 @@ fn thread_data(thread_id: &str, revision: u64, runs: Vec<Value>, items: Vec<Valu
     }
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(super) fn draw(cx: &mut VisualTestContext) {
     for _ in 0..3 {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -48,7 +60,27 @@ fn draw(cx: &mut VisualTestContext) {
     }
 }
 
-fn open_view(cx: &mut TestAppContext) -> (Entity<TimelineView>, &mut VisualTestContext) {
+pub(super) fn tool_item(id: &str, kind: &str, status: &str, body: Value) -> Value {
+    json!({
+        "item_id": id,
+        "thread_id": "t1",
+        "run_id": "r1",
+        "ordinal": 1,
+        "type": kind,
+        "status": status,
+        "body": body,
+        "updated_at": "t"
+    })
+}
+
+pub(super) fn press_key(visual: &mut VisualTestContext, key: &'static str) {
+    let keystroke = Keystroke::parse(key).expect("keystroke");
+    visual.simulate_keystrokes(key);
+    visual.simulate_event(KeyUpEvent { keystroke });
+    draw(visual);
+}
+
+pub(super) fn open_view(cx: &mut TestAppContext) -> (Entity<TimelineView>, &mut VisualTestContext) {
     let (view, visual) = cx.add_window_view(|_, cx| TimelineView::new(cx));
     visual.update(|window, _| window.activate_window());
     visual.run_until_parked();
@@ -56,7 +88,7 @@ fn open_view(cx: &mut TestAppContext) -> (Entity<TimelineView>, &mut VisualTestC
     (view, visual)
 }
 
-fn set_thread(
+pub(super) fn set_thread(
     view: &Entity<TimelineView>,
     cx: &mut VisualTestContext,
     thread_id: &str,
@@ -69,7 +101,11 @@ fn set_thread(
     draw(cx);
 }
 
-fn entries_until(view: &Entity<TimelineView>, cx: &mut VisualTestContext, expected: usize) {
+pub(super) fn entries_until(
+    view: &Entity<TimelineView>,
+    cx: &mut VisualTestContext,
+    expected: usize,
+) {
     for _ in 0..8 {
         draw(cx);
         if view.read_with(cx, |view, _| view.entry_count) == expected {
@@ -460,8 +496,8 @@ fn z5_stream_cost_does_not_grow_with_the_thread(cx: &mut TestAppContext) {
     assert_eq!(small.3, 0);
     assert_eq!(large.3, 0);
     assert!(!small.1.is_empty() && !large.1.is_empty());
-    assert!(small.1.iter().all(|range| *range == (9, 10)));
-    assert!(large.1.iter().all(|range| *range == (499, 500)));
+    assert!(small.1.iter().all(|range| *range == (10, 11)));
+    assert!(large.1.iter().all(|range| *range == (500, 501)));
 }
 
 #[gpui::test]

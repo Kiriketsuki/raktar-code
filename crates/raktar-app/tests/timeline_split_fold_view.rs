@@ -378,13 +378,16 @@ fn assert_fold_node(tree: &str, label: &str, expected: &str, other: &str) {
     );
 }
 
+// Tab key binding in the main window comes with #526.
 fn focus_control(visual: &mut VisualTestContext, label: &str) {
+    visual.update(|window, cx| window.blur(cx));
+    draw(visual);
     for _ in 0..FOCUS_TAB_LIMIT {
         let tree = a11y_tree(visual);
         if focused_label(&tree).as_deref() == Some(label) {
             return;
         }
-        visual.simulate_keystrokes("tab");
+        visual.update(|window, cx| window.focus_next(cx));
         draw(visual);
     }
     panic!("the control {label} did not take keyboard focus");

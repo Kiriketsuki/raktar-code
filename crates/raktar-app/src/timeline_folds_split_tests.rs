@@ -522,14 +522,15 @@ fn b79_failed_run_splits_and_keeps_error_row_visible() {
             "2026-01-15T17:00:07Z",
             "2026-01-15T17:00:10Z",
         ),
-        item(
-            "e1",
-            "r1",
-            5,
-            "error",
-            "failed",
-            json!({"tag": "x", "message": "bad", "created_at": "2026-01-15T17:00:14Z"}),
-        ),
+        json!({
+            "item_id": "e1",
+            "run_id": "r1",
+            "ordinal": 5,
+            "type": "error",
+            "status": "failed",
+            "body": {"tag": "x", "message": "bad", "created_at": "2026-01-15T17:00:14Z"},
+            "updated_at": "2026-01-15T17:00:14Z"
+        }),
     ];
     assert_split_states(
         &runs,

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, FocusHandle, KeyDownEvent, Task, Window};
-use jiff::Timestamp;
 use raktar_client::{
     ClientError, ConnectionState, EmergencyStopInput, EmergencyStopReply, StopThreadInput,
     StopThreadReply,
@@ -549,6 +548,6 @@ fn stop_clock(cx: &Context<MainWindow>, start: Instant) -> StopClock {
             .background_executor()
             .now()
             .saturating_duration_since(start),
-        wall: Timestamp::now(),
+        wall: crate::system_clock::current_timestamp(cx),
     }
 }

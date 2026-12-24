@@ -29,6 +29,8 @@ pub const ICON_STATUS: &str = "•";
 pub const ICON_THINKING: &str = "…";
 pub const ICON_STOP: &str = "■";
 pub const ICON_PLAN: &str = "☰";
+pub const MARK_CLOSED: &str = "▸";
+pub const MARK_OPEN: &str = "▾";
 
 pub const STATE_RUNNING: &str = "Running";
 pub const STATE_WAITING: &str = "Waiting";
@@ -43,6 +45,10 @@ pub const CUT_MARKER: &str = "\n[cut]";
 
 pub const THINKING_START: &str = "Starting the agent";
 pub const THINKING_WORKING: &str = "The agent is working";
+
+pub const fn disclosure_mark(open: bool) -> &'static str {
+    if open { MARK_OPEN } else { MARK_CLOSED }
+}
 
 pub const STEP_PENDING_WORD: &str = "Pending";
 pub const STEP_RUNNING_WORD: &str = "Running";
@@ -152,5 +158,12 @@ mod tests {
         assert_eq!(interrupted_label(None), STOPPED_BY_PERSON);
         assert_eq!(interrupted_label(Some("person")), STOPPED_BY_PERSON);
         assert_eq!(interrupted_label(Some("agent")), STOPPED_GENERIC);
+    }
+
+    #[test]
+    fn nit_disclosure_mark_points_down_only_when_open() {
+        assert_eq!(disclosure_mark(false), MARK_CLOSED);
+        assert_eq!(disclosure_mark(true), MARK_OPEN);
+        assert_ne!(disclosure_mark(true), disclosure_mark(false));
     }
 }

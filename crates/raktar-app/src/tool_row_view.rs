@@ -148,6 +148,7 @@ fn row_header(
         .w_full()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(context.theme.palette.foreground))
+        .children(disclosure_element(row, open, &context.theme))
         .child(icon_element(row, &context.theme))
         .child(label_element(&label, row.kind, &context.theme))
         .children(state_mark_element(row, &context.theme))
@@ -179,6 +180,21 @@ fn icon_element(row: &ToolRow, theme: &Theme) -> Div {
         .flex_none()
         .text_color(rgb(theme.palette.muted_foreground))
         .child(row.icon)
+}
+
+fn disclosure_element(row: &ToolRow, open: bool, theme: &Theme) -> Option<AnyElement> {
+    if !row.has_detail {
+        return None;
+    }
+    let id = row.item_id.clone();
+    Some(
+        div()
+            .debug_selector(move || format!("timeline-tool-disclosure-{id}"))
+            .flex_none()
+            .text_color(rgb(theme.palette.muted_foreground))
+            .child(texts::disclosure_mark(open))
+            .into_any_element(),
+    )
 }
 
 fn label_element(text: &str, kind: ToolRowKind, theme: &Theme) -> Div {

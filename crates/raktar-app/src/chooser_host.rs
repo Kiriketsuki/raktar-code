@@ -20,9 +20,7 @@ use crate::chooser_model::{
     ChoiceContext, ChooserInput, ChooserViewModel, ComposerTextState, chooser_view_model,
 };
 use crate::chooser_texts;
-use crate::chooser_view::{
-    ChooserEvent, ComposerRowTargets, PopupContent, PopupData, render_composer_row,
-};
+use crate::chooser_view::{ChooserEvent, ComposerRowTargets, render_composer_row};
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::{TextCheck, thread_provider};
 use crate::composer_row_layout::composer_row_layout;
@@ -334,91 +332,6 @@ impl MainWindow {
             .map(|composer| composer.read_with(cx, |composer, cx| composer.focus_handle(cx)))
     }
 
-    fn chooser_route_key(&self) -> Option<String> {
-        match self.view.route() {
-            Route::Draft { draft_id } => Some(format!("draft:{draft_id}")),
-            Route::Thread { thread_id, .. } => Some(format!("thread:{thread_id}")),
-            Route::Home | Route::Unknown => None,
-        }
-    }
-
-    fn popup_data(view: ChooserViewModel, changing: bool) -> PopupData {
-        let mode_label = view
-            .mode_label
-            .unwrap_or(chooser_texts::PERMISSION_MODE_LABEL)
-            .to_string();
-        PopupData {
-            models: view.model_rows,
-            modes: view.mode_rows,
-            provider_line: Some(view.provider_line),
-            mode_label,
-            mode_changing: changing,
-            mode_known: view.mode_known,
-        }
-    }
-
-    pub(crate) fn open_composer_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.chooser_view_model(cx) else {
-            return;
-        };
-        let Some(popup) = self.composer.popup.clone() else {
-            return;
-        };
-        let Some(focus) = self.composer_focus_handle(cx) else {
-            return;
-        };
-        let changing = self.composer_mode_changing();
-        let content = PopupContent {
-            data: Self::popup_data(view, changing),
-            return_focus: focus,
-        };
-        popup.update(cx, |popup, cx| popup.open_models(content, window, cx));
-        self.composer.chooser_route = self.chooser_route_key();
-    }
-
-    pub(crate) fn open_mode_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.chooser_view_model(cx) else {
-            return;
-        };
-        let Some(popup) = self.composer.popup.clone() else {
-            return;
-        };
-        let Some(focus) = self.composer_focus_handle(cx) else {
-            return;
-        };
-        let changing = self.composer_mode_changing();
-        let content = PopupContent {
-            data: Self::popup_data(view, changing),
-            return_focus: focus,
-        };
-        popup.update(cx, |popup, cx| popup.open_modes(content, window, cx));
-        self.composer.chooser_route = self.chooser_route_key();
-    }
-
-    pub(crate) fn sync_chooser_popup(&mut self, cx: &mut Context<Self>) {
-        let Some(popup) = self.composer.popup.clone() else {
-            return;
-        };
-        if !popup.read_with(cx, |popup, _| popup.is_open()) {
-            self.composer.chooser_route = None;
-            return;
-        }
-        let route = self.chooser_route_key();
-        if route.is_none() || route != self.composer.chooser_route {
-            popup.update(cx, |popup, cx| popup.close_on_route_change(cx));
-            self.composer.chooser_route = None;
-            return;
-        }
-        let Some(view) = self.chooser_view_model(cx) else {
-            popup.update(cx, |popup, cx| popup.close_on_route_change(cx));
-            self.composer.chooser_route = None;
-            return;
-        };
-        let changing = self.composer_mode_changing();
-        let data = Self::popup_data(view, changing);
-        popup.update(cx, |popup, cx| popup.refresh(data, cx));
-    }
-
     pub(crate) fn open_provider_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(Some(SettingsPageId::Providers), window, cx);
     }
@@ -462,6 +375,7 @@ impl MainWindow {
             )),
             stop,
             stop_click,
+            popup_anchor: self.composer.chooser_anchor,
         };
         render_composer_row(theme, view, layout, changing, popup, targets)
     }

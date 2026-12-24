@@ -12,7 +12,7 @@ use crate::app_lifecycle::{
     local_state, saved_text_recovery_needed, saved_unsent_text, set_drafts, set_thread_text,
     set_thread_texts,
 };
-use crate::chooser_view::ChooserPopupView;
+use crate::chooser_view::{ChooserPopupView, PopupAnchor};
 use crate::composer_model::{
     ActivationFocus, FocusPlace, KeyModifiers, RecoveryFactsKey, ScrollAction, TextCheck,
     UnfocusedDecision, activation_focus_target, live_data_facts, recovery_facts_key, text_check,
@@ -98,6 +98,7 @@ pub struct ComposerHost {
     pub(crate) text_check: TextCheck,
     pub(crate) popup: Option<Entity<ChooserPopupView>>,
     pub(crate) chooser_route: Option<String>,
+    pub(crate) chooser_anchor: PopupAnchor,
     pub(crate) awaiting_thread_send: Option<String>,
     pub(crate) mode_states: BTreeMap<String, ThreadModeState>,
     pub(crate) mode_call: Option<Arc<dyn SetPermissionModeCall>>,
@@ -132,6 +133,7 @@ impl ComposerHost {
             text_check: TextCheck::Empty,
             popup: None,
             chooser_route: None,
+            chooser_anchor: PopupAnchor::Chooser,
             awaiting_thread_send: None,
             mode_states: BTreeMap::new(),
             mode_call: None,

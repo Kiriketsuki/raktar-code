@@ -10,6 +10,7 @@ use gpui::{
 use crate::chooser_keys::{
     ChooserAction, ChooserKey, ChooserOpenState, OpenPanel, chooser_key_action,
 };
+use crate::chooser_list_view::{list_max_height, model_header, model_row_element, panel_ids};
 use crate::chooser_model::{ChooserViewModel, ModelRow, ProviderLine};
 use crate::chooser_texts;
 use crate::composer_row_layout::ComposerRowLayout;
@@ -20,14 +21,11 @@ use crate::permission_mode_view::ModeRow;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::stop_host::StopButtonInput;
 use crate::theme::{
-    CHOOSER_LIST_MAX_HEIGHT, CHOOSER_LIST_MIN_HEIGHT, COMPOSER_ROW_GAP, COMPOSER_ROW_HEIGHT,
-    COMPOSER_ROW_PADDING_X, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, PANEL_WIDTH,
-    TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
+    CHOOSER_LIST_MAX_HEIGHT, COMPOSER_ROW_GAP, COMPOSER_ROW_HEIGHT, COMPOSER_ROW_PADDING_X,
+    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, PANEL_WIDTH, TEXT_SIZE_BODY, Theme,
 };
 
 const CHOOSER_PART_ID: &str = "composer-chooser-list";
-const LIST_HEADER_PADDING_Y: f32 = 6.0;
-const LIST_ROW_PADDING_Y: f32 = 4.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChooserEvent {
@@ -45,11 +43,35 @@ pub(crate) struct PopupData {
     pub mode_label: String,
     pub mode_changing: bool,
     pub mode_known: bool,
+    pub placement: PopupPlacement,
 }
 
 pub(crate) struct PopupContent {
     pub data: PopupData,
     pub return_focus: FocusHandle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PopupAnchor {
+    Chooser,
+    Mode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PopupPlacement {
+    pub field_height: f32,
+    pub above_field: bool,
+    pub max_height: f32,
+}
+
+impl Default for PopupPlacement {
+    fn default() -> Self {
+        Self {
+            field_height: 0.0,
+            above_field: false,
+            max_height: CHOOSER_LIST_MAX_HEIGHT,
+        }
+    }
 }
 
 pub struct ChooserPopupView {
@@ -60,6 +82,7 @@ pub struct ChooserPopupView {
     mode_label: Option<String>,
     mode_changing: bool,
     mode_known: bool,
+    placement: PopupPlacement,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
     open_parts: Entity<OpenPartsState>,
@@ -78,6 +101,7 @@ impl ChooserPopupView {
             mode_label: None,
             mode_changing: false,
             mode_known: false,
+            placement: PopupPlacement::default(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle().tab_stop(true),
             open_parts,
@@ -95,18 +119,7 @@ impl ChooserPopupView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model_rows = content.data.models;
-        self.mode_rows = content.data.modes;
-        self.provider_line = content.data.provider_line;
-        self.mode_label = Some(content.data.mode_label);
-        self.mode_changing = content.data.mode_changing;
-        self.mode_known = content.data.mode_known;
-        self.return_focus = Some(content.return_focus);
-        self.open = ChooserOpenState::open_models(&self.model_rows);
-        self.scroll.set_offset(point(px(0.0), px(0.0)));
-        self.register_part(cx);
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
+        self.open_with(content, OpenPanel::Models, window, cx);
     }
 
     pub(crate) fn open_modes(
@@ -115,14 +128,22 @@ impl ChooserPopupView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model_rows = content.data.models;
-        self.mode_rows = content.data.modes;
-        self.provider_line = content.data.provider_line;
-        self.mode_label = Some(content.data.mode_label);
-        self.mode_changing = content.data.mode_changing;
-        self.mode_known = content.data.mode_known;
+        self.open_with(content, OpenPanel::Modes, window, cx);
+    }
+
+    fn open_with(
+        &mut self,
+        content: PopupContent,
+        panel: OpenPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_data(content.data);
         self.return_focus = Some(content.return_focus);
-        self.open = ChooserOpenState::open_modes(&self.mode_rows);
+        self.open = match panel {
+            OpenPanel::Models => ChooserOpenState::open_models(&self.model_rows),
+            _ => ChooserOpenState::open_modes(&self.mode_rows),
+        };
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.register_part(cx);
         window.focus(&self.focus_handle, cx);
@@ -130,17 +151,26 @@ impl ChooserPopupView {
     }
 
     pub(crate) fn refresh(&mut self, data: PopupData, cx: &mut Context<Self>) {
+        self.apply_data(data);
+        self.open = self
+            .open
+            .clone()
+            .reconcile(&self.model_rows, &self.mode_rows);
+        cx.notify();
+    }
+
+    fn apply_data(&mut self, data: PopupData) {
         self.model_rows = data.models;
         self.mode_rows = data.modes;
         self.provider_line = data.provider_line;
         self.mode_label = Some(data.mode_label);
         self.mode_changing = data.mode_changing;
         self.mode_known = data.mode_known;
-        self.open = self
-            .open
-            .clone()
-            .reconcile(&self.model_rows, &self.mode_rows);
-        cx.notify();
+        self.placement = data.placement;
+    }
+
+    pub(crate) fn placement(&self) -> PopupPlacement {
+        self.placement
     }
 
     pub(crate) fn close_on_route_change(&mut self, cx: &mut Context<Self>) {
@@ -297,57 +327,6 @@ fn key_from_text(key: &str) -> Option<ChooserKey> {
     }
 }
 
-fn panel_ids(panel: OpenPanel) -> (&'static str, &'static str) {
-    match panel {
-        OpenPanel::Modes => (
-            chooser_texts::MODE_LIST_ID,
-            chooser_texts::PERMISSION_MODE_LABEL,
-        ),
-        _ => (chooser_texts::CHOOSER_LIST_ID, chooser_texts::CHOOSER_LABEL),
-    }
-}
-
-fn list_max_height(window: &Window) -> f32 {
-    let viewport = window.viewport_size().height.as_f32();
-    (viewport - TOP_BAR_HEIGHT - COMPOSER_ROW_HEIGHT - 4.0 * CONTENT_GAP)
-        .clamp(CHOOSER_LIST_MIN_HEIGHT, CHOOSER_LIST_MAX_HEIGHT)
-}
-
-fn model_row_element(theme: &Theme, row: &ModelRow, active: bool) -> Stateful<Div> {
-    let id = row.element_id.clone();
-    let mut element = div()
-        .id(id.clone())
-        .debug_selector(move || id.clone())
-        .role(Role::ListBoxOption)
-        .aria_label(row.aria_label.clone())
-        .aria_selected(row.selected)
-        .flex()
-        .flex_none()
-        .flex_col()
-        .justify_center()
-        .min_h(px(COMPOSER_ROW_HEIGHT))
-        .px(px(CONTROL_PADDING_X))
-        .py(px(LIST_ROW_PADDING_Y))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(if row.enabled {
-            theme.palette.foreground
-        } else {
-            theme.palette.muted_foreground
-        }))
-        .when(active || row.selected, |element| {
-            element.bg(rgb(theme.palette.sidebar))
-        })
-        .child(row.name.clone());
-    if let Some(reason) = &row.reason {
-        element = element.child(
-            div()
-                .text_color(rgb(theme.palette.muted_foreground))
-                .child(reason.clone()),
-        );
-    }
-    element
-}
-
 fn render_model_rows(
     theme: &Theme,
     view: &mut ChooserPopupView,
@@ -414,47 +393,6 @@ fn render_mode_rows(
     }
 }
 
-fn model_header(
-    theme: &Theme,
-    provider_line: &ProviderLine,
-    mode_control: impl IntoElement,
-) -> Div {
-    let mut header = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_between()
-        .gap(px(CONTROL_PADDING_X))
-        .px(px(CONTROL_PADDING_X))
-        .py(px(LIST_HEADER_PADDING_Y))
-        .border_b_1()
-        .border_color(rgb(theme.palette.border));
-    if provider_line.provider_id.is_some() {
-        let label = match provider_line.status_words {
-            Some(status) => format!("{}: {status}", provider_line.name),
-            None => provider_line.name.clone(),
-        };
-        let mut name = div()
-            .id("chooser-provider-line")
-            .role(Role::Label)
-            .flex()
-            .flex_col()
-            .min_w(px(0.0))
-            .aria_label(label)
-            .child(provider_line.name.clone());
-        if let Some(status) = provider_line.status_words {
-            name = name.child(
-                div()
-                    .text_size(px(TEXT_SIZE_BODY))
-                    .text_color(rgb(theme.palette.muted_foreground))
-                    .child(status),
-            );
-        }
-        header = header.child(name);
-    }
-    header.child(mode_control)
-}
-
 impl Render for ChooserPopupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.is_open() {
@@ -463,6 +401,16 @@ impl Render for ChooserPopupView {
         let theme = crate::main_window::current_theme(cx);
         let (id, label) = panel_ids(self.open.panel);
         let children = self.panel_children(&theme, cx);
+        let max_height = if self.placement.above_field {
+            self.placement.max_height
+        } else {
+            list_max_height(window)
+        };
+        let bottom = if self.placement.above_field {
+            COMPOSER_ROW_HEIGHT + self.placement.field_height + 2.0 * CONTENT_GAP
+        } else {
+            COMPOSER_ROW_HEIGHT + COMPOSER_ROW_GAP
+        };
         div()
             .id(id)
             .debug_selector(|| id.to_string())
@@ -482,10 +430,10 @@ impl Render for ChooserPopupView {
                 }
             }))
             .absolute()
-            .right(px(0.0))
-            .bottom(px(COMPOSER_ROW_HEIGHT + COMPOSER_ROW_GAP))
+            .left(px(0.0))
+            .bottom(px(bottom))
             .w(px(PANEL_WIDTH))
-            .max_h(px(list_max_height(window)))
+            .max_h(px(max_height))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .flex()
@@ -511,6 +459,7 @@ pub(crate) struct ComposerRowTargets {
     pub send_click: ClickAction,
     pub stop: Option<StopButtonInput>,
     pub stop_click: Option<ClickAction>,
+    pub popup_anchor: PopupAnchor,
 }
 
 fn chooser_label(view: &ChooserViewModel) -> String {
@@ -674,9 +623,10 @@ pub(crate) fn render_composer_row(
         send_click,
         stop,
         stop_click,
+        popup_anchor,
     } = targets;
     let mut row = composer_row_base();
-    row = row.child(primary_control(
+    let mut chooser_slot = div().relative().child(primary_control(
         theme,
         view,
         layout.chooser_width,
@@ -684,8 +634,9 @@ pub(crate) fn render_composer_row(
         settings_click,
         chooser_click,
     ));
+    let mut mode_dom = div().relative();
     if layout.mode_width > 0.0 {
-        row = row.child(mode_slot(
+        mode_dom = mode_dom.child(mode_slot(
             theme,
             view,
             layout.mode_width,
@@ -693,6 +644,19 @@ pub(crate) fn render_composer_row(
             mode_focus,
             mode_click,
         ));
+    }
+    let mut popup = Some(popup);
+    if popup_anchor == PopupAnchor::Mode && layout.mode_width > 0.0 {
+        if let Some(popup) = popup.take() {
+            mode_dom = mode_dom.child(popup);
+        }
+    }
+    if let Some(popup) = popup.take() {
+        chooser_slot = chooser_slot.child(popup);
+    }
+    row = row.child(chooser_slot);
+    if layout.mode_width > 0.0 {
+        row = row.child(mode_dom);
     }
     row = row.child(action_slot(
         theme,
@@ -703,7 +667,7 @@ pub(crate) fn render_composer_row(
         stop_click,
         send_click,
     ));
-    row.child(popup)
+    row
 }
 
 fn composer_row_base() -> Div {

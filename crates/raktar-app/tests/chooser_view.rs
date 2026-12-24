@@ -232,6 +232,38 @@ fn w1_open_list_updates_when_marked_model_leaves(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn w9_list_starts_at_control_left_and_stays_above_the_field(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual) = setup_draft(
+        cx,
+        "list-anchor-and-field",
+        draft(None, None, None, "hello"),
+        Some(local_environment("ready", None, true)),
+    );
+    click(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
+    let control = visual
+        .debug_bounds(chooser_texts::CHOOSER_CONTROL_ID)
+        .expect("chooser control");
+    let list = visual
+        .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+        .expect("model list");
+    let field = visual.debug_bounds("text-field").expect("text field");
+    assert!((list.left().as_f32() - control.left().as_f32()).abs() < 0.5);
+    assert!(list.bottom().as_f32() <= field.top().as_f32() + 0.5);
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    click(&mut visual, chooser_texts::MODE_CONTROL_ID);
+    let control = visual
+        .debug_bounds(chooser_texts::MODE_CONTROL_ID)
+        .expect("mode control");
+    let list = visual
+        .debug_bounds(chooser_texts::MODE_LIST_ID)
+        .expect("mode list");
+    let field = visual.debug_bounds("text-field").expect("text field");
+    assert!((list.left().as_f32() - control.left().as_f32()).abs() < 0.5);
+    assert!(list.bottom().as_f32() <= field.top().as_f32() + 0.5);
+}
+
+#[gpui::test]
 fn w1_open_list_updates_when_another_model_leaves(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = setup_draft(
         cx,

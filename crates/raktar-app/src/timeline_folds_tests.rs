@@ -82,6 +82,7 @@ pub(super) fn tool_row(id: &str, kind: ToolRowKind, status: &str, label: &str) -
         changed_files: Vec::new(),
         item_status: Some(status.to_string()),
         thought: None,
+        plan_open: false,
     }
 }
 

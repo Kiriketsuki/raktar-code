@@ -559,3 +559,68 @@ fn assert_group_case(items: Vec<Value>, label: &str, mark: Option<ToolStateMark>
     assert_eq!(fold.state_mark, mark);
     assert_eq!(fold.activity_note, note);
 }
+
+fn open_plan(id: &str, ordinal: u64, status: &str) -> Value {
+    item(
+        id,
+        "r1",
+        ordinal,
+        "plan",
+        status,
+        json!({"steps": [{"text": "a", "state": "completed"}, {"text": "b", "state": "pending"}]}),
+    )
+}
+
+fn r1_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        failed_cmd("fa", 2),
+        item("da", "r1", 3, "command", "declined", json!({"title": "da"})),
+        open_plan("pa", 4, "running"),
+        request("ra", 5, "failed"),
+        item(
+            "ea",
+            "r1",
+            6,
+            "error",
+            "failed",
+            json!({"tag": "x", "message": "bad"}),
+        ),
+        message("a1", "r1", 7, "assistant", "completed", "final"),
+        failed_cmd("fb", 8),
+        item("db", "r1", 9, "command", "declined", json!({"title": "db"})),
+        cmd("cb", 10),
+        item(
+            "cc",
+            "r1",
+            11,
+            "command",
+            "cancelled",
+            json!({"title": "cc"}),
+        ),
+        open_plan("pb", 12, "running"),
+        open_plan("pc", 13, "completed"),
+        request("rb", 14, "failed"),
+    ]
+}
+
+#[test]
+fn r1_rows_above_and_below_the_final_message_table() {
+    let closed = ["u1", "fold:run:r1", "ea", "a1", "fb", "db", "pb", "rb"];
+    let open = [
+        "u1",
+        "fold:run:r1",
+        "fold:group:r1:fa",
+        "pa",
+        "ra",
+        "ea",
+        "a1",
+        "fb",
+        "db",
+        "fold:group:r1:cb",
+        "pb",
+        "pc",
+        "rb",
+    ];
+    assert_run_case(&r1_items(), &closed, &open);
+}

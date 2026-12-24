@@ -10,8 +10,8 @@ pub(crate) use crate::item_kinds::{KnownItemType, log_unknown_item_types};
 use crate::plan_row::plan_summary;
 use crate::thought_label::thought_label;
 use crate::thread_status::{
-    STATUS_CANCELLED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PENDING, STATUS_RUNNING,
-    STATUS_WAITING,
+    STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PENDING,
+    STATUS_RUNNING, STATUS_WAITING,
 };
 pub(crate) use crate::tool_row_detail::{ToolDetailCache, sync_tool_details};
 use crate::tool_row_texts as texts;
@@ -32,6 +32,12 @@ const TAG_FIELD: &str = "tag";
 const MESSAGE_FIELD: &str = "message";
 const REQUEST_ID_FIELD: &str = "request_id";
 const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
+const PLAN_ENDED_STATUSES: [&str; 4] = [
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    STATUS_CANCELLED,
+    STATUS_INTERRUPTED,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolRowKind {
@@ -134,6 +140,9 @@ pub struct ToolRow {
     pub changed_files: Vec<String>,
     pub item_status: Option<String>,
     pub thought: Option<String>,
+    /// A plan with an open step whose item is not yet ended. Spec 11 B19 keeps
+    /// such a row visible below the final message of an ended run.
+    pub plan_open: bool,
 }
 
 pub(crate) struct ApprovalWaits {
@@ -210,7 +219,7 @@ pub(crate) fn tool_row_from_item(
         KnownItemType::Reasoning => reasoning_row(body, item_id, run_id, status, time),
         KnownItemType::Error => error_row(body, item_id, run_id, status, time),
         KnownItemType::Notice => notice_row(body, item_id, run_id, time),
-        KnownItemType::Plan => plan_row_item(item, item_id, run_id, time)?,
+        KnownItemType::Plan => plan_row_item(item, item_id, run_id, status, time)?,
         KnownItemType::Command
         | KnownItemType::FileRead
         | KnownItemType::FileChange
@@ -262,6 +271,7 @@ fn reasoning_row(
         changed_files: Vec::new(),
         item_status: Some(status.to_string()),
         thought: raw.map(thought_label),
+        plan_open: false,
     }
 }
 
@@ -287,6 +297,7 @@ fn error_row(
         changed_files: Vec::new(),
         item_status: Some(status.to_string()),
         thought: None,
+        plan_open: false,
     }
 }
 
@@ -310,6 +321,7 @@ fn notice_row(
         changed_files: Vec::new(),
         item_status: None,
         thought: None,
+        plan_open: false,
     }
 }
 
@@ -317,9 +329,11 @@ fn plan_row_item(
     item: &Value,
     item_id: &str,
     run_id: Option<String>,
+    status: &str,
     time: Option<String>,
 ) -> Option<ToolRow> {
     let summary = plan_summary(item)?;
+    let plan_open = summary.done < summary.total && !PLAN_ENDED_STATUSES.contains(&status);
     Some(ToolRow {
         item_id: item_id.to_string(),
         run_id,
@@ -337,6 +351,7 @@ fn plan_row_item(
         changed_files: Vec::new(),
         item_status: None,
         thought: None,
+        plan_open,
     })
 }
 
@@ -369,6 +384,7 @@ fn tool_activity_row(
         changed_files,
         item_status: Some(status.to_string()),
         thought: None,
+        plan_open: false,
     }
 }
 

@@ -277,6 +277,11 @@ fn ended_row_visibility(
         hidden: true,
         standalone: false,
     };
+    let alone = EndedVisibility {
+        hidden: false,
+        standalone: true,
+    };
+    let below_final = final_index.is_some_and(|final_index| index > final_index);
     match row {
         TimelineRow::User(_) | TimelineRow::Fold(_) => keep,
         TimelineRow::Assistant(_) => {
@@ -289,27 +294,25 @@ fn ended_row_visibility(
         TimelineRow::Approval(approval) => {
             if approval.shows_card() {
                 keep
+            } else if below_final && approval.status == STATUS_FAILED {
+                alone
             } else {
                 hide
             }
         }
-        TimelineRow::Tool(tool) => ended_tool_visibility(tool, index, final_index),
+        TimelineRow::Tool(tool) => ended_tool_visibility(tool, below_final),
     }
 }
 
-fn ended_tool_visibility(
-    tool: &ToolRow,
-    index: usize,
-    final_index: Option<usize>,
-) -> EndedVisibility {
+fn ended_tool_visibility(tool: &ToolRow, below_final: bool) -> EndedVisibility {
     if tool.kind == ToolRowKind::Error {
         return EndedVisibility {
             hidden: false,
             standalone: true,
         };
     }
-    let below_final = final_index.is_some_and(|final_index| index > final_index);
-    if below_final && (tool_failed(tool) || tool_declined(tool)) {
+    let open_plan = tool.kind == ToolRowKind::Plan && tool.plan_open;
+    if below_final && (tool_failed(tool) || tool_declined(tool) || open_plan) {
         return EndedVisibility {
             hidden: false,
             standalone: true,

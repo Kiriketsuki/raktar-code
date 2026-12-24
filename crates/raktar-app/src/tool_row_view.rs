@@ -472,6 +472,7 @@ mod tests {
             changed_files: Vec::new(),
             item_status: Some("running".to_string()),
             thought: None,
+            plan_open: false,
         };
         assert!(row_aria_label_for(&row, &row.label).contains(texts::STATE_RUNNING));
     }
@@ -491,6 +492,7 @@ mod tests {
             changed_files: Vec::new(),
             item_status: Some("completed".to_string()),
             thought: None,
+            plan_open: false,
         };
         assert_eq!(display_label(&row, false), "First sentence.");
         assert_eq!(display_label(&row, true), texts::KIND_REASONING);

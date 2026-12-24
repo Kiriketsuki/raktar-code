@@ -29,7 +29,6 @@ const HOME_PREFIXES: [&str; 2] = ["~/", "~\\"];
 const NETWORK_PREFIXES: [&str; 2] = ["//", "\\\\"];
 const WINDOWS_PATH_SEPARATOR: char = ':';
 const FIRST_LINE_NUMBER: u32 = 1;
-const NO_LINE_NUMBER: u32 = 0;
 const EMPTY_LINE_COUNT: usize = 0;
 const ONE_LINE: usize = 1;
 const ONE_ROW: usize = 1;
@@ -283,7 +282,7 @@ pub fn effective_marked_line(line_target: Option<u32>, line_count: usize) -> Opt
 }
 
 pub fn centered_scroll_line(marked_line: u32, line_count: usize, visible_rows: usize) -> usize {
-    if line_count == EMPTY_LINE_COUNT || marked_line <= NO_LINE_NUMBER {
+    if line_count == EMPTY_LINE_COUNT || marked_line < FIRST_LINE_NUMBER {
         return 0;
     }
     let visible = visible_rows.max(ONE_ROW).min(line_count);

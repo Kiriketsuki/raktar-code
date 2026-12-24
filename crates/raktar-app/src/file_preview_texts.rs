@@ -47,7 +47,7 @@ pub fn reason_text(reason: &str) -> String {
         REASON_PATH_OUTSIDE_FOLDER => REASON_PATH_OUTSIDE_FOLDER_TEXT.to_string(),
         REASON_PATH_RESOLVES_OUTSIDE_FOLDER => REASON_PATH_RESOLVES_OUTSIDE_FOLDER_TEXT.to_string(),
         REASON_SCOPE_DENIED => REASON_SCOPE_DENIED_TEXT.to_string(),
-        other if other.is_empty() => REASON_FILE_ACCESS_FAILED_TEXT.to_string(),
+        "" => REASON_FILE_ACCESS_FAILED_TEXT.to_string(),
         other => format!("{UNKNOWN_REASON_PREFIX}{other}"),
     }
 }

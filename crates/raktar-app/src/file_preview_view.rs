@@ -9,8 +9,8 @@ use gpui::{
 };
 
 use crate::file_preview_model::{
-    FilePreviewError, FilePreviewTab, PreviewLine, centered_scroll_line, effective_marked_line,
-    language_for_path, visible_line_count, visible_lines,
+    FilePreviewError, FilePreviewTab, FilePreviewText, PreviewLine, centered_scroll_line,
+    effective_marked_line, language_for_path, visible_line_count, visible_lines,
 };
 use crate::file_preview_texts;
 use crate::theme::{
@@ -34,15 +34,20 @@ const FILE_PREVIEW_DEFAULT_VIEWPORT_HEIGHT: f32 = 560.0;
 const FILE_PREVIEW_BUFFER_ROWS: usize = 4;
 const FILE_PREVIEW_ERROR_PADDING: f32 = 12.0;
 
+/// Click closure of one preview control.
+pub type PreviewClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// Scroll notify closure of one preview tab.
+pub type PreviewScrollNotify = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Closures and handles owned by the work panel runtime for one preview tab.
 #[derive(Clone)]
 pub struct FilePreviewHandlers {
-    pub wrap_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub copy_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+    pub wrap_click: PreviewClick,
+    pub copy_click: PreviewClick,
     pub wrap_focus: FocusHandle,
     pub copy_focus: FocusHandle,
     pub scroll: ScrollHandle,
-    pub scroll_notify: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub scroll_notify: PreviewScrollNotify,
 }
 
 pub fn render_file_preview(
@@ -54,7 +59,7 @@ pub fn render_file_preview(
 ) -> AnyElement {
     let content = if let Some(error) = &preview.error {
         render_error(theme, error)
-    } else if let Some(text) = &preview.text {
+    } else if preview.text.is_some() {
         render_loaded(theme, file_path, line_target, preview, handlers)
     } else {
         render_loading(theme)
@@ -133,7 +138,9 @@ fn render_loaded(
     preview: &FilePreviewTab,
     handlers: &FilePreviewHandlers,
 ) -> AnyElement {
-    let text = preview.text.as_ref().expect("loaded preview has text");
+    let Some(text) = preview.text.as_ref() else {
+        return render_loading(theme);
+    };
     let toolbar = render_toolbar(theme, preview, handlers);
     let mut body = div()
         .flex()
@@ -173,7 +180,7 @@ fn render_loaded(
             )
             .into_any_element();
     }
-    let lines = render_lines(theme, file_path, line_target, preview, handlers);
+    let lines = render_lines(theme, file_path, line_target, preview, text, handlers);
     body.child(lines).into_any_element()
 }
 
@@ -275,9 +282,9 @@ fn render_lines(
     file_path: &str,
     line_target: Option<u32>,
     preview: &FilePreviewTab,
+    text: &FilePreviewText,
     handlers: &FilePreviewHandlers,
 ) -> AnyElement {
-    let text = preview.text.as_ref().expect("loaded preview has text");
     let total_lines = text.line_count();
     let marked = effective_marked_line(line_target, total_lines);
     let window = preview_window(total_lines, handlers);

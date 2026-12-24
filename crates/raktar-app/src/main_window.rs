@@ -535,6 +535,7 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_discard_undo_focus(window, cx);
         let theme = current_theme(cx);
         self.apply_window_title(window);
         let now = runtime_now(&*cx);

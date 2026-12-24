@@ -25,9 +25,9 @@ use crate::sidebar_discard_host::{DiscardControlKind, render_thread_draft_mark};
 use crate::sidebar_view::{SIDEBAR_LIST_ID, SidebarContent, sidebar_tooltip_entity};
 use crate::texts;
 use crate::theme::{
-    CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_OPEN_BAR_WIDTH, SIDEBAR_PART_PADDING_X,
-    SIDEBAR_PART_PADDING_Y, SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_X,
-    SIDEBAR_STATUS_FONT_SIZE, TEXT_SIZE_BODY, Theme,
+    CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_DISCARD_GAP, SIDEBAR_OPEN_BAR_WIDTH,
+    SIDEBAR_PART_PADDING_X, SIDEBAR_PART_PADDING_Y, SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT,
+    SIDEBAR_ROW_PADDING_X, SIDEBAR_STATUS_FONT_SIZE, TEXT_SIZE_BODY, Theme,
 };
 use crate::thread_list_model::{
     EVERY_SECOND, ThreadList, ThreadListInput, ThreadListKey, ThreadListRow, ThreadListTick,
@@ -256,14 +256,15 @@ impl MainWindow {
         let theme = crate::main_window::current_theme(cx);
         let row_key = thread_row_id(&row.thread_id);
         let handle = self.sidebar_row_focus(row_key.clone(), window, cx);
-        let mut button = self.thread_row_element(row, &handle, &theme, cx);
+        let can_discard = self.can_discard_thread_row(&row.thread_id, row.mark.has_draft);
+        let show_discard =
+            can_discard && self.should_show_discard_control(&row_key, &handle, window);
+        let mut button = self.thread_row_element(row, &handle, show_discard, &theme, cx);
         button = attach_title(button, row);
         if row.mark.has_draft {
             button = button.child(render_thread_draft_mark(&row.thread_id, &theme));
         }
         button = attach_status_slot(button, row, &theme);
-        let show_discard =
-            row.mark.has_draft && self.should_show_discard_control(&row_key, &handle, window);
         let discard = show_discard.then(|| {
             self.render_row_discard_control(
                 row_key.clone(),
@@ -273,6 +274,7 @@ impl MainWindow {
                 cx,
             )
         });
+        let right_edge = show_discard.then(|| self.thread_row_right_edge(row, &row_key, cx));
         let hover_key = row_key;
         let mut wrapper = div()
             .id(format!("thread-row-wrap:{}", row.thread_id))
@@ -280,27 +282,28 @@ impl MainWindow {
             .items_center()
             .h(px(SIDEBAR_ROW_HEIGHT))
             .w_full()
-            .px(px(SIDEBAR_ROW_PADDING_X));
-        if row.mark.has_draft {
-            wrapper = wrapper
-                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
-                    this.set_sidebar_row_hovered(hover_key.clone(), *hovered, cx);
-                }))
-                .hover_listener_mode(HoverListenerMode::InputModalityIndependent);
-        }
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                this.set_sidebar_row_hovered(hover_key.clone(), *hovered, cx);
+            }))
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent);
         if row.mark.open {
             wrapper = wrapper
                 .bg(rgb(theme.palette.selection_background))
                 .relative()
                 .child(thread_open_bar(&theme));
         }
-        wrapper.child(button).children(discard).into_any_element()
+        wrapper
+            .child(button)
+            .children(discard)
+            .children(right_edge)
+            .into_any_element()
     }
 
     fn thread_row_element(
         &mut self,
         row: &ThreadListRow,
         handle: &FocusHandle,
+        has_discard: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -308,6 +311,11 @@ impl MainWindow {
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
         let press_row = row_id.clone();
+        let right_pad = if has_discard {
+            SIDEBAR_DISCARD_GAP
+        } else {
+            SIDEBAR_ROW_PADDING_X
+        };
         div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())
@@ -322,6 +330,8 @@ impl MainWindow {
             .items_center()
             .gap(px(SIDEBAR_ROW_GAP))
             .h_full()
+            .pl(px(SIDEBAR_ROW_PADDING_X))
+            .pr(px(right_pad))
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
             .on_mouse_down(
@@ -334,6 +344,32 @@ impl MainWindow {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
             }))
+    }
+
+    fn thread_row_right_edge(
+        &self,
+        row: &ThreadListRow,
+        row_id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let press_row = row_id.to_string();
+        let click_thread = row.thread_id.clone();
+        div()
+            .id(format!("thread-row-edge:{}", row.thread_id))
+            .flex_none()
+            .w(px(SIDEBAR_ROW_PADDING_X))
+            .h_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                    this.thread_list.row_focus_from_pointer = Some(press_row.clone());
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_sidebar_thread(click_thread.clone(), window, cx);
+            }))
+            .into_any_element()
     }
 
     pub(crate) fn sidebar_row_focus(
@@ -397,7 +433,7 @@ impl MainWindow {
         open_thread: Option<&str>,
         now: Timestamp,
     ) -> ThreadList {
-        let draft_threads = self.draft_threads_for_current_env(cx);
+        let draft_threads = self.draft_threads_for_current_env(open_thread, cx);
         let result = with_sidebar_visits(cx, |saved_visits| {
             build_thread_list(ThreadListInput {
                 rows,
@@ -424,7 +460,7 @@ impl MainWindow {
         }
     }
 
-    fn update_thread_list(&mut self, cx: &mut Context<Self>) -> ThreadListTick {
+    pub(crate) fn update_thread_list(&mut self, cx: &mut Context<Self>) -> ThreadListTick {
         let anchor = self.thread_list_scroll_anchor();
         self.update_draft_rows(cx);
         let rows = self.view.catalog().threads.clone();

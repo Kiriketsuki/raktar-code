@@ -163,10 +163,6 @@ impl MainWindow {
             return;
         }
         let needs_mode = self.thread_needs_mode_command(&key.thread_id);
-        self.prune_discard_undo_for_send(
-            crate::sidebar_discard_model::DiscardTarget::Thread { key: key.clone() },
-            cx,
-        );
         self.begin_thread_decline_send(&key, &text, needs_mode, cx);
         self.sync_chooser_popup(cx);
         if needs_mode && self.is_thread_waiting_mode(&key) {
@@ -394,55 +390,73 @@ impl MainWindow {
     ) {
         match &save {
             SendSave::Thread { key, text, .. } => {
-                let key = key.clone();
-                let text = text.clone();
-                self.prune_discard_undo_for_send(
-                    crate::sidebar_discard_model::DiscardTarget::Thread { key: key.clone() },
-                    cx,
-                );
-                record_sent_copy(cx, &key, &message_id, &text);
-                self.composer
-                    .pending_saves
-                    .insert(message_id.clone(), key.clone());
-                if self.current_thread_key().as_ref() == Some(&key) {
-                    if let Some(composer) = self.drafts.composer.clone() {
-                        composer.update(cx, |composer, cx| composer.set_text("", cx));
-                    }
-                    self.composer.text_check = TextCheck::Empty;
-                }
+                self.prepare_thread_send_save(&message_id, key, text, cx);
             }
             SendSave::Draft {
                 draft_id,
                 target,
                 message_id: first_message_id,
             } => {
-                let draft_id = draft_id.clone();
-                let target = target.clone();
-                let key =
-                    ThreadTextKey::new(target.environment_id.clone(), target.thread_id.clone());
-                self.prune_discard_undo_for_send(
-                    crate::sidebar_discard_model::DiscardTarget::Draft {
-                        environment_id: target.environment_id.clone(),
-                        draft_id: draft_id.clone(),
-                    },
-                    cx,
-                );
-                link_draft_for_save(cx, &draft_id, target, first_message_id);
-                self.sync_chooser_popup(cx);
-                self.composer.pending_saves.insert(message_id.clone(), key);
-                if matches!(
-                    self.view.route(),
-                    Route::Draft { draft_id: current } if current.as_str() == draft_id
-                ) {
-                    if let Some(composer) = self.drafts.composer.clone() {
-                        composer.update(cx, |composer, cx| composer.set_text("", cx));
-                    }
-                    self.drafts.text_check = TextCheck::Empty;
-                }
+                self.prepare_draft_send_save(&message_id, draft_id, target, first_message_id, cx);
             }
         }
         save_before_send(cx, message_id, save);
         cx.notify();
+    }
+
+    fn prepare_thread_send_save(
+        &mut self,
+        message_id: &str,
+        key: &ThreadTextKey,
+        text: &str,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.prune_discard_undo_for_send(
+            crate::sidebar_discard_model::DiscardTarget::Thread { key: key.clone() },
+            cx,
+        );
+        record_sent_copy(cx, key, message_id, text);
+        self.composer
+            .pending_saves
+            .insert(message_id.to_string(), key.clone());
+        if self.current_thread_key().as_ref() == Some(key) {
+            if let Some(composer) = self.drafts.composer.clone() {
+                composer.update(cx, |composer, cx| composer.set_text("", cx));
+            }
+            self.composer.text_check = TextCheck::Empty;
+        }
+    }
+
+    fn prepare_draft_send_save(
+        &mut self,
+        message_id: &str,
+        draft_id: &str,
+        target: &crate::local_state::PromotionTarget,
+        first_message_id: &str,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let key = ThreadTextKey::new(target.environment_id.clone(), target.thread_id.clone());
+        self.prune_discard_undo_for_send(
+            crate::sidebar_discard_model::DiscardTarget::Draft {
+                environment_id: target.environment_id.clone(),
+                draft_id: draft_id.to_string(),
+            },
+            cx,
+        );
+        link_draft_for_save(cx, draft_id, target.clone(), first_message_id);
+        self.sync_chooser_popup(cx);
+        self.composer
+            .pending_saves
+            .insert(message_id.to_string(), key);
+        if matches!(
+            self.view.route(),
+            Route::Draft { draft_id: current } if current.as_str() == draft_id
+        ) {
+            if let Some(composer) = self.drafts.composer.clone() {
+                composer.update(cx, |composer, cx| composer.set_text("", cx));
+            }
+            self.drafts.text_check = TextCheck::Empty;
+        }
     }
 
     fn start_send_command(

@@ -167,12 +167,15 @@ pub fn thread_has_draft_mark(
     thread_texts: &SavedThreadTexts,
     key: &ThreadTextKey,
     is_open: bool,
-    is_sending: bool,
 ) -> bool {
-    if is_open || is_sending {
+    if is_open {
         return false;
     }
     thread_texts.unsent_text(key).is_some_and(has_nonblank_text)
+}
+
+pub fn thread_can_discard_text(has_draft_mark: bool, is_sending: bool) -> bool {
+    has_draft_mark && !is_sending
 }
 
 pub fn expire_undo(undo: DiscardUndoState, now_ms: i64) -> DiscardUndoState {
@@ -203,7 +206,7 @@ pub fn discard_draft(
         return unchanged_discard(state, undo);
     }
     let next_state = remove_draft(state, draft_id);
-    let next_undo = if draft.has_nonblank_text() || draft.has_stored_choice() {
+    let next_undo = if draft.has_nonblank_text() {
         undo.with_item(DiscardedItem::Draft(clean_draft_snapshot(draft)), now_ms)
     } else {
         undo
@@ -318,7 +321,11 @@ pub fn prune_environment(undo: DiscardUndoState, environment_id: &str) -> Discar
 pub fn focus_after_discard(
     row_keys_before: &[String],
     discarded_row_key: &str,
+    row_removed: bool,
 ) -> SidebarFocusAfterDiscard {
+    if !row_removed {
+        return SidebarFocusAfterDiscard::Row(discarded_row_key.to_string());
+    }
     let Some(index) = row_keys_before
         .iter()
         .position(|key| key == discarded_row_key)

@@ -5,7 +5,6 @@ pub const DISCARD_SYMBOL: &str = "×";
 pub const DISCARD_DRAFT_LABEL: &str = "Discard draft";
 pub const DISCARD_THREAD_TEXT_LABEL: &str = "Discard unsent text";
 pub const THREAD_DRAFT_MARK: &str = "Draft";
-pub const THREAD_DRAFT_MARK_ARIA_LABEL: &str = "Unsent draft";
 pub const UNDO_LABEL: &str = "Undo";
 pub const UNDO_ARIA_LABEL_ONE: &str = "Undo discard";
 pub const UNDO_CONFLICT_NOTICE_ID: &str = "sidebar-discard-undo-conflict";

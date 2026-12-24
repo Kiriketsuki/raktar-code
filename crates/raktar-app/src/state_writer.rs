@@ -396,6 +396,7 @@ impl StateWriteRunner {
     }
 
     pub fn save_before_send_now(&mut self, message_id: String, save: SendSave) {
+        let is_thread_save = matches!(save, SendSave::Thread { .. });
         let Some(commands) = self.commands.as_ref() else {
             self.pending_save_outcomes
                 .push((message_id, Err(SaveBeforeSendError::WriterStopped)));
@@ -409,7 +410,7 @@ impl StateWriteRunner {
         if commands.send(command).is_err() {
             self.pending_save_outcomes
                 .push((message_id, Err(SaveBeforeSendError::WriterStopped)));
-        } else {
+        } else if is_thread_save {
             self.schedule = cancel_thread_text_write(self.schedule);
         }
     }

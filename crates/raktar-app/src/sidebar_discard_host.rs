@@ -6,33 +6,30 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Role, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, px, rgb,
+    MouseButton, ParentElement, Role, ScrollStrategy, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, px, rgb,
 };
 use raktar_client::CatalogPhase;
 
-use crate::app_lifecycle::{
-    local_state, set_drafts, set_thread_text, set_thread_texts, with_thread_texts,
-};
+use crate::app_lifecycle::{local_state, set_drafts, set_thread_text, with_thread_texts};
 use crate::composer_model::text_check;
 use crate::draft_rows_view::draft_row_id;
 use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::route_view::Route;
-use crate::saved_text::delete_thread_texts;
 use crate::send_machine::SendState;
 use crate::sidebar_discard_model::{
     DiscardTarget, DiscardUndoState, SidebarFocusAfterDiscard, apply_undo, discard_draft,
-    discard_thread_text, expire_undo, focus_after_discard, has_nonblank_text, prune_deleted_thread,
-    prune_environment, prune_missing_threads, prune_on_send,
+    discard_thread_text, expire_undo, focus_after_discard, prune_deleted_thread, prune_environment,
+    prune_missing_threads, prune_on_send, thread_can_discard_text, thread_has_draft_mark,
 };
 use crate::sidebar_discard_texts;
 use crate::sidebar_view::sidebar_tooltip_entity;
 use crate::system_clock::current_timestamp;
 use crate::theme::{
-    CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_DISCARD_GAP, SIDEBAR_DISCARD_SIZE,
-    SIDEBAR_STATUS_FONT_SIZE, TEXT_SIZE_BODY, Theme,
+    CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_DISCARD_SIZE, SIDEBAR_STATUS_FONT_SIZE,
+    TEXT_SIZE_BODY, Theme,
 };
 use crate::thread_list_view::thread_row_id;
 
@@ -102,8 +99,6 @@ pub(crate) fn render_thread_draft_mark(thread_id: &str, theme: &Theme) -> AnyEle
     div()
         .id(id)
         .debug_selector(move || debug_id.clone())
-        .role(Role::Label)
-        .aria_label(sidebar_discard_texts::THREAD_DRAFT_MARK_ARIA_LABEL)
         .flex_none()
         .text_size(px(SIDEBAR_STATUS_FONT_SIZE))
         .text_color(rgb(theme.palette.accent))
@@ -189,7 +184,11 @@ impl MainWindow {
             .retain(|key, _| active_row_keys.contains(key));
     }
 
-    pub(crate) fn draft_threads_for_current_env(&self, cx: &Context<Self>) -> BTreeSet<String> {
+    pub(crate) fn draft_threads_for_current_env(
+        &self,
+        open_thread: Option<&str>,
+        cx: &Context<Self>,
+    ) -> BTreeSet<String> {
         let Some(env_id) = self.state.connection.identity.as_deref() else {
             return BTreeSet::new();
         };
@@ -198,21 +197,36 @@ impl MainWindow {
                 return BTreeSet::new();
             };
             threads
-                .iter()
-                .filter(|(thread_id, entries)| {
-                    let has_unsent = entries
-                        .iter()
-                        .any(|entry| entry.message_id.is_none() && has_nonblank_text(&entry.text));
-                    if !has_unsent {
-                        return false;
-                    }
+                .keys()
+                .filter(|thread_id| {
                     let key = ThreadTextKey::new(env_id, (*thread_id).clone());
-                    !self.thread_text_is_sending(&key)
+                    let is_open = open_thread == Some(thread_id.as_str());
+                    thread_has_draft_mark(texts, &key, is_open)
                 })
-                .map(|(thread_id, _)| thread_id.clone())
+                .cloned()
                 .collect()
         })
         .unwrap_or_default()
+    }
+
+    pub(crate) fn can_discard_thread_row(&self, thread_id: &str, has_draft_mark: bool) -> bool {
+        let Some(env_id) = self.state.connection.identity.as_deref() else {
+            return false;
+        };
+        let key = ThreadTextKey::new(env_id, thread_id);
+        thread_can_discard_text(has_draft_mark, self.thread_text_is_sending(&key))
+    }
+
+    pub(crate) fn sync_discard_undo_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now_ms = current_timestamp(cx).as_millisecond();
+        let active = self
+            .sidebar_discard
+            .undo
+            .remaining_ms(now_ms)
+            .is_some_and(|remaining| remaining > 0);
+        if !active && self.sidebar_discard.undo_focus.is_focused(window) {
+            window.focus(&self.settings_ui.sidebar_focus, cx);
+        }
     }
 
     pub(crate) fn render_row_discard_control(
@@ -302,6 +316,7 @@ impl MainWindow {
         if !outcome.discarded {
             return;
         }
+        self.clear_hovered_row(&row_key);
         set_drafts(cx, outcome.state.drafts);
         if outcome.open_draft_discarded {
             self.replace_route(Route::Home, window, cx);
@@ -310,7 +325,7 @@ impl MainWindow {
             }
         }
         if by_key {
-            self.focus_after_keyboard_discard(&rows_before, &row_key, window, cx);
+            self.focus_after_keyboard_discard(&rows_before, &row_key, true, window, cx);
         }
         cx.notify();
     }
@@ -342,9 +357,10 @@ impl MainWindow {
         if !outcome.discarded {
             return;
         }
+        self.clear_hovered_row(&row_key);
         set_thread_text(cx, &key, String::new());
         if by_key {
-            self.focus_after_keyboard_discard(&rows_before, &row_key, window, cx);
+            self.focus_after_keyboard_discard(&rows_before, &row_key, false, window, cx);
         }
         cx.notify();
     }
@@ -399,7 +415,7 @@ impl MainWindow {
         self.sync_discard_undo_timer(cx);
     }
 
-    pub(crate) fn prune_discard_undo_for_thread_absent(
+    pub(crate) fn prune_discard_undo_for_deleted_thread(
         &mut self,
         thread_id: &str,
         cx: &mut Context<Self>,
@@ -408,12 +424,6 @@ impl MainWindow {
             return;
         };
         let key = ThreadTextKey::new(env_id, thread_id.to_string());
-        if let Some(state) = local_state(cx)
-            && !state.thread_texts.entries(&key).is_empty()
-        {
-            let next = delete_thread_texts(state, &key);
-            set_thread_texts(cx, next.thread_texts);
-        }
         let undo = std::mem::take(&mut self.sidebar_discard.undo);
         self.sidebar_discard.undo = prune_deleted_thread(undo, &key);
         self.sync_discard_undo_timer(cx);
@@ -511,16 +521,29 @@ impl MainWindow {
             .collect()
     }
 
+    fn clear_hovered_row(&mut self, row_key: &str) {
+        if self.sidebar_discard.hovered_row.as_deref() == Some(row_key) {
+            self.sidebar_discard.hovered_row = None;
+        }
+    }
+
     fn focus_after_keyboard_discard(
         &mut self,
         rows_before: &[String],
         discarded_row_key: &str,
+        row_removed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.thread_list.row_focus_from_pointer = None;
-        match focus_after_discard(rows_before, discarded_row_key) {
+        match focus_after_discard(rows_before, discarded_row_key, row_removed) {
             SidebarFocusAfterDiscard::Row(target_key) => {
+                self.update_thread_list(cx);
+                if let Some(index) = self.sidebar_list_index_of_key(&target_key) {
+                    self.thread_list
+                        .scroll_handle
+                        .scroll_to_item_strict(index, ScrollStrategy::Nearest);
+                }
                 let handle = self.sidebar_row_focus(target_key, window, cx);
                 window.focus(&handle, cx);
             }
@@ -560,6 +583,7 @@ impl MainWindow {
         self.sidebar_discard.scheduled_deadline_ms = Some(deadline_ms);
         self.sidebar_discard.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
+            // The main window closed before the timer fired, so no state remains to update.
             let _ = this.update(cx, |view, cx| {
                 view.on_discard_undo_timer(generation, cx);
             });
@@ -616,7 +640,6 @@ fn render_discard_button_shell(
         .flex()
         .items_center()
         .justify_center()
-        .ml(px(SIDEBAR_DISCARD_GAP))
         .w(px(SIDEBAR_DISCARD_SIZE))
         .h(px(SIDEBAR_DISCARD_SIZE))
         .rounded_sm()

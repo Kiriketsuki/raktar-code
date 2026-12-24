@@ -24,9 +24,9 @@ mod value_lifecycle;
 
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
-    CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpOutcome, FollowUpResult,
-    LiveEvent, ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply,
+    CatalogRowRef, CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest,
+    CommandSystemError, CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpOutcome,
+    FollowUpResult, LiveEvent, ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply,
     SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
 };
 

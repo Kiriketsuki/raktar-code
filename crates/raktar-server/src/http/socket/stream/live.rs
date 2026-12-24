@@ -1,18 +1,23 @@
 //! Live event fan out, lag fill and subscription error frames.
 
 use raktar_store::{EventFilter, StoredEvent};
-use raktar_wire::{Envelope, ErrorPayload, ErrorTag};
+use raktar_wire::{CatalogChange, Envelope, ErrorPayload, ErrorTag};
 
 use super::super::super::respond::{REASON_WINDOW_FULL, reason_payload};
 use super::super::window::{SUBSCRIPTION_WINDOW_MAX_ITEMS, WindowPush};
 use super::catalog::latest_sequence;
+use super::catalog::{
+    CatalogEventKind, catalog_event_kind, catalog_update_envelope, cursor_only_update_envelope,
+};
+use super::catalog_row;
+use super::catalog_row_resolve::{resolve_legacy_live_changes, resolve_live_changes};
 use super::environment::{self, parts_for_event, read_part_value, update_envelope};
 use super::replay::{ReplayError, live_envelope, stored_envelope};
 use super::{
     CatalogSubscription, ERROR_EVENT_DECODE, ERROR_OUTPUT_WINDOW_FULL, ERROR_STORE_READ,
     ERROR_UPDATE_ENCODE, StreamState, SubscriptionKind, queue_error,
 };
-use crate::command_task::{CommandHandle, LiveEvent};
+use crate::command_task::{CatalogRowRef, CommandHandle, LiveEvent};
 use crate::logging::COMPONENT;
 
 const ERROR_EVENT_SEQUENCE: &str = "committed event sequence is out of range";
@@ -39,7 +44,50 @@ enum FillOutcome {
     },
 }
 
-pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (StreamState, bool) {
+type ResolvedCatalogChanges = Result<Vec<CatalogChange>, ReplayError>;
+
+#[cfg(test)]
+pub(super) fn dispatch_live_event(state: StreamState, live: LiveEvent) -> (StreamState, bool) {
+    dispatch_live_event_inner(state, &live, None, None)
+}
+
+pub(super) async fn dispatch_live_event_with_commands(
+    commands: &CommandHandle,
+    state: StreamState,
+    live: LiveEvent,
+) -> (StreamState, bool) {
+    let mut hint = commands.catalog_row_hint(live.sequence);
+    let mut resolved = None;
+    if let Some(refs) = &hint {
+        if !refs.is_empty() {
+            resolved = Some(resolve_live_changes(commands, refs).await);
+        }
+    } else if let Some(kind) = catalog_event_kind(&live.event.event_type) {
+        match catalog_row::catalog_row_ref_for_event(&live.event) {
+            Ok(Some(row_ref)) => {
+                let refs = vec![row_ref];
+                let result = if matches!(kind, CatalogEventKind::ThreadRowChanged) {
+                    resolve_live_changes(commands, &refs).await
+                } else {
+                    resolve_legacy_live_changes(commands, &refs, &live.event).await
+                };
+                hint = Some(refs);
+                resolved = Some(result);
+            }
+            Ok(None) | Err(_) => {
+                hint = Some(Vec::new());
+            }
+        }
+    }
+    dispatch_live_event_inner(state, &live, hint.as_deref(), resolved.as_ref())
+}
+
+fn dispatch_live_event_inner(
+    mut state: StreamState,
+    live: &LiveEvent,
+    hint: Option<&[CatalogRowRef]>,
+    resolved: Option<&ResolvedCatalogChanges>,
+) -> (StreamState, bool) {
     let Ok(sequence) = u64::try_from(live.sequence) else {
         log_sequence_invalid();
         return (state, false);
@@ -47,7 +95,7 @@ pub(super) fn dispatch_live_event(mut state: StreamState, live: LiveEvent) -> (S
     let subscriptions = std::mem::take(&mut state.subscriptions);
     let mut kept = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        match forward_subscription_live(subscription, sequence, &live) {
+        match forward_subscription_live(subscription, sequence, live, hint, resolved) {
             LiveStep::Sent(next) => kept.push(next),
             LiveStep::Failed { id, name, payload } => {
                 if !queue_error(&mut state, Some(id), name, payload) {
@@ -65,13 +113,24 @@ fn forward_subscription_live(
     subscription: CatalogSubscription,
     sequence: u64,
     live: &LiveEvent,
+    hint: Option<&[CatalogRowRef]>,
+    resolved: Option<&ResolvedCatalogChanges>,
 ) -> LiveStep {
     match subscription.kind {
         SubscriptionKind::Catalog => {
             if sequence <= subscription.cursor {
                 return LiveStep::Sent(subscription);
             }
-            forward_live_update(subscription, sequence, live)
+            match hint {
+                None => forward_live_update(subscription, sequence, live),
+                Some(refs) => {
+                    if refs.is_empty() {
+                        forward_catalog_cursor_only(subscription, sequence)
+                    } else {
+                        forward_catalog_resolved(subscription, sequence, resolved)
+                    }
+                }
+            }
         }
         SubscriptionKind::Thread => {
             if subscription.event_stream.as_deref() != Some(live.event.stream.as_str())
@@ -83,6 +142,42 @@ fn forward_subscription_live(
         }
         SubscriptionKind::Environment => LiveStep::Sent(subscription),
     }
+}
+
+fn forward_catalog_cursor_only(subscription: CatalogSubscription, sequence: u64) -> LiveStep {
+    let frame = cursor_only_update_envelope(&subscription.id, sequence);
+    push_frame(subscription, sequence, frame)
+}
+
+fn forward_catalog_resolved(
+    subscription: CatalogSubscription,
+    sequence: u64,
+    resolved: Option<&ResolvedCatalogChanges>,
+) -> LiveStep {
+    let Some(resolved) = resolved else {
+        return forward_catalog_cursor_only(subscription, sequence);
+    };
+    let changes = match resolved {
+        Ok(changes) => changes,
+        Err(ReplayError::Parse) => {
+            return fail_subscription(subscription, internal_error(ERROR_EVENT_DECODE));
+        }
+        Err(_) => {
+            return fail_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
+        }
+    };
+    if changes.is_empty() {
+        return forward_catalog_cursor_only(subscription, sequence);
+    }
+    let mut current = subscription;
+    for change in changes {
+        let frame = catalog_update_envelope(&current.id, sequence, Some(change.clone()));
+        match push_frame(current, sequence, frame) {
+            LiveStep::Sent(next) => current = next,
+            failed => return failed,
+        }
+    }
+    LiveStep::Sent(current)
 }
 
 pub(super) async fn dispatch_environment_event(
@@ -337,7 +432,54 @@ async fn fill_subscription(
     if events.len() > SUBSCRIPTION_WINDOW_MAX_ITEMS {
         return failed_subscription(subscription, window_full_error());
     }
-    fill_from_events(subscription, &events)
+    match subscription.kind {
+        SubscriptionKind::Catalog => {
+            fill_catalog_from_events(commands, subscription, &events).await
+        }
+        SubscriptionKind::Thread | SubscriptionKind::Environment => {
+            fill_from_events(subscription, &events)
+        }
+    }
+}
+
+async fn fill_catalog_from_events(
+    commands: &CommandHandle,
+    subscription: CatalogSubscription,
+    events: &[StoredEvent],
+) -> FillOutcome {
+    let rows = match catalog_row::read_catalog_rows(commands).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            log_lag_read_failed();
+            return failed_subscription(subscription, window_full_error());
+        }
+    };
+    let frames = match catalog_row::build_catalog_frames(&subscription.id, events, &rows) {
+        Ok(frames) => frames,
+        Err(ReplayError::Parse) => {
+            return failed_subscription(subscription, internal_error(ERROR_EVENT_DECODE));
+        }
+        Err(_) => {
+            return failed_subscription(subscription, internal_error(ERROR_UPDATE_ENCODE));
+        }
+    };
+    let mut current = subscription;
+    for (stored, frame) in events.iter().zip(frames) {
+        let Ok(sequence) = u64::try_from(stored.seq) else {
+            log_sequence_invalid();
+            return failed_subscription(current, internal_error(ERROR_STORE_READ));
+        };
+        if sequence <= current.cursor {
+            continue;
+        }
+        match push_frame(current, sequence, Ok(frame)) {
+            LiveStep::Sent(next) => current = next,
+            LiveStep::Failed { id, name, payload } => {
+                return FillOutcome::Failed { id, name, payload };
+            }
+        }
+    }
+    FillOutcome::Kept(current)
 }
 
 fn failed_subscription(

@@ -19,6 +19,20 @@ pub fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+pub fn draw_requested_frames(cx: &mut VisualTestContext, limit: usize) {
+    for _ in 0..limit {
+        let requested = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx)
+        });
+        cx.run_until_parked();
+        if requested == 0 {
+            return;
+        }
+    }
+    panic!("the app kept asking for frames");
+}
+
 pub fn activate(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();

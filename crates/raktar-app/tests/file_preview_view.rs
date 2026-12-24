@@ -26,6 +26,7 @@ use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::json;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+const REQUESTED_FRAME_LIMIT: usize = 8;
 
 struct TempDir {
     path: PathBuf,
@@ -222,6 +223,17 @@ fn apply_result(
         view.apply_work_panel_preview_result(read_number, result, cx);
     });
     support::draw(visual);
+}
+
+fn apply_result_undrawn(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    read_number: u64,
+    result: Result<FileContentResult, ClientError>,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_work_panel_preview_result(read_number, result, cx);
+    });
 }
 
 fn text_result(path: &str, contents: &str, truncated: bool) -> FileContentResult {
@@ -723,12 +735,13 @@ fn q2_b19_wrapped_line_target_stands_in_view(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_panel(cx, "q2-target", "/work");
     let read = open_preview(&mut visual, window, "docs/target.txt", Some(250));
     let contents = numbered_file(400, 2_000);
-    apply_result(
+    apply_result_undrawn(
         &mut visual,
         window,
         read,
         Ok(text_result("docs/target.txt", &contents, false)),
     );
+    support::draw_requested_frames(&mut visual, REQUESTED_FRAME_LIMIT);
     let view = visual
         .debug_bounds(FILE_PREVIEW_LINES_ID)
         .expect("preview lines");
@@ -738,4 +751,26 @@ fn q2_b19_wrapped_line_target_stands_in_view(cx: &mut TestAppContext) {
     assert!(marked.origin.y.as_f32() >= view.origin.y.as_f32() - 0.5);
     assert!(marked.origin.y.as_f32() < view.origin.y.as_f32() + view.size.height.as_f32());
     assert!(marked.origin.y.as_f32() + marked.size.height.as_f32() > view.origin.y.as_f32());
+}
+
+#[gpui::test]
+fn p1_b19_wrapped_line_target_shows_with_requested_frames(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "p1-frames", "/work");
+    let read = open_preview(&mut visual, window, "docs/frames.txt", Some(250));
+    let contents = numbered_file(400, 2_000);
+    apply_result_undrawn(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/frames.txt", &contents, false)),
+    );
+    support::draw_requested_frames(&mut visual, REQUESTED_FRAME_LIMIT);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 250");
+    assert!(marked.origin.y.as_f32() + marked.size.height.as_f32() > view.origin.y.as_f32());
+    assert!(marked.origin.y.as_f32() < view.origin.y.as_f32() + view.size.height.as_f32());
 }

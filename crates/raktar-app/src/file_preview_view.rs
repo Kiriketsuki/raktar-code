@@ -417,7 +417,7 @@ fn ensure_target_visible(state: &ListState, index: usize, window: &mut Window) {
             item_ix: index,
             offset_in_item: px(0.0),
         });
-        window.refresh();
+        window.request_animation_frame();
     }
 }
 

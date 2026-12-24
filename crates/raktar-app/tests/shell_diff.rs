@@ -351,5 +351,5 @@ fn f9_shell_worker_fails_pending_diff_read_on_exit() {
             _ => None,
         })
         .expect("worker exit must emit a diff failure for the pending read");
-    assert!(matches!(error.kind(), ClientErrorKind::Runtime(_)));
+    assert!(matches!(error.kind(), ClientErrorKind::Runtime));
 }

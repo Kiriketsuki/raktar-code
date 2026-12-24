@@ -438,13 +438,24 @@ fn r3_safety_failed_approval_never_steals_focus_back_from_composer(cx: &mut Test
         focused == "text-field" || focused.starts_with("text-field-"),
         "expected composer text-field focus, got {focused}"
     );
-    // Next Enter must NOT re-trigger Approve!
+    // Next Enter in the composer never re-approves. Sending a message only declines waiting cards.
     support::press(&mut visual, "enter");
     support::draw(&mut visual);
+    let recorded = calls.lock().expect("lock calls");
+    let approves = recorded
+        .iter()
+        .filter(|call| call.input.decision == ApprovalDecision::Approve)
+        .count();
     assert_eq!(
-        calls.lock().expect("lock calls").len(),
-        1,
+        approves, 1,
         "SAFETY FAULT: Enter in composer re-approved the failed approval card"
+    );
+    assert!(
+        recorded
+            .iter()
+            .skip(1)
+            .all(|call| call.input.decision == ApprovalDecision::Decline),
+        "only decline-before-send may follow Enter in the composer"
     );
 }
 

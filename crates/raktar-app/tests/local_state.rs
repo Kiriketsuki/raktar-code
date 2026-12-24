@@ -344,17 +344,17 @@ fn spec14_e12_retry_limit_notifies_once_and_keeps_slow_retries_until_success() {
         now + 10 + DRAFT_DELAY_MS,
     );
     assert!(!second_notify.any());
-    assert_eq!(
-        still_slow.drafts_due_at_ms(),
-        Some(now + 10 + DRAFT_DELAY_MS + LOCAL_STATE_SLOW_RETRY_DELAY_MS)
-    );
-    let (reset, _) = record_write_outcomes(still_slow, written, DueWrites::default(), now + 1_000);
+    let slow_due = now + 10 + DRAFT_DELAY_MS + LOCAL_STATE_SLOW_RETRY_DELAY_MS;
+    assert_eq!(still_slow.drafts_due_at_ms(), Some(slow_due));
+    let (after_slow, due) = take_due_writes(still_slow, slow_due);
+    assert!(due.drafts);
+    let (reset, _) = record_write_outcomes(after_slow, written, DueWrites::default(), slow_due);
     let (retried, notify_after_reset) =
-        record_write_outcomes(reset, DueWrites::default(), failed, now + 1_000);
+        record_write_outcomes(reset, DueWrites::default(), failed, slow_due);
     assert!(!notify_after_reset.any());
     assert_eq!(
         retried.drafts_due_at_ms(),
-        Some(now + 1_000 + LOCAL_STATE_RETRY_DELAY_MS)
+        Some(slow_due + LOCAL_STATE_RETRY_DELAY_MS)
     );
 }
 

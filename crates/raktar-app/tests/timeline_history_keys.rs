@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Context, Hsla, TestAppContext, VisualTestContext, Window, px, rgb, size,
+    AnyWindowHandle, AppContext, Context, Hsla, TestAppContext, VisualTestContext, Window, px, rgb,
+    size,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};

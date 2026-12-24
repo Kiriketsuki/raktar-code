@@ -4,27 +4,25 @@ use crate::control_look::{
 use crate::control_look_rule::FocusOrigin;
 use crate::notice_copy::{
     NoticeCopyControlProps, SelectableNoticeTextActions, SelectableNoticeTextProps,
-    render_notice_copy_control, render_selectable_notice_text,
+    render_notice_copy_control, render_selectable_notice_text, write_clipboard_verified,
 };
 use crate::notice_copy_rule::{
     COPY_REASON_ARIA_LABEL, NOTICE_COPIED_DURATION, NoticeCopyFeedback, NoticeTextSelection,
 };
 use crate::notices::{Notice, NoticeKind, NoticeList, NoticePause};
 use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT};
+pub use crate::standing_notice_view::StandingNoticeView;
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, BackgroundExecutor, ClickEvent, ClipboardItem, Context, Div, EventEmitter,
-    FocusHandle, HoverListenerMode, Role, SharedString, Stateful, Subscription, Window, div, px,
+    FocusHandle, HoverListenerMode, MouseButton, Role, Stateful, Subscription, Window, div, px,
     rgb,
 };
 use std::rc::Rc;
 use std::time::Duration;
 
 type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
-type NoticeAction = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-const STANDING_TEXT_ID: &str = "standing-notice-text";
 
 struct NoticeItem {
     id: String,
@@ -71,7 +69,6 @@ pub struct NoticeHost {
     copy_feedback: NoticeCopyFeedback,
     selection: NoticeTextSelection,
     timer_generation: u64,
-    copy_timer_generation: u64,
     clock: ElapsedClock,
     _activation: Subscription,
 }
@@ -80,7 +77,6 @@ pub struct NoticeHost {
 struct NoticeRenderCtx {
     palette: Palette,
     origin: FocusOrigin,
-    now: Duration,
 }
 
 impl NoticeHost {
@@ -100,7 +96,6 @@ impl NoticeHost {
             copy_feedback: NoticeCopyFeedback::new(),
             selection: NoticeTextSelection::new(),
             timer_generation: 0,
-            copy_timer_generation: 0,
             clock,
             _activation: activation,
         }
@@ -108,6 +103,12 @@ impl NoticeHost {
 
     pub fn notices(&self) -> &[Notice] {
         self.list.notices()
+    }
+
+    pub fn has_text_focus(&self, window: &Window) -> bool {
+        self.items
+            .iter()
+            .any(|item| item.text_focus.is_focused(window))
     }
 
     pub fn tab_stops(&self) -> Vec<FocusHandle> {
@@ -128,6 +129,7 @@ impl NoticeHost {
         let now = self.now(cx);
         let pause = self.pause.clone();
         self.copy_feedback.clear_if_id(&notice.id);
+        self.selection.clear_if_id(&notice.id);
         self.list = self.list.clone().push(notice, now, &pause);
         let newest = self.list.notices().first().cloned();
         self.prune_items();
@@ -140,6 +142,7 @@ impl NoticeHost {
 
     pub fn dismiss(&mut self, id: &str, cx: &mut Context<Self>) {
         self.copy_feedback.clear_if_id(id);
+        self.selection.clear_if_id(id);
         self.list = self.list.clone().remove(id);
         self.prune_items();
         self.schedule_timer(cx);
@@ -189,24 +192,20 @@ impl NoticeHost {
     }
 
     fn copy_reason(&mut self, id: &str, reason: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(reason));
-        let now = self.now(cx);
-        self.copy_feedback.mark_copied(id, now);
-        self.schedule_copy_timer(cx);
+        if !write_clipboard_verified(reason, cx) {
+            return;
+        }
+        let generation = self.copy_feedback.mark_copied(id);
+        self.schedule_copy_timer(generation, cx);
         cx.notify();
     }
 
-    fn schedule_copy_timer(&mut self, cx: &mut Context<Self>) {
-        self.copy_timer_generation = self.copy_timer_generation.wrapping_add(1);
-        let generation = self.copy_timer_generation;
+    fn schedule_copy_timer(&self, generation: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE_COPIED_DURATION).await;
             let updated = this.update(cx, |this, cx| {
-                if this.copy_timer_generation == generation {
-                    let now = this.now(cx);
-                    if this.copy_feedback.expire(now) {
-                        cx.notify();
-                    }
+                if this.copy_feedback.expire_generation(generation) {
+                    cx.notify();
                 }
             });
             if updated.is_err() {
@@ -247,6 +246,7 @@ impl NoticeHost {
             .collect();
         self.items
             .retain(|item| ids.iter().any(|id| id == &item.id));
+        self.selection.clear_unless_in(&ids);
         for slot in [&mut self.pause.pointer_on, &mut self.pause.focus_on] {
             if slot.as_ref().is_some_and(|id| !ids.contains(id)) {
                 *slot = None;
@@ -328,7 +328,11 @@ impl NoticeHost {
                 window,
                 cx,
             );
+            let still_focused = item.has_focus(window);
             self.items.insert(0, item);
+            if self.pause.focus_on.as_deref() == Some(notice.id.as_str()) && !still_focused {
+                self.pause.focus_on = None;
+            }
             return;
         }
         let close_focus = control_focus_handle(cx);
@@ -367,35 +371,28 @@ impl NoticeHost {
         text: String,
         cx: &Context<Self>,
     ) -> SelectableNoticeTextActions {
-        let weak_begin = cx.weak_entity();
-        let begin_id = id.clone();
-        let begin_text = text.clone();
-        let weak_extend = cx.weak_entity();
-        let extend_id = id.clone();
-        let extend_text = text.clone();
-        let weak_finish = cx.weak_entity();
-        let weak_copy = cx.weak_entity();
+        let (wb, bid, bt) = (cx.weak_entity(), id.clone(), text.clone());
+        let (we, eid, et) = (cx.weak_entity(), id.clone(), text.clone());
+        let (wf, wc) = (cx.weak_entity(), cx.weak_entity());
         SelectableNoticeTextActions {
             on_begin: Rc::new(move |offset, _window, cx| {
-                let _ = weak_begin.update(cx, |this, cx| {
-                    this.selection.begin(&begin_id, offset, &begin_text);
+                let _ = wb.update(cx, |this, cx| {
+                    this.selection.begin(&bid, offset, &bt);
                     cx.notify();
                 });
             }),
             on_extend: Rc::new(move |offset, _window, cx| {
-                let _ = weak_extend.update(cx, |this, cx| {
-                    if this.selection.extend(&extend_id, offset, &extend_text) {
+                let _ = we.update(cx, |this, cx| {
+                    if this.selection.extend(&eid, offset, &et) {
                         cx.notify();
                     }
                 });
             }),
             on_finish: Rc::new(move |_window, cx| {
-                let _ = weak_finish.update(cx, |this, _cx| {
-                    this.selection.finish();
-                });
+                let _ = wf.update(cx, |this, _cx| this.selection.finish());
             }),
             on_copy: Rc::new(move |_window, cx| {
-                let _ = weak_copy.update(cx, |this, cx| {
+                let _ = wc.update(cx, |this, cx| {
                     if let Some(selected) = this.selection.selected_text(&id, &text) {
                         cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
                         cx.stop_propagation();
@@ -458,7 +455,7 @@ impl NoticeHost {
             id: format!("notice-reason-copy-{}", notice.id),
             debug_id: format!("notice-reason-copy-{index}"),
             aria_label: COPY_REASON_ARIA_LABEL,
-            copied: self.copy_feedback.is_copied(&notice.id, ctx.now),
+            copied: self.copy_feedback.is_copied(&notice.id),
             focus: reason_focus,
             palette: ctx.palette,
             origin: ctx.origin,
@@ -495,9 +492,11 @@ impl NoticeHost {
         );
         let mut row = div()
             .id(format!("notice-row-{}", notice.id))
+            .occlude()
             .role(notice_role(notice.kind))
             .aria_label(notice.text.clone())
             .debug_selector(move || format!("notice-item-{index}"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 this.set_pause(id.clone(), *hovered, false, cx);
             }))
@@ -544,7 +543,6 @@ impl Render for NoticeHost {
         let render_ctx = NoticeRenderCtx {
             palette: theme::palette_for(cx),
             origin: window_focus_origin(window, cx),
-            now: self.now(cx),
         };
         let rows: Vec<AnyElement> = self
             .list
@@ -574,167 +572,6 @@ impl Render for NoticeHost {
             )
             .into_any_element()
     }
-}
-
-pub struct StandingNoticeView {
-    kind: NoticeKind,
-    text: String,
-    retry: Option<StandingNoticeRetry>,
-    text_focus: Option<FocusHandle>,
-    selection: NoticeTextSelection,
-}
-
-struct StandingNoticeRetry {
-    focus: FocusHandle,
-    label: SharedString,
-    aria_label: SharedString,
-    on_click: NoticeAction,
-}
-
-impl StandingNoticeView {
-    pub fn new(kind: NoticeKind, text: impl Into<String>) -> Self {
-        Self {
-            kind,
-            text: text.into(),
-            retry: None,
-            text_focus: None,
-            selection: NoticeTextSelection::new(),
-        }
-    }
-
-    pub fn with_retry(
-        mut self,
-        focus: FocusHandle,
-        label: impl Into<SharedString>,
-        aria_label: impl Into<SharedString>,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        let callback: NoticeAction = Rc::new(on_click);
-        self.retry = Some(StandingNoticeRetry {
-            focus,
-            label: label.into(),
-            aria_label: aria_label.into(),
-            on_click: callback,
-        });
-        self
-    }
-
-    fn text_actions(&self, cx: &Context<Self>) -> SelectableNoticeTextActions {
-        let weak_begin = cx.weak_entity();
-        let begin_text = self.text.clone();
-        let weak_extend = cx.weak_entity();
-        let extend_text = self.text.clone();
-        let weak_finish = cx.weak_entity();
-        let weak_copy = cx.weak_entity();
-        let copy_text = self.text.clone();
-        SelectableNoticeTextActions {
-            on_begin: Rc::new(move |offset, _window, cx| {
-                let _ = weak_begin.update(cx, |this, cx| {
-                    this.selection.begin(STANDING_TEXT_ID, offset, &begin_text);
-                    cx.notify();
-                });
-            }),
-            on_extend: Rc::new(move |offset, _window, cx| {
-                let _ = weak_extend.update(cx, |this, cx| {
-                    if this
-                        .selection
-                        .extend(STANDING_TEXT_ID, offset, &extend_text)
-                    {
-                        cx.notify();
-                    }
-                });
-            }),
-            on_finish: Rc::new(move |_window, cx| {
-                let _ = weak_finish.update(cx, |this, _cx| {
-                    this.selection.finish();
-                });
-            }),
-            on_copy: Rc::new(move |_window, cx| {
-                let _ = weak_copy.update(cx, |this, cx| {
-                    if let Some(selected) =
-                        this.selection.selected_text(STANDING_TEXT_ID, &copy_text)
-                    {
-                        cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
-                        cx.stop_propagation();
-                    }
-                });
-            }),
-        }
-    }
-}
-
-impl Render for StandingNoticeView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = theme::palette_for(cx);
-        let origin = window_focus_origin(window, cx);
-        let text_focus = self
-            .text_focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        let text_el = render_selectable_notice_text(
-            SelectableNoticeTextProps {
-                id: STANDING_TEXT_ID.to_string(),
-                debug_id: STANDING_TEXT_ID.to_string(),
-                text: self.text.clone(),
-                selection: self.selection.selected_range(STANDING_TEXT_ID, &self.text),
-                palette,
-                focus: &text_focus,
-                single_line: false,
-            },
-            self.text_actions(cx),
-        );
-        let mut row = div()
-            .id("standing-notice")
-            .role(notice_role(self.kind))
-            .aria_label(self.text.clone())
-            .debug_selector(|| "standing-notice".to_string())
-            .flex()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .gap(px(theme::CONTENT_GAP))
-            .px(px(theme::CONTROL_PADDING_X))
-            .py(px(theme::CONTROL_PADDING_Y))
-            .bg(rgb(palette.panel))
-            .border_b_1()
-            .border_color(rgb(palette.border))
-            .text_color(rgb(palette.foreground))
-            .child(text_el);
-        if let Some(retry) = &self.retry {
-            row = row.child(render_standing_retry(retry, palette, origin));
-        }
-        row
-    }
-}
-
-fn render_standing_retry(
-    retry: &StandingNoticeRetry,
-    palette: Palette,
-    origin: FocusOrigin,
-) -> Stateful<Div> {
-    let action = Rc::clone(&retry.on_click);
-    let button = div()
-        .id("standing-notice-retry")
-        .debug_selector(|| "standing-notice-retry".to_string())
-        .role(Role::Button)
-        .aria_label(retry.aria_label.clone())
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(theme::CONTROL_PADDING_X))
-        .py(px(theme::CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .rounded_sm()
-        .on_click(
-            move |event: &ClickEvent, window: &mut Window, cx: &mut App| action(event, window, cx),
-        )
-        .child(retry.label.clone());
-    apply_control_look(
-        button,
-        Some(&retry.focus),
-        ControlLook::button(palette, origin, true),
-    )
 }
 
 fn notice_role(kind: NoticeKind) -> Role {

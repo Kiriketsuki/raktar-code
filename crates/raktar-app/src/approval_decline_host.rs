@@ -478,19 +478,7 @@ impl MainWindow {
     fn push_decline_notice(&mut self, notice: DeclineNotice, cx: &mut Context<Self>) {
         match notice {
             DeclineNotice::SecondSendWhileDeclining => self.push_pending_send_notice(cx),
-            other => {
-                let reason = decline_notice_reason(&other).map(str::to_string);
-                let text = decline_notice_text(other);
-                let mut item = Notice::timed(
-                    approval_decline_texts::DECLINE_STOPPED_NOTICE_ID,
-                    NoticeKind::Error,
-                    text,
-                );
-                if let Some(reason) = reason {
-                    item = item.with_reason(reason);
-                }
-                self.push_notice(item, cx);
-            }
+            other => self.push_notice(decline_error_notice(other), cx),
         }
     }
 
@@ -575,6 +563,20 @@ pub(crate) fn decline_outcome_from_answer_error(error: ApprovalAnswerError) -> D
         ApprovalAnswerError::RequestUnavailable => DeclineOutcome::RequestUnavailable,
         ApprovalAnswerError::Message(reason) => DeclineOutcome::Refused { reason },
     }
+}
+
+pub(crate) fn decline_error_notice(notice: DeclineNotice) -> Notice {
+    let reason = decline_notice_reason(&notice).map(str::to_string);
+    let text = decline_notice_text(notice);
+    let mut item = Notice::timed(
+        approval_decline_texts::DECLINE_STOPPED_NOTICE_ID,
+        NoticeKind::Error,
+        text,
+    );
+    if let Some(reason) = reason {
+        item = item.with_reason(reason);
+    }
+    item
 }
 
 fn decline_notice_reason(notice: &DeclineNotice) -> Option<&str> {

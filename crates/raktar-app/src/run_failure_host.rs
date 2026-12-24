@@ -1,14 +1,13 @@
 //! Main window wiring of the failed run notice and its place under the top bar.
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{App, ClipboardItem, Context, Div, FocusHandle, div};
+use gpui::{ClipboardItem, Context, Div, FocusHandle, div};
 
 use crate::control_look::{control_focus_handle, window_focus_origin};
 use crate::main_window::MainWindow;
-use crate::notice_copy::SelectableNoticeTextActions;
+use crate::notice_copy::{SelectableNoticeTextActions, write_clipboard_verified};
 use crate::notice_copy_rule::{NOTICE_COPIED_DURATION, NoticeCopyFeedback, NoticeTextSelection};
 use crate::run_failure_notice::{PresentedRunRef, RunFailureNotice, RunFailureNoticeModel};
 use crate::run_failure_notice_view::{RunFailureNoticeProps, render_run_failure_notice};
@@ -45,9 +44,7 @@ pub struct RunFailureHost {
     pub(crate) copy_focus: FocusHandle,
     pub(crate) text_focus: FocusHandle,
     pub(crate) copy_feedback: NoticeCopyFeedback,
-    pub(crate) copy_timer_generation: u64,
     pub(crate) text_selection: NoticeTextSelection,
-    pub(crate) clock_start: Instant,
 }
 
 impl RunFailureHost {
@@ -61,9 +58,7 @@ impl RunFailureHost {
             // Plain focus handle so selectable text does not add a Tab stop.
             text_focus: cx.focus_handle(),
             copy_feedback: NoticeCopyFeedback::new(),
-            copy_timer_generation: 0,
             text_selection: NoticeTextSelection::new(),
-            clock_start: cx.background_executor().now(),
         }
     }
 }
@@ -103,7 +98,7 @@ impl MainWindow {
                 _ => false,
             };
             if !same_key {
-                self.run_failure.copy_feedback = NoticeCopyFeedback::new();
+                self.run_failure.copy_feedback.clear();
             }
             self.run_failure.notice = next;
             cx.notify();
@@ -112,12 +107,6 @@ impl MainWindow {
 
     pub(crate) fn top_notice_height(&self) -> f32 {
         self.run_failure.column.height()
-    }
-
-    fn run_failure_now(&self, cx: &App) -> Duration {
-        cx.background_executor()
-            .now()
-            .saturating_duration_since(self.run_failure.clock_start)
     }
 
     fn thread_timeline_shown(&self) -> bool {
@@ -172,27 +161,20 @@ impl MainWindow {
             return;
         };
         let feedback_id = run_failure_feedback_id(notice);
-        cx.write_to_clipboard(ClipboardItem::new_string(reason));
-        let now = self.run_failure_now(cx);
-        self.run_failure
-            .copy_feedback
-            .mark_copied(&feedback_id, now);
-        self.schedule_run_failure_copy_expiry(cx);
+        if !write_clipboard_verified(reason, cx) {
+            return;
+        }
+        let generation = self.run_failure.copy_feedback.mark_copied(&feedback_id);
+        self.schedule_run_failure_copy_expiry(generation, cx);
         cx.notify();
     }
 
-    fn schedule_run_failure_copy_expiry(&mut self, cx: &mut Context<Self>) {
-        self.run_failure.copy_timer_generation =
-            self.run_failure.copy_timer_generation.wrapping_add(1);
-        let generation = self.run_failure.copy_timer_generation;
+    fn schedule_run_failure_copy_expiry(&self, generation: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE_COPIED_DURATION).await;
             let updated = this.update(cx, |view, cx| {
-                if view.run_failure.copy_timer_generation == generation {
-                    let now = view.run_failure_now(cx);
-                    if view.run_failure.copy_feedback.expire(now) {
-                        cx.notify();
-                    }
+                if view.run_failure.copy_feedback.expire_generation(generation) {
+                    cx.notify();
                 }
             });
             if updated.is_err() {
@@ -205,7 +187,7 @@ impl MainWindow {
     /// The column under the top bar. It is in the tree without a notice too, so
     /// that each change of its height is measured.
     pub(crate) fn render_top_notices(
-        &self,
+        &mut self,
         theme: &Theme,
         window: &gpui::Window,
         cx: &mut Context<Self>,
@@ -293,7 +275,6 @@ impl MainWindow {
             this.copy_run_failure_notice(cx);
         });
         let feedback_id = run_failure_feedback_id(notice);
-        let now = self.run_failure_now(cx);
         let props = RunFailureNoticeProps {
             theme,
             notice,
@@ -301,7 +282,7 @@ impl MainWindow {
             copy_focus: &self.run_failure.copy_focus,
             text_focus: &self.run_failure.text_focus,
             origin: window_focus_origin(window, cx),
-            copied: self.run_failure.copy_feedback.is_copied(&feedback_id, now),
+            copied: self.run_failure.copy_feedback.is_copied(&feedback_id),
             selection: self
                 .run_failure
                 .text_selection

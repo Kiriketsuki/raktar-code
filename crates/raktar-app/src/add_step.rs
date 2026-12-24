@@ -146,12 +146,7 @@ impl MainWindow {
         match self.open_project_draft(project_id, cx) {
             Ok(draft_id) => self.replace_route(Route::Draft { draft_id }, window, cx),
             Err(message) => {
-                let notice = Notice::timed(
-                    ADD_STEP_ERROR_NOTICE_ID,
-                    NoticeKind::Error,
-                    no_project_notice_text(&message),
-                )
-                .with_reason(message);
+                let notice = draft_open_failed_notice(message);
                 self.show_notice(notice, window, cx);
             }
         }
@@ -212,4 +207,13 @@ fn open_project_root(view: &MainWindow, cx: &Context<MainWindow>) -> Option<Stri
         .project(&project_id)
         .map(|project| project.workspace_root.clone())
         .filter(|root| !root.is_empty())
+}
+
+pub(crate) fn draft_open_failed_notice(message: String) -> Notice {
+    Notice::timed(
+        ADD_STEP_ERROR_NOTICE_ID,
+        NoticeKind::Error,
+        no_project_notice_text(&message),
+    )
+    .with_reason(message)
 }

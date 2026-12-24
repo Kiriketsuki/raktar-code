@@ -1,4 +1,6 @@
-//! GPUI notice for an agent that is not ready. Spec 10 B81 to B83.
+//! GPUI notice for an agent that is not ready. Spec 10 B81 to B83 and 08 B72.
+
+use std::ops::Range;
 
 use gpui::{
     App, ClickEvent, Div, FocusHandle, InteractiveElement, ParentElement, Role, Stateful,
@@ -10,19 +12,30 @@ use crate::chooser_texts;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
 use crate::home_view::ClickAction;
+use crate::notice_copy::{
+    NoticeCopyControlProps, SelectableNoticeTextActions, SelectableNoticeTextProps,
+    render_notice_copy_control, render_selectable_notice_text,
+};
+use crate::notice_copy_rule::COPY_REASON_ARIA_LABEL;
 use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT, DISABLED_DESCRIPTION};
 use crate::theme::{
     CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, Theme,
 };
 
 pub struct AgentNoticeActions<'a> {
+    pub copy_click: Option<ClickAction>,
     pub check_click: ClickAction,
     pub settings_click: ClickAction,
     pub close_click: ClickAction,
+    pub copy_focus: &'a FocusHandle,
+    pub text_focus: &'a FocusHandle,
     pub check_focus: &'a FocusHandle,
     pub settings_focus: &'a FocusHandle,
     pub close_focus: &'a FocusHandle,
     pub focus_origin: FocusOrigin,
+    pub copied: bool,
+    pub selection: Option<Range<usize>>,
+    pub text_actions: SelectableNoticeTextActions,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -71,8 +84,38 @@ pub fn render_agent_notice(
     view: &AgentNoticeView,
     actions: AgentNoticeActions<'_>,
 ) -> Stateful<Div> {
-    let body = notice_body(theme, view);
-    let action_row = notice_actions(theme, view, actions);
+    let AgentNoticeActions {
+        copy_click,
+        check_click,
+        settings_click,
+        close_click,
+        copy_focus,
+        text_focus,
+        check_focus,
+        settings_focus,
+        close_focus,
+        focus_origin,
+        copied,
+        selection,
+        text_actions,
+    } = actions;
+    let body = notice_body(theme, view, text_focus, selection, text_actions);
+    let action_row = notice_actions(
+        theme,
+        view,
+        ActionRowProps {
+            copy_focus,
+            check_focus,
+            settings_focus,
+            close_focus,
+            origin: focus_origin,
+            copied,
+            copy_click,
+            check_click,
+            settings_click,
+            close_click,
+        },
+    );
     div()
         .id(view.notice_id)
         .debug_selector(|| chooser_texts::AGENT_NOTICE_ID.to_string())
@@ -93,7 +136,27 @@ pub fn render_agent_notice(
         .child(action_row)
 }
 
-fn notice_body(theme: &Theme, view: &AgentNoticeView) -> Div {
+fn notice_body(
+    theme: &Theme,
+    view: &AgentNoticeView,
+    text_focus: &FocusHandle,
+    selection: Option<Range<usize>>,
+    text_actions: SelectableNoticeTextActions,
+) -> Div {
+    let message = render_selectable_notice_text(
+        SelectableNoticeTextProps {
+            id: view.message_id.to_string(),
+            debug_id: chooser_texts::AGENT_NOTICE_MESSAGE_ID.to_string(),
+            text: view.message.clone(),
+            selection,
+            palette: theme.palette,
+            focus: text_focus,
+            single_line: false,
+        },
+        text_actions,
+    )
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(theme.palette.muted_foreground));
     div()
         .flex()
         .flex_col()
@@ -106,48 +169,75 @@ fn notice_body(theme: &Theme, view: &AgentNoticeView) -> Div {
                 .text_size(px(TEXT_SIZE_HEADING))
                 .child(view.agent_name.clone()),
         )
-        .child(
-            div()
-                .id(view.message_id)
-                .debug_selector(|| chooser_texts::AGENT_NOTICE_MESSAGE_ID.to_string())
-                .text_size(px(TEXT_SIZE_BODY))
-                .text_color(rgb(theme.palette.muted_foreground))
-                .child(view.message.clone()),
-        )
+        .child(message)
 }
 
-fn notice_actions(theme: &Theme, view: &AgentNoticeView, actions: AgentNoticeActions<'_>) -> Div {
-    let check_click = view.check_enabled.then_some(actions.check_click);
-    let origin = actions.focus_origin;
-    div()
-        .flex()
-        .items_center()
-        .gap(px(CONTROL_PADDING_X))
-        .child(notice_action(
-            theme,
-            view.check_id,
-            view.check_label,
-            view.check_label.to_string(),
-            actions.check_focus,
-            origin,
-            check_click,
-        ))
-        .child(notice_action(
-            theme,
-            view.settings_id,
-            chooser_texts::AGENT_NOTICE_SETTINGS_LABEL,
-            chooser_texts::AGENT_NOTICE_SETTINGS_LABEL.to_string(),
-            actions.settings_focus,
-            origin,
-            Some(actions.settings_click),
-        ))
-        .child(notice_action(
-            theme,
-            view.close_id,
-            CLOSE_NOTICE_TEXT,
-            CLOSE_NOTICE_LABEL.to_string(),
-            actions.close_focus,
-            origin,
-            Some(actions.close_click),
-        ))
+struct ActionRowProps<'a> {
+    copy_focus: &'a FocusHandle,
+    check_focus: &'a FocusHandle,
+    settings_focus: &'a FocusHandle,
+    close_focus: &'a FocusHandle,
+    origin: FocusOrigin,
+    copied: bool,
+    copy_click: Option<ClickAction>,
+    check_click: ClickAction,
+    settings_click: ClickAction,
+    close_click: ClickAction,
+}
+
+fn agent_copy_button(
+    theme: &Theme,
+    view: &AgentNoticeView,
+    props: &mut ActionRowProps<'_>,
+) -> Option<Stateful<Div>> {
+    view.copy_reason.as_ref()?;
+    let copy_click = props.copy_click.take()?;
+    let copy_props = NoticeCopyControlProps {
+        id: view.copy_id.to_string(),
+        debug_id: view.copy_id.to_string(),
+        aria_label: COPY_REASON_ARIA_LABEL,
+        copied: props.copied,
+        focus: props.copy_focus,
+        palette: theme.palette,
+        origin: props.origin,
+        bordered: true,
+    };
+    Some(render_notice_copy_control(copy_props, move |e, w, cx| {
+        copy_click(e, w, cx)
+    }))
+}
+
+fn notice_actions(theme: &Theme, view: &AgentNoticeView, mut props: ActionRowProps<'_>) -> Div {
+    let check_click = view.check_enabled.then_some(props.check_click);
+    let mut row = div().flex().items_center().gap(px(CONTROL_PADDING_X));
+    if let Some(copy) = agent_copy_button(theme, view, &mut props) {
+        row = row.child(copy);
+    }
+    row.child(notice_action(
+        theme,
+        view.check_id,
+        view.check_label,
+        view.check_label.to_string(),
+        props.check_focus,
+        props.origin,
+        check_click,
+    ))
+    .child(notice_action(
+        theme,
+        view.settings_id,
+        chooser_texts::AGENT_NOTICE_SETTINGS_LABEL,
+        chooser_texts::AGENT_NOTICE_SETTINGS_LABEL.to_string(),
+        props.settings_focus,
+        props.origin,
+        Some(props.settings_click),
+    ))
+    .child(notice_action(
+        theme,
+        view.close_id,
+        CLOSE_NOTICE_TEXT,
+        CLOSE_NOTICE_LABEL.to_string(),
+        props.close_focus,
+        props.origin,
+        Some(props.close_click),
+    ))
 }

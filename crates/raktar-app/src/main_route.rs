@@ -187,24 +187,31 @@ impl MainWindow {
         if self.current_notice == notice {
             return;
         }
-        let next = notice
-            .as_ref()
-            .map(|item| (item.kind, item.label(), item.retry_visible));
+        let next = notice.as_ref().map(|item| {
+            (
+                item.kind,
+                item.label(),
+                item.copy_reason(),
+                item.retry_visible,
+            )
+        });
         self.current_notice = notice;
         self.notice_view = match next {
-            Some((kind, label, retry_visible)) => {
+            Some((kind, label, copy_reason, retry_visible)) => {
                 let retry_focus = self.notice_focus.clone();
-                let view = StandingNoticeView::new(kind, label);
-                let view = if retry_visible {
-                    view.with_retry(
+                let copy_focus = self.notice_copy_focus.clone();
+                let mut view = StandingNoticeView::new(kind, label);
+                if let Some(reason) = copy_reason {
+                    view = view.with_reason(reason, copy_focus);
+                }
+                if retry_visible {
+                    view = view.with_retry(
                         retry_focus,
                         texts::RETRY_LABEL,
                         texts::RETRY_ARIA_LABEL,
                         retry_click,
-                    )
-                } else {
-                    view
-                };
+                    );
+                }
                 Some(cx.new(move |_cx: &mut Context<StandingNoticeView>| view))
             }
             None => None,

@@ -27,11 +27,11 @@ pub fn clamp_char_boundary(text: &str, offset: usize) -> usize {
     index
 }
 
-/// Track short-lived copied feedback for one notice copy control.
+/// Track short-lived copied feedback for one notice copy control using timer generations.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct NoticeCopyFeedback {
     copied_id: Option<String>,
-    until: Option<Duration>,
+    generation: u64,
 }
 
 impl fmt::Debug for NoticeCopyFeedback {
@@ -40,7 +40,7 @@ impl fmt::Debug for NoticeCopyFeedback {
         formatter
             .debug_struct("NoticeCopyFeedback")
             .field("active", &self.copied_id.is_some())
-            .field("until", &self.until)
+            .field("generation", &self.generation)
             .finish()
     }
 }
@@ -50,19 +50,21 @@ impl NoticeCopyFeedback {
         Self::default()
     }
 
-    pub fn mark_copied(&mut self, id: &str, now: Duration) {
+    /// Mark `id` as copied and return the generation token for its expiry timer.
+    pub fn mark_copied(&mut self, id: &str) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
         self.copied_id = Some(id.to_string());
-        self.until = Some(now.saturating_add(NOTICE_COPIED_DURATION));
+        self.generation
     }
 
-    pub fn is_copied(&self, id: &str, now: Duration) -> bool {
-        self.copied_id.as_deref() == Some(id) && self.until.is_some_and(|until| now < until)
+    pub fn is_copied(&self, id: &str) -> bool {
+        self.copied_id.as_deref() == Some(id)
     }
 
-    pub fn expire(&mut self, now: Duration) -> bool {
-        if self.until.is_some_and(|until| now >= until) {
+    /// Clear copied feedback when the timer of the current generation fires.
+    pub fn expire_generation(&mut self, generation: u64) -> bool {
+        if self.copied_id.is_some() && self.generation == generation {
             self.copied_id = None;
-            self.until = None;
             true
         } else {
             false
@@ -71,9 +73,13 @@ impl NoticeCopyFeedback {
 
     pub fn clear_if_id(&mut self, id: &str) {
         if self.copied_id.as_deref() == Some(id) {
-            self.copied_id = None;
-            self.until = None;
+            self.clear();
         }
+    }
+
+    pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.copied_id = None;
     }
 }
 
@@ -144,6 +150,20 @@ impl NoticeTextSelection {
         text.get(range)
     }
 
+    pub fn clear_if_id(&mut self, id: &str) {
+        if self.active_id.as_deref() == Some(id) {
+            self.clear();
+        }
+    }
+
+    pub fn clear_unless_in(&mut self, ids: &[String]) {
+        if let Some(active) = self.active_id.as_deref()
+            && !ids.iter().any(|id| id == active)
+        {
+            self.clear();
+        }
+    }
+
     pub fn clear(&mut self) {
         self.active_id = None;
         self.anchor = 0;
@@ -163,25 +183,30 @@ mod tests {
     }
 
     #[test]
-    fn feedback_marks_expires_and_clears_by_id() {
+    fn feedback_expires_by_generation_without_clock_compare() {
         let mut feedback = NoticeCopyFeedback::new();
-        feedback.mark_copied("n1", Duration::from_secs(1));
-        assert!(feedback.is_copied("n1", Duration::from_secs(1)));
-        assert!(feedback.is_copied("n1", Duration::from_millis(2999)));
-        assert!(!feedback.is_copied("n2", Duration::from_secs(1)));
-        assert!(!feedback.is_copied("n1", Duration::from_secs(3)));
-        assert!(!feedback.expire(Duration::from_millis(2999)));
-        assert!(feedback.expire(Duration::from_secs(3)));
-        assert!(!feedback.expire(Duration::from_secs(4)));
-        feedback.mark_copied("n1", Duration::ZERO);
+        let gen1 = feedback.mark_copied("n1");
+        assert!(feedback.is_copied("n1"));
+        assert!(!feedback.is_copied("n2"));
+        assert!(!feedback.expire_generation(gen1.wrapping_add(1)));
+        assert!(feedback.is_copied("n1"));
+        let gen2 = feedback.mark_copied("n1");
+        assert!(!feedback.expire_generation(gen1));
+        assert!(feedback.is_copied("n1"));
+        assert!(feedback.expire_generation(gen2));
+        assert!(!feedback.is_copied("n1"));
+        assert!(!feedback.expire_generation(gen2));
+
+        let gen3 = feedback.mark_copied("n1");
         feedback.clear_if_id("n2");
-        assert!(feedback.is_copied("n1", Duration::ZERO));
+        assert!(feedback.is_copied("n1"));
         feedback.clear_if_id("n1");
-        assert!(!feedback.is_copied("n1", Duration::ZERO));
+        assert!(!feedback.is_copied("n1"));
+        assert!(!feedback.expire_generation(gen3));
     }
 
     #[test]
-    fn selection_clamps_utf8_and_supports_reverse_drag() {
+    fn selection_clamps_utf8_and_clears_by_id() {
         let text = "aé中z";
         let mut sel = NoticeTextSelection::new();
         sel.begin("n1", 2, text);
@@ -196,8 +221,14 @@ mod tests {
         assert_eq!(sel.selected_text("n1", text), Some("é中z"));
         sel.finish();
         assert!(!sel.extend("n1", 0, text));
+        sel.clear_if_id("n2");
         assert_eq!(sel.selected_text("n1", text), Some("é中z"));
-        sel.clear();
+        sel.clear_if_id("n1");
+        assert_eq!(sel.selected_text("n1", text), None);
+
+        sel.begin("n1", 0, text);
+        let _ = sel.extend("n1", 3, text);
+        sel.clear_unless_in(&["n2".to_string()]);
         assert_eq!(sel.selected_text("n1", text), None);
     }
 
@@ -205,7 +236,7 @@ mod tests {
     fn debug_output_redacts_ids_and_text() {
         let secret = "secret-user-path";
         let mut feedback = NoticeCopyFeedback::new();
-        feedback.mark_copied(secret, Duration::ZERO);
+        let _ = feedback.mark_copied(secret);
         assert!(!format!("{feedback:?}").contains(secret));
         let mut sel = NoticeTextSelection::new();
         sel.begin(secret, 0, secret);

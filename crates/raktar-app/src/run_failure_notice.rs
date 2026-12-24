@@ -97,23 +97,6 @@ impl RunFailureNoticeModel {
         let items = projection_array(projection, ITEMS_FIELD);
         let failed_run_id = failed_run_id(presented, status, runs)?;
         let item = error_item(items, &failed_run_id);
-        if let Some(cached) = self.cache.as_ref()
-            && cached.thread_id == thread_id
-            && cached.revision == revision
-            && cached.presented_run_id == presented.run_id
-            && cached.presented_status == presented.status
-            && cached.failed_run_id == failed_run_id
-            && cached.error_item.as_ref() == item
-        {
-            let key = RunFailureKey {
-                thread_id: cached.notice.thread_id.clone(),
-                run_id: cached.notice.run_id.clone(),
-            };
-            if self.closed.contains(&key) {
-                return None;
-            }
-            return Some(cached.notice.clone());
-        }
         let key = RunFailureKey {
             thread_id: thread_id.to_string(),
             run_id: failed_run_id.clone(),
@@ -121,6 +104,40 @@ impl RunFailureNoticeModel {
         if self.closed.contains(&key) {
             return None;
         }
+        if let Some(cached) =
+            self.cached_notice_if_fresh(thread_id, revision, presented, &failed_run_id, item)
+        {
+            return Some(cached);
+        }
+        Some(self.build_and_cache_notice(thread_id, revision, presented, failed_run_id, item))
+    }
+
+    fn cached_notice_if_fresh(
+        &self,
+        thread_id: &str,
+        revision: u64,
+        presented: PresentedRunRef<'_>,
+        failed_run_id: &str,
+        item: Option<&Value>,
+    ) -> Option<RunFailureNotice> {
+        let cached = self.cache.as_ref()?;
+        let fresh = cached.thread_id == thread_id
+            && cached.revision == revision
+            && cached.presented_run_id == presented.run_id
+            && cached.presented_status == presented.status
+            && cached.failed_run_id == failed_run_id
+            && cached.error_item.as_ref() == item;
+        fresh.then(|| cached.notice.clone())
+    }
+
+    fn build_and_cache_notice(
+        &mut self,
+        thread_id: &str,
+        revision: u64,
+        presented: PresentedRunRef<'_>,
+        failed_run_id: String,
+        item: Option<&Value>,
+    ) -> RunFailureNotice {
         let reason = error_reason(item);
         let text = texts::notice_text(reason.as_deref());
         let display = texts::display_text(&text);
@@ -145,7 +162,7 @@ impl RunFailureNoticeModel {
             error_item: item.cloned(),
             notice: notice.clone(),
         });
-        Some(notice)
+        notice
     }
 
     pub fn close(&mut self, thread_id: &str, run_id: &str) {

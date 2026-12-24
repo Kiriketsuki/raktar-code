@@ -238,4 +238,17 @@ fn timestamp(text: &str) -> jiff::Timestamp {
 mod part_a;
 
 #[path = "providers_form_model_tests_b.rs"]
+#[test]
+fn b72_provider_error_notices_attach_copyable_reason() {
+    let cases = [
+        (super::id_failed("id broken"), "id broken"),
+        (super::save_failed("save refused"), "save refused"),
+        (super::check_failed("binary missing"), "binary missing"),
+    ];
+    for (action, expected) in cases {
+        let notice = first_notice(&[action]);
+        assert_eq!(notice.copy_reason(), Some(expected));
+    }
+}
+
 mod part_b;

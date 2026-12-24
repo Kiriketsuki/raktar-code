@@ -249,15 +249,7 @@ impl MainWindow {
     }
 
     pub(crate) fn push_send_id_notice(&mut self, reason: &str, cx: &mut gpui::Context<Self>) {
-        self.push_notice(
-            Notice::timed(
-                SEND_ID_NOTICE_ID,
-                NoticeKind::Error,
-                format!("The message was not sent: {reason}"),
-            )
-            .with_reason(reason),
-            cx,
-        );
+        self.push_notice(send_id_failed_notice(reason), cx);
     }
 
     pub(crate) fn on_save_outcome(
@@ -565,19 +557,12 @@ impl MainWindow {
     }
 
     fn push_composer_notice(&mut self, spec: ComposerNoticeSpec, cx: &mut gpui::Context<Self>) {
-        let text = composer_texts::notice_text(&spec);
-        let mut notice = match spec.end {
-            NoticeEnd::AfterFiveSeconds => Notice::timed(spec.id.clone(), spec.kind, text),
-            NoticeEnd::UntilRemoved => Notice::until_removed(spec.id.clone(), spec.kind, text),
-        };
+        let notice = composer_notice_from_spec(&spec);
         if let Some(copy) = spec.copy.as_ref() {
-            notice = notice.with_copy(copy.text.clone());
             let _ = fail_saved_send(cx, &copy.key, &copy.message_id);
             self.composer
                 .notice_copies
                 .insert(spec.id.clone(), (copy.key.clone(), copy.message_id.clone()));
-        } else if let Some(reason) = notice_cause_reason(&spec.cause) {
-            notice = notice.with_reason(reason);
         }
         self.push_notice(notice, cx);
     }
@@ -654,6 +639,29 @@ impl MainWindow {
         }
         self.complete_promoting_drafts_for_current_thread(cx);
     }
+}
+
+pub(crate) fn send_id_failed_notice(reason: &str) -> Notice {
+    Notice::timed(
+        SEND_ID_NOTICE_ID,
+        NoticeKind::Error,
+        format!("The message was not sent: {reason}"),
+    )
+    .with_reason(reason)
+}
+
+pub(crate) fn composer_notice_from_spec(spec: &ComposerNoticeSpec) -> Notice {
+    let text = composer_texts::notice_text(spec);
+    let mut notice = match spec.end {
+        NoticeEnd::AfterFiveSeconds => Notice::timed(spec.id.clone(), spec.kind, text),
+        NoticeEnd::UntilRemoved => Notice::until_removed(spec.id.clone(), spec.kind, text),
+    };
+    if let Some(copy) = spec.copy.as_ref() {
+        notice = notice.with_copy(copy.text.clone());
+    } else if let Some(reason) = notice_cause_reason(&spec.cause) {
+        notice = notice.with_reason(reason);
+    }
+    notice
 }
 
 pub(crate) fn notice_cause_reason(cause: &crate::send_machine::NoticeCause) -> Option<&str> {

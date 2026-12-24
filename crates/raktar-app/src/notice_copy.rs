@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, Div, FocusHandle, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Role, SharedString, Stateful, StyledText, Window, div, px, rgb,
+    App, ClickEvent, ClipboardItem, Div, FocusHandle, HighlightStyle, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, SharedString, Stateful, StyledText, Window,
+    div, px, rgb,
 };
 
 use crate::control_look::{ControlLook, apply_control_look, apply_selectable_text_cursor};
@@ -25,7 +26,15 @@ pub struct NoticeCopyControlProps<'a> {
     pub bordered: bool,
 }
 
-/// Render the shared copy control used by floating and run failure notices.
+/// Write `text` to the clipboard and verify readback before showing copied feedback.
+pub fn write_clipboard_verified(text: String, cx: &mut App) -> bool {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    cx.read_from_clipboard()
+        .and_then(|item| item.text())
+        .is_some_and(|written| written == text)
+}
+
+/// Render the shared copy control used by floating and standing notices.
 pub fn render_notice_copy_control(
     props: NoticeCopyControlProps<'_>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -89,11 +98,14 @@ pub fn render_selectable_notice_text(
     actions: SelectableNoticeTextActions,
 ) -> Stateful<Div> {
     let highlights = selection_highlights(&props.text, props.selection, props.palette);
-    let styled = StyledText::new(SharedString::from(props.text)).with_highlights(highlights);
+    let aria_text = SharedString::from(props.text);
+    let styled = StyledText::new(aria_text.clone()).with_highlights(highlights);
     let debug_id = props.debug_id;
     let mut element = div()
         .id(SharedString::from(props.id))
         .debug_selector(move || debug_id.clone())
+        .role(Role::Label)
+        .aria_value(aria_text)
         .flex_1()
         .min_w(px(0.0))
         .track_focus(props.focus);
@@ -113,10 +125,12 @@ fn attach_text_handlers(
     let down_layout = styled.layout().clone();
     let move_layout = styled.layout().clone();
     let on_finish_move = Rc::clone(&actions.on_finish);
+    let on_finish_out = Rc::clone(&actions.on_finish);
     element
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
                 window.focus(&focus, cx);
                 let index = match down_layout.index_for_position(event.position) {
                     Ok(i) | Err(i) => i,
@@ -136,6 +150,9 @@ fn attach_text_handlers(
         })
         .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
             (actions.on_finish)(window, cx)
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
+            on_finish_out(window, cx)
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if event.keystroke.key.eq_ignore_ascii_case("c")

@@ -117,7 +117,6 @@ fn a38_b72_error_notice_copies_reason_only_and_reverts_label(cx: &mut TestAppCon
     );
     assert!(support::a11y_tree(cx).contains(COPIED_REASON_LABEL));
     advance(cx, NOTICE_COPIED_DURATION);
-    support::draw(cx);
     assert!(!support::a11y_tree(cx).contains(COPIED_REASON_LABEL));
 }
 
@@ -293,7 +292,6 @@ fn b47_run_failure_notice_copies_reason_reverts_and_selects_text(cx: &mut TestAp
     );
     assert!(support::a11y_tree(&mut visual).contains(COPIED_REASON_LABEL));
     advance(&mut visual, NOTICE_COPIED_DURATION);
-    support::draw(&mut visual);
     assert!(!support::a11y_tree(&mut visual).contains(COPIED_REASON_LABEL));
     drag_select_middle(&mut visual, rf_texts::TEXT_ID);
     visual.simulate_keystrokes(&primary_copy_key());
@@ -337,4 +335,101 @@ fn b72_debug_output_redacts_notice_reason_and_text() {
         .expect("run failure notice");
     let rf_debug = format!("{rf:?}");
     assert!(!rf_debug.contains(SECRET_REASON));
+}
+
+#[gpui::test]
+fn g6_reused_id_clears_selection_and_outside_release_ends_drag(cx: &mut TestAppContext) {
+    let (host, cx) = cx.add_window_view(NoticeHost::new);
+    support::activate(cx);
+    push(
+        &host,
+        cx,
+        Notice::timed("same-id", NoticeKind::Error, "Alpha beta gamma delta"),
+    );
+    support::draw(cx);
+    drag_select_middle(cx, "notice-text-0");
+    cx.simulate_keystrokes(&primary_copy_key());
+    let first_copy = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("first selection");
+    assert!(!first_copy.is_empty());
+
+    // Re-pushing under the same ID clears the old selection offsets.
+    push(
+        &host,
+        cx,
+        Notice::timed("same-id", NoticeKind::Error, "One two three four"),
+    );
+    support::draw(cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    cx.simulate_keystrokes(&primary_copy_key());
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(String::new())
+    );
+
+    // Dragging past the edge and releasing outside ends the drag cleanly.
+    let bounds = cx.debug_bounds("notice-text-0").expect("text bounds");
+    let start = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+    let mid = point(bounds.origin.x + px(64.0), bounds.origin.y + px(8.0));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(mid, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(
+        point(px(2.0), px(2.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    support::draw(cx);
+    cx.simulate_keystrokes(&primary_copy_key());
+    let before_reenter = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("before reenter");
+    cx.simulate_mouse_move(
+        point(bounds.origin.x + px(130.0), bounds.origin.y + px(8.0)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    support::draw(cx);
+    cx.simulate_keystrokes(&primary_copy_key());
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(before_reenter)
+    );
+}
+
+#[gpui::test]
+fn g11_label_role_and_repush_dropping_focused_copy_clears_pause(cx: &mut TestAppContext) {
+    let (host, cx) = cx.add_window_view(NoticeHost::new);
+    support::activate(cx);
+    let with_reason =
+        Notice::timed("rep-1", NoticeKind::Error, "Failed: reason").with_reason("reason");
+    push(&host, cx, with_reason);
+    support::draw(cx);
+
+    let tree = support::a11y_tree(cx);
+    assert!(
+        tree.contains("\"role\": \"Label\""),
+        "selectable notice text must expose Role::Label: {tree}"
+    );
+
+    // Focus the reason copy button, then replace the same ID with a notice that has no reason.
+    cx.update(|window, cx| window.focus_next(cx));
+    support::draw(cx);
+    advance(cx, Duration::from_secs(10));
+    assert_eq!(count(&host, cx), 1);
+
+    push(
+        &host,
+        cx,
+        Notice::timed("rep-1", NoticeKind::Info, "Plain info notice"),
+    );
+    support::draw(cx);
+    advance(cx, Duration::from_secs(6));
+    assert_eq!(
+        count(&host, cx),
+        0,
+        "dropped focused copy handle must not keep notice paused"
+    );
 }

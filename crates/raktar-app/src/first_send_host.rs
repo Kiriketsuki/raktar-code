@@ -263,33 +263,7 @@ impl MainWindow {
         cause: NoticeCause,
         cx: &mut gpui::Context<Self>,
     ) {
-        let spec = ComposerNoticeSpec {
-            id: String::new(),
-            kind: NoticeKind::Error,
-            cause,
-            copy: None,
-            end: NoticeEnd::AfterFiveSeconds,
-        };
-        let notice_text = composer_texts::notice_text(&spec);
-        let reason = notice_cause_reason(&spec.cause).map(str::to_string);
-        let notice = if composer_empty {
-            let mut notice = Notice::timed(
-                format!("send-failed-{message_id}"),
-                NoticeKind::Error,
-                notice_text,
-            );
-            if let Some(reason) = reason {
-                notice = notice.with_reason(reason);
-            }
-            notice
-        } else {
-            Notice::until_removed(
-                format!("send-copy-{message_id}"),
-                NoticeKind::Error,
-                notice_text,
-            )
-            .with_copy(text.to_string())
-        };
+        let notice = first_send_error_notice(message_id, text, composer_empty, cause);
         self.push_notice(notice, cx);
     }
 
@@ -434,5 +408,40 @@ fn thread_data_from_reply(key: &ThreadTextKey, projection: &Value) -> ThreadData
         note: None,
         projection: Some(Arc::new(projection.clone())),
         item_overrides: None,
+    }
+}
+
+pub(crate) fn first_send_error_notice(
+    message_id: &str,
+    text: &str,
+    composer_empty: bool,
+    cause: NoticeCause,
+) -> Notice {
+    let spec = ComposerNoticeSpec {
+        id: String::new(),
+        kind: NoticeKind::Error,
+        cause,
+        copy: None,
+        end: NoticeEnd::AfterFiveSeconds,
+    };
+    let notice_text = composer_texts::notice_text(&spec);
+    let reason = notice_cause_reason(&spec.cause).map(str::to_string);
+    if composer_empty {
+        let mut notice = Notice::timed(
+            format!("send-failed-{message_id}"),
+            NoticeKind::Error,
+            notice_text,
+        );
+        if let Some(reason) = reason {
+            notice = notice.with_reason(reason);
+        }
+        notice
+    } else {
+        Notice::until_removed(
+            format!("send-copy-{message_id}"),
+            NoticeKind::Error,
+            notice_text,
+        )
+        .with_copy(text.to_string())
     }
 }

@@ -38,6 +38,22 @@ impl ConnectionNotice {
         }
         label
     }
+
+    /// Return the copyable reason for an error connection notice. Spec 08 B72.
+    pub fn copy_reason(&self) -> Option<String> {
+        if self.kind != NoticeKind::Error {
+            return None;
+        }
+        let parts: Vec<&str> = [self.reason_text, self.note, self.startup_message]
+            .into_iter()
+            .flatten()
+            .collect();
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(". "))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -195,5 +211,28 @@ mod tests {
         assert_eq!(notice.note, Some(LOCAL_ENVIRONMENT_MISMATCH_NOTE));
         assert!(notice.retry_visible);
         assert!(notice.label().contains(LOCAL_ENVIRONMENT_MISMATCH_NOTE));
+        assert_eq!(
+            notice.copy_reason().as_deref(),
+            Some(
+                "environment mismatch. This folder belongs to a different local server. Check that no other server is running on this port."
+            )
+        );
+    }
+
+    #[test]
+    fn b72_connection_notice_copy_reason_only_for_error_with_reason() {
+        let model = ConnectionNoticeModel::new();
+        let (_, warn) = model.observe(&reconnecting(), Duration::from_secs(3));
+        assert_eq!(warn.expect("warn").copy_reason(), None);
+        let failed_plain = update(ConnectionState::Failed, None);
+        let (_, plain) = model.observe(&failed_plain, Duration::from_secs(1));
+        assert_eq!(plain.expect("plain").copy_reason(), None);
+        let (_, mismatch) = model.observe(&failed_mismatch(), Duration::from_secs(1));
+        assert!(
+            mismatch
+                .expect("mismatch")
+                .copy_reason()
+                .is_some_and(|reason| reason.contains("environment mismatch"))
+        );
     }
 }

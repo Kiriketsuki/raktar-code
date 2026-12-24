@@ -3,14 +3,13 @@
 
 use std::sync::Arc;
 
-use gpui::{App, ClickEvent, Context, Div, Stateful, Window, div};
+use gpui::{App, ClickEvent, Context, Div, Window, div};
 use raktar_client::{
     CheckRequestInput, CheckRequestReply, ClientError, PermissionMode, SetThreadPermissionModeReply,
 };
 use serde_json::Value;
 
 use crate::agent_notice::{AgentNoticeKey, AgentNoticeView};
-use crate::agent_notice_view::{AgentNoticeActions, render_agent_notice};
 use crate::app_lifecycle::{
     has_shell, local_state, request_check, set_drafts, set_last_model_choice,
     start_set_thread_permission_mode, with_drafts,
@@ -588,27 +587,11 @@ impl MainWindow {
     }
 
     fn push_mode_failure(&mut self, reason: &str, cx: &mut Context<Self>) {
-        self.push_notice(
-            Notice::timed(
-                MODE_FAILED_NOTICE_ID,
-                NoticeKind::Error,
-                failure_notice(reason),
-            )
-            .with_reason(reason),
-            cx,
-        );
+        self.push_notice(mode_failure_notice(reason), cx);
     }
 
     fn push_mode_uncertain(&mut self, reason: &str, cx: &mut Context<Self>) {
-        self.push_notice(
-            Notice::timed(
-                MODE_FAILED_NOTICE_ID,
-                NoticeKind::Error,
-                uncertain_notice(reason),
-            )
-            .with_reason(reason),
-            cx,
-        );
+        self.push_notice(mode_uncertain_notice(reason), cx);
     }
 
     pub(crate) fn fail_mode_commands_on_connection_loss(&mut self, cx: &mut Context<Self>) {
@@ -646,39 +629,6 @@ impl MainWindow {
         self.chooser_view_model(cx)?.agent_notice
     }
 
-    pub(crate) fn agent_notice_element(
-        &self,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let view = self.agent_notice_view(cx)?;
-        let provider_id = view.key.provider_id.clone();
-        let key = view.key.clone();
-        let actions = AgentNoticeActions {
-            check_click: Box::new(cx.listener(
-                move |this: &mut MainWindow, _: &ClickEvent, window, cx| {
-                    this.check_agent_notice(provider_id.clone(), window, cx);
-                },
-            )),
-            settings_click: Box::new(cx.listener(
-                |this: &mut MainWindow, _: &ClickEvent, window, cx| {
-                    this.open_provider_settings(window, cx);
-                },
-            )),
-            close_click: Box::new(cx.listener(
-                move |this: &mut MainWindow, _: &ClickEvent, _window, cx| {
-                    this.dismiss_agent_notice(key.clone(), cx);
-                },
-            )),
-            check_focus: &self.composer.notice_check_focus,
-            settings_focus: &self.composer.notice_settings_focus,
-            close_focus: &self.composer.notice_close_focus,
-            focus_origin: window_focus_origin(window, cx),
-        };
-        Some(render_agent_notice(theme, &view, actions))
-    }
-
     pub fn start_test_agent_notice_check(
         &mut self,
         command_id: &str,
@@ -693,7 +643,12 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn check_agent_notice(&mut self, provider_id: String, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn check_agent_notice(
+        &mut self,
+        provider_id: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.composer.notice_check.is_some() {
             return;
         }
@@ -719,7 +674,7 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn dismiss_agent_notice(&mut self, key: AgentNoticeKey, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_agent_notice(&mut self, key: AgentNoticeKey, cx: &mut Context<Self>) {
         self.composer.notice_state.dismiss(key);
         cx.notify();
     }
@@ -741,7 +696,25 @@ impl MainWindow {
     }
 }
 
-fn agent_check_failed_notice(reason: &str) -> Notice {
+pub(crate) fn mode_failure_notice(reason: &str) -> Notice {
+    Notice::timed(
+        MODE_FAILED_NOTICE_ID,
+        NoticeKind::Error,
+        failure_notice(reason),
+    )
+    .with_reason(reason)
+}
+
+pub(crate) fn mode_uncertain_notice(reason: &str) -> Notice {
+    Notice::timed(
+        MODE_FAILED_NOTICE_ID,
+        NoticeKind::Error,
+        uncertain_notice(reason),
+    )
+    .with_reason(reason)
+}
+
+pub(crate) fn agent_check_failed_notice(reason: &str) -> Notice {
     Notice::timed(
         AGENT_CHECK_FAILED_NOTICE_ID,
         NoticeKind::Error,

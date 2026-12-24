@@ -433,23 +433,11 @@ impl MainWindow {
     }
 
     fn push_stop_notice(&mut self, notice: StopNotice, cx: &mut Context<Self>) {
-        let mut item = Notice::timed(notice.id, notice.kind, notice.text);
-        if let Some(reason) = notice.reason {
-            item = item.with_reason(reason);
-        }
-        self.push_notice(item, cx);
+        self.push_notice(stop_notice_to_notice(notice), cx);
     }
 
     fn push_stop_failure_notice(&mut self, reason: &str, cx: &mut Context<Self>) {
-        self.push_notice(
-            Notice::timed(
-                stop_texts::STOP_FAILED_NOTICE_ID,
-                NoticeKind::Error,
-                stop_texts::stop_failed_notice_text(reason),
-            )
-            .with_reason(reason),
-            cx,
-        );
+        self.push_notice(stop_failure_notice(reason), cx);
     }
 
     fn sync_stop_render(&mut self, cx: &mut Context<Self>) {
@@ -546,6 +534,23 @@ impl MainWindow {
             None,
         ))
     }
+}
+
+pub(crate) fn stop_notice_to_notice(notice: StopNotice) -> Notice {
+    let mut item = Notice::timed(notice.id, notice.kind, notice.text);
+    if let Some(reason) = notice.reason {
+        item = item.with_reason(reason);
+    }
+    item
+}
+
+pub(crate) fn stop_failure_notice(reason: &str) -> Notice {
+    Notice::timed(
+        stop_texts::STOP_FAILED_NOTICE_ID,
+        NoticeKind::Error,
+        stop_texts::stop_failed_notice_text(reason),
+    )
+    .with_reason(reason)
 }
 
 fn stop_clock(cx: &Context<MainWindow>, start: Instant) -> StopClock {

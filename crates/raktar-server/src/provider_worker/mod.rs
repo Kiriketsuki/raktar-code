@@ -1,6 +1,7 @@
 //! Provider worker tasks: one task per provider worker (spec 05).
 
 mod config;
+mod conversation;
 mod data;
 mod paths;
 mod policy;
@@ -163,7 +164,13 @@ impl ProviderWorkerHandle {
         thread_id: &str,
         configured_provider: &str,
     ) -> ProviderConversationRecord {
-        ensure_conversation_record(&self.state, &self.events, thread_id, configured_provider)
+        conversation::ensure_conversation_record(
+            &self.state,
+            &self.events,
+            thread_id,
+            configured_provider,
+            None,
+        )
     }
 
     pub async fn start_turn(&self, request: TurnStartRequest) -> TurnStartReply {
@@ -194,12 +201,23 @@ impl ProviderWorkerHandle {
                 };
             }
         } else {
-            let conversation = ensure_conversation_record(
+            let stored_native = match conversation::read_stored_native_conversation(
+                &self.store,
+                &request.thread_id,
+            )
+            .await
+            {
+                Ok(native) => native,
+                Err(error) => return TurnStartReply::Failed { error },
+            };
+            let conversation = conversation::ensure_conversation_record(
                 &self.state,
                 &self.events,
                 &request.thread_id,
                 &request.configured_provider,
+                stored_native,
             );
+            let native_conversation_id = conversation.native_conversation_id.clone();
             let worker_id = uuid::Uuid::new_v4().to_string();
             let Some(worker_link) = lock_links(&self.links) else {
                 return TurnStartReply::Failed {
@@ -213,6 +231,7 @@ impl ProviderWorkerHandle {
                     worker_id: worker_id.clone(),
                     conversation_id: conversation.id,
                     thread_id: request.thread_id.clone(),
+                    native_conversation_id,
                     folder: request.folder.clone(),
                     provider,
                     config: self.config.clone(),
@@ -509,43 +528,6 @@ fn live_worker_commands(
     } else {
         None
     }
-}
-
-fn ensure_conversation_record(
-    state: &SharedState,
-    events: &broadcast::Sender<ProviderEvent>,
-    thread_id: &str,
-    configured_provider: &str,
-) -> ProviderConversationRecord {
-    let existing = {
-        let state = lock_state(state);
-        state
-            .conversations
-            .iter()
-            .find(|conversation| conversation.thread_id == thread_id)
-            .cloned()
-    };
-    if let Some(conversation) = existing {
-        return conversation;
-    }
-    let record = ProviderConversationRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        thread_id: thread_id.to_string(),
-        configured_provider: configured_provider.to_string(),
-        worker_id: None,
-        native_conversation_id: None,
-        status: ConversationStatus::Reserved,
-    };
-    let mut state = lock_state(state);
-    state.conversations.push(record.clone());
-    drop(state);
-    if events
-        .send(ProviderEvent::ConversationChanged(record.clone()))
-        .is_err()
-    {
-        // No live subscriber needs this event.
-    }
-    record
 }
 
 async fn load_provider(

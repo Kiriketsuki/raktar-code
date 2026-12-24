@@ -30,6 +30,7 @@ pub(crate) fn mode_control(
     let mut button = div()
         .id(chooser_texts::MODE_CONTROL_ID)
         .debug_selector(|| chooser_texts::MODE_CONTROL_ID.to_string())
+        .accessibility_id(chooser_texts::MODE_CONTROL_ID)
         .role(Role::Button)
         .aria_label(aria)
         .w(px(width))
@@ -67,6 +68,7 @@ pub(crate) fn mode_header_control(theme: &Theme, label: &str, enabled: bool) -> 
     let mut control = div()
         .id(chooser_texts::CHOOSER_MODE_CONTROL_ID)
         .debug_selector(|| chooser_texts::CHOOSER_MODE_CONTROL_ID.to_string())
+        .accessibility_id(chooser_texts::CHOOSER_MODE_CONTROL_ID)
         .role(Role::Button)
         .aria_label(aria)
         .px(px(CONTROL_PADDING_X))
@@ -93,6 +95,7 @@ pub(crate) fn mode_row(theme: &Theme, row: &ModeRow, active: bool) -> Stateful<D
             let id = row.element_id.clone();
             move || id.clone()
         })
+        .accessibility_id(row.element_id.clone())
         .role(Role::ListBoxOption)
         .aria_label(row.label)
         .aria_selected(row.selected)

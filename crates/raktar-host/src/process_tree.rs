@@ -5,11 +5,11 @@ use std::time::Duration;
 
 #[cfg(all(windows, feature = "test-support"))]
 use process_wrap::tokio::CommandWrapper;
-#[cfg(windows)]
-use process_wrap::tokio::JobObject;
 #[cfg(unix)]
 use process_wrap::tokio::ProcessGroup;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+#[cfg(windows)]
+use process_wrap::tokio::{CreationFlags, JobObject};
 #[cfg(windows)]
 use std::ffi::OsString;
 #[cfg(windows)]
@@ -32,6 +32,9 @@ const SIGNAL_CONTINUE: i32 = 19;
 #[cfg(unix)]
 const ESRCH: i32 = 3;
 const CHILD_POLL_INTERVAL_MS: u64 = 20;
+/// Windows process creation flag that starts a console program with no console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const TASKKILL_PROGRAM: &str = "taskkill.exe";
 #[cfg(windows)]
@@ -306,6 +309,7 @@ fn spawn_child(
 fn build_windows_command(request: &StartProcess, use_job: bool) -> CommandWrap {
     let mut wrapped = CommandWrap::from(base_command(request));
     wrapped.wrap(KillOnDrop);
+    wrapped.wrap(CreationFlags(CREATE_NO_WINDOW));
     #[cfg(feature = "test-support")]
     if use_job {
         wrapped.wrap(SuspendedSpawnWait::from_env());
@@ -384,6 +388,7 @@ fn build_tool_command(program: OsString, arguments: Vec<String>) -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    command.creation_flags(CREATE_NO_WINDOW);
     command
 }
 

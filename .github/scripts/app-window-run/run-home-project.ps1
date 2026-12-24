@@ -84,7 +84,7 @@ function Invoke-SeedProjectServer {
         startup_secret = $secret
         startup_token = $token
     } | ConvertTo-Json -Compress
-    $serverExe = Join-Path $RepoRoot $ServerRelativePath
+    $serverExe = $ServerProgramPath
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $serverExe
     $psi.WorkingDirectory = $RepoRoot

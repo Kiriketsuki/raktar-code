@@ -123,17 +123,35 @@ fn render_error(theme: &Theme, error: &FilePreviewError) -> AnyElement {
     if error.shows_attempted_path() {
         let text = file_preview_texts::attempted_path_text(&error.attempted_path);
         let label = text.clone();
-        details = details.child(div().role(Role::Label).aria_label(label).child(text));
+        details = details.child(
+            div()
+                .id("file-preview-attempted")
+                .role(Role::Label)
+                .aria_label(label)
+                .child(text),
+        );
     }
     if let Some(folder) = error.folder_path.as_deref() {
         let text = file_preview_texts::folder_path_text(folder);
         let label = text.clone();
-        details = details.child(div().role(Role::Label).aria_label(label).child(text));
+        details = details.child(
+            div()
+                .id("file-preview-folder")
+                .role(Role::Label)
+                .aria_label(label)
+                .child(text),
+        );
     }
     if let Some(resolved) = error.resolved_path.as_deref() {
         let text = file_preview_texts::resolved_path_text(resolved);
         let label = text.clone();
-        details = details.child(div().role(Role::Label).aria_label(label).child(text));
+        details = details.child(
+            div()
+                .id("file-preview-resolved")
+                .role(Role::Label)
+                .aria_label(label)
+                .child(text),
+        );
     }
     details.into_any_element()
 }
@@ -374,7 +392,10 @@ fn render_line_row(theme: &Theme, line: &PreviewLine, wrap_on: bool) -> AnyEleme
     } else {
         palette.code_background
     };
-    let mut text_element = div().flex_1().min_w(px(0.0));
+    let mut text_element = div()
+        .id(("file-preview-line-text", line.number as usize))
+        .flex_1()
+        .min_w(px(0.0));
     if !wrap_on {
         text_element = text_element.whitespace_nowrap();
     }

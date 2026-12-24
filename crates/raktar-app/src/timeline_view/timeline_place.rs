@@ -76,4 +76,14 @@ impl TimelineView {
         });
         true
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_scroll_to_row(&mut self, row: &str, offset: i32) -> bool {
+        self.scroll_to_row(row, None, px(offset as f32))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_top_row(&self) -> Option<String> {
+        self.scroll_identity().map(|(row, _, _)| row)
+    }
 }

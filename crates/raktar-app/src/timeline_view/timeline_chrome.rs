@@ -1,6 +1,6 @@
 //! Timeline chrome layers: notice, body, loading note and scroll control.
 
-use gpui::{ParentElement, Styled, div, px};
+use gpui::{IntoElement, ParentElement, Styled, div, px};
 
 use super::TimelineView;
 use crate::texts;

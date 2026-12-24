@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ListAlignment, ListOffset, ListState,
-    ParentElement, Render, Styled, Subscription, Window, div, list, px,
+    App, AppContext, Context, Entity, IntoElement, ListAlignment, ListState, Render, Styled,
+    Subscription, Window, div, list, px,
 };
 use raktar_client::ThreadNote;
 
@@ -18,7 +18,7 @@ use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
 use crate::route_view::ThreadData;
-use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT, Theme};
+use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_follow::KeptPlace;
 use crate::timeline_layout::column_layout;
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
@@ -27,9 +27,8 @@ use crate::timeline_rows::{EarlyMessage, TimelineRow, TimelineRow::Assistant};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_blocks,
-    build_entries_and_ranges, clock_style, distance_from_end, ensure_focus_in, entry_identity,
-    entry_position, focus_handle, place_from_top, prune_focus, restore_parsed_place, restore_place,
-    row_entries, row_id, text_message,
+    build_entries_and_ranges, clock_style, distance_from_end, ensure_focus_in, place_from_top,
+    prune_focus, restore_parsed_place, restore_place, row_entries, row_id, text_message,
 };
 
 struct TextSource {

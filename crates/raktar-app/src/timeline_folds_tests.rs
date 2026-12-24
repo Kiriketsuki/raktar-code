@@ -1,5 +1,7 @@
 use super::*;
-use crate::fold_texts::COUNT_WORDS;
+use crate::fold_texts::{
+    COUNT_WORDS, count_words, ended_run_label, fold_counts_label, run_duration_seconds,
+};
 use crate::timeline_rows::timeline_rows;
 use crate::tool_rows::ToolRow;
 use serde_json::{Value, json};

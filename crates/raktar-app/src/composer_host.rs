@@ -14,9 +14,9 @@ use crate::app_lifecycle::{
 };
 use crate::chooser_view::ChooserPopupView;
 use crate::composer_model::{
-    ActivationFocus, FocusPlace, KeyModifiers, RecoveryFactsKey, ScrollAction, SendBlocker,
-    TextCheck, UnfocusedDecision, activation_focus_target, live_data_facts, recovery_facts_key,
-    text_check, thread_text_key, unfocused_key_decision,
+    ActivationFocus, FocusPlace, KeyModifiers, RecoveryFactsKey, ScrollAction, TextCheck,
+    UnfocusedDecision, activation_focus_target, live_data_facts, recovery_facts_key, text_check,
+    thread_text_key, unfocused_key_decision,
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
@@ -590,8 +590,8 @@ impl MainWindow {
         let composer_width = column_layout(window_width, area_width).width;
         composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));
         let view = self.chooser_view_model(cx)?;
-        let limit_notice = match view.send.reason {
-            Some(SendBlocker::TooLong { excess }) => Some(composer_texts::too_long_notice(excess)),
+        let limit_notice = match self.composer.text_check {
+            TextCheck::TooLong { excess } => Some(composer_texts::too_long_notice(excess)),
             _ => None,
         };
         let row = self.composer_control_row(theme, &view, composer_width, cx);

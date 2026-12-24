@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, UniformListScrollHandle, Window, div, point, px, rgb, uniform_list,
+    Subscription, Task, UniformListScrollHandle, Window, div, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
 use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadReply};
@@ -16,7 +16,7 @@ use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadR
 use crate::app_lifecycle::{fatal_shown, runtime_now, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
 use crate::client_ids::{new_command_id, random_id_source};
-use crate::draft_rows_view::{DraftRowsView, draft_row_id};
+use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
 use crate::route_view::Route;

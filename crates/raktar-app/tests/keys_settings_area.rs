@@ -23,7 +23,7 @@ use raktar_app::preferences::{AppearanceMode, DevicePreferences};
 use raktar_app::providers_form_model::{CheckRequest, ProviderAction};
 use raktar_app::route_view::CatalogData;
 use raktar_app::settings_model::SettingsPageId;
-use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
+use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
 use raktar_app::theme::{LIGHT_PALETTE, Palette, Theme};
 use raktar_app::window_placement::{Placement, PlacementTracker};
@@ -38,6 +38,8 @@ const PLACE_TOLERANCE: f32 = 1.0;
 const EXTRA_TABS_PAST_END: usize = 3;
 const DIALOG_TAB_COUNT: usize = 10;
 const DIALOG_STOP_COUNT: usize = 2;
+const WINDOW_WIDTH: i32 = 1100;
+const WINDOW_HEIGHT: i32 = 780;
 
 #[derive(Clone, Copy)]
 struct Stop {
@@ -171,20 +173,19 @@ fn open_app_inner(
     with_worker: bool,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
-    let shell = with_worker.then(|| support::spawn_unstarted_worker(dir.path()));
     let store = FileStateStore::new(dir.path());
     let placement = Placement {
         x: 0,
         y: 0,
-        width: 1100,
-        height: 780,
+        width: WINDOW_WIDTH,
+        height: WINDOW_HEIGHT,
         maximized: false,
     };
     cx.update(|app| {
         app.set_global(DevicePreferences::defaults());
         app.set_global(Theme::light());
         app.set_global(AppRuntime::new(
-            shell,
+            None::<ShellHandle>,
             PlacementTracker::new(placement),
             Some(store),
             Instant::now(),
@@ -204,6 +205,10 @@ fn open_app_inner(
         cx.notify();
     });
     support::draw(&mut visual);
+    if with_worker {
+        let shell = support::spawn_unstarted_worker(dir.path());
+        support::install_shell_runtime(cx, dir.path(), WINDOW_WIDTH, WINDOW_HEIGHT, shell);
+    }
     (dir, window, visual)
 }
 

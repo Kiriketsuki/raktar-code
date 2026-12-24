@@ -174,6 +174,7 @@ impl StreamController {
             self.closed_threads
                 .close(stream.thread_id, stream.view, now);
         }
+        self.closed_threads.tick(now);
         if let Some(thread_id) = thread_id {
             let view = self.closed_threads.take(&thread_id).unwrap_or_default();
             let mut stream = ThreadStream {

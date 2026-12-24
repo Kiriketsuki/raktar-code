@@ -2,7 +2,11 @@ function Initialize-NativeWindowApi {
     Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class AppWindowRunNative {
+    public const uint GwOwner = 4;
+    public const string DialogClassName = "#32770";
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [StructLayout(LayoutKind.Sequential)]
     public struct WindowRect {
         public int Left;
@@ -33,6 +37,44 @@ public static class AppWindowRunNative {
     public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    public static IntPtr GetOwnerWindow(IntPtr handle) {
+        return GetWindow(handle, GwOwner);
+    }
+
+    public static IntPtr FindVisibleDialogForProcess(uint processId) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hWnd, lParam) => {
+            if (!IsWindowVisible(hWnd)) {
+                return true;
+            }
+            uint ownerPid = 0;
+            GetWindowThreadProcessId(hWnd, out ownerPid);
+            if (ownerPid != processId) {
+                return true;
+            }
+            StringBuilder className = new StringBuilder(64);
+            int length = GetClassName(hWnd, className, className.Capacity);
+            if (length > 0 && className.ToString() == DialogClassName) {
+                found = hWnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 "@
     [void][AppWindowRunNative]::SetProcessDpiAwarenessContext([IntPtr](-4))
@@ -93,4 +135,33 @@ function Get-WindowMetrics {
         LogicalWidth = $size.X
         LogicalHeight = $size.Y
     }
+}
+
+function Wait-ProcessDialogWindow {
+    param([int]$ProcessId, [double]$TimeoutSeconds = 15.0)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $pidValue = [uint32]$ProcessId
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $handle = [AppWindowRunNative]::FindVisibleDialogForProcess($pidValue)
+        if ($handle -ne [IntPtr]::Zero) {
+            return $handle
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    return [IntPtr]::Zero
+}
+
+function Wait-WindowClosed {
+    param([IntPtr]$Handle, [double]$TimeoutSeconds = 15.0)
+    if ($Handle -eq [IntPtr]::Zero) {
+        return $true
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (-not [AppWindowRunNative]::IsWindow($Handle)) {
+            return $true
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    return (-not [AppWindowRunNative]::IsWindow($Handle))
 }

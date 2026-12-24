@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, Context, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    TestAppContext, VisualTestContext, Window,
+    TestAppContext, VisualTestContext,
 };
 use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
@@ -39,7 +39,7 @@ use raktar_client::{
 };
 use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::Value;
-use support::composer::TempDir;
+use support::composer::{TempDir, with_main_view as with_main};
 
 const ENVIRONMENT_ID: &str = "env-1";
 const PROJECT_ID: &str = "p1";
@@ -91,22 +91,6 @@ struct Fixture {
     window: AnyWindowHandle,
     visual: VisualTestContext,
     delete_call: Arc<RecordingDeleteCall>,
-}
-
-fn with_main<R>(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    change: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) -> R,
-) -> R {
-    visual
-        .update_window(window, |root, window, cx| {
-            let view = root
-                .downcast::<MainWindow>()
-                .map_err(|_| ())
-                .expect("main window view");
-            view.update(cx, |view, cx| change(view, window, cx))
-        })
-        .expect("update main window")
 }
 
 fn draw_frames(visual: &mut VisualTestContext) {

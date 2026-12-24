@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyWindowHandle, Context, EntityInputHandler, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    Window, point, px,
+    point, px,
 };
 use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
@@ -40,7 +40,7 @@ use raktar_client::{
     CatalogPhase, ClientError, ConnectionState, RenameThreadInput, RenameThreadReply, ThreadPhase,
 };
 use raktar_wire::{ErrorPayload, ErrorTag};
-use support::composer::TempDir;
+use support::composer::{TempDir, with_main_view as with_main};
 
 const ENVIRONMENT_ID: &str = "env-1";
 const PROJECT_ID: &str = "p1";
@@ -98,22 +98,6 @@ struct Fixture {
     window: AnyWindowHandle,
     visual: VisualTestContext,
     rename_call: Arc<RecordingRenameCall>,
-}
-
-fn with_main<R>(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    change: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) -> R,
-) -> R {
-    visual
-        .update_window(window, |root, window, cx| {
-            let view = root
-                .downcast::<MainWindow>()
-                .map_err(|_| ())
-                .expect("main window view");
-            view.update(cx, |view, cx| change(view, window, cx))
-        })
-        .expect("update main window")
 }
 
 fn draw_frames(visual: &mut VisualTestContext) {
@@ -495,7 +479,8 @@ fn b19_rename_triggers_from_menu_double_click_and_f2(cx: &mut TestAppContext) {
     assert_eq!(rename_selection(&mut fix), expected);
     press_key(&mut fix, "escape");
 
-    double_click_at(&mut fix.visual, row_center(&mut fix.visual, THREAD_ONE));
+    let pos = row_center(&mut fix.visual, THREAD_ONE);
+    double_click_at(&mut fix.visual, pos);
     let (route, comp_focused) = with_main(&mut fix.visual, fix.window, |v, w, cx| {
         let comp = v
             .composer_view()
@@ -537,7 +522,8 @@ fn b48_b49_e16_e21_a13_no_scope_disables_menu_and_blocks_rename(cx: &mut TestApp
     click_at(&mut fix.visual, target, MouseButton::Right, 1);
     assert!(support::a11y_tree(&mut fix.visual).contains(NO_OPERATE_SCOPE_REASON));
     press_key(&mut fix, "escape");
-    double_click_at(&mut fix.visual, row_center(&mut fix.visual, THREAD_ONE));
+    let pos = row_center(&mut fix.visual, THREAD_ONE);
+    double_click_at(&mut fix.visual, pos);
     assert!(!rename_open(&mut fix));
     press_key(&mut fix, "f2");
     assert!(!rename_open(&mut fix));
@@ -720,11 +706,13 @@ fn spec_11_b1_b2_b3_top_bar_update_enter_escape_and_non_button_blur(cx: &mut Tes
         Ok(RenameThreadReply { cursor: 10 }),
     );
     fix.rename_call.clear();
-    double_click_at(&mut fix.visual, top_bar_title_center(&mut fix));
+    let pos = top_bar_title_center(&mut fix);
+    double_click_at(&mut fix.visual, pos);
     fix.visual.simulate_input("Cancelled Top");
     press_key(&mut fix, "escape");
     assert_eq!(fix.rename_call.len(), 0);
-    double_click_at(&mut fix.visual, top_bar_title_center(&mut fix));
+    let pos = top_bar_title_center(&mut fix);
+    double_click_at(&mut fix.visual, pos);
     fix.visual.simulate_input("Blur Non Button");
     with_main(&mut fix.visual, fix.window, |view, window, cx| {
         let comp = view.composer_view().expect("composer");
@@ -740,13 +728,15 @@ fn spec_11_b3_top_bar_button_blur_cancels_without_sending(cx: &mut TestAppContex
     let mut fix = open_fixture(cx, "top-bar-button-blur", default_rows());
     open_thread_route(&mut fix, THREAD_ONE, TITLE_ONE);
 
-    double_click_at(&mut fix.visual, top_bar_title_center(&mut fix));
+    let pos = top_bar_title_center(&mut fix);
+    double_click_at(&mut fix.visual, pos);
     fix.visual.simulate_input("Tab To Button");
     press_key(&mut fix, "tab");
     assert!(!rename_open(&mut fix));
     assert_eq!(fix.rename_call.len(), 0);
 
-    double_click_at(&mut fix.visual, top_bar_title_center(&mut fix));
+    let pos = top_bar_title_center(&mut fix);
+    double_click_at(&mut fix.visual, pos);
     fix.visual.simulate_input("Click Button");
     let settings_pos = support::bounds_of(&mut fix.visual, SIDEBAR_SETTINGS_ID)
         .expect("settings button")

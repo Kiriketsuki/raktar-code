@@ -69,6 +69,8 @@ function Invoke-AppWindowRun {
     Invoke-FourthRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-ProvidersLightRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-ProvidersDarkEmptyNameRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
 }
 

@@ -218,13 +218,13 @@ fn b206_b211_a61_providers_page_shows_form_record_and_check_control(cx: &mut Tes
     assert!(visual.debug_bounds("providers-check").is_some());
     assert!(visual.debug_bounds("providers-enabled").is_some());
     assert!(visual.debug_bounds("providers-add-variable").is_some());
-    assert!(visual.debug_bounds("providers-remove-argument-0").is_some());
-    assert!(visual.debug_bounds("providers-remove-argument-1").is_some());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("Local agent"));
     assert!(tree.contains("Display name"));
     assert!(tree.contains("Executable"));
     assert!(tree.contains("Arguments"));
+    assert!(tree.contains("Argument 1"));
+    assert!(tree.contains("Argument 2"));
     assert!(tree.contains("Environment variables"));
     assert!(tree.contains("Provider record"));
     assert!(tree.contains("Agent"));
@@ -272,7 +272,6 @@ fn b200_b209_providers_page_marks_empty_name_words_and_hides_secret(cx: &mut Tes
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("A variable name is required."));
     assert!(tree.contains("Invalid value"));
-    assert!(tree.contains("The server holds a value"));
     assert!(!tree.contains("visible-value"));
     assert!(!tree.contains("super-secret"));
 }

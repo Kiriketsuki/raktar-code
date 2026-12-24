@@ -118,6 +118,22 @@ function Send-LogicalClick {
     }
 }
 
+function Send-Keys {
+    param([IntPtr]$Handle, [string]$Keys)
+    try {
+        [void][AppWindowRunNative]::SetForegroundWindow($Handle)
+        Start-Sleep -Milliseconds 150
+        if ([AppWindowRunNative]::GetForegroundWindow().ToInt64() -ne $Handle.ToInt64()) {
+            return $false
+        }
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.SendKeys]::SendWait($Keys)
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 function Save-SettingsScreenshots {
     param([IntPtr]$Handle, [string]$ArtifactRoot, [string]$Stem, [int[]]$Points)
     for ($index = 0; $index -lt $Points.Count; $index += 2) {

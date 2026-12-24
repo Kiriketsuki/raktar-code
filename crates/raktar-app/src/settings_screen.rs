@@ -173,10 +173,15 @@ impl SettingsScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_providers = self.model.is_open() && self.model.page() == SettingsPageId::Providers;
         if !self.model.is_open() {
             self.focus_return.remember(window, cx);
         }
         self.model = SettingsModel::new().open(entry);
+        if was_providers && self.model.page() != SettingsPageId::Providers {
+            self.providers_page
+                .update(cx, |page, cx| page.leave_page(cx));
+        }
         self.press_on_dim = false;
         self.ensure_subscription(window, cx);
         self.open_part(cx);

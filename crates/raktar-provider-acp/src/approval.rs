@@ -126,7 +126,7 @@ struct CollectedPaths {
     paths_unknown: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PathRole {
     Changed,
     Against,

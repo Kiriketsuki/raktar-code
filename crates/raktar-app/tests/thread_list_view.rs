@@ -153,6 +153,19 @@ fn click_sidebar_row(visual: &mut VisualTestContext, index: usize) {
     draw(visual);
 }
 
+fn scroll_sidebar(visual: &mut VisualTestContext, delta_y: f32) {
+    let position = point(
+        px(SIDEBAR_WIDTH / 2.0),
+        px(TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + 40.0),
+    );
+    visual.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(delta_y))),
+        ..Default::default()
+    });
+    draw(visual);
+}
+
 fn focus_composer(visual: &mut VisualTestContext, window: AnyWindowHandle) {
     support::activate(visual);
     with_main_view(visual, window, |view, window, cx| {
@@ -502,16 +515,7 @@ fn v5_new_row_above_keeps_the_scrolled_first_visible_thread(cx: &mut TestAppCont
         first_visible_thread(&mut visual, window).as_deref(),
         Some("t099")
     );
-    let position = point(
-        px(SIDEBAR_WIDTH / 2.0),
-        px(TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + 40.0),
-    );
-    visual.simulate_event(gpui::ScrollEvent {
-        position,
-        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-64.0))),
-        ..Default::default()
-    });
-    draw(&mut visual);
+    scroll_sidebar(&mut visual, -64.0);
     let scrolled = first_visible_thread(&mut visual, window).expect("scrolled row");
     assert_ne!(scrolled, "t099");
     let mut with_new = rows;
@@ -763,16 +767,7 @@ fn b66_a35_new_draft_row_above_keeps_the_scrolled_first_visible_thread(cx: &mut 
         .collect();
     apply_catalog(&mut visual, window, catalog(rows));
     draw(&mut visual);
-    let position = point(
-        px(SIDEBAR_WIDTH / 2.0),
-        px(TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + 40.0),
-    );
-    visual.simulate_event(gpui::ScrollEvent {
-        position,
-        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-64.0))),
-        ..Default::default()
-    });
-    draw(&mut visual);
+    scroll_sidebar(&mut visual, -64.0);
     let scrolled = first_visible_thread(&mut visual, window).expect("scrolled thread");
     assert_ne!(scrolled, "t099");
     focus_composer(&mut visual, window);
@@ -793,5 +788,6 @@ fn b66_a35_new_draft_row_above_keeps_the_scrolled_first_visible_thread(cx: &mut 
         first_visible_thread(&mut visual, window).as_deref(),
         Some(scrolled.as_str())
     );
+    scroll_sidebar(&mut visual, 1_000.0);
     assert!(support::a11y_tree(&mut visual).contains("Draft, draftabove, Harbor Notes"));
 }

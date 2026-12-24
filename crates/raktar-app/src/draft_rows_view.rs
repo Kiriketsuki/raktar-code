@@ -121,7 +121,7 @@ impl MainWindow {
             .offset();
         let scroll_top = (-offset.y.as_f32()).max(0.0);
         let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
-        let thread_index = index.checked_sub(self.thread_list.drafts.rows.len())?;
+        let thread_index = index.checked_sub(self.sidebar_thread_offset())?;
         self.thread_list
             .rows
             .get(thread_index)
@@ -168,8 +168,14 @@ impl MainWindow {
         if thread_count == 0 && draft_count > 0 {
             draft_count + 1
         } else {
-            draft_count + thread_count
+            self.sidebar_thread_offset() + thread_count
         }
+    }
+
+    fn sidebar_thread_offset(&self) -> usize {
+        let draft_count = self.thread_list.drafts.rows.len();
+        let separator = usize::from(draft_count > 0 && !self.thread_list.rows.is_empty());
+        draft_count + separator
     }
 
     pub(crate) fn render_sidebar_list_row(
@@ -180,14 +186,18 @@ impl MainWindow {
     ) -> AnyElement {
         let draft_count = self.thread_list.drafts.rows.len();
         if let Some(row) = self.thread_list.drafts.rows.get(index).cloned() {
-            let show_separator = index + 1 == draft_count && !self.thread_list.rows.is_empty();
-            return self.render_draft_row(&row, show_separator, window, cx);
+            return self.render_draft_row(&row, window, cx);
+        }
+        let separator = draft_count > 0 && !self.thread_list.rows.is_empty();
+        if separator && index == draft_count {
+            let theme = crate::main_window::current_theme(cx);
+            return separator_row(&theme);
         }
         if draft_count == index && self.thread_list.rows.is_empty() {
             let theme = crate::main_window::current_theme(cx);
             return self.render_empty_note_row(&theme);
         }
-        let Some(thread_index) = index.checked_sub(draft_count) else {
+        let Some(thread_index) = index.checked_sub(self.sidebar_thread_offset()) else {
             return div().into_any_element();
         };
         let Some(row) = self.thread_list.rows.get(thread_index).cloned() else {
@@ -199,7 +209,6 @@ impl MainWindow {
     fn render_draft_row(
         &mut self,
         row: &DraftRow,
-        show_separator: bool,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -233,9 +242,6 @@ impl MainWindow {
                 .bg(rgb(theme.palette.selection_background))
                 .relative()
                 .child(open_bar(&theme));
-        }
-        if show_separator {
-            element = element.relative().child(separator_line(&theme));
         }
         element.into_any_element()
     }
@@ -307,13 +313,14 @@ impl MainWindow {
             return Some(draft_row_id(&row.draft_id));
         }
         let draft_count = self.thread_list.drafts.rows.len();
-        if draft_count == index
-            && self.thread_list.rows.is_empty()
-            && index < self.sidebar_list_len()
-        {
+        let separator = draft_count > 0 && !self.thread_list.rows.is_empty();
+        if separator && index == draft_count {
+            return Some(DRAFT_ROWS_SEPARATOR_ID.to_string());
+        }
+        if draft_count == index && self.thread_list.rows.is_empty() && draft_count > 0 {
             return Some(EMPTY_NOTE_ID.to_string());
         }
-        let thread_index = index.checked_sub(draft_count)?;
+        let thread_index = index.checked_sub(self.sidebar_thread_offset())?;
         self.thread_list
             .rows
             .get(thread_index)
@@ -331,6 +338,9 @@ impl MainWindow {
             return Some(index);
         }
         let draft_count = self.thread_list.drafts.rows.len();
+        if key == DRAFT_ROWS_SEPARATOR_ID && draft_count > 0 && !self.thread_list.rows.is_empty() {
+            return Some(draft_count);
+        }
         if key == EMPTY_NOTE_ID && self.thread_list.rows.is_empty() && draft_count > 0 {
             return Some(draft_count);
         }
@@ -339,7 +349,7 @@ impl MainWindow {
             .rows
             .iter()
             .position(|row| thread_row_id(&row.thread_id) == key)?;
-        Some(draft_count + index)
+        Some(self.sidebar_thread_offset() + index)
     }
 }
 
@@ -382,14 +392,19 @@ fn open_bar(theme: &Theme) -> gpui::Div {
         .bg(rgb(theme.palette.accent))
 }
 
-fn separator_line(theme: &Theme) -> gpui::Stateful<gpui::Div> {
+fn separator_row(theme: &Theme) -> AnyElement {
     div()
         .id(DRAFT_ROWS_SEPARATOR_ID)
         .debug_selector(|| DRAFT_ROWS_SEPARATOR_ID.to_string())
-        .absolute()
-        .left(px(0.0))
-        .right(px(0.0))
-        .bottom(px(0.0))
-        .h(px(RULE_THICKNESS))
-        .bg(rgb(theme.palette.border))
+        .flex()
+        .items_center()
+        .h(px(SIDEBAR_ROW_HEIGHT))
+        .w_full()
+        .child(
+            div()
+                .w_full()
+                .h(px(RULE_THICKNESS))
+                .bg(rgb(theme.palette.border)),
+        )
+        .into_any_element()
 }

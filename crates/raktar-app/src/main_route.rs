@@ -286,6 +286,7 @@ impl MainWindow {
     pub(crate) fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
         if before != after {
+            self.prune_thread_mode_state(before.as_deref());
             if let Some(message) = set_shell_thread(cx, after.clone()) {
                 open_error_window(cx, ErrorOrigin::Running, message);
             }

@@ -180,6 +180,10 @@ impl ThreadModeState {
             .filter(|mode| *mode != self.confirmed_mode)
     }
 
+    pub fn can_forget(&self) -> bool {
+        self.pending_mode.is_none() && self.in_flight.is_none() && self.confirmed_known
+    }
+
     pub fn begin_send(&mut self, command_id: String) -> ModeSendDecision {
         if self.in_flight.is_some() {
             return ModeSendDecision::DoNothing;

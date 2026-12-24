@@ -732,6 +732,26 @@ fn w4_server_refusal_is_not_a_lost_reply() {
     );
 }
 
+#[test]
+fn z3_only_idle_known_mode_state_can_be_forgotten() {
+    let mut state = ThreadModeState::new("t1", AskFirst, 1);
+    assert!(state.can_forget());
+    state.choose_mode(Unrestricted);
+    assert!(!state.can_forget());
+    assert!(matches!(
+        state.begin_send("c1".to_string()),
+        ModeSendDecision::StartModeCommand(_)
+    ));
+    assert!(!state.can_forget());
+    assert!(matches!(
+        state.on_command_lost("c1", "lost".to_string()),
+        ModeCommandOutcome::Failed { .. }
+    ));
+    assert!(!state.can_forget());
+    state.apply_thread_mode(Unrestricted, 2);
+    assert!(state.can_forget());
+}
+
 #[derive(Default)]
 struct StandInCall {
     calls: Arc<Mutex<Vec<(String, SetThreadPermissionModeInput)>>>,

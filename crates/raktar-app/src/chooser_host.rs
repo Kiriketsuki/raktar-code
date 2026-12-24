@@ -127,6 +127,20 @@ impl MainWindow {
             .is_some()
     }
 
+    pub(crate) fn prune_thread_mode_state(&mut self, thread_id: Option<&str>) {
+        let Some(thread_id) = thread_id else {
+            return;
+        };
+        let removable = self
+            .composer
+            .mode_states
+            .get(thread_id)
+            .is_some_and(ThreadModeState::can_forget);
+        if removable {
+            self.composer.mode_states.remove(thread_id);
+        }
+    }
+
     fn thread_projection_mode(&self, thread_id: &str) -> Option<(PermissionMode, u64)> {
         let projection = self
             .view

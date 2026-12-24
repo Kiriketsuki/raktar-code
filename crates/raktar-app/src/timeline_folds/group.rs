@@ -163,22 +163,22 @@ pub(crate) enum GroupMember<'a> {
     Approval(&'a crate::approval_card::ApprovalRow),
 }
 
-impl GroupMember<'_> {
-    fn run_id(&self) -> Option<&str> {
+impl<'a> GroupMember<'a> {
+    fn run_id(&self) -> Option<&'a str> {
         match self {
             Self::Tool(tool) => tool.run_id.as_deref(),
             Self::Approval(approval) => approval.run_id.as_deref(),
         }
     }
 
-    fn item_id(&self) -> &str {
+    fn item_id(&self) -> &'a str {
         match self {
             Self::Tool(tool) => tool.item_id.as_str(),
             Self::Approval(approval) => approval.item_id.as_str(),
         }
     }
 
-    fn as_tool(&self) -> Option<&ToolRow> {
+    fn as_tool(&self) -> Option<&'a ToolRow> {
         match self {
             Self::Tool(tool) => Some(tool),
             Self::Approval(_) => None,

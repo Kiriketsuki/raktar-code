@@ -168,7 +168,7 @@ fn open_keys_window(
     });
     cx.update(open_main_window);
     cx.run_until_parked();
-    let window = cx.windows()[0];
+    let window = *cx.windows().last().expect("opened window");
     let mut visual = VisualTestContext::from_window(window, cx);
     support::activate(&mut visual);
     with_main_view(&mut visual, window, |view, window, cx| {
@@ -245,59 +245,66 @@ fn assert_held_key_discard_once(
     assert_eq!(&route(visual, window), expected_route);
 }
 
-// Z14: held Enter and held Space on a discard control never discard twice or open a row.
-#[gpui::test]
-fn z14_held_enter_and_space_on_discard_never_discard_twice_or_open_row(cx: &mut TestAppContext) {
+fn check_held_key_on_discard(cx: &mut TestAppContext, key: &'static str) {
     let expected_route = Route::Thread {
         environment_id: ENVIRONMENT_ID.to_string(),
         thread_id: THREAD_TWO.to_string(),
     };
-    for key in ["enter", "space"] {
-        let drafts = vec![
-            draft_item("d2", 2_000, "Second draft"),
-            draft_item("d1", 1_000, "First draft"),
-        ];
-        let texts = thread_texts_for(&[(THREAD_ONE, "Unsent thread text")]);
-        let (_dir, window, mut visual) =
-            open_keys_window(cx, &format!("held-{key}"), drafts, texts);
-        with_main_view(&mut visual, window, |view, window, cx| {
-            let new_thread = view.new_thread_button_focus().clone();
-            window.focus(&new_thread, cx);
-        });
-        draw_settled(&mut visual);
-        assert_eq!(
-            step_tab(&mut visual, "tab").as_deref(),
-            Some(draft_row_id("d2").as_str())
-        );
-        assert_eq!(
-            step_tab(&mut visual, "tab").as_deref(),
-            Some(draft_discard_id("d2").as_str())
-        );
-        assert_held_key_discard_once(&mut visual, window, key, &expected_route, 0);
-        assert!(support::bounds_of(&mut visual, &draft_row_id("d1")).is_some());
-        assert_eq!(
-            focused_id(&mut visual).as_deref(),
-            Some(draft_row_id("d1").as_str())
-        );
+    let drafts = vec![
+        draft_item("d2", 2_000, "Second draft"),
+        draft_item("d1", 1_000, "First draft"),
+    ];
+    let texts = thread_texts_for(&[(THREAD_ONE, "Unsent thread text")]);
+    let (_dir, window, mut visual) = open_keys_window(cx, &format!("held-{key}"), drafts, texts);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        let new_thread = view.new_thread_button_focus().clone();
+        window.focus(&new_thread, cx);
+    });
+    draw_settled(&mut visual);
+    assert_eq!(
+        step_tab(&mut visual, "tab").as_deref(),
+        Some(draft_row_id("d2").as_str())
+    );
+    assert_eq!(
+        step_tab(&mut visual, "tab").as_deref(),
+        Some(draft_discard_id("d2").as_str())
+    );
+    assert_held_key_discard_once(&mut visual, window, key, &expected_route, 0);
+    assert!(support::bounds_of(&mut visual, &draft_row_id("d1")).is_some());
+    assert_eq!(
+        focused_id(&mut visual).as_deref(),
+        Some(draft_row_id("d1").as_str())
+    );
 
-        assert_eq!(
-            step_tab(&mut visual, "tab").as_deref(),
-            Some(draft_discard_id("d1").as_str())
-        );
-        assert_eq!(
-            step_tab(&mut visual, "tab").as_deref(),
-            Some(thread_row_id(THREAD_ONE).as_str())
-        );
-        assert_eq!(
-            step_tab(&mut visual, "tab").as_deref(),
-            Some(thread_discard_id(THREAD_ONE).as_str())
-        );
-        assert_held_key_discard_once(&mut visual, window, key, &expected_route, 1);
-        assert_eq!(
-            focused_id(&mut visual).as_deref(),
-            Some(thread_row_id(THREAD_ONE).as_str())
-        );
-    }
+    assert_eq!(
+        step_tab(&mut visual, "tab").as_deref(),
+        Some(draft_discard_id("d1").as_str())
+    );
+    assert_eq!(
+        step_tab(&mut visual, "tab").as_deref(),
+        Some(thread_row_id(THREAD_ONE).as_str())
+    );
+    assert_eq!(
+        step_tab(&mut visual, "tab").as_deref(),
+        Some(thread_discard_id(THREAD_ONE).as_str())
+    );
+    assert_held_key_discard_once(&mut visual, window, key, &expected_route, 1);
+    assert_eq!(
+        focused_id(&mut visual).as_deref(),
+        Some(thread_row_id(THREAD_ONE).as_str())
+    );
+}
+
+// Z14: held Enter on a discard control never discards twice or opens a row.
+#[gpui::test]
+fn z14_held_enter_on_discard_never_discards_twice_or_opens_row(cx: &mut TestAppContext) {
+    check_held_key_on_discard(cx, "enter");
+}
+
+// Z14: held Space on a discard control never discards twice or opens a row.
+#[gpui::test]
+fn z14_held_space_on_discard_never_discards_twice_or_opens_row(cx: &mut TestAppContext) {
+    check_held_key_on_discard(cx, "space");
 }
 
 fn check_overlay_tab_cycle(visual: &mut VisualTestContext, window: AnyWindowHandle) {

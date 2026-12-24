@@ -19,6 +19,7 @@ $modules = @(
     'run-fourth.ps1',
     'run-home-project.ps1',
     'run-draft-rows.ps1',
+    'run-sidebar-discard.ps1',
     'run-welcome-gate.ps1',
     'run-settings-light.ps1',
     'first_send.ps1',

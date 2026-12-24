@@ -564,22 +564,16 @@ impl MainWindow {
             return;
         };
         let current = self.current_thread_id();
-        let next_id = new_command_id(random_id_source);
-        let (parsed, reply_order, next_id) = match (result, next_id) {
-            (Ok(reply), Ok(id)) => (Ok(()), u64::try_from(reply.cursor).unwrap_or(0), id),
-            (Err(error), Ok(id)) => (Err(error.message().to_string()), 0, id),
-            (_, Err(error)) => (Err(error.message().to_string()), 0, String::new()),
-        };
         let Some(state) = self.composer.mode_states.get_mut(&thread_id) else {
             return;
         };
-        let outcome = state.on_command_finished(
-            &command_id,
-            parsed,
-            current.as_deref(),
-            reply_order,
-            next_id,
-        );
+        let outcome = finish_mode_command(state, &command_id, result, current.as_deref());
+        self.dispatch_mode_outcome(outcome, cx);
+        self.sync_chooser_popup(cx);
+        cx.notify();
+    }
+
+    fn dispatch_mode_outcome(&mut self, outcome: ModeCommandOutcome, cx: &mut Context<Self>) {
         match outcome {
             ModeCommandOutcome::SendMessage => self.on_thread_composer_send(cx),
             ModeCommandOutcome::StartModeCommand(command) => self.start_mode_command(command, cx),
@@ -589,8 +583,6 @@ impl MainWindow {
             }
             ModeCommandOutcome::Ignored => {}
         }
-        self.sync_chooser_popup(cx);
-        cx.notify();
     }
 
     fn push_mode_failure(&mut self, reason: &str, cx: &mut Context<Self>) {
@@ -623,17 +615,10 @@ impl MainWindow {
             let Some(thread_id) = self.mode_command_thread(&command_id) else {
                 continue;
             };
-            let current = self.current_thread_id();
             let Some(state) = self.composer.mode_states.get_mut(&thread_id) else {
                 continue;
             };
-            let outcome = state.on_command_finished(
-                &command_id,
-                Err(PROGRESS_NOTE.to_string()),
-                current.as_deref(),
-                0,
-                String::new(),
-            );
+            let outcome = state.on_command_lost(&command_id, PROGRESS_NOTE.to_string());
             if matches!(outcome, ModeCommandOutcome::Failed { .. }) {
                 self.push_mode_failure(PROGRESS_NOTE, cx);
             }
@@ -743,5 +728,43 @@ impl MainWindow {
             );
         }
         cx.notify();
+    }
+}
+
+fn finish_mode_command(
+    state: &mut ThreadModeState,
+    command_id: &str,
+    result: Result<SetThreadPermissionModeReply, ClientError>,
+    current_thread_id: Option<&str>,
+) -> ModeCommandOutcome {
+    if let Err(error) = &result
+        && error.refusal().is_none()
+    {
+        return state.on_command_lost(command_id, error.message().to_string());
+    }
+    let next_id = match new_command_id(random_id_source) {
+        Ok(id) => id,
+        Err(error) => {
+            return state.on_command_finished(
+                command_id,
+                Err(error.message().to_string()),
+                current_thread_id,
+                0,
+                String::new(),
+            );
+        }
+    };
+    match result {
+        Ok(reply) => {
+            let order = u64::try_from(reply.cursor).unwrap_or(0);
+            state.on_command_finished(command_id, Ok(()), current_thread_id, order, next_id)
+        }
+        Err(error) => state.on_command_finished(
+            command_id,
+            Err(error.message().to_string()),
+            current_thread_id,
+            0,
+            next_id,
+        ),
     }
 }

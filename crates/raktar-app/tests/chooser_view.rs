@@ -144,6 +144,18 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
     support::draw(visual);
 }
 
+fn open_mode_list(visual: &mut VisualTestContext) {
+    if visual
+        .debug_bounds(chooser_texts::MODE_CONTROL_ID)
+        .is_some()
+    {
+        click(visual, chooser_texts::MODE_CONTROL_ID);
+    } else {
+        click(visual, chooser_texts::CHOOSER_CONTROL_ID);
+        click(visual, chooser_texts::CHOOSER_MODE_CONTROL_ID);
+    }
+}
+
 #[gpui::test]
 fn draft_chooser_modes_last_choice_and_narrow_row(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = setup_draft(
@@ -469,14 +481,114 @@ fn setup_mode_thread(
     cx: &mut TestAppContext,
     name: &str,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    setup_mode_thread_with(cx, name, "unrestricted")
+}
+
+fn setup_mode_thread_with(
+    cx: &mut TestAppContext,
+    name: &str,
+    mode: &str,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let (dir, window, mut visual) = open_window(cx, name, |_| {});
-    setup_thread(&mut visual, window, thread_projection("unrestricted"));
+    setup_thread(&mut visual, window, thread_projection(mode));
     send_event(
         &mut visual,
         window,
         ShellEvent::Environment(local_environment("ready", None, true)),
     );
     (dir, window, visual)
+}
+
+#[gpui::test]
+fn w4_lost_reply_then_old_mode_still_sends_a_command(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = setup_mode_thread_with(cx, "mode-lost-reply", "ask_first");
+    let mode_call = Arc::new(RecordingModeCall::new());
+    let send_call = Arc::new(RecordingSendCall::new(std::env::temp_dir().as_path()));
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_set_permission_mode_call(mode_call.clone());
+        view.set_send_call(send_call.clone());
+    });
+    open_mode_list(&mut visual);
+    click(&mut visual, "permission-mode-row-2");
+    set_composer_text(&mut visual, window, "keeps");
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    let calls = mode_call.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1.permission_mode, PermissionMode::Unrestricted);
+    assert!(send_call.requests().is_empty());
+    mode_result(
+        &mut visual,
+        window,
+        calls[0].0.clone(),
+        Err(ClientError::runtime("connection lost")),
+    );
+    assert!(send_call.requests().is_empty());
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some("keeps"));
+    open_mode_list(&mut visual);
+    click(&mut visual, "permission-mode-row-0");
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    let calls = mode_call.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1.permission_mode, PermissionMode::AskFirst);
+    assert!(send_call.requests().is_empty());
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some("keeps"));
+    mode_result(
+        &mut visual,
+        window,
+        calls[1].0.clone(),
+        Ok(SetThreadPermissionModeReply { cursor: 4 }),
+    );
+    let requests = wait_send_calls(&mut visual, window, &send_call, 1);
+    assert_eq!(requests[0].1.text, "keeps");
+}
+
+#[gpui::test]
+fn w4_lost_reply_with_live_data_before_send_still_sends_a_command(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) =
+        setup_mode_thread_with(cx, "mode-lost-reply-data", "ask_first");
+    let mode_call = Arc::new(RecordingModeCall::new());
+    let send_call = Arc::new(RecordingSendCall::new(std::env::temp_dir().as_path()));
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_set_permission_mode_call(mode_call.clone());
+        view.set_send_call(send_call.clone());
+    });
+    open_mode_list(&mut visual);
+    click(&mut visual, "permission-mode-row-2");
+    set_composer_text(&mut visual, window, "data");
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    let calls = mode_call.calls();
+    mode_result(
+        &mut visual,
+        window,
+        calls[0].0.clone(),
+        Err(ClientError::runtime("connection lost")),
+    );
+    let mut projection = thread_projection("unrestricted");
+    projection["position"] = json!(2);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(thread_data(THREAD_ID, projection)), cx);
+    });
+    support::draw(&mut visual);
+    assert!(send_call.requests().is_empty());
+    open_mode_list(&mut visual);
+    click(&mut visual, "permission-mode-row-0");
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    let calls = mode_call.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1.permission_mode, PermissionMode::AskFirst);
+    assert!(send_call.requests().is_empty());
+    mode_result(
+        &mut visual,
+        window,
+        calls[1].0.clone(),
+        Ok(SetThreadPermissionModeReply { cursor: 3 }),
+    );
+    let requests = wait_send_calls(&mut visual, window, &send_call, 1);
+    assert_eq!(requests[0].1.text, "data");
 }
 
 fn mode_result(

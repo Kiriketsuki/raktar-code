@@ -141,6 +141,7 @@ pub enum ModeCommandOutcome {
 pub struct ThreadModeState {
     pub thread_id: String,
     pub confirmed_mode: PermissionMode,
+    pub confirmed_known: bool,
     pub pending_mode: Option<PermissionMode>,
     pub in_flight: Option<PermissionModeCommand>,
     awaiting_send: bool,
@@ -153,6 +154,7 @@ impl ThreadModeState {
         Self {
             thread_id: thread_id.into(),
             confirmed_mode,
+            confirmed_known: true,
             pending_mode: None,
             in_flight: None,
             awaiting_send: false,
@@ -171,6 +173,9 @@ impl ThreadModeState {
     }
 
     pub fn pending_change(&self) -> Option<PermissionMode> {
+        if !self.confirmed_known {
+            return Some(self.pending_mode.unwrap_or(self.confirmed_mode));
+        }
         self.pending_mode
             .filter(|mode| *mode != self.confirmed_mode)
     }
@@ -223,6 +228,19 @@ impl ThreadModeState {
         }
     }
 
+    pub fn on_command_lost(&mut self, command_id: &str, reason: String) -> ModeCommandOutcome {
+        let Some(command) = self.in_flight.clone() else {
+            return ModeCommandOutcome::Ignored;
+        };
+        if command.command_id != command_id {
+            return ModeCommandOutcome::Ignored;
+        }
+        self.in_flight = None;
+        self.awaiting_send = false;
+        self.confirmed_known = false;
+        ModeCommandOutcome::Failed { reason }
+    }
+
     fn finish_command_ok(
         &mut self,
         command: &PermissionModeCommand,
@@ -232,6 +250,7 @@ impl ThreadModeState {
         next_command_id: String,
     ) -> ModeCommandOutcome {
         let target = command.input.permission_mode;
+        self.confirmed_known = true;
         let reply_is_newest = reply_order >= self.last_order;
         if reply_is_newest {
             self.last_order = reply_order;
@@ -281,6 +300,7 @@ impl ThreadModeState {
         self.last_order = order;
         self.last_live_mode = mode;
         self.confirmed_mode = mode;
+        self.confirmed_known = true;
         if self.in_flight.is_none() && self.pending_mode == Some(mode) {
             self.pending_mode = None;
         }

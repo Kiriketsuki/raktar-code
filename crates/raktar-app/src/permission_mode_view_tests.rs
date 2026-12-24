@@ -664,6 +664,74 @@ fn f3_all_event_orders_send_only_when_server_mode_equals_screen_mode() {
     assert!(sends > 0);
 }
 
+#[test]
+fn w4_lost_reply_then_old_mode_still_sends_a_command() {
+    let mut state = ThreadModeState::new("t1", AskFirst, 1);
+    state.choose_mode(Unrestricted);
+    assert!(matches!(
+        state.begin_send("c1".to_string()),
+        ModeSendDecision::StartModeCommand(_)
+    ));
+    let lost = state.on_command_lost("c1", "connection lost".to_string());
+    assert!(matches!(lost, ModeCommandOutcome::Failed { .. }));
+    assert!(!state.confirmed_known);
+    assert_eq!(state.confirmed_mode, AskFirst);
+    state.choose_mode(AskFirst);
+    let next = state.begin_send("c2".to_string());
+    let ModeSendDecision::StartModeCommand(command) = next else {
+        panic!("expected a mode command");
+    };
+    assert_eq!(command.input.permission_mode, AskFirst);
+    let outcome = state.on_command_finished("c2", Ok(()), Some("t1"), 3, "c3".to_string());
+    assert_eq!(outcome, ModeCommandOutcome::SendMessage);
+}
+
+#[test]
+fn w4_lost_reply_with_live_data_before_send_still_sends_a_command() {
+    let mut state = ThreadModeState::new("t1", AskFirst, 1);
+    state.choose_mode(Unrestricted);
+    assert!(matches!(
+        state.begin_send("c1".to_string()),
+        ModeSendDecision::StartModeCommand(_)
+    ));
+    let lost = state.on_command_lost("c1", "connection lost".to_string());
+    assert!(matches!(lost, ModeCommandOutcome::Failed { .. }));
+    state.apply_thread_mode(Unrestricted, 2);
+    assert!(state.confirmed_known);
+    assert_eq!(state.confirmed_mode, Unrestricted);
+    state.choose_mode(AskFirst);
+    let next = state.begin_send("c2".to_string());
+    let ModeSendDecision::StartModeCommand(command) = next else {
+        panic!("expected a mode command");
+    };
+    assert_eq!(command.input.permission_mode, AskFirst);
+}
+
+#[test]
+fn w4_server_refusal_is_not_a_lost_reply() {
+    let mut state = ThreadModeState::new("t1", AskFirst, 1);
+    state.choose_mode(Unrestricted);
+    assert!(matches!(
+        state.begin_send("c1".to_string()),
+        ModeSendDecision::StartModeCommand(_)
+    ));
+    let refused = state.on_command_finished(
+        "c1",
+        Err("denied".to_string()),
+        Some("t1"),
+        0,
+        "c2".to_string(),
+    );
+    assert!(matches!(refused, ModeCommandOutcome::Failed { .. }));
+    assert!(state.confirmed_known);
+    assert_eq!(state.confirmed_mode, AskFirst);
+    state.choose_mode(AskFirst);
+    assert_eq!(
+        state.begin_send("c2".to_string()),
+        ModeSendDecision::SendMessage
+    );
+}
+
 #[derive(Default)]
 struct StandInCall {
     calls: Arc<Mutex<Vec<(String, SetThreadPermissionModeInput)>>>,

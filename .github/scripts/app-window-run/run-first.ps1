@@ -30,11 +30,12 @@ function Invoke-FirstRun {
         Add-Failure "Pictures failed: $($_.Exception.Message)"
         Add-SummaryLine "- Pictures: not saved. $($_.Exception.Message)"
     }
+    $secondStartPassed = Invoke-SecondStartCheck -Run $run -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -RepoRootPath $RepoRoot
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'First close'
     $close = Invoke-CloseAndReport -Run $run -Label 'First close'
     $placement = Save-RunPlacement -PlacementPath $placementPath -ArtifactRoot $ArtifactRoot -ArtifactName 'window-placement-first-run.json' -Heading 'Placement file after first close'
-    $passed = $close.AppEnded -and $close.ServersEnded -and ($close.ExitCode -eq 0) -and ($null -ne $placement) -and ($null -ne $defaultMetrics)
+    $passed = $close.AppEnded -and $close.ServersEnded -and ($close.ExitCode -eq 0) -and ($null -ne $placement) -and ($null -ne $defaultMetrics) -and $secondStartPassed
     return [pscustomobject]@{
         Passed = $passed
         LocalAppData = $localAppData
@@ -48,32 +49,13 @@ function Invoke-FirstRun {
 function Send-HomeAddClick {
     param([IntPtr]$Handle)
     try {
-        [void][AppWindowRunNative]::SetForegroundWindow($Handle)
-        Start-Sleep -Milliseconds 150
-        if ([AppWindowRunNative]::GetForegroundWindow().ToInt64() -ne $Handle.ToInt64()) {
-            return $false
-        }
         $metrics = Get-WindowMetrics -Handle $Handle
-        $scale = $metrics.Dpi / 96.0
         $sidebarWidth = 256.0
         $topBarHeight = 36.0
         $controlOffsetY = 27.0
         $logicalX = $sidebarWidth + (($metrics.LogicalWidth - $sidebarWidth) / 2.0)
         $logicalY = $topBarHeight + (($metrics.LogicalHeight - $topBarHeight) / 2.0) + $controlOffsetY
-        $origin = [AppWindowRunNative+WindowPoint]::new()
-        if (-not [AppWindowRunNative]::ClientToScreen($Handle, [ref]$origin)) {
-            return $false
-        }
-        $x = $origin.X + [int][Math]::Round($logicalX * $scale)
-        $y = $origin.Y + [int][Math]::Round($logicalY * $scale)
-        if (-not [AppWindowRunNative]::SetCursorPos($x, $y)) {
-            return $false
-        }
-        Start-Sleep -Milliseconds 100
-        [AppWindowRunNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 50
-        [AppWindowRunNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-        return $true
+        return Send-LogicalClick -Handle $Handle -LogicalX $logicalX -LogicalY $logicalY
     } catch {
         return $false
     }

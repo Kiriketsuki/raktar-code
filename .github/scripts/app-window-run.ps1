@@ -11,11 +11,13 @@ $modules = @(
     'processes.ps1',
     'app.ps1',
     'pictures.ps1',
+    'second-start.ps1',
     'run-first.ps1',
     'run-second.ps1',
     'run-third.ps1',
     'run-fourth.ps1',
     'run-home-project.ps1',
+    'run-settings-light.ps1',
     'timeline.ps1',
     'main.ps1'
 )

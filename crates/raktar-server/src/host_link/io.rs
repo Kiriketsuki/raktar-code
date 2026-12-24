@@ -1,5 +1,6 @@
 use std::io;
 use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use futures::io::{AsyncRead, AsyncWrite};
@@ -63,6 +64,7 @@ pub(crate) struct HostOutputReader {
     current: Vec<u8>,
     offset: usize,
     closed: bool,
+    exit_code: Arc<OnceLock<Option<i32>>>,
 }
 
 impl HostOutputReader {
@@ -72,7 +74,12 @@ impl HostOutputReader {
             current: Vec::new(),
             offset: 0,
             closed: false,
+            exit_code: Arc::new(OnceLock::new()),
         }
+    }
+
+    pub(crate) fn exit_code_handle(&self) -> Arc<OnceLock<Option<i32>>> {
+        Arc::clone(&self.exit_code)
     }
 }
 
@@ -112,7 +119,8 @@ impl AsyncRead for HostOutputReader {
                         self.current.extend_from_slice(&bytes);
                     }
                 }
-                Poll::Ready(Some(HostEvent::Exited { .. })) => {
+                Poll::Ready(Some(HostEvent::Exited { exit_code, .. })) => {
+                    let _ = self.exit_code.set(exit_code);
                     // Spec 05 B146 and B151: keep Output events that arrive after Exited.
                     self.closed = true;
                     self.drain_exited_events();
@@ -133,13 +141,16 @@ impl HostOutputReader {
     }
 
     fn accept_event(&mut self, event: HostEvent) {
-        if let HostEvent::Output {
-            stream: OutputStream::StandardOutput,
-            bytes,
-            ..
-        } = event
-        {
-            self.current.extend_from_slice(&bytes);
+        match event {
+            HostEvent::Output {
+                stream: OutputStream::StandardOutput,
+                bytes,
+                ..
+            } => self.current.extend_from_slice(&bytes),
+            HostEvent::Exited { exit_code, .. } => {
+                let _ = self.exit_code.set(exit_code);
+            }
+            HostEvent::Output { .. } => {}
         }
     }
 }

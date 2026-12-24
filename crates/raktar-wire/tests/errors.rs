@@ -129,6 +129,9 @@ fn error_details_provide_typed_reason_and_scope_values() {
         ("not-found", ErrorReason::NotFound),
         ("unknown-project", ErrorReason::UnknownProject),
         ("unknown-provider", ErrorReason::UnknownProvider),
+        ("unknown-request", ErrorReason::UnknownRequest),
+        ("request-ended", ErrorReason::RequestEnded),
+        ("request-unavailable", ErrorReason::RequestUnavailable),
         ("invalid-request", ErrorReason::InvalidRequest),
         ("invalid-cursor", ErrorReason::InvalidCursor),
         (

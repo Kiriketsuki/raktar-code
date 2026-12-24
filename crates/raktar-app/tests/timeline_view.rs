@@ -1,5 +1,8 @@
+mod support;
+
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use support::connected_snapshot;
 
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, Context, Modifiers, TestAppContext, VisualTestContext,
@@ -336,6 +339,37 @@ fn z3_column_width_uses_the_area_beside_the_sidebar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn z3_draft_and_thread_share_one_column_in_one_window(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    visual.simulate_resize(size(px(1024.), px(700.)));
+    draw(&mut visual);
+    with_main(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot("env-1"), Duration::ZERO, cx);
+        view.apply_catalog_data(catalog(), cx);
+    });
+    draw(&mut visual);
+    with_main(&mut visual, window, |view, _window, _cx| {
+        assert!(matches!(view.route(), Route::Draft { .. }));
+    });
+    assert!(visual.debug_bounds("draft-view").is_some());
+    let draft_column = visual
+        .debug_bounds("text-field")
+        .expect("draft composer field")
+        .size
+        .width
+        .as_f32();
+    assert!(draft_column > 0.0);
+    open_thread(&mut visual, window, a13_data());
+    let thread_column = visual
+        .debug_bounds("timeline-row-u1")
+        .expect("thread row")
+        .size
+        .width
+        .as_f32();
+    assert!((draft_column - thread_column).abs() < 1.0);
+}
+
+#[gpui::test]
 fn z9_user_footer_sits_below_the_box_and_holds_its_height(cx: &mut TestAppContext) {
     let (window, mut visual) = open_window(cx);
     open_thread(&mut visual, window, hover_fixture());
@@ -542,6 +576,51 @@ fn b17_b19_b220_a69_time_text_follows_clock_preference(cx: &mut TestAppContext) 
     let tree = visual
         .update(|w, _| w.debug_a11y_tree_json())
         .unwrap_or_default();
+    assert!(tree.contains(&expected12.time));
+    assert!(tree.contains(&expected12.hint));
+}
+
+#[gpui::test]
+fn b17_b220_settings_clock_format_updates_timeline_times(cx: &mut TestAppContext) {
+    let timestamp = "2026-01-15T17:00:00Z";
+    let now = PresentTime::now().unwrap_or(PresentTime::from_unix_seconds(0));
+    let zone = LocalZone::system();
+    let expected24 =
+        format_server_time(timestamp, &zone, now, ClockStyle::TwentyFourHour).expect("24 hour");
+    let expected12 =
+        format_server_time(timestamp, &zone, now, ClockStyle::TwelveHour).expect("12 hour");
+    cx.update(|app| {
+        app.set_global(
+            DevicePreferences::defaults().with_clock_format(ClockFormat::TwentyFourHour),
+        );
+    });
+    let data = thread_data(
+        1,
+        vec![],
+        vec![message("u1", "user", 1, "completed", "hi", timestamp, "x")],
+    );
+    let (window, mut visual) = open_window(cx);
+    open_thread(&mut visual, window, data);
+    visual.simulate_resize(size(px(1200.0), px(900.0)));
+    draw(&mut visual);
+    with_main(&mut visual, window, |view, window, cx| {
+        view.open_settings(None, window, cx);
+    });
+    draw(&mut visual);
+    let clock12 = visual.debug_bounds("settings-clock-12").expect("clock 12");
+    visual.simulate_click(center(clock12), Modifiers::default());
+    draw(&mut visual);
+    let close = visual.debug_bounds("settings-close").expect("close");
+    visual.simulate_click(center(close), Modifiers::default());
+    draw(&mut visual);
+    let row = visual.debug_bounds("timeline-row-u1").expect("row");
+    hover_at(&mut visual, center(row));
+    visual.simulate_accessibility_activation();
+    draw(&mut visual);
+    let tree = visual
+        .update(|w, _| w.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(!tree.contains(&expected24.time));
     assert!(tree.contains(&expected12.time));
     assert!(tree.contains(&expected12.hint));
 }

@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::CreateProjectInput;
 
-use crate::environment_view::default_sidebar_shortcut_text;
-use crate::local_state::{Draft, LocalState};
+use crate::environment_view::{AppliedShortcuts, default_shortcuts};
+use crate::local_state::{Draft, LocalState, SavedThreadTexts};
+use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::StateWriteRunner;
 use crate::storage::{FileStateStore, LocalStateStore};
@@ -21,7 +22,7 @@ pub struct AppRuntime {
     started: Instant,
     fatal_shown: bool,
     state_writer: StateWriteRunner,
-    pub(crate) sidebar_shortcuts: Vec<String>,
+    shortcut_bindings: AppliedShortcuts,
 }
 
 impl Global for AppRuntime {}
@@ -44,7 +45,7 @@ impl AppRuntime {
             started,
             fatal_shown: false,
             state_writer,
-            sidebar_shortcuts: vec![default_sidebar_shortcut_text()],
+            shortcut_bindings: default_shortcuts(),
         }
     }
 }
@@ -149,6 +150,38 @@ pub(crate) fn with_drafts<R>(
     Some(read(&runtime.state_writer.state().drafts))
 }
 
+pub(crate) fn set_draft_text(cx: &mut App, draft_id: &str, text: String) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .set_draft_text(draft_id, text, now_ms);
+}
+
+pub(crate) fn set_thread_texts(cx: &mut App, thread_texts: SavedThreadTexts) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .set_thread_texts(thread_texts, now_ms);
+}
+
+pub(crate) fn shortcut_bindings(cx: &App) -> Option<AppliedShortcuts> {
+    cx.try_global::<AppRuntime>()
+        .map(|runtime| runtime.shortcut_bindings.clone())
+}
+
+pub(crate) fn set_shortcut_bindings(cx: &mut App, bindings: AppliedShortcuts) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>().shortcut_bindings = bindings;
+}
+
 pub(crate) fn bounds_changed(cx: &mut App, bounds: Rect, maximized: bool, now: Duration) {
     if !cx.has_global::<AppRuntime>() {
         return;
@@ -219,12 +252,32 @@ pub(crate) fn poll_placement(now: Duration, cx: &mut App) {
     }
 }
 
-pub(crate) fn poll_state_writer(now: Duration, cx: &mut App) {
+pub(crate) fn poll_state_writer(now: Duration, cx: &mut App) -> Vec<PreferenceWriteOutcome> {
+    if !cx.has_global::<AppRuntime>() {
+        return Vec::new();
+    }
+    let now_ms = duration_ms(now);
+    let runtime = cx.global_mut::<AppRuntime>();
+    runtime.state_writer.poll(now_ms);
+    runtime.state_writer.take_preference_outcomes()
+}
+
+pub(crate) fn preference_writes_pending(cx: &App) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.state_writer.has_pending_preferences())
+}
+
+pub(crate) fn save_preferences_now(
+    cx: &mut App,
+    preferences: DevicePreferences,
+    changed: DeviceSetting,
+) {
     if !cx.has_global::<AppRuntime>() {
         return;
     }
-    let now_ms = duration_ms(now);
-    cx.global_mut::<AppRuntime>().state_writer.poll(now_ms);
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .save_preferences_now(preferences, changed);
 }
 
 pub(crate) fn save_placement_on_close(window: &mut Window, cx: &mut App) {

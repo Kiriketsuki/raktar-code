@@ -1,3 +1,4 @@
+mod by_hand;
 mod options;
 mod permissions;
 mod prompt_error;
@@ -184,7 +185,8 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
 
 mod session_calls;
 use session_calls::{
-    handle_close_session, handle_delete_session, handle_load_session, handle_resume_session,
+    handle_close_session, handle_delete_session, handle_load_session, handle_open_items_prompt,
+    handle_resume_session,
 };
 
 async fn handle_set_config(
@@ -251,7 +253,7 @@ async fn handle_initialize(
         session = session.close(SessionCloseCapabilities::new());
     }
     let capabilities = AgentCapabilities::new()
-        .load_session(options.load_session)
+        .load_session(options.load_session || options.by_hand.is_some())
         .session_capabilities(session);
     let auth_methods = match &options.sign_in_method {
         Some(name) => vec![AuthMethod::Agent(AuthMethodAgent::new(
@@ -290,6 +292,9 @@ async fn handle_new_session(
     if options.strict_ready_check && !request.mcp_servers.is_empty() {
         return responder
             .respond_with_error(Error::invalid_params().data("ready check passed a tool server"));
+    }
+    if let Some(folder) = &options.by_hand {
+        return by_hand::handle_new_session(&request, responder, folder);
     }
     if options.early_model_update {
         send_model_update(&cx, options)?;
@@ -339,7 +344,7 @@ fn send_model_update(cx: &ConnectionTo<Client>, options: &ScriptOptions) -> Resu
 }
 
 async fn handle_prompt(
-    _request: PromptRequest,
+    request: PromptRequest,
     responder: Responder<PromptResponse>,
     cx: ConnectionTo<Client>,
     options: &ScriptOptions,
@@ -355,6 +360,9 @@ async fn handle_prompt(
             return handle_exit_permission_prompt(responder, cx, options);
         }
         return handle_exit_prompt(responder, cx);
+    }
+    if let Some(folder) = &options.by_hand {
+        return by_hand::handle_prompt(request, responder, cx, options, folder);
     }
     match options.turn_script {
         TurnScript::Legacy => handle_legacy_prompt(responder, cx, options),
@@ -395,6 +403,7 @@ async fn handle_prompt(
         TurnScript::Cancelled => handle_stop_prompt(responder, cx, StopReason::Cancelled),
         TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
+        TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
     }
 }
 

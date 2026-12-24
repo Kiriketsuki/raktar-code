@@ -18,7 +18,7 @@ async fn failed_turn_error(
     command_id: &str,
     message_id: &str,
     text: &str,
-) -> (String, String) {
+) -> (String, String, Option<String>) {
     let handle = rig.system.handle();
     let run_id = turn_support::send_run_id(
         &handle,
@@ -52,7 +52,8 @@ async fn failed_turn_error(
     let message = turn_support::body_text(item, MESSAGE_FIELD)
         .expect("error message")
         .to_owned();
-    (tag, message)
+    let code = turn_support::body_text(item, "code").map(str::to_owned);
+    (tag, message, code)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -62,7 +63,7 @@ async fn spec05_a3_e2_missing_agent_program_fails_turn_with_reason() {
     let missing = rig.workspace.join("missing-agent.exe");
     save_agent(&rig, "cmd-agent", agent_settings(&missing, &args(&[]))).await;
     turn_support::seed_ready(&rig, "project-1", "thread-1").await;
-    let (tag, message) = failed_turn_error(&rig, "cmd-send-1", "message-1", "First turn").await;
+    let (tag, message, _) = failed_turn_error(&rig, "cmd-send-1", "message-1", "First turn").await;
     assert_eq!(tag, "agent-start-failed");
     assert!(message.contains("executable"), "reason: {message}");
     stop_rig(rig).await;
@@ -76,7 +77,7 @@ async fn spec05_a3_e2_unrunnable_agent_program_fails_turn_with_reason() {
     fs::write(&program, "not a program").expect("write test program");
     save_agent(&rig, "cmd-agent", agent_settings(&program, &args(&[]))).await;
     turn_support::seed_ready(&rig, "project-1", "thread-1").await;
-    let (tag, message) = failed_turn_error(&rig, "cmd-send-1", "message-1", "First turn").await;
+    let (tag, message, _) = failed_turn_error(&rig, "cmd-send-1", "message-1", "First turn").await;
     assert_eq!(tag, "agent-start-failed");
     assert!(message.contains("runnable"), "reason: {message}");
     stop_rig(rig).await;
@@ -99,9 +100,23 @@ async fn spec05_a3_e2_broken_agent_program_fails_turn_with_reason() {
     }
     save_agent(&rig, "cmd-agent", agent_settings(&program, &args(&[]))).await;
     turn_support::seed_ready(&rig, "project-1", "thread-1").await;
-    let (tag, message) = failed_turn_error(&rig, "cmd-send-1", "message-1", "First turn").await;
-    assert_eq!(tag, "agent-start-failed");
-    assert!(message.contains("start"), "reason: {message}");
+    let (tag, message, code) =
+        failed_turn_error(&rig, "cmd-send-1", "message-1", "First turn").await;
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(tag, "conversation-open-failed");
+        assert!(message.contains("open"), "reason: {message}");
+        assert!(message.contains("try again"), "reason: {message}");
+        let exit_code = code.expect("exit code");
+        assert_ne!(exit_code, "0");
+        assert!(message.contains(&exit_code), "reason: {message}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert_eq!(tag, "agent-start-failed");
+        assert!(message.contains("start"), "reason: {message}");
+        assert!(code.is_none());
+    }
     stop_rig(rig).await;
 }
 
@@ -130,7 +145,7 @@ async fn spec05_a3_e3_slow_start_gives_thread_error_item() {
     )
     .await;
     turn_support::seed_ready(&rig, "project-1", "thread-1").await;
-    let (tag, message) = failed_turn_error(&rig, "cmd-send-1", "message-1", "Slow start").await;
+    let (tag, message, _) = failed_turn_error(&rig, "cmd-send-1", "message-1", "Slow start").await;
     assert_eq!(tag, "startup-timeout");
     assert!(message.contains("initialize"), "reason: {message}");
     assert!(!turn_support::has_log_line(&request_log, "session/prompt"));
@@ -164,7 +179,7 @@ async fn assert_setup_failure_error_item(
     )
     .await;
     turn_support::seed_ready_with_model(&rig, "project-1", "thread-1", "b").await;
-    let (tag, message) = failed_turn_error(&rig, "cmd-send-1", "message-1", "Setup turn").await;
+    let (tag, message, _) = failed_turn_error(&rig, "cmd-send-1", "message-1", "Setup turn").await;
     assert_eq!(tag, expected_tag);
     assert!(message.contains(expected_message), "reason: {message}");
     assert!(!turn_support::has_log_line(&request_log, "session/prompt"));

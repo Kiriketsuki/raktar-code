@@ -6,7 +6,7 @@ use raktar_client::{PermissionMode, ProviderRecord, ProviderStatus};
 use crate::agent_notice::{self, AgentNoticeState, AgentNoticeView};
 use crate::chooser_texts;
 use crate::environment_parts::LocalAgentSettings;
-use crate::model_choice::{self, ModelSelection, ProviderView, StoredModelChoice, fixed_model};
+use crate::model_choice::{self, ModelSelection, ProviderView, StoredModelChoice};
 use crate::permission_mode_view::{self, ModePlacement, ModeRow};
 
 const MODEL_ROW_ID_PREFIX: &str = "chooser-model-";

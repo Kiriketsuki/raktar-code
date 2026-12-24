@@ -236,6 +236,10 @@ impl LocalStateStore for FileStateStore {
         self.write_document(THREAD_TEXTS_FILE, thread_texts)
     }
 
+    fn load_last_choice(&self) -> Option<LastModelChoice> {
+        FileStateStore::load_last_choice(self)
+    }
+
     fn save_last_choice(&self, choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
         let saved = SavedLastChoice {
             last_model_choice: choice.cloned(),

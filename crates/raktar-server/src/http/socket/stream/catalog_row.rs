@@ -37,6 +37,7 @@ const FIELD_TITLE: &str = "title";
 const FIELD_WORKSPACE_ROOT: &str = "workspace_root";
 const FIELD_CREATED_AT: &str = "created_at";
 const FIELD_UPDATED_AT: &str = "updated_at";
+const FIELD_LAST_VISITED_AT: &str = "last_visited_at";
 const FIELD_DELETED_AT: &str = "deleted_at";
 const FIELD_PROJECT_ID: &str = "project_id";
 const FIELD_STATUS: &str = "status";
@@ -199,6 +200,7 @@ pub(super) fn thread_row(
     insert_optional_text(&mut map, FIELD_RETIRED_AT, &record.retired_at);
     insert_text(&mut map, FIELD_CREATED_AT, &record.created_at);
     insert_text(&mut map, FIELD_UPDATED_AT, &record.updated_at);
+    insert_nullable_text(&mut map, FIELD_LAST_VISITED_AT, &record.last_visited_at);
     insert_optional_text(&mut map, FIELD_DELETED_AT, &record.deleted_at);
     insert_optional_text(
         &mut map,

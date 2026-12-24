@@ -2,7 +2,7 @@ use crate::run_state::{decode_payload, thread_id_from_stream};
 use crate::run_types::*;
 use crate::thread::{
     THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_PERMISSION_MODE_SET_EVENT,
-    THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
+    THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_VISITED_EVENT,
 };
 use crate::thread_catalog::{summary_change, thread_catalog_summary};
 use crate::{CoreError, DecisionState};
@@ -50,7 +50,8 @@ fn collect_touched(events: &[raktar_messages::Event]) -> Result<Touched, CoreErr
             | THREAD_PERMISSION_MODE_SET_EVENT
             | THREAD_RETIRED_EVENT
             | THREAD_DELETED_EVENT
-            | THREAD_REACTIVATED_EVENT => {
+            | THREAD_REACTIVATED_EVENT
+            | THREAD_VISITED_EVENT => {
                 let record: ThreadRecord = decode_payload(event.payload.clone())?;
                 touched.threads.insert(record.thread_id);
             }

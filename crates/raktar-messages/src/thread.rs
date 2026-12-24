@@ -15,6 +15,7 @@ pub struct ThreadRecord {
     pub retired_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub last_visited_at: Option<String>,
     pub deleted_at: Option<String>,
 }
 
@@ -33,6 +34,7 @@ impl ToValue for ThreadRecord {
         push_optional_text(&mut fields, "retired_at", &self.retired_at);
         push_text(&mut fields, "created_at", &self.created_at);
         push_text(&mut fields, "updated_at", &self.updated_at);
+        push_optional_text(&mut fields, "last_visited_at", &self.last_visited_at);
         push_optional_text(&mut fields, "deleted_at", &self.deleted_at);
         Value::Record(fields)
     }
@@ -53,6 +55,7 @@ impl FromValue for ThreadRecord {
             retired_at: optional(&value, "retired_at")?,
             created_at: required(&value, "created_at")?,
             updated_at: required(&value, "updated_at")?,
+            last_visited_at: optional(&value, "last_visited_at")?,
             deleted_at: optional(&value, "deleted_at")?,
         })
     }

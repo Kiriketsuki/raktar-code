@@ -5,6 +5,8 @@ $TimelineApprovalLightDataRelativePath = 'crates\raktar-app\examples\timeline_ap
 $TimelineApprovalDarkDataRelativePath = 'crates\raktar-app\examples\timeline_approval_dark.json'
 $TimelineToolsLightDataRelativePath = 'crates\raktar-app\examples\timeline_tools_light.json'
 $TimelineToolsDarkDataRelativePath = 'crates\raktar-app\examples\timeline_tools_dark.json'
+$TimelineFoldsLightDataRelativePath = 'crates\raktar-app\examples\timeline_folds_light.json'
+$TimelineFoldsDarkDataRelativePath = 'crates\raktar-app\examples\timeline_folds_dark.json'
 $FirstSendWaitingDataRelativePath = 'crates\raktar-app\examples\first_send_waiting.json'
 
 function Invoke-PictureRun {
@@ -67,5 +69,7 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-approval-dark' -WindowName 'timeline-approval-dark.png' -ScreenName 'timeline-approval-screen-dark.png' -DataRelativePath $TimelineApprovalDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-tools-light' -WindowName 'timeline-tools-light.png' -ScreenName 'timeline-tools-screen-light.png' -DataRelativePath $TimelineToolsLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-tools-dark' -WindowName 'timeline-tools-dark.png' -ScreenName 'timeline-tools-screen-dark.png' -DataRelativePath $TimelineToolsDarkDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-folds-light' -WindowName 'timeline-folds-light.png' -ScreenName 'timeline-folds-screen-light.png' -DataRelativePath $TimelineFoldsLightDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'timeline-folds-dark' -WindowName 'timeline-folds-dark.png' -ScreenName 'timeline-folds-screen-dark.png' -DataRelativePath $TimelineFoldsDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
 }

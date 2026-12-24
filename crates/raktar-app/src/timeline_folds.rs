@@ -541,9 +541,11 @@ fn selected_mark(selected: &ToolRow) -> Option<ToolStateMark> {
 
 fn last_thought_text(group: &[&ToolRow]) -> Option<String> {
     group.iter().rev().find_map(|row| {
-        (row.kind == ToolRowKind::Reasoning)
-            .then(|| row.thought.as_deref())
-            .flatten()
+        if row.kind != ToolRowKind::Reasoning {
+            return None;
+        }
+        row.thought
+            .as_deref()
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     })

@@ -329,9 +329,7 @@ impl TimelineModel {
     }
 
     pub(crate) fn refresh_thinking_labels_at(&mut self, now: PresentTime) -> Option<usize> {
-        if self.content.is_none() {
-            return None;
-        }
+        self.content.as_ref()?;
         let runs = self.runs_snapshot();
         let _ = crate::run_status_row::refresh_thinking_labels(
             &mut self.base_rows,
@@ -347,17 +345,16 @@ impl TimelineModel {
         let mut changed = None;
         for (index, row) in self.rows.iter_mut().enumerate() {
             match row {
-                TimelineRow::Tool(tool) if tool.kind == crate::tool_rows::ToolRowKind::Thinking => {
-                    if tool.label != label {
-                        tool.label = label.clone();
-                        changed = Some(index);
-                    }
+                TimelineRow::Tool(tool)
+                    if tool.kind == crate::tool_rows::ToolRowKind::Thinking
+                        && tool.label != label =>
+                {
+                    tool.label = label.clone();
+                    changed = Some(index);
                 }
-                TimelineRow::Fold(fold) if fold.activity_note => {
-                    if fold.label != label {
-                        fold.label = label.clone();
-                        changed = Some(index);
-                    }
+                TimelineRow::Fold(fold) if fold.activity_note && fold.label != label => {
+                    fold.label = label.clone();
+                    changed = Some(index);
                 }
                 _ => {}
             }

@@ -3,7 +3,9 @@ use super::tests::{
 };
 use super::*;
 use crate::timeline_folds::FoldKind;
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    ListOffset, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+};
 use serde_json::{Value, json};
 
 #[gpui::test]

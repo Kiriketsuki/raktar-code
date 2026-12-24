@@ -14,9 +14,10 @@ use crate::add_step_view::AddStepView;
 pub use crate::app_lifecycle::AppRuntime;
 pub use crate::app_lifecycle::install_quit_observer;
 use crate::app_lifecycle::{
-    bounds_changed, current_placement, drain_shell_events, fatal_shown, flush_state_on_close,
-    has_shell, poll_placement, poll_state_writer, retry_shell, runtime_now,
-    save_placement_on_close, saved_sidebar_open, snapshot_error, window_bounds_of,
+    bounds_changed, current_placement, drain_shell_events, duration_ms, fatal_shown,
+    flush_state_on_close, has_shell, next_state_write_due_ms, poll_placement, poll_state_writer,
+    retry_shell, runtime_now, save_placement_on_close, saved_sidebar_open, snapshot_error,
+    take_local_state_write_failures, window_bounds_of,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
@@ -26,9 +27,13 @@ use crate::environment_view::{AppliedShortcuts, initial_shortcuts};
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
+use crate::local_state::{
+    LOCAL_STATE_WRITE_FAILED_NOTICE_ID, LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT,
+};
 use crate::main_window_boot::render_main_content;
 use crate::notice_layer::NoticeLayer;
 use crate::notice_view::StandingNoticeView;
+use crate::notices::{Notice, NoticeKind};
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
 use crate::route_view::{RouteContent, RouteResult, RouteView};
@@ -47,6 +52,8 @@ use crate::timeline_view::TimelineView;
 use crate::welcome_gate_host::WelcomeGateHost;
 use crate::window_placement::{Placement, PlacementTracker, Rect, initial_placement};
 use crate::window_title::window_title;
+
+const SETTLE_POLL_MARGIN_MS: i64 = 1_000;
 
 /// Start the local server, then create the hidden main window. Spec 08 B1 to B5.
 pub fn start_app(cx: &mut App) {
@@ -360,15 +367,26 @@ impl MainWindow {
         }
     }
 
+    /// Advance past scheduled state write delays in tests.
+    /// Deadlines use the real clock, so a fixed one second poll can run too early on a slow host.
+    pub fn poll_state_writes_due(&mut self, cx: &mut Context<Self>) {
+        let floor = duration_ms(runtime_now(&*cx)).saturating_add(SETTLE_POLL_MARGIN_MS);
+        let due_ms = next_state_write_due_ms(cx).unwrap_or(floor).max(floor);
+        self.poll_at(
+            Duration::from_millis(u64::try_from(due_ms).unwrap_or(0)),
+            cx,
+        );
+    }
+
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
-        self.sync_add_step_environment(cx);
-        self.sync_providers_page(cx);
-        self.poll_add_step(cx);
         let events = drain_shell_events(cx);
         let mut changed = false;
         for event in events {
             changed |= self.apply_shell_event(event, now, cx);
         }
+        self.sync_add_step_environment(cx);
+        self.sync_providers_page(cx);
+        self.poll_add_step(cx);
         self.poll_send_saves(cx);
         self.tick_approval_hold(cx);
         if self.state.app_ready() && !self.app_shown {
@@ -377,6 +395,17 @@ impl MainWindow {
         }
         self.refresh_connection_notice(now, cx);
         self.apply_preference_outcomes(poll_state_writer(now, cx), cx);
+        if take_local_state_write_failures(cx).any() {
+            self.push_notice(
+                Notice::timed(
+                    LOCAL_STATE_WRITE_FAILED_NOTICE_ID,
+                    NoticeKind::Error,
+                    LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT.to_string(),
+                ),
+                cx,
+            );
+            changed = true;
+        }
         self.poll_welcome_gate(now, cx);
         poll_placement(now, cx);
         let migrating = matches!(

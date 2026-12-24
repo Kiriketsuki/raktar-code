@@ -118,6 +118,7 @@ fn control_button(
         div()
             .id(id)
             .debug_selector(move || id.to_string())
+            .accessibility_id(id)
             .role(Role::Button)
             .aria_label(aria_label)
             .flex()

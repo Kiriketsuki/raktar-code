@@ -184,6 +184,7 @@ pub mod thread_list_model;
 pub mod thread_list_view;
 pub mod thread_status;
 mod thread_view_keep;
+pub mod thread_visit_host;
 pub mod thread_visits;
 pub mod timeline_folds;
 pub mod timeline_follow;

@@ -216,7 +216,7 @@ fn user_footer(
     let mut footer =
         footer_bar().debug_selector(move || format!("timeline-user-footer-{selector}"));
     if let Some(mark) = message.status_mark {
-        footer = footer.child(status_mark(&context.theme, mark));
+        footer = footer.child(status_mark(&context.theme, id, mark));
     }
     let time = message
         .time
@@ -336,7 +336,7 @@ fn assistant_footer(
     let id = message.item_id.as_str();
     let mut footer = footer_bar();
     if let Some(mark) = message.status_mark {
-        footer = footer.child(status_mark(&context.theme, mark));
+        footer = footer.child(status_mark(&context.theme, id, mark));
     } else if !message.streaming
         && let Some(time) = message
             .time
@@ -453,7 +453,13 @@ fn block_at(
         .cloned()
 }
 
-fn note_text(theme: &Theme, selector: &str, text: &'static str, muted: bool) -> Div {
+fn note_text(
+    theme: &Theme,
+    selector: &str,
+    text: &'static str,
+    muted: bool,
+) -> gpui::Stateful<Div> {
+    let id = selector.to_string();
     let selector = selector.to_string();
     let color = if muted {
         theme.palette.muted_foreground
@@ -461,7 +467,10 @@ fn note_text(theme: &Theme, selector: &str, text: &'static str, muted: bool) -> 
         theme.palette.foreground
     };
     div()
+        .id(id)
         .debug_selector(move || selector.clone())
+        .role(Role::Label)
+        .aria_label(text)
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(color))
         .child(text)
@@ -542,13 +551,18 @@ pub(crate) fn measured_text_height_in_font(
     }
 }
 
-fn status_mark(theme: &Theme, mark: StatusMark) -> AnyElement {
+fn status_mark(theme: &Theme, id: &str, mark: StatusMark) -> AnyElement {
     let label = match mark {
         StatusMark::Failed => texts::TIMELINE_STATUS_FAILED,
         StatusMark::Interrupted => texts::TIMELINE_STATUS_INTERRUPTED,
         StatusMark::Cancelled => texts::TIMELINE_STATUS_CANCELLED,
     };
+    let selector = id.to_string();
     div()
+        .id(format!("timeline-status-{id}"))
+        .debug_selector(move || format!("timeline-status-{selector}"))
+        .role(Role::Label)
+        .aria_label(label)
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.danger))
         .child(label)
@@ -724,9 +738,16 @@ pub(crate) fn scroll_to_end_button(
     .into_any_element()
 }
 
-pub(crate) fn note_line(theme: &Theme, selector: &'static str, text: &'static str) -> Div {
+pub(crate) fn note_line(
+    theme: &Theme,
+    selector: &'static str,
+    text: &'static str,
+) -> gpui::Stateful<Div> {
     div()
+        .id(selector)
         .debug_selector(move || selector.to_string())
+        .role(Role::Label)
+        .aria_label(text)
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.muted_foreground))
         .child(text)

@@ -94,6 +94,11 @@ fn r1_8_single_line_scrolls_sideways_to_cursor() {
     assert!(layout.is_cursor_visible(&model));
     layout.update(&model, single_config(2000.0), &metrics);
     assert_eq!(layout.scroll_x(), 0.0);
+    // Spec 07 E13: the path field shows the start of the path.
+    let model = TextModel::new(TextConfig::single_line()).set_value_at_start(&text, 0);
+    layout.update(&model, single_config(50.0), &metrics);
+    assert_eq!(layout.scroll_x(), 0.0);
+    assert!(layout.is_cursor_visible(&model));
 }
 
 #[test]

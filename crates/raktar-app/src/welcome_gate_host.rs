@@ -171,8 +171,8 @@ impl MainWindow {
         let parts = self.open_parts.clone();
         let path = self.welcome_gate.settings_path.clone();
         let width = welcome_path_field_width(window);
-        let model =
-            TextModel::new(TextConfig::single_line().mode(FieldMode::ReadOnly)).set_value(&path, 0);
+        let model = TextModel::new(TextConfig::single_line().mode(FieldMode::ReadOnly))
+            .set_value_at_start(&path, 0);
         let props = TextFieldProps::new(gate_texts::SETTINGS_PATH_LABEL).width(width);
         let field = cx.new(|cx| TextFieldView::new(window, cx, parts, model, props));
         self.welcome_gate.settings_path_field = Some(field);
@@ -332,7 +332,7 @@ impl MainWindow {
         if let Some(field) = self.welcome_gate.settings_path_field.clone() {
             field.update(cx, |field, cx| {
                 if field.value() != path {
-                    field.set_value_quiet(&path, cx);
+                    field.set_value_quiet_at_start(&path, cx);
                 }
                 if (field.width() - width).abs() > WELCOME_PATH_WIDTH_TOLERANCE {
                     field.set_width_quiet(width, cx);

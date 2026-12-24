@@ -81,6 +81,7 @@ pub struct LocalConnectionShell {
     last_connection: ConnectionState,
     last_catalog: Option<CatalogData>,
     last_catalog_revision: Option<u64>,
+    last_thread_revision: Option<u64>,
     last_thread: Option<ThreadData>,
     desired_thread_id: Option<String>,
     stream_notices: Vec<StreamNotice>,
@@ -102,6 +103,7 @@ impl LocalConnectionShell {
             last_connection: ConnectionState::Connecting,
             last_catalog: None,
             last_catalog_revision: None,
+            last_thread_revision: None,
             last_thread: None,
             desired_thread_id: None,
             stream_notices: Vec::new(),
@@ -163,6 +165,7 @@ impl LocalConnectionShell {
         self.thread_subscription = None;
         self.last_catalog = None;
         self.last_catalog_revision = None;
+        self.last_thread_revision = None;
         self.last_thread = None;
         self.desired_thread_id = None;
         self.stream_notices.clear();
@@ -509,7 +512,6 @@ impl LocalConnectionShell {
         } else {
             Some(controller.catalog_data())
         };
-        let thread = controller.thread_data();
         if let Some(catalog) = catalog {
             self.last_catalog_revision = Some(revision);
             if self.last_catalog.as_ref() != Some(&catalog) {
@@ -517,7 +519,10 @@ impl LocalConnectionShell {
                 self.stream_notices.push(StreamNotice::Catalog(catalog));
             }
         }
-        if self.last_thread != thread {
+        let thread_revision = controller.thread_revision();
+        if self.last_thread_revision != Some(thread_revision) {
+            self.last_thread_revision = Some(thread_revision);
+            let thread = controller.thread_data();
             self.last_thread = thread.clone();
             self.stream_notices.push(StreamNotice::Thread(thread));
         }

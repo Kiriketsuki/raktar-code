@@ -41,6 +41,7 @@ pub fn run() -> ExitCode {
     if logging::init().is_err() {
         return ExitCode::from(EXIT_STARTUP_FAILURE);
     }
+    logging::install_panic_hook();
     #[cfg(windows)]
     if let Err(reason) = server_job {
         logging::warn_event(UNKNOWN_IDENTITY, "server_job_failed", reason);

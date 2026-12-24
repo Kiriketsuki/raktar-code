@@ -88,6 +88,7 @@ pub enum TurnScript {
     AnswerThenExit,
     AskThenEnd,
     StreamText,
+    OpenItems,
 }
 
 impl TurnScript {
@@ -110,6 +111,7 @@ impl TurnScript {
             "answer-then-exit" => Ok(Self::AnswerThenExit),
             "ask-then-end" => Ok(Self::AskThenEnd),
             "stream-text" => Ok(Self::StreamText),
+            "open-items" => Ok(Self::OpenItems),
             other => Err(format!("unknown turn script: {other}")),
         }
     }

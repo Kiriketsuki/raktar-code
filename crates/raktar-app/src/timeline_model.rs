@@ -75,6 +75,7 @@ pub struct TimelineModel {
     rows: Vec<TimelineRow>,
     base_rows: Vec<TimelineRow>,
     fold_owners: HashMap<String, String>,
+    base_row_positions: HashMap<String, usize>,
     row_positions: HashMap<String, usize>,
     row_context: RowContext,
     empty_note: bool,
@@ -93,6 +94,8 @@ pub struct TimelineModel {
     time_text: ServerTimeText,
     answers: ApprovalAnswers,
     connection_ready: bool,
+    #[cfg(test)]
+    full_build_count: usize,
 }
 
 impl Default for TimelineModel {
@@ -111,6 +114,7 @@ impl TimelineModel {
             rows: Vec::new(),
             base_rows: Vec::new(),
             fold_owners: HashMap::new(),
+            base_row_positions: HashMap::new(),
             row_positions: HashMap::new(),
             row_context: RowContext::default(),
             empty_note: false,
@@ -129,6 +133,8 @@ impl TimelineModel {
             time_text: format_server_time,
             answers: ApprovalAnswers::new(),
             connection_ready: true,
+            #[cfg(test)]
+            full_build_count: 0,
         }
     }
 
@@ -313,27 +319,25 @@ impl TimelineModel {
     }
 
     pub(crate) fn refresh_status_labels_at(&mut self, now: PresentTime) -> Option<usize> {
-        let runs = self.runs_snapshot();
-        if runs.is_empty() && self.content.is_none() {
-            return None;
-        }
+        let content = self.content.clone()?;
+        let runs = array_field(&content, RUNS_FIELD);
         let _ = crate::run_status_row::refresh_status_labels(
             &mut self.base_rows,
-            &runs,
+            runs,
             now.unix_seconds(),
         );
-        crate::run_status_row::refresh_status_labels(&mut self.rows, &runs, now.unix_seconds())
+        crate::run_status_row::refresh_status_labels(&mut self.rows, runs, now.unix_seconds())
     }
 
     pub(crate) fn refresh_thinking_labels_at(&mut self, now: PresentTime) -> Option<usize> {
-        self.content.as_ref()?;
-        let runs = self.runs_snapshot();
+        let content = self.content.clone()?;
+        let runs = array_field(&content, RUNS_FIELD);
         let _ = crate::run_status_row::refresh_thinking_labels(
             &mut self.base_rows,
-            &runs,
+            runs,
             now.unix_seconds(),
         );
-        let run = crate::run_status_row::active_work_run(&runs)?;
+        let run = crate::run_status_row::active_work_run(runs)?;
         let label = crate::run_status_row::thinking_label(crate::run_status_row::provider_state(
             run,
             now.unix_seconds(),
@@ -394,6 +398,7 @@ impl TimelineModel {
         self.rows.clear();
         self.base_rows.clear();
         self.fold_owners.clear();
+        self.base_row_positions.clear();
         self.row_positions.clear();
         self.tool_details.clear();
         self.row_context = RowContext::default();
@@ -492,8 +497,10 @@ impl TimelineModel {
 
     fn apply_one_override(&mut self, id: &str, data: &ThreadData) -> Option<TimelineChange> {
         let entry = data.item_overrides.as_ref()?.get_entry(id)?;
-        let row_index = *self.row_positions.get(id)?;
         let next_row = self.row_context.row_for_item(&entry.item)?;
+        let Some(&row_index) = self.row_positions.get(id) else {
+            return self.apply_hidden_override(id, next_row, data);
+        };
         if !matches!(next_row, TimelineRow::User(_) | TimelineRow::Assistant(_)) {
             return None;
         }
@@ -504,7 +511,9 @@ impl TimelineModel {
             return None;
         }
         let row_changed = self.rows.get(row_index) != Some(&next_row);
-        if let Some(base_slot) = self.base_rows.iter_mut().find(|row| row.item_id() == id) {
+        if let Some(&base_index) = self.base_row_positions.get(id)
+            && let Some(base_slot) = self.base_rows.get_mut(base_index)
+        {
             *base_slot = next_row.clone();
         }
         if let Some(slot) = self.rows.get_mut(row_index) {
@@ -521,6 +530,83 @@ impl TimelineModel {
             changed_row: Some(row_index),
             first_load: false,
         })
+    }
+
+    fn apply_hidden_override(
+        &mut self,
+        id: &str,
+        next_row: TimelineRow,
+        data: &ThreadData,
+    ) -> Option<TimelineChange> {
+        let base_index = *self.base_row_positions.get(id)?;
+        let old_row = self.base_rows.get(base_index)?.clone();
+        let (TimelineRow::Tool(old_tool), TimelineRow::Tool(next_tool)) = (&old_row, &next_row)
+        else {
+            return None;
+        };
+        if old_tool.kind != next_tool.kind
+            || old_tool.item_status != next_tool.item_status
+            || old_tool.state_mark != next_tool.state_mark
+        {
+            return None;
+        }
+        if self.hidden_change_affects_folds(base_index, old_tool) {
+            return None;
+        }
+        if let Some(slot) = self.base_rows.get_mut(base_index) {
+            *slot = next_row;
+        }
+        self.item_overrides = data.item_overrides.clone();
+        if self.open_rows.contains(id) {
+            self.refresh_tool_details();
+        }
+        Some(TimelineChange::default())
+    }
+
+    fn hidden_change_affects_folds(
+        &self,
+        base_index: usize,
+        tool: &crate::tool_rows::ToolRow,
+    ) -> bool {
+        let Some(active_id) = self.active_run_id() else {
+            return false;
+        };
+        if tool.run_id.as_deref() != Some(active_id.as_str()) {
+            return false;
+        }
+        self.in_active_end_group(base_index, &active_id)
+    }
+
+    fn active_run_id(&self) -> Option<String> {
+        let content = self.content.clone()?;
+        let runs = array_field(&content, RUNS_FIELD);
+        let run = crate::run_status_row::active_work_run(runs)?;
+        run.get(RUN_ID_FIELD)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    fn in_active_end_group(&self, base_index: usize, active_id: &str) -> bool {
+        for row in self.base_rows.iter().skip(base_index.saturating_add(1)) {
+            if timeline_row_run_id(row) != Some(active_id) {
+                continue;
+            }
+            if matches!(row, TimelineRow::Tool(tool)
+            if matches!(
+                tool.kind,
+                crate::tool_rows::ToolRowKind::Status
+                    | crate::tool_rows::ToolRowKind::Thinking
+            )) {
+                continue;
+            }
+            let TimelineRow::Tool(tool) = row else {
+                return false;
+            };
+            if !tool.kind.is_tool_activity() && tool.kind != crate::tool_rows::ToolRowKind::Error {
+                return false;
+            }
+        }
+        true
     }
 
     fn replace_all_rows(&mut self, first_load: bool, events: FoldEvents) -> TimelineChange {
@@ -549,7 +635,12 @@ impl TimelineModel {
         if let Some((base_rows, context)) = base {
             self.base_rows = base_rows;
             self.row_context = context;
+            self.rebuild_base_positions();
             migrate_open_group_keys(&self.base_rows, &mut self.open_folds);
+            #[cfg(test)]
+            {
+                self.full_build_count = self.full_build_count.saturating_add(1);
+            }
         }
         if let Some(key) = events.close_fold_key {
             self.open_folds.remove(&key);
@@ -578,17 +669,18 @@ impl TimelineModel {
         self.write_rows(None, FoldEvents::default())
     }
 
-    fn runs_snapshot(&self) -> Vec<Value> {
-        self.content
-            .as_deref()
-            .map(|content| array_field(content, RUNS_FIELD).to_vec())
-            .unwrap_or_default()
-    }
-
     fn rebuild_row_positions(&mut self) {
         self.row_positions.clear();
         for (index, row) in self.rows.iter().enumerate() {
             self.row_positions.insert(row.item_id().to_string(), index);
+        }
+    }
+
+    fn rebuild_base_positions(&mut self) {
+        self.base_row_positions.clear();
+        for (index, row) in self.base_rows.iter().enumerate() {
+            self.base_row_positions
+                .insert(row.item_id().to_string(), index);
         }
     }
 
@@ -917,3 +1009,16 @@ fn run_ordinal(run: &Value) -> Option<u64> {
 fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value.get(name).and_then(Value::as_str)
 }
+
+fn timeline_row_run_id(row: &TimelineRow) -> Option<&str> {
+    match row {
+        TimelineRow::User(message) | TimelineRow::Assistant(message) => message.run_id.as_deref(),
+        TimelineRow::Tool(tool) => tool.run_id.as_deref(),
+        TimelineRow::Approval(approval) => approval.run_id.as_deref(),
+        TimelineRow::Fold(fold) => Some(fold.run_id.as_str()),
+    }
+}
+
+#[cfg(test)]
+#[path = "timeline_model_fold_tests.rs"]
+mod fold_tests;

@@ -202,25 +202,29 @@ fn ended_plans(
         }
         let key = run_key(&info.run_id);
         let open = open_folds.contains(&key);
-        let label = ended_run_label(&info.status, info.stopped_by.as_deref(), info.duration);
         let first_row = index.first_row_by_run.get(info.run_id.as_str()).copied();
         plans.push(EndedPlan {
             key: key.clone(),
             anchor: ended_anchor(info, first_row, &index.row_ids),
             hidden: if open { HashSet::new() } else { hidden },
-            row: FoldRow {
-                item_id: key,
-                run_id: info.run_id.clone(),
-                kind: FoldKind::Run,
-                label: label.clone(),
-                aria_label: label,
-                above: None,
-                state_mark: None,
-                activity_note: false,
-            },
+            row: ended_fold_row(info, key),
         });
     }
     (plans, standalone)
+}
+
+fn ended_fold_row(info: &RunInfo, key: String) -> FoldRow {
+    let label = ended_run_label(&info.status, info.stopped_by.as_deref(), info.duration);
+    FoldRow {
+        item_id: key,
+        run_id: info.run_id.clone(),
+        kind: FoldKind::Run,
+        label: label.clone(),
+        aria_label: label,
+        above: None,
+        state_mark: None,
+        activity_note: false,
+    }
 }
 
 #[derive(Clone, Copy)]

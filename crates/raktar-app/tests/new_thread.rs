@@ -104,6 +104,8 @@ fn thread_row(id: &str, project_id: &str, title: &str) -> ThreadRow {
         retired: false,
         created_at: "2027-01-01T00:00:00Z".parse().ok(),
         last_person_message_at: None,
+        provider: String::new(),
+        presented_run: None,
     }
 }
 

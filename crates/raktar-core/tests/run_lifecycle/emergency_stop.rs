@@ -160,6 +160,7 @@ fn b27_e8_e9_emergency_stop_after_run_end_and_deleted_thread() {
         event_id: "evt-delete".to_string(),
         occurred_at: TIME_3.to_string(),
         thread_id: THREAD_ID.to_string(),
+        open_items: Vec::new(),
     });
     let delete_decision = decide(&state, &delete).expect("delete thread");
     let mut deleted = state;

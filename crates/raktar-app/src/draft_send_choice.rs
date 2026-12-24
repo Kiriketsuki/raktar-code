@@ -253,7 +253,7 @@ mod tests {
     }
 
     fn environment(records: Vec<Value>) -> EnvironmentViewData {
-        environment_with(records, vec![setting("local", true)])
+        environment_with(records, Vec::new())
     }
 
     #[test]

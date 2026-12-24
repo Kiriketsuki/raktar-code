@@ -154,12 +154,8 @@ pub fn primary_down(modifiers: KeyModifiers, platform: Platform) -> bool {
     }
 }
 
-fn extra_modifier_down(modifiers: KeyModifiers, platform: Platform) -> bool {
-    let other_primary = match platform {
-        Platform::MacOs => modifiers.control,
-        Platform::Other => modifiers.platform,
-    };
-    other_primary || modifiers.function
+fn extra_modifier_down(modifiers: KeyModifiers) -> bool {
+    modifiers.function
 }
 
 /// Send shortcut, line break and composition rule of spec 08 B26 to B28 and 15 B20 to B25.
@@ -172,7 +168,7 @@ pub fn send_key_action(
     line_count: usize,
     platform: Platform,
 ) -> ComposerKeyAction {
-    if key != "enter" || repeat || composition_open || extra_modifier_down(modifiers, platform) {
+    if key != "enter" || repeat || composition_open || extra_modifier_down(modifiers) {
         return ComposerKeyAction::Nothing;
     }
     if modifiers.shift || modifiers.alt {

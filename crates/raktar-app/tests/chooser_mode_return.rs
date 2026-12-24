@@ -9,7 +9,9 @@ use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
 use raktar_app::permission_mode_view::SetPermissionModeCall;
 use raktar_app::shell_runner::ShellEvent;
-use raktar_client::{PermissionMode, SetThreadPermissionModeInput, SetThreadPermissionModeReply};
+use raktar_client::{
+    PermissionMode, SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
+};
 use serde_json::{Value, json};
 use support::composer::*;
 
@@ -135,6 +137,10 @@ fn z5_return_with_old_projection_keeps_the_reply_mode(cx: &mut TestAppContext) {
     );
     let requests = wait_send_calls(&mut visual, window, &send_call, 1);
     assert_eq!(requests[0].1.text, "first");
+    let command_id = requests[0].0.clone();
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_send_result(&command_id, Ok(SendMessageReply { cursor: 1 }), cx);
+    });
     with_main_view(&mut visual, window, |view, window, cx| {
         view.open_route(thread_route(OTHER_THREAD_ID), window, cx);
     });

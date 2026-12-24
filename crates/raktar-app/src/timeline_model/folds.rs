@@ -1,0 +1,297 @@
+//! Fold state, fold row writing and fold events of the timeline model.
+
+use super::*;
+
+use crate::timeline_folds::{FoldKind, apply_folds, migrate_open_group_keys};
+
+const RUN_ID_FIELD: &str = "run_id";
+const RUN_ORDINAL_FIELD: &str = "ordinal";
+
+#[derive(Default)]
+pub(super) struct FoldEvents {
+    close_fold_key: Option<String>,
+}
+
+impl TimelineModel {
+    pub fn open_folds(&self) -> &BTreeSet<String> {
+        &self.open_folds
+    }
+
+    pub fn is_fold_open(&self, key: &str) -> bool {
+        self.open_folds.contains(key)
+    }
+
+    pub fn fold_anchor(&self, old_id: &str) -> Option<&str> {
+        self.fold_owners.get(old_id).map(String::as_str)
+    }
+
+    pub fn fold_owners(&self) -> &HashMap<String, String> {
+        &self.fold_owners
+    }
+
+    pub fn toggle_fold_key(&mut self, key: &str) -> bool {
+        if !self.open_folds.remove(key) {
+            self.open_folds.insert(key.to_string());
+        }
+        self.refold()
+    }
+
+    pub fn open_fold_keys(&mut self, keys: &[String]) -> bool {
+        let mut changed = false;
+        for key in keys {
+            changed |= self.open_folds.insert(key.clone());
+        }
+        if changed {
+            self.refold();
+        }
+        changed
+    }
+
+    pub(super) fn apply_hidden_override(
+        &mut self,
+        id: &str,
+        next_row: TimelineRow,
+        data: &ThreadData,
+    ) -> Option<TimelineChange> {
+        let base_index = *self.base_row_positions.get(id)?;
+        let old_row = self.base_rows.get(base_index)?.clone();
+        let (TimelineRow::Tool(old_tool), TimelineRow::Tool(next_tool)) = (&old_row, &next_row)
+        else {
+            return None;
+        };
+        if old_tool.kind != next_tool.kind
+            || old_tool.item_status != next_tool.item_status
+            || old_tool.state_mark != next_tool.state_mark
+        {
+            return None;
+        }
+        if self.hidden_change_affects_folds(base_index, old_tool) {
+            return None;
+        }
+        if let Some(slot) = self.base_rows.get_mut(base_index) {
+            *slot = next_row;
+        }
+        self.item_overrides = data.item_overrides.clone();
+        if self.open_rows.contains(id) {
+            self.refresh_tool_details();
+        }
+        Some(TimelineChange::default())
+    }
+
+    pub(super) fn apply_one_override(
+        &mut self,
+        id: &str,
+        data: &ThreadData,
+    ) -> Option<TimelineChange> {
+        let entry = data.item_overrides.as_ref()?.get_entry(id)?;
+        let next_row = self.row_context.row_for_item(&entry.item)?;
+        let Some(&row_index) = self.row_positions.get(id) else {
+            return self.apply_hidden_override(id, next_row, data);
+        };
+        if !matches!(next_row, TimelineRow::User(_) | TimelineRow::Assistant(_)) {
+            return None;
+        }
+        if streaming_flag_changed(self.rows.get(row_index), &next_row) {
+            return None;
+        }
+        if !same_row_kind(self.rows.get(row_index), &next_row) {
+            return None;
+        }
+        let row_changed = self.rows.get(row_index) != Some(&next_row);
+        if let Some(&base_index) = self.base_row_positions.get(id)
+            && let Some(base_slot) = self.base_rows.get_mut(base_index)
+        {
+            *base_slot = next_row.clone();
+        }
+        if let Some(slot) = self.rows.get_mut(row_index) {
+            *slot = next_row;
+        }
+        self.item_overrides = data.item_overrides.clone();
+        if !row_changed {
+            return Some(TimelineChange::default());
+        }
+        self.refresh_tool_details();
+        self.follow = self.follow.apply(FollowEvent::NewContent);
+        Some(TimelineChange {
+            rows_reset: false,
+            changed_row: Some(row_index),
+            first_load: false,
+        })
+    }
+
+    fn hidden_change_affects_folds(
+        &self,
+        base_index: usize,
+        tool: &crate::tool_rows::ToolRow,
+    ) -> bool {
+        let Some(active_id) = self.active_run_id() else {
+            return false;
+        };
+        if tool.run_id.as_deref() != Some(active_id.as_str()) {
+            return false;
+        }
+        self.in_active_end_group(base_index, &active_id)
+    }
+
+    fn active_run_id(&self) -> Option<String> {
+        let content = self.content.clone()?;
+        let runs = array_field(&content, RUNS_FIELD);
+        let run = crate::run_status_row::active_work_run(runs)?;
+        run.get(RUN_ID_FIELD)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    fn in_active_end_group(&self, base_index: usize, active_id: &str) -> bool {
+        for row in self.base_rows.iter().skip(base_index.saturating_add(1)) {
+            if timeline_row_run_id(row) != Some(active_id) {
+                continue;
+            }
+            if matches!(row, TimelineRow::Tool(tool)
+            if matches!(
+                tool.kind,
+                crate::tool_rows::ToolRowKind::Status
+                    | crate::tool_rows::ToolRowKind::Thinking
+            )) {
+                continue;
+            }
+            let TimelineRow::Tool(tool) = row else {
+                return false;
+            };
+            if !tool.kind.is_tool_activity() && tool.kind != crate::tool_rows::ToolRowKind::Error {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) fn write_rows(
+        &mut self,
+        base: Option<(Vec<TimelineRow>, RowContext)>,
+        events: FoldEvents,
+    ) -> bool {
+        if let Some((base_rows, context)) = base {
+            self.base_rows = base_rows;
+            self.row_context = context;
+            self.rebuild_base_positions();
+            migrate_open_group_keys(&self.base_rows, &mut self.open_folds);
+            #[cfg(test)]
+            {
+                self.full_build_count = self.full_build_count.saturating_add(1);
+            }
+        }
+        if let Some(key) = events.close_fold_key {
+            self.open_folds.remove(&key);
+        }
+        let outcome = self.fold_outcome();
+        let rows_changed = outcome.rows != self.rows;
+        self.rows = outcome.rows;
+        self.fold_owners = outcome.owners;
+        self.rebuild_row_positions();
+        rows_changed
+    }
+
+    fn fold_outcome(&self) -> crate::timeline_folds::FoldOutcome {
+        let runs = self.content_runs();
+        apply_folds(&self.base_rows, runs, &self.open_folds)
+    }
+
+    fn content_runs(&self) -> &[Value] {
+        self.content
+            .as_deref()
+            .map(|content| array_field(content, RUNS_FIELD))
+            .unwrap_or(&[])
+    }
+
+    fn refold(&mut self) -> bool {
+        self.write_rows(None, FoldEvents::default())
+    }
+
+    fn rebuild_base_positions(&mut self) {
+        self.base_row_positions.clear();
+        for (index, row) in self.base_rows.iter().enumerate() {
+            self.base_row_positions
+                .insert(row.item_id().to_string(), index);
+        }
+    }
+}
+
+pub(super) fn fold_events(
+    old_content: Option<&Value>,
+    new_content: Option<&Value>,
+    old_rows: &[TimelineRow],
+) -> FoldEvents {
+    let Some(new_content) = new_content else {
+        return FoldEvents::default();
+    };
+    let old_runs = old_content
+        .map(|content| array_field(content, RUNS_FIELD))
+        .unwrap_or(&[]);
+    let new_runs = array_field(new_content, RUNS_FIELD);
+    FoldEvents {
+        close_fold_key: close_fold_key(old_runs, new_runs, old_rows),
+    }
+}
+
+fn close_fold_key(
+    old_runs: &[Value],
+    new_runs: &[Value],
+    old_rows: &[TimelineRow],
+) -> Option<String> {
+    let old_max = old_runs.iter().filter_map(run_ordinal).max()?;
+    let new_max = new_runs.iter().filter_map(run_ordinal).max()?;
+    if new_max <= old_max {
+        return None;
+    }
+    let previous = old_runs
+        .iter()
+        .find(|run| run_ordinal(run) == Some(old_max))?;
+    let previous_id = field(previous, RUN_ID_FIELD)?;
+    run_fold_key(old_rows, previous_id)
+}
+
+fn run_fold_key(rows: &[TimelineRow], run_id: &str) -> Option<String> {
+    rows.iter().find_map(|row| match row {
+        TimelineRow::Fold(fold) if fold.kind == FoldKind::Run && fold.run_id == run_id => {
+            Some(fold.item_id.clone())
+        }
+        _ => None,
+    })
+}
+
+fn run_ordinal(run: &Value) -> Option<u64> {
+    run.get(RUN_ORDINAL_FIELD).and_then(Value::as_u64)
+}
+
+fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+    value.get(name).and_then(Value::as_str)
+}
+
+fn timeline_row_run_id(row: &TimelineRow) -> Option<&str> {
+    match row {
+        TimelineRow::User(message) | TimelineRow::Assistant(message) => message.run_id.as_deref(),
+        TimelineRow::Tool(tool) => tool.run_id.as_deref(),
+        TimelineRow::Approval(approval) => approval.run_id.as_deref(),
+        TimelineRow::Fold(fold) => Some(fold.run_id.as_str()),
+    }
+}
+
+fn same_row_kind(left: Option<&TimelineRow>, right: &TimelineRow) -> bool {
+    matches!(
+        (left, right),
+        (Some(TimelineRow::User(_)), TimelineRow::User(_))
+            | (Some(TimelineRow::Assistant(_)), TimelineRow::Assistant(_))
+            | (Some(TimelineRow::Tool(_)), TimelineRow::Tool(_))
+            | (Some(TimelineRow::Approval(_)), TimelineRow::Approval(_))
+            | (Some(TimelineRow::Fold(_)), TimelineRow::Fold(_))
+    )
+}
+
+fn streaming_flag_changed(left: Option<&TimelineRow>, right: &TimelineRow) -> bool {
+    match (left, right) {
+        (Some(TimelineRow::Assistant(old)), TimelineRow::Assistant(new)) => {
+            old.streaming != new.streaming
+        }
+        _ => false,
+    }
+}

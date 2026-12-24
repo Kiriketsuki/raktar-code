@@ -652,6 +652,8 @@ fn b12_reopened_window_gets_last_data_and_working_shortcut(cx: &mut TestAppConte
     let mut next_visual = VisualTestContext::from_window(next_window, cx);
     support::draw(&mut next_visual);
     with_main_view(&mut next_visual, next_window, |view, _window, cx| {
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
         view.apply_catalog_data(CatalogData::default(), cx);
         view.apply_shell_event(ShellEvent::Environment(data.clone()), Duration::ZERO, cx);
     });

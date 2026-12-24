@@ -245,11 +245,7 @@ fn b18_startup_thread_counts_only_when_created_and_unused() {
     ];
     for (created, user_message, active_work, needs_setup) in cases {
         let projects = vec![project("p1", "/work")];
-        let threads = if created.is_some() {
-            vec![thread("t1", "p1", user_message, active_work)]
-        } else {
-            Vec::new()
-        };
+        let threads = vec![thread("t1", "p1", user_message, active_work)];
         let report = report_with_paths(Some("p1"), Some(true), Some("t1"), created);
         let model = base(LocalSettingsState::Ready, projects, threads, report);
         let gate = matches!(model.output(ZERO), WelcomeOutput::Gate(_));

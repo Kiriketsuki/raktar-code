@@ -428,7 +428,7 @@ fn b23_e1_e2_e3_e6_e7_error_view_shows_reason_paths_and_no_old_text(cx: &mut Tes
     );
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(file_preview_texts::REASON_PATH_OUTSIDE_FOLDER_TEXT));
-    assert!(!tree.contains(file_preview_texts::attempted_path_text("outside.txt")));
+    assert!(!tree.contains(&file_preview_texts::attempted_path_text("outside.txt")));
 }
 
 #[gpui::test]

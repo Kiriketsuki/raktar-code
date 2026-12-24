@@ -42,13 +42,7 @@ fn delete_command(
 
 #[test]
 fn b26_b28_delete_cancels_turn_start_action_for_preparing_and_starting_runs() {
-    let state = ready_state();
-    let created = decide_create_thread_with_first_message(
-        &state,
-        &create_first_message_command("cmd-create-first", "Hello"),
-    )
-    .expect("create with first message");
-    let preparing_state = apply_run(state, &created);
+    let preparing_state = create_first_message_state(THREAD_ID);
     assert_eq!(
         preparing_state.run(RUN_ID).expect("preparing run").status,
         THREAD_STATUS_PREPARING

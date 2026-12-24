@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use raktar_core::{PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST};
 use real_agent_support::{
-    RealAgentConfig, RealServer, TranscriptLog, read_conversation_record, thread_projection,
+    MODEL_THREAD_ID, RealAgentConfig, RealServer, TranscriptLog, read_conversation_record,
+    thread_projection, thread_projection_for,
 };
 use serde_json::{Value, json};
 
@@ -23,11 +24,14 @@ const LONG_RUN_PROMPT: &str = "Write a numbered list from 1 to 120 where each li
 const AFTER_STOP_PROMPT: &str =
     "Reply with the exact word AFTER_STOP_OK and do not run any tool or command.";
 const AFTER_RESTART_PROMPT: &str = "What exact word with underscore did I ask you to reply with in the message right before this one? Reply with that word and RESTART_OK, and do not run any tool.";
+const MODEL_CHOICE_PROMPT: &str =
+    "Reply with the exact word MODEL_OK and do not run any tool or command.";
 const ACP_WIRE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACP_INIT_ID: u64 = 1;
 const ACP_NEW_SESSION_ID: u64 = 2;
-const ACP_PROMPT_ID: u64 = 3;
-const ACP_CLOSE_ID: u64 = 4;
+const ACP_SET_MODEL_ID: u64 = 3;
+const ACP_PROMPT_ID: u64 = 4;
+const ACP_CLOSE_ID: u64 = 5;
 
 #[test]
 #[ignore = "runs only by hand against the real agent"]
@@ -60,7 +64,7 @@ fn real_agent_first_slice_walkthrough() {
 fn check_ready_record(record: &Value, log: &TranscriptLog) {
     let status = record["status"].as_str().unwrap_or("unknown");
     let sign_in = record["sign_in_status"].as_str().unwrap_or("unknown");
-    let version = record["agent_version"].as_str().unwrap_or("none");
+    let version = record["version"].as_str().unwrap_or("none");
     let models = record["models"].clone();
     log.note(
         "greeting_and_models",
@@ -216,12 +220,89 @@ fn run_restart_step(config: &RealAgentConfig, log: &TranscriptLog, before_restar
         resumed.error_items
     );
     log.note("restart_same_conversation", &resumed.status, &detail);
+    run_optional_model_step(&server, &record, config, log);
     let (exit_code, _) = server.stop_in_order(log);
     log.note(
         "server_stop_final",
         "observed",
         &format!("exit_code={exit_code:?}"),
     );
+}
+
+fn run_optional_model_step(
+    server: &RealServer,
+    record: &Value,
+    config: &RealAgentConfig,
+    log: &TranscriptLog,
+) {
+    let Some(model) = config.model.as_deref() else {
+        log.note(
+            "model_choice",
+            "skipped",
+            "RAKTAR_REAL_AGENT_MODEL is not set",
+        );
+        return;
+    };
+    let summary = model_choice_summary(record, model);
+    let (request, reply) = server.create_ask_first_thread_with_model(
+        "cmd-model-thread-create",
+        MODEL_THREAD_ID,
+        "Real Agent Model Thread",
+        model,
+    );
+    log.record(
+        "model_choice_server_request",
+        json!({
+            "create_thread_payload": request,
+            "create_thread_reply": reply,
+            "advertised_model_check": summary,
+        }),
+    );
+    let projection = thread_projection_for(server, MODEL_THREAD_ID, log);
+    assert_eq!(projection["thread"]["model"], model);
+    let mut thread = server.open_thread_id(MODEL_THREAD_ID, log);
+    let obs = thread.send_and_observe(
+        server,
+        "cmd-send-model-choice",
+        "msg-model-choice",
+        MODEL_CHOICE_PROMPT,
+        Some("decline"),
+        log,
+    );
+    let detail = format!(
+        "model={model}, listed={}, default_flag={}, expected_acp_call={}, status={}, texts={:?}, errors={:?}",
+        summary["listed"],
+        summary["default_flag"],
+        summary["expected_acp_call"],
+        obs.status,
+        obs.agent_texts,
+        obs.error_items
+    );
+    log.note("model_choice", &obs.status, &detail);
+}
+
+fn model_choice_summary(record: &Value, model: &str) -> Value {
+    let matched = record["models"].as_array().and_then(|list| {
+        list.iter()
+            .find(|entry| entry["id"].as_str() == Some(model))
+    });
+    let listed = matched.is_some();
+    let default_flag = matched
+        .and_then(|entry| entry["default_flag"].as_bool())
+        .unwrap_or(false);
+    let expected_acp_call = if !listed {
+        "reject-not-advertised"
+    } else if default_flag {
+        "none-already-default"
+    } else {
+        "session/set_config_option(configId=model)"
+    };
+    json!({
+        "chosen_model": model,
+        "listed": listed,
+        "default_flag": default_flag,
+        "expected_acp_call": expected_acp_call,
+    })
 }
 
 #[test]
@@ -317,6 +398,7 @@ fn run_acp_probe(
         );
         return;
     };
+    maybe_set_wire_model(stdin, out_rx, session_id, &session_reply, config, log);
     let prompt = json!({
         "jsonrpc": "2.0",
         "id": ACP_PROMPT_ID,
@@ -328,6 +410,75 @@ fn run_acp_probe(
     });
     send_rpc(stdin, &prompt, log);
     let _ = wait_rpc_reply(out_rx, ACP_PROMPT_ID, log);
+    maybe_close_wire_session(stdin, out_rx, session_id, &init_reply, log);
+}
+
+fn maybe_set_wire_model(
+    stdin: &mut std::process::ChildStdin,
+    out_rx: &mpsc::Receiver<String>,
+    session_id: &str,
+    session_reply: &Value,
+    config: &RealAgentConfig,
+    log: &TranscriptLog,
+) {
+    let Some(model) = config.model.as_deref() else {
+        log.note(
+            "wire_model_choice",
+            "skipped",
+            "RAKTAR_REAL_AGENT_MODEL is not set",
+        );
+        return;
+    };
+    let Some(config_id) = find_model_config_id(session_reply) else {
+        log.note(
+            "wire_model_choice",
+            "skipped",
+            "session/new offered no model config option",
+        );
+        return;
+    };
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": ACP_SET_MODEL_ID,
+        "method": "session/set_config_option",
+        "params": {
+            "sessionId": session_id,
+            "configId": config_id,
+            "value": model
+        }
+    });
+    send_rpc(stdin, &request, log);
+    let reply = wait_rpc_reply(out_rx, ACP_SET_MODEL_ID, log);
+    let status = if reply.get("error").is_some() {
+        "error"
+    } else {
+        "observed"
+    };
+    log.note(
+        "wire_model_choice",
+        status,
+        &format!("config_id={config_id}, model={model}, reply={reply}"),
+    );
+}
+
+fn find_model_config_id(session_reply: &Value) -> Option<String> {
+    session_reply["result"]["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|option| option["category"].as_str() == Some("model"))
+        .and_then(|option| option["id"].as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+fn maybe_close_wire_session(
+    stdin: &mut std::process::ChildStdin,
+    out_rx: &mpsc::Receiver<String>,
+    session_id: &str,
+    init_reply: &Value,
+    log: &TranscriptLog,
+) {
     let supports_close =
         init_reply["result"]["agentCapabilities"]["sessionCapabilities"]["close"].is_object();
     if supports_close {

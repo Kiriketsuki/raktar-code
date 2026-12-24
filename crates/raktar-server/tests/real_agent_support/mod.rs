@@ -29,10 +29,12 @@ pub const ENV_ARGS: &str = "RAKTAR_REAL_AGENT_ARGS";
 pub const ENV_WORK_DIR: &str = "RAKTAR_REAL_AGENT_WORK_DIR";
 pub const ENV_DATA_DIR: &str = "RAKTAR_REAL_AGENT_DATA_DIR";
 pub const ENV_LOG_FILE: &str = "RAKTAR_REAL_AGENT_LOG_FILE";
+pub const ENV_MODEL: &str = "RAKTAR_REAL_AGENT_MODEL";
 
 pub const HOST: &str = "127.0.0.1";
 pub const PROJECT_ID: &str = "real-agent-project";
 pub const THREAD_ID: &str = "real-agent-thread";
+pub const MODEL_THREAD_ID: &str = "real-agent-model-thread";
 pub const THREAD_CONVERSATION_RECORD_KIND: &str = "thread_conversation";
 pub const READY_TIMEOUT: Duration = Duration::from_secs(90);
 pub const TURN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -51,6 +53,7 @@ pub struct RealAgentConfig {
     pub work_dir: PathBuf,
     pub data_dir: PathBuf,
     pub log_file: PathBuf,
+    pub model: Option<String>,
 }
 
 impl RealAgentConfig {
@@ -58,7 +61,7 @@ impl RealAgentConfig {
         let missing = missing_required_vars();
         if !missing.is_empty() {
             return Err(format!(
-                "missing required environment variables for the real agent test: {}. Set {ENV_PROGRAM}, {ENV_WORK_DIR}, {ENV_DATA_DIR}, and optionally {ENV_ARGS} and {ENV_LOG_FILE}.",
+                "missing required environment variables for the real agent test: {}. Set {ENV_PROGRAM}, {ENV_WORK_DIR}, {ENV_DATA_DIR}, and optionally {ENV_ARGS}, {ENV_LOG_FILE}, and {ENV_MODEL}.",
                 missing.join(", ")
             ));
         }
@@ -70,12 +73,17 @@ impl RealAgentConfig {
             text if !text.is_empty() => PathBuf::from(text),
             _ => data_dir.join(DEFAULT_LOG_FILE_NAME),
         };
+        let model = match read_trimmed_env(ENV_MODEL) {
+            text if !text.is_empty() => Some(text),
+            _ => None,
+        };
         Ok(Self {
             program,
             arguments,
             work_dir,
             data_dir,
             log_file,
+            model,
         })
     }
 
@@ -229,23 +237,39 @@ impl RealServer {
     }
 
     pub fn create_ask_first_thread(&self) {
+        let _ = self.create_ask_first_thread_with_model(
+            "cmd-thread-create",
+            THREAD_ID,
+            "Real Agent Thread",
+            DEFAULT_MODEL_ID,
+        );
+    }
+
+    pub fn create_ask_first_thread_with_model(
+        &self,
+        command_id: &str,
+        thread_id: &str,
+        title: &str,
+        model: &str,
+    ) -> (Value, Value) {
         let payload = json!({
-            "thread_id": THREAD_ID,
+            "thread_id": thread_id,
             "project_id": PROJECT_ID,
-            "title": "Real Agent Thread",
+            "title": title,
             "provider_id": LOCAL_PROVIDER_ID,
-            "model": DEFAULT_MODEL_ID,
+            "model": model,
             "permission_mode": PERMISSION_MODE_ASK_FIRST,
             "work_style": WORK_STYLE_NORMAL,
         });
         let reply = command_payload(
             self.port,
             &self.session,
-            "cmd-thread-create",
+            command_id,
             CREATE_THREAD,
-            payload,
+            payload.clone(),
         );
-        assert_eq!(reply["thread_id"], THREAD_ID);
+        assert_eq!(reply["thread_id"], thread_id);
+        (payload, reply)
     }
 
     pub fn set_permission_mode(&self, command_id: &str, mode: &str) {
@@ -264,7 +288,11 @@ impl RealServer {
     }
 
     pub fn open_thread(&self, log: &TranscriptLog) -> ThreadSession {
-        ThreadSession::open(self.port, &self.session, THREAD_ID, log)
+        self.open_thread_id(THREAD_ID, log)
+    }
+
+    pub fn open_thread_id(&self, thread_id: &str, log: &TranscriptLog) -> ThreadSession {
+        ThreadSession::open(self.port, &self.session, thread_id, log)
     }
 
     pub fn stop_in_order(mut self, log: &TranscriptLog) -> (Option<i32>, ProcessOutput) {
@@ -310,6 +338,7 @@ pub struct RunObservation {
 }
 
 pub struct ThreadSession {
+    thread_id: String,
     client: WebSocketClient,
     known_runs: HashSet<String>,
 }
@@ -332,7 +361,11 @@ impl ThreadSession {
                     .collect()
             })
             .unwrap_or_default();
-        Self { client, known_runs }
+        Self {
+            thread_id: thread_id.to_string(),
+            client,
+            known_runs,
+        }
     }
 
     pub fn send_and_observe(
@@ -349,7 +382,7 @@ impl ThreadSession {
             &server.session,
             command_id,
             SEND_MESSAGE,
-            send_payload(THREAD_ID, message_id, text, DELIVERY_AUTOMATIC),
+            send_payload(&self.thread_id, message_id, text, DELIVERY_AUTOMATIC),
         );
         assert!(sent["cursor"].as_i64().is_some());
         self.observe_until_terminal(server, auto_decision, log)
@@ -368,7 +401,7 @@ impl ThreadSession {
             &server.session,
             command_id,
             SEND_MESSAGE,
-            send_payload(THREAD_ID, message_id, text, DELIVERY_AUTOMATIC),
+            send_payload(&self.thread_id, message_id, text, DELIVERY_AUTOMATIC),
         );
         assert!(sent["cursor"].as_i64().is_some());
         self.observe_and_stop(server, log)
@@ -398,6 +431,7 @@ impl ThreadSession {
                 answer_seq += 1;
                 answer_approval(
                     server,
+                    &self.thread_id,
                     &format!("cmd-ans-{answer_seq}-{request_id}"),
                     &request_id,
                     decision,
@@ -423,7 +457,7 @@ impl ThreadSession {
             );
             let Some(frame) = recv_frame(&mut self.client, FRAME_POLL_TIMEOUT) else {
                 if saw_running && !stop_sent {
-                    send_stop_command(server, log);
+                    send_stop_command(server, &self.thread_id, log);
                     stop_sent = true;
                 }
                 continue;
@@ -434,6 +468,7 @@ impl ThreadSession {
             if let Some(request_id) = record_thread_frame(&frame, &mut obs, &self.known_runs) {
                 answer_approval(
                     server,
+                    &self.thread_id,
                     &format!("cmd-stop-decline-{request_id}"),
                     &request_id,
                     DECISION_DECLINE,
@@ -444,7 +479,7 @@ impl ThreadSession {
                 saw_running = true;
             }
             if saw_running && has_output && !stop_sent {
-                send_stop_command(server, log);
+                send_stop_command(server, &self.thread_id, log);
                 stop_sent = true;
             }
             if !obs.run_id.is_empty() && is_terminal_run_status(&obs.status) {
@@ -467,6 +502,7 @@ fn empty_observation() -> RunObservation {
 
 fn answer_approval(
     server: &RealServer,
+    thread_id: &str,
     command_id: &str,
     request_id: &str,
     decision: &str,
@@ -479,7 +515,7 @@ fn answer_approval(
         command_id,
         ANSWER_APPROVAL_REQUEST,
         json!({
-            "thread_id": THREAD_ID,
+            "thread_id": thread_id,
             "request_id": request_id,
             "approval_decision": decision,
         }),
@@ -496,13 +532,13 @@ fn answer_approval(
     assert_eq!(reply.status, 200);
 }
 
-fn send_stop_command(server: &RealServer, log: &TranscriptLog) {
+fn send_stop_command(server: &RealServer, thread_id: &str, log: &TranscriptLog) {
     let reply = command_response(
         server.port,
         &server.session,
         "cmd-stop-thread",
         STOP_THREAD,
-        json!({ "thread_id": THREAD_ID }),
+        json!({ "thread_id": thread_id }),
     );
     log.record(
         "stop_thread_reply",
@@ -580,12 +616,16 @@ fn record_thread_frame(
 }
 
 pub fn thread_projection(server: &RealServer, log: &TranscriptLog) -> Value {
+    thread_projection_for(server, THREAD_ID, log)
+}
+
+pub fn thread_projection_for(server: &RealServer, thread_id: &str, log: &TranscriptLog) -> Value {
     let mut client = open_socket(server.port, &server.session);
     subscribe(
         &mut client,
         "projection-sub",
         "thread",
-        json!({ "thread_id": THREAD_ID, "stream_text": false }),
+        json!({ "thread_id": thread_id, "stream_text": false }),
     );
     wait_thread_snapshot(&mut client, log)
 }

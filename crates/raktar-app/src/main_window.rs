@@ -281,6 +281,7 @@ impl MainWindow {
         });
         self._subscriptions.push(focus_lost);
         self.install_add_step_events(window, cx);
+        self.install_providers_events(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);
         });
@@ -327,6 +328,7 @@ impl MainWindow {
 
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
         self.sync_add_step_environment(cx);
+        self.sync_providers_page(cx);
         self.poll_add_step(cx);
         let events = drain_shell_events(cx);
         let mut changed = false;
@@ -396,6 +398,20 @@ impl MainWindow {
                 });
                 true
             }
+            ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
+                self.apply_providers_event(
+                    crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },
+                    cx,
+                );
+                true
+            }
+            ShellEvent::CheckRequest { command_id, result } => {
+                self.apply_providers_event(
+                    crate::providers_form_model::ProvidersEvent::CheckReply { command_id, result },
+                    cx,
+                );
+                true
+            }
             ShellEvent::Error(error) => {
                 open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
                 false
@@ -445,7 +461,6 @@ impl Render for MainWindow {
             .relative()
             .flex()
             .flex_col()
-            .relative()
             .size_full()
             .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))

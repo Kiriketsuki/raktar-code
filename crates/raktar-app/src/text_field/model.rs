@@ -166,6 +166,14 @@ impl TextModel {
         self
     }
 
+    pub fn with_hidden(mut self, hidden: bool) -> Self {
+        if self.config.hidden != hidden && self.composition.is_some() {
+            self = self.settle_composition();
+        }
+        self.config.hidden = hidden;
+        self
+    }
+
     pub fn line_count(&self) -> usize {
         self.lines.len()
     }

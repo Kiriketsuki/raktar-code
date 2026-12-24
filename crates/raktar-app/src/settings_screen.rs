@@ -14,8 +14,10 @@ use crate::focus_return::FocusReturn;
 use crate::main_window::{current_theme, heading_text};
 use crate::open_parts_state::{CloseHandler, OpenPartsState};
 use crate::preferences::{DevicePreferences, DeviceSetting};
+use crate::providers_page::ProvidersPage;
 use crate::settings_basic_page;
 use crate::settings_composer_page;
+use crate::settings_keyboard_page;
 use crate::settings_look_page;
 use crate::settings_model::{
     APPEARANCE_MODES, CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice, SEND_SHORTCUTS,
@@ -50,8 +52,8 @@ enum ScrollTarget {
     Page(usize),
 }
 
-struct FocusEntry<'a> {
-    handle: &'a FocusHandle,
+struct FocusEntry {
+    handle: FocusHandle,
     scroll: Option<ScrollTarget>,
 }
 
@@ -71,22 +73,24 @@ fn page_drawer(id: SettingsPageId) -> PageDraw {
         SettingsPageId::BasicPreferences => settings_basic_page::render,
         SettingsPageId::LookSettings => settings_look_page::render,
         SettingsPageId::ComposerPreferences => settings_composer_page::render,
-        SettingsPageId::KeyboardBindings | SettingsPageId::Providers => render_missing_page,
+        SettingsPageId::KeyboardBindings => settings_keyboard_page::render,
+        SettingsPageId::Providers => render_providers_page,
     }
 }
 
-fn render_missing_page(
-    _screen: &SettingsScreen,
+fn render_providers_page(
+    screen: &SettingsScreen,
     _theme: &Theme,
     _preferences: &DevicePreferences,
     _cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
-    div().into_any_element()
+    screen.providers_page.clone().into_any_element()
 }
 
 pub struct SettingsScreen {
     pub(crate) model: SettingsModel,
     pub(crate) dialog: Entity<DialogView>,
+    providers_page: Entity<ProvidersPage>,
     focus_handle: FocusHandle,
     close_focus: FocusHandle,
     nav_focus: Vec<FocusHandle>,
@@ -112,9 +116,12 @@ impl SettingsScreen {
     ) -> Self {
         let dialog_parts = open_parts.clone();
         let dialog = cx.new(move |cx| DialogView::new(cx, dialog_parts));
+        let page_parts = open_parts.clone();
+        let providers_page = cx.new(move |cx| ProvidersPage::new(cx, page_parts));
         Self {
             model: SettingsModel::new(),
             dialog,
+            providers_page,
             focus_handle: cx.focus_handle().tab_stop(true),
             close_focus: cx.focus_handle().tab_stop(true),
             nav_focus: available_pages()
@@ -152,6 +159,10 @@ impl SettingsScreen {
         self.model.is_open()
     }
 
+    pub fn providers_page(&self) -> &Entity<ProvidersPage> {
+        &self.providers_page
+    }
+
     pub fn has_keyboard_focus(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }
@@ -169,6 +180,10 @@ impl SettingsScreen {
         self.press_on_dim = false;
         self.ensure_subscription(window, cx);
         self.open_part(cx);
+        if self.model.page() == SettingsPageId::Providers {
+            self.providers_page
+                .update(cx, |page, cx| page.open_page(cx));
+        }
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -255,7 +270,12 @@ impl SettingsScreen {
     }
 
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>, restore: bool) {
+        let left_providers = self.model.is_open() && self.model.page() == SettingsPageId::Providers;
         self.model = self.model.close();
+        if left_providers {
+            self.providers_page
+                .update(cx, |page, cx| page.leave_page(cx));
+        }
         self.press_on_dim = false;
         if restore {
             self.focus_return
@@ -294,7 +314,19 @@ impl SettingsScreen {
     }
 
     fn select_page(&mut self, page: SettingsPageId, cx: &mut Context<Self>) {
+        let previous = self.model.page();
         self.model = self.model.select(page);
+        let next = self.model.page();
+        if previous != next {
+            if previous == SettingsPageId::Providers {
+                self.providers_page
+                    .update(cx, |page, cx| page.leave_page(cx));
+            }
+            if next == SettingsPageId::Providers {
+                self.providers_page
+                    .update(cx, |page, cx| page.open_page(cx));
+            }
+        }
         cx.notify();
     }
 
@@ -309,7 +341,7 @@ impl SettingsScreen {
 
     fn cycle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>, backwards: bool) {
         let preferences = current_preferences(cx);
-        let entries = self.focus_entries(&preferences);
+        let entries = self.focus_entries(&preferences, cx);
         if entries.is_empty() {
             return;
         }
@@ -322,7 +354,7 @@ impl SettingsScreen {
             None => 0,
         };
         if let Some(entry) = entries.get(next) {
-            window.focus(entry.handle, cx);
+            window.focus(&entry.handle, cx);
             match entry.scroll {
                 Some(ScrollTarget::Nav(index)) => self.nav_scroll.scroll_to_item(index),
                 Some(ScrollTarget::Page(index)) => self.page_scroll.scroll_to_item(index),
@@ -332,14 +364,14 @@ impl SettingsScreen {
         }
     }
 
-    fn focus_entries(&self, preferences: &DevicePreferences) -> Vec<FocusEntry<'_>> {
+    fn focus_entries(&self, preferences: &DevicePreferences, cx: &App) -> Vec<FocusEntry> {
         let mut entries = vec![
             FocusEntry {
-                handle: &self.focus_handle,
+                handle: self.focus_handle.clone(),
                 scroll: None,
             },
             FocusEntry {
-                handle: &self.close_focus,
+                handle: self.close_focus.clone(),
                 scroll: None,
             },
         ];
@@ -352,44 +384,53 @@ impl SettingsScreen {
             nav_child += 1;
             for page in pages {
                 entries.push(FocusEntry {
-                    handle: self.nav_focus_for(page.id),
+                    handle: self.nav_focus_for(page.id).clone(),
                     scroll: Some(ScrollTarget::Nav(nav_child)),
                 });
                 nav_child += 1;
             }
         }
         entries.extend(self.page_focus_entries(preferences));
+        if self.model.page() == SettingsPageId::Providers {
+            let stops = self
+                .providers_page
+                .read_with(cx, |page, cx| page.tab_stops(cx));
+            entries.extend(stops.into_iter().map(|handle| FocusEntry {
+                handle,
+                scroll: None,
+            }));
+        }
         entries
     }
 
-    fn page_focus_entries(&self, preferences: &DevicePreferences) -> Vec<FocusEntry<'_>> {
+    fn page_focus_entries(&self, preferences: &DevicePreferences) -> Vec<FocusEntry> {
         let mut entries = Vec::new();
         match self.model.page() {
             SettingsPageId::BasicPreferences => {
                 entries.extend(self.language_focus.iter().map(|handle| FocusEntry {
-                    handle,
+                    handle: handle.clone(),
                     scroll: Some(ScrollTarget::Page(1)),
                 }));
                 entries.extend(self.clock_focus.iter().map(|handle| FocusEntry {
-                    handle,
+                    handle: handle.clone(),
                     scroll: Some(ScrollTarget::Page(2)),
                 }));
                 if preferences.can_restore_defaults() {
                     entries.push(FocusEntry {
-                        handle: &self.restore_focus,
+                        handle: self.restore_focus.clone(),
                         scroll: Some(ScrollTarget::Page(3)),
                     });
                 }
             }
             SettingsPageId::LookSettings => {
                 entries.extend(self.look_focus.iter().map(|handle| FocusEntry {
-                    handle,
+                    handle: handle.clone(),
                     scroll: Some(ScrollTarget::Page(1)),
                 }));
             }
             SettingsPageId::ComposerPreferences => {
                 entries.extend(self.send_focus.iter().map(|handle| FocusEntry {
-                    handle,
+                    handle: handle.clone(),
                     scroll: Some(ScrollTarget::Page(1)),
                 }));
             }

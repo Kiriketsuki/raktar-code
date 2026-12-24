@@ -3,7 +3,7 @@
 use raktar_client::ProviderRecord;
 
 use crate::environment_parts::LocalAgentSettings as StoredSettings;
-use crate::providers_form_model::ProvidersFormModel;
+use crate::providers_form_model::{ProviderEnvironment, ProvidersFormModel};
 use crate::providers_form_rows::{
     ArgumentRow, DraftForm, VariableRow, record_is_checking, trim_white_space,
 };
@@ -52,6 +52,10 @@ impl ProvidersFormModel {
 
     pub const fn editable(&self) -> bool {
         self.env.connected && self.env.can_configure
+    }
+
+    pub fn environment(&self) -> &ProviderEnvironment {
+        &self.env
     }
 
     pub fn provider_id(&self) -> &str {

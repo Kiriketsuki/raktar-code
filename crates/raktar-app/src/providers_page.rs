@@ -1,0 +1,618 @@
+//! GPUI providers page of spec 15 B200 to B237 and E28.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    IntoElement, Render, Role, ScrollHandle, Subscription, Window, div, px,
+};
+use raktar_client::ConnectionState;
+
+use crate::catalog_data::ThreadRow;
+use crate::client_ids::random_id_source;
+use crate::environment_data::EnvironmentViewData;
+use crate::main_window::current_theme;
+use crate::open_parts_state::OpenPartsState;
+use crate::providers_form_model::{
+    ProviderAction, ProviderEnvironment, ProvidersEvent, ProvidersFormModel,
+};
+use crate::providers_form_rows::{RowId, VariableRow, variable_identity_locked};
+use crate::providers_page_controls::{
+    label_element, labeled_field, note_element, plain_control, record_line, section_heading,
+    toggle_control,
+};
+use crate::providers_page_fields::{default_stored_settings, environment_name, stored_and_record};
+use crate::providers_texts as texts;
+use crate::settings_controls::render_page_heading;
+use crate::settings_texts;
+use crate::text_field::TextFieldView;
+use crate::theme::{CONTENT_GAP, PROVIDERS_RECORD_WIDTH, SETTINGS_CONTENT_PADDING, Theme};
+
+const PAGE_ID: &str = "settings-page-providers";
+const TICK_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldKind {
+    DisplayName,
+    Executable,
+    Argument(RowId),
+    VariableName(RowId),
+    VariableValue(RowId),
+}
+
+pub(crate) struct FieldSlot {
+    pub(crate) entity: Entity<TextFieldView>,
+    pub(crate) _subscription: Subscription,
+}
+
+pub struct ProvidersPage {
+    pub(crate) model: ProvidersFormModel,
+    open: bool,
+    pub(crate) open_parts: Entity<OpenPartsState>,
+    page_scroll: ScrollHandle,
+    pub(crate) display_name: Option<FieldSlot>,
+    pub(crate) executable: Option<FieldSlot>,
+    pub(crate) arguments: HashMap<RowId, FieldSlot>,
+    pub(crate) variable_names: HashMap<RowId, FieldSlot>,
+    pub(crate) variable_values: HashMap<RowId, FieldSlot>,
+    switch_focus: FocusHandle,
+    check_focus: FocusHandle,
+    add_argument_focus: FocusHandle,
+    add_variable_focus: FocusHandle,
+    pub(crate) remove_argument_focus: HashMap<RowId, FocusHandle>,
+    pub(crate) remove_variable_focus: HashMap<RowId, FocusHandle>,
+    pub(crate) sensitive_focus: HashMap<RowId, FocusHandle>,
+    last_environment: Option<EnvironmentViewData>,
+    last_threads: Option<Arc<Vec<ThreadRow>>>,
+    last_connected: Option<bool>,
+    last_name: Option<String>,
+    tick_generation: u64,
+}
+
+impl EventEmitter<ProviderAction> for ProvidersPage {}
+
+impl ProvidersPage {
+    pub fn new(cx: &mut Context<Self>, open_parts: Entity<OpenPartsState>) -> Self {
+        let model = ProvidersFormModel::new(
+            default_stored_settings(),
+            None,
+            ProviderEnvironment::default(),
+            0,
+        );
+        Self {
+            model,
+            open: false,
+            open_parts,
+            page_scroll: ScrollHandle::new(),
+            display_name: None,
+            executable: None,
+            arguments: HashMap::new(),
+            variable_names: HashMap::new(),
+            variable_values: HashMap::new(),
+            switch_focus: cx.focus_handle().tab_stop(true),
+            check_focus: cx.focus_handle().tab_stop(true),
+            add_argument_focus: cx.focus_handle().tab_stop(true),
+            add_variable_focus: cx.focus_handle().tab_stop(true),
+            remove_argument_focus: HashMap::new(),
+            remove_variable_focus: HashMap::new(),
+            sensitive_focus: HashMap::new(),
+            last_environment: None,
+            last_threads: None,
+            last_connected: None,
+            last_name: None,
+            tick_generation: 0,
+        }
+    }
+
+    pub fn model(&self) -> &ProvidersFormModel {
+        &self.model
+    }
+
+    pub fn environment(&self) -> &ProviderEnvironment {
+        self.model.environment()
+    }
+
+    pub fn open_page(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        self.tick_generation = self.tick_generation.wrapping_add(1);
+        self.apply_event_in_page(ProvidersEvent::Open, cx);
+        self.schedule_tick(cx);
+        cx.notify();
+    }
+
+    pub fn leave_page(&mut self, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        self.tick_generation = self.tick_generation.wrapping_add(1);
+        self.apply_event_in_page(ProvidersEvent::Leave, cx);
+        self.clear_fields();
+        cx.notify();
+    }
+
+    pub fn apply_from_main(&mut self, event: ProvidersEvent, cx: &mut Context<Self>) {
+        self.apply_event_in_page(event, cx);
+    }
+
+    pub fn sync_from_main(
+        &mut self,
+        environment: &EnvironmentViewData,
+        threads: &Arc<Vec<ThreadRow>>,
+        connection: ConnectionState,
+        cx: &mut Context<Self>,
+    ) {
+        let events = self.sync_events(environment, threads, connection);
+        for event in events {
+            self.apply_event_in_page(event, cx);
+        }
+    }
+
+    fn sync_events(
+        &mut self,
+        environment: &EnvironmentViewData,
+        threads: &Arc<Vec<ThreadRow>>,
+        connection: ConnectionState,
+    ) -> Vec<ProvidersEvent> {
+        let mut events = Vec::new();
+        let connected = connection == ConnectionState::Connected;
+        let name = environment_name(environment);
+        if self.last_connected != Some(connected)
+            || self.last_name.as_deref() != Some(name.as_str())
+        {
+            events.push(ProvidersEvent::Environment(ProviderEnvironment {
+                connected,
+                can_configure: true,
+                can_operate: true,
+                environment_name: name.clone(),
+            }));
+            self.last_connected = Some(connected);
+            self.last_name = Some(name);
+        }
+        if self.last_environment.as_ref() != Some(environment) {
+            if let Some(parts) = environment.parts() {
+                let (stored, record) = stored_and_record(parts);
+                events.push(ProvidersEvent::StoredSettings(stored));
+                events.push(ProvidersEvent::Record(record));
+            }
+            self.last_environment = Some(environment.clone());
+        }
+        if self
+            .last_threads
+            .as_ref()
+            .is_none_or(|previous| !Arc::ptr_eq(previous, threads))
+        {
+            events.push(ProvidersEvent::Catalog(Arc::clone(threads)));
+            self.last_threads = Some(Arc::clone(threads));
+        }
+        events
+    }
+
+    fn apply_event_in_page(&mut self, event: ProvidersEvent, cx: &mut Context<Self>) {
+        let mut source = random_id_source;
+        let actions = self.model.apply_in_place(event, &mut source);
+        for action in actions {
+            cx.emit(action);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn dispatch(&mut self, event: ProvidersEvent, cx: &mut Context<Self>) {
+        self.apply_event_in_page(event, cx);
+    }
+
+    fn toggle_sensitive(&mut self, id: RowId, cx: &mut Context<Self>) {
+        if let Some(row) = self.model.variables().iter().find(|row| row.id == id) {
+            let next = !row.sensitive;
+            self.dispatch(ProvidersEvent::VariableSensitiveToggled(id, next), cx);
+        }
+    }
+
+    fn clear_fields(&mut self) {
+        self.display_name = None;
+        self.executable = None;
+        self.arguments.clear();
+        self.variable_names.clear();
+        self.variable_values.clear();
+        self.remove_argument_focus.clear();
+        self.remove_variable_focus.clear();
+        self.sensitive_focus.clear();
+    }
+
+    fn schedule_tick(&mut self, cx: &mut Context<Self>) {
+        let generation = self.tick_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TICK_INTERVAL).await;
+            let _ = this.update(cx, |page, cx| {
+                if page.open && page.tick_generation == generation {
+                    cx.notify();
+                    page.schedule_tick(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn tab_stops(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut stops = Vec::new();
+        if !self.model.form_visible() {
+            return stops;
+        }
+        stops.push(self.check_focus.clone());
+        stops.push(self.switch_focus.clone());
+        if let Some(slot) = self.display_name.as_ref() {
+            stops.push(slot.entity.read(cx).focus_handle().clone());
+        }
+        if let Some(slot) = self.executable.as_ref() {
+            stops.push(slot.entity.read(cx).focus_handle().clone());
+        }
+        for row in self.model.arguments() {
+            if let Some(slot) = self.arguments.get(&row.id) {
+                stops.push(slot.entity.read(cx).focus_handle().clone());
+            }
+            if let Some(handle) = self.remove_argument_focus.get(&row.id) {
+                stops.push(handle.clone());
+            }
+        }
+        stops.push(self.add_argument_focus.clone());
+        for row in self.model.variables() {
+            if let Some(slot) = self.variable_names.get(&row.id) {
+                stops.push(slot.entity.read(cx).focus_handle().clone());
+            }
+            if let Some(slot) = self.variable_values.get(&row.id) {
+                stops.push(slot.entity.read(cx).focus_handle().clone());
+            }
+            if let Some(handle) = self.sensitive_focus.get(&row.id) {
+                stops.push(handle.clone());
+            }
+            if let Some(handle) = self.remove_variable_focus.get(&row.id) {
+                stops.push(handle.clone());
+            }
+        }
+        stops.push(self.add_variable_focus.clone());
+        stops
+    }
+}
+
+impl Render for ProvidersPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_fields(window, cx);
+        let theme = current_theme(cx);
+        let mut root = div()
+            .id(PAGE_ID)
+            .debug_selector(|| PAGE_ID.to_string())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .gap(px(SETTINGS_CONTENT_PADDING))
+            .p(px(SETTINGS_CONTENT_PADDING))
+            .child(render_page_heading(
+                &theme,
+                settings_texts::PAGE_PROVIDERS_TITLE,
+            ));
+        if let Some(note) = self.model.connection_note() {
+            root = root.child(note_element(theme.palette, note, false));
+            return root.into_any_element();
+        }
+        root = root.child(self.render_header(&theme, cx));
+        if let Some(note) = self.model.runs_note() {
+            root = root.child(note_element(theme.palette, note, false));
+        }
+        if let Some(note) = self.model.read_only_note() {
+            root = root.child(note_element(theme.palette, note.to_string(), false));
+        }
+        root.child(self.render_body(&theme, cx)).into_any_element()
+    }
+}
+
+impl ProvidersPage {
+    fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let enabled = self.model.check_enabled();
+        let label = self.model.check_label().to_string();
+        let click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+            this.dispatch(ProvidersEvent::CheckPressed, cx);
+        });
+        let button = plain_control(
+            theme.palette,
+            "providers-check".to_string(),
+            label,
+            texts::CHECK_ARIA_LABEL.to_string(),
+            enabled,
+            &self.check_focus,
+            click,
+        );
+        let time = note_element(
+            theme.palette,
+            self.model.checked_text(jiff::Timestamp::now()),
+            false,
+        );
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(CONTENT_GAP))
+            .child(button)
+            .child(time)
+            .into_any_element()
+    }
+
+    fn render_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(CONTENT_GAP))
+            .child(self.render_form(theme, cx))
+            .child(self.render_record(theme))
+            .into_any_element()
+    }
+
+    fn render_form(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut form = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .gap(px(CONTENT_GAP))
+            .child(self.render_switch_row(theme, cx));
+        if let Some(slot) = self.display_name.as_ref() {
+            form = form.child(labeled_field(
+                theme,
+                texts::DISPLAY_NAME_LABEL,
+                slot.entity.clone(),
+            ));
+        }
+        if let Some(slot) = self.executable.as_ref() {
+            form = form.child(labeled_field(
+                theme,
+                texts::EXECUTABLE_LABEL,
+                slot.entity.clone(),
+            ));
+        }
+        form = form
+            .child(section_heading(theme, texts::ARGUMENTS_LABEL))
+            .child(self.render_arguments(theme, cx))
+            .child(section_heading(theme, texts::VARIABLES_LABEL))
+            .child(self.render_variables(theme, cx));
+        form.into_any_element()
+    }
+
+    fn render_switch_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.model.draft().enabled;
+        let label = if on {
+            texts::ENABLED_ON
+        } else {
+            texts::ENABLED_OFF
+        };
+        let click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+            let next = !this.model.draft().enabled;
+            this.dispatch(ProvidersEvent::SwitchToggled(next), cx);
+        });
+        let toggle = toggle_control(
+            theme.palette,
+            "providers-enabled".to_string(),
+            label.to_string(),
+            texts::ENABLED_LABEL.to_string(),
+            on,
+            Role::Switch,
+            self.model.editable(),
+            &self.switch_focus,
+            click,
+        );
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(CONTENT_GAP))
+            .child(label_element(theme.palette, texts::ENABLED_LABEL))
+            .child(toggle)
+            .into_any_element()
+    }
+
+    fn render_arguments(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut column = div().flex().flex_col().gap(px(CONTENT_GAP));
+        for row in self.model.arguments() {
+            let id = row.id;
+            let field = self
+                .arguments
+                .get(&id)
+                .map(|slot| slot.entity.clone())
+                .into_iter();
+            let remove_click = cx.listener(
+                move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+                    this.dispatch(ProvidersEvent::ArgumentRemoved(id), cx);
+                },
+            );
+            let remove = plain_control(
+                theme.palette,
+                format!("providers-remove-argument-{id}"),
+                texts::REMOVE_LABEL.to_string(),
+                texts::REMOVE_ARGUMENT_LABEL.to_string(),
+                self.model.editable(),
+                self.remove_argument_focus
+                    .get(&id)
+                    .unwrap_or(&self.switch_focus),
+                remove_click,
+            );
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(CONTENT_GAP))
+                    .children(field)
+                    .child(remove),
+            );
+        }
+        let add_click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+            this.dispatch(ProvidersEvent::ArgumentAdded, cx);
+        });
+        column = column.child(plain_control(
+            theme.palette,
+            "providers-add-argument".to_string(),
+            texts::ADD_ARGUMENT_LABEL.to_string(),
+            texts::ADD_ARGUMENT_LABEL.to_string(),
+            self.model.editable(),
+            &self.add_argument_focus,
+            add_click,
+        ));
+        if let Some(note) = self.model.argument_note() {
+            column = column.child(note_element(theme.palette, note.to_string(), true));
+        }
+        column.into_any_element()
+    }
+
+    fn render_variables(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut column = div().flex().flex_col().gap(px(CONTENT_GAP));
+        for row in self.model.variables() {
+            column = column.child(self.render_variable_row(theme, row, cx));
+        }
+        let add_click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+            this.dispatch(ProvidersEvent::VariableAdded, cx);
+        });
+        column = column.child(plain_control(
+            theme.palette,
+            "providers-add-variable".to_string(),
+            texts::ADD_VARIABLE_LABEL.to_string(),
+            texts::ADD_VARIABLE_LABEL.to_string(),
+            self.model.editable(),
+            &self.add_variable_focus,
+            add_click,
+        ));
+        if let Some(note) = self.model.variable_note() {
+            column = column.child(note_element(theme.palette, note.to_string(), true));
+        }
+        column.into_any_element()
+    }
+
+    fn render_variable_row(
+        &self,
+        theme: &Theme,
+        row: &VariableRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let editable = self.model.editable();
+        let locked = variable_identity_locked(row);
+        let id = row.id;
+        let sensitive_click = cx.listener(
+            move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+                this.toggle_sensitive(id, cx);
+            },
+        );
+        let remove_click = cx.listener(
+            move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+                this.dispatch(ProvidersEvent::VariableRemoved(id), cx);
+            },
+        );
+        let sensitive = toggle_control(
+            theme.palette,
+            format!("providers-variable-sensitive-{id}"),
+            texts::VARIABLE_SENSITIVE_LABEL.to_string(),
+            texts::VARIABLE_SENSITIVE_LABEL.to_string(),
+            row.sensitive,
+            Role::CheckBox,
+            editable && !locked,
+            self.sensitive_focus.get(&id).unwrap_or(&self.switch_focus),
+            sensitive_click,
+        );
+        let remove = plain_control(
+            theme.palette,
+            format!("providers-remove-variable-{id}"),
+            texts::REMOVE_LABEL.to_string(),
+            texts::REMOVE_VARIABLE_LABEL.to_string(),
+            editable,
+            self.remove_variable_focus
+                .get(&id)
+                .unwrap_or(&self.switch_focus),
+            remove_click,
+        );
+        let name = self.variable_names.get(&id).map(|slot| slot.entity.clone());
+        let value = self
+            .variable_values
+            .get(&id)
+            .map(|slot| slot.entity.clone());
+        let mut line = div().flex().flex_row().items_center().gap(px(CONTENT_GAP));
+        if let Some(name) = name {
+            line = line.child(name);
+        }
+        if let Some(value) = value {
+            line = line.child(value);
+        }
+        line = line.child(sensitive).child(remove);
+        let mut column = div().flex().flex_col().gap(px(CONTENT_GAP)).child(line);
+        if row.redacted && row.value.is_empty() {
+            column = column.child(note_element(
+                theme.palette,
+                texts::REDACTED_MARK.to_string(),
+                false,
+            ));
+        }
+        if let Some(issue) = row.name_mark {
+            column = column.child(note_element(
+                theme.palette,
+                texts::variable_name_mark_text(issue).to_string(),
+                true,
+            ));
+        }
+        column.into_any_element()
+    }
+
+    fn render_record(&self, theme: &Theme) -> AnyElement {
+        let palette = theme.palette;
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .w(px(PROVIDERS_RECORD_WIDTH))
+            .flex_none()
+            .gap(px(CONTENT_GAP))
+            .child(section_heading(theme, texts::RECORD_HEADING))
+            .child(record_line(theme, self.model.agent_name()));
+        match self.model.record() {
+            Some(record) => {
+                column = column.child(record_line(
+                    theme,
+                    format!(
+                        "{}: {}",
+                        texts::RECORD_STATE_LABEL,
+                        texts::record_state_text(record)
+                    ),
+                ));
+                if let Some(message) = record.message.as_deref().filter(|text| !text.is_empty()) {
+                    column = column.child(record_line(
+                        theme,
+                        format!("{}: {message}", texts::RECORD_MESSAGE_LABEL),
+                    ));
+                }
+                if let Some(version) = record.version.as_deref() {
+                    column = column.child(record_line(
+                        theme,
+                        format!("{}: {version}", texts::RECORD_VERSION_LABEL),
+                    ));
+                }
+                column = column.child(record_line(
+                    theme,
+                    format!(
+                        "{}: {}",
+                        texts::RECORD_SIGN_IN_LABEL,
+                        texts::sign_in_text(record.sign_in_status)
+                    ),
+                ));
+            }
+            None => {
+                column = column.child(note_element(
+                    palette,
+                    texts::RECORD_EMPTY.to_string(),
+                    false,
+                ));
+            }
+        }
+        column.into_any_element()
+    }
+}

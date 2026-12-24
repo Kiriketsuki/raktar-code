@@ -29,7 +29,7 @@ pub const SEND_SHORTCUTS: [SendShortcut; 3] = [
     SendShortcut::PrimaryModifierEnterAlways,
 ];
 
-const AVAILABLE_PAGES: [SettingsPageDef; 3] = [
+const AVAILABLE_PAGES: [SettingsPageDef; 5] = [
     SettingsPageDef {
         id: SettingsPageId::BasicPreferences,
         group: SettingsGroup::General,
@@ -47,6 +47,18 @@ const AVAILABLE_PAGES: [SettingsPageDef; 3] = [
         group: SettingsGroup::General,
         title: texts::PAGE_COMPOSER_TITLE,
         icon: texts::PAGE_COMPOSER_ICON,
+    },
+    SettingsPageDef {
+        id: SettingsPageId::KeyboardBindings,
+        group: SettingsGroup::General,
+        title: texts::PAGE_KEYBOARD_TITLE,
+        icon: texts::PAGE_KEYBOARD_ICON,
+    },
+    SettingsPageDef {
+        id: SettingsPageId::Providers,
+        group: SettingsGroup::Agents,
+        title: texts::PAGE_PROVIDERS_TITLE,
+        icon: texts::PAGE_PROVIDERS_ICON,
     },
 ];
 

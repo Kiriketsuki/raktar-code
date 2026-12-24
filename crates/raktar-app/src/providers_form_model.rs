@@ -163,6 +163,16 @@ impl ProvidersFormModel {
         (self, actions)
     }
 
+    pub fn apply_in_place(
+        &mut self,
+        event: ProvidersEvent,
+        id_source: &mut dyn FnMut() -> Result<String, IdError>,
+    ) -> Vec<ProviderAction> {
+        let mut actions = Vec::new();
+        self.apply_event(event, id_source, &mut actions);
+        actions
+    }
+
     fn apply_event(
         &mut self,
         event: ProvidersEvent,
@@ -196,7 +206,9 @@ impl ProvidersFormModel {
                 self.apply_check_reply(&command_id, result, actions);
             }
             ProvidersEvent::CheckPressed => self.press_check(id_source, actions),
-            event if self.editable() => self.apply_edit_event(event, id_source, actions),
+            event if self.is_open() && self.editable() => {
+                self.apply_edit_event(event, id_source, actions)
+            }
             _ => {}
         }
     }

@@ -129,6 +129,14 @@ fn user_row_content(
 ) -> Div {
     let id = message.item_id.as_str();
     let box_el = user_box(message, context, foldable);
+    let box_el = if message.status == crate::timeline_rows::EARLY_STATUS {
+        div()
+            .debug_selector(|| "timeline-early-box".to_string())
+            .child(box_el)
+            .into_any_element()
+    } else {
+        box_el.into_any_element()
+    };
     let footer = user_footer(
         message,
         context,

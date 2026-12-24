@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Role, Stateful, WeakEntity, Window,
     div, px, rgb,
 };
-use raktar_client::SendMessageInput;
+use raktar_client::{CreateThreadInput, SendMessageInput};
 
 use crate::app_lifecycle::{
     local_state, saved_text_recovery_needed, saved_unsent_text, set_drafts, set_thread_text,
@@ -22,13 +22,16 @@ use crate::composer_model::{
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
-use crate::local_state::ThreadTextKey;
+use crate::local_state::{LocalState, ThreadTextKey, set_draft_text as set_draft_text_in_state};
 use crate::main_window::MainWindow;
 use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
+use crate::promoting_draft_recovery::{
+    PromotingAnswer, PromotingRecovery, PromotingRecoveryAction,
+};
 use crate::route_view::Route;
 use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start};
-use crate::send_machine::{SendMachine, SendOutcome};
+use crate::send_machine::{NoticeCause, SendMachine, SendOutcome};
 use crate::shortcuts::Platform;
 use crate::stop_host::StopButtonInput;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
@@ -37,17 +40,58 @@ use crate::timeline_rows::EarlyMessage;
 
 const RECOVERED_COPY_PREFIX: &str = "recover-copy-";
 
+struct LookupRestore {
+    draft_id: String,
+    typed: String,
+    original: String,
+    notice_id: String,
+}
+
+fn read_lookup_restores(
+    state: &LocalState,
+    environment_id: &str,
+    thread_id: &str,
+    actions: &[PromotingRecoveryAction],
+    cx: &gpui::App,
+) -> Vec<LookupRestore> {
+    let key = ThreadTextKey::new(environment_id.to_string(), thread_id.to_string());
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            PromotingRecoveryAction::Restore { draft_id } => {
+                state.drafts.get(draft_id).map(|draft| LookupRestore {
+                    draft_id: draft_id.clone(),
+                    typed: saved_unsent_text(cx, &key).unwrap_or_default(),
+                    original: draft.text.clone(),
+                    notice_id: draft
+                        .first_message_id
+                        .clone()
+                        .unwrap_or_else(|| draft_id.clone()),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 pub trait SendMessageCall: Send + Sync + 'static {
     fn start_send_message(&self, command_id: String, input: SendMessageInput);
+}
+
+pub trait CreateThreadCall: Send + Sync + 'static {
+    fn start_create_thread(&self, command_id: String, input: CreateThreadInput);
 }
 
 pub struct ComposerHost {
     pub(crate) machines: BTreeMap<ThreadTextKey, SendMachine>,
     pub(crate) pending_saves: BTreeMap<String, ThreadTextKey>,
     pub(crate) send_call: Option<Arc<dyn SendMessageCall>>,
+    pub(crate) create_call: Option<Arc<dyn CreateThreadCall>>,
     pub(crate) early: BTreeMap<ThreadTextKey, EarlyMessage>,
     pub(crate) accepted_early: BTreeSet<ThreadTextKey>,
+    pub(crate) promoting_recovery: PromotingRecovery,
     pub(crate) bound_thread: Option<ThreadTextKey>,
+    pub(crate) preserve_thread_bind: Option<ThreadTextKey>,
     pub(crate) reset_pending: bool,
     pub(crate) focus_pending: bool,
     pub(crate) notice_copies: BTreeMap<String, (ThreadTextKey, String)>,
@@ -64,9 +108,12 @@ impl ComposerHost {
             machines: BTreeMap::new(),
             pending_saves: BTreeMap::new(),
             send_call: None,
+            create_call: None,
             early: BTreeMap::new(),
             accepted_early: BTreeSet::new(),
+            promoting_recovery: PromotingRecovery::new(),
             bound_thread: None,
+            preserve_thread_bind: None,
             reset_pending: false,
             focus_pending: false,
             notice_copies: BTreeMap::new(),
@@ -132,6 +179,7 @@ impl MainWindow {
 
     pub(crate) fn sync_thread_composer(&mut self, cx: &mut Context<Self>) {
         let previous = self.composer.bound_thread.clone();
+        let preserve = self.composer.preserve_thread_bind.take();
         let Some(key) = self.current_thread_key() else {
             if let Some(old) = previous {
                 self.drop_accepted_early(&old);
@@ -145,11 +193,17 @@ impl MainWindow {
         if self.composer.bound_thread.as_ref() == Some(&key) {
             return;
         }
+        if previous.is_none() && preserve.as_ref() == Some(&key) {
+            self.composer.bound_thread = Some(key.clone());
+            self.composer.reset_pending = false;
+            self.composer.focus_pending = false;
+            let text = saved_unsent_text(cx, &key).unwrap_or_default();
+            self.composer.text_check = text_check(&text);
+            self.sync_early_row_for_thread(&key, cx);
+            return;
+        }
         if let Some(old) = previous {
             self.drop_accepted_early(&old);
-        }
-        if self.composer.accepted_early.remove(&key) {
-            self.composer.early.remove(&key);
         }
         self.composer.bound_thread = Some(key.clone());
         self.composer.reset_pending = true;
@@ -242,6 +296,9 @@ impl MainWindow {
             None => ActivationFocus::Free,
             Some(handle) if handle == composer_handle => ActivationFocus::Composer,
             Some(handle) if handle == self.root_focus => ActivationFocus::Free,
+            Some(handle) if self.is_sidebar_row_focus_from_key(&handle) => {
+                ActivationFocus::SidebarRowFromKey
+            }
             Some(_) => ActivationFocus::Control,
         }
     }
@@ -301,31 +358,149 @@ impl MainWindow {
     }
 
     pub(crate) fn apply_saved_text_recovery(&mut self, cx: &mut Context<Self>) {
+        if !saved_text_recovery_needed(cx) {
+            return;
+        }
         let Some(environment_id) = self.state.connection.identity.clone() else {
             return;
         };
+        self.recover_promoting_drafts(&environment_id, cx);
         let key = recovery_facts_key(&environment_id, self.view.catalog(), self.view.thread());
         if self.composer.recovery_facts.as_ref() == Some(&key) {
             return;
         }
         self.composer.recovery_facts = Some(key);
-        if !saved_text_recovery_needed(cx) {
-            return;
-        }
         let facts = live_data_facts(&environment_id, self.view.catalog(), self.view.thread());
         let Some(state) = local_state(cx) else {
             return;
         };
-        let (next, effects) = resolve_saved_text_on_start(state.clone(), &facts);
-        if next.drafts != state.drafts {
-            set_drafts(cx, next.drafts.clone());
-        }
+        let mut copy_state = state.clone();
+        copy_state.drafts.retain(|_, draft| !draft.is_promoting());
+        let (next, effects) = resolve_saved_text_on_start(copy_state, &facts);
         if next.thread_texts != state.thread_texts {
             set_thread_texts(cx, next.thread_texts.clone());
         }
         for effect in effects {
             self.apply_saved_text_effect(effect, cx);
         }
+    }
+
+    fn recover_promoting_drafts(&mut self, environment_id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(state) = local_state(cx) else {
+            return false;
+        };
+        let is_live = self.view.catalog().phase == raktar_client::CatalogPhase::Live;
+        let actions =
+            self.composer
+                .promoting_recovery
+                .on_live_data(&state, environment_id, is_live);
+        if actions.is_empty() {
+            return false;
+        }
+        for action in actions {
+            if let crate::promoting_draft_recovery::PromotingRecoveryAction::RequestThread {
+                thread_id,
+                ..
+            } = action
+            {
+                let first_message_id = state
+                    .drafts
+                    .values()
+                    .find(|draft| {
+                        draft.promotion_target.as_ref().is_some_and(|target| {
+                            target.thread_id == thread_id && !draft.promotion_started_this_run
+                        })
+                    })
+                    .and_then(|draft| draft.first_message_id.clone());
+                let started = crate::app_lifecycle::start_thread_lookup(
+                    cx,
+                    thread_id.clone(),
+                    first_message_id,
+                );
+                if !started {
+                    self.composer.promoting_recovery.on_thread_answer(
+                        &state,
+                        environment_id,
+                        &thread_id,
+                        PromotingAnswer::NoAnswerYet,
+                    );
+                }
+            }
+        }
+        true
+    }
+
+    pub(crate) fn apply_thread_lookup(
+        &mut self,
+        thread_id: &str,
+        answer: PromotingAnswer,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(environment_id) = self.state.connection.identity.clone() else {
+            return;
+        };
+        let Some(state) = local_state(cx) else {
+            return;
+        };
+        let actions = self.composer.promoting_recovery.on_thread_answer(
+            &state,
+            &environment_id,
+            thread_id,
+            answer,
+        );
+        if actions.is_empty() {
+            return;
+        }
+        let restored = read_lookup_restores(&state, &environment_id, thread_id, &actions, cx);
+        self.apply_lookup_restores(state, &environment_id, thread_id, &actions, restored, cx);
+    }
+
+    fn apply_lookup_restores(
+        &mut self,
+        state: LocalState,
+        environment_id: &str,
+        thread_id: &str,
+        actions: &[PromotingRecoveryAction],
+        restored: Vec<LookupRestore>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = state;
+        for action in actions {
+            next = crate::promoting_draft_recovery::apply_promoting_action(next, action);
+        }
+        for restore in restored {
+            let key = ThreadTextKey::new(environment_id.to_string(), thread_id.to_string());
+            let typed_empty = restore.typed.is_empty();
+            let final_text = if typed_empty {
+                restore.original.clone()
+            } else {
+                next = set_draft_text_in_state(next, &restore.draft_id, restore.typed.clone());
+                set_thread_text(cx, &key, String::new());
+                restore.typed.clone()
+            };
+            if matches!(
+                self.view.route(),
+                Route::Draft { draft_id: current } if current == &restore.draft_id
+            ) && let Some(composer) = self.drafts.composer.clone()
+            {
+                self.drafts.text_check = text_check(&final_text);
+                composer.update(cx, |composer, cx| composer.set_text(&final_text, cx));
+            }
+            if !typed_empty {
+                self.push_first_send_notice(
+                    &restore.notice_id,
+                    &restore.original,
+                    false,
+                    NoticeCause::SendRefused {
+                        reason: crate::first_send_texts::FIRST_SEND_UNKNOWN_THREAD_REASON
+                            .to_string(),
+                    },
+                    cx,
+                );
+            }
+        }
+        set_drafts(cx, next.drafts);
+        cx.notify();
     }
 
     fn apply_saved_text_effect(&mut self, effect: SavedTextEffect, cx: &mut Context<Self>) {
@@ -548,6 +723,16 @@ fn send_row(button: AnyElement) -> Div {
         .justify_end()
         .w_full()
         .child(button)
+}
+
+pub(crate) fn render_send_controls_row(
+    theme: &Theme,
+    enabled: bool,
+    disabled_reason: Option<String>,
+    focus: &FocusHandle,
+    click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Div {
+    send_row(theme, enabled, disabled_reason, focus, click)
 }
 
 fn send_button(

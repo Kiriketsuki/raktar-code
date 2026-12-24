@@ -1,5 +1,6 @@
-//! GPUI view for the draft route of spec 10 B1 to B5, B34, B67 and B70 to B72.
+//! GPUI view for the draft route of spec 10 B1 to B5, B34, B67 and B70 to B75.
 
+use gpui::prelude::*;
 use gpui::{
     Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, WeakEntity, div, px, rgb,
 };
@@ -10,16 +11,25 @@ use crate::draft_model::{DraftHeading, DraftViewContent, draft_composer_top};
 use crate::main_window::MainWindow;
 use crate::notice_view::StandingNoticeView;
 use crate::texts;
-use crate::theme::{CONTENT_GAP, TEXT_SIZE_HEADING, Theme};
+use crate::theme::{
+    COMPOSER_ROW_HEIGHT, COMPOSER_STATUS_HEIGHT, CONTENT_GAP, TEXT_SIZE_BODY, TEXT_SIZE_HEADING,
+    Theme,
+};
+use crate::timeline_view::TimelineView;
 
 pub const DRAFT_VIEW_ID: &str = "draft-view";
 pub const DRAFT_HEADING_ID: &str = "draft-heading";
 pub const DRAFT_COMPOSER_ID: &str = "draft-composer";
+pub const DRAFT_SEND_STATUS_ID: &str = "draft-send-status";
 
 pub struct DraftRenderInput {
     pub content: DraftViewContent,
     pub composer: Option<Entity<ComposerView>>,
     pub composer_height: f32,
+    pub composer_width: f32,
+    pub provider_line: Option<String>,
+    pub send_row: Div,
+    pub timeline: Option<Entity<TimelineView>>,
     pub limit_notice: Option<String>,
     pub banner: Option<Entity<StandingNoticeView>>,
     pub banner_height: f32,
@@ -29,63 +39,200 @@ pub struct DraftRenderInput {
 }
 
 pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
-    let DraftRenderInput {
-        content,
-        composer,
-        composer_height,
-        limit_notice,
-        banner,
-        banner_height,
-        window_height,
-        area_height,
-        on_area_width,
-    } = input;
-    let heading_text = match content.heading {
+    if input.content.promoting {
+        return render_promoting_draft(
+            theme,
+            DraftComposerParts {
+                composer: input.composer,
+                composer_height: input.composer_height,
+                composer_width: input.composer_width,
+                provider_line: input.provider_line,
+                send_row: input.send_row,
+                limit_notice: input.limit_notice,
+                banner: input.banner,
+                timeline: input.timeline,
+            },
+            input.on_area_width,
+        );
+    }
+    render_placed_draft(theme, input)
+}
+
+fn render_placed_draft(theme: &Theme, input: DraftRenderInput) -> Div {
+    let block_height =
+        composer_block_height(input.composer_height, input.provider_line.is_some(), true);
+    let heading_text = match input.content.heading {
         DraftHeading::Project(title) => title,
         DraftHeading::Unavailable => texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
     };
-    let top = draft_composer_top(area_height, window_height, composer_height + banner_height);
-    let heading_bottom = (area_height - top + CONTENT_GAP).max(0.0);
-    let frame = draft_frame(theme, heading_text, heading_bottom);
-    let frame = draft_children(
-        frame,
-        theme,
-        composer,
-        composer_height,
-        limit_notice,
-        banner,
-        top,
-        area_height,
+    let top = draft_composer_top(
+        input.area_height,
+        input.window_height,
+        block_height + input.banner_height,
     );
-    draft_area(frame, on_area_width)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draft_children(
-    frame: Stateful<Div>,
-    theme: &Theme,
-    composer: Option<Entity<ComposerView>>,
-    composer_height: f32,
-    limit_notice: Option<String>,
-    banner: Option<Entity<StandingNoticeView>>,
-    top: f32,
-    area_height: f32,
-) -> Stateful<Div> {
-    let frame = match composer {
-        Some(composer) => frame.child(draft_composer(composer, top, composer_height)),
-        None => frame,
-    };
-    let frame = match limit_notice {
+    let heading_bottom = (input.area_height - top + CONTENT_GAP).max(0.0);
+    let frame = draft_frame(theme, heading_text, heading_bottom);
+    let frame = frame.child(draft_composer_area(
+        theme,
+        DraftComposerParts {
+            composer: input.composer,
+            composer_height: input.composer_height,
+            composer_width: input.composer_width,
+            provider_line: input.provider_line,
+            send_row: input.send_row,
+            limit_notice: None,
+            banner: None,
+            timeline: None,
+        },
+        top,
+        block_height,
+    ));
+    let frame = match input.limit_notice {
         Some(text) => {
-            let bottom = (area_height - top + CONTENT_GAP).max(0.0);
+            let bottom = (input.area_height - top + CONTENT_GAP).max(0.0);
             frame.child(draft_limit_notice(theme, text, bottom))
         }
         None => frame,
     };
-    match banner {
-        Some(banner) => frame.child(draft_banner(banner, top + composer_height + CONTENT_GAP)),
+    let frame = match input.banner {
+        Some(banner) => frame.child(draft_banner(banner, top + block_height + CONTENT_GAP)),
         None => frame,
+    };
+    draft_area(frame, input.on_area_width)
+}
+
+struct DraftComposerParts {
+    composer: Option<Entity<ComposerView>>,
+    composer_height: f32,
+    composer_width: f32,
+    provider_line: Option<String>,
+    send_row: Div,
+    limit_notice: Option<String>,
+    banner: Option<Entity<StandingNoticeView>>,
+    timeline: Option<Entity<TimelineView>>,
+}
+
+fn composer_block_height(composer_height: f32, has_provider_line: bool, has_send_row: bool) -> f32 {
+    let mut height = composer_height;
+    if has_provider_line {
+        height += CONTENT_GAP + COMPOSER_STATUS_HEIGHT;
     }
+    if has_send_row {
+        height += CONTENT_GAP + COMPOSER_ROW_HEIGHT;
+    }
+    height
+}
+
+fn draft_composer_area(
+    theme: &Theme,
+    parts: DraftComposerParts,
+    top: f32,
+    block_height: f32,
+) -> Stateful<Div> {
+    div()
+        .id(DRAFT_COMPOSER_BLOCK_ID)
+        .debug_selector(|| DRAFT_COMPOSER_BLOCK_ID.to_string())
+        .absolute()
+        .top(px(top))
+        .h(px(block_height))
+        .left(px(0.0))
+        .right(px(0.0))
+        .flex()
+        .justify_center()
+        .child(draft_composer_column(theme, parts))
+}
+
+const DRAFT_COMPOSER_BLOCK_ID: &str = "draft-composer-block";
+
+fn draft_composer_column(theme: &Theme, parts: DraftComposerParts) -> Div {
+    let mut column = div()
+        .flex()
+        .flex_col()
+        .w(px(parts.composer_width))
+        .gap(px(CONTENT_GAP))
+        .flex_none();
+    if let Some(text) = parts.limit_notice {
+        column = column.child(render_limit_notice(theme, text));
+    }
+    if let Some(composer) = parts.composer {
+        column = column.child(
+            div()
+                .id("draft-composer")
+                .debug_selector(|| DRAFT_COMPOSER_ID.to_string())
+                .h(px(parts.composer_height))
+                .child(composer),
+        );
+    }
+    if let Some(line) = parts.provider_line {
+        column = column.child(provider_line_view(theme, line));
+    }
+    column = column.child(parts.send_row);
+    if let Some(banner) = parts.banner {
+        column = column.child(banner);
+    }
+    column
+}
+
+fn render_promoting_draft(
+    theme: &Theme,
+    parts: DraftComposerParts,
+    on_area_width: WeakEntity<MainWindow>,
+) -> Div {
+    let timeline = match parts.timeline.clone() {
+        Some(timeline) => div().flex().flex_col().size_full().child(timeline),
+        None => div(),
+    };
+    let composer_column = draft_composer_column(theme, parts);
+    let area = div()
+        .id(DRAFT_VIEW_ID)
+        .debug_selector(|| DRAFT_VIEW_ID.to_string())
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .child(div().flex_1().min_h(px(0.0)).w_full().child(timeline))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .flex_none()
+                .items_center()
+                .child(composer_column),
+        );
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .child(area)
+        .on_children_prepainted(move |bounds, _window, cx| {
+            let width = bounds
+                .iter()
+                .map(|bounds| bounds.size.width.as_f32())
+                .fold(0.0, f32::max);
+            if width > 0.0 {
+                let _ =
+                    on_area_width.update(cx, |view, cx| view.observe_draft_area_width(width, cx));
+            }
+        })
+}
+
+fn provider_line_view(theme: &Theme, text: String) -> Stateful<Div> {
+    div()
+        .id(DRAFT_SEND_STATUS_ID)
+        .debug_selector(|| DRAFT_SEND_STATUS_ID.to_string())
+        .role(gpui::Role::Alert)
+        .aria_label(text.clone())
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.muted_foreground))
+        .h(px(COMPOSER_STATUS_HEIGHT))
+        .child(text)
 }
 
 fn draft_area(frame: Stateful<Div>, on_area_width: WeakEntity<MainWindow>) -> Div {
@@ -133,20 +280,6 @@ fn draft_heading(theme: &Theme, heading_text: String, heading_bottom: f32) -> Di
                 .text_color(rgb(theme.palette.foreground))
                 .child(heading_text),
         )
-}
-
-fn draft_composer(composer: Entity<ComposerView>, top: f32, height: f32) -> Stateful<Div> {
-    div()
-        .id(DRAFT_COMPOSER_ID)
-        .debug_selector(|| DRAFT_COMPOSER_ID.to_string())
-        .absolute()
-        .top(px(top))
-        .h(px(height))
-        .left(px(0.0))
-        .right(px(0.0))
-        .flex()
-        .justify_center()
-        .child(composer)
 }
 
 fn draft_limit_notice(theme: &Theme, text: String, bottom: f32) -> Div {

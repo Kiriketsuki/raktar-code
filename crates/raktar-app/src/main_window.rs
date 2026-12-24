@@ -378,6 +378,7 @@ impl MainWindow {
 
     fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
         self.apply_snapshot_with_draft_cleanup(snapshot, cx);
+        self.apply_saved_text_recovery(cx);
         self.sync_approval_connection(cx);
         self.sync_stop_connection(cx);
         self.sync_pending_thread_visits(cx);
@@ -451,6 +452,14 @@ impl MainWindow {
             }
             ShellEvent::ApprovalAnswer { command_id, result } => {
                 self.apply_approval_answer(command_id, result, cx)
+            }
+            ShellEvent::CreateThread { command_id, result } => {
+                self.apply_create_thread_result(&command_id, result, cx);
+                true
+            }
+            ShellEvent::ThreadLookup { thread_id, answer } => {
+                self.apply_thread_lookup(&thread_id, answer, cx);
+                true
             }
             ShellEvent::VisitThread { command_id, result } => {
                 self.apply_visit_thread_result(&command_id, result);

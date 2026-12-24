@@ -5,6 +5,7 @@ $TimelineApprovalLightDataRelativePath = 'crates\raktar-app\examples\timeline_ap
 $TimelineApprovalDarkDataRelativePath = 'crates\raktar-app\examples\timeline_approval_dark.json'
 $TimelineStopLightDataRelativePath = 'crates\raktar-app\examples\timeline_stop_light.json'
 $TimelineStopDarkDataRelativePath = 'crates\raktar-app\examples\timeline_stop_dark.json'
+$FirstSendWaitingDataRelativePath = 'crates\raktar-app\examples\first_send_waiting.json'
 
 function Invoke-PictureRun {
     param(
@@ -29,7 +30,8 @@ function Invoke-PictureRun {
     $localAppData = Join-Path $RunRoot "timeline-$Tag\localappdata"
     New-Item -ItemType Directory -Force -Path $localAppData | Out-Null
     $picture = Get-Content -LiteralPath $data -Raw | ConvertFrom-Json
-    $windowTitle = "$($picture.project.title) / $($picture.thread.title)"
+    $hasDraft = $null -ne $picture.PSObject.Properties['draft'] -and $null -ne $picture.draft
+    $windowTitle = if ($hasDraft) { 'Raktar Code' } else { "$($picture.project.title) / $($picture.thread.title)" }
     $run = Start-AppRun -Tag $Tag -LocalAppData $localAppData -ExtraEnv @{} -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir -ExecutablePath $exe -Arguments @($data, $Palette) -WindowTitle $windowTitle
     if (-not $run.Visible) {
         Add-SummaryLine "- Timeline picture ($Tag): no visible window within $WindowWaitSeconds seconds."
@@ -67,4 +69,5 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-approval-dark' -WindowName 'timeline-approval-dark.png' -ScreenName 'timeline-approval-screen-dark.png' -DataRelativePath $TimelineApprovalDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'stop-line-light' -WindowName 'stop-line-light.png' -ScreenName 'stop-line-screen-light.png' -DataRelativePath $TimelineStopLightDataRelativePath -ArtifactRoot $ArtifactRoot -WaitSeconds 12
     Invoke-PictureRun -Palette 'dark' -Tag 'stop-composer-dark' -WindowName 'stop-composer-dark.png' -ScreenName 'stop-composer-screen-dark.png' -DataRelativePath $TimelineStopDarkDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
 }

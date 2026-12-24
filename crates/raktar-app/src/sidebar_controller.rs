@@ -86,7 +86,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.record_work_panel_key_event(event.is_held);
+        if self.handle_work_panel_shortcut_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if handle_escape_key(&self.open_parts, event, window, cx) {
             cx.stop_propagation();
             return;

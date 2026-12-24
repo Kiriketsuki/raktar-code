@@ -257,7 +257,7 @@ mod tests {
     fn b236_bad_panel_binding_keeps_other_action_changes(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let previous = shortcuts("ctrl+n", "ctrl-alt-b", "ctrl-w");
-            let next = shortcuts("ctrl+k", "ctrl-alt-b", "not a chord");
+            let next = shortcuts("ctrl+k", "ctrl-alt-b", "a-b");
             let applied = rebind_shortcuts(cx, &previous, &next);
             assert_eq!(applied.new_thread, vec!["ctrl+k".to_string()]);
             assert_eq!(applied.close_panel_tab, previous.close_panel_tab);

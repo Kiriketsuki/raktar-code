@@ -356,14 +356,18 @@ fn b7_b13_a2_close_shortcut_does_nothing_while_hidden_and_with_no_tab(cx: &mut T
     press_key(&mut visual, toggle_key());
     assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
     assert_eq!(tab_count(&mut visual, window), 1);
-    let (_dir2, window2, mut visual2) = open_thread(cx, "empty-close", 1100);
-    press_key(&mut visual2, toggle_key());
-    assert!(is_open(&mut visual2, window2));
-    assert_eq!(tab_count(&mut visual2, window2), 0);
-    press_key(&mut visual2, close_tab_key());
-    assert!(is_open(&mut visual2, window2));
-    assert_eq!(tab_count(&mut visual2, window2), 0);
-    assert!(visual2.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
+}
+
+#[gpui::test]
+fn b7_b13_a2_close_shortcut_does_nothing_with_no_tab(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_thread(cx, "empty-close", 1100);
+    press_key(&mut visual, toggle_key());
+    assert!(is_open(&mut visual, window));
+    assert_eq!(tab_count(&mut visual, window), 0);
+    press_key(&mut visual, close_tab_key());
+    assert!(is_open(&mut visual, window));
+    assert_eq!(tab_count(&mut visual, window), 0);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
 }
 
 #[gpui::test]

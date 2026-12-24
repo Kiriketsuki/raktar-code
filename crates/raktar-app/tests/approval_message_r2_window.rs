@@ -298,8 +298,7 @@ fn run_s1_case(
     );
 
     set_composer_text(&mut visual, window, "Blocked by approve");
-    support::press(&mut visual, "enter");
-    support::draw(&mut visual);
+    click(&mut visual, "composer-send");
     assert!(mode_call.calls().is_empty());
     assert_eq!(answers.borrow().len(), 1);
     assert!(send_call.requests().is_empty());

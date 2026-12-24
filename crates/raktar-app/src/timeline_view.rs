@@ -31,8 +31,8 @@ pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_blocks,
     build_entries_and_ranges, centered_note, centered_row, clock_style, distance_from_end,
-    ensure_focus_in, entry_identity, entry_position, focus_handle, note_text, prune_focus,
-    restore_place, row_entries, row_id, text_message,
+    ensure_focus_in, entry_identity, entry_position, focus_handle, note_text, place_from_top,
+    prune_focus, restore_parsed_place, restore_place, row_entries, row_id, text_message,
 };
 
 struct TextSource {
@@ -216,6 +216,7 @@ impl TimelineView {
     }
 
     pub(crate) fn jump_to_end(&mut self, cx: &mut Context<Self>) {
+        self.pending_place = None;
         self.model.jump_to_end();
         self.list.scroll_to_end();
         cx.notify();
@@ -251,6 +252,7 @@ impl TimelineView {
     }
 
     fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
+        self.pending_place = None;
         let distance = distance_from_end(list, self.entry_count);
         self.model.person_scrolled(distance);
         cx.notify();
@@ -270,28 +272,15 @@ impl TimelineView {
     }
 
     fn save_place(&mut self) {
-        let entries = self.entries.borrow();
-        let rows = self.rows.borrow();
-        let (first_row, block_index, offset) = if entries.is_empty() {
-            (String::new(), None, 0)
-        } else {
-            let top = self.list.logical_scroll_top();
-            let index = top.item_ix.min(entries.len().saturating_sub(1));
-            let entry = entries.get(index);
-            let id = entry
-                .and_then(|entry| rows.get(entry.row_index))
-                .map(row_id)
-                .unwrap_or_default();
-            let block_index = entry.and_then(|entry| entry.block_index);
-            let offset = if top.item_ix >= entries.len() {
-                0
-            } else {
-                top.offset_in_item.as_f32().round() as i32
-            };
-            (id, block_index, offset)
+        if let Some(place) = self.pending_place.take() {
+            self.model.keep_place(place);
+            return;
+        }
+        let (first_row, block_index, offset) = {
+            let entries = self.entries.borrow();
+            let rows = self.rows.borrow();
+            place_from_top(&entries, &rows, self.list.logical_scroll_top())
         };
-        drop(rows);
-        drop(entries);
         self.model.leave_thread(&first_row, block_index, offset);
     }
 
@@ -336,6 +325,21 @@ impl TimelineView {
         let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
         self.text_heights.borrow_mut().retain_ids(&keep_ids);
         self.restore_or_follow(previous_entry);
+    }
+
+    fn resolve_parsed_place(&mut self, id: &str) {
+        let Some(place) = self.pending_place.clone() else {
+            return;
+        };
+        if place.first_row != id {
+            return;
+        }
+        let entries = self.entries.borrow();
+        let rows = self.rows.borrow();
+        restore_parsed_place(&self.list, &entries, &rows, &place);
+        drop(rows);
+        drop(entries);
+        self.pending_place = None;
     }
 
     fn scroll_identity(&self) -> Option<(String, Option<usize>, gpui::Pixels)> {
@@ -522,10 +526,12 @@ impl TimelineView {
             if let Some(&row_index) = self.row_positions.get(id) {
                 self.resync_row_entries(row_index);
             }
+            self.resolve_parsed_place(id);
             return true;
         }
         if let Some(&row_index) = self.row_positions.get(id) {
             self.remeasure_row(row_index);
+            self.resolve_parsed_place(id);
             return true;
         }
         false
@@ -608,7 +614,13 @@ impl TimelineView {
     fn try_restore_place(&mut self, place: &KeptPlace) -> bool {
         let entries = self.entries.borrow();
         let rows = self.rows.borrow();
-        restore_place(&self.list, &entries, &rows, self.entry_count, place)
+        if restore_place(&self.list, &entries, &rows, self.entry_count, place) {
+            return true;
+        }
+        if self.text_sources.contains_key(&place.first_row) {
+            return false;
+        }
+        restore_parsed_place(&self.list, &entries, &rows, place)
     }
 }
 

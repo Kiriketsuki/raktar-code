@@ -28,6 +28,23 @@ const ITEM_TYPE_MESSAGE: &str = "message";
 const UNKNOWN_ITEM_TYPE: &str = "unknown";
 const UNKNOWN_TIMELINE_ITEM_LOG_EVENT: &str = "unknown_timeline_item";
 const THREAD_ID_FIELD: &str = "thread_id";
+const KNOWN_ITEM_TYPES: [&str; 15] = [
+    "message",
+    "reasoning",
+    "error",
+    "notice",
+    "command",
+    "file_read",
+    "file_change",
+    "search",
+    "web_search",
+    "other_tool",
+    "plan",
+    "proposed_plan",
+    "request",
+    "tool",
+    "approval_request",
+];
 const ROLE_USER: &str = "user";
 const ROLE_ASSISTANT: &str = "assistant";
 
@@ -237,7 +254,7 @@ pub(crate) fn log_unknown_item_types(thread_id: &str, items: &[Value]) {
             .get(TYPE_FIELD)
             .and_then(Value::as_str)
             .unwrap_or(UNKNOWN_ITEM_TYPE);
-        if item_type == ITEM_TYPE_MESSAGE {
+        if KNOWN_ITEM_TYPES.contains(&item_type) {
             continue;
         }
         let key = (thread_id.to_string(), item_type.to_string());

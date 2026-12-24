@@ -211,6 +211,12 @@ impl TimelineModel {
         self.kept.put(&thread_id, place);
     }
 
+    pub(crate) fn keep_place(&mut self, place: KeptPlace) {
+        if let Some(thread_id) = self.thread_id.clone() {
+            self.kept.put(&thread_id, place);
+        }
+    }
+
     pub fn open_thread(&mut self, thread_id: Option<String>) -> Option<KeptPlace> {
         self.thread_id = thread_id;
         self.loaded_revision = None;

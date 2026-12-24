@@ -239,6 +239,17 @@ pub(crate) fn entry_position_exact(
     })
 }
 
+pub(crate) fn entry_position_last_block(
+    entries: &[TimelineEntry],
+    rows: &[TimelineRow],
+    row: &str,
+) -> Option<usize> {
+    let row_index = rows.iter().position(|value| row_id(value) == row)?;
+    entries
+        .iter()
+        .rposition(|entry| entry.row_index == row_index)
+}
+
 pub(crate) fn restore_place(
     list: &ListState,
     entries: &[TimelineEntry],
@@ -268,6 +279,47 @@ pub(crate) fn restore_place(
         list.scroll_to_end();
     }
     true
+}
+
+pub(crate) fn restore_parsed_place(
+    list: &ListState,
+    entries: &[TimelineEntry],
+    rows: &[TimelineRow],
+    place: &KeptPlace,
+) -> bool {
+    let target = entry_position_exact(entries, rows, &place.first_row, place.block_index)
+        .or_else(|| entry_position_last_block(entries, rows, &place.first_row));
+    let Some(index) = target else {
+        return false;
+    };
+    list.scroll_to(ListOffset {
+        item_ix: index,
+        offset_in_item: px(place.offset.max(0) as f32),
+    });
+    true
+}
+
+pub(crate) fn place_from_top(
+    entries: &[TimelineEntry],
+    rows: &[TimelineRow],
+    top: ListOffset,
+) -> (String, Option<usize>, i32) {
+    if entries.is_empty() {
+        return (String::new(), None, 0);
+    }
+    let index = top.item_ix.min(entries.len().saturating_sub(1));
+    let entry = entries.get(index);
+    let id = entry
+        .and_then(|entry| rows.get(entry.row_index))
+        .map(row_id)
+        .unwrap_or_default();
+    let block_index = entry.and_then(|entry| entry.block_index);
+    let offset = if top.item_ix >= entries.len() {
+        0
+    } else {
+        top.offset_in_item.as_f32().round() as i32
+    };
+    (id, block_index, offset)
 }
 
 pub(crate) struct GpuiClipboard<'a> {

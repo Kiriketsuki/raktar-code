@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, point, px, size,
+    AnyWindowHandle, Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadRow};
 use raktar_app::environment_bindings::STOP_WORK_ACTION;
@@ -204,6 +204,27 @@ fn open_running_thread_with_items(
 fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual.debug_bounds(selector).expect("control bounds");
     visual.simulate_click(bounds.center(), Modifiers::none());
+    support::draw(visual);
+}
+
+fn click_selector_with_count(visual: &mut VisualTestContext, selector: &'static str, count: usize) {
+    let position = visual
+        .debug_bounds(selector)
+        .expect("control bounds")
+        .center();
+    visual.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: count,
+        first_mouse: false,
+    });
+    visual.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: count,
+    });
     support::draw(visual);
 }
 
@@ -576,6 +597,15 @@ fn s2_stop_session_in_a_survives_b_and_ends_from_catalog_row(cx: &mut TestAppCon
         window,
         |view, _window, _cx| view.stop_timer_running()
     ));
+}
+
+#[gpui::test]
+fn v1_double_click_on_stop_sends_nothing_and_single_click_stops(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual, calls) = open_running_thread(cx, "stop-click-count");
+    click_selector_with_count(&mut visual, "composer-stop", 2);
+    assert!(calls.stops().is_empty());
+    click_selector_with_count(&mut visual, "composer-stop", 1);
+    assert_eq!(calls.stops().len(), 1);
 }
 
 #[gpui::test]

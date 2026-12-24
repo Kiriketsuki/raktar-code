@@ -563,9 +563,14 @@ impl MainWindow {
     ) -> AnyElement {
         if let Some(stop) = input.stop_button.clone() {
             let run_id = stop.run_id.clone();
-            let click = cx.listener(move |this: &mut MainWindow, _: &ClickEvent, window, cx| {
-                this.handle_stop_click(run_id.clone(), window, cx);
-            });
+            let click = cx.listener(
+                move |this: &mut MainWindow, event: &ClickEvent, window, cx| {
+                    if event.click_count() > 1 {
+                        return;
+                    }
+                    this.handle_stop_click(run_id.clone(), window, cx);
+                },
+            );
             return crate::stop_line_view::render_composer_stop_button(
                 theme,
                 &stop,

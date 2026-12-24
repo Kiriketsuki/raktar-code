@@ -68,6 +68,13 @@ impl NoticeLayer {
         })
     }
 
+    pub(crate) fn tab_stops(&self, cx: &App) -> Vec<gpui::FocusHandle> {
+        let Some(host) = &self.host else {
+            return Vec::new();
+        };
+        host.read_with(cx, |host, _| host.tab_stops())
+    }
+
     pub(crate) fn with_layer(
         &mut self,
         root: Stateful<Div>,

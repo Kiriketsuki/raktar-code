@@ -651,6 +651,9 @@ fn b161_a50_identity_change_deletes_old_drafts_and_unsent_texts(cx: &mut TestApp
     assert_eq!(route_of(&mut visual, window), Route::Home);
     let store = FileStateStore::new(dir.path());
     assert!(wait_for(|| {
+        with_main_view(&mut visual, window, |view, _window, cx| {
+            view.poll_state_writes_due(cx);
+        });
         let state = store.load_state();
         !state.drafts.contains_key("draft-a")
             && state.drafts.contains_key("draft-b")

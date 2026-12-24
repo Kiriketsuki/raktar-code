@@ -20,6 +20,7 @@ fn run_record(ordinal: u64, status: &str, held: bool, started: bool) -> RunRecor
         started_at: started.then(|| TIME.to_string()),
         completed_at: None,
         on_hold: held,
+        steer_when_running: false,
         stop_requested_at: None,
         queued_message: None,
     }

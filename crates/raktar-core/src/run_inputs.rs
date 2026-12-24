@@ -23,6 +23,9 @@ pub struct TurnStarted {
     pub run_id: String,
     pub attempt_id: String,
     pub provider_conversation_id: Option<String>,
+    pub steer_attempt_id: Option<String>,
+    /// Open items of the thread. Steer restart closes items from the superseded attempt.
+    pub open_items: Vec<raktar_messages::ActivityItemRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,28 +108,46 @@ pub fn decide_turn_started(
         &input.event_id,
         &input.occurred_at,
     );
-    let mut updated_run = run;
-    updated_run.status = THREAD_STATUS_RUNNING.to_string();
-    updated_run.started_at = Some(input.occurred_at.clone());
+    let updated_run = emit_turn_started(&mut builder, &thread.thread_id, run, attempt, input)?;
+    crate::run_steer::join_waiting_steers(
+        &mut builder,
+        &thread.thread_id,
+        &updated_run,
+        input.steer_attempt_id.as_deref(),
+        &input.open_items,
+    )?;
+    builder.finish(RunReply::TurnStarted { run_id, attempt_id })
+}
+
+fn emit_turn_started(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    mut run: RunRecord,
+    mut attempt: AttemptRecord,
+    input: &TurnStarted,
+) -> Result<RunRecord, CoreError> {
+    run.status = THREAD_STATUS_RUNNING.to_string();
+    if run.started_at.is_none() {
+        run.started_at = Some(input.occurred_at.clone());
+    }
     builder.emit(
         RUN_UPDATED_EVENT,
-        &thread.thread_id,
-        Some(&updated_run.run_id),
-        updated_run.to_value(),
+        thread_id,
+        Some(&run.run_id),
+        run.to_value(),
     )?;
-    let mut updated_attempt = attempt;
-    updated_attempt.status = ATTEMPT_STATUS_RUNNING.to_string();
-    updated_attempt.started_at = Some(input.occurred_at.clone());
+    attempt.status = ATTEMPT_STATUS_RUNNING.to_string();
+    attempt.started_at = Some(input.occurred_at.clone());
     if let Some(conversation_id) = &input.provider_conversation_id {
-        updated_attempt.provider_conversation_id = conversation_id.clone();
+        attempt.provider_conversation_id = conversation_id.clone();
     }
     builder.emit(
         ATTEMPT_UPDATED_EVENT,
-        &thread.thread_id,
-        Some(&updated_run.run_id),
-        updated_attempt.to_value(),
+        thread_id,
+        Some(&run.run_id),
+        attempt.to_value(),
     )?;
-    builder.finish(RunReply::TurnStarted { run_id, attempt_id })
+    Ok(run)
 }
 
 pub fn decide_turn_ended(

@@ -110,6 +110,8 @@ fn a4_b11_turn_started_requires_pending_attempt_and_starting_run() {
         run_id: RUN_ID.to_string(),
         attempt_id: ATTEMPT_ID.to_string(),
         provider_conversation_id: None,
+        steer_attempt_id: None,
+        open_items: Vec::new(),
     };
     let error = decide_turn_started(&state, &input).expect_err("preparing run");
     assert_eq!(

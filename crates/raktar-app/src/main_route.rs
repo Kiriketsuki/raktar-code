@@ -10,6 +10,8 @@ use gpui::{
 use crate::add_step;
 use crate::app_lifecycle::{local_state, retry_shell, set_drafts, set_shell_thread};
 use crate::client_ids::{new_draft_id, random_id_source};
+use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
+use crate::control_look_rule::FocusOrigin;
 use crate::draft_view::{DraftRenderInput, render_draft_view};
 use crate::error_notice::ErrorOrigin;
 use crate::home_route::{HomeContent, HomeDraftRequest};
@@ -208,6 +210,7 @@ impl MainWindow {
         } else {
             window_width
         };
+        let focus_origin = window_focus_origin(window, cx);
         let column_width = crate::timeline_layout::column_layout(window_width, area_width).width;
         let stop_line = self.stop_line().cloned().map(|line| {
             let run_id = line.run_id.clone();
@@ -215,8 +218,15 @@ impl MainWindow {
             let click = cx.listener(move |this: &mut MainWindow, _: &ClickEvent, _window, cx| {
                 this.handle_emergency_stop_click(run_id.clone(), cx);
             });
-            crate::stop_line_view::render_stop_line(theme, &line, column_width, &focus, click)
-                .into_any_element()
+            crate::stop_line_view::render_stop_line(
+                theme,
+                &line,
+                column_width,
+                &focus,
+                focus_origin,
+                click,
+            )
+            .into_any_element()
         });
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
@@ -226,9 +236,10 @@ impl MainWindow {
         let retry_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
             this.retry_home_draft_open(cx);
         });
-        let top_notices = self.render_top_notices(theme, cx);
+        let top_notices = self.render_top_notices(theme, window, cx);
         let input = RouteRenderInput {
             home_focus: &self.home_focus,
+            focus_origin,
             home_click: Box::new(home_click),
             add_click: Box::new(add_click),
             retry_click: Box::new(retry_click),
@@ -240,7 +251,7 @@ impl MainWindow {
             timeline: &self.timeline,
         };
         let content = render_route_content(theme, self.view.result(), input);
-        self.render_work_panel_route(theme, content, cx)
+        self.render_work_panel_route(theme, content, window, cx)
     }
 
     pub(crate) fn maybe_start_home_draft(&mut self, cx: &mut Context<Self>) {
@@ -360,6 +371,7 @@ fn retry_click(_event: &ClickEvent, _window: &mut Window, cx: &mut App) {
 
 pub(crate) struct RouteRenderInput<'a> {
     pub home_focus: &'a FocusHandle,
+    pub focus_origin: FocusOrigin,
     pub home_click: ClickAction,
     pub add_click: ClickAction,
     pub retry_click: ClickAction,
@@ -386,6 +398,7 @@ pub(crate) fn render_route_content(
             content,
             HomeActions {
                 focus: input.home_focus,
+                focus_origin: input.focus_origin,
                 add_click: input.add_click,
                 retry_click: input.retry_click,
                 note: input.home_note,
@@ -430,7 +443,12 @@ pub(crate) fn render_route_content(
         RouteResult::Failed(failure) => {
             route_with_top_notices(input.top_notices, render_thread_failure(theme, failure))
         }
-        RouteResult::NotFound => render_not_found(theme, input.home_focus, input.home_click),
+        RouteResult::NotFound => render_not_found(
+            theme,
+            input.home_focus,
+            input.focus_origin,
+            input.home_click,
+        ),
         // RouteView settle replaces ReturnHome with Route::Home before render.
         RouteResult::ReturnHome => div(),
     }
@@ -470,7 +488,12 @@ fn render_thread_failure(theme: &Theme, failure: crate::route_view::ThreadFailur
         )
 }
 
-fn render_not_found(theme: &Theme, home_focus: &FocusHandle, home_click: ClickAction) -> Div {
+fn render_not_found(
+    theme: &Theme,
+    home_focus: &FocusHandle,
+    origin: FocusOrigin,
+    home_click: ClickAction,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -478,7 +501,7 @@ fn render_not_found(theme: &Theme, home_focus: &FocusHandle, home_click: ClickAc
         .gap(px(CONTENT_GAP))
         .child(heading_text(theme, texts::PAGE_NOT_FOUND_HEADING))
         .child(body_text(theme, texts::PAGE_NOT_FOUND_TEXT))
-        .child(home_button(theme, home_focus, home_click))
+        .child(home_button(theme, home_focus, origin, home_click))
 }
 
 fn plain_route_view(theme: &Theme, text: &'static str) -> Div {
@@ -491,23 +514,31 @@ fn plain_route_view(theme: &Theme, text: &'static str) -> Div {
     )
 }
 
-fn home_button(theme: &Theme, focus: &FocusHandle, home_click: ClickAction) -> impl IntoElement {
-    div()
-        .id("route-home-control")
-        .track_focus(focus)
-        .tab_stop(true)
-        .role(Role::Button)
-        .aria_label(texts::HOME_ARIA_LABEL)
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .on_click(home_click)
-        .child(texts::HOME_LABEL)
+fn home_button(
+    theme: &Theme,
+    focus: &FocusHandle,
+    origin: FocusOrigin,
+    home_click: ClickAction,
+) -> impl IntoElement {
+    apply_control_look(
+        div()
+            .id("route-home-control")
+            .debug_selector(|| "route-home-control".to_string())
+            .role(Role::Button)
+            .aria_label(texts::HOME_ARIA_LABEL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(CONTROL_PADDING_X))
+            .py(px(CONTROL_PADDING_Y))
+            .border_1()
+            .border_color(rgb(theme.palette.border))
+            .rounded_sm()
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.foreground))
+            .on_click(home_click)
+            .child(texts::HOME_LABEL),
+        Some(focus),
+        ControlLook::button(theme.palette, origin, true),
+    )
 }

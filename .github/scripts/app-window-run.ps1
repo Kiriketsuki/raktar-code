@@ -11,6 +11,7 @@ $modules = @(
     'processes.ps1',
     'app.ps1',
     'pictures.ps1',
+    'keyboard.ps1',
     'second-start.ps1',
     'run-first.ps1',
     'run-second.ps1',

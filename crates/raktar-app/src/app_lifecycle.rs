@@ -670,6 +670,20 @@ pub(crate) fn poll_state_writer(now: Duration, cx: &mut App) -> Vec<PreferenceWr
     runtime.state_writer.take_preference_outcomes()
 }
 
+pub(crate) fn take_local_state_write_failures(cx: &mut App) -> crate::local_state::DueWrites {
+    if !cx.has_global::<AppRuntime>() {
+        return crate::local_state::DueWrites::default();
+    }
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .take_write_failure_notices()
+}
+
+pub(crate) fn latest_state_write_due_ms(cx: &App) -> Option<i64> {
+    cx.try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.state_writer.latest_due_ms())
+}
+
 pub(crate) fn preference_writes_pending(cx: &App) -> bool {
     cx.try_global::<AppRuntime>()
         .is_some_and(|runtime| runtime.state_writer.has_pending_preferences())

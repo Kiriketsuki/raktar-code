@@ -457,7 +457,7 @@ fn b60_a17_row_height_stays_the_same_on_hover(cx: &mut TestAppContext) {
     let tree = visual
         .update(|window, _| window.debug_a11y_tree_json())
         .unwrap_or_default();
-    assert!(!tree.contains(raktar_app::texts::TIMELINE_COPY_ARIA_LABEL));
+    assert!(tree.contains(raktar_app::texts::TIMELINE_COPY_ARIA_LABEL));
     let before = visual.debug_bounds("timeline-row-a2").expect("row a2");
     assert!(visual.debug_bounds("timeline-copy-a2").is_none());
     hover_at(&mut visual, center(before));

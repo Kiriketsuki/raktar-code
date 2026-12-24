@@ -98,6 +98,7 @@ pub(super) fn thread_create_reply(reply: CommandReply) -> Result<ThreadCreateRep
                     has_older_items: false,
                     older_page_token: None,
                     position,
+                    capability_report: Some(raktar_messages::CapabilityReport::acp_base()),
                 };
                 Ok(ThreadCreateReply {
                     outcome: ThreadCreateOutcome::Accepted {

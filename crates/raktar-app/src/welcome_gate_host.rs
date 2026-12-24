@@ -13,6 +13,7 @@ use crate::app_lifecycle::{
     retry_shell, take_local_settings_reads,
 };
 use crate::appearance::apply_theme;
+use crate::control_look::{control_focus_handle, window_focus_origin};
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_parts::{EnvironmentParts, parse_provider_records};
 use crate::error_notice::ErrorOrigin;
@@ -85,11 +86,11 @@ impl WelcomeGateHost {
             now: Duration::ZERO,
             scroll,
             scroll_bar,
-            open_providers_focus: cx.focus_handle().tab_stop(true),
-            start_without_agent_focus: cx.focus_handle().tab_stop(true),
-            start_primary_focus: cx.focus_handle().tab_stop(true),
-            retry_focus: cx.focus_handle().tab_stop(true),
-            reload_focus: cx.focus_handle().tab_stop(true),
+            open_providers_focus: control_focus_handle(cx),
+            start_without_agent_focus: control_focus_handle(cx),
+            start_primary_focus: control_focus_handle(cx),
+            retry_focus: control_focus_handle(cx),
+            reload_focus: control_focus_handle(cx),
             settings_path: local_settings_path(cx),
             settings_path_field: None,
             catalog_revision: 0,
@@ -249,6 +250,7 @@ impl MainWindow {
         self.ensure_welcome_path_field(&output, window, cx);
         let clicks = welcome_clicks(cx);
         let input = WelcomeViewInputs {
+            focus_origin: window_focus_origin(window, cx),
             open_providers_focus: &self.welcome_gate.open_providers_focus,
             start_without_agent_focus: &self.welcome_gate.start_without_agent_focus,
             start_primary_focus: &self.welcome_gate.start_primary_focus,

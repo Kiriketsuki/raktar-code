@@ -14,9 +14,9 @@ use crate::thread_parts::THREAD_ROW_READ_BATCH;
 
 const STARTUP_UNREADABLE_EVENT: &str = "startup_open_item_unreadable";
 const STARTUP_UNREADABLE_MESSAGE: &str = "an activity item row could not be read at server start";
-const DELETE_UNREADABLE_EVENT: &str = "delete_open_item_unreadable";
-const DELETE_UNREADABLE_MESSAGE: &str =
-    "an activity item row could not be read before thread delete";
+const THREAD_OPEN_ITEM_UNREADABLE_EVENT: &str = "thread_open_item_unreadable";
+const THREAD_OPEN_ITEM_UNREADABLE_MESSAGE: &str =
+    "an activity item row could not be read for the thread";
 
 pub(super) fn thread_has_in_flight_run(state: &DecisionState, thread_id: &str) -> bool {
     state
@@ -54,6 +54,13 @@ pub(super) async fn load_delete_open_items(
     if !active || !thread_has_in_flight_run(state, thread_id) {
         return Ok(Vec::new());
     }
+    read_thread_open_items_async(store, thread_id).await
+}
+
+pub(super) async fn load_thread_open_items(
+    store: &StoreHandle,
+    thread_id: &str,
+) -> Result<Vec<ActivityItemRecord>, StoreTaskError> {
     read_thread_open_items_async(store, thread_id).await
 }
 
@@ -120,8 +127,8 @@ async fn read_thread_open_items_async(
             append_open_item(
                 &row.record_text,
                 &mut items,
-                DELETE_UNREADABLE_EVENT,
-                DELETE_UNREADABLE_MESSAGE,
+                THREAD_OPEN_ITEM_UNREADABLE_EVENT,
+                THREAD_OPEN_ITEM_UNREADABLE_MESSAGE,
             );
         }
         if row_count < batch_len {

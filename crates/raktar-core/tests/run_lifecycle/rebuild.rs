@@ -26,6 +26,8 @@ fn a2_a4_a5_a7_rebuild_from_event_text_equals_incremental_state() {
         run_id: RUN_ID.to_string(),
         attempt_id: ATTEMPT_ID.to_string(),
         provider_conversation_id: Some("conversation-1".to_string()),
+        steer_attempt_id: None,
+        open_items: Vec::new(),
     };
     let decision = decide_turn_started(&state, &started).expect("started");
     state = apply_run_recorded(state, &decision, &mut texts);
@@ -88,6 +90,8 @@ fn a8_e15_rebuild_reactivation_equals_incremental_state() {
         run_id: RUN_ID.to_string(),
         attempt_id: ATTEMPT_ID.to_string(),
         provider_conversation_id: None,
+        steer_attempt_id: None,
+        open_items: Vec::new(),
     };
     let decision = decide_turn_started(&state, &started).expect("started");
     state = apply_run_recorded(state, &decision, &mut texts);
@@ -123,6 +127,8 @@ fn a8_e15_rebuild_reactivation_equals_incremental_state() {
         delivery: DeliveryChoice::Automatic,
         run_id: "run-2".to_string(),
         attempt_id: "attempt-run-2".to_string(),
+        message_id_exists: false,
+        open_items: Vec::new(),
     };
     let decision = decide_send_message(&next, &reactivate).expect("reactivate");
     assert_eq!(decision.events[0].event_type, THREAD_REACTIVATED_EVENT);

@@ -71,8 +71,8 @@ impl FilePreviewRuntime {
             self.controls
                 .entry(key.clone())
                 .or_insert_with(|| FilePreviewControls {
-                    wrap: cx.focus_handle().tab_stop(true),
-                    copy: cx.focus_handle().tab_stop(true),
+                    wrap: crate::control_look::control_focus_handle(cx),
+                    copy: crate::control_look::control_focus_handle(cx),
                 });
             self.lists.entry(key.clone()).or_default();
         }
@@ -81,6 +81,20 @@ impl FilePreviewRuntime {
     pub(super) fn forget(&mut self, key: &WorkPanelTabKey) {
         self.lists.remove(key);
         self.controls.remove(key);
+    }
+
+    pub(super) fn focus_handles_for(
+        &self,
+        key: &WorkPanelTabKey,
+    ) -> Option<(FocusHandle, FocusHandle)> {
+        let controls = self.controls.get(key)?;
+        Some((controls.wrap.clone(), controls.copy.clone()))
+    }
+
+    pub(super) fn has_focus(&self, key: &WorkPanelTabKey, window: &Window) -> bool {
+        self.controls
+            .get(key)
+            .is_some_and(|c| c.wrap.is_focused(window) || c.copy.is_focused(window))
     }
 
     pub(super) fn sync_lists(

@@ -15,6 +15,9 @@ use jiff::Timestamp;
 
 use crate::app_lifecycle::{fatal_shown, thread_texts_revision, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, window_focus_origin,
+};
 use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
@@ -79,7 +82,7 @@ impl ThreadListView {
             focus_handles: BTreeMap::new(),
             row_focus_subscriptions: BTreeMap::new(),
             row_focus_from_pointer: None,
-            new_thread_focus: cx.focus_handle().tab_stop(true),
+            new_thread_focus: control_focus_handle(cx),
             scroll_handle: UniformListScrollHandle::new(),
             timer: None,
             timer_kind: ListTimer::None,
@@ -117,13 +120,14 @@ impl MainWindow {
     pub(crate) fn render_sidebar_content(
         &mut self,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> SidebarContent {
         self.update_thread_list(cx);
         self.sync_thread_list_timer(cx);
-        let header = self.render_sidebar_header(theme, cx);
+        let header = self.render_sidebar_header(theme, window, cx);
         let list = self.render_sidebar_list(theme, cx);
-        let footer_extra = self.render_sidebar_undo_control(theme, cx);
+        let footer_extra = self.render_sidebar_undo_control(theme, window, cx);
         SidebarContent {
             header,
             list,
@@ -131,7 +135,12 @@ impl MainWindow {
         }
     }
 
-    fn render_sidebar_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar_header(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let chords = effective_new_thread_chords(self.environment.keyboard_bindings());
         let labels: Vec<String> = chords
             .iter()
@@ -141,12 +150,11 @@ impl MainWindow {
             texts::sidebar_tooltip_text(texts::SIDEBAR_NEW_THREAD_LABEL, &labels.join(", "));
         let enabled = self.new_thread_enabled(cx);
         let focus = self.thread_list.new_thread_focus.clone();
+        let origin = window_focus_origin(window, cx);
         let tooltip_for_view = tooltip.clone();
         let mut button = div()
             .id(SIDEBAR_NEW_THREAD_ID)
             .debug_selector(|| SIDEBAR_NEW_THREAD_ID.to_string())
-            .track_focus(&focus)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(texts::SIDEBAR_NEW_THREAD_LABEL)
             .flex()
@@ -161,21 +169,20 @@ impl MainWindow {
             .text_color(rgb(theme.palette.foreground))
             .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
             .child(texts::SIDEBAR_NEW_THREAD_LABEL);
+        let disabled_reason = (!enabled).then(|| format!("{tooltip}, {DISABLED_DESCRIPTION}"));
         if enabled {
             button = button.aria_description(tooltip).on_click(cx.listener(
                 |this: &mut MainWindow, _: &ClickEvent, window, cx| {
                     this.on_new_thread_action(&NewThread, window, cx);
                 },
             ));
-        } else {
-            button = button
-                .aria_description(format!("{tooltip}, {DISABLED_DESCRIPTION}"))
-                .text_color(rgb(theme.palette.muted_foreground));
         }
-        button.into_any_element()
+        let look = ControlLook::button(theme.palette, origin, enabled)
+            .with_disabled_reason(disabled_reason);
+        apply_control_look(button, Some(&focus), look).into_any_element()
     }
 
-    fn new_thread_enabled(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn new_thread_enabled(&self, cx: &Context<Self>) -> bool {
         let modal_open = {
             let parts = self.open_parts.read(cx);
             let overlay_only = self.frame.overlay_open() && parts.len() == 1;
@@ -259,7 +266,7 @@ impl MainWindow {
         let can_discard = self.can_discard_thread_row(&row.thread_id, row.mark.has_draft);
         let show_discard =
             can_discard && self.should_show_discard_control(&row_key, &handle, window);
-        let mut button = self.thread_row_element(row, &handle, show_discard, &theme, cx);
+        let mut button = self.thread_row_element(row, &handle, show_discard, &theme, window, cx);
         button = attach_title(button, row);
         if row.mark.has_draft {
             button = button.child(render_thread_draft_mark(&row.thread_id, &theme));
@@ -274,7 +281,7 @@ impl MainWindow {
                 cx,
             )
         });
-        let mut wrapper = self.thread_row_wrapper(row, &row_key, cx);
+        let mut wrapper = self.thread_row_wrapper(row, &row_key, &theme, cx);
         if show_discard {
             wrapper = wrapper.pr(px(SIDEBAR_ROW_PADDING_X));
         }
@@ -291,17 +298,21 @@ impl MainWindow {
         &self,
         row: &ThreadListRow,
         row_key: &str,
+        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let hover_key = row_key.to_string();
         let press_row = row_key.to_string();
         let click_thread = row.thread_id.clone();
+        let hover_bg = theme.palette.hover_background;
         div()
             .id(format!("thread-row-wrap:{}", row.thread_id))
             .flex()
             .items_center()
             .h(px(SIDEBAR_ROW_HEIGHT))
             .w_full()
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(hover_bg)))
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 this.set_sidebar_row_hovered(hover_key.clone(), *hovered, cx);
             }))
@@ -324,21 +335,21 @@ impl MainWindow {
         handle: &FocusHandle,
         has_discard: bool,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let row_id = thread_row_id(&row.thread_id);
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
+        let origin = window_focus_origin(window, cx);
         let right_pad = if has_discard {
             SIDEBAR_DISCARD_GAP
         } else {
             SIDEBAR_ROW_PADDING_X
         };
-        div()
+        let element = div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())
-            .track_focus(handle)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())
             .aria_selected(row.mark.open)
@@ -355,7 +366,12 @@ impl MainWindow {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
-            }))
+            }));
+        apply_control_look(
+            element,
+            Some(handle),
+            ControlLook::row(theme.palette, origin, true),
+        )
     }
 
     pub(crate) fn sidebar_row_focus(
@@ -367,7 +383,7 @@ impl MainWindow {
         if let Some(handle) = self.thread_list.focus_handles.get(&row_key) {
             return handle.clone();
         }
-        let handle = cx.focus_handle().tab_stop(true);
+        let handle = control_focus_handle(cx);
         let focus_in = cx.on_focus_in(&handle, window, |_this, _window, cx| {
             cx.notify();
         });

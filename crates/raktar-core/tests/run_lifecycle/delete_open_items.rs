@@ -18,6 +18,7 @@ fn open_activity_item(
         item_id: item_id.to_string(),
         thread_id: THREAD_ID.to_string(),
         run_id: Some(RUN_ID.to_string()),
+        attempt_id: None,
         ordinal,
         item_type: item_type.to_string(),
         status: status.to_string(),

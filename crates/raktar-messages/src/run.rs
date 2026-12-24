@@ -57,6 +57,7 @@ pub struct RunRecord {
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
     pub on_hold: bool,
+    pub steer_when_running: bool,
     pub stop_requested_at: Option<String>,
     pub queued_message: Option<QueuedMessage>,
 }
@@ -77,6 +78,9 @@ impl ToValue for RunRecord {
         push_optional_text(&mut fields, "completed_at", &self.completed_at);
         if self.on_hold {
             fields.push(("on_hold".to_string(), Value::Bool(true)));
+        }
+        if self.steer_when_running {
+            fields.push(("steer_when_running".to_string(), Value::Bool(true)));
         }
         push_optional_text(&mut fields, "stop_requested_at", &self.stop_requested_at);
         if let Some(queued) = &self.queued_message {
@@ -101,6 +105,7 @@ impl FromValue for RunRecord {
             started_at: optional(&value, "started_at")?,
             completed_at: optional(&value, "completed_at")?,
             on_hold: optional_flag(&value, "on_hold")?,
+            steer_when_running: optional_flag(&value, "steer_when_running")?,
             stop_requested_at: optional(&value, "stop_requested_at")?,
             queued_message: optional(&value, "queued_message")?,
         })

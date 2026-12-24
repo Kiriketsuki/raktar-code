@@ -299,6 +299,8 @@ fn seed(store: &mut Store, identity: &str) {
             delivery: DeliveryChoice::Automatic,
             run_id: BROKEN_RUN.to_string(),
             attempt_id: BROKEN_ATTEMPT.to_string(),
+            message_id_exists: false,
+            open_items: Vec::new(),
         },
     )
     .expect("broken starting run");
@@ -347,6 +349,8 @@ fn seed(store: &mut Store, identity: &str) {
             delivery: DeliveryChoice::Automatic,
             run_id: HEALTHY_RUN.to_string(),
             attempt_id: HEALTHY_ATTEMPT.to_string(),
+            message_id_exists: false,
+            open_items: Vec::new(),
         },
     )
     .expect("healthy send");
@@ -371,6 +375,8 @@ fn seed(store: &mut Store, identity: &str) {
             run_id: HEALTHY_RUN.to_string(),
             attempt_id: HEALTHY_ATTEMPT.to_string(),
             provider_conversation_id: Some("conversation-healthy".to_string()),
+            steer_attempt_id: None,
+            open_items: Vec::new(),
         },
     )
     .expect("healthy turn started");

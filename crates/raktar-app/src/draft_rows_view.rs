@@ -11,6 +11,7 @@ use raktar_client::CatalogPhase;
 
 use crate::app_lifecycle::{drafts_revision, with_drafts};
 use crate::catalog_data::ProjectRow;
+use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::draft_rows_model::{DraftRow, DraftRowsInput, build_draft_rows};
 use crate::draft_rows_texts;
 use crate::main_window::MainWindow;
@@ -217,7 +218,7 @@ impl MainWindow {
         let row_id = draft_row_id(&row.draft_id);
         let handle = self.sidebar_row_focus(row_id.clone(), window, cx);
         let show_discard = self.should_show_discard_control(&row_id, &handle, window);
-        let button = self.draft_row_open_button(row, &row_id, &handle, show_discard, &theme, cx);
+        let button = self.draft_row_open_button(row, &handle, show_discard, &theme, window, cx);
         let discard = show_discard.then(|| {
             self.render_row_discard_control(
                 row_id.clone(),
@@ -227,7 +228,7 @@ impl MainWindow {
                 cx,
             )
         });
-        let mut wrapper = self.draft_row_wrapper(row, &row_id, cx);
+        let mut wrapper = self.draft_row_wrapper(row, &row_id, &theme, cx);
         if show_discard {
             wrapper = wrapper.pr(px(SIDEBAR_ROW_PADDING_X));
         }
@@ -244,17 +245,21 @@ impl MainWindow {
         &self,
         row: &DraftRow,
         row_id: &str,
+        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let hover_row = row_id.to_string();
         let press_row = row_id.to_string();
         let click_draft = row.draft_id.clone();
+        let hover_bg = theme.palette.hover_background;
         div()
             .id(format!("draft-row-wrap:{}", row.draft_id))
             .flex()
             .items_center()
             .h(px(SIDEBAR_ROW_HEIGHT))
             .w_full()
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(hover_bg)))
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 this.set_sidebar_row_hovered(hover_row.clone(), *hovered, cx);
             }))
@@ -274,24 +279,24 @@ impl MainWindow {
     fn draft_row_open_button(
         &self,
         row: &DraftRow,
-        row_id: &str,
         handle: &FocusHandle,
         has_discard: bool,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let debug_id = row_id.to_string();
+        let row_id = draft_row_id(&row.draft_id);
+        let debug_id = row_id.clone();
         let click_draft = row.draft_id.clone();
+        let origin = window_focus_origin(window, cx);
         let right_pad = if has_discard {
             SIDEBAR_DISCARD_GAP
         } else {
             SIDEBAR_ROW_PADDING_X
         };
         let button = div()
-            .id(row_id.to_string())
+            .id(row_id)
             .debug_selector(move || debug_id.clone())
-            .track_focus(handle)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())
             .aria_selected(row.selected)
@@ -309,6 +314,11 @@ impl MainWindow {
                 cx.stop_propagation();
                 this.open_sidebar_draft(click_draft.clone(), window, cx);
             }));
+        let button = apply_control_look(
+            button,
+            Some(handle),
+            ControlLook::row(theme.palette, origin, true),
+        );
         attach_draft_content(button, row, theme)
     }
 

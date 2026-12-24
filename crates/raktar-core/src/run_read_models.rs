@@ -4,12 +4,15 @@ use crate::thread::{
     THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_PERMISSION_MODE_SET_EVENT,
     THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_VISITED_EVENT,
 };
+use crate::thread_capabilities::{
+    THREAD_CAPABILITIES_RECORD_KIND, THREAD_CAPABILITIES_UPDATED_EVENT,
+};
 use crate::thread_catalog::{summary_change, thread_catalog_summary};
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, ApprovalRequestEnd, ApprovalRequestRecord,
     AttemptRecord, MessageError, PendingRequestSummary, ReadModelChange, RunRecord,
-    ThreadCatalogSummary, ThreadRecord, ToValue, from_text, to_text,
+    ThreadCapabilitiesRecord, ThreadCatalogSummary, ThreadRecord, ToValue, from_text, to_text,
 };
 use std::collections::BTreeSet;
 
@@ -18,6 +21,7 @@ const THREAD_MARK_PLACE: u64 = 0;
 #[derive(Default)]
 struct Touched {
     threads: BTreeSet<String>,
+    capabilities: BTreeSet<String>,
     items: Vec<ActivityItemRecord>,
     runs: BTreeSet<String>,
     attempts: BTreeSet<String>,
@@ -33,6 +37,7 @@ pub(crate) fn read_model_changes(
     let touched = collect_touched(events)?;
     let mut changes = Vec::new();
     collect_thread_changes(before, after, &touched, &mut changes)?;
+    collect_capability_changes(before, after, &touched, &mut changes)?;
     collect_catalog_summary_changes(before, after, &touched, &mut changes)?;
     collect_item_changes(&touched.items, &mut changes)?;
     collect_record_changes(before, after, &touched, &mut changes)?;
@@ -54,6 +59,10 @@ fn collect_touched(events: &[raktar_messages::Event]) -> Result<Touched, CoreErr
             | THREAD_VISITED_EVENT => {
                 let record: ThreadRecord = decode_payload(event.payload.clone())?;
                 touched.threads.insert(record.thread_id);
+            }
+            THREAD_CAPABILITIES_UPDATED_EVENT => {
+                let record: ThreadCapabilitiesRecord = decode_payload(event.payload.clone())?;
+                touched.capabilities.insert(record.thread_id);
             }
             crate::thread::ACTIVITY_ITEM_CHANGED_EVENT => {
                 let payload: ActivityItemChanged = decode_payload(event.payload.clone())?;
@@ -99,6 +108,36 @@ fn collect_thread_changes(
         if let Some(record) = after.thread(thread_id) {
             let text = encode_record(record)?;
             changes.push(put_change(THREAD_RECORD_KIND, thread_id, text, None, None));
+        }
+    }
+    Ok(())
+}
+
+fn collect_capability_changes(
+    before: &DecisionState,
+    after: &DecisionState,
+    touched: &Touched,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    for thread_id in &touched.capabilities {
+        let old = before.stored_thread_capability_report(thread_id);
+        let new = after.stored_thread_capability_report(thread_id);
+        if old == new {
+            continue;
+        }
+        if let Some(report) = new {
+            let record = ThreadCapabilitiesRecord {
+                thread_id: thread_id.clone(),
+                capability_report: report.clone(),
+            };
+            let text = encode_record(&record)?;
+            changes.push(put_change(
+                THREAD_CAPABILITIES_RECORD_KIND,
+                thread_id,
+                text,
+                Some(thread_id),
+                None,
+            ));
         }
     }
     Ok(())

@@ -5,14 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Role, ScrollStrategy, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, px, rgb,
+    AnyElement, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Role, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px, rgb,
 };
 use raktar_client::CatalogPhase;
 
 use crate::app_lifecycle::{local_state, set_drafts, set_thread_text, with_thread_texts};
 use crate::composer_model::text_check;
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, record_keyboard_focus_step,
+    window_focus_origin,
+};
+use crate::control_look_rule::FocusOrigin;
 use crate::draft_rows_view::draft_row_id;
 use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
@@ -73,7 +78,7 @@ impl SidebarDiscardHost {
             hovered_row: None,
             discard_focus_handles: BTreeMap::new(),
             discard_focus_subscriptions: BTreeMap::new(),
-            undo_focus: cx.focus_handle().tab_stop(true),
+            undo_focus: control_focus_handle(cx),
             timer: None,
             timer_generation: 0,
             scheduled_deadline_ms: None,
@@ -217,16 +222,32 @@ impl MainWindow {
         thread_can_discard_text(has_draft_mark, self.thread_text_is_sending(&key))
     }
 
-    pub(crate) fn sync_discard_undo_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now_ms = current_timestamp(cx).as_millisecond();
-        let active = self
-            .sidebar_discard
-            .undo
-            .remaining_ms(now_ms)
-            .is_some_and(|remaining| remaining > 0);
-        if !active && self.sidebar_discard.undo_focus.is_focused(window) {
-            window.focus(&self.settings_ui.sidebar_focus, cx);
+    pub(crate) fn sidebar_row_can_discard(&self, row_key: &str) -> bool {
+        if row_key.starts_with("draft-row:") {
+            return true;
         }
+        let Some(thread_id) = row_key.strip_prefix("thread-row:") else {
+            return false;
+        };
+        self.thread_list
+            .rows
+            .iter()
+            .find(|row| row.thread_id == thread_id)
+            .is_some_and(|row| self.can_discard_thread_row(thread_id, row.mark.has_draft))
+    }
+
+    pub(crate) fn discard_row_key_for_handle(&self, handle: &FocusHandle) -> Option<String> {
+        self.sidebar_discard
+            .discard_focus_handles
+            .iter()
+            .find(|(_, candidate)| *candidate == handle)
+            .map(|(row_key, _)| row_key.clone())
+    }
+
+    pub(crate) fn discard_undo_focus_if_rendered(&self, window: &Window) -> Option<FocusHandle> {
+        (!self.sidebar_discard.undo.is_empty()
+            && self.sidebar_discard.undo_focus.is_rendered(window))
+        .then(|| self.sidebar_discard.undo_focus.clone())
     }
 
     pub(crate) fn render_row_discard_control(
@@ -238,6 +259,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let handle = self.discard_control_focus(row_key, window, cx);
+        let origin = window_focus_origin(window, cx);
         let (control_id, label) = discard_control_identity(&kind);
         let spec = DiscardButtonSpec { control_id, label };
         let click_kind = kind;
@@ -245,6 +267,7 @@ impl MainWindow {
             spec,
             &handle,
             theme,
+            origin,
             cx.listener(
                 move |this: &mut MainWindow, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -265,6 +288,7 @@ impl MainWindow {
     pub(crate) fn render_sidebar_undo_control(
         &self,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let now_ms = current_timestamp(cx).as_millisecond();
@@ -276,9 +300,11 @@ impl MainWindow {
         let label = sidebar_discard_texts::undo_button_label(count);
         let aria_label = sidebar_discard_texts::undo_aria_label(count);
         let focus = self.sidebar_discard.undo_focus.clone();
+        let origin = window_focus_origin(window, cx);
         Some(render_undo_button_shell(
             theme,
             &focus,
+            origin,
             label,
             aria_label,
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
@@ -365,7 +391,6 @@ impl MainWindow {
     }
 
     pub(crate) fn undo_sidebar_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let undo_focused = self.sidebar_discard.undo_focus.is_focused(window);
         let Some(state) = local_state(cx) else {
             return;
         };
@@ -388,9 +413,6 @@ impl MainWindow {
                 ),
                 cx,
             );
-        }
-        if undo_focused {
-            window.focus(&self.settings_ui.sidebar_focus, cx);
         }
         cx.notify();
     }
@@ -478,7 +500,7 @@ impl MainWindow {
         saving || self.is_thread_declining(key) || self.is_thread_waiting_mode(key)
     }
 
-    fn discard_control_focus(
+    pub(crate) fn discard_control_focus(
         &mut self,
         row_key: String,
         window: &mut Window,
@@ -487,7 +509,7 @@ impl MainWindow {
         if let Some(handle) = self.sidebar_discard.discard_focus_handles.get(&row_key) {
             return handle.clone();
         }
-        let handle = cx.focus_handle().tab_stop(true);
+        let handle = control_focus_handle(cx);
         let focus_in = cx.on_focus_in(&handle, window, |_this, _window, cx| {
             cx.notify();
         });
@@ -545,6 +567,7 @@ impl MainWindow {
                 }
                 let handle = self.sidebar_row_focus(target_key, window, cx);
                 window.focus(&handle, cx);
+                record_keyboard_focus_step(window, cx);
             }
             SidebarFocusAfterDiscard::UndoControl => {
                 if !self.sidebar_discard.undo.is_empty() {
@@ -552,6 +575,7 @@ impl MainWindow {
                 } else {
                     window.focus(&self.settings_ui.sidebar_focus, cx);
                 }
+                record_keyboard_focus_step(window, cx);
             }
         }
     }
@@ -624,15 +648,14 @@ fn render_discard_button_shell(
     spec: DiscardButtonSpec,
     handle: &FocusHandle,
     theme: &Theme,
+    origin: FocusOrigin,
     click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let debug_id = spec.control_id.clone();
     let tooltip_text = spec.label.to_string();
-    div()
+    let button = div()
         .id(spec.control_id)
         .debug_selector(move || debug_id.clone())
-        .track_focus(handle)
-        .tab_stop(true)
         .role(Role::Button)
         .aria_label(spec.label)
         .flex_none()
@@ -647,29 +670,28 @@ fn render_discard_button_shell(
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.muted_foreground))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_key_down(|event: &KeyDownEvent, _window, cx| {
-            if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-            }
-        })
         .on_click(click)
         .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_text.clone(), cx).into())
-        .child(sidebar_discard_texts::DISCARD_SYMBOL)
-        .into_any_element()
+        .child(sidebar_discard_texts::DISCARD_SYMBOL);
+    apply_control_look(
+        button,
+        Some(handle),
+        ControlLook::button(theme.palette, origin, true),
+    )
+    .into_any_element()
 }
 
 fn render_undo_button_shell(
     theme: &Theme,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     label: String,
     aria_label: String,
     click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    div()
+    let button = div()
         .id(SIDEBAR_DISCARD_UNDO_ID)
         .debug_selector(|| SIDEBAR_DISCARD_UNDO_ID.to_string())
-        .track_focus(focus)
-        .tab_stop(true)
         .role(Role::Button)
         .aria_label(aria_label)
         .flex()
@@ -683,12 +705,12 @@ fn render_undo_button_shell(
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.accent))
-        .on_key_down(|event: &KeyDownEvent, _window, cx| {
-            if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-            }
-        })
         .on_click(click)
-        .child(div().min_w(px(0.0)).truncate().child(label))
-        .into_any_element()
+        .child(div().min_w(px(0.0)).truncate().child(label));
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, origin, true),
+    )
+    .into_any_element()
 }

@@ -1,0 +1,81 @@
+name: Repeat Rust test
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: "Workspace crate name, for example raktar-app"
+        required: true
+        default: "raktar-app"
+        type: string
+      test_target:
+        description: "Test program name, lib, or target:filter"
+        required: true
+        type: string
+      repeat_count:
+        description: "How many times to run the compiled test program"
+        required: true
+        default: "50"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repeat-rust-test-${{ github.ref }}-${{ inputs.crate }}-${{ inputs.test_target }}
+  cancel-in-progress: false
+
+jobs:
+  repeat-windows:
+    name: Repeat test on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          cache: false
+      - name: Restore and save the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build once and run the test program
+        shell: pwsh
+        env:
+          REPEAT_CRATE: ${{ inputs.crate }}
+          REPEAT_TEST_TARGET: ${{ inputs.test_target }}
+          REPEAT_COUNT: ${{ inputs.repeat_count }}
+        run: |
+          & "$env:GITHUB_WORKSPACE/.github/scripts/repeat-rust-test.ps1" `
+            -Crate $env:REPEAT_CRATE `
+            -TestTarget $env:REPEAT_TEST_TARGET `
+            -RepeatCount $env:REPEAT_COUNT
+
+  repeat-linux:
+    name: Repeat test on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          cache: false
+      - name: Restore and save the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build once and run the test program
+        shell: bash
+        env:
+          REPEAT_CRATE: ${{ inputs.crate }}
+          REPEAT_TEST_TARGET: ${{ inputs.test_target }}
+          REPEAT_COUNT: ${{ inputs.repeat_count }}
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/repeat-rust-test.sh" \
+            "$REPEAT_CRATE" \
+            "$REPEAT_TEST_TARGET" \
+            "$REPEAT_COUNT"

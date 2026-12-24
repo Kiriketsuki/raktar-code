@@ -8,6 +8,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Toggled, Window, actions, div, px, rgb, rgba,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::environment_bindings::KeyboardBindings;
 use crate::file_diff_view::{FileDiffHandlers, render_file_diff};
 use crate::file_preview_view::{FilePreviewHandlers, render_file_preview};
@@ -99,6 +101,7 @@ pub fn work_panel_toggle_tooltip(
 
 pub fn render_work_panel_toggle(
     theme: &Theme,
+    origin: FocusOrigin,
     enabled: bool,
     open: bool,
     bindings: Option<&KeyboardBindings>,
@@ -126,8 +129,6 @@ pub fn render_work_panel_toggle(
         .border_color(rgb(border))
         .rounded_sm()
         .bg(rgb(background))
-        .track_focus(focus)
-        .tab_stop(enabled)
         .role(Role::Button)
         .aria_label(label)
         .aria_description(description)
@@ -142,7 +143,8 @@ pub fn render_work_panel_toggle(
     if enabled {
         control = control.on_click(click);
     }
-    control
+    let look = ControlLook::button(theme.palette, origin, enabled);
+    apply_control_look(control, Some(focus), look)
 }
 
 fn toggle_colors(theme: &Theme, enabled: bool, open: bool) -> (u32, u32, u32) {
@@ -166,6 +168,7 @@ fn toggle_colors(theme: &Theme, enabled: bool, open: bool) -> (u32, u32, u32) {
 
 pub fn render_work_panel_panel(
     theme: &Theme,
+    origin: FocusOrigin,
     state: &WorkPanelThreadState,
     view: &WorkPanelFrameView,
     focus: &FocusHandle,
@@ -185,9 +188,10 @@ pub fn render_work_panel_panel(
         .border_l_1()
         .border_color(rgb(theme.palette.border))
         .track_focus(focus)
-        .child(tab_strip(theme, state, tab_focuses, &handlers))
+        .child(tab_strip(theme, origin, state, tab_focuses, &handlers))
         .child(panel_content(
             theme,
+            origin,
             state,
             handlers.preview.as_ref(),
             handlers.diff.as_ref(),
@@ -204,8 +208,10 @@ pub fn render_work_panel_panel(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_work_panel_overlay(
     theme: &Theme,
+    origin: FocusOrigin,
     state: &WorkPanelThreadState,
     view: &WorkPanelFrameView,
     focus: &FocusHandle,
@@ -219,7 +225,7 @@ pub fn render_work_panel_overlay(
     } else {
         0.0
     };
-    let panel = render_work_panel_panel(theme, state, view, focus, tab_focuses, handlers);
+    let panel = render_work_panel_panel(theme, origin, state, view, focus, tab_focuses, handlers);
     div()
         .id(WORK_PANEL_OVERLAY_ID)
         .debug_selector(|| WORK_PANEL_OVERLAY_ID.to_string())
@@ -246,6 +252,7 @@ pub fn render_work_panel_overlay(
 
 fn tab_strip(
     theme: &Theme,
+    origin: FocusOrigin,
     state: &WorkPanelThreadState,
     tab_focuses: &[WorkPanelTabFocus],
     handlers: &WorkPanelTabHandlers,
@@ -272,6 +279,7 @@ fn tab_strip(
         };
         strip = strip.child(tab_view(
             theme,
+            origin,
             state,
             index,
             tab.title(),
@@ -284,6 +292,7 @@ fn tab_strip(
 
 fn tab_view(
     theme: &Theme,
+    origin: FocusOrigin,
     state: &WorkPanelThreadState,
     index: usize,
     title: String,
@@ -295,8 +304,15 @@ fn tab_view(
     let tab_id = work_panel_tab_id(index);
     let tab_selector = tab_id.clone();
     let select_tab = handlers.select.clone();
-    let close = tab_close_control(theme, title.clone(), index, focus, handlers.close.clone());
-    div()
+    let close = tab_close_control(
+        theme,
+        origin,
+        title.clone(),
+        index,
+        focus,
+        handlers.close.clone(),
+    );
+    let element = div()
         .id(tab_id)
         .debug_selector(move || tab_selector.clone())
         .role(Role::Button)
@@ -319,15 +335,19 @@ fn tab_view(
         } else {
             palette.muted_foreground
         }))
-        .track_focus(&focus.tab)
-        .tab_stop(true)
         .on_click(move |event, window, cx| select_tab(index, event, window, cx))
         .child(title)
-        .child(close)
+        .child(close);
+    apply_control_look(
+        element,
+        Some(&focus.tab),
+        ControlLook::row(palette, origin, true),
+    )
 }
 
 fn tab_close_control(
     theme: &Theme,
+    origin: FocusOrigin,
     title: String,
     index: usize,
     focus: &WorkPanelTabFocus,
@@ -336,7 +356,7 @@ fn tab_close_control(
     let close_id = work_panel_tab_close_id(index);
     let close_selector = close_id.clone();
     let close_label = work_panel_texts::close_tab_label(&title);
-    div()
+    let element = div()
         .id(close_id)
         .debug_selector(move || close_selector.clone())
         .role(Role::Button)
@@ -348,13 +368,16 @@ fn tab_close_control(
         .px(px(CONTROL_PADDING_X))
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.muted_foreground))
-        .track_focus(&focus.close)
-        .tab_stop(true)
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
             close_tab(index, event, window, cx);
         })
-        .child(work_panel_texts::TAB_CLOSE_SYMBOL)
+        .child(work_panel_texts::TAB_CLOSE_SYMBOL);
+    apply_control_look(
+        element,
+        Some(&focus.close),
+        ControlLook::borderless_button(theme.palette, origin, true),
+    )
 }
 
 fn empty_panel_content(theme: &Theme) -> Stateful<Div> {
@@ -390,6 +413,7 @@ fn active_tab_container(child: impl IntoElement) -> Stateful<Div> {
 
 fn panel_content(
     theme: &Theme,
+    origin: FocusOrigin,
     state: &WorkPanelThreadState,
     preview_handlers: Option<&FilePreviewHandlers>,
     diff_handlers: Option<&FileDiffHandlers>,
@@ -408,6 +432,7 @@ fn panel_content(
     {
         return active_tab_container(render_file_preview(
             theme,
+            origin,
             file_path,
             *line_target,
             preview,

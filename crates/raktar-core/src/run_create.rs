@@ -26,6 +26,8 @@ pub struct CreateThreadWithFirstMessage {
     pub message_text: String,
     pub run_id: String,
     pub attempt_id: String,
+    /// Set by the server when the activity item store already holds `message_id`.
+    pub message_id_exists: bool,
 }
 
 pub fn decide_create_thread_with_first_message(
@@ -102,6 +104,9 @@ fn validate_first_message(
     require_active_project(state, &project_id)?;
     if state.thread(&thread_id).is_some() {
         return Err(CoreError::Thread(crate::ThreadError::ThreadExists));
+    }
+    if command.message_id_exists {
+        return Err(CoreError::Run(RunError::MessageIdExists));
     }
     require_new_user_message_id(state, &message_id)?;
     let provider = validate_provider_available(state, &command.provider)?;

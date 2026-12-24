@@ -56,6 +56,7 @@ fn thread_projection(position: u64, has_older: bool, token: Option<u64>) -> Thre
         has_older_items: has_older,
         older_page_token: token.map(PageToken::from_ordinal),
         position,
+        capability_report: None,
     }
 }
 
@@ -87,6 +88,7 @@ fn item(item_id: &str, text: &str, status: &str) -> ActivityItemRecord {
         item_id: item_id.to_string(),
         thread_id: "thread-1".to_string(),
         run_id: None,
+        attempt_id: None,
         ordinal: 1,
         item_type: "message".to_string(),
         status: status.to_string(),

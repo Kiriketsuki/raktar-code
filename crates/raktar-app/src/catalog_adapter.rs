@@ -5,8 +5,8 @@ use raktar_wire::{CATALOG_ROW_ID_FIELD, PAYLOAD_FIELD_WORKSPACE_ROOT};
 use serde_json::Value;
 
 use crate::catalog_data::{
-    CREATED_AT_FIELD, LAST_PERSON_MESSAGE_AT_FIELD, PRESENTED_RUN_FIELD, PROVIDER_FIELD,
-    PresentedRunRow, ProjectRow, RUN_ID_FIELD, STATUS_FIELD, ThreadRow, UPDATED_AT_FIELD,
+    CREATED_AT_FIELD, LAST_PERSON_MESSAGE_AT_FIELD, PROVIDER_FIELD, PendingRequestRow,
+    PresentedRunRow, ProjectRow, ServerVisitTime, ThreadRow, UPDATED_AT_FIELD,
 };
 
 pub(crate) const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
@@ -14,6 +14,17 @@ pub(crate) const TITLE_FIELD: &str = "title";
 const INVALID_THREAD_TIME_LOG_EVENT: &str = "catalog_thread_time_invalid";
 const PROJECT_ID_FIELD: &str = "project_id";
 const RETIRED_FIELD: &str = "retired";
+const REVIVED_AT_FIELD: &str = "revived_at";
+const PRESENTED_RUN_FIELD: &str = "presented_run";
+const PENDING_REQUEST_FIELD: &str = "pending_request";
+const LAST_VISITED_AT_FIELD: &str = "last_visited_at";
+const RUN_ID_FIELD: &str = "run_id";
+const STATUS_FIELD: &str = "status";
+const REQUESTED_AT_FIELD: &str = "requested_at";
+const STARTED_AT_FIELD: &str = "started_at";
+const COMPLETED_AT_FIELD: &str = "completed_at";
+const REQUEST_ID_FIELD: &str = "request_id";
+const KIND_FIELD: &str = "kind";
 
 pub(crate) fn project_row(value: &Value) -> Option<ProjectRow> {
     let project_id = value.get(ID_FIELD)?.as_str()?.to_string();
@@ -27,31 +38,22 @@ pub(crate) fn project_row(value: &Value) -> Option<ProjectRow> {
 
 pub(crate) fn thread_row(value: &Value) -> Option<ThreadRow> {
     let thread_id = value.get(ID_FIELD)?.as_str()?.to_string();
-    let last_person_message_at = parse_last_person_message_at(value, &thread_id);
     Some(ThreadRow {
-        thread_id,
+        thread_id: thread_id.clone(),
         project_id: text_field(value, PROJECT_ID_FIELD),
         title: text_field(value, TITLE_FIELD),
         retired: value
             .get(RETIRED_FIELD)
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        created_at: parse_time(&text_field(value, CREATED_AT_FIELD)),
-        last_person_message_at,
+        created_at: parse_time_field(value, CREATED_AT_FIELD, &thread_id),
+        updated_at: parse_time_field(value, UPDATED_AT_FIELD, &thread_id),
+        last_person_message_at: parse_time_field(value, LAST_PERSON_MESSAGE_AT_FIELD, &thread_id),
         provider: text_field(value, PROVIDER_FIELD),
-        presented_run: parse_presented_run(value.get(PRESENTED_RUN_FIELD)),
-    })
-}
-
-fn parse_presented_run(value: Option<&Value>) -> Option<PresentedRunRow> {
-    let value = value?;
-    if value.is_null() {
-        return None;
-    }
-    let status = value.get(STATUS_FIELD)?.as_str()?.to_string();
-    Some(PresentedRunRow {
-        run_id: text_field(value, RUN_ID_FIELD),
-        status,
+        revived_at: parse_time_field(value, REVIVED_AT_FIELD, &thread_id),
+        presented_run: parse_presented_run(value, &thread_id),
+        pending_request: parse_pending_request(value, &thread_id),
+        last_visited_at: parse_server_visit_time(value, &thread_id),
     })
 }
 
@@ -59,13 +61,69 @@ fn parse_time(text: &str) -> Option<Timestamp> {
     text.parse::<Timestamp>().ok()
 }
 
-fn parse_last_person_message_at(value: &Value, thread_id: &str) -> Option<Timestamp> {
-    let raw = value.get(LAST_PERSON_MESSAGE_AT_FIELD)?;
+fn parse_time_field(value: &Value, field: &str, thread_id: &str) -> Option<Timestamp> {
+    let raw = value.get(field)?;
+    if raw.is_null() {
+        return None;
+    }
     let parsed = raw.as_str().and_then(parse_time);
     if parsed.is_none() {
         log_invalid_thread_time(thread_id);
     }
     parsed
+}
+
+fn parse_presented_run(value: &Value, thread_id: &str) -> Option<PresentedRunRow> {
+    let raw = value.get(PRESENTED_RUN_FIELD)?;
+    if raw.is_null() {
+        return None;
+    }
+    if !raw.is_object() {
+        return None;
+    }
+    let run_id = raw.get(RUN_ID_FIELD).and_then(Value::as_str)?.to_string();
+    let status = raw.get(STATUS_FIELD).and_then(Value::as_str)?.to_string();
+    Some(PresentedRunRow {
+        run_id,
+        status,
+        requested_at: parse_time_field(raw, REQUESTED_AT_FIELD, thread_id),
+        started_at: parse_time_field(raw, STARTED_AT_FIELD, thread_id),
+        completed_at: parse_time_field(raw, COMPLETED_AT_FIELD, thread_id),
+    })
+}
+
+fn parse_pending_request(value: &Value, thread_id: &str) -> Option<PendingRequestRow> {
+    let raw = value.get(PENDING_REQUEST_FIELD)?;
+    if raw.is_null() {
+        return None;
+    }
+    if !raw.is_object() {
+        return None;
+    }
+    let request_id = raw
+        .get(REQUEST_ID_FIELD)
+        .and_then(Value::as_str)?
+        .to_string();
+    let kind = raw.get(KIND_FIELD).and_then(Value::as_str)?.to_string();
+    Some(PendingRequestRow {
+        request_id,
+        kind,
+        created_at: parse_time_field(raw, CREATED_AT_FIELD, thread_id),
+    })
+}
+
+fn parse_server_visit_time(value: &Value, thread_id: &str) -> ServerVisitTime {
+    let Some(raw) = value.get(LAST_VISITED_AT_FIELD) else {
+        return ServerVisitTime::Absent;
+    };
+    if raw.is_null() {
+        return ServerVisitTime::Value(None);
+    }
+    let parsed = raw.as_str().and_then(parse_time);
+    if parsed.is_none() {
+        log_invalid_thread_time(thread_id);
+    }
+    ServerVisitTime::Value(parsed)
 }
 
 fn log_invalid_thread_time(thread_id: &str) {
@@ -91,6 +149,7 @@ mod tests {
             "id": "t9",
             "project_id": "p9",
             "title": "Nine",
+            "provider": "local-acp",
             "created_at": "2027-01-01T00:00:00Z",
             "last_person_message_at": "2027-01-01T00:05:00Z",
         });
@@ -98,6 +157,7 @@ mod tests {
         assert_eq!(row.thread_id, "t9");
         assert_eq!(row.project_id, "p9");
         assert_eq!(row.title, "Nine");
+        assert_eq!(row.provider, "local-acp");
         assert_eq!(row.created_at, parse_time("2027-01-01T00:00:00Z"));
         assert_eq!(
             row.last_person_message_at,
@@ -107,23 +167,6 @@ mod tests {
             thread_row(&json!({"id": "t8", "project_id": "p9"})).expect("thread row without time");
         assert_eq!(without_time.last_person_message_at, None);
         assert_eq!(without_time.created_at, None);
-        assert!(without_time.presented_run.is_none());
-        assert_eq!(without_time.provider, "");
-        let running = thread_row(&json!({
-            "id": "t7",
-            "project_id": "p9",
-            "provider": "local-acp",
-            "presented_run": {"run_id": "r1", "status": "running"},
-        }))
-        .expect("thread row with run");
-        assert_eq!(running.provider, "local-acp");
-        assert_eq!(
-            running.presented_run,
-            Some(PresentedRunRow {
-                run_id: "r1".to_string(),
-                status: "running".to_string(),
-            })
-        );
         let project = project_row(&json!({"id": "p9", "title": "Nine", "updated_at": "t"}))
             .expect("project row");
         assert_eq!(project.updated_at, None);
@@ -164,5 +207,70 @@ mod tests {
         }))
         .expect("offset row");
         assert_eq!(offset.activity_time(), parse_time("2027-01-01T10:00:00Z"));
+    }
+
+    #[test]
+    fn b7_b8_extended_row_fields_parse_and_bad_times_give_no_value() {
+        let value = json!({
+            "id": "t9",
+            "project_id": "p9",
+            "title": "Nine",
+            "created_at": "2027-01-01T00:00:00Z",
+            "updated_at": "2027-01-01T00:01:00Z",
+            "last_person_message_at": "2027-01-01T00:02:00Z",
+            "revived_at": "2027-01-01T00:03:00Z",
+            "presented_run": {
+                "run_id": "r1",
+                "status": "running",
+                "requested_at": "2027-01-01T00:04:00Z",
+                "started_at": "2027-01-01T00:05:00Z",
+                "completed_at": null
+            },
+            "pending_request": {
+                "request_id": "q1",
+                "kind": "command",
+                "created_at": "2027-01-01T00:06:00Z"
+            },
+            "last_visited_at": "2027-01-01T00:07:00Z"
+        });
+        let row = thread_row(&value).expect("thread row");
+        assert_eq!(row.updated_at, parse_time("2027-01-01T00:01:00Z"));
+        assert_eq!(row.revived_at, parse_time("2027-01-01T00:03:00Z"));
+        let run = row.presented_run.expect("run");
+        assert_eq!(run.run_id, "r1");
+        assert_eq!(run.status, "running");
+        assert_eq!(run.requested_at, parse_time("2027-01-01T00:04:00Z"));
+        assert_eq!(run.started_at, parse_time("2027-01-01T00:05:00Z"));
+        assert_eq!(run.completed_at, None);
+        let request = row.pending_request.expect("request");
+        assert_eq!(request.request_id, "q1");
+        assert_eq!(request.kind, "command");
+        assert_eq!(request.created_at, parse_time("2027-01-01T00:06:00Z"));
+        assert_eq!(
+            row.last_visited_at,
+            ServerVisitTime::Value(parse_time("2027-01-01T00:07:00Z"))
+        );
+    }
+
+    #[test]
+    fn b7_b8_absent_null_and_wrong_extended_values_give_no_value() {
+        let absent = thread_row(&json!({"id": "t8"})).expect("row");
+        assert_eq!(absent.last_visited_at, ServerVisitTime::Absent);
+        let null_visit = thread_row(&json!({"id": "t8", "last_visited_at": null})).expect("row");
+        assert_eq!(null_visit.last_visited_at, ServerVisitTime::Value(None));
+        let wrong = thread_row(&json!({
+            "id": "t7",
+            "updated_at": "bad",
+            "revived_at": 7,
+            "presented_run": {"run_id": "r1", "status": "running", "started_at": "bad"},
+            "pending_request": {"request_id": "q1", "kind": "command", "created_at": "bad"},
+            "last_visited_at": "bad"
+        }))
+        .expect("row");
+        assert_eq!(wrong.updated_at, None);
+        assert_eq!(wrong.revived_at, None);
+        assert_eq!(wrong.presented_run.expect("run").started_at, None);
+        assert_eq!(wrong.pending_request.expect("request").created_at, None);
+        assert_eq!(wrong.last_visited_at, ServerVisitTime::Value(None));
     }
 }

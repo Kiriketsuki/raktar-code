@@ -51,6 +51,11 @@ impl SidebarState {
         self
     }
 
+    pub fn clear_thread_visit(mut self, thread_id: &str) -> Self {
+        self.last_visit_times.remove(thread_id);
+        self
+    }
+
     pub fn is_sidebar_open(&self) -> bool {
         self.sidebar_open.unwrap_or(DEFAULT_SIDEBAR_OPEN)
     }

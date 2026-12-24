@@ -152,26 +152,8 @@ fn catalog() -> CatalogData {
         }]
         .into(),
         threads: vec![
-            ThreadRow {
-                thread_id: "t1".to_string(),
-                project_id: "p1".to_string(),
-                title: "Alpha".to_string(),
-                retired: false,
-                created_at: None,
-                last_person_message_at: None,
-                provider: String::new(),
-                presented_run: None,
-            },
-            ThreadRow {
-                thread_id: "t2".to_string(),
-                project_id: "p1".to_string(),
-                title: "Beta".to_string(),
-                retired: false,
-                created_at: None,
-                last_person_message_at: None,
-                provider: String::new(),
-                presented_run: None,
-            },
+            ThreadRow::plain("t1", "p1", "Alpha"),
+            ThreadRow::plain("t2", "p1", "Beta"),
         ]
         .into(),
     }

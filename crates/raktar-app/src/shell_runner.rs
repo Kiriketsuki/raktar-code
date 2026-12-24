@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
     ClientError, CreateProjectInput, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
-    SendMessageInput, SendMessageReply,
+    SendMessageInput, SendMessageReply, VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -55,6 +55,10 @@ pub enum ShellEvent {
         command_id: String,
         result: Result<SendMessageReply, ClientError>,
     },
+    VisitThread {
+        command_id: String,
+        result: Result<VisitThreadReply, ClientError>,
+    },
     LocalAgentSettingsUpdate {
         command_id: String,
         result: LocalAgentSettingsOutcome,
@@ -81,6 +85,10 @@ enum ShellCommand {
     SendMessage {
         command_id: String,
         input: SendMessageInput,
+    },
+    VisitThread {
+        command_id: String,
+        input: VisitThreadInput,
     },
     UpdateLocalAgentSettings {
         command_id: String,
@@ -190,6 +198,14 @@ impl ShellHandle {
         self.send_command(ShellCommand::SendMessage { command_id, input })
     }
 
+    pub fn start_thread_visit(
+        &self,
+        command_id: String,
+        input: VisitThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::VisitThread { command_id, input })
+    }
+
     pub fn start_local_agent_settings_update(
         &self,
         command_id: String,
@@ -287,6 +303,7 @@ fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender
 type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
 type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
+type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
 type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 type CheckCalls = CommandRunner<CheckRequestOutcome>;
 
@@ -294,6 +311,7 @@ struct ShellCalls {
     project: ProjectCalls,
     answer: AnswerCalls,
     send: SendCalls,
+    visit: VisitCalls,
     settings: SettingsCalls,
     check: CheckCalls,
 }
@@ -304,6 +322,7 @@ impl ShellCalls {
             project: CommandRunner::new(),
             answer: CommandRunner::new(),
             send: CommandRunner::new(),
+            visit: CommandRunner::new(),
             settings: CommandRunner::new(),
             check: CommandRunner::new(),
         }
@@ -313,6 +332,7 @@ impl ShellCalls {
         self.project.clear();
         self.answer.clear();
         self.send.clear();
+        self.visit.clear();
         self.settings.clear();
         self.check.clear();
     }
@@ -342,6 +362,12 @@ fn handle_shell_command(
         ShellCommand::AnswerApproval { command_id, input } => {
             start_answer_call(shell, command_id, input, &mut calls.answer, events);
         }
+        ShellCommand::SendMessage { command_id, input } => {
+            start_send_call(shell, command_id, input, &mut calls.send, events);
+        }
+        ShellCommand::VisitThread { command_id, input } => {
+            start_visit_call(shell, command_id, input, &mut calls.visit, events);
+        }
         ShellCommand::UpdateLocalAgentSettings { command_id, input } => {
             start_local_agent_settings_update(
                 &mut calls.settings,
@@ -353,9 +379,6 @@ fn handle_shell_command(
         }
         ShellCommand::CheckRequest { command_id, input } => {
             start_check_request(&mut calls.check, shell, events, command_id, input);
-        }
-        ShellCommand::SendMessage { command_id, input } => {
-            start_send_call(shell, command_id, input, &mut calls.send, events);
         }
     }
     true
@@ -420,6 +443,9 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.send.poll_ready() {
         emit(events, ShellEvent::SendMessage { command_id, result });
     }
+    for (command_id, result) in calls.visit.poll_ready() {
+        emit(events, ShellEvent::VisitThread { command_id, result });
+    }
     for (command_id, result) in calls.settings.poll_ready() {
         emit(
             events,
@@ -451,6 +477,29 @@ fn start_send_call(
     let call_id = command_id.clone();
     send_calls.start(command_id, async move {
         client.send_message(&call_id, input).await
+    });
+}
+
+fn start_visit_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: VisitThreadInput,
+    visit_calls: &mut VisitCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::VisitThread {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    visit_calls.start(command_id, async move {
+        client.visit_thread(&call_id, input).await
     });
 }
 

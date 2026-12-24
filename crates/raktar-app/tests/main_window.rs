@@ -148,8 +148,7 @@ fn catalog_with_project_title(project_title: &str, title: &str) -> CatalogData {
             retired: false,
             created_at: "2027-01-01T00:00:00Z".parse().ok(),
             last_person_message_at: None,
-            provider: String::new(),
-            presented_run: None,
+            ..Default::default()
         }]
         .into(),
     }

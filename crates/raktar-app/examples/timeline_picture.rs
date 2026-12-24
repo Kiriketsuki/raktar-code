@@ -156,8 +156,7 @@ fn picture_catalog(file: &PictureFile) -> CatalogData {
             retired: false,
             created_at: None,
             last_person_message_at: None,
-            provider: String::new(),
-            presented_run: None,
+            ..Default::default()
         }]
         .into(),
     }

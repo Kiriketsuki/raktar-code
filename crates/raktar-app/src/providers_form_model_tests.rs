@@ -224,7 +224,9 @@ fn thread(id: &str, provider: &str, status: Option<&str>) -> ThreadRow {
         presented_run: status.map(|status| PresentedRunRow {
             run_id: format!("run-{id}"),
             status: status.to_string(),
+            ..Default::default()
         }),
+        ..Default::default()
     }
 }
 

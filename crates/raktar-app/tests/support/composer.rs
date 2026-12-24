@@ -193,16 +193,7 @@ pub fn live_catalog(threads: &[&str]) -> CatalogData {
         .into(),
         threads: threads
             .iter()
-            .map(|thread_id| ThreadRow {
-                thread_id: (*thread_id).to_string(),
-                project_id: PROJECT_ID.to_string(),
-                title: "Release plan".to_string(),
-                retired: false,
-                created_at: None,
-                last_person_message_at: None,
-                provider: String::new(),
-                presented_run: None,
-            })
+            .map(|thread_id| ThreadRow::plain(*thread_id, PROJECT_ID, "Release plan"))
             .collect::<Vec<_>>()
             .into(),
     }

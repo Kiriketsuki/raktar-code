@@ -586,6 +586,7 @@ mod tests {
             last_person_message_at: None,
             provider: String::new(),
             presented_run,
+            ..Default::default()
         }
     }
 
@@ -601,6 +602,7 @@ mod tests {
                     Some(PresentedRunRow {
                         run_id: "r1".to_string(),
                         status: "running".to_string(),
+                        ..Default::default()
                     }),
                 ),
             ]

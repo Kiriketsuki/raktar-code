@@ -332,8 +332,7 @@ mod tests {
             retired: false,
             created_at: Some(time("2027-01-01T00:00:00Z")),
             last_person_message_at: None,
-            provider: String::new(),
-            presented_run: None,
+            ..Default::default()
         }
     }
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::{
     AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate,
-    SendMessageInput,
+    SendMessageInput, VisitThreadInput,
 };
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
@@ -200,6 +200,16 @@ pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessag
     shell.start_send_message(command_id, input).is_ok()
 }
 
+pub(crate) fn start_thread_visit(cx: &App, command_id: String, input: VisitThreadInput) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_thread_visit(command_id, input).is_ok()
+}
+
 pub(crate) fn start_approval_answer(
     cx: &App,
     command_id: String,
@@ -293,6 +303,14 @@ pub(crate) fn with_drafts<R>(
 ) -> Option<R> {
     let runtime = cx.try_global::<AppRuntime>()?;
     Some(read(&runtime.state_writer.state().drafts))
+}
+
+pub(crate) fn with_sidebar_visits<R>(
+    cx: &App,
+    read: impl FnOnce(&BTreeMap<String, i64>) -> R,
+) -> Option<R> {
+    let runtime = cx.try_global::<AppRuntime>()?;
+    Some(read(&runtime.state_writer.state().sidebar.last_visit_times))
 }
 
 pub(crate) fn set_draft_text(cx: &mut App, draft_id: &str, text: String) {
@@ -419,6 +437,26 @@ pub(crate) fn set_sidebar_open(cx: &mut App, open: bool) {
     cx.global_mut::<AppRuntime>()
         .state_writer
         .set_sidebar_open(open, now_ms);
+}
+
+pub(crate) fn record_thread_visit(cx: &mut App, thread_id: &str, visited_at_ms: i64) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .set_thread_visit(thread_id, visited_at_ms, now_ms);
+}
+
+pub(crate) fn clear_thread_visit(cx: &mut App, thread_id: &str) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .clear_thread_visit(thread_id, now_ms);
 }
 
 /// Register the quit flush and server stop at the synchronous part of App::on_app_quit.

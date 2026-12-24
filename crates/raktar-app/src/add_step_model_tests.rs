@@ -298,8 +298,7 @@ fn harbor_thread(id: &str, created: &str, retired: bool) -> ThreadRow {
         retired,
         created_at: created.parse().ok(),
         last_person_message_at: None,
-        provider: String::new(),
-        presented_run: None,
+        ..Default::default()
     }
 }
 

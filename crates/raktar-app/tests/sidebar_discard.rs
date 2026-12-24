@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{
-    AnyWindowHandle, AppContext, FocusHandle, Modifiers, TestAppContext, VisualTestContext,
-};
+use gpui::{AnyWindowHandle, FocusHandle, Modifiers, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
 use raktar_app::chooser_texts;

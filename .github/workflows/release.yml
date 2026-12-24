@@ -12,6 +12,7 @@ on:
         tags:
             - "v[0-9]+.[0-9]+.[0-9]+"
             - "v[0-9]+.[0-9]+.[0-9]+-*"
+    workflow_dispatch:
 
 permissions:
     contents: read
@@ -27,6 +28,7 @@ jobs:
             actions: read
             contents: read
     release:
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         uses: Kiriketsuki/kTemplate/.github/workflows/reusable-release.yml@v0.1.1
         permissions:
             contents: write
@@ -35,6 +37,7 @@ jobs:
             move-major-tag: ${{ vars.MOVE_MAJOR_TAG == 'true' }}
     publish-package:
         name: Put the package on the release page
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         needs: [package, release]
         runs-on: ubuntu-latest
         timeout-minutes: 15

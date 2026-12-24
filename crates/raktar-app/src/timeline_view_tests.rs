@@ -827,6 +827,48 @@ fn g2_status_tick_uses_the_app_clock_not_a_fixed_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn b21_h7_start_label_shows_after_the_one_second_wait(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let base = 1_768_496_400;
+    let data = thread_data(
+        "t1",
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "starting",
+            "requested_at": "2026-01-15T17:00:00Z"})],
+        vec![message("u1", "user", 1, "completed", "hi", "t")],
+    );
+    view.update(cx, |view, _| {
+        view.test_present = Some(crate::local_time::PresentTime::from_unix_seconds(base));
+    });
+    set_thread(&view, cx, "t1", data);
+    let thinking_label = |view: &Entity<TimelineView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            view.model
+                .rows()
+                .iter()
+                .find_map(|row| match row {
+                    TimelineRow::Tool(tool)
+                        if tool.kind == crate::tool_rows::ToolRowKind::Thinking =>
+                    {
+                        Some(tool.label.clone())
+                    }
+                    _ => None,
+                })
+                .expect("thinking row")
+        })
+    };
+    assert_eq!(thinking_label(&view, cx), "The agent is working");
+    view.update(cx, |view, _| {
+        view.test_present = Some(crate::local_time::PresentTime::from_unix_seconds(base + 1));
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(thinking_label(&view, cx), "Starting the agent");
+}
+
+#[gpui::test]
 fn g8_long_detail_shows_its_last_line_after_a_scroll(cx: &mut TestAppContext) {
     let (view, cx) = open_view(cx);
     let mut output: String = (0..300).map(|line| format!("line {line}\n")).collect();

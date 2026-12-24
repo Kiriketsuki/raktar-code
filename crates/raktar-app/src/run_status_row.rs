@@ -14,6 +14,7 @@ use crate::tool_row_texts as texts;
 use crate::tool_rows::{KnownItemType, ToolRow, ToolRowKind};
 
 pub const RUN_STATUS_TICK: Duration = Duration::from_secs(1);
+pub const START_WAIT_SECONDS: i64 = 1;
 pub const STATUS_ID_PREFIX: &str = "run-status:";
 pub const THINKING_ID_PREFIX: &str = "run-thinking:";
 pub const STOP_ID_PREFIX: &str = "run-stop:";
@@ -95,11 +96,21 @@ pub fn status_row(run: &Value, now_seconds: i64) -> Option<ToolRow> {
     })
 }
 
-pub fn provider_state(run: &Value) -> ProviderState {
+pub fn provider_state(run: &Value, now_seconds: i64) -> ProviderState {
     match field(run, STATUS_FIELD) {
-        Some(RUN_STATUS_PREPARING) | Some(RUN_STATUS_STARTING) => ProviderState::Start,
+        Some(RUN_STATUS_PREPARING) | Some(RUN_STATUS_STARTING)
+            if start_age_seconds(run, now_seconds) >= START_WAIT_SECONDS =>
+        {
+            ProviderState::Start
+        }
         _ => ProviderState::Working,
     }
+}
+
+fn start_age_seconds(run: &Value, now_seconds: i64) -> i64 {
+    run_started_seconds(run)
+        .map(|start| now_seconds.saturating_sub(start).max(0))
+        .unwrap_or(0)
 }
 
 pub fn thinking_label(state: ProviderState) -> &'static str {
@@ -113,6 +124,7 @@ pub fn thinking_row_for(
     run: &Value,
     last_item: Option<&Value>,
     approval_waiting: bool,
+    now_seconds: i64,
 ) -> Option<ToolRow> {
     if !field(run, STATUS_FIELD).is_some_and(|status| WORK_STATUSES.contains(&status)) {
         return None;
@@ -128,7 +140,7 @@ pub fn thinking_row_for(
     let run_id = field(run, RUN_ID_FIELD)?;
     Some(thinking_row(
         run_id,
-        thinking_label(provider_state(run)).to_string(),
+        thinking_label(provider_state(run, now_seconds)).to_string(),
     ))
 }
 
@@ -270,7 +282,7 @@ pub fn append_thinking_row(
     };
     let last_item = last_item_for_run(ordered_items, run_id);
     let waiting = waiting_approval_runs.contains(run_id);
-    if let Some(row) = thinking_row_for(run, last_item, waiting) {
+    if let Some(row) = thinking_row_for(run, last_item, waiting, 0) {
         rows.push(Tool(row));
     }
 }
@@ -298,6 +310,37 @@ pub fn refresh_status_labels(
             continue;
         };
         let label = status_label_for(run_started_seconds(run), now_seconds);
+        if tool.label != label {
+            tool.label = label;
+            changed = Some(index);
+        }
+    }
+    changed
+}
+
+pub fn refresh_thinking_labels(
+    rows: &mut [TimelineRow],
+    runs: &[Value],
+    now_seconds: i64,
+) -> Option<usize> {
+    let mut changed = None;
+    for (index, row) in rows.iter_mut().enumerate() {
+        let Tool(tool) = row else {
+            continue;
+        };
+        if tool.kind != ToolRowKind::Thinking {
+            continue;
+        }
+        let Some(run_id) = tool.item_id.strip_prefix(THINKING_ID_PREFIX) else {
+            continue;
+        };
+        let Some(run) = runs
+            .iter()
+            .find(|run| field(run, RUN_ID_FIELD) == Some(run_id))
+        else {
+            continue;
+        };
+        let label = thinking_label(provider_state(run, now_seconds)).to_string();
         if tool.label != label {
             tool.label = label;
             changed = Some(index);
@@ -351,9 +394,10 @@ mod tests {
 
     #[test]
     fn b21_h1_h2_h3_h4_h6_thinking_row_table() {
-        let starting = run("r1", 1, "starting", "t");
+        let starting = run("r1", 1, "starting", "2026-01-15T17:00:00Z");
         let working = run("r1", 1, "running", "t");
         let ended = run("r1", 1, "completed", "t");
+        let now = 1_768_496_402;
         let t = texts::THINKING_WORKING;
         let s = texts::THINKING_START;
         let cases = vec![
@@ -489,7 +533,7 @@ mod tests {
             ),
         ];
         for (name, run_value, last, waiting, expected) in cases {
-            let row = thinking_row_for(run_value, last.as_ref(), waiting);
+            let row = thinking_row_for(run_value, last.as_ref(), waiting, now);
             assert_eq!(
                 row.as_ref().map(|row| row.label.as_str()),
                 expected,
@@ -499,6 +543,31 @@ mod tests {
                 assert_eq!(row.kind, ToolRowKind::Thinking, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn b21_h7_start_label_waits_one_second() {
+        let base = 1_768_496_400;
+        let starting = run("r1", 1, "starting", "2026-01-15T17:00:00Z");
+        let running = run("r1", 1, "running", "2026-01-15T17:00:00Z");
+        let label =
+            |run: &Value, now: i64| thinking_row_for(run, None, false, now).map(|row| row.label);
+        assert_eq!(
+            label(&starting, base).as_deref(),
+            Some(texts::THINKING_WORKING)
+        );
+        assert_eq!(
+            label(&running, base).as_deref(),
+            Some(texts::THINKING_WORKING)
+        );
+        assert_eq!(
+            label(&starting, base + 1).as_deref(),
+            Some(texts::THINKING_START)
+        );
+        assert_eq!(
+            label(&starting, base + 3).as_deref(),
+            Some(texts::THINKING_START)
+        );
     }
 
     #[test]

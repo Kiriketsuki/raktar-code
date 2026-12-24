@@ -708,6 +708,40 @@ fn b21_h5_status_row_stays_after_the_starting_message() {
 }
 
 #[test]
+fn b21_h7_run_that_starts_in_a_third_of_a_second_never_shows_the_start_label() {
+    let base = PresentTime::from_unix_seconds(1_768_496_400);
+    let items = vec![message("u1", "user", 1, "completed", "start", "t", "t")];
+    let starting = thread_data(
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "starting",
+            "requested_at": "2026-01-15T17:00:00Z"})],
+        items.clone(),
+    );
+    let mut model = TimelineModel::new().with_clock_source(
+        LocalZone::named("UTC").expect("zone"),
+        base,
+        stand_in_time,
+    );
+    let _ = model.open_thread(Some("t1".to_string()));
+    let _ = model.apply_thread_data(Some(&starting));
+    let label = |rows: &[TimelineRow]| {
+        tool_rows(rows)
+            .iter()
+            .find(|tool| tool.kind == ToolRowKind::Thinking)
+            .map(|tool| tool.label.clone())
+    };
+    assert_eq!(label(model.rows()).as_deref(), Some("The agent is working"));
+    let running = thread_data(
+        2,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "running",
+            "started_at": "2026-01-15T17:00:00Z"})],
+        items,
+    );
+    let _ = model.apply_thread_data(Some(&running));
+    assert_eq!(label(model.rows()).as_deref(), Some("The agent is working"));
+}
+
+#[test]
 fn b64_a18_interrupted_run_row_stands_at_run_end_and_stays_later() {
     let runs = vec![
         json!({"run_id": "r1", "ordinal": 1, "status": "interrupted", "stopped_by": "person"}),

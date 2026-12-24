@@ -273,6 +273,12 @@ impl TimelineModel {
         crate::run_status_row::refresh_status_labels(&mut self.rows, runs, now.unix_seconds())
     }
 
+    pub(crate) fn refresh_thinking_labels_at(&mut self, now: PresentTime) -> Option<usize> {
+        let content = self.content.as_deref()?;
+        let runs = array_field(content, RUNS_FIELD);
+        crate::run_status_row::refresh_thinking_labels(&mut self.rows, runs, now.unix_seconds())
+    }
+
     pub fn leave_thread(&mut self, first_row: &str, block_index: Option<usize>, offset: i32) {
         let Some(thread_id) = self.thread_id.clone() else {
             return;
@@ -426,6 +432,7 @@ impl TimelineModel {
         self.rebuild_row_positions();
         self.refresh_tool_details();
         let _ = self.refresh_status_labels_at(self.present);
+        let _ = self.refresh_thinking_labels_at(self.present);
         self.empty_note = self.compute_empty_note();
         if rows_changed && !first_load {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -467,6 +474,7 @@ impl TimelineModel {
         self.rebuild_row_positions();
         self.refresh_tool_details();
         let _ = self.refresh_status_labels_at(self.present);
+        let _ = self.refresh_thinking_labels_at(self.present);
         self.empty_note = self.compute_empty_note();
         if rows_changed && !self.rows.is_empty() {
             self.follow = self.follow.apply(FollowEvent::NewContent);

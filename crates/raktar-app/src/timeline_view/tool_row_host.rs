@@ -127,6 +127,9 @@ impl TimelineView {
                     if let Some(index) = view.model.refresh_status_labels_at(present) {
                         view.remeasure_row(index);
                     }
+                    if let Some(index) = view.model.refresh_thinking_labels_at(present) {
+                        view.remeasure_row(index);
+                    }
                     cx.notify();
                     true
                 });

@@ -1,22 +1,27 @@
 //! Main window wiring for the draft route, composer and saved draft writes.
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Window};
+use gpui::{App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Subscription, Window};
 
 use crate::app_lifecycle::{
     local_state, set_draft_text, set_drafts, set_thread_texts, with_drafts,
 };
-use crate::composer_model::{TextCheck, text_check};
+use crate::composer_host::render_send_controls_row;
+use crate::composer_model::{SendBlocker, TextCheck, send_blocker_from_check, text_check};
 use crate::composer_texts;
 use crate::composer_view::{ComposerEvent, ComposerView};
 use crate::draft_model::{draft_content, draft_route_missing, draft_top_bar};
+use crate::draft_send_choice::draft_send_choice;
 use crate::draft_view::DraftRenderInput;
+use crate::local_state::Draft;
 use crate::main_window::MainWindow;
 use crate::open_parts_state::OpenPartsState;
 use crate::route_view::{Route, TopBarContent};
 use crate::saved_text::delete_environment_saved_data;
 use crate::shell_runner::ShellSnapshot;
-use crate::theme::{COMPOSER_BANNER_HEIGHT, TOP_BAR_HEIGHT};
+use crate::theme::{COMPOSER_BANNER_HEIGHT, TOP_BAR_HEIGHT, Theme};
 use crate::timeline_layout::column_layout;
+use crate::timeline_view::TimelineView;
+use raktar_client::ConnectionState;
 
 #[derive(Default)]
 pub struct DraftHost {
@@ -150,6 +155,15 @@ impl MainWindow {
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
         self.drafts.text_check = text_check(&text);
+        let promoting = with_drafts(cx, |drafts| {
+            drafts
+                .get(&draft_id)
+                .is_some_and(crate::local_state::Draft::is_promoting)
+        })
+        .unwrap_or(false);
+        if promoting {
+            return;
+        }
         set_draft_text(cx, &draft_id, text);
     }
 
@@ -184,6 +198,7 @@ impl MainWindow {
 
     pub(crate) fn draft_render_input(
         &self,
+        theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<DraftRenderInput> {
@@ -199,6 +214,9 @@ impl MainWindow {
             window_width
         };
         let composer_width = column_layout(window_width, area_width).width;
+        let draft = with_drafts(cx, |drafts| drafts.get(draft_id).cloned()).flatten()?;
+        let controls = self.draft_send_controls(draft_id, &draft);
+        let send_row = self.draft_send_row(theme, controls.enabled, controls.disabled_reason, cx);
         let composer = self.drafts.composer.clone();
         if let Some(composer) = composer.as_ref() {
             composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));
@@ -208,12 +226,18 @@ impl MainWindow {
             .map(|composer| composer.read_with(cx, |composer, cx| composer.height(cx)))
             .unwrap_or(0.0);
         let (limit_notice, banner, banner_height) = self.draft_overlays();
+        let timeline: Option<Entity<TimelineView>> =
+            content.promoting.then(|| self.timeline.clone());
         let window_height = window.viewport_size().height.as_f32();
         let area_height = (window_height - TOP_BAR_HEIGHT).max(0.0);
         Some(DraftRenderInput {
             content,
             composer,
             composer_height,
+            composer_width,
+            provider_line: controls.provider_line,
+            send_row,
+            timeline,
             limit_notice,
             banner,
             banner_height,
@@ -221,6 +245,53 @@ impl MainWindow {
             area_height,
             on_area_width: cx.weak_entity(),
         })
+    }
+
+    fn draft_send_controls(&self, draft_id: &str, draft: &Draft) -> DraftSendControls {
+        let pending = draft.is_promoting() || self.draft_machine_sending(draft_id);
+        let connected = self.state.connection.state == ConnectionState::Connected;
+        let provider_ok = draft_send_choice(draft, &self.environment).is_ok();
+        let blocker = send_blocker_from_check(self.drafts.text_check, connected, provider_ok);
+        let provider_line = if !pending && matches!(blocker, Some(SendBlocker::NoProvider)) {
+            Some(composer_texts::SEND_DISABLED_PROVIDER.to_string())
+        } else {
+            None
+        };
+        let (enabled, disabled_reason) = if pending {
+            (
+                false,
+                Some(composer_texts::SEND_DISABLED_PENDING.to_string()),
+            )
+        } else {
+            (
+                blocker.is_none(),
+                blocker.map(composer_texts::send_disabled_reason),
+            )
+        };
+        DraftSendControls {
+            enabled,
+            disabled_reason,
+            provider_line,
+        }
+    }
+
+    fn draft_send_row(
+        &self,
+        theme: &Theme,
+        enabled: bool,
+        disabled_reason: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
+            this.handle_send_click(window, cx)
+        });
+        render_send_controls_row(
+            theme,
+            enabled,
+            disabled_reason,
+            &self.composer.send_focus,
+            click,
+        )
     }
 
     fn draft_overlays(
@@ -269,4 +340,10 @@ impl MainWindow {
         self.drafts.area_width = width;
         cx.notify();
     }
+}
+
+pub struct DraftSendControls {
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub provider_line: Option<String>,
 }

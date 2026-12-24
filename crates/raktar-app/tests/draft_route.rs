@@ -24,8 +24,8 @@ use raktar_app::state_writer::StateWriteRunner;
 use raktar_app::storage::{DRAFTS_FILE, FileStateStore, LocalStateStore};
 use raktar_app::texts;
 use raktar_app::theme::{
-    CONTENT_GAP, TEXT_FIELD_BORDER_WIDTH, TEXT_FIELD_LINE_HEIGHT, TEXT_FIELD_MAX_HEIGHT,
-    TEXT_FIELD_MIN_LINES, TEXT_FIELD_PADDING_Y, TOP_BAR_HEIGHT,
+    COMPOSER_ROW_HEIGHT, CONTENT_GAP, TEXT_FIELD_BORDER_WIDTH, TEXT_FIELD_LINE_HEIGHT,
+    TEXT_FIELD_MAX_HEIGHT, TEXT_FIELD_MIN_LINES, TEXT_FIELD_PADDING_Y, TOP_BAR_HEIGHT,
 };
 use raktar_app::window_placement::{Placement, PlacementTracker, default_placement};
 use raktar_client::CatalogPhase;
@@ -442,12 +442,12 @@ fn b71_b72_a17_low_window_grows_down_moves_up_and_caps_at_208(cx: &mut TestAppCo
         TEXT_FIELD_MAX_HEIGHT
     ));
     assert!(approx(
-        bounds_bottom(composer_bounds),
+        bounds_bottom(composer_bounds) + CONTENT_GAP + COMPOSER_ROW_HEIGHT,
         bounds_bottom(draft_bounds)
     ));
     assert!(approx(
         bounds_top(composer_bounds) - bounds_top(draft_bounds),
-        low_area - TEXT_FIELD_MAX_HEIGHT
+        low_area - TEXT_FIELD_MAX_HEIGHT - CONTENT_GAP - COMPOSER_ROW_HEIGHT
     ));
     let value = composer_text(&mut visual, window).expect("composer text");
     assert_eq!(value.matches('\n').count(), 12);

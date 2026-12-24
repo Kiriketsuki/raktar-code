@@ -148,13 +148,25 @@ pub fn thread_answer(thread: &ThreadData, first_message_id: Option<&str>) -> Pro
     if thread.absent || thread.phase == ThreadPhase::Deleted {
         return PromotingAnswer::UnknownThread;
     }
-    if thread_shows_message_or_run(thread.content(), first_message_id) {
-        return PromotingAnswer::HasMessageOrRun;
-    }
-    PromotingAnswer::NoAnswerYet
+    projection_answer(thread.content(), first_message_id)
 }
 
-fn thread_shows_message_or_run(projection: Option<&Value>, first_message_id: Option<&str>) -> bool {
+/// Answer from one thread projection. Spec 10 B31 and spec 14 B168.
+pub fn projection_answer(
+    projection: Option<&Value>,
+    first_message_id: Option<&str>,
+) -> PromotingAnswer {
+    if projection_shows_message_or_run(projection, first_message_id) {
+        PromotingAnswer::HasMessageOrRun
+    } else {
+        PromotingAnswer::NoAnswerYet
+    }
+}
+
+pub fn projection_shows_message_or_run(
+    projection: Option<&Value>,
+    first_message_id: Option<&str>,
+) -> bool {
     let Some(projection) = projection else {
         return false;
     };

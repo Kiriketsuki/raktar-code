@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use raktar_app::local_time::{ClockStyle, LocalZone, PresentTime, TimeDisplay};
-use raktar_app::route_view::ThreadData;
+use raktar_app::route_view::{ItemOverride, ItemOverrides, ThreadData};
 use raktar_app::timeline_follow::{
     FollowEvent, FollowMode, FollowState, KEPT_PLACE_LIMIT, KeptPlace, KeptPlaces,
 };
@@ -766,6 +766,35 @@ fn b17_a6_open_row_detail_keeps_open_on_update_and_closes_when_detail_goes() {
     let _ = model.apply_thread_data(Some(&gone));
     assert!(!model.is_row_open("c1"));
     assert!(model.tool_detail("c1").is_none());
+}
+
+#[test]
+fn b21_g6_ending_the_streaming_answer_takes_the_full_build() {
+    let base = thread_data(
+        1,
+        vec![run("r1", "running")],
+        vec![message("a1", "assistant", 1, "running", "part", "x", "t1")],
+    );
+    let mut model = model_with(base.clone());
+    assert!(
+        !tool_rows(model.rows())
+            .iter()
+            .any(|tool| tool.kind == ToolRowKind::Thinking)
+    );
+    let mut overrides = ItemOverrides::new();
+    overrides.insert(Arc::new(ItemOverride {
+        item_id: "a1".to_string(),
+        item: message("a1", "assistant", 1, "completed", "part two", "x", "t2"),
+    }));
+    let mut next = base;
+    next.revision = 2;
+    next.item_overrides = Some(Arc::new(overrides));
+    let _ = model.apply_thread_data(Some(&next));
+    assert!(
+        tool_rows(model.rows())
+            .iter()
+            .any(|tool| tool.kind == ToolRowKind::Thinking)
+    );
 }
 
 #[test]

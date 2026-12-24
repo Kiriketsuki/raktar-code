@@ -394,6 +394,9 @@ impl TimelineModel {
         if !matches!(next_row, TimelineRow::User(_) | TimelineRow::Assistant(_)) {
             return None;
         }
+        if streaming_flag_changed(self.rows.get(row_index), &next_row) {
+            return None;
+        }
         if !same_row_kind(self.rows.get(row_index), &next_row) {
             return None;
         }
@@ -706,4 +709,13 @@ fn same_row_kind(left: Option<&TimelineRow>, right: &TimelineRow) -> bool {
             | (Some(TimelineRow::Tool(_)), TimelineRow::Tool(_))
             | (Some(TimelineRow::Approval(_)), TimelineRow::Approval(_))
     )
+}
+
+fn streaming_flag_changed(left: Option<&TimelineRow>, right: &TimelineRow) -> bool {
+    match (left, right) {
+        (Some(TimelineRow::Assistant(old)), TimelineRow::Assistant(new)) => {
+            old.streaming != new.streaming
+        }
+        _ => false,
+    }
 }

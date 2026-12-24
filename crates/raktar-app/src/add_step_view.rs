@@ -584,6 +584,8 @@ fn render_panel(view: &AddStepView, palette: Palette, cx: &mut Context<AddStepVi
     for note in notes {
         panel = panel.child(
             div()
+                .id(note)
+                .role(Role::Label)
                 .text_size(px(TEXT_SIZE_BODY))
                 .text_color(rgb(palette.muted_foreground))
                 .aria_label(note.to_string())

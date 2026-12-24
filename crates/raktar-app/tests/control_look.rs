@@ -8,6 +8,7 @@ use gpui::{
     ClickEvent, Context, Entity, FocusHandle, Hsla, Modifiers, MouseButton, Role, TestAppContext,
     VisualTestContext, Window, div, px, rgb,
 };
+use raktar_app::OpenPartsState;
 use raktar_app::control_look::{
     ControlLook, apply_control_look, control_focus_handle, focus_mark_visible,
     focus_origin_watcher, handle_window_tab, install_focus_origin, sync_focus_origin,
@@ -17,7 +18,6 @@ use raktar_app::control_look_rule::{ControlKind, FocusOrigin};
 use raktar_app::dialog::{Dialog, DialogView};
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::error_window::ErrorDialog;
-use raktar_app::open_parts_state::OpenPartsState;
 use raktar_app::shared_texts::DISABLED_DESCRIPTION;
 use raktar_app::text_field::{TextConfig, TextFieldProps, TextFieldView, TextModel};
 use raktar_app::theme::{DARK_PALETTE, LIGHT_PALETTE, Palette, Theme};

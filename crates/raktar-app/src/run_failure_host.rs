@@ -94,13 +94,7 @@ impl MainWindow {
     pub(crate) fn render_top_notices(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let notice = self.run_failure.notice.as_ref()?;
         let slots = top_notice_order(true, false);
-        let mut column = div()
-            .id("top-notices")
-            .debug_selector(|| "top-notices".to_string())
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w_full();
+        let mut column = div().flex().flex_col().flex_none().w_full();
         for slot in slots {
             if slot != TopNoticeSlot::RunFailure {
                 continue;

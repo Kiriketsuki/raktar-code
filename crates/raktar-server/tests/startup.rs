@@ -394,6 +394,55 @@ fn b7_rejected_settings_file_start_publishes_warning_provider_record() {
     );
 }
 
+#[test]
+fn b33_orderly_stop_exits_zero_and_removes_owner_record() {
+    let home = TempHome::new("b33-orderly-stop");
+    let port = free_loopback_port("127.0.0.1");
+    let process = spawn_ready(&home.path, "127.0.0.1", port);
+    let output = process.stop_in_order_expect_zero(WAIT_TIMEOUT);
+    assert!(!home.path.join(state_home::OWNER_RUNTIME_FILE_NAME).exists());
+    let logs = parse_logs(&output.stderr);
+    assert!(logs.iter().any(|log| log["event"] == "server_stopped"));
+}
+
+#[test]
+fn stop_failure_output_prints_logs_and_redacts_test_secrets() {
+    let startup_secret = unique_secret("stop-print-secret");
+    let startup_token = derive_token(&startup_secret);
+    let session_token = "session-secret-token-value".to_string();
+    let secrets = vec![
+        startup_secret.clone(),
+        startup_token.clone(),
+        session_token.clone(),
+    ];
+    let output = common::ProcessOutput {
+        exit_code: Some(1),
+        stdout: vec![format!("ready line {startup_token}")],
+        stderr: vec![
+            format!("event with {startup_secret}"),
+            format!("event with {session_token} and server_stop_forced"),
+        ],
+    };
+    let nonzero =
+        common::format_stop_failure(&common::StopFailureKind::ExitCode(1), &output, &secrets);
+    assert!(nonzero.contains("exit code 1 instead of 0"));
+    assert!(nonzero.contains("server_stop_forced"));
+    assert!(nonzero.contains("[redacted]"));
+    assert!(!nonzero.contains(&startup_secret));
+    assert!(!nonzero.contains(&startup_token));
+    assert!(!nonzero.contains(&session_token));
+    let timed_out = common::format_stop_failure(
+        &common::StopFailureKind::TimedOut(WAIT_TIMEOUT),
+        &output,
+        &secrets,
+    );
+    assert!(timed_out.contains("did not stop in order"));
+    assert!(timed_out.contains("server_stop_forced"));
+    assert!(!timed_out.contains(&startup_secret));
+    assert!(!timed_out.contains(&startup_token));
+    assert!(!timed_out.contains(&session_token));
+}
+
 fn write_schema_history(path: &std::path::Path, versions: &[i64]) {
     raktar_store::test_support::write_schema_history(path, versions)
         .expect("write schema migration history");

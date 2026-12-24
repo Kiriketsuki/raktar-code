@@ -34,8 +34,9 @@ pub struct RunningServer {
 
 impl RunningServer {
     pub fn start(home: &TempHome) -> Self {
-        let (process, port, startup_token) = spawn_process(home);
+        let (mut process, port, startup_token) = spawn_process(home);
         let session = process_session(port, &startup_token);
+        process.register_secret(&session);
         let mut env = open_socket(port, &session);
         subscribe(&mut env, "env-sub", "environment", json!({}));
         Self {
@@ -100,14 +101,8 @@ impl RunningServer {
         ThreadClient::open(self.port, &self.session, THREAD_ID)
     }
 
-    pub fn stop_in_order(mut self) -> ProcessOutput {
-        self.process.stop_in_order();
-        let status = self
-            .process
-            .wait_exit(WAIT_TIMEOUT)
-            .expect("the server stops in order");
-        assert_eq!(status.code(), Some(0));
-        let output = self.process.finish();
+    pub fn stop_in_order(self) -> ProcessOutput {
+        let output = self.process.stop_in_order_expect_zero(WAIT_TIMEOUT);
         assert_no_internal_error(&output);
         output
     }

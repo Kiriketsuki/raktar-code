@@ -32,6 +32,10 @@ const FAILURE_STDERR_WAIT: Duration = WAIT_TIMEOUT;
 const FINISH_READER_WAIT: Duration = WAIT_TIMEOUT;
 const MAX_FAILURE_STDERR_LINES: usize = 64;
 const MAX_FAILURE_STDERR_BYTES: usize = 16 * 1024;
+const EXPECTED_CLEAN_EXIT_CODE: i32 = 0;
+const MAX_STOP_OUTPUT_LINES: usize = 64;
+const MAX_STOP_OUTPUT_BYTES: usize = 16 * 1024;
+const REDACTED_SECRET: &str = "[redacted]";
 const LISTENER_BIND_FAILED_TAG: &str = "listener-bind-failed";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -106,6 +110,7 @@ pub struct ServerProcess {
     stderr_rx: Receiver<String>,
     stdout_thread: Option<JoinHandle<()>>,
     stderr_thread: Option<JoinHandle<()>>,
+    secrets: Vec<String>,
 }
 
 pub fn spawn_server(input: Option<&str>, env: &[(&str, &str)]) -> ServerProcess {
@@ -168,6 +173,7 @@ pub fn spawn_server_in_folder(
         stderr_rx,
         stdout_thread: Some(stdout_thread),
         stderr_thread: Some(stderr_thread),
+        secrets: Vec::new(),
     }
 }
 
@@ -226,6 +232,8 @@ pub fn spawn_ready_reports_in_folder_with_env(
         let message = launch_line(home, host, port, secret, token);
         let mut process = spawn_server_in_folder(Some(&message), env, folder);
         process.port = port;
+        process.register_secret(secret);
+        process.register_secret(token);
         match process.wait_reports_result(WAIT_TIMEOUT) {
             Ok((reports, line)) => return (process, reports, line),
             Err(error) if error.is_listener_bind_failure() && attempt < MAX_START_ATTEMPTS => {
@@ -243,6 +251,8 @@ pub fn spawn_with_secret(home: &Path, host: &str, port: u16) -> ServerProcess {
     let message = launch_line(home, host, port, &secret, &token);
     let mut process = spawn_server(Some(&message), &[]);
     process.port = port;
+    process.register_secret(&secret);
+    process.register_secret(&token);
     process
 }
 
@@ -442,12 +452,30 @@ impl ServerProcess {
         self.terminate();
     }
 
+    pub fn register_secret(&mut self, secret: &str) {
+        if !secret.is_empty() && !self.secrets.iter().any(|existing| existing == secret) {
+            self.secrets.push(secret.to_string());
+        }
+    }
+
     pub fn stop_in_order(&mut self) {
         let Some(stdin) = self.stdin.as_mut() else {
             panic!("the server was started without a launch stream");
         };
         write_stop_request(stdin).expect("write stop request");
         self.stdin = None;
+    }
+
+    pub fn stop_in_order_expect_zero(mut self, timeout: Duration) -> ProcessOutput {
+        self.stop_in_order();
+        let status = self.wait_exit(timeout);
+        let secrets = std::mem::take(&mut self.secrets);
+        let output = self.finish();
+        if status.and_then(|value| value.code()) != Some(EXPECTED_CLEAN_EXIT_CODE) {
+            let failure = stop_failure_kind(status, timeout);
+            panic!("{}", format_stop_failure(&failure, &output, &secrets));
+        }
+        output
     }
 
     pub fn finish(mut self) -> ProcessOutput {
@@ -528,6 +556,102 @@ fn ended_message(status: &Option<ExitStatus>, output: &BoundedOutput) -> String 
         message.push_str("\n  [stderr output truncated]");
     }
     message
+}
+
+pub enum StopFailureKind {
+    ExitCode(i32),
+    NoExitCode(String),
+    TimedOut(Duration),
+}
+
+fn stop_failure_kind(status: Option<ExitStatus>, timeout: Duration) -> StopFailureKind {
+    match status {
+        Some(status) => match status.code() {
+            Some(code) => StopFailureKind::ExitCode(code),
+            None => StopFailureKind::NoExitCode(status.to_string()),
+        },
+        None => StopFailureKind::TimedOut(timeout),
+    }
+}
+
+pub fn format_stop_failure(
+    failure: &StopFailureKind,
+    output: &ProcessOutput,
+    secrets: &[String],
+) -> String {
+    let reason = match failure {
+        StopFailureKind::ExitCode(code) => format!(
+            "the server stopped in order with exit code {code} instead of {EXPECTED_CLEAN_EXIT_CODE}"
+        ),
+        StopFailureKind::NoExitCode(status) => {
+            format!("the server stopped in order without an exit code ({status})")
+        }
+        StopFailureKind::TimedOut(timeout) => {
+            format!("the server did not stop in order within {timeout:?}")
+        }
+    };
+    let mut message = reason;
+    append_redacted_tail(&mut message, "server stdout:", &output.stdout, secrets);
+    append_redacted_tail(&mut message, "server stderr:", &output.stderr, secrets);
+    message
+}
+
+fn append_redacted_tail(message: &mut String, label: &str, lines: &[String], secrets: &[String]) {
+    message.push('\n');
+    message.push_str(label);
+    let (kept, truncated) = tail_redacted_lines(lines, secrets);
+    if truncated {
+        message.push_str("\n  [earlier output truncated]");
+    }
+    if kept.is_empty() && !truncated {
+        message.push_str("\n  <empty>");
+        return;
+    }
+    for line in kept {
+        message.push_str("\n  ");
+        message.push_str(&line);
+    }
+}
+
+fn tail_redacted_lines(lines: &[String], secrets: &[String]) -> (Vec<String>, bool) {
+    let mut kept = Vec::new();
+    let mut bytes = 0usize;
+    let mut truncated = false;
+    for line in lines.iter().rev() {
+        let redacted = redact_secrets(line, secrets);
+        if kept.len() >= MAX_STOP_OUTPUT_LINES || bytes + redacted.len() > MAX_STOP_OUTPUT_BYTES {
+            if kept.is_empty() {
+                kept.push(trim_utf8_tail(&redacted, MAX_STOP_OUTPUT_BYTES));
+            }
+            truncated = true;
+            break;
+        }
+        bytes += redacted.len();
+        kept.push(redacted);
+    }
+    kept.reverse();
+    (kept, truncated)
+}
+
+fn trim_utf8_tail(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut start = text.len().saturating_sub(max_bytes);
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_string()
+}
+
+fn redact_secrets(line: &str, secrets: &[String]) -> String {
+    let mut text = line.to_string();
+    for secret in secrets {
+        if !secret.is_empty() && text.contains(secret.as_str()) {
+            text = text.replace(secret.as_str(), REDACTED_SECRET);
+        }
+    }
+    text
 }
 
 impl Drop for ServerProcess {

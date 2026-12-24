@@ -398,7 +398,7 @@ impl MainWindow {
             return;
         }
         let mut next = state;
-        let mut restored: Option<(String, String, String, String)> = None;
+        let mut restored: Vec<(String, String, String, String)> = Vec::new();
         for action in &actions {
             if let crate::promoting_draft_recovery::PromotingRecoveryAction::Restore { draft_id } =
                 action
@@ -411,33 +411,39 @@ impl MainWindow {
                     .clone()
                     .unwrap_or_else(|| draft_id.clone());
                 let typed = saved_unsent_text(cx, &key).unwrap_or_default();
-                if !typed.is_empty() {
-                    restored = Some((draft_id.clone(), typed, original, notice_id));
-                }
+                restored.push((draft_id.clone(), typed, original, notice_id));
             }
             next = crate::promoting_draft_recovery::apply_promoting_action(next, action);
         }
-        if let Some((draft_id, typed, original, notice_id)) = restored {
+        for (draft_id, typed, original, notice_id) in restored {
             let key = ThreadTextKey::new(environment_id.clone(), thread_id.to_string());
-            next = set_draft_text_in_state(next, &draft_id, typed.clone());
-            set_thread_text(cx, &key, String::new());
+            let typed_empty = typed.is_empty();
+            let final_text = if typed_empty {
+                original.clone()
+            } else {
+                next = set_draft_text_in_state(next, &draft_id, typed.clone());
+                set_thread_text(cx, &key, String::new());
+                typed.clone()
+            };
             if matches!(
                 self.view.route(),
                 Route::Draft { draft_id: current } if current == &draft_id
             ) && let Some(composer) = self.drafts.composer.clone()
             {
-                self.drafts.text_check = text_check(&typed);
-                composer.update(cx, |composer, cx| composer.set_text(&typed, cx));
+                self.drafts.text_check = text_check(&final_text);
+                composer.update(cx, |composer, cx| composer.set_text(&final_text, cx));
             }
-            self.push_first_send_notice(
-                &notice_id,
-                &original,
-                false,
-                NoticeCause::SendRefused {
-                    reason: "the server does not know the thread".to_string(),
-                },
-                cx,
-            );
+            if !typed_empty {
+                self.push_first_send_notice(
+                    &notice_id,
+                    &original,
+                    false,
+                    NoticeCause::SendRefused {
+                        reason: "the server does not know the thread".to_string(),
+                    },
+                    cx,
+                );
+            }
         }
         set_drafts(cx, next.drafts);
         cx.notify();

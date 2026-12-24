@@ -372,6 +372,37 @@ fn o1_restart_unknown_thread_keeps_typed_text_and_offers_first_copy(cx: &mut Tes
 }
 
 #[gpui::test]
+fn q2_restored_open_draft_keeps_the_first_message(cx: &mut TestAppContext) {
+    let mut item = draft(DRAFT_ID, "first message");
+    item.promotion_target = Some(PromotionTarget {
+        environment_id: ENVIRONMENT_ID.to_string(),
+        thread_id: NEW_THREAD_ID.to_string(),
+    });
+    item.first_message_id = Some("message-old".to_string());
+    let (_dir, window, mut visual) = base_window(cx, "q2-restore-open", vec![item], None);
+    open_draft(&mut visual, window, DRAFT_ID);
+    send_event(
+        &mut visual,
+        window,
+        ShellEvent::ThreadLookup {
+            thread_id: NEW_THREAD_ID.to_string(),
+            answer: PromotingAnswer::UnknownThread,
+        },
+        Duration::ZERO,
+    );
+    assert_eq!(
+        composer_text(&mut visual, window).as_deref(),
+        Some("first message")
+    );
+    visual.simulate_input("x");
+    support::draw(&mut visual);
+    assert_eq!(
+        composer_text(&mut visual, window).as_deref(),
+        Some("first messagex")
+    );
+}
+
+#[gpui::test]
 fn o2_acceptance_keeps_the_cursor_in_the_middle(cx: &mut TestAppContext) {
     let (_dir, window, mut visual, _call, command_id, input) = start_send(cx, "o2-cursor");
     visual.simulate_input("xy");

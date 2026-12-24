@@ -1,6 +1,6 @@
 function Initialize-ArtifactPrograms {
-    $appExe = Join-Path $RepoRoot $AppRelativePath
-    $serverExe = Join-Path $RepoRoot $ServerRelativePath
+    $appExe = $AppProgramPath
+    $serverExe = $ServerProgramPath
     if (-not (Test-Path -LiteralPath $appExe)) {
         throw "The app program is missing at $appExe."
     }

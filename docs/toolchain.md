@@ -15,6 +15,8 @@ It also lists the machine-local setup and the build commands.
 | Windows SDK | 10.0.22000.0 | Select a Windows 10 or Windows 11 SDK in the Visual Studio Installer |
 | GPUI | 0.3.0 | Declared in `crates/raktar-app/Cargo.toml` |
 | gpui_platform | 0.3.0 | Declared in `crates/raktar-app/Cargo.toml` |
+| embed-resource | 3.0.12 | Declared as a build dependency of `raktar-app` |
+| cargo-about | 0.9.3 | Downloaded by the `Windows package` workflow |
 
 The Windows toolchain uses the MSVC host target.
 The repository toolchain file pins channel 1.100.1 and both components.
@@ -92,6 +94,17 @@ cargo run --bin raktar
 The app opens one empty window titled Raktar Code.
 Closing the window exits the process with code 0.
 
+## Icon and version resource
+
+The placeholder mark of the app is a rounded accent square with a white `R`.
+The script `crates/raktar-app/windows/make-icon.ps1` draws this mark.
+It writes `crates/raktar-app/windows/raktar.ico` at sizes 16 to 256 pixels.
+The icon file stays in the repository.
+The build script `crates/raktar-app/build.rs` uses `embed-resource` 3.0.12.
+It compiles `crates/raktar-app/windows/raktar.rc` for the `raktar` binary.
+The resource holds the icon and the version resource.
+The version text and the four version numbers come from the workspace version in `Cargo.toml`.
+
 ## CI
 
 The `Rust` workflow runs on pull requests to `main` and on pushes to `main`.
@@ -142,6 +155,48 @@ The `Swatinem/rust-cache` action caches the cargo registry and the `target` dire
 The cache key includes the Rust version, `Cargo.lock` and the workspace `Cargo.toml` files.
 Each job restores the cache before the checks and saves it when the job ends.
 A later run with the same key skips most dependency builds.
+
+## Windows package
+
+The `Windows package` workflow lives in `.github/workflows/windows-package.yml`.
+It runs each day at 04:17 UTC, by manual dispatch, and from `Release` on a tag.
+It does not run on each push to `main`.
+The daily run builds only when `main` changed since the last successful daily package.
+A manual run and a tag run always build.
+
+The `changed` job runs only for the daily run.
+It has `actions: read` and compares the `main` SHA with the last successful daily run.
+The `package` job runs on `windows-latest` with `contents: read` only.
+It builds `raktar`, `raktar-server` and `raktar-fake-agent` in the release profile with `--locked`.
+It makes the third-party licence file with `cargo-about` 0.9.3 and `about.toml`.
+The build stops when a library has an unknown or unaccepted licence.
+The zip holds `raktar.exe`, `raktar-server.exe`, `LICENSE` and `THIRD-PARTY-LICENSES.txt`.
+The zip has no top folder.
+The file name is `raktar-<version>-windows-x64.zip`.
+The file `raktar-<version>-windows-x64.zip.sha256` stands beside the zip.
+The workflow keeps `raktar-fake-agent.exe` as a file of its own beside the zip and never inside it.
+The fake agent stays an artifact and never goes on the release page.
+The version comes from the workspace version in `Cargo.toml`.
+A tag must be `v<version>`, or the build stops.
+The `Release` workflow calls the package workflow on a tag.
+Its `release` job waits for the package job, so a failed package stops the release.
+Its `publish-package` job has `contents: write` only.
+That job puts the zip and the hash file on the release page.
+Other runs keep the package as an artifact of the run.
+A manual run of the `Release` workflow builds the package and makes no release.
+
+The artifact names are:
+- `raktar-<version>-windows-x64` holds the zip and its `.sha256` file.
+- `raktar-fake-agent-<version>-windows-x64` holds `raktar-fake-agent.exe`.
+- `app-window-run` holds the pictures and logs of the window check.
+
+The release build of `raktar` has `windows_subsystem = "windows"` and opens no console window.
+The server, the agents, Git and `taskkill` start with `CREATE_NO_WINDOW` (spec 01 B51).
+The app log of #451 holds the panic text and the server log.
+The package job runs the app window check with the programs of the unpacked zip.
+It sets `APP_WINDOW_RUN_PROGRAMS_DIR` to the unpacked folder.
+In that mode the check skips the timeline pictures.
+The check uploads the `app-window-run` artifact.
 
 ## App window run
 
@@ -206,6 +261,12 @@ It does not check boot screen timing, migration progress, move or resize, maximi
 It does not check window chrome, drag, the macOS keep or the pixels of a picture except the dark window buttons.
 The pictures show the wide window, the narrow window and the open overlay when the key press works.
 It does not run on each pull request.
+
+The package job runs the same steps with the programs of the unpacked package.
+It sets `APP_WINDOW_RUN_PROGRAMS_DIR` to that folder.
+The scripts take `raktar.exe` and `raktar-server.exe` from that folder when `APP_WINDOW_RUN_PROGRAMS_DIR` has a value.
+A missing program stops the run with an error that names its path.
+In this mode the run skips the timeline pictures.
 
 ## Blood trial
 

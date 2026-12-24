@@ -30,6 +30,9 @@ const SIGNAL_CONTINUE: i32 = 19;
 #[cfg(unix)]
 const ESRCH: i32 = 3;
 const CHILD_POLL_INTERVAL_MS: u64 = 20;
+/// Windows process creation flag that starts a console program with no console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const TASKKILL_PROGRAM: &str = "taskkill.exe";
 #[cfg(windows)]
@@ -228,6 +231,8 @@ fn base_command(request: &StartProcess) -> Command {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
     command
 }
 
@@ -338,6 +343,7 @@ fn build_tool_command(program: OsString, arguments: Vec<String>) -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    command.creation_flags(CREATE_NO_WINDOW);
     command
 }
 

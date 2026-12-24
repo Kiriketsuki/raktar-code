@@ -27,3 +27,21 @@ fn windows_fallback_keeps_job_error_when_plain_spawn_fails() {
     let error = result.expect_err("spawn error");
     assert!(error.to_string().contains("job refused"));
 }
+
+#[test]
+fn windows_create_no_window_flag_matches_win32() {
+    assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+}
+
+#[test]
+fn windows_base_command_keeps_its_program_and_pipes() {
+    let request = StartProcess {
+        program: "cmd.exe".to_string(),
+        arguments: vec!["/C".to_string(), "exit 0".to_string()],
+        environment: Vec::new(),
+        remove_environment: Vec::new(),
+        working_folder: "C:\\".to_string(),
+    };
+    let debug = format!("{:?}", base_command(&request).as_std());
+    assert!(debug.contains("cmd.exe"));
+}

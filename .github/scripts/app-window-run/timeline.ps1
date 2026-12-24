@@ -52,6 +52,10 @@ function Invoke-TimelinePictures {
     Add-SummaryLine ''
     Add-SummaryLine '## Timeline pictures'
     Add-SummaryLine ''
+    if ($script:PackageProgramsDir) {
+        Add-SummaryLine '- Timeline pictures: skipped in package mode.'
+        return
+    }
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-light' -WindowName 'timeline.png' -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-dark' -WindowName 'timeline-dark.png' -ArtifactRoot $ArtifactRoot
 }

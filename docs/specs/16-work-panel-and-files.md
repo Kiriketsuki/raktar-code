@@ -85,7 +85,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B10. A tab shows title and close control. A preview title is the last path segment. A diff title names the diff view. The look of the tabs, of the empty panel and of the headers is a build choice.
 - B11. Closing a tab removes it. Closing the active tab selects its neighbor or the last remaining tab.
 - B12. Closing the last tab hides the panel and keeps no tabs.
-- B13. With focus outside a terminal, the close window shortcut closes the active panel tab. While the panel is hidden or has no tab, the shortcut does nothing, so a hidden tab stays. A held key closes one tab only. While a menu, a list or a dialog is open, this shortcut and the shortcut of the toggle do nothing. This is baseline behaviour.
+- B13. With focus outside a terminal, the close window shortcut closes the active panel tab. While the panel stays hidden or has no tab, the shortcut does nothing, so a hidden tab stays. A held key closes one tab only. While a menu, a list or a dialog is open, this shortcut and the shortcut of the toggle do nothing. This is baseline behaviour.
 
 ### Path reference and file preview
 

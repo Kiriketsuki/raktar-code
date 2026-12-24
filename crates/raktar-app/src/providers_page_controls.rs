@@ -20,7 +20,7 @@ use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_
 
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
 
-pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) -> Div {
+pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) -> Stateful<Div> {
     div()
         .id(text)
         .role(Role::Label)
@@ -30,7 +30,11 @@ pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) 
         .child(text)
 }
 
-pub(crate) fn note_element(palette: crate::theme::Palette, text: String, error: bool) -> Div {
+pub(crate) fn note_element(
+    palette: crate::theme::Palette,
+    text: String,
+    error: bool,
+) -> Stateful<Div> {
     let id = format!("providers-note-{text}");
     div()
         .id(id)
@@ -45,7 +49,7 @@ pub(crate) fn note_element(palette: crate::theme::Palette, text: String, error: 
         .child(text)
 }
 
-pub(crate) fn record_line(theme: &Theme, text: String) -> Div {
+pub(crate) fn record_line(theme: &Theme, text: String) -> Stateful<Div> {
     let id = format!("providers-record-{text}");
     div()
         .id(id)
@@ -56,7 +60,7 @@ pub(crate) fn record_line(theme: &Theme, text: String) -> Div {
         .child(text)
 }
 
-pub(crate) fn section_heading(theme: &Theme, title: &'static str) -> Div {
+pub(crate) fn section_heading(theme: &Theme, title: &'static str) -> Stateful<Div> {
     div()
         .id(title)
         .role(Role::Heading)
@@ -77,6 +81,10 @@ pub(crate) fn labeled_field(
         .child(field)
 }
 
+pub(crate) fn record_field(theme: &Theme, label: &str, value: &str) -> Stateful<Div> {
+    record_line(theme, format!("{label}: {value}"))
+}
+
 pub(crate) fn plain_control(
     palette: crate::theme::Palette,
     id: String,
@@ -87,8 +95,7 @@ pub(crate) fn plain_control(
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let debug = id.clone();
-    let description = (!enabled).then(|| DISABLED_DESCRIPTION.to_string());
-    let mut button = div()
+    let button = div()
         .id(id)
         .debug_selector(move || debug.clone())
         .track_focus(focus)
@@ -110,10 +117,7 @@ pub(crate) fn plain_control(
             palette.muted_foreground
         }))
         .on_click(click);
-    if let Some(description) = description {
-        button = button.aria_description(description);
-    }
-    button.child(label)
+    finish_control(button, enabled, label)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -129,13 +133,12 @@ pub(crate) fn toggle_control(
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let debug = id.clone();
-    let description = (!enabled).then(|| DISABLED_DESCRIPTION.to_string());
     let border = if checked {
         palette.accent
     } else {
         palette.border
     };
-    let mut button = div()
+    let button = div()
         .id(id)
         .debug_selector(move || debug.clone())
         .track_focus(focus)
@@ -162,8 +165,12 @@ pub(crate) fn toggle_control(
             palette.muted_foreground
         }))
         .on_click(click);
-    if let Some(description) = description {
-        button = button.aria_description(description);
+    finish_control(button, enabled, label)
+}
+
+fn finish_control(mut button: Stateful<Div>, enabled: bool, label: String) -> Stateful<Div> {
+    if !enabled {
+        button = button.aria_description(DISABLED_DESCRIPTION.to_string());
     }
     button.child(label)
 }

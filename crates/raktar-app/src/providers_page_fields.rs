@@ -21,6 +21,10 @@ use crate::theme::{
 
 const ENVIRONMENT_FALLBACK_NAME: &str = "The environment";
 
+fn numbered_label(label: &str, index: usize) -> String {
+    format!("{label} {}", index.saturating_add(1))
+}
+
 impl ProvidersPage {
     pub(crate) fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let display_value = self.model.draft().display_name.clone();
@@ -92,7 +96,7 @@ impl ProvidersPage {
             if self.arguments.contains_key(id) {
                 continue;
             }
-            let label = format!("{} {}", texts::ARGUMENT_LABEL, index.saturating_add(1));
+            let label = numbered_label(texts::ARGUMENT_LABEL, index);
             let slot = make_field_slot(
                 cx,
                 window,
@@ -115,11 +119,7 @@ impl ProvidersPage {
     ) {
         for (index, row) in variables.iter().enumerate() {
             if !self.variable_names.contains_key(&row.id) {
-                let label = format!(
-                    "{} {}",
-                    texts::VARIABLE_NAME_FIELD_LABEL,
-                    index.saturating_add(1)
-                );
+                let label = numbered_label(texts::VARIABLE_NAME_FIELD_LABEL, index);
                 let slot = make_field_slot(
                     cx,
                     window,
@@ -133,11 +133,7 @@ impl ProvidersPage {
                 self.variable_names.insert(row.id, slot);
             }
             if !self.variable_values.contains_key(&row.id) {
-                let label = format!(
-                    "{} {}",
-                    texts::VARIABLE_VALUE_FIELD_LABEL,
-                    index.saturating_add(1)
-                );
+                let label = numbered_label(texts::VARIABLE_VALUE_FIELD_LABEL, index);
                 let config = if row.sensitive {
                     TextConfig::single_line().hidden()
                 } else {
@@ -261,7 +257,7 @@ impl ProvidersPage {
     ) {
         for (index, (id, text)) in arguments.iter().enumerate() {
             if let Some(slot) = self.arguments.get(id) {
-                let label = format!("{} {}", texts::ARGUMENT_LABEL, index.saturating_add(1));
+                let label = numbered_label(texts::ARGUMENT_LABEL, index);
                 sync_field_entity(&slot.entity, text, mode, false, false, &label, window, cx);
             }
         }
@@ -276,16 +272,8 @@ impl ProvidersPage {
         cx: &mut Context<Self>,
     ) {
         for (index, row) in variables.iter().enumerate() {
-            let name_label = format!(
-                "{} {}",
-                texts::VARIABLE_NAME_FIELD_LABEL,
-                index.saturating_add(1)
-            );
-            let value_label = format!(
-                "{} {}",
-                texts::VARIABLE_VALUE_FIELD_LABEL,
-                index.saturating_add(1)
-            );
+            let name_label = numbered_label(texts::VARIABLE_NAME_FIELD_LABEL, index);
+            let value_label = numbered_label(texts::VARIABLE_VALUE_FIELD_LABEL, index);
             if let Some(slot) = self.variable_names.get(&row.id) {
                 let name_mode = if !editable {
                     FieldMode::Disabled

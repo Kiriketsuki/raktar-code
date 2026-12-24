@@ -21,8 +21,8 @@ use crate::providers_form_model::{
 };
 use crate::providers_form_rows::{RowId, VariableRow, variable_identity_locked};
 use crate::providers_page_controls::{
-    label_element, labeled_field, note_element, plain_control, record_line, section_heading,
-    toggle_control,
+    label_element, labeled_field, note_element, plain_control, record_field, record_line,
+    section_heading, toggle_control,
 };
 use crate::providers_page_fields::{default_stored_settings, environment_name, stored_and_record};
 use crate::providers_texts as texts;
@@ -419,42 +419,52 @@ impl ProvidersPage {
     fn render_arguments(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut column = div().flex().flex_col().gap(px(CONTENT_GAP));
         for row in self.model.arguments() {
-            let id = row.id;
-            let field = self
-                .arguments
-                .get(&id)
-                .map(|slot| slot.entity.clone())
-                .into_iter();
-            let remove_click = cx.listener(
-                move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
-                    this.dispatch(ProvidersEvent::ArgumentRemoved(id), cx);
-                },
-            );
-            let remove = plain_control(
-                theme.palette,
-                format!("providers-remove-argument-{id}"),
-                texts::REMOVE_LABEL.to_string(),
-                texts::REMOVE_ARGUMENT_LABEL.to_string(),
-                self.model.editable(),
-                self.remove_argument_focus
-                    .get(&id)
-                    .unwrap_or(&self.switch_focus),
-                remove_click,
-            );
-            column = column.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(CONTENT_GAP))
-                    .children(field)
-                    .child(remove),
-            );
+            column = column.child(self.render_argument_row(theme, row.id, cx));
         }
+        column = column.child(self.render_add_argument(theme, cx));
+        if let Some(note) = self.model.argument_note() {
+            column = column.child(note_element(theme.palette, note.to_string(), true));
+        }
+        column.into_any_element()
+    }
+
+    fn render_argument_row(&self, theme: &Theme, id: RowId, cx: &mut Context<Self>) -> AnyElement {
+        let field = self
+            .arguments
+            .get(&id)
+            .map(|slot| slot.entity.clone())
+            .into_iter();
+        let remove_click = cx.listener(
+            move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+                this.dispatch(ProvidersEvent::ArgumentRemoved(id), cx);
+            },
+        );
+        let remove = plain_control(
+            theme.palette,
+            format!("providers-remove-argument-{id}"),
+            texts::REMOVE_LABEL.to_string(),
+            texts::REMOVE_ARGUMENT_LABEL.to_string(),
+            self.model.editable(),
+            self.remove_argument_focus
+                .get(&id)
+                .unwrap_or(&self.switch_focus),
+            remove_click,
+        );
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(CONTENT_GAP))
+            .children(field)
+            .child(remove)
+            .into_any_element()
+    }
+
+    fn render_add_argument(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let add_click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
             this.dispatch(ProvidersEvent::ArgumentAdded, cx);
         });
-        column = column.child(plain_control(
+        plain_control(
             theme.palette,
             "providers-add-argument".to_string(),
             texts::ADD_ARGUMENT_LABEL.to_string(),
@@ -462,11 +472,8 @@ impl ProvidersPage {
             self.model.editable(),
             &self.add_argument_focus,
             add_click,
-        ));
-        if let Some(note) = self.model.argument_note() {
-            column = column.child(note_element(theme.palette, note.to_string(), true));
-        }
-        column.into_any_element()
+        )
+        .into_any_element()
     }
 
     fn render_variables(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -500,28 +507,43 @@ impl ProvidersPage {
     ) -> AnyElement {
         let editable = self.model.editable();
         let locked = variable_identity_locked(row);
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(px(CONTENT_GAP))
+            .child(self.render_variable_controls(theme, row, editable, locked, cx));
+        if row.redacted && row.value.is_empty() {
+            column = column.child(note_element(
+                theme.palette,
+                texts::REDACTED_MARK.to_string(),
+                false,
+            ));
+        }
+        if let Some(issue) = row.name_mark {
+            column = column.child(note_element(
+                theme.palette,
+                texts::variable_name_mark_text(issue).to_string(),
+                true,
+            ));
+        }
+        column.into_any_element()
+    }
+
+    fn render_variable_controls(
+        &self,
+        theme: &Theme,
+        row: &VariableRow,
+        editable: bool,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let id = row.id;
-        let sensitive_click = cx.listener(
-            move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
-                this.toggle_sensitive(id, cx);
-            },
-        );
         let remove_click = cx.listener(
             move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
                 this.dispatch(ProvidersEvent::VariableRemoved(id), cx);
             },
         );
-        let sensitive = toggle_control(
-            theme.palette,
-            format!("providers-variable-sensitive-{id}"),
-            texts::VARIABLE_SENSITIVE_LABEL.to_string(),
-            texts::VARIABLE_SENSITIVE_LABEL.to_string(),
-            row.sensitive,
-            Role::CheckBox,
-            editable && !locked,
-            self.sensitive_focus.get(&id).unwrap_or(&self.switch_focus),
-            sensitive_click,
-        );
+        let sensitive = self.render_variable_sensitive(theme, row, editable, locked, cx);
         let remove = plain_control(
             theme.palette,
             format!("providers-remove-variable-{id}"),
@@ -545,23 +567,34 @@ impl ProvidersPage {
         if let Some(value) = value {
             line = line.child(value);
         }
-        line = line.child(sensitive).child(remove);
-        let mut column = div().flex().flex_col().gap(px(CONTENT_GAP)).child(line);
-        if row.redacted && row.value.is_empty() {
-            column = column.child(note_element(
-                theme.palette,
-                texts::REDACTED_MARK.to_string(),
-                false,
-            ));
-        }
-        if let Some(issue) = row.name_mark {
-            column = column.child(note_element(
-                theme.palette,
-                texts::variable_name_mark_text(issue).to_string(),
-                true,
-            ));
-        }
-        column.into_any_element()
+        line.child(sensitive).child(remove)
+    }
+
+    fn render_variable_sensitive(
+        &self,
+        theme: &Theme,
+        row: &VariableRow,
+        editable: bool,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = row.id;
+        let click = cx.listener(
+            move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+                this.toggle_sensitive(id, cx);
+            },
+        );
+        toggle_control(
+            theme.palette,
+            format!("providers-variable-sensitive-{id}"),
+            texts::VARIABLE_SENSITIVE_LABEL.to_string(),
+            texts::VARIABLE_SENSITIVE_LABEL.to_string(),
+            row.sensitive,
+            Role::CheckBox,
+            editable && !locked,
+            self.sensitive_focus.get(&id).unwrap_or(&self.switch_focus),
+            click,
+        )
     }
 
     fn render_record(&self, theme: &Theme) -> AnyElement {
@@ -576,33 +609,23 @@ impl ProvidersPage {
             .child(record_line(theme, self.model.agent_name()));
         match self.model.record() {
             Some(record) => {
-                column = column.child(record_line(
+                column = column.child(record_field(
                     theme,
-                    format!(
-                        "{}: {}",
-                        texts::RECORD_STATE_LABEL,
-                        texts::record_state_text(record)
-                    ),
+                    texts::RECORD_STATE_LABEL,
+                    texts::record_state_text(record),
                 ));
                 if let Some(message) = record.message.as_deref().filter(|text| !text.is_empty()) {
-                    column = column.child(record_line(
-                        theme,
-                        format!("{}: {message}", texts::RECORD_MESSAGE_LABEL),
-                    ));
+                    column =
+                        column.child(record_field(theme, texts::RECORD_MESSAGE_LABEL, message));
                 }
                 if let Some(version) = record.version.as_deref() {
-                    column = column.child(record_line(
-                        theme,
-                        format!("{}: {version}", texts::RECORD_VERSION_LABEL),
-                    ));
+                    column =
+                        column.child(record_field(theme, texts::RECORD_VERSION_LABEL, version));
                 }
-                column = column.child(record_line(
+                column = column.child(record_field(
                     theme,
-                    format!(
-                        "{}: {}",
-                        texts::RECORD_SIGN_IN_LABEL,
-                        texts::sign_in_text(record.sign_in_status)
-                    ),
+                    texts::RECORD_SIGN_IN_LABEL,
+                    texts::sign_in_text(record.sign_in_status),
                 ));
             }
             None => {

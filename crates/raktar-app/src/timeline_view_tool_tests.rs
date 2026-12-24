@@ -512,76 +512,71 @@ fn long_fold_data() -> ThreadData {
     )
 }
 
+fn first_fold_key(
+    view: &Entity<TimelineView>,
+    cx: &mut VisualTestContext,
+    kind: FoldKind,
+) -> String {
+    view.read_with(cx, |view, _| {
+        view.model
+            .rows()
+            .iter()
+            .find_map(|row| match row {
+                TimelineRow::Fold(fold) if fold.kind == kind => Some(fold.item_id.clone()),
+                _ => None,
+            })
+            .expect("fold row")
+    })
+}
+
+fn toggle_fold_view(view: &Entity<TimelineView>, cx: &mut VisualTestContext, key: &str) {
+    view.update(cx, |view, cx| {
+        view.toggle_fold_key(key, cx);
+    });
+    draw(cx);
+}
+
+fn scroll_top(view: &Entity<TimelineView>, cx: &mut VisualTestContext, row: &str) -> String {
+    assert!(view.update(cx, |view, cx| {
+        let moved = view.test_scroll_to_row(row, 0);
+        cx.notify();
+        moved
+    }));
+    draw(cx);
+    view.read_with(cx, |view, _| view.test_top_row())
+        .expect("top row")
+}
 #[gpui::test]
 fn b20_long_group_keeps_the_reading_place_above_inside_and_below(cx: &mut TestAppContext) {
     let (view, cx) = open_view(cx);
     set_thread(&view, cx, "t1", long_fold_data());
-    let run_key = view.read_with(cx, |view, _| {
-        view.model
-            .rows()
-            .iter()
-            .find_map(|row| match row {
-                TimelineRow::Fold(fold) if fold.kind == FoldKind::Run => Some(fold.item_id.clone()),
-                _ => None,
-            })
-            .expect("run fold")
-    });
-    view.update(cx, |view, cx| {
-        view.toggle_fold_key(&run_key, cx);
-    });
-    draw(cx);
-    let group_key = view.read_with(cx, |view, _| {
-        view.model
-            .rows()
-            .iter()
-            .find_map(|row| match row {
-                TimelineRow::Fold(fold) if fold.kind == FoldKind::Group => {
-                    Some(fold.item_id.clone())
-                }
-                _ => None,
-            })
-            .expect("group fold")
-    });
-    let scroll = |view: &Entity<TimelineView>, cx: &mut VisualTestContext, row: &str| {
-        assert!(view.update(cx, |view, cx| {
-            let moved = view.test_scroll_to_row(row, 0);
-            cx.notify();
-            moved
-        }));
-        draw(cx);
-        view.read_with(cx, |view, _| view.test_top_row())
-            .expect("top row")
-    };
-    let toggle = |view: &Entity<TimelineView>, cx: &mut VisualTestContext, key: &str| {
-        view.update(cx, |view, cx| {
-            view.toggle_fold_key(key, cx);
-        });
-        draw(cx);
-    };
-    assert_eq!(scroll(&view, cx, "u1"), "u1");
-    toggle(&view, cx, &group_key);
-    assert_eq!(scroll(&view, cx, "u1"), "u1");
-    toggle(&view, cx, &group_key);
-    assert_eq!(scroll(&view, cx, "u1"), "u1");
-    toggle(&view, cx, &group_key);
-    assert_eq!(scroll(&view, cx, "c30"), "c30");
-    toggle(&view, cx, &group_key);
+    let run_key = first_fold_key(&view, cx, FoldKind::Run);
+    toggle_fold_view(&view, cx, &run_key);
+    let group_key = first_fold_key(&view, cx, FoldKind::Group);
+    assert_eq!(scroll_top(&view, cx, "u1"), "u1");
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(scroll_top(&view, cx, "u1"), "u1");
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(scroll_top(&view, cx, "u1"), "u1");
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(scroll_top(&view, cx, "c30"), "c30");
+    toggle_fold_view(&view, cx, &group_key);
     assert_eq!(
         view.read_with(cx, |view, _| view.test_top_row()),
         Some(group_key.clone())
     );
-    toggle(&view, cx, &group_key);
+    toggle_fold_view(&view, cx, &group_key);
     assert_eq!(
         view.read_with(cx, |view, _| view.test_top_row()),
         Some(group_key.clone())
     );
-    assert_eq!(scroll(&view, cx, "n1"), "n1");
-    toggle(&view, cx, &group_key);
+    assert_eq!(scroll_top(&view, cx, "n1"), "n1");
+    toggle_fold_view(&view, cx, &group_key);
     assert_eq!(
         view.read_with(cx, |view, _| view.test_top_row()),
         Some("n1".to_string())
     );
-    toggle(&view, cx, &group_key);
+    toggle_fold_view(&view, cx, &group_key);
     assert_eq!(
         view.read_with(cx, |view, _| view.test_top_row()),
         Some("n1".to_string())

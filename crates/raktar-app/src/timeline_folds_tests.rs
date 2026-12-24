@@ -69,6 +69,158 @@ fn tool_row(id: &str, kind: ToolRowKind, status: &str, label: &str) -> ToolRow {
     }
 }
 
+fn cmd(id: &str, ordinal: u64) -> Value {
+    item(
+        id,
+        "r1",
+        ordinal,
+        "command",
+        "completed",
+        json!({"title": id}),
+    )
+}
+
+fn failed_cmd(id: &str, ordinal: u64) -> Value {
+    item(id, "r1", ordinal, "command", "failed", json!({"title": id}))
+}
+
+fn file_read(id: &str, ordinal: u64, title: &str) -> Value {
+    item(
+        id,
+        "r1",
+        ordinal,
+        "file_read",
+        "completed",
+        json!({"title": title}),
+    )
+}
+
+fn notice(id: &str, ordinal: u64, text: &str) -> Value {
+    item(
+        id,
+        "r1",
+        ordinal,
+        "notice",
+        "completed",
+        json!({"text": text}),
+    )
+}
+
+fn plan(id: &str, ordinal: u64) -> Value {
+    item(
+        id,
+        "r1",
+        ordinal,
+        "plan",
+        "completed",
+        json!({"steps": [{"text": "step", "state": "completed"}]}),
+    )
+}
+
+fn ended(id: &str, seconds: u64) -> Value {
+    let completed = format!("2026-01-15T17:00:{seconds:02}Z");
+    json!({
+        "run_id": id, "ordinal": 1, "status": "completed", "user_message_id": "u1",
+        "started_at": "2026-01-15T17:00:00Z", "completed_at": completed
+    })
+}
+
+fn active_run(id: &str, ordinal: u64) -> Value {
+    json!({
+        "run_id": id, "ordinal": ordinal, "status": "running", "user_message_id": "u1",
+        "started_at": "2026-01-15T17:00:00Z"
+    })
+}
+
+fn folded(runs: &[Value], items: &[Value], open: &BTreeSet<String>) -> FoldOutcome {
+    apply_folds(&base(runs, items), runs, open)
+}
+
+fn fold_row(rows: &[TimelineRow], kind: FoldKind) -> Option<&FoldRow> {
+    rows.iter().find_map(|row| match row {
+        TimelineRow::Fold(fold) if fold.kind == kind => Some(fold),
+        _ => None,
+    })
+}
+
+fn fold_rows(rows: &[TimelineRow]) -> Vec<&FoldRow> {
+    rows.iter()
+        .filter_map(|row| match row {
+            TimelineRow::Fold(fold) => Some(fold),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_id(rows: &[TimelineRow], id: &str) -> bool {
+    rows.iter().any(|row| row.item_id() == id)
+}
+
+fn has_tool_kind(rows: &[TimelineRow], kind: ToolRowKind) -> bool {
+    rows.iter()
+        .any(|row| matches!(row, TimelineRow::Tool(tool) if tool.kind == kind))
+}
+
+fn older_page(items: &[Value]) -> Vec<TimelineRow> {
+    let mut all = vec![
+        message("u0", "r0", 0, "user", "completed", "older"),
+        item(
+            "c0",
+            "r0",
+            1,
+            "command",
+            "completed",
+            json!({"title": "old"}),
+        ),
+    ];
+    all.extend(items.iter().cloned());
+    base(&[run("r0", 0, "completed"), run("r1", 1, "running")], &all)
+}
+
+fn thought_row(id: &str, status: &str, thought: Option<&str>) -> ToolRow {
+    let mut row = tool_row(id, ToolRowKind::Reasoning, status, "Reasoning");
+    row.thought = thought.map(str::to_string);
+    row
+}
+
+fn assert_call_case(
+    status: &str,
+    raw_mark: ToolStateMark,
+    label: &str,
+    above: Option<&str>,
+    mark: Option<ToolStateMark>,
+    note_control: bool,
+) {
+    let mut last = tool_row("c1", ToolRowKind::Command, status, "Run tests");
+    last.state_mark = Some(raw_mark);
+    assert!(active_group_display(&[&last], Some("The agent is working")).is_none());
+    let earlier = thought_row("t0", "completed", Some("Check the plan."));
+    let display = active_group_display(&[&earlier, &last], Some("The agent is working"))
+        .expect("group display");
+    assert_eq!(display.label, label, "{status}");
+    assert_eq!(display.above.as_deref(), above, "{status}");
+    assert_eq!(display.state_mark, mark, "{status}");
+    assert_eq!(display.note_control, note_control, "{status}");
+    assert_eq!(display.hides_note, note_control, "{status}");
+}
+
+fn assert_thought_cases() {
+    let earlier = thought_row("t0", "completed", Some("Check the plan."));
+    let with_text = thought_row("t1", "completed", Some("Next step."));
+    let display = active_group_display(&[&earlier, &with_text], Some("note")).expect("thought");
+    assert_eq!(display.label, "Next step.");
+    assert_eq!(display.above, None);
+    assert_eq!(display.state_mark, Some(ToolStateMark::Running));
+    assert!(!display.note_control);
+    let no_text = thought_row("t2", "running", None);
+    let display = active_group_display(&[&earlier, &no_text], Some("The agent is working"))
+        .expect("empty thought");
+    assert_eq!(display.label, "Reasoning");
+    assert_eq!(display.above, None);
+    assert_eq!(display.state_mark, Some(ToolStateMark::Running));
+    assert!(!display.note_control);
+    assert!(!display.hides_note);
+}
 #[test]
 fn b18_count_table_has_one_and_many_and_unknown_is_a_tool_call() {
     for row in &COUNT_WORDS {
@@ -130,66 +282,26 @@ fn b18_consecutive_tool_rows_fold_with_counts_and_open_by_key() {
     let runs = vec![run("r1", 1, "running")];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
-        item(
-            "c1",
-            "r1",
-            2,
-            "command",
-            "completed",
-            json!({"title": "one"}),
-        ),
-        item(
-            "c2",
-            "r1",
-            3,
-            "command",
-            "completed",
-            json!({"title": "two"}),
-        ),
-        item(
-            "f1",
-            "r1",
-            4,
-            "file_read",
-            "completed",
-            json!({"title": "a.rs"}),
-        ),
+        cmd("c1", 2),
+        cmd("c2", 3),
+        file_read("f1", 4, "a.rs"),
         message("a1", "r1", 5, "assistant", "running", "answer"),
     ];
-    let rows = base(&runs, &items);
-    let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
-    let fold = outcome
-        .rows
-        .iter()
-        .find_map(|row| match row {
-            TimelineRow::Fold(fold) if fold.kind == FoldKind::Group => Some(fold),
-            _ => None,
-        })
-        .expect("group fold");
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
     assert_eq!(fold.label, "2 commands, 1 file read");
     assert_eq!(fold.aria_label, "2 commands, 1 file read");
-    assert!(
-        !outcome
-            .rows
-            .iter()
-            .any(|row| matches!(row, TimelineRow::Tool(tool)
-        if matches!(tool.item_id.as_str(), "c1" | "c2" | "f1")))
-    );
+    for id in ["c1", "c2", "f1"] {
+        assert!(!has_id(&outcome.rows, id));
+    }
     assert_eq!(
         outcome.owners.get("c1").map(String::as_str),
         Some(fold.item_id.as_str())
     );
-    let mut open = BTreeSet::new();
-    open.insert(fold.item_id.clone());
-    let opened = apply_folds(&rows, &runs, &open);
-    assert!(
-        opened
-            .rows
-            .iter()
-            .any(|row| matches!(row, TimelineRow::Fold(f) if f.item_id == fold.item_id))
-    );
+    let opened = folded(&runs, &items, &BTreeSet::from([fold.item_id.clone()]));
+    assert!(fold_row(&opened.rows, FoldKind::Group).is_some());
     for id in ["c1", "c2", "f1"] {
-        assert!(opened.rows.iter().any(|row| row.item_id() == id));
+        assert!(has_id(&opened.rows, id));
     }
     assert!(opened.owners.is_empty());
 }
@@ -199,119 +311,49 @@ fn b18_lone_tool_row_and_row_boundaries_break_a_group() {
     let runs = vec![run("r1", 1, "running")];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
-        item(
-            "c1",
-            "r1",
-            2,
-            "command",
-            "completed",
-            json!({"title": "one"}),
-        ),
-        item(
-            "n1",
-            "r1",
-            3,
-            "notice",
-            "completed",
-            json!({"text": "note"}),
-        ),
-        item(
-            "c2",
-            "r1",
-            4,
-            "command",
-            "completed",
-            json!({"title": "two"}),
-        ),
-        item(
-            "c3",
-            "r1",
-            5,
-            "command",
-            "completed",
-            json!({"title": "three"}),
-        ),
+        cmd("c1", 2),
+        notice("n1", 3, "note"),
+        cmd("c2", 4),
+        cmd("c3", 5),
         message("a1", "r1", 6, "assistant", "running", "answer"),
     ];
-    let rows = base(&runs, &items);
-    let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
-    let folds: Vec<&FoldRow> = outcome
-        .rows
-        .iter()
-        .filter_map(|row| match row {
-            TimelineRow::Fold(fold) => Some(fold),
-            _ => None,
-        })
-        .collect();
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let folds = fold_rows(&outcome.rows);
     assert_eq!(folds.len(), 1);
     assert_eq!(folds[0].label, "2 commands");
-    assert!(outcome.rows.iter().any(|row| row.item_id() == "c1"));
-    assert!(outcome.rows.iter().any(|row| row.item_id() == "n1"));
+    assert!(has_id(&outcome.rows, "c1"));
+    assert!(has_id(&outcome.rows, "n1"));
 }
 
 #[test]
 fn b19_ended_run_fold_keeps_final_message_failed_call_and_own_rows() {
-    let runs = vec![json!({
-        "run_id": "r1", "ordinal": 1, "status": "completed", "user_message_id": "u1",
-        "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:12Z"
-    })];
+    let runs = vec![ended("r1", 12)];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
         message("a0", "r1", 2, "assistant", "completed", "old"),
-        item(
-            "p1",
-            "r1",
-            3,
-            "plan",
-            "completed",
-            json!({"steps": [{"text": "step", "state": "completed"}]}),
-        ),
-        item(
-            "c1",
-            "r1",
-            4,
-            "command",
-            "completed",
-            json!({"title": "ok"}),
-        ),
-        item("c2", "r1", 5, "command", "failed", json!({"title": "bad"})),
-        item(
-            "n1",
-            "r1",
-            6,
-            "notice",
-            "completed",
-            json!({"text": "restart"}),
-        ),
+        plan("p1", 3),
+        cmd("c1", 4),
+        failed_cmd("c2", 5),
+        notice("n1", 6, "restart"),
         message("a1", "r1", 7, "assistant", "completed", "final"),
     ];
-    let rows = base(&runs, &items);
-    let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
-    let fold = outcome
-        .rows
-        .iter()
-        .find_map(|row| match row {
-            TimelineRow::Fold(fold) if fold.kind == FoldKind::Run => Some(fold),
-            _ => None,
-        })
-        .expect("run fold");
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Run).expect("run fold");
     assert_eq!(fold.label, "Run ended after 12s");
     let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
     assert!(
         ids.windows(2)
             .any(|pair| pair == ["u1", fold.item_id.as_str()])
     );
-    assert!(!ids.contains(&"a0"));
-    assert!(!ids.contains(&"p1"));
-    assert!(!ids.contains(&"c1"));
-    assert!(ids.contains(&"c2"));
-    assert!(ids.contains(&"n1"));
-    assert!(ids.contains(&"a1"));
-    let mut open = BTreeSet::new();
-    open.insert(fold.item_id.clone());
-    let opened = apply_folds(&rows, &runs, &open);
-    assert!(opened.rows.iter().any(|row| row.item_id() == "a0"));
-    assert!(opened.rows.iter().any(|row| row.item_id() == "p1"));
+    for hidden in ["a0", "p1", "c1"] {
+        assert!(!ids.contains(&hidden));
+    }
+    for shown in ["c2", "n1", "a1"] {
+        assert!(ids.contains(&shown));
+    }
+    let opened = folded(&runs, &items, &BTreeSet::from([fold.item_id.clone()]));
+    assert!(has_id(&opened.rows, "a0"));
+    assert!(has_id(&opened.rows, "p1"));
 }
 
 #[test]
@@ -408,162 +450,80 @@ fn b18_b19_key_stays_when_group_grows_page_loads_and_run_ends() {
     let running = vec![run("r1", 1, "running")];
     let mut items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
-        item(
-            "c1",
-            "r1",
-            2,
-            "command",
-            "completed",
-            json!({"title": "one"}),
-        ),
-        item(
-            "c2",
-            "r1",
-            3,
-            "command",
-            "completed",
-            json!({"title": "two"}),
-        ),
+        cmd("c1", 2),
+        cmd("c2", 3),
     ];
     let rows = base(&running, &items);
     let key = fold_key_of(&rows, FoldKind::Group, "r1").expect("group key");
-    items.push(item(
-        "c3",
-        "r1",
-        4,
-        "command",
-        "completed",
-        json!({"title": "three"}),
-    ));
+    items.push(cmd("c3", 4));
     let grown = base(&running, &items);
     assert_eq!(
         fold_key_of(&grown, FoldKind::Group, "r1"),
         Some(key.clone())
     );
-    let older = vec![
-        message("u0", "r0", 0, "user", "completed", "older"),
-        item(
-            "c0",
-            "r0",
-            1,
-            "command",
-            "completed",
-            json!({"title": "old"}),
-        ),
-    ];
-    let mut all_items = older;
-    all_items.extend(items.clone());
-    let runs = vec![run("r0", 0, "completed"), run("r1", 1, "running")];
-    let loaded = base(&runs, &all_items);
+    let loaded = older_page(&items);
     assert_eq!(
         fold_key_of(&loaded, FoldKind::Group, "r1"),
         Some(key.clone())
     );
-    let ended_runs = vec![json!({
-        "run_id": "r1", "ordinal": 1, "status": "completed", "user_message_id": "u1",
-        "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:04Z"
-    })];
+    let ended_runs = vec![ended("r1", 4)];
     let mut ended_items = items;
     ended_items.push(message("a1", "r1", 5, "assistant", "completed", "done"));
     let ended = base(&ended_runs, &ended_items);
     let run_fold = fold_key_of(&ended, FoldKind::Run, "r1").expect("run fold");
-    let mut open = BTreeSet::new();
-    open.insert(key.clone());
-    open.insert(run_fold);
+    let open = BTreeSet::from([key.clone(), run_fold]);
     let opened = apply_folds(&ended, &ended_runs, &open);
     assert_eq!(fold_key_of(&opened.rows, FoldKind::Group, "r1"), Some(key));
 }
 
 #[test]
 fn b78_active_group_display_table() {
-    let thought = |text: Option<&str>| {
-        let mut row = tool_row("t0", ToolRowKind::Reasoning, "completed", "Reasoning");
-        row.thought = text.map(str::to_string);
-        row
-    };
-    let cases = [
-        (
-            "running",
-            ToolStateMark::Running,
-            "Run tests",
-            "Check the plan.",
-            Some(ToolStateMark::Running),
-            false,
-        ),
-        (
-            "completed",
-            ToolStateMark::Running,
-            "Run tests",
-            "Check the plan.",
-            Some(ToolStateMark::Running),
-            false,
-        ),
-        (
-            "declined",
-            ToolStateMark::Stopped,
-            "Run tests",
-            "Check the plan.",
-            Some(ToolStateMark::Stopped),
-            false,
-        ),
-        (
-            "stopped",
-            ToolStateMark::Stopped,
-            "Run tests",
-            "Check the plan.",
-            Some(ToolStateMark::Stopped),
-            false,
-        ),
-        (
-            "failed",
-            ToolStateMark::Failed,
-            "The agent is working",
-            "",
-            None,
-            true,
-        ),
-    ];
-    for (status, raw_mark, label, above, mark, note_control) in cases {
-        let mut last = tool_row("c1", ToolRowKind::Command, status, "Run tests");
-        last.state_mark = Some(raw_mark);
-        let single = active_group_display(&[&last], Some("The agent is working"));
-        assert!(single.is_none(), "single {status}");
-        let earlier = thought(Some("Check the plan."));
-        let display = active_group_display(&[&earlier, &last], Some("The agent is working"))
-            .expect("group display");
-        assert_eq!(display.label, label, "{status}");
-        assert_eq!(
-            display.above.as_deref(),
-            Some(above).filter(|text| !text.is_empty()),
-            "{status}"
-        );
-        assert_eq!(display.state_mark, mark, "{status}");
-        assert_eq!(display.note_control, note_control, "{status}");
-        assert_eq!(display.hides_note, note_control, "{status}");
-    }
-    let earlier = thought(Some("Check the plan."));
-    let with_text = thought(Some("Next step."));
-    let display = active_group_display(&[&earlier, &with_text], Some("note")).expect("thought");
-    assert_eq!(display.label, "Next step.");
-    assert_eq!(display.above, None);
-    assert_eq!(display.state_mark, Some(ToolStateMark::Running));
-    assert!(!display.note_control);
-    let no_text = tool_row("t2", ToolRowKind::Reasoning, "running", "Reasoning");
-    let display = active_group_display(&[&earlier, &no_text], Some("The agent is working"))
-        .expect("empty thought");
-    assert_eq!(display.label, "Reasoning");
-    assert_eq!(display.above, None);
-    assert_eq!(display.state_mark, Some(ToolStateMark::Running));
-    assert!(!display.note_control);
-    assert!(!display.hides_note);
+    assert_call_case(
+        "running",
+        ToolStateMark::Running,
+        "Run tests",
+        Some("Check the plan."),
+        Some(ToolStateMark::Running),
+        false,
+    );
+    assert_call_case(
+        "completed",
+        ToolStateMark::Running,
+        "Run tests",
+        Some("Check the plan."),
+        Some(ToolStateMark::Running),
+        false,
+    );
+    assert_call_case(
+        "declined",
+        ToolStateMark::Stopped,
+        "Run tests",
+        Some("Check the plan."),
+        Some(ToolStateMark::Stopped),
+        false,
+    );
+    assert_call_case(
+        "stopped",
+        ToolStateMark::Stopped,
+        "Run tests",
+        Some("Check the plan."),
+        Some(ToolStateMark::Stopped),
+        false,
+    );
+    assert_call_case(
+        "failed",
+        ToolStateMark::Failed,
+        "The agent is working",
+        None,
+        None,
+        true,
+    );
+    assert_thought_cases();
 }
 
 #[test]
 fn b78_failed_call_makes_the_note_the_fold_control() {
-    let runs = vec![json!({
-        "run_id": "r1", "ordinal": 1, "status": "running", "user_message_id": "u1",
-        "started_at": "2026-01-15T17:00:00Z"
-    })];
+    let runs = vec![active_run("r1", 1)];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
         item(
@@ -574,44 +534,23 @@ fn b78_failed_call_makes_the_note_the_fold_control() {
             "completed",
             json!({"text": "First sentence."}),
         ),
-        item("c1", "r1", 3, "command", "failed", json!({"title": "bad"})),
+        failed_cmd("c1", 3),
     ];
     let rows = base(&runs, &items);
-    assert!(
-        rows.iter().any(
-            |row| matches!(row, TimelineRow::Tool(tool) if tool.kind == ToolRowKind::Thinking)
-        )
-    );
-    let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
-    let fold = outcome
-        .rows
-        .iter()
-        .find_map(|row| match row {
-            TimelineRow::Fold(fold) if fold.kind == FoldKind::Group => Some(fold),
-            _ => None,
-        })
-        .expect("note fold");
+    assert!(has_tool_kind(&rows, ToolRowKind::Thinking));
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("note fold");
     assert_eq!(fold.label, texts::THINKING_WORKING);
     assert!(fold.activity_note);
-    assert!(
-        !outcome.rows.iter().any(
-            |row| matches!(row, TimelineRow::Tool(tool) if tool.kind == ToolRowKind::Thinking)
-        )
-    );
+    assert!(!has_tool_kind(&outcome.rows, ToolRowKind::Thinking));
     assert_eq!(
         outcome.owners.get("c1").map(String::as_str),
         Some(fold.item_id.as_str())
     );
-    let mut open = BTreeSet::new();
-    open.insert(fold.item_id.clone());
-    let opened = apply_folds(&rows, &runs, &open);
-    assert!(opened.rows.iter().any(|row| row.item_id() == "c1"));
-    assert!(opened.rows.iter().any(|row| row.item_id() == "t1"));
-    assert!(
-        !opened.rows.iter().any(
-            |row| matches!(row, TimelineRow::Tool(tool) if tool.kind == ToolRowKind::Thinking)
-        )
-    );
+    let opened = folded(&runs, &items, &BTreeSet::from([fold.item_id.clone()]));
+    assert!(has_id(&opened.rows, "c1"));
+    assert!(has_id(&opened.rows, "t1"));
+    assert!(!has_tool_kind(&opened.rows, ToolRowKind::Thinking));
 }
 
 #[test]

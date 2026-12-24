@@ -312,55 +312,87 @@ fn fold_tool_groups(
     infos: &HashMap<String, RunInfo>,
     open_folds: &BTreeSet<String>,
 ) -> (Vec<TimelineRow>, HashMap<String, String>) {
-    let active_run = infos
-        .values()
-        .filter(|info| info.active)
-        .max_by_key(|info| info.ordinal)
-        .map(|info| info.run_id.as_str());
-    let mut out = Vec::new();
-    let mut owners = HashMap::new();
-    let mut skipped = HashSet::new();
-    let mut index = 0;
-    while index < rows.len() {
-        let Some(row) = rows.get(index) else {
-            break;
-        };
-        let Some(tool) = group_tool(row) else {
-            push_visible(&mut out, row, &skipped);
-            index += 1;
-            continue;
-        };
-        let Some(run_id) = tool.run_id.as_deref() else {
-            push_visible(&mut out, row, &skipped);
-            index += 1;
-            continue;
-        };
-        let attempt = infos
-            .get(run_id)
-            .map(|info| info.attempt.as_str())
-            .unwrap_or(RUN_ATTEMPT_FALLBACK);
-        let start = index;
-        let end = group_end(rows, start, run_id, attempt, infos);
-        if end.saturating_sub(start) < 2 {
-            push_visible(&mut out, row, &skipped);
-            index += 1;
-            continue;
+    GroupPass::new(rows, infos, open_folds).run()
+}
+
+struct GroupPass<'a> {
+    rows: &'a [TimelineRow],
+    infos: &'a HashMap<String, RunInfo>,
+    open_folds: &'a BTreeSet<String>,
+    active_run: Option<&'a str>,
+    out: Vec<TimelineRow>,
+    owners: HashMap<String, String>,
+    skipped: HashSet<String>,
+}
+
+impl<'a> GroupPass<'a> {
+    fn new(
+        rows: &'a [TimelineRow],
+        infos: &'a HashMap<String, RunInfo>,
+        open_folds: &'a BTreeSet<String>,
+    ) -> Self {
+        let active_run = infos
+            .values()
+            .filter(|info| info.active)
+            .max_by_key(|info| info.ordinal)
+            .map(|info| info.run_id.as_str());
+        Self {
+            rows,
+            infos,
+            open_folds,
+            active_run,
+            out: Vec::new(),
+            owners: HashMap::new(),
+            skipped: HashSet::new(),
         }
-        let group: Vec<&ToolRow> = rows
-            .get(start..end)
-            .map(|slice| slice.iter().filter_map(group_tool).collect())
-            .unwrap_or_default();
-        let types: Vec<&str> = group.iter().map(|row| kind_wire_type(row.kind)).collect();
-        let summary = fold_counts_label(&types);
+    }
+
+    fn run(mut self) -> (Vec<TimelineRow>, HashMap<String, String>) {
+        let mut index = 0;
+        while index < self.rows.len() {
+            let Some(row) = self.rows.get(index) else {
+                break;
+            };
+            let Some(tool) = group_tool(row) else {
+                self.push_row(row);
+                index += 1;
+                continue;
+            };
+            let Some(run_id) = tool.run_id.as_deref() else {
+                self.push_row(row);
+                index += 1;
+                continue;
+            };
+            let attempt = self
+                .infos
+                .get(run_id)
+                .map(|info| info.attempt.as_str())
+                .unwrap_or(RUN_ATTEMPT_FALLBACK);
+            let end = group_end(self.rows, index, run_id, attempt, self.infos);
+            if end.saturating_sub(index) < 2 {
+                self.push_row(row);
+                index += 1;
+                continue;
+            }
+            self.add_group(index, end, run_id, attempt);
+            index = end;
+        }
+        (self.out, self.owners)
+    }
+
+    fn add_group(&mut self, start: usize, end: usize, run_id: &str, attempt: &str) {
+        let group = group_rows(self.rows, start, end);
+        let summary = group_summary(&group);
         let first_item = group
             .first()
             .map(|row| row.item_id.as_str())
             .unwrap_or_default();
         let key = fold_key(FOLD_KIND_GROUP, run_id, attempt, first_item);
-        let open = open_folds.contains(&key);
-        let active_end = active_run == Some(run_id) && group_at_run_end(rows, end, run_id);
+        let open = self.open_folds.contains(&key);
+        let active_end =
+            self.active_run == Some(run_id) && group_at_run_end(self.rows, end, run_id);
         let note = if active_end {
-            find_thinking_row(rows, run_id)
+            find_thinking_row(self.rows, run_id)
         } else {
             None
         };
@@ -374,22 +406,43 @@ fn fold_tool_groups(
             note.as_ref(),
         );
         if hides_note && let Some((note_id, _)) = &note {
-            skipped.insert(note_id.clone());
-            owners.insert(note_id.clone(), key.clone());
+            self.skipped.insert(note_id.clone());
+            self.owners.insert(note_id.clone(), key.clone());
         }
-        out.push(TimelineRow::Fold(fold));
-        if open {
-            for row in rows.get(start..end).into_iter().flatten() {
-                push_visible(&mut out, row, &skipped);
-            }
-        } else {
-            for row in rows.get(start..end).into_iter().flatten() {
-                owners.insert(row.item_id().to_string(), key.clone());
-            }
-        }
-        index = end;
+        self.out.push(TimelineRow::Fold(fold));
+        self.push_group_rows(start, end, &key, open);
     }
-    (out, owners)
+
+    fn push_group_rows(&mut self, start: usize, end: usize, key: &str, open: bool) {
+        let Some(slice) = self.rows.get(start..end) else {
+            return;
+        };
+        for row in slice {
+            if open {
+                self.push_row(row);
+            } else {
+                self.owners
+                    .insert(row.item_id().to_string(), key.to_string());
+            }
+        }
+    }
+
+    fn push_row(&mut self, row: &TimelineRow) {
+        if !self.skipped.contains(row.item_id()) {
+            self.out.push(row.clone());
+        }
+    }
+}
+
+fn group_rows<'a>(rows: &'a [TimelineRow], start: usize, end: usize) -> Vec<&'a ToolRow> {
+    rows.get(start..end)
+        .map(|slice| slice.iter().filter_map(group_tool).collect())
+        .unwrap_or_default()
+}
+
+fn group_summary(group: &[&ToolRow]) -> String {
+    let types: Vec<&str> = group.iter().map(|row| kind_wire_type(row.kind)).collect();
+    fold_counts_label(&types)
 }
 
 fn group_end(
@@ -415,12 +468,6 @@ fn group_end(
         }
     }
     end
-}
-
-fn push_visible(rows: &mut Vec<TimelineRow>, row: &TimelineRow, skipped: &HashSet<String>) {
-    if !skipped.contains(row.item_id()) {
-        rows.push(row.clone());
-    }
 }
 
 fn build_group_fold(

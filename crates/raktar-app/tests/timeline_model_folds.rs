@@ -95,6 +95,66 @@ fn single_fold_base() -> ThreadData {
     )
 }
 
+fn running_record(id: &str, ordinal: u64, user: &str) -> Value {
+    json!({
+        "run_id": id, "ordinal": ordinal, "status": "running",
+        "user_message_id": user, "started_at": "2026-01-15T17:00:00Z"
+    })
+}
+
+fn interrupted_record(id: &str, ordinal: u64, user: &str) -> Value {
+    json!({
+        "run_id": id, "ordinal": ordinal, "status": "interrupted",
+        "user_message_id": user, "stopped_by": "person",
+        "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:05Z"
+    })
+}
+
+fn streaming_items(status: &str) -> Vec<Value> {
+    vec![
+        user_message("u1", "r1", 1, "start"),
+        command("c1", "r1", 2, "completed"),
+        assistant_message("a1", "r1", 3, status, "partial"),
+    ]
+}
+
+fn open_run_and_group(model: &mut TimelineModel) {
+    let run_key = find_fold(model.rows(), FoldKind::Run)
+        .expect("run fold")
+        .item_id
+        .clone();
+    model.toggle_fold_key(&run_key);
+    let group_key = find_fold(model.rows(), FoldKind::Group)
+        .expect("group fold")
+        .item_id
+        .clone();
+    model.toggle_fold_key(&group_key);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_update(
+    short: &mut TimelineModel,
+    full: &mut TimelineModel,
+    base: &ThreadData,
+    runs: &[Value],
+    entries: &mut Vec<Arc<ItemOverride>>,
+    items: &mut Vec<Value>,
+    revision: u64,
+    id: &str,
+    next_item: Value,
+) {
+    replace_entry(entries, id, next_item.clone());
+    if let Some(slot) = items
+        .iter_mut()
+        .find(|value| value.get("item_id").and_then(Value::as_str) == Some(id))
+    {
+        *slot = next_item;
+    }
+    let short_data = with_override(base, revision, entries);
+    short.apply_thread_data(Some(&short_data));
+    let full_data = thread_data(revision, runs.to_vec(), items.clone());
+    full.apply_thread_data(Some(&full_data));
+}
 #[test]
 fn b20_new_run_closes_the_previous_fold_once() {
     let base = single_fold_base();
@@ -132,30 +192,15 @@ fn b20_new_run_closes_the_previous_fold_once() {
 fn b20_interruption_while_streaming_opens_the_run_fold_once() {
     let base = thread_data(
         1,
-        vec![json!({
-            "run_id": "r1", "ordinal": 1, "status": "running", "user_message_id": "u1",
-            "started_at": "2026-01-15T17:00:00Z"
-        })],
-        vec![
-            user_message("u1", "r1", 1, "start"),
-            command("c1", "r1", 2, "completed"),
-            assistant_message("a1", "r1", 3, "running", "partial"),
-        ],
+        vec![running_record("r1", 1, "u1")],
+        streaming_items("running"),
     );
     let mut model = model_with(base);
     assert!(model.open_folds().is_empty());
     let interrupted = thread_data(
         2,
-        vec![json!({
-            "run_id": "r1", "ordinal": 1, "status": "interrupted", "user_message_id": "u1",
-            "stopped_by": "person",
-            "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:05Z"
-        })],
-        vec![
-            user_message("u1", "r1", 1, "start"),
-            command("c1", "r1", 2, "completed"),
-            assistant_message("a1", "r1", 3, "interrupted", "partial"),
-        ],
+        vec![interrupted_record("r1", 1, "u1")],
+        streaming_items("interrupted"),
     );
     model.apply_thread_data(Some(&interrupted));
     let key = find_fold(model.rows(), FoldKind::Run)
@@ -166,27 +211,16 @@ fn b20_interruption_while_streaming_opens_the_run_fold_once() {
     assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
     assert!(model.toggle_fold_key(&key));
     assert!(!model.is_fold_open(&key));
-    let later = thread_data(
-        3,
-        vec![json!({
-            "run_id": "r1", "ordinal": 1, "status": "interrupted", "user_message_id": "u1",
-            "stopped_by": "person",
-            "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:05Z"
-        })],
-        vec![
-            user_message("u1", "r1", 1, "start"),
-            command("c1", "r1", 2, "completed"),
-            assistant_message("a1", "r1", 3, "interrupted", "partial"),
-            item(
-                "n1",
-                "r1",
-                4,
-                "notice",
-                "completed",
-                json!({"text": "later"}),
-            ),
-        ],
-    );
+    let mut later_items = streaming_items("interrupted");
+    later_items.push(item(
+        "n1",
+        "r1",
+        4,
+        "notice",
+        "completed",
+        json!({"text": "later"}),
+    ));
+    let later = thread_data(3, vec![interrupted_record("r1", 1, "u1")], later_items);
     model.apply_thread_data(Some(&later));
     assert!(!model.is_fold_open(&key));
 }
@@ -223,44 +257,34 @@ fn b18_b20_short_way_and_full_way_give_the_same_rows() {
         command("c2", "r1", 3, "completed"),
         assistant_message("a1", "r1", 4, "completed", "start"),
     ];
+    let updates = vec![
+        ("a1", assistant_message("a1", "r1", 4, "completed", "one")),
+        ("a1", assistant_message("a1", "r1", 4, "completed", "two")),
+        ("c1", command("c1", "r1", 2, "completed")),
+        ("a1", assistant_message("a1", "r1", 4, "completed", "three")),
+    ];
     for open in [false, true] {
         let mut short = model_with(base.clone());
         let mut full = model_with(base.clone());
         if open {
-            let run_key = find_fold(short.rows(), FoldKind::Run)
-                .expect("run fold")
-                .item_id
-                .clone();
-            short.toggle_fold_key(&run_key);
-            full.toggle_fold_key(&run_key);
-            let group_key = find_fold(short.rows(), FoldKind::Group)
-                .expect("group fold")
-                .item_id
-                .clone();
-            short.toggle_fold_key(&group_key);
-            full.toggle_fold_key(&group_key);
+            open_run_and_group(&mut short);
+            open_run_and_group(&mut full);
         }
-        let updates = vec![
-            ("a1", assistant_message("a1", "r1", 4, "completed", "one")),
-            ("a1", assistant_message("a1", "r1", 4, "completed", "two")),
-            ("c1", command("c1", "r1", 2, "completed")),
-            ("a1", assistant_message("a1", "r1", 4, "completed", "three")),
-        ];
         let mut entries: Vec<Arc<ItemOverride>> = Vec::new();
         let mut items = base_items.clone();
-        for (step, (id, next_item)) in updates.into_iter().enumerate() {
-            replace_entry(&mut entries, id, next_item.clone());
-            if let Some(slot) = items
-                .iter_mut()
-                .find(|value| value.get("item_id").and_then(Value::as_str) == Some(id))
-            {
-                *slot = next_item;
-            }
+        for (step, (id, next_item)) in updates.iter().cloned().enumerate() {
             let revision = u64::try_from(step).unwrap_or(0) + 2;
-            let short_data = with_override(&base, revision, &entries);
-            short.apply_thread_data(Some(&short_data));
-            let full_data = thread_data(revision, runs.clone(), items.clone());
-            full.apply_thread_data(Some(&full_data));
+            apply_update(
+                &mut short,
+                &mut full,
+                &base,
+                &runs,
+                &mut entries,
+                &mut items,
+                revision,
+                id,
+                next_item,
+            );
             assert_eq!(short.rows(), full.rows(), "open {open}, step {step}");
         }
     }

@@ -246,8 +246,6 @@ pub(crate) fn render_fold_row(row: &FoldRow, context: &RenderContext, cx: &mut A
     let open = context.tool.open_folds.contains(&row.item_id);
     let id = row.item_id.as_str();
     let handle = ensure_focus_in(&context.focus, &format!("fold:{id}"), || cx.focus_handle());
-    let weak = context.weak.clone();
-    let key = row.item_id.clone();
     let mut container = div()
         .debug_selector({
             let id = id.to_string();
@@ -258,18 +256,33 @@ pub(crate) fn render_fold_row(row: &FoldRow, context: &RenderContext, cx: &mut A
         .flex_col()
         .gap(px(CONTENT_GAP / 2.0));
     if let Some(above) = &row.above {
-        let above_selector = format!("timeline-fold-above-{id}");
-        container = container.child(
-            div()
-                .debug_selector(move || above_selector.clone())
-                .w_full()
-                .truncate()
-                .text_size(px(TEXT_SIZE_BODY))
-                .text_color(rgb(context.theme.palette.muted_foreground))
-                .child(above.clone()),
-        );
+        container = container.child(fold_above(id, above, &context.theme));
     }
-    let header = div()
+    let header = fold_header(row, open, &handle, context, context.weak.clone());
+    container.child(header).into_any_element()
+}
+
+fn fold_above(id: &str, above: &str, theme: &Theme) -> Div {
+    let selector = format!("timeline-fold-above-{id}");
+    div()
+        .debug_selector(move || selector.clone())
+        .w_full()
+        .truncate()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.muted_foreground))
+        .child(above.to_string())
+}
+
+fn fold_header(
+    row: &FoldRow,
+    open: bool,
+    handle: &gpui::FocusHandle,
+    context: &RenderContext,
+    weak: WeakEntity<TimelineView>,
+) -> Stateful<Div> {
+    let id = row.item_id.as_str();
+    let key = row.item_id.clone();
+    div()
         .id(format!("timeline-fold-header-{id}"))
         .flex()
         .items_center()
@@ -298,19 +311,22 @@ pub(crate) fn render_fold_row(row: &FoldRow, context: &RenderContext, cx: &mut A
         .role(Role::Button)
         .aria_label(row.aria_label.clone())
         .aria_expanded(open)
-        .aria_description(if open {
-            texts::ROW_OPEN_STATE
-        } else {
-            texts::ROW_CLOSED_STATE
-        })
-        .track_focus(&handle)
+        .aria_description(fold_state_text(open))
+        .track_focus(handle)
         .tab_stop(true)
         .on_click(
             move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
                 let _ = weak.update(cx, |view, cx| view.toggle_fold_key(&key, cx));
             },
-        );
-    container.child(header).into_any_element()
+        )
+}
+
+fn fold_state_text(open: bool) -> &'static str {
+    if open {
+        texts::ROW_OPEN_STATE
+    } else {
+        texts::ROW_CLOSED_STATE
+    }
 }
 
 fn time_element(row: &ToolRow, context: &RenderContext) -> Option<AnyElement> {

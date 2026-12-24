@@ -1,3 +1,5 @@
+mod agent_hosts;
+
 use std::sync::Arc;
 
 use raktar_core::binding_rules::BindingRule;

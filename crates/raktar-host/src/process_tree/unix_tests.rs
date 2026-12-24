@@ -191,11 +191,12 @@ async fn b151_a46_failed_group_signals_keep_the_exit_code_at_the_bound() {
             }),
         };
         let (_control_tx, mut control) = mpsc::channel(1);
+        let (_force_tx, force) = watch::channel(false);
         let (input_close, _input_rx) = watch::channel(false);
         let started = Instant::now();
         let exit = timeout(
             Duration::from_millis(WAIT_TIMEOUT_MS),
-            wait_for_child(&mut tree, &mut control, &input_close, BOUND_MS),
+            wait_for_child(&mut tree, &mut control, &force, &input_close, BOUND_MS),
         )
         .await
         .expect("wait ended at the bound")
@@ -216,6 +217,7 @@ async fn stop_reads_the_exit_again_after_a_failed_group_signal() {
         child: Box::new(ExitAfterSignalErrorChild::new(Some(EXIT_CODE), 1, false)),
     };
     let (control_tx, mut control) = mpsc::channel(1);
+    let (_force_tx, force) = watch::channel(false);
     let (input_close, _input_rx) = watch::channel(false);
     let (reply_tx, reply_rx) = oneshot::channel();
     control_tx
@@ -227,7 +229,7 @@ async fn stop_reads_the_exit_again_after_a_failed_group_signal() {
         .expect("send stop");
     let exit = timeout(
         Duration::from_millis(WAIT_TIMEOUT_MS),
-        wait_for_child(&mut tree, &mut control, &input_close, BOUND_MS),
+        wait_for_child(&mut tree, &mut control, &force, &input_close, BOUND_MS),
     )
     .await
     .expect("wait ended")
@@ -245,6 +247,7 @@ async fn stop_keeps_the_error_when_the_agent_still_runs() {
         child: Box::new(RunningGroupErrorChild),
     };
     let (control_tx, mut control) = mpsc::channel(1);
+    let (_force_tx, force) = watch::channel(false);
     let (input_close, _input_rx) = watch::channel(false);
     let (reply_tx, reply_rx) = oneshot::channel();
     control_tx
@@ -256,7 +259,7 @@ async fn stop_keeps_the_error_when_the_agent_still_runs() {
         .expect("send stop");
     let result = timeout(
         Duration::from_millis(WAIT_TIMEOUT_MS),
-        wait_for_child(&mut tree, &mut control, &input_close, BOUND_MS),
+        wait_for_child(&mut tree, &mut control, &force, &input_close, BOUND_MS),
     )
     .await
     .expect("wait ended");
@@ -277,6 +280,7 @@ async fn stop_keeps_the_group_signal_error_when_the_exit_read_fails() {
         child: Box::new(FailingExitReadChild::new()),
     };
     let (control_tx, mut control) = mpsc::channel(1);
+    let (_force_tx, force) = watch::channel(false);
     let (input_close, _input_rx) = watch::channel(false);
     let (reply_tx, reply_rx) = oneshot::channel();
     control_tx
@@ -288,7 +292,7 @@ async fn stop_keeps_the_group_signal_error_when_the_exit_read_fails() {
         .expect("send stop");
     let result = timeout(
         Duration::from_millis(WAIT_TIMEOUT_MS),
-        wait_for_child(&mut tree, &mut control, &input_close, BOUND_MS),
+        wait_for_child(&mut tree, &mut control, &force, &input_close, BOUND_MS),
     )
     .await
     .expect("wait ended");
@@ -310,10 +314,11 @@ async fn control_close_reads_the_exit_again_after_a_failed_force_end() {
     };
     let (control_tx, mut control) = mpsc::channel(1);
     drop(control_tx);
+    let (_force_tx, force) = watch::channel(false);
     let (input_close, _input_rx) = watch::channel(false);
     let exit = timeout(
         Duration::from_millis(WAIT_TIMEOUT_MS),
-        wait_for_child(&mut tree, &mut control, &input_close, BOUND_MS),
+        wait_for_child(&mut tree, &mut control, &force, &input_close, BOUND_MS),
     )
     .await
     .expect("wait ended")
@@ -327,6 +332,7 @@ async fn force_deadline_reads_the_exit_again_after_a_failed_force_end() {
         child: Box::new(ExitAfterSignalErrorChild::new(Some(EXIT_CODE), 2, true)),
     };
     let (control_tx, mut control) = mpsc::channel(1);
+    let (_force_tx, force) = watch::channel(false);
     let (input_close, _input_rx) = watch::channel(false);
     let (reply_tx, reply_rx) = oneshot::channel();
     control_tx
@@ -338,7 +344,7 @@ async fn force_deadline_reads_the_exit_again_after_a_failed_force_end() {
         .expect("send stop");
     let exit = timeout(
         Duration::from_millis(WAIT_TIMEOUT_MS),
-        wait_for_child(&mut tree, &mut control, &input_close, BOUND_MS),
+        wait_for_child(&mut tree, &mut control, &force, &input_close, BOUND_MS),
     )
     .await
     .expect("wait ended")

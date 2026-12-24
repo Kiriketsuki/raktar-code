@@ -525,9 +525,6 @@ fn answer_approval_request_call_answers_and_maps_refusals() {
     .expect_err("ended approval request must be refused");
     let refusal = error.refusal().expect("server refusal");
     assert_eq!(refusal.tag, ErrorTag::Conflict);
-    assert_eq!(
-        refusal.reason,
-        Some(ErrorReason::Other("request-ended".to_string()))
-    );
+    assert_eq!(refusal.reason, Some(ErrorReason::RequestEnded));
     client.shutdown().expect("shutdown");
 }

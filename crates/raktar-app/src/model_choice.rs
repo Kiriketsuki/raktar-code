@@ -343,7 +343,7 @@ pub fn provider_available(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use raktar_client::{PermissionMode, SignInStatus};
+    use raktar_client::SignInStatus;
 
     fn model_item(id: &str, default: bool) -> ProviderModel {
         ProviderModel {
@@ -694,9 +694,9 @@ mod tests {
 
     #[test]
     fn b84_provider_functions_read_the_record_fields() {
-        let records = vec![ready("local", &[("m1", true)])];
+        let records = [ready("local", &[("m1", true)])];
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].permission_modes, Vec::<PermissionMode>::new());
+        assert!(records[0].permission_modes.is_empty());
         let settings = vec![LocalAgentSettings {
             display_name: Some(" My Agent ".to_string()),
             ..setting("local", true)

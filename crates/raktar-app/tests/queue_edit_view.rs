@@ -2,32 +2,26 @@ mod support;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
 };
-use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use raktar_app::chooser_texts;
 use raktar_app::composer_texts;
-use raktar_app::environment_data::EnvironmentViewData;
-use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
 use raktar_app::local_state::ThreadTextKey;
-use raktar_app::permission_mode_view::SetPermissionModeCall;
-use raktar_app::queue_host::QueueCall;
 use raktar_app::queue_texts;
 use raktar_app::shell_runner::ShellEvent;
 use raktar_app::stop_texts;
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::theme::TOP_BAR_HEIGHT;
-use raktar_client::{
-    ClientError, EditQueuedMessageInput, EditQueuedMessageReply, RemoveQueuedMessageInput,
-    RemoveQueuedMessageReply, SetThreadPermissionModeInput,
-};
-use raktar_wire::{ErrorPayload, ErrorTag};
-use serde_json::{Value, json};
+use raktar_app::work_panel_view::WORK_PANEL_HEADER_ID;
+use raktar_client::{ClientError, EditQueuedMessageReply, RemoveQueuedMessageReply};
+use raktar_wire::ErrorTag;
+use serde_json::Value;
 use support::composer::*;
+use support::queue::*;
 use support::stop::{
     RecordingStopCall, apply_catalog, catalog, click_selector, draw_settled, first_visible_row,
     focus_composer, long_items, scroll_to_middle,
@@ -37,85 +31,14 @@ const PLACE_TOLERANCE: f32 = 1.0;
 const NARROW_WIDTH: f32 = 400.0;
 const NARROW_HEIGHT: f32 = 700.0;
 const FOCUS_TAB_LIMIT: usize = 64;
-const ACTIVE_RUN: &str = "r1";
-const Q1: &str = "q1";
-const Q2: &str = "q2";
-const Q3: &str = "q3";
-const M1: &str = "qm1";
-const M2: &str = "qm2";
-const M3: &str = "qm3";
-const T1: &str = "first queued note";
-const T2: &str = "second queued note";
-const T3: &str = "third queued note";
 const PRIOR_TEXT: &str = "prior composer text";
-const LOCAL_MODES: [&str; 3] = ["ask_first", "accept_edits", "unrestricted"];
 const MODE_ROW_ACCEPT_EDITS: &str = "permission-mode-row-1";
 const COMPOSER_FIELD_ID: &str = "text-field";
 const COMPOSER_SEND_ID: &str = "composer-send";
 const SCROLL_TO_END_ID: &str = "timeline-scroll-to-end";
 const LAST_LONG_ROW_ID: &str = "timeline-row-m20";
 const TIMELINE_ROW_PREFIX: &str = "timeline-row-";
-const TIMESTAMP: &str = "2026-12-24T12:00:00Z";
 const REVISION_START: u64 = 2;
-
-type AnswerCalls = Rc<RefCell<Vec<ApprovalAnswerCall>>>;
-
-#[derive(Default)]
-struct RecordingQueueCall {
-    edits: Mutex<Vec<(String, EditQueuedMessageInput)>>,
-    removes: Mutex<Vec<(String, RemoveQueuedMessageInput)>>,
-}
-
-impl RecordingQueueCall {
-    fn edits(&self) -> Vec<(String, EditQueuedMessageInput)> {
-        self.edits.lock().expect("edits lock").clone()
-    }
-
-    fn removes(&self) -> Vec<(String, RemoveQueuedMessageInput)> {
-        self.removes.lock().expect("removes lock").clone()
-    }
-}
-
-impl QueueCall for RecordingQueueCall {
-    fn start_edit_queued_message(&self, id: String, input: EditQueuedMessageInput) {
-        self.edits.lock().expect("edits lock").push((id, input));
-    }
-
-    fn start_remove_queued_message(&self, id: String, input: RemoveQueuedMessageInput) {
-        self.removes.lock().expect("removes lock").push((id, input));
-    }
-}
-
-struct RecordingAnswerPort {
-    calls: AnswerCalls,
-}
-
-impl ApprovalAnswerPort for RecordingAnswerPort {
-    fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String> {
-        self.calls.borrow_mut().push(call);
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct RecordingModeCall {
-    calls: Mutex<Vec<(String, SetThreadPermissionModeInput)>>,
-}
-
-impl RecordingModeCall {
-    fn calls(&self) -> Vec<(String, SetThreadPermissionModeInput)> {
-        self.calls.lock().expect("mode calls lock").clone()
-    }
-}
-
-impl SetPermissionModeCall for RecordingModeCall {
-    fn start_set_permission_mode(&self, id: String, input: SetThreadPermissionModeInput) {
-        self.calls
-            .lock()
-            .expect("mode calls lock")
-            .push((id, input));
-    }
-}
 
 struct QueueHarness {
     dir: TempDir,
@@ -271,133 +194,27 @@ impl QueueHarness {
     }
 }
 
-fn live_environment() -> EnvironmentViewData {
-    let record = json!({
-        "provider_id": "local", "status": "ready", "found": true,
-        "version": null, "sign_in_status": "unknown", "message": null,
-        "checked_at": TIMESTAMP,
-        "models": [{"id": "m1", "name": "Model 1", "default_flag": true}],
-        "permission_modes": LOCAL_MODES
-    });
-    let settings = LocalAgentSettings {
-        provider_id: "local".to_string(),
-        enabled: true,
-        display_name: Some("Local agent".to_string()),
-        executable: String::new(),
-        arguments: Vec::new(),
-        environment_variables: Vec::new(),
-    };
-    EnvironmentViewData::Live(Arc::new(EnvironmentParts {
-        environment_profile: Arc::new(json!({})),
-        server_settings: Arc::new(json!({})),
-        keyboard_bindings: Arc::new(Default::default()),
-        provider_records: Arc::new(Value::Array(vec![record])),
-        local_agent_settings: Arc::new(vec![settings]),
-        startup_report: Arc::new(None),
-    }))
-}
-
-fn run_json(
-    run_id: &str,
-    ordinal: u64,
-    msg_id: &str,
-    status: &str,
-    started: bool,
-    on_hold: bool,
-    queued_text: Option<&str>,
-) -> Value {
-    let started_at = started.then_some(TIMESTAMP);
-    let mut run = json!({
-        "run_id": run_id, "thread_id": THREAD_ID, "ordinal": ordinal,
-        "user_message_id": msg_id, "status": status, "provider": "local",
-        "model": "m1", "requested_at": TIMESTAMP, "started_at": started_at,
-        "completed_at": null, "on_hold": on_hold
-    });
-    if let Some(text) = queued_text {
-        run["queued_message"] = json!({
-            "message_id": msg_id, "maker": "user", "text": text, "created_at": TIMESTAMP
-        });
-    }
-    run
-}
-
-fn active_run() -> Value {
-    run_json(ACTIVE_RUN, 1, "u1", "running", false, false, None)
-}
-
-fn queued_run(id: &str, ordinal: u64, msg_id: &str, text: &str, on_hold: bool) -> Value {
-    run_json(id, ordinal, msg_id, "queued", false, on_hold, Some(text))
-}
-
-fn started_run(id: &str, ordinal: u64, msg_id: &str) -> Value {
-    run_json(id, ordinal, msg_id, "running", true, false, None)
-}
-
-fn promoted_item(run_id: &str, item_id: &str, ordinal: u64, text: &str) -> Value {
-    json!({
-        "item_id": item_id, "thread_id": THREAD_ID, "run_id": run_id,
-        "ordinal": ordinal, "type": "message", "status": "completed",
-        "body": { "role": "user", "maker": "user", "text": text, "created_at": TIMESTAMP },
-        "updated_at": TIMESTAMP
-    })
-}
-
-fn pending_entry(request_id: &str) -> Value {
-    json!({
-        "request_id": request_id, "kind": "command", "state": "pending",
-        "answer_state": "live", "created_at": TIMESTAMP
-    })
-}
-
-fn approval_item(request_id: &str, ordinal: u64) -> Value {
-    json!({
-        "item_id": format!("request:{request_id}"), "thread_id": THREAD_ID,
-        "run_id": ACTIVE_RUN, "ordinal": ordinal, "type": "approval_request",
-        "status": "waiting",
-        "body": {
-            "request_id": request_id, "kind": "command", "detail": "echo wait",
-            "reason": "Need permission.", "paths_unknown": false, "started_at": TIMESTAMP
-        },
-        "updated_at": TIMESTAMP
-    })
-}
-
-fn proj(runs: Vec<Value>) -> Value {
-    proj_with(runs, Vec::new(), Vec::new())
-}
-
-fn proj_with(runs: Vec<Value>, pending: Vec<Value>, items: Vec<Value>) -> Value {
-    json!({
-        "thread": {
-            "thread_id": THREAD_ID, "title": "Release plan", "provider": "local",
-            "model": "m1", "permission_mode": "ask_first", "status": "running"
-        },
-        "runs": runs, "pending_requests": pending, "items": items
-    })
-}
-
-fn two_queued(first: &str, second: &str) -> Value {
-    proj(vec![
-        active_run(),
-        queued_run(Q2, 3, M2, second, false),
-        queued_run(Q1, 2, M1, first, false),
-    ])
-}
-
-fn with_approval(runs: Vec<Value>) -> Value {
-    proj_with(
-        runs,
-        vec![pending_entry("req-1")],
-        vec![approval_item("req-1", 1)],
-    )
-}
-
-fn qid(prefix: &str, run_id: &str) -> String {
-    format!("{prefix}{run_id}")
-}
-
-fn server_error(tag: ErrorTag, message: &str) -> ClientError {
-    ClientError::server(ErrorPayload::new(tag, message))
+fn assert_notice_under_top_bar(h: &mut QueueHarness) {
+    let notice = h.expect_bounds(queue_texts::EDIT_NOTICE_ID);
+    let sidebar = h.expect_bounds("sidebar-panel");
+    let header = h.expect_bounds(WORK_PANEL_HEADER_ID);
+    assert!(
+        notice.origin.x >= sidebar.right() - px(PLACE_TOLERANCE),
+        "notice left moved: notice={notice:?} sidebar={sidebar:?}"
+    );
+    let header_offset = (header.origin.y.as_f32() - TOP_BAR_HEIGHT).abs();
+    assert!(
+        header_offset <= PLACE_TOLERANCE,
+        "header_y={} top_bar={TOP_BAR_HEIGHT}",
+        header.origin.y.as_f32()
+    );
+    let offset = (notice.origin.y.as_f32() - header.bottom().as_f32()).abs();
+    assert!(
+        offset <= PLACE_TOLERANCE,
+        "notice_y={} header_bottom={}",
+        notice.origin.y.as_f32(),
+        header.bottom().as_f32()
+    );
 }
 
 fn focused_label(tree: &str) -> Option<String> {
@@ -450,13 +267,13 @@ fn assert_inside_x(inner: Bounds<Pixels>, left: f32, right: f32, context: &str) 
 fn a16_order_count_stop_line_and_timeline_tail_placement(cx: &mut TestAppContext) {
     let runs = vec![
         active_run(),
-        queued_run(Q2, 3, M2, T2, false),
-        queued_run(Q1, 2, M1, T1, false),
+        queued_run(Q2, 3, M2, TEXT_2, false),
+        queued_run(Q1, 2, M1, TEXT_1, false),
     ];
     let mut h = QueueHarness::open(cx, "queue-order", proj_with(runs, Vec::new(), long_items()));
     let tree = h.tree();
-    assert!(tree.contains(&queue_texts::queue_header_label(2)));
-    assert!(tree.contains(T1) && tree.contains(T2));
+    assert!(tree.contains(&queue_texts::queue_header_aria_label(2)));
+    assert!(tree.contains(TEXT_1) && tree.contains(TEXT_2));
     assert_eq!(h.queue_ids(), vec![Q1, Q2]);
     let last = h.expect_bounds(LAST_LONG_ROW_ID);
     let header = h.expect_bounds(queue_texts::QUEUE_HEADER_ID);
@@ -484,8 +301,8 @@ fn a16_order_count_stop_line_and_timeline_tail_placement(cx: &mut TestAppContext
 fn a16_edit_and_send_shortcut_update_only_queued_message(cx: &mut TestAppContext) {
     let runs = vec![
         active_run(),
-        queued_run(Q1, 2, M1, T1, false),
-        queued_run(Q2, 3, M2, T2, false),
+        queued_run(Q1, 2, M1, TEXT_1, false),
+        queued_run(Q2, 3, M2, TEXT_2, false),
     ];
     let mut h = QueueHarness::open(cx, "queue-edit-save", with_approval(runs));
     h.set_text(PRIOR_TEXT);
@@ -493,7 +310,7 @@ fn a16_edit_and_send_shortcut_update_only_queued_message(cx: &mut TestAppContext
     h.click(chooser_texts::MODE_CONTROL_ID);
     h.click(MODE_ROW_ACCEPT_EDITS);
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
-    assert_eq!(h.text().as_deref(), Some(T1));
+    assert_eq!(h.text().as_deref(), Some(TEXT_1));
     assert!(h.focused());
     assert!(
         h.q_bounds(queue_texts::QUEUE_EDITING_LABEL_PREFIX, Q1)
@@ -518,35 +335,35 @@ fn a16_edit_and_send_shortcut_update_only_queued_message(cx: &mut TestAppContext
         h.send.requests().is_empty() && h.mode.calls().is_empty() && h.answers.borrow().is_empty()
     );
     h.reply_edit(edits[0].0.clone(), Ok(EditQueuedMessageReply { cursor: 1 }));
-    h.apply_proj(two_queued("first updated", T2));
+    h.apply_proj(two_queued("first updated", TEXT_2));
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
     assert!(h.tree().contains("first updated"));
 }
 
 #[gpui::test]
 fn a16_cancel_by_mouse_and_keyboard_restores_prior_text(cx: &mut TestAppContext) {
-    let mut h = QueueHarness::open(cx, "queue-cancel", two_queued(T1, T2));
+    let mut h = QueueHarness::open(cx, "queue-cancel", two_queued(TEXT_1, TEXT_2));
     h.set_text(PRIOR_TEXT);
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q2);
     h.set_text("discarded mouse");
     h.click_q(queue_texts::QUEUE_CANCEL_PREFIX, Q2);
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
-    assert!(h.tree().contains(T2));
+    assert!(h.tree().contains(TEXT_2));
     focus_nth_label(&mut h, queue_texts::EDIT_ARIA_LABEL, 1);
     h.press("enter");
-    assert_eq!(h.text().as_deref(), Some(T2));
+    assert_eq!(h.text().as_deref(), Some(TEXT_2));
     assert!(h.focused());
     h.set_text("discarded key");
     focus_nth_label(&mut h, queue_texts::CANCEL_ARIA_LABEL, 0);
     h.press("space");
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
-    assert!(h.tree().contains(T2));
+    assert!(h.tree().contains(TEXT_2));
     assert!(h.queue.edits().is_empty());
 }
 
 #[gpui::test]
 fn a16_e19_refused_update_shows_notice_under_top_bar_until_closed(cx: &mut TestAppContext) {
-    let mut h = QueueHarness::open(cx, "queue-e19", two_queued(T1, T2));
+    let mut h = QueueHarness::open(cx, "queue-e19", two_queued(TEXT_1, TEXT_2));
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q2);
     h.set_text("changed text");
     h.submit_enter();
@@ -555,13 +372,7 @@ fn a16_e19_refused_update_shows_notice_under_top_bar_until_closed(cx: &mut TestA
         first_id,
         Err(server_error(ErrorTag::InvalidRequest, "edit refused")),
     );
-    let notice = h.expect_bounds(queue_texts::EDIT_NOTICE_ID);
-    let offset = (notice.origin.y.as_f32() - TOP_BAR_HEIGHT).abs();
-    assert!(
-        offset <= PLACE_TOLERANCE,
-        "notice_y={} top_bar={TOP_BAR_HEIGHT}",
-        notice.origin.y.as_f32()
-    );
+    assert_notice_under_top_bar(&mut h);
     assert!(
         h.tree()
             .contains(&queue_texts::edit_refused_text("edit refused"))
@@ -583,7 +394,7 @@ fn a16_e19_refused_update_shows_notice_under_top_bar_until_closed(cx: &mut TestA
 
 #[gpui::test]
 fn a16_b50_remove_while_editing_drops_or_moves_changed_text(cx: &mut TestAppContext) {
-    let mut h = QueueHarness::open(cx, "queue-b50", two_queued(T1, T2));
+    let mut h = QueueHarness::open(cx, "queue-b50", two_queued(TEXT_1, TEXT_2));
     h.set_text(PRIOR_TEXT);
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q2);
     h.set_text("dropped change");
@@ -594,7 +405,10 @@ fn a16_b50_remove_while_editing_drops_or_moves_changed_text(cx: &mut TestAppCont
         Err(server_error(ErrorTag::InvalidRequest, "conflict")),
     );
     assert!(h.bounds(queue_texts::EDIT_NOTICE_ID).is_some());
-    h.apply_proj(proj(vec![active_run(), queued_run(Q1, 2, M1, T1, false)]));
+    h.apply_proj(proj(vec![
+        active_run(),
+        queued_run(Q1, 2, M1, TEXT_1, false),
+    ]));
     assert!(h.bounds(queue_texts::EDIT_NOTICE_ID).is_none());
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
     assert!(h.tree().contains(queue_texts::B50_DROPPED_NOTICE_TEXT));
@@ -612,7 +426,7 @@ fn a7_b48_remove_held_run_refusal_and_scope_denied(cx: &mut TestAppContext) {
     let mut h = QueueHarness::open(
         cx,
         "queue-remove",
-        proj(vec![active_run(), queued_run(Q1, 2, M1, T1, true)]),
+        proj(vec![active_run(), queued_run(Q1, 2, M1, TEXT_1, true)]),
     );
     let lower = h.tree().to_ascii_lowercase();
     assert!(!lower.contains("on hold") && !lower.contains("on_hold") && !lower.contains("held"));
@@ -653,37 +467,37 @@ fn a7_b48_remove_held_run_refusal_and_scope_denied(cx: &mut TestAppContext) {
 fn b48_keyboard_remove_moves_focus_next_previous_and_composer(cx: &mut TestAppContext) {
     let initial = with_approval(vec![
         active_run(),
-        queued_run(Q1, 2, M1, T1, false),
-        queued_run(Q2, 3, M2, T2, false),
-        queued_run(Q3, 4, M3, T3, false),
+        queued_run(Q1, 2, M1, TEXT_1, false),
+        queued_run(Q2, 3, M2, TEXT_2, false),
+        queued_run(Q3, 4, M3, TEXT_3, false),
     ]);
     let mut h = QueueHarness::open(cx, "queue-focus-remove", initial);
     focus_nth_label(&mut h, queue_texts::REMOVE_ARIA_LABEL, 1);
     h.press("enter");
     h.apply_proj(with_approval(vec![
         active_run(),
-        queued_run(Q1, 2, M1, T1, false),
-        queued_run(Q3, 4, M3, T3, false),
+        queued_run(Q1, 2, M1, TEXT_1, false),
+        queued_run(Q3, 4, M3, TEXT_3, false),
     ]));
     assert_eq!(
         focused_label(&h.tree()).as_deref(),
         Some(queue_texts::EDIT_ARIA_LABEL)
     );
     h.press("enter");
-    assert_eq!(h.text().as_deref(), Some(T3));
+    assert_eq!(h.text().as_deref(), Some(TEXT_3));
     h.click_q(queue_texts::QUEUE_CANCEL_PREFIX, Q3);
     focus_nth_label(&mut h, queue_texts::REMOVE_ARIA_LABEL, 1);
     h.press("space");
     h.apply_proj(with_approval(vec![
         active_run(),
-        queued_run(Q1, 2, M1, T1, false),
+        queued_run(Q1, 2, M1, TEXT_1, false),
     ]));
     assert_eq!(
         focused_label(&h.tree()).as_deref(),
         Some(queue_texts::EDIT_ARIA_LABEL)
     );
     h.press("enter");
-    assert_eq!(h.text().as_deref(), Some(T1));
+    assert_eq!(h.text().as_deref(), Some(TEXT_1));
     h.click_q(queue_texts::QUEUE_CANCEL_PREFIX, Q1);
     focus_nth_label(&mut h, queue_texts::REMOVE_ARIA_LABEL, 0);
     h.press("enter");
@@ -693,7 +507,7 @@ fn b48_keyboard_remove_moves_focus_next_previous_and_composer(cx: &mut TestAppCo
 
 #[gpui::test]
 fn narrow_window_keeps_queue_controls_inside_bounds(cx: &mut TestAppContext) {
-    let mut h = QueueHarness::open(cx, "queue-narrow", two_queued(T1, T2));
+    let mut h = QueueHarness::open(cx, "queue-narrow", two_queued(TEXT_1, TEXT_2));
     h.visual
         .simulate_resize(size(px(NARROW_WIDTH), px(NARROW_HEIGHT)));
     draw_settled(&mut h.visual);
@@ -723,8 +537,8 @@ fn long_timeline_scroll_and_atomic_queue_promotion(cx: &mut TestAppContext) {
     let mut items = long_items();
     let runs = vec![
         active_run(),
-        queued_run(Q1, 2, M1, T1, false),
-        queued_run(Q2, 3, M2, T2, false),
+        queued_run(Q1, 2, M1, TEXT_1, false),
+        queued_run(Q2, 3, M2, TEXT_2, false),
     ];
     let mut h = QueueHarness::open(
         cx,
@@ -736,11 +550,11 @@ fn long_timeline_scroll_and_atomic_queue_promotion(cx: &mut TestAppContext) {
     scroll_to_middle(&mut h.visual);
     assert!(h.q_bounds(queue_texts::QUEUE_ROW_PREFIX, Q1).is_none());
     let (selector, before) = first_visible_row(&mut h.visual);
-    items.push(promoted_item(Q1, M1, 21, T1));
+    items.push(promoted_item(Q1, M1, 21, TEXT_1));
     let mid_runs = vec![
         active_run(),
         started_run(Q1, 2, M1),
-        queued_run(Q2, 3, M2, T2, false),
+        queued_run(Q2, 3, M2, TEXT_2, false),
     ];
     h.apply_proj(proj_with(mid_runs, Vec::new(), items.clone()));
     assert_eq!(h.queue_ids(), vec![Q2]);
@@ -752,7 +566,7 @@ fn long_timeline_scroll_and_atomic_queue_promotion(cx: &mut TestAppContext) {
     );
     h.click(SCROLL_TO_END_ID);
     assert!(h.q_bounds(queue_texts::QUEUE_ROW_PREFIX, Q2).is_some());
-    items.push(promoted_item(Q2, M2, 22, T2));
+    items.push(promoted_item(Q2, M2, 22, TEXT_2));
     let end_runs = vec![active_run(), started_run(Q1, 2, M1), started_run(Q2, 3, M2)];
     h.apply_proj(proj_with(end_runs, Vec::new(), items));
     assert!(h.queue_ids().is_empty());
@@ -763,7 +577,7 @@ fn long_timeline_scroll_and_atomic_queue_promotion(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn b57_e17_and_text_limit_block_queue_updates(cx: &mut TestAppContext) {
-    let mut h = QueueHarness::open(cx, "queue-guards", two_queued(T1, T2));
+    let mut h = QueueHarness::open(cx, "queue-guards", two_queued(TEXT_1, TEXT_2));
     with_main_view(&mut h.visual, h.window, |view, _window, cx| {
         view.set_queue_can_operate(false, cx);
     });

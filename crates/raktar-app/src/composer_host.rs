@@ -599,7 +599,7 @@ impl MainWindow {
         let composer = self.drafts.composer.clone()?;
         let window_width = window.viewport_size().width.as_f32();
         let area_width = if self.composer.area_width > 0.0 {
-            self.composer.area_width
+            self.composer.area_width.min(window_width)
         } else {
             window_width
         };
@@ -688,9 +688,9 @@ fn render_thread_composer(theme: &Theme, input: ThreadComposerInput) -> Div {
         .child(div().w_full().h(px(CONTENT_GAP)))
         .on_children_prepainted(move |bounds, _window, cx| {
             let width = bounds
-                .iter()
+                .first()
                 .map(|bounds| bounds.size.width.as_f32())
-                .fold(0.0, f32::max);
+                .unwrap_or(0.0);
             if width > 0.0 {
                 let _ =
                     area_target.update(cx, |view, cx| view.observe_thread_area_width(width, cx));

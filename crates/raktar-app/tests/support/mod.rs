@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod composer;
+pub mod queue;
 pub mod stop;
 pub mod timeline_model;
 

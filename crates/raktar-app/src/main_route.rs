@@ -194,7 +194,7 @@ impl MainWindow {
         let thread_composer = self.thread_composer_element(theme, window, cx);
         let window_width = window.viewport_size().width.as_f32();
         let area_width = if self.composer.area_width > 0.0 {
-            self.composer.area_width
+            self.composer.area_width.min(window_width)
         } else {
             window_width
         };

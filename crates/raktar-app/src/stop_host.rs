@@ -433,7 +433,11 @@ impl MainWindow {
     }
 
     fn push_stop_notice(&mut self, notice: StopNotice, cx: &mut Context<Self>) {
-        self.push_notice(Notice::timed(notice.id, notice.kind, notice.text), cx);
+        let mut item = Notice::timed(notice.id, notice.kind, notice.text);
+        if let Some(reason) = notice.reason {
+            item = item.with_reason(reason);
+        }
+        self.push_notice(item, cx);
     }
 
     fn push_stop_failure_notice(&mut self, reason: &str, cx: &mut Context<Self>) {

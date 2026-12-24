@@ -377,3 +377,54 @@ fn u2_stop_line_above_live_end_keeps_first_visible_row(cx: &mut TestAppContext) 
         "first visible row stays when line leaves"
     );
 }
+
+#[gpui::test]
+fn b72_failed_stop_notice_copies_reason_only(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "stop-fail-copy");
+    click_selector(&mut visual, "composer-stop");
+    let (command_id, _) = calls.stops().pop().expect("stop command");
+    let reason = "missing the right to stop";
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::StopThread {
+                command_id,
+                result: Err(ClientError::runtime(reason)),
+            },
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    click_selector(&mut visual, "notice-reason-copy-0");
+    assert_eq!(
+        visual.read_from_clipboard().and_then(|item| item.text()),
+        Some(reason.to_string())
+    );
+}
+
+#[gpui::test]
+fn b72_failed_emergency_stop_notice_copies_reason_only(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "emergency-fail-copy");
+    click_selector(&mut visual, "composer-stop");
+    advance_stop_clock(&mut visual, 10);
+    click_selector(&mut visual, "stop-line-emergency-stop");
+    let (command_id, input) = calls.emergencies().pop().expect("emergency command");
+    let reason = "worker refused emergency stop";
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result: Err(ClientError::runtime(reason)),
+            },
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    click_selector(&mut visual, "notice-reason-copy-0");
+    assert_eq!(
+        visual.read_from_clipboard().and_then(|item| item.text()),
+        Some(reason.to_string())
+    );
+}

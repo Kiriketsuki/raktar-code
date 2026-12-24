@@ -6,7 +6,6 @@ use std::sync::Arc;
 use gpui::{AppContext, Context};
 
 use super::TimelineView;
-use crate::local_time::PresentTime;
 use crate::message_text_view::MessageTextView;
 use crate::run_status_row::RUN_STATUS_TICK;
 use crate::timeline_rows::TimelineRow;
@@ -123,14 +122,9 @@ impl TimelineView {
                     {
                         view.tool_views.ticks = view.tool_views.ticks.saturating_add(1);
                     }
-                    let next = PresentTime::from_unix_seconds(
-                        view.model
-                            .present()
-                            .unix_seconds()
-                            .saturating_add(RUN_STATUS_TICK.as_secs() as i64),
-                    );
-                    view.model.set_present(next);
-                    if let Some(index) = view.model.refresh_status_labels_at(next) {
+                    view.sync_clock(cx);
+                    let present = view.model.present();
+                    if let Some(index) = view.model.refresh_status_labels_at(present) {
                         view.remeasure_row(index);
                     }
                     cx.notify();

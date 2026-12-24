@@ -779,3 +779,46 @@ fn g1_open_detail_height_comes_from_the_cache_on_a_second_drawing(cx: &mut TestA
     draw(cx);
     assert_eq!(crate::timeline_row_view::measure_count(), 0);
 }
+
+#[gpui::test]
+fn g2_status_tick_uses_the_app_clock_not_a_fixed_step(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let started = "2026-01-15T17:00:00Z";
+    let data = thread_data(
+        "t1",
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "running",
+            "started_at": started})],
+        vec![message("u1", "user", 1, "completed", "hi", "t")],
+    );
+    view.update(cx, |view, _| {
+        view.test_present = Some(crate::local_time::PresentTime::from_unix_seconds(
+            1_768_496_412,
+        ));
+    });
+    set_thread(&view, cx, "t1", data);
+    view.update(cx, |view, _| {
+        view.test_present = Some(crate::local_time::PresentTime::from_unix_seconds(
+            1_768_496_417,
+        ));
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    draw(cx);
+    let label = view.read_with(cx, |view, _| {
+        view.model
+            .rows()
+            .iter()
+            .find_map(|row| match row {
+                TimelineRow::Tool(tool) if tool.kind == crate::tool_rows::ToolRowKind::Status => {
+                    Some(tool.label.clone())
+                }
+                _ => None,
+            })
+            .expect("status row")
+    });
+    assert_eq!(label, "Working for 17s");
+    let present = view.read_with(cx, |view, _| view.model.present().unix_seconds());
+    assert_eq!(present, 1_768_496_417);
+}

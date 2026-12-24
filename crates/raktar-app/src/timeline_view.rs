@@ -76,6 +76,8 @@ pub struct TimelineView {
     area_notifies: usize,
     #[cfg(test)]
     last_flush_batch: usize,
+    #[cfg(test)]
+    pub(crate) test_present: Option<PresentTime>,
 }
 
 impl TimelineView {
@@ -124,6 +126,8 @@ impl TimelineView {
             area_notifies: 0,
             #[cfg(test)]
             last_flush_batch: 0,
+            #[cfg(test)]
+            test_present: None,
         }
     }
 
@@ -267,7 +271,17 @@ impl TimelineView {
 
     fn sync_clock(&mut self, cx: &mut Context<Self>) {
         self.model.set_clock_style(clock_style(cx));
-        if let Some(now) = PresentTime::now() {
+        let now = {
+            #[cfg(test)]
+            {
+                self.test_present.or_else(PresentTime::now)
+            }
+            #[cfg(not(test))]
+            {
+                PresentTime::now()
+            }
+        };
+        if let Some(now) = now {
             self.model.set_present(now);
         }
     }

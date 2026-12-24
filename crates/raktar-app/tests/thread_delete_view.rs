@@ -61,6 +61,8 @@ const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const ZERO: Duration = Duration::ZERO;
 const DRAW_FRAMES: usize = 3;
+const STATE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const STATE_WRITE_STEP: Duration = Duration::from_millis(5);
 
 #[derive(Default)]
 struct RecordingDeleteCall {
@@ -96,6 +98,26 @@ struct Fixture {
 fn draw_frames(visual: &mut VisualTestContext) {
     for _ in 0..DRAW_FRAMES {
         support::draw(visual);
+    }
+}
+
+fn wait_state_writes_settled(fix: &mut Fixture) {
+    let deadline = Instant::now() + STATE_WRITE_TIMEOUT;
+    loop {
+        let pending = with_main(&mut fix.visual, fix.window, |view, _, cx| {
+            view.poll_state_writes_due(cx);
+            view.state_writes_pending(cx)
+        });
+        fix.visual.run_until_parked();
+        if !pending {
+            draw_frames(&mut fix.visual);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for state writes to settle"
+        );
+        std::thread::sleep(STATE_WRITE_STEP);
     }
 }
 
@@ -549,7 +571,14 @@ fn b27_non_open_or_navigated_away_delete_changes_no_route(cx: &mut TestAppContex
 
 #[gpui::test]
 fn b27_e12_navigation_failure_shows_error_and_keeps_deleted(cx: &mut TestAppContext) {
-    let mut fix = open_fixture(cx, "delete-nav-error", three_threads());
+    let seeded = seed_unsent_texts(&[T_NEWEST]);
+    let mut fix = open_fixture_with(cx, "delete-nav-error", three_threads(), move |store| {
+        store.save_thread_texts(&seeded).expect("seed thread texts");
+    });
+    assert_eq!(
+        saved_unsent(&fix, T_NEWEST).as_deref(),
+        Some("unsent-t-newest")
+    );
     open_route_with_data(&mut fix, T_NEWEST);
     with_main(&mut fix.visual, fix.window, |v, w, cx| {
         v.set_confirm_before_delete(false);
@@ -557,10 +586,26 @@ fn b27_e12_navigation_failure_shows_error_and_keeps_deleted(cx: &mut TestAppCont
         v.request_thread_delete(T_NEWEST, w, cx);
     });
     let cmd_id = fix.delete_call.snapshot()[0].0.clone();
-    apply_catalog(&mut fix, live_catalog(three_threads()[..2].to_vec()));
+    let mut remaining = three_threads()[..2].to_vec();
+    remaining[0].title = "Oldest Updated".to_string();
+    apply_catalog(&mut fix, live_catalog(remaining));
     send_delete_reply(&mut fix, cmd_id, Ok(DeleteThreadReply { cursor: 3 }));
+    wait_state_writes_settled(&mut fix);
     assert!(has_notice(&mut fix, DELETE_NAVIGATION_FAILED_NOTICE_ID));
     assert!(support::bounds_of(&mut fix.visual, &thread_row_id(T_NEWEST)).is_none());
+    let (phase, deleted_missing, oldest_title) =
+        with_main(&mut fix.visual, fix.window, |v, _, _| {
+            let cat = v.route_view().catalog();
+            (
+                cat.phase,
+                cat.thread(T_NEWEST).is_none(),
+                cat.thread(T_OLDEST).map(|row| row.title.clone()),
+            )
+        });
+    assert_eq!(phase, CatalogPhase::Live);
+    assert!(deleted_missing);
+    assert_eq!(oldest_title.as_deref(), Some("Oldest Updated"));
+    assert_eq!(saved_unsent(&fix, T_NEWEST), None);
 }
 
 #[gpui::test]
@@ -636,9 +681,8 @@ fn spec_14_b166_saved_unsent_text_cleared_on_live_or_deleted_only(cx: &mut TestA
         let deleted = thread_data(T_NEWEST, ThreadPhase::Deleted, false);
         view.apply_thread_data(Some(deleted), cx);
         view.apply_catalog_data(live_catalog(three_threads()), cx);
-        view.poll_state_writes_due(cx);
     });
-    draw_frames(&mut fix.visual);
+    wait_state_writes_settled(&mut fix);
     assert_eq!(
         saved_unsent(&fix, T_OLDEST).as_deref(),
         Some("unsent-t-oldest")

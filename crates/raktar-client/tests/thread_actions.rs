@@ -2,20 +2,29 @@
 
 mod common;
 
+use std::io::Write;
+use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use common::{block_on, fake_agent_path, start_real_client, wait_provider_status};
+use common::{
+    PASS_TEXT, SESSION_TEXT, TIMESTAMP_TEXT, accept_environment_handshake, accept_websocket,
+    answer_environment_card, block_on, fake_agent_path, peek_request_line, read_http_request,
+    reply_for, spawn_scripted, start_client, start_real_client, wait_connected,
+    wait_provider_status, write_http,
+};
 use raktar_client::{
     CatalogStreamEvent, ClientError, ConnectionClient, CreateProjectInput, CreateThreadInput,
     DeleteThreadInput, LocalAgentSettingsUpdate, MessageDelivery, PermissionMode, ProviderStatus,
     RenameThreadInput, SendMessageInput, Subscription, ThreadStreamEvent, WorkStyle,
 };
 use raktar_wire::{
-    CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED, CATALOG_ROW_ID_FIELD,
-    ErrorReason, ErrorTag, RUN_CREATED_EVENT, RUN_UPDATED_EVENT, THREAD_DELETED_EVENT,
-    THREAD_RENAMED_EVENT,
+    CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED, CATALOG_ROW_ID_FIELD, Envelope,
+    EnvelopeKind, ErrorPayload, ErrorReason, ErrorTag, PAYLOAD_FIELD_REQUIRED_SCOPE,
+    RUN_CREATED_EVENT, RUN_UPDATED_EVENT, Scope, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT,
+    encode_http,
 };
-use serde_json::Value;
+use serde_json::{Map, Value, json};
+use tokio_tungstenite::tungstenite::Message;
 
 const SERVER_LABEL: &str = "typed-thread-actions";
 const PROJECT_ID: &str = "project-1";
@@ -337,6 +346,93 @@ fn check_delete_calls(
         ErrorTag::NotFound,
         ErrorReason::UnknownThread,
     );
+}
+
+fn write_forbidden_scope(stream: &mut TcpStream, request: &Envelope) {
+    let mut details = Map::new();
+    details.insert(
+        PAYLOAD_FIELD_REQUIRED_SCOPE.to_string(),
+        Value::String("state-operate".to_string()),
+    );
+    let payload = ErrorPayload::new(
+        ErrorTag::ScopeDenied,
+        "the session lacks the required scope",
+    )
+    .with_details(details);
+    let envelope = Envelope::new(
+        EnvelopeKind::Error,
+        request.id.clone(),
+        request.name.clone(),
+        serde_json::to_value(payload).expect("scope payload"),
+    )
+    .expect("error envelope");
+    let body = encode_http(&envelope).expect("encode error");
+    let head = format!(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).expect("write head");
+    stream.write_all(&body).expect("write body");
+    stream.flush().expect("flush body");
+}
+
+fn handle_read_only_stream(mut stream: TcpStream) {
+    let line = peek_request_line(&stream);
+    if line.starts_with("GET /v1/socket") {
+        let mut ws = accept_websocket(stream);
+        let _ = accept_environment_handshake(&mut ws);
+        while let Ok(frame) = ws.read() {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
+        }
+        return;
+    }
+    if answer_environment_card(&mut stream, common::CARD_IDENTITY) {
+        return;
+    }
+    let request = read_http_request(&mut stream);
+    match request.name.as_str() {
+        "session-start" => {
+            let body = reply_for(
+                &request,
+                json!({
+                    "session_token": SESSION_TEXT,
+                    "scopes": ["state-read"],
+                    "expires_at": TIMESTAMP_TEXT,
+                }),
+            );
+            write_http(&mut stream, &body);
+        }
+        "connection-pass" => {
+            let body = reply_for(
+                &request,
+                json!({"pass": PASS_TEXT, "expires_at": TIMESTAMP_TEXT}),
+            );
+            write_http(&mut stream, &body);
+        }
+        _ => write_forbidden_scope(&mut stream, &request),
+    }
+}
+
+#[test]
+fn d14_scope_denied_maps_to_error_tag_for_rename_and_delete() {
+    let base = spawn_scripted(handle_read_only_stream);
+    let (client, updates) = start_client(base);
+    wait_connected(&updates);
+
+    let rename_err = block_on(client.rename_thread("cmd-rn-scope", rename_input(THREAD_ID, "New")))
+        .expect_err("rename without state-operate must fail");
+    let rename_refusal = rename_err.refusal().expect("rename refusal");
+    assert_eq!(rename_refusal.tag, ErrorTag::ScopeDenied);
+    assert_eq!(rename_refusal.required_scope, Some(Scope::StateOperate));
+
+    let delete_err = block_on(client.delete_thread("cmd-dl-scope", delete_input(THREAD_ID)))
+        .expect_err("delete without state-operate must fail");
+    let delete_refusal = delete_err.refusal().expect("delete refusal");
+    assert_eq!(delete_refusal.tag, ErrorTag::ScopeDenied);
+    assert_eq!(delete_refusal.required_scope, Some(Scope::StateOperate));
+    client.shutdown().expect("shutdown client");
 }
 
 #[test]

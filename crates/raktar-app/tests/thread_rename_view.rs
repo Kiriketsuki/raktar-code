@@ -20,12 +20,15 @@ use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::preferences::DevicePreferences;
 use raktar_app::route_view::Route;
-use raktar_app::row_menu_model::{ROW_MENU_DELETE_INDEX, ROW_MENU_RENAME_INDEX, row_menu_entries};
+use raktar_app::row_menu_model::{
+    ROW_MENU_DELETE_INDEX, ROW_MENU_EDGE_MARGIN, ROW_MENU_RENAME_INDEX, clamp_menu_position,
+    estimated_menu_height, row_menu_entries,
+};
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::sidebar_view::SIDEBAR_SETTINGS_ID;
 use raktar_app::storage::FileStateStore;
 use raktar_app::text_field::Position;
-use raktar_app::theme::{SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT, Theme};
+use raktar_app::theme::{PANEL_WIDTH, SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT, Theme};
 use raktar_app::thread_actions_texts::{
     MENU_DELETE_LABEL, MENU_RENAME_LABEL, NO_OPERATE_SCOPE_REASON, RENAME_BLANK_NOTICE_ID,
     RENAME_DISCONNECTED_NOTICE_ID, RENAME_FAILED_NOTICE_PREFIX, RENAME_IN_FLIGHT_NOTICE_ID,
@@ -62,6 +65,8 @@ const SCROLL_DOWN_DELTA: f32 = -2000.0;
 const SCROLL_UP_DELTA: f32 = 2000.0;
 const OUTSIDE_X: f32 = 720.0;
 const OUTSIDE_Y: f32 = 420.0;
+const MENU_ANCHOR_INSET_X: f32 = 16.0;
+const MENU_POS_TOLERANCE_PX: f32 = 1.0;
 const ZERO: Duration = Duration::ZERO;
 const DRAW_FRAMES: usize = 3;
 
@@ -73,14 +78,6 @@ struct RecordingRenameCall {
 impl RecordingRenameCall {
     fn snapshot(&self) -> Vec<(String, RenameThreadInput)> {
         self.calls.lock().expect("rename calls").clone()
-    }
-
-    fn len(&self) -> usize {
-        self.calls.lock().expect("rename calls").len()
-    }
-
-    fn clear(&self) {
-        self.calls.lock().expect("rename calls").clear();
     }
 }
 
@@ -154,7 +151,8 @@ fn thread_data(id: &str, phase: ThreadPhase, title: Option<&str>) -> ThreadData 
     }
 }
 
-fn install_runtime(cx: &mut TestAppContext, dir: &TempDir) {
+fn open_fixture(cx: &mut TestAppContext, name: &str, rows: Vec<ThreadRow>) -> Fixture {
+    let dir = TempDir::new(name);
     let placement = Placement {
         x: 0,
         y: 0,
@@ -166,26 +164,22 @@ fn install_runtime(cx: &mut TestAppContext, dir: &TempDir) {
         app.set_global(DevicePreferences::defaults());
         app.set_global(Theme::light());
         install_focus_origin(app);
+        let store = Some(FileStateStore::new(dir.path()));
         let runtime = AppRuntime::new(
             None::<ShellHandle>,
             PlacementTracker::new(placement),
-            Some(FileStateStore::new(dir.path())),
+            store,
             Instant::now(),
         );
         app.set_global(runtime);
+        open_main_window(app);
     });
-}
-
-fn open_fixture(cx: &mut TestAppContext, name: &str, rows: Vec<ThreadRow>) -> Fixture {
-    let dir = TempDir::new(name);
-    install_runtime(cx, &dir);
-    cx.update(open_main_window);
     cx.run_until_parked();
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
     support::activate(&mut visual);
     let rename_call = Arc::new(RecordingRenameCall::default());
-    with_main(&mut visual, window, |view, _window, cx| {
+    with_main(&mut visual, window, |view, _, cx| {
         set_connection(view, ConnectionState::Connected, cx);
         view.welcome_start_without_agent(cx);
         view.set_rename_call(rename_call.clone());
@@ -214,26 +208,53 @@ fn set_connection(view: &mut MainWindow, state: ConnectionState, cx: &mut Contex
     view.apply_shell_event(ShellEvent::Snapshot(snapshot), ZERO, cx);
 }
 
-fn click_at(visual: &mut VisualTestContext, pos: Point<Pixels>, button: MouseButton, count: usize) {
+fn press_down_up(
+    visual: &mut VisualTestContext,
+    position: Point<Pixels>,
+    button: MouseButton,
+    click_count: usize,
+) {
+    let modifiers = Modifiers::none();
     visual.simulate_event(MouseDownEvent {
         button,
-        position: pos,
-        modifiers: Modifiers::none(),
-        click_count: count,
+        position,
+        modifiers,
+        click_count,
         first_mouse: false,
     });
     visual.simulate_event(MouseUpEvent {
         button,
-        position: pos,
-        modifiers: Modifiers::none(),
-        click_count: count,
+        position,
+        modifiers,
+        click_count,
     });
+}
+
+fn click_at(visual: &mut VisualTestContext, pos: Point<Pixels>, button: MouseButton, count: usize) {
+    press_down_up(visual, pos, button, count);
     draw_frames(visual);
 }
 
 fn double_click_at(visual: &mut VisualTestContext, pos: Point<Pixels>) {
-    click_at(visual, pos, MouseButton::Left, 1);
-    click_at(visual, pos, MouseButton::Left, 2);
+    press_down_up(visual, pos, MouseButton::Left, 1);
+    press_down_up(visual, pos, MouseButton::Left, 2);
+    draw_frames(visual);
+}
+
+fn assert_menu_near(visual: &mut VisualTestContext, ax: f32, ay: f32) {
+    let h = estimated_menu_height(true);
+    let (vw, vh) = (WINDOW_WIDTH as f32, WINDOW_HEIGHT as f32);
+    let want = clamp_menu_position(ax, ay, PANEL_WIDTH, h, vw, vh, ROW_MENU_EDGE_MARGIN);
+    let b = support::bounds_of(visual, ROW_MENU_LAYER_ID).expect("menu bounds");
+    let (x, y) = (b.origin.x.as_f32(), b.origin.y.as_f32());
+    let ok = (x - want.left).abs() <= MENU_POS_TOLERANCE_PX
+        && (y - want.top).abs() <= MENU_POS_TOLERANCE_PX;
+    assert!(
+        ok,
+        "actual=({x},{y}) expected=({},{}) bounds={b:?}",
+        want.left, want.top
+    );
+    assert!(b.right().as_f32() <= vw && b.bottom().as_f32() <= vh);
 }
 
 fn row_center(visual: &mut VisualTestContext, thread_id: &str) -> Point<Pixels> {
@@ -324,32 +345,25 @@ fn send_rename_result(
     draw_frames(&mut fix.visual);
 }
 
-fn has_notice(fix: &mut Fixture, expected: &str) -> bool {
-    with_main(&mut fix.visual, fix.window, |v, _, cx| v.notice_ids(cx))
-        .iter()
-        .any(|id| id == expected)
+fn has_notice(fix: &mut Fixture, prefix: &str) -> bool {
+    let ids = with_main(&mut fix.visual, fix.window, |v, _, cx| v.notice_ids(cx));
+    ids.iter().any(|id| id == prefix || id.starts_with(prefix))
 }
 
-fn has_notice_prefix(fix: &mut Fixture, prefix: &str) -> bool {
-    with_main(&mut fix.visual, fix.window, |v, _, cx| v.notice_ids(cx))
-        .iter()
-        .any(|id| id.starts_with(prefix))
-}
-
-fn title_in_catalog(fix: &mut Fixture, thread_id: &str) -> Option<String> {
-    with_main(&mut fix.visual, fix.window, |view, _, _| {
-        view.route_view()
-            .catalog()
-            .thread(thread_id)
-            .map(|row| row.title.clone())
+fn title_in_catalog(fix: &mut Fixture, id: &str) -> Option<String> {
+    with_main(&mut fix.visual, fix.window, |v, _, _| {
+        v.route_view().catalog().thread(id).map(|r| r.title.clone())
     })
 }
 
 fn long_rows() -> Vec<ThreadRow> {
     (0..LONG_LIST_COUNT)
         .map(|i| {
-            let offset = -(i as i64) * 1_000;
-            thread_row(&format!("t-{i:02}"), &format!("Thread {i:02}"), offset)
+            thread_row(
+                &format!("t-{i:02}"),
+                &format!("Thread {i:02}"),
+                -(i as i64) * 1_000,
+            )
         })
         .collect()
 }
@@ -361,18 +375,14 @@ fn default_rows() -> Vec<ThreadRow> {
     ]
 }
 
-fn open_thread_route(fix: &mut Fixture, thread_id: &str, title: &str) {
-    with_main(&mut fix.visual, fix.window, |view, window, cx| {
-        view.open_route(
-            Route::Thread {
-                environment_id: ENVIRONMENT_ID.to_string(),
-                thread_id: thread_id.to_string(),
-            },
-            window,
-            cx,
-        );
-        let data = thread_data(thread_id, ThreadPhase::Live, Some(title));
-        view.apply_thread_data(Some(data), cx);
+fn open_thread_route(fix: &mut Fixture, id: &str, title: &str) {
+    let route = Route::Thread {
+        environment_id: ENVIRONMENT_ID.into(),
+        thread_id: id.into(),
+    };
+    with_main(&mut fix.visual, fix.window, |v, w, cx| {
+        v.open_route(route, w, cx);
+        v.apply_thread_data(Some(thread_data(id, ThreadPhase::Live, Some(title))), cx);
     });
     draw_frames(&mut fix.visual);
 }
@@ -401,11 +411,7 @@ fn b73_b74_a37_right_click_opens_menu_without_selecting(cx: &mut TestAppContext)
     assert!(support::bounds_of(&mut fix.visual, MENU_ENTRY_RENAME_ID).is_some());
     assert!(support::bounds_of(&mut fix.visual, MENU_ENTRY_DELETE_ID).is_some());
     assert!(support::bounds_of(&mut fix.visual, MENU_ENTRY_EXTRA_ID).is_none());
-    let bounds = support::bounds_of(&mut fix.visual, ROW_MENU_LAYER_ID).expect("menu bounds");
-    assert!(bounds.origin.x.as_f32() >= 0.0);
-    assert!(bounds.origin.y.as_f32() >= 0.0);
-    assert!(bounds.right().as_f32() <= WINDOW_WIDTH as f32);
-    assert!(bounds.bottom().as_f32() <= WINDOW_HEIGHT as f32);
+    assert_menu_near(&mut fix.visual, target.x.as_f32(), target.y.as_f32());
     let tree = support::a11y_tree(&mut fix.visual);
     assert!(tree.contains(MENU_RENAME_LABEL));
     assert!(tree.contains(MENU_DELETE_LABEL));
@@ -421,9 +427,7 @@ fn b73_menu_clamps_near_bottom_and_closes_on_outside_press(cx: &mut TestAppConte
     let last_id = format!("t-{:02}", LONG_LIST_COUNT - 1);
     let target = row_center(&mut fix.visual, &last_id);
     click_at(&mut fix.visual, target, MouseButton::Right, 1);
-    let bounds = support::bounds_of(&mut fix.visual, ROW_MENU_LAYER_ID).expect("menu bounds");
-    assert!(bounds.bottom().as_f32() <= WINDOW_HEIGHT as f32);
-    assert!(bounds.right().as_f32() <= WINDOW_WIDTH as f32);
+    assert_menu_near(&mut fix.visual, target.x.as_f32(), target.y.as_f32());
 
     let outside = point(px(OUTSIDE_X), px(OUTSIDE_Y));
     click_at(&mut fix.visual, outside, MouseButton::Left, 1);
@@ -436,9 +440,15 @@ fn b73_menu_clamps_near_bottom_and_closes_on_outside_press(cx: &mut TestAppConte
 fn b73_keyboard_context_menu_and_shift_f10_open_menu(cx: &mut TestAppContext) {
     let mut fix = open_fixture(cx, "menu-keyboard", default_rows());
     focus_row(&mut fix, THREAD_ONE);
+    let row = support::bounds_of(&mut fix.visual, &thread_row_id(THREAD_ONE)).expect("row");
 
     press_key(&mut fix, "contextmenu");
     assert!(menu_open(&mut fix));
+    assert_menu_near(
+        &mut fix.visual,
+        row.origin.x.as_f32() + MENU_ANCHOR_INSET_X,
+        row.origin.y.as_f32() + row.size.height.as_f32(),
+    );
     press_key(&mut fix, "escape");
     assert!(!menu_open(&mut fix));
 
@@ -517,7 +527,7 @@ fn b48_b49_e16_e21_a13_no_scope_disables_menu_and_blocks_rename(cx: &mut TestApp
     });
     draw_frames(&mut fix.visual);
     assert!(!rename_open(&mut fix));
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
     let target = row_center(&mut fix.visual, THREAD_ONE);
     click_at(&mut fix.visual, target, MouseButton::Right, 1);
     assert!(support::a11y_tree(&mut fix.visual).contains(NO_OPERATE_SCOPE_REASON));
@@ -546,7 +556,7 @@ fn b20_enter_commits_once_and_escape_cancels(cx: &mut TestAppContext) {
     start_rename(&mut fix, THREAD_TWO, RenameTarget::SidebarRow);
     fix.visual.simulate_input("Ignored");
     press_key(&mut fix, "escape");
-    assert_eq!(fix.rename_call.len(), 1);
+    assert_eq!(fix.rename_call.snapshot().len(), 1);
 }
 
 #[gpui::test]
@@ -562,7 +572,7 @@ fn b20_ime_and_deactivate_keep_open_and_blur_commits(cx: &mut TestAppContext) {
     draw_frames(&mut fix.visual);
     press_key(&mut fix, "enter");
     assert!(rename_open(&mut fix));
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
     fix.visual.deactivate_window();
     draw_frames(&mut fix.visual);
     assert!(rename_open(&mut fix));
@@ -591,7 +601,7 @@ fn b21_e1_e2_e14_blank_unchanged_and_disconnected_send_nothing(cx: &mut TestAppC
     start_rename(&mut fix, THREAD_ONE, RenameTarget::SidebarRow);
     fix.visual.simulate_input("   ");
     press_key(&mut fix, "enter");
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
     assert!(has_notice(&mut fix, RENAME_BLANK_NOTICE_ID));
     assert_eq!(
         title_in_catalog(&mut fix, THREAD_ONE).as_deref(),
@@ -601,7 +611,7 @@ fn b21_e1_e2_e14_blank_unchanged_and_disconnected_send_nothing(cx: &mut TestAppC
     start_rename(&mut fix, THREAD_ONE, RenameTarget::SidebarRow);
     fix.visual.simulate_input(&format!("  {TITLE_ONE}  "));
     press_key(&mut fix, "enter");
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
 
     with_main(&mut fix.visual, fix.window, |view, window, cx| {
         set_connection(view, ConnectionState::Reconnecting, cx);
@@ -610,7 +620,7 @@ fn b21_e1_e2_e14_blank_unchanged_and_disconnected_send_nothing(cx: &mut TestAppC
     draw_frames(&mut fix.visual);
     fix.visual.simulate_input("Offline Edit");
     press_key(&mut fix, "enter");
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
     assert!(has_notice(&mut fix, RENAME_DISCONNECTED_NOTICE_ID));
 }
 
@@ -653,7 +663,7 @@ fn b23_a15_a16_in_flight_warns_and_failure_shows_copyable_error(cx: &mut TestApp
 
     let error = ClientError::server(ErrorPayload::new(ErrorTag::Conflict, "conflict"));
     send_rename_result(&mut fix, command_id, Err(error));
-    assert!(has_notice_prefix(&mut fix, RENAME_FAILED_NOTICE_PREFIX));
+    assert!(has_notice(&mut fix, RENAME_FAILED_NOTICE_PREFIX));
     assert_eq!(
         title_in_catalog(&mut fix, THREAD_TWO).as_deref(),
         Some(TITLE_TWO)
@@ -673,7 +683,7 @@ fn b20_scrolling_long_list_keeps_field_open_and_preserves_draft(cx: &mut TestApp
     assert!(support::bounds_of(&mut fix.visual, &thread_row_id("t-00")).is_none());
     assert!(rename_open(&mut fix));
     assert_eq!(rename_value(&mut fix), "Scroll Draft");
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
 
     scroll_sidebar(&mut fix.visual, SCROLL_UP_DELTA);
     assert!(rename_open(&mut fix));
@@ -705,12 +715,12 @@ fn spec_11_b1_b2_b3_top_bar_update_enter_escape_and_non_button_blur(cx: &mut Tes
         calls[0].0.clone(),
         Ok(RenameThreadReply { cursor: 10 }),
     );
-    fix.rename_call.clear();
+    fix.rename_call.calls.lock().expect("rename calls").clear();
     let pos = top_bar_title_center(&mut fix);
     double_click_at(&mut fix.visual, pos);
     fix.visual.simulate_input("Cancelled Top");
     press_key(&mut fix, "escape");
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
     let pos = top_bar_title_center(&mut fix);
     double_click_at(&mut fix.visual, pos);
     fix.visual.simulate_input("Blur Non Button");
@@ -733,7 +743,7 @@ fn spec_11_b3_top_bar_button_blur_cancels_without_sending(cx: &mut TestAppContex
     fix.visual.simulate_input("Tab To Button");
     press_key(&mut fix, "tab");
     assert!(!rename_open(&mut fix));
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
 
     let pos = top_bar_title_center(&mut fix);
     double_click_at(&mut fix.visual, pos);
@@ -743,7 +753,7 @@ fn spec_11_b3_top_bar_button_blur_cancels_without_sending(cx: &mut TestAppContex
         .center();
     click_at(&mut fix.visual, settings_pos, MouseButton::Left, 1);
     assert!(!rename_open(&mut fix));
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
 }
 
 #[gpui::test]
@@ -760,7 +770,7 @@ fn spec_11_b4_to_b6_top_bar_validation_scope_and_failure(cx: &mut TestAppContext
     double_click_at(&mut fix.visual, pos);
     fix.visual.simulate_input(TITLE_ONE);
     press_key(&mut fix, "enter");
-    assert_eq!(fix.rename_call.len(), 0);
+    assert_eq!(fix.rename_call.snapshot().len(), 0);
 
     double_click_at(&mut fix.visual, pos);
     fix.visual.simulate_input("Will Fail");
@@ -768,7 +778,7 @@ fn spec_11_b4_to_b6_top_bar_validation_scope_and_failure(cx: &mut TestAppContext
     let command_id = fix.rename_call.snapshot()[0].0.clone();
     let error = ClientError::server(ErrorPayload::new(ErrorTag::Unavailable, "unavailable"));
     send_rename_result(&mut fix, command_id, Err(error));
-    assert!(has_notice_prefix(&mut fix, RENAME_FAILED_NOTICE_PREFIX));
+    assert!(has_notice(&mut fix, RENAME_FAILED_NOTICE_PREFIX));
     assert_eq!(
         title_in_catalog(&mut fix, THREAD_ONE).as_deref(),
         Some(TITLE_ONE)

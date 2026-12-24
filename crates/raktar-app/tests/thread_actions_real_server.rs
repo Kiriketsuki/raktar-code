@@ -34,6 +34,8 @@ use support::composer;
 
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 const POLL_STEP: Duration = Duration::from_millis(25);
+const STATE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const STATE_WRITE_STEP: Duration = Duration::from_millis(5);
 const CREATION_ORDER_GAP: Duration = Duration::from_millis(50);
 const PROVIDER_ID: &str = "local-acp";
 const DEFAULT_MODEL: &str = "default";
@@ -359,12 +361,32 @@ impl Harness {
 
     fn save_unsent_text(&mut self, key: &ThreadTextKey, text: &str) {
         composer::set_composer_text(&mut self.visual, self.window, text);
-        composer::settle_poll(&mut self.visual, self.window);
+        wait_state_writes_settled(&mut self.visual, self.window);
         assert_eq!(self.saved_unsent(key).as_deref(), Some(text));
     }
 
     fn shutdown(self) {
         self.shell.shutdown();
+    }
+}
+
+fn wait_state_writes_settled(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    let deadline = Instant::now() + STATE_WRITE_TIMEOUT;
+    loop {
+        let pending = composer::with_main_view(visual, window, |view, _window, cx| {
+            view.poll_state_writes_due(cx);
+            view.state_writes_pending(cx)
+        });
+        visual.run_until_parked();
+        if !pending {
+            support::draw(visual);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for state writes to settle"
+        );
+        thread::sleep(STATE_WRITE_STEP);
     }
 }
 
@@ -657,7 +679,7 @@ fn verify_own_delete_flow(harness: &mut Harness) {
         })
     });
     assert!(harness.observed.delete_cursor.unwrap_or(0) > 0);
-    composer::settle_poll(&mut harness.visual, harness.window);
+    wait_state_writes_settled(&mut harness.visual, harness.window);
     assert_eq!(harness.saved_unsent(&open_key), None);
 }
 
@@ -690,7 +712,7 @@ fn verify_second_client_delete_flow(harness: &mut Harness) {
                 && view.route().thread_id().is_none()
         })
     });
-    composer::settle_poll(&mut harness.visual, harness.window);
+    wait_state_writes_settled(&mut harness.visual, harness.window);
     assert_eq!(harness.saved_unsent(&next_key), None);
 }
 

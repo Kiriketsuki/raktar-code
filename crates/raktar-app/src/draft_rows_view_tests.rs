@@ -249,10 +249,15 @@ fn f2_a35_removed_top_draft_keeps_scroll_with_next_row(cx: &mut TestAppContext) 
         .filter(|item| item.draft_id != "draft-b")
         .map(|item| (item.draft_id.clone(), item.clone()))
         .collect();
-    let threads = vec![
-        thread_row("t0", "Thread 0", 4_000),
-        thread_row("t1", "Thread 1", 3_000),
-    ];
+    let threads: Vec<ThreadRow> = (0..60)
+        .map(|index| {
+            thread_row(
+                &format!("t{index:02}"),
+                &format!("Thread {index:02}"),
+                60_000 - index as i64,
+            )
+        })
+        .collect();
     let (_dir, window, mut visual) = open_sidebar(cx, "f2", drafts, threads);
     with_main_view(&mut visual, window, |view, _window, _cx| {
         let base = view
@@ -266,7 +271,7 @@ fn f2_a35_removed_top_draft_keeps_scroll_with_next_row(cx: &mut TestAppContext) 
     });
     draw(&mut visual);
     let before = scroll_y(&mut visual, window);
-    assert!(before <= 0.0);
+    assert!((before + 48.0).abs() < 0.5);
     with_main_view(&mut visual, window, move |_view, _window, cx| {
         set_drafts(cx, next_map);
         cx.notify();

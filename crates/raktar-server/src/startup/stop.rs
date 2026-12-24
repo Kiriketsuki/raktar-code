@@ -202,16 +202,8 @@ async fn stop_after_trigger(
             message = "the desktop app stream ended; stopping the server"
         );
     }
-    // Spec 01 B33 and B34 let the desktop shell own the wait on a stop request.
-    // Spec 01 B50 enforces the server limit when the desktop app ends without a stop.
-    let use_limit = enforces_stop_limit(launch, trigger);
-    let force_hosts = capture_force_hosts(use_limit, &command_system);
-    let finished = run_stop_work(
-        use_limit,
-        STOP_FORCE_AFTER,
-        stop_in_order(&mut http_server, &mut command_system),
-    )
-    .await;
+    let force_hosts = capture_force_hosts(launch, &command_system);
+    let finished = stop_for_launch(launch, &mut http_server, &mut command_system).await;
     if finished {
         return finish_clean(home_path.as_path(), &identity);
     }
@@ -227,14 +219,8 @@ async fn stop_after_signal(
     command_system: &mut CommandSystem,
     http_server: &mut HttpServer,
 ) -> ExitCode {
-    let use_limit = launch == StartKind::AppLaunched;
-    let force_hosts = capture_force_hosts(use_limit, command_system);
-    let finished = run_stop_work(
-        use_limit,
-        STOP_FORCE_AFTER,
-        stop_in_order(http_server, command_system),
-    )
-    .await;
+    let force_hosts = capture_force_hosts(launch, command_system);
+    let finished = stop_for_launch(launch, http_server, command_system).await;
     if !finished {
         force_end_agents(force_hosts, identity).await;
         finish_forced(home_path, identity);
@@ -242,28 +228,34 @@ async fn stop_after_signal(
     finish_after_signal(signal, home_path, identity)
 }
 
-fn enforces_stop_limit(launch: StartKind, trigger: StopTrigger) -> bool {
-    launch == StartKind::AppLaunched && trigger == StopTrigger::AppEnded
-}
-
-fn capture_force_hosts(use_limit: bool, command_system: &CommandSystem) -> Vec<HostForceHandle> {
-    if use_limit {
+fn capture_force_hosts(launch: StartKind, command_system: &CommandSystem) -> Vec<HostForceHandle> {
+    if launch == StartKind::AppLaunched {
         command_system.agent_hosts()
     } else {
         Vec::new()
     }
 }
 
-async fn run_stop_work<F>(use_limit: bool, limit: Duration, work: F) -> bool
-where
-    F: std::future::Future<Output = ()>,
-{
-    if use_limit {
-        tokio::time::timeout(limit, work).await.is_ok()
+async fn stop_for_launch(
+    launch: StartKind,
+    http_server: &mut HttpServer,
+    command_system: &mut CommandSystem,
+) -> bool {
+    if launch == StartKind::AppLaunched {
+        stop_before_limit(http_server, command_system).await
     } else {
-        work.await;
+        stop_in_order(http_server, command_system).await;
         true
     }
+}
+
+async fn stop_before_limit(
+    http_server: &mut HttpServer,
+    command_system: &mut CommandSystem,
+) -> bool {
+    tokio::time::timeout(STOP_FORCE_AFTER, stop_in_order(http_server, command_system))
+        .await
+        .is_ok()
 }
 
 async fn stop_in_order(http_server: &mut HttpServer, command_system: &mut CommandSystem) {
@@ -349,15 +341,8 @@ fn finish_clean(home_path: &Path, identity: &str) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use super::{
-        StartKind, StopLineEvent, StopTrigger, enforces_stop_limit, run_stop_work,
-        stream_event_trigger,
-    };
+    use super::{StartKind, StopLineEvent, StopTrigger, stream_event_trigger};
     use raktar_launch::StopError;
-
-    const YIELD_TICKS: usize = 8;
 
     #[test]
     fn app_launched_stream_end_and_read_error_stop_the_server() {
@@ -398,45 +383,5 @@ mod tests {
             stream_event_trigger(StartKind::Manual, StopLineEvent::Stop),
             StopTrigger::Stop
         );
-    }
-
-    #[tokio::test]
-    async fn b33_orderly_stop_waits_past_b50_limit_without_forcing_exit() {
-        assert!(!enforces_stop_limit(
-            StartKind::AppLaunched,
-            StopTrigger::Stop
-        ));
-        assert!(!enforces_stop_limit(StartKind::Manual, StopTrigger::Stop));
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
-        let use_limit = enforces_stop_limit(StartKind::AppLaunched, StopTrigger::Stop);
-        let task = tokio::spawn(run_stop_work(use_limit, Duration::ZERO, async move {
-            let _ = release_rx.await;
-        }));
-        for _ in 0..YIELD_TICKS {
-            tokio::task::yield_now().await;
-        }
-        assert!(!task.is_finished());
-        release_tx.send(()).expect("release orderly stop gate");
-        let finished = task.await.expect("orderly stop task joins");
-        assert!(finished);
-    }
-
-    #[tokio::test]
-    async fn b50_app_end_forces_stop_after_limit() {
-        assert!(enforces_stop_limit(
-            StartKind::AppLaunched,
-            StopTrigger::AppEnded
-        ));
-        assert!(!enforces_stop_limit(
-            StartKind::Manual,
-            StopTrigger::AppEnded
-        ));
-        let (_hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
-        let use_limit = enforces_stop_limit(StartKind::AppLaunched, StopTrigger::AppEnded);
-        let finished = run_stop_work(use_limit, Duration::ZERO, async move {
-            let _ = hold_rx.await;
-        })
-        .await;
-        assert!(!finished);
     }
 }

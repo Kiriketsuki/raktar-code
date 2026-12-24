@@ -219,7 +219,7 @@ The Tab key goes to the next part of the window. Shift with Tab goes back.
 49. Go to the button to approve with the Tab key and press Enter.
     - The card goes away, and the agent goes on. (08 B60, 12 B7, 12 B11)
 50. Type `wait`, with no other key before it, and press Enter. Then press Escape.
-    - The word goes into the message field, and the work starts. Escape ends it. (10 B89, 08 B31, 08 B32, 08 B33, 13 B20)
+    - The word goes into the message field, and the work starts. Escape ends it. (08 B73, 08 B31, 08 B32, 08 B33, 13 B20)
 
 ### A sudden end
 

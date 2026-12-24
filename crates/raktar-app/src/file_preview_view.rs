@@ -40,6 +40,15 @@ const FILE_PREVIEW_GUTTER_GAP: f32 = 12.0;
 const FILE_PREVIEW_ERROR_PADDING: f32 = 12.0;
 const FILE_PREVIEW_TARGET_CENTER_ROWS: usize = 10;
 const FILE_PREVIEW_OVERDRAW: f32 = 80.0;
+const FILE_PREVIEW_TARGET_FRAMES_LIMIT: u8 = 4;
+const FILE_PREVIEW_TARGET_TOLERANCE: f32 = 1.0;
+
+#[derive(Clone, Copy)]
+struct PendingTarget {
+    index: usize,
+    scrolled: bool,
+    frames: u8,
+}
 
 /// Click closure of one preview control.
 pub type PreviewClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -47,7 +56,7 @@ pub type PreviewClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct FilePreviewLists {
     wrapped: ListState,
     plain: UniformListScrollHandle,
-    pending_target: Rc<Cell<Option<usize>>>,
+    pending_target: Rc<Cell<Option<PendingTarget>>>,
     synced_read: u64,
     synced_lines: usize,
     synced_wrap: bool,
@@ -88,7 +97,11 @@ impl FilePreviewLists {
                 item_ix: index.saturating_sub(FILE_PREVIEW_TARGET_CENTER_ROWS),
                 offset_in_item: px(0.0),
             });
-            self.pending_target.set(Some(index));
+            self.pending_target.set(Some(PendingTarget {
+                index,
+                scrolled: false,
+                frames: 0,
+            }));
         } else {
             self.pending_target.set(None);
             self.plain
@@ -396,10 +409,15 @@ fn render_wrapped_lines(
     let wrapper = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
     let wrapper = if pending_target.get().is_some() {
         wrapper.on_children_prepainted(move |_bounds, window, _cx| {
-            let Some(index) = check_target.take() else {
+            let Some(mut target) = check_target.get() else {
                 return;
             };
-            ensure_target_visible(&check_state, index, window);
+            let done = advance_pending_target(&check_state, &mut target, window);
+            if done {
+                check_target.set(None);
+            } else {
+                check_target.set(Some(target));
+            }
         })
     } else {
         wrapper
@@ -407,18 +425,71 @@ fn render_wrapped_lines(
     wrapper.child(body).into_any_element()
 }
 
-fn ensure_target_visible(state: &ListState, index: usize, window: &mut Window) {
+fn advance_pending_target(
+    state: &ListState,
+    target: &mut PendingTarget,
+    window: &mut Window,
+) -> bool {
+    if !target.scrolled {
+        if target_is_inside_view(state, target.index) {
+            return true;
+        }
+        target.scrolled = true;
+        state.scroll_to(ListOffset {
+            item_ix: target.index,
+            offset_in_item: px(0.0),
+        });
+        window.request_animation_frame();
+        return false;
+    }
+    target.frames = target.frames.saturating_add(1);
+    settle_target_center(state, target.index, window)
+        || target.frames >= FILE_PREVIEW_TARGET_FRAMES_LIMIT
+}
+
+fn target_is_inside_view(state: &ListState, index: usize) -> bool {
     let viewport = state.viewport_bounds();
-    let inside = state
+    state
         .bounds_for_item(index)
-        .is_some_and(|bounds| bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom());
-    if !inside {
+        .is_some_and(|bounds| bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom())
+}
+
+fn settle_target_center(state: &ListState, index: usize, window: &mut Window) -> bool {
+    let viewport = state.viewport_bounds();
+    let Some(bounds) = state.bounds_for_item(index) else {
         state.scroll_to(ListOffset {
             item_ix: index,
             offset_in_item: px(0.0),
         });
         window.request_animation_frame();
+        return false;
+    };
+    let view_height = viewport.size.height.as_f32();
+    let line_height = bounds.size.height.as_f32();
+    if line_height >= view_height {
+        let top_gap = (bounds.origin.y.as_f32() - viewport.origin.y.as_f32()).abs();
+        if top_gap <= FILE_PREVIEW_TARGET_TOLERANCE {
+            return true;
+        }
+        state.scroll_to(ListOffset {
+            item_ix: index,
+            offset_in_item: px(0.0),
+        });
+        window.request_animation_frame();
+        return false;
     }
+    let line_middle = bounds.origin.y.as_f32() + line_height / 2.0;
+    let view_middle = viewport.origin.y.as_f32() + view_height / 2.0;
+    if (line_middle - view_middle).abs() <= FILE_PREVIEW_TARGET_TOLERANCE {
+        return true;
+    }
+    let top_in_view = (view_height - line_height) / 2.0;
+    state.scroll_to(ListOffset {
+        item_ix: index,
+        offset_in_item: px(-top_in_view),
+    });
+    window.request_animation_frame();
+    false
 }
 
 fn render_plain_lines(

@@ -27,6 +27,7 @@ use serde_json::json;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const REQUESTED_FRAME_LIMIT: usize = 8;
+const PREVIEW_LINE_HEIGHT: f32 = 18.0;
 
 struct TempDir {
     path: PathBuf,
@@ -748,9 +749,35 @@ fn q2_b19_wrapped_line_target_stands_in_view(cx: &mut TestAppContext) {
     let marked = visual
         .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
         .expect("marked line 250");
-    assert!(marked.origin.y.as_f32() >= view.origin.y.as_f32() - 0.5);
-    assert!(marked.origin.y.as_f32() < view.origin.y.as_f32() + view.size.height.as_f32());
-    assert!(marked.origin.y.as_f32() + marked.size.height.as_f32() > view.origin.y.as_f32());
+    let marked_middle = marked.origin.y.as_f32() + marked.size.height.as_f32() / 2.0;
+    let view_middle = view.origin.y.as_f32() + view.size.height.as_f32() / 2.0;
+    assert!((marked_middle - view_middle).abs() <= PREVIEW_LINE_HEIGHT + 0.5);
+}
+
+#[gpui::test]
+fn p2_b19_line_higher_than_view_starts_at_its_top(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "p2-tall-line", "/work");
+    let read = open_preview(&mut visual, window, "docs/tall.txt", Some(20));
+    let mut lines: Vec<String> = (1..=19)
+        .map(|index| format!("line {index} {}", "a".repeat(2_000)))
+        .collect();
+    lines.push(format!("line 20 {}", "b".repeat(20_000)));
+    let contents = lines.join("\n");
+    apply_result_undrawn(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/tall.txt", &contents, false)),
+    );
+    support::draw_requested_frames(&mut visual, REQUESTED_FRAME_LIMIT);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 20");
+    assert!(marked.size.height.as_f32() > view.size.height.as_f32());
+    assert!((marked.origin.y.as_f32() - view.origin.y.as_f32()).abs() <= 1.0);
 }
 
 #[gpui::test]

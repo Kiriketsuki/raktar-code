@@ -4,6 +4,7 @@ use raktar_wire::{FILE_CONTENT_READ, SessionToken};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::connection::ConnectionClient;
 use crate::error::ClientError;
 use crate::http::HttpClient;
 
@@ -11,6 +12,7 @@ const FILE_CONTENT_PATH: &str = "/v1/files/content";
 const FOLDER_FIELD: &str = "folder";
 const FILE_PATH_FIELD: &str = "file_path";
 const REQUEST_ID: &str = "file-content-read";
+const BAD_REPLY_MESSAGE: &str = "the file content reply is not valid";
 
 /// Result of one File content read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,22 +32,47 @@ impl HttpClient {
         folder: &str,
         file_path: &str,
     ) -> Result<FileContentResult, ClientError> {
-        let mut payload = Map::new();
-        payload.insert(FOLDER_FIELD.to_string(), Value::String(folder.to_string()));
-        payload.insert(
-            FILE_PATH_FIELD.to_string(),
-            Value::String(file_path.to_string()),
-        );
         let reply = self
             .call(
                 FILE_CONTENT_PATH,
                 REQUEST_ID,
                 FILE_CONTENT_READ,
-                Value::Object(payload),
+                file_content_payload(folder, file_path),
                 Some(session_token),
             )
             .await?;
-        serde_json::from_value(reply)
-            .map_err(|_| ClientError::protocol("the file content reply is not valid"))
+        parse_file_content(reply)
     }
+}
+
+impl ConnectionClient {
+    pub async fn read_file_content(
+        &self,
+        folder: &str,
+        file_path: &str,
+    ) -> Result<FileContentResult, ClientError> {
+        let reply = self
+            .read_route(
+                FILE_CONTENT_PATH,
+                REQUEST_ID,
+                FILE_CONTENT_READ,
+                file_content_payload(folder, file_path),
+            )
+            .await?;
+        parse_file_content(reply)
+    }
+}
+
+fn file_content_payload(folder: &str, file_path: &str) -> Value {
+    let mut payload = Map::new();
+    payload.insert(FOLDER_FIELD.to_string(), Value::String(folder.to_string()));
+    payload.insert(
+        FILE_PATH_FIELD.to_string(),
+        Value::String(file_path.to_string()),
+    );
+    Value::Object(payload)
+}
+
+fn parse_file_content(reply: Value) -> Result<FileContentResult, ClientError> {
+    serde_json::from_value(reply).map_err(|_| ClientError::protocol(BAD_REPLY_MESSAGE))
 }

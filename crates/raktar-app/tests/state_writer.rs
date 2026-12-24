@@ -10,6 +10,7 @@ use raktar_app::local_state::{
     Draft, LocalState, PromotionTarget, SavedThreadTexts, SidebarState, ThreadTextEntry,
     ThreadTextKey,
 };
+use raktar_app::model_choice::LastModelChoice;
 use raktar_app::preferences::{AppearanceMode, ClockFormat, DevicePreferences, DeviceSetting};
 use raktar_app::state_writer::{StateWriteRunner, WRITER_SHUTDOWN_LIMIT};
 use raktar_app::storage::{
@@ -174,6 +175,14 @@ impl LocalStateStore for BlockingStore {
         Ok(())
     }
 
+    fn load_last_choice(&self) -> Option<LastModelChoice> {
+        None
+    }
+
+    fn save_last_choice(&self, _choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
+        Ok(())
+    }
+
     fn save_preferences(&self, _preferences: &DevicePreferences) -> Result<(), StorageError> {
         Ok(())
     }
@@ -210,6 +219,14 @@ impl LocalStateStore for FailOnceStore {
 
     fn save_thread_texts(&self, thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
         self.good.save_thread_texts(thread_texts)
+    }
+
+    fn load_last_choice(&self) -> Option<LastModelChoice> {
+        self.good.load_last_choice()
+    }
+
+    fn save_last_choice(&self, choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
+        self.good.save_last_choice(choice)
     }
 
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError> {

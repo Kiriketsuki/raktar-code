@@ -338,3 +338,45 @@ fn b35_e7_shell_worker_reports_answer_calls_with_command_ids() {
     assert!(seen.contains(&"cmd-answer-two".to_string()));
     handle.shutdown().expect("shutdown worker");
 }
+
+#[test]
+fn p1_b24_shell_worker_reads_real_file_through_server() {
+    let home = TempHome::new("file-content");
+    let workspace = home.path.join("workspace");
+    fs::create_dir_all(&workspace).expect("create workspace");
+    fs::write(workspace.join("note.txt"), "real file text").expect("write file");
+    let launcher = LocalServerLauncher::with_binary(
+        LauncherConfig::new(home.path.clone()),
+        find_server_binary().expect("find server binary"),
+    )
+    .expect("create launcher");
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start shell");
+    let handle = ShellHandle::spawn(shell, Instant::now()).expect("spawn worker");
+    wait_connected(&handle);
+    handle
+        .start_file_content_read(
+            1,
+            workspace.to_string_lossy().into_owned(),
+            "note.txt".to_string(),
+        )
+        .expect("start file read");
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut outcome = None;
+    while Instant::now() < deadline && outcome.is_none() {
+        for event in handle.drain_events() {
+            if let ShellEvent::FileContent { read_id: 1, result } = event {
+                outcome = Some(result.0);
+            }
+        }
+        if outcome.is_none() {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    let result = outcome
+        .expect("worker must return a file content reply")
+        .expect("real server must return file text");
+    assert_eq!(result.file_path, "note.txt");
+    assert_eq!(result.contents, "real file text");
+    handle.shutdown().expect("shutdown worker");
+}

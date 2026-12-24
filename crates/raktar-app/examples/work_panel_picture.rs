@@ -11,7 +11,7 @@ use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadR
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::FileStateStore;
 use raktar_app::window_placement::{Placement, PlacementTracker};
-use raktar_client::{CatalogPhase, ThreadPhase};
+use raktar_client::{CatalogPhase, FileContentResult, ThreadPhase};
 
 const WINDOW_POLL_ATTEMPTS: usize = 200;
 const WINDOW_POLL_DELAY: Duration = Duration::from_millis(25);
@@ -20,6 +20,12 @@ const OVERLAY_WIDTH: i32 = 950;
 const WINDOW_HEIGHT: i32 = 850;
 const WINDOW_X: i32 = 60;
 const WINDOW_Y: i32 = 40;
+const EIGHT_WINDOW_WIDTH: i32 = 960;
+const EIGHT_WINDOW_HEIGHT: i32 = 700;
+const EIGHT_WINDOW_X: i32 = 30;
+const EIGHT_WINDOW_Y: i32 = 20;
+const SAMPLE_SOURCE: &str = "//! Sample preview.\n\nfn main() {\n    let value = 1;\n    let total = add(value, 2);\n    println!(\"{total}\");\n}\n\nfn add(left: i32, right: i32) -> i32 {\n    let sum = left + right;\n    sum\n}\n";
+const SAMPLE_README: &str = "# Raktar Code\n\nA small sample file for the preview picture.\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelMode {
@@ -31,6 +37,7 @@ enum PanelMode {
 struct Options {
     palette: AppearanceMode,
     mode: PanelMode,
+    eight: bool,
 }
 
 fn main() {
@@ -59,10 +66,19 @@ impl Options {
             Some("overlay") => PanelMode::Overlay,
             Some(other) => return Err(format!("unknown mode: {other}")),
         };
+        let eight = match args.next().as_deref() {
+            None => false,
+            Some("eight") => true,
+            Some(other) => return Err(format!("unexpected argument: {other}")),
+        };
         if let Some(extra) = args.next() {
             return Err(format!("unexpected argument: {extra}"));
         }
-        Ok(Self { palette, mode })
+        Ok(Self {
+            palette,
+            mode,
+            eight,
+        })
     }
 }
 
@@ -106,14 +122,29 @@ fn start_picture(cx: &mut App, options: Options) {
     let preferences = DevicePreferences::default().with_appearance_mode(options.palette);
     cx.set_global(preferences);
     apply_theme(cx, &preferences);
+    let (x, y, width, height) = if options.eight {
+        (
+            EIGHT_WINDOW_X,
+            EIGHT_WINDOW_Y,
+            EIGHT_WINDOW_WIDTH,
+            EIGHT_WINDOW_HEIGHT,
+        )
+    } else {
+        (
+            WINDOW_X,
+            WINDOW_Y,
+            match options.mode {
+                PanelMode::Docked => DOCKED_WIDTH,
+                PanelMode::Overlay => OVERLAY_WIDTH,
+            },
+            WINDOW_HEIGHT,
+        )
+    };
     let placement = Placement {
-        x: WINDOW_X,
-        y: WINDOW_Y,
-        width: match options.mode {
-            PanelMode::Docked => DOCKED_WIDTH,
-            PanelMode::Overlay => OVERLAY_WIDTH,
-        },
-        height: WINDOW_HEIGHT,
+        x,
+        y,
+        width,
+        height,
         maximized: false,
     };
     cx.set_global(AppRuntime::new(
@@ -149,12 +180,84 @@ fn inject_picture(cx: &mut App, options: Options) -> bool {
             view.open_route(sample_route(), window, cx);
             view.apply_catalog_data(sample_catalog(), cx);
             view.apply_thread_data(Some(sample_thread()), cx);
+            if options.eight {
+                open_eight_files(view, window, cx);
+                window.activate_window();
+                return;
+            }
             view.open_work_panel_preview("src/main.rs", Some(12), window, cx);
             view.open_work_panel_preview("docs/readme.md", None, window, cx);
             if options.mode == PanelMode::Docked {
                 view.open_work_panel_diff(window, cx);
             }
+            view.open_work_panel_preview("src/main.rs", Some(12), window, cx);
+            apply_sample_previews(view, cx);
             window.activate_window();
         })
         .is_ok()
+}
+
+fn open_eight_files(
+    view: &mut MainWindow,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<MainWindow>,
+) {
+    for index in 1..=8 {
+        let path = format!("src/file_{index}.rs");
+        view.open_work_panel_preview(&path, None, window, cx);
+    }
+    let state = view.current_work_panel_state();
+    for index in 1..=8 {
+        let path = format!("src/file_{index}.rs");
+        let read_number = state.tabs().iter().find_map(|tab| match tab {
+            raktar_app::work_panel_model::WorkPanelTab::Preview {
+                file_path, preview, ..
+            } if *file_path == path => Some(preview.read_number),
+            _ => None,
+        });
+        if let Some(read_number) = read_number {
+            let contents = format!(
+                "//! Sample preview {index}.\n\nfn file_{index}() {{\n    println!(\"file {index}\");\n}}\n"
+            );
+            view.apply_work_panel_preview_result(
+                read_number,
+                Ok(FileContentResult {
+                    file_path: path,
+                    size_in_bytes: contents.len() as u64,
+                    contents,
+                    is_truncated: false,
+                    is_read_only: None,
+                }),
+                cx,
+            );
+        }
+    }
+}
+
+fn apply_sample_previews(view: &mut MainWindow, cx: &mut gpui::Context<MainWindow>) {
+    let state = view.current_work_panel_state();
+    for (path, contents) in [
+        ("src/main.rs", SAMPLE_SOURCE),
+        ("docs/readme.md", SAMPLE_README),
+    ] {
+        let read_number = state.tabs().iter().find_map(|tab| match tab {
+            raktar_app::work_panel_model::WorkPanelTab::Preview {
+                file_path, preview, ..
+            } if file_path == path => Some(preview.read_number),
+            _ => None,
+        });
+        if let Some(read_number) = read_number {
+            view.apply_work_panel_preview_result(
+                read_number,
+                Ok(FileContentResult {
+                    file_path: path.to_string(),
+                    contents: contents.to_string(),
+                    size_in_bytes: contents.len() as u64,
+                    is_truncated: false,
+                    is_read_only: None,
+                }),
+                cx,
+            );
+        }
+    }
 }

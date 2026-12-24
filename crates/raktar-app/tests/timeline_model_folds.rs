@@ -83,9 +83,21 @@ fn folded_base() -> ThreadData {
     )
 }
 
+fn single_fold_base() -> ThreadData {
+    thread_data(
+        1,
+        vec![ended_run("r1", 1, "completed")],
+        vec![
+            user_message("u1", "r1", 1, "start"),
+            command("c1", "r1", 2, "completed"),
+            assistant_message("a1", "r1", 3, "completed", "done"),
+        ],
+    )
+}
+
 #[test]
 fn b20_new_run_closes_the_previous_fold_once() {
-    let base = folded_base();
+    let base = single_fold_base();
     let mut model = model_with(base.clone());
     let key = find_fold(model.rows(), FoldKind::Run)
         .expect("run fold")
@@ -96,25 +108,21 @@ fn b20_new_run_closes_the_previous_fold_once() {
     let mut items = vec![
         user_message("u1", "r1", 1, "start"),
         command("c1", "r1", 2, "completed"),
-        command("c2", "r1", 3, "completed"),
-        assistant_message("a1", "r1", 4, "completed", "done"),
-        user_message("u2", "r2", 5, "second"),
+        assistant_message("a1", "r1", 3, "completed", "done"),
+        user_message("u2", "r2", 4, "second"),
     ];
+    let new_run = json!({"run_id": "r2", "ordinal": 2, "status": "running"});
     let data = thread_data(
         2,
-        vec![ended_run("r1", 1, "completed"), run("r2", "running")],
+        vec![ended_run("r1", 1, "completed"), new_run.clone()],
         items.clone(),
     );
     model.apply_thread_data(Some(&data));
     assert!(!model.is_fold_open(&key));
     assert!(!model.rows().iter().any(|row| row.item_id() == "c1"));
     assert!(model.toggle_fold_key(&key));
-    items.push(assistant_message("s2", "r2", 6, "running", "stream"));
-    let later = thread_data(
-        3,
-        vec![ended_run("r1", 1, "completed"), run("r2", "running")],
-        items,
-    );
+    items.push(assistant_message("s2", "r2", 5, "running", "stream"));
+    let later = thread_data(3, vec![ended_run("r1", 1, "completed"), new_run], items);
     model.apply_thread_data(Some(&later));
     assert!(model.is_fold_open(&key));
     assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
@@ -185,7 +193,7 @@ fn b20_interruption_while_streaming_opens_the_run_fold_once() {
 
 #[test]
 fn b25_open_folds_and_tool_rows_share_the_kept_place_store() {
-    let data = folded_base();
+    let data = single_fold_base();
     let mut model = model_with(data.clone());
     let key = find_fold(model.rows(), FoldKind::Run)
         .expect("run fold")
@@ -242,7 +250,10 @@ fn b18_b20_short_way_and_full_way_give_the_same_rows() {
         let mut items = base_items.clone();
         for (step, (id, next_item)) in updates.into_iter().enumerate() {
             replace_entry(&mut entries, id, next_item.clone());
-            if let Some(slot) = items.iter_mut().find(|value| value["item_id"] == id) {
+            if let Some(slot) = items
+                .iter_mut()
+                .find(|value| value.get("item_id").and_then(Value::as_str) == Some(id))
+            {
                 *slot = next_item;
             }
             let revision = u64::try_from(step).unwrap_or(0) + 2;

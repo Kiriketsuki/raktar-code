@@ -196,10 +196,11 @@ pub fn detail_parts(detail: &str, kind: ToolRowKind) -> Vec<DetailPart> {
     let output_label = format!("{}:", texts::DETAIL_OUTPUT_LABEL);
     let mut parts: Vec<DetailPart> = Vec::new();
     for (index, section) in detail.split("\n\n").enumerate() {
-        if index > 0
-            && let Some(last) = parts.last_mut()
-        {
-            last.text.push_str("\n\n");
+        if index > 0 {
+            parts.push(DetailPart {
+                text: "\n\n".to_string(),
+                code: false,
+            });
         }
         let Some((label, content)) = section.split_once('\n') else {
             parts.push(DetailPart {

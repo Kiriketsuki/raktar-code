@@ -41,6 +41,8 @@ pub mod connection_notice;
 pub mod dialog;
 mod draft_host;
 pub mod draft_model;
+pub mod draft_rows_model;
+pub mod draft_rows_texts;
 pub mod draft_view;
 pub mod environment_bindings;
 pub mod environment_data;

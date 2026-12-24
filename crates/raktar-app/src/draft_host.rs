@@ -9,6 +9,7 @@ use crate::composer_model::{TextCheck, text_check};
 use crate::composer_texts;
 use crate::composer_view::{ComposerEvent, ComposerView};
 use crate::draft_model::{draft_content, draft_route_missing, draft_top_bar};
+use crate::draft_rows_model::next_open_draft_text;
 use crate::draft_view::DraftRenderInput;
 use crate::main_window::MainWindow;
 use crate::open_parts_state::OpenPartsState;
@@ -22,6 +23,7 @@ use crate::timeline_layout::column_layout;
 pub struct DraftHost {
     pub composer: Option<Entity<ComposerView>>,
     pub bound_draft_id: Option<String>,
+    pub open_draft_text: Option<String>,
     pub focus_pending: bool,
     pub reset_pending: bool,
     pub area_width: f32,
@@ -82,6 +84,17 @@ impl MainWindow {
             }
             return;
         }
+        let bound = self.drafts.bound_draft_id.clone();
+        let current = self.drafts.open_draft_text.clone();
+        self.drafts.open_draft_text = with_drafts(cx, |drafts| {
+            next_open_draft_text(
+                bound.as_deref(),
+                route_draft.as_deref(),
+                drafts,
+                current.as_deref(),
+            )
+        })
+        .flatten();
         self.drafts.bound_draft_id = route_draft.clone();
         self.drafts.focus_pending = route_draft.is_some();
         self.drafts.reset_pending = route_draft.is_some();

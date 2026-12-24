@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::{CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate};
 
-use crate::environment_view::default_sidebar_shortcut_text;
-use crate::local_state::{Draft, LocalState};
+use crate::environment_view::{AppliedShortcuts, default_shortcuts};
+use crate::local_state::{Draft, LocalState, SavedThreadTexts};
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::StateWriteRunner;
@@ -22,7 +22,7 @@ pub struct AppRuntime {
     started: Instant,
     fatal_shown: bool,
     state_writer: StateWriteRunner,
-    pub(crate) sidebar_shortcuts: Vec<String>,
+    shortcut_bindings: AppliedShortcuts,
 }
 
 impl Global for AppRuntime {}
@@ -45,7 +45,7 @@ impl AppRuntime {
             started,
             fatal_shown: false,
             state_writer,
-            sidebar_shortcuts: vec![default_sidebar_shortcut_text()],
+            shortcut_bindings: default_shortcuts(),
         }
     }
 }
@@ -174,6 +174,38 @@ pub(crate) fn with_drafts<R>(
 ) -> Option<R> {
     let runtime = cx.try_global::<AppRuntime>()?;
     Some(read(&runtime.state_writer.state().drafts))
+}
+
+pub(crate) fn set_draft_text(cx: &mut App, draft_id: &str, text: String) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .set_draft_text(draft_id, text, now_ms);
+}
+
+pub(crate) fn set_thread_texts(cx: &mut App, thread_texts: SavedThreadTexts) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .set_thread_texts(thread_texts, now_ms);
+}
+
+pub(crate) fn shortcut_bindings(cx: &App) -> Option<AppliedShortcuts> {
+    cx.try_global::<AppRuntime>()
+        .map(|runtime| runtime.shortcut_bindings.clone())
+}
+
+pub(crate) fn set_shortcut_bindings(cx: &mut App, bindings: AppliedShortcuts) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>().shortcut_bindings = bindings;
 }
 
 pub(crate) fn bounds_changed(cx: &mut App, bounds: Rect, maximized: bool, now: Duration) {

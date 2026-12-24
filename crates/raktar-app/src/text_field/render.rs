@@ -26,7 +26,7 @@ const FIELD_DEBUG_SELECTOR: &str = "text-field";
 
 impl Render for TextFieldView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_layout(window);
+        self.sync_layout();
         let palette = theme::palette_for(cx);
         let total_height = {
             let layout = self.layout.borrow();

@@ -1,5 +1,7 @@
 mod support;
 
+use support::connected_snapshot;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -12,18 +14,16 @@ use gpui::{
 use jiff::Timestamp;
 use raktar_app::add_step_view::ADD_STEP_ROOT_ID;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
-use raktar_app::draft_view::{DRAFT_NEW_THREAD_ID, DRAFT_VIEW_ID};
+use raktar_app::draft_view::{DRAFT_COMPOSER_ID, DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::home_route::HomeContent;
 use raktar_app::home_view::{HOME_ADD_CONTROL_ID, HOME_RETRY_CONTROL_ID};
-use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::Draft;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{Route, RouteContent, RouteResult, RouteView};
-use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::storage::{DRAFTS_FILE, FileStateStore, LocalStateStore};
 use raktar_app::texts;
 use raktar_app::window_placement::{PlacementTracker, default_placement};
-use raktar_client::{CatalogPhase, ConnectionState, ConnectionUpdate, ThreadPhase};
+use raktar_client::{CatalogPhase, ThreadPhase};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const CREATED_TIME: &str = "2027-01-01T00:00:00Z";
@@ -96,20 +96,6 @@ fn thread_route(thread_id: &str) -> Route {
         environment_id: IDENTITY.to_string(),
         thread_id: thread_id.to_string(),
     }
-}
-
-fn connected_snapshot(identity: &str) -> ShellEvent {
-    let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
-        state: ConnectionState::Connected,
-        failure: None,
-        retry_delay: None,
-        identity: Some(identity.to_string()),
-    });
-    ShellEvent::Snapshot(ShellSnapshot {
-        view,
-        server_ready: true,
-        readiness_seen: true,
-    })
 }
 
 fn with_main_view<R>(
@@ -363,7 +349,8 @@ fn b44_b45_a23_empty_home_shows_one_control_and_opens_first_project_draft(cx: &m
     let route = route_of(&mut visual, window);
     assert!(matches!(route, Route::Draft { .. }));
     assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_some());
-    assert!(visual.debug_bounds(DRAFT_NEW_THREAD_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_HEADING_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_COMPOSER_ID).is_some());
     assert!(!dir.path.join(DRAFTS_FILE).exists());
 }
 
@@ -424,7 +411,8 @@ fn b41_e16_a22_home_draft_open_failure_shows_error_and_retry_opens_draft(cx: &mu
     support::draw(&mut visual);
     assert!(matches!(route_of(&mut visual, window), Route::Draft { .. }));
     assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_some());
-    assert!(visual.debug_bounds(DRAFT_NEW_THREAD_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_HEADING_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_COMPOSER_ID).is_some());
 }
 
 #[gpui::test]

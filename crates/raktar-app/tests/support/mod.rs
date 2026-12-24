@@ -4,6 +4,9 @@ use gpui::{
     AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
 };
 use raktar_app::OpenPartsState;
+use raktar_app::local_connection::LocalConnectionView;
+use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
+use raktar_client::{ConnectionState, ConnectionUpdate};
 
 pub fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
@@ -38,6 +41,24 @@ pub fn press(cx: &mut VisualTestContext, key: &'static str) {
 
 pub fn open_parts(cx: &mut TestAppContext) -> Entity<OpenPartsState> {
     cx.update(|cx| cx.new(|_| OpenPartsState::new()))
+}
+
+pub fn connected_snapshot(identity: &str) -> ShellEvent {
+    connected_snapshot_optional(Some(identity))
+}
+
+pub fn connected_snapshot_optional(identity: Option<&str>) -> ShellEvent {
+    let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
+        state: ConnectionState::Connected,
+        failure: None,
+        retry_delay: None,
+        identity: identity.map(str::to_string),
+    });
+    ShellEvent::Snapshot(ShellSnapshot {
+        view,
+        server_ready: true,
+        readiness_seen: true,
+    })
 }
 
 pub fn a11y_tree(cx: &mut VisualTestContext) -> String {

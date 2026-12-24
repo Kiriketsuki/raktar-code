@@ -16,6 +16,8 @@ $OffDisplayPlacement = @{ X = 5000; Y = 5000; Width = 800; Height = 600; Maximiz
 $NarrowPlacement = @{ X = 60; Y = 40; Width = 700; Height = 600; Maximized = $false }
 $ProvidersPlacement = @{ X = 0; Y = 0; Width = 1000; Height = 740; Maximized = $false }
 $KeyPressSettleMilliseconds = 1000
+$DraftTypeSettleMilliseconds = 500
+$DraftThreeLinesKeys = 'Line one{ENTER}Line two{ENTER}Line three'
 $TopBarHeightLogical = 36.0
 $WindowControlWidthLogical = 46.0
 $WindowControlCount = 3

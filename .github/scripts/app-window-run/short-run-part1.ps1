@@ -33,6 +33,7 @@ $ShortRunPart1StateReadyText = 'State: Ready'
 $ShortRunPart1StateCheckingText = 'State: Checking'
 $ShortRunPart1CheckingButtonLabel = 'Checking'
 $ShortRunPart1CheckedPrefix = 'Checked '
+$ShortRunPart1CheckedJustNowText = 'Checked just now'
 $ShortRunPart1NotCheckedText = 'Not checked yet'
 $ShortRunPart1StatusReadyText = 'Status: Ready'
 $ShortRunPart1StatusErrorText = 'Status: Error'
@@ -303,6 +304,12 @@ function Get-ShortRunCheckedTimeText {
     return $null
 }
 
+function Test-ShortRunCheckedResetToNow {
+    param([string]$BeforeCheckedText, [string]$CurrentCheckedText)
+    if (-not $CurrentCheckedText) { return $false }
+    return ($BeforeCheckedText -ne $ShortRunPart1CheckedJustNowText -and $CurrentCheckedText -eq $ShortRunPart1CheckedJustNowText)
+}
+
 function Wait-ShortRunNewCheckSignal {
     param([IntPtr]$Handle, [string]$BeforeCheckedText)
     $deadline = [DateTime]::UtcNow.AddSeconds($ShortRunPart1NewCheckTimeoutSeconds)
@@ -314,7 +321,7 @@ function Wait-ShortRunNewCheckSignal {
             return $true
         }
         $currentChecked = Get-ShortRunCheckedTimeText -Handle $Handle
-        if ($null -ne $currentChecked -and $currentChecked -ne $BeforeCheckedText) {
+        if (Test-ShortRunCheckedResetToNow -BeforeCheckedText $BeforeCheckedText -CurrentCheckedText $currentChecked) {
             return $true
         }
         Start-Sleep -Milliseconds $ShortRunPart1CheckPollMilliseconds
@@ -353,14 +360,13 @@ function Invoke-ShortRunStep7 {
             $issues.Add("field '$ShortRunPart1ArgumentOneLabel' did not appear")
         } else {
             $beforeChecked = Get-ShortRunCheckedTimeText -Handle $h
-            if (-not (Set-AppFieldText -Handle $h -Element $argField -Text $argValue)) {
+            if (-not (Set-AppFieldText -Handle $h -Element $argField -Text $argValue -PressEnter)) {
                 $issues.Add("could not enter '$ShortRunPart1ArgumentOneLabel' value")
             } else {
                 $sawNewCheck = Wait-ShortRunNewCheckSignal -Handle $h -BeforeCheckedText $beforeChecked
                 if (-not $sawNewCheck) {
                     $issues.Add('no new agent check was observed after saving the argument')
                 }
-                [void](Send-AppVirtualKey -Handle $h -Vk $UiVkReturn)
                 if (-not (Wait-ShortRunArgumentSettled -Handle $h -ExpectedValue $argValue)) {
                     $issues.Add('argument value or ready state did not settle')
                 }

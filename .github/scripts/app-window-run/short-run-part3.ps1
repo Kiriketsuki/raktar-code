@@ -45,6 +45,7 @@ $ShortRunPart3StateReadyText = 'State: Ready'
 $ShortRunPart3StateCheckingText = 'State: Checking'
 $ShortRunPart3CheckingLabel = 'Checking'
 $ShortRunPart3NotCheckedText = 'Not checked yet'
+$ShortRunPart3CheckedJustNowText = 'Checked just now'
 $ShortRunPart3CheckedRegex = '^Checked '
 $ShortRunPart3VersionRegex = '^Version:\s+\S+'
 $ShortRunPart3ComposerSendId = 'composer-send'
@@ -64,7 +65,7 @@ $ShortRunPart3AskWord = 'ask'
 $ShortRunPart3RememberWord = 'remember'
 $ShortRunPart3DraftKeepText = 'this text stays'
 $ShortRunPart3WorkingRegex = 'Working for (\d+)s'
-$ShortRunPart3AnswerReplyText = 'This answer shows wrong scrolled text.'
+$ShortRunPart3AnswerReplyText = 'This answer shows bold, slanted, and struck words with inline code.'
 $ShortRunPart3ServerAnswerReplyText = 'This answer shows **bold**, *slanted*, and ~~struck~~ words with `inline code`.'
 $ShortRunPart3WaitingText = 'Waiting for the stop.'
 $ShortRunPart3StoppedText = 'Stopped by a person'
@@ -200,7 +201,7 @@ function Wait-ShortRunPart3NewCheck {
         if ($null -ne (Find-WindowElementByName -Handle $Handle -Name $ShortRunPart3StateCheckingText -ControlTypeName 'Text')) { return $true }
         if ($null -ne (Find-WindowElementByName -Handle $Handle -Name $ShortRunPart3CheckingLabel -ControlTypeName 'Button')) { return $true }
         $current = Get-ShortRunPart3CheckedTimeText -Handle $Handle
-        if ($current -and $current -ne $PriorCheckedText) { return $true }
+        if ($PriorCheckedText -ne $ShortRunPart3CheckedJustNowText -and $current -eq $ShortRunPart3CheckedJustNowText) { return $true }
         Start-Sleep -Milliseconds $ShortRunPart3CheckPollMilliseconds
     }
     return $false
@@ -764,7 +765,7 @@ function Invoke-ShortRunPart3 {
     foreach ($entry in @(
         @{ Name = 'Step 33'; Action = { Invoke-ShortRunStep33 -Context $Context } },
         @{ Name = 'Step 34'; Action = { Invoke-ShortRunStep34 -Context $Context } },
-        @{ Name = 'Step 35'; Action = { Invoke-ShortRunStep35 -Context $Context; Stop-ProcessSilently -Process $Context.Run.Process -Tree } },
+        @{ Name = 'Step 35'; Action = { Invoke-ShortRunStep35 -Context $Context } },
         @{ Name = 'Step 54'; Action = { Invoke-ShortRunStep54 -Context $Context } },
         @{ Name = 'Step 56'; Action = { Invoke-ShortRunStep56 -Context $Context } },
         @{ Name = 'Step 57'; Action = { Invoke-ShortRunStep57 -Context $Context } }

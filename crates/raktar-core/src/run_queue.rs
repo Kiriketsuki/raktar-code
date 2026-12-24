@@ -72,12 +72,6 @@ pub fn decide_edit_queued_message(
         &command.event_id,
         &command.occurred_at,
     );
-    builder.emit(
-        RUN_UPDATED_EVENT,
-        &thread_id,
-        Some(&run_id),
-        updated.to_value(),
-    )?;
     if has_item {
         emit_edited_item(
             &mut builder,
@@ -88,6 +82,12 @@ pub fn decide_edit_queued_message(
             &command.occurred_at,
         )?;
     }
+    builder.emit(
+        RUN_UPDATED_EVENT,
+        &thread_id,
+        Some(&run_id),
+        updated.to_value(),
+    )?;
     builder.finish(RunReply::QueuedMessageEdited { thread_id, run_id })
 }
 

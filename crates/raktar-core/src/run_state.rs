@@ -367,12 +367,6 @@ fn start_or_fail_queued_run(
         return Ok(None);
     }
     emit_queued_run_start(builder, thread_id, &mut run, &queued_message)?;
-    builder.emit(
-        RUN_UPDATED_EVENT,
-        thread_id,
-        Some(&run.run_id),
-        run.to_value(),
-    )?;
     let action = start_turn_action(&builder.command_id, &builder.occurred_at, &run, &attempt);
     builder.queued_actions.push(action);
     Ok(Some(run.run_id))
@@ -387,14 +381,6 @@ fn fail_overlong_queued_run(
 ) -> Result<(), CoreError> {
     let run_ordinal = queued_start_ordinal(&builder.state, thread_id, &run)?;
     run.ordinal = run_ordinal;
-    emit_queued_message_item(builder, thread_id, &run.run_id, run_ordinal, queued_message)?;
-    emit_overlong_error_item(
-        builder,
-        thread_id,
-        &run.run_id,
-        &attempt.attempt_id,
-        run_ordinal,
-    )?;
     run.status = THREAD_STATUS_FAILED.to_string();
     run.completed_at = Some(builder.occurred_at.clone());
     run.queued_message = None;
@@ -403,6 +389,14 @@ fn fail_overlong_queued_run(
         thread_id,
         Some(&run.run_id),
         run.to_value(),
+    )?;
+    emit_queued_message_item(builder, thread_id, &run.run_id, run_ordinal, queued_message)?;
+    emit_overlong_error_item(
+        builder,
+        thread_id,
+        &run.run_id,
+        &attempt.attempt_id,
+        run_ordinal,
     )?;
     attempt.status = ATTEMPT_STATUS_FAILED.to_string();
     attempt.completed_at = Some(builder.occurred_at.clone());
@@ -459,10 +453,15 @@ fn emit_queued_run_start(
 ) -> Result<(), CoreError> {
     let run_ordinal = queued_start_ordinal(&builder.state, thread_id, run)?;
     run.ordinal = run_ordinal;
-    emit_queued_message_item(builder, thread_id, &run.run_id, run_ordinal, queued_message)?;
     run.status = THREAD_STATUS_STARTING.to_string();
     run.queued_message = None;
-    Ok(())
+    builder.emit(
+        RUN_UPDATED_EVENT,
+        thread_id,
+        Some(&run.run_id),
+        run.to_value(),
+    )?;
+    emit_queued_message_item(builder, thread_id, &run.run_id, run_ordinal, queued_message)
 }
 
 fn queued_start_ordinal(

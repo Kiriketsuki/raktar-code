@@ -163,6 +163,7 @@ fn assert_run_cancelled(state: &DecisionState, run_id: &str, attempt_id: &str) {
     assert_eq!(run.status, THREAD_STATUS_CANCELLED);
     assert_eq!(run.completed_at.as_deref(), Some(TIME_3));
     assert!(run.queued_message.is_none());
+    assert!(!run.on_hold);
     let attempt = state.attempt(attempt_id).expect("cancelled attempt");
     assert_eq!(attempt.status, ATTEMPT_STATUS_CANCELLED);
     assert_eq!(attempt.completed_at.as_deref(), Some(TIME_3));
@@ -377,7 +378,7 @@ fn a7_b30_b34_b41_b42_e1_e2_e3_edit_and_remove_refuse_bad_inputs_and_non_queued_
     assert_all_non_queued_states_refused();
 }
 
-fn assert_remove_solo_requeued_run() {
+fn requeued_solo_state() -> DecisionState {
     let (solo, _) = send_message_state(
         idle_thread_state(),
         "cmd-solo",
@@ -404,6 +405,11 @@ fn assert_remove_solo_requeued_run() {
         THREAD_STATUS_QUEUED
     );
     assert!(solo.run(RUN_ID).expect("run 1").on_hold);
+    solo
+}
+
+fn assert_remove_solo_requeued_run() {
+    let solo = requeued_solo_state();
     let rm_solo = remove_command("cmd-rm-solo", THREAD_ID, RUN_ID);
     let removed_solo = decide_remove_queued_message(&solo, &rm_solo).expect("remove solo");
     let mut solo_items = Vec::new();
@@ -412,6 +418,19 @@ fn assert_remove_solo_requeued_run() {
     let solo = apply_run(solo, &removed_solo);
     assert_run_cancelled(&solo, RUN_ID, ATTEMPT_ID);
     assert_eq!(thread_status(&solo), THREAD_STATUS_CANCELLED);
+}
+
+#[test]
+fn b29_b118_edit_of_requeued_run_emits_item_before_run_updated() {
+    let solo = requeued_solo_state();
+    let edit = edit_command("cmd-edit-solo", THREAD_ID, RUN_ID, HELD_EDIT_TEXT);
+    let edited = decide_edit_queued_message(&solo, &edit).expect("edit requeued run");
+    assert_eq!(edited.events.len(), 2);
+    assert_eq!(
+        edited.events[0].event_type,
+        raktar_core::ACTIVITY_ITEM_CHANGED_EVENT
+    );
+    assert_eq!(edited.events[1].event_type, raktar_core::RUN_UPDATED_EVENT);
 }
 
 #[test]
@@ -515,6 +534,30 @@ fn assert_single_start_action(state: &DecisionState, decision: &RunDecision, run
     );
 }
 
+fn assert_run_updated_before_items(decision: &RunDecision, run_id: &str, expected_status: &str) {
+    let run_pos = decision
+        .events
+        .iter()
+        .position(|event| {
+            event.event_type == raktar_core::RUN_UPDATED_EVENT
+                && event.run_id.as_deref() == Some(run_id)
+                && matches!(
+                    record_field(&event.payload, "status"),
+                    Ok(Value::Text(status)) if status == expected_status
+                )
+        })
+        .expect("run updated event");
+    let first_item_pos = decision
+        .events
+        .iter()
+        .position(|event| {
+            event.event_type == raktar_core::ACTIVITY_ITEM_CHANGED_EVENT
+                && event.run_id.as_deref() == Some(run_id)
+        })
+        .expect("activity item event");
+    assert!(run_pos < first_item_pos);
+}
+
 #[test]
 fn a12_b44_edit_stores_overlong_text_and_run_start_applies_04_b8_limit() {
     let exact_limit = ASTRAL_CHAR.to_string().repeat(ASTRAL_LIMIT_COUNT);
@@ -543,6 +586,7 @@ fn a12_b44_edit_stores_overlong_text_and_run_start_applies_04_b8_limit() {
         TurnEndState::Completed,
     );
     assert_single_start_action(&state, &ended_1, "run-2");
+    assert_run_updated_before_items(&ended_1, "run-2", THREAD_STATUS_STARTING);
 
     let (state, _) = turn_started(state, "cmd-start-2", "run-2", "attempt-run-2");
     let (state, ended_2) = turn_ended(
@@ -554,6 +598,8 @@ fn a12_b44_edit_stores_overlong_text_and_run_start_applies_04_b8_limit() {
     );
     assert_overlong_failure(&state, &ended_2, "run-3");
     assert_overlong_failure(&state, &ended_2, "run-4");
+    assert_run_updated_before_items(&ended_2, "run-3", THREAD_STATUS_FAILED);
+    assert_run_updated_before_items(&ended_2, "run-4", THREAD_STATUS_FAILED);
     assert_single_start_action(&state, &ended_2, "run-5");
     assert_solo_overlong_fails_thread(&one_over);
 }

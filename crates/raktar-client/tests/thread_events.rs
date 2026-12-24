@@ -11,9 +11,30 @@ use serde_json::{Value, json};
 
 const TIME_ZERO: &str = "2026-12-22T00:00:00Z";
 const TIME_ONE: &str = "2026-12-22T00:00:01Z";
+const FIRST_RUN_MESSAGE_ORDINAL: u64 = 4_294_967_297;
+const FIRST_RUN_NOTICE_ORDINAL: u64 = 4_294_967_298;
 
 fn item_value(item_id: &str, ordinal: u64, text: &str) -> Value {
     json!({"item_id": item_id, "ordinal": ordinal, "body": {"text": text}})
+}
+
+fn run_item_value(item_id: &str, run_id: &str, ordinal: u64, item_type: &str, text: &str) -> Value {
+    json!({
+        "item_id": item_id,
+        "run_id": run_id,
+        "ordinal": ordinal,
+        "type": item_type,
+        "body": {"text": text}
+    })
+}
+
+fn single_run_projection(run: Value, items: Vec<Value>) -> Value {
+    json!({
+        "thread": thread_value("One", false),
+        "runs": [run],
+        "pending_requests": [],
+        "items": items
+    })
 }
 
 fn run_value(run_id: &str, ordinal: u64, status: &str) -> Value {
@@ -258,4 +279,64 @@ fn unknown_item_older_than_the_oldest_loaded_one_stays_out_until_its_page_loads(
         ids(&rows(&view, "items"), "item_id"),
         vec!["item-5", "item-10", "item-20"]
     );
+}
+
+fn item_ids_after_run_status(
+    initial_status: &str,
+    items: Vec<Value>,
+    next_status: &str,
+) -> Vec<String> {
+    let run = run_value("run-1", 1, initial_status);
+    let view = live(snapshot(single_run_projection(run, items), false, None));
+    let next = run_value("run-1", 1, next_status);
+    let view = apply(view, 6, RUN_UPDATED_EVENT, next);
+    rows(&view, "items")
+        .iter()
+        .filter_map(|row| row["item_id"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn b118_b32_a7_hidden_run_items_are_ignored_on_edit_and_pruned_on_cancel() {
+    let mut queued = run_value("run-1", 1, "queued");
+    queued["on_hold"] = json!(true);
+    let proj = single_run_projection(queued, Vec::new());
+    let view = live(snapshot(proj, false, None));
+    let ord = FIRST_RUN_MESSAGE_ORDINAL;
+    let edited = run_item_value("message-1", "run-1", ord, "message", "Edited");
+    let view = apply(
+        view,
+        6,
+        ACTIVITY_ITEM_CHANGED_EVENT,
+        json!({"item": edited}),
+    );
+    assert!(rows(&view, "items").is_empty());
+    let mut cancelled = run_value("run-1", 1, "cancelled");
+    cancelled["on_hold"] = json!(false);
+    let view = apply(view, 7, RUN_UPDATED_EVENT, cancelled);
+    assert!(rows(&view, "items").is_empty());
+}
+
+#[test]
+fn b118_b32_run_update_prunes_hidden_items_and_keeps_visible_or_notice_runs() {
+    let msg_ord = FIRST_RUN_MESSAGE_ORDINAL;
+    let note_ord = FIRST_RUN_NOTICE_ORDINAL;
+    let message = run_item_value("message-1", "run-1", msg_ord, "message", "Hi");
+    let notice = run_item_value("notice-1", "run-1", note_ord, "notice", "Stopped");
+    assert!(item_ids_after_run_status("starting", vec![message.clone()], "queued").is_empty());
+    assert!(item_ids_after_run_status("starting", vec![message.clone()], "cancelled").is_empty());
+    let kept = item_ids_after_run_status("preparing", vec![message, notice], "cancelled");
+    assert_eq!(kept, vec!["message-1", "notice-1"]);
+    let proj = single_run_projection(run_value("run-1", 1, "queued"), Vec::new());
+    let view = live(snapshot(proj, false, None));
+    let starting = run_value("run-1", 1, "starting");
+    let view = apply(view, 6, RUN_UPDATED_EVENT, starting);
+    let started = run_item_value("message-1", "run-1", msg_ord, "message", "Hello");
+    let view = apply(
+        view,
+        7,
+        ACTIVITY_ITEM_CHANGED_EVENT,
+        json!({"item": started}),
+    );
+    assert_eq!(ids(&rows(&view, "items"), "item_id"), vec!["message-1"]);
 }

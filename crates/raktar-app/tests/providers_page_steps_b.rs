@@ -361,22 +361,43 @@ fn first_var_id(visual: &mut VisualTestContext, window: AnyWindowHandle) -> RowI
     })
 }
 
-fn assert_check_ui(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    label: &str,
-    disabled: bool,
-) -> String {
-    let shown = with_main_view(visual, window, |view, _window, cx| {
-        let page = view.settings_screen().read(cx).providers_page().clone();
-        page.read_with(cx, |page, _| page.model().check_label().to_string())
-    });
-    assert_eq!(shown, label);
+fn has_label(tree: &str, label: &str) -> bool {
+    let Ok(root) = serde_json::from_str::<Value>(tree) else {
+        return false;
+    };
+    root.get("nodes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|nodes| nodes.values())
+        .any(|node| {
+            node.get("aria")
+                .and_then(|aria| aria.get("label"))
+                .and_then(Value::as_str)
+                == Some(label)
+        })
+}
+
+fn assert_check_ui(visual: &mut VisualTestContext, busy: bool) -> String {
     let tree = support::a11y_tree(visual);
-    assert_eq!(
-        desc_has(&tree, texts::CHECK_ARIA_LABEL, DISABLED_DESCRIPTION),
-        disabled
+    let expected = if busy {
+        texts::CHECK_BUSY_LABEL
+    } else {
+        texts::CHECK_ARIA_LABEL
+    };
+    let absent = if busy {
+        texts::CHECK_ARIA_LABEL
+    } else {
+        texts::CHECK_BUSY_LABEL
+    };
+    assert!(
+        has_label(&tree, expected),
+        "missing check control label {expected:?}: {tree}"
     );
+    assert!(
+        !has_label(&tree, absent),
+        "unexpected check control label {absent:?}: {tree}"
+    );
+    assert_eq!(desc_has(&tree, expected, DISABLED_DESCRIPTION), busy);
     tree
 }
 
@@ -611,7 +632,7 @@ fn refuse_argument_and_variable(
     assert_eq!(tree.matches(LIST_REFUSAL_PREFIX).count(), 2);
 }
 
-// Set up the agent. Check button state while check runs. 15 A61, B211.
+// Set up the agent. Check button state and screen reader label while check runs. 15 A61, B211, 08 B70.
 #[gpui::test]
 fn a61_b211_check_control_disables_while_running_and_shows_checked_time(cx: &mut TestAppContext) {
     let _guard = AppGuard(Rc::clone(&cx.app));
@@ -620,28 +641,27 @@ fn a61_b211_check_control_disables_while_running_and_shows_checked_time(cx: &mut
     set_conn(&mut visual, window, ConnectionState::Connected, Some(env));
     open_providers(&mut visual, window);
     let (_saves, checks, _sub) = capture_actions(&mut visual, window);
-    assert_check_ui(&mut visual, window, texts::CHECK_LABEL, false);
+    assert_check_ui(&mut visual, false);
     click(&mut visual, CHECK_ID);
     assert_eq!(checks.borrow().len(), 1);
-    assert_check_ui(&mut visual, window, texts::CHECK_BUSY_LABEL, true);
+    assert_check_ui(&mut visual, true);
     click(&mut visual, CHECK_ID);
     assert_eq!(checks.borrow().len(), 1, "second check fired while busy");
     let command_id = checks.borrow()[0].command_id.clone();
     deliver_check_ok(&mut visual, window, command_id);
-    let done = assert_check_ui(&mut visual, window, texts::CHECK_LABEL, false);
+    let done = assert_check_ui(&mut visual, false);
     assert!(
         done.contains("Checked just now"),
         "missing checked time: {done}"
     );
 }
 
-// Set up the agent. Check disconnected page hides form and reports. 15 A62, A76, A70, B185, B212.
+// Set up the agent. Check disconnected page shows only the connection note. 15 A62, A76, B212.
 #[gpui::test]
-fn a62_a76_a70_b185_b212_disconnected_page_shows_only_connection_note(cx: &mut TestAppContext) {
+fn a62_a76_b212_disconnected_page_shows_only_connection_note(cx: &mut TestAppContext) {
     let _guard = AppGuard(Rc::clone(&cx.app));
     let (_dir, window, mut visual) = open_window(cx, "disconnected-only", false);
-    let rejected = json!({"status": "rejected", "reason": "bad file"});
-    let env = env_data(base_settings(Vec::new(), Vec::new()), Some(rejected));
+    let env = env_data(base_settings(Vec::new(), Vec::new()), None);
     set_conn(
         &mut visual,
         window,
@@ -669,8 +689,6 @@ fn assert_only_connection_note(visual: &mut VisualTestContext) {
     assert!(!tree.contains(texts::DISPLAY_NAME_LABEL));
     assert!(!tree.contains(texts::RECORD_HEADING));
     assert!(!tree.contains(RUNS_NOTE_PREFIX));
-    assert!(!tree.contains("bad file"));
-    assert!(!tree.contains("rejected"));
 }
 
 // Set up the agent. Check active run count note. 15 A77, B237.

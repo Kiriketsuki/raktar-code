@@ -357,6 +357,37 @@ fn tab_close_control(
         .child(work_panel_texts::TAB_CLOSE_SYMBOL)
 }
 
+fn empty_panel_content(theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(WORK_PANEL_EMPTY_ID)
+        .debug_selector(|| WORK_PANEL_EMPTY_ID.to_string())
+        .role(Role::Label)
+        .aria_label(work_panel_texts::EMPTY_STATE_TEXT)
+        .flex()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .items_center()
+        .justify_center()
+        .p(px(WORK_PANEL_BODY_PADDING))
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.muted_foreground))
+        .child(work_panel_texts::EMPTY_STATE_TEXT)
+}
+
+fn active_tab_container(child: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(WORK_PANEL_CONTENT_ID)
+        .debug_selector(|| WORK_PANEL_CONTENT_ID.to_string())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .p(px(WORK_PANEL_BODY_PADDING))
+        .child(child)
+}
+
 fn panel_content(
     theme: &Theme,
     state: &WorkPanelThreadState,
@@ -364,21 +395,7 @@ fn panel_content(
     diff_handlers: Option<&FileDiffHandlers>,
 ) -> impl IntoElement {
     if state.tabs().is_empty() {
-        return div()
-            .id(WORK_PANEL_EMPTY_ID)
-            .debug_selector(|| WORK_PANEL_EMPTY_ID.to_string())
-            .role(Role::Label)
-            .aria_label(work_panel_texts::EMPTY_STATE_TEXT)
-            .flex()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.0))
-            .items_center()
-            .justify_center()
-            .p(px(WORK_PANEL_BODY_PADDING))
-            .text_size(px(TEXT_SIZE_BODY))
-            .text_color(rgb(theme.palette.muted_foreground))
-            .child(work_panel_texts::EMPTY_STATE_TEXT);
+        return empty_panel_content(theme);
     }
     if let (
         Some(WorkPanelTab::Preview {
@@ -389,36 +406,18 @@ fn panel_content(
         Some(preview_handlers),
     ) = (state.active_tab(), preview_handlers)
     {
-        return div()
-            .id(WORK_PANEL_CONTENT_ID)
-            .debug_selector(|| WORK_PANEL_CONTENT_ID.to_string())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.0))
-            .p(px(WORK_PANEL_BODY_PADDING))
-            .child(render_file_preview(
-                theme,
-                file_path,
-                *line_target,
-                preview,
-                preview_handlers,
-            ));
+        return active_tab_container(render_file_preview(
+            theme,
+            file_path,
+            *line_target,
+            preview,
+            preview_handlers,
+        ));
     }
     if let (Some(WorkPanelTab::Diff(diff)), Some(diff_handlers)) =
         (state.active_tab(), diff_handlers)
     {
-        return div()
-            .id(WORK_PANEL_CONTENT_ID)
-            .debug_selector(|| WORK_PANEL_CONTENT_ID.to_string())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.0))
-            .p(px(WORK_PANEL_BODY_PADDING))
-            .child(render_file_diff(theme, diff, diff_handlers));
+        return active_tab_container(render_file_diff(theme, diff, diff_handlers));
     }
     div()
         .id(WORK_PANEL_CONTENT_ID)

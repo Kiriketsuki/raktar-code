@@ -461,15 +461,11 @@ impl MainWindow {
             .child(row)
     }
 
-    fn render_work_panel_on_row(
+    fn work_panel_tab_handlers(
         &self,
-        row: Div,
-        theme: &Theme,
         state: &WorkPanelThreadState,
-        focus_handles: &[WorkPanelTabFocus],
         cx: &mut Context<Self>,
-    ) -> Div {
-        let frame = self.work_panel_frame_view();
+    ) -> WorkPanelTabHandlers {
         let preview_key = state
             .active_tab()
             .filter(|tab| tab.file_preview().is_some())
@@ -480,13 +476,25 @@ impl MainWindow {
             .filter(|tab| tab.file_diff().is_some())
             .and_then(|_| self.current_work_panel_thread_key())
             .and_then(|key| self.work_panel.diff.handlers_for(&key, cx));
-        let handlers = WorkPanelTabHandlers {
+        WorkPanelTabHandlers {
             select: tab_select_action(cx),
             close: tab_close_action(cx),
             tab_scroll: self.work_panel.tab_strip_scroll.clone(),
             preview,
             diff,
-        };
+        }
+    }
+
+    fn render_work_panel_on_row(
+        &self,
+        row: Div,
+        theme: &Theme,
+        state: &WorkPanelThreadState,
+        focus_handles: &[WorkPanelTabFocus],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let frame = self.work_panel_frame_view();
+        let handlers = self.work_panel_tab_handlers(state, cx);
         match frame.placement {
             WorkPanelPlacement::Docked => row.child(render_work_panel_panel(
                 theme,

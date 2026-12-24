@@ -598,3 +598,41 @@ fn l2_failed_calls_left_by_a_closed_run_fold_stay_alone() {
     assert!(!has_id(&outcome.rows, "c2"));
     assert!(fold_row(&outcome.rows, FoldKind::Group).is_none());
 }
+
+#[test]
+fn l4_keys_ignore_the_run_attempt_because_items_have_none() {
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        cmd("c2", 3),
+        message("a1", "r1", 4, "assistant", "completed", "done"),
+    ];
+    let run_a = json!({
+        "run_id": "r1", "ordinal": 1, "status": "completed", "user_message_id": "u1",
+        "current_attempt": "attempt-a",
+        "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:04Z"
+    });
+    let run_b = json!({
+        "run_id": "r1", "ordinal": 1, "status": "completed", "user_message_id": "u1",
+        "current_attempt": "attempt-b",
+        "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:04Z"
+    });
+    let first = folded(&[run_a.clone()], &items, &BTreeSet::new());
+    let second = folded(&[run_b], &items, &BTreeSet::new());
+    let run_a_key = fold_row(&first.rows, FoldKind::Run)
+        .expect("run fold")
+        .item_id
+        .clone();
+    let run_b_key = fold_row(&second.rows, FoldKind::Run)
+        .expect("run fold")
+        .item_id
+        .clone();
+    assert_eq!(run_a_key, run_b_key);
+    let opened = folded(&[run_a], &items, &BTreeSet::from([run_a_key]));
+    let group = fold_row(&opened.rows, FoldKind::Group)
+        .expect("group fold")
+        .item_id
+        .clone();
+    assert_eq!(group, "fold:group:r1:c1");
+    assert!(!group.contains("attempt-a"));
+}

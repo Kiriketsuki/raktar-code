@@ -72,8 +72,8 @@ pub const COUNT_WORDS: [CountWords; 8] = [
     },
 ];
 
-pub fn fold_key(kind: &str, run_id: &str, attempt: &str, first_item: &str) -> String {
-    [KEY_PREFIX, kind, run_id, attempt, first_item].join(KEY_SEPARATOR)
+pub fn fold_key(kind: &str, run_id: &str, first_item: &str) -> String {
+    [KEY_PREFIX, kind, run_id, first_item].join(KEY_SEPARATOR)
 }
 
 pub fn count_words(wire: &str, count: usize) -> &'static str {

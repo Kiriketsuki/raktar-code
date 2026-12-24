@@ -9,7 +9,7 @@
     }
   ],
   "pending_requests": [],
-  "open_folds": ["fold:group:run-2:run:thought-1"],
+  "open_folds": ["fold:group:run-2:thought-1"],
   "items": [
     {
       "item_id": "msg-1", "thread_id": "release-plan", "run_id": "run-2",

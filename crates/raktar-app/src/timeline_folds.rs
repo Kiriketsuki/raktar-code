@@ -15,9 +15,6 @@ use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
 const RUN_ID_FIELD: &str = "run_id";
 const STATUS_FIELD: &str = "status";
 const ORDINAL_FIELD: &str = "ordinal";
-const CURRENT_ATTEMPT_FIELD: &str = "current_attempt";
-const ATTEMPTS_FIELD: &str = "attempts";
-const ATTEMPT_ID_FIELD: &str = "attempt_id";
 const USER_MESSAGE_ID_FIELD: &str = "user_message_id";
 const STOPPED_BY_FIELD: &str = "stopped_by";
 const STATUS_PREPARING: &str = "preparing";
@@ -29,7 +26,6 @@ const STATUS_FAILED: &str = "failed";
 const STATUS_CANCELLED: &str = "cancelled";
 const STATUS_DECLINED: &str = "declined";
 const STATUS_STOPPED: &str = "stopped";
-const RUN_ATTEMPT_FALLBACK: &str = "run";
 const STATUS_ID_PREFIX: &str = "run-status:";
 const CLOSED_STATUSES: [&str; 4] = [
     STATUS_COMPLETED,
@@ -48,7 +44,6 @@ pub enum FoldKind {
 pub struct FoldRow {
     pub item_id: String,
     pub run_id: String,
-    pub attempt: String,
     pub kind: FoldKind,
     pub label: String,
     pub aria_label: String,
@@ -75,7 +70,6 @@ pub struct ActiveGroupDisplay {
 struct RunInfo {
     run_id: String,
     ordinal: u64,
-    attempt: String,
     status: String,
     active: bool,
     ended: bool,
@@ -121,7 +115,6 @@ fn run_infos(runs: &[Value]) -> HashMap<String, RunInfo> {
         let info = RunInfo {
             run_id: run_id.to_string(),
             ordinal: run.get(ORDINAL_FIELD).and_then(Value::as_u64).unwrap_or(0),
-            attempt: run_attempt(run),
             ended: CLOSED_STATUSES.contains(&status.as_str()),
             active,
             status,
@@ -132,18 +125,6 @@ fn run_infos(runs: &[Value]) -> HashMap<String, RunInfo> {
         infos.insert(run_id.to_string(), info);
     }
     infos
-}
-
-fn run_attempt(run: &Value) -> String {
-    if let Some(attempt) = text_field(run, CURRENT_ATTEMPT_FIELD) {
-        return attempt.to_string();
-    }
-    run.get(ATTEMPTS_FIELD)
-        .and_then(Value::as_array)
-        .and_then(|attempts| attempts.last())
-        .and_then(|attempt| text_field(attempt, ATTEMPT_ID_FIELD))
-        .map(str::to_string)
-        .unwrap_or_else(|| RUN_ATTEMPT_FALLBACK.to_string())
 }
 
 fn is_work_status(status: &str) -> bool {
@@ -170,7 +151,7 @@ fn ended_plans(
             continue;
         }
         let first_item = ended_first_item(base_rows, info);
-        let key = fold_key(FOLD_KIND_RUN, &info.run_id, &info.attempt, &first_item);
+        let key = fold_key(FOLD_KIND_RUN, &info.run_id, &first_item);
         let open = open_folds.contains(&key);
         let label = ended_run_label(&info.status, info.stopped_by.as_deref(), info.duration);
         plans.push(EndedPlan {
@@ -180,7 +161,6 @@ fn ended_plans(
             row: FoldRow {
                 item_id: key,
                 run_id: info.run_id.clone(),
-                attempt: info.attempt.clone(),
                 kind: FoldKind::Run,
                 label: label.clone(),
                 aria_label: label,
@@ -383,38 +363,26 @@ impl<'a> GroupPass<'a> {
                 index += 1;
                 continue;
             };
-            let attempt = self
-                .infos
-                .get(run_id)
-                .map(|info| info.attempt.as_str())
-                .unwrap_or(RUN_ATTEMPT_FALLBACK);
-            let end = group_end(
-                self.rows,
-                index,
-                run_id,
-                attempt,
-                self.infos,
-                self.standalone,
-            );
+            let end = group_end(self.rows, index, run_id, self.standalone);
             if end.saturating_sub(index) < 2 {
                 self.push_row(row);
                 index += 1;
                 continue;
             }
-            self.add_group(index, end, run_id, attempt);
+            self.add_group(index, end, run_id);
             index = end;
         }
         (self.out, self.owners)
     }
 
-    fn add_group(&mut self, start: usize, end: usize, run_id: &str, attempt: &str) {
+    fn add_group(&mut self, start: usize, end: usize, run_id: &str) {
         let group = group_rows(self.rows, start, end);
         let summary = group_summary(&group);
         let first_item = group
             .first()
             .map(|row| row.item_id.as_str())
             .unwrap_or_default();
-        let key = fold_key(FOLD_KIND_GROUP, run_id, attempt, first_item);
+        let key = fold_key(FOLD_KIND_GROUP, run_id, first_item);
         let open = self.open_folds.contains(&key);
         let active_end =
             self.active_run == Some(run_id) && group_at_run_end(self.rows, end, run_id);
@@ -423,15 +391,8 @@ impl<'a> GroupPass<'a> {
         } else {
             None
         };
-        let (fold, hides_note) = build_group_fold(
-            &key,
-            run_id,
-            attempt,
-            &summary,
-            &group,
-            active_end,
-            note.as_ref(),
-        );
+        let (fold, hides_note) =
+            build_group_fold(&key, run_id, &summary, &group, active_end, note.as_ref());
         if hides_note && let Some((note_id, _)) = &note {
             self.skipped.insert(note_id.clone());
             self.owners.insert(note_id.clone(), key.clone());
@@ -476,8 +437,6 @@ fn group_end(
     rows: &[TimelineRow],
     start: usize,
     run_id: &str,
-    attempt: &str,
-    infos: &HashMap<String, RunInfo>,
     standalone: &HashSet<String>,
 ) -> usize {
     let mut end = start + 1;
@@ -487,13 +446,7 @@ fn group_end(
         .and_then(group_tool)
     {
         let same_run = next.run_id.as_deref() == Some(run_id);
-        let next_attempt = next
-            .run_id
-            .as_deref()
-            .and_then(|id| infos.get(id))
-            .map(|info| info.attempt.as_str())
-            .unwrap_or(RUN_ATTEMPT_FALLBACK);
-        if same_run && next_attempt == attempt {
+        if same_run {
             end += 1;
         } else {
             break;
@@ -505,7 +458,6 @@ fn group_end(
 fn build_group_fold(
     key: &str,
     run_id: &str,
-    attempt: &str,
     summary: &str,
     group: &[&ToolRow],
     active_end: bool,
@@ -523,7 +475,6 @@ fn build_group_fold(
             FoldRow {
                 item_id: key.to_string(),
                 run_id: run_id.to_string(),
-                attempt: attempt.to_string(),
                 kind: FoldKind::Group,
                 label: display.label,
                 aria_label,
@@ -538,7 +489,6 @@ fn build_group_fold(
         FoldRow {
             item_id: key.to_string(),
             run_id: run_id.to_string(),
-            attempt: attempt.to_string(),
             kind: FoldKind::Group,
             label: summary.to_string(),
             aria_label: summary.to_string(),

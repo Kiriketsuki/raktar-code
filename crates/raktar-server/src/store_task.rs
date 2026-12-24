@@ -106,6 +106,10 @@ enum StoreRequest {
         limit: u32,
         reply: oneshot::Sender<Result<ReadModelThreadRowsSnapshot, StoreError>>,
     },
+    CommandRecord {
+        command_id: String,
+        reply: oneshot::Sender<Result<Option<CommandRecord>, StoreError>>,
+    },
     CommandRecords {
         reply: oneshot::Sender<Result<Vec<CommandRecord>, StoreError>>,
     },
@@ -332,6 +336,24 @@ impl StoreHandle {
         }
     }
 
+    pub async fn read_command_record(
+        &self,
+        command_id: &str,
+    ) -> Result<Option<CommandRecord>, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::CommandRecord {
+                command_id: command_id.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
     pub async fn read_command_records(&self) -> Result<Vec<CommandRecord>, StoreTaskError> {
         let (reply, reply_rx) = oneshot::channel();
         self.requests
@@ -481,7 +503,8 @@ fn handle_store_request(store: &mut Store, request: StoreRequest) -> bool {
         | StoreRequest::ReadModelRowsSnapshot { .. }
         | StoreRequest::ReadModelRowSnapshot { .. }
         | StoreRequest::ReadModelThreadSnapshot { .. }
-        | StoreRequest::ReadModelThreadRowsSnapshot { .. } => handle_read_request(store, request),
+        | StoreRequest::ReadModelThreadRowsSnapshot { .. }
+        | StoreRequest::CommandRecord { .. } => handle_read_request(store, request),
         _ => handle_state_request(store, request),
     }
     true
@@ -542,6 +565,7 @@ fn handle_state_request(store: &mut Store, request: StoreRequest) {
         | StoreRequest::ReadModelRowSnapshot { .. }
         | StoreRequest::ReadModelThreadSnapshot { .. }
         | StoreRequest::ReadModelThreadRowsSnapshot { .. }
+        | StoreRequest::CommandRecord { .. }
         | StoreRequest::Shutdown => {}
     }
 }
@@ -559,6 +583,9 @@ fn handle_read_request(store: &mut Store, request: StoreRequest) {
         }
         StoreRequest::ReadModelRows { kind, reply } => {
             send_store_reply(reply, store.read_model_rows(&kind), "read model rows");
+        }
+        StoreRequest::CommandRecord { command_id, reply } => {
+            send_store_reply(reply, store.command_record(&command_id), "command record");
         }
         other => handle_snapshot_read_request(store, other),
     }

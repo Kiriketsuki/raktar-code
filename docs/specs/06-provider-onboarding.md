@@ -67,7 +67,7 @@ Use the terms in `00-overview.md`. This spec adds Local ACP agent, Provider reco
 - B13. The test session declares no file read, file write or terminal capability.
 - B14. The ready check starts no sign-in flow and completes no sign-in step.
 - B15. When the test session opens with zero or one model, the ready check waits up to five seconds for a model update. B45 says which update ends this wait.
-- B16. The ready check gives the agent 60 seconds to complete the handshake and test session. A timeout is a failed check.
+- B16. The ready check gives the agent 60 seconds to complete the handshake and test session. A timeout is a failed check. `05-provider-engine.md` B215 says what a stop of the server does to a running check.
 - B17. When the agent advertises session deletion, the ready check deletes the test session within five seconds.
 - B18. A successful ready check sets status ready, found true and checked at. It records the handshake agent version and keeps the last known version otherwise.
 - B19. A successful ready check reports sign-in status unknown. The test session does not prove sign-in.

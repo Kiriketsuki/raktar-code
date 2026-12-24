@@ -7,7 +7,7 @@ use crate::error::{ErrorKind, StoreError};
 use crate::events;
 use crate::read_models::{self, PROJECTION_STATE_ROW_ID};
 use crate::types::{
-    CommandRecord, CommitRequest, CommitResult, StoredEdit, StoredEvent, TargetKind,
+    CommandRecord, CommandStatus, CommitRequest, CommitResult, StoredEdit, StoredEvent, TargetKind,
 };
 
 impl Store {
@@ -56,7 +56,12 @@ fn repeat_or_conflict(
     existing: CommandRecord,
     request: &CommitRequest,
 ) -> Result<CommitResult, StoreError> {
-    if existing.target_kind != request.target_kind || existing.target != request.target {
+    let another_accepted_name =
+        existing.status == CommandStatus::Accepted && existing.command_name != request.command_name;
+    if existing.target_kind != request.target_kind
+        || existing.target != request.target
+        || another_accepted_name
+    {
         let error = StoreError::new(ErrorKind::Conflict, "command id belongs to another target");
         transaction.rollback().map_err(StoreError::from_rusqlite)?;
         return Err(error);

@@ -88,6 +88,7 @@ pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> V
 pub fn effective_work_panel_toggle_chord() -> Chord {
     Chord {
         primary: true,
+        command: false,
         control: false,
         alt: true,
         shift: false,

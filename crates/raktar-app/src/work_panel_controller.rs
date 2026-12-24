@@ -709,7 +709,7 @@ mod tests {
         view.update_in(visual, |view, window, cx| {
             open_ready_panel(view, window, cx);
         });
-        visual.update(|app| {
+        visual.update(|_window, app| {
             bind_work_panel_shortcuts(app).expect("bind shortcuts");
         });
         draw(visual);

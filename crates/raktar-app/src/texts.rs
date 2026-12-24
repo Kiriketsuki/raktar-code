@@ -78,10 +78,30 @@ pub const SIDEBAR_TOGGLE_SYMBOL: &str = "☰";
 pub const SIDEBAR_ARIA_LABEL: &str = "Sidebar";
 pub const SIDEBAR_LIST_ARIA_LABEL: &str = "Threads";
 pub const SIDEBAR_LIST_PLACEHOLDER: &str = "No threads";
+pub const SIDEBAR_NEW_THREAD_LABEL: &str = "New thread";
+pub const THREAD_ROW_LABEL_SETTING_UP: &str = "Setting up";
+pub const THREAD_ROW_LABEL_WORKING: &str = "Working";
+pub const THREAD_ROW_LABEL_FAILED: &str = "Failed";
+pub const THREAD_ROW_LABEL_DONE: &str = "Done";
+pub const THREAD_ROW_CONNECTING: &str = "Connecting";
+pub const THREAD_ROW_RECONNECTING: &str = "Reconnecting";
+pub const THREAD_ROW_OFFLINE: &str = "Offline";
+pub const THREAD_ROW_PENDING_REQUEST: &str = "Pending approval";
+pub const THREAD_ROW_OPEN_MARK: &str = "Open";
+pub const THREAD_TIME_NOW: &str = "now";
 pub const SIDEBAR_SETTINGS_LABEL: &str = "Settings";
 
 pub fn sidebar_tooltip_text(label: &str, shortcut: &str) -> String {
     format!("{label} ({shortcut})")
+}
+
+pub const fn thread_row_connection_label(state: ConnectionState) -> &'static str {
+    match state {
+        ConnectionState::Connecting => THREAD_ROW_CONNECTING,
+        ConnectionState::Reconnecting => THREAD_ROW_RECONNECTING,
+        ConnectionState::Connected => "",
+        ConnectionState::Failed => THREAD_ROW_OFFLINE,
+    }
 }
 
 pub const fn error_heading(origin: ErrorOrigin) -> &'static str {

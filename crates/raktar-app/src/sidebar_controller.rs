@@ -160,7 +160,7 @@ impl MainWindow {
     }
 
     pub(crate) fn render_frame_content(
-        &self,
+        &mut self,
         theme: &Theme,
         main_area: Div,
         cx: &mut Context<Self>,
@@ -173,7 +173,7 @@ impl MainWindow {
     }
 
     pub(crate) fn render_frame_content_flush(
-        &self,
+        &mut self,
         theme: &Theme,
         main_area: Div,
         cx: &mut Context<Self>,
@@ -190,7 +190,7 @@ impl MainWindow {
     }
 
     fn render_frame_content_with(
-        &self,
+        &mut self,
         theme: &Theme,
         content: Div,
         cx: &mut Context<Self>,
@@ -205,8 +205,9 @@ impl MainWindow {
             .min_h(px(0.0));
         match view.sidebar {
             SidebarMode::Docked => {
+                let list = self.render_sidebar_content(theme, cx);
                 let settings = self.sidebar_settings_control(theme, cx);
-                row.child(render_sidebar_panel(theme, settings))
+                row.child(render_sidebar_panel(theme, list, settings))
                     .child(content)
             }
             SidebarMode::Overlay => {
@@ -214,10 +215,12 @@ impl MainWindow {
                     cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
                         this.on_overlay_outside_press(window, cx);
                     });
+                let list = self.render_sidebar_content(theme, cx);
                 let settings = self.sidebar_settings_control(theme, cx);
                 row.child(content).child(render_sidebar_overlay(
                     theme,
                     &self.sidebar_overlay_focus,
+                    list,
                     close_press,
                     settings,
                 ))

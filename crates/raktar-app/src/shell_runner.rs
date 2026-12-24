@@ -8,8 +8,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use raktar_client::{
-    AnswerApprovalRequestInput, AnswerApprovalRequestReply, ClientError, ConnectionClient,
-    CreateProjectInput, FileContentResult, SendMessageInput, SendMessageReply,
+    AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
+    ClientError, ConnectionClient, CreateProjectInput, FileContentResult, LocalAgentSettingsReply,
+    LocalAgentSettingsUpdate, SendMessageInput, SendMessageReply, VisitThreadInput,
+    VisitThreadReply,
 };
 use raktar_wire::FILE_CONTENT_READ;
 
@@ -26,6 +28,9 @@ pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const WORKER_THREAD_NAME: &str = "shell-worker";
 const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
 const FILE_CONTENT_BAD_REPLY_MESSAGE: &str = "the file content reply is not valid";
+
+pub type LocalAgentSettingsOutcome = Result<LocalAgentSettingsReply, ClientError>;
+pub type CheckRequestOutcome = Result<CheckRequestReply, ClientError>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSnapshot {
@@ -55,6 +60,18 @@ pub enum ShellEvent {
     SendMessage {
         command_id: String,
         result: Result<SendMessageReply, ClientError>,
+    },
+    VisitThread {
+        command_id: String,
+        result: Result<VisitThreadReply, ClientError>,
+    },
+    LocalAgentSettingsUpdate {
+        command_id: String,
+        result: LocalAgentSettingsOutcome,
+    },
+    CheckRequest {
+        command_id: String,
+        result: CheckRequestOutcome,
     },
     FileContent {
         read_id: u64,
@@ -88,6 +105,18 @@ enum ShellCommand {
     SendMessage {
         command_id: String,
         input: SendMessageInput,
+    },
+    VisitThread {
+        command_id: String,
+        input: VisitThreadInput,
+    },
+    UpdateLocalAgentSettings {
+        command_id: String,
+        input: LocalAgentSettingsUpdate,
+    },
+    CheckRequest {
+        command_id: String,
+        input: CheckRequestInput,
     },
     ReadFile {
         read_id: u64,
@@ -194,6 +223,30 @@ impl ShellHandle {
         self.send_command(ShellCommand::SendMessage { command_id, input })
     }
 
+    pub fn start_thread_visit(
+        &self,
+        command_id: String,
+        input: VisitThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::VisitThread { command_id, input })
+    }
+
+    pub fn start_local_agent_settings_update(
+        &self,
+        command_id: String,
+        input: LocalAgentSettingsUpdate,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::UpdateLocalAgentSettings { command_id, input })
+    }
+
+    pub fn request_check(
+        &self,
+        command_id: String,
+        input: CheckRequestInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::CheckRequest { command_id, input })
+    }
+
     /// Start one File content read without blocking the worker loop.
     pub fn start_file_content_read(
         &self,
@@ -244,13 +297,7 @@ fn run_worker(
 ) {
     let mut last_snapshot = snapshot(&shell);
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
-    let mut calls = WorkerCalls {
-        project: CommandRunner::new(),
-        answer: CommandRunner::new(),
-        send: CommandRunner::new(),
-        file: CommandRunner::new(),
-        pending_file_reads: BTreeSet::new(),
-    };
+    let mut calls = ShellCalls::new();
     loop {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(command) => {
@@ -280,10 +327,7 @@ fn run_worker(
             }
         }
     }
-    calls.project.clear();
-    calls.answer.clear();
-    calls.send.clear();
-    calls.file.clear();
+    calls.clear();
     fail_pending_file_reads(&mut calls.pending_file_reads, &events);
     quit_shell(&mut shell, origin, &events);
 }
@@ -300,19 +344,50 @@ type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
 type FileCalls = CommandRunner<(u64, Result<FileContentResult, ClientError>)>;
 type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
+type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
+type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
+type CheckCalls = CommandRunner<CheckRequestOutcome>;
 
-struct WorkerCalls {
+struct ShellCalls {
     project: ProjectCalls,
     answer: AnswerCalls,
     send: SendCalls,
+    visit: VisitCalls,
+    settings: SettingsCalls,
+    check: CheckCalls,
     file: FileCalls,
     pending_file_reads: BTreeSet<u64>,
+}
+
+impl ShellCalls {
+    fn new() -> Self {
+        Self {
+            project: CommandRunner::new(),
+            answer: CommandRunner::new(),
+            send: CommandRunner::new(),
+            visit: CommandRunner::new(),
+            settings: CommandRunner::new(),
+            check: CommandRunner::new(),
+            file: CommandRunner::new(),
+            pending_file_reads: BTreeSet::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.project.clear();
+        self.answer.clear();
+        self.send.clear();
+        self.visit.clear();
+        self.settings.clear();
+        self.check.clear();
+        self.file.clear();
+    }
 }
 
 fn handle_shell_command(
     shell: &mut LocalConnectionShell,
     command: ShellCommand,
-    calls: &mut WorkerCalls,
+    calls: &mut ShellCalls,
     events: &Sender<ShellEvent>,
 ) -> bool {
     match command {
@@ -333,6 +408,24 @@ fn handle_shell_command(
         ShellCommand::AnswerApproval { command_id, input } => {
             start_answer_call(shell, command_id, input, &mut calls.answer, events);
         }
+        ShellCommand::SendMessage { command_id, input } => {
+            start_send_call(shell, command_id, input, &mut calls.send, events);
+        }
+        ShellCommand::VisitThread { command_id, input } => {
+            start_visit_call(shell, command_id, input, &mut calls.visit, events);
+        }
+        ShellCommand::UpdateLocalAgentSettings { command_id, input } => {
+            start_local_agent_settings_update(
+                &mut calls.settings,
+                shell,
+                events,
+                command_id,
+                input,
+            );
+        }
+        ShellCommand::CheckRequest { command_id, input } => {
+            start_check_request(&mut calls.check, shell, events, command_id, input);
+        }
         ShellCommand::ReadFile {
             read_id,
             folder,
@@ -347,9 +440,6 @@ fn handle_shell_command(
                 &mut calls.pending_file_reads,
                 events,
             );
-        }
-        ShellCommand::SendMessage { command_id, input } => {
-            start_send_call(shell, command_id, input, &mut calls.send, events);
         }
     }
     true
@@ -431,12 +521,27 @@ fn start_answer_call(
     });
 }
 
-fn poll_calls(calls: &mut WorkerCalls, events: &Sender<ShellEvent>) {
+fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.project.poll_ready() {
         emit(events, ShellEvent::ProjectCreate { command_id, result });
     }
     for (command_id, result) in calls.answer.poll_ready() {
         emit(events, ShellEvent::ApprovalAnswer { command_id, result });
+    }
+    for (command_id, result) in calls.send.poll_ready() {
+        emit(events, ShellEvent::SendMessage { command_id, result });
+    }
+    for (command_id, result) in calls.visit.poll_ready() {
+        emit(events, ShellEvent::VisitThread { command_id, result });
+    }
+    for (command_id, result) in calls.settings.poll_ready() {
+        emit(
+            events,
+            ShellEvent::LocalAgentSettingsUpdate { command_id, result },
+        );
+    }
+    for (command_id, result) in calls.check.poll_ready() {
+        emit(events, ShellEvent::CheckRequest { command_id, result });
     }
     for (_command_id, (read_id, result)) in calls.file.poll_ready() {
         calls.pending_file_reads.remove(&read_id);
@@ -447,9 +552,6 @@ fn poll_calls(calls: &mut WorkerCalls, events: &Sender<ShellEvent>) {
                 result: FileContentReply(result),
             },
         );
-    }
-    for (command_id, result) in calls.send.poll_ready() {
-        emit(events, ShellEvent::SendMessage { command_id, result });
     }
 }
 
@@ -504,6 +606,29 @@ fn start_send_call(
     });
 }
 
+fn start_visit_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: VisitThreadInput,
+    visit_calls: &mut VisitCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::VisitThread {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    visit_calls.start(command_id, async move {
+        client.visit_thread(&call_id, input).await
+    });
+}
+
 fn emit_step_outcome(
     shell: &mut LocalConnectionShell,
     last_snapshot: &mut ShellSnapshot,
@@ -545,4 +670,50 @@ fn snapshot(shell: &LocalConnectionShell) -> ShellSnapshot {
 fn emit(events: &Sender<ShellEvent>, event: ShellEvent) {
     // A closed receiver only means the app dropped its handle.
     let _ = events.send(event);
+}
+
+fn start_local_agent_settings_update(
+    calls: &mut CommandRunner<LocalAgentSettingsOutcome>,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+    input: LocalAgentSettingsUpdate,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            client.update_local_agent_settings(&call_id, input).await
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::LocalAgentSettingsUpdate {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
+}
+
+fn start_check_request(
+    calls: &mut CommandRunner<CheckRequestOutcome>,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+    input: CheckRequestInput,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            client.check_request(&call_id, input).await
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::CheckRequest {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
 }

@@ -194,6 +194,7 @@ fn thread(id: &str, project_id: &str, created_at: &str, retired: bool) -> Thread
         retired,
         created_at: created_at.parse().ok(),
         last_person_message_at: None,
+        ..Default::default()
     }
 }
 

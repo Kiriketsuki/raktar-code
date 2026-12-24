@@ -204,6 +204,7 @@ pub struct MainWindow {
     pub(crate) app_shown: bool,
     pub(crate) home_note: Option<&'static str>,
     pub(crate) frame: SidebarFrame,
+    pub(crate) thread_list: crate::thread_list_view::ThreadListView,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) settings_ui: SettingsUi,
     pub(crate) add_step: Entity<AddStepView>,
@@ -247,6 +248,7 @@ impl MainWindow {
             app_shown: false,
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
+            thread_list: crate::thread_list_view::ThreadListView::new(cx),
             open_parts,
             settings_ui,
             add_step,
@@ -295,6 +297,7 @@ impl MainWindow {
         self._subscriptions.push(focus_lost);
         self.install_drafts(window, cx);
         self.install_add_step_events(window, cx);
+        self.install_providers_events(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);
         });
@@ -314,6 +317,7 @@ impl MainWindow {
     }
 
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
             return;
         }
@@ -342,6 +346,7 @@ impl MainWindow {
 
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
         self.sync_add_step_environment(cx);
+        self.sync_providers_page(cx);
         self.poll_add_step(cx);
         let events = drain_shell_events(cx);
         let mut changed = false;
@@ -372,6 +377,7 @@ impl MainWindow {
     fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
         self.apply_snapshot_with_draft_cleanup(snapshot, cx);
         self.sync_approval_connection(cx);
+        self.sync_pending_thread_visits(cx);
         true
     }
 
@@ -422,6 +428,20 @@ impl MainWindow {
                 self.apply_file_content_event(read_id, result, cx);
                 true
             }
+            ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
+                self.apply_providers_event(
+                    crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },
+                    cx,
+                );
+                true
+            }
+            ShellEvent::CheckRequest { command_id, result } => {
+                self.apply_providers_event(
+                    crate::providers_form_model::ProvidersEvent::CheckReply { command_id, result },
+                    cx,
+                );
+                true
+            }
             ShellEvent::SendMessage { command_id, result } => {
                 self.apply_send_result(&command_id, result, cx);
                 true
@@ -432,6 +452,10 @@ impl MainWindow {
             }
             ShellEvent::ApprovalAnswer { command_id, result } => {
                 self.apply_approval_answer(command_id, result, cx)
+            }
+            ShellEvent::VisitThread { command_id, result } => {
+                self.apply_visit_thread_result(&command_id, result);
+                false
             }
         }
     }
@@ -479,7 +503,6 @@ impl Render for MainWindow {
             .relative()
             .flex()
             .flex_col()
-            .relative()
             .size_full()
             .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))

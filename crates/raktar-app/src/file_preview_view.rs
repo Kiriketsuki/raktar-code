@@ -41,7 +41,7 @@ const FILE_PREVIEW_GUTTER_GAP: f32 = 12.0;
 const FILE_PREVIEW_ERROR_PADDING: f32 = 12.0;
 const FILE_PREVIEW_TARGET_CENTER_ROWS: usize = 10;
 const FILE_PREVIEW_OVERDRAW: f32 = 80.0;
-const FILE_PREVIEW_TARGET_FRAMES_LIMIT: u8 = 4;
+const FILE_PREVIEW_TARGET_FRAMES_LIMIT: u8 = 8;
 const FILE_PREVIEW_TARGET_TOLERANCE: f32 = 1.0;
 
 #[derive(Clone, Copy)]
@@ -477,23 +477,18 @@ fn settle_target_center(state: &ListState, index: usize, window: &mut Window) ->
         if top_gap <= FILE_PREVIEW_TARGET_TOLERANCE {
             return true;
         }
-        state.scroll_to(ListOffset {
-            item_ix: index,
-            offset_in_item: px(0.0),
-        });
+        let top_offset = bounds.origin.y.as_f32() - viewport.origin.y.as_f32();
+        state.scroll_by(px(top_offset));
         window.request_animation_frame();
         return false;
     }
     let line_middle = bounds.origin.y.as_f32() + line_height / 2.0;
     let view_middle = viewport.origin.y.as_f32() + view_height / 2.0;
-    if (line_middle - view_middle).abs() <= FILE_PREVIEW_TARGET_TOLERANCE {
+    let middle_offset = line_middle - view_middle;
+    if middle_offset.abs() <= FILE_PREVIEW_TARGET_TOLERANCE {
         return true;
     }
-    let top_in_view = (view_height - line_height) / 2.0;
-    state.scroll_to(ListOffset {
-        item_ix: index,
-        offset_in_item: px(-top_in_view),
-    });
+    state.scroll_by(px(middle_offset));
     window.request_animation_frame();
     false
 }

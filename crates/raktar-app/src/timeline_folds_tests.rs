@@ -838,3 +838,31 @@ fn l7_approval_wait_group_shows_counts_not_the_note() {
     assert_eq!(fold.label, "1 command, 1 thought");
     assert!(!fold.activity_note);
 }
+
+#[test]
+fn l11_ended_run_plans_follow_the_order_of_the_runs() {
+    let runs = vec![
+        json!({"run_id": "r1", "ordinal": 1, "status": "completed", "user_message_id": "u1",
+            "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:02Z"}),
+        json!({"run_id": "r2", "ordinal": 2, "status": "completed", "user_message_id": "u2",
+            "started_at": "2026-01-15T17:00:03Z", "completed_at": "2026-01-15T17:00:06Z"}),
+    ];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "one"),
+        cmd("c1", 2),
+        message("u2", "r2", 3, "user", "completed", "two"),
+        item(
+            "c2",
+            "r2",
+            4,
+            "command",
+            "completed",
+            json!({"title": "c2"}),
+        ),
+    ];
+    let rows = base(&runs, &items);
+    let (infos, order) = run_infos(&runs);
+    let (plans, _) = ended_plans(&rows, &infos, &order, &BTreeSet::new());
+    let plan_runs: Vec<&str> = plans.iter().map(|plan| plan.row.run_id.as_str()).collect();
+    assert_eq!(plan_runs, vec!["r1", "r2"]);
+}

@@ -133,16 +133,17 @@ pub fn apply_folds(
     runs: &[Value],
     open_folds: &BTreeSet<String>,
 ) -> FoldOutcome {
-    let infos = run_infos(runs);
-    let (plans, standalone) = ended_plans(base_rows, &infos, open_folds);
+    let (infos, run_order) = run_infos(runs);
+    let (plans, standalone) = ended_plans(base_rows, &infos, &run_order, open_folds);
     let (run_rows, mut owners) = fold_ended_runs(base_rows, &plans);
     let (rows, group_owners) = fold_tool_groups(&run_rows, &infos, open_folds, &standalone);
     owners.extend(group_owners);
     FoldOutcome { rows, owners }
 }
 
-fn run_infos(runs: &[Value]) -> HashMap<String, RunInfo> {
+fn run_infos(runs: &[Value]) -> (HashMap<String, RunInfo>, Vec<String>) {
     let mut infos = HashMap::new();
+    let mut order = Vec::new();
     for run in runs {
         let Some(run_id) = text_field(run, RUN_ID_FIELD) else {
             continue;
@@ -159,9 +160,10 @@ fn run_infos(runs: &[Value]) -> HashMap<String, RunInfo> {
             duration: run_duration_seconds(run),
             user_message_id: text_field(run, USER_MESSAGE_ID_FIELD).map(str::to_string),
         };
+        order.push(run_id.to_string());
         infos.insert(run_id.to_string(), info);
     }
-    infos
+    (infos, order)
 }
 
 fn is_work_status(status: &str) -> bool {
@@ -171,13 +173,23 @@ fn is_work_status(status: &str) -> bool {
 fn ended_plans(
     base_rows: &[TimelineRow],
     infos: &HashMap<String, RunInfo>,
+    run_order: &[String],
     open_folds: &BTreeSet<String>,
 ) -> (Vec<EndedPlan>, HashSet<String>) {
     let index = RowIndex::build(base_rows);
-    let newest_run = infos.values().max_by_key(|info| info.ordinal);
+    let newest_run = run_order
+        .iter()
+        .filter_map(|run_id| infos.get(run_id))
+        .max_by_key(|info| info.ordinal);
     let mut plans = Vec::new();
     let mut standalone = HashSet::new();
-    for info in infos.values().filter(|info| info.ended) {
+    for run_id in run_order {
+        let Some(info) = infos.get(run_id) else {
+            continue;
+        };
+        if !info.ended {
+            continue;
+        }
         if newest_run.is_some_and(|newest| newest.run_id.as_str() == info.run_id.as_str())
             && info.status == STATUS_INTERRUPTED
         {

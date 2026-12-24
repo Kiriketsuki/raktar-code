@@ -163,6 +163,10 @@ impl MainWindow {
             return;
         }
         let needs_mode = self.thread_needs_mode_command(&key.thread_id);
+        self.prune_discard_undo_for_send(
+            crate::sidebar_discard_model::DiscardTarget::Thread { key: key.clone() },
+            cx,
+        );
         self.begin_thread_decline_send(&key, &text, needs_mode, cx);
         self.sync_chooser_popup(cx);
         if needs_mode && self.is_thread_waiting_mode(&key) {
@@ -392,6 +396,10 @@ impl MainWindow {
             SendSave::Thread { key, text, .. } => {
                 let key = key.clone();
                 let text = text.clone();
+                self.prune_discard_undo_for_send(
+                    crate::sidebar_discard_model::DiscardTarget::Thread { key: key.clone() },
+                    cx,
+                );
                 record_sent_copy(cx, &key, &message_id, &text);
                 self.composer
                     .pending_saves
@@ -412,6 +420,13 @@ impl MainWindow {
                 let target = target.clone();
                 let key =
                     ThreadTextKey::new(target.environment_id.clone(), target.thread_id.clone());
+                self.prune_discard_undo_for_send(
+                    crate::sidebar_discard_model::DiscardTarget::Draft {
+                        environment_id: target.environment_id.clone(),
+                        draft_id: draft_id.clone(),
+                    },
+                    cx,
+                );
                 link_draft_for_save(cx, &draft_id, target, first_message_id);
                 self.sync_chooser_popup(cx);
                 self.composer.pending_saves.insert(message_id.clone(), key);

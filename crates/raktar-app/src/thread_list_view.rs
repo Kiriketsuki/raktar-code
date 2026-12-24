@@ -6,13 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, UniformListScrollHandle, Window, div, px, rgb, uniform_list,
+    AnyElement, ClickEvent, Context, Div, FocusHandle, HoverListenerMode, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Role, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
+    px, rgb, uniform_list,
 };
 use jiff::Timestamp;
 
-use crate::app_lifecycle::{fatal_shown, with_drafts, with_sidebar_visits};
+use crate::app_lifecycle::{fatal_shown, thread_texts_revision, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
 use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
@@ -20,6 +21,7 @@ use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
 use crate::route_view::Route;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::shortcuts::{Platform, effective_new_thread_chords, shortcut_label};
+use crate::sidebar_discard_host::{DiscardControlKind, render_thread_draft_mark};
 use crate::sidebar_view::{SIDEBAR_LIST_ID, SidebarContent, sidebar_tooltip_entity};
 use crate::texts;
 use crate::theme::{
@@ -61,6 +63,7 @@ pub(crate) struct ThreadListView {
 }
 
 struct RowFocusSubscriptions {
+    _focus_in: Subscription,
     _blur: Subscription,
 }
 
@@ -120,7 +123,12 @@ impl MainWindow {
         self.sync_thread_list_timer(cx);
         let header = self.render_sidebar_header(theme, cx);
         let list = self.render_sidebar_list(theme, cx);
-        SidebarContent { header, list }
+        let footer_extra = self.render_sidebar_undo_control(theme, cx);
+        SidebarContent {
+            header,
+            list,
+            footer_extra,
+        }
     }
 
     fn render_sidebar_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -246,10 +254,47 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = crate::main_window::current_theme(cx);
-        let handle = self.sidebar_row_focus(thread_row_id(&row.thread_id), window, cx);
-        let element = self.thread_row_element(row, &handle, &theme, cx);
-        let element = attach_title(element, row);
-        attach_status_slot(element, row, &theme).into_any_element()
+        let row_key = thread_row_id(&row.thread_id);
+        let handle = self.sidebar_row_focus(row_key.clone(), window, cx);
+        let mut button = self.thread_row_element(row, &handle, &theme, cx);
+        button = attach_title(button, row);
+        if row.mark.has_draft {
+            button = button.child(render_thread_draft_mark(&row.thread_id, &theme));
+        }
+        button = attach_status_slot(button, row, &theme);
+        let show_discard =
+            row.mark.has_draft && self.should_show_discard_control(&row_key, &handle, window);
+        let discard = show_discard.then(|| {
+            self.render_row_discard_control(
+                row_key.clone(),
+                DiscardControlKind::Thread(row.thread_id.clone()),
+                &theme,
+                window,
+                cx,
+            )
+        });
+        let hover_key = row_key;
+        let mut wrapper = div()
+            .id(format!("thread-row-wrap:{}", row.thread_id))
+            .flex()
+            .items_center()
+            .h(px(SIDEBAR_ROW_HEIGHT))
+            .w_full()
+            .px(px(SIDEBAR_ROW_PADDING_X));
+        if row.mark.has_draft {
+            wrapper = wrapper
+                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                    this.set_sidebar_row_hovered(hover_key.clone(), *hovered, cx);
+                }))
+                .hover_listener_mode(HoverListenerMode::InputModalityIndependent);
+        }
+        if row.mark.open {
+            wrapper = wrapper
+                .bg(rgb(theme.palette.selection_background))
+                .relative()
+                .child(thread_open_bar(&theme));
+        }
+        wrapper.child(button).children(discard).into_any_element()
     }
 
     fn thread_row_element(
@@ -263,7 +308,7 @@ impl MainWindow {
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
         let press_row = row_id.clone();
-        let mut element = div()
+        div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())
             .track_focus(handle)
@@ -272,11 +317,11 @@ impl MainWindow {
             .aria_label(row.screen_reader_name.clone())
             .aria_selected(row.mark.open)
             .flex()
+            .flex_1()
+            .min_w(px(0.0))
             .items_center()
             .gap(px(SIDEBAR_ROW_GAP))
-            .h(px(SIDEBAR_ROW_HEIGHT))
-            .w_full()
-            .px(px(SIDEBAR_ROW_PADDING_X))
+            .h_full()
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
             .on_mouse_down(
@@ -288,22 +333,7 @@ impl MainWindow {
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
-            }));
-        if row.mark.open {
-            element = element
-                .bg(rgb(theme.palette.selection_background))
-                .relative()
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .bottom(px(0.0))
-                        .w(px(SIDEBAR_OPEN_BAR_WIDTH))
-                        .bg(rgb(theme.palette.accent)),
-                );
-        }
-        element
+            }))
     }
 
     pub(crate) fn sidebar_row_focus(
@@ -316,6 +346,9 @@ impl MainWindow {
             return handle.clone();
         }
         let handle = cx.focus_handle().tab_stop(true);
+        let focus_in = cx.on_focus_in(&handle, window, |_this, _window, cx| {
+            cx.notify();
+        });
         let leave_id = row_key.clone();
         let blur = cx.on_blur(&handle, window, move |this, window, cx| {
             if !window.is_window_active() {
@@ -323,15 +356,19 @@ impl MainWindow {
             }
             if this.thread_list.row_focus_from_pointer.as_deref() == Some(leave_id.as_str()) {
                 this.thread_list.row_focus_from_pointer = None;
-                cx.notify();
             }
+            cx.notify();
         });
         self.thread_list
             .focus_handles
             .insert(row_key.clone(), handle.clone());
-        self.thread_list
-            .row_focus_subscriptions
-            .insert(row_key, RowFocusSubscriptions { _blur: blur });
+        self.thread_list.row_focus_subscriptions.insert(
+            row_key,
+            RowFocusSubscriptions {
+                _focus_in: focus_in,
+                _blur: blur,
+            },
+        );
         handle
     }
 
@@ -360,12 +397,14 @@ impl MainWindow {
         open_thread: Option<&str>,
         now: Timestamp,
     ) -> ThreadList {
+        let draft_threads = self.draft_threads_for_current_env(cx);
         let result = with_sidebar_visits(cx, |saved_visits| {
             build_thread_list(ThreadListInput {
                 rows,
                 connection,
                 open_thread,
                 saved_visits,
+                draft_threads: &draft_threads,
                 now,
             })
         });
@@ -378,6 +417,7 @@ impl MainWindow {
                     connection,
                     open_thread,
                     saved_visits: &empty,
+                    draft_threads: &draft_threads,
                     now,
                 })
             }
@@ -397,6 +437,7 @@ impl MainWindow {
             visits_revision: self.thread_list.visits_revision,
             tick_revision: self.thread_list.tick_revision,
             drafts_revision: self.thread_list.drafts.revision(),
+            thread_texts_revision: thread_texts_revision(cx),
         };
         if self.thread_list.list_key.as_ref() == Some(&key) {
             return self.thread_list.tick;
@@ -420,6 +461,7 @@ impl MainWindow {
         self.thread_list
             .row_focus_subscriptions
             .retain(|id, _| ids.contains(id));
+        self.prune_discard_handles(&ids);
         let ThreadList {
             rows: model_rows,
             tick,
@@ -485,9 +527,27 @@ impl MainWindow {
     }
 }
 
+fn thread_open_bar(theme: &Theme) -> Div {
+    div()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .w(px(SIDEBAR_OPEN_BAR_WIDTH))
+        .bg(rgb(theme.palette.accent))
+}
+
+pub fn thread_row_title_id(thread_id: &str) -> String {
+    format!("thread-row-title:{thread_id}")
+}
+
 fn attach_title(element: Stateful<Div>, row: &ThreadListRow) -> Stateful<Div> {
+    let id = thread_row_title_id(&row.thread_id);
+    let debug_id = id.clone();
     element.child(
         div()
+            .id(id)
+            .debug_selector(move || debug_id.clone())
             .flex_1()
             .min_w(px(0.0))
             .truncate()

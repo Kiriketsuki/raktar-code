@@ -168,6 +168,7 @@ pub mod shell_runner;
 mod shell_types;
 pub mod shortcuts;
 pub(crate) mod sidebar_controller;
+pub mod sidebar_discard_host;
 pub mod sidebar_discard_model;
 pub mod sidebar_discard_texts;
 pub mod sidebar_frame;

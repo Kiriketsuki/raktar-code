@@ -104,6 +104,7 @@ impl MainWindow {
         self.set_app_shown();
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
+        self.prune_discard_undo_for_catalog(cx);
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
@@ -116,7 +117,14 @@ impl MainWindow {
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.set_app_shown();
         let before = self.current_thread_id();
+        let absent_thread_id = data
+            .as_ref()
+            .filter(|thread| thread.absent)
+            .map(|thread| thread.thread_id.clone());
         self.view = self.view.clone().apply_thread(data);
+        if let Some(thread_id) = absent_thread_id {
+            self.prune_discard_undo_for_thread_absent(&thread_id, cx);
+        }
         self.maybe_start_home_draft(cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);

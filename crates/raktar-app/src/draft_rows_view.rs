@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Role, StatefulInteractiveElement, Styled, Window,
-    div, point, px, rgb,
+    AnyElement, App, ClickEvent, Context, FocusHandle, HoverListenerMode, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Role, StatefulInteractiveElement,
+    Styled, Window, div, point, px, rgb,
 };
 use raktar_client::CatalogPhase;
 
@@ -15,6 +15,7 @@ use crate::draft_rows_model::{DraftRow, DraftRowsInput, build_draft_rows};
 use crate::draft_rows_texts;
 use crate::main_window::MainWindow;
 use crate::route_view::Route;
+use crate::sidebar_discard_host::DiscardControlKind;
 use crate::texts;
 use crate::theme::{
     RULE_THICKNESS, SIDEBAR_DRAFT_PROJECT_MAX_WIDTH, SIDEBAR_OPEN_BAR_WIDTH, SIDEBAR_ROW_GAP,
@@ -214,23 +215,64 @@ impl MainWindow {
         let theme = crate::main_window::current_theme(cx);
         let row_id = draft_row_id(&row.draft_id);
         let handle = self.sidebar_row_focus(row_id.clone(), window, cx);
-        let debug_id = row_id.clone();
-        let press_row = row_id.clone();
+        let button = self.draft_row_open_button(row, &row_id, &handle, &theme, cx);
+        let discard = self
+            .should_show_discard_control(&row_id, &handle, window)
+            .then(|| {
+                self.render_row_discard_control(
+                    row_id.clone(),
+                    DiscardControlKind::Draft(row.draft_id.clone()),
+                    &theme,
+                    window,
+                    cx,
+                )
+            });
+        let hover_row = row_id;
+        let mut wrapper = div()
+            .id(format!("draft-row-wrap:{}", row.draft_id))
+            .flex()
+            .items_center()
+            .h(px(SIDEBAR_ROW_HEIGHT))
+            .w_full()
+            .px(px(SIDEBAR_ROW_PADDING_X))
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                this.set_sidebar_row_hovered(hover_row.clone(), *hovered, cx);
+            }))
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent);
+        if row.selected {
+            wrapper = wrapper
+                .bg(rgb(theme.palette.selection_background))
+                .relative()
+                .child(open_bar(&theme));
+        }
+        wrapper.child(button).children(discard).into_any_element()
+    }
+
+    fn draft_row_open_button(
+        &self,
+        row: &DraftRow,
+        row_id: &str,
+        handle: &FocusHandle,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let debug_id = row_id.to_string();
+        let press_row = row_id.to_string();
         let click_draft = row.draft_id.clone();
-        let mut element = div()
-            .id(row_id)
+        let button = div()
+            .id(row_id.to_string())
             .debug_selector(move || debug_id.clone())
-            .track_focus(&handle)
+            .track_focus(handle)
             .tab_stop(true)
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())
             .aria_selected(row.selected)
             .flex()
+            .flex_1()
+            .min_w(px(0.0))
             .items_center()
             .gap(px(SIDEBAR_ROW_GAP))
-            .h(px(SIDEBAR_ROW_HEIGHT))
-            .w_full()
-            .px(px(SIDEBAR_ROW_PADDING_X))
+            .h_full()
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
             .on_mouse_down(
@@ -243,14 +285,7 @@ impl MainWindow {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_draft(click_draft.clone(), window, cx);
             }));
-        element = attach_draft_content(element, row, &theme);
-        if row.selected {
-            element = element
-                .bg(rgb(theme.palette.selection_background))
-                .relative()
-                .child(open_bar(&theme));
-        }
-        element.into_any_element()
+        attach_draft_content(button, row, theme)
     }
 
     fn render_empty_note_row(&self, theme: &Theme) -> AnyElement {

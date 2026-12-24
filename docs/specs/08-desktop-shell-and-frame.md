@@ -181,6 +181,7 @@ Main window and startup:
 - B69. A text can hold signs that the font of the app does not have, such as Chinese signs or an emoji. The app then takes these signs from another font of the system. So the text shows no empty box while the system has a font for the sign. This is baseline behaviour.
 - B70. A screen reader gets the name and the role of each control. It also gets the state of a switch, of a choice and of a disabled control. It reads a notice of B49 when the notice shows, with no key press. This is baseline behaviour.
 - B71. A double click on a free place of the top bar maximizes the window, and a second one restores its size. On macOS the setting of the system for this double click holds. This is baseline behaviour.
+- B72. An error notice has a control that copies its text. For a short time the control then shows that the copy worked. The person can also select the text of a notice and copy it. This is baseline behaviour. The baseline leaves the control out for some errors, and the choice of these errors is a build choice.
 
 ## States and transitions
 
@@ -300,6 +301,7 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A35. (B66, B67) Open a thread that is longer than the window. Check that the timeline has a scroll bar and that a short thread has none. Drag its thumb to the upper end and check that the first rows show. Do the same in the sidebar and in the settings screen. Scroll each one with the wheel. Let an agent ask for a command that is longer than the box of its card. Reach this box with Tab. Press Page Down and End. Check that the box shows the end of the command.
 - A36. (B68, B69, B70) Type two lines in the composer. Move by word, by line and to both ends, with and without Shift. Select all, copy, cut and paste. Undo and redo each change. Select a word with a double click and a line with a triple click. Type a Chinese sign with an input method and check the mark of the open composition. Let an agent send a text with Chinese signs and an emoji. Check that no empty box shows. Go through the window with a screen reader. Check the name and the role of each control, the state of a switch and the text of a new notice.
 - A37. (B71) Double-click a free place of the top bar. Check that the window fills the screen. Do it again. Check that the window has its old size and place.
+- A38. (B72) Let an action fail, so that an error notice shows. Press its copy control and paste the text into another app. Check that it is the text of the notice. Select a part of this text with the pointer, copy it and paste it too.
 
 ## Open questions
 

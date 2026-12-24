@@ -14,6 +14,7 @@ const THREAD_ID: &str = "thread-1";
 const PROJECT_ID: &str = "project-1";
 const VISIT_TIME: &str = "2027-01-01T00:00:10Z";
 const EARLIER_VISIT_TIME: &str = "2027-01-01T00:00:05Z";
+const FIRST_VISIT_BEFORE: &str = "2026-12-31T23:59:59.999Z";
 const ID_LIMIT: usize = 256;
 
 async fn setup(name: &str) -> (Rig, String) {
@@ -36,6 +37,25 @@ async fn setup(name: &str) -> (Rig, String) {
         thread_payload(PROJECT_ID, THREAD_ID, "Thread"),
     );
     (rig, session)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b36_a8_first_message_sets_last_visited_at_one_millisecond_before() {
+    let (rig, session) = setup("visit-first-message").await;
+    let mut payload = thread_payload(PROJECT_ID, "thread-first", "First message");
+    payload["first_message"] = json!({"message_id": "message-first", "text": "Hello"});
+    let reply = command_payload(
+        rig.port,
+        &session,
+        "cmd-thread-first",
+        CREATE_THREAD,
+        payload,
+    );
+    let thread = &reply["projection"]["thread"];
+    assert_eq!(thread["thread_id"], "thread-first");
+    assert_eq!(thread["updated_at"], FIXED_TIME);
+    assert_eq!(thread["last_visited_at"], FIRST_VISIT_BEFORE);
+    rig.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

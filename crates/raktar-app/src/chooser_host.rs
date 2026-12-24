@@ -325,7 +325,7 @@ impl MainWindow {
             .is_some_and(|state| state.in_flight.is_some())
     }
 
-    fn composer_focus_handle(&self, cx: &App) -> Option<gpui::FocusHandle> {
+    pub(crate) fn composer_focus_handle(&self, cx: &App) -> Option<gpui::FocusHandle> {
         self.drafts
             .composer
             .as_ref()

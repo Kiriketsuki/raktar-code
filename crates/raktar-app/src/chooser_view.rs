@@ -1,6 +1,5 @@
 //! GPUI chooser, list and composer row of spec 10 B6 to B9, B78 to B80 and B91.
 
-use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Render, Role,

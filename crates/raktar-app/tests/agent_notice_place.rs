@@ -14,6 +14,7 @@ use raktar_app::chooser_texts::AGENT_NOTICE_CLOSE_ID;
 use raktar_app::draft_model::draft_composer_top;
 use raktar_app::local_state::Draft;
 use raktar_app::route_view::{Route, ThreadData, ThreadFailure};
+use raktar_app::run_failure_texts;
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::texts;
 use raktar_app::theme::{CONTENT_GAP, TOP_BAR_HEIGHT};
@@ -507,4 +508,40 @@ fn v1_loading_draw_does_not_shift_restored_reader_place(cx: &mut TestAppContext)
     draw_settled(&mut visual);
     assert!(visual.debug_bounds(RUN_NOTICE).is_none());
     assert_row_within_pixel(&mut visual, row, "after closing run failure notice");
+}
+
+#[gpui::test]
+fn v2_failed_load_shows_only_agent_notice_and_run_notice_comes_with_data(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "agent-v2-failed-load", |_| {});
+    connect_and_open_thread_route(&mut visual, window, "error");
+    assert!(visual.debug_bounds(NOTICE).is_some());
+    assert!(visual.debug_bounds(RUN_NOTICE).is_none());
+    apply_catalog_now(&mut visual, window, failed_catalog());
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(failed_thread_data(THREAD_ID, FAILURE_CAUSE)), cx);
+    });
+    draw_settled(&mut visual);
+    assert_notice_under_top_bar(&mut visual);
+    assert!(visual.debug_bounds(RUN_NOTICE).is_none());
+    let failed_tree = support::a11y_tree(&mut visual);
+    assert!(
+        failed_tree.contains(texts::THREAD_LOAD_FAILED_HEADING),
+        "failure heading missing: {failed_tree}"
+    );
+    assert!(
+        !failed_tree.contains(run_failure_texts::NO_REASON_TEXT),
+        "run failure notice showed on failed load: {failed_tree}"
+    );
+    assert_single_agent_notice(&failed_tree);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(thread_data(THREAD_ID, failed_items_projection())), cx);
+    });
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds(RUN_NOTICE).is_some());
+    assert!(visual.debug_bounds(NOTICE).is_some());
+    let ready_tree = support::a11y_tree(&mut visual);
+    assert!(
+        ready_tree.contains("the connection closed"),
+        "run failure reason missing after data: {ready_tree}"
+    );
 }

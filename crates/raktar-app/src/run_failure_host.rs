@@ -25,6 +25,10 @@ pub fn top_notice_order(run_failure: bool, agent: bool) -> Vec<TopNoticeSlot> {
     slots
 }
 
+pub fn top_notice_slots(thread_ready: bool, run_failure: bool, agent: bool) -> Vec<TopNoticeSlot> {
+    top_notice_order(thread_ready && run_failure, agent)
+}
+
 pub struct RunFailureHost {
     pub(crate) model: RunFailureNoticeModel,
     pub(crate) notice: Option<RunFailureNotice>,
@@ -131,7 +135,11 @@ impl MainWindow {
     /// that each change of its height is measured.
     pub(crate) fn render_top_notices(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let mut agent = self.agent_notice_element(theme, cx);
-        let slots = top_notice_order(self.run_failure.notice.is_some(), agent.is_some());
+        let slots = top_notice_slots(
+            self.thread_ready(),
+            self.run_failure.notice.is_some(),
+            agent.is_some(),
+        );
         let mut column = div().flex().flex_col().flex_none().w_full();
         for slot in slots {
             column = match slot {
@@ -184,5 +192,18 @@ mod tests {
         );
         assert_eq!(top_notice_order(false, true), vec![TopNoticeSlot::Agent]);
         assert!(top_notice_order(false, false).is_empty());
+    }
+
+    #[test]
+    fn v2_loading_and_failed_threads_show_only_the_agent_notice() {
+        assert_eq!(
+            top_notice_slots(false, true, true),
+            vec![TopNoticeSlot::Agent]
+        );
+        assert!(top_notice_slots(false, true, false).is_empty());
+        assert_eq!(
+            top_notice_slots(true, true, true),
+            vec![TopNoticeSlot::RunFailure, TopNoticeSlot::Agent]
+        );
     }
 }

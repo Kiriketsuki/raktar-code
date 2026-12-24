@@ -6,8 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::process::{
-    kill_process, kill_processes_with_marker, process_alive, wait_no_processes_with_marker,
-    wait_process_gone,
+    kill_matching_process, process_alive, wait_no_processes_with_marker, wait_process_gone,
 };
 use common::{ProcessOutput, TempHome, parse_logs};
 use conversation_support::{RunningServer, THREAD_ID, thread_projection};
@@ -27,15 +26,23 @@ const WIDE_STOP_MARGIN: Duration = Duration::from_secs(25);
 const CUT_STAGE_PROVIDER_WORKERS: &str = "provider-workers";
 
 struct ProcessCleanupGuard {
-    marker: String,
+    program_name: String,
+    home_marker: String,
     pid_files: Vec<String>,
     armed: bool,
 }
 
 impl ProcessCleanupGuard {
-    fn new(marker: String, pid_files: Vec<String>) -> Self {
+    fn new(home: &TempHome, pid_files: Vec<String>) -> Self {
+        let program_name = fake_agent_path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let home_marker = home.path.to_string_lossy().into_owned();
         Self {
-            marker,
+            program_name,
+            home_marker,
             pid_files,
             armed: true,
         }
@@ -52,13 +59,10 @@ impl Drop for ProcessCleanupGuard {
             return;
         }
         for path in &self.pid_files {
-            if let Some(pid) = read_pid_if_present(path)
-                && process_alive(pid)
-            {
-                kill_process(pid);
+            if let Some(pid) = read_pid_if_present(path) {
+                kill_matching_process(pid, &self.program_name, &self.home_marker);
             }
         }
-        kill_processes_with_marker(&self.marker);
     }
 }
 
@@ -68,7 +72,7 @@ fn b214_b103_a27_orderly_stop_with_slow_close_exits_zero() {
     let home = TempHome::new("orderly-stop-slow-close");
     let log_text = home_file_path(&home, REQUEST_LOG_NAME);
     let agent_pid_path = home_file_path(&home, AGENT_PID_FILE_NAME);
-    let mut cleanup = ProcessCleanupGuard::new(log_text.clone(), vec![agent_pid_path.clone()]);
+    let mut cleanup = ProcessCleanupGuard::new(&home, vec![agent_pid_path.clone()]);
     let arguments = [
         "--turn-script",
         "end-turn",
@@ -102,10 +106,8 @@ fn b214_a27_orderly_stop_ends_ignoring_agent_and_child_and_restarts_cleanly() {
     let log_text = home_file_path(&home, REQUEST_LOG_NAME);
     let agent_pid_path = home_file_path(&home, AGENT_PID_FILE_NAME);
     let child_pid_path = home_file_path(&home, CHILD_PID_FILE_NAME);
-    let mut cleanup = ProcessCleanupGuard::new(
-        log_text.clone(),
-        vec![child_pid_path.clone(), agent_pid_path.clone()],
-    );
+    let mut cleanup =
+        ProcessCleanupGuard::new(&home, vec![child_pid_path.clone(), agent_pid_path.clone()]);
     let arguments = ignoring_agent_with_child_args(&log_text, &agent_pid_path, &child_pid_path);
     let server =
         start_server_with_live_worker(&home, "cmd-agent-ignore", "cmd-send-ignore", &arguments);
@@ -125,10 +127,8 @@ fn b214_a27_termination_signal_ends_ignoring_agent_and_child_and_restarts_cleanl
     let log_text = home_file_path(&home, REQUEST_LOG_NAME);
     let agent_pid_path = home_file_path(&home, AGENT_PID_FILE_NAME);
     let child_pid_path = home_file_path(&home, CHILD_PID_FILE_NAME);
-    let mut cleanup = ProcessCleanupGuard::new(
-        log_text.clone(),
-        vec![child_pid_path.clone(), agent_pid_path.clone()],
-    );
+    let mut cleanup =
+        ProcessCleanupGuard::new(&home, vec![child_pid_path.clone(), agent_pid_path.clone()]);
     let arguments = ignoring_agent_with_child_args(&log_text, &agent_pid_path, &child_pid_path);
     let server =
         start_server_with_live_worker(&home, "cmd-agent-signal", "cmd-send-signal", &arguments);
@@ -151,7 +151,7 @@ fn b215_a85_stop_during_slow_ready_check_exits_zero_and_ends_agent() {
     let home = TempHome::new("orderly-stop-ready-check");
     let log_text = home_file_path(&home, REQUEST_LOG_NAME);
     let agent_pid_path = home_file_path(&home, AGENT_PID_FILE_NAME);
-    let mut cleanup = ProcessCleanupGuard::new(log_text.clone(), vec![agent_pid_path.clone()]);
+    let mut cleanup = ProcessCleanupGuard::new(&home, vec![agent_pid_path.clone()]);
     let binary = fake_agent_path().to_string_lossy().into_owned();
     let server = RunningServer::start(&home);
     let response = command_response(

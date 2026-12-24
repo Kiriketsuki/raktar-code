@@ -406,6 +406,25 @@ impl CommandHandle {
     }
 
     #[cfg(feature = "test-support")]
+    /// Seed a pending approval request with no live answer path for refusal tests.
+    pub async fn seed_test_unavailable_request(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+    ) -> Result<(), CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::SeedTestUnavailableRequest {
+                thread_id: thread_id.to_string(),
+                request_id: request_id.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    #[cfg(feature = "test-support")]
     /// End a seeded turn in the decision state for a refused worker input test.
     pub async fn finish_test_turn(
         &self,

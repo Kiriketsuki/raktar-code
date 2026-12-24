@@ -4,8 +4,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use raktar_wire::{
-    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, MAX_HTTP_BODY_BYTES, WireFailure,
-    encode_http_reply,
+    Envelope, EnvelopeKind, ErrorPayload, ErrorTag, MAX_HTTP_BODY_BYTES, PAYLOAD_FIELD_REASON,
+    PAYLOAD_FIELD_REQUIRED_SCOPE, WireFailure, encode_http_reply,
 };
 use serde_json::{Map, Value};
 
@@ -91,7 +91,7 @@ pub fn scope_denied(id: Option<String>, name: &str, required_scope: &str) -> Res
 pub fn scope_denied_payload(required_scope: &str) -> ErrorPayload {
     let mut details = Map::new();
     details.insert(
-        "required_scope".to_string(),
+        PAYLOAD_FIELD_REQUIRED_SCOPE.to_string(),
         Value::String(required_scope.to_string()),
     );
     ErrorPayload::new(
@@ -103,7 +103,10 @@ pub fn scope_denied_payload(required_scope: &str) -> ErrorPayload {
 
 pub fn reason_payload(tag: ErrorTag, message: &str, reason: &str) -> ErrorPayload {
     let mut details = Map::new();
-    details.insert("reason".to_string(), Value::String(reason.to_string()));
+    details.insert(
+        PAYLOAD_FIELD_REASON.to_string(),
+        Value::String(reason.to_string()),
+    );
     ErrorPayload::new(tag, message).with_details(details)
 }
 
@@ -114,7 +117,10 @@ pub fn conflict_with_reason(
     message: &str,
 ) -> Response {
     let mut details = Map::new();
-    details.insert("reason".to_string(), Value::String(reason.to_string()));
+    details.insert(
+        PAYLOAD_FIELD_REASON.to_string(),
+        Value::String(reason.to_string()),
+    );
     let payload = ErrorPayload::new(ErrorTag::Conflict, message).with_details(details);
     error_response(id, name, payload)
 }

@@ -1,12 +1,14 @@
 //! In-memory turn seed for provider worker tests under test support.
 
 use raktar_core::{
-    ATTEMPT_CREATED_EVENT, ATTEMPT_REASON_INITIAL, ATTEMPT_STATUS_PENDING, DecisionState,
-    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, RUN_CREATED_EVENT, THREAD_CREATED_EVENT,
-    THREAD_STATUS_IDLE, THREAD_STATUS_STARTING, TurnEndState, TurnEnded, WORK_STYLE_NORMAL, apply,
-    decide_turn_ended, thread_stream,
+    APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT, ATTEMPT_REASON_INITIAL,
+    ATTEMPT_STATUS_PENDING, DecisionState, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED,
+    RUN_CREATED_EVENT, THREAD_CREATED_EVENT, THREAD_STATUS_IDLE, THREAD_STATUS_STARTING,
+    TurnEndState, TurnEnded, WORK_STYLE_NORMAL, apply, decide_turn_ended, thread_stream,
 };
-use raktar_messages::{AttemptRecord, Event, RunRecord, ThreadRecord, ToValue};
+use raktar_messages::{
+    ApprovalRequestRecord, AttemptRecord, Event, RunRecord, ThreadRecord, ToValue,
+};
 
 const TEST_TIME: &str = "2027-01-01T00:00:00Z";
 const TEST_PROJECT_ID: &str = "project-1";
@@ -15,6 +17,7 @@ const TEST_MODEL: &str = "default";
 const FIRST_STREAM_POSITION: u64 = 1;
 const SECOND_STREAM_POSITION: u64 = 2;
 const THIRD_STREAM_POSITION: u64 = 3;
+const UNAVAILABLE_REQUEST_STREAM_POSITION: u64 = 10_000;
 const FIRST_ORDINAL: u64 = 1;
 
 pub(super) fn seed_test_turn(
@@ -117,6 +120,31 @@ pub(super) fn finish_test_turn(
         next = apply(next, event)?;
     }
     Ok(next)
+}
+
+pub(super) fn seed_test_unavailable_request(
+    state: DecisionState,
+    thread_id: &str,
+    request_id: &str,
+) -> Result<DecisionState, raktar_core::CoreError> {
+    let record = ApprovalRequestRecord {
+        request_id: request_id.to_string(),
+        kind: "command".to_string(),
+        state: "pending".to_string(),
+        approval_decision: None,
+        answer_state: "unavailable".to_string(),
+        created_at: TEST_TIME.to_string(),
+        resolved_at: None,
+    };
+    let event = test_event(
+        thread_id,
+        None,
+        "test-unavailable-request",
+        UNAVAILABLE_REQUEST_STREAM_POSITION,
+        APPROVAL_REQUEST_PENDING_EVENT,
+        record.to_value(),
+    );
+    apply(state, &event)
 }
 
 fn test_event(

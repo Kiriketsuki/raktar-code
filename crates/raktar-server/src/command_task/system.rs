@@ -91,6 +91,12 @@ pub(super) enum CommandMessage {
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
     #[cfg(feature = "test-support")]
+    SeedTestUnavailableRequest {
+        thread_id: String,
+        request_id: String,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
+    #[cfg(feature = "test-support")]
     FinishTestTurn {
         run_id: String,
         attempt_id: String,

@@ -254,15 +254,26 @@ impl MainWindow {
                 }
             }
         }
-        if let Some(active) = state.active_tab()
-            && active.file_preview().is_some()
-            && let Some((wrap, copy)) = self.work_panel.preview.focus_handles_for(&active.key())
-        {
-            if wrap.is_rendered(window) {
-                stops.push(wrap);
+        if let Some(active) = state.active_tab() {
+            if active.file_preview().is_some()
+                && let Some((wrap, copy)) = self.work_panel.preview.focus_handles_for(&active.key())
+            {
+                if wrap.is_rendered(window) {
+                    stops.push(wrap);
+                }
+                if copy.is_rendered(window) {
+                    stops.push(copy);
+                }
             }
-            if copy.is_rendered(window) {
-                stops.push(copy);
+            if active.file_diff().is_some()
+                && let Some(key) = self.current_work_panel_thread_key()
+                && let Some(handles) = self.work_panel.diff.focus_handles_for(&key)
+            {
+                for handle in handles {
+                    if handle.is_rendered(window) {
+                        stops.push(handle);
+                    }
+                }
             }
         }
         stops

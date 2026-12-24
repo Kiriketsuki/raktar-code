@@ -194,7 +194,11 @@ mod tests {
     fn b66_shorter_content_and_bad_numbers_are_safe() {
         let drag = ScrollBarDrag::grab(200.0, 1_000.0, 400.0, 93.0).expect("grab");
         assert!(thumb(200.0, 150.0, 400.0).is_none());
-        assert_eq!(drag.thumb_at(400.0).height, SCROLL_THUMB_MIN_HEIGHT);
+        assert_eq!(drag.thumb_at(400.0).height, 40.0);
+        assert_eq!(
+            drag.thumb_at(400.0).height,
+            thumb(200.0, 1_000.0, 400.0).expect("thumb").height
+        );
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -10.0] {
             assert!(thumb(value, 400.0, 0.0).is_none());
             assert!(thumb(200.0, value, 0.0).is_none());

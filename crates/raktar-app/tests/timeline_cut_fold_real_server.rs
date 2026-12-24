@@ -154,19 +154,21 @@ fn find_button_node(tree: &str, matches_label: impl Fn(&str) -> bool) -> Option<
         .cloned()
 }
 
+fn parse_duration_part(part: &str) -> Option<(&str, u64)> {
+    part.strip_suffix('h')
+        .map(|value| (value, SECONDS_PER_HOUR))
+        .or_else(|| {
+            part.strip_suffix('m')
+                .map(|value| (value, SECONDS_PER_MINUTE))
+        })
+        .or_else(|| part.strip_suffix('s').map(|value| (value, 1)))
+}
+
 fn parse_duration_seconds(text: &str) -> Option<u64> {
     let mut total = 0_u64;
     let mut matched = false;
     for part in text.split_whitespace() {
-        let (digits, factor) = if let Some(value) = part.strip_suffix('h') {
-            (value, SECONDS_PER_HOUR)
-        } else if let Some(value) = part.strip_suffix('m') {
-            (value, SECONDS_PER_MINUTE)
-        } else if let Some(value) = part.strip_suffix('s') {
-            (value, 1)
-        } else {
-            return None;
-        };
+        let (digits, factor) = parse_duration_part(part)?;
         let count = digits.parse::<u64>().ok()?;
         total = total.checked_add(count.checked_mul(factor)?)?;
         matched = true;

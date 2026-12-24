@@ -214,12 +214,12 @@ The Tab key goes to the next part of the window. Shift with Tab goes back.
     - A new empty thread opens, and the text cursor stands in the message field. (08 B29, 10 B76)
 47. Press the Tab key until the mode below the message field has the keyboard. Press Enter, choose the mode that asks first with the arrow keys and press Enter.
     - You always see which part has the keyboard. The name of the new mode stands below the message field. (08 B60, 08 B61, 10 B12, 10 B79)
-48. Go back to the message field with the Tab key. Type `ask` and press Enter.
-    - A card shows the command `echo hello`. (08 B26, 08 B60, 12 B2, 12 B3)
+48. Type `ask`, with no other key before it, and press Enter.
+    - The word goes into the message field. Then a card shows the command `echo hello`. (10 B91, 08 B26, 12 B2, 12 B3)
 49. Go to the button to approve with the Tab key and press Enter.
     - The card goes away, and the agent goes on. (08 B60, 12 B7, 12 B11)
-50. Go back to the message field with the Tab key. Send `wait` and press Escape.
-    - The work ends. (08 B31, 08 B32, 08 B33, 13 B20)
+50. Type `wait`, with no other key before it, and press Enter. Then press Escape.
+    - The word goes into the message field, and the work starts. Escape ends it. (10 B89, 08 B31, 08 B32, 08 B33, 13 B20)
 
 ### A sudden end
 

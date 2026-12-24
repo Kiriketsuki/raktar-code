@@ -54,7 +54,7 @@ impl fmt::Debug for RunFailureNotice {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CachedFailureNotice {
     thread_id: String,
     revision: u64,
@@ -65,7 +65,7 @@ struct CachedFailureNotice {
     notice: RunFailureNotice,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RunFailureNoticeModel {
     closed: BTreeSet<RunFailureKey>,
     cache: Option<CachedFailureNotice>,

@@ -732,7 +732,7 @@ pub(crate) fn render_send_controls_row(
     focus: &FocusHandle,
     click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> Div {
-    send_row(theme, enabled, disabled_reason, focus, click)
+    send_row(send_button(theme, enabled, disabled_reason, focus, click).into_any_element())
 }
 
 fn send_button(

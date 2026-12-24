@@ -34,7 +34,8 @@ pub const PERMISSION_MODE_UNRESTRICTED: &str = "Unrestricted";
 pub const PERMISSION_MODE_ARIA_PREFIX: &str = "Permission mode: ";
 pub const MODE_CHANGING_LABEL: &str = " (changing)";
 pub const MODE_COMMAND_FAILED_TEXT: &str = "The permission mode was not changed.";
-pub const MODE_OTHER_THREAD_REASON: &str = "the open thread changed before the reply.";
+pub const MODE_OTHER_THREAD_REASON: &str =
+    "The message was not sent because the open thread changed before the reply.";
 
 pub const AGENT_NOTICE_ID: &str = "agent-notice";
 pub const AGENT_NOTICE_NAME_ID: &str = "agent-notice-name";
@@ -126,5 +127,12 @@ mod tests {
             mode_command_failed_notice("  "),
             "The permission mode was not changed."
         );
+    }
+
+    #[test]
+    fn b15_mode_other_thread_notice_reports_only_unsent_message() {
+        assert!(!MODE_OTHER_THREAD_REASON.contains(MODE_COMMAND_FAILED_TEXT));
+        assert!(MODE_OTHER_THREAD_REASON.contains("message was not sent"));
+        assert!(MODE_OTHER_THREAD_REASON.contains("open thread changed"));
     }
 }

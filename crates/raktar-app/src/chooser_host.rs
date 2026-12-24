@@ -491,7 +491,14 @@ impl MainWindow {
             ModeCommandOutcome::StartModeCommand(command) => self.start_mode_command(command, cx),
             ModeCommandOutcome::Failed { reason } => self.push_mode_failure(&reason, cx),
             ModeCommandOutcome::DroppedWrongThread => {
-                self.push_mode_failure(chooser_texts::MODE_OTHER_THREAD_REASON, cx);
+                self.push_notice(
+                    Notice::timed(
+                        MODE_FAILED_NOTICE_ID,
+                        NoticeKind::Error,
+                        chooser_texts::MODE_OTHER_THREAD_REASON,
+                    ),
+                    cx,
+                );
             }
             ModeCommandOutcome::Ignored => {}
         }

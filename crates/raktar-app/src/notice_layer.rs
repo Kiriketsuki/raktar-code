@@ -47,6 +47,18 @@ impl NoticeLayer {
         })
     }
 
+    pub(crate) fn texts(&self, cx: &App) -> Vec<String> {
+        let Some(host) = &self.host else {
+            return Vec::new();
+        };
+        host.read_with(cx, |host, _| {
+            host.notices()
+                .iter()
+                .map(|notice| notice.text.clone())
+                .collect()
+        })
+    }
+
     pub(crate) fn with_layer(
         &mut self,
         root: Stateful<Div>,
@@ -79,5 +91,9 @@ impl MainWindow {
 
     pub fn notice_ids(&self, cx: &App) -> Vec<String> {
         self.notice_layer.ids(cx)
+    }
+
+    pub fn notice_texts(&self, cx: &App) -> Vec<String> {
+        self.notice_layer.texts(cx)
     }
 }

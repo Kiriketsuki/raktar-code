@@ -55,7 +55,7 @@ jobs:
   package:
     name: Build the Windows package
     needs: changed
-    if: github.event_name != 'schedule' || needs.changed.outputs.run == 'true'
+    if: ${{ always() && (github.event_name != 'schedule' || needs.changed.outputs.run == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 75
     permissions:

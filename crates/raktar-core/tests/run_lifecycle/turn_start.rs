@@ -1,8 +1,8 @@
 use super::*;
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS,
-    START_TURN_ACTION_KIND, THREAD_RENAMED_EVENT, WORK_STYLE_NORMAL, decode_start_turn_ids,
-    read_activity_item_record, turn_start_request,
+    START_TURN_ACTION_KIND, WORK_STYLE_NORMAL, decode_start_turn_ids, read_activity_item_record,
+    turn_start_request,
 };
 use raktar_messages::{PermissionMode, ProviderRecordChanged, ToValue, WorkStyle};
 

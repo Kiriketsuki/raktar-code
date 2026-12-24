@@ -1,5 +1,6 @@
 //! GPUI view for the file preview of spec 16 B17 to B23.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
@@ -46,6 +47,7 @@ pub type PreviewClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct FilePreviewLists {
     wrapped: ListState,
     plain: UniformListScrollHandle,
+    pending_target: Rc<Cell<Option<usize>>>,
     synced_read: u64,
     synced_lines: usize,
     synced_wrap: bool,
@@ -56,6 +58,7 @@ impl FilePreviewLists {
         Self {
             wrapped: ListState::new(0, ListAlignment::Top, px(FILE_PREVIEW_OVERDRAW)),
             plain: UniformListScrollHandle::new(),
+            pending_target: Rc::new(Cell::new(None)),
             synced_read: 0,
             synced_lines: 0,
             synced_wrap: true,
@@ -85,7 +88,9 @@ impl FilePreviewLists {
                 item_ix: index.saturating_sub(FILE_PREVIEW_TARGET_CENTER_ROWS),
                 offset_in_item: px(0.0),
             });
+            self.pending_target.set(Some(index));
         } else {
+            self.pending_target.set(None);
             self.plain
                 .scroll_to_item_strict(index, ScrollStrategy::Center);
         }
@@ -345,9 +350,12 @@ fn render_lines(
     let language = language_for_path(file_path);
     let body = if preview.wrap_on {
         let state = handlers.lists.wrapped.clone();
+        let check_state = state.clone();
+        let pending_target = handlers.lists.pending_target.clone();
+        let check_target = pending_target.clone();
         let contents = Arc::clone(&text.contents);
         let theme = *theme;
-        list(state, move |index, _window, _cx| {
+        let body = list(state, move |index, _window, _cx| {
             let line = visible_lines(language, &contents, index, 1, marked)
                 .into_iter()
                 .next();
@@ -358,7 +366,29 @@ fn render_lines(
         })
         .flex_1()
         .w_full()
-        .into_any_element()
+        .into_any_element();
+        let wrapper = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
+        let wrapper = if pending_target.get().is_some() {
+            wrapper.on_children_prepainted(move |_bounds, window, _cx| {
+                let Some(index) = check_target.take() else {
+                    return;
+                };
+                let viewport = check_state.viewport_bounds();
+                let inside = check_state.bounds_for_item(index).is_some_and(|bounds| {
+                    bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
+                });
+                if !inside {
+                    check_state.scroll_to(ListOffset {
+                        item_ix: index,
+                        offset_in_item: px(0.0),
+                    });
+                    window.refresh();
+                }
+            })
+        } else {
+            wrapper
+        };
+        wrapper.child(body).into_any_element()
     } else {
         let handle = handlers.lists.plain.clone();
         let contents = Arc::clone(&text.contents);

@@ -717,3 +717,25 @@ fn q1_b22_wrap_off_long_line_after_short_first_line(cx: &mut TestAppContext) {
     );
     assert!(after.origin.x.as_f32() + after.size.width.as_f32() > view.origin.x.as_f32());
 }
+
+#[gpui::test]
+fn q2_b19_wrapped_line_target_stands_in_view(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "q2-target", "/work");
+    let read = open_preview(&mut visual, window, "docs/target.txt", Some(250));
+    let contents = numbered_file(400, 2_000);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/target.txt", &contents, false)),
+    );
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 250");
+    assert!(marked.origin.y.as_f32() >= view.origin.y.as_f32() - 0.5);
+    assert!(marked.origin.y.as_f32() < view.origin.y.as_f32() + view.size.height.as_f32());
+    assert!(marked.origin.y.as_f32() + marked.size.height.as_f32() > view.origin.y.as_f32());
+}

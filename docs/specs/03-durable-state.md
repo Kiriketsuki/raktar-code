@@ -240,7 +240,7 @@ Area 04 owns the attempt record and its fields. Only a run with the status queue
 - ordinal: integer, required, visible, position in the thread.
 - type: text, required, visible, activity item kind from area 11.
 - status: text, required, visible, item status from areas 05 and 11.
-- body: object, required, visible, text, input, output or detail.
+- body: object, required, visible, text, input, output, detail or changed files.
 - updated at: timestamp, required, visible, time of the last change.
 
 **Request record**

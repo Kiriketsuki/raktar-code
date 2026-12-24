@@ -67,6 +67,10 @@ impl OpenParts {
         self.stack.len()
     }
 
+    pub fn part_ids(&self) -> impl Iterator<Item = &str> {
+        self.stack.iter().map(|part| part.id.as_str())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.stack.is_empty()
     }

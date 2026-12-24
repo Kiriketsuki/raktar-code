@@ -12,7 +12,7 @@ The Owner fixed these decisions. The plan keeps them fixed.
 - **D1.** Two processes. One server runs for each environment. The desktop app is a client of the wire protocol. For the first slice, the desktop app starts one local server and connects over loopback.
 - **D2.** The logic core is one crate of pure functions. Commands go in. Events and follow-up actions come out. Projections come from events. The core has no IO, no clock, no random source, no async runtime and no thread. Time and identifiers enter as inputs.
 - **D3.** The logic core moves to Rattle later. Rattle accepts a Rust dialect with limits. So the core uses no third-party crate, no procedural macro, no build script and no unsafe code. The core also uses no dyn trait object, no static mut and no union. It uses standard derives only. A panic aborts in Rattle, so the core returns each error as a value.
-- **D4.** Process control, pseudo-terminals, Git commands and file watching move to Blood later. Put them in one host crate behind a message interface. Each call and each reply is plain data that can cross a process boundary. No callback and no borrowed data crosses that interface.
+- **D4.** Process control, pseudo-terminals, Git commands and file watching move to Blood later. Put them in one host crate behind a message interface. Each call and each reply is plain data that can cross a process boundary. No callback and no borrowed data crosses that interface. After the first trial the parts stay in Rust until a new trial.
 - **D5.** Adapter crates may use the Rust ecosystem: an async runtime, SQLite, JSON and a socket library. Each adapter crate lists its allowed dependencies.
 - **D6.** The first provider is ACP over standard input and output. A small fake ACP agent in the workspace proves the slice in tests.
 - **D7.** The desktop app targets Windows first. The server and the core stay portable to Linux.
@@ -34,13 +34,13 @@ The table lists each crate, its purpose, its allowed dependencies and the later 
 | `raktar-launch` | One protocol between a parent process and its child over private streams: the local launch message, the readiness report, the startup secret rules and the startup token check. | `serde`, `serde_json`, `hmac`, `sha2` | Rust |
 | `raktar-wire` | Wire protocol envelope, framing limits and version rules for clients and server. | `serde`, `serde_json` | Rust |
 | `raktar-store` | SQLite event log, read models, repeat-safe command records and follow-up action queue. It stores text and holds no rule. | `rusqlite` | Rust |
-| `raktar-host` | One message interface for process control, pseudo-terminals, Git commands and file watching. | `process-wrap`, `serde`, `serde_json`, `tokio`, `winapi-util` on Windows, `libc` on Unix for constants only, later `portable-pty` and `notify` | Blood |
+| `raktar-host` | One message interface for process control, pseudo-terminals, Git commands and file watching. | `process-wrap`, `serde`, `serde_json`, `tokio`, `winapi-util` on Windows, `libc` on Unix for constants only, later `portable-pty` and `notify` | Blood after a new trial |
 | `raktar-win32` | Safe Windows helpers for process control. The crate is empty on macOS and Linux. | `windows-sys` on Windows | Rust |
 | `raktar-provider-acp` | ACP provider protocol driver for one provider worker. It uses the official ACP types and connection engine. | `agent-client-protocol` without default features with `unstable_session_fork`, `futures`, `serde_json` | Rust |
 | `raktar-server` | One environment server process. It owns tasks, command order, storage, host link and provider workers. | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-win32` on Windows, `raktar-provider-acp`, `tokio`, `axum`, `futures`, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` | Rust |
 | `raktar-client` | Client side of the wire protocol for the desktop app and tests. It owns connection, access session, subscriptions and cursor resume. | `raktar-wire`, `serde`, `serde_json`, `tokio`, `futures`, `reqwest`, `tokio-tungstenite` | Rust |
 | `raktar-fake-agent` | Small fake ACP agent binary. Tests use it as one local ACP agent. | `agent-client-protocol` with `stdio`, `tokio` | Rust |
-| `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `jiff`, `unicode-segmentation`, `raktar-win32` and `windows-registry` (Windows only), `embed-resource` (build script) | Rust |
+| `raktar-app` | Native desktop app and desktop shell. The crate exists on main as an empty window. It is a client of one local server. | `raktar-client`, `raktar-wire`, `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `icu_properties`, `jiff`, `unicode-segmentation`, `raktar-win32` and `windows-registry` (Windows only), `embed-resource` (build script) | Rust |
 
 ### Core and message rules for Rattle
 
@@ -83,7 +83,7 @@ The core depends on no other crate.
 | `raktar-server` | `raktar-messages`, `raktar-core`, `raktar-launch`, `raktar-wire`, `raktar-store`, `raktar-host`, `raktar-win32` on Windows, `raktar-provider-acp` | `tokio`, `axum` with `ws`, `futures` without default features, `serde`, `serde_json`, `tracing`, `tracing-subscriber`, `getrandom`, `uuid` |
 | `raktar-client` | `raktar-wire` | `tokio`, `futures` without default features, `reqwest` without default features, `tokio-tungstenite`, `serde`, `serde_json` |
 | `raktar-fake-agent` | None | `agent-client-protocol` with `stdio`, `tokio` |
-| `raktar-app` | `raktar-client`, `raktar-wire`, `raktar-win32` on Windows | `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `jiff`, `unicode-segmentation`, `windows-registry` (Windows only), `embed-resource` (build script) |
+| `raktar-app` | `raktar-client`, `raktar-wire`, `raktar-win32` on Windows | `gpui`, `gpui_platform`, `pulldown-cmark`, `serde`, `serde_json`, `getrandom`, `icu_properties`, `jiff`, `unicode-segmentation`, `windows-registry` (Windows only), `embed-resource` (build script) |
 
 ```text
 raktar-app -> raktar-client -> raktar-wire
@@ -268,7 +268,7 @@ Tasks exchange plain data over bounded channels.
 | Startup task | State home lock, listener, migrations gate, readiness report and shutdown | All tasks |
 
 In Slice 1 the host crate runs as one task inside the server process.
-Later the host task can become a Blood process behind the same messages.
+After a new trial the host task can become a Blood process behind the same messages.
 In Slice 1 the server calls the core in process with typed values. Later the server sends the same messages to a Rattle core process.
 
 ### Command order
@@ -412,6 +412,7 @@ The bundled SQLite binding also appears because the store enables it.
 | `unicode-segmentation` | 1.14.0 | MIT OR Apache-2.0 | app | Grapheme cluster boundaries for the text field cursor and selection. |
 | `pulldown-cmark` | 0.13.6 | MIT | app | Markdown event parser for message text. |
 | `jiff` | 0.2.46 | Unlicense OR MIT | app | Local time zones and time formatting for the timeline. |
+| `icu_properties` | 2.4.0 | Unicode-3.0 | app | Unicode character properties for the approval card text rule. |
 | `windows-registry` | 0.6.1 | MIT OR Apache-2.0 | app, Windows only | Read the operating system clock preference. |
 | `embed-resource` | 3.0.12 | MIT | app, build script | Compile the Windows icon and version resource. |
 
@@ -424,6 +425,8 @@ Every listed license allows use in an MIT project.
 `agent-client-protocol` uses no default feature.
 
 `pulldown-cmark` uses no default feature.
+
+`icu_properties` uses no default feature and enables only `compiled_data`.
 
 The `process-wrap` crate uses no default feature.
 
@@ -474,7 +477,7 @@ A crate gains a dependency only in the build step that needs it.
 | Risk | Mitigation |
 |:---|:---|
 | A core pattern does not fit the Rattle dialect. | Core and message rules in part 1 and a guard test for both crates. |
-| The Blood compiler arrives late. | The host message interface uses plain data from step 3. |
+| The Blood compiler changes before 1.0 and has no Windows download. | The host message interface uses plain data from step 3. |
 | SQLite writes block reads. | One store task for Slice 1 and write-ahead logging. Add read connections later. |
 | GPUI 0.3.0 API changes. | Keep GPUI types inside `raktar-app`. The client crate stays UI free. |
 | ACP protocol v1 changes in the crate. | Use the stable v1 API, pin the major version and cover each frame with scripted tests. |

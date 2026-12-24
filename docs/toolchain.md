@@ -270,9 +270,33 @@ In this mode the run skips the timeline pictures.
 
 ## Blood trial
 
-Product code stays Rust during the trial.
-All Blood code lives under `blood/`.
-The trial uses the pinned Blood compiler `0.0.19`.
+The decision of 24 December 2026 is: stay in Rust, watch Blood.
+All app code stays in Rust.
+The small Blood parts stay in `blood/` with their tests.
+The next trial starts when a Blood release has a Windows download.
+Issue #8 is the place for the next trial.
+The Blood parts use the pinned Blood compiler `0.0.19`.
+
+### What the first trial proved
+
+- A small host part works on Linux and Windows.
+  It starts a program, reads its output and ends it with its children at a time limit.
+- The ordered end of a process group works on Linux.
+  It needs an FFI entry in the manifest.
+- The Windows compiler builds from source on a GitHub runner.
+  The build needs about 12 GiB of memory.
+
+### What it did not test
+
+- An agent that runs for hours.
+- Terminals.
+- macOS.
+
+### Known defect
+
+Blood keeps only 8 bits of an exit code on Windows.
+A program that ends with 256 reads as 1, and one that ends with 300 reads as 44.
+The other Windows limits are in [Known limits on Windows](#known-limits-on-windows).
 
 ### Install on Linux
 
@@ -494,8 +518,7 @@ Run the Blood commands in the same process.
 
 ### Known limits on Windows
 
-On Windows, the exit code keeps 8 bits.
-A code of 256 reads as 1 and a code of 300 reads as 44.
+The exit code limit is in [Known defect](#known-defect).
 `cmd.exe` needs the raw argument form.
 
 ### Remove the install

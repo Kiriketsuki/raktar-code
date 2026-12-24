@@ -1,6 +1,8 @@
 //! Deduplication of running check requests by command id (spec 03 B46).
 
 use std::collections::HashMap;
+#[cfg(feature = "test-support")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
 use tokio::sync::watch;
@@ -13,7 +15,31 @@ const CHECK_WAITERS_GONE_EVENT: &str = "http_check_waiters_gone";
 const CHECK_WAITERS_GONE_MESSAGE: &str = "no waiting client remains for the finished check request";
 const CHECK_TASK_ENDED_ERROR: &str = "check-request-task-ended";
 
-type InFlightMap = HashMap<String, watch::Receiver<Option<CheckRequestOutcome>>>;
+struct InFlightEntry {
+    receiver: watch::Receiver<Option<CheckRequestOutcome>>,
+    #[cfg(feature = "test-support")]
+    waiters: Arc<AtomicUsize>,
+}
+
+type InFlightMap = HashMap<String, InFlightEntry>;
+
+pub(super) struct CheckWaiter {
+    receiver: watch::Receiver<Option<CheckRequestOutcome>>,
+    #[cfg(feature = "test-support")]
+    waiters: Arc<AtomicUsize>,
+}
+
+#[cfg(feature = "test-support")]
+struct WaiterCountGuard {
+    waiters: Arc<AtomicUsize>,
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for WaiterCountGuard {
+    fn drop(&mut self) {
+        self.waiters.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CheckRequestOutcome {
@@ -37,9 +63,9 @@ pub(super) enum CheckRequestOutcome {
 pub(super) enum CheckSlot {
     Leader {
         guard: CheckRunGuard,
-        waiter: watch::Receiver<Option<CheckRequestOutcome>>,
+        waiter: CheckWaiter,
     },
-    Waiter(watch::Receiver<Option<CheckRequestOutcome>>),
+    Waiter(CheckWaiter),
 }
 
 #[derive(Clone, Default)]
@@ -50,11 +76,24 @@ pub(super) struct InFlightCheckRequests {
 impl InFlightCheckRequests {
     pub(super) fn claim(&self, command_id: &str) -> CheckSlot {
         let mut guard = lock_map(&self.entries);
-        if let Some(receiver) = guard.get(command_id) {
-            return CheckSlot::Waiter(receiver.clone());
+        if let Some(entry) = guard.get(command_id) {
+            return CheckSlot::Waiter(CheckWaiter {
+                receiver: entry.receiver.clone(),
+                #[cfg(feature = "test-support")]
+                waiters: Arc::clone(&entry.waiters),
+            });
         }
         let (sender, receiver) = watch::channel(None);
-        guard.insert(command_id.to_string(), receiver.clone());
+        #[cfg(feature = "test-support")]
+        let waiters = Arc::new(AtomicUsize::new(0));
+        guard.insert(
+            command_id.to_string(),
+            InFlightEntry {
+                receiver: receiver.clone(),
+                #[cfg(feature = "test-support")]
+                waiters: Arc::clone(&waiters),
+            },
+        );
         CheckSlot::Leader {
             guard: CheckRunGuard {
                 entries: Arc::clone(&self.entries),
@@ -62,14 +101,23 @@ impl InFlightCheckRequests {
                 sender: Some(sender),
                 finished: false,
             },
-            waiter: receiver,
+            waiter: CheckWaiter {
+                receiver,
+                #[cfg(feature = "test-support")]
+                waiters,
+            },
         }
     }
 
-    pub(super) async fn wait(
-        mut receiver: watch::Receiver<Option<CheckRequestOutcome>>,
-    ) -> CheckRequestOutcome {
-        match receiver.wait_for(Option::is_some).await {
+    pub(super) async fn wait(mut waiter: CheckWaiter) -> CheckRequestOutcome {
+        #[cfg(feature = "test-support")]
+        let _wait_guard = {
+            waiter.waiters.fetch_add(1, Ordering::AcqRel);
+            WaiterCountGuard {
+                waiters: Arc::clone(&waiter.waiters),
+            }
+        };
+        match waiter.receiver.wait_for(Option::is_some).await {
             Ok(value) => value.clone().unwrap_or(CheckRequestOutcome::CommandFailed {
                 error_tag: CHECK_TASK_ENDED_ERROR,
             }),
@@ -77,6 +125,13 @@ impl InFlightCheckRequests {
                 error_tag: CHECK_TASK_ENDED_ERROR,
             },
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn waiter_count(&self, command_id: &str) -> usize {
+        lock_map(&self.entries)
+            .get(command_id)
+            .map_or(0, |entry| entry.waiters.load(Ordering::Acquire))
     }
 }
 
@@ -177,7 +232,8 @@ mod tests {
         };
         let dropped_task = tokio::spawn(InFlightCheckRequests::wait(dropped_waiter));
         dropped_task.abort();
-        let _ = dropped_task.await;
+        let error = dropped_task.await.expect_err("aborted waiter cancels");
+        assert!(error.is_cancelled());
         let expected = CheckRequestOutcome::Stored {
             outcome_sequence: 3,
             reply_text: "[]".to_string(),

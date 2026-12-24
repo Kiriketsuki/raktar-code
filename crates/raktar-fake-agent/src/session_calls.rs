@@ -137,6 +137,16 @@ fn write_close_marker(path: Option<&str>) -> Result<()> {
         .map_err(|_| Error::invalid_params().data("close marker write failed"))
 }
 
+pub(crate) async fn wait_for_handshake(options: &ScriptOptions) -> Result<()> {
+    if let Some(path) = &options.handshake_wait_for {
+        wait_for_path(path).await?;
+    }
+    if let Some(delay) = options.slow_handshake {
+        tokio::time::sleep(delay).await;
+    }
+    Ok(())
+}
+
 async fn wait_for_path(path: &str) -> Result<()> {
     while !Path::new(path).is_file() {
         tokio::time::sleep(CLOSE_MARKER_POLL).await;

@@ -234,6 +234,11 @@ impl HttpState {
     pub async fn live_socket_binding_count(&self) -> usize {
         self.sessions.live_binding_count().await
     }
+
+    #[cfg(feature = "test-support")]
+    pub fn in_flight_check_waiter_count(&self, command_id: &str) -> usize {
+        self.check_in_flight.waiter_count(command_id)
+    }
 }
 
 /// Running HTTP server task with graceful shutdown.

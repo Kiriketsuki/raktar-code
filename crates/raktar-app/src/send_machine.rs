@@ -1,10 +1,14 @@
-//! Pure send state machine of spec 10 B19 to B25 and spec 14 B144, B167.
+//! Pure send state machine of spec 10 B19 to B32 and spec 14 B144, B167.
 
-use raktar_client::MessageDelivery;
+use std::fmt;
 
-use crate::local_state::ThreadTextKey;
+use raktar_client::{MessageDelivery, PermissionMode, WorkStyle};
+
+use crate::local_state::{PromotionTarget, ThreadTextKey, debug_text_len};
 use crate::notices::{NoticeEnd, NoticeKind};
 use crate::saved_text::SendSave;
+
+pub const FIRST_SEND_RETRY_LIMIT: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendEnd {
@@ -22,13 +26,106 @@ pub enum SendState {
     Ended { end: SendEnd, request: SendRequest },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SendRequest {
+#[derive(Clone, PartialEq, Eq)]
+pub struct ThreadSendRequest {
     pub key: ThreadTextKey,
     pub text: String,
     pub delivery: MessageDelivery,
     pub message_id: String,
     pub command_id: String,
+}
+
+/// The first send of a draft with every field of Create thread. Spec 10 B28.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DraftSendRequest {
+    pub draft_id: String,
+    pub key: ThreadTextKey,
+    pub project_id: String,
+    pub title: String,
+    pub provider_id: String,
+    pub model: String,
+    pub permission_mode: PermissionMode,
+    pub work_style: WorkStyle,
+    pub text: String,
+    pub message_id: String,
+    pub command_id: String,
+    pub retries_left: u8,
+}
+
+impl fmt::Debug for ThreadSendRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ThreadSendRequest")
+            .field("key", &self.key)
+            .field("text_len", &debug_text_len(&self.text))
+            .field("delivery", &self.delivery)
+            .field("message_id", &self.message_id)
+            .field("command_id", &self.command_id)
+            .finish()
+    }
+}
+
+impl fmt::Debug for DraftSendRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DraftSendRequest")
+            .field("draft_id", &self.draft_id)
+            .field("key", &self.key)
+            .field("project_id", &self.project_id)
+            .field("title_len", &debug_text_len(&self.title))
+            .field("provider_id", &self.provider_id)
+            .field("model", &self.model)
+            .field("permission_mode", &self.permission_mode)
+            .field("work_style", &self.work_style)
+            .field("text_len", &debug_text_len(&self.text))
+            .field("message_id", &self.message_id)
+            .field("command_id", &self.command_id)
+            .field("retries_left", &self.retries_left)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendRequest {
+    Thread(ThreadSendRequest),
+    Draft(DraftSendRequest),
+}
+
+impl SendRequest {
+    pub fn key(&self) -> &ThreadTextKey {
+        match self {
+            Self::Thread(request) => &request.key,
+            Self::Draft(request) => &request.key,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Thread(request) => &request.text,
+            Self::Draft(request) => &request.text,
+        }
+    }
+
+    pub fn message_id(&self) -> &str {
+        match self {
+            Self::Thread(request) => &request.message_id,
+            Self::Draft(request) => &request.message_id,
+        }
+    }
+
+    pub fn command_id(&self) -> &str {
+        match self {
+            Self::Thread(request) => &request.command_id,
+            Self::Draft(request) => &request.command_id,
+        }
+    }
+
+    pub fn as_draft(&self) -> Option<&DraftSendRequest> {
+        match self {
+            Self::Thread(_) => None,
+            Self::Draft(request) => Some(request),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +170,10 @@ pub enum SendAction {
         command_id: String,
         request: SendRequest,
     },
+    CreateThread {
+        command_id: String,
+        request: DraftSendRequest,
+    },
     ShowEarlyRow {
         key: ThreadTextKey,
         message_id: String,
@@ -89,6 +190,21 @@ pub enum SendAction {
     ClearSavedCopy {
         key: ThreadTextKey,
         message_id: String,
+    },
+    FirstSendAccepted {
+        draft_id: String,
+        key: ThreadTextKey,
+    },
+    FirstSendRetry {
+        request: DraftSendRequest,
+    },
+    FirstSendFailed {
+        draft_id: String,
+        key: ThreadTextKey,
+        message_id: String,
+        text: String,
+        composer_empty: bool,
+        cause: NoticeCause,
     },
     PushNotice(ComposerNoticeSpec),
 }
@@ -159,7 +275,7 @@ impl SendMachine {
             SendState::Idle => false,
             SendState::Saving(request)
             | SendState::Sent(request)
-            | SendState::Ended { request, .. } => request.command_id == command_id,
+            | SendState::Ended { request, .. } => request.command_id() == command_id,
         };
         state_match
             || self
@@ -204,12 +320,22 @@ impl SendMachine {
         if matches!(self.state, SendState::Saving(_) | SendState::Sent(_)) {
             return Vec::new();
         }
-        let save = SendSave::Thread {
-            key: request.key.clone(),
-            message_id: request.message_id.clone(),
-            text: request.text.clone(),
+        let save = match &request {
+            SendRequest::Thread(thread) => SendSave::Thread {
+                key: thread.key.clone(),
+                message_id: thread.message_id.clone(),
+                text: thread.text.clone(),
+            },
+            SendRequest::Draft(draft) => SendSave::Draft {
+                draft_id: draft.draft_id.clone(),
+                target: PromotionTarget {
+                    environment_id: draft.key.environment_id.clone(),
+                    thread_id: draft.key.thread_id.clone(),
+                },
+                message_id: draft.message_id.clone(),
+            },
         };
-        let message_id = request.message_id.clone();
+        let message_id = request.message_id().to_string();
         self.state = SendState::Saving(request);
         vec![SendAction::SaveBeforeSend { message_id, save }]
     }
@@ -223,24 +349,14 @@ impl SendMachine {
         let SendState::Saving(request) = &self.state else {
             return Vec::new();
         };
-        if request.message_id != message_id {
+        if request.message_id() != message_id {
             return Vec::new();
         }
         let request = request.clone();
         match outcome {
             Ok(()) => {
                 self.state = SendState::Sent(request.clone());
-                vec![
-                    SendAction::SendMessage {
-                        command_id: request.command_id.clone(),
-                        request: request.clone(),
-                    },
-                    SendAction::ShowEarlyRow {
-                        key: request.key.clone(),
-                        message_id: request.message_id.clone(),
-                        text: request.text.clone(),
-                    },
-                ]
+                send_started_actions(request)
             }
             Err(reason) => {
                 self.state = SendState::Idle;
@@ -258,40 +374,115 @@ impl SendMachine {
         let SendState::Sent(request) = &self.state else {
             return self.late_finished(command_id, outcome);
         };
-        if request.command_id != command_id {
+        if request.command_id() != command_id {
             return self.late_finished(command_id, outcome);
         }
         let request = request.clone();
+        if let SendRequest::Draft(draft) = &request {
+            return self.draft_command_finished(draft.clone(), outcome, composer_empty);
+        }
+        let SendRequest::Thread(thread) = &request else {
+            return Vec::new();
+        };
+        let request = thread.clone();
+        self.thread_command_finished(request, outcome, composer_empty)
+    }
+
+    fn thread_command_finished(
+        &mut self,
+        request: ThreadSendRequest,
+        outcome: SendOutcome,
+        composer_empty: bool,
+    ) -> Vec<SendAction> {
         match outcome {
             SendOutcome::Accepted => self.finish_end(
-                request.clone(),
+                SendRequest::Thread(request.clone()),
                 SendEnd::Accepted,
                 composer_empty,
                 None,
                 false,
             ),
             SendOutcome::Refused { reason } => self.finish_end(
-                request,
+                SendRequest::Thread(request),
                 SendEnd::Refused,
                 composer_empty,
                 Some(NoticeCause::SendRefused { reason }),
                 false,
             ),
             SendOutcome::NotConfirmed => self.finish_end(
-                request,
+                SendRequest::Thread(request),
                 SendEnd::NotConfirmed,
                 composer_empty,
                 Some(NoticeCause::NotConfirmed),
                 true,
             ),
             SendOutcome::ConnectionLost { reason } => self.finish_end(
-                request,
+                SendRequest::Thread(request),
                 SendEnd::ConnectionLost,
                 composer_empty,
                 Some(NoticeCause::ConnectionLost { reason }),
                 true,
             ),
         }
+    }
+
+    fn draft_command_finished(
+        &mut self,
+        draft: DraftSendRequest,
+        outcome: SendOutcome,
+        composer_empty: bool,
+    ) -> Vec<SendAction> {
+        let request = SendRequest::Draft(draft.clone());
+        match outcome {
+            SendOutcome::Accepted => {
+                self.state = SendState::Ended {
+                    end: SendEnd::Accepted,
+                    request,
+                };
+                vec![SendAction::FirstSendAccepted {
+                    draft_id: draft.draft_id,
+                    key: draft.key,
+                }]
+            }
+            SendOutcome::ConnectionLost { .. } if draft.retries_left > 0 => {
+                let mut retry = draft;
+                retry.retries_left = retry.retries_left.saturating_sub(1);
+                self.state = SendState::Sent(SendRequest::Draft(retry.clone()));
+                vec![SendAction::FirstSendRetry { request: retry }]
+            }
+            SendOutcome::Refused { reason } => self.end_draft(
+                request,
+                SendEnd::Refused,
+                composer_empty,
+                NoticeCause::SendRefused { reason },
+            ),
+            SendOutcome::NotConfirmed => self.end_draft(
+                request,
+                SendEnd::NotConfirmed,
+                composer_empty,
+                NoticeCause::NotConfirmed,
+            ),
+            SendOutcome::ConnectionLost { reason } => self.end_draft(
+                request,
+                SendEnd::ConnectionLost,
+                composer_empty,
+                NoticeCause::ConnectionLost { reason },
+            ),
+        }
+    }
+
+    fn end_draft(
+        &mut self,
+        request: SendRequest,
+        end: SendEnd,
+        composer_empty: bool,
+        cause: NoticeCause,
+    ) -> Vec<SendAction> {
+        self.state = SendState::Ended {
+            end,
+            request: request.clone(),
+        };
+        failure_actions(&request, composer_empty, cause)
     }
 
     fn finish_end(
@@ -311,10 +502,13 @@ impl SendMachine {
         }
         match cause {
             Some(cause) => failure_actions(&request, composer_empty, cause),
-            None => vec![SendAction::ClearSavedCopy {
-                key: request.key,
-                message_id: request.message_id,
-            }],
+            None => match &request {
+                SendRequest::Thread(thread) => vec![SendAction::ClearSavedCopy {
+                    key: thread.key.clone(),
+                    message_id: thread.message_id.clone(),
+                }],
+                SendRequest::Draft(_) => Vec::new(),
+            },
         }
     }
 
@@ -352,16 +546,79 @@ impl SendMachine {
     }
 
     fn abandon(&mut self, request: &SendRequest) {
+        let Some(thread) = thread_request(request) else {
+            return;
+        };
         self.abandoned.push(AbandonedSend {
-            command_id: request.command_id.clone(),
-            message_id: request.message_id.clone(),
-            key: request.key.clone(),
+            command_id: thread.command_id.clone(),
+            message_id: thread.message_id.clone(),
+            key: thread.key.clone(),
         });
+    }
+}
+
+fn thread_request(request: &SendRequest) -> Option<&ThreadSendRequest> {
+    match request {
+        SendRequest::Thread(thread) => Some(thread),
+        SendRequest::Draft(_) => None,
+    }
+}
+
+fn send_started_actions(request: SendRequest) -> Vec<SendAction> {
+    let key = request.key().clone();
+    let message_id = request.message_id().to_string();
+    let text = request.text().to_string();
+    let early = SendAction::ShowEarlyRow {
+        key,
+        message_id,
+        text,
+    };
+    match request {
+        SendRequest::Thread(thread) => vec![
+            SendAction::SendMessage {
+                command_id: thread.command_id.clone(),
+                request: SendRequest::Thread(thread),
+            },
+            early,
+        ],
+        SendRequest::Draft(draft) => vec![
+            SendAction::CreateThread {
+                command_id: draft.command_id.clone(),
+                request: draft,
+            },
+            early,
+        ],
     }
 }
 
 fn failure_actions(
     request: &SendRequest,
+    composer_empty: bool,
+    cause: NoticeCause,
+) -> Vec<SendAction> {
+    if let SendRequest::Draft(draft) = request {
+        return vec![
+            SendAction::ClearEarlyRow {
+                key: draft.key.clone(),
+            },
+            SendAction::FirstSendFailed {
+                draft_id: draft.draft_id.clone(),
+                key: draft.key.clone(),
+                message_id: draft.message_id.clone(),
+                text: draft.text.clone(),
+                composer_empty,
+                cause,
+            },
+        ];
+    }
+    let Some(thread) = thread_request(request) else {
+        return Vec::new();
+    };
+    failure_actions_thread(thread, composer_empty, cause)
+}
+
+fn failure_actions_thread(
+    request: &ThreadSendRequest,
     composer_empty: bool,
     cause: NoticeCause,
 ) -> Vec<SendAction> {
@@ -418,328 +675,5 @@ fn notice_action(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_request(message: &str, command: &str) -> SendRequest {
-        SendRequest {
-            key: ThreadTextKey::new("env", "thread"),
-            text: " hello ".to_string(),
-            delivery: MessageDelivery::Automatic,
-            message_id: message.to_string(),
-            command_id: command.to_string(),
-        }
-    }
-
-    fn saved_machine() -> (SendMachine, SendRequest) {
-        let mut machine = SendMachine::new();
-        let request = sample_request("m1", "c1");
-        machine.on_event(SendEvent::Requested(request.clone()));
-        machine.on_event(SendEvent::SaveFinished {
-            message_id: "m1".to_string(),
-            outcome: Ok(()),
-            composer_empty: true,
-        });
-        (machine, request)
-    }
-
-    #[test]
-    fn b167_save_comes_before_send_and_early_row_and_second_press_waits() {
-        let mut machine = SendMachine::new();
-        let request = sample_request("m1", "c1");
-        let first = machine.on_event(SendEvent::Requested(request.clone()));
-        assert_eq!(
-            first,
-            vec![SendAction::SaveBeforeSend {
-                message_id: "m1".to_string(),
-                save: SendSave::Thread {
-                    key: request.key.clone(),
-                    message_id: "m1".to_string(),
-                    text: " hello ".to_string(),
-                },
-            }]
-        );
-        assert_eq!(machine.state(), &SendState::Saving(request.clone()));
-        assert!(
-            machine
-                .on_event(SendEvent::Requested(sample_request("m2", "c2")))
-                .is_empty()
-        );
-        let next = machine.on_event(SendEvent::SaveFinished {
-            message_id: "m1".to_string(),
-            outcome: Ok(()),
-            composer_empty: true,
-        });
-        assert_eq!(next.len(), 2);
-        assert!(matches!(
-            next.first(),
-            Some(SendAction::SendMessage { command_id, .. }) if command_id == "c1"
-        ));
-        assert!(matches!(
-            next.get(1),
-            Some(SendAction::ShowEarlyRow { message_id, .. }) if message_id == "m1"
-        ));
-        assert_eq!(machine.state(), &SendState::Sent(request.clone()));
-        assert!(
-            machine
-                .on_event(SendEvent::Requested(sample_request("m2", "c2")))
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn save_failure_sends_nothing_keeps_text_and_pushes_reason_notice() {
-        let mut machine = SendMachine::new();
-        let request = sample_request("m1", "c1");
-        machine.on_event(SendEvent::Requested(request.clone()));
-        let actions = machine.on_event(SendEvent::SaveFinished {
-            message_id: "m1".to_string(),
-            outcome: Err("saved state could not be written".to_string()),
-            composer_empty: true,
-        });
-        assert_eq!(
-            actions,
-            vec![
-                SendAction::ClearEarlyRow {
-                    key: request.key.clone(),
-                },
-                SendAction::PutTextBack {
-                    key: request.key.clone(),
-                    message_id: "m1".to_string(),
-                    text: " hello ".to_string(),
-                },
-                SendAction::PushNotice(ComposerNoticeSpec {
-                    id: "send-failed-m1".to_string(),
-                    kind: NoticeKind::Error,
-                    cause: NoticeCause::SaveFailed {
-                        reason: "saved state could not be written".to_string(),
-                    },
-                    copy: None,
-                    end: NoticeEnd::AfterFiveSeconds,
-                }),
-            ]
-        );
-        assert_eq!(machine.state(), &SendState::Idle);
-        assert!(!actions.iter().any(|action| matches!(
-            action,
-            SendAction::SendMessage { .. } | SendAction::ShowEarlyRow { .. }
-        )));
-    }
-
-    #[test]
-    fn save_failure_with_filled_composer_offers_copy() {
-        let mut machine = SendMachine::new();
-        let request = sample_request("m1", "c1");
-        machine.on_event(SendEvent::Requested(request.clone()));
-        let actions = machine.on_event(SendEvent::SaveFinished {
-            message_id: "m1".to_string(),
-            outcome: Err("saved state could not be written".to_string()),
-            composer_empty: false,
-        });
-        assert!(matches!(
-            actions.as_slice(),
-            [
-                SendAction::ClearEarlyRow { .. },
-                SendAction::PushNotice(ComposerNoticeSpec {
-                    cause: NoticeCause::SaveFailed { .. },
-                    copy: Some(CopyOffer { .. }),
-                    end: NoticeEnd::UntilRemoved,
-                    ..
-                })
-            ]
-        ));
-    }
-
-    #[test]
-    fn accepted_keeps_early_row_and_clears_saved_copy_and_new_press_gets_new_ids() {
-        let (mut machine, request) = saved_machine();
-        let actions = machine.on_event(SendEvent::CommandFinished {
-            command_id: "c1".to_string(),
-            outcome: SendOutcome::Accepted,
-            composer_empty: true,
-        });
-        assert_eq!(
-            actions,
-            vec![SendAction::ClearSavedCopy {
-                key: request.key.clone(),
-                message_id: "m1".to_string(),
-            }]
-        );
-        assert_eq!(
-            machine.state(),
-            &SendState::Ended {
-                end: SendEnd::Accepted,
-                request: request.clone(),
-            }
-        );
-        let next = machine.on_event(SendEvent::Requested(sample_request("m2", "c2")));
-        assert!(matches!(
-            next.as_slice(),
-            [SendAction::SaveBeforeSend { message_id, .. }] if message_id == "m2"
-        ));
-    }
-
-    #[test]
-    fn refused_with_empty_composer_puts_text_back() {
-        let (mut empty, request) = saved_machine();
-        let actions = empty.on_event(SendEvent::CommandFinished {
-            command_id: "c1".to_string(),
-            outcome: SendOutcome::Refused {
-                reason: "conflict".to_string(),
-            },
-            composer_empty: true,
-        });
-        assert_eq!(
-            actions,
-            vec![
-                SendAction::ClearEarlyRow {
-                    key: request.key.clone(),
-                },
-                SendAction::PutTextBack {
-                    key: request.key.clone(),
-                    message_id: "m1".to_string(),
-                    text: " hello ".to_string(),
-                },
-                SendAction::PushNotice(ComposerNoticeSpec {
-                    id: "send-failed-m1".to_string(),
-                    kind: NoticeKind::Error,
-                    cause: NoticeCause::SendRefused {
-                        reason: "conflict".to_string(),
-                    },
-                    copy: None,
-                    end: NoticeEnd::AfterFiveSeconds,
-                }),
-            ]
-        );
-    }
-
-    #[test]
-    fn not_confirmed_with_filled_composer_offers_copy() {
-        let (mut filled, request) = saved_machine();
-        let actions = filled.on_event(SendEvent::CommandFinished {
-            command_id: "c1".to_string(),
-            outcome: SendOutcome::NotConfirmed,
-            composer_empty: false,
-        });
-        assert_eq!(
-            actions,
-            vec![
-                SendAction::ClearEarlyRow {
-                    key: request.key.clone(),
-                },
-                SendAction::PushNotice(ComposerNoticeSpec {
-                    id: "send-copy-m1".to_string(),
-                    kind: NoticeKind::Error,
-                    cause: NoticeCause::NotConfirmed,
-                    copy: Some(CopyOffer {
-                        key: request.key.clone(),
-                        message_id: "m1".to_string(),
-                        text: " hello ".to_string(),
-                    }),
-                    end: NoticeEnd::UntilRemoved,
-                }),
-            ]
-        );
-        assert_eq!(
-            filled.state(),
-            &SendState::Ended {
-                end: SendEnd::NotConfirmed,
-                request,
-            }
-        );
-    }
-
-    #[test]
-    fn timeout_restores_text_and_late_message_clears_saved_copy_without_screen_change() {
-        let (mut machine, request) = saved_machine();
-        let actions = machine.on_event(SendEvent::CommandFinished {
-            command_id: "c1".to_string(),
-            outcome: SendOutcome::NotConfirmed,
-            composer_empty: true,
-        });
-        assert!(matches!(
-            actions.as_slice(),
-            [
-                SendAction::ClearEarlyRow { .. },
-                SendAction::PutTextBack { .. },
-                SendAction::PushNotice(ComposerNoticeSpec {
-                    cause: NoticeCause::NotConfirmed,
-                    ..
-                })
-            ]
-        ));
-        let late = machine.on_event(SendEvent::MessageSeen {
-            message_id: "m1".to_string(),
-        });
-        assert_eq!(
-            late,
-            vec![SendAction::ClearSavedCopy {
-                key: request.key.clone(),
-                message_id: "m1".to_string(),
-            }]
-        );
-        assert!(
-            machine
-                .on_event(SendEvent::MessageSeen {
-                    message_id: "m1".to_string()
-                })
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn connection_lost_ends_with_failure_and_late_reply_changes_nothing_but_clears_copy() {
-        let (mut machine, request) = saved_machine();
-        machine.on_event(SendEvent::CommandFinished {
-            command_id: "c1".to_string(),
-            outcome: SendOutcome::ConnectionLost {
-                reason: "connection break".to_string(),
-            },
-            composer_empty: false,
-        });
-        assert_eq!(
-            machine.state(),
-            &SendState::Ended {
-                end: SendEnd::ConnectionLost,
-                request: request.clone(),
-            }
-        );
-        let late = machine.on_event(SendEvent::CommandFinished {
-            command_id: "c1".to_string(),
-            outcome: SendOutcome::Accepted,
-            composer_empty: false,
-        });
-        assert_eq!(
-            late,
-            vec![SendAction::ClearSavedCopy {
-                key: request.key,
-                message_id: "m1".to_string(),
-            }]
-        );
-    }
-
-    #[test]
-    fn o3_waits_for_late_is_false_until_a_send_is_abandoned() {
-        let mut machine = SendMachine::new();
-        assert!(!machine.waits_for_late());
-        let request = sample_request("m1", "c1");
-        machine.on_event(SendEvent::Requested(request));
-        assert!(!machine.waits_for_late());
-        machine.on_event(SendEvent::SaveFinished {
-            message_id: "m1".to_string(),
-            outcome: Ok(()),
-            composer_empty: true,
-        });
-        assert!(!machine.waits_for_late());
-        machine.on_event(SendEvent::CommandFinished {
-            command_id: "c1".to_string(),
-            outcome: SendOutcome::NotConfirmed,
-            composer_empty: true,
-        });
-        assert!(machine.waits_for_late());
-        machine.on_event(SendEvent::MessageSeen {
-            message_id: "m1".to_string(),
-        });
-        assert!(!machine.waits_for_late());
-    }
-}
+#[path = "send_machine_tests.rs"]
+mod tests;

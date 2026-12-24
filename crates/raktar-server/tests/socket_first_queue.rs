@@ -13,7 +13,7 @@ use raktar_wire::{CATALOG_REPLAY_MAX_EVENTS, Envelope, EnvelopeKind, SERVER_SETT
 use serde_json::json;
 
 const HOST: &str = "127.0.0.1";
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = common::WAIT_TIMEOUT;
 const SETTLE_WAIT: Duration = Duration::from_millis(500);
 /// A fresh start commits the startup report, the checking record and the not configured record.
 const STARTUP_EVENTS: usize = 3;

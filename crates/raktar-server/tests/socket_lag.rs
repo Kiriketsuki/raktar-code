@@ -14,7 +14,7 @@ use raktar_wire::{Envelope, EnvelopeKind};
 use serde_json::json;
 
 const BASE_SECONDS: i64 = 1_798_761_600;
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = common::WAIT_TIMEOUT;
 const LAG_EVENTS: usize = LIVE_SUBSCRIBER_CAPACITY * 2 + 1;
 const OVERFLOW_EVENTS: usize = 1_001;
 const SEED_STREAM: &str = "environment:seed";

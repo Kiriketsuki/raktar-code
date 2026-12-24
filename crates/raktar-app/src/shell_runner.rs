@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
-    ClientError, ConnectionClient, CreateProjectInput, FileContentResult, LocalAgentSettingsReply,
-    LocalAgentSettingsUpdate, SendMessageInput, SendMessageReply, VisitThreadInput,
-    VisitThreadReply,
+    ClientError, ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
+    FileContentResult, LocalAgentSettingsReply, LocalAgentSettingsUpdate, SendMessageInput,
+    SendMessageReply, VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -19,6 +19,7 @@ use crate::command_runner::CommandRunner;
 use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::local_connection::LocalConnectionView;
+use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
 use crate::supervision::SupervisionEffect;
@@ -37,7 +38,7 @@ pub struct ShellSnapshot {
     pub readiness_seen: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ShellEvent {
     Migration(MigrationReport),
     ProcessEnded,
@@ -58,6 +59,14 @@ pub enum ShellEvent {
     SendMessage {
         command_id: String,
         result: Result<SendMessageReply, ClientError>,
+    },
+    CreateThread {
+        command_id: String,
+        result: Result<CreateThreadReply, ClientError>,
+    },
+    ThreadLookup {
+        thread_id: String,
+        answer: PromotingAnswer,
     },
     VisitThread {
         command_id: String,
@@ -103,6 +112,14 @@ enum ShellCommand {
     SendMessage {
         command_id: String,
         input: SendMessageInput,
+    },
+    CreateThread {
+        command_id: String,
+        input: CreateThreadInput,
+    },
+    LookupThread {
+        thread_id: String,
+        first_message_id: Option<String>,
     },
     VisitThread {
         command_id: String,
@@ -219,6 +236,25 @@ impl ShellHandle {
         input: SendMessageInput,
     ) -> Result<(), ShellWorkerError> {
         self.send_command(ShellCommand::SendMessage { command_id, input })
+    }
+
+    pub fn start_create_thread(
+        &self,
+        command_id: String,
+        input: CreateThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::CreateThread { command_id, input })
+    }
+
+    pub fn lookup_thread(
+        &self,
+        thread_id: String,
+        first_message_id: Option<String>,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::LookupThread {
+            thread_id,
+            first_message_id,
+        })
     }
 
     pub fn start_thread_visit(
@@ -342,6 +378,7 @@ type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
 type FileCalls = CommandRunner<(u64, Result<FileContentResult, ClientError>)>;
 type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
+type CreateCalls = CommandRunner<Result<CreateThreadReply, ClientError>>;
 type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
 type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 type CheckCalls = CommandRunner<CheckRequestOutcome>;
@@ -350,6 +387,7 @@ struct ShellCalls {
     project: ProjectCalls,
     answer: AnswerCalls,
     send: SendCalls,
+    create: CreateCalls,
     visit: VisitCalls,
     settings: SettingsCalls,
     check: CheckCalls,
@@ -363,6 +401,7 @@ impl ShellCalls {
             project: CommandRunner::new(),
             answer: CommandRunner::new(),
             send: CommandRunner::new(),
+            create: CommandRunner::new(),
             visit: CommandRunner::new(),
             settings: CommandRunner::new(),
             check: CommandRunner::new(),
@@ -375,6 +414,7 @@ impl ShellCalls {
         self.project.clear();
         self.answer.clear();
         self.send.clear();
+        self.create.clear();
         self.visit.clear();
         self.settings.clear();
         self.check.clear();
@@ -412,6 +452,13 @@ fn handle_shell_command(
         ShellCommand::VisitThread { command_id, input } => {
             start_visit_call(shell, command_id, input, &mut calls.visit, events);
         }
+        ShellCommand::CreateThread { command_id, input } => {
+            start_create_thread_call(shell, command_id, input, &mut calls.create, events);
+        }
+        ShellCommand::LookupThread {
+            thread_id,
+            first_message_id,
+        } => shell.lookup_thread(thread_id, first_message_id),
         ShellCommand::UpdateLocalAgentSettings { command_id, input } => {
             start_local_agent_settings_update(
                 &mut calls.settings,
@@ -529,6 +576,9 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.send.poll_ready() {
         emit(events, ShellEvent::SendMessage { command_id, result });
     }
+    for (command_id, result) in calls.create.poll_ready() {
+        emit(events, ShellEvent::CreateThread { command_id, result });
+    }
     for (command_id, result) in calls.visit.poll_ready() {
         emit(events, ShellEvent::VisitThread { command_id, result });
     }
@@ -574,7 +624,6 @@ fn fail_pending_file_reads(pending: &mut BTreeSet<u64>, events: &Sender<ShellEve
         );
     }
 }
-
 fn start_send_call(
     shell: &LocalConnectionShell,
     command_id: String,
@@ -595,6 +644,29 @@ fn start_send_call(
     let call_id = command_id.clone();
     send_calls.start(command_id, async move {
         client.send_message(&call_id, input).await
+    });
+}
+
+fn start_create_thread_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: CreateThreadInput,
+    create_calls: &mut CreateCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::CreateThread {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    create_calls.start(command_id, async move {
+        client.create_thread(&call_id, input).await
     });
 }
 
@@ -642,6 +714,9 @@ fn emit_step_outcome(
             StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
             StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
             StreamNotice::Environment(data) => emit(events, ShellEvent::Environment(data)),
+            StreamNotice::ThreadLookup { thread_id, answer } => {
+                emit(events, ShellEvent::ThreadLookup { thread_id, answer })
+            }
         }
     }
     let next = snapshot(shell);

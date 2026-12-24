@@ -15,7 +15,7 @@ use raktar_wire::{EnvelopeKind, SERVER_SETTINGS_SAVE};
 use serde_json::json;
 
 const BASE_SECONDS: i64 = 1_798_761_600;
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = WAIT_TIMEOUT;
 const SHORT_KEEP_ALIVE: Duration = Duration::from_millis(300);
 const SHORT_FINISH_LIMIT: Duration = Duration::from_millis(250);
 const TIMING_SLACK: Duration = Duration::from_millis(100);

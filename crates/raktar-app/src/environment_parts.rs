@@ -3,6 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use raktar_client::ProviderRecord;
 use raktar_wire::{EnvironmentPart, EnvironmentSnapshot};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -159,4 +160,15 @@ fn parse_optional_object(value: Option<Value>) -> Option<Option<Value>> {
         Some(value) if !value.is_null() => Some(Some(require_kind(value, Value::is_object)?)),
         _ => Some(None),
     }
+}
+
+/// Parse the provider records part with the one client record type.
+pub fn parse_provider_records(value: &Value) -> Vec<ProviderRecord> {
+    let Some(records) = value.as_array() else {
+        return Vec::new();
+    };
+    records
+        .iter()
+        .filter_map(|record| serde_json::from_value::<ProviderRecord>(record.clone()).ok())
+        .collect()
 }

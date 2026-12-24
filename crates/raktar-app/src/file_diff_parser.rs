@@ -18,6 +18,7 @@ const HUNK_MARKER: &str = " @@";
 const HUNK_RANGE_SEPARATOR: &str = " +";
 const DEFAULT_HUNK_COUNT: u32 = 1;
 const NO_LINES: u32 = 0;
+const NO_LINE_COUNT: u64 = 0;
 const ONE_LINE: u32 = 1;
 const INITIAL_WIDTH: usize = 0;
 const CONTEXT_PREFIX: char = ' ';
@@ -256,8 +257,8 @@ impl ActiveHunk {
         }
     }
 
-    fn push_context(&mut self, text: &str, is_truncated: bool) -> bool {
-        if !is_truncated && (self.old_remaining == NO_LINES || self.new_remaining == NO_LINES) {
+    fn push_context(&mut self, text: &str) -> bool {
+        if self.old_remaining == NO_LINES || self.new_remaining == NO_LINES {
             return false;
         }
         self.lines.push(DiffLine {
@@ -273,8 +274,8 @@ impl ActiveHunk {
         true
     }
 
-    fn push_added(&mut self, text: &str, is_truncated: bool) -> bool {
-        if !is_truncated && self.new_remaining == NO_LINES {
+    fn push_added(&mut self, text: &str) -> bool {
+        if self.new_remaining == NO_LINES {
             return false;
         }
         self.lines.push(DiffLine {
@@ -288,8 +289,8 @@ impl ActiveHunk {
         true
     }
 
-    fn push_removed(&mut self, text: &str, is_truncated: bool) -> bool {
-        if !is_truncated && self.old_remaining == NO_LINES {
+    fn push_removed(&mut self, text: &str) -> bool {
+        if self.old_remaining == NO_LINES {
             return false;
         }
         self.lines.push(DiffLine {
@@ -301,6 +302,13 @@ impl ActiveHunk {
         self.old_line = self.old_line.saturating_add(ONE_LINE);
         self.old_remaining = self.old_remaining.saturating_sub(ONE_LINE);
         true
+    }
+
+    fn has_preceding_content_line(&self) -> bool {
+        matches!(
+            self.lines.last().map(|line| line.kind),
+            Some(DiffLineKind::Context | DiffLineKind::Added | DiffLineKind::Removed)
+        )
     }
 
     fn push_no_newline(&mut self, text: &str) {
@@ -325,10 +333,14 @@ pub fn parse_unified_patch(
     }
     let has_hunk_header = lines.iter().any(|line| line.starts_with(HUNK_PREFIX));
     if !has_hunk_header {
-        if let Some(notice) = lines.iter().copied().find(|line| is_binary_notice(line)) {
+        if let Some(notice) = find_binary_notice(&lines) {
             return ParsedPatch::Binary(notice.to_string());
         }
-        if file_change.is_some() && all_git_headers(&lines) {
+        if let Some(change) = file_change
+            && all_git_headers(&lines)
+            && (is_truncated
+                || (change.added_lines == NO_LINE_COUNT && change.removed_lines == NO_LINE_COUNT))
+        {
             return ParsedPatch::Hunks(empty_parsed_hunks());
         }
         return ParsedPatch::Unparsed;
@@ -353,6 +365,18 @@ fn split_patch_lines(patch: &str) -> Vec<&str> {
         .collect()
 }
 
+fn find_binary_notice<'a>(lines: &[&'a str]) -> Option<&'a str> {
+    for line in lines.iter().copied() {
+        if is_binary_notice(line) {
+            return Some(line);
+        }
+        if !is_git_header(line) {
+            return None;
+        }
+    }
+    None
+}
+
 fn is_binary_notice(line: &str) -> bool {
     BINARY_PREFIXES
         .iter()
@@ -375,7 +399,7 @@ fn parse_hunks(lines: &[&str], is_truncated: bool) -> Option<Vec<DiffHunk>> {
     for (index, line) in lines.iter().copied().enumerate() {
         let is_last = index.saturating_add(1) == lines.len();
         if line.starts_with(HUNK_PREFIX) {
-            if !finish_active_hunk(&mut active, &mut hunks, is_truncated) {
+            if !finish_active_hunk(&mut active, &mut hunks, false) {
                 return None;
             }
             match parse_hunk_header(line) {
@@ -402,12 +426,12 @@ fn parse_hunks(lines: &[&str], is_truncated: bool) -> Option<Vec<DiffHunk>> {
 fn finish_active_hunk(
     active: &mut Option<ActiveHunk>,
     hunks: &mut Vec<DiffHunk>,
-    is_truncated: bool,
+    allow_incomplete: bool,
 ) -> bool {
     let Some(hunk) = active.take() else {
         return true;
     };
-    if !is_truncated && !hunk.is_complete() {
+    if !allow_incomplete && !hunk.is_complete() {
         return false;
     }
     hunks.push(hunk.into_hunk());
@@ -422,7 +446,7 @@ fn apply_hunk_line(
 ) -> bool {
     if line.is_empty() {
         if current.old_remaining > NO_LINES && current.new_remaining > NO_LINES {
-            return current.push_context("", is_truncated);
+            return current.push_context("");
         }
         return is_last;
     }
@@ -431,12 +455,16 @@ fn apply_hunk_line(
     };
     let rest = line.get(first.len_utf8()..).unwrap_or("");
     match first {
-        CONTEXT_PREFIX => current.push_context(rest, is_truncated),
-        ADDED_PREFIX => current.push_added(rest, is_truncated),
-        REMOVED_PREFIX => current.push_removed(rest, is_truncated),
+        CONTEXT_PREFIX => current.push_context(rest),
+        ADDED_PREFIX => current.push_added(rest),
+        REMOVED_PREFIX => current.push_removed(rest),
         NO_NEWLINE_PREFIX => {
-            current.push_no_newline(rest.trim_start());
-            true
+            if rest.starts_with(CONTEXT_PREFIX) && current.has_preceding_content_line() {
+                current.push_no_newline(rest.trim_start());
+                true
+            } else {
+                false
+            }
         }
         _ => is_truncated && is_last,
     }
@@ -457,10 +485,14 @@ fn parse_hunk_header(line: &str) -> Option<ActiveHunk> {
 }
 
 fn parse_hunk_range(spec: &str) -> Option<(u32, u32)> {
-    match spec.split_once(',') {
-        Some((start, count)) => Some((parse_digits(start)?, parse_digits(count)?)),
-        None => Some((parse_digits(spec)?, DEFAULT_HUNK_COUNT)),
+    let (start, count) = match spec.split_once(',') {
+        Some((start, count)) => (parse_digits(start)?, parse_digits(count)?),
+        None => (parse_digits(spec)?, DEFAULT_HUNK_COUNT),
+    };
+    if start == NO_LINES && count > NO_LINES {
+        return None;
     }
+    Some((start, count))
 }
 
 fn parse_digits(text: &str) -> Option<u32> {

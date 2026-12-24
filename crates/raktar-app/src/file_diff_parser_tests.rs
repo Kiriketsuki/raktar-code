@@ -194,6 +194,91 @@ fn b41_e14_returns_unparsed_for_invalid_patches() {
 }
 
 #[test]
+fn f3_rejects_overflow_lines_even_when_truncated() {
+    let overflow_add = "@@ -1,1 +1,1 @@\n-old\n+new\n+extra\n";
+    assert_eq!(
+        parse_unified_patch(overflow_add, None, true),
+        ParsedPatch::Unparsed
+    );
+    let overflow_ctx = "@@ -1,1 +1,1 @@\n keep\n extra\n";
+    assert_eq!(
+        parse_unified_patch(overflow_ctx, None, true),
+        ParsedPatch::Unparsed
+    );
+    let overflow_del = "@@ -1,1 +1,1 @@\n-old\n-extra\n";
+    assert_eq!(
+        parse_unified_patch(overflow_del, None, true),
+        ParsedPatch::Unparsed
+    );
+}
+
+#[test]
+fn f3_rejects_incomplete_non_final_hunk_when_truncated() {
+    let bad_first = "@@ -1,5 +1,5 @@\n only_one\n@@ -20,1 +20,1 @@\n-a\n+b\n";
+    assert_eq!(
+        parse_unified_patch(bad_first, None, true),
+        ParsedPatch::Unparsed
+    );
+    let good_first_cut_last = "@@ -1,1 +1,1 @@\n-a\n+b\n@@ -20,5 +20,5 @@\n partial_last\n";
+    let parsed = expect_hunks(parse_unified_patch(good_first_cut_last, None, true));
+    assert_eq!(parsed.hunks.len(), 2);
+}
+
+#[test]
+fn f3_rejects_leading_or_malformed_no_newline_marker() {
+    let leading = "@@ -1,1 +1,1 @@\n\\ No newline at end of file\n-old\n+new\n";
+    assert_eq!(
+        parse_unified_patch(leading, None, false),
+        ParsedPatch::Unparsed
+    );
+    let repeated =
+        "@@ -1,1 +1,1 @@\n-old\n\\ No newline at end of file\n\\ No newline at end of file\n+new\n";
+    assert_eq!(
+        parse_unified_patch(repeated, None, false),
+        ParsedPatch::Unparsed
+    );
+    let missing_space = "@@ -1,1 +1,1 @@\n-old\n\\No newline at end of file\n+new\n";
+    assert_eq!(
+        parse_unified_patch(missing_space, None, false),
+        ParsedPatch::Unparsed
+    );
+}
+
+#[test]
+fn f3_rejects_zero_start_with_nonzero_count() {
+    assert_eq!(
+        parse_unified_patch("@@ -0,1 +1,1 @@\n-old\n+new\n", None, false),
+        ParsedPatch::Unparsed
+    );
+    assert_eq!(
+        parse_unified_patch("@@ -0 +1 @@\n-old\n+new\n", None, false),
+        ParsedPatch::Unparsed
+    );
+    assert_eq!(
+        parse_unified_patch("@@ -1,1 +0,1 @@\n-old\n+new\n", None, false),
+        ParsedPatch::Unparsed
+    );
+}
+
+#[test]
+fn f7_rejects_non_header_binary_and_nonzero_header_only_patch() {
+    let bad_binary = "random error\nBinary files are unsupported\n";
+    assert_eq!(
+        parse_unified_patch(bad_binary, None, false),
+        ParsedPatch::Unparsed
+    );
+    let header_only = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n";
+    let mut nonzero = sample_change(FileChangeKind::Changed);
+    nonzero.added_lines = 5;
+    assert_eq!(
+        parse_unified_patch(header_only, Some(&nonzero), false),
+        ParsedPatch::Unparsed
+    );
+    let truncated = expect_hunks(parse_unified_patch(header_only, Some(&nonzero), true));
+    assert!(truncated.hunks.is_empty());
+}
+
+#[test]
 fn b34_split_layout_pairs_removed_and_added_rows() {
     let patch = concat!(
         "@@ -1,5 +1,5 @@\n",

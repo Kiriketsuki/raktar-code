@@ -69,8 +69,8 @@ fn activities(events: &[TurnEvent]) -> Vec<&ActivityItemChange> {
 fn last_tool(events: &[TurnEvent], kind: ActivityKind) -> (&str, Option<&str>) {
     let change = activities(events)
         .into_iter()
-        .filter(|change| change.kind == kind)
-        .next_back()
+        .rev()
+        .find(|change| change.kind == kind)
         .expect("tool change");
     match &change.body {
         ActivityBody::Tool { title, input, .. } => (title.as_str(), input.as_deref()),

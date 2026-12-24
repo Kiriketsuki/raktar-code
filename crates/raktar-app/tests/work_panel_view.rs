@@ -10,7 +10,10 @@ use gpui::{
     VisualTestContext, Window, point, px, size,
 };
 use raktar_app::dialog::{Dialog, DialogView};
-use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
+use raktar_app::error_notice::ErrorOrigin;
+use raktar_app::main_window::{
+    AppRuntime, MainWindow, install_quit_observer, open_error_window, open_main_window,
+};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
@@ -580,12 +583,43 @@ fn b222_a68_work_panel_shortcuts_do_nothing_with_a_modal_part(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn b222_work_panel_shortcuts_do_nothing_before_the_app_shows(cx: &mut TestAppContext) {
-    let (_dir, _window, mut visual) = open_raw(cx, "boot-shortcuts", 1100, 700);
-    support::press(&mut visual, toggle_key());
+fn b222_error_screen_work_panel_shortcuts_do_nothing(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = toggle_open_in_wide_window(cx, "error-shortcuts", 1100);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_work_panel_preview("a.rs", None, window, cx);
+        view.open_work_panel_preview("b.rs", None, window, cx);
+    });
     support::draw(&mut visual);
+    assert_eq!(state(&mut visual, window).tabs().len(), 2);
+    cx.update(|app| {
+        open_error_window(app, ErrorOrigin::Running, "the server stopped".to_string());
+    });
+    cx.run_until_parked();
+    support::draw(&mut visual);
+    press_toggle(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
     support::press(&mut visual, close_tab_key());
     support::draw(&mut visual);
+    let state = state(&mut visual, window);
+    assert!(state.is_open());
+    assert_eq!(state.tabs().len(), 2);
+    assert_eq!(state.active_index(), Some(1));
+}
+
+#[gpui::test]
+fn b222_work_panel_shortcuts_do_nothing_before_the_app_shows(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_raw(cx, "boot-shortcuts", 1100, 700);
+    support::press(&mut visual, toggle_key());
+    support::draw(&mut visual);
+    let hidden = state(&mut visual, window);
+    assert!(!hidden.is_open());
+    assert!(hidden.tabs().is_empty());
+    assert_eq!(hidden.active_index(), None);
+    support::press(&mut visual, close_tab_key());
+    support::draw(&mut visual);
+    let still_hidden = state(&mut visual, window);
+    assert!(!still_hidden.is_open());
+    assert_eq!(still_hidden, hidden);
     assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
     assert!(visual.debug_bounds(WORK_PANEL_TOGGLE_ID).is_none());
 }

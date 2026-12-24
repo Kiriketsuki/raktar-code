@@ -10,12 +10,13 @@ use raktar_client::{
     CatalogStreamEvent, ClientError, ConnectionClient, ConnectionConfig, ConnectionState,
     ConnectionUpdate, KeepAliveTiming, StartupTokenSource, Subscription, ThreadStreamEvent,
 };
-use raktar_wire::StartupToken;
+use raktar_wire::{ErrorPayload, ErrorTag, StartupToken};
 
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_link::EnvironmentLink;
 use crate::launcher::{LauncherError, LocalServerLauncher, MigrationReport};
 use crate::local_connection::LocalConnectionView;
+use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::startup_secret::{StartupSecret, current_window_number};
 use crate::stream_controller::{StreamAction, StreamController};
@@ -31,6 +32,10 @@ pub enum StreamNotice {
     Catalog(CatalogData),
     Thread(Option<ThreadData>),
     Environment(EnvironmentViewData),
+    ThreadLookup {
+        thread_id: String,
+        answer: PromotingAnswer,
+    },
 }
 
 /// Error from the shell connection wiring.
@@ -79,6 +84,7 @@ pub struct LocalConnectionShell {
     streams: Option<StreamController>,
     catalog_subscription: Option<Subscription<CatalogStreamEvent>>,
     thread_subscription: Option<Subscription<ThreadStreamEvent>>,
+    thread_lookups: std::collections::BTreeMap<String, ThreadLookup>,
     last_connection: ConnectionState,
     last_catalog: Option<CatalogData>,
     last_catalog_revision: Option<u64>,
@@ -101,6 +107,7 @@ impl LocalConnectionShell {
             streams: None,
             catalog_subscription: None,
             thread_subscription: None,
+            thread_lookups: std::collections::BTreeMap::new(),
             last_connection: ConnectionState::Connecting,
             last_catalog: None,
             last_catalog_revision: None,
@@ -206,6 +213,7 @@ impl LocalConnectionShell {
         self.environment = None;
         self.catalog_subscription = None;
         self.thread_subscription = None;
+        self.thread_lookups.clear();
         self.last_catalog = None;
         self.last_catalog_revision = None;
         self.last_thread_revision = None;
@@ -241,6 +249,34 @@ impl LocalConnectionShell {
         if self.streams.is_some() {
             let now = Instant::now();
             self.apply_to_controller(|controller| controller.route_changed(thread_id, now));
+        }
+    }
+
+    /// Ask the server for one thread while the open route stays unchanged.
+    pub fn lookup_thread(&mut self, thread_id: String, _first_message_id: Option<String>) {
+        if self.thread_lookups.contains_key(&thread_id) {
+            return;
+        }
+        let Some(client) = self.client.as_ref() else {
+            return;
+        };
+        match client.subscribe_thread(&thread_id, None, false) {
+            Ok(subscription) => {
+                self.thread_lookups
+                    .insert(thread_id, ThreadLookup { subscription });
+            }
+            Err(error) if is_unknown_thread_client(&error) => {
+                self.stream_notices.push(StreamNotice::ThreadLookup {
+                    thread_id,
+                    answer: PromotingAnswer::UnknownThread,
+                });
+            }
+            Err(_) => {
+                self.stream_notices.push(StreamNotice::ThreadLookup {
+                    thread_id,
+                    answer: PromotingAnswer::NoAnswerYet,
+                });
+            }
         }
     }
 
@@ -343,6 +379,7 @@ impl LocalConnectionShell {
     fn poll_streams(&mut self, now: Instant) {
         self.drain_catalog_events(now);
         self.drain_thread_events(now);
+        self.drain_lookup_events();
         self.poll_environment_events(now);
         let state = self.view.state;
         if self.last_connection != state {
@@ -359,6 +396,31 @@ impl LocalConnectionShell {
         }
         self.apply_to_controller(|controller| controller.tick(now));
         self.tick_environment(now);
+    }
+
+    fn drain_lookup_events(&mut self) {
+        let ids: Vec<String> = self.thread_lookups.keys().cloned().collect();
+        for thread_id in ids {
+            let outcome = match self.thread_lookups.get_mut(&thread_id) {
+                Some(lookup) => poll_lookup(lookup),
+                None => LookupOutcome::Drop,
+            };
+            match outcome {
+                LookupOutcome::Keep => {}
+                LookupOutcome::Answer(answer) => {
+                    if let Some(lookup) = self.thread_lookups.remove(&thread_id) {
+                        let _ = lookup.subscription.unsubscribe();
+                    }
+                    self.stream_notices
+                        .push(StreamNotice::ThreadLookup { thread_id, answer });
+                }
+                LookupOutcome::Drop => {
+                    if let Some(lookup) = self.thread_lookups.remove(&thread_id) {
+                        let _ = lookup.subscription.unsubscribe();
+                    }
+                }
+            }
+        }
     }
 
     fn poll_environment_events(&mut self, now: Instant) {
@@ -582,6 +644,66 @@ enum Polled<T> {
     Pending,
     Closed,
     Event(T),
+}
+
+struct ThreadLookup {
+    subscription: Subscription<ThreadStreamEvent>,
+}
+
+enum LookupOutcome {
+    Keep,
+    Answer(PromotingAnswer),
+    Drop,
+}
+
+fn poll_lookup(lookup: &mut ThreadLookup) -> LookupOutcome {
+    loop {
+        match poll_subscription(&mut lookup.subscription) {
+            Polled::Pending => return LookupOutcome::Keep,
+            Polled::Closed => {
+                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
+            }
+            Polled::Event(ThreadStreamEvent::Snapshot(_)) => {
+                return LookupOutcome::Answer(PromotingAnswer::HasMessageOrRun);
+            }
+            Polled::Event(ThreadStreamEvent::Error(payload)) => {
+                if is_unknown_thread_payload(&payload) {
+                    return LookupOutcome::Answer(PromotingAnswer::UnknownThread);
+                }
+                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
+            }
+            Polled::Event(ThreadStreamEvent::Failed(error)) => {
+                if is_unknown_thread_client(&error) {
+                    return LookupOutcome::Answer(PromotingAnswer::UnknownThread);
+                }
+                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
+            }
+            Polled::Event(ThreadStreamEvent::Update(_))
+            | Polled::Event(ThreadStreamEvent::Marker) => {}
+            Polled::Event(ThreadStreamEvent::Closed) => {
+                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
+            }
+        }
+    }
+}
+
+fn is_unknown_thread_payload(payload: &ErrorPayload) -> bool {
+    payload.tag == ErrorTag::NotFound
+        && payload
+            .details
+            .as_ref()
+            .and_then(|details| details.get("reason"))
+            .and_then(serde_json::Value::as_str)
+            == Some("unknown-thread")
+}
+
+fn is_unknown_thread_client(error: &ClientError) -> bool {
+    match error.kind() {
+        raktar_client::ClientErrorKind::Server(payload) => {
+            is_unknown_thread_payload(payload.as_ref())
+        }
+        _ => false,
+    }
 }
 
 fn poll_subscription<T>(subscription: &mut Subscription<T>) -> Polled<T> {

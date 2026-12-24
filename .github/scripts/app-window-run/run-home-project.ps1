@@ -29,7 +29,7 @@ function Get-StartupToken {
 }
 
 function Invoke-ProjectCreate {
-    param([int]$Port, [string]$StartupToken, [string]$WorkspaceRoot)
+    param([int]$Port, [string]$StartupToken, [string]$WorkspaceRoot, [string]$AgentExe)
     $startEnvelope = @{
         version = 1
         kind = 'command'
@@ -45,6 +45,9 @@ function Invoke-ProjectCreate {
     $session = ($startReply.Content | ConvertFrom-Json).payload.session_token
     if (-not $session) {
         throw 'seed session start returned no session token.'
+    }
+    if ($AgentExe) {
+        Invoke-AgentSettingsUpdate -Port $Port -Session $session -AgentExe $AgentExe
     }
     $commandEnvelope = @{
         version = 1
@@ -108,8 +111,30 @@ function Invoke-ThreadCreates {
     }
 }
 
+function Invoke-AgentSettingsUpdate {
+    param([int]$Port, [string]$Session, [string]$AgentExe)
+    $agentEnvelope = @{
+        version = 1
+        kind = 'command'
+        id = 'cmd-seed-agent'
+        name = 'local-agent-settings-update'
+        payload = @{
+            enabled = $true
+            executable = $AgentExe
+            arguments = @('--turn-script', 'end-turn', '--models', 'model-1=Model 1,model-2=Model 2')
+            environment_variables = @()
+        }
+    } | ConvertTo-Json -Depth 6 -Compress
+    $agentReply = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/commands" `
+        -Method Post -ContentType 'application/json' -Body $agentEnvelope -NoProxy `
+        -Headers @{ Authorization = "Bearer $Session" }
+    if ($agentReply.StatusCode -ne 200) {
+        throw "seed agent settings failed with status $($agentReply.StatusCode)."
+    }
+}
+
 function Invoke-SeedProjectServer {
-    param([string]$StateHome, [string]$LocalAppData, [string]$WorkspaceRoot)
+    param([string]$StateHome, [string]$LocalAppData, [string]$WorkspaceRoot, [string]$AgentExe = '')
     New-Item -ItemType Directory -Force -Path $StateHome, $LocalAppData, $WorkspaceRoot | Out-Null
     $port = Get-FreeLoopbackPort
     $secret = Get-RandomHex -ByteCount 32
@@ -158,7 +183,7 @@ function Invoke-SeedProjectServer {
         if (-not $ready) {
             throw 'seed server gave no readiness report.'
         }
-        Invoke-ProjectCreate -Port $port -StartupToken $token -WorkspaceRoot $WorkspaceRoot
+        Invoke-ProjectCreate -Port $port -StartupToken $token -WorkspaceRoot $WorkspaceRoot -AgentExe $AgentExe
         $process.StandardInput.WriteLine('{"request":"stop"}')
         $process.StandardInput.Flush()
         $process.StandardInput.Close()

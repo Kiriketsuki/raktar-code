@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window, div, point, px, rgb, uniform_list,
+    MouseButton, MouseDownEvent, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Task, UniformListScrollHandle, Window, div, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
 use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadReply};
@@ -16,6 +16,7 @@ use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadR
 use crate::app_lifecycle::{fatal_shown, runtime_now, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
 use crate::client_ids::{new_command_id, random_id_source};
+use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
 use crate::route_view::Route;
@@ -38,7 +39,7 @@ use crate::thread_visits::{
 
 pub const SIDEBAR_NEW_THREAD_ID: &str = "sidebar-new-thread";
 const THREAD_ROWS_LIST_ID: &str = "thread-list-rows";
-const EMPTY_NOTE_ID: &str = "sidebar-empty-note";
+pub(crate) const EMPTY_NOTE_ID: &str = "sidebar-empty-note";
 const VISIT_FAILED_LOG_EVENT: &str = "thread_visit_failed";
 const VISIT_ERROR_START: &str = "start";
 const VISIT_ERROR_TIME: &str = "visit-time";
@@ -68,14 +69,17 @@ impl ThreadListTimer {
 }
 
 pub(crate) struct ThreadListView {
-    rows: Arc<Vec<ThreadListRow>>,
+    pub(crate) rows: Arc<Vec<ThreadListRow>>,
+    pub(crate) drafts: DraftRowsView,
     tick: ThreadListTick,
     list_key: Option<ThreadListKey>,
     visits_revision: u64,
     tick_revision: u64,
-    focus_handles: BTreeMap<String, FocusHandle>,
+    pub(crate) focus_handles: BTreeMap<String, FocusHandle>,
+    row_focus_subscriptions: BTreeMap<String, RowFocusSubscriptions>,
+    pub(crate) row_focus_from_pointer: Option<String>,
     new_thread_focus: FocusHandle,
-    scroll_handle: UniformListScrollHandle,
+    pub(crate) scroll_handle: UniformListScrollHandle,
     timer: Option<Task<()>>,
     timer_kind: ThreadListTimer,
     timer_generation: u64,
@@ -87,15 +91,22 @@ pub(crate) struct ThreadListView {
     visit_connection: ConnectionState,
 }
 
+struct RowFocusSubscriptions {
+    _blur: Subscription,
+}
+
 impl ThreadListView {
     pub(crate) fn new(cx: &mut Context<MainWindow>) -> Self {
         Self {
             rows: Arc::new(Vec::new()),
+            drafts: DraftRowsView::new(),
             tick: ThreadListTick::None,
             list_key: None,
             visits_revision: 0,
             tick_revision: 0,
             focus_handles: BTreeMap::new(),
+            row_focus_subscriptions: BTreeMap::new(),
+            row_focus_from_pointer: None,
             new_thread_focus: cx.focus_handle().tab_stop(true),
             scroll_handle: UniformListScrollHandle::new(),
             timer: None,
@@ -117,27 +128,20 @@ pub fn thread_row_id(thread_id: &str) -> String {
 
 impl MainWindow {
     pub fn thread_row_focus_handle(&self, thread_id: &str) -> Option<FocusHandle> {
-        self.thread_list.focus_handles.get(thread_id).cloned()
+        self.thread_list
+            .focus_handles
+            .get(&thread_row_id(thread_id))
+            .cloned()
+    }
+
+    pub(crate) fn is_sidebar_row_focus_from_key(&self, handle: &FocusHandle) -> bool {
+        self.thread_list.focus_handles.iter().any(|(id, row)| {
+            row == handle && self.thread_list.row_focus_from_pointer.as_deref() != Some(id.as_str())
+        })
     }
 
     pub fn new_thread_button_focus(&self) -> &FocusHandle {
         &self.thread_list.new_thread_focus
-    }
-
-    pub fn thread_list_first_visible_thread(&self) -> Option<String> {
-        let offset = self
-            .thread_list
-            .scroll_handle
-            .0
-            .borrow()
-            .base_handle
-            .offset();
-        let scroll_top = (-offset.y.as_f32()).max(0.0);
-        let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
-        self.thread_list
-            .rows
-            .get(index)
-            .map(|row| row.thread_id.clone())
     }
 
     pub(crate) fn sync_thread_visit_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -400,7 +404,7 @@ impl MainWindow {
     }
 
     fn render_sidebar_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let row_count = self.thread_list.rows.len();
+        let row_count = self.sidebar_list_len();
         let content: AnyElement = if row_count == 0 {
             div()
                 .id(EMPTY_NOTE_ID)
@@ -448,25 +452,19 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let rows = Arc::clone(&self.thread_list.rows);
-        let mut items = Vec::with_capacity(range.len());
-        for index in range {
-            let Some(row) = rows.get(index).cloned() else {
-                continue;
-            };
-            items.push(self.render_thread_row(&row, window, cx));
-        }
-        items
+        range
+            .map(|index| self.render_sidebar_list_row(index, window, cx))
+            .collect()
     }
 
-    fn render_thread_row(
+    pub(crate) fn render_thread_row(
         &mut self,
         row: &ThreadListRow,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = crate::main_window::current_theme(cx);
-        let handle = self.thread_row_focus(&row.thread_id, cx);
+        let handle = self.sidebar_row_focus(thread_row_id(&row.thread_id), window, cx);
         let element = self.thread_row_element(row, &handle, &theme, cx);
         let element = attach_title(element, row);
         attach_status_slot(element, row, &theme).into_any_element()
@@ -482,6 +480,7 @@ impl MainWindow {
         let row_id = thread_row_id(&row.thread_id);
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
+        let press_row = row_id.clone();
         let mut element = div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())
@@ -498,6 +497,13 @@ impl MainWindow {
             .px(px(SIDEBAR_ROW_PADDING_X))
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                    this.thread_list.row_focus_from_pointer = Some(press_row.clone());
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
             }));
@@ -518,14 +524,32 @@ impl MainWindow {
         element
     }
 
-    fn thread_row_focus(&mut self, thread_id: &str, cx: &mut Context<Self>) -> FocusHandle {
-        if let Some(handle) = self.thread_list.focus_handles.get(thread_id) {
+    pub(crate) fn sidebar_row_focus(
+        &mut self,
+        row_key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        if let Some(handle) = self.thread_list.focus_handles.get(&row_key) {
             return handle.clone();
         }
         let handle = cx.focus_handle().tab_stop(true);
+        let leave_id = row_key.clone();
+        let blur = cx.on_blur(&handle, window, move |this, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
+            if this.thread_list.row_focus_from_pointer.as_deref() == Some(leave_id.as_str()) {
+                this.thread_list.row_focus_from_pointer = None;
+                cx.notify();
+            }
+        });
         self.thread_list
             .focus_handles
-            .insert(thread_id.to_string(), handle.clone());
+            .insert(row_key.clone(), handle.clone());
+        self.thread_list
+            .row_focus_subscriptions
+            .insert(row_key, RowFocusSubscriptions { _blur: blur });
         handle
     }
 
@@ -579,6 +603,8 @@ impl MainWindow {
     }
 
     fn update_thread_list(&mut self, cx: &mut Context<Self>) -> ThreadListTick {
+        let anchor = self.thread_list_scroll_anchor();
+        self.update_draft_rows(cx);
         let rows = self.view.catalog().threads.clone();
         let connection = self.state.connection.state;
         let open_thread = self.view.route().thread_id();
@@ -588,15 +614,28 @@ impl MainWindow {
             open_thread: open_thread.map(str::to_string),
             visits_revision: self.thread_list.visits_revision,
             tick_revision: self.thread_list.tick_revision,
+            drafts_revision: self.thread_list.drafts.revision(),
         };
         if self.thread_list.list_key.as_ref() == Some(&key) {
             return self.thread_list.tick;
         }
         let list = self.build_list_for(cx, &rows, connection, open_thread, Timestamp::now());
-        let anchor = self.thread_list_scroll_anchor();
-        let ids: BTreeSet<String> = list.rows.iter().map(|row| row.thread_id.clone()).collect();
+        let ids: BTreeSet<String> = list
+            .rows
+            .iter()
+            .map(|row| thread_row_id(&row.thread_id))
+            .chain(self.thread_list.drafts.row_keys())
+            .collect();
+        if let Some(key) = self.thread_list.row_focus_from_pointer.as_deref()
+            && !ids.contains(key)
+        {
+            self.thread_list.row_focus_from_pointer = None;
+        }
         self.thread_list
             .focus_handles
+            .retain(|id, _| ids.contains(id));
+        self.thread_list
+            .row_focus_subscriptions
             .retain(|id, _| ids.contains(id));
         let ThreadList {
             rows: model_rows,
@@ -607,49 +646,6 @@ impl MainWindow {
         self.thread_list.list_key = Some(key);
         self.restore_thread_list_scroll(anchor);
         tick
-    }
-
-    fn thread_list_scroll_anchor(&self) -> Option<(String, f32, f32)> {
-        let offset = self
-            .thread_list
-            .scroll_handle
-            .0
-            .borrow()
-            .base_handle
-            .offset();
-        let scroll_top = -offset.y.as_f32();
-        if scroll_top <= 0.0 {
-            return None;
-        }
-        let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
-        let within = scroll_top - index as f32 * SIDEBAR_ROW_HEIGHT;
-        self.thread_list
-            .rows
-            .get(index)
-            .map(|row| (row.thread_id.clone(), within, offset.x.as_f32()))
-    }
-
-    fn restore_thread_list_scroll(&self, anchor: Option<(String, f32, f32)>) {
-        let Some((thread_id, within, x)) = anchor else {
-            return;
-        };
-        let Some(index) = self
-            .thread_list
-            .rows
-            .iter()
-            .position(|row| row.thread_id == thread_id)
-        else {
-            return;
-        };
-        let scroll_top = index as f32 * SIDEBAR_ROW_HEIGHT + within;
-        let base = self
-            .thread_list
-            .scroll_handle
-            .0
-            .borrow()
-            .base_handle
-            .clone();
-        base.set_offset(point(px(x), px(-scroll_top)));
     }
 
     fn desired_timer(&self) -> ThreadListTimer {

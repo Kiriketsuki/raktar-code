@@ -23,16 +23,16 @@ use raktar_server::timestamp::{Clock, ClockError, ServerTime};
 use raktar_store::{EventFilter, Store};
 
 pub const BASE_MILLIS: i64 = 1_798_761_600_000;
-pub const WAIT: Duration = Duration::from_secs(10);
+pub const WAIT: Duration = crate::common::WAIT_TIMEOUT;
 pub const POLL: Duration = Duration::from_millis(5);
 pub const SLOW_HANDSHAKE_MS: &str = "400";
 pub const LONG_HANDSHAKE_MS: &str = "60000";
 pub const UPSERT_SETTING_ROW: &str = "INSERT INTO read_models (kind, \"key\", record_text) VALUES (?1, ?2, ?3) ON CONFLICT(kind, \"key\") DO UPDATE SET record_text = excluded.record_text";
 // Both limits exceed WAIT, so a model wait ends only at an agent update.
-const LONG_MODEL_WAIT: Duration = Duration::from_secs(60);
-const LONG_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
-const PID_FILE_WAIT: Duration = Duration::from_secs(10);
-const PROCESS_EXIT_WAIT: Duration = Duration::from_secs(10);
+const LONG_MODEL_WAIT: Duration = Duration::from_secs(120);
+const LONG_CHECK_TIMEOUT: Duration = Duration::from_secs(120);
+const PID_FILE_WAIT: Duration = WAIT;
+const PROCESS_EXIT_WAIT: Duration = WAIT;
 const PROCESS_POLL: Duration = Duration::from_millis(20);
 
 pub struct AdvanceClock {

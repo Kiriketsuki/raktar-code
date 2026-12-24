@@ -255,8 +255,22 @@ impl AcpConnection {
 
     async fn process_signal(&mut self, signal: TurnSignal) -> Result<(), AcpError> {
         match signal {
-            TurnSignal::Update(notification) => self.queue_activity_update(&notification.update),
-            TurnSignal::Approval(request) => {
+            TurnSignal::Update {
+                notification,
+                changed_files,
+            } => self.queue_activity_update(&notification.update, changed_files),
+            TurnSignal::Approval {
+                request,
+                call_id,
+                changed_files,
+            } => {
+                let change = self
+                    .turn
+                    .as_mut()
+                    .and_then(|turn| turn.mapper.apply_changed_files(&call_id, changed_files));
+                if let Some(change) = change {
+                    self.push_event(TurnEvent::Activity(change));
+                }
                 self.push_event(TurnEvent::ApprovalRequest(request));
             }
             TurnSignal::PromptResponse(Ok(response)) => self.finish_prompt_ok(response).await?,
@@ -272,9 +286,15 @@ impl AcpConnection {
         }
     }
 
-    fn queue_activity_update(&mut self, update: &agent_client_protocol::v1::schema::SessionUpdate) {
+    fn queue_activity_update(
+        &mut self,
+        update: &agent_client_protocol::v1::schema::SessionUpdate,
+        changed_files: Vec<String>,
+    ) {
         if let Some(turn) = self.turn.as_mut() {
-            let changes = turn.mapper.apply_update(update);
+            let changes = turn
+                .mapper
+                .apply_update_with_changed_files(update, changed_files);
             for change in changes {
                 turn.pending_events.push_back(TurnEvent::Activity(change));
             }

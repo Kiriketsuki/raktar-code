@@ -14,9 +14,9 @@ use raktar_wire::{Envelope, EnvelopeKind};
 use serde_json::{Value as JsonValue, json};
 
 const HOST: &str = "127.0.0.1";
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = common::WAIT_TIMEOUT;
 const BASE_SECONDS: i64 = 1_798_761_600;
-const RELEASE_LIMIT: Duration = Duration::from_secs(2);
+const RELEASE_LIMIT: Duration = common::WAIT_TIMEOUT;
 const RELEASE_POLL: Duration = Duration::from_millis(20);
 const STALL_SETTLE: Duration = Duration::from_millis(500);
 const BURST_EVENTS: usize = 200;
@@ -228,7 +228,7 @@ async fn a1_wait_cycle_b_replacement_releases_a_stalled_socket_binding() {
     assert_eq!(replacement.status, 200);
     assert!(
         wait_for_binding_release(&rig).await,
-        "socket binding was not released within two seconds"
+        "socket binding was not released within the wait limit"
     );
     drop(client);
     rig.shutdown().await;

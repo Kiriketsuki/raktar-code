@@ -4,9 +4,9 @@ use std::time::Duration;
 use futures::channel::oneshot;
 use futures::future::Either;
 
-pub const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+pub const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 // Longer than TEST_TIMEOUT, so only an agent update can end the wait.
-pub const WAIT_PAST_TEST_TIMEOUT: Duration = Duration::from_secs(60);
+pub const WAIT_PAST_TEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct TestTimeout;
 

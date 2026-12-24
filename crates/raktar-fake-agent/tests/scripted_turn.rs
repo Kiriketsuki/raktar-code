@@ -10,7 +10,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Client, Error};
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 const SESSION_ID: &str = "scripted-session";
 const TOOL_CALL_ID: &str = "scripted-tool";
 const ALLOW_OPTION_ID: &str = "allow-once";

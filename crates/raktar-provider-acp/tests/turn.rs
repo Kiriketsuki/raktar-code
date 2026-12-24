@@ -236,6 +236,7 @@ fn a7_streams_text_reasoning_and_tool_items() {
             title,
             input,
             output,
+            ..
         } => {
             assert_eq!(title, "Run command");
             assert!(

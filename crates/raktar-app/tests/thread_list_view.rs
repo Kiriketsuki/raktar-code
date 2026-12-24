@@ -1,5 +1,6 @@
 mod support;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,13 +14,16 @@ use jiff::Timestamp;
 use raktar_app::catalog_data::{
     CatalogData, PendingRequestRow, PresentedRunRow, ProjectRow, ThreadRow,
 };
+use raktar_app::draft_rows_texts::DRAFT_ROW_MARK;
+use raktar_app::draft_rows_view::{DRAFT_ROWS_SEPARATOR_ID, draft_row_id};
 use raktar_app::local_connection::LocalConnectionView;
+use raktar_app::local_state::Draft;
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::shortcuts::{Platform, effective_new_thread_chords, shortcut_label};
 use raktar_app::sidebar_view::SIDEBAR_LIST_ID;
-use raktar_app::storage::FileStateStore;
+use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::texts;
 use raktar_app::texts::SIDEBAR_LIST_PLACEHOLDER;
 use raktar_app::theme::{SIDEBAR_PART_HEIGHT, SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
@@ -68,8 +72,31 @@ fn with_main_view<R>(
 }
 
 fn open_at(cx: &mut TestAppContext, name: &str) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    open_at_with(cx, name, |_| {})
+}
+
+fn open_at_with_drafts(
+    cx: &mut TestAppContext,
+    name: &str,
+    drafts: Vec<Draft>,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    open_at_with(cx, name, move |store| {
+        let map: BTreeMap<String, Draft> = drafts
+            .into_iter()
+            .map(|item| (item.draft_id.clone(), item))
+            .collect();
+        store.save_drafts(&map).expect("save drafts");
+    })
+}
+
+fn open_at_with(
+    cx: &mut TestAppContext,
+    name: &str,
+    prepare: impl FnOnce(&FileStateStore),
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     let store = FileStateStore::new(dir.path.clone());
+    prepare(&store);
     let placement = Placement {
         x: 0,
         y: 0,
@@ -98,6 +125,63 @@ fn open_at(cx: &mut TestAppContext, name: &str) -> (TempDir, AnyWindowHandle, Vi
     });
     draw(&mut visual);
     (dir, window, visual)
+}
+
+fn draft(id: &str, created_at_ms: i64, text: &str) -> Draft {
+    Draft {
+        draft_id: id.to_string(),
+        environment_id: "env-1".to_string(),
+        project_id: "p1".to_string(),
+        created_at_ms,
+        text: text.to_string(),
+        configured_provider: None,
+        model: None,
+        permission_mode: None,
+        promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
+    }
+}
+
+fn click_sidebar_row(visual: &mut VisualTestContext, index: usize) {
+    let y = TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + SIDEBAR_ROW_HEIGHT * (index as f32 + 0.5);
+    visual.simulate_click(
+        point(px(SIDEBAR_WIDTH / 2.0), px(y)),
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    draw(visual);
+}
+
+fn scroll_sidebar(visual: &mut VisualTestContext, delta_y: f32) {
+    let position = point(
+        px(SIDEBAR_WIDTH / 2.0),
+        px(TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + 40.0),
+    );
+    visual.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(delta_y))),
+        ..Default::default()
+    });
+    draw(visual);
+}
+
+fn focus_composer(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    support::activate(visual);
+    with_main_view(visual, window, |view, window, cx| {
+        if let Some(composer) = view.composer_view() {
+            let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
+            window.focus(&handle, cx);
+        }
+    });
+    draw(visual);
+}
+
+fn composer_text(visual: &mut VisualTestContext, window: AnyWindowHandle) -> Option<String> {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.composer_view()
+            .map(|composer| composer.read_with(cx, |composer, cx| composer.text(cx)))
+    })
 }
 
 fn draw(visual: &mut VisualTestContext) {
@@ -187,14 +271,6 @@ fn first_visible_thread(visual: &mut VisualTestContext, window: AnyWindowHandle)
 fn click_id(visual: &mut VisualTestContext, id: &'static str) {
     let bounds: Bounds<Pixels> = visual.debug_bounds(id).expect("control bounds");
     visual.simulate_click(bounds.center(), gpui::Modifiers::none());
-    visual.run_until_parked();
-    draw(visual);
-}
-
-fn click_first_row(visual: &mut VisualTestContext) {
-    let x = SIDEBAR_WIDTH / 2.0;
-    let y = TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + SIDEBAR_ROW_HEIGHT / 2.0;
-    visual.simulate_click(point(px(x), px(y)), gpui::Modifiers::none());
     visual.run_until_parked();
     draw(visual);
 }
@@ -296,7 +372,7 @@ fn a9_click_enter_and_space_open_the_thread_route(cx: &mut TestAppContext) {
         window,
         catalog(vec![row("t1", "Alpha", 1_000)]),
     );
-    click_first_row(&mut visual);
+    click_sidebar_row(&mut visual, 0);
     assert_eq!(
         route(&mut visual, window),
         Route::Thread {
@@ -443,16 +519,7 @@ fn v5_new_row_above_keeps_the_scrolled_first_visible_thread(cx: &mut TestAppCont
         first_visible_thread(&mut visual, window).as_deref(),
         Some("t099")
     );
-    let position = point(
-        px(SIDEBAR_WIDTH / 2.0),
-        px(TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + 40.0),
-    );
-    visual.simulate_event(gpui::ScrollEvent {
-        position,
-        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-64.0))),
-        ..Default::default()
-    });
-    draw(&mut visual);
+    scroll_sidebar(&mut visual, -64.0);
     let scrolled = first_visible_thread(&mut visual, window).expect("scrolled row");
     assert_ne!(scrolled, "t099");
     let mut with_new = rows;
@@ -525,4 +592,207 @@ fn v1_connection_away_keeps_row_unread_until_server_reports_visit(cx: &mut TestA
     reported.last_visited_at = raktar_app::catalog_data::ServerVisitTime::Value(Some(finish));
     apply_catalog(&mut visual, window, catalog(vec![reported]));
     assert!(!support::a11y_tree(&mut visual).contains("Failed"));
+}
+
+#[gpui::test]
+fn b66_b67_b69_a35_draft_rows_show_above_threads_and_open(cx: &mut TestAppContext) {
+    let drafts = vec![
+        draft("draft-old", 1_000, "Older draft line\nsecond"),
+        draft("draft-new", 2_000, "Newest draft line"),
+    ];
+    let (_dir, window, mut visual) = open_at_with_drafts(cx, "draft-rows", drafts);
+    apply_catalog(
+        &mut visual,
+        window,
+        catalog(vec![row("t1", "Alpha", 1_000)]),
+    );
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(DRAFT_ROW_MARK));
+    let newest = tree
+        .find("Draft, Newest draft line, Harbor Notes")
+        .expect("newest draft row");
+    let older = tree
+        .find("Draft, Older draft line, Harbor Notes")
+        .expect("older draft row");
+    let thread = tree.find("Alpha").expect("thread row");
+    assert!(newest < older && older < thread);
+    assert!(visual.debug_bounds(DRAFT_ROWS_SEPARATOR_ID).is_some());
+    click_sidebar_row(&mut visual, 0);
+    assert_eq!(
+        route(&mut visual, window),
+        Route::Draft {
+            draft_id: "draft-new".to_string()
+        }
+    );
+    click_sidebar_row(&mut visual, 1);
+    assert_eq!(
+        route(&mut visual, window),
+        Route::Draft {
+            draft_id: "draft-old".to_string()
+        }
+    );
+}
+
+#[gpui::test]
+fn b68_b69_a35_open_draft_row_keeps_old_text_and_does_not_rebuild_on_key(cx: &mut TestAppContext) {
+    let drafts = vec![draft("draft-old", 1_000, "Old draft text")];
+    let (_dir, window, mut visual) = open_at_with_drafts(cx, "draft-open-old", drafts);
+    apply_catalog(
+        &mut visual,
+        window,
+        catalog(vec![row("t1", "Alpha", 1_000)]),
+    );
+    click_sidebar_row(&mut visual, 0);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Draft, Old draft text, Harbor Notes"));
+    assert!(tree.contains("\"selected\": true"));
+    let revision_before = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.draft_rows_revision()
+    });
+    focus_composer(&mut visual, window);
+    visual.simulate_input("plus");
+    draw(&mut visual);
+    assert!(support::a11y_tree(&mut visual).contains("Draft, Old draft text, Harbor Notes"));
+    let revision_after = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.draft_rows_revision()
+    });
+    assert_eq!(revision_before, revision_after);
+    let typed = composer_text(&mut visual, window).expect("composer text");
+    let first_line = typed.trim().to_string();
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t1".to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    draw(&mut visual);
+    assert!(
+        support::a11y_tree(&mut visual).contains(&format!("Draft, {first_line}, Harbor Notes"))
+    );
+}
+
+#[gpui::test]
+fn b69_a35_click_enter_and_space_open_a_draft_row(cx: &mut TestAppContext) {
+    let drafts = vec![draft("draft-a", 1_000, "Draft body")];
+    let (_dir, window, mut visual) = open_at_with_drafts(cx, "draft-open-keys", drafts);
+    apply_catalog(
+        &mut visual,
+        window,
+        catalog(vec![row("t1", "Alpha", 1_000)]),
+    );
+    click_sidebar_row(&mut visual, 0);
+    let expected = Route::Draft {
+        draft_id: "draft-a".to_string(),
+    };
+    assert_eq!(route(&mut visual, window), expected);
+    for key in ["enter", "space"] {
+        with_main_view(&mut visual, window, |view, window, cx| {
+            view.open_route(
+                Route::Thread {
+                    environment_id: "env-1".to_string(),
+                    thread_id: "t1".to_string(),
+                },
+                window,
+                cx,
+            );
+        });
+        draw(&mut visual);
+        let handle = with_main_view(&mut visual, window, |view, _window, _cx| {
+            view.draft_row_focus_handle("draft-a").expect("draft focus")
+        });
+        focus_at(&mut visual, window, &handle);
+        support::press(&mut visual, key);
+        draw(&mut visual);
+        assert_eq!(route(&mut visual, window), expected, "{key}");
+    }
+}
+
+#[gpui::test]
+fn b68_a35_empty_open_draft_has_no_row_until_the_person_leaves(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "draft-empty-open");
+    apply_catalog(
+        &mut visual,
+        window,
+        catalog(vec![row("t1", "Alpha", 1_000)]),
+    );
+    assert!(with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.route().draft_id().is_some()
+    }));
+    focus_composer(&mut visual, window);
+    visual.simulate_input("typednow");
+    draw(&mut visual);
+    assert!(!support::a11y_tree(&mut visual).contains("Draft, typednow, Harbor Notes"));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t1".to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    draw(&mut visual);
+    assert!(support::a11y_tree(&mut visual).contains("Draft, typednow, Harbor Notes"));
+}
+
+#[gpui::test]
+fn b66_b67_separator_and_empty_note_follow_the_thread_rows(cx: &mut TestAppContext) {
+    let drafts = vec![draft("draft-a", 1_000, "Draft body")];
+    let (_dir, window, mut visual) = open_at_with_drafts(cx, "draft-sep", drafts);
+    apply_catalog(&mut visual, window, catalog(Vec::new()));
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Draft, Draft body, Harbor Notes"));
+    assert!(tree.contains(SIDEBAR_LIST_PLACEHOLDER));
+    assert!(visual.debug_bounds(DRAFT_ROWS_SEPARATOR_ID).is_none());
+    apply_catalog(
+        &mut visual,
+        window,
+        catalog(vec![row("t1", "Alpha", 1_000)]),
+    );
+    assert!(visual.debug_bounds(DRAFT_ROWS_SEPARATOR_ID).is_some());
+    assert_eq!(draft_row_id("draft-a"), "draft-row:draft-a");
+}
+
+#[gpui::test]
+fn b66_a35_new_draft_row_above_keeps_the_scrolled_first_visible_thread(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "draft-scroll-anchor");
+    let rows: Vec<ThreadRow> = (0..100)
+        .map(|index| {
+            row(
+                &format!("t{index:03}"),
+                &format!("Thread {index}"),
+                index as i64 * 1_000,
+            )
+        })
+        .collect();
+    apply_catalog(&mut visual, window, catalog(rows));
+    draw(&mut visual);
+    scroll_sidebar(&mut visual, -64.0);
+    let scrolled = first_visible_thread(&mut visual, window).expect("scrolled thread");
+    assert_ne!(scrolled, "t099");
+    focus_composer(&mut visual, window);
+    visual.simulate_input("draftabove");
+    draw(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t099".to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    draw(&mut visual);
+    assert_eq!(
+        first_visible_thread(&mut visual, window).as_deref(),
+        Some(scrolled.as_str())
+    );
+    scroll_sidebar(&mut visual, 1_000.0);
+    assert!(support::a11y_tree(&mut visual).contains("Draft, draftabove, Harbor Notes"));
 }

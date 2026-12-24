@@ -13,6 +13,7 @@ function Initialize-ArtifactPrograms {
     }
     Copy-Item -LiteralPath $appExe -Destination (Join-Path $ProgramDir 'raktar.exe') -Force
     Copy-Item -LiteralPath $serverExe -Destination (Join-Path $ProgramDir 'raktar-server.exe') -Force
+    Copy-Item -LiteralPath $fakeAgentExe -Destination (Join-Path $ProgramDir 'raktar-fake-agent.exe') -Force
 }
 
 function Find-VisibleAttempt {
@@ -84,6 +85,8 @@ function Invoke-AppWindowRun {
     Invoke-WelcomeGateReadyRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-WelcomeGateSettingsNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-DraftRowsRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-FirstSendRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersDarkEmptyNameRun -Successful $successful -ArtifactRoot $ArtifactDir

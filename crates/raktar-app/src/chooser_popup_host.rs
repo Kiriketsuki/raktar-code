@@ -4,7 +4,9 @@ use gpui::{App, ClickEvent, Context, Div, Window};
 
 use crate::chooser_model::ChooserViewModel;
 use crate::chooser_texts;
-use crate::chooser_view::{PopupAnchor, PopupContent, PopupData, render_below_mode_row};
+use crate::chooser_view::{
+    BelowModeRowTargets, PopupAnchor, PopupContent, PopupData, render_below_mode_row,
+};
 use crate::composer_row_layout::{
     PopupPlacement, below_mode_popup_placement, composer_row_layout, row_popup_placement,
 };
@@ -134,16 +136,14 @@ impl MainWindow {
                 this.open_mode_chooser(window, cx);
             },
         ));
-        render_below_mode_row(
-            theme,
-            view,
-            layout,
-            changing,
+        let targets = BelowModeRowTargets {
+            mode_changing: changing,
             popup,
-            self.composer.mode_focus.clone(),
-            window_focus_origin(window, cx),
+            mode_focus: self.composer.mode_focus.clone(),
+            focus_origin: window_focus_origin(window, cx),
             mode_click,
-        )
+        };
+        render_below_mode_row(theme, view, layout, targets)
     }
 
     pub(crate) fn open_composer_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {

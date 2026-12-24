@@ -626,20 +626,30 @@ pub(crate) fn render_composer_row(
     row
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct BelowModeRowTargets {
+    pub mode_changing: bool,
+    pub popup: Option<Entity<ChooserPopupView>>,
+    pub mode_focus: FocusHandle,
+    pub focus_origin: FocusOrigin,
+    pub mode_click: ClickAction,
+}
+
 pub(crate) fn render_below_mode_row(
     theme: &Theme,
     view: &ChooserViewModel,
     layout: ComposerRowLayout,
-    mode_changing: bool,
-    popup: Option<Entity<ChooserPopupView>>,
-    mode_focus: FocusHandle,
-    focus_origin: FocusOrigin,
-    mode_click: ClickAction,
+    targets: BelowModeRowTargets,
 ) -> Option<Div> {
     if layout.below_mode_width <= 0.0 {
         return None;
     }
+    let BelowModeRowTargets {
+        mode_changing,
+        popup,
+        mode_focus,
+        focus_origin,
+        mode_click,
+    } = targets;
     let mut mode_dom = div().relative().child(mode_view::mode_slot(
         theme,
         view,

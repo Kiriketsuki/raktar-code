@@ -84,6 +84,7 @@ fn b26_delete_thread_sets_deleted_time_and_hides_commands() {
         event_id: "evt-delete-2".to_string(),
         occurred_at: TIME_3.to_string(),
         thread_id: THREAD_ID.to_string(),
+        open_items: Vec::new(),
     });
     let decision = decide(&state, &repeat).expect("repeat delete");
     assert_eq!(decision.reply, Reply::ThreadDeleted);

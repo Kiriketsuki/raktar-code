@@ -97,8 +97,9 @@ pub struct ChooserViewModel {
     pub mode_label: Option<&'static str>,
     pub agent_notice: Option<AgentNoticeView>,
     pub send: SendControl,
-    /// A promoting draft has its Create thread command on the way. Spec 10 B86.
+    /// A promoting draft, a running send or a mode command locks the controls. Spec 10 B86.
     pub controls_locked: bool,
+    pub controls_lock_reason: Option<&'static str>,
 }
 
 pub struct ChooserInput<'a> {
@@ -466,6 +467,60 @@ fn notice_view(
         .view(record, &name, input.check_running, input.can_operate)
 }
 
+fn controls_lock_reason(input: &ChooserInput<'_>, started: bool) -> Option<&'static str> {
+    if input.promoting {
+        return Some(composer_texts::SEND_DISABLED_PROMOTING);
+    }
+    if started && input.mode_command_pending {
+        return Some(composer_texts::SEND_DISABLED_MODE_PENDING);
+    }
+    if input.sending {
+        return Some(composer_texts::SEND_DISABLED_PENDING);
+    }
+    None
+}
+
+struct ModeDisplay {
+    rows: Vec<ModeRow>,
+    shown: PermissionMode,
+    known: bool,
+    placement: ModePlacement,
+    label: Option<&'static str>,
+}
+
+fn mode_display(
+    context: &ChoiceContext,
+    record_modes: &[PermissionMode],
+    started: bool,
+) -> ModeDisplay {
+    let context_mode = context_mode(context);
+    let known = context_mode.is_some();
+    let shown = context_mode
+        .map(|mode| permission_mode_view::effective_mode(mode, record_modes))
+        .unwrap_or(PermissionMode::AskFirst);
+    let rows = if known {
+        permission_mode_view::mode_rows(record_modes, shown)
+    } else {
+        Vec::new()
+    };
+    let placement = if known {
+        permission_mode_view::mode_placement(started, shown)
+    } else {
+        ModePlacement::BesideChooser
+    };
+    let label = match (known, placement) {
+        (false, _) | (true, ModePlacement::ChooserOnly) => None,
+        (true, _) => Some(chooser_texts::permission_mode_label(shown)),
+    };
+    ModeDisplay {
+        rows,
+        shown,
+        known,
+        placement,
+        label,
+    }
+}
+
 pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
     let started = input.context.started_thread();
     let stored = input.context.stored_choice().clone();
@@ -483,43 +538,27 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
     let record_modes = record
         .map(|record| record.permission_modes.as_slice())
         .unwrap_or(&[]);
-    let context_mode = context_mode(&input.context);
-    let mode_known = context_mode.is_some();
-    let shown_mode = context_mode
-        .map(|mode| permission_mode_view::effective_mode(mode, record_modes))
-        .unwrap_or(PermissionMode::AskFirst);
-    let mode_rows = if mode_known {
-        permission_mode_view::mode_rows(record_modes, shown_mode)
-    } else {
-        Vec::new()
-    };
-    let mode_placement = if mode_known {
-        permission_mode_view::mode_placement(started, shown_mode)
-    } else {
-        ModePlacement::BesideChooser
-    };
-    let mode_label = match (mode_known, mode_placement) {
-        (false, _) | (true, ModePlacement::ChooserOnly) => None,
-        (true, _) => Some(chooser_texts::permission_mode_label(shown_mode)),
-    };
+    let mode = mode_display(&input.context, record_modes, started);
     let agent_notice = notice_view(&input, record, resolved.provider_id.as_deref());
-    let reason = send_off_reason(&input, started, provider_ready, mode_known);
+    let reason = send_off_reason(&input, started, provider_ready, mode.known);
     let send = SendControl {
         enabled: reason.is_none(),
         reason,
         reason_text: reason.map(composer_texts::send_disabled_reason),
     };
+    let controls_lock_reason = controls_lock_reason(&input, started);
     ChooserViewModel {
         provider_line: resolved.provider_line,
         model_rows: resolved.model_rows,
-        mode_rows,
-        shown_mode,
-        mode_known,
-        mode_placement,
-        mode_label,
+        mode_rows: mode.rows,
+        shown_mode: mode.shown,
+        mode_known: mode.known,
+        mode_placement: mode.placement,
+        mode_label: mode.label,
         agent_notice,
         send,
-        controls_locked: input.promoting,
+        controls_locked: controls_lock_reason.is_some(),
+        controls_lock_reason,
     }
 }
 

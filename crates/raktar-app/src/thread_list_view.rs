@@ -401,7 +401,8 @@ impl MainWindow {
         if self.thread_list.list_key.as_ref() == Some(&key) {
             return self.thread_list.tick;
         }
-        let list = self.build_list_for(cx, &rows, connection, open_thread, Timestamp::now());
+        let now = crate::system_clock::current_timestamp(cx);
+        let list = self.build_list_for(cx, &rows, connection, open_thread, now);
         let ids: BTreeSet<String> = list
             .rows
             .iter()
@@ -452,7 +453,7 @@ impl MainWindow {
         self.thread_list.timer_kind = kind;
         self.thread_list.timer_generation = self.thread_list.timer_generation.wrapping_add(1);
         let generation = self.thread_list.timer_generation;
-        let mut delay = timer_delay(kind);
+        let mut delay = timer_delay(kind, crate::system_clock::current_timestamp(cx));
         self.thread_list.timer = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(delay).await;
@@ -468,7 +469,10 @@ impl MainWindow {
                     if next_kind == ListTimer::None {
                         None
                     } else {
-                        Some(timer_delay(next_kind))
+                        Some(timer_delay(
+                            next_kind,
+                            crate::system_clock::current_timestamp(cx),
+                        ))
                     }
                 });
                 match next {
@@ -529,12 +533,12 @@ fn list_timer_kind(tick: ThreadListTick) -> ListTimer {
     }
 }
 
-fn timer_delay(kind: ListTimer) -> Duration {
+fn timer_delay(kind: ListTimer, now: Timestamp) -> Duration {
     match kind {
         ListTimer::None => Duration::ZERO,
         ListTimer::EverySecond => EVERY_SECOND,
         ListTimer::Minute { due_ms } => {
-            let now_ms = Timestamp::now().as_millisecond();
+            let now_ms = now.as_millisecond();
             let delay_ms = due_ms.saturating_sub(now_ms).max(0);
             Duration::from_millis(u64::try_from(delay_ms).unwrap_or(0))
         }

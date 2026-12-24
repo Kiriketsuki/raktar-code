@@ -11,7 +11,7 @@ use raktar_server::provider_worker::{
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn e19_load_error_fails_turn_keeps_worker_ready_and_retries() {
+async fn e19_load_error_opens_new_conversation_and_keeps_worker_ready() {
     let rig = start_rig("worker-e19", fast_config()).await;
     let binary = fake_agent_path();
     let request_log = rig.home.path.join("requests-e19.txt");
@@ -42,24 +42,28 @@ async fn e19_load_error_fails_turn_keeps_worker_ready_and_retries() {
         PermissionMode::AskFirst,
         WorkStyle::Normal,
     );
-    let (status, _, _) = simple_turn(&rig, request.clone()).await;
+    let (status, error, _) = simple_turn(&rig, request.clone()).await;
     assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
     let snapshot = rig.workers.snapshot();
     let conversation_id = snapshot.conversations[0].id.clone();
     let worker_id = snapshot.workers[0].id.clone();
     assert!(rig.workers.close_worker(&worker_id).await);
 
-    match rig.workers.start_turn(request.clone()).await {
-        TurnStartReply::Failed { error } => assert_eq!(error.tag, "protocol-error"),
-        other => panic!("load error must fail turn: {other:?}"),
-    }
+    let (status, error, _) = simple_turn(&rig, request.clone()).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
     let snapshot = rig.workers.snapshot();
     let conversation = snapshot
         .conversations
         .iter()
         .find(|conversation| conversation.id == conversation_id)
         .expect("conversation");
-    assert_eq!(conversation.status, ConversationStatus::Error);
+    assert_eq!(conversation.status, ConversationStatus::Idle);
+    assert_eq!(
+        conversation.native_conversation_id.as_deref(),
+        Some("scripted-session")
+    );
     assert_eq!(snapshot.workers[1].status, WorkerStatus::Ready);
     assert_eq!(
         log_lines(&request_log)
@@ -68,10 +72,25 @@ async fn e19_load_error_fails_turn_keeps_worker_ready_and_retries() {
             .count(),
         1
     );
-    match rig.workers.start_turn(request).await {
-        TurnStartReply::Failed { error } => assert_eq!(error.tag, "protocol-error"),
-        other => panic!("second load error must fail turn: {other:?}"),
-    }
+    assert_eq!(
+        log_lines(&request_log)
+            .iter()
+            .filter(|line| *line == "session/new")
+            .count(),
+        2
+    );
+    assert_eq!(
+        log_lines(&request_log)
+            .iter()
+            .filter(|line| *line == "session/prompt")
+            .count(),
+        2
+    );
+    assert_eq!(counter_lines(&counter), 2);
+
+    let (status, error, _) = simple_turn(&rig, request).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
     let snapshot = rig.workers.snapshot();
     assert_eq!(snapshot.workers.len(), 2);
     assert_eq!(snapshot.workers[1].status, WorkerStatus::Ready);
@@ -80,14 +99,27 @@ async fn e19_load_error_fails_turn_keeps_worker_ready_and_retries() {
             .iter()
             .filter(|line| *line == "session/load")
             .count(),
+        1
+    );
+    assert_eq!(
+        log_lines(&request_log)
+            .iter()
+            .filter(|line| *line == "session/new")
+            .count(),
         2
     );
-    assert_eq!(counter_lines(&counter), 2);
+    assert_eq!(
+        log_lines(&request_log)
+            .iter()
+            .filter(|line| *line == "session/prompt")
+            .count(),
+        3
+    );
     stop_rig(rig).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn e19_new_agent_process_under_live_worker_loads_and_fails() {
+async fn e19_new_agent_process_under_live_worker_load_error_opens_new_conversation() {
     let rig = start_rig("worker-e19-process", fast_config()).await;
     let binary = fake_agent_path();
     let request_log = rig.home.path.join("requests-e19p.txt");
@@ -137,26 +169,36 @@ async fn e19_new_agent_process_under_live_worker_loads_and_fails() {
     let worker_id = snapshot.workers[0].id.clone();
     assert_eq!(counter_lines(&counter), 1);
 
-    match rig.workers.start_turn(request.clone()).await {
-        TurnStartReply::Failed { error } => assert_eq!(error.tag, "protocol-error"),
-        other => panic!("process load error must fail turn: {other:?}"),
-    }
+    let (status, error, items) = simple_turn(&rig, request.clone()).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
+    assert!(has_text(&items, "Done."));
     let snapshot = rig.workers.snapshot();
     assert_eq!(snapshot.workers.len(), 1);
     assert_eq!(snapshot.workers[0].id, worker_id);
     assert_eq!(snapshot.workers[0].status, WorkerStatus::Ready);
     assert_eq!(counter_lines(&counter), 2);
-    assert_eq!(snapshot.conversations[0].status, ConversationStatus::Error);
-    match rig.workers.start_turn(request).await {
-        TurnStartReply::Failed { error } => assert_eq!(error.tag, "protocol-error"),
-        other => panic!("second process load error must fail turn: {other:?}"),
-    }
+    assert_eq!(snapshot.conversations[0].status, ConversationStatus::Idle);
     assert_eq!(
         log_lines(&request_log)
             .iter()
             .filter(|line| *line == "session/load")
             .count(),
+        1
+    );
+    assert_eq!(
+        log_lines(&request_log)
+            .iter()
+            .filter(|line| *line == "session/new")
+            .count(),
         2
+    );
+    assert_eq!(
+        log_lines(&request_log)
+            .iter()
+            .filter(|line| *line == "session/prompt")
+            .count(),
+        3
     );
     stop_rig(rig).await;
 }
@@ -571,6 +613,11 @@ async fn b126_b127_stop_during_a_setup_call_ends_the_start_and_next_turn_retries
         WorkStyle::Normal,
     );
     request.model = "a".to_string();
+    rig.system
+        .handle()
+        .seed_test_turn(&request.thread_id, &request.run_id, &request.attempt_id)
+        .await
+        .expect("seed test turn");
     let handle = rig.workers.clone();
     let first_request = request.clone();
     let first_start = tokio::spawn(async move { handle.start_turn(first_request).await });

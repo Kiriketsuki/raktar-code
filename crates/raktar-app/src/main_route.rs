@@ -3,26 +3,27 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 use crate::add_step;
+use crate::app_lifecycle::{local_state, retry_shell, set_drafts, set_shell_thread, with_drafts};
 use crate::client_ids::{new_draft_id, random_id_source};
 use crate::draft_view::{DraftViewContent, draft_content, render_draft_view};
 use crate::error_notice::ErrorOrigin;
 use crate::home_route::{HomeContent, HomeDraftRequest};
 use crate::home_view::{ClickAction, HomeActions, render_home_content};
 use crate::local_state::open_or_create_project_draft;
-use crate::main_window::{
-    AppRuntime, MainWindow, body_text, duration_ms, heading_text, open_error_window, runtime_now,
-};
+use crate::main_window::{MainWindow, body_text, heading_text, open_error_window};
 use crate::notice_view::StandingNoticeView;
 use crate::route_view::{
     CatalogData, Route, RouteContent, RouteHistory, RouteResult, RouteView, ThreadData,
 };
 use crate::texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
+use crate::timeline_rows::EarlyMessage;
+use crate::timeline_view::TimelineView;
 
 const RUNTIME_MISSING_MESSAGE: &str = "the app runtime is not available";
 
@@ -56,8 +57,8 @@ impl MainWindow {
         self.close_overlay_for_navigation(window, cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
-        self.sync_thread(before, cx);
         self.maybe_start_home_draft(cx);
+        self.sync_thread(before, cx);
         cx.notify();
     }
 
@@ -66,8 +67,8 @@ impl MainWindow {
         self.close_overlay_for_navigation(window, cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
-        self.sync_thread(before, cx);
         self.maybe_start_home_draft(cx);
+        self.sync_thread(before, cx);
         cx.notify();
     }
 
@@ -75,8 +76,8 @@ impl MainWindow {
         self.set_app_shown();
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
-        self.sync_thread(before, cx);
         self.maybe_start_home_draft(cx);
+        self.sync_thread(before, cx);
         cx.notify();
     }
 
@@ -84,9 +85,14 @@ impl MainWindow {
         self.set_app_shown();
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_thread(data);
-        self.sync_thread(before, cx);
         self.maybe_start_home_draft(cx);
+        self.sync_thread(before, cx);
         cx.notify();
+    }
+
+    pub fn set_early_message(&mut self, early: Option<EarlyMessage>, cx: &mut Context<Self>) {
+        let timeline = self.timeline.clone();
+        timeline.update(cx, |timeline, cx| timeline.set_early(early, cx));
     }
 
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -130,8 +136,8 @@ impl MainWindow {
     pub(crate) fn render_route_area(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
-        let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
-            add_step::open_add_project(this, cx);
+        let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
+            add_step::open_add_project(this, window, cx);
         });
         let retry_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
             this.retry_home_draft_open(cx);
@@ -143,6 +149,7 @@ impl MainWindow {
             retry_click: Box::new(retry_click),
             draft_content: self.draft_content(cx),
             home_note: self.home_note,
+            timeline: &self.timeline,
         };
         render_route_content(theme, self.view.result(), input)
     }
@@ -153,16 +160,12 @@ impl MainWindow {
                 project_title: None,
             };
         };
-        let Some(runtime) = cx.try_global::<AppRuntime>() else {
-            return DraftViewContent {
-                project_title: None,
-            };
-        };
-        draft_content(
-            draft_id,
-            self.view.catalog(),
-            &runtime.state_writer.state().drafts,
-        )
+        let content = with_drafts(cx, |drafts| {
+            draft_content(draft_id, self.view.catalog(), drafts)
+        });
+        content.unwrap_or(DraftViewContent {
+            project_title: None,
+        })
     }
 
     fn maybe_start_home_draft(&mut self, cx: &mut Context<Self>) {
@@ -200,16 +203,13 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn open_project_draft(
+    pub(crate) fn open_project_draft(
         &self,
         project_id: &str,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
-        let state = match cx.try_global::<AppRuntime>() {
-            Some(runtime) => runtime.state_writer.state().clone(),
-            None => return Err(RUNTIME_MISSING_MESSAGE.to_string()),
-        };
+        let state = local_state(cx).ok_or_else(|| RUNTIME_MISSING_MESSAGE.to_string())?;
         let (next, draft) = open_or_create_project_draft(
             state,
             &environment_id,
@@ -218,30 +218,23 @@ impl MainWindow {
             || new_draft_id(random_id_source),
         )
         .map_err(|error| error.message().to_string())?;
-        let now_ms = duration_ms(runtime_now(&*cx));
-        if cx.has_global::<AppRuntime>() {
-            cx.global_mut::<AppRuntime>()
-                .state_writer
-                .set_drafts(next.drafts, now_ms);
-        }
+        set_drafts(cx, next.drafts);
         Ok(draft.draft_id)
     }
 
     fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
-        if before == after {
-            return;
+        if before != after {
+            if let Some(message) = set_shell_thread(cx, after.clone()) {
+                open_error_window(cx, ErrorOrigin::Running, message);
+            }
+            let route = after;
+            self.timeline
+                .update(cx, |timeline, cx| timeline.set_thread_route(route, cx));
         }
-        let result = match cx.try_global::<AppRuntime>() {
-            Some(runtime) => match runtime.shell.as_ref() {
-                Some(shell) => shell.set_thread(after),
-                None => return,
-            },
-            None => return,
-        };
-        if let Err(error) = result {
-            open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
-        }
+        let data = self.view.thread().cloned();
+        self.timeline
+            .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
     }
 }
 
@@ -254,15 +247,8 @@ fn wall_clock_ms() -> i64 {
 }
 
 fn retry_click(_event: &ClickEvent, _window: &mut Window, cx: &mut App) {
-    let result = match cx.try_global::<AppRuntime>() {
-        Some(runtime) => match runtime.shell.as_ref() {
-            Some(shell) => shell.request_retry(),
-            None => return,
-        },
-        None => return,
-    };
-    if let Err(error) = result {
-        open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
+    if let Some(message) = retry_shell(cx) {
+        open_error_window(cx, ErrorOrigin::Running, message);
     }
 }
 
@@ -273,6 +259,7 @@ pub(crate) struct RouteRenderInput<'a> {
     pub retry_click: ClickAction,
     pub draft_content: DraftViewContent,
     pub home_note: Option<&'static str>,
+    pub timeline: &'a Entity<TimelineView>,
 }
 
 pub(crate) fn render_route_content(
@@ -295,9 +282,12 @@ pub(crate) fn render_route_content(
         RouteResult::Ready(RouteContent::Draft { .. }) => {
             render_draft_view(theme, &input.draft_content)
         }
-        RouteResult::Ready(RouteContent::Thread { .. }) => {
-            plain_route_view(theme, texts::THREAD_PLACEHOLDER_TEXT)
-        }
+        RouteResult::Ready(RouteContent::Thread { .. }) => div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .child(input.timeline.clone()),
         RouteResult::Failed(failure) => render_thread_failure(theme, failure),
         RouteResult::NotFound => render_not_found(theme, input.home_focus, input.home_click),
         // RouteView settle replaces ReturnHome with Route::Home before render.

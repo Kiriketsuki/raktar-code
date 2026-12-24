@@ -2,22 +2,22 @@ mod options;
 mod permissions;
 mod prompt_error;
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, CancelNotification, CloseSessionRequest,
-    CloseSessionResponse, ConfigOptionUpdate, Content, ContentBlock, ContentChunk,
-    DeleteSessionRequest, DeleteSessionResponse, Diff, Implementation, InitializeRequest,
-    InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest,
-    NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
-    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
-    ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
-    SessionDeleteCapabilities, SessionNotification, SessionResumeCapabilities, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason, Terminal, TextContent, ToolCall, ToolCallContent,
-    ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    ConfigOptionUpdate, Content, ContentBlock, ContentChunk, DeleteSessionRequest, Diff,
+    Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, MessageId,
+    NewSessionRequest, NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+    PlanMarkdown, PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest, SessionCapabilities,
+    SessionCloseCapabilities, SessionDeleteCapabilities, SessionNotification,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, StopReason,
+    Terminal, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
+    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
@@ -28,6 +28,7 @@ use options::{ScriptOptions, TurnScript};
 use permissions::{permission_request_for, request_permission_after, request_raw_permission_after};
 
 const SESSION_ID: &str = "scripted-session";
+static SESSION_ID_VALUE: OnceLock<String> = OnceLock::new();
 const TOOL_CALL_ID: &str = "scripted-tool";
 const ALLOW_OPTION_ID: &str = "allow-once";
 const REJECT_OPTION_ID: &str = "reject-once";
@@ -44,7 +45,6 @@ const FULL_FINAL_CHUNK: &str = "Done.";
 const PERMISSION_MESSAGE_ID: &str = "permission-choice";
 const FINAL_MESSAGE_ID: &str = "final";
 const EXIT_DELAY: Duration = Duration::from_millis(50);
-const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
 const ENV_MISMATCH_MESSAGE: &str = "scripted environment mismatch";
 const WAIT_CANCEL_CHUNK: &str = "Working.";
 const EXIT_PERMISSION_CHUNK: &str = "Working before exit.";
@@ -52,38 +52,54 @@ const ASK_THEN_END_CHUNK: &str = "Asking before the end.";
 const ASK_THEN_END_DELAY: Duration = Duration::from_millis(200);
 const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
 const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
-const OPEN_ITEMS_TEXT: &str = "Growing text.\n\n";
-const OPEN_ITEMS_TOOL_ID: &str = "open-tool";
-const OPEN_ITEMS_TOOL_TITLE: &str = "Open tool call";
-const OPEN_ITEMS_TOOL_INPUT: &str = "echo open";
-const OPEN_ITEMS_TOOL_OUTPUT: &str = "partial output";
-const OPEN_ITEMS_PLAN_ID: &str = "open-plan";
-const OPEN_ITEMS_PENDING_TOOL_ID: &str = "pending-tool";
-const OPEN_ITEMS_PENDING_TOOL_TITLE: &str = "Pending tool call";
-const OPEN_ITEMS_PENDING_TOOL_INPUT: &str = "read open";
-const OPEN_ITEMS_PENDING_PLAN_ID: &str = "pending-plan";
-const OPEN_ITEMS_PENDING_PLAN_STEP_ONE: &str = "Pending plan step one";
-const OPEN_ITEMS_PENDING_PLAN_STEP_TWO: &str = "Pending plan step two";
+const AGENT_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let options = ScriptOptions::from_args(std::env::args().skip(1))
         .map_err(|message| Error::invalid_params().data(message))?;
+    let _ = SESSION_ID_VALUE.set(
+        options
+            .session_id
+            .clone()
+            .unwrap_or_else(|| SESSION_ID.to_owned()),
+    );
     if let Some(path) = &options.run_counter {
         append_run_counter(path).map_err(|_| Error::invalid_params().data("run counter failed"))?;
     }
     if let Some(path) = &options.pid_file {
         write_pid_file(path).map_err(|_| Error::invalid_params().data("pid file failed"))?;
     }
-    build_agent(options).connect_to(Stdio::new()).await
+    run_agent(options)
+}
+
+fn run_agent(options: ScriptOptions) -> Result<()> {
+    std::thread::Builder::new()
+        .stack_size(AGENT_STACK_SIZE)
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| Error::invalid_params().data("runtime start failed"))?;
+            runtime.block_on(async move { build_agent(options).connect_to(Stdio::new()).await })
+        })
+        .map_err(|_| Error::invalid_params().data("agent thread start failed"))?
+        .join()
+        .map_err(|_| Error::invalid_params().data("agent thread ended"))?
 }
 
 fn write_pid_file(path: &str) -> Result<(), std::io::Error> {
     std::fs::write(path, std::process::id().to_string())
+}
+
+fn current_session_id() -> &'static str {
+    SESSION_ID_VALUE
+        .get()
+        .map(String::as_str)
+        .unwrap_or(SESSION_ID)
 }
 
 fn append_run_counter(path: &str) -> Result<(), std::io::Error> {
@@ -166,6 +182,12 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
     on_request!(agent, PromptRequest, handle_prompt, options)
 }
 
+mod session_calls;
+use session_calls::{
+    handle_close_session, handle_delete_session, handle_load_session, handle_open_items_prompt,
+    handle_resume_session,
+};
+
 async fn handle_set_config(
     _request: SetSessionConfigOptionRequest,
     responder: Responder<SetSessionConfigOptionResponse>,
@@ -173,10 +195,14 @@ async fn handle_set_config(
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/set_config_option");
-    if options.fail_set_config {
+    let count = SET_CONFIG_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    if options.fail_set_config || options.fail_set_config_on == Some(count) {
         return responder.respond_with_error(Error::invalid_params().data("model refused"));
     }
-    if options.hang_first_set_config && SET_CONFIG_COUNT.fetch_add(1, Ordering::SeqCst) == 0 {
+    if options.exit_on_set_config == Some(count) {
+        std::process::exit(0);
+    }
+    if options.hang_first_set_config && count == 1 {
         tokio::time::sleep(Duration::from_millis(800)).await;
     }
     responder.respond(SetSessionConfigOptionResponse::new(
@@ -270,7 +296,8 @@ async fn handle_new_session(
         send_model_update(&cx, options)?;
     }
     responder.respond(
-        NewSessionResponse::new(SESSION_ID).config_options(options.model_config_options()),
+        NewSessionResponse::new(current_session_id())
+            .config_options(options.model_config_options()),
     )?;
     if options.early_model_update {
         return Ok(());
@@ -291,7 +318,7 @@ fn schedule_model_update(cx: ConnectionTo<Client>, options: &ScriptOptions) -> R
     let session_id = options
         .update_session_id
         .clone()
-        .unwrap_or_else(|| SESSION_ID.to_owned());
+        .unwrap_or_else(|| current_session_id().to_owned());
     let task_cx = cx.clone();
     cx.spawn(async move {
         tokio::time::sleep(delay).await;
@@ -307,84 +334,9 @@ fn send_model_update(cx: &ConnectionTo<Client>, options: &ScriptOptions) -> Resu
     let session_id = options
         .update_session_id
         .clone()
-        .unwrap_or_else(|| SESSION_ID.to_owned());
+        .unwrap_or_else(|| current_session_id().to_owned());
     let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
     cx.send_notification(SessionNotification::new(session_id, update))
-}
-
-async fn handle_load_session(
-    _request: LoadSessionRequest,
-    responder: Responder<LoadSessionResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/load");
-    if !options.load_session {
-        return responder.respond_with_error(Error::method_not_found());
-    }
-    if options.fail_load {
-        return responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
-    }
-    if options.sign_in_method.is_some() {
-        return responder.respond_with_error(Error::auth_required());
-    }
-    responder.respond(LoadSessionResponse::new().config_options(options.model_config_options()))
-}
-
-async fn handle_resume_session(
-    _request: ResumeSessionRequest,
-    responder: Responder<ResumeSessionResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/resume");
-    if !options.resume_session {
-        return responder.respond_with_error(Error::method_not_found());
-    }
-    if options.fail_load {
-        return responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
-    }
-    if options.sign_in_method.is_some() {
-        return responder.respond_with_error(Error::auth_required());
-    }
-    responder.respond(ResumeSessionResponse::new().config_options(options.model_config_options()))
-}
-
-async fn handle_close_session(
-    _request: CloseSessionRequest,
-    responder: Responder<CloseSessionResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/close");
-    if !options.close_session {
-        return responder.respond_with_error(Error::method_not_found());
-    }
-    options.sleep_before_close_session().await;
-    responder.respond(CloseSessionResponse::new())
-}
-
-async fn handle_delete_session(
-    _request: DeleteSessionRequest,
-    responder: Responder<DeleteSessionResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/delete");
-    if !options.delete_session {
-        return responder.respond_with_error(Error::method_not_found());
-    }
-    if let Some(delay) = options.delete_delay {
-        tokio::time::sleep(delay).await;
-    }
-    if let Some(path) = &options.delete_marker
-        && std::fs::write(path, b"deleted").is_err()
-    {
-        return responder.respond_with_error(Error::invalid_params().data("delete marker failed"));
-    }
-    responder.respond(DeleteSessionResponse::new())
 }
 
 async fn handle_prompt(
@@ -616,7 +568,10 @@ fn handle_stream_text_prompt(
     }
     let part = "a".repeat(options.stream_part_bytes);
     for _ in 0..options.stream_parts {
-        cx.send_notification(SessionNotification::new(SESSION_ID, message_chunk(&part)))?;
+        cx.send_notification(SessionNotification::new(
+            current_session_id(),
+            message_chunk(&part),
+        ))?;
     }
     responder.respond(PromptResponse::new(StopReason::EndTurn))
 }
@@ -660,74 +615,6 @@ fn handle_plan_prompt(
         SessionUpdate::PlanRemoved(PlanRemoved::new("proposed-plan")),
     ];
     handle_simple_prompt(responder, cx, &updates, StopReason::EndTurn)
-}
-
-fn handle_open_items_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-) -> Result<()> {
-    let updates = [
-        SessionUpdate::ToolCall(
-            ToolCall::new(OPEN_ITEMS_TOOL_ID, OPEN_ITEMS_TOOL_TITLE)
-                .kind(ToolKind::Execute)
-                .status(ToolCallStatus::InProgress)
-                .raw_input(OPEN_ITEMS_TOOL_INPUT),
-        ),
-        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-            ToolCallId::new(OPEN_ITEMS_TOOL_ID),
-            ToolCallUpdateFields::new().content(vec![ToolCallContent::Content(Content::new(
-                ContentBlock::Text(TextContent::new(OPEN_ITEMS_TOOL_OUTPUT)),
-            ))]),
-        )),
-        SessionUpdate::ToolCall(
-            ToolCall::new(OPEN_ITEMS_PENDING_TOOL_ID, OPEN_ITEMS_PENDING_TOOL_TITLE)
-                .kind(ToolKind::Read)
-                .status(ToolCallStatus::Pending)
-                .raw_input(OPEN_ITEMS_PENDING_TOOL_INPUT),
-        ),
-        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
-            OPEN_ITEMS_PLAN_ID,
-            vec![
-                PlanEntry::new(
-                    "Pending step",
-                    PlanEntryPriority::High,
-                    PlanEntryStatus::Pending,
-                ),
-                PlanEntry::new(
-                    "Running step",
-                    PlanEntryPriority::Medium,
-                    PlanEntryStatus::InProgress,
-                ),
-                PlanEntry::new(
-                    "Done step",
-                    PlanEntryPriority::Low,
-                    PlanEntryStatus::Completed,
-                ),
-            ],
-        ))),
-        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
-            OPEN_ITEMS_PENDING_PLAN_ID,
-            vec![
-                PlanEntry::new(
-                    OPEN_ITEMS_PENDING_PLAN_STEP_ONE,
-                    PlanEntryPriority::High,
-                    PlanEntryStatus::Pending,
-                ),
-                PlanEntry::new(
-                    OPEN_ITEMS_PENDING_PLAN_STEP_TWO,
-                    PlanEntryPriority::Low,
-                    PlanEntryStatus::Pending,
-                ),
-            ],
-        ))),
-        message_chunk(OPEN_ITEMS_TEXT),
-    ];
-    send_updates(&cx, &updates)?;
-    cx.spawn(async move {
-        let _pending = responder;
-        std::future::pending::<()>().await;
-        Ok(())
-    })
 }
 
 fn handle_tool_failure_prompt(
@@ -851,7 +738,7 @@ fn handle_wait_cancel(
     })
 }
 
-fn log_request(options: &ScriptOptions, method: &str) {
+pub(crate) fn log_request(options: &ScriptOptions, method: &str) {
     let Some(path) = &options.request_log else {
         return;
     };
@@ -867,7 +754,10 @@ fn log_request(options: &ScriptOptions, method: &str) {
 
 fn send_updates(cx: &ConnectionTo<Client>, updates: &[SessionUpdate]) -> Result<()> {
     for update in updates {
-        cx.send_notification(SessionNotification::new(SESSION_ID, update.clone()))?;
+        cx.send_notification(SessionNotification::new(
+            current_session_id(),
+            update.clone(),
+        ))?;
     }
     Ok(())
 }

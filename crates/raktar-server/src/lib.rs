@@ -23,7 +23,7 @@ mod host_link;
 pub mod http;
 pub mod identity;
 mod lock;
-mod logging;
+pub mod logging;
 pub mod owner;
 pub mod profile;
 mod project_folder;
@@ -42,6 +42,7 @@ mod store_task_counters;
 pub mod test_actions;
 #[cfg(feature = "test-support")]
 pub mod test_gates;
+mod thread_conversation;
 pub mod thread_parts;
 pub mod timestamp;
 pub mod turn_start;

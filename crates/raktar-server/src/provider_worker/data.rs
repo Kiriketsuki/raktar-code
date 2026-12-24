@@ -127,6 +127,11 @@ pub enum ProviderEvent {
 /// Provider results that enter the command task through the bounded inbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderInput {
+    ConversationOpened {
+        thread_id: String,
+        run_id: String,
+        native_conversation_id: String,
+    },
     TurnStarted {
         thread_id: String,
         run_id: String,

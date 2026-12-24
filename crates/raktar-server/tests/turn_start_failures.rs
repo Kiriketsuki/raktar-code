@@ -209,3 +209,29 @@ async fn spec05_a38_b128_setup_exit_gives_thread_error_item() {
     )
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b204_sign_in_error_keeps_sign_in_words_when_agent_exits() {
+    let rig = start_rig("turn-sign-in-exit", fast_config()).await;
+    save_agent(
+        &rig,
+        "cmd-agent",
+        agent_settings(
+            &fake_agent_path(),
+            &args(&[
+                "--turn-script",
+                "end-turn",
+                "--require-sign-in",
+                "Sign in with device code",
+                "--exit-on-sign-in",
+                "1",
+            ]),
+        ),
+    )
+    .await;
+    turn_support::seed_ready(&rig, "project-1", "thread-1").await;
+    let (tag, message, _) = failed_turn_error(&rig, "cmd-send-1", "message-1", "First turn").await;
+    assert_eq!(tag, "sign-in-required");
+    assert!(message.contains("sign-in"), "reason: {message}");
+    stop_rig(rig).await;
+}

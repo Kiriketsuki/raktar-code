@@ -32,7 +32,11 @@ fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, VisualTestContext) 
     });
     cx.run_until_parked();
     let window = cx.windows()[0];
-    let visual = VisualTestContext::from_window(window, cx);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    with_main(&mut visual, window, |view, _window, cx| {
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
     (window, visual)
 }
 

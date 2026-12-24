@@ -155,13 +155,14 @@ fn open_home_with(
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
     support::draw(&mut visual);
-    if connected {
-        with_main_view(&mut visual, window, |view, _window, cx| {
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.welcome_start_without_agent(cx);
+        if connected {
             view.apply_shell_event(connected_snapshot(IDENTITY), Duration::ZERO, cx);
-            view.poll_at(Duration::ZERO, cx);
-        });
-        support::draw(&mut visual);
-    }
+        }
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
     (dir, window, visual)
 }
 

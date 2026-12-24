@@ -135,6 +135,30 @@ fn missing_files_load_defaults_with_no_drafts() {
 }
 
 #[test]
+fn e13_checked_preferences_read_separates_missing_broken_and_unreadable() {
+    let dir = TempDir::new("checked-prefs");
+    let store = FileStateStore::new(dir.path());
+    assert_eq!(
+        store.read_preferences_checked(),
+        Ok(DevicePreferences::default())
+    );
+    let preferences = saved_preferences();
+    store.save_preferences(&preferences).expect("save prefs");
+    assert_eq!(store.read_preferences_checked(), Ok(preferences));
+    fs::write(dir.path().join(PREFERENCES_FILE), b"{not json").expect("write broken");
+    assert_eq!(store.load_preferences(), DevicePreferences::default());
+    assert!(store.read_preferences_checked().is_err());
+    let unreadable = TempDir::new("checked-prefs-unreadable");
+    fs::create_dir(unreadable.path().join(PREFERENCES_FILE)).expect("make unreadable");
+    let unreadable_store = FileStateStore::new(unreadable.path());
+    assert!(unreadable_store.read_preferences_checked().is_err());
+    assert_eq!(
+        unreadable_store.load_preferences(),
+        DevicePreferences::default()
+    );
+}
+
+#[test]
 fn corrupt_files_load_defaults_with_no_drafts() {
     let dir = TempDir::new("corrupt");
     fs::write(dir.path().join(SIDEBAR_FILE), b"{not json").expect("write sidebar");

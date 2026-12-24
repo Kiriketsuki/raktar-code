@@ -237,6 +237,8 @@ fn open_empty_home(
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(snapshot(ConnectionState::Connected), Duration::ZERO, cx);
         view.apply_catalog_data(live(Vec::new(), Vec::new()), cx);
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
     });
     support::draw(&mut visual);
     (dir, window, visual)

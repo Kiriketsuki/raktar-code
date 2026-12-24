@@ -197,6 +197,20 @@ impl ActivityMapper {
         changes
     }
 
+    pub(crate) fn finish_open_items(&mut self, status: ActivityStatus) -> Vec<ActivityItemChange> {
+        let mut changes = self.finish(status);
+        for plan in &mut self.plans {
+            if matches!(
+                plan.status,
+                ActivityStatus::Pending | ActivityStatus::Running
+            ) {
+                plan.status = status;
+                changes.push(plan_change(plan));
+            }
+        }
+        changes
+    }
+
     pub(crate) fn error_item(
         &mut self,
         tag: &str,

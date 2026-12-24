@@ -69,6 +69,8 @@ function Invoke-AppWindowRun {
     }
     Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-FourthRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
+    Invoke-WelcomeGateReadyRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-WelcomeGateSettingsNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersLightRun -Successful $successful -ArtifactRoot $ArtifactDir

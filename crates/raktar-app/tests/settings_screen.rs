@@ -105,6 +105,8 @@ fn open_at(
     support::draw(&mut visual);
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_catalog_data(CatalogData::default(), cx);
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
         cx.notify();
     });
     support::draw(&mut visual);
@@ -456,9 +458,8 @@ fn b39_b40_a20_restore_defaults_lists_changes_and_asks_confirmation(cx: &mut Tes
 
 #[gpui::test]
 fn e1_a15_failed_appearance_write_reverts_mode_and_shows_notice(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_at(cx, "e1", 1100, 700, |dir, _| {
-        fs::create_dir(dir.path().join("device-preferences.json")).expect("block preferences");
-    });
+    let (dir, window, mut visual) = open_at(cx, "e1", 1100, 700, |_, _| {});
+    fs::create_dir(dir.path().join("device-preferences.json")).expect("block preferences");
     open_settings(&mut visual);
     click(&mut visual, "settings-nav-look");
     click(&mut visual, "settings-appearance-dark");

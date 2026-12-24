@@ -70,7 +70,28 @@ fn is_abbreviation(chars: &[char], dot_index: usize) -> bool {
         return true;
     }
     let body = lower.trim_end_matches('.');
+    if !body.is_empty() && body.chars().all(|ch| ch.is_ascii_digit()) && at_line_start(chars, start)
+    {
+        return true;
+    }
     body.chars().count() == 1 && body.chars().all(|ch| ch.is_alphabetic())
+}
+
+fn at_line_start(chars: &[char], start: usize) -> bool {
+    let mut index = start;
+    while index > 0 {
+        let Some(prev) = chars.get(index - 1).copied() else {
+            break;
+        };
+        if prev == '\n' {
+            return true;
+        }
+        if !prev.is_whitespace() {
+            return false;
+        }
+        index -= 1;
+    }
+    true
 }
 
 fn flatten(text: &str) -> String {
@@ -98,6 +119,9 @@ mod tests {
             ),
             ("Use e.g. x.", "Use e.g. x."),
             ("Read the file. It is short.", "Read the file."),
+            ("1. Check the build.", "1. Check the build."),
+            ("1. Check the build. Then tag it.", "1. Check the build."),
+            ("Step 1. Check the build.", "Step 1."),
         ];
         for (text, expected) in cases {
             assert_eq!(thought_label(text), expected, "{text:?}");

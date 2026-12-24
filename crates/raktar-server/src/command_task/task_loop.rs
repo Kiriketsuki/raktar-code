@@ -70,6 +70,7 @@ pub(super) async fn run_command_task(
                         message = "shutdown sender dropped"
                     );
                 }
+                super::shutdown_approvals::cancel_pending_requests(&state, &context).await;
                 return Ok(());
             }
             message = inbox.recv() => {
@@ -124,6 +125,24 @@ async fn process_message(
         } => {
             let previous = state.clone();
             match super::test_turn::seed_test_turn(state, &thread_id, &run_id, &attempt_id) {
+                Ok(next) => {
+                    let _ = reply.send(Ok(()));
+                    Ok(next)
+                }
+                Err(_) => {
+                    let _ = reply.send(Err(CommandError::TaskClosed));
+                    Ok(previous)
+                }
+            }
+        }
+        #[cfg(feature = "test-support")]
+        CommandMessage::FinishTestTurn {
+            run_id,
+            attempt_id,
+            reply,
+        } => {
+            let previous = state.clone();
+            match super::test_turn::finish_test_turn(state, &run_id, &attempt_id) {
                 Ok(next) => {
                     let _ = reply.send(Ok(()));
                     Ok(next)

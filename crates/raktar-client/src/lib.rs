@@ -54,9 +54,10 @@ pub use thread_view::{
     ThreadEventClassifier, ThreadNote, ThreadPhase, ThreadView, default_event_classifier,
 };
 pub use typed_commands::{
-    CheckRequestInput, CheckRequestReply, CreateProjectInput, CreateProjectReply,
-    CreateThreadInput, CreateThreadMessage, CreateThreadReply, LocalAgentSettingsReply,
-    LocalAgentSettingsUpdate, LocalAgentSettingsView, LocalAgentVariable, LocalAgentVariableView,
-    MessageDelivery, PermissionMode, ProjectRecord, ProviderModel, ProviderRecord, ProviderStatus,
-    SendMessageInput, SendMessageReply, SignInStatus, StopThreadInput, StopThreadReply, WorkStyle,
+    AnswerApprovalRequestInput, AnswerApprovalRequestReply, ApprovalDecision, CheckRequestInput,
+    CheckRequestReply, CreateProjectInput, CreateProjectReply, CreateThreadInput,
+    CreateThreadMessage, CreateThreadReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
+    LocalAgentSettingsView, LocalAgentVariable, LocalAgentVariableView, MessageDelivery,
+    PermissionMode, ProjectRecord, ProviderModel, ProviderRecord, ProviderStatus, SendMessageInput,
+    SendMessageReply, SignInStatus, StopThreadInput, StopThreadReply, WorkStyle,
 };

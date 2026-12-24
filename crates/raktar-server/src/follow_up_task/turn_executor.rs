@@ -3,14 +3,17 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use raktar_core::{
-    EMERGENCY_STOP_ACTION_KIND, QueuedAction, RELEASE_WORKER_ACTION_KIND, START_TURN_ACTION_KIND,
-    STOP_ACTION_KIND,
+    ANSWER_REQUEST_ACTION_KIND, EMERGENCY_STOP_ACTION_KIND, QueuedAction,
+    RELEASE_WORKER_ACTION_KIND, START_TURN_ACTION_KIND, STOP_ACTION_KIND,
 };
-use raktar_messages::{FailureItem, TurnStartReply, TurnStopReply, Value, record_field};
+use raktar_messages::{
+    ApprovalDecision, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
+    TurnStopReply, Value, record_field,
+};
 
 use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
-use crate::provider_worker::{ProviderInput, ProviderWorkerHandle};
+use crate::provider_worker::{ProviderInput, ProviderWorkerHandle, TAG_REQUEST_NOT_FOUND};
 use crate::store_task::StoreHandle;
 use crate::turn_start::resolve_turn_start;
 
@@ -72,7 +75,34 @@ impl TurnActionExecutor {
             STOP_ACTION_KIND => self.execute_stop(action).await,
             RELEASE_WORKER_ACTION_KIND => self.execute_release(action).await,
             EMERGENCY_STOP_ACTION_KIND => self.execute_emergency_stop(action).await,
+            ANSWER_REQUEST_ACTION_KIND => self.execute_answer(action).await,
             _ => Err("action kind is not supported".to_string()),
+        }
+    }
+
+    async fn execute_answer(&self, action: &QueuedAction) -> Result<(), String> {
+        let request_id = action_text(action, "request_id")?;
+        let decision = match action_text(action, "decision")?.as_str() {
+            "approve" => ApprovalDecision::Approve,
+            "decline" => ApprovalDecision::Decline,
+            _ => return Err("approval decision is not valid".to_string()),
+        };
+        let provider = self
+            .provider
+            .handle()
+            .ok_or_else(|| "provider worker is not started".to_string())?;
+        match provider
+            .answer_request(RequestAnswer {
+                request_id,
+                decision,
+            })
+            .await
+        {
+            RequestAnswerReply::Answered => Ok(()),
+            RequestAnswerReply::Failed { error } if error.tag == TAG_REQUEST_NOT_FOUND => Ok(()),
+            RequestAnswerReply::Failed { error } => {
+                Err(format!("{}: {}", error.tag, error.message))
+            }
         }
     }
 
@@ -166,6 +196,7 @@ impl ActionExecutor for TurnActionExecutor {
                 | STOP_ACTION_KIND
                 | RELEASE_WORKER_ACTION_KIND
                 | EMERGENCY_STOP_ACTION_KIND
+                | ANSWER_REQUEST_ACTION_KIND
         )
     }
 

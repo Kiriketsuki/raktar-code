@@ -30,6 +30,7 @@ use self::text::StreamingText;
 
 const DRIVER_NAME: &str = "acp";
 const EVENT_AUTO_APPROVAL_FAILED: &str = "provider_worker_auto_approval_failed";
+const EVENT_APPROVAL_INPUT_REFUSED: &str = "provider_worker_approval_input_refused";
 const EVENT_CLOSE_FAILED: &str = "provider_worker_close_failed";
 const EVENT_CLOSE_SESSION_FAILED: &str = "provider_worker_close_session_failed";
 const EVENT_CLOSE_TASK_FAILED: &str = "provider_worker_close_task_failed";
@@ -41,6 +42,7 @@ const TAG_INVALID_FOLDER: &str = "invalid-folder";
 const TAG_INTERRUPTED: &str = "interrupted";
 const TAG_TURN_ALREADY_ACTIVE: &str = "turn-already-active";
 const TAG_NO_ACTIVE_TURN: &str = "no-active-turn";
+const TAG_REFUSED_APPROVAL_CANCELLED: &str = "refused-approval-cancelled";
 const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
 const TAG_STOP_TIMEOUT: &str = "stop-timeout";
 const TAG_WORKER_CLOSED: &str = "worker-closed";

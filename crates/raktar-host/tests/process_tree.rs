@@ -299,6 +299,29 @@ async fn b93_b94_b100_b108_orderly_close_ends_agent_and_descendant() {
 }
 
 #[tokio::test]
+async fn force_end_all_ends_every_process_tree() {
+    let mut host = spawn_host(host_config());
+    let folder = std::env::temp_dir();
+    let process_id = started(
+        &host.handle,
+        start_request(
+            parent_with_descendant(ParentMode::Stay),
+            &folder,
+            Vec::new(),
+        ),
+    )
+    .await;
+    let (agent, descendant) = wait_for_pids(&mut host.events, process_id).await;
+    assert!(process_alive(agent), "agent stand-in exited early");
+    assert!(process_alive(descendant), "descendant exited early");
+    let reply = timeout(CALL_TIMEOUT, host.force.force_end_all())
+        .await
+        .expect("force end call completed");
+    assert_eq!(reply, HostReply::ProcessStopped);
+    wait_until_gone(&[agent, descendant]).await;
+}
+
+#[tokio::test]
 async fn b96_b97_b98_b109_failed_connection_ends_remaining_tree() {
     let mut host = spawn_host(host_config());
     let folder = std::env::temp_dir();

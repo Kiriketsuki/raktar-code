@@ -590,7 +590,7 @@ fn assert_turn_start_cancelled_and_release_done(home: &TempHome, thread_id: &str
         .filter(|action| action.kind == RELEASE_WORKER_ACTION_KIND)
         .collect();
     assert_eq!(release_actions.len(), 1);
-    assert_eq!(release_actions[0].status, ActionStatus::Done);
+    assert_eq!(release_actions[0].status, ActionStatus::Succeeded);
 }
 
 fn configure_gated_agent(port: u16, session: &str, gate_file: &Path, pid_file: &Path) {

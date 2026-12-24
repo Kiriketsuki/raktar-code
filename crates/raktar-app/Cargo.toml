@@ -24,6 +24,7 @@ raktar-wire = { path = "../raktar-wire" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raktar-win32 = { path = "../raktar-win32" }

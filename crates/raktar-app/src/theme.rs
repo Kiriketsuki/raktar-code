@@ -95,6 +95,9 @@ pub const CODE_FONT_FAMILY: &str = "Consolas";
 pub const CODE_FONT_FAMILY: &str = "Menlo";
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 pub const CODE_FONT_FAMILY: &str = "monospace";
+
+/// Tab stop width in columns, matching the default GPUI text layout.
+pub const CODE_TAB_WIDTH: usize = 8;
 pub const TIMELINE_END_BAND: f32 = 48.0;
 pub const TIMELINE_ROW_HEIGHT_HINT: f32 = 48.0;
 pub const TIMELINE_FOOTER_HEIGHT: f32 = 38.0;

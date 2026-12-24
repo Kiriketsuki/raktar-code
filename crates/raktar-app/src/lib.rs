@@ -59,6 +59,7 @@ pub mod environment_parts;
 pub mod environment_view;
 pub mod error_notice;
 pub mod error_window;
+pub mod file_preview_lines;
 pub mod file_preview_model;
 pub mod file_preview_texts;
 pub mod file_preview_view;

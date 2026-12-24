@@ -8,6 +8,7 @@ use raktar_client::{ClientError, ClientErrorKind};
 use crate::code_tokenizer::{
     CodeLanguage, CodeState, TokenKind, language_from_info, tokenize_line,
 };
+use crate::file_preview_lines::FilePreviewLines;
 
 /// Raw reason text of a failed read. Spec 16 E1.
 pub const REASON_FILE_ACCESS_FAILED: &str = "file-access-failed";
@@ -41,13 +42,6 @@ pub struct FilePreviewText {
     lines: Arc<FilePreviewLines>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct FilePreviewLines {
-    starts: Vec<usize>,
-    ends: Vec<usize>,
-    longest: Option<usize>,
-}
-
 impl fmt::Debug for FilePreviewText {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -61,7 +55,7 @@ impl fmt::Debug for FilePreviewText {
 
 impl FilePreviewText {
     pub fn new(contents: String, size_in_bytes: u64, is_truncated: bool) -> Self {
-        let lines = index_lines(&contents);
+        let lines = FilePreviewLines::new(&contents);
         Self {
             contents: Arc::from(contents),
             size_in_bytes,
@@ -71,23 +65,19 @@ impl FilePreviewText {
     }
 
     pub fn lines(&self) -> Vec<&str> {
-        (0..self.line_count())
-            .filter_map(|index| self.line(index))
-            .collect()
+        self.lines.lines(&self.contents)
     }
 
     pub fn line(&self, index: usize) -> Option<&str> {
-        let start = *self.lines.starts.get(index)?;
-        let end = *self.lines.ends.get(index)?;
-        self.contents.get(start..end)
+        self.lines.line(&self.contents, index)
     }
 
     pub fn longest_line_index(&self) -> Option<usize> {
-        self.lines.longest
+        self.lines.longest_line_index()
     }
 
     pub fn line_count(&self) -> usize {
-        self.lines.starts.len()
+        self.lines.line_count()
     }
 
     pub fn copy_text(&self) -> Option<&str> {
@@ -96,37 +86,6 @@ impl FilePreviewText {
         } else {
             Some(self.contents.as_ref())
         }
-    }
-}
-
-fn index_lines(contents: &str) -> FilePreviewLines {
-    let mut starts = Vec::new();
-    let mut ends = Vec::new();
-    let mut longest = None;
-    let mut longest_len = 0usize;
-    let mut start = 0usize;
-    for part in contents.split_inclusive('\n') {
-        let end = match part.strip_suffix('\n') {
-            Some(line) => {
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                start.saturating_add(line.len())
-            }
-            None => start.saturating_add(part.len()),
-        };
-        let index = starts.len();
-        starts.push(start);
-        ends.push(end);
-        let length = end.saturating_sub(start);
-        if index == 0 || length > longest_len {
-            longest = Some(index);
-            longest_len = length;
-        }
-        start = start.saturating_add(part.len());
-    }
-    FilePreviewLines {
-        starts,
-        ends,
-        longest,
     }
 }
 
@@ -513,26 +472,6 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].number, 11);
         assert_eq!(crate::code_tokenizer::tokenize_call_count(), 3);
-    }
-
-    #[test]
-    fn q3_line_index_counts_longest_and_slices_lines() {
-        let contents = "short\n\nlonger\r\nx\n";
-        let text = FilePreviewText::new(contents.to_string(), contents.len() as u64, false);
-        assert_eq!(text.line_count(), 4);
-        assert_eq!(text.line(0), Some("short"));
-        assert_eq!(text.line(1), Some(""));
-        assert_eq!(text.line(2), Some("longer"));
-        assert_eq!(text.line(3), Some("x"));
-        assert_eq!(text.line(4), None);
-        assert_eq!(text.lines(), vec!["short", "", "longer", "x"]);
-        assert_eq!(text.longest_line_index(), Some(2));
-        let empty = FilePreviewText::new(String::new(), 0, false);
-        assert_eq!(empty.line_count(), 0);
-        assert_eq!(empty.longest_line_index(), None);
-        let newline = FilePreviewText::new("\n".to_string(), 1, false);
-        assert_eq!(newline.line_count(), 1);
-        assert_eq!(newline.line(0), Some(""));
     }
 
     #[test]

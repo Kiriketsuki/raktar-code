@@ -732,6 +732,41 @@ fn q1_b22_wrap_off_long_line_after_short_first_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn p3_b22_multibyte_line_does_not_block_the_wider_plain_line(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "p3-columns", "/work");
+    let read = open_preview(&mut visual, window, "docs/columns.txt", None);
+    let multibyte_line = "中".repeat(100);
+    let wider_plain_line = "a".repeat(210);
+    let contents = format!("{multibyte_line}\n{wider_plain_line}");
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/columns.txt", &contents, false)),
+    );
+    click_selector(&mut visual, FILE_PREVIEW_WRAP_ID);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let before = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("line 2");
+    assert!(
+        before.origin.x.as_f32() + before.size.width.as_f32()
+            > view.origin.x.as_f32() + view.size.width.as_f32()
+    );
+    wheel_preview(&mut visual, -100_000.0, 0.0);
+    let after = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("line 2 after scroll");
+    assert!(
+        after.origin.x.as_f32() + after.size.width.as_f32()
+            <= view.origin.x.as_f32() + view.size.width.as_f32() + 0.5
+    );
+    assert!(after.origin.x.as_f32() + after.size.width.as_f32() > view.origin.x.as_f32());
+}
+
+#[gpui::test]
 fn q2_b19_wrapped_line_target_stands_in_view(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_panel(cx, "q2-target", "/work");
     let read = open_preview(&mut visual, window, "docs/target.txt", Some(250));

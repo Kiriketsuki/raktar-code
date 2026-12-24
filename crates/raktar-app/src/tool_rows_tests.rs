@@ -4,6 +4,7 @@ use crate::timeline_rows::TimelineRow;
 use crate::tool_row_detail::{MAX_DETAIL_BYTES, build_detail, limit_utf8};
 use crate::tool_row_texts as texts;
 use serde_json::json;
+use std::collections::BTreeSet;
 
 fn tool_item(id: &str, kind: &str, status: &str, body: Value) -> Value {
     json!({

@@ -242,10 +242,6 @@ fn click_listener(
     }
 }
 
-pub(crate) fn row_aria_label(row: &ToolRow) -> String {
-    row_aria_label_for(row, &row.label)
-}
-
 fn row_aria_label_for(row: &ToolRow, text: &str) -> String {
     let mut label = text.to_string();
     if row.kind == ToolRowKind::Notice {
@@ -355,7 +351,7 @@ mod tests {
             time: None,
             text: None,
         };
-        assert!(row_aria_label(&row).contains(texts::STATE_RUNNING));
+        assert!(row_aria_label_for(&row, &row.label).contains(texts::STATE_RUNNING));
     }
 
     #[test]
@@ -373,6 +369,6 @@ mod tests {
         };
         assert_eq!(display_label(&row, false), "First sentence.");
         assert_eq!(display_label(&row, true), texts::KIND_REASONING);
-        assert!(row_aria_label(&row).contains("First sentence."));
+        assert!(row_aria_label_for(&row, &row.label).contains("First sentence."));
     }
 }

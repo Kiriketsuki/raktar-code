@@ -25,6 +25,7 @@ pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) 
         .id(text)
         .role(Role::Label)
         .aria_label(text)
+        .aria_value(text)
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(palette.foreground))
         .child(text)
@@ -40,6 +41,7 @@ pub(crate) fn note_element(
         .id(id.into())
         .role(Role::Label)
         .aria_label(text.clone())
+        .aria_value(text.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(if error {
             palette.danger
@@ -55,6 +57,7 @@ pub(crate) fn record_line(theme: &Theme, text: String) -> Stateful<Div> {
         .id(id)
         .role(Role::Label)
         .aria_label(text.clone())
+        .aria_value(text.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
         .child(text)

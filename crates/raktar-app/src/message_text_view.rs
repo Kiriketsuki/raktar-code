@@ -565,7 +565,8 @@ pub(crate) fn selectable_text(
         .id(("message-text-selectable", block_id))
         .debug_selector(move || format!("message-text-selectable-{block_id}"))
         .role(Role::Label)
-        .aria_label(label)
+        .aria_label(label.clone())
+        .aria_value(label)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {

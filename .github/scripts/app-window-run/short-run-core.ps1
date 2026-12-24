@@ -5,6 +5,28 @@ $ShortRunShortcutName = 'RaktarCodeShortRun.lnk'
 $ShortRunProcessWaitSeconds = 15.0
 $ShortRunTileOffsetLogicalPx = 16
 $ShortRunTileHalfSizeLogicalPx = 4
+$ShortRunPeSignatureOffset = 0x3C
+$ShortRunPeSubsystemOffset = 0x5C
+$ShortRunPeGuiSubsystem = 2
+
+function Test-ExecutableIsGuiSubsystem {
+    param([string]$ExecutablePath)
+    try {
+        $stream = [System.IO.File]::OpenRead($ExecutablePath)
+        try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            $stream.Position = $ShortRunPeSignatureOffset
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset + $ShortRunPeSubsystemOffset
+            $subsystem = $reader.ReadUInt16()
+            return ($subsystem -eq $ShortRunPeGuiSubsystem)
+        } finally {
+            $stream.Dispose()
+        }
+    } catch {
+        return $false
+    }
+}
 
 function New-ShortRunContext {
     param($Successful, [string]$ArtifactRoot)
@@ -31,6 +53,7 @@ function New-ShortRunContext {
         SessionsDir = $sessionsDir
         FakeAgentPath = $fakeAgentCopy
         ShortcutPath = $shortcutPath
+        AppIsGuiSubsystem = (Test-ExecutableIsGuiSubsystem -ExecutablePath $AppProgramPath)
         Run = $null
         TileColor = $null
         MovedMetrics = $null
@@ -128,19 +151,14 @@ function Start-AppViaShortcut {
     if ($null -eq $process) {
         throw "shortcut launch did not start raktar.exe within $ShortRunProcessWaitSeconds seconds."
     }
+    try { $null = $process.Handle } catch { }
     $window = Wait-AppWindow -Process $process -WaitSeconds $WindowWaitSeconds
     $run = @{
-        Tag = $Tag
-        Process = $process
-        StdoutTask = $null
-        StderrTask = $null
+        Tag = $Tag; Process = $process; StdoutTask = $null; StderrTask = $null
         StdoutPath = Join-Path $LogDir "$Tag-app-stdout.log"
         StderrPath = Join-Path $LogDir "$Tag-app-stderr.log"
-        LogsWritten = $true
-        Visible = $window.Visible
-        Handle = $window.Handle
-        Title = $window.Title
-        TimeToWindowSeconds = $window.Seconds
+        LogsWritten = $true; Visible = $window.Visible; Handle = $window.Handle
+        Title = $window.Title; TimeToWindowSeconds = $window.Seconds
         ServerInfo = [System.Collections.Generic.List[object]]::new()
     }
     $script:LiveRuns.Add($run)

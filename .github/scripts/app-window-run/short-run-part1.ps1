@@ -154,12 +154,19 @@ function Invoke-ShortRunStep1 {
         $issues.Add("invalid window bounds $($metrics.OuterWidth)x$($metrics.OuterHeight)")
     }
     Test-ShortRunWelcomeContent -Handle $run.Handle -Issues $issues
-    $sightings = @([AppWindowRunNative]::GetConsoleSightings())
-    if ($sightings.Count -gt 0) { $issues.Add("console windows seen: $($sightings -join ', ')") }
+    $consoleNote = ''
+    if ($Context.AppIsGuiSubsystem) {
+        $sightings = @([AppWindowRunNative]::GetConsoleSightings())
+        if ($sightings.Count -gt 0) { $issues.Add("console windows seen: $($sightings -join ', ')") }
+    } else {
+        # Debug builds use the console subsystem; re-baseline so child console windows still fail.
+        [AppWindowRunNative]::StartConsoleWatcher()
+        $consoleNote = ' Debug build uses console subsystem, child watcher armed.'
+    }
     $pic = Save-ShortRunPicture -Handle $run.Handle -Context $Context -Stem 'step01-welcome'
     Complete-ShortRunPart1Step -Context $Context -StepNumber 1 `
         -ExpectedLine $ShortRunPart1Step1Expected -Issues $issues `
-        -PassNote "Welcome window ready ($pic)." -IncludeTreeDumpOnFail
+        -PassNote "Welcome window ready.$consoleNote ($pic)." -IncludeTreeDumpOnFail
     return $true
 }
 
@@ -287,11 +294,19 @@ function Test-ShortRunWelcomeReadyState {
         return $null
     }
     if ($true -ne $statusReady) { $Issues.Add("$ShortRunPart1WelcomeAgentStatusId was not '$ShortRunPart1StatusReadyText'") }
-    $providersBtn = Find-WindowElementById -Handle $Handle -AutomationId $ShortRunPart1WelcomeOpenProvidersId
     $startBounds = Get-ElementBounds -Element $startBtn
-    $providersBounds = Get-ElementBounds -Element $providersBtn
-    if ($null -eq $startBounds -or $null -eq $providersBounds -or $startBounds.Top -le $providersBounds.Top) {
-        $Issues.Add("$ShortRunPart1WelcomeStartPrimaryId is not below $ShortRunPart1WelcomeOpenProvidersId")
+    if ($null -eq $startBounds) {
+        $Issues.Add("could not read bounds of $ShortRunPart1WelcomeStartPrimaryId")
+        return
+    }
+    $metrics = Get-WindowMetrics -Handle $Handle
+    $topBarBottom = $metrics.PhysicalClientY + ($ShortRunPart1TopBarMaxLogicalY * ($metrics.Dpi / $ShortRunPart1BaseDpi))
+    foreach ($btn in (Get-WindowElements -Handle $Handle -ControlTypeName 'Button')) {
+        $b = Get-ElementBounds -Element $btn
+        if ($null -ne $b -and $b.Top -gt $topBarBottom -and $b.Top -gt $startBounds.Top) {
+            $Issues.Add("$ShortRunPart1WelcomeStartPrimaryId is not the last button on the welcome page")
+            break
+        }
     }
 }
 

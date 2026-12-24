@@ -121,6 +121,7 @@ fn project_name_text(text: &str, color: u32) -> impl IntoElement {
         .debug_selector(|| "top-bar-project-name".to_string())
         .role(Role::Label)
         .aria_label(label.clone())
+        .aria_value(label.clone())
         .text_size(px(TOP_BAR_TEXT_SIZE))
         .text_color(rgb(color))
         .child(label)

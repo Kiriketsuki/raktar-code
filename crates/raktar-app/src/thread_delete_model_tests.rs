@@ -171,7 +171,7 @@ fn b25_e6_a18_confirm_on_cancel_and_confirm_off_immediate_delete() {
         id_ok("cmd-2"),
     );
     assert!(!model.is_confirming());
-    assert!(model.is_own_delete("t1"));
+    assert!(model.is_own_delete("env-1", "t1"));
     assert_eq!(
         immediate,
         vec![DeleteEffect::SendDelete {

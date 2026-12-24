@@ -4,7 +4,8 @@ use raktar_client::CatalogPhase;
 
 use super::{
     MenuRect, ROW_MENU_DELETE_INDEX, ROW_MENU_EDGE_MARGIN, ROW_MENU_RENAME_INDEX, RowMenuAction,
-    RowMenuState, clamp_menu_position, is_row_menu_key, is_row_rename_key, row_menu_entries,
+    RowMenuState, clamp_menu_position, estimated_menu_height, is_row_menu_key, is_row_rename_key,
+    row_menu_entries,
 };
 use crate::catalog_data::{CatalogData, ThreadRow};
 use crate::shortcuts::Platform;

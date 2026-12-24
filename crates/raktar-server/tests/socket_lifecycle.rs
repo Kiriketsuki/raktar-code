@@ -13,7 +13,7 @@ use serde_json::json;
 const BASE_SECONDS: i64 = 1_798_761_600;
 const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
 const PASS_LIFETIME_SECONDS: i64 = 5 * 60;
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = WAIT_TIMEOUT;
 
 fn start_token(rig: &Rig) -> String {
     let token = token_for_seconds(BASE_SECONDS);

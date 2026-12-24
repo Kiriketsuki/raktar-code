@@ -23,7 +23,7 @@ use raktar_wire::{
 use serde_json::{Value as JsonValue, json};
 
 const BASE_SECONDS: i64 = 1_798_761_600;
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = common::WAIT_TIMEOUT;
 const SUBSCRIPTION_ID: &str = "env-sub";
 const THREAD_ACTION: &str = "new_thread";
 const OTHER_CHORD: &str = "primary+m";

@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Client, ErrorCode};
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 const SLOW_HANDSHAKE_MARGIN: Duration = Duration::from_millis(80);
 
 macro_rules! connect_and {

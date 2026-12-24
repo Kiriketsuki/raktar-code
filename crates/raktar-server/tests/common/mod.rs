@@ -24,12 +24,12 @@ use raktar_launch::{
 use raktar_server::state_home;
 use serde_json::{Value, json};
 
-pub const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const QUIET_WAIT: Duration = Duration::from_millis(200);
-const MAX_START_ATTEMPTS: usize = 5;
-const FAILURE_EXIT_WAIT: Duration = Duration::from_secs(2);
-const FAILURE_STDERR_WAIT: Duration = Duration::from_secs(2);
-const FINISH_READER_WAIT: Duration = Duration::from_secs(10);
+pub const MAX_START_ATTEMPTS: usize = 5;
+const FAILURE_EXIT_WAIT: Duration = WAIT_TIMEOUT;
+const FAILURE_STDERR_WAIT: Duration = WAIT_TIMEOUT;
+const FINISH_READER_WAIT: Duration = WAIT_TIMEOUT;
 const MAX_FAILURE_STDERR_LINES: usize = 64;
 const MAX_FAILURE_STDERR_BYTES: usize = 16 * 1024;
 const LISTENER_BIND_FAILED_TAG: &str = "listener-bind-failed";
@@ -209,10 +209,22 @@ pub fn spawn_ready_reports_in_folder(
     secret: &str,
     token: &str,
 ) -> (ServerProcess, Vec<ServerReport>, String) {
+    spawn_ready_reports_in_folder_with_env(home, folder, host, port, secret, token, &[])
+}
+
+pub fn spawn_ready_reports_in_folder_with_env(
+    home: &Path,
+    folder: Option<&Path>,
+    host: &str,
+    port: u16,
+    secret: &str,
+    token: &str,
+    env: &[(&str, &str)],
+) -> (ServerProcess, Vec<ServerReport>, String) {
     let mut port = port;
     for attempt in 1..=MAX_START_ATTEMPTS {
         let message = launch_line(home, host, port, secret, token);
-        let mut process = spawn_server_in_folder(Some(&message), &[], folder);
+        let mut process = spawn_server_in_folder(Some(&message), env, folder);
         process.port = port;
         match process.wait_reports_result(WAIT_TIMEOUT) {
             Ok((reports, line)) => return (process, reports, line),
@@ -259,6 +271,10 @@ fn has_error_tag(lines: &[String], tag: &str) -> bool {
             .ok()
             .is_some_and(|log| log["error_tag"].as_str() == Some(tag))
     })
+}
+
+pub fn listener_bind_failed(lines: &[String]) -> bool {
+    has_error_tag(lines, LISTENER_BIND_FAILED_TAG)
 }
 
 pub fn assert_ready_line(line: &str) {

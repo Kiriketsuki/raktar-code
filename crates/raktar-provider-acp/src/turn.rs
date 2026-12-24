@@ -63,8 +63,15 @@ pub enum TurnEvent {
 }
 
 pub(crate) enum TurnSignal {
-    Update(Box<SessionNotification>),
-    Approval(ApprovalRequest),
+    Update {
+        notification: Box<SessionNotification>,
+        changed_files: Vec<String>,
+    },
+    Approval {
+        request: ApprovalRequest,
+        call_id: String,
+        changed_files: Vec<String>,
+    },
     PromptResponse(Result<PromptResponse, SdkError>),
     TransportClosed,
 }

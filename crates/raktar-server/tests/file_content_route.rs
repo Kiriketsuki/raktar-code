@@ -10,8 +10,8 @@ use common::catalog::{BASE_SECONDS, test_clock};
 use common::http::{Response, envelope, request, start_session};
 use common::rig::Rig;
 use common::{
-    ServerProcess, TempHome, WAIT_TIMEOUT, assert_ready_line, derive_token, free_loopback_port,
-    launch_line, spawn_server, unique_secret,
+    ServerProcess, TempHome, assert_ready_line, derive_token, free_loopback_port,
+    spawn_ready_reports_in_folder_with_env, unique_secret,
 };
 use raktar_core::LOCAL_PROVIDER_ID;
 use raktar_server::state_home;
@@ -143,17 +143,21 @@ fn start_real_server(label: &str) -> RealServer {
     let port = free_loopback_port(HOST);
     let secret = unique_secret("file-secret");
     let token = derive_token(&secret);
-    let message = launch_line(&state_home_path, HOST, port, &secret, &token);
     let home_text = path_text(&person_home);
-    let mut process = spawn_server(
-        Some(&message),
+    let (process, _, line) = spawn_ready_reports_in_folder_with_env(
+        &state_home_path,
+        None,
+        HOST,
+        port,
+        &secret,
+        &token,
         &[
             ("HOME", home_text.as_str()),
             ("USERPROFILE", home_text.as_str()),
         ],
     );
-    let line = process.wait_for_readiness_line(WAIT_TIMEOUT);
     assert_ready_line(&line);
+    let port = process.port();
     let started = start_session(port, &token);
     assert_eq!(started.status, 200);
     let session = started.json()["payload"]["session_token"]

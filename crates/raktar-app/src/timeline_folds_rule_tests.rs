@@ -624,3 +624,42 @@ fn r1_rows_above_and_below_the_final_message_table() {
     ];
     assert_run_case(&r1_items(), &closed, &open);
 }
+
+fn r2_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        failed_cmd("fa", 2),
+        cmd("cb", 3),
+        message("a1", "r1", 4, "assistant", "completed", "final"),
+        failed_cmd("fb", 5),
+        item("db", "r1", 6, "command", "declined", json!({"title": "db"})),
+        cmd("cc", 7),
+        cmd("cd", 8),
+    ]
+}
+
+#[test]
+fn r2_presented_stopped_run_keeps_failed_rows_alone_then_folds() {
+    let runs = vec![stopped_run("r1")];
+    let outcome = folded(&runs, &r2_items(), &BTreeSet::new());
+    let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
+    let presented = [
+        "u1",
+        "fold:group:r1:fa",
+        "a1",
+        "fb",
+        "db",
+        "fold:group:r1:cc",
+        "run-stop:r1",
+    ];
+    assert_eq!(ids, presented);
+    let newer = json!({"run_id": "r2", "ordinal": 2, "status": "completed", "user_message_id": "u2",
+        "started_at": "2026-01-15T17:00:06Z", "completed_at": "2026-01-15T17:00:08Z"});
+    let runs = vec![stopped_run("r1"), newer];
+    let mut items = r2_items();
+    items.push(message("u2", "r2", 9, "user", "completed", "next"));
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
+    let folded_ids = ["u1", "fold:run:r1", "a1", "fb", "db", "run-stop:r1", "u2"];
+    assert_eq!(ids, folded_ids);
+}

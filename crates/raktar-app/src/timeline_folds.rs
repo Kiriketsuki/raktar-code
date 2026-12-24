@@ -200,18 +200,16 @@ fn ended_plans(
         if !info.ended {
             continue;
         }
-        if newest_run.is_some_and(|newest| newest.run_id.as_str() == info.run_id.as_str())
-            && info.status == STATUS_INTERRUPTED
-        {
-            continue;
-        }
         let Some(rows) = index.rows_by_run.get(info.run_id.as_str()) else {
             continue;
         };
         let final_index = index.final_index_by_run.get(info.run_id.as_str()).copied();
         let (hidden, run_standalone) = ended_run_sets(rows, final_index);
         standalone.extend(run_standalone);
-        if hidden.is_empty() {
+        // A stopped run folds later, while it is the presented run (spec 11 B20).
+        let presented_stop = info.status == STATUS_INTERRUPTED
+            && newest_run.is_some_and(|newest| newest.run_id == info.run_id);
+        if presented_stop || hidden.is_empty() {
             continue;
         }
         let key = run_key(&info.run_id);

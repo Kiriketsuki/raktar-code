@@ -7,7 +7,7 @@ Raktar Code is a control plane for coding agents with a native desktop app. Agen
 - Use Rust, Rattle and Blood only. Use no other language for product code.
 - Today all product code is Rust. The desktop app uses GPUI.
 - Rattle takes the logic when its toolchain is reliable on our hosts.
-- Blood takes the parts that Rattle does not cover. A Blood trial runs now, and product code stays Rust until the user decides on the trial result.
+- Blood takes the parts that Rattle does not cover. All app code stays in Rust. The small Blood parts stay in `blood/` with their tests. The next trial starts when a Blood release has a Windows download.
 - Keep the logic separate from IO, so that it can move to Rattle. The architecture plan gives the exact rules.
 
 [docs/architecture.md](docs/architecture.md) gives the crate layout and the core rules.

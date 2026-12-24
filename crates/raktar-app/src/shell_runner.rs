@@ -7,7 +7,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use raktar_client::{ClientError, ConnectionClient, CreateProjectInput, FileContentResult};
+use raktar_client::{
+    AnswerApprovalRequestInput, AnswerApprovalRequestReply, ClientError, ConnectionClient,
+    CreateProjectInput, FileContentResult,
+};
 use raktar_wire::FILE_CONTENT_READ;
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -45,6 +48,10 @@ pub enum ShellEvent {
         result: ProjectCreateOutcome,
     },
     Error(ShellConnectionError),
+    ApprovalAnswer {
+        command_id: String,
+        result: Result<AnswerApprovalRequestReply, ClientError>,
+    },
     FileContent {
         read_id: u64,
         result: FileContentReply,
@@ -70,6 +77,10 @@ enum ShellCommand {
         input: CreateProjectInput,
     },
     Quit,
+    AnswerApproval {
+        command_id: String,
+        input: AnswerApprovalRequestInput,
+    },
     ReadFile {
         read_id: u64,
         folder: String,
@@ -159,6 +170,14 @@ impl ShellHandle {
         self.send_command(ShellCommand::CreateProject { command_id, input })
     }
 
+    pub fn start_approval_answer(
+        &self,
+        command_id: String,
+        input: AnswerApprovalRequestInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::AnswerApproval { command_id, input })
+    }
+
     /// Start one File content read without blocking the worker loop.
     pub fn start_file_content_read(
         &self,
@@ -209,91 +228,36 @@ fn run_worker(
 ) {
     let mut last_snapshot = snapshot(&shell);
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
-    let mut project_calls: CommandRunner<ProjectCreateOutcome> = CommandRunner::new();
-    let mut file_calls: CommandRunner<(u64, Result<FileContentResult, ClientError>)> =
-        CommandRunner::new();
+    let mut project_calls: ProjectCalls = CommandRunner::new();
+    let mut answer_calls: AnswerCalls = CommandRunner::new();
+    let mut file_calls: FileCalls = CommandRunner::new();
     let mut pending_file_reads = BTreeSet::new();
-    let mut keep_stepping = true;
-    while keep_stepping {
+    loop {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
-            Ok(ShellCommand::Quit) => {
-                project_calls.clear();
-                file_calls.clear();
-                fail_pending_file_reads(&mut pending_file_reads, &events);
-                break;
-            }
-            Ok(ShellCommand::Sync) => {
-                shell.resend_notices();
-                emit(&events, ShellEvent::Snapshot(snapshot(&shell)));
-            }
-            Ok(ShellCommand::Retry) => {
-                if let Err(error) = shell.retry() {
-                    emit(&events, ShellEvent::Error(error));
-                }
-            }
-            Ok(ShellCommand::SetThread(thread_id)) => shell.set_thread(thread_id),
-            Ok(ShellCommand::CreateProject { command_id, input }) => {
-                if let Some(client) = shell.client() {
-                    let call_id = command_id.clone();
-                    project_calls.start(command_id, async move {
-                        match client.create_project(&call_id, input).await {
-                            Ok(reply) => Ok(reply.project.project_id),
-                            Err(error) => Err(error),
-                        }
-                    });
-                } else {
-                    emit(
-                        &events,
-                        ShellEvent::ProjectCreate {
-                            command_id,
-                            result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-                        },
-                    );
-                }
-            }
-            Ok(ShellCommand::ReadFile {
-                read_id,
-                folder,
-                file_path,
-            }) => {
-                if let Some(client) = shell.client() {
-                    pending_file_reads.insert(read_id);
-                    let call_id = read_id.to_string();
-                    file_calls.start(call_id.clone(), async move {
-                        let result = read_file_content(client, &call_id, folder, file_path).await;
-                        (read_id, result)
-                    });
-                } else {
-                    emit(
-                        &events,
-                        ShellEvent::FileContent {
-                            read_id,
-                            result: FileContentReply(Err(ClientError::runtime(
-                                CLIENT_UNAVAILABLE_MESSAGE,
-                            ))),
-                        },
-                    );
+            Ok(command) => {
+                let keep = handle_shell_command(
+                    &mut shell,
+                    command,
+                    &mut project_calls,
+                    &mut answer_calls,
+                    &mut file_calls,
+                    &mut pending_file_reads,
+                    &events,
+                );
+                if !keep {
+                    break;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                fail_pending_file_reads(&mut pending_file_reads, &events);
-                break;
-            }
+            Err(RecvTimeoutError::Disconnected) => break,
         }
-        for (command_id, result) in project_calls.poll_ready() {
-            emit(&events, ShellEvent::ProjectCreate { command_id, result });
-        }
-        for (_command_id, (read_id, result)) in file_calls.poll_ready() {
-            pending_file_reads.remove(&read_id);
-            emit(
-                &events,
-                ShellEvent::FileContent {
-                    read_id,
-                    result: FileContentReply(result),
-                },
-            );
-        }
+        poll_calls(
+            &mut project_calls,
+            &mut answer_calls,
+            &mut file_calls,
+            &mut pending_file_reads,
+            &events,
+        );
         match shell.step(origin.elapsed()) {
             Ok(effects) => {
                 let process_ended = shell.take_process_ended();
@@ -307,18 +271,173 @@ fn run_worker(
             }
             Err(error) => {
                 emit(&events, ShellEvent::Error(error));
-                fail_pending_file_reads(&mut pending_file_reads, &events);
-                keep_stepping = false;
+                break;
             }
         }
     }
     project_calls.clear();
+    answer_calls.clear();
     file_calls.clear();
     fail_pending_file_reads(&mut pending_file_reads, &events);
+    quit_shell(&mut shell, origin, &events);
+}
+
+fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender<ShellEvent>) {
     match shell.quit(origin.elapsed()) {
-        Ok(effects) if !effects.is_empty() => emit(&events, ShellEvent::Effects(effects)),
+        Ok(effects) if !effects.is_empty() => emit(events, ShellEvent::Effects(effects)),
         Ok(_) => {}
-        Err(error) => emit(&events, ShellEvent::Error(error)),
+        Err(error) => emit(events, ShellEvent::Error(error)),
+    }
+}
+
+type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
+type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
+type FileCalls = CommandRunner<(u64, Result<FileContentResult, ClientError>)>;
+
+fn handle_shell_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    project_calls: &mut ProjectCalls,
+    answer_calls: &mut AnswerCalls,
+    file_calls: &mut FileCalls,
+    pending_file_reads: &mut BTreeSet<u64>,
+    events: &Sender<ShellEvent>,
+) -> bool {
+    match command {
+        ShellCommand::Quit => return false,
+        ShellCommand::Sync => {
+            shell.resend_notices();
+            emit(events, ShellEvent::Snapshot(snapshot(shell)));
+        }
+        ShellCommand::Retry => {
+            if let Err(error) = shell.retry() {
+                emit(events, ShellEvent::Error(error));
+            }
+        }
+        ShellCommand::SetThread(thread_id) => shell.set_thread(thread_id),
+        ShellCommand::CreateProject { command_id, input } => {
+            start_project_call(shell, command_id, input, project_calls, events);
+        }
+        ShellCommand::AnswerApproval { command_id, input } => {
+            start_answer_call(shell, command_id, input, answer_calls, events);
+        }
+        ShellCommand::ReadFile {
+            read_id,
+            folder,
+            file_path,
+        } => {
+            start_file_call(
+                shell,
+                read_id,
+                folder,
+                file_path,
+                file_calls,
+                pending_file_reads,
+                events,
+            );
+        }
+    }
+    true
+}
+
+fn start_file_call(
+    shell: &LocalConnectionShell,
+    read_id: u64,
+    folder: String,
+    file_path: String,
+    file_calls: &mut FileCalls,
+    pending_file_reads: &mut BTreeSet<u64>,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::FileContent {
+                read_id,
+                result: FileContentReply(Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE))),
+            },
+        );
+        return;
+    };
+    pending_file_reads.insert(read_id);
+    let call_id = read_id.to_string();
+    file_calls.start(call_id.clone(), async move {
+        let result = read_file_content(client, &call_id, folder, file_path).await;
+        (read_id, result)
+    });
+}
+
+fn start_project_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: CreateProjectInput,
+    project_calls: &mut ProjectCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::ProjectCreate {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    project_calls.start(command_id, async move {
+        match client.create_project(&call_id, input).await {
+            Ok(reply) => Ok(reply.project.project_id),
+            Err(error) => Err(error),
+        }
+    });
+}
+
+fn start_answer_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: AnswerApprovalRequestInput,
+    answer_calls: &mut AnswerCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::ApprovalAnswer {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    answer_calls.start(command_id, async move {
+        client.answer_approval_request(&call_id, input).await
+    });
+}
+
+fn poll_calls(
+    project_calls: &mut ProjectCalls,
+    answer_calls: &mut AnswerCalls,
+    file_calls: &mut FileCalls,
+    pending_file_reads: &mut BTreeSet<u64>,
+    events: &Sender<ShellEvent>,
+) {
+    for (command_id, result) in project_calls.poll_ready() {
+        emit(events, ShellEvent::ProjectCreate { command_id, result });
+    }
+    for (command_id, result) in answer_calls.poll_ready() {
+        emit(events, ShellEvent::ApprovalAnswer { command_id, result });
+    }
+    for (_command_id, (read_id, result)) in file_calls.poll_ready() {
+        pending_file_reads.remove(&read_id);
+        emit(
+            events,
+            ShellEvent::FileContent {
+                read_id,
+                result: FileContentReply(result),
+            },
+        );
     }
 }
 

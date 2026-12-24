@@ -9,14 +9,12 @@ use gpui::{
 use crate::stop_host::StopButtonInput;
 use crate::stop_model::StopLine;
 use crate::stop_texts;
-use crate::theme::{
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_COLUMN_MAX_WIDTH,
-    Theme,
-};
+use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 
 pub fn render_stop_line(
     theme: &Theme,
     line: &StopLine,
+    column_width: f32,
     emergency_focus: &FocusHandle,
     on_emergency: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> Div {
@@ -29,8 +27,7 @@ pub fn render_stop_line(
         .flex_row()
         .items_center()
         .justify_center()
-        .w_full()
-        .max_w(px(TIMELINE_COLUMN_MAX_WIDTH))
+        .w(px(column_width))
         .gap(px(CONTENT_GAP))
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
@@ -54,7 +51,6 @@ pub fn render_stop_line(
         .w_full()
         .flex()
         .justify_center()
-        .px(px(CONTROL_PADDING_X))
         .py(px(CONTENT_GAP))
         .child(row)
 }

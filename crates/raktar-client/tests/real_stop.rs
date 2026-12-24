@@ -225,3 +225,37 @@ fn s7_real_emergency_stop_with_silent_agent_ends_run() {
     assert_eq!(ended["thread"]["status"], "interrupted");
     client.shutdown().expect("shutdown");
 }
+
+#[test]
+fn b47_real_failed_run_with_scripted_agent_reads_reason_in_live_thread() {
+    let (server, client) = start_real_client("real-failure");
+    configure_agent(
+        &client,
+        vec![
+            "--turn-script".to_string(),
+            "prompt-error".to_string(),
+            "--prompt-error-message".to_string(),
+            "scripted failure reason".to_string(),
+        ],
+    );
+    let root = workspace_folder(&server, "workspace");
+    create_project(&client, &root);
+    create_thread(&client);
+    send_wait(&client);
+    let failed = wait_thread_projection(&client, "thread-1", WAIT, |projection| {
+        projection["runs"]
+            .as_array()
+            .is_some_and(|runs| runs.iter().any(|run| run["status"] == "failed"))
+            && projection["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["type"] == "error"))
+    });
+    let item = failed["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["type"] == "error"))
+        .expect("error item");
+    assert_eq!(item["body"]["tag"], "prompt-error");
+    assert_eq!(item["body"]["message"], "scripted failure reason");
+    assert_eq!(failed["thread"]["status"], "failed");
+    client.shutdown().expect("shutdown");
+}

@@ -452,7 +452,7 @@ impl MainWindow {
         let has_line = self.stop.line.is_some();
         if had_line != has_line {
             self.timeline
-                .update(cx, |timeline, cx| timeline.on_stop_line_changed(cx));
+                .update(cx, |timeline, cx| timeline.on_viewport_changed(cx));
         }
         cx.notify();
     }

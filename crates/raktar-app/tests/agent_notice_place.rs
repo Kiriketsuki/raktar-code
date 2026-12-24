@@ -129,7 +129,11 @@ fn w2_agent_notice_comes_and_goes_and_the_reader_stays(cx: &mut TestAppContext) 
     let row = marked_row(&mut visual);
     apply_environment(&mut visual, window, agent_environment("error", 2));
     let notice = visual.debug_bounds(NOTICE).expect("agent notice");
-    assert!((notice.origin.y.as_f32() - TOP_BAR_HEIGHT).abs() < 0.5);
+    let sidebar = visual.debug_bounds("sidebar-panel").expect("sidebar");
+    assert!(notice.origin.x >= sidebar.right() - px(0.5));
+    assert!(notice.origin.y.as_f32() >= TOP_BAR_HEIGHT);
+    let first = visual.debug_bounds(row.0).expect("row with notice");
+    assert!(notice.bottom() <= first.origin.y + px(0.5));
     assert_row_stays(&mut visual, row);
     apply_environment(&mut visual, window, agent_environment("ready", 2));
     assert!(visual.debug_bounds(NOTICE).is_none());

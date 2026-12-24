@@ -8,12 +8,13 @@ use std::time::Duration;
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort};
 use raktar_app::approval_decline_texts;
+use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ThreadRow};
 use raktar_app::chooser_texts;
 use raktar_app::composer_texts;
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
 use raktar_app::permission_mode_view::SetPermissionModeCall;
-use raktar_app::route_view::{CatalogData, PresentedRunRow, ThreadData, ThreadRow};
+use raktar_app::route_view::ThreadData;
 use raktar_app::shell_runner::ShellEvent;
 use raktar_app::stop_host::StopCall;
 use raktar_app::stop_texts;
@@ -598,7 +599,7 @@ fn s6_thread_data_without_content_keeps_shown_card_visible(cx: &mut TestAppConte
     let empty = ThreadData {
         thread_id: THREAD_ID.to_string(),
         revision: 2,
-        phase: ThreadPhase::Loading,
+        phase: ThreadPhase::Synchronizing,
         has_projection: false,
         failure: None,
         absent: false,

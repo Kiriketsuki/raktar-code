@@ -22,9 +22,9 @@ use crate::shortcuts::{Platform, effective_new_thread_chords, shortcut_label};
 use crate::sidebar_view::{SIDEBAR_LIST_ID, SidebarContent, sidebar_tooltip_entity};
 use crate::texts;
 use crate::theme::{
-    CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_PART_PADDING_X, SIDEBAR_PART_PADDING_Y,
-    SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_X, SIDEBAR_STATUS_FONT_SIZE,
-    TEXT_SIZE_BODY, Theme,
+    CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_OPEN_BAR_WIDTH, SIDEBAR_PART_PADDING_X,
+    SIDEBAR_PART_PADDING_Y, SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT, SIDEBAR_ROW_PADDING_X,
+    SIDEBAR_STATUS_FONT_SIZE, TEXT_SIZE_BODY, Theme,
 };
 use crate::thread_list_model::{
     EVERY_SECOND, ThreadList, ThreadListInput, ThreadListKey, ThreadListRow, ThreadListTick,
@@ -392,7 +392,7 @@ impl MainWindow {
         let theme = crate::main_window::current_theme(cx);
         let handle = self.thread_row_focus(&row.thread_id, cx);
         let element = self.thread_row_element(row, &handle, &theme, cx);
-        let element = attach_title_and_open(element, row, &theme);
+        let element = attach_title(element, row);
         attach_status_slot(element, row, &theme).into_any_element()
     }
 
@@ -413,6 +413,7 @@ impl MainWindow {
             .tab_stop(true)
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())
+            .aria_selected(row.mark.open)
             .flex()
             .items_center()
             .gap(px(SIDEBAR_ROW_GAP))
@@ -425,7 +426,18 @@ impl MainWindow {
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
             }));
         if row.mark.open {
-            element = element.bg(rgb(theme.palette.selection_background));
+            element = element
+                .bg(rgb(theme.palette.selection_background))
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .bottom(px(0.0))
+                        .w(px(SIDEBAR_OPEN_BAR_WIDTH))
+                        .bg(rgb(theme.palette.accent)),
+                );
         }
         element
     }
@@ -622,28 +634,14 @@ impl MainWindow {
     }
 }
 
-fn attach_title_and_open(
-    mut element: Stateful<Div>,
-    row: &ThreadListRow,
-    theme: &Theme,
-) -> Stateful<Div> {
-    element = element.child(
+fn attach_title(element: Stateful<Div>, row: &ThreadListRow) -> Stateful<Div> {
+    element.child(
         div()
             .flex_1()
             .min_w(px(0.0))
             .truncate()
             .child(row.title.clone()),
-    );
-    if row.mark.open {
-        element = element.child(
-            div()
-                .flex_none()
-                .text_size(px(SIDEBAR_STATUS_FONT_SIZE))
-                .text_color(rgb(theme.palette.accent))
-                .child(texts::THREAD_ROW_OPEN_MARK),
-        );
-    }
-    element
+    )
 }
 
 fn visit_last_visit(cx: &App, row: &ThreadRow) -> Option<Timestamp> {

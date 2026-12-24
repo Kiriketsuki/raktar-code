@@ -203,7 +203,8 @@ fn build_row(input: &ThreadListInput<'_>, row: &ThreadRow) -> ThreadListRow {
     let last_visit = effective_last_visit(row, input.saved_visits);
     let content = row_content(row, input.connection, input.now, last_visit);
     let mark = ThreadRowMark {
-        pending_request: row.pending_request.is_some(),
+        pending_request: row.pending_request.is_some()
+            && input.connection == ConnectionState::Connected,
         open: input.open_thread == Some(row.thread_id.as_str()),
     };
     let screen_reader_name = screen_reader_name(
@@ -231,7 +232,9 @@ fn row_content(
     last_visit: Option<Timestamp>,
 ) -> RowContent {
     let active = active_run(row);
-    if connection != ConnectionState::Connected && active.is_some() {
+    if connection != ConnectionState::Connected
+        && (active.is_some() || row.pending_request.is_some())
+    {
         return RowContent {
             label: Some(texts::thread_row_connection_label(connection).to_string()),
             time_text: None,

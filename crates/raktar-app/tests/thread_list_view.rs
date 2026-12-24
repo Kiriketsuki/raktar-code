@@ -454,3 +454,28 @@ fn v5_new_row_above_keeps_the_scrolled_first_visible_thread(cx: &mut TestAppCont
         Some(scrolled.as_str())
     );
 }
+
+#[gpui::test]
+fn o2_o3_open_row_sets_aria_selected_and_keeps_open_for_a_screen_reader(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "open-row-a11y");
+    apply_catalog(
+        &mut visual,
+        window,
+        catalog(vec![row("t1", "Alpha", 1_000)]),
+    );
+    support::activate(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t1".to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("\"selected\": true"));
+    assert!(tree.contains("Open"));
+}

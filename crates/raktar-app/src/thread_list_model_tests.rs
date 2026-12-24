@@ -390,9 +390,16 @@ fn label_order_table_follows_connection_pending_active_unread_activity() {
     let ready = list(&rows, ConnectionState::Connected, None, &visits, 112);
     check_label(&away, "away", (Some("Reconnecting"), None));
     let away_row = row_by_id(&away, "away");
-    assert!(away_row.mark.pending_request);
+    assert!(!away_row.mark.pending_request);
+    assert_eq!(away_row.screen_reader_name, "away, Reconnecting");
+    check_label(&away, "pending", (Some("Reconnecting"), None));
+    let pending_away = row_by_id(&away, "pending");
+    assert!(!pending_away.mark.pending_request);
+    assert_eq!(pending_away.screen_reader_name, "pending, Reconnecting");
     check_label(&ready, "pending", (None, None));
-    assert!(row_by_id(&ready, "pending").mark.pending_request);
+    let pending = row_by_id(&ready, "pending");
+    assert!(pending.mark.pending_request);
+    assert_eq!(pending.screen_reader_name, "pending, Pending approval");
     check_label(&ready, "preparing", (Some("Setting up"), None));
     check_label(&ready, "running", (Some("Working"), Some("12s")));
     check_label(&ready, "failed", (Some("Failed"), None));

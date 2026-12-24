@@ -1,9 +1,13 @@
 //! Thread subscription snapshot, replay and live update frames.
 
-use raktar_core::{ACTIVITY_ITEM_CHANGED_EVENT, thread_stream};
+use std::collections::HashSet;
+
+use raktar_core::{ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_TYPE_NOTICE, thread_stream};
 use raktar_messages::{
-    ActivityItemChanged, ActivityItemRecord, Event, FromValue, Value as CoreValue, record_field,
+    ActivityItemChanged, ActivityItemRecord, Event, FromValue, Value as CoreValue, from_text,
+    record_field,
 };
+use raktar_store::StoredEvent;
 use raktar_wire::{
     Envelope, EnvelopeKind, ErrorTag, TextChunk, TextChunkTargetKind, ThreadSnapshot, ThreadUpdate,
     Timestamp,
@@ -228,6 +232,58 @@ pub(super) fn thread_marker_frame(id: &str) -> Option<Envelope> {
         log_encode_failed("thread_marker_encode_failed");
     }
     frame
+}
+
+pub(super) fn hidden_item_run_id(event: &Event) -> Option<String> {
+    if event.event_type.as_str() != ACTIVITY_ITEM_CHANGED_EVENT {
+        return None;
+    }
+    let payload = ActivityItemChanged::from_value(event.payload.clone()).ok()?;
+    if payload.item.item_type == ACTIVITY_ITEM_TYPE_NOTICE {
+        return None;
+    }
+    payload.item.run_id.or_else(|| event.run_id.clone())
+}
+
+pub(super) async fn collect_hidden_item_runs(
+    commands: &CommandHandle,
+    events: &[StoredEvent],
+) -> Result<HashSet<String>, ReplayError> {
+    let mut candidate_runs = HashSet::new();
+    for stored in events {
+        if stored.event_type.as_str() != ACTIVITY_ITEM_CHANGED_EVENT {
+            continue;
+        }
+        let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
+        if let Some(run_id) = hidden_item_run_id(&event) {
+            candidate_runs.insert(run_id);
+        }
+    }
+    let store = commands.store_handle();
+    let mut hidden = HashSet::new();
+    for run_id in candidate_runs {
+        let is_hidden = thread_parts::run_items_hidden_for_run(&store, &run_id)
+            .await
+            .map_err(|error| {
+                log_thread_part_error(&error);
+                ReplayError::Internal
+            })?;
+        if is_hidden {
+            hidden.insert(run_id);
+        }
+    }
+    Ok(hidden)
+}
+
+pub(super) fn stored_event_is_hidden_item(
+    stored: &StoredEvent,
+    hidden_runs: &HashSet<String>,
+) -> Result<bool, ReplayError> {
+    if hidden_runs.is_empty() || stored.event_type.as_str() != ACTIVITY_ITEM_CHANGED_EVENT {
+        return Ok(false);
+    }
+    let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
+    Ok(hidden_item_run_id(&event).is_some_and(|run_id| hidden_runs.contains(&run_id)))
 }
 
 pub(super) fn thread_update_envelope(

@@ -11,6 +11,11 @@ pub const DRAFT_WRITE_DELAY_MS: i64 = 300;
 pub const THREAD_TEXT_WRITE_DELAY_MS: i64 = 300;
 pub const LAST_CHOICE_WRITE_DELAY_MS: i64 = 300;
 pub const LOCAL_STATE_RETRY_DELAY_MS: i64 = 500;
+pub const LOCAL_STATE_SLOW_RETRY_DELAY_MS: i64 = 30_000;
+pub const LOCAL_STATE_RETRY_LIMIT: u8 = 3;
+pub const LOCAL_STATE_WRITE_FAILED_NOTICE_ID: &str = "local-state-write-failed";
+pub const LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT: &str =
+    "Local state could not be saved yet. Your changes stay in memory while the app keeps trying.";
 pub const DEFAULT_PROJECT_EXPANDED: bool = true;
 pub const DEFAULT_SIDEBAR_OPEN: bool = true;
 
@@ -410,35 +415,54 @@ pub fn prune_empty_drafts(state: LocalState) -> LocalState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct PartSchedule {
+    due_at_ms: Option<i64>,
+    retries: u8,
+    notified: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WriteSchedule {
-    sidebar_due_at_ms: Option<i64>,
-    drafts_due_at_ms: Option<i64>,
-    thread_texts_due_at_ms: Option<i64>,
-    last_choice_due_at_ms: Option<i64>,
+    sidebar: PartSchedule,
+    drafts: PartSchedule,
+    thread_texts: PartSchedule,
+    last_choice: PartSchedule,
 }
 
 impl WriteSchedule {
     pub fn sidebar_due_at_ms(&self) -> Option<i64> {
-        self.sidebar_due_at_ms
+        self.sidebar.due_at_ms
     }
 
     pub fn drafts_due_at_ms(&self) -> Option<i64> {
-        self.drafts_due_at_ms
+        self.drafts.due_at_ms
     }
 
     pub fn thread_texts_due_at_ms(&self) -> Option<i64> {
-        self.thread_texts_due_at_ms
+        self.thread_texts.due_at_ms
     }
 
     pub fn last_choice_due_at_ms(&self) -> Option<i64> {
-        self.last_choice_due_at_ms
+        self.last_choice.due_at_ms
+    }
+
+    pub fn max_due_at_ms(&self) -> Option<i64> {
+        [
+            self.sidebar.due_at_ms,
+            self.drafts.due_at_ms,
+            self.thread_texts.due_at_ms,
+            self.last_choice.due_at_ms,
+        ]
+        .into_iter()
+        .flatten()
+        .max()
     }
 
     pub fn has_pending(&self) -> bool {
-        self.sidebar_due_at_ms.is_some()
-            || self.drafts_due_at_ms.is_some()
-            || self.thread_texts_due_at_ms.is_some()
-            || self.last_choice_due_at_ms.is_some()
+        self.sidebar.due_at_ms.is_some()
+            || self.drafts.due_at_ms.is_some()
+            || self.thread_texts.due_at_ms.is_some()
+            || self.last_choice.due_at_ms.is_some()
     }
 }
 
@@ -454,60 +478,87 @@ impl DueWrites {
     pub fn any(self) -> bool {
         self.sidebar || self.drafts || self.thread_texts || self.last_choice
     }
+
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            sidebar: self.sidebar || other.sidebar,
+            drafts: self.drafts || other.drafts,
+            thread_texts: self.thread_texts || other.thread_texts,
+            last_choice: self.last_choice || other.last_choice,
+        }
+    }
 }
 
 pub fn schedule_sidebar_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule {
     WriteSchedule {
-        sidebar_due_at_ms: Some(now_ms.saturating_add(SIDEBAR_WRITE_DELAY_MS)),
+        sidebar: PartSchedule {
+            due_at_ms: Some(now_ms.saturating_add(SIDEBAR_WRITE_DELAY_MS)),
+            ..state.sidebar
+        },
         ..state
     }
 }
 
 pub fn schedule_draft_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule {
     WriteSchedule {
-        drafts_due_at_ms: Some(now_ms.saturating_add(DRAFT_WRITE_DELAY_MS)),
+        drafts: PartSchedule {
+            due_at_ms: Some(now_ms.saturating_add(DRAFT_WRITE_DELAY_MS)),
+            ..state.drafts
+        },
         ..state
     }
 }
 
 pub fn schedule_thread_text_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule {
     WriteSchedule {
-        thread_texts_due_at_ms: Some(now_ms.saturating_add(THREAD_TEXT_WRITE_DELAY_MS)),
+        thread_texts: PartSchedule {
+            due_at_ms: Some(now_ms.saturating_add(THREAD_TEXT_WRITE_DELAY_MS)),
+            ..state.thread_texts
+        },
         ..state
     }
 }
 
 pub fn schedule_last_choice_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule {
     WriteSchedule {
-        last_choice_due_at_ms: Some(now_ms.saturating_add(LAST_CHOICE_WRITE_DELAY_MS)),
+        last_choice: PartSchedule {
+            due_at_ms: Some(now_ms.saturating_add(LAST_CHOICE_WRITE_DELAY_MS)),
+            ..state.last_choice
+        },
         ..state
     }
 }
 
 pub fn cancel_thread_text_write(state: WriteSchedule) -> WriteSchedule {
     WriteSchedule {
-        thread_texts_due_at_ms: None,
+        thread_texts: PartSchedule {
+            due_at_ms: None,
+            ..state.thread_texts
+        },
         ..state
     }
 }
 
 pub fn reschedule_thread_text_now(state: WriteSchedule) -> WriteSchedule {
     WriteSchedule {
-        thread_texts_due_at_ms: Some(0),
+        thread_texts: PartSchedule {
+            due_at_ms: Some(0),
+            ..state.thread_texts
+        },
         ..state
     }
 }
 
 pub fn take_due_writes(state: WriteSchedule, now_ms: i64) -> (WriteSchedule, DueWrites) {
-    let sidebar_due = is_due(state.sidebar_due_at_ms, now_ms);
-    let drafts_due = is_due(state.drafts_due_at_ms, now_ms);
-    let thread_texts_due = is_due(state.thread_texts_due_at_ms, now_ms);
-    let last_choice_due = is_due(state.last_choice_due_at_ms, now_ms);
+    let sidebar_due = is_due(state.sidebar.due_at_ms, now_ms);
+    let drafts_due = is_due(state.drafts.due_at_ms, now_ms);
+    let thread_texts_due = is_due(state.thread_texts.due_at_ms, now_ms);
+    let last_choice_due = is_due(state.last_choice.due_at_ms, now_ms);
     let next = WriteSchedule {
-        sidebar_due_at_ms: keep_pending(state.sidebar_due_at_ms, sidebar_due),
-        drafts_due_at_ms: keep_pending(state.drafts_due_at_ms, drafts_due),
-        thread_texts_due_at_ms: keep_pending(state.thread_texts_due_at_ms, thread_texts_due),
-        last_choice_due_at_ms: keep_pending(state.last_choice_due_at_ms, last_choice_due),
+        sidebar: clear_if_due(state.sidebar, sidebar_due),
+        drafts: clear_if_due(state.drafts, drafts_due),
+        thread_texts: clear_if_due(state.thread_texts, thread_texts_due),
+        last_choice: clear_if_due(state.last_choice, last_choice_due),
     };
     let due = DueWrites {
         sidebar: sidebar_due,
@@ -520,38 +571,104 @@ pub fn take_due_writes(state: WriteSchedule, now_ms: i64) -> (WriteSchedule, Due
 
 pub fn flush_writes(state: WriteSchedule) -> (WriteSchedule, DueWrites) {
     let due = DueWrites {
-        sidebar: state.sidebar_due_at_ms.is_some(),
-        drafts: state.drafts_due_at_ms.is_some(),
-        thread_texts: state.thread_texts_due_at_ms.is_some(),
-        last_choice: state.last_choice_due_at_ms.is_some(),
+        sidebar: state.sidebar.due_at_ms.is_some(),
+        drafts: state.drafts.due_at_ms.is_some(),
+        thread_texts: state.thread_texts.due_at_ms.is_some(),
+        last_choice: state.last_choice.due_at_ms.is_some(),
     };
-    (WriteSchedule::default(), due)
+    let next = WriteSchedule {
+        sidebar: clear_if_due(state.sidebar, true),
+        drafts: clear_if_due(state.drafts, true),
+        thread_texts: clear_if_due(state.thread_texts, true),
+        last_choice: clear_if_due(state.last_choice, true),
+    };
+    (next, due)
+}
+
+/// Record write outcomes, keep failed parts pending, and emit one notice per failure row.
+pub fn record_write_outcomes(
+    state: WriteSchedule,
+    written: DueWrites,
+    failed: DueWrites,
+    now_ms: i64,
+) -> (WriteSchedule, DueWrites) {
+    let fast_at = now_ms.saturating_add(LOCAL_STATE_RETRY_DELAY_MS);
+    let slow_at = now_ms.saturating_add(LOCAL_STATE_SLOW_RETRY_DELAY_MS);
+    let (sidebar, notify_sidebar) = update_part(
+        state.sidebar,
+        written.sidebar,
+        failed.sidebar,
+        fast_at,
+        slow_at,
+    );
+    let (drafts, notify_drafts) = update_part(
+        state.drafts,
+        written.drafts,
+        failed.drafts,
+        fast_at,
+        slow_at,
+    );
+    let (thread_texts, notify_texts) = update_part(
+        state.thread_texts,
+        written.thread_texts,
+        failed.thread_texts,
+        fast_at,
+        slow_at,
+    );
+    let (last_choice, notify_choice) = update_part(
+        state.last_choice,
+        written.last_choice,
+        failed.last_choice,
+        fast_at,
+        slow_at,
+    );
+    let next = WriteSchedule {
+        sidebar,
+        drafts,
+        thread_texts,
+        last_choice,
+    };
+    let notify = DueWrites {
+        sidebar: notify_sidebar,
+        drafts: notify_drafts,
+        thread_texts: notify_texts,
+        last_choice: notify_choice,
+    };
+    (next, notify)
 }
 
 /// Retry failed writes after the retry delay. A pending deadline stays in place.
 pub fn retry_failed_writes(state: WriteSchedule, failed: DueWrites, now_ms: i64) -> WriteSchedule {
-    let retry_at = now_ms.saturating_add(LOCAL_STATE_RETRY_DELAY_MS);
-    WriteSchedule {
-        sidebar_due_at_ms: retry_deadline(state.sidebar_due_at_ms, failed.sidebar, retry_at),
-        drafts_due_at_ms: retry_deadline(state.drafts_due_at_ms, failed.drafts, retry_at),
-        thread_texts_due_at_ms: retry_deadline(
-            state.thread_texts_due_at_ms,
-            failed.thread_texts,
-            retry_at,
-        ),
-        last_choice_due_at_ms: retry_deadline(
-            state.last_choice_due_at_ms,
-            failed.last_choice,
-            retry_at,
-        ),
-    }
+    let (next, _notify) = record_write_outcomes(state, DueWrites::default(), failed, now_ms);
+    next
 }
 
-fn retry_deadline(deadline: Option<i64>, failed: bool, retry_at: i64) -> Option<i64> {
-    match deadline {
-        Some(_) => deadline,
-        None if failed => Some(retry_at),
-        None => None,
+fn update_part(
+    part: PartSchedule,
+    written: bool,
+    failed: bool,
+    fast_at: i64,
+    slow_at: i64,
+) -> (PartSchedule, bool) {
+    if failed {
+        let at_limit = part.retries >= LOCAL_STATE_RETRY_LIMIT;
+        let notify = at_limit && !part.notified;
+        let retry_at = if at_limit { slow_at } else { fast_at };
+        let next = PartSchedule {
+            due_at_ms: part.due_at_ms.or(Some(retry_at)),
+            retries: part.retries.saturating_add(1),
+            notified: part.notified || notify,
+        };
+        (next, notify)
+    } else if written {
+        let next = PartSchedule {
+            due_at_ms: part.due_at_ms,
+            retries: 0,
+            notified: false,
+        };
+        (next, false)
+    } else {
+        (part, false)
     }
 }
 
@@ -562,6 +679,13 @@ fn is_due(deadline: Option<i64>, now_ms: i64) -> bool {
     }
 }
 
-fn keep_pending(deadline: Option<i64>, due: bool) -> Option<i64> {
-    if due { None } else { deadline }
+fn clear_if_due(part: PartSchedule, due: bool) -> PartSchedule {
+    if due {
+        PartSchedule {
+            due_at_ms: None,
+            ..part
+        }
+    } else {
+        part
+    }
 }

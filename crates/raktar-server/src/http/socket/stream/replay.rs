@@ -1,5 +1,7 @@
 //! Shared replay read and update envelope dispatch for catalog and thread streams.
 
+use std::collections::HashSet;
+
 use raktar_messages::{Event, from_text};
 use raktar_store::{EventFilter, StoredEvent};
 use raktar_wire::{
@@ -37,7 +39,16 @@ pub(super) async fn read_replay(
         return super::catalog_row::read_catalog_replay(commands, id, cursor, latest).await;
     }
     let events = read_events_for_replay(commands, kind, cursor, latest, stream).await?;
-    build_replay(kind, id, cursor, &events, stream_text)
+    let (max_events, _) = replay_limits(kind)?;
+    if events.len() > max_events {
+        return Err(ReplayError::SnapshotFallback);
+    }
+    let hidden_runs = if kind == SubscriptionKind::Thread {
+        thread::collect_hidden_item_runs(commands, &events).await?
+    } else {
+        HashSet::new()
+    };
+    build_replay_with_hidden(kind, id, cursor, &events, stream_text, &hidden_runs)
 }
 
 pub(super) async fn read_events_for_replay(
@@ -66,12 +77,24 @@ pub(super) async fn read_events_for_replay(
         .map_err(|_| ReplayError::Internal)
 }
 
+#[cfg(test)]
 pub(super) fn build_replay(
     kind: SubscriptionKind,
     id: &str,
     cursor: u64,
     events: &[StoredEvent],
     stream_text: bool,
+) -> Result<Replay, ReplayError> {
+    build_replay_with_hidden(kind, id, cursor, events, stream_text, &HashSet::new())
+}
+
+fn build_replay_with_hidden(
+    kind: SubscriptionKind,
+    id: &str,
+    cursor: u64,
+    events: &[StoredEvent],
+    stream_text: bool,
+    hidden_runs: &HashSet<String>,
 ) -> Result<Replay, ReplayError> {
     let (max_events, max_bytes) = replay_limits(kind)?;
     if events.len() > max_events {
@@ -82,6 +105,12 @@ pub(super) fn build_replay(
     let mut last_cursor = cursor;
     for stored in events {
         let event_cursor = u64::try_from(stored.seq).map_err(|_| ReplayError::Internal)?;
+        if kind == SubscriptionKind::Thread
+            && thread::stored_event_is_hidden_item(stored, hidden_runs)?
+        {
+            last_cursor = event_cursor;
+            continue;
+        }
         let frame = stored_envelope(kind, id, stored, event_cursor, stream_text)?;
         let bytes = encode_socket(&frame)
             .map_err(|_| ReplayError::Internal)?

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use raktar_wire::{
     ACTIVITY_ITEM_CHANGED_EVENT, APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT,
     ATTEMPT_CREATED_EVENT, ATTEMPT_UPDATED_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT,
@@ -14,6 +16,8 @@ const RUN_ID_FIELD: &str = "run_id";
 const ATTEMPT_ID_FIELD: &str = "attempt_id";
 const ITEMS_FIELD: &str = "items";
 const ITEM_ID_FIELD: &str = "item_id";
+const ITEM_TYPE_FIELD: &str = "type";
+const ITEM_TYPE_NOTICE: &str = "notice";
 const PAYLOAD_ITEM_FIELD: &str = "item";
 const PENDING_REQUESTS_FIELD: &str = "pending_requests";
 const REQUEST_ID_FIELD: &str = "request_id";
@@ -59,6 +63,7 @@ pub(crate) fn apply_event(
         _ => {}
     }
     if run_changed {
+        prune_queued_run_items(projection);
         update_thread_status(projection, event);
     }
 }
@@ -160,7 +165,85 @@ fn apply_activity_item(projection: &mut Value, payload: &Value, has_older_items:
     let Some(item) = payload.get(PAYLOAD_ITEM_FIELD) else {
         return;
     };
+    if item_belongs_to_hidden_run(projection, item) {
+        return;
+    }
     apply_item_update(projection, item.clone(), has_older_items);
+}
+
+fn item_belongs_to_hidden_run(projection: &Value, item: &Value) -> bool {
+    if is_notice_item(item) {
+        return false;
+    }
+    let Some(run_id) = item.get(RUN_ID_FIELD).and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(runs) = projection.get(RUNS_FIELD).and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(run) = runs
+        .iter()
+        .find(|row| row.get(RUN_ID_FIELD).and_then(Value::as_str) == Some(run_id))
+    else {
+        return false;
+    };
+    let items = projection
+        .get(ITEMS_FIELD)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    run_items_hidden(run, items)
+}
+
+fn prune_queued_run_items(projection: &mut Value) {
+    // Prune only queued runs so recovery cancel of preparing keeps its user message before notice.
+    let Some(runs) = projection.get(RUNS_FIELD).and_then(Value::as_array) else {
+        return;
+    };
+    let queued: HashSet<String> = runs
+        .iter()
+        .filter(|run| run.get(STATUS_FIELD).and_then(Value::as_str) == Some(THREAD_STATUS_QUEUED))
+        .filter_map(|run| text_field(run, RUN_ID_FIELD))
+        .collect();
+    if queued.is_empty() {
+        return;
+    }
+    let Some(items) = projection
+        .get_mut(ITEMS_FIELD)
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    items.retain(|item| {
+        if is_notice_item(item) {
+            return true;
+        }
+        item.get(RUN_ID_FIELD)
+            .and_then(Value::as_str)
+            .is_none_or(|run_id| !queued.contains(run_id))
+    });
+}
+
+fn run_items_hidden(run: &Value, items: &[Value]) -> bool {
+    let status = run.get(STATUS_FIELD).and_then(Value::as_str).unwrap_or("");
+    if status == THREAD_STATUS_QUEUED {
+        return true;
+    }
+    if status != THREAD_STATUS_CANCELLED
+        || run.get(STARTED_AT_FIELD).and_then(Value::as_str).is_some()
+    {
+        return false;
+    }
+    let Some(run_id) = run.get(RUN_ID_FIELD).and_then(Value::as_str) else {
+        return false;
+    };
+    !items.iter().any(|item| {
+        item.get(RUN_ID_FIELD).and_then(Value::as_str) == Some(run_id) && is_notice_item(item)
+    })
+}
+
+fn is_notice_item(item: &Value) -> bool {
+    item.get(ITEM_TYPE_FIELD).and_then(Value::as_str) == Some(ITEM_TYPE_NOTICE)
 }
 
 fn apply_item_update(projection: &mut Value, item: Value, has_older_items: bool) {

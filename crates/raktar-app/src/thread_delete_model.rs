@@ -282,7 +282,7 @@ impl ThreadDeleteModel {
 
     /// Handle a completed delete command reply (spec 09 B26 to B28, E8, E10, E11).
     pub fn on_command_finished(
-        mut self,
+        self,
         command_id: &str,
         result: Result<i64, String>,
         current_route: &Route,

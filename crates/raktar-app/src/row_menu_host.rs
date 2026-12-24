@@ -6,15 +6,16 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, Context, Entity, KeyDownEvent, Pixels, Point, Subscription, Window, div, px,
+    AnyElement, App, Bounds, Context, Entity, KeyDownEvent, Pixels, Point, Subscription, Window,
+    div, px,
 };
 
 use crate::main_window::MainWindow;
 use crate::menu::{MenuEntry, MenuEvent, MenuView};
 use crate::open_parts_state::OpenPartsState;
 use crate::row_menu_model::{
-    MenuRect, ROW_MENU_EDGE_MARGIN, RowMenuAction, RowMenuState, clamp_menu_position,
-    estimated_menu_height, is_row_menu_key, is_row_rename_key, row_menu_entries,
+    MenuRect, ROW_MENU_EDGE_MARGIN, RowMenuState, clamp_menu_position, estimated_menu_height,
+    is_row_menu_key, is_row_rename_key, row_menu_entries,
 };
 use crate::shortcuts::Platform;
 use crate::theme::PANEL_WIDTH;

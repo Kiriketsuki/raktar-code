@@ -473,7 +473,7 @@ impl MainWindow {
             &self.close_focus,
             self.new_thread_button_focus(),
             &self.settings_ui.sidebar_focus,
-            &self.sidebar_discard.undo_focus,
+            self.discard_undo_focus_handle(),
             &self.work_panel.toggle_focus,
             &self.composer.chooser_focus,
             &self.composer.mode_focus,
@@ -490,12 +490,7 @@ impl MainWindow {
         if known_buttons.iter().any(|handle| *handle == &focused) {
             return true;
         }
-        if self
-            .sidebar_discard
-            .discard_focus_handles
-            .values()
-            .any(|handle| handle == &focused)
-        {
+        if self.discard_row_key_for_handle(&focused).is_some() {
             return true;
         }
         self.notice_layer.tab_stops(cx).contains(&focused)

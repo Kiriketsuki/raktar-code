@@ -133,9 +133,13 @@ fn a4_b8_refused_send_shows_then_removes_early_row(cx: &mut TestAppContext) {
         view.timeline_early_message_id(cx)
     });
     assert_eq!(early, None);
+    assert_eq!(
+        composer_text(&mut visual, window).as_deref(),
+        Some("refuse me")
+    );
 }
 
-// Send a message. Time limit clears early row, restores text, and shows unconfirmed notice. 10 A23, 14 A42.
+// Send a message. Time limit clears early row, restores text, notifies and sends again with a new id. 10 A23, 14 A42.
 #[gpui::test]
 fn a23_a42_time_limit_clears_early_row_restores_text_and_notifies(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_window(cx, "time-limit-send", |_| {});
@@ -164,6 +168,11 @@ fn a23_a42_time_limit_clears_early_row_restores_text_and_notifies(cx: &mut TestA
     );
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(NOT_CONFIRMED_TEXT));
+    support::press(&mut visual, "enter");
+    let retried = wait_send_calls(&mut visual, window, &call, 2);
+    assert_eq!(retried[1].1.text, "slow message");
+    assert_ne!(retried[1].1.message_id, message_id);
+    assert_ne!(retried[1].0, command_id);
 }
 
 // Send a message. Over-limit notice stands above the composer and stays past ten seconds. 08 A26, B54.
@@ -236,7 +245,13 @@ fn a6_b25_copy_notice_stays_past_ten_seconds_until_closed(cx: &mut TestAppContex
     );
     assert!(visual.debug_bounds(COPY_CONTROL_SELECTOR).is_some());
     advance_clock(&mut visual, PAST_TEN_SECONDS);
-    assert!(visual.debug_bounds(COPY_CONTROL_SELECTOR).is_some());
+    let copy = visual
+        .debug_bounds(COPY_CONTROL_SELECTOR)
+        .expect("copy control");
+    visual.simulate_click(copy.center(), Modifiers::none());
+    support::draw(&mut visual);
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("original"));
     let close = visual
         .debug_bounds(CLOSE_CONTROL_SELECTOR)
         .expect("close control");

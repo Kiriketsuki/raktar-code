@@ -20,13 +20,13 @@ use raktar_app::send_machine::SendState;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::shortcuts::Platform;
 use raktar_app::storage::{FileStateStore, LocalStateStore};
-use raktar_app::theme::TEXT_FIELD_MAX_HEIGHT;
 use raktar_client::{
     ClientError, ConnectionState, ConnectionUpdate, FailureReason, SendMessageReply,
 };
 use serde_json::{Value, json};
 
 const PIXEL_TOLERANCE: f32 = 1.0;
+const SPEC_COMPOSER_MAX_HEIGHT: f32 = 208.0;
 const DRAFT_ID: &str = "draft-1";
 const GROWTH_MID_BREAKS: usize = 3;
 const GROWTH_EXTRA_BREAKS: usize = 20;
@@ -157,6 +157,29 @@ fn visible_field_rows(visual: &mut VisualTestContext, window: AnyWindowHandle) -
     })
 }
 
+fn send_button_description(tree: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(tree).ok()?;
+    root.get("nodes")?.as_object()?.values().find_map(|node| {
+        let aria = node.get("aria")?;
+        if aria.get("label")?.as_str() != Some(composer_texts::SEND_ARIA_LABEL) {
+            return None;
+        }
+        aria.get("description")?.as_str().map(str::to_string)
+    })
+}
+
+fn assert_send_disabled_with(tree: &str, reason: &str) {
+    let desc = send_button_description(tree).expect("send button disabled description");
+    assert!(
+        desc.contains("Disabled"),
+        "send button missing Disabled state: {desc:?}"
+    );
+    assert!(
+        desc.contains(reason),
+        "send button missing reason {reason:?}: {desc:?}"
+    );
+}
+
 fn click_send(visual: &mut VisualTestContext) {
     let send = visual.debug_bounds(SEND_SELECTOR).expect("send control");
     visual.simulate_click(send.center(), Modifiers::none());
@@ -240,7 +263,7 @@ fn check_thread_grows_up(cx: &mut TestAppContext, name: &str, projection: Value)
     assert_approx(
         "capped field height",
         field_full.size.height.as_f32(),
-        TEXT_FIELD_MAX_HEIGHT,
+        SPEC_COMPOSER_MAX_HEIGHT,
     );
     let text = composer_text(&mut visual, window).expect("composer text");
     assert_eq!(text.matches('\n').count(), GROWTH_TOTAL_LINES - 1);
@@ -402,16 +425,14 @@ fn a6_blank_text_disables_send_and_keeps_text(cx: &mut TestAppContext) {
     setup_thread(&mut visual, window, json!({"runs": [], "items": []}));
     let call = attach_send_call(&mut visual, window, &dir);
     let empty_tree = support::a11y_tree(&mut visual);
-    assert!(empty_tree.contains("Disabled"));
-    assert!(empty_tree.contains(composer_texts::SEND_DISABLED_BLANK));
+    assert_send_disabled_with(&empty_tree, composer_texts::SEND_DISABLED_BLANK);
     click_send(&mut visual);
     support::press(&mut visual, "enter");
     assert_eq!(composer_text(&mut visual, window).as_deref(), Some(""));
     assert_nothing_sent(&mut visual, window, &call, 0);
     set_composer_text(&mut visual, window, WHITESPACE_TEXT);
     let space_tree = support::a11y_tree(&mut visual);
-    assert!(space_tree.contains("Disabled"));
-    assert!(space_tree.contains(composer_texts::SEND_DISABLED_BLANK));
+    assert_send_disabled_with(&space_tree, composer_texts::SEND_DISABLED_BLANK);
     click_send(&mut visual);
     support::press(&mut visual, "enter");
     assert_eq!(
@@ -436,6 +457,8 @@ fn a6_a4_reconnecting_delays_banner_and_disables_send(cx: &mut TestAppContext) {
     });
     support::draw(&mut visual);
     assert!(visual.debug_bounds(BANNER_SELECTOR).is_none());
+    let early_tree = support::a11y_tree(&mut visual);
+    assert_send_disabled_with(&early_tree, composer_texts::SEND_DISABLED_CONNECTION);
     click_send(&mut visual);
     support::press(&mut visual, "enter");
     assert_nothing_sent(&mut visual, window, &call, 0);
@@ -446,8 +469,7 @@ fn a6_a4_reconnecting_delays_banner_and_disables_send(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds(BANNER_SELECTOR).is_some());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("Reconnecting"));
-    assert!(tree.contains("Disabled"));
-    assert!(tree.contains(composer_texts::SEND_DISABLED_CONNECTION));
+    assert_send_disabled_with(&tree, composer_texts::SEND_DISABLED_CONNECTION);
     click_send(&mut visual);
     support::press(&mut visual, "enter");
     assert_eq!(
@@ -473,8 +495,7 @@ fn a6_a4_failed_connection_shows_banner_immediately_and_disables_send(cx: &mut T
     assert!(visual.debug_bounds(BANNER_SELECTOR).is_some());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("Failed"));
-    assert!(tree.contains("Disabled"));
-    assert!(tree.contains(composer_texts::SEND_DISABLED_CONNECTION));
+    assert_send_disabled_with(&tree, composer_texts::SEND_DISABLED_CONNECTION);
     click_send(&mut visual);
     support::press(&mut visual, "enter");
     assert_eq!(

@@ -438,5 +438,5 @@ fn f6_truncated_no_change_shows_truncation_notice(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds(FILE_DIFF_NO_CHANGE_ID).is_some());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(file_diff_texts::TRUNCATED_NOTICE_TEXT));
-    assert!(tree.contains(file_diff_texts::NO_CHANGE_IGNORING_WHITESPACE_TEXT));
+    assert!(tree.contains(file_diff_texts::NO_CHANGE_IGNORE_WHITESPACE_TEXT));
 }

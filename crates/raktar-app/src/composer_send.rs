@@ -19,6 +19,7 @@ use crate::composer_model::{
     send_blocker_from_check, text_check, trimmed_send_text,
 };
 use crate::composer_texts;
+use crate::first_send_host::FirstSendFailure;
 use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeEnd, NoticeKind};
@@ -254,6 +255,16 @@ impl MainWindow {
 
     fn apply_send_action(&mut self, action: SendAction, cx: &mut gpui::Context<Self>) {
         match action {
+            SendAction::CreateThread { .. }
+            | SendAction::FirstSendAccepted { .. }
+            | SendAction::FirstSendRetry { .. }
+            | SendAction::FirstSendFailed { .. } => self.apply_first_send_action(action, cx),
+            action => self.apply_thread_send_action(action, cx),
+        }
+    }
+
+    fn apply_thread_send_action(&mut self, action: SendAction, cx: &mut gpui::Context<Self>) {
+        match action {
             SendAction::SaveBeforeSend { message_id, save } => {
                 self.apply_save_before_send(message_id, save, cx);
             }
@@ -261,10 +272,6 @@ impl MainWindow {
                 command_id,
                 request,
             } => self.start_send_command(command_id, request, cx),
-            SendAction::CreateThread {
-                command_id,
-                request,
-            } => self.start_create_thread_command(command_id, request, cx),
             SendAction::ShowEarlyRow {
                 key,
                 message_id,
@@ -279,6 +286,20 @@ impl MainWindow {
             SendAction::ClearSavedCopy { key, message_id } => {
                 accept_saved_copy(cx, &key, &message_id);
             }
+            SendAction::PushNotice(spec) => self.push_composer_notice(spec, cx),
+            SendAction::CreateThread { .. }
+            | SendAction::FirstSendAccepted { .. }
+            | SendAction::FirstSendRetry { .. }
+            | SendAction::FirstSendFailed { .. } => {}
+        }
+    }
+
+    fn apply_first_send_action(&mut self, action: SendAction, cx: &mut gpui::Context<Self>) {
+        match action {
+            SendAction::CreateThread {
+                command_id,
+                request,
+            } => self.start_create_thread_command(command_id, request, cx),
             SendAction::FirstSendAccepted { key, .. } => {
                 self.composer.accepted_early.insert(key);
             }
@@ -294,15 +315,17 @@ impl MainWindow {
                 composer_empty,
                 cause,
             } => self.apply_first_send_failed(
-                &draft_id,
-                &key,
-                &message_id,
-                &text,
-                composer_empty,
-                cause,
+                FirstSendFailure {
+                    draft_id: &draft_id,
+                    key: &key,
+                    message_id: &message_id,
+                    text: &text,
+                    composer_empty,
+                    cause,
+                },
                 cx,
             ),
-            SendAction::PushNotice(spec) => self.push_composer_notice(spec, cx),
+            _ => {}
         }
     }
 

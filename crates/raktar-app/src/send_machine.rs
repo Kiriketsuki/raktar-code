@@ -350,6 +350,15 @@ impl SendMachine {
             return Vec::new();
         };
         let request = thread.clone();
+        self.thread_command_finished(request, outcome, composer_empty)
+    }
+
+    fn thread_command_finished(
+        &mut self,
+        request: ThreadSendRequest,
+        outcome: SendOutcome,
+        composer_empty: bool,
+    ) -> Vec<SendAction> {
         match outcome {
             SendOutcome::Accepted => self.finish_end(
                 SendRequest::Thread(request.clone()),

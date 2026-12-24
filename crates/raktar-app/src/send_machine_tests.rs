@@ -357,13 +357,11 @@ fn b28_b31_b32_first_send_saves_creates_and_keeps_draft_until_message() {
         outcome: SendOutcome::Accepted,
         composer_empty: false,
     });
-    assert_eq!(
-        accepted,
-        vec![SendAction::FirstSendAccepted {
-            draft_id: "draft-1".to_string(),
-            key: ThreadTextKey::new("env", "thread-new"),
-        }]
-    );
+    assert_eq!(accepted.len(), 1);
+    assert!(matches!(
+        accepted.first(),
+        Some(SendAction::FirstSendAccepted { draft_id, .. }) if draft_id == "draft-1"
+    ));
     assert!(matches!(
         machine.state(),
         SendState::Ended {

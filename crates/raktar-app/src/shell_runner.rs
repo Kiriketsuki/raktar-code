@@ -242,36 +242,18 @@ fn run_worker(
 ) {
     let mut last_snapshot = snapshot(&shell);
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
-    let mut project_calls: ProjectCalls = CommandRunner::new();
-    let mut answer_calls: AnswerCalls = CommandRunner::new();
-    let mut send_calls: SendCalls = CommandRunner::new();
-    let mut create_calls: CreateCalls = CommandRunner::new();
+    let mut calls = WorkerCalls::default();
     loop {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(command) => {
-                let keep = handle_shell_command(
-                    &mut shell,
-                    command,
-                    &mut project_calls,
-                    &mut answer_calls,
-                    &mut send_calls,
-                    &mut create_calls,
-                    &events,
-                );
-                if !keep {
+                if !handle_shell_command(&mut shell, command, &mut calls, &events) {
                     break;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        poll_calls(
-            &mut project_calls,
-            &mut answer_calls,
-            &mut send_calls,
-            &mut create_calls,
-            &events,
-        );
+        calls.poll(&events);
         match shell.step(origin.elapsed()) {
             Ok(effects) => {
                 let process_ended = shell.take_process_ended();
@@ -289,10 +271,7 @@ fn run_worker(
             }
         }
     }
-    project_calls.clear();
-    answer_calls.clear();
-    send_calls.clear();
-    create_calls.clear();
+    calls.clear();
     quit_shell(&mut shell, origin, &events);
 }
 
@@ -309,13 +288,42 @@ type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>
 type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
 type CreateCalls = CommandRunner<Result<CreateThreadReply, ClientError>>;
 
+#[derive(Default)]
+struct WorkerCalls {
+    project: ProjectCalls,
+    answer: AnswerCalls,
+    send: SendCalls,
+    create: CreateCalls,
+}
+
+impl WorkerCalls {
+    fn poll(&mut self, events: &Sender<ShellEvent>) {
+        for (command_id, result) in self.project.poll_ready() {
+            emit(events, ShellEvent::ProjectCreate { command_id, result });
+        }
+        for (command_id, result) in self.answer.poll_ready() {
+            emit(events, ShellEvent::ApprovalAnswer { command_id, result });
+        }
+        for (command_id, result) in self.send.poll_ready() {
+            emit(events, ShellEvent::SendMessage { command_id, result });
+        }
+        for (command_id, result) in self.create.poll_ready() {
+            emit(events, ShellEvent::CreateThread { command_id, result });
+        }
+    }
+
+    fn clear(&mut self) {
+        self.project.clear();
+        self.answer.clear();
+        self.send.clear();
+        self.create.clear();
+    }
+}
+
 fn handle_shell_command(
     shell: &mut LocalConnectionShell,
     command: ShellCommand,
-    project_calls: &mut ProjectCalls,
-    answer_calls: &mut AnswerCalls,
-    send_calls: &mut SendCalls,
-    create_calls: &mut CreateCalls,
+    calls: &mut WorkerCalls,
     events: &Sender<ShellEvent>,
 ) -> bool {
     match command {
@@ -331,16 +339,16 @@ fn handle_shell_command(
         }
         ShellCommand::SetThread(thread_id) => shell.set_thread(thread_id),
         ShellCommand::CreateProject { command_id, input } => {
-            start_project_call(shell, command_id, input, project_calls, events);
+            start_project_call(shell, command_id, input, &mut calls.project, events);
         }
         ShellCommand::AnswerApproval { command_id, input } => {
-            start_answer_call(shell, command_id, input, answer_calls, events);
+            start_answer_call(shell, command_id, input, &mut calls.answer, events);
         }
         ShellCommand::SendMessage { command_id, input } => {
-            start_send_call(shell, command_id, input, send_calls, events);
+            start_send_call(shell, command_id, input, &mut calls.send, events);
         }
         ShellCommand::CreateThread { command_id, input } => {
-            start_create_thread_call(shell, command_id, input, create_calls, events);
+            start_create_thread_call(shell, command_id, input, &mut calls.create, events);
         }
         ShellCommand::LookupThread {
             thread_id,
@@ -397,27 +405,6 @@ fn start_answer_call(
     answer_calls.start(command_id, async move {
         client.answer_approval_request(&call_id, input).await
     });
-}
-
-fn poll_calls(
-    project_calls: &mut ProjectCalls,
-    answer_calls: &mut AnswerCalls,
-    send_calls: &mut SendCalls,
-    create_calls: &mut CreateCalls,
-    events: &Sender<ShellEvent>,
-) {
-    for (command_id, result) in project_calls.poll_ready() {
-        emit(events, ShellEvent::ProjectCreate { command_id, result });
-    }
-    for (command_id, result) in answer_calls.poll_ready() {
-        emit(events, ShellEvent::ApprovalAnswer { command_id, result });
-    }
-    for (command_id, result) in send_calls.poll_ready() {
-        emit(events, ShellEvent::SendMessage { command_id, result });
-    }
-    for (command_id, result) in create_calls.poll_ready() {
-        emit(events, ShellEvent::CreateThread { command_id, result });
-    }
 }
 
 fn start_send_call(

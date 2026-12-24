@@ -203,22 +203,8 @@ fn reply_for(input: &CreateThreadInput, text: &str) -> CreateThreadReply {
 }
 
 #[gpui::test]
-fn a2_b28_b29_b30_b31_s1_first_send_creates_thread_and_moves_route(cx: &mut TestAppContext) {
-    let (dir, window, mut visual) = setup_draft(
-        cx,
-        "first-send",
-        vec![draft(DRAFT_ID, "  hello  世界  ")],
-        DRAFT_ID,
-    );
-    let call = Arc::new(RecordingCreateCall::new(dir.path()));
-    with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.set_create_thread_call(call.clone());
-    });
-    support::press(&mut visual, "enter");
-    visual.simulate_input("ab");
-    support::draw(&mut visual);
-    let requests = wait_create_calls(&mut visual, window, &call, 1);
-    let (command_id, input) = requests[0].clone();
+fn a2_b28_b29_b31_s1_first_send_sends_fields_and_keeps_new_text(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, call, _command_id, input) = start_first_send(cx, "first-send");
     assert_first_send_input(&input);
     assert!(
         call.saved_before()[0],
@@ -253,12 +239,42 @@ fn a2_b28_b29_b30_b31_s1_first_send_creates_thread_and_moves_route(cx: &mut Test
             .debug_bounds(raktar_app::draft_view::DRAFT_HEADING_ID)
             .is_none()
     );
+}
+
+#[gpui::test]
+fn a2_b30_b31_first_send_accepted_moves_route_and_removes_draft(cx: &mut TestAppContext) {
+    let (dir, window, mut visual, _call, command_id, input) = start_first_send(cx, "first-route");
     let reply = reply_for(&input, "hello  世界");
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_create_thread_result(&command_id, Ok(reply), cx);
     });
     support::draw(&mut visual);
     assert_first_send_accepted(&mut visual, window, &input, dir.path());
+}
+
+fn start_first_send(
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (
+    TempDir,
+    AnyWindowHandle,
+    VisualTestContext,
+    Arc<RecordingCreateCall>,
+    String,
+    CreateThreadInput,
+) {
+    let (dir, window, mut visual) =
+        setup_draft(cx, name, vec![draft(DRAFT_ID, "  hello  世界  ")], DRAFT_ID);
+    let call = Arc::new(RecordingCreateCall::new(dir.path()));
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_create_thread_call(call.clone());
+    });
+    support::press(&mut visual, "enter");
+    visual.simulate_input("ab");
+    support::draw(&mut visual);
+    let requests = wait_create_calls(&mut visual, window, &call, 1);
+    let (command_id, input) = requests[0].clone();
+    (dir, window, visual, call, command_id, input)
 }
 
 fn assert_first_send_input(input: &CreateThreadInput) {
@@ -307,11 +323,10 @@ fn assert_first_send_accepted(
     );
     settle_poll(visual, window);
     assert!(wait_for(|| {
-        FileStateStore::new(root)
+        !FileStateStore::new(root)
             .load_state()
             .drafts
-            .get(DRAFT_ID)
-            .is_none()
+            .contains_key(DRAFT_ID)
     }));
 }
 
@@ -412,7 +427,7 @@ fn s1_first_send_keeps_text_typed_during_failed_save(cx: &mut TestAppContext) {
     assert!(tree.contains("could not be saved"));
     assert!(tree.contains(composer_texts::COPY_MESSAGE_ARIA_LABEL));
     let state = FileStateStore::new(dir.path()).load_state();
-    assert!(state.drafts.get(DRAFT_ID).is_some());
+    assert!(state.drafts.contains_key(DRAFT_ID));
 }
 
 fn provider_environment(status: &str) -> EnvironmentViewData {
@@ -580,11 +595,10 @@ fn b168_restart_promoting_draft_removes_when_thread_has_message(cx: &mut TestApp
     );
     let removed = wait_for(|| {
         settle_poll(&mut visual, window);
-        FileStateStore::new(dir.path())
+        !FileStateStore::new(dir.path())
             .load_state()
             .drafts
-            .get(DRAFT_ID)
-            .is_none()
+            .contains_key(DRAFT_ID)
     });
     assert!(removed);
 }

@@ -39,53 +39,47 @@ pub struct DraftRenderInput {
 }
 
 pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
-    let DraftRenderInput {
-        content,
-        composer,
-        composer_height,
-        composer_width,
-        provider_line,
-        send_row,
-        timeline,
-        limit_notice,
-        banner,
-        banner_height,
-        window_height,
-        area_height,
-        on_area_width,
-    } = input;
-    let block_height = composer_block_height(composer_height, provider_line.is_some(), true);
-    if content.promoting {
+    if input.content.promoting {
         return render_promoting_draft(
             theme,
             DraftComposerParts {
-                composer,
-                composer_height,
-                composer_width,
-                provider_line,
-                send_row,
-                limit_notice,
-                banner,
-                timeline,
+                composer: input.composer,
+                composer_height: input.composer_height,
+                composer_width: input.composer_width,
+                provider_line: input.provider_line,
+                send_row: input.send_row,
+                limit_notice: input.limit_notice,
+                banner: input.banner,
+                timeline: input.timeline,
             },
-            on_area_width,
+            input.on_area_width,
         );
     }
-    let heading_text = match content.heading {
+    render_placed_draft(theme, input)
+}
+
+fn render_placed_draft(theme: &Theme, input: DraftRenderInput) -> Div {
+    let block_height =
+        composer_block_height(input.composer_height, input.provider_line.is_some(), true);
+    let heading_text = match input.content.heading {
         DraftHeading::Project(title) => title,
         DraftHeading::Unavailable => texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
     };
-    let top = draft_composer_top(area_height, window_height, block_height + banner_height);
-    let heading_bottom = (area_height - top + CONTENT_GAP).max(0.0);
+    let top = draft_composer_top(
+        input.area_height,
+        input.window_height,
+        block_height + input.banner_height,
+    );
+    let heading_bottom = (input.area_height - top + CONTENT_GAP).max(0.0);
     let frame = draft_frame(theme, heading_text, heading_bottom);
     let frame = frame.child(draft_composer_area(
         theme,
         DraftComposerParts {
-            composer,
-            composer_height,
-            composer_width,
-            provider_line,
-            send_row,
+            composer: input.composer,
+            composer_height: input.composer_height,
+            composer_width: input.composer_width,
+            provider_line: input.provider_line,
+            send_row: input.send_row,
             limit_notice: None,
             banner: None,
             timeline: None,
@@ -93,18 +87,18 @@ pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
         top,
         block_height,
     ));
-    let frame = match limit_notice {
+    let frame = match input.limit_notice {
         Some(text) => {
-            let bottom = (area_height - top + CONTENT_GAP).max(0.0);
+            let bottom = (input.area_height - top + CONTENT_GAP).max(0.0);
             frame.child(draft_limit_notice(theme, text, bottom))
         }
         None => frame,
     };
-    let frame = match banner {
+    let frame = match input.banner {
         Some(banner) => frame.child(draft_banner(banner, top + block_height + CONTENT_GAP)),
         None => frame,
     };
-    draft_area(frame, on_area_width)
+    draft_area(frame, input.on_area_width)
 }
 
 struct DraftComposerParts {

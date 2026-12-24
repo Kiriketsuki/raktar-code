@@ -15,7 +15,7 @@ use crate::composer_host::CreateThreadCall;
 use crate::composer_model::{TextCheck, text_check, trim_white_space, trimmed_send_text};
 use crate::composer_send::map_send_error;
 use crate::composer_texts;
-use crate::draft_send_choice::draft_send_choice;
+use crate::draft_send_choice::{DraftSendChoice, draft_send_choice};
 use crate::first_message_title::title_from_first_message;
 use crate::first_send_texts;
 use crate::local_state::{
@@ -36,6 +36,15 @@ use crate::thread_data::ThreadData;
 
 const PROJECT_MISSING_NOTICE_ID: &str = "draft-project-missing";
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
+
+pub(crate) struct FirstSendFailure<'a> {
+    pub(crate) draft_id: &'a str,
+    pub(crate) key: &'a ThreadTextKey,
+    pub(crate) message_id: &'a str,
+    pub(crate) text: &'a str,
+    pub(crate) composer_empty: bool,
+    pub(crate) cause: NoticeCause,
+}
 
 impl MainWindow {
     pub fn set_create_thread_call(&mut self, call: Arc<dyn CreateThreadCall>) {
@@ -121,39 +130,9 @@ impl MainWindow {
         draft_id: String,
         cx: &mut gpui::Context<Self>,
     ) {
-        let Some(state) = local_state(cx) else {
+        let Some((draft, choice, text)) = self.first_send_ready(&draft_id, cx) else {
             return;
         };
-        let Some(draft) = state.drafts.get(&draft_id).cloned() else {
-            return;
-        };
-        if draft.is_promoting() || self.draft_machine_sending(&draft_id) {
-            self.push_pending_send_notice(cx);
-            return;
-        }
-        let Some(composer) = self.drafts.composer.clone() else {
-            return;
-        };
-        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
-        let check = text_check(&text);
-        self.drafts.text_check = check;
-        if check != TextCheck::Ok || self.state.connection.state != ConnectionState::Connected {
-            return;
-        }
-        let Ok(choice) = draft_send_choice(&draft, &self.environment) else {
-            return;
-        };
-        if self.view.catalog().project(&draft.project_id).is_none() {
-            self.push_notice(
-                Notice::timed(
-                    PROJECT_MISSING_NOTICE_ID,
-                    NoticeKind::Error,
-                    first_send_texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
-                ),
-                cx,
-            );
-            return;
-        }
         let Some((thread_id, message_id, command_id)) = self.new_first_send_ids(cx) else {
             return;
         };
@@ -179,13 +158,44 @@ impl MainWindow {
         cx.notify();
     }
 
+    fn first_send_ready(
+        &mut self,
+        draft_id: &str,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<(crate::local_state::Draft, DraftSendChoice, String)> {
+        let state = local_state(cx)?;
+        let draft = state.drafts.get(draft_id).cloned()?;
+        if draft.is_promoting() || self.draft_machine_sending(draft_id) {
+            self.push_pending_send_notice(cx);
+            return None;
+        }
+        let composer = self.drafts.composer.clone()?;
+        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        let check = text_check(&text);
+        self.drafts.text_check = check;
+        if check != TextCheck::Ok || self.state.connection.state != ConnectionState::Connected {
+            return None;
+        }
+        let choice = draft_send_choice(&draft, &self.environment).ok()?;
+        if self.view.catalog().project(&draft.project_id).is_none() {
+            self.push_notice(
+                Notice::timed(
+                    PROJECT_MISSING_NOTICE_ID,
+                    NoticeKind::Error,
+                    first_send_texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
+                ),
+                cx,
+            );
+            return None;
+        }
+        Some((draft, choice, text))
+    }
+
     fn new_first_send_ids(
         &mut self,
         cx: &mut gpui::Context<Self>,
     ) -> Option<(String, String, String)> {
-        let Some((message_id, command_id)) = self.new_send_ids(cx) else {
-            return None;
-        };
+        let (message_id, command_id) = self.new_send_ids(cx)?;
         match new_thread_id(random_id_source) {
             Ok(thread_id) => Some((thread_id, message_id, command_id)),
             Err(error) => {
@@ -224,14 +234,17 @@ impl MainWindow {
 
     pub(crate) fn apply_first_send_failed(
         &mut self,
-        draft_id: &str,
-        key: &ThreadTextKey,
-        message_id: &str,
-        text: &str,
-        composer_empty: bool,
-        cause: NoticeCause,
+        failure: FirstSendFailure<'_>,
         cx: &mut gpui::Context<Self>,
     ) {
+        let FirstSendFailure {
+            draft_id,
+            key,
+            message_id,
+            text,
+            composer_empty,
+            cause,
+        } = failure;
         self.clear_early_row(key, cx);
         let on_draft = matches!(
             self.view.route(),

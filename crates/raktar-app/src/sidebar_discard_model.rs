@@ -172,9 +172,7 @@ pub fn thread_has_draft_mark(
     if is_open || is_sending {
         return false;
     }
-    thread_texts
-        .unsent_text(key)
-        .is_some_and(has_nonblank_text)
+    thread_texts.unsent_text(key).is_some_and(has_nonblank_text)
 }
 
 pub fn expire_undo(undo: DiscardUndoState, now_ms: i64) -> DiscardUndoState {
@@ -295,7 +293,9 @@ pub fn prune_on_send(undo: DiscardUndoState, target: &DiscardTarget) -> DiscardU
 }
 
 pub fn prune_deleted_thread(undo: DiscardUndoState, key: &ThreadTextKey) -> DiscardUndoState {
-    undo.retain_items(|item| !matches!(item, DiscardedItem::Thread { key: item_key, .. } if item_key == key))
+    undo.retain_items(
+        |item| !matches!(item, DiscardedItem::Thread { key: item_key, .. } if item_key == key),
+    )
 }
 
 pub fn prune_missing_threads(

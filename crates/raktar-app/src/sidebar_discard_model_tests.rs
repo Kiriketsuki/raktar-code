@@ -135,14 +135,7 @@ fn b71_second_discard_in_same_composer_replaces_first_and_keeps_other() {
     state = set_thread_text(state, &t1, "first attempt");
 
     let first = discard_thread_text(state, DiscardUndoState::new(), &t1, None, false, BASE_MS);
-    let with_d1 = discard_draft(
-        first.state,
-        first.undo,
-        "d1",
-        None,
-        false,
-        BASE_MS + 1_000,
-    );
+    let with_d1 = discard_draft(first.state, first.undo, "d1", None, false, BASE_MS + 1_000);
     let retyped = set_thread_text(with_d1.state, &t1, "second attempt");
     let second = discard_thread_text(retyped, with_d1.undo, &t1, None, false, BASE_MS + 2_000);
     assert_eq!(second.undo.count(), 2);
@@ -164,14 +157,7 @@ fn b71_b72_a36_undo_with_new_text_keeps_new_text_reports_conflict_and_restores_o
     state = set_thread_text(state, &t1, "old thread note");
 
     let first = discard_thread_text(state, DiscardUndoState::new(), &t1, None, false, BASE_MS);
-    let second = discard_draft(
-        first.state,
-        first.undo,
-        "d1",
-        None,
-        false,
-        BASE_MS + 1_000,
-    );
+    let second = discard_draft(first.state, first.undo, "d1", None, false, BASE_MS + 1_000);
     let with_new_text = set_thread_text(second.state, &t1, "fresh text typed later");
 
     let restored = apply_undo(with_new_text, second.undo, BASE_MS + 2_000);
@@ -194,12 +180,32 @@ fn b71_b72_a36_undo_with_new_text_keeps_new_text_reports_conflict_and_restores_o
 fn b72_thread_draft_mark_hides_on_open_thread_and_in_flight_send() {
     let t1 = key(ENV_A, "t1");
     let state = set_thread_text(LocalState::default(), &t1, "unsent");
-    assert!(thread_has_draft_mark(&state.thread_texts, &t1, false, false));
-    assert!(!thread_has_draft_mark(&state.thread_texts, &t1, true, false));
-    assert!(!thread_has_draft_mark(&state.thread_texts, &t1, false, true));
+    assert!(thread_has_draft_mark(
+        &state.thread_texts,
+        &t1,
+        false,
+        false
+    ));
+    assert!(!thread_has_draft_mark(
+        &state.thread_texts,
+        &t1,
+        true,
+        false
+    ));
+    assert!(!thread_has_draft_mark(
+        &state.thread_texts,
+        &t1,
+        false,
+        true
+    ));
 
     let blank = set_thread_text(LocalState::default(), &t1, "   \n\t");
-    assert!(!thread_has_draft_mark(&blank.thread_texts, &t1, false, false));
+    assert!(!thread_has_draft_mark(
+        &blank.thread_texts,
+        &t1,
+        false,
+        false
+    ));
 
     let open_attempt = discard_thread_text(
         state.clone(),
@@ -210,7 +216,10 @@ fn b72_thread_draft_mark_hides_on_open_thread_and_in_flight_send() {
         BASE_MS,
     );
     assert!(!open_attempt.discarded);
-    assert_eq!(open_attempt.state.thread_texts.unsent_text(&t1), Some("unsent"));
+    assert_eq!(
+        open_attempt.state.thread_texts.unsent_text(&t1),
+        Some("unsent")
+    );
 }
 
 #[test]
@@ -221,14 +230,28 @@ fn rule9_promoting_draft_and_in_flight_thread_text_cannot_be_discarded() {
         thread_id: "t-new".to_string(),
     });
     let state = state_with_drafts(vec![promoting.clone()]);
-    let res = discard_draft(state, DiscardUndoState::new(), "d-prom", None, false, BASE_MS);
+    let res = discard_draft(
+        state,
+        DiscardUndoState::new(),
+        "d-prom",
+        None,
+        false,
+        BASE_MS,
+    );
     assert!(!res.discarded);
     assert_eq!(res.state.drafts.get("d-prom"), Some(&promoting));
     assert!(res.undo.is_empty());
 
     let sending_draft = sample_draft("d-send", "starting send");
     let state = state_with_drafts(vec![sending_draft.clone()]);
-    let res = discard_draft(state, DiscardUndoState::new(), "d-send", None, true, BASE_MS);
+    let res = discard_draft(
+        state,
+        DiscardUndoState::new(),
+        "d-send",
+        None,
+        true,
+        BASE_MS,
+    );
     assert!(!res.discarded);
     assert_eq!(res.state.drafts.get("d-send"), Some(&sending_draft));
 
@@ -236,7 +259,10 @@ fn rule9_promoting_draft_and_in_flight_thread_text_cannot_be_discarded() {
     let state = set_thread_text(LocalState::default(), &t1, "about to send");
     let res = discard_thread_text(state, DiscardUndoState::new(), &t1, None, true, BASE_MS);
     assert!(!res.discarded);
-    assert_eq!(res.state.thread_texts.unsent_text(&t1), Some("about to send"));
+    assert_eq!(
+        res.state.thread_texts.unsent_text(&t1),
+        Some("about to send")
+    );
 }
 
 #[test]
@@ -276,14 +302,7 @@ fn rule9_send_after_discard_prunes_sent_target_from_undo_only() {
     state = set_thread_text(state, &t1, "discarded then sent");
 
     let first = discard_thread_text(state, DiscardUndoState::new(), &t1, None, false, BASE_MS);
-    let second = discard_draft(
-        first.state,
-        first.undo,
-        "d1",
-        None,
-        false,
-        BASE_MS + 500,
-    );
+    let second = discard_draft(first.state, first.undo, "d1", None, false, BASE_MS + 500);
     let pruned = prune_on_send(second.undo, &DiscardTarget::Thread { key: t1.clone() });
     assert_eq!(pruned.count(), 1);
 
@@ -330,14 +349,7 @@ fn rule11_debug_form_contains_no_person_text() {
     state = set_thread_text(state, &t1, secret);
 
     let first = discard_draft(state, DiscardUndoState::new(), "d1", None, false, BASE_MS);
-    let second = discard_thread_text(
-        first.state,
-        first.undo,
-        &t1,
-        None,
-        false,
-        BASE_MS + 100,
-    );
+    let second = discard_thread_text(first.state, first.undo, &t1, None, false, BASE_MS + 100);
     let debug_undo = format!("{:?}", second.undo);
     assert!(!debug_undo.contains(secret));
     assert!(debug_undo.contains("text_len"));
@@ -395,7 +407,12 @@ fn b71_only_send_copy_entry_counts_as_no_unsent_text_for_discard_or_conflict() {
                 sent_this_run: true,
             }],
         );
-    assert!(!thread_has_draft_mark(&state.thread_texts, &t1, false, false));
+    assert!(!thread_has_draft_mark(
+        &state.thread_texts,
+        &t1,
+        false,
+        false
+    ));
     let res = discard_thread_text(state, DiscardUndoState::new(), &t1, None, false, BASE_MS);
     assert!(!res.discarded);
 }

@@ -75,6 +75,7 @@ struct PreferenceWrites {
 pub struct StateWriteRunner {
     state: LocalState,
     drafts_revision: u64,
+    thread_texts_revision: u64,
     schedule: WriteSchedule,
     commands: Option<Sender<WriteCommand>>,
     outcomes: Receiver<DueWrites>,
@@ -127,6 +128,7 @@ impl StateWriteRunner {
         Self {
             state,
             drafts_revision: 0,
+            thread_texts_revision: 0,
             schedule: WriteSchedule::default(),
             commands,
             outcomes,
@@ -154,6 +156,7 @@ impl StateWriteRunner {
         Self {
             state,
             drafts_revision: 0,
+            thread_texts_revision: 0,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
@@ -187,6 +190,7 @@ impl StateWriteRunner {
         Self {
             state,
             drafts_revision: 0,
+            thread_texts_revision: 0,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
@@ -211,6 +215,10 @@ impl StateWriteRunner {
 
     pub fn drafts_revision(&self) -> u64 {
         self.drafts_revision
+    }
+
+    pub fn thread_texts_revision(&self) -> u64 {
+        self.thread_texts_revision
     }
 
     pub fn has_pending_writes(&self) -> bool {
@@ -308,6 +316,7 @@ impl StateWriteRunner {
 
     pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {
         self.state.thread_texts = thread_texts;
+        self.thread_texts_revision = self.thread_texts_revision.wrapping_add(1);
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
     }
 
@@ -317,8 +326,17 @@ impl StateWriteRunner {
     }
 
     pub fn set_thread_text(&mut self, key: &ThreadTextKey, text: String, now_ms: i64) {
+        let had = self
+            .state
+            .thread_texts
+            .unsent_text(key)
+            .is_some_and(crate::sidebar_discard_model::has_nonblank_text);
+        let has = crate::sidebar_discard_model::has_nonblank_text(&text);
         let state = std::mem::take(&mut self.state);
         self.state = set_thread_text_owned(state, key, text);
+        if had != has {
+            self.thread_texts_revision = self.thread_texts_revision.wrapping_add(1);
+        }
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
     }
 
@@ -353,6 +371,9 @@ impl StateWriteRunner {
         let state = std::mem::take(&mut self.state);
         let (next, effect) = fail_send(state, key, message_id);
         self.state = next;
+        if matches!(effect, Some(SavedTextEffect::PutInComposer { .. })) {
+            self.thread_texts_revision = self.thread_texts_revision.wrapping_add(1);
+        }
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
         effect
     }
@@ -405,8 +426,16 @@ impl StateWriteRunner {
     }
 
     pub fn record_sent_copy(&mut self, key: &ThreadTextKey, message_id: &str, text: &str) {
+        let had = self
+            .state
+            .thread_texts
+            .unsent_text(key)
+            .is_some_and(crate::sidebar_discard_model::has_nonblank_text);
         let state = std::mem::take(&mut self.state);
         self.state = record_send_copy(state, key, message_id, text);
+        if had {
+            self.thread_texts_revision = self.thread_texts_revision.wrapping_add(1);
+        }
     }
 
     pub fn save_preferences_now(&mut self, preferences: DevicePreferences, changed: DeviceSetting) {

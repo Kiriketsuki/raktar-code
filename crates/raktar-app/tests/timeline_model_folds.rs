@@ -152,7 +152,7 @@ fn apply_update(
     }
     let short_data = with_override(base, revision, entries);
     short.apply_thread_data(Some(&short_data));
-    let full_data = thread_data(revision, runs.to_vec(), items.clone());
+    let full_data = thread_data(revision, runs.to_vec(), items.to_vec());
     full.apply_thread_data(Some(&full_data));
 }
 #[test]

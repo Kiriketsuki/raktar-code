@@ -149,6 +149,11 @@ pub fn decide_turn_ended(
         &input.event_id,
         &input.occurred_at,
     );
+    crate::approval::cancel_pending_requests(
+        &mut builder,
+        &thread.thread_id,
+        crate::ApprovalRequestEndReason::AgentExit,
+    )?;
     let end_status = input.state.as_str().to_string();
     let mut updated_run = run;
     updated_run.status = end_status.clone();

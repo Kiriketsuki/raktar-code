@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 use common::{block_on, fake_agent_path, start_real_client, wait_provider_status};
 use raktar_client::{
     CreateProjectInput, CreateThreadInput, CreateThreadMessage, LocalAgentSettingsUpdate,
-    MessageDelivery, PermissionMode, ProviderStatus, SendMessageInput, StopThreadInput,
-    Subscription, ThreadStreamEvent, WorkStyle,
+    PermissionMode, ProviderStatus, Subscription, ThreadStreamEvent, WorkStyle,
 };
 use serde_json::Value;
 
@@ -150,28 +149,9 @@ fn project_and_thread_with_first_message_stream_the_fake_agent_answer() {
     assert_eq!(first_item["item_id"], "message-1");
     assert_eq!(first_item["body"]["text"], "Hello agent");
 
-    let stopped = block_on(client.stop_thread(
-        "cmd-stop-first-run",
-        StopThreadInput {
-            thread_id: "thread-1".to_string(),
-        },
-    ))
-    .expect("stop preparing first run");
-    assert!(stopped.cursor > 0);
     let mut subscription = client
         .subscribe_thread("thread-1", None, false)
         .expect("subscribe thread");
-    let sent = block_on(client.send_message(
-        "cmd-send-message",
-        SendMessageInput {
-            thread_id: "thread-1".to_string(),
-            message_id: "message-2".to_string(),
-            text: "Hello agent".to_string(),
-            delivery: MessageDelivery::Automatic,
-        },
-    ))
-    .expect("send message to thread");
-    assert!(sent.cursor > 0);
     wait_agent_answer(&mut subscription);
     client.shutdown().expect("shutdown");
 }

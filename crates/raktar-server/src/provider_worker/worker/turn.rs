@@ -1,3 +1,4 @@
+use raktar_core::ApprovalRequestEndReason;
 use raktar_messages::{
     FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply, TurnStopReply, TurnStopRequest,
 };
@@ -16,11 +17,11 @@ use super::start::acp_failure;
 use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
 use super::text::StreamingText;
 use super::{
-    AgentRuntime, EVENT_AUTO_APPROVAL_FAILED, EVENT_PENDING_CANCEL_FAILED,
-    EVENT_REFUSED_CANCEL_FAILED, FinishedTurn, MSG_NO_ACTIVE_TURN, MSG_REQUEST_NOT_FOUND,
-    MSG_TURN_ALREADY_ACTIVE, PendingEntry, TAG_NO_ACTIVE_TURN, TAG_PROMPT_ERROR,
-    TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT, TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE,
-    TurnExit, TurnStep, WorkerActor, WorkerCommand,
+    AgentRuntime, EVENT_APPROVAL_INPUT_REFUSED, EVENT_AUTO_APPROVAL_FAILED,
+    EVENT_PENDING_CANCEL_FAILED, EVENT_REFUSED_CANCEL_FAILED, FinishedTurn, MSG_NO_ACTIVE_TURN,
+    MSG_REQUEST_NOT_FOUND, MSG_TURN_ALREADY_ACTIVE, PendingEntry, TAG_NO_ACTIVE_TURN,
+    TAG_PROMPT_ERROR, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT, TAG_TRANSPORT_CLOSED,
+    TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
 };
 
 impl WorkerActor {
@@ -62,7 +63,8 @@ impl WorkerActor {
                     self.handle_turn_command(&mut runtime, &turn, command).await
                 }
                 TurnStep::Command(None) => {
-                    self.cancel_pending(ApprovalStatus::Cancelled);
+                    self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
+                        .await;
                     self.finish_cancelled_turn(&turn).await;
                     self.close_runtime_idle(runtime).await;
                     return true;
@@ -137,7 +139,8 @@ impl WorkerActor {
                 self.stop_active_turn(runtime, turn, &request, reply).await
             }
             WorkerCommand::Close { reply } => {
-                self.cancel_pending(ApprovalStatus::Cancelled);
+                self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
+                    .await;
                 self.finish_cancelled_turn(turn).await;
                 self.finish_worker_close().await;
                 let _ = reply.send(());
@@ -162,7 +165,7 @@ impl WorkerActor {
             });
             return TurnExit::Continue;
         }
-        self.cancel_pending(ApprovalStatus::Cancelled);
+        self.cancel_pending(ApprovalRequestEndReason::Stop).await;
         match runtime.connection.stop_turn().await {
             Ok(()) => {
                 let exit = self.drain_until_end(runtime, turn).await;
@@ -279,11 +282,37 @@ impl WorkerActor {
             status: ApprovalStatus::Pending,
         };
         self.pending.insert(
-            unique_id,
+            unique_id.clone(),
             PendingEntry {
                 driver_request_id: request.request_id,
             },
         );
+        let reply = self
+            .send_provider_input(ProviderInput::ApprovalRequested {
+                thread_id: self.thread_id.clone(),
+                run_id: turn.request.run_id.clone(),
+                request_id: unique_id.clone(),
+                kind: policy::request_kind_text(record.kind).to_string(),
+                detail: record.prompt.clone(),
+                paths_unknown: record.paths_unknown,
+                reason: None,
+            })
+            .await;
+        if reply == crate::command_task::ProviderInputReply::Refused {
+            let reason_tag = match self.pending.remove(&unique_id) {
+                Some(entry) => match runtime.connection.cancel_approval(&entry.driver_request_id) {
+                    Ok(()) => TAG_REQUEST_NOT_FOUND,
+                    Err(error) => error.tag(),
+                },
+                None => TAG_REQUEST_NOT_FOUND,
+            };
+            self.log_warning(EVENT_APPROVAL_INPUT_REFUSED, reason_tag);
+            self.publish_approval(ApprovalRequestRecord {
+                status: ApprovalStatus::Cancelled,
+                ..record
+            });
+            return;
+        }
         self.publish_approval(record);
     }
 
@@ -333,10 +362,21 @@ impl WorkerActor {
         }
     }
 
-    pub(super) fn cancel_pending(&mut self, status: ApprovalStatus) {
-        let ids: Vec<String> = self.pending.drain().map(|(id, _)| id).collect();
-        for request_id in ids {
+    pub(super) async fn cancel_pending(&mut self, reason: ApprovalRequestEndReason) {
+        let status = match reason.outcome() {
+            raktar_messages::ApprovalRequestOutcome::Resolved => ApprovalStatus::Resolved,
+            raktar_messages::ApprovalRequestOutcome::Cancelled => ApprovalStatus::Cancelled,
+            raktar_messages::ApprovalRequestOutcome::Expired => ApprovalStatus::Expired,
+        };
+        let entries: Vec<String> = self.pending.drain().map(|(id, _)| id).collect();
+        for request_id in entries {
             self.set_approval_status(&request_id, status);
+            self.send_provider_input(ProviderInput::ApprovalEnded {
+                thread_id: self.thread_id.clone(),
+                request_id,
+                reason,
+            })
+            .await;
         }
     }
 
@@ -358,7 +398,8 @@ impl WorkerActor {
     }
 
     async fn finish_turn(&mut self, turn: &TurnContext, end: TurnEnd) -> FinishedTurn {
-        self.cancel_pending(ApprovalStatus::Cancelled);
+        self.cancel_pending(ApprovalRequestEndReason::AgentExit)
+            .await;
         if let Some(error) = end.pending_cancel_error {
             self.log_event(EVENT_PENDING_CANCEL_FAILED, error.tag());
         }
@@ -382,7 +423,13 @@ impl WorkerActor {
     }
 
     async fn fail_transport_turn(&mut self, turn: &TurnContext, error: &AcpError) {
-        self.cancel_pending(ApprovalStatus::Cancelled);
+        let reason = if *error == AcpError::TransportClosed {
+            ApprovalRequestEndReason::AgentExit
+        } else {
+            self.fail_worker(acp_failure(error));
+            ApprovalRequestEndReason::FailedConnection
+        };
+        self.cancel_pending(reason).await;
         self.flush_held_text(turn, ActivityStatus::Failed).await;
         let failure_item = FailureItem {
             tag: if error.tag() == TAG_TRANSPORT_CLOSED {
@@ -420,7 +467,8 @@ impl WorkerActor {
         mut runtime: AgentRuntime,
         turn: &TurnContext,
     ) {
-        self.cancel_pending(ApprovalStatus::Cancelled);
+        self.cancel_pending(ApprovalRequestEndReason::AgentExit)
+            .await;
         match runtime.connection.stop_turn().await {
             Ok(()) => {
                 let status = match discard_until_end(&mut runtime).await {

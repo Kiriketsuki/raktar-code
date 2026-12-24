@@ -111,6 +111,7 @@ fn approval_request_end_round_trips_each_outcome() {
         let end = ApprovalRequestEnd {
             request_id: "request-1".to_string(),
             outcome,
+            approval_decision: None,
         };
         assert_round_trip(&end);
     }

@@ -580,7 +580,7 @@ fn b14_b15_b16_b17_b22_b63_b67_a6_a18_tool_plan_error_and_notice_rows() {
 }
 
 #[test]
-fn b16_b21_a6_approval_wait_makes_tool_row_waiting_and_thinking_shows_wait() {
+fn b16_b21_h3_a6_approval_wait_makes_tool_row_waiting_and_hides_thinking() {
     let items = vec![
         item(
             "c1",
@@ -608,13 +608,13 @@ fn b16_b21_a6_approval_wait_makes_tool_row_waiting_and_thinking_shows_wait() {
         None,
     );
     let tools = tool_rows(&rows);
-    assert_eq!(tools[0].kind, ToolRowKind::Command);
-    assert_eq!(tools[0].state_mark, Some(ToolStateMark::Waiting));
-    let thinking = tools
+    let command = tools
         .iter()
-        .find(|tool| tool.kind == ToolRowKind::Thinking)
-        .expect("thinking row");
-    assert_eq!(thinking.label, "Waiting for your approval");
+        .find(|tool| tool.item_id == "c1")
+        .expect("command row");
+    assert_eq!(command.kind, ToolRowKind::Command);
+    assert_eq!(command.state_mark, Some(ToolStateMark::Waiting));
+    assert!(!tools.iter().any(|tool| tool.kind == ToolRowKind::Thinking));
     assert!(tools.iter().any(|tool| tool.kind == ToolRowKind::Status));
 }
 
@@ -686,7 +686,25 @@ fn b21_a6_elapsed_time_is_a_value_and_one_status_row_shows() {
         .iter()
         .find(|tool| tool.kind == ToolRowKind::Thinking)
         .expect("thinking row");
-    assert_eq!(thinking.label, "two");
+    assert_eq!(thinking.label, "The agent is working");
+}
+
+#[test]
+fn b21_h5_status_row_stays_after_the_starting_message() {
+    let runs = [json!({"run_id": "r1", "ordinal": 1, "status": "running",
+        "user_message_id": "u1"})];
+    let items = vec![
+        message("u1", "user", 1, "completed", "start", "t", "t"),
+        message("u2", "user", 2, "completed", "steer", "t", "t"),
+    ];
+    let rows = timeline_rows(&Value::Null, &runs, &[], &items, None);
+    let ids: Vec<&str> = rows.iter().map(TimelineRow::item_id).collect();
+    assert_eq!(ids, vec!["u1", "run-status:r1", "u2", "run-thinking:r1"]);
+    let ended = [json!({"run_id": "r1", "ordinal": 1, "status": "completed",
+        "user_message_id": "u1"})];
+    let rows = timeline_rows(&Value::Null, &ended, &[], &items, None);
+    let ids: Vec<&str> = rows.iter().map(TimelineRow::item_id).collect();
+    assert_eq!(ids, vec!["u1", "u2"]);
 }
 
 #[test]

@@ -42,8 +42,7 @@ pub const DETAIL_OUTPUT_LABEL: &str = "Output";
 pub const CUT_MARKER: &str = "\n[cut]";
 
 pub const THINKING_START: &str = "Starting the agent";
-pub const THINKING_WAIT: &str = "Waiting for your approval";
-pub const THINKING_FALLBACK: &str = "The agent is working";
+pub const THINKING_WORKING: &str = "The agent is working";
 
 pub const STEP_PENDING_WORD: &str = "Pending";
 pub const STEP_RUNNING_WORD: &str = "Running";

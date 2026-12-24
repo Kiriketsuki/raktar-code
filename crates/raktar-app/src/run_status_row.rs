@@ -6,12 +6,12 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde_json::Value;
 
+use crate::timeline_rows::TimelineRow::Tool;
 use crate::timeline_rows::{
     RUN_STATUS_PREPARING, RUN_STATUS_RUNNING, RUN_STATUS_STARTING, TimelineRow,
 };
-use crate::timeline_rows::{TimelineRow::Assistant, TimelineRow::Tool};
 use crate::tool_row_texts as texts;
-use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
+use crate::tool_rows::{KnownItemType, ToolRow, ToolRowKind};
 
 pub const RUN_STATUS_TICK: Duration = Duration::from_secs(1);
 pub const STATUS_ID_PREFIX: &str = "run-status:";
@@ -22,7 +22,9 @@ const ORDINAL_FIELD: &str = "ordinal";
 const STATUS_FIELD: &str = "status";
 const STARTED_AT_FIELD: &str = "started_at";
 const REQUESTED_AT_FIELD: &str = "requested_at";
+const USER_MESSAGE_ID_FIELD: &str = "user_message_id";
 const STOPPED_BY_FIELD: &str = "stopped_by";
+const ITEM_ID_FIELD: &str = "item_id";
 const ITEM_RUN_ID_FIELD: &str = "run_id";
 const ITEM_TYPE_FIELD: &str = "type";
 const ITEM_BODY_FIELD: &str = "body";
@@ -30,8 +32,17 @@ const ITEM_TEXT_FIELD: &str = "text";
 const ITEM_ROLE_FIELD: &str = "role";
 const ITEM_TYPE_MESSAGE: &str = "message";
 const ITEM_TYPE_REASONING: &str = "reasoning";
+const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
+const ROLE_USER: &str = "user";
 const ROLE_ASSISTANT: &str = "assistant";
 const RUN_STATUS_INTERRUPTED: &str = "interrupted";
+const STATUS_FAILED: &str = "failed";
+const STATUS_INTERRUPTED: &str = "interrupted";
+const STATUS_CANCELLED: &str = "cancelled";
+const STATUS_COMPLETED: &str = "completed";
+const STATUS_RUNNING: &str = "running";
+const STATUS_PENDING: &str = "pending";
+const STATUS_WAITING: &str = "waiting";
 const WORK_STATUSES: [&str; 3] = [
     RUN_STATUS_PREPARING,
     RUN_STATUS_STARTING,
@@ -41,8 +52,14 @@ const WORK_STATUSES: [&str; 3] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderState {
     Start,
-    Wait,
-    Quiet,
+    Working,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusPlace {
+    AfterItem(String),
+    BeforeItem(String),
+    AtEnd,
 }
 
 pub fn run_started_seconds(run: &Value) -> Option<i64> {
@@ -78,54 +95,130 @@ pub fn status_row(run: &Value, now_seconds: i64) -> Option<ToolRow> {
     })
 }
 
-pub fn provider_state(run: &Value, waiting_approval: bool) -> ProviderState {
+pub fn provider_state(run: &Value) -> ProviderState {
     match field(run, STATUS_FIELD) {
         Some(RUN_STATUS_PREPARING) | Some(RUN_STATUS_STARTING) => ProviderState::Start,
-        _ if waiting_approval => ProviderState::Wait,
-        _ => ProviderState::Quiet,
+        _ => ProviderState::Working,
     }
 }
 
-pub fn thinking_label(state: ProviderState, last_line: Option<&str>) -> String {
+pub fn thinking_label(state: ProviderState) -> &'static str {
     match state {
-        ProviderState::Start => texts::THINKING_START.to_string(),
-        ProviderState::Wait => texts::THINKING_WAIT.to_string(),
-        ProviderState::Quiet => last_line
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| texts::THINKING_FALLBACK.to_string()),
+        ProviderState::Start => texts::THINKING_START,
+        ProviderState::Working => texts::THINKING_WORKING,
     }
 }
 
-pub fn last_activity_line(items: &[&Value], run_id: &str) -> Option<String> {
-    for item in items.iter().rev() {
-        if field(item, ITEM_RUN_ID_FIELD) != Some(run_id) {
-            continue;
-        }
-        let item_type = field(item, ITEM_TYPE_FIELD).unwrap_or("");
-        let Some(body) = item.get(ITEM_BODY_FIELD) else {
-            continue;
-        };
-        let is_text = item_type == ITEM_TYPE_REASONING
-            || (item_type == ITEM_TYPE_MESSAGE
-                && field(body, ITEM_ROLE_FIELD) == Some(ROLE_ASSISTANT));
-        if !is_text {
-            continue;
-        }
-        let Some(text) = field(body, ITEM_TEXT_FIELD) else {
-            continue;
-        };
-        if let Some(line) = text
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-        {
-            return Some(line.to_string());
-        }
+pub fn thinking_row_for(
+    run: &Value,
+    last_item: Option<&Value>,
+    approval_waiting: bool,
+) -> Option<ToolRow> {
+    if !field(run, STATUS_FIELD).is_some_and(|status| WORK_STATUSES.contains(&status)) {
+        return None;
     }
-    None
+    if approval_waiting {
+        return None;
+    }
+    if let Some(item) = last_item
+        && !thinking_allowed_after(item)
+    {
+        return None;
+    }
+    let run_id = field(run, RUN_ID_FIELD)?;
+    Some(thinking_row(
+        run_id,
+        thinking_label(provider_state(run)).to_string(),
+    ))
+}
+
+fn thinking_allowed_after(item: &Value) -> bool {
+    let item_type = field(item, ITEM_TYPE_FIELD).unwrap_or("");
+    let status = field(item, STATUS_FIELD).unwrap_or("");
+    if is_tool_type(item_type) {
+        return matches!(
+            status,
+            STATUS_FAILED | STATUS_INTERRUPTED | STATUS_CANCELLED
+        );
+    }
+    match item_type {
+        ITEM_TYPE_REASONING => match status {
+            STATUS_COMPLETED => false,
+            STATUS_RUNNING | STATUS_PENDING | STATUS_WAITING => !reasoning_has_text(item),
+            _ => true,
+        },
+        ITEM_TYPE_MESSAGE => {
+            let assistant = item
+                .get(ITEM_BODY_FIELD)
+                .and_then(|body| field(body, ITEM_ROLE_FIELD))
+                == Some(ROLE_ASSISTANT);
+            !(assistant && status == STATUS_RUNNING)
+        }
+        ITEM_TYPE_APPROVAL_REQUEST => status != STATUS_WAITING,
+        _ => true,
+    }
+}
+
+fn reasoning_has_text(item: &Value) -> bool {
+    item.get(ITEM_BODY_FIELD)
+        .and_then(|body| field(body, ITEM_TEXT_FIELD))
+        .is_some_and(|text| !text.is_empty())
+}
+
+fn is_tool_type(item_type: &str) -> bool {
+    KnownItemType::from_wire(item_type).is_some_and(|kind| {
+        matches!(
+            kind,
+            KnownItemType::Command
+                | KnownItemType::FileRead
+                | KnownItemType::FileChange
+                | KnownItemType::Search
+                | KnownItemType::WebSearch
+                | KnownItemType::OtherTool
+        )
+    })
+}
+
+fn last_item_for_run<'a>(ordered_items: &[&'a Value], run_id: &str) -> Option<&'a Value> {
+    ordered_items
+        .iter()
+        .rev()
+        .copied()
+        .find(|item| field(item, ITEM_RUN_ID_FIELD) == Some(run_id))
+}
+
+pub fn status_place_for(run: &Value, ordered_items: &[&Value]) -> StatusPlace {
+    let Some(run_id) = field(run, RUN_ID_FIELD) else {
+        return StatusPlace::AtEnd;
+    };
+    if let Some(user_id) = field(run, USER_MESSAGE_ID_FIELD)
+        && ordered_items
+            .iter()
+            .any(|item| field(item, ITEM_ID_FIELD) == Some(user_id))
+    {
+        return StatusPlace::AfterItem(user_id.to_string());
+    }
+    let first_user = ordered_items.iter().find(|item| {
+        field(item, ITEM_RUN_ID_FIELD) == Some(run_id)
+            && field(item, ITEM_TYPE_FIELD) == Some(ITEM_TYPE_MESSAGE)
+            && item
+                .get(ITEM_BODY_FIELD)
+                .and_then(|body| field(body, ITEM_ROLE_FIELD))
+                == Some(ROLE_USER)
+    });
+    if let Some(item) = first_user
+        && let Some(item_id) = field(item, ITEM_ID_FIELD)
+    {
+        return StatusPlace::AfterItem(item_id.to_string());
+    }
+    if let Some(item) = ordered_items
+        .iter()
+        .find(|item| field(item, ITEM_RUN_ID_FIELD) == Some(run_id))
+        && let Some(item_id) = field(item, ITEM_ID_FIELD)
+    {
+        return StatusPlace::BeforeItem(item_id.to_string());
+    }
+    StatusPlace::AtEnd
 }
 
 pub fn thinking_row(run_id: &str, label: String) -> ToolRow {
@@ -163,7 +256,7 @@ pub fn interrupted_runs(runs: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-pub fn append_active_run_rows(
+pub fn append_thinking_row(
     rows: &mut Vec<TimelineRow>,
     runs: &[Value],
     ordered_items: &[&Value],
@@ -175,28 +268,9 @@ pub fn append_active_run_rows(
     let Some(run_id) = field(run, RUN_ID_FIELD) else {
         return;
     };
-    let has_active_tool = rows.iter().any(|row| match row {
-        Tool(tool) => {
-            tool.run_id.as_deref() == Some(run_id)
-                && tool.kind.is_tool_activity()
-                && tool.state_mark == Some(ToolStateMark::Running)
-        }
-        _ => false,
-    });
-    let has_streaming_reply = rows.iter().any(|row| match row {
-        Assistant(message) => message.streaming && message.run_id.as_deref() == Some(run_id),
-        _ => false,
-    });
-    if !has_active_tool && !has_streaming_reply {
-        let waiting = waiting_approval_runs.contains(run_id);
-        let state = provider_state(run, waiting);
-        let last_line = last_activity_line(ordered_items, run_id);
-        rows.push(Tool(thinking_row(
-            run_id,
-            thinking_label(state, last_line.as_deref()),
-        )));
-    }
-    if let Some(row) = status_row(run, run_started_seconds(run).unwrap_or(0)) {
+    let last_item = last_item_for_run(ordered_items, run_id);
+    let waiting = waiting_approval_runs.contains(run_id);
+    if let Some(row) = thinking_row_for(run, last_item, waiting) {
         rows.push(Tool(row));
     }
 }
@@ -239,7 +313,6 @@ fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool_rows::ToolRow;
     use serde_json::json;
 
     fn run(id: &str, ordinal: u64, status: &str, started: &str) -> Value {
@@ -249,6 +322,17 @@ mod tests {
             "status": status,
             "started_at": started,
             "requested_at": started
+        })
+    }
+
+    fn thinking_item(kind: &str, status: &str, body: Value) -> Value {
+        json!({
+            "item_id": "i1",
+            "run_id": "r1",
+            "ordinal": 1,
+            "type": kind,
+            "status": status,
+            "body": body
         })
     }
 
@@ -266,70 +350,185 @@ mod tests {
     }
 
     #[test]
-    fn b21_thinking_label_prefers_provider_state_over_last_line_and_fallback() {
-        assert_eq!(
-            thinking_label(ProviderState::Start, Some("last line")),
-            texts::THINKING_START
-        );
-        assert_eq!(
-            thinking_label(ProviderState::Wait, Some("last line")),
-            texts::THINKING_WAIT
-        );
-        assert_eq!(
-            thinking_label(ProviderState::Quiet, Some("  last line  ")),
-            "last line"
-        );
-        assert_eq!(
-            thinking_label(ProviderState::Quiet, Some("   ")),
-            texts::THINKING_FALLBACK
-        );
-        assert_eq!(
-            thinking_label(ProviderState::Quiet, None),
-            texts::THINKING_FALLBACK
-        );
+    fn b21_h1_h2_h3_h4_h6_thinking_row_table() {
+        let starting = run("r1", 1, "starting", "t");
+        let working = run("r1", 1, "running", "t");
+        let ended = run("r1", 1, "completed", "t");
+        let t = texts::THINKING_WORKING;
+        let s = texts::THINKING_START;
+        let cases: Vec<(&str, &Value, Option<Value>, bool, Option<&str>)> = vec![
+            ("start of turn", &starting, None, false, Some(s)),
+            ("turn working", &working, None, false, Some(t)),
+            ("turn ended", &ended, None, false, None),
+            (
+                "pending approval",
+                &working,
+                Some(thinking_item("command", "running", json!({"title": "cmd"}))),
+                true,
+                None,
+            ),
+            (
+                "running thought with no text",
+                &working,
+                Some(thinking_item("reasoning", "running", json!({"text": ""}))),
+                false,
+                Some(t),
+            ),
+            (
+                "running thought with text",
+                &working,
+                Some(thinking_item(
+                    "reasoning",
+                    "running",
+                    json!({"text": "think"}),
+                )),
+                false,
+                None,
+            ),
+            (
+                "completed thought",
+                &working,
+                Some(thinking_item(
+                    "reasoning",
+                    "completed",
+                    json!({"text": "think"}),
+                )),
+                false,
+                None,
+            ),
+            (
+                "failed thought",
+                &working,
+                Some(thinking_item(
+                    "reasoning",
+                    "failed",
+                    json!({"text": "think"}),
+                )),
+                false,
+                Some(t),
+            ),
+            (
+                "running call",
+                &working,
+                Some(thinking_item("command", "running", json!({"title": "cmd"}))),
+                false,
+                None,
+            ),
+            (
+                "completed call",
+                &working,
+                Some(thinking_item(
+                    "command",
+                    "completed",
+                    json!({"title": "cmd"}),
+                )),
+                false,
+                None,
+            ),
+            (
+                "failed call",
+                &working,
+                Some(thinking_item("command", "failed", json!({"title": "cmd"}))),
+                false,
+                Some(t),
+            ),
+            (
+                "stopped call",
+                &working,
+                Some(thinking_item(
+                    "command",
+                    "interrupted",
+                    json!({"title": "cmd"}),
+                )),
+                false,
+                Some(t),
+            ),
+            (
+                "declined call",
+                &working,
+                Some(thinking_item(
+                    "approval_request",
+                    "cancelled",
+                    json!({"request_id": "req-1"}),
+                )),
+                false,
+                Some(t),
+            ),
+            (
+                "streaming answer",
+                &working,
+                Some(thinking_item(
+                    "message",
+                    "running",
+                    json!({"role": "assistant", "text": "part"}),
+                )),
+                false,
+                None,
+            ),
+            (
+                "finished answer",
+                &working,
+                Some(thinking_item(
+                    "message",
+                    "completed",
+                    json!({"role": "assistant", "text": "part"}),
+                )),
+                false,
+                Some(t),
+            ),
+            (
+                "waiting approval item",
+                &working,
+                Some(thinking_item(
+                    "approval_request",
+                    "waiting",
+                    json!({"request_id": "req-1"}),
+                )),
+                false,
+                None,
+            ),
+        ];
+        for (name, run_value, last, waiting, expected) in cases {
+            let row = thinking_row_for(run_value, last.as_ref(), waiting);
+            assert_eq!(
+                row.as_ref().map(|row| row.label.as_str()),
+                expected,
+                "{name}"
+            );
+            if let Some(row) = row {
+                assert_eq!(row.kind, ToolRowKind::Thinking, "{name}");
+            }
+        }
     }
 
     #[test]
-    fn b21_one_status_row_and_thinking_only_without_tool_or_streaming_reply() {
-        let runs = vec![run("r1", 1, "running", "2026-01-15T17:00:00Z")];
-        let items = [json!({
-            "item_id": "m1", "run_id": "r1", "ordinal": 1, "type": "message",
-            "status": "completed",
-            "body": {"role": "assistant", "text": "first\nlast thought"}
-        })];
+    fn h5_status_place_stays_after_the_starting_message() {
+        let run_with_id = json!({"run_id": "r1", "ordinal": 1, "status": "running",
+            "user_message_id": "u1"});
+        let items = [
+            json!({"item_id": "u1", "run_id": "r1", "ordinal": 1, "type": "message",
+                "status": "completed", "body": {"role": "user", "text": "start"}}),
+            json!({"item_id": "u2", "run_id": "r1", "ordinal": 2, "type": "message",
+                "status": "completed", "body": {"role": "user", "text": "steer"}}),
+        ];
         let refs: Vec<&Value> = items.iter().collect();
-        let mut rows = Vec::new();
-        append_active_run_rows(&mut rows, &runs, &refs, &HashSet::new());
-        let kinds: Vec<ToolRowKind> = rows
-            .iter()
-            .filter_map(|row| match row {
-                Tool(tool) => Some(tool.kind),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(kinds, vec![ToolRowKind::Thinking, ToolRowKind::Status]);
-        let thinking = rows.first().and_then(|row| match row {
-            Tool(tool) => Some(tool),
-            _ => None,
-        });
         assert_eq!(
-            thinking.map(|tool| tool.label.as_str()),
-            Some("last thought")
+            status_place_for(&run_with_id, &refs),
+            StatusPlace::AfterItem("u1".to_string())
         );
-        let mut with_tool = vec![TimelineRow::Tool(ToolRow {
-            item_id: "c1".to_string(),
-            run_id: Some("r1".to_string()),
-            kind: ToolRowKind::Command,
-            icon: texts::ICON_COMMAND,
-            label: "cmd".to_string(),
-            state_mark: Some(ToolStateMark::Running),
-            has_detail: false,
-            time: None,
-            text: None,
-        })];
-        append_active_run_rows(&mut with_tool, &runs, &refs, &HashSet::new());
-        assert_eq!(with_tool.len(), 2);
-        assert!(matches!(&with_tool[1], Tool(tool) if tool.kind == ToolRowKind::Status));
+        let run_without_id = json!({"run_id": "r1", "ordinal": 1, "status": "running"});
+        assert_eq!(
+            status_place_for(&run_without_id, &refs),
+            StatusPlace::AfterItem("u1".to_string())
+        );
+        let no_user = [json!({"item_id": "c1", "run_id": "r1", "ordinal": 1,
+            "type": "command", "status": "running", "body": {"title": "cmd"}})];
+        let no_user_refs: Vec<&Value> = no_user.iter().collect();
+        assert_eq!(
+            status_place_for(&run_without_id, &no_user_refs),
+            StatusPlace::BeforeItem("c1".to_string())
+        );
+        assert_eq!(status_place_for(&run_without_id, &[]), StatusPlace::AtEnd);
     }
 
     #[test]

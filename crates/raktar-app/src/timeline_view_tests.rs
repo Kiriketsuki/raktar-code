@@ -483,8 +483,8 @@ fn z5_stream_cost_does_not_grow_with_the_thread(cx: &mut TestAppContext) {
     assert_eq!(small.3, 0);
     assert_eq!(large.3, 0);
     assert!(!small.1.is_empty() && !large.1.is_empty());
-    assert!(small.1.iter().all(|range| *range == (9, 10)));
-    assert!(large.1.iter().all(|range| *range == (499, 500)));
+    assert!(small.1.iter().all(|range| *range == (10, 11)));
+    assert!(large.1.iter().all(|range| *range == (500, 501)));
 }
 
 #[gpui::test]
@@ -883,4 +883,51 @@ fn g8_long_detail_shows_its_last_line_after_a_scroll(cx: &mut TestAppContext) {
         .expect("text");
     assert!(text_after.bottom().as_f32() <= box_after.bottom().as_f32() + 1.0);
     assert!(text_after.bottom().as_f32() >= box_after.bottom().as_f32() - 24.0);
+}
+
+#[gpui::test]
+fn h5_status_row_removal_keeps_the_reading_place(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let items: Vec<Value> = (1..=30u64)
+        .map(|index| {
+            message(
+                &format!("u{index}"),
+                "user",
+                index,
+                "completed",
+                "row\ntext",
+                "t",
+            )
+        })
+        .collect();
+    let running = thread_data(
+        "t1",
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "running",
+            "user_message_id": "u1"})],
+        items.clone(),
+    );
+    set_thread(&view, cx, "t1", running);
+    entries_until(&view, cx, 32);
+    view.update(cx, |view, cx| {
+        view.model.person_scrolled(200.0);
+        view.list.scroll_to(ListOffset {
+            item_ix: 6,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    });
+    draw(cx);
+    let before = cx.debug_bounds("timeline-row-u6").expect("u6 before");
+    let ended = thread_data(
+        "t1",
+        2,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed",
+            "user_message_id": "u1"})],
+        items,
+    );
+    set_thread(&view, cx, "t1", ended);
+    let after = cx.debug_bounds("timeline-row-u6").expect("u6 after");
+    let moved = before.origin.y.as_f32() - after.origin.y.as_f32();
+    assert!(moved.abs() < 0.5, "u6 moved by {moved}");
 }

@@ -7,7 +7,10 @@ use serde_json::Value;
 
 use crate::approval_card::{ApprovalRow, PendingApprovalRequest};
 use crate::route_view::{ItemOverride, ItemOverrides};
-use crate::run_status_row::{append_active_run_rows, interrupted_run_row, interrupted_runs};
+use crate::run_status_row::{
+    StatusPlace, active_work_run, append_thinking_row, interrupted_run_row, interrupted_runs,
+    run_started_seconds, status_place_for, status_row,
+};
 pub use crate::tool_rows::ToolRow;
 pub(crate) use crate::tool_rows::log_unknown_item_types;
 use crate::tool_rows::{KnownItemType, approval_waits, tool_row_from_item};
@@ -269,11 +272,33 @@ pub fn timeline_rows_with_context(
         }
     }
     let interrupted = interrupted_runs(runs);
+    let ordered_refs: Vec<&Value> = ordered.iter().map(|(_, item)| *item).collect();
+    let active_run = active_work_run(runs);
+    let status = active_run.and_then(|run| status_row(run, run_started_seconds(run).unwrap_or(0)));
+    let place = active_run.map(|run| status_place_for(run, &ordered_refs));
+    let mut status_emitted = false;
     let mut emitted_stops: HashSet<String> = HashSet::new();
     let mut rows = Vec::new();
     for (ordinal, item) in &ordered {
+        let item_id = text_field(item, ITEM_ID_FIELD).unwrap_or("");
+        if !status_emitted
+            && let Some(StatusPlace::BeforeItem(target)) = &place
+            && target.as_str() == item_id
+            && let Some(row) = &status
+        {
+            rows.push(TimelineRow::Tool(row.clone()));
+            status_emitted = true;
+        }
         if let Some(row) = context.row_for_item(item) {
             rows.push(row);
+        }
+        if !status_emitted
+            && let Some(StatusPlace::AfterItem(target)) = &place
+            && target.as_str() == item_id
+            && let Some(row) = &status
+        {
+            rows.push(TimelineRow::Tool(row.clone()));
+            status_emitted = true;
         }
         let Some(run_id) = text_field(item, RUN_ID_FIELD) else {
             continue;
@@ -304,8 +329,10 @@ pub fn timeline_rows_with_context(
     {
         rows.push(TimelineRow::User(early_message_row(early)));
     }
-    let ordered_refs: Vec<&Value> = ordered.iter().map(|(_, item)| *item).collect();
-    append_active_run_rows(
+    if !status_emitted && let Some(row) = &status {
+        rows.push(TimelineRow::Tool(row.clone()));
+    }
+    append_thinking_row(
         &mut rows,
         runs,
         &ordered_refs,

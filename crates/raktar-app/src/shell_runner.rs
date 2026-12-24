@@ -1,18 +1,16 @@
 //! Background worker that keeps the blocking shell calls off the frame path.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
-    ClientError, ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
-    EmergencyStopInput, EmergencyStopReply, FileContentResult, LocalAgentSettingsReply,
-    LocalAgentSettingsUpdate, SendMessageInput, SendMessageReply, SetThreadPermissionModeInput,
-    SetThreadPermissionModeReply, StopThreadInput, StopThreadReply, VisitThreadInput,
-    VisitThreadReply,
+    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, EmergencyStopInput,
+    EmergencyStopReply, FileContentResult, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
+    SendMessageInput, SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
+    StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;

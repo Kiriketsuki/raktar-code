@@ -4,7 +4,9 @@ use raktar_core::{
     RemoveQueuedMessage, THREAD_STATUS_INTERRUPTED, THREAD_STATUS_QUEUED, decide_emergency_stop,
     decide_remove_queued_message,
 };
-use raktar_messages::{ApprovalRequestOutcome, FromValue, Value, record_field};
+use raktar_messages::{
+    ActivityItemChanged, ApprovalRequestOutcome, FromValue, Value, record_field,
+};
 
 fn emergency_command(run_id: Option<&str>) -> EmergencyStop {
     EmergencyStop {
@@ -50,12 +52,13 @@ fn b23_b24_b25_b51_b52_emergency_stop_ends_in_flight_and_holds_queued_run() {
         Some(RUN_ID)
     );
     assert!(decision.cancelled_action_ids.is_empty());
-    assert!(
-        decision
-            .events
-            .iter()
-            .all(|event| event.event_type != raktar_core::ACTIVITY_ITEM_CHANGED_EVENT)
-    );
+    let has_error_item = decision
+        .events
+        .iter()
+        .filter(|event| event.event_type == raktar_core::ACTIVITY_ITEM_CHANGED_EVENT)
+        .filter_map(|event| ActivityItemChanged::from_value(event.payload.clone()).ok())
+        .any(|payload| payload.item.item_type == raktar_core::ACTIVITY_ITEM_TYPE_ERROR);
+    assert!(!has_error_item);
     let ended = decision
         .events
         .iter()

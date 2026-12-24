@@ -42,6 +42,7 @@ pub const HOME_DRAFT_RETRY_ARIA_LABEL: &str = "Retry opening the draft";
 pub const DRAFT_NEW_THREAD_TEXT: &str = "New thread";
 pub const DRAFT_PROJECT_UNAVAILABLE_TEXT: &str = "Project not available";
 pub const COMPOSER_LABEL: &str = "Message";
+pub const NEW_THREAD_OPEN_ERROR_TEXT: &str = "The new thread could not open: ";
 pub const TOP_BAR_SEPARATOR: &str = "/";
 pub const LETTER_TILE_FALLBACK: &str = "RC";
 pub const SIDEBAR_SHOW_LABEL: &str = "Show sidebar";

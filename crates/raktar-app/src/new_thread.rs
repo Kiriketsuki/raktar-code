@@ -8,9 +8,19 @@ use crate::catalog_data::CatalogData;
 use crate::home_route::pick_project;
 use crate::local_state::Draft;
 use crate::main_window::{AppRuntime, MainWindow};
+use crate::notices::{Notice, NoticeKind};
 use crate::route_view::Route;
+use crate::texts;
 
 actions!(new_thread, [NewThread]);
+
+pub fn new_thread_failed_notice(reason: &str) -> Notice {
+    Notice::timed(
+        "new-thread-failed",
+        NoticeKind::Error,
+        format!("{}{}", texts::NEW_THREAD_OPEN_ERROR_TEXT, reason),
+    )
+}
 
 pub fn new_thread_allowed(
     app_shown: bool,
@@ -58,7 +68,11 @@ impl MainWindow {
         let fatal_shown = cx
             .try_global::<AppRuntime>()
             .is_some_and(|runtime| runtime.fatal_shown);
-        let modal_open = !self.open_parts.read(cx).is_empty();
+        let modal_open = {
+            let parts = self.open_parts.read(cx);
+            let overlay_only = self.frame.overlay_open() && parts.len() == 1;
+            !parts.is_empty() && !overlay_only
+        };
         let project_id = cx.try_global::<AppRuntime>().and_then(|runtime| {
             new_thread_project_id(
                 self.view.route(),
@@ -77,8 +91,13 @@ impl MainWindow {
         let Some(project_id) = project_id else {
             return;
         };
-        let Ok(draft_id) = self.open_project_draft(&project_id, cx) else {
-            return;
+        let draft_id = match self.open_project_draft(&project_id, cx) {
+            Ok(draft_id) => draft_id,
+            Err(reason) => {
+                let notice = new_thread_failed_notice(&reason);
+                self.drafts.push_notice(notice);
+                return;
+            }
         };
         self.open_route(Route::Draft { draft_id }, window, cx);
     }

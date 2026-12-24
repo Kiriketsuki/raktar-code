@@ -21,6 +21,7 @@ use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::Draft;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_error_window, open_main_window};
 use raktar_app::new_thread::{new_thread_allowed, new_thread_project_id};
+use raktar_app::notices::NoticeKind;
 use raktar_app::route_view::{Route, TopBarContent};
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::shortcuts::{Chord, Platform, effective_new_thread_chords, shortcut_label};
@@ -113,11 +114,15 @@ fn live_catalog(projects: Vec<ProjectRow>, threads: Vec<ThreadRow>) -> CatalogDa
 }
 
 fn connected_snapshot(identity: &str) -> ShellEvent {
+    connected_snapshot_optional(Some(identity))
+}
+
+fn connected_snapshot_optional(identity: Option<&str>) -> ShellEvent {
     let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
         state: ConnectionState::Connected,
         failure: None,
         retry_delay: None,
-        identity: Some(identity.to_string()),
+        identity: identity.map(str::to_string),
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,
@@ -482,35 +487,65 @@ fn e8_a16_new_thread_shortcut_does_nothing_on_boot_screen(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn e8_a16_new_thread_shortcut_does_nothing_over_modal_overlay(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_window(cx, "shortcut-modal");
+fn e8_a16_new_thread_shortcut_does_nothing_over_dialog(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_thread_fixture(cx, "shortcut-dialog");
+    let parts = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.open_parts().clone()
+    });
+    let dialog = visual.new(|cx| raktar_app::dialog::DialogView::new(cx, parts));
+    dialog.update_in(&mut visual, |dialog, window, cx| {
+        dialog.open(
+            raktar_app::dialog::Dialog::new("Delete thread", "This clears history.", "Delete"),
+            window,
+            cx,
+        );
+    });
+    focus_root(&mut visual, window);
+    press_shortcut(&mut visual, primary_key("n"));
+    assert_eq!(route_of(&mut visual, window), thread_route());
+    assert!(dialog.read_with(&visual, |dialog, _| dialog.is_open()));
+}
+
+#[gpui::test]
+fn b30_a16_new_thread_shortcut_closes_overlay_and_opens_draft(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_thread_fixture(cx, "shortcut-overlay");
+    open_overlay(&mut visual, window);
+    press_shortcut(&mut visual, primary_key("n"));
+    assert!(draft_id(&mut visual, window).is_some());
+    let (parts_empty, overlay_open) = with_main_view(&mut visual, window, |view, _window, cx| {
+        (
+            view.open_parts().read(cx).is_empty(),
+            view.sidebar_frame().overlay_open(),
+        )
+    });
+    assert!(parts_empty);
+    assert!(!overlay_open);
+}
+
+#[gpui::test]
+fn d1_new_thread_failure_keeps_a_notice_with_the_reason(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "shortcut-failure-notice");
     send_event(
         &mut visual,
         window,
-        connected_snapshot(ENVIRONMENT_ID),
+        connected_snapshot_optional(None),
         Duration::ZERO,
     );
-    apply_catalog(
-        &mut visual,
-        window,
-        live_catalog(
-            vec![project(PROJECT_ID, PROJECT_TITLE, "2027-01-01T00:00:00Z")],
-            Vec::new(),
-        ),
-    );
-    let before = draft_id(&mut visual, window).expect("home draft");
-    open_overlay(&mut visual, window);
-    let history_before = history_len(&mut visual, window);
+    open_route(&mut visual, window, thread_route());
+    apply_catalog(&mut visual, window, catalog_with_project_and_thread());
+    focus_root(&mut visual, window);
     press_shortcut(&mut visual, primary_key("n"));
-    assert_eq!(
-        draft_id(&mut visual, window).as_deref(),
-        Some(before.as_str())
+    assert_eq!(route_of(&mut visual, window), thread_route());
+    let notice = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.pending_notices().last().cloned()
+    })
+    .expect("notice");
+    assert_eq!(notice.kind, NoticeKind::Error);
+    assert!(
+        notice
+            .text
+            .contains("environment of the draft is not known")
     );
-    assert_eq!(history_len(&mut visual, window), history_before);
-    let modal_open = with_main_view(&mut visual, window, |view, _window, cx| {
-        !view.open_parts().read(cx).is_empty()
-    });
-    assert!(modal_open);
 }
 
 fn open_overlay(visual: &mut VisualTestContext, window: AnyWindowHandle) {

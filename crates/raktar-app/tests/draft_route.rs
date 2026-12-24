@@ -10,6 +10,7 @@ use gpui::{
     AnyWindowHandle, AppContext, Context, TestAppContext, VisualTestContext, Window, px, size,
 };
 use raktar_app::catalog_data::{CatalogData, ProjectRow};
+use raktar_app::dialog::{Dialog, DialogView};
 use raktar_app::draft_view::{DRAFT_COMPOSER_ID, DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::{
@@ -511,6 +512,43 @@ fn b76_a18_draft_focus_typing_and_separate_field_state(cx: &mut TestAppContext) 
         Some("alphax")
     );
     assert_eq!(composer_undo_depth(&mut visual, window), Some(0));
+}
+
+#[gpui::test]
+fn b76_dialog_keeps_focus_until_close_then_composer_takes_it(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "b76-dialog", None, false, |_| {});
+    send_event(
+        &mut visual,
+        window,
+        connected_snapshot(ENVIRONMENT_ID),
+        Duration::ZERO,
+    );
+    let parts = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.open_parts().clone()
+    });
+    let dialog = visual.new(|cx| DialogView::new(cx, parts));
+    dialog.update_in(&mut visual, |dialog, window, cx| {
+        dialog.open(
+            Dialog::new("Delete thread", "This clears history.", "Delete"),
+            window,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    let dialog_focus = visual.update(|window, cx| window.focused(cx).expect("dialog focus"));
+    apply_catalog(
+        &mut visual,
+        window,
+        live_catalog(vec![project(PROJECT_ID, PROJECT_TITLE)]),
+    );
+    assert!(dialog.read_with(&visual, |dialog, _| dialog.is_open()));
+    assert!(matches!(route_of(&mut visual, window), Route::Draft { .. }));
+    assert!(!composer_focused(&mut visual, window));
+    assert!(visual.update(|window, _| dialog_focus.is_focused(window)));
+    dialog.update_in(&mut visual, |dialog, window, cx| dialog.close(window, cx));
+    support::draw(&mut visual);
+    assert!(!dialog.read_with(&visual, |dialog, _| dialog.is_open()));
+    assert!(composer_focused(&mut visual, window));
 }
 
 #[gpui::test]

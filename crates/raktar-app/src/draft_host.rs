@@ -6,6 +6,7 @@ use crate::composer_view::{ComposerEvent, ComposerView};
 use crate::draft_model::{draft_composer_width, draft_content, draft_route_missing, draft_top_bar};
 use crate::draft_view::DraftRenderInput;
 use crate::main_window::{AppRuntime, MainWindow, duration_ms, runtime_now};
+use crate::notices::Notice;
 use crate::open_parts_state::OpenPartsState;
 use crate::route_view::{Route, TopBarContent};
 use crate::saved_text::delete_environment_saved_data;
@@ -19,6 +20,7 @@ pub struct DraftHost {
     pub bound_draft_id: Option<String>,
     pub focus_pending: bool,
     pub reset_pending: bool,
+    pub notices: Vec<Notice>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -43,6 +45,14 @@ impl DraftHost {
         self.subscriptions.push(focus_lost);
         self.subscriptions.push(composer_subscription);
     }
+
+    pub fn push_notice(&mut self, notice: Notice) {
+        self.notices.push(notice);
+    }
+
+    pub fn pending_notices(&self) -> &[Notice] {
+        &self.notices
+    }
 }
 
 impl MainWindow {
@@ -54,6 +64,10 @@ impl MainWindow {
     ) {
         let open_parts = self.open_parts.clone();
         self.drafts.install(window, cx, open_parts, focus_lost);
+    }
+
+    pub fn pending_notices(&self) -> &[Notice] {
+        self.drafts.pending_notices()
     }
 
     pub(crate) fn apply_snapshot_with_draft_cleanup(
@@ -108,7 +122,10 @@ impl MainWindow {
             window.notify_text_selection_changed(&handle);
             self.drafts.reset_pending = false;
         }
-        if self.drafts.focus_pending && self.view.route().draft_id().is_some() {
+        if self.drafts.focus_pending
+            && self.open_parts.read(cx).is_empty()
+            && self.view.route().draft_id().is_some()
+        {
             window.focus(&handle, cx);
             self.drafts.focus_pending = false;
         }

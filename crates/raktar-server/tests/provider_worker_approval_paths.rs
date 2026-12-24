@@ -7,9 +7,66 @@ use std::path::{Path, PathBuf};
 use provider_worker_support::*;
 use raktar_core::{RequestKind, ToolKind};
 use raktar_messages::{
-    ApprovalDecision, PermissionMode, RequestAnswer, RequestAnswerReply, WorkStyle,
+    ApprovalDecision, FailureItem, PermissionMode, RequestAnswer, RequestAnswerReply, WorkStyle,
 };
-use raktar_server::provider_worker::{ApprovalStatus, ProviderEvent, ProviderTurnStatus};
+use raktar_server::provider_worker::{ProviderActivityItem, ProviderEvent, ProviderTurnStatus};
+use tokio::sync::broadcast::{self, error::RecvError};
+
+struct TurnEndResult {
+    status: ProviderTurnStatus,
+    error: Option<FailureItem>,
+    items: Vec<ProviderActivityItem>,
+    resolved: bool,
+}
+
+async fn wait_turn_end_and_approval(
+    events: &mut broadcast::Receiver<ProviderEvent>,
+    turn_id: &str,
+    expected_request: Option<&str>,
+) -> TurnEndResult {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut items = Vec::new();
+    let mut resolved = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for turn end");
+        let event = match tokio::time::timeout(remaining, events.recv()).await {
+            Ok(Ok(event)) => event,
+            Ok(Err(RecvError::Lagged(_))) => continue,
+            Ok(Err(RecvError::Closed)) => panic!("provider event channel closed"),
+            Err(_) => panic!("timed out waiting for turn end"),
+        };
+        match event {
+            ProviderEvent::Activity {
+                turn_id: id, item, ..
+            } if id == turn_id => items.push(item),
+            ProviderEvent::ApprovalRequested(record)
+                if expected_request.is_none() && record.turn_id == turn_id =>
+            {
+                panic!("unexpected approval request for turn {turn_id}")
+            }
+            ProviderEvent::ApprovalResolved { request_id }
+                if expected_request == Some(request_id.as_str()) =>
+            {
+                resolved = true
+            }
+            ProviderEvent::TurnEnded {
+                turn_id: id,
+                status,
+                error,
+                ..
+            } if id == turn_id => {
+                return TurnEndResult {
+                    status,
+                    error,
+                    items,
+                    resolved,
+                };
+            }
+            _ => {}
+        }
+    }
+}
 
 struct ApprovalCase {
     args: Vec<String>,
@@ -104,22 +161,25 @@ async fn run_case(rig: &WorkerRig, index: usize, case: ApprovalCase) {
     } else {
         None
     };
-    let (status, error, items) = wait_turn_end(&mut events, &turn_id).await;
-    assert_eq!(status, ProviderTurnStatus::Completed, "case {index}");
-    assert!(error.is_none(), "case {index}");
+    let outcome = wait_turn_end_and_approval(&mut events, &turn_id, pending_id.as_deref()).await;
+    assert_eq!(
+        outcome.status,
+        ProviderTurnStatus::Completed,
+        "case {index}"
+    );
+    assert!(outcome.error.is_none(), "case {index}");
     assert!(
-        has_text(&items, case.expected),
+        has_text(&outcome.items, case.expected),
         "case {index} expected {:?}",
         case.expected
     );
     let snapshot = rig.workers.snapshot();
-    if let Some(request_id) = pending_id {
-        let record = snapshot
-            .approvals
-            .iter()
-            .find(|record| record.request_id == request_id)
-            .expect("approval record");
-        assert_eq!(record.status, ApprovalStatus::Resolved, "case {index}");
+    if pending_id.is_some() {
+        assert!(
+            outcome.resolved,
+            "case {index} expected approval resolved event"
+        );
+        assert!(snapshot.approvals.is_empty(), "case {index}");
     } else {
         assert_eq!(
             snapshot.approvals.len(),

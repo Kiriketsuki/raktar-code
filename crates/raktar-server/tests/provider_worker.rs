@@ -232,6 +232,13 @@ async fn a4_b10_b11_b12_e4_refuse_second_thread_exit_mid_turn_cancels_request() 
         other => panic!("unexpected event: {other:?}"),
     };
     let worker_id = rig.workers.snapshot().workers[0].id.clone();
+    let _ = next_event(&mut events, |event| {
+        matches!(
+            event,
+            ProviderEvent::ApprovalCancelled { request_id: id } if id == &request_id
+        )
+    })
+    .await;
     let (status, error, _) = wait_turn_end(&mut events, &turn_id).await;
     assert_eq!(status, ProviderTurnStatus::Failed);
     assert_eq!(
@@ -240,12 +247,7 @@ async fn a4_b10_b11_b12_e4_refuse_second_thread_exit_mid_turn_cancels_request() 
     );
     let snapshot = rig.workers.snapshot();
     assert_eq!(snapshot.workers[0].status, WorkerStatus::Ready);
-    let record = snapshot
-        .approvals
-        .iter()
-        .find(|record| record.request_id == request_id)
-        .expect("approval record");
-    assert_eq!(record.status, ApprovalStatus::Cancelled);
+    assert!(snapshot.approvals.is_empty());
     let conversation = snapshot
         .conversations
         .iter()
@@ -290,6 +292,27 @@ async fn a4_b10_b11_b12_e4_refuse_second_thread_exit_mid_turn_cancels_request() 
         other => panic!("second thread must be refused: {other:?}"),
     }
     stop_rig(rig).await;
+}
+
+async fn wait_completed_turn(
+    events: &mut tokio::sync::broadcast::Receiver<ProviderEvent>,
+    turn_id: &str,
+    expected_ordinal: u64,
+) {
+    let changed = next_event(events, |event| {
+        matches!(
+            event,
+            ProviderEvent::TurnChanged(record)
+                if record.id == turn_id && record.status == ProviderTurnStatus::Completed
+        )
+    })
+    .await;
+    match changed {
+        ProviderEvent::TurnChanged(record) => assert_eq!(record.ordinal, expected_ordinal),
+        other => panic!("unexpected event: {other:?}"),
+    }
+    let (status, _, _) = wait_turn_end(events, turn_id).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -342,8 +365,7 @@ async fn a5_b13_b14_b15_b16_b17_conversation_reuse_reactivation_and_states() {
         .find(|conversation| conversation.id == conversation_id)
         .expect("conversation");
     assert_eq!(lazy_conversation.status, ConversationStatus::Active);
-    let (status, _, _) = wait_turn_end(&mut events, &turn_id).await;
-    assert_eq!(status, ProviderTurnStatus::Completed);
+    wait_completed_turn(&mut events, &turn_id, 1).await;
     let snapshot = rig.workers.snapshot();
     let conversation = snapshot
         .conversations
@@ -356,16 +378,14 @@ async fn a5_b13_b14_b15_b16_b17_conversation_reuse_reactivation_and_states() {
         Some("scripted-session")
     );
     let first_worker = snapshot.workers[0].id.clone();
-    assert_eq!(snapshot.turns.len(), 1);
-    assert_eq!(snapshot.turns[0].ordinal, 1);
+    assert!(snapshot.turns.is_empty());
 
-    let (status, _, _) = simple_turn(&rig, request.clone()).await;
-    assert_eq!(status, ProviderTurnStatus::Completed);
+    let (second_turn_id, _) = start_accepted(&rig, &mut events, request.clone()).await;
+    wait_completed_turn(&mut events, &second_turn_id, 2).await;
     let snapshot = rig.workers.snapshot();
     assert_eq!(snapshot.workers.len(), 1);
     assert_eq!(snapshot.workers[0].id, first_worker);
-    assert_eq!(snapshot.turns[0].ordinal, 1);
-    assert_eq!(snapshot.turns[1].ordinal, 2);
+    assert!(snapshot.turns.is_empty());
     let lines = log_lines(&request_log);
     assert_eq!(
         lines.iter().filter(|line| *line == "session/new").count(),
@@ -504,6 +524,7 @@ async fn f5_provider_ids_are_uuids_and_do_not_repeat_across_systems() {
     let first = start_rig("worker-ids-one", fast_config()).await;
     let second = start_rig("worker-ids-two", fast_config()).await;
     let binary = fake_agent_path();
+    let mut turn_ids = Vec::new();
     for (index, rig) in [&first, &second].into_iter().enumerate() {
         save_agent(
             rig,
@@ -517,23 +538,30 @@ async fn f5_provider_ids_are_uuids_and_do_not_repeat_across_systems() {
             PermissionMode::AskFirst,
             WorkStyle::Normal,
         );
-        let (status, error, _) = simple_turn(rig, request).await;
+        let mut events = rig.workers.subscribe();
+        let (turn_id, _) = start_accepted(rig, &mut events, request).await;
+        let (status, error, _) = wait_turn_end(&mut events, &turn_id).await;
         assert_eq!(status, ProviderTurnStatus::Completed);
         assert!(error.is_none());
+        turn_ids.push(turn_id);
     }
     let first_snapshot = first.workers.snapshot();
     let second_snapshot = second.workers.snapshot();
-    for snapshot in [&first_snapshot, &second_snapshot] {
+    for (snapshot, turn_id) in [
+        (&first_snapshot, &turn_ids[0]),
+        (&second_snapshot, &turn_ids[1]),
+    ] {
         assert!(uuid::Uuid::parse_str(&snapshot.workers[0].id).is_ok());
         assert!(uuid::Uuid::parse_str(&snapshot.conversations[0].id).is_ok());
-        assert!(uuid::Uuid::parse_str(&snapshot.turns[0].id).is_ok());
+        assert!(uuid::Uuid::parse_str(turn_id).is_ok());
+        assert!(snapshot.turns.is_empty());
     }
     assert_ne!(first_snapshot.workers[0].id, second_snapshot.workers[0].id);
     assert_ne!(
         first_snapshot.conversations[0].id,
         second_snapshot.conversations[0].id
     );
-    assert_ne!(first_snapshot.turns[0].id, second_snapshot.turns[0].id);
+    assert_ne!(turn_ids[0], turn_ids[1]);
     stop_rig(first).await;
     stop_rig(second).await;
 }

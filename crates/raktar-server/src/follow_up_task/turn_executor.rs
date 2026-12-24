@@ -5,23 +5,35 @@ use std::sync::{Arc, Mutex};
 use raktar_core::{
     ANSWER_REQUEST_ACTION_KIND, CoreError, DecisionState, EMERGENCY_STOP_ACTION_KIND, QueuedAction,
     RELEASE_WORKER_ACTION_KIND, RunError, START_TURN_ACTION_KIND, STEER_ACTION_KIND,
-    STOP_ACTION_KIND, SteerActionMode, decode_steer_turn_ids,
+    STOP_ACTION_KIND, StartTurnIds, SteerActionMode, decode_start_turn_ids, decode_steer_turn_ids,
 };
 use raktar_messages::{
     ApprovalDecision, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
     TurnStartRequest, TurnStopReply, Value, record_field,
 };
 
-use crate::command_task::CommandHandle;
+use crate::command_task::{CommandHandle, ProviderInputReply};
 use crate::logging::COMPONENT;
 use crate::provider_worker::{ProviderInput, ProviderWorkerHandle, TAG_REQUEST_NOT_FOUND};
-use crate::store_task::StoreHandle;
-use crate::turn_start::{TurnStartError, resolve_turn_start, resolve_turn_steer_restart};
+use crate::store_task::{StoreHandle, StoreTaskError};
+use crate::turn_start::{
+    TurnStartError, resolve_turn_start, resolve_turn_steer_restart, unreadable_reason,
+};
 
 use super::config::ActionExecutor;
 
 const NO_ACTIVE_TURN_TAG: &str = "no-active-turn";
 const EVENT_ANSWER_REQUEST_NOT_FOUND: &str = "approval_answer_request_not_found";
+const TURN_START_INPUTS_INVALID_TAG: &str = "turn-start-inputs-invalid";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StartResolveFailure {
+    Store(StoreTaskError),
+    Unreadable {
+        ids: Option<StartTurnIds>,
+        error: FailureItem,
+    },
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct ProviderSlot {
@@ -124,10 +136,25 @@ impl TurnActionExecutor {
             .decision_state()
             .await
             .map_err(|error| error.message().to_string())?;
-        let Some(request) = resolve_start_action(&self.store, &state, action).await? else {
-            return Ok(());
-        };
-        self.start_provider_turn(&provider, request).await
+        match resolve_start_action(&self.store, &state, action).await {
+            Ok(Some(request)) => self.start_provider_turn(&provider, request).await,
+            Ok(None) => Ok(()),
+            Err(failure) => match *failure {
+                StartResolveFailure::Store(error) => {
+                    Err(format!("{}: {}", error.tag(), error.message()))
+                }
+                StartResolveFailure::Unreadable { ids, error } => match ids {
+                    Some(ids) => {
+                        self.report_turn_start_failed(ids.run_id, ids.attempt_id, error)
+                            .await
+                    }
+                    None => {
+                        log_unreadable_start_action(&error.tag);
+                        Ok(())
+                    }
+                },
+            },
+        }
     }
 
     async fn execute_steer(&self, action: &QueuedAction) -> Result<(), String> {
@@ -161,9 +188,43 @@ impl TurnActionExecutor {
                 | RunError::InvalidRunState { .. }
                 | RunError::AttemptNotActive,
             ))) => return Ok(()),
-            Err(error) => return Err(format!("{}: {}", error.tag(), error.message())),
+            Err(TurnStartError::Store(error)) => {
+                return Err(format!("{}: {}", error.tag(), error.message()));
+            }
+            Err(TurnStartError::Core(error)) => {
+                return self
+                    .report_turn_start_failed(
+                        ids.run_id,
+                        ids.attempt_id,
+                        unreadable_failure(&error),
+                    )
+                    .await;
+            }
         };
         self.start_provider_turn(&provider, request).await
+    }
+
+    async fn report_turn_start_failed(
+        &self,
+        run_id: String,
+        attempt_id: String,
+        error: FailureItem,
+    ) -> Result<(), String> {
+        match self
+            .commands
+            .submit_provider_input(ProviderInput::TurnStartFailed {
+                run_id,
+                attempt_id,
+                error,
+            })
+            .await
+        {
+            Ok(ProviderInputReply::Accepted | ProviderInputReply::Refused) => Ok(()),
+            Ok(ProviderInputReply::CommitFailed) => {
+                Err("turn start failure commit failed".to_string())
+            }
+            Err(error) => Err(error.message().to_string()),
+        }
     }
 
     async fn start_provider_turn(
@@ -173,20 +234,15 @@ impl TurnActionExecutor {
     ) -> Result<(), String> {
         match provider.start_turn(request.clone()).await {
             TurnStartReply::Accepted { .. } => Ok(()),
-            TurnStartReply::Failed { error } => self
-                .commands
-                .submit_provider_input(ProviderInput::TurnStartFailed {
-                    run_id: request.run_id,
-                    attempt_id: request.attempt_id,
-                    error: FailureItem {
-                        tag: error.tag,
-                        code: error.code,
-                        message: error.message,
-                    },
-                })
-                .await
-                .map(|_reply| ())
-                .map_err(|error| error.message().to_string()),
+            TurnStartReply::Failed { error } => {
+                let failure = FailureItem {
+                    tag: error.tag,
+                    code: error.code,
+                    message: error.message,
+                };
+                self.report_turn_start_failed(request.run_id, request.attempt_id, failure)
+                    .await
+            }
         }
     }
 
@@ -204,12 +260,11 @@ impl TurnActionExecutor {
     }
 
     async fn execute_release(&self, action: &QueuedAction) -> Result<(), String> {
-        // The full release rule is issue #427 and the emergency stop command is issue #368.
         let thread_id = action_text(action, "thread_id")?;
         let Some(provider) = self.provider.handle() else {
             return Ok(());
         };
-        if !provider.close_worker_for_thread(&thread_id).await {
+        if !provider.release_worker_orderly(&thread_id).await {
             log_worker_close_unconfirmed(RELEASE_WORKER_ACTION_KIND);
         }
         Ok(())
@@ -345,15 +400,35 @@ fn log_answer_request_not_found(request_id: &str) {
     );
 }
 
+fn log_unreadable_start_action(error_tag: &str) {
+    tracing::warn!(
+        component = COMPONENT,
+        event = "start_action_inputs_unreadable",
+        error_tag = error_tag,
+        message = "the start action inputs could not be read"
+    );
+}
+
+fn unreadable_failure(error: &CoreError) -> FailureItem {
+    FailureItem {
+        tag: TURN_START_INPUTS_INVALID_TAG.to_string(),
+        code: None,
+        message: unreadable_reason(error).to_string(),
+    }
+}
 async fn resolve_start_action(
     store: &StoreHandle,
     state: &DecisionState,
     action: &QueuedAction,
-) -> Result<Option<TurnStartRequest>, String> {
+) -> Result<Option<TurnStartRequest>, Box<StartResolveFailure>> {
     match resolve_turn_start(store, state, action).await {
         Ok(request) => Ok(Some(request)),
         Err(TurnStartError::Core(CoreError::Run(RunError::ThreadDeleted))) => Ok(None),
-        Err(error) => Err(format!("{}: {}", error.tag(), error.message())),
+        Err(TurnStartError::Store(error)) => Err(Box::new(StartResolveFailure::Store(error))),
+        Err(TurnStartError::Core(error)) => Err(Box::new(StartResolveFailure::Unreadable {
+            ids: decode_start_turn_ids(&action.request_body).ok(),
+            error: unreadable_failure(&error),
+        })),
     }
 }
 
@@ -590,5 +665,125 @@ mod tests {
         let _ = join.await;
         // Best-effort cleanup of the temporary test folder.
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn store_with_optional_row(
+        name: &str,
+        row: Option<ReadModelChange>,
+    ) -> (std::path::PathBuf, StoreHandle, tokio::task::JoinHandle<()>) {
+        let dir = std::env::temp_dir().join(format!(
+            "raktar-turn-executor-{name}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let store = Store::open(dir.join("raktar.db")).expect("open store");
+        let (handle, join) = StoreHandle::spawn(store, false);
+        if let Some(change) = row {
+            handle
+                .commit(CommitRequest {
+                    command_id: "cmd-seed-row".to_string(),
+                    target_kind: TargetKind::Thread,
+                    target: THREAD_ID.to_string(),
+                    target_stream: format!("thread:{THREAD_ID}"),
+                    command_name: "test.seed".to_string(),
+                    accepted_at: TEST_UNIX_SECONDS,
+                    status: CommandStatus::Accepted,
+                    error: None,
+                    reply_text: None,
+                    events: Vec::new(),
+                    read_model_changes: vec![change],
+                    queued_actions: Vec::new(),
+                })
+                .await
+                .expect("commit test row");
+        }
+        (dir, handle, join)
+    }
+
+    fn expected_start_ids() -> StartTurnIds {
+        StartTurnIds {
+            thread_id: THREAD_ID.to_string(),
+            run_id: RUN_ID.to_string(),
+            attempt_id: ATTEMPT_ID.to_string(),
+            user_message_id: MESSAGE_ID.to_string(),
+        }
+    }
+
+    async fn finish_test_store(
+        dir: std::path::PathBuf,
+        store: StoreHandle,
+        join: tokio::task::JoinHandle<()>,
+    ) {
+        store.shutdown().await;
+        // Wait for the store task to release the database before removing the temp folder.
+        let _ = join.await;
+        // Best-effort cleanup of the temporary test folder.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn missing_user_message_row_returns_unreadable_failure() {
+        let (state, send) = seeded_state_and_send();
+        let action = queued_start_action(&send);
+        let (dir, store, join) = store_with_optional_row("missing-message", None).await;
+        let result = resolve_start_action(&store, &state, &action).await;
+        assert_eq!(
+            result,
+            Err(Box::new(StartResolveFailure::Unreadable {
+                ids: Some(expected_start_ids()),
+                error: FailureItem {
+                    tag: TURN_START_INPUTS_INVALID_TAG.to_string(),
+                    code: None,
+                    message: "The user message for this turn could not be read.".to_string(),
+                },
+            }))
+        );
+        finish_test_store(dir, store, join).await;
+    }
+
+    #[tokio::test]
+    async fn corrupt_user_message_row_returns_unreadable_failure() {
+        let (state, send) = seeded_state_and_send();
+        let action = queued_start_action(&send);
+        let corrupt_row = ReadModelChange::Put {
+            kind: ACTIVITY_ITEM_RECORD_KIND.to_string(),
+            key: MESSAGE_ID.to_string(),
+            record_text: "not-a-valid-record".to_string(),
+            thread_id: Some(THREAD_ID.to_string()),
+            place: Some(1),
+        };
+        let (dir, store, join) =
+            store_with_optional_row("corrupt-message", Some(corrupt_row)).await;
+        let result = resolve_start_action(&store, &state, &action).await;
+        assert_eq!(
+            result,
+            Err(Box::new(StartResolveFailure::Unreadable {
+                ids: Some(expected_start_ids()),
+                error: FailureItem {
+                    tag: TURN_START_INPUTS_INVALID_TAG.to_string(),
+                    code: None,
+                    message: "The stored turn input could not be decoded.".to_string(),
+                },
+            }))
+        );
+        finish_test_store(dir, store, join).await;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn store_read_failure_returns_store_failure() {
+        let (state, send) = seeded_state_and_send();
+        let action = queued_start_action(&send);
+        let (dir, store, join) = store_with_message_row("store-read-fault", &send).await;
+        store.fail_next_reads_for_kind(ACTIVITY_ITEM_RECORD_KIND, 1);
+        let result = resolve_start_action(&store, &state, &action).await;
+        assert_eq!(
+            result,
+            Err(Box::new(StartResolveFailure::Store(
+                StoreTaskError::Unavailable
+            )))
+        );
+        assert_eq!(store.read_failure_count(ACTIVITY_ITEM_RECORD_KIND), 1);
+        finish_test_store(dir, store, join).await;
     }
 }

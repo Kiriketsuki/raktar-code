@@ -30,12 +30,13 @@ use crate::host_link::{HostLink, HostLinkTasks, spawn_host_link};
 use crate::store_task::StoreHandle;
 use crate::value_records::read_value_record;
 
-use worker::{CloseReason, SharedState, WorkerCommand, WorkerInit, run_worker};
+use worker::{CloseReason, ProviderMemory, SharedState, WorkerCommand, WorkerInit, run_worker};
 
 pub use config::{
     CONNECTION_CLOSE_TIMEOUT, EMERGENCY_STOP_WAIT, EXECUTABLE_RESOLVE_TIMEOUT,
     ORDERLY_CLOSE_TIMEOUT, PROMPT_ERROR_CODE_MAX_CHARS, PROMPT_ERROR_EMPTY_MESSAGE,
-    PROMPT_ERROR_MESSAGE_MAX_CHARS, ProviderWorkerConfig, SECRET_MARK, STARTUP_CALL_TIMEOUT,
+    PROMPT_ERROR_MESSAGE_MAX_CHARS, PROVIDER_INPUT_RETRY_BASE_DELAY,
+    PROVIDER_INPUT_RETRY_MAX_DELAY, ProviderWorkerConfig, SECRET_MARK, STARTUP_CALL_TIMEOUT,
     STOP_CONFIRMATION_TIMEOUT, STOP_GRACE_MS, UNREADABLE_URL_MARK,
 };
 pub use data::{
@@ -127,7 +128,7 @@ impl ProviderWorkerSystem {
             store,
             config,
             links,
-            state: Arc::new(Mutex::new(ProviderSnapshot::default())),
+            state: Arc::new(Mutex::new(ProviderMemory::default())),
             events,
             router: Arc::new(tokio::sync::Mutex::new(RouterState::default())),
             commands,
@@ -172,7 +173,7 @@ impl ProviderWorkerHandle {
     }
 
     pub fn snapshot(&self) -> ProviderSnapshot {
-        lock_state(&self.state).clone()
+        lock_state(&self.state).snapshot.clone()
     }
 
     pub fn reserve_conversation(
@@ -313,6 +314,7 @@ impl ProviderWorkerHandle {
         let (conversation_id, turn_id) = {
             let state = lock_state(&self.state);
             let conversation_id = state
+                .snapshot
                 .conversations
                 .iter()
                 .rev()
@@ -320,6 +322,7 @@ impl ProviderWorkerHandle {
                 .map(|conversation| conversation.id.clone())
                 .unwrap_or_default();
             let turn_id = state
+                .snapshot
                 .turns
                 .iter()
                 .rev()
@@ -350,6 +353,16 @@ impl ProviderWorkerHandle {
             timeout(SHUTDOWN_WAIT, receiver.wait_for(|done| *done)).await,
             Ok(Ok(_))
         )
+    }
+
+    pub async fn release_worker_orderly(&self, thread_id: &str) -> bool {
+        let Some(mut receiver) = self
+            .start_thread_worker_close(thread_id, CloseReason::Orderly)
+            .await
+        else {
+            return true;
+        };
+        receiver.wait_for(|done| *done).await.is_ok()
     }
 
     pub async fn release_thread_worker(&self, thread_id: &str) -> bool {
@@ -429,6 +442,7 @@ impl ProviderWorkerHandle {
         let worker_id = {
             let state = lock_state(&self.state);
             state
+                .snapshot
                 .approvals
                 .iter()
                 .find(|approval| {
@@ -730,7 +744,7 @@ async fn resolve_sensitive_value(
     }
 }
 
-fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, ProviderSnapshot> {
+fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, ProviderMemory> {
     match state.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),

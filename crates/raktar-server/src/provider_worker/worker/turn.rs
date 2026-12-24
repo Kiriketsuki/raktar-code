@@ -13,8 +13,8 @@ use super::super::data::{
     ProviderTurnStatus, TurnContext, TurnRecord, WorkerStatus,
 };
 use super::super::policy;
-use super::start::acp_failure;
-use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
+use super::start_retry::acp_failure;
+use super::state::{failure, remove_approval, remove_turn, timestamp};
 use super::text::StreamingText;
 use super::{
     AgentRuntime, CloseReason, EVENT_APPROVAL_INPUT_REFUSED, EVENT_AUTO_APPROVAL_FAILED,
@@ -401,18 +401,21 @@ impl WorkerActor {
     }
 
     fn set_approval_status(&self, request_id: &str, status: ApprovalStatus) {
-        let Some(updated) = update_approval_status(&self.state, request_id, status) else {
+        if status == ApprovalStatus::Pending {
+            return;
+        }
+        let Some(removed) = remove_approval(&self.state, request_id) else {
             return;
         };
         match status {
             ApprovalStatus::Resolved => self.publish(ProviderEvent::ApprovalResolved {
-                request_id: updated.request_id,
+                request_id: removed.request_id,
             }),
             ApprovalStatus::Cancelled => self.publish(ProviderEvent::ApprovalCancelled {
-                request_id: updated.request_id,
+                request_id: removed.request_id,
             }),
             ApprovalStatus::Expired => self.publish(ProviderEvent::ApprovalExpired {
-                request_id: updated.request_id,
+                request_id: removed.request_id,
             }),
             ApprovalStatus::Pending => {}
         }
@@ -560,10 +563,10 @@ impl WorkerActor {
             conversation_id: self.conversation_id.clone(),
             ordinal: turn.ordinal,
             status,
-            started_at: self.find_turn_started_at(&turn.turn_id, &completed_at),
+            started_at: turn.started_at.clone(),
             completed_at: Some(completed_at),
         };
-        upsert_turn(&self.state, &record);
+        remove_turn(&self.state, &turn.turn_id);
         self.publish(ProviderEvent::TurnChanged(record));
         if self.conversation.status == ConversationStatus::Active {
             self.conversation.status = ConversationStatus::Idle;
@@ -574,6 +577,7 @@ impl WorkerActor {
             self.publish_worker();
         }
         self.active_turn = None;
+        self.streaming_text = StreamingText::default();
         self.send_provider_input(ProviderInput::TurnEnded {
             thread_id: turn.request.thread_id.clone(),
             run_id: turn.request.run_id.clone(),
@@ -588,16 +592,6 @@ impl WorkerActor {
             status,
             error,
         });
-    }
-
-    fn find_turn_started_at(&self, turn_id: &str, fallback: &str) -> String {
-        let state = lock_state(&self.state);
-        state
-            .turns
-            .iter()
-            .find(|turn| turn.id == turn_id)
-            .map(|turn| turn.started_at.clone())
-            .unwrap_or_else(|| fallback.to_string())
     }
 }
 

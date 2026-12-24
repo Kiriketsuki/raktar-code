@@ -6,7 +6,7 @@ use raktar_core::{RequestKind, ToolKind};
 use raktar_messages::{
     ApprovalDecision, PermissionMode, RequestAnswer, RequestAnswerReply, WorkStyle,
 };
-use raktar_server::provider_worker::{ApprovalStatus, ProviderEvent, ProviderTurnStatus};
+use raktar_server::provider_worker::{ProviderEvent, ProviderTurnStatus};
 use serde_json::{Value, json};
 
 const SCRIPTED_SESSION: &str = "scripted-session";
@@ -31,6 +31,30 @@ fn raw_early_update(update: Value) -> Value {
         "sessionId": SCRIPTED_SESSION,
         "update": update,
     })
+}
+
+async fn answer_raw_approval(
+    rig: &WorkerRig,
+    events: &mut tokio::sync::broadcast::Receiver<ProviderEvent>,
+) -> String {
+    let event = next_event(events, |event| {
+        matches!(event, ProviderEvent::ApprovalRequested(_))
+    })
+    .await;
+    let ProviderEvent::ApprovalRequested(record) = event else {
+        panic!("expected approval card");
+    };
+    assert_eq!(record.kind, RequestKind::FileChange);
+    assert_eq!(record.tool_kind, ToolKind::Edit);
+    let reply = rig
+        .workers
+        .answer_request(RequestAnswer {
+            request_id: record.request_id.clone(),
+            decision: ApprovalDecision::Approve,
+        })
+        .await;
+    assert_eq!(reply, RequestAnswerReply::Answered);
+    record.request_id
 }
 
 async fn run_raw_ask_case(rig: &WorkerRig, thread_id: &str, early: Vec<Value>, tool_call: Value) {
@@ -58,33 +82,18 @@ async fn run_raw_ask_case(rig: &WorkerRig, thread_id: &str, early: Vec<Value>, t
     );
     let mut events = rig.workers.subscribe();
     let (turn_id, _) = start_accepted(rig, &mut events, request).await;
-    let event = next_event(&mut events, |event| {
-        matches!(event, ProviderEvent::ApprovalRequested(_))
+    let request_id = answer_raw_approval(rig, &mut events).await;
+    let _ = next_event(&mut events, |event| {
+        matches!(
+            event,
+            ProviderEvent::ApprovalResolved { request_id: id } if id == &request_id
+        )
     })
     .await;
-    let ProviderEvent::ApprovalRequested(record) = event else {
-        panic!("expected approval card");
-    };
-    assert_eq!(record.kind, RequestKind::FileChange);
-    assert_eq!(record.tool_kind, ToolKind::Edit);
-    let reply = rig
-        .workers
-        .answer_request(RequestAnswer {
-            request_id: record.request_id.clone(),
-            decision: ApprovalDecision::Approve,
-        })
-        .await;
-    assert_eq!(reply, RequestAnswerReply::Answered);
     let (status, error, _items) = wait_turn_end(&mut events, &turn_id).await;
     assert_eq!(status, ProviderTurnStatus::Completed);
     assert!(error.is_none());
-    let snapshot = rig.workers.snapshot();
-    let stored = snapshot
-        .approvals
-        .iter()
-        .find(|entry| entry.request_id == record.request_id)
-        .expect("approval record");
-    assert_eq!(stored.status, ApprovalStatus::Resolved);
+    assert!(rig.workers.snapshot().approvals.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

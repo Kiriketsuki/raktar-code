@@ -1,12 +1,15 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     CloseSessionRequest, CloseSessionResponse, Content, ContentBlock, DeleteSessionRequest,
     DeleteSessionResponse, LoadSessionRequest, LoadSessionResponse, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PlanUpdate, PlanUpdateContent, PromptResponse, ResumeSessionRequest,
-    ResumeSessionResponse, SessionUpdate, TextContent, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    ResumeSessionResponse, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, TextContent,
+    ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
@@ -15,6 +18,9 @@ use crate::options::ScriptOptions;
 use crate::{log_request, message_chunk, send_updates};
 
 const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
+const MODEL_REFUSED_MESSAGE: &str = "model refused";
+const MODE_REFUSED_MESSAGE: &str = "mode refused";
+const HANG_FIRST_SET_CONFIG_DELAY: Duration = Duration::from_millis(800);
 const CLOSE_MARKER_POLL: Duration = Duration::from_millis(2);
 const OPEN_ITEMS_TEXT: &str = "Growing text.\n\n";
 const OPEN_ITEMS_TOOL_ID: &str = "open-tool";
@@ -28,6 +34,109 @@ const OPEN_ITEMS_PENDING_TOOL_INPUT: &str = "read open";
 const OPEN_ITEMS_PENDING_PLAN_ID: &str = "pending-plan";
 const OPEN_ITEMS_PENDING_PLAN_STEP_ONE: &str = "Pending plan step one";
 const OPEN_ITEMS_PENDING_PLAN_STEP_TWO: &str = "Pending plan step two";
+
+static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
+static SET_MODE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn run_counter_count(options: &ScriptOptions) -> usize {
+    let Some(path) = &options.run_counter else {
+        return 1;
+    };
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().count().max(1))
+        .unwrap_or(1)
+}
+
+pub(crate) async fn handle_set_config(
+    _request: SetSessionConfigOptionRequest,
+    responder: Responder<SetSessionConfigOptionResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    log_request(options, "session/set_config_option");
+    let count = SET_CONFIG_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(path) = options.set_config_wait_for.clone()
+        && count == 1
+    {
+        let opts = options.clone();
+        return cx.spawn(async move {
+            wait_for_path(&path).await?;
+            finish_set_config(responder, &opts, count).await
+        });
+    }
+    finish_set_config(responder, options, count).await
+}
+
+async fn finish_set_config(
+    responder: Responder<SetSessionConfigOptionResponse>,
+    options: &ScriptOptions,
+    count: usize,
+) -> Result<()> {
+    let run = run_counter_count(options);
+    if options.fail_set_config
+        || options.fail_set_config_on == Some(count)
+        || options
+            .fail_set_config_runs
+            .is_some_and(|limit| run <= limit)
+    {
+        return responder.respond_with_error(Error::invalid_params().data(MODEL_REFUSED_MESSAGE));
+    }
+    if options.exit_on_set_config == Some(count)
+        || options
+            .exit_on_set_config_runs
+            .is_some_and(|limit| run <= limit)
+    {
+        std::process::exit(0);
+    }
+    if options.hang_first_set_config && count == 1 {
+        tokio::time::sleep(HANG_FIRST_SET_CONFIG_DELAY).await;
+    }
+    responder.respond(SetSessionConfigOptionResponse::new(
+        options.model_config_options().unwrap_or_default(),
+    ))
+}
+
+pub(crate) async fn handle_set_mode(
+    _request: SetSessionModeRequest,
+    responder: Responder<SetSessionModeResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    log_request(options, "session/set_mode");
+    let count = SET_MODE_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(path) = options.set_mode_wait_for.clone()
+        && count == 1
+    {
+        let opts = options.clone();
+        return cx.spawn(async move {
+            wait_for_path(&path).await?;
+            finish_set_mode(responder, &opts, count)
+        });
+    }
+    finish_set_mode(responder, options, count)
+}
+
+fn finish_set_mode(
+    responder: Responder<SetSessionModeResponse>,
+    options: &ScriptOptions,
+    count: usize,
+) -> Result<()> {
+    let run = run_counter_count(options);
+    if options.fail_set_mode
+        || options.fail_set_mode_on == Some(count)
+        || options.fail_set_mode_runs.is_some_and(|limit| run <= limit)
+    {
+        return responder.respond_with_error(Error::invalid_params().data(MODE_REFUSED_MESSAGE));
+    }
+    if options.exit_on_set_mode == Some(count)
+        || options
+            .exit_on_set_mode_runs
+            .is_some_and(|limit| run <= limit)
+    {
+        std::process::exit(0);
+    }
+    responder.respond(SetSessionModeResponse::new())
+}
 
 pub(crate) async fn handle_load_session(
     request: LoadSessionRequest,
@@ -56,7 +165,11 @@ pub(crate) async fn handle_load_session(
     if let Some(folder) = &options.by_hand {
         return crate::by_hand::handle_load_session(request, responder, cx, folder);
     }
-    responder.respond(LoadSessionResponse::new().config_options(options.model_config_options()))
+    responder.respond(
+        LoadSessionResponse::new()
+            .config_options(options.model_config_options())
+            .modes(options.session_modes()),
+    )
 }
 
 pub(crate) async fn handle_resume_session(
@@ -86,7 +199,11 @@ pub(crate) async fn handle_resume_session(
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
     }
-    responder.respond(ResumeSessionResponse::new().config_options(options.model_config_options()))
+    responder.respond(
+        ResumeSessionResponse::new()
+            .config_options(options.model_config_options())
+            .modes(options.session_modes()),
+    )
 }
 
 pub(crate) async fn handle_close_session(

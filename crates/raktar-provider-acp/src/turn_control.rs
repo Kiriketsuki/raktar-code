@@ -177,7 +177,7 @@ impl AcpConnection {
             let response = match self.send_setup_request(change).await {
                 Ok(response) => response,
                 Err(error) if is_model_refusal(&error) => {
-                    return Err(AcpError::ModelNotAdvertised {
+                    return Err(AcpError::ModelRefused {
                         model: model.clone(),
                     });
                 }
@@ -258,7 +258,10 @@ impl AcpConnection {
             TurnSignal::Update {
                 notification,
                 changed_files,
-            } => self.queue_activity_update(&notification.update, changed_files),
+                raw_plan_all_closed,
+            } => {
+                self.queue_activity_update(&notification.update, changed_files, raw_plan_all_closed)
+            }
             TurnSignal::Approval {
                 request,
                 call_id,
@@ -290,11 +293,14 @@ impl AcpConnection {
         &mut self,
         update: &agent_client_protocol::v1::schema::SessionUpdate,
         changed_files: Vec<String>,
+        raw_plan_all_closed: Option<bool>,
     ) {
         if let Some(turn) = self.turn.as_mut() {
-            let changes = turn
-                .mapper
-                .apply_update_with_changed_files(update, changed_files);
+            let changes = turn.mapper.apply_update_with_plan_status(
+                update,
+                changed_files,
+                raw_plan_all_closed,
+            );
             for change in changes {
                 turn.pending_events.push_back(TurnEvent::Activity(change));
             }

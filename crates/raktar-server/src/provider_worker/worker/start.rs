@@ -18,7 +18,11 @@ use super::super::data::{
     WorkerStatus, map_capability_report,
 };
 use super::super::policy;
-use super::state::{failure, lock_state, timestamp, upsert_turn};
+use super::start_retry::{
+    acp_failure, is_fatal_connection_error, max_start_tries, should_retry_start,
+    start_result_outcome,
+};
+use super::state::{failure, next_turn_ordinal, timestamp, upsert_turn};
 use super::{
     AgentRuntime, CloseReason, DriverStartOutcome, MSG_CONVERSATION_RECORD_FAILED,
     MSG_EXECUTABLE_EMPTY, MSG_FOLDER_MISSING, MSG_INTERRUPTED, MSG_REQUEST_NOT_FOUND,
@@ -87,36 +91,64 @@ impl WorkerActor {
         if let Err(message) = check_folder(&request.folder) {
             return StartPrepared::Failed(failure(TAG_INVALID_FOLDER, &message));
         }
-        let agent_call = wait_start_call(self.ensure_agent(&request.folder), inbox).await;
-        if let Err(prepared) = self.finish_start_call(agent_call) {
-            return prepared;
-        }
-        let conversation_call = wait_start_call(
-            self.ensure_conversation(&request.folder, &request.run_id),
-            inbox,
-        )
-        .await;
-        if let Err(prepared) = self.finish_start_call(conversation_call) {
-            return prepared;
-        }
-        match self.driver_start_turn(request, inbox).await {
-            DriverStartOutcome::Started => self.accept_started_turn(request).await,
-            DriverStartOutcome::Failed(failure_item) => {
-                if failure_item.tag == TAG_TRANSPORT_CLOSED
-                    && let Some(runtime) = self.agent.take()
-                {
-                    self.close_runtime(runtime).await;
+        let initial_native = self.conversation.native_conversation_id.clone();
+        let max_tries = max_start_tries(self.worker_opened);
+        for attempt in 1..=max_tries {
+            let agent_call = wait_start_call(self.ensure_agent(&request.folder), inbox).await;
+            if let Err(prepared) = self.finish_start_call(agent_call) {
+                return prepared;
+            }
+            let conversation_call = wait_start_call(
+                self.ensure_conversation(
+                    &request.folder,
+                    &request.run_id,
+                    initial_native.is_some(),
+                ),
+                inbox,
+            )
+            .await;
+            if let Err(prepared) = self.finish_start_call(conversation_call) {
+                return prepared;
+            }
+            match self.driver_start_turn(request, inbox).await {
+                DriverStartOutcome::Started => {
+                    self.worker_opened = true;
+                    return self.accept_started_turn(request).await;
                 }
-                self.record_failed_turn();
-                StartPrepared::Failed(failure_item)
-            }
-            DriverStartOutcome::Interrupted => {
-                StartPrepared::Failed(failure(TAG_INTERRUPTED, MSG_INTERRUPTED))
-            }
-            DriverStartOutcome::CloseRequested { reply, reason } => {
-                StartPrepared::Closed { reply, reason }
+                DriverStartOutcome::Interrupted => {
+                    return StartPrepared::Failed(failure(TAG_INTERRUPTED, MSG_INTERRUPTED));
+                }
+                DriverStartOutcome::CloseRequested { reply, reason } => {
+                    return StartPrepared::Closed { reply, reason };
+                }
+                DriverStartOutcome::Failed { error, retryable } => {
+                    if should_retry_start(retryable, attempt, max_tries) {
+                        self.reset_for_start_retry(initial_native.clone()).await;
+                        continue;
+                    }
+                    return self.finish_failed_start(error).await;
+                }
             }
         }
+        StartPrepared::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED))
+    }
+
+    async fn reset_for_start_retry(&mut self, initial_native: Option<String>) {
+        if let Some(runtime) = self.agent.take() {
+            self.close_runtime(runtime).await;
+        }
+        self.conversation_open_attempted = false;
+        self.conversation.native_conversation_id = initial_native;
+    }
+
+    async fn finish_failed_start(&mut self, error: FailureItem) -> StartPrepared {
+        if error.tag == TAG_TRANSPORT_CLOSED
+            && let Some(runtime) = self.agent.take()
+        {
+            self.close_runtime(runtime).await;
+        }
+        self.record_failed_turn();
+        StartPrepared::Failed(error)
     }
 
     fn finish_start_call(
@@ -142,19 +174,21 @@ impl WorkerActor {
             return StartPrepared::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
         };
         let turn_id = uuid::Uuid::new_v4().to_string();
-        let ordinal = self.next_ordinal();
+        let ordinal = next_turn_ordinal(&self.state, &self.conversation_id);
+        let started_at = timestamp(&self.config);
         let turn = TurnContext {
             request: request.clone(),
             turn_id: turn_id.clone(),
             conversation_id: self.conversation_id.clone(),
             ordinal,
+            started_at: started_at.clone(),
         };
         let record = TurnRecord {
             id: turn_id,
             conversation_id: self.conversation_id.clone(),
             ordinal,
             status: ProviderTurnStatus::Running,
-            started_at: timestamp(&self.config),
+            started_at,
             completed_at: None,
         };
         self.conversation.status = ConversationStatus::Active;
@@ -179,28 +213,16 @@ impl WorkerActor {
         StartPrepared::Started(Box::new((runtime, turn)))
     }
 
-    fn next_ordinal(&self) -> u64 {
-        let state = lock_state(&self.state);
-        let max = state
-            .turns
-            .iter()
-            .filter(|turn| turn.conversation_id == self.conversation_id)
-            .map(|turn| turn.ordinal)
-            .max()
-            .unwrap_or(0);
-        max.saturating_add(1)
-    }
-
     fn record_failed_turn(&mut self) {
+        let now = timestamp(&self.config);
         let record = TurnRecord {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: self.conversation_id.clone(),
-            ordinal: self.next_ordinal(),
+            ordinal: next_turn_ordinal(&self.state, &self.conversation_id),
             status: ProviderTurnStatus::Failed,
-            started_at: timestamp(&self.config),
-            completed_at: Some(timestamp(&self.config)),
+            started_at: now.clone(),
+            completed_at: Some(now),
         };
-        upsert_turn(&self.state, &record);
         self.publish(ProviderEvent::TurnChanged(record));
     }
 
@@ -284,7 +306,12 @@ impl WorkerActor {
         }
     }
 
-    async fn ensure_conversation(&mut self, folder: &str, run_id: &str) -> Result<(), FailureItem> {
+    async fn ensure_conversation(
+        &mut self,
+        folder: &str,
+        run_id: &str,
+        replace_existing: bool,
+    ) -> Result<(), FailureItem> {
         let native_id = self.conversation.native_conversation_id.clone();
         let loaded = self
             .agent
@@ -297,10 +324,19 @@ impl WorkerActor {
         self.conversation_open_attempted = true;
         match native_id {
             Some(native) => {
-                self.reactivate_conversation(&native, folder, opens_new_worker, run_id)
+                self.reactivate_conversation(
+                    &native,
+                    folder,
+                    opens_new_worker,
+                    run_id,
+                    replace_existing,
+                )
+                .await
+            }
+            None => {
+                self.open_new_conversation(folder, run_id, replace_existing)
                     .await
             }
-            None => self.open_new_conversation(folder, run_id).await,
         }
     }
 
@@ -310,6 +346,7 @@ impl WorkerActor {
         folder: &str,
         opens_new_worker: bool,
         run_id: &str,
+        replace_existing: bool,
     ) -> Result<(), FailureItem> {
         let Some(agent) = self.agent.as_mut() else {
             return Err(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
@@ -334,7 +371,8 @@ impl WorkerActor {
                 let error = failure.error;
                 self.log_conversation_load_failed(error.tag(), &log_text);
                 if can_open_new_after_load_error(&error) {
-                    self.open_new_conversation(folder, run_id).await
+                    self.open_new_conversation(folder, run_id, replace_existing)
+                        .await
                 } else {
                     let step = if opens_new_worker {
                         StartStepKind::OpenConversation
@@ -351,13 +389,17 @@ impl WorkerActor {
         &mut self,
         folder: &str,
         run_id: &str,
+        replace_existing: bool,
     ) -> Result<(), FailureItem> {
         let Some(agent) = self.agent.as_mut() else {
             return Err(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
         };
         let result = agent.connection.open_session(Path::new(folder)).await;
         match result {
-            Ok(start) => self.adopt_new_conversation(start, run_id).await,
+            Ok(start) => {
+                self.adopt_new_conversation(start, run_id, replace_existing)
+                    .await
+            }
             Err(error) => {
                 let exit = self
                     .agent
@@ -373,6 +415,7 @@ impl WorkerActor {
         &mut self,
         start: SessionStart,
         run_id: &str,
+        replace_existing: bool,
     ) -> Result<(), FailureItem> {
         let native = start.native_conversation_id.clone();
         let capability_report = Some(map_capability_report(&start.capabilities));
@@ -382,6 +425,7 @@ impl WorkerActor {
                 run_id: run_id.to_string(),
                 native_conversation_id: native.clone(),
                 capability_report,
+                replace_existing,
             })
             .await;
         if reply == ProviderInputReply::Refused {
@@ -442,7 +486,10 @@ impl WorkerActor {
         inbox: &mut mpsc::Receiver<WorkerCommand>,
     ) -> DriverStartOutcome {
         let Some(agent) = self.agent.as_mut() else {
-            return DriverStartOutcome::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
+            return DriverStartOutcome::Failed {
+                error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
+                retryable: false,
+            };
         };
         let turn_request = TurnRequest {
             message: request.user_message.clone(),
@@ -659,16 +706,6 @@ fn acp_options(config: &ProviderWorkerConfig, program: String) -> AcpOptions {
     }
 }
 
-fn start_result_outcome(result: Result<(), AcpError>) -> DriverStartOutcome {
-    match result {
-        Ok(()) => DriverStartOutcome::Started,
-        Err(error @ AcpError::ModelNotAdvertised { .. }) => {
-            DriverStartOutcome::Failed(failure("model-not-advertised", &error.message()))
-        }
-        Err(error) => DriverStartOutcome::Failed(acp_failure(&error)),
-    }
-}
-
 fn can_open_new_after_load_error(error: &AcpError) -> bool {
     matches!(
         error,
@@ -689,31 +726,6 @@ fn load_error_log_text(error: &AcpError, agent_text: Option<&str>) -> String {
         }
         None => policy::clean_error_message(&error.message()),
     }
-}
-
-pub(super) fn acp_failure(error: &AcpError) -> FailureItem {
-    let tag = match error {
-        AcpError::InitializeTimeout
-        | AcpError::SessionNewTimeout
-        | AcpError::SessionLoadTimeout
-        | AcpError::SessionResumeTimeout => "startup-timeout",
-        AcpError::ModelNotAdvertised { .. } => "model-not-advertised",
-        other => other.tag(),
-    };
-    failure(tag, &error.message())
-}
-
-fn is_fatal_connection_error(error: &AcpError) -> bool {
-    matches!(
-        error,
-        AcpError::InitializeTimeout
-            | AcpError::SessionNewTimeout
-            | AcpError::SessionLoadTimeout
-            | AcpError::SessionResumeTimeout
-            | AcpError::TransportClosed
-            | AcpError::MalformedFrame
-            | AcpError::ProtocolVersion2
-    )
 }
 
 fn map_permission_mode(mode: raktar_messages::PermissionMode) -> PermissionMode {

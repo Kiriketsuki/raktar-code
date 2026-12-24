@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     PermissionOptionKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOption, SessionConfigSelectOptions, ToolKind,
+    SessionConfigSelectOption, SessionConfigSelectOptions, SessionMode, SessionModeState, ToolKind,
 };
 
 const MODELS_FLAG: &str = "--models";
@@ -60,7 +60,19 @@ const PROMPT_COUNTER_FLAG: &str = "--prompt-counter";
 const HANG_FIRST_SET_CONFIG_FLAG: &str = "--hang-first-set-config";
 const FAIL_SET_CONFIG_FLAG: &str = "--fail-set-config";
 const FAIL_SET_CONFIG_ON_FLAG: &str = "--fail-set-config-on";
+const FAIL_SET_CONFIG_RUNS_FLAG: &str = "--fail-set-config-runs";
 const EXIT_ON_SET_CONFIG_FLAG: &str = "--exit-on-set-config";
+const EXIT_ON_SET_CONFIG_RUNS_FLAG: &str = "--exit-on-set-config-runs";
+const SET_CONFIG_WAIT_FOR_FLAG: &str = "--set-config-wait-for";
+const MODES_FLAG: &str = "--modes";
+const FAIL_SET_MODE_FLAG: &str = "--fail-set-mode";
+const FAIL_SET_MODE_ON_FLAG: &str = "--fail-set-mode-on";
+const FAIL_SET_MODE_RUNS_FLAG: &str = "--fail-set-mode-runs";
+const EXIT_ON_SET_MODE_FLAG: &str = "--exit-on-set-mode";
+const EXIT_ON_SET_MODE_RUNS_FLAG: &str = "--exit-on-set-mode-runs";
+const SET_MODE_WAIT_FOR_FLAG: &str = "--set-mode-wait-for";
+const REMOVE_MODEL_ON_PROMPT_FLAG: &str = "--remove-model-on-prompt";
+const PLAN_GATE_DIR_FLAG: &str = "--plan-gate-dir";
 const CLOSE_ARRIVED_FILE_FLAG: &str = "--close-arrived-file";
 const CLOSE_WAIT_FOR_FLAG: &str = "--close-wait-for";
 const CLOSE_REPLIED_FILE_FLAG: &str = "--close-replied-file";
@@ -98,6 +110,9 @@ pub enum TurnScript {
     StreamText,
     OpenItems,
     RealShape,
+    PlanA84,
+    PlanEmpty,
+    PlanRemoved,
 }
 
 impl TurnScript {
@@ -122,6 +137,9 @@ impl TurnScript {
             "stream-text" => Ok(Self::StreamText),
             "open-items" => Ok(Self::OpenItems),
             "real-shape" => Ok(Self::RealShape),
+            "plan-a84" => Ok(Self::PlanA84),
+            "plan-empty" => Ok(Self::PlanEmpty),
+            "plan-removed" => Ok(Self::PlanRemoved),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -190,7 +208,19 @@ pub struct ScriptOptions {
     pub hang_first_set_config: bool,
     pub fail_set_config: bool,
     pub fail_set_config_on: Option<usize>,
+    pub fail_set_config_runs: Option<usize>,
     pub exit_on_set_config: Option<usize>,
+    pub exit_on_set_config_runs: Option<usize>,
+    pub set_config_wait_for: Option<String>,
+    pub modes: Option<(String, Vec<(String, String)>)>,
+    pub fail_set_mode: bool,
+    pub fail_set_mode_on: Option<usize>,
+    pub fail_set_mode_runs: Option<usize>,
+    pub exit_on_set_mode: Option<usize>,
+    pub exit_on_set_mode_runs: Option<usize>,
+    pub set_mode_wait_for: Option<String>,
+    pub remove_model_on_prompt: Vec<ModelEntry>,
+    pub plan_gate_dir: Option<String>,
     pub close_arrived_file: Option<String>,
     pub close_wait_for: Option<String>,
     pub close_replied_file: Option<String>,
@@ -413,7 +443,11 @@ impl ScriptOptions {
                 _ if arg.starts_with(BY_HAND_FLAG_PREFIX) => {
                     options.by_hand = Some(parse_by_hand_arg(&arg)?);
                 }
-                other => return Err(format!("unknown argument: {other}")),
+                other => {
+                    if !apply_setup_flag(&mut options, other, &mut args)? {
+                        return Err(format!("unknown argument: {other}"));
+                    }
+                }
             }
         }
         Ok(options)
@@ -441,6 +475,15 @@ impl ScriptOptions {
 
     pub fn update_model_config_options(&self) -> Option<Vec<SessionConfigOption>> {
         Self::config_options_for(&self.update_models)
+    }
+
+    pub fn session_modes(&self) -> Option<SessionModeState> {
+        let (current, entries) = self.modes.as_ref()?;
+        let available = entries
+            .iter()
+            .map(|(id, name)| SessionMode::new(id.clone(), name.clone()))
+            .collect();
+        Some(SessionModeState::new(current.clone(), available))
     }
 
     pub fn permission_option_list(
@@ -592,4 +635,111 @@ fn parse_millis_for_flag(flag: &str, value: Option<String>) -> Result<Duration, 
         .parse::<u64>()
         .map_err(|_| format!("invalid millisecond value: {value}"))?;
     Ok(Duration::from_millis(millis))
+}
+
+fn apply_setup_flag(
+    options: &mut ScriptOptions,
+    flag: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    if apply_config_flag(options, flag, args)? || apply_mode_flag(options, flag, args)? {
+        return Ok(true);
+    }
+    match flag {
+        REMOVE_MODEL_ON_PROMPT_FLAG => {
+            parse_models_arg_into(&mut options.remove_model_on_prompt, args.next())?;
+            Ok(true)
+        }
+        PLAN_GATE_DIR_FLAG => {
+            options.plan_gate_dir = Some(parse_text_arg(PLAN_GATE_DIR_FLAG, args.next())?);
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn apply_config_flag(
+    options: &mut ScriptOptions,
+    flag: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    match flag {
+        FAIL_SET_CONFIG_RUNS_FLAG => {
+            let value = parse_count_arg(FAIL_SET_CONFIG_RUNS_FLAG, args.next())?;
+            options.fail_set_config_runs = Some(value);
+            Ok(true)
+        }
+        EXIT_ON_SET_CONFIG_RUNS_FLAG => {
+            let value = parse_count_arg(EXIT_ON_SET_CONFIG_RUNS_FLAG, args.next())?;
+            options.exit_on_set_config_runs = Some(value);
+            Ok(true)
+        }
+        SET_CONFIG_WAIT_FOR_FLAG => {
+            let value = parse_text_arg(SET_CONFIG_WAIT_FOR_FLAG, args.next())?;
+            options.set_config_wait_for = Some(value);
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn apply_mode_flag(
+    options: &mut ScriptOptions,
+    flag: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    match flag {
+        MODES_FLAG => {
+            options.modes = Some(parse_modes_arg(args.next())?);
+            Ok(true)
+        }
+        FAIL_SET_MODE_FLAG => {
+            options.fail_set_mode = true;
+            Ok(true)
+        }
+        FAIL_SET_MODE_ON_FLAG => {
+            options.fail_set_mode_on = Some(parse_count_arg(FAIL_SET_MODE_ON_FLAG, args.next())?);
+            Ok(true)
+        }
+        FAIL_SET_MODE_RUNS_FLAG => {
+            let value = parse_count_arg(FAIL_SET_MODE_RUNS_FLAG, args.next())?;
+            options.fail_set_mode_runs = Some(value);
+            Ok(true)
+        }
+        EXIT_ON_SET_MODE_FLAG => {
+            options.exit_on_set_mode = Some(parse_count_arg(EXIT_ON_SET_MODE_FLAG, args.next())?);
+            Ok(true)
+        }
+        EXIT_ON_SET_MODE_RUNS_FLAG => {
+            let value = parse_count_arg(EXIT_ON_SET_MODE_RUNS_FLAG, args.next())?;
+            options.exit_on_set_mode_runs = Some(value);
+            Ok(true)
+        }
+        SET_MODE_WAIT_FOR_FLAG => {
+            options.set_mode_wait_for = Some(parse_text_arg(SET_MODE_WAIT_FOR_FLAG, args.next())?);
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn parse_modes_arg(value: Option<String>) -> Result<(String, Vec<(String, String)>), String> {
+    let value = parse_text_arg(MODES_FLAG, value)?;
+    let Some((current, list)) = value.split_once(':') else {
+        return Err(format!("invalid modes value: {value}"));
+    };
+    if current.is_empty() || list.is_empty() {
+        return Err(format!("invalid modes value: {value}"));
+    }
+    let mut entries = Vec::new();
+    for item in list.split(',') {
+        let Some((id, name)) = item.split_once('=') else {
+            return Err(format!("invalid mode entry: {item}"));
+        };
+        if id.is_empty() || name.is_empty() {
+            return Err(format!("invalid mode entry: {item}"));
+        }
+        entries.push((id.to_owned(), name.to_owned()));
+    }
+    Ok((current.to_owned(), entries))
 }

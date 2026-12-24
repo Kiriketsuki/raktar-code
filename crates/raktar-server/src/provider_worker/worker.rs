@@ -1,5 +1,6 @@
 mod close;
 mod start;
+mod start_retry;
 mod state;
 mod text;
 mod turn;
@@ -14,11 +15,13 @@ use raktar_messages::{
 use raktar_provider_acp::{AcpConnection, AcpError, ActivityStatus, CapabilityReport, TurnEvent};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::config::ProviderWorkerConfig;
+use super::config::{
+    PROVIDER_INPUT_RETRY_BASE_DELAY, PROVIDER_INPUT_RETRY_MAX_DELAY, ProviderWorkerConfig,
+};
 use super::data::{
     ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderConversationRecord,
-    ProviderEvent, ProviderInput, ProviderSnapshot, ProviderTurnStatus, ProviderWorkerRecord,
-    TurnContext, WorkerStatus,
+    ProviderEvent, ProviderInput, ProviderTurnStatus, ProviderWorkerRecord, TurnContext,
+    WorkerStatus,
 };
 use crate::command_task::{CommandHandle, ProviderInputReply};
 use crate::host_link::{HostLink, HostProcess};
@@ -63,9 +66,11 @@ const MSG_RESOLVE_FAILED: &str = "The agent executable check did not finish.";
 const MSG_EXECUTABLE_EMPTY: &str = "The agent executable is not set.";
 const MSG_FOLDER_MISSING: &str = "The workspace folder does not exist or is not a directory: ";
 const MSG_INTERRUPTED: &str = "The turn start was stopped.";
+const PROVIDER_INPUT_RETRY_FACTOR: u32 = 2;
 const MSG_CONVERSATION_RECORD_FAILED: &str = "The conversation record could not be saved.";
 
-pub(crate) type SharedState = Arc<std::sync::Mutex<ProviderSnapshot>>;
+pub(crate) use self::state::ProviderMemory;
+pub(crate) type SharedState = Arc<std::sync::Mutex<ProviderMemory>>;
 
 pub(super) struct WorkerInit {
     pub(super) worker_id: String,
@@ -149,6 +154,7 @@ struct WorkerActor {
     pending: HashMap<String, PendingEntry>,
     active_turn: Option<TurnContext>,
     conversation_open_attempted: bool,
+    worker_opened: bool,
     commands: Option<CommandHandle>,
     streaming_text: StreamingText,
 }
@@ -176,7 +182,10 @@ enum StartStep {
 
 enum DriverStartOutcome {
     Started,
-    Failed(FailureItem),
+    Failed {
+        error: FailureItem,
+        retryable: bool,
+    },
     Interrupted,
     CloseRequested {
         reply: oneshot::Sender<()>,
@@ -228,6 +237,7 @@ impl WorkerActor {
         let existing_conversation = {
             let state = lock_state(&init.state);
             state
+                .snapshot
                 .conversations
                 .iter()
                 .find(|conversation| conversation.id == init.conversation_id)
@@ -263,6 +273,7 @@ impl WorkerActor {
             pending: HashMap::new(),
             active_turn: None,
             conversation_open_attempted: false,
+            worker_opened: false,
             commands: init.commands,
             streaming_text: StreamingText::default(),
         }
@@ -272,17 +283,34 @@ impl WorkerActor {
         let Some(commands) = &self.commands else {
             return ProviderInputReply::Accepted;
         };
-        match commands.submit_provider_input(input).await {
-            Ok(reply) => reply,
-            Err(error) => {
-                tracing::debug!(
-                    component = crate::logging::COMPONENT,
-                    event = "provider_input_dropped",
-                    error_tag = error.tag(),
-                    worker_id = self.worker_id.as_str(),
-                    message = "provider input was not accepted"
-                );
-                ProviderInputReply::Refused
+        let mut delay = PROVIDER_INPUT_RETRY_BASE_DELAY;
+        loop {
+            match commands.submit_provider_input(input.clone()).await {
+                Ok(ProviderInputReply::Accepted) => return ProviderInputReply::Accepted,
+                Ok(ProviderInputReply::Refused) => return ProviderInputReply::Refused,
+                Ok(ProviderInputReply::CommitFailed) => {
+                    tracing::warn!(
+                        component = crate::logging::COMPONENT,
+                        event = "provider_input_commit_retry",
+                        worker_id = self.worker_id.as_str(),
+                        delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                        message = "provider input commit failed and will retry"
+                    );
+                    tokio::time::sleep(delay).await;
+                    delay = delay
+                        .saturating_mul(PROVIDER_INPUT_RETRY_FACTOR)
+                        .min(PROVIDER_INPUT_RETRY_MAX_DELAY);
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        component = crate::logging::COMPONENT,
+                        event = "provider_input_dropped",
+                        error_tag = error.tag(),
+                        worker_id = self.worker_id.as_str(),
+                        message = "provider input was not accepted"
+                    );
+                    return ProviderInputReply::Refused;
+                }
             }
         }
     }

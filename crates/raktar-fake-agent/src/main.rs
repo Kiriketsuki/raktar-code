@@ -2,6 +2,7 @@ mod by_hand;
 mod child_proc;
 mod options;
 mod permissions;
+mod plan_scripts;
 mod prompt_error;
 mod real_shape;
 mod updates;
@@ -18,10 +19,9 @@ use agent_client_protocol::v1::schema::{
     PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest, SessionCapabilities,
     SessionCloseCapabilities, SessionDeleteCapabilities, SessionNotification,
-    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, StopReason,
-    Terminal, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    StopReason, Terminal, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
@@ -60,9 +60,8 @@ const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
 const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
 const AGENT_STACK_SIZE: usize = 8 * 1024 * 1024;
 
-static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
+pub(crate) static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
-static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -186,40 +185,8 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
 mod session_calls;
 use session_calls::{
     handle_close_session, handle_delete_session, handle_load_session, handle_open_items_prompt,
-    handle_resume_session, wait_for_handshake, wait_for_prompt,
+    handle_resume_session, handle_set_config, handle_set_mode, wait_for_handshake, wait_for_prompt,
 };
-
-async fn handle_set_config(
-    _request: SetSessionConfigOptionRequest,
-    responder: Responder<SetSessionConfigOptionResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/set_config_option");
-    let count = SET_CONFIG_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-    if options.fail_set_config || options.fail_set_config_on == Some(count) {
-        return responder.respond_with_error(Error::invalid_params().data("model refused"));
-    }
-    if options.exit_on_set_config == Some(count) {
-        std::process::exit(0);
-    }
-    if options.hang_first_set_config && count == 1 {
-        tokio::time::sleep(Duration::from_millis(800)).await;
-    }
-    responder.respond(SetSessionConfigOptionResponse::new(
-        options.model_config_options().unwrap_or_default(),
-    ))
-}
-
-async fn handle_set_mode(
-    _request: SetSessionModeRequest,
-    responder: Responder<SetSessionModeResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/set_mode");
-    responder.respond(SetSessionModeResponse::new())
-}
 
 async fn handle_initialize(
     initialize: InitializeRequest,
@@ -306,7 +273,8 @@ async fn handle_new_session(
     }
     responder.respond(
         NewSessionResponse::new(current_session_id())
-            .config_options(options.model_config_options()),
+            .config_options(options.model_config_options())
+            .modes(options.session_modes()),
     )?;
     if options.early_model_update {
         return Ok(());
@@ -370,6 +338,13 @@ async fn handle_prompt(
     if let Some(folder) = &options.by_hand {
         return by_hand::handle_prompt(request, responder, cx, options, folder);
     }
+    if count == 1
+        && let Some(config_options) =
+            ScriptOptions::config_options_for(&options.remove_model_on_prompt)
+    {
+        let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
+        send_updates(&cx, &[update])?;
+    }
     dispatch_turn_script(responder, cx, options)
 }
 
@@ -419,6 +394,9 @@ fn dispatch_turn_script(
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
         TurnScript::RealShape => real_shape::unexpected_prompt(responder),
+        TurnScript::PlanA84 => plan_scripts::handle_plan_a84_prompt(responder, cx, options),
+        TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),
+        TurnScript::PlanRemoved => plan_scripts::handle_plan_removed_prompt(responder, cx),
     }
 }
 

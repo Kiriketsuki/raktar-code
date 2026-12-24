@@ -23,7 +23,6 @@ fn run(status: &str, started: Option<i64>, completed: Option<i64>) -> PresentedR
         requested_at: Some(at(90)),
         started_at: started.map(at),
         completed_at: completed.map(at),
-        ..Default::default()
     }
 }
 

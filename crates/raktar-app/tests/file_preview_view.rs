@@ -30,6 +30,9 @@ use serde_json::json;
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const REQUESTED_FRAME_LIMIT: usize = 8;
 const PREVIEW_LINE_HEIGHT: f32 = 18.0;
+const PANEL_WINDOW_WIDTH: i32 = 1100;
+const PANEL_WINDOW_HEIGHT: i32 = 700;
+const CENTER_TEST_WINDOW_HEIGHT: i32 = 1400;
 
 struct TempDir {
     path: PathBuf,
@@ -140,13 +143,23 @@ fn open_panel(
     name: &str,
     root: &str,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    open_panel_sized(cx, name, root, PANEL_WINDOW_WIDTH, PANEL_WINDOW_HEIGHT)
+}
+
+fn open_panel_sized(
+    cx: &mut TestAppContext,
+    name: &str,
+    root: &str,
+    width: i32,
+    height: i32,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     let store = FileStateStore::new(dir.path());
     let placement = Placement {
         x: 0,
         y: 0,
-        width: 1100,
-        height: 700,
+        width,
+        height,
         maximized: false,
     };
     cx.update(|app| {
@@ -795,7 +808,13 @@ fn p3b_preview_uses_the_code_font_and_counts_columns(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn q2_b19_wrapped_line_target_stands_in_view(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_panel(cx, "q2-target", "/work");
+    let (_dir, window, mut visual) = open_panel_sized(
+        cx,
+        "q2-target",
+        "/work",
+        PANEL_WINDOW_WIDTH,
+        CENTER_TEST_WINDOW_HEIGHT,
+    );
     let read = open_preview(&mut visual, window, "docs/target.txt", Some(250));
     let contents = numbered_file(400, 2_000);
     apply_result_undrawn(
@@ -813,7 +832,10 @@ fn q2_b19_wrapped_line_target_stands_in_view(cx: &mut TestAppContext) {
         .expect("marked line 250");
     let marked_middle = marked.origin.y.as_f32() + marked.size.height.as_f32() / 2.0;
     let view_middle = view.origin.y.as_f32() + view.size.height.as_f32() / 2.0;
-    assert!((marked_middle - view_middle).abs() <= PREVIEW_LINE_HEIGHT + 0.5);
+    assert!(
+        (marked_middle - view_middle).abs() <= PREVIEW_LINE_HEIGHT + 0.5,
+        "marked={marked:?} view={view:?}"
+    );
 }
 
 #[gpui::test]

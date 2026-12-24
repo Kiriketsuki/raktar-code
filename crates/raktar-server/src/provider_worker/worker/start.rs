@@ -335,8 +335,12 @@ impl WorkerActor {
                 if can_open_new_after_load_error(&error) {
                     self.open_new_conversation(folder, run_id).await
                 } else {
-                    self.handle_session_error(&error, StartStepKind::ResumeConversation, exit)
-                        .await
+                    let step = if opens_new_worker {
+                        StartStepKind::OpenConversation
+                    } else {
+                        StartStepKind::ResumeConversation
+                    };
+                    self.handle_session_error(&error, step, exit).await
                 }
             }
         }

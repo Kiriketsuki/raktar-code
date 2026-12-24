@@ -413,3 +413,7 @@ fn separator_row(theme: &Theme) -> AnyElement {
         )
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "draft_rows_view_tests.rs"]
+mod tests;

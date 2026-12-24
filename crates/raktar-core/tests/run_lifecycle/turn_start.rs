@@ -1,10 +1,10 @@
 use super::*;
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS,
-    START_TURN_ACTION_KIND, THREAD_RENAMED_EVENT, WORK_STYLE_NORMAL, decode_start_turn_ids,
-    read_activity_item_record, turn_start_request,
+    START_TURN_ACTION_KIND, WORK_STYLE_NORMAL, decode_start_turn_ids, read_activity_item_record,
+    turn_start_request,
 };
-use raktar_messages::{PermissionMode, ProviderRecordChanged, ThreadRecord, ToValue, WorkStyle};
+use raktar_messages::{PermissionMode, ProviderRecordChanged, ToValue, WorkStyle};
 
 const OTHER_PROVIDER: &str = "other-provider";
 
@@ -99,25 +99,20 @@ fn message_item(decision: &RunDecision, message_id: &str) -> raktar_messages::Ac
 }
 
 fn change_permission_mode(state: DecisionState, mode: &str, stream_position: u64) -> DecisionState {
-    let thread = state.thread(THREAD_ID).expect("thread").clone();
-    let changed = ThreadRecord {
-        permission_mode: mode.to_string(),
-        updated_at: TIME_3.to_string(),
-        ..thread
-    };
-    let event = raktar_messages::Event {
-        event_sequence: 0,
+    let _ = stream_position;
+    let command = Command::SetThreadPermissionMode(raktar_core::SetThreadPermissionMode {
+        command_id: "cmd-mode".to_string(),
         event_id: "evt-mode".to_string(),
-        command_id: None,
-        stream: raktar_core::thread_stream(THREAD_ID),
-        stream_position,
-        event_type: THREAD_RENAMED_EVENT.to_string(),
         occurred_at: TIME_3.to_string(),
-        run_id: None,
-        turn_step_id: None,
-        payload: changed.to_value(),
-    };
-    apply(state, &event).expect("change permission mode")
+        thread_id: THREAD_ID.to_string(),
+        permission_mode: mode.to_string(),
+    });
+    let decision = decide(&state, &command).expect("set permission mode");
+    let mut next = state;
+    for event in decision.events {
+        next = apply(next, &event).expect("apply permission mode");
+    }
+    next
 }
 
 #[test]

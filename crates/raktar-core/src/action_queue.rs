@@ -14,6 +14,7 @@ pub struct QueueKinds {
     pub start_run: Vec<String>,
     pub process_bound: Vec<String>,
     pub start_override: Vec<String>,
+    pub abort: Vec<String>,
 }
 
 impl QueueKinds {
@@ -42,6 +43,11 @@ impl QueueKinds {
         self
     }
 
+    pub fn with_abort(mut self, kind: &str) -> Self {
+        self.abort.push(kind.to_string());
+        self
+    }
+
     fn is_stop(&self, kind: &str) -> bool {
         contains_kind(&self.stop, kind)
     }
@@ -60,6 +66,10 @@ impl QueueKinds {
 
     fn is_start_override(&self, kind: &str) -> bool {
         contains_kind(&self.start_override, kind)
+    }
+
+    fn is_abort(&self, kind: &str) -> bool {
+        contains_kind(&self.abort, kind)
     }
 }
 
@@ -194,11 +204,14 @@ pub fn stop_exception(
 fn blocked_by_running(state: &ActionQueue, thread_id: &str, kind: &str) -> bool {
     let candidate_is_stop = state.kinds.is_stop(kind);
     let candidate_overrides_start = state.kinds.is_start_override(kind);
+    let candidate_aborts = state.kinds.is_abort(kind);
     state.actions.iter().any(|action| {
         action.thread_id == thread_id
             && action.status == ActionStatus::Running
             && !(candidate_is_stop && state.kinds.is_steer(&action.kind))
             && !(candidate_overrides_start && state.kinds.is_start_run(&action.kind))
+            && !(candidate_is_stop && state.kinds.is_stop(&action.kind))
+            && !candidate_aborts
     })
 }
 
@@ -209,6 +222,13 @@ fn pending_candidate<'a>(state: &'a ActionQueue, thread_id: &str) -> Option<&'a 
         .filter(|action| action.thread_id == thread_id && action.status == ActionStatus::Pending)
         .collect();
     pending.sort_by(|left, right| action_order(left, right));
+    if let Some(action) = pending
+        .iter()
+        .copied()
+        .find(|action| state.kinds.is_abort(&action.kind))
+    {
+        return Some(action);
+    }
     let first = pending.first().copied()?;
     if state.kinds.is_stop(&first.kind) || !state.kinds.is_steer(&first.kind) {
         return Some(first);

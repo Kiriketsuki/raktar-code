@@ -17,7 +17,7 @@ use super::start::acp_failure;
 use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
 use super::text::StreamingText;
 use super::{
-    AgentRuntime, EVENT_APPROVAL_INPUT_REFUSED, EVENT_AUTO_APPROVAL_FAILED,
+    AgentRuntime, CloseReason, EVENT_APPROVAL_INPUT_REFUSED, EVENT_AUTO_APPROVAL_FAILED,
     EVENT_PENDING_CANCEL_FAILED, EVENT_REFUSED_CANCEL_FAILED, FinishedTurn, MSG_NO_ACTIVE_TURN,
     MSG_REQUEST_NOT_FOUND, MSG_TURN_ALREADY_ACTIVE, PendingEntry, TAG_NO_ACTIVE_TURN,
     TAG_PROMPT_ERROR, TAG_REFUSED_APPROVAL_CANCELLED, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT,
@@ -85,8 +85,14 @@ impl WorkerActor {
                     }
                     return false;
                 }
-                TurnExit::Closed => {
-                    self.close_runtime(runtime).await;
+                TurnExit::Closed { reply, send_close } => {
+                    if send_close {
+                        self.close_runtime_idle(runtime).await;
+                    } else {
+                        self.close_runtime(runtime).await;
+                    }
+                    self.finish_worker_close().await;
+                    let _ = reply.send(());
                     return true;
                 }
             }
@@ -138,13 +144,24 @@ impl WorkerActor {
             WorkerCommand::StopTurn { request, reply } => {
                 self.stop_active_turn(runtime, turn, &request, reply).await
             }
-            WorkerCommand::Close { reply } => {
+            WorkerCommand::Close { reply, reason } => {
+                let had_pending = !self.pending.is_empty();
+                let (changes, cancel_error) = runtime
+                    .connection
+                    .close_active_turn(reason.activity_status());
+                if let Some(error) = cancel_error {
+                    self.log_event(EVENT_PENDING_CANCEL_FAILED, error.tag());
+                }
+                for change in changes {
+                    self.handle_activity_change(turn, change).await;
+                }
                 self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
                     .await;
-                self.finish_cancelled_turn(turn).await;
-                self.finish_worker_close().await;
-                let _ = reply.send(());
-                TurnExit::Closed
+                self.finish_closed_turn(turn, reason).await;
+                TurnExit::Closed {
+                    reply,
+                    send_close: !had_pending,
+                }
             }
         }
     }
@@ -492,9 +509,12 @@ impl WorkerActor {
     }
 
     pub(super) async fn finish_cancelled_turn(&mut self, turn: &TurnContext) {
-        self.flush_held_text(turn, ActivityStatus::Cancelled).await;
-        self.complete_turn(turn, ProviderTurnStatus::Cancelled, None)
-            .await;
+        self.finish_closed_turn(turn, CloseReason::Orderly).await;
+    }
+
+    pub(super) async fn finish_closed_turn(&mut self, turn: &TurnContext, reason: CloseReason) {
+        self.flush_held_text(turn, reason.activity_status()).await;
+        self.complete_turn(turn, reason.turn_status(), None).await;
     }
 
     pub(super) async fn cancel_refused_turn(

@@ -201,6 +201,18 @@ async fn second_commit_failure_retries_workspace_ready_on_repeat() {
     assert_eq!(after.runs[0].status, THREAD_STATUS_STARTING);
     assert_eq!(after.thread.status, THREAD_STATUS_STARTING);
     assert!(has_turn_start_action(&case));
+    let state = tokio::time::timeout(WAIT_TIMEOUT, system.handle().decision_state())
+        .await
+        .expect("state timeout")
+        .expect("decision state");
+    assert_eq!(
+        state.run(&after.runs[0].run_id).expect("run").status,
+        THREAD_STATUS_STARTING
+    );
+    assert_eq!(
+        state.thread(THREAD_ID).expect("thread").status,
+        THREAD_STATUS_STARTING
+    );
     system.shutdown().await;
 }
 

@@ -65,6 +65,10 @@ const REFUSAL_WORDS: &str = "a value of the local agent settings is not valid";
 const LIST_REFUSAL_PREFIX: &str = "The changes of this list are not saved:";
 const RUNS_NOTE_PREFIX: &str = "A change here ends";
 const SECRET_NEW_VALUE: &str = "new-secret";
+const ROLE_BUTTON: &str = "Button";
+const ROLE_CHECKBOX: &str = "CheckBox";
+const ROLE_SWITCH: &str = "Switch";
+const ROLE_TEXT_INPUT: &str = "TextInput";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -305,19 +309,19 @@ fn deliver_all_refusals(
     count
 }
 
-fn aria_str(tree: &str, label: &str, key: &str) -> Option<String> {
+fn aria_str(tree: &str, role: &str, label: &str, key: &str) -> Option<String> {
     let root = serde_json::from_str::<Value>(tree).ok()?;
     root.get("nodes")?.as_object()?.values().find_map(|node| {
         let aria = node.get("aria")?;
-        if aria.get("label")?.as_str() != Some(label) {
+        if aria.get("role")?.as_str() != Some(role) || aria.get("label")?.as_str() != Some(label) {
             return None;
         }
         aria.get(key)?.as_str().map(str::to_string)
     })
 }
 
-fn desc_has(tree: &str, label: &str, word: &str) -> bool {
-    aria_str(tree, label, "description").is_some_and(|text| text.contains(word))
+fn desc_has(tree: &str, role: &str, label: &str, word: &str) -> bool {
+    aria_str(tree, role, label, "description").is_some_and(|text| text.contains(word))
 }
 
 fn focused_label(tree: &str) -> Option<String> {
@@ -397,7 +401,10 @@ fn assert_check_ui(visual: &mut VisualTestContext, busy: bool) -> String {
         !has_label(&tree, absent),
         "unexpected check control label {absent:?}: {tree}"
     );
-    assert_eq!(desc_has(&tree, expected, DISABLED_DESCRIPTION), busy);
+    assert_eq!(
+        desc_has(&tree, ROLE_BUTTON, expected, DISABLED_DESCRIPTION),
+        busy
+    );
     tree
 }
 
@@ -475,28 +482,30 @@ fn assert_redacted_locked(visual: &mut VisualTestContext, sensitive_id: &str) {
     assert!(tree.contains(texts::REDACTED_MARK));
     assert!(desc_has(
         &tree,
+        ROLE_TEXT_INPUT,
         VAR_NAME_ONE,
         TEXT_FIELD_READ_ONLY_DESCRIPTION
     ));
     assert!(desc_has(
         &tree,
+        ROLE_CHECKBOX,
         texts::VARIABLE_SENSITIVE_LABEL,
         DISABLED_DESCRIPTION
     ));
     let sens_label = texts::VARIABLE_SENSITIVE_LABEL;
     assert_eq!(
-        aria_str(&tree, sens_label, "toggled").as_deref(),
+        aria_str(&tree, ROLE_CHECKBOX, sens_label, "toggled").as_deref(),
         Some("True")
     );
     click(visual, sensitive_id);
     type_in(visual, VAR_NAME_ONE, "X", false);
     let after = support::a11y_tree(visual);
     assert_eq!(
-        aria_str(&after, VAR_NAME_ONE, "value").as_deref(),
+        aria_str(&after, ROLE_TEXT_INPUT, VAR_NAME_ONE, "value").as_deref(),
         Some("TOKEN")
     );
     assert_eq!(
-        aria_str(&after, sens_label, "toggled").as_deref(),
+        aria_str(&after, ROLE_CHECKBOX, sens_label, "toggled").as_deref(),
         Some("True")
     );
 }
@@ -507,20 +516,26 @@ fn assert_redacted_unlocked(visual: &mut VisualTestContext, sensitive_id: &str) 
     assert!(!tree.contains(SECRET_NEW_VALUE));
     assert!(!desc_has(
         &tree,
+        ROLE_TEXT_INPUT,
         VAR_NAME_ONE,
         TEXT_FIELD_READ_ONLY_DESCRIPTION
     ));
     let sens_label = texts::VARIABLE_SENSITIVE_LABEL;
-    assert!(!desc_has(&tree, sens_label, DISABLED_DESCRIPTION));
+    assert!(!desc_has(
+        &tree,
+        ROLE_CHECKBOX,
+        sens_label,
+        DISABLED_DESCRIPTION
+    ));
     type_in(visual, VAR_NAME_ONE, "API_TOKEN", true);
     click(visual, sensitive_id);
     let after = support::a11y_tree(visual);
     assert_eq!(
-        aria_str(&after, VAR_NAME_ONE, "value").as_deref(),
+        aria_str(&after, ROLE_TEXT_INPUT, VAR_NAME_ONE, "value").as_deref(),
         Some("API_TOKEN")
     );
     assert_eq!(
-        aria_str(&after, sens_label, "toggled").as_deref(),
+        aria_str(&after, ROLE_CHECKBOX, sens_label, "toggled").as_deref(),
         Some("False")
     );
 }
@@ -547,7 +562,7 @@ fn a45_b215_e28_refused_save_after_escape_shows_error_notice(cx: &mut TestAppCon
     open_providers(&mut visual, window);
     let reopened = support::a11y_tree(&mut visual);
     assert_eq!(
-        aria_str(&reopened, texts::EXECUTABLE_LABEL, "value").as_deref(),
+        aria_str(&reopened, ROLE_TEXT_INPUT, texts::EXECUTABLE_LABEL, "value").as_deref(),
         Some(AGENT_PATH)
     );
 }
@@ -574,7 +589,10 @@ fn a70_e28_open_page_refusals_revert_switch_and_keep_list_rows_with_notes(cx: &m
     click(&mut visual, SETTINGS_NAV_BASIC_ID);
     click(&mut visual, SETTINGS_NAV_PROVIDERS_ID);
     let reset = support::a11y_tree(&mut visual);
-    assert_eq!(aria_str(&reset, ARG_ONE, "value").as_deref(), Some("--one"));
+    assert_eq!(
+        aria_str(&reset, ROLE_TEXT_INPUT, ARG_ONE, "value").as_deref(),
+        Some("--one")
+    );
     assert!(!reset.contains(LIST_REFUSAL_PREFIX));
 }
 
@@ -588,7 +606,7 @@ fn refuse_switch_and_executable(
     let after_switch = support::a11y_tree(visual);
     assert!(after_switch.contains(&texts::save_refusal_notice(REFUSAL_WORDS)));
     assert_eq!(
-        aria_str(&after_switch, texts::ENABLED_LABEL, "toggled").as_deref(),
+        aria_str(&after_switch, ROLE_SWITCH, texts::ENABLED_LABEL, "toggled").as_deref(),
         Some("True")
     );
     type_in(visual, texts::EXECUTABLE_LABEL, BAD_AGENT_PATH, true);
@@ -597,7 +615,13 @@ fn refuse_switch_and_executable(
     deliver_save_refusal(visual, window, saves);
     let after_exec = support::a11y_tree(visual);
     assert_eq!(
-        aria_str(&after_exec, texts::EXECUTABLE_LABEL, "value").as_deref(),
+        aria_str(
+            &after_exec,
+            ROLE_TEXT_INPUT,
+            texts::EXECUTABLE_LABEL,
+            "value"
+        )
+        .as_deref(),
         Some(AGENT_PATH)
     );
 }
@@ -622,11 +646,11 @@ fn refuse_argument_and_variable(
     assert!(deliver_all_refusals(visual, window, saves) > 0);
     let tree = support::a11y_tree(visual);
     assert_eq!(
-        aria_str(&tree, ARG_ONE, "value").as_deref(),
+        aria_str(&tree, ROLE_TEXT_INPUT, ARG_ONE, "value").as_deref(),
         Some("--changed")
     );
     assert_eq!(
-        aria_str(&tree, VAR_NAME_TWO, "value").as_deref(),
+        aria_str(&tree, ROLE_TEXT_INPUT, VAR_NAME_TWO, "value").as_deref(),
         Some("EXTRA")
     );
     assert_eq!(tree.matches(LIST_REFUSAL_PREFIX).count(), 2);

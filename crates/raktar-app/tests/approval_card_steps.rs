@@ -31,6 +31,7 @@ const KIND_COMMAND: &str = "command";
 const KIND_FILE_CHANGE: &str = "file change";
 const ANSWER_LIVE: &str = "live";
 const ANSWER_UNAVAILABLE: &str = "unavailable";
+const ROLE_BUTTON: &str = "Button";
 const SPEC_MAX_UTF16_UNITS: usize = 100_000;
 const SPEC_END_UTF16_UNITS: usize = 4_000;
 const SPEC_DETAIL_BOX_MAX_HEIGHT: f32 = 160.0;
@@ -239,7 +240,10 @@ fn has_exact_label(root: &Value, expected: &str) -> bool {
 
 fn assert_button_disabled(root: &Value, label: &str, expected: bool) {
     let node = nodes_iter(root)
-        .find(|node| aria_field(node, "label") == Some(label))
+        .find(|node| {
+            aria_field(node, "role") == Some(ROLE_BUTTON)
+                && aria_field(node, "label") == Some(label)
+        })
         .unwrap_or_else(|| panic!("missing button node for label {label:?}"));
     let disabled = aria_field(node, "description") == Some(DISABLED_DESCRIPTION);
     assert_eq!(

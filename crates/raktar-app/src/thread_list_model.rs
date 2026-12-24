@@ -9,6 +9,7 @@ use raktar_client::ConnectionState;
 
 use crate::catalog_data::{PresentedRunRow, ServerVisitTime, ThreadRow};
 use crate::texts;
+use crate::thread_status::is_active_status;
 
 pub const STATUS_QUEUED: &str = "queued";
 pub const STATUS_PREPARING: &str = "preparing";
@@ -321,13 +322,6 @@ fn active_run(row: &ThreadRow) -> Option<&PresentedRunRow> {
     row.presented_run
         .as_ref()
         .filter(|run| is_active_status(&run.status))
-}
-
-fn is_active_status(status: &str) -> bool {
-    matches!(
-        status,
-        STATUS_QUEUED | STATUS_PREPARING | STATUS_STARTING | STATUS_RUNNING
-    )
 }
 
 fn order_time(row: &ThreadRow) -> Option<Timestamp> {

@@ -403,3 +403,108 @@ fn w2_failed_thread_shows_agent_notice_under_top_bar_once_and_closes(cx: &mut Te
     draw_settled(&mut visual);
     assert!(visual.debug_bounds(NOTICE).is_none());
 }
+
+fn failed_items_projection() -> Value {
+    let mut rows = (1..=ROW_COUNT)
+        .map(|index| {
+            let mut item = user_item(&format!("m{index}"), &format!("row {index}"));
+            item["ordinal"] = json!(index);
+            item
+        })
+        .collect::<Vec<_>>();
+    rows.push(json!({
+        "item_id": "error-1",
+        "thread_id": THREAD_ID,
+        "run_id": "r1",
+        "ordinal": ROW_COUNT + 1,
+        "type": "error",
+        "status": "failed",
+        "body": {"tag": "transport-closed", "message": "the connection closed"},
+        "updated_at": "2026-12-23T18:00:00Z"
+    }));
+    json!({
+        "thread": {"thread_id": THREAD_ID, "title": "Release plan", "status": "failed"},
+        "runs": [{
+            "run_id": "r1",
+            "thread_id": THREAD_ID,
+            "ordinal": 1,
+            "user_message_id": "u1",
+            "status": "failed",
+            "provider": "local",
+            "model": "m0",
+            "requested_at": "2026-12-23T18:00:00Z"
+        }],
+        "items": Value::Array(rows)
+    })
+}
+
+fn open_route_without_data(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    thread_id: &str,
+) {
+    with_main_view(visual, window, |view, window, cx| {
+        view.open_route(thread_route(thread_id), window, cx);
+    });
+    draw_settled(visual);
+}
+
+fn assert_row_within_pixel(
+    visual: &mut VisualTestContext,
+    row: (&'static str, Bounds<Pixels>),
+    context: &str,
+) {
+    let after = visual.debug_bounds(row.0).expect("restored row");
+    assert!(
+        (after.origin.y.as_f32() - row.1.origin.y.as_f32()).abs() <= PLACE_TOLERANCE,
+        "{context}: selector={} before={:?} after={after:?}",
+        row.0,
+        row.1
+    );
+}
+
+#[gpui::test]
+fn v1_loading_draw_does_not_shift_restored_reader_place(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_reader(cx, "agent-v1-loading-place");
+    apply_environment_now(&mut visual, window, agent_environment("error", 2));
+    apply_catalog_now(&mut visual, window, failed_catalog());
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(thread_data(THREAD_ID, failed_items_projection())), cx);
+    });
+    draw_settled(&mut visual);
+    let row = marked_row(&mut visual);
+    open_route_without_data(&mut visual, window, OTHER_THREAD_ID);
+    apply_catalog_now(&mut visual, window, CatalogData::default());
+    open_route_without_data(&mut visual, window, THREAD_ID);
+    let loading_tree = support::a11y_tree(&mut visual);
+    assert!(
+        loading_tree.contains(texts::ROUTE_LOADING_TEXT),
+        "loading text missing: {loading_tree}"
+    );
+    let loading_run_height = visual
+        .debug_bounds(RUN_NOTICE)
+        .map_or(0.0, |bounds| bounds.size.height.as_f32());
+    let loading_agent = visual.debug_bounds(NOTICE).expect("agent notice loading");
+    apply_catalog_now(&mut visual, window, failed_catalog());
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(thread_data(THREAD_ID, failed_items_projection())), cx);
+    });
+    draw_settled(&mut visual);
+    let ready_run = visual.debug_bounds(RUN_NOTICE).expect("run notice ready");
+    let ready_run_height = ready_run.size.height.as_f32();
+    assert!(
+        (ready_run_height - loading_run_height).abs() > PLACE_TOLERANCE,
+        "run failure notice height must change: before={loading_run_height} after={ready_run_height}"
+    );
+    let context = format!(
+        "after loading draw (agent={loading_agent:?}, run_before={loading_run_height}, run_after={ready_run_height})"
+    );
+    assert_row_within_pixel(&mut visual, row, &context);
+    let close = visual
+        .debug_bounds("run-failure-notice-close")
+        .expect("run failure close");
+    visual.simulate_click(close.center(), Modifiers::none());
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds(RUN_NOTICE).is_none());
+    assert_row_within_pixel(&mut visual, row, "after closing run failure notice");
+}

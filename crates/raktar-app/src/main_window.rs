@@ -564,6 +564,14 @@ impl Render for MainWindow {
 }
 
 impl MainWindow {
+    pub(crate) fn thread_ready(&self) -> bool {
+        self.app_shown
+            && matches!(
+                self.view.result(),
+                RouteResult::Ready(RouteContent::Thread { .. })
+            )
+    }
+
     fn thread_frame_flush(&self) -> bool {
         self.app_shown
             && matches!(

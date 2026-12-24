@@ -77,14 +77,26 @@ impl MainWindow {
         self.run_failure.column.height()
     }
 
+    fn thread_timeline_shown(&self) -> bool {
+        self.thread_ready()
+            && self
+                .current_thread_id()
+                .is_some_and(|thread_id| self.thread_has_data(&thread_id))
+    }
+
     fn observe_notice_height(
         &mut self,
         thread_id: Option<&str>,
+        timeline_shown: bool,
         height: f32,
         cx: &mut Context<Self>,
     ) {
         let before = self.run_failure.column.height();
-        if let Some(delta) = self.run_failure.column.observe(thread_id, height) {
+        if let Some(delta) = self
+            .run_failure
+            .column
+            .observe(thread_id, timeline_shown, height)
+        {
             self.timeline
                 .update(cx, |timeline, cx| timeline.adjust_for_notice(delta, cx));
         }
@@ -129,13 +141,14 @@ impl MainWindow {
         }
         let weak = cx.weak_entity();
         let thread_id = self.current_thread_id();
+        let timeline_shown = self.thread_timeline_shown();
         column.on_children_prepainted(move |bounds, _window, cx| {
             let height = bounds
                 .iter()
                 .map(|bounds| bounds.size.height.as_f32())
                 .sum();
             let _ = weak.update(cx, |view, cx| {
-                view.observe_notice_height(thread_id.as_deref(), height, cx)
+                view.observe_notice_height(thread_id.as_deref(), timeline_shown, height, cx)
             });
         })
     }

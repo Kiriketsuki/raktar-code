@@ -117,7 +117,7 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn thread_has_data(&self, thread_id: &str) -> bool {
+    pub(crate) fn thread_has_data(&self, thread_id: &str) -> bool {
         self.view
             .thread()
             .filter(|thread| thread.thread_id == thread_id)

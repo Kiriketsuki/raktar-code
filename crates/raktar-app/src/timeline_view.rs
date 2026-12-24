@@ -28,8 +28,8 @@ use crate::timeline_rows::{EarlyMessage, TimelineRow, TimelineRow::Assistant};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_blocks,
-    build_entries_and_ranges, clock_style, distance_from_end, ensure_focus_in, place_from_top,
-    prune_focus, restore_parsed_place, restore_place, row_entries, row_id, text_message,
+    build_entries_and_ranges, clock_style, distance_from_end, place_from_top, prune_focus,
+    restore_parsed_place, restore_place, row_entries, row_id, text_message,
 };
 
 struct TextSource {
@@ -721,24 +721,9 @@ impl Render for TimelineView {
         let weak = cx.weak_entity();
         self.publish_approval_actions(window, cx);
         let context = self.render_context(&theme, column_width, &focus, &weak, window, cx);
-        let header = self.history_header_render(&theme, column_width, &weak);
+        let header = self.history_header_render(&theme, focus_origin, column_width, &weak);
         let list_el = self.render_list_with_header(context, header);
-        let free_focus = self.free_focus.clone();
-        let inner = div()
-            .debug_selector(|| "timeline-list".to_string())
-            .relative()
-            .flex()
-            .flex_col()
-            .size_full()
-            // Keep K4: a press in empty timeline space never moves focus to container_focus.
-            .on_any_mouse_down(move |_event, window, cx| {
-                if !window.default_prevented() {
-                    if let Some(free) = free_focus.as_ref() {
-                        window.focus(free, cx);
-                    }
-                    window.prevent_default();
-                }
-            });
+        let inner = self.timeline_inner_container();
         let inner = self.add_notice(inner, &theme, focus_origin, notice, &focus, &weak);
         let inner = self.add_body(inner, &theme, list_el);
         let inner = self.add_note(inner, &theme);
@@ -783,25 +768,6 @@ impl TimelineView {
             }
         }
         column.width
-    }
-
-    fn ensure_controls(
-        &self,
-        focus: &FocusMap,
-        cx: &mut Context<Self>,
-        notice: bool,
-        scroll: bool,
-    ) {
-        if scroll {
-            let _ = ensure_focus_in(focus, "scroll-end", cx);
-        } else {
-            focus.borrow_mut().remove("scroll-end");
-        }
-        if notice {
-            let _ = ensure_focus_in(focus, "notice-close", cx);
-        } else {
-            focus.borrow_mut().remove("notice-close");
-        }
     }
 }
 

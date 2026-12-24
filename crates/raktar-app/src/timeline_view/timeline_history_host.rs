@@ -3,6 +3,7 @@
 use gpui::{App, Context, IntoElement, ListOffset, ListState, Styled, div, list, px};
 
 use super::TimelineView;
+use crate::control_look_rule::FocusOrigin;
 use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
 use crate::timeline_history::{
     ANCHOR_GAP_EPSILON, AnchorGapAction, AnchorGapSample, AnchorGapTarget, HistoryLoadPort,
@@ -369,19 +370,13 @@ impl TimelineView {
     pub(super) fn ensure_history_focus(&self, cx: &mut Context<Self>) {
         match self.model.history_phase() {
             HistoryPhase::Ready { .. } => {
-                let _ =
-                    ensure_focus_in(&self.focus, history_texts::HISTORY_LOAD_CONTROL_ID, || {
-                        cx.focus_handle()
-                    });
+                let _ = ensure_focus_in(&self.focus, history_texts::HISTORY_LOAD_CONTROL_ID, cx);
                 self.focus
                     .borrow_mut()
                     .remove(history_texts::HISTORY_RETRY_CONTROL_ID);
             }
             HistoryPhase::Failed { .. } => {
-                let _ =
-                    ensure_focus_in(&self.focus, history_texts::HISTORY_RETRY_CONTROL_ID, || {
-                        cx.focus_handle()
-                    });
+                let _ = ensure_focus_in(&self.focus, history_texts::HISTORY_RETRY_CONTROL_ID, cx);
                 self.focus
                     .borrow_mut()
                     .remove(history_texts::HISTORY_LOAD_CONTROL_ID);
@@ -397,6 +392,7 @@ impl TimelineView {
     pub(super) fn history_header_render(
         &self,
         theme: &crate::theme::Theme,
+        focus_origin: FocusOrigin,
         column_width: f32,
         weak: &gpui::WeakEntity<Self>,
     ) -> Option<HistoryHeaderRender> {
@@ -405,6 +401,7 @@ impl TimelineView {
         }
         Some(HistoryHeaderRender {
             theme: *theme,
+            focus_origin,
             column_width,
             phase: self.model.history_phase().clone(),
             focus: self.focus.clone(),

@@ -5,6 +5,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_GAP,
     TIMELINE_MESSAGE_PADDING_Y, Theme,
@@ -17,6 +19,7 @@ use crate::timeline_view_parts::ensure_focus_in;
 #[derive(Clone)]
 pub(crate) struct HistoryHeaderRender {
     pub theme: Theme,
+    pub focus_origin: FocusOrigin,
     pub column_width: f32,
     pub phase: HistoryPhase,
     pub focus: FocusMap,
@@ -31,17 +34,19 @@ pub(crate) fn render_history_header(
     let content = match &render.phase {
         HistoryPhase::Hidden => return div().into_any_element(),
         HistoryPhase::Ready { .. } => {
-            let focus = ensure_focus_in(&render.focus, texts::HISTORY_LOAD_CONTROL_ID, || {
-                cx.focus_handle()
-            });
-            load_button(&render.theme, &focus, &render.weak)
+            let focus = ensure_focus_in(&render.focus, texts::HISTORY_LOAD_CONTROL_ID, cx);
+            load_button(&render.theme, render.focus_origin, &focus, &render.weak)
         }
         HistoryPhase::Loading { .. } => loading_label(&render.theme),
         HistoryPhase::Failed { reason, .. } => {
-            let focus = ensure_focus_in(&render.focus, texts::HISTORY_RETRY_CONTROL_ID, || {
-                cx.focus_handle()
-            });
-            failed_banner(&render.theme, reason, &focus, &render.weak)
+            let focus = ensure_focus_in(&render.focus, texts::HISTORY_RETRY_CONTROL_ID, cx);
+            failed_banner(
+                &render.theme,
+                render.focus_origin,
+                reason,
+                &focus,
+                &render.weak,
+            )
         }
     };
     div()
@@ -59,15 +64,18 @@ pub(crate) fn render_history_header(
         .into_any_element()
 }
 
-fn load_button(theme: &Theme, focus: &FocusHandle, weak: &WeakEntity<TimelineView>) -> AnyElement {
+fn load_button(
+    theme: &Theme,
+    focus_origin: FocusOrigin,
+    focus: &FocusHandle,
+    weak: &WeakEntity<TimelineView>,
+) -> AnyElement {
     let weak = weak.clone();
-    div()
+    let button = div()
         .id(texts::HISTORY_LOAD_CONTROL_ID)
         .debug_selector(|| texts::HISTORY_LOAD_CONTROL_ID.to_string())
         .role(Role::Button)
         .aria_label(texts::HISTORY_LOAD_ARIA_LABEL)
-        .track_focus(focus)
-        .tab_stop(true)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -81,8 +89,13 @@ fn load_button(theme: &Theme, focus: &FocusHandle, weak: &WeakEntity<TimelineVie
                 let _ = weak.update(cx, |view, cx| view.press_load_older_history(cx));
             },
         )
-        .child(texts::HISTORY_LOAD_LABEL)
-        .into_any_element()
+        .child(texts::HISTORY_LOAD_LABEL);
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, focus_origin, true),
+    )
+    .into_any_element()
 }
 
 fn loading_label(theme: &Theme) -> AnyElement {
@@ -101,6 +114,7 @@ fn loading_label(theme: &Theme) -> AnyElement {
 
 fn failed_banner(
     theme: &Theme,
+    focus_origin: FocusOrigin,
     reason: &str,
     focus: &FocusHandle,
     weak: &WeakEntity<TimelineView>,
@@ -128,19 +142,22 @@ fn failed_banner(
                 .text_color(rgb(theme.palette.danger))
                 .child(notice),
         )
-        .child(retry_button(theme, focus, weak))
+        .child(retry_button(theme, focus_origin, focus, weak))
         .into_any_element()
 }
 
-fn retry_button(theme: &Theme, focus: &FocusHandle, weak: &WeakEntity<TimelineView>) -> AnyElement {
+fn retry_button(
+    theme: &Theme,
+    focus_origin: FocusOrigin,
+    focus: &FocusHandle,
+    weak: &WeakEntity<TimelineView>,
+) -> AnyElement {
     let weak = weak.clone();
-    div()
+    let button = div()
         .id(texts::HISTORY_RETRY_CONTROL_ID)
         .debug_selector(|| texts::HISTORY_RETRY_CONTROL_ID.to_string())
         .role(Role::Button)
         .aria_label(texts::HISTORY_RETRY_ARIA_LABEL)
-        .track_focus(focus)
-        .tab_stop(true)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -154,6 +171,11 @@ fn retry_button(theme: &Theme, focus: &FocusHandle, weak: &WeakEntity<TimelineVi
                 let _ = weak.update(cx, |view, cx| view.press_load_older_history(cx));
             },
         )
-        .child(texts::HISTORY_RETRY_LABEL)
-        .into_any_element()
+        .child(texts::HISTORY_RETRY_LABEL);
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, focus_origin, true),
+    )
+    .into_any_element()
 }

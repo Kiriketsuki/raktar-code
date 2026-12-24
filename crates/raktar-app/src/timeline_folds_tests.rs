@@ -867,3 +867,32 @@ fn l11_ended_run_plans_follow_the_order_of_the_runs() {
     let plan_runs: Vec<&str> = plans.iter().map(|plan| plan.row.run_id.as_str()).collect();
     assert_eq!(plan_runs, vec!["r1", "r2"]);
 }
+
+#[test]
+fn t1_error_item_between_calls_stands_alone_and_splits_the_group() {
+    let runs = vec![run("r1", 1, "running")];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        item(
+            "e1",
+            "r1",
+            3,
+            "error",
+            "failed",
+            json!({"tag": "x", "message": "bad"}),
+        ),
+        cmd("c2", 4),
+        message("a1", "r1", 5, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    assert!(
+        fold_rows(&outcome.rows)
+            .iter()
+            .all(|fold| fold.kind != FoldKind::Group)
+    );
+    assert!(has_id(&outcome.rows, "c1"));
+    assert!(has_id(&outcome.rows, "c2"));
+    assert!(has_id(&outcome.rows, "e1"));
+    assert!(COUNT_WORDS.iter().all(|row| row.wire != "error"));
+}

@@ -776,7 +776,7 @@ fn group_tool(row: &TimelineRow) -> Option<&ToolRow> {
 }
 
 fn is_group_member(kind: ToolRowKind) -> bool {
-    kind.is_tool_activity() || kind == ToolRowKind::Error
+    kind.is_tool_activity()
 }
 
 fn tool_failed(tool: &ToolRow) -> bool {
@@ -796,7 +796,6 @@ fn kind_wire_type(kind: ToolRowKind) -> &'static str {
         ToolRowKind::Search => "search",
         ToolRowKind::WebSearch => "web_search",
         ToolRowKind::Reasoning => "reasoning",
-        ToolRowKind::Error => "error",
         _ => "other_tool",
     }
 }

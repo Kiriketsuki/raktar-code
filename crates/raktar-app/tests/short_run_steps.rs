@@ -18,7 +18,6 @@ use raktar_app::theme::{
     LETTER_TILE_COLORS, LETTER_TILE_RADIUS, LETTER_TILE_SIZE, TOP_BAR_HEIGHT, letter_tile_color,
 };
 use raktar_app::tool_row_texts;
-use raktar_app::tool_rows::ToolRowKind;
 use raktar_client::{CatalogPhase, EmergencyStopInput, StopThreadInput, ThreadPhase};
 use serde_json::{Value, json};
 
@@ -38,46 +37,69 @@ const THREAD_TITLE: &str = "Release plan";
 const TIMESTAMP: &str = "2026-12-23T18:00:00Z";
 const GROUP_FOLD_SELECTOR: &str = "timeline-fold-row-fold:group:r1:tool-1";
 const INTERRUPTED_ROW_SELECTOR: &str = "timeline-tool-row-run-stop:r1";
+const TILE_SELECTOR: &str = "top-bar-letter-tile-HN";
+const PROJECT_NAME_SELECTOR: &str = "top-bar-project-name";
 const SIX_TOOL_COUNT: usize = 6;
 const OVERFLOW_TOOL_COUNT: usize = 30;
 
-const SIX_TOOLS: [(&str, &str, &str, &str); SIX_TOOL_COUNT] = [
-    (
-        "tool-1",
-        "command",
-        "Run check command",
-        "timeline-tool-row-tool-1",
-    ),
-    (
-        "tool-2",
-        "file_read",
-        "Read harbor notes",
-        "timeline-tool-row-tool-2",
-    ),
-    (
-        "tool-3",
-        "file_change",
-        "Edit harbor notes",
-        "timeline-tool-row-tool-3",
-    ),
-    (
-        "tool-4",
-        "search",
-        "Find harbor token",
-        "timeline-tool-row-tool-4",
-    ),
-    (
-        "tool-5",
-        "web_search",
-        "Query harbor docs",
-        "timeline-tool-row-tool-5",
-    ),
-    (
-        "tool-6",
-        "other_tool",
-        "Sync harbor index",
-        "timeline-tool-row-tool-6",
-    ),
+struct ToolKindSpec {
+    id: &'static str,
+    wire_type: &'static str,
+    title: &'static str,
+    row_selector: &'static str,
+    icon_selector: &'static str,
+    fallback_label: &'static str,
+}
+
+const SIX_TOOLS: [ToolKindSpec; SIX_TOOL_COUNT] = [
+    ToolKindSpec {
+        id: "tool-1",
+        wire_type: "command",
+        title: "Run check command",
+        row_selector: "timeline-tool-row-tool-1",
+        icon_selector: "timeline-tool-icon-command-tool-1",
+        fallback_label: tool_row_texts::KIND_COMMAND,
+    },
+    ToolKindSpec {
+        id: "tool-2",
+        wire_type: "file_read",
+        title: "Read harbor notes",
+        row_selector: "timeline-tool-row-tool-2",
+        icon_selector: "timeline-tool-icon-file-read-tool-2",
+        fallback_label: tool_row_texts::KIND_FILE_READ,
+    },
+    ToolKindSpec {
+        id: "tool-3",
+        wire_type: "file_change",
+        title: "Edit harbor notes",
+        row_selector: "timeline-tool-row-tool-3",
+        icon_selector: "timeline-tool-icon-file-change-tool-3",
+        fallback_label: tool_row_texts::KIND_FILE_CHANGE,
+    },
+    ToolKindSpec {
+        id: "tool-4",
+        wire_type: "search",
+        title: "Find harbor token",
+        row_selector: "timeline-tool-row-tool-4",
+        icon_selector: "timeline-tool-icon-search-tool-4",
+        fallback_label: tool_row_texts::KIND_SEARCH,
+    },
+    ToolKindSpec {
+        id: "tool-5",
+        wire_type: "web_search",
+        title: "Query harbor docs",
+        row_selector: "timeline-tool-row-tool-5",
+        icon_selector: "timeline-tool-icon-web-search-tool-5",
+        fallback_label: tool_row_texts::KIND_WEB_SEARCH,
+    },
+    ToolKindSpec {
+        id: "tool-6",
+        wire_type: "other_tool",
+        title: "Sync harbor index",
+        row_selector: "timeline-tool-row-tool-6",
+        icon_selector: "timeline-tool-icon-other-tool-tool-6",
+        fallback_label: tool_row_texts::KIND_OTHER_TOOL,
+    },
 ];
 
 const FIRST_OVERFLOW_SELECTOR: &str = "timeline-tool-row-tool-1";
@@ -206,7 +228,11 @@ fn thread_data_rev(revision: u64, projection: Value) -> ThreadData {
     }
 }
 
-fn tool_item(item_id: &str, ordinal: u64, wire_type: &str, title: &str) -> Value {
+fn tool_item(item_id: &str, ordinal: u64, wire_type: &str, title: Option<&str>) -> Value {
+    let mut body = json!({ "created_at": TIMESTAMP });
+    if let Some(title) = title {
+        body["title"] = json!(title);
+    }
     json!({
         "item_id": item_id,
         "thread_id": THREAD_ID,
@@ -214,10 +240,7 @@ fn tool_item(item_id: &str, ordinal: u64, wire_type: &str, title: &str) -> Value
         "ordinal": ordinal,
         "type": wire_type,
         "status": "running",
-        "body": {
-            "title": title,
-            "created_at": TIMESTAMP
-        },
+        "body": body,
         "updated_at": TIMESTAMP
     })
 }
@@ -381,12 +404,32 @@ fn scroll_up_once(visual: &mut VisualTestContext) {
 fn overflow_tool_items() -> Vec<Value> {
     let mut items = vec![user_item("u1", "Run many tools")];
     for index in 0..OVERFLOW_TOOL_COUNT {
-        let (_, wire_type, _, _) = SIX_TOOLS[index % SIX_TOOL_COUNT];
+        let spec = &SIX_TOOLS[index % SIX_TOOL_COUNT];
         let id = format!("tool-{}", index + 1);
         let title = format!("Tool row {}", index + 1);
-        items.push(tool_item(&id, (index + 2) as u64, wire_type, &title));
+        items.push(tool_item(
+            &id,
+            (index + 2) as u64,
+            spec.wire_type,
+            Some(&title),
+        ));
     }
     items
+}
+
+fn count_aria_label(tree: &str, expected: &str) -> usize {
+    let root: Value = serde_json::from_str(tree).expect("parse a11y tree");
+    root.get("nodes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|nodes| nodes.values())
+        .filter(|node| {
+            node.get("aria")
+                .and_then(|aria| aria.get("label"))
+                .and_then(Value::as_str)
+                == Some(expected)
+        })
+        .count()
 }
 
 // Add a project. Top bar draws letter tile before the project name. 07 B34, B37, B40, A17.
@@ -403,28 +446,36 @@ fn step_12_top_bar_draws_letter_tile_before_project_name(cx: &mut TestAppContext
         None,
         run_projection("completed", None, vec![user_item("u1", "hello")]),
     );
-    let project_title = with_main_view(&mut visual, window, |view, _window, cx| {
-        view.top_bar_content(cx).project_title
-    });
-    assert_eq!(project_title.as_deref(), Some(PROJECT_TITLE));
+    let tile_bounds = visual
+        .debug_bounds(TILE_SELECTOR)
+        .expect("letter tile bounds with signs");
+    let name_bounds = visual
+        .debug_bounds(PROJECT_NAME_SELECTOR)
+        .expect("project name bounds in top bar");
     let (drag, quad, scale_factor) = find_tile_quad(&mut visual, expected_bg);
     let rect = LogicalRect::from_quad(&quad, scale_factor);
     assert_close("tile width", rect.width, LETTER_TILE_SIZE);
     assert_close("tile height", rect.height, LETTER_TILE_SIZE);
+    assert_close(
+        "tile selector left",
+        tile_bounds.origin.x.as_f32(),
+        rect.left,
+    );
+    assert_close("tile selector top", tile_bounds.origin.y.as_f32(), rect.top);
     assert_tile_corners(&quad, scale_factor);
     assert_close(
         "tile sits at left edge of top bar",
         rect.left,
         drag.left().as_f32(),
     );
-    let space_right = drag.right().as_f32() - rect.right();
     assert!(
-        space_right > 0.0,
-        "tile leaves room on its right for project title: tile_right={}, drag_right={}",
-        rect.right(),
-        drag.right().as_f32()
+        tile_bounds.right().as_f32() <= name_bounds.origin.x.as_f32() + PIXEL_TOLERANCE,
+        "tile must stand before project name: tile_right={}, name_left={}",
+        tile_bounds.right().as_f32(),
+        name_bounds.origin.x.as_f32()
     );
     let tree = support::a11y_tree(&mut visual);
+    assert_eq!(count_aria_label(&tree, PROJECT_TITLE), 1);
     assert!(!tree.contains(PROJECT_SIGNS));
 }
 
@@ -439,10 +490,8 @@ fn step_12_top_bar_draws_no_letter_tile_without_project(cx: &mut TestAppContext)
         view.open_route(Route::Home, window, cx);
     });
     draw_settled(&mut visual);
-    let project_title = with_main_view(&mut visual, window, |view, _window, cx| {
-        view.top_bar_content(cx).project_title
-    });
-    assert!(project_title.is_none());
+    assert!(visual.debug_bounds(TILE_SELECTOR).is_none());
+    assert!(visual.debug_bounds(PROJECT_NAME_SELECTOR).is_none());
     let (drag, candidates) = top_bar_tile_candidates(&mut visual);
     let palette_hits: Vec<Background> = candidates
         .iter()
@@ -468,6 +517,7 @@ fn step_32_letter_tile_keeps_same_colour_after_restart(cx: &mut TestAppContext) 
     let (dir, window, mut visual) = open_window(cx, "step-32-restart", |_| {});
     let empty_run = run_projection("completed", None, vec![user_item("u1", "hello")]);
     open_thread_with_project(&mut visual, window, PROJECT_TITLE, None, empty_run.clone());
+    assert!(visual.debug_bounds(TILE_SELECTOR).is_some());
     let (_, before_quad, _) = find_tile_quad(&mut visual, expected);
     let before_bg = before_quad.background;
     assert_eq!(before_bg, expected);
@@ -482,6 +532,7 @@ fn step_32_letter_tile_keeps_same_colour_after_restart(cx: &mut TestAppContext) 
         None,
         empty_run.clone(),
     );
+    assert!(second_visual.debug_bounds(TILE_SELECTOR).is_some());
     let (_, after_quad, _) = find_tile_quad(&mut second_visual, expected);
     assert_eq!(after_quad.background, before_bg);
     drop(second_visual);
@@ -495,6 +546,7 @@ fn step_32_letter_tile_keeps_same_colour_after_restart(cx: &mut TestAppContext) 
         None,
         empty_run,
     );
+    assert!(third_visual.debug_bounds(TILE_SELECTOR).is_some());
     let (_, variant_quad, _) = find_tile_quad(&mut third_visual, expected);
     assert_eq!(variant_quad.background, before_bg);
 }
@@ -552,45 +604,59 @@ fn step_29_stop_button_shows_person_stopped_row(cx: &mut TestAppContext) {
         view.apply_thread_data(Some(thread_data_rev(2, interrupted_projection)), cx);
     });
     draw_settled(&mut visual);
+    assert!(visual.debug_bounds("composer-stop").is_none());
     assert_interrupted_row_after_message(&mut visual);
 }
 
-fn assert_six_tool_icons() {
-    let icons = [
-        ToolRowKind::Command.icon(),
-        ToolRowKind::FileRead.icon(),
-        ToolRowKind::FileChange.icon(),
-        ToolRowKind::Search.icon(),
-        ToolRowKind::WebSearch.icon(),
-        ToolRowKind::OtherTool.icon(),
-    ];
-    let expected_icons = [
-        tool_row_texts::ICON_COMMAND,
-        tool_row_texts::ICON_FILE_READ,
-        tool_row_texts::ICON_FILE_CHANGE,
-        tool_row_texts::ICON_SEARCH,
-        tool_row_texts::ICON_WEB_SEARCH,
-        tool_row_texts::ICON_OTHER_TOOL,
-    ];
-    assert_eq!(icons, expected_icons);
-    for (index, icon) in icons.iter().enumerate() {
-        assert!(!icon.is_empty());
-        assert_ne!(*icon, tool_row_texts::MARK_CLOSED);
-        assert_ne!(*icon, tool_row_texts::MARK_OPEN);
-        for other in icons.iter().skip(index + 1) {
-            assert_ne!(icon, other, "tool icons must be distinct");
+fn assert_six_tool_rows_and_icons(visual: &mut VisualTestContext) {
+    let mut previous_top: Option<f32> = None;
+    for spec in &SIX_TOOLS {
+        let row = visual
+            .debug_bounds(spec.row_selector)
+            .unwrap_or_else(|| panic!("missing tool row {}", spec.row_selector));
+        let icon = visual
+            .debug_bounds(spec.icon_selector)
+            .unwrap_or_else(|| panic!("missing tool icon {}", spec.icon_selector));
+        assert!(
+            row.size.width.as_f32() > 0.0 && row.size.height.as_f32() > 0.0,
+            "{} has empty bounds: {row:?}",
+            spec.row_selector
+        );
+        assert!(
+            icon.size.width.as_f32() > 0.0 && icon.size.height.as_f32() > 0.0,
+            "{} has empty bounds: {icon:?}",
+            spec.icon_selector
+        );
+        assert!(
+            icon.origin.y.as_f32() >= row.origin.y.as_f32() - PIXEL_TOLERANCE
+                && icon.bottom().as_f32() <= row.bottom().as_f32() + PIXEL_TOLERANCE,
+            "{} icon outside row: icon={icon:?}, row={row:?}",
+            spec.icon_selector
+        );
+        let top = row.origin.y.as_f32();
+        if let Some(prev) = previous_top {
+            assert!(
+                top > prev,
+                "{} order wrong: top={top}, previous_top={prev}",
+                spec.row_selector
+            );
         }
+        previous_top = Some(top);
     }
 }
 
-// Read the answer. Run rows draw all six tool kinds with icons and labels. 11 B15, B18, A6.
+// Read the answer. Run rows draw all six tool kinds with icons and titles. 11 B15, B18, A6.
 #[gpui::test]
 fn step_57_run_rows_show_all_six_tool_kinds_with_labels_and_icons(cx: &mut TestAppContext) {
-    assert_six_tool_icons();
     let (_dir, window, mut visual) = open_window(cx, "step-57-six-tools", |_| {});
     let mut items = vec![user_item("u1", "Run six tool kinds")];
-    for (index, (id, wire_type, title, _)) in SIX_TOOLS.iter().enumerate() {
-        items.push(tool_item(id, (index + 2) as u64, wire_type, title));
+    for (index, spec) in SIX_TOOLS.iter().enumerate() {
+        items.push(tool_item(
+            spec.id,
+            (index + 2) as u64,
+            spec.wire_type,
+            Some(spec.title),
+        ));
     }
     open_thread_with_project(
         &mut visual,
@@ -600,32 +666,44 @@ fn step_57_run_rows_show_all_six_tool_kinds_with_labels_and_icons(cx: &mut TestA
         run_projection("running", None, items),
     );
     click_selector(&mut visual, GROUP_FOLD_SELECTOR);
-
-    let mut previous_top: Option<f32> = None;
-    for (_, _, _, selector) in SIX_TOOLS {
-        let bounds = visual.debug_bounds(selector).expect("tool row bounds");
-        assert!(
-            bounds.size.width.as_f32() > 0.0 && bounds.size.height.as_f32() > 0.0,
-            "{selector} has empty bounds: {bounds:?}"
-        );
-        let top = bounds.origin.y.as_f32();
-        if let Some(prev) = previous_top {
-            assert!(
-                top > prev,
-                "{selector} order wrong: top={top}, previous_top={prev}"
-            );
-        }
-        previous_top = Some(top);
-    }
-
+    assert_six_tool_rows_and_icons(&mut visual);
     let tree = support::a11y_tree(&mut visual);
-    for (_, _, title, _) in SIX_TOOLS {
-        assert!(
-            tree.contains(title),
-            "a11y tree missing tool label {title:?}"
+    for spec in &SIX_TOOLS {
+        let expected = format!("{}, {}", spec.title, tool_row_texts::STATE_RUNNING);
+        assert_eq!(
+            count_aria_label(&tree, &expected),
+            1,
+            "missing titled tool label {expected:?}"
         );
     }
-    assert!(tree.contains(tool_row_texts::STATE_RUNNING));
+}
+
+// Read the answer. Run rows without titles use each kind label and distinct icon. 11 B15, B18, A6.
+#[gpui::test]
+fn step_57_run_rows_without_titles_show_kind_labels_and_icons(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "step-57-kind-labels", |_| {});
+    let mut items = vec![user_item("u1", "Run untitled tools")];
+    for (index, spec) in SIX_TOOLS.iter().enumerate() {
+        items.push(tool_item(spec.id, (index + 2) as u64, spec.wire_type, None));
+    }
+    open_thread_with_project(
+        &mut visual,
+        window,
+        PROJECT_TITLE,
+        Some("running"),
+        run_projection("running", None, items),
+    );
+    click_selector(&mut visual, GROUP_FOLD_SELECTOR);
+    assert_six_tool_rows_and_icons(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    for spec in &SIX_TOOLS {
+        let expected = format!("{}, {}", spec.fallback_label, tool_row_texts::STATE_RUNNING);
+        assert_eq!(
+            count_aria_label(&tree, &expected),
+            1,
+            "expected one row with kind label {expected:?}: {tree}"
+        );
+    }
 }
 
 fn scroll_up_until_visible(visual: &mut VisualTestContext, selector: &'static str) -> bool {

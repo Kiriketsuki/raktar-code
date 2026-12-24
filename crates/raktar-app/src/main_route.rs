@@ -106,6 +106,7 @@ impl MainWindow {
         self.set_app_shown();
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
+        self.prune_discard_undo_for_catalog(cx);
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
@@ -118,7 +119,17 @@ impl MainWindow {
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.set_app_shown();
         let before = self.current_thread_id();
+        let deleted_thread_id = data
+            .as_ref()
+            .filter(|thread| {
+                thread.phase == raktar_client::ThreadPhase::Deleted
+                    && self.view.route().thread_id() == Some(thread.thread_id.as_str())
+            })
+            .map(|thread| thread.thread_id.clone());
         self.view = self.view.clone().apply_thread(data);
+        if let Some(thread_id) = deleted_thread_id {
+            self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
+        }
         self.maybe_start_home_draft(cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
@@ -144,6 +155,16 @@ impl MainWindow {
 
     pub fn timeline_timer_active(&self, cx: &App) -> bool {
         self.timeline.read(cx).run_status_timer_active()
+    }
+
+    pub fn timeline_row_ids(&self, cx: &App) -> Vec<String> {
+        self.timeline
+            .read(cx)
+            .model
+            .rows()
+            .iter()
+            .map(|row| row.item_id().to_string())
+            .collect()
     }
 
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {

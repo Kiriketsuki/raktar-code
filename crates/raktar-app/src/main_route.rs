@@ -307,7 +307,9 @@ impl MainWindow {
         let after = self.current_thread_id();
         if before != after {
             self.run_failure.column.forget_thread();
+            self.on_thread_left_for_mode(before.as_deref());
             self.prune_thread_mode_state(before.as_deref());
+            self.on_active_thread_changed_for_approvals(after.clone(), cx);
             if let Some(message) = set_shell_thread(cx, after.clone()) {
                 open_error_window(cx, ErrorOrigin::Running, message);
             }
@@ -316,10 +318,12 @@ impl MainWindow {
                 .update(cx, |timeline, cx| timeline.set_thread_route(route, cx));
         }
         let data = self.view.thread().cloned();
+        self.prepare_approval_hold_for_thread_data(data.as_ref(), cx);
         self.sync_thread_mode_state();
         self.sync_chooser_popup(cx);
         self.timeline
             .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
+        self.notify_decline_pending_updated(cx);
         self.sync_stop_state(cx);
         self.sync_run_failure_notice(cx);
     }

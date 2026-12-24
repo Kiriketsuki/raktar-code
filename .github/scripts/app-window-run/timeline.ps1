@@ -10,6 +10,8 @@ $TimelineToolsDarkDataRelativePath = 'crates\raktar-app\examples\timeline_tools_
 $TimelineFoldsLightDataRelativePath = 'crates\raktar-app\examples\timeline_folds_light.json'
 $TimelineFoldsDarkDataRelativePath = 'crates\raktar-app\examples\timeline_folds_dark.json'
 $TimelineSplitFoldsLightDataRelativePath = 'crates\raktar-app\examples\timeline_split_folds_light.json'
+$TimelineCutWorkClosedDataRelativePath = 'crates\raktar-app\examples\timeline_cut_work_closed.json'
+$TimelineCutWorkOpenDataRelativePath = 'crates\raktar-app\examples\timeline_cut_work_open.json'
 $TimelineFailedRunLightDataRelativePath = 'crates\raktar-app\examples\timeline_failed_run_light.json'
 $FirstSendWaitingDataRelativePath = 'crates\raktar-app\examples\first_send_waiting.json'
 
@@ -83,6 +85,10 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-folds-light' -WindowName 'timeline-folds-light.png' -ScreenName 'timeline-folds-screen-light.png' -DataRelativePath $TimelineFoldsLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-folds-dark' -WindowName 'timeline-folds-dark.png' -ScreenName 'timeline-folds-screen-dark.png' -DataRelativePath $TimelineFoldsDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-split-folds-light' -WindowName 'timeline-split-folds-light.png' -ScreenName 'timeline-split-folds-screen-light.png' -DataRelativePath $TimelineSplitFoldsLightDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-cut-work-closed-light' -WindowName 'timeline-cut-work-closed-light.png' -ScreenName 'timeline-cut-work-closed-screen-light.png' -DataRelativePath $TimelineCutWorkClosedDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'timeline-cut-work-closed-dark' -WindowName 'timeline-cut-work-closed-dark.png' -ScreenName 'timeline-cut-work-closed-screen-dark.png' -DataRelativePath $TimelineCutWorkClosedDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-cut-work-open-light' -WindowName 'timeline-cut-work-open-light.png' -ScreenName 'timeline-cut-work-open-screen-light.png' -DataRelativePath $TimelineCutWorkOpenDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'timeline-cut-work-open-dark' -WindowName 'timeline-cut-work-open-dark.png' -ScreenName 'timeline-cut-work-open-screen-dark.png' -DataRelativePath $TimelineCutWorkOpenDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'failed-run-light' -WindowName 'failed-run-notice-light.png' -ScreenName 'failed-run-notice-screen-light.png' -DataRelativePath $TimelineFailedRunLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-HintsAndNoticesPictures -ArtifactRoot $ArtifactRoot

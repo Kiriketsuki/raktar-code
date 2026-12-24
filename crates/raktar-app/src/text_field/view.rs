@@ -416,6 +416,7 @@ impl TextFieldView {
         let current = self.take_model();
         let next = current.set_value(text, now);
         *self.model.borrow_mut() = next;
+        set_composition_state(cx, &self.focus_handle, false);
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
         self.sync_layout();
@@ -428,6 +429,7 @@ impl TextFieldView {
         let current = self.take_model();
         let next = current.set_value_at_start(text, now);
         *self.model.borrow_mut() = next;
+        set_composition_state(cx, &self.focus_handle, false);
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
         self.sync_layout();
@@ -449,6 +451,7 @@ impl TextFieldView {
         let current = self.take_model();
         let next = current.restore_value(text, now);
         *self.model.borrow_mut() = next;
+        set_composition_state(cx, &self.focus_handle, false);
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
         self.sync_layout();

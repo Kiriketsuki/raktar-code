@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn b17_b22_wrap_defaults_on_and_toggle_keeps_it_per_tab() {
         let mut first = FilePreviewTab::new(1, false);
-        let mut second = FilePreviewTab::new(2, false);
+        let second = FilePreviewTab::new(2, false);
         assert!(first.wrap_on && second.wrap_on);
         first.toggle_wrap();
         assert!(!first.wrap_on);

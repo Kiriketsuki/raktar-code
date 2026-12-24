@@ -718,11 +718,15 @@ mod tests {
         view.apply_thread_data(
             Some(ThreadData {
                 thread_id: "t1".to_string(),
+                revision: 0,
                 phase: ThreadPhase::Live,
                 has_projection: true,
                 failure: None,
                 absent: false,
                 title: Some("Alpha".to_string()),
+                note: None,
+                projection: None,
+                item_overrides: None,
             }),
             cx,
         );

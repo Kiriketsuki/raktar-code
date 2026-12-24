@@ -269,11 +269,15 @@ fn b5_e15_b1_a1_toggle_disabled_without_project_and_shortcut_ignored(cx: &mut Te
         view.apply_thread_data(
             Some(ThreadData {
                 thread_id: "t1".to_string(),
+                revision: 0,
                 phase: ThreadPhase::Live,
                 has_projection: true,
                 failure: None,
                 absent: false,
                 title: None,
+                note: None,
+                projection: None,
+                item_overrides: None,
             }),
             cx,
         );

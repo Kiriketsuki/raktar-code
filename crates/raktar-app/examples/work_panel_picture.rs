@@ -100,11 +100,15 @@ fn sample_catalog() -> CatalogData {
 fn sample_thread() -> ThreadData {
     ThreadData {
         thread_id: "t1".to_string(),
+        revision: 0,
         phase: ThreadPhase::Live,
         has_projection: true,
         failure: None,
         absent: false,
         title: None,
+        note: None,
+        projection: None,
+        item_overrides: None,
     }
 }
 

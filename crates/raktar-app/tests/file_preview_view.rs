@@ -110,11 +110,15 @@ fn catalog(root: &str) -> CatalogData {
 fn thread_data(thread_id: &str) -> ThreadData {
     ThreadData {
         thread_id: thread_id.to_string(),
+        revision: 0,
         phase: ThreadPhase::Live,
         has_projection: true,
         failure: None,
         absent: false,
         title: None,
+        note: None,
+        projection: None,
+        item_overrides: None,
     }
 }
 

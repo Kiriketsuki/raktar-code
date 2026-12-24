@@ -4,7 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, FocusHandle, HighlightStyle, IntoElement, ParentElement,
-    Role, ScrollHandle, SharedString, Stateful, Styled, StyledText, Toggled, Window, div, px, rgb,
+    Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
+    Toggled, Window, div, px, rgb,
 };
 
 use crate::file_preview_model::{

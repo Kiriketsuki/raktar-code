@@ -700,3 +700,58 @@ fn r4_requests_count_and_thoughts_do_not_with_no_tool_call() {
     let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
     assert_eq!(fold.label, "2 requests");
 }
+
+fn group_name(tail: Vec<Value>) -> String {
+    let runs = vec![active_run("r1", 1)];
+    let mut items = vec![message("u1", "r1", 1, "user", "completed", "start")];
+    items.extend(tail);
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    fold_row(&outcome.rows, FoldKind::Group)
+        .expect("group fold")
+        .aria_label
+        .clone()
+}
+
+fn declined_cmd(id: &str, ordinal: u64) -> Value {
+    item(
+        id,
+        "r1",
+        ordinal,
+        "command",
+        "declined",
+        json!({"title": id}),
+    )
+}
+
+#[test]
+fn b18_group_name_tells_a_failed_last_call() {
+    let name = group_name(vec![cmd("c1", 2), failed_cmd("c2", 3)]);
+    assert!(name.ends_with(texts::STATE_FAILED), "{name}");
+}
+
+#[test]
+fn b18_group_name_tells_a_declined_last_call() {
+    let name = group_name(vec![cmd("c1", 2), declined_cmd("c2", 3)]);
+    assert!(name.ends_with(texts::STATE_DECLINED), "{name}");
+}
+
+#[test]
+fn b18_group_name_adds_nothing_for_a_failed_call_in_the_middle() {
+    let name = group_name(vec![failed_cmd("c1", 2), cmd("c2", 3)]);
+    assert!(!name.contains(texts::STATE_FAILED), "{name}");
+}
+
+#[test]
+fn b18_group_name_of_the_active_note_tells_a_failed_last_call() {
+    let thought = item(
+        "t1",
+        "r1",
+        2,
+        "reasoning",
+        "completed",
+        json!({"text": "First sentence."}),
+    );
+    let name = group_name(vec![thought, failed_cmd("c1", 3)]);
+    assert!(name.starts_with(texts::THINKING_WORKING), "{name}");
+    assert!(name.ends_with(texts::STATE_FAILED), "{name}");
+}

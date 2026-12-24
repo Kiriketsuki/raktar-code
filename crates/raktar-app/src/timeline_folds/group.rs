@@ -4,6 +4,7 @@ use super::*;
 
 use crate::fold_texts::{FOLD_KIND_GROUP, KEY_PREFIX, fold_counts_label, fold_key};
 use crate::thread_status::STATUS_WAITING;
+use crate::tool_row_texts as texts;
 
 pub(super) fn fold_tool_groups(
     rows: &[TimelineRow],
@@ -298,11 +299,12 @@ pub(super) fn build_group_fold(
     if active_end
         && let Some(display) = active_group_display(group, note.map(|(_, label)| label.as_str()))
     {
-        let aria_label = if summary.is_empty() {
+        let name = if summary.is_empty() {
             display.label.clone()
         } else {
             format!("{}, {summary}", display.label)
         };
+        let aria_label = with_end_state(name, group);
         return (
             FoldRow {
                 item_id: key.to_string(),
@@ -323,13 +325,23 @@ pub(super) fn build_group_fold(
             run_id: run_id.to_string(),
             kind: FoldKind::Group,
             label: summary.to_string(),
-            aria_label: summary.to_string(),
+            aria_label: with_end_state(summary.to_string(), group),
             above: None,
             state_mark: None,
             activity_note: false,
         },
         false,
     )
+}
+
+// The screen shows no mark, so the name alone tells how the last call ended.
+fn with_end_state(name: String, group: &[GroupMember<'_>]) -> String {
+    let word = match group.last().and_then(GroupMember::as_tool) {
+        Some(tool) if tool_failed(tool) => texts::STATE_FAILED,
+        Some(tool) if tool_declined(tool) => texts::STATE_DECLINED,
+        _ => return name,
+    };
+    format!("{name}, {word}")
 }
 
 pub(crate) fn active_group_display(

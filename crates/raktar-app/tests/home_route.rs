@@ -22,7 +22,7 @@ use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{Route, RouteContent, RouteResult, RouteView};
 use raktar_app::storage::{DRAFTS_FILE, FileStateStore, LocalStateStore};
 use raktar_app::texts;
-use raktar_app::window_placement::{PlacementTracker, default_placement};
+use raktar_app::window_placement::{PlacementTracker, initial_placement};
 use raktar_client::{CatalogPhase, ThreadPhase};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -144,7 +144,7 @@ fn open_home_with(
     cx.update(|app| {
         app.set_global(AppRuntime::new(
             None::<raktar_app::shell_runner::ShellHandle>,
-            PlacementTracker::new(default_placement(None)),
+            PlacementTracker::new(initial_placement(None, None, None, &[])),
             Some(store),
             Instant::now(),
         ));

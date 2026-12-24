@@ -160,11 +160,14 @@ impl LocalConnectionShell {
 
     /// Retry from the banner. It waits for the readiness report too.
     pub fn retry(&mut self) -> Result<(), ShellConnectionError> {
+        let now = Instant::now();
+        if self.last_connection == ConnectionState::Connected {
+            self.apply_connection_state(ConnectionState::Connecting, now);
+        }
         if let Some(client) = self.client.as_ref() {
             client.retry()?;
         }
         self.poll_updates();
-        self.poll_streams(Instant::now());
         Ok(())
     }
 
@@ -345,19 +348,23 @@ impl LocalConnectionShell {
         self.poll_environment_events(now);
         let state = self.view.state;
         if self.last_connection != state {
-            let previous = self.last_connection;
-            self.last_connection = state;
-            if previous == ConnectionState::Connected && state != ConnectionState::Connected {
-                self.close_catalog_subscription();
-                self.close_thread_subscription();
-                self.apply_to_controller(|controller| controller.connection_lost(now));
-            } else if state == ConnectionState::Connected {
-                self.apply_to_controller(|controller| controller.connection_ready(now));
-            }
-            self.change_environment_connection(previous, state, now);
+            self.apply_connection_state(state, now);
         }
         self.apply_to_controller(|controller| controller.tick(now));
         self.tick_environment(now);
+    }
+
+    fn apply_connection_state(&mut self, state: ConnectionState, now: Instant) {
+        let previous = self.last_connection;
+        self.last_connection = state;
+        if previous == ConnectionState::Connected && state != ConnectionState::Connected {
+            self.close_catalog_subscription();
+            self.close_thread_subscription();
+            self.apply_to_controller(|controller| controller.connection_lost(now));
+        } else if state == ConnectionState::Connected {
+            self.apply_to_controller(|controller| controller.connection_ready(now));
+        }
+        self.change_environment_connection(previous, state, now);
     }
 
     fn drain_lookup_events(&mut self) {

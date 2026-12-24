@@ -122,12 +122,19 @@ pub enum WelcomeOutput {
 pub enum WelcomeEvent {
     LocalSettings(LocalSettingsState),
     Catalog {
+        connection: u64,
         phase: CatalogPhase,
         projects: Vec<WelcomeProject>,
         threads: Vec<WelcomeThread>,
     },
-    EnvironmentLive(bool),
-    StartupReport(Option<WelcomeStartupReport>),
+    EnvironmentLive {
+        connection: u64,
+        live: bool,
+    },
+    StartupReport {
+        connection: u64,
+        report: Option<WelcomeStartupReport>,
+    },
     Agent {
         settings: WelcomeAgentSettings,
         record: Option<ProviderRecord>,
@@ -140,15 +147,21 @@ pub enum WelcomeEvent {
     StartWithoutAgent,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WelcomeGateModel {
-    local_settings: LocalSettingsState,
-    retrying_local_settings: bool,
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct WelcomeConnectionFacts {
+    connection: u64,
     catalog_live: bool,
     projects: Vec<WelcomeProject>,
     threads: Vec<WelcomeThread>,
     environment_live: bool,
     startup_report: Option<WelcomeStartupReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WelcomeGateModel {
+    local_settings: LocalSettingsState,
+    retrying_local_settings: bool,
+    facts: WelcomeConnectionFacts,
     agent_settings: WelcomeAgentSettings,
     provider_record: Option<ProviderRecord>,
     route_home: bool,
@@ -162,11 +175,7 @@ impl Default for WelcomeGateModel {
         Self {
             local_settings: LocalSettingsState::Reading,
             retrying_local_settings: false,
-            catalog_live: false,
-            projects: Vec::new(),
-            threads: Vec::new(),
-            environment_live: false,
-            startup_report: None,
+            facts: WelcomeConnectionFacts::default(),
             agent_settings: WelcomeAgentSettings::default(),
             provider_record: None,
             route_home: true,
@@ -186,14 +195,21 @@ impl WelcomeGateModel {
         match event {
             WelcomeEvent::LocalSettings(state) => self = self.with_local_settings(state, now),
             WelcomeEvent::Catalog {
+                connection,
                 phase,
                 projects,
                 threads,
-            } => self = self.with_catalog(phase, projects, threads),
-            WelcomeEvent::EnvironmentLive(live) => {
-                self.environment_live |= live;
+            } => self = self.with_catalog(connection, phase, projects, threads),
+            WelcomeEvent::EnvironmentLive { connection, live } => {
+                if connection == self.facts.connection {
+                    self.facts.environment_live |= live;
+                }
             }
-            WelcomeEvent::StartupReport(report) => self.startup_report = report,
+            WelcomeEvent::StartupReport { connection, report } => {
+                if connection == self.facts.connection {
+                    self.facts.startup_report = report;
+                }
+            }
             WelcomeEvent::Agent { settings, record } => {
                 self.agent_settings = settings;
                 self.provider_record = record;
@@ -230,14 +246,18 @@ impl WelcomeGateModel {
 
     fn with_catalog(
         mut self,
+        connection: u64,
         phase: CatalogPhase,
         projects: Vec<WelcomeProject>,
         threads: Vec<WelcomeThread>,
     ) -> Self {
-        self.projects = projects;
-        self.threads = threads;
+        if connection != self.facts.connection {
+            return self;
+        }
+        self.facts.projects = projects;
+        self.facts.threads = threads;
         if phase == CatalogPhase::Live {
-            self.catalog_live = true;
+            self.facts.catalog_live = true;
         }
         self
     }
@@ -257,6 +277,10 @@ impl WelcomeGateModel {
 
     fn reload(mut self, now: Duration) -> Self {
         if matches!(self.output(now), WelcomeOutput::RecoveryReload) {
+            self.facts = WelcomeConnectionFacts {
+                connection: self.facts.connection.saturating_add(1),
+                ..WelcomeConnectionFacts::default()
+            };
             self.begin_local_read(false);
         }
         self
@@ -305,6 +329,10 @@ impl WelcomeGateModel {
         !self.finished
     }
 
+    pub const fn connection(&self) -> u64 {
+        self.facts.connection
+    }
+
     pub const fn is_finished(&self) -> bool {
         self.finished
     }
@@ -347,7 +375,9 @@ impl WelcomeGateModel {
     }
 
     fn facts_complete(&self) -> bool {
-        self.catalog_live && self.environment_live && self.startup_report.is_some()
+        self.facts.catalog_live
+            && self.facts.environment_live
+            && self.facts.startup_report.is_some()
     }
 
     fn connection_deadline_passed(&self, now: Duration) -> bool {
@@ -399,11 +429,12 @@ impl WelcomeGateModel {
     }
 
     fn workspace_needs_setup(&self) -> bool {
-        let Some(report) = self.startup_report.as_ref() else {
+        let Some(report) = self.facts.startup_report.as_ref() else {
             return false;
         };
         let startup_project = self.valid_startup_project(report);
         let projects_ok = self
+            .facts
             .projects
             .iter()
             .all(|project| startup_project.is_some_and(|id| id == project.project_id.as_str()));
@@ -411,7 +442,8 @@ impl WelcomeGateModel {
             return false;
         }
         let startup_thread = self.valid_startup_thread(report, startup_project);
-        self.threads
+        self.facts
+            .threads
             .iter()
             .all(|thread| startup_thread.is_some_and(|id| id == thread.thread_id.as_str()))
     }
@@ -422,6 +454,7 @@ impl WelcomeGateModel {
         }
         let startup_project = report.startup_project.as_deref()?;
         let project = self
+            .facts
             .projects
             .iter()
             .find(|project| project.project_id == startup_project)?;
@@ -443,6 +476,7 @@ impl WelcomeGateModel {
         let startup_thread = report.startup_thread.as_deref()?;
         let startup_project = startup_project?;
         let thread = self
+            .facts
             .threads
             .iter()
             .find(|thread| thread.thread_id == startup_thread)?;
@@ -484,3 +518,7 @@ fn cut_agent_text(text: &str) -> Option<String> {
 #[cfg(test)]
 #[path = "welcome_gate_model_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "welcome_gate_connection_tests.rs"]
+mod connection_tests;

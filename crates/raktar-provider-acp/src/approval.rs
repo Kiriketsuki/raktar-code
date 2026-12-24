@@ -11,7 +11,8 @@ use crate::path_form::path_form_unknown;
 
 mod prompt;
 
-use prompt::{approval_prompt, command_text_from_input, title_command_text};
+use prompt::approval_prompt;
+pub(crate) use prompt::{CommandTextStyle, command_text_for_call, command_text_from_input};
 
 /// Spec 05 Data: at most this many changed paths are readable.
 pub const MAX_CHANGED_PATHS: usize = 256;
@@ -381,7 +382,7 @@ impl ToolCallData {
     pub(crate) fn record_input(&mut self, input: &serde_json::Value) {
         if input_has_field(input) {
             self.has_input = true;
-            self.command_text = command_text_from_input(input);
+            self.command_text = command_text_from_input(input, CommandTextStyle::Card);
         }
         self.paths.record_input_value(input);
     }
@@ -433,7 +434,7 @@ impl ToolCallData {
     }
 }
 
-fn input_has_field(value: &serde_json::Value) -> bool {
+pub(crate) fn input_has_field(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => false,
         serde_json::Value::Object(map) => !map.is_empty(),
@@ -573,10 +574,12 @@ impl ToolPathTracker {
         }
         let tool_kind = call.kind.unwrap_or(ToolKind::Other);
         let kind = kind_for_tool(tool_kind);
-        let command_text = call
-            .command_text
-            .clone()
-            .or_else(|| title_command_text(tool_kind, call.title.as_deref()));
+        let command_text = command_text_for_call(
+            tool_kind,
+            call.title.as_deref(),
+            call.command_text.clone(),
+            CommandTextStyle::Card,
+        );
         let paths = call.paths.into_paths();
         self.merge_activity_files(call_id, &paths.changed_files);
         let prompt = approval_prompt(

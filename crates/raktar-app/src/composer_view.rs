@@ -15,6 +15,8 @@ pub enum ComposerEvent {
     Changed,
     Send,
     TimelineScroll(ScrollAction),
+    FocusIn,
+    FocusOut,
 }
 
 pub struct ComposerView {
@@ -109,6 +111,8 @@ impl ComposerView {
             TextEvent::Scroll(action) if *action != ScrollAction::Leave => {
                 cx.emit(ComposerEvent::TimelineScroll(*action));
             }
+            TextEvent::FocusIn => cx.emit(ComposerEvent::FocusIn),
+            TextEvent::FocusOut => cx.emit(ComposerEvent::FocusOut),
             _ => {}
         }
     }

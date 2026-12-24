@@ -140,6 +140,10 @@ impl MainWindow {
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
         let check = text_check(&text);
         self.composer.text_check = check;
+        if self.is_thread_declining(&key) {
+            self.on_decline_second_send(&key, check != TextCheck::Empty, cx);
+            return;
+        }
         if check == TextCheck::Empty {
             return;
         }
@@ -160,13 +164,18 @@ impl MainWindow {
         }
         let decision = self.begin_thread_mode_send(&key.thread_id, cx);
         match decision {
-            ModeSendDecision::SendMessage => self.start_thread_send(&key, &text, cx),
+            ModeSendDecision::SendMessage => self.begin_thread_decline_send(&key, &text, cx),
             ModeSendDecision::StartModeCommand(command) => self.start_mode_command(command, cx),
             ModeSendDecision::DoNothing => {}
         }
     }
 
-    fn start_thread_send(&mut self, key: &ThreadTextKey, text: &str, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn start_thread_send(
+        &mut self,
+        key: &ThreadTextKey,
+        text: &str,
+        cx: &mut gpui::Context<Self>,
+    ) {
         let Some((message_id, command_id)) = self.new_send_ids(cx) else {
             return;
         };

@@ -358,6 +358,7 @@ impl MainWindow {
             changed |= self.apply_shell_event(event, now, cx);
         }
         self.poll_send_saves(cx);
+        self.tick_approval_hold(cx);
         if self.state.app_ready() && !self.app_shown {
             self.set_app_shown();
             changed = true;
@@ -383,6 +384,7 @@ impl MainWindow {
         self.fail_mode_commands_on_connection_loss(cx);
         self.apply_saved_text_recovery(cx);
         self.sync_approval_connection(cx);
+        self.on_connection_changed_for_approvals(cx);
         self.sync_stop_connection(cx);
         self.sync_pending_thread_visits(cx);
         true

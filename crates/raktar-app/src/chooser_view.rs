@@ -639,6 +639,13 @@ fn send_button(
         if let Some(reason) = view.send.reason_text.clone() {
             button = button.aria_description(reason);
         }
+        if view.send.reason == Some(crate::composer_model::SendBlocker::Sending) {
+            button = button.on_click(
+                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    click(event, window, cx)
+                },
+            );
+        }
         button = button.text_color(rgb(theme.palette.muted_foreground));
     }
     button.child(crate::composer_texts::SEND_LABEL)

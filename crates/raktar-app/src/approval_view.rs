@@ -1,7 +1,7 @@
 //! Timeline view state and actions for approval cards of spec 12.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity, ScrollHandle};
@@ -13,6 +13,7 @@ use crate::approval_card::{
     ApprovalPressOutcome, LOCAL_SESSION_CAN_OPERATE,
 };
 use crate::approval_card_view::ApprovalTextCache;
+use crate::approval_decline::PendingRequestSnapshot;
 use crate::approval_texts::APPROVAL_SHELL_UNAVAILABLE_REASON;
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::scroll_bar_view::ScrollBarView;
@@ -152,6 +153,45 @@ impl TimelineView {
 
     pub fn approval_focus_handle(&self, key: &str) -> Option<gpui::FocusHandle> {
         self.focus.borrow().get(key).cloned()
+    }
+
+    pub fn set_held_approvals(&mut self, held: BTreeSet<String>, cx: &mut Context<Self>) {
+        if self.model.set_held_approvals(held) {
+            self.sync_rows_full(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn visible_live_approval_count(&self) -> usize {
+        self.model.visible_live_approval_count()
+    }
+
+    pub fn approval_send_snapshot(&self, held: &BTreeSet<String>) -> Vec<PendingRequestSnapshot> {
+        self.model.approval_send_snapshot(held)
+    }
+
+    pub fn running_approval_ids(&self, thread_id: &str) -> BTreeSet<String> {
+        self.model.running_approval_ids(thread_id)
+    }
+
+    pub fn start_decline_answer(
+        &mut self,
+        command_id: String,
+        thread_id: &str,
+        request_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let outcome = if let Some(port) = self.approval.port_mut() {
+            self.model
+                .start_decline_answer(command_id, thread_id, request_id, port)
+        } else {
+            let app: &App = cx;
+            let mut port = ShellAnswerPort { app };
+            self.model
+                .start_decline_answer(command_id, thread_id, request_id, &mut port)
+        };
+        cx.notify();
+        outcome
     }
 }
 

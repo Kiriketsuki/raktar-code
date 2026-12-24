@@ -173,6 +173,14 @@ impl MainWindow {
                 self.on_composer_scroll(*action, cx);
                 return;
             }
+            ComposerEvent::FocusIn => {
+                self.on_composer_focus_changed(true, cx);
+                return;
+            }
+            ComposerEvent::FocusOut => {
+                self.on_composer_focus_changed(false, cx);
+                return;
+            }
         }
         let Some(draft_id) = self.view.route().draft_id().map(str::to_string) else {
             return;

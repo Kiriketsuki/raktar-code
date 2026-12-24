@@ -286,8 +286,12 @@ impl MainWindow {
                 };
                 let key = self.current_thread_key();
                 let sending = key
-                    .and_then(|key| self.composer.machines.get(&key))
-                    .is_some_and(SendMachine::is_sending);
+                    .as_ref()
+                    .and_then(|key| self.composer.machines.get(key))
+                    .is_some_and(SendMachine::is_sending)
+                    || key
+                        .as_ref()
+                        .is_some_and(|key| self.is_thread_declining(key));
                 let has_project = self
                     .view
                     .catalog()

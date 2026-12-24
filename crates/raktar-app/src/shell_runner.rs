@@ -13,7 +13,6 @@ use raktar_client::{
     LocalAgentSettingsUpdate, SendMessageInput, SendMessageReply, VisitThreadInput,
     VisitThreadReply,
 };
-use raktar_wire::FILE_CONTENT_READ;
 
 use crate::add_step_model::ProjectCreateOutcome;
 use crate::command_runner::CommandRunner;
@@ -27,7 +26,6 @@ use crate::supervision::SupervisionEffect;
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const WORKER_THREAD_NAME: &str = "shell-worker";
 const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
-const FILE_CONTENT_BAD_REPLY_MESSAGE: &str = "the file content reply is not valid";
 
 pub type LocalAgentSettingsOutcome = Result<LocalAgentSettingsReply, ClientError>;
 pub type CheckRequestOutcome = Result<CheckRequestReply, ClientError>;
@@ -466,8 +464,8 @@ fn start_file_call(
     };
     pending_file_reads.insert(read_id);
     let call_id = read_id.to_string();
-    file_calls.start(call_id.clone(), async move {
-        let result = read_file_content(client, &call_id, folder, file_path).await;
+    file_calls.start(call_id, async move {
+        let result = read_file_content(client, folder, file_path).await;
         (read_id, result)
     });
 }
@@ -557,16 +555,10 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
 
 async fn read_file_content(
     client: Arc<ConnectionClient>,
-    call_id: &str,
     folder: String,
     file_path: String,
 ) -> Result<FileContentResult, ClientError> {
-    let payload = serde_json::json!({
-        "folder": folder,
-        "file_path": file_path,
-    });
-    let reply = client.command(call_id, FILE_CONTENT_READ, payload).await?;
-    serde_json::from_value(reply).map_err(|_| ClientError::protocol(FILE_CONTENT_BAD_REPLY_MESSAGE))
+    client.read_file_content(&folder, &file_path).await
 }
 
 fn fail_pending_file_reads(pending: &mut BTreeSet<u64>, events: &Sender<ShellEvent>) {

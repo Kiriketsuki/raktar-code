@@ -16,6 +16,7 @@ use crate::commands::{CommandRequest, ConnectionSignal, SEND_MESSAGE_TIME_LIMIT,
 use crate::error::ClientError;
 use crate::failure::FailureReason;
 use crate::http::HttpClient;
+use crate::read_call::{ReadRequest, run_read};
 use crate::socket::{Socket, SocketMessage};
 use crate::streams::{
     SubscriptionEntry, close_all_subscriptions, close_sink, route_envelope, take_subscription,
@@ -155,6 +156,7 @@ impl ConnectionLoop {
             }
             Some(ClientControl::Shutdown) | None => self.alive = false,
             Some(ClientControl::Command(request)) => self.on_command(request),
+            Some(ClientControl::Read(request)) => self.on_read(request),
             Some(ClientControl::Subscribe(entry)) => self.on_subscribe(entry).await,
             Some(ClientControl::Unsubscribe { id }) => self.on_unsubscribe(&id).await,
         }
@@ -164,6 +166,12 @@ impl ConnectionLoop {
         let http = self.http.clone();
         let signals = self.signal.subscribe();
         tokio::spawn(run_command(http, request, signals, SEND_MESSAGE_TIME_LIMIT));
+    }
+
+    fn on_read(&mut self, request: ReadRequest) {
+        let http = self.http.clone();
+        let signals = self.signal.subscribe();
+        tokio::spawn(run_read(http, request, signals));
     }
 
     pub(super) async fn on_subscribe(&mut self, entry: SubscriptionEntry) {

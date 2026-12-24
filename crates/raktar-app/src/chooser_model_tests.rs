@@ -263,6 +263,23 @@ fn b12_a5_draft_modes_order_and_label_below_composer() {
 }
 
 #[test]
+fn owner_draft_with_unsupported_mode_shows_ask_first() {
+    let fixture = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
+    let notices = AgentNoticeState::new();
+    let view = chooser_view_model(
+        fixture.input(draft_context(None, None, Some("routine_actions")), &notices),
+    );
+    assert_eq!(view.shown_mode, PermissionMode::AskFirst);
+    assert!(view.mode_rows[0].selected);
+    assert_eq!(view.mode_label, Some("Ask first"));
+    assert!(
+        view.mode_rows
+            .iter()
+            .all(|row| row.mode != PermissionMode::RoutineActions)
+    );
+}
+
+#[test]
 fn b12_a5_thread_mode_label_and_unsupported_mode_shows_ask_first() {
     let fixture = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
     let notices = AgentNoticeState::new();

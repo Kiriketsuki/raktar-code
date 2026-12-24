@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use crate::local_state::{
     Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, ThreadTextKey, WriteSchedule,
     cancel_thread_text_write, flush_writes, link_draft_for_send, reschedule_thread_text_now,
-    retry_failed_writes, schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write,
-    set_draft_text as set_draft_text_in_state, take_due_writes,
+    retry_failed_writes, schedule_draft_write, schedule_last_choice_write, schedule_sidebar_write,
+    schedule_thread_text_write, set_draft_text as set_draft_text_in_state, take_due_writes,
 };
+use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::saved_text::{
     SaveBeforeSendError, SavedTextEffect, SendSave, accept_send_copy, dismiss_send_copy, fail_send,
@@ -37,6 +38,7 @@ struct WriteTask {
     sidebar: Option<SidebarState>,
     drafts: Option<BTreeMap<String, Draft>>,
     thread_texts: Option<SavedThreadTexts>,
+    last_choice: Option<Option<LastModelChoice>>,
 }
 
 enum WriteCommand {
@@ -307,6 +309,11 @@ impl StateWriteRunner {
     pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {
         self.state.thread_texts = thread_texts;
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn set_last_model_choice(&mut self, choice: Option<LastModelChoice>, now_ms: i64) {
+        self.state.last_model_choice = choice;
+        self.schedule = schedule_last_choice_write(self.schedule, now_ms);
     }
 
     pub fn set_thread_text(&mut self, key: &ThreadTextKey, text: String, now_ms: i64) {
@@ -617,6 +624,9 @@ impl StateWriteRunner {
             sidebar: due.sidebar.then(|| self.state.sidebar.clone()),
             drafts: due.drafts.then(|| self.state.drafts.clone()),
             thread_texts: due.thread_texts.then(|| self.state.thread_texts.clone()),
+            last_choice: due
+                .last_choice
+                .then(|| self.state.last_model_choice.clone()),
         }
     }
 }
@@ -690,6 +700,7 @@ fn write_task(store: &SharedStore, task: WriteTask) -> DueWrites {
         sidebar: task.sidebar.is_some(),
         drafts: task.drafts.is_some(),
         thread_texts: task.thread_texts.is_some(),
+        last_choice: task.last_choice.is_some(),
     };
     let Ok(guard) = store.lock() else {
         return failed;
@@ -708,6 +719,11 @@ fn write_task(store: &SharedStore, task: WriteTask) -> DueWrites {
         && guard.save_thread_texts(thread_texts).is_ok()
     {
         failed.thread_texts = false;
+    }
+    if let Some(choice) = task.last_choice.as_ref()
+        && guard.save_last_choice(choice.as_ref()).is_ok()
+    {
+        failed.last_choice = false;
     }
     failed
 }
@@ -746,6 +762,14 @@ mod tests {
         }
 
         fn save_thread_texts(&self, _thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn load_last_choice(&self) -> Option<LastModelChoice> {
+            None
+        }
+
+        fn save_last_choice(&self, _choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
             Ok(())
         }
 

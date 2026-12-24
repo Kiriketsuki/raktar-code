@@ -425,6 +425,10 @@ impl MainWindow {
                 });
                 true
             }
+            ShellEvent::FileContent { read_id, result } => {
+                self.apply_file_content_event(read_id, result, cx);
+                true
+            }
             ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
                 self.apply_providers_event(
                     crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },

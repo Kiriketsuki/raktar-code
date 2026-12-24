@@ -685,15 +685,7 @@ mod tests {
                 updated_at: None,
             }]
             .into(),
-            threads: vec![ThreadRow {
-                thread_id: "t1".to_string(),
-                project_id: "p1".to_string(),
-                title: "Alpha".to_string(),
-                retired: false,
-                created_at: None,
-                last_person_message_at: None,
-            }]
-            .into(),
+            threads: vec![ThreadRow::plain("t1", "p1", "Alpha")].into(),
         };
         view.apply_catalog_data(catalog, cx);
         view.apply_thread_data(

@@ -663,7 +663,7 @@ pub(crate) fn take_local_state_write_failures(cx: &mut App) -> crate::local_stat
     }
     cx.global_mut::<AppRuntime>()
         .state_writer
-        .take_permanent_write_failures()
+        .take_write_failure_notices()
 }
 
 pub(crate) fn next_state_write_due_ms(cx: &App) -> Option<i64> {

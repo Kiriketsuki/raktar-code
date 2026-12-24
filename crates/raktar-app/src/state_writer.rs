@@ -77,7 +77,7 @@ pub struct StateWriteRunner {
     state: LocalState,
     drafts_revision: u64,
     schedule: WriteSchedule,
-    permanent_failures: DueWrites,
+    write_failure_notices: DueWrites,
     commands: Option<Sender<WriteCommand>>,
     outcomes: Receiver<(DueWrites, DueWrites)>,
     save_outcomes: Receiver<(String, Result<(), SaveBeforeSendError>)>,
@@ -130,7 +130,7 @@ impl StateWriteRunner {
             state,
             drafts_revision: 0,
             schedule: WriteSchedule::default(),
-            permanent_failures: DueWrites::default(),
+            write_failure_notices: DueWrites::default(),
             commands,
             outcomes,
             save_outcomes,
@@ -158,7 +158,7 @@ impl StateWriteRunner {
             state,
             drafts_revision: 0,
             schedule: WriteSchedule::default(),
-            permanent_failures: DueWrites::default(),
+            write_failure_notices: DueWrites::default(),
             commands: None,
             outcomes,
             save_outcomes,
@@ -192,7 +192,7 @@ impl StateWriteRunner {
             state,
             drafts_revision: 0,
             schedule: WriteSchedule::default(),
-            permanent_failures: DueWrites::default(),
+            write_failure_notices: DueWrites::default(),
             commands: None,
             outcomes,
             save_outcomes,
@@ -226,8 +226,8 @@ impl StateWriteRunner {
         self.schedule.max_due_at_ms()
     }
 
-    pub fn take_permanent_write_failures(&mut self) -> DueWrites {
-        std::mem::take(&mut self.permanent_failures)
+    pub fn take_write_failure_notices(&mut self) -> DueWrites {
+        std::mem::take(&mut self.write_failure_notices)
     }
 
     pub fn has_pending_preferences(&self) -> bool {
@@ -548,9 +548,9 @@ impl StateWriteRunner {
     }
 
     fn apply_write_outcome(&mut self, written: DueWrites, failed: DueWrites, now_ms: i64) {
-        let (schedule, permanent) = record_write_outcomes(self.schedule, written, failed, now_ms);
+        let (schedule, notify) = record_write_outcomes(self.schedule, written, failed, now_ms);
         self.schedule = schedule;
-        self.permanent_failures = self.permanent_failures.merge(permanent);
+        self.write_failure_notices = self.write_failure_notices.merge(notify);
     }
 
     fn stop_worker(&mut self) {

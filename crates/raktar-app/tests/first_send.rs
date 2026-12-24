@@ -663,14 +663,17 @@ fn b168_restart_promoting_draft_removes_when_thread_has_message(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a12_e12_persistent_draft_save_failure_shows_notice_and_keeps_memory(cx: &mut TestAppContext) {
+fn a12_e12_persistent_draft_save_failure_shows_notice_and_saves_when_disk_frees(
+    cx: &mut TestAppContext,
+) {
     let (dir, window, mut visual) = setup_draft(
         cx,
         "draft-save-retry-limit",
         vec![draft(DRAFT_ID, "first")],
         DRAFT_ID,
     );
-    std::fs::create_dir_all(dir.path().join("drafts.json.tmp")).expect("block draft temp");
+    let blocker = dir.path().join("drafts.json.tmp");
+    std::fs::create_dir_all(&blocker).expect("block draft temp");
     visual.simulate_input("!");
     support::draw(&mut visual);
     let expected = composer_text(&mut visual, window).expect("composer text");
@@ -679,15 +682,19 @@ fn a12_e12_persistent_draft_save_failure_shows_notice_and_keeps_memory(cx: &mut 
         settle_poll(&mut visual, window);
         support::a11y_tree(&mut visual).contains(LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT)
     });
-    assert!(noticed, "permanent save failure notice appears");
+    assert!(noticed, "save failure notice appears");
     assert_eq!(
         composer_text(&mut visual, window).as_deref(),
         Some(expected.as_str())
     );
-    let disk_text = FileStateStore::new(dir.path())
-        .load_state()
-        .drafts
-        .get(DRAFT_ID)
-        .map(|item| item.text.clone());
-    assert_eq!(disk_text.as_deref(), Some("first"));
+    std::fs::remove_dir(&blocker).expect("free draft temp");
+    let saved = wait_for(|| {
+        settle_poll(&mut visual, window);
+        FileStateStore::new(dir.path())
+            .load_state()
+            .drafts
+            .get(DRAFT_ID)
+            .is_some_and(|item| item.text == expected)
+    });
+    assert!(saved, "slow retry saves draft after disk frees");
 }

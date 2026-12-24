@@ -365,6 +365,8 @@ impl MainWindow {
         }
     }
 
+    /// Advance past scheduled state write delays in tests.
+    /// Deadlines use the real clock, so a fixed one second poll can run too early on a slow host.
     pub fn poll_state_writes_due(&mut self, cx: &mut Context<Self>) {
         let floor = duration_ms(runtime_now(&*cx)).saturating_add(SETTLE_POLL_MARGIN_MS);
         let due_ms = next_state_write_due_ms(cx).unwrap_or(floor).max(floor);

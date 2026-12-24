@@ -20,6 +20,7 @@ use super::view::{
     CachedShape, FieldGeometry, GeometryRow, PaintMarks, RenderStats, ShapeCache, TextFieldView,
     field_height,
 };
+use crate::scroll_bar_view::TEXT_FIELD_KEY_CONTEXT;
 use crate::theme;
 
 const FIELD_DEBUG_SELECTOR: &str = "text-field";
@@ -74,6 +75,7 @@ fn field_element(
         .id(selector)
         .role(role)
         .aria_label(view.props.label.clone())
+        .key_context(TEXT_FIELD_KEY_CONTEXT)
         .debug_selector(|| FIELD_DEBUG_SELECTOR.to_string());
     if let Some(description) = description {
         element = element.aria_description(description);

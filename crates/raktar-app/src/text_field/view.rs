@@ -15,8 +15,6 @@ use super::text::Position;
 use super::undo::EditKind;
 use crate::composer_model::ScrollAction;
 use crate::open_parts_state::{OpenPartsState, handle_escape_key};
-use crate::scroll_bar_view::register_scroll_key_owner;
-use crate::scroll_keys_model::ScrollFocus;
 use crate::theme;
 
 const MAX_CACHED_SHAPES: usize = 256;
@@ -268,12 +266,6 @@ pub(super) fn field_height(layout: &FieldLayout) -> f32 {
 }
 
 impl TextFieldView {
-    fn new_focus_handle(cx: &mut Context<Self>) -> FocusHandle {
-        let handle = cx.focus_handle().tab_stop(true);
-        register_scroll_key_owner(handle.clone(), ScrollFocus::TextField, cx);
-        handle
-    }
-
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -281,7 +273,7 @@ impl TextFieldView {
         model: TextModel,
         props: TextFieldProps,
     ) -> Self {
-        let focus_handle = Self::new_focus_handle(cx);
+        let focus_handle = cx.focus_handle().tab_stop(true);
         let metrics = ViewMetrics::new(Rc::clone(window.text_system()), theme::palette_for(cx));
         let config = layout_config(&model, &props);
         let mut layout = FieldLayout::new(config);

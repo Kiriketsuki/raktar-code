@@ -1,8 +1,7 @@
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::panel_model::PanelModel;
-use crate::scroll_bar_view::register_scroll_key_owner;
-use crate::scroll_keys_model::ScrollFocus;
+use crate::scroll_bar_view::OPEN_LIST_KEY_CONTEXT;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
@@ -38,12 +37,10 @@ impl<M: PanelModel> ListPanelState<M> {
         let release = cx.on_release(move |_view, cx| {
             release_parts.update(cx, |state, _| state.close(&release_id));
         });
-        let focus_handle = cx.focus_handle().tab_stop(true);
-        register_scroll_key_owner(focus_handle.clone(), ScrollFocus::OpenList, cx);
         let state = Self {
             model: <M as Default>::default(),
             open: false,
-            focus_handle,
+            focus_handle: cx.focus_handle().tab_stop(true),
             focus_return: FocusReturn::new(),
             open_parts,
             part_id,
@@ -246,6 +243,7 @@ pub(crate) fn render_panel<V: PanelHost>(
         .id("shared-list-panel")
         .role(V::CONTAINER_ROLE)
         .aria_label(V::LABEL)
+        .key_context(OPEN_LIST_KEY_CONTEXT)
         .track_focus(&focus_handle)
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             this.panel_on_key(event, window, cx)

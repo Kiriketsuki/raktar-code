@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    ListAlignment, ListState, ParentElement, Render, Styled, Subscription, Window, div, list, px,
+    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ListAlignment,
+    ListState, ParentElement, Render, Styled, Subscription, Window, div, list, px,
 };
 use raktar_client::ThreadNote;
 
@@ -41,24 +41,7 @@ struct TextSource {
     _subscription: Subscription,
 }
 
-/// Events emitted from timeline row controls to the main window.
-#[derive(Clone, PartialEq, Eq)]
-pub enum TimelineEvent {
-    OpenDiffFile(String),
-}
-
-impl std::fmt::Debug for TimelineEvent {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::OpenDiffFile(path) => formatter
-                .debug_struct("OpenDiffFile")
-                .field("has_path", &!path.is_empty())
-                .finish(),
-        }
-    }
-}
-
-impl EventEmitter<TimelineEvent> for TimelineView {}
+pub use tool_row_host::TimelineEvent;
 
 pub struct TimelineView {
     pub(crate) model: TimelineModel,

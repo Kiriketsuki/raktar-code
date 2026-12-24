@@ -11,31 +11,26 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div, px, rgb,
 };
 
-use crate::approval_card_view::{ApprovalDisplay, approval_display, styled_text};
-use crate::approval_text::ApprovalText;
+use crate::approval_card_view::ApprovalDisplay;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::message_text_view::MessageTextView;
 use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::theme::code_font;
 use crate::theme::{
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_STATUS_FONT_SIZE, TEXT_SIZE_BODY,
-    TIMELINE_MESSAGE_PADDING_X, TIMELINE_TEXT_LINE_HEIGHT, TIMELINE_TOOL_DETAIL_MAX_HEIGHT,
-    TIMELINE_TOOL_ICON_WIDTH, Theme,
+    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_MESSAGE_PADDING_X,
+    TIMELINE_TEXT_LINE_HEIGHT, TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
 };
 use crate::timeline_folds::FoldRow;
 use crate::timeline_model::TimelineModel;
 use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
 use crate::timeline_view::TimelineView;
 use crate::timeline_view_parts::ensure_focus_in;
-use crate::tool_row_detail::{DetailSection, detail_height};
+use crate::tool_row_detail::detail_height;
+use crate::tool_row_diff_controls::{
+    build_diff_displays, changed_files_block_height, detail_body, has_file_change_diffs,
+};
 use crate::tool_row_texts as texts;
 use crate::tool_rows::{ToolDetail, ToolRow, ToolRowKind, ToolStateMark};
-
-const DIFF_BUTTON_BORDER_WIDTH: f32 = 1.0;
-const DIFF_BUTTON_PADDING_Y: f32 = 4.0;
-const DIFF_BUTTON_INNER_GAP: f32 = 2.0;
-const DIFF_ACTION_LINE_HEIGHT: f32 = 16.0;
-const DIFF_PATH_MIN_WIDTH: f32 = 60.0;
 
 pub(crate) struct ReasoningView {
     pub(crate) text: Arc<str>,
@@ -476,10 +471,6 @@ fn scroll_handle(context: &RenderContext, id: &str) -> ScrollHandle {
         .clone()
 }
 
-fn has_file_change_diffs(row: &ToolRow) -> bool {
-    row.kind == ToolRowKind::FileChange && !row.changed_files.is_empty()
-}
-
 fn ensure_tool_bar(
     context: &RenderContext,
     id: &str,
@@ -635,159 +626,6 @@ fn detail_overflows(
         0.0
     };
     detail_h + gap + diff_h > TIMELINE_TOOL_DETAIL_MAX_HEIGHT
-}
-
-fn detail_body(
-    id: &str,
-    detail: Option<&ToolDetail>,
-    diff_items: Vec<(String, ApprovalDisplay)>,
-    context: &RenderContext,
-    cx: &mut App,
-) -> Div {
-    let text_selector = format!("timeline-tool-detail-text-{id}");
-    let mut body = div()
-        .debug_selector(move || text_selector.clone())
-        .flex()
-        .flex_col()
-        .gap(px(TIMELINE_TEXT_LINE_HEIGHT));
-    if let Some(content) = detail {
-        for section in content.iter() {
-            body = body.child(detail_section(section));
-        }
-    }
-    if !diff_items.is_empty() {
-        body = body.child(changed_files_block(id, diff_items, context, cx));
-    }
-    body
-}
-
-fn build_diff_displays(paths: &[String], theme: &Theme) -> Vec<(String, ApprovalDisplay)> {
-    paths
-        .iter()
-        .map(|path| {
-            let parsed = ApprovalText::parse(path);
-            let display = approval_display(&parsed, theme);
-            (path.clone(), display)
-        })
-        .collect()
-}
-
-fn changed_files_block_height(
-    window: &Window,
-    items: &[(String, ApprovalDisplay)],
-    width: f32,
-) -> f32 {
-    if items.is_empty() {
-        return 0.0;
-    }
-    let heading = format!("{}:", texts::DETAIL_CHANGED_FILES_LABEL);
-    let heading_h = measured_text_height(window, &heading, width);
-    let inner_width =
-        (width - CONTROL_PADDING_X * 2.0 - DIFF_BUTTON_BORDER_WIDTH * 2.0).max(DIFF_PATH_MIN_WIDTH);
-    let font = code_font();
-    let row_gap = CONTENT_GAP / 2.0;
-    let action_h = measured_text_height(window, texts::OPEN_DIFF_CONTROL_LABEL, inner_width)
-        .max(DIFF_ACTION_LINE_HEIGHT);
-    let controls_h: f32 = items
-        .iter()
-        .map(|(_, display)| {
-            let path_h = measured_text_height_in_font(window, &display.text, inner_width, &font)
-                .max(TIMELINE_TEXT_LINE_HEIGHT);
-            path_h
-                + DIFF_BUTTON_INNER_GAP
-                + action_h
-                + DIFF_BUTTON_PADDING_Y * 2.0
-                + DIFF_BUTTON_BORDER_WIDTH * 2.0
-        })
-        .sum();
-    let gaps = row_gap * items.len() as f32;
-    heading_h + controls_h + gaps
-}
-
-fn changed_files_block(
-    id: &str,
-    items: Vec<(String, ApprovalDisplay)>,
-    context: &RenderContext,
-    cx: &mut App,
-) -> Div {
-    let mut block = div()
-        .flex()
-        .flex_col()
-        .gap(px(CONTENT_GAP / 2.0))
-        .child(div().child(format!("{}:", texts::DETAIL_CHANGED_FILES_LABEL)));
-    for (index, (path, display)) in items.into_iter().enumerate() {
-        block = block.child(diff_file_button(id, index, path, display, context, cx));
-    }
-    block
-}
-
-fn diff_file_button(
-    id: &str,
-    index: usize,
-    path: String,
-    display: ApprovalDisplay,
-    context: &RenderContext,
-    cx: &mut App,
-) -> Stateful<Div> {
-    let focus_key = format!("diff-{index}:{id}");
-    let handle = ensure_focus_in(&context.focus, &focus_key, cx);
-    let button_id = format!("timeline-tool-diff-{id}-{index}");
-    let selector_id = button_id.clone();
-    let aria_label = texts::open_diff_aria_label(&display.text);
-    let weak = context.weak.clone();
-    let palette = context.theme.palette;
-    div()
-        .id(button_id.clone())
-        .debug_selector(move || selector_id.clone())
-        .accessibility_id(button_id)
-        .role(Role::Button)
-        .aria_label(aria_label)
-        .track_focus(&handle)
-        .tab_stop(true)
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(DIFF_BUTTON_INNER_GAP))
-        .px(px(CONTROL_PADDING_X))
-        .py(px(DIFF_BUTTON_PADDING_Y))
-        .bg(rgb(palette.panel))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .rounded_sm()
-        .child(diff_file_path(&display))
-        .child(diff_file_action(palette.muted_foreground))
-        .on_click(move |_event: &ClickEvent, _window, cx| {
-            let _ = weak.update(cx, |view, cx| view.open_diff_file(&path, cx));
-        })
-}
-
-fn diff_file_path(display: &ApprovalDisplay) -> Div {
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .font(code_font())
-        .child(styled_text(display))
-}
-
-fn diff_file_action(color: u32) -> Div {
-    div()
-        .w_full()
-        .text_size(px(SIDEBAR_STATUS_FONT_SIZE))
-        .text_color(rgb(color))
-        .child(texts::OPEN_DIFF_CONTROL_LABEL)
-}
-
-fn detail_section(section: &DetailSection) -> Div {
-    let mut block = div().flex().flex_col();
-    if let Some(label) = &section.label {
-        block = block.child(div().child(SharedString::from(label.clone())));
-    }
-    let mut text = div().child(SharedString::from(section.text.clone()));
-    if section.code {
-        text = text.font(code_font());
-    }
-    block.child(text)
 }
 
 // Counts the same texts, fonts and gaps as `detail_section` draws.

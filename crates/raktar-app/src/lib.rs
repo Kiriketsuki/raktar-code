@@ -204,6 +204,7 @@ pub mod timeline_rows;
 pub mod timeline_view;
 mod timeline_view_parts;
 mod tool_row_detail;
+mod tool_row_diff_controls;
 pub mod tool_row_texts;
 pub mod tool_row_view;
 pub mod tool_rows;

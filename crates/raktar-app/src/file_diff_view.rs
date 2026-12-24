@@ -322,19 +322,16 @@ fn render_header(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) -> Sta
 }
 
 fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) -> Div {
+    let btn = |id, focus, aria, click| button_base(theme, h.focus_origin, id, focus, aria, click);
     let copy = texts::copy_path_label(diff.copied_path);
-    let c = button_base(
-        theme,
-        h.focus_origin,
+    let c = btn(
         FILE_DIFF_COPY_PATH_ID,
         &h.copy_path_focus,
         copy,
         &h.copy_path_click,
     )
     .child(copy);
-    let l = button_base(
-        theme,
-        h.focus_origin,
+    let l = btn(
         FILE_DIFF_LAYOUT_ID,
         &h.layout_focus,
         texts::LAYOUT_ARIA_LABEL,
@@ -342,9 +339,7 @@ fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandler
     )
     .aria_toggled(Toggled::from(diff.layout == DiffLayout::Split))
     .child(texts::layout_label(diff.layout));
-    let w = button_base(
-        theme,
-        h.focus_origin,
+    let w = btn(
         FILE_DIFF_WRAP_ID,
         &h.wrap_focus,
         texts::WRAP_ARIA_LABEL,
@@ -352,9 +347,7 @@ fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandler
     )
     .aria_toggled(Toggled::from(diff.wrap_on))
     .child(texts::wrap_label(diff.wrap_on));
-    let s = button_base(
-        theme,
-        h.focus_origin,
+    let s = btn(
         FILE_DIFF_WHITESPACE_ID,
         &h.whitespace_focus,
         texts::WHITESPACE_ARIA_LABEL,

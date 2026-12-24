@@ -4,7 +4,9 @@ use std::time::Duration;
 
 /// Spec 08 B58: the start of the app waits at most this long for a closing or hung app.
 pub const SECOND_START_WAIT: Duration = Duration::from_secs(15);
-/// The interval of the app poll and the second start lock polls.
+/// Spec 08 B57: the interval of the running app poll for a second start.
+pub const FIRST_APP_SHOW_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Spec 08 B57, B58: the interval of the short second start lock polls.
 pub const SECOND_START_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub const OWNED_HOME_MESSAGE: &str = "another live server owns the state home";
 
@@ -63,8 +65,8 @@ pub fn owned_home_error_message(owner: Option<&OwnerDetails>, server_live: bool)
 #[cfg(test)]
 mod tests {
     use super::{
-        OWNED_HOME_MESSAGE, OwnerDetails, SECOND_START_POLL_INTERVAL, SECOND_START_WAIT,
-        StartDecision, StartObservation, decide_start, owned_home_error_message,
+        FIRST_APP_SHOW_POLL_INTERVAL, OWNED_HOME_MESSAGE, OwnerDetails, SECOND_START_POLL_INTERVAL,
+        SECOND_START_WAIT, StartDecision, StartObservation, decide_start, owned_home_error_message,
     };
     use std::time::Duration;
 
@@ -141,7 +143,15 @@ mod tests {
     #[test]
     fn b58_wait_limit_and_poll_interval_are_named_values() {
         assert_eq!(SECOND_START_WAIT, Duration::from_secs(15));
+        assert_eq!(SECOND_START_POLL_INTERVAL, Duration::from_millis(50));
         assert!(SECOND_START_POLL_INTERVAL < SECOND_START_WAIT);
+    }
+
+    #[test]
+    fn b57_first_app_show_poll_is_slower_than_the_start_wait_and_stays_named() {
+        assert_eq!(FIRST_APP_SHOW_POLL_INTERVAL, Duration::from_millis(250));
+        assert!(FIRST_APP_SHOW_POLL_INTERVAL < SECOND_START_WAIT);
+        assert!(FIRST_APP_SHOW_POLL_INTERVAL > SECOND_START_POLL_INTERVAL);
     }
 
     #[test]

@@ -158,3 +158,7 @@ impl TimelineView {
 #[cfg(test)]
 #[path = "approval_card_tests.rs"]
 mod approval_card_tests;
+
+#[cfg(test)]
+#[path = "approval_wheel_tests.rs"]
+mod approval_wheel_tests;

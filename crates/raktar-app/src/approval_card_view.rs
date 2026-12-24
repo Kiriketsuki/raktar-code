@@ -379,16 +379,7 @@ fn text_box(
     let shell = box_shell(selector.clone(), cached, context, code);
     let styled = styled_text(&cached.display);
     if !cached.overflows {
-        remove_box_stop(context, item_id, slot);
-        if let Some(bar) = existing_bar(context, item_id, slot) {
-            bar.update(cx, |bar, cx| bar.cancel_drag(cx));
-        }
-        let content = div()
-            .w_full()
-            .px(px(CONTROL_PADDING_X))
-            .py(px(CONTROL_PADDING_Y))
-            .child(styled);
-        return shell.child(content).into_any_element();
+        return plain_text_box(shell, styled, context, item_id, slot, cx);
     }
     let focus = box_focus(context, item_id, slot, cx);
     let bar = ensure_box_bar(context, item_id, slot, handle, cx);
@@ -403,6 +394,8 @@ fn text_box(
                 cx.stop_propagation();
             }
         })
+        // Stop wheel propagation so an overflowing box does not also scroll the timeline list.
+        .on_scroll(|_event, _window, cx| cx.stop_propagation())
         .child(
             div()
                 .id(format!("{selector}-scroll"))
@@ -414,6 +407,29 @@ fn text_box(
                 .child(styled),
         )
         .child(bar)
+        .into_any_element()
+}
+
+fn plain_text_box(
+    shell: Stateful<Div>,
+    styled: StyledText,
+    context: &RenderContext,
+    item_id: &str,
+    slot: TextBoxSlot,
+    cx: &mut App,
+) -> AnyElement {
+    remove_box_stop(context, item_id, slot);
+    if let Some(bar) = existing_bar(context, item_id, slot) {
+        bar.update(cx, |bar, cx| bar.cancel_drag(cx));
+    }
+    shell
+        .child(
+            div()
+                .w_full()
+                .px(px(CONTROL_PADDING_X))
+                .py(px(CONTROL_PADDING_Y))
+                .child(styled),
+        )
         .into_any_element()
 }
 

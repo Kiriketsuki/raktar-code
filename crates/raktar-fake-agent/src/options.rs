@@ -68,6 +68,7 @@ const LOG_ENV_NAME_FLAG: &str = "--log-env-name";
 const LOG_ENV_FILE_FLAG: &str = "--log-env-file";
 const CLOSE_ARRIVED_FILE_FLAG: &str = "--close-arrived-file";
 const CLOSE_WAIT_FOR_FLAG: &str = "--close-wait-for";
+const CLOSE_WAIT_COUNT_FLAG: &str = "--close-wait-count";
 const CLOSE_REPLIED_FILE_FLAG: &str = "--close-replied-file";
 const PROMPT_ERROR_MESSAGE_FLAG: &str = "--prompt-error-message";
 const PROMPT_ERROR_CODE_FLAG: &str = "--prompt-error-code";
@@ -201,6 +202,7 @@ pub struct ScriptOptions {
     pub log_env_file: Option<String>,
     pub close_arrived_file: Option<String>,
     pub close_wait_for: Option<String>,
+    pub close_wait_count: Option<usize>,
     pub close_replied_file: Option<String>,
     pub prompt_error_message: Option<String>,
     pub prompt_error_code: Option<i32>,
@@ -403,6 +405,10 @@ impl ScriptOptions {
                 CLOSE_WAIT_FOR_FLAG => {
                     options.close_wait_for =
                         Some(parse_text_arg(CLOSE_WAIT_FOR_FLAG, args.next())?);
+                }
+                CLOSE_WAIT_COUNT_FLAG => {
+                    options.close_wait_count =
+                        Some(parse_count_arg(CLOSE_WAIT_COUNT_FLAG, args.next())?);
                 }
                 CLOSE_REPLIED_FILE_FLAG => {
                     options.close_replied_file =

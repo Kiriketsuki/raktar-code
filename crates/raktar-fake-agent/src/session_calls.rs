@@ -21,6 +21,7 @@ use crate::{log_request, message_chunk, send_updates};
 const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
 const CLOSE_MARKER_POLL: Duration = Duration::from_millis(2);
 const CLOSE_MARKER_CONTENT: &[u8] = b"close";
+const CLOSE_MARKER_LINE: &str = "close\n";
 const CLOSE_MARKER_ERROR: &str = "close marker write failed";
 const SET_CONFIG_ARRIVED_CONTENT: &[u8] = b"arrived";
 const SET_CONFIG_MARKER_ERROR: &str = "set config marker write failed";
@@ -154,19 +155,35 @@ pub(crate) async fn handle_close_session(
     if !options.close_session {
         return responder.respond_with_error(Error::method_not_found());
     }
-    write_marker(
-        options.close_arrived_file.as_deref(),
-        CLOSE_MARKER_CONTENT,
-        CLOSE_MARKER_ERROR,
-    )?;
-    if let Some(path) = &options.close_wait_for {
-        wait_for_path(path).await?;
+    if let Some(count) = options.close_wait_count {
+        append_optional_line(
+            options.close_arrived_file.as_deref(),
+            CLOSE_MARKER_LINE,
+            CLOSE_MARKER_ERROR,
+        )?;
+        if let Some(path) = &options.close_wait_for {
+            wait_for_line_count(path, count).await?;
+        }
+        append_optional_line(
+            options.close_replied_file.as_deref(),
+            CLOSE_MARKER_LINE,
+            CLOSE_MARKER_ERROR,
+        )?;
+    } else {
+        write_marker(
+            options.close_arrived_file.as_deref(),
+            CLOSE_MARKER_CONTENT,
+            CLOSE_MARKER_ERROR,
+        )?;
+        if let Some(path) = &options.close_wait_for {
+            wait_for_path(path).await?;
+        }
+        write_marker(
+            options.close_replied_file.as_deref(),
+            CLOSE_MARKER_CONTENT,
+            CLOSE_MARKER_ERROR,
+        )?;
     }
-    write_marker(
-        options.close_replied_file.as_deref(),
-        CLOSE_MARKER_CONTENT,
-        CLOSE_MARKER_ERROR,
-    )?;
     options.sleep_before_close_session().await;
     responder.respond(CloseSessionResponse::new())
 }
@@ -197,6 +214,13 @@ fn write_marker(path: Option<&str>, content: &[u8], error_message: &str) -> Resu
         return Ok(());
     };
     std::fs::write(path, content).map_err(|_| Error::invalid_params().data(error_message))
+}
+
+fn append_optional_line(path: Option<&str>, line: &str, error_message: &str) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    append_line(path, line).map_err(|_| Error::invalid_params().data(error_message))
 }
 
 pub(crate) fn append_line(path: &str, line: &str) -> std::io::Result<()> {
@@ -242,6 +266,17 @@ pub(crate) async fn wait_for_prompt(options: &ScriptOptions) -> Result<()> {
 
 async fn wait_for_path(path: &str) -> Result<()> {
     while !Path::new(path).is_file() {
+        tokio::time::sleep(CLOSE_MARKER_POLL).await;
+    }
+    Ok(())
+}
+
+async fn wait_for_line_count(path: &str, expected: usize) -> Result<()> {
+    while std::fs::read_to_string(path)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+        < expected
+    {
         tokio::time::sleep(CLOSE_MARKER_POLL).await;
     }
     Ok(())

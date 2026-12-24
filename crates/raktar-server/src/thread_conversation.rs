@@ -19,7 +19,7 @@ impl ConversationRecordReadError {
         }
     }
 
-    pub(crate) fn message(&self) -> &'static str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Store(error) => error.message(),
             Self::Decode => "The stored conversation record could not be read.",

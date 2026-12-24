@@ -524,6 +524,23 @@ fn b30_a16_new_thread_shortcut_closes_overlay_and_opens_draft(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn e9_a16_new_thread_shortcut_does_nothing_over_settings(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_thread_fixture(cx, "shortcut-settings");
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_settings(None, window, cx);
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds("settings-screen").is_some());
+    let history_before = history_len(&mut visual, window);
+    press_shortcut(&mut visual, primary_key("n"));
+    press_shortcut(&mut visual, primary_key("shift-o"));
+    assert_eq!(route_of(&mut visual, window), thread_route());
+    assert_eq!(history_len(&mut visual, window), history_before);
+    assert!(draft_id(&mut visual, window).is_none());
+    assert!(visual.debug_bounds("settings-screen").is_some());
+}
+
+#[gpui::test]
 fn d1_new_thread_failure_shows_a_notice_with_the_reason(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window(cx, "shortcut-failure-notice");
     send_event(

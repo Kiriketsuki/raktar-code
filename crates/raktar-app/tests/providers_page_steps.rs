@@ -63,6 +63,8 @@ const CUSTOM_MODEL_ID: &str = "custom";
 const BOGUS_ARG: &str = "--bogus-first";
 const REQUIRE_ENV_FLAG: &str = "--require-env";
 const STEP_ENV_NAME: &str = "RAKTAR_STEP_KEY";
+const ROLE_SWITCH: &str = "Switch";
+const ROLE_TEXT_INPUT: &str = "TextInput";
 const STEP_ENV_VALUE: &str = "step-ok";
 const STEP_ENV_PAIR: &str = "RAKTAR_STEP_KEY=step-ok";
 
@@ -303,7 +305,9 @@ fn node_toggled(tree: &str, label: &str) -> Option<String> {
     let root = serde_json::from_str::<Value>(tree).ok()?;
     root.get("nodes")?.as_object()?.values().find_map(|node| {
         let aria = node.get("aria")?;
-        if aria.get("label")?.as_str() != Some(label) {
+        if aria.get("role")?.as_str() != Some(ROLE_SWITCH)
+            || aria.get("label")?.as_str() != Some(label)
+        {
             return None;
         }
         aria.get("toggled")?.as_str().map(str::to_string)
@@ -394,7 +398,7 @@ fn set_ready_agent(
     submit_field(visual, texts::EXECUTABLE_LABEL, &agent_text, false);
     let ready = state_line(ProviderStatus::Ready, true);
     wait_for_page(visual, window, origin, |tree| {
-        has_aria(tree, "label", &ready) && has_aria(tree, "value", &agent_text)
+        has_aria(tree, "value", &ready) && has_aria(tree, "value", &agent_text)
     });
     agent_text
 }
@@ -544,7 +548,7 @@ fn b208_a60_real_server_typed_argument_saves_and_checks_ready(cx: &mut TestAppCo
     let ready = state_line(ProviderStatus::Ready, true);
     let tree = support::a11y_tree(&mut visual);
     assert!(
-        has_aria(&tree, "label", &ready),
+        has_aria(&tree, "value", &ready),
         "missing ready state: {tree}"
     );
     assert!(
@@ -611,7 +615,7 @@ fn remove_first_argument_and_check_error(
     let warning = state_line(ProviderStatus::Warning, true);
     let tree = support::a11y_tree(visual);
     assert!(
-        has_aria(&tree, "label", &warning),
+        has_aria(&tree, "value", &warning),
         "missing warning state: {tree}"
     );
     assert!(
@@ -658,11 +662,15 @@ fn assert_secret_hidden(tree: &str) {
         .expect("a11y nodes");
     let mut saw_value_field = false;
     for node in nodes.values() {
+        let role = node
+            .get("aria")
+            .and_then(|aria| aria.get("role"))
+            .and_then(Value::as_str);
         let label = node
             .get("aria")
             .and_then(|aria| aria.get("label"))
             .and_then(Value::as_str);
-        if label == Some(VARIABLE_VALUE_ONE_LABEL) {
+        if role == Some(ROLE_TEXT_INPUT) && label == Some(VARIABLE_VALUE_ONE_LABEL) {
             saw_value_field = true;
             assert!(
                 node.get("aria")
@@ -694,7 +702,7 @@ fn toggle_enabled_off_and_back_on(
     });
     let tree = support::a11y_tree(visual);
     assert!(
-        has_aria(&tree, "label", &disabled),
+        has_aria(&tree, "value", &disabled),
         "missing disabled state: {tree}"
     );
     assert_eq!(
@@ -707,7 +715,7 @@ fn toggle_enabled_off_and_back_on(
     });
     let tree = support::a11y_tree(visual);
     assert!(
-        has_aria(&tree, "label", &ready),
+        has_aria(&tree, "value", &ready),
         "missing ready state: {tree}"
     );
     assert_eq!(

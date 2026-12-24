@@ -254,6 +254,34 @@ pub fn timeline_rows_with_context(
     item_overrides: Option<&ItemOverrides>,
 ) -> (Vec<TimelineRow>, RowContext) {
     let mut context = RowContext::new(runs, items, pending_requests);
+    let ordered = ordered_items(items, item_overrides);
+    context.last_assistant = last_assistant_messages(&ordered, &context.queued_runs);
+    let ordered_refs: Vec<&Value> = ordered.iter().map(|(_, item)| *item).collect();
+    let mut pass = RowPass::new(runs, &context, &ordered, &ordered_refs);
+    let mut rows = Vec::new();
+    for (ordinal, item) in &ordered {
+        pass.add_item(&mut rows, *ordinal, item);
+    }
+    pass.add_remaining_stops(&mut rows);
+    add_early_row(&mut rows, early, runs, items);
+    if !pass.status_emitted
+        && let Some(row) = &pass.plan.status
+    {
+        rows.push(TimelineRow::Tool(row.clone()));
+    }
+    append_thinking_row(
+        &mut rows,
+        runs,
+        &ordered_refs,
+        &context.waiting_approval_runs,
+    );
+    (rows, context)
+}
+
+fn ordered_items<'a>(
+    items: &'a [Value],
+    item_overrides: Option<&ItemOverrides>,
+) -> Vec<(u64, &'a Value)> {
     let mut ordered: Vec<(u64, &Value)> = items
         .iter()
         .filter_map(|item| {
@@ -264,51 +292,78 @@ pub fn timeline_rows_with_context(
         })
         .collect();
     ordered.sort_by_key(|(ordinal, _)| *ordinal);
-    context.last_assistant = last_assistant_messages(&ordered, &context.queued_runs);
-    let mut last_ordinal_by_run: HashMap<&str, u64> = HashMap::new();
-    for (ordinal, item) in &ordered {
+    ordered
+}
+
+fn last_ordinal_by_run<'a>(ordered: &[(u64, &'a Value)]) -> HashMap<&'a str, u64> {
+    let mut last: HashMap<&str, u64> = HashMap::new();
+    for (ordinal, item) in ordered {
         if let Some(run_id) = text_field(item, RUN_ID_FIELD) {
-            last_ordinal_by_run.insert(run_id, *ordinal);
+            last.insert(run_id, *ordinal);
         }
     }
-    let interrupted = interrupted_runs(runs);
-    let ordered_refs: Vec<&Value> = ordered.iter().map(|(_, item)| *item).collect();
+    last
+}
+
+struct RunRowsPlan {
+    status: Option<ToolRow>,
+    place: Option<StatusPlace>,
+}
+
+fn run_rows_plan(runs: &[Value], ordered_refs: &[&Value]) -> RunRowsPlan {
     let active_run = active_work_run(runs);
     let status = active_run.and_then(|run| status_row(run, run_started_seconds(run).unwrap_or(0)));
-    let place = active_run.map(|run| status_place_for(run, &ordered_refs));
-    let mut status_emitted = false;
-    let mut emitted_stops: HashSet<String> = HashSet::new();
-    let mut rows = Vec::new();
-    for (ordinal, item) in &ordered {
-        let item_id = text_field(item, ITEM_ID_FIELD).unwrap_or("");
-        if !status_emitted
-            && let Some(StatusPlace::BeforeItem(target)) = &place
-            && target.as_str() == item_id
-            && let Some(row) = &status
-        {
-            rows.push(TimelineRow::Tool(row.clone()));
-            status_emitted = true;
+    let place = active_run.map(|run| status_place_for(run, ordered_refs));
+    RunRowsPlan { status, place }
+}
+
+struct RowPass<'a> {
+    context: &'a RowContext,
+    plan: RunRowsPlan,
+    last_ordinal_by_run: HashMap<&'a str, u64>,
+    interrupted: Vec<&'a Value>,
+    emitted_stops: HashSet<String>,
+    status_emitted: bool,
+}
+
+impl<'a> RowPass<'a> {
+    fn new(
+        runs: &'a [Value],
+        context: &'a RowContext,
+        ordered: &[(u64, &'a Value)],
+        ordered_refs: &[&Value],
+    ) -> Self {
+        Self {
+            context,
+            plan: run_rows_plan(runs, ordered_refs),
+            last_ordinal_by_run: last_ordinal_by_run(ordered),
+            interrupted: interrupted_runs(runs),
+            emitted_stops: HashSet::new(),
+            status_emitted: false,
         }
-        if let Some(row) = context.row_for_item(item) {
+    }
+
+    fn add_item(&mut self, rows: &mut Vec<TimelineRow>, ordinal: u64, item: &Value) {
+        let item_id = text_field(item, ITEM_ID_FIELD).unwrap_or("");
+        add_status_before(rows, item_id, &self.plan, &mut self.status_emitted);
+        if let Some(row) = self.context.row_for_item(item) {
             rows.push(row);
         }
-        if !status_emitted
-            && let Some(StatusPlace::AfterItem(target)) = &place
-            && target.as_str() == item_id
-            && let Some(row) = &status
-        {
-            rows.push(TimelineRow::Tool(row.clone()));
-            status_emitted = true;
-        }
+        add_status_after(rows, item_id, &self.plan, &mut self.status_emitted);
+        self.add_stop_after(rows, ordinal, item);
+    }
+
+    fn add_stop_after(&mut self, rows: &mut Vec<TimelineRow>, ordinal: u64, item: &Value) {
         let Some(run_id) = text_field(item, RUN_ID_FIELD) else {
-            continue;
+            return;
         };
-        if last_ordinal_by_run.get(run_id) != Some(ordinal)
-            || !emitted_stops.insert(run_id.to_string())
+        if self.last_ordinal_by_run.get(run_id) != Some(&ordinal)
+            || !self.emitted_stops.insert(run_id.to_string())
         {
-            continue;
+            return;
         }
-        if let Some(run) = interrupted
+        if let Some(run) = self
+            .interrupted
             .iter()
             .find(|run| text_field(run, RUN_ID_FIELD) == Some(run_id))
             && let Some(row) = interrupted_run_row(run)
@@ -316,29 +371,66 @@ pub fn timeline_rows_with_context(
             rows.push(TimelineRow::Tool(row));
         }
     }
-    for run in &interrupted {
-        if let Some(run_id) = text_field(run, RUN_ID_FIELD)
-            && emitted_stops.insert(run_id.to_string())
-            && let Some(row) = interrupted_run_row(run)
-        {
-            rows.push(TimelineRow::Tool(row));
+
+    fn add_remaining_stops(&mut self, rows: &mut Vec<TimelineRow>) {
+        for run in &self.interrupted {
+            if let Some(run_id) = text_field(run, RUN_ID_FIELD)
+                && self.emitted_stops.insert(run_id.to_string())
+                && let Some(row) = interrupted_run_row(run)
+            {
+                rows.push(TimelineRow::Tool(row));
+            }
         }
     }
+}
+
+fn add_status_before(
+    rows: &mut Vec<TimelineRow>,
+    item_id: &str,
+    plan: &RunRowsPlan,
+    emitted: &mut bool,
+) {
+    if *emitted {
+        return;
+    }
+    if let Some(StatusPlace::BeforeItem(target)) = &plan.place
+        && target.as_str() == item_id
+        && let Some(row) = &plan.status
+    {
+        rows.push(TimelineRow::Tool(row.clone()));
+        *emitted = true;
+    }
+}
+
+fn add_status_after(
+    rows: &mut Vec<TimelineRow>,
+    item_id: &str,
+    plan: &RunRowsPlan,
+    emitted: &mut bool,
+) {
+    if *emitted {
+        return;
+    }
+    if let Some(StatusPlace::AfterItem(target)) = &plan.place
+        && target.as_str() == item_id
+        && let Some(row) = &plan.status
+    {
+        rows.push(TimelineRow::Tool(row.clone()));
+        *emitted = true;
+    }
+}
+
+fn add_early_row(
+    rows: &mut Vec<TimelineRow>,
+    early: Option<&EarlyMessage>,
+    runs: &[Value],
+    items: &[Value],
+) {
     if let Some(early) = early
         && early_row_visible(early, runs, items)
     {
         rows.push(TimelineRow::User(early_message_row(early)));
     }
-    if !status_emitted && let Some(row) = &status {
-        rows.push(TimelineRow::Tool(row.clone()));
-    }
-    append_thinking_row(
-        &mut rows,
-        runs,
-        &ordered_refs,
-        &context.waiting_approval_runs,
-    );
-    (rows, context)
 }
 
 /// True when the thread has no rows and no active run. Spec 11 B36 and E1.

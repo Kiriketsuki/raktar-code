@@ -1,0 +1,192 @@
+use super::*;
+use crate::item_kinds::KNOWN_ITEM_TYPES;
+use crate::timeline_rows::TimelineRow;
+use crate::tool_row_detail::{MAX_DETAIL_BYTES, build_detail, limit_utf8};
+use crate::tool_row_texts as texts;
+use serde_json::json;
+
+fn tool_item(id: &str, kind: &str, status: &str, body: Value) -> Value {
+    json!({
+        "item_id": id,
+        "run_id": "r1",
+        "ordinal": 1,
+        "type": kind,
+        "status": status,
+        "body": body,
+        "updated_at": "t"
+    })
+}
+
+#[test]
+fn b7_known_types_and_from_wire_share_one_table() {
+    assert_eq!(KNOWN_ITEM_TYPES.len(), 15);
+    for kind in KNOWN_ITEM_TYPES {
+        assert_eq!(KnownItemType::from_wire(kind.as_str()), Some(kind));
+    }
+    assert_eq!(KnownItemType::from_wire("mystery_item"), None);
+}
+
+#[test]
+fn b15_b16_b17_b22_b66_tool_rows_have_label_mark_detail_and_pictures() {
+    let item = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "Run\nchecks", "input": "cargo\u{1B}test", "output": "ok", "created_at": "t"}),
+    );
+    let row = tool_row_from_item(&item, KnownItemType::Command, false).expect("row");
+    assert_eq!(row.label, "Run checks");
+    assert!(row.has_detail);
+    assert_eq!(row.state_mark, None);
+    let detail = build_detail(&item, row.kind).expect("detail");
+    assert!(detail.contains('\u{241B}') || detail.contains("cargo"));
+    assert!(detail.contains("ok"));
+
+    let failed = tool_item("c2", "command", "failed", json!({"title": ""}));
+    let row = tool_row_from_item(&failed, KnownItemType::Command, false).expect("row");
+    assert_eq!(row.label, texts::KIND_COMMAND);
+    assert_eq!(row.state_mark, Some(ToolStateMark::Failed));
+
+    let running = tool_item("c3", "command", "running", json!({"title": "wait"}));
+    let row = tool_row_from_item(&running, KnownItemType::Command, true).expect("row");
+    assert_eq!(row.state_mark, Some(ToolStateMark::Waiting));
+}
+
+#[test]
+fn b66_a18_g3_command_title_shows_control_pictures_and_other_kinds_use_spaces() {
+    let title = "echo\u{001B}test\nnext\ttab\u{007F}";
+    let command = tool_item("c1", "command", "completed", json!({"title": title}));
+    let row = tool_row_from_item(&command, KnownItemType::Command, false).expect("row");
+    assert_eq!(row.label, "echo\u{241B}test next tab\u{2421}");
+    let other = tool_item("c2", "other_tool", "completed", json!({"title": title}));
+    let row = tool_row_from_item(&other, KnownItemType::OtherTool, false).expect("row");
+    assert_eq!(row.label, "echo test next tab");
+}
+
+#[test]
+fn g7_long_title_and_step_labels_cut_at_the_named_limit() {
+    let command = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "x".repeat(LABEL_MAX_CHARS + 50)}),
+    );
+    let row = tool_row_from_item(&command, KnownItemType::Command, false).expect("row");
+    assert_eq!(row.label.chars().count(), LABEL_MAX_CHARS);
+    assert!(row.label.ends_with('…'));
+    let plan = tool_item(
+        "p1",
+        "plan",
+        "running",
+        json!({"steps": [{"text": "y".repeat(1000), "state": "pending"}]}),
+    );
+    let row = tool_row_from_item(&plan, KnownItemType::Plan, false).expect("row");
+    assert_eq!(row.label.chars().count(), LABEL_MAX_CHARS);
+    assert!(row.label.ends_with('…'));
+}
+
+#[test]
+fn b14_b22_b67_reasoning_error_and_notice_rows() {
+    let reasoning = tool_item("r1", "reasoning", "running", json!({"text": "**think**"}));
+    let row = tool_row_from_item(&reasoning, KnownItemType::Reasoning, false).expect("row");
+    assert_eq!(row.kind, ToolRowKind::Reasoning);
+    assert!(row.has_detail);
+    assert_eq!(
+        build_detail(&reasoning, row.kind).as_deref(),
+        Some("**think**")
+    );
+
+    let error = tool_item(
+        "e1",
+        "error",
+        "failed",
+        json!({"tag": "transport-closed", "message": "gone"}),
+    );
+    let row = tool_row_from_item(&error, KnownItemType::Error, false).expect("row");
+    assert_eq!(row.label, "Connection closed");
+    assert_eq!(row.text.as_deref(), Some("gone"));
+    let unknown = tool_item(
+        "e2",
+        "error",
+        "failed",
+        json!({"tag": "x", "message": "bad"}),
+    );
+    let row = tool_row_from_item(&unknown, KnownItemType::Error, false).expect("row");
+    assert_eq!(row.label, texts::ERROR_GENERAL_LABEL);
+
+    let notice = tool_item("n1", "notice", "completed", json!({"text": "Restarted"}));
+    let row = tool_row_from_item(&notice, KnownItemType::Notice, false).expect("row");
+    assert_eq!(row.kind, ToolRowKind::Notice);
+    assert!(!row.has_detail);
+    assert_eq!(row.text.as_deref(), Some("Restarted"));
+}
+
+#[test]
+fn b178_b180_detail_cut_keeps_the_start_and_counts_the_marker() {
+    let big = "a".repeat(MAX_DETAIL_BYTES + 1);
+    let limited = limit_utf8(&big, MAX_DETAIL_BYTES);
+    assert_eq!(limited.len(), MAX_DETAIL_BYTES);
+    assert!(limited.starts_with("aaaa"));
+    assert!(limited.ends_with(texts::CUT_MARKER));
+    let boundary =
+        "a".repeat(MAX_DETAIL_BYTES - texts::CUT_MARKER.len() - 1) + "é" + &"b".repeat(6);
+    let limited = limit_utf8(&boundary, MAX_DETAIL_BYTES);
+    assert!(limited.len() <= MAX_DETAIL_BYTES);
+    assert!(limited.ends_with(texts::CUT_MARKER));
+}
+
+#[test]
+fn b17_open_row_detail_is_lazy_and_a_live_update_keeps_it_open() {
+    let output = "x".repeat(10);
+    let item = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "cmd", "output": output}),
+    );
+    let rows = vec![TimelineRow::Tool(
+        tool_row_from_item(&item, KnownItemType::Command, false).expect("row"),
+    )];
+    crate::timeline_rows::reset_copied_text_bytes();
+    let mut open = BTreeSet::new();
+    let mut cache = ToolDetailCache::new();
+    sync_tool_details(
+        &mut open,
+        &mut cache,
+        &rows,
+        std::slice::from_ref(&item),
+        None,
+        1,
+        true,
+    );
+    assert!(cache.detail("c1").is_none());
+    assert_eq!(crate::timeline_rows::copied_text_bytes(), 0);
+    open.insert("c1".to_string());
+    sync_tool_details(
+        &mut open,
+        &mut cache,
+        &rows,
+        std::slice::from_ref(&item),
+        None,
+        1,
+        true,
+    );
+    assert!(cache.detail("c1").is_some());
+    assert!(crate::timeline_rows::copied_text_bytes() > 0);
+    assert!(open.contains("c1"));
+    let gone = tool_item("c1", "command", "completed", json!({"title": "cmd"}));
+    let rows = vec![TimelineRow::Tool(
+        tool_row_from_item(&gone, KnownItemType::Command, false).expect("row"),
+    )];
+    sync_tool_details(
+        &mut open,
+        &mut cache,
+        &rows,
+        std::slice::from_ref(&gone),
+        None,
+        2,
+        true,
+    );
+    assert!(!open.contains("c1"));
+    assert!(cache.detail("c1").is_none());
+}

@@ -341,7 +341,7 @@ async fn run_ask(turn: TurnContext, request: RequestPermissionRequest) -> Result
     let allowed = is_allowed(&permission.outcome);
     let reply = if allowed { ASK_YES_REPLY } else { ASK_NO_REPLY };
     finish_ask_tool(&cx, &session_id, allowed)?;
-    send_message(&cx, &session_id, &reply)?;
+    send_message(&cx, &session_id, reply)?;
     let reason = if cancelled {
         StopReason::Cancelled
     } else {

@@ -313,7 +313,7 @@ impl TimelineView {
         self.model.leave_thread(&first_row, block_index, offset);
     }
 
-    fn sync_rows_full(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_rows_full(&mut self, cx: &mut Context<Self>) {
         #[cfg(test)]
         {
             self.full_sync_count = self.full_sync_count.saturating_add(1);

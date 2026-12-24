@@ -288,6 +288,50 @@ impl ApprovalAnswers {
         self.running.contains_key(request_id)
     }
 
+    pub fn running_request_ids(&self, thread_id: &str) -> BTreeSet<String> {
+        self.running
+            .iter()
+            .filter(|(_, answer)| answer.thread_id == thread_id)
+            .map(|(request_id, _)| request_id.clone())
+            .collect()
+    }
+
+    pub fn start_external_answer(
+        &mut self,
+        command_id: String,
+        thread_id: String,
+        request_id: String,
+        decision: ApprovalDecision,
+        port: &mut (impl ApprovalAnswerPort + ?Sized),
+    ) -> Result<(), String> {
+        self.failed.remove(&request_id);
+        let call = ApprovalAnswerCall {
+            command_id: command_id.clone(),
+            input: AnswerApprovalRequestInput {
+                thread_id: thread_id.clone(),
+                request_id: request_id.clone(),
+                decision,
+            },
+        };
+        self.running.insert(
+            request_id.clone(),
+            RunningAnswer {
+                command_id,
+                thread_id: thread_id.clone(),
+                request_id: request_id.clone(),
+                decision,
+            },
+        );
+        match port.start_answer(call) {
+            Ok(()) => Ok(()),
+            Err(reason) => {
+                self.running.remove(&request_id);
+                self.set_finished_failure(&request_id, thread_id, &reason);
+                Err(reason)
+            }
+        }
+    }
+
     pub fn answer_unavailable(&self, request_id: &str) -> bool {
         self.unavailable.contains_key(request_id)
     }

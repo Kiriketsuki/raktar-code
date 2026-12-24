@@ -128,6 +128,7 @@ fn delete_thread_command(command_id: &str, event_id: &str, thread_id: &str) -> C
         event_id: event_id.to_string(),
         occurred_at: TIME_2.to_string(),
         thread_id: thread_id.to_string(),
+        open_items: Vec::new(),
     })
 }
 

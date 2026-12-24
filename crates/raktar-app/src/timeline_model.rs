@@ -23,6 +23,7 @@ use crate::timeline_rows::{
 };
 use crate::tool_rows::{DetailSection, ToolDetailCache, sync_tool_details};
 
+mod approvals;
 mod folds;
 
 use folds::{FoldEvents, fold_events};
@@ -88,6 +89,7 @@ pub struct TimelineModel {
     present: PresentTime,
     time_text: ServerTimeText,
     answers: ApprovalAnswers,
+    held_approvals: BTreeSet<String>,
     connection_ready: bool,
     #[cfg(test)]
     full_build_count: usize,
@@ -127,6 +129,7 @@ impl TimelineModel {
             present: PresentTime::now().unwrap_or(PresentTime::from_unix_seconds(0)),
             time_text: format_server_time,
             answers: ApprovalAnswers::new(),
+            held_approvals: BTreeSet::new(),
             connection_ready: true,
             #[cfg(test)]
             full_build_count: 0,
@@ -375,6 +378,7 @@ impl TimelineModel {
         self.notice = None;
         self.copied = None;
         self.early = None;
+        self.held_approvals.clear();
         let saved = self.thread_id.as_deref().and_then(|id| self.kept.take(id));
         self.open_rows = saved
             .as_ref()
@@ -663,17 +667,43 @@ impl TimelineModel {
         let runs = array_field(content, RUNS_FIELD);
         let pending_requests = array_field(content, PENDING_REQUESTS_FIELD);
         let items = array_field(content, ITEMS_FIELD);
-        let (mut rows, context) = timeline_rows_with_context(
-            runs,
-            pending_requests,
-            items,
-            self.early.as_ref(),
-            self.item_overrides.as_deref(),
-        );
+        let (mut rows, context) = if self.held_approvals.is_empty() {
+            timeline_rows_with_context(
+                runs,
+                pending_requests,
+                items,
+                self.early.as_ref(),
+                self.item_overrides.as_deref(),
+            )
+        } else {
+            let (filtered_pending, filtered_items) = approvals::filter_held_requests(
+                pending_requests,
+                items,
+                &self.held_approvals,
+                self.item_overrides.as_deref(),
+            );
+            timeline_rows_with_context(
+                runs,
+                &filtered_pending,
+                &filtered_items,
+                self.early.as_ref(),
+                self.item_overrides.as_deref(),
+            )
+        };
         let now = self.present.unix_seconds();
         let _ = crate::run_status_row::refresh_status_labels(&mut rows, runs, now);
         let _ = crate::run_status_row::refresh_thinking_labels(&mut rows, runs, now);
         (rows, context)
+    }
+
+    pub(super) fn rebuild_rows_for_approval_hold(&mut self) {
+        let base = self.build_rows_with_context();
+        let rows_changed = self.write_rows(Some(base), FoldEvents::default());
+        self.refresh_tool_details();
+        self.empty_note = self.compute_empty_note();
+        if rows_changed && !self.rows.is_empty() {
+            self.follow = self.follow.apply(FollowEvent::NewContent);
+        }
     }
 
     fn compute_empty_note(&self) -> bool {

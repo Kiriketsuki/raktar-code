@@ -208,11 +208,11 @@ fn agent_copy_button(
 }
 
 fn notice_actions(theme: &Theme, view: &AgentNoticeView, mut props: ActionRowProps<'_>) -> Div {
-    let check_click = view.check_enabled.then_some(props.check_click);
     let mut row = div().flex().items_center().gap(px(CONTROL_PADDING_X));
     if let Some(copy) = agent_copy_button(theme, view, &mut props) {
         row = row.child(copy);
     }
+    let check_click = view.check_enabled.then_some(props.check_click);
     row.child(notice_action(
         theme,
         view.check_id,

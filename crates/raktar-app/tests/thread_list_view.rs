@@ -441,7 +441,11 @@ fn v5_new_row_above_keeps_the_scrolled_first_visible_thread(cx: &mut TestAppCont
         px(SIDEBAR_WIDTH / 2.0),
         px(TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + 40.0),
     );
-    visual.simulate_scroll(position, point(px(0.0), px(-64.0)));
+    visual.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-64.0))),
+        ..Default::default()
+    });
     draw(&mut visual);
     let scrolled = first_visible_thread(&mut visual, window).expect("scrolled row");
     assert_ne!(scrolled, "t099");

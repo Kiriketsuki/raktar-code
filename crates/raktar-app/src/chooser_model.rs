@@ -3,7 +3,7 @@
 
 use raktar_client::{PermissionMode, ProviderRecord, ProviderStatus};
 
-use crate::agent_notice::{self, AgentNoticeState, AgentNoticeView};
+use crate::agent_notice::{AgentNoticeState, AgentNoticeView};
 use crate::chooser_texts;
 use crate::composer_model::SendBlocker;
 use crate::composer_texts;

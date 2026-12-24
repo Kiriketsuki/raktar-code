@@ -448,8 +448,14 @@ impl MainWindow {
     }
 
     fn sync_stop_render(&mut self, cx: &mut Context<Self>) {
+        let had_line = self.stop.line.is_some();
         let active = self.route_thread_id();
         self.stop.line = active.as_deref().and_then(|id| self.stop.model.line(id));
+        let has_line = self.stop.line.is_some();
+        if had_line != has_line {
+            self.timeline
+                .update(cx, |timeline, cx| timeline.on_stop_line_changed(cx));
+        }
         cx.notify();
     }
 

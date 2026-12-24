@@ -11,7 +11,7 @@ use crate::stop_model::StopLine;
 use crate::stop_texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_COLUMN_MAX_WIDTH,
-    TIMELINE_SCROLL_INSET, Theme,
+    Theme,
 };
 
 pub fn render_stop_line(
@@ -50,13 +50,12 @@ pub fn render_stop_line(
         row = row.child(emergency_button(theme, line, emergency_focus, on_emergency));
     }
     div()
-        .absolute()
-        .bottom(px(TIMELINE_SCROLL_INSET))
-        .left(px(0.0))
-        .right(px(0.0))
+        .flex_none()
+        .w_full()
         .flex()
         .justify_center()
         .px(px(CONTROL_PADDING_X))
+        .py(px(CONTENT_GAP))
         .child(row)
 }
 

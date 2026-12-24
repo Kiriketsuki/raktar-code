@@ -5,7 +5,10 @@ use support::composer::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    AnyWindowHandle, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px, size,
+};
 use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadRow};
 use raktar_app::environment_bindings::STOP_WORK_ACTION;
 use raktar_app::environment_data::{
@@ -164,6 +167,19 @@ fn open_running_thread(
     VisualTestContext,
     Arc<RecordingStopCall>,
 ) {
+    open_running_thread_with_items(cx, name, Vec::new())
+}
+
+fn open_running_thread_with_items(
+    cx: &mut TestAppContext,
+    name: &str,
+    items: Vec<Value>,
+) -> (
+    TempDir,
+    AnyWindowHandle,
+    VisualTestContext,
+    Arc<RecordingStopCall>,
+) {
     let (dir, window, mut visual) = open_window(cx, name, |_| {});
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
@@ -175,11 +191,7 @@ fn open_running_thread(
         view.open_route(thread_route(THREAD_ID), window, cx);
     });
     support::draw(&mut visual);
-    apply_projection(
-        &mut visual,
-        window,
-        projection(RUN_ID, "running", Vec::new()),
-    );
+    apply_projection(&mut visual, window, projection(RUN_ID, "running", items));
     support::activate(&mut visual);
     support::draw(&mut visual);
     let calls = Arc::new(RecordingStopCall::default());
@@ -220,6 +232,68 @@ fn open_route_only(visual: &mut VisualTestContext, window: AnyWindowHandle, thre
         view.open_route(thread_route(thread_id), window, cx);
     });
     support::draw(visual);
+}
+
+const LONG_ROW_SELECTORS: [&str; 20] = [
+    "timeline-row-m1",
+    "timeline-row-m2",
+    "timeline-row-m3",
+    "timeline-row-m4",
+    "timeline-row-m5",
+    "timeline-row-m6",
+    "timeline-row-m7",
+    "timeline-row-m8",
+    "timeline-row-m9",
+    "timeline-row-m10",
+    "timeline-row-m11",
+    "timeline-row-m12",
+    "timeline-row-m13",
+    "timeline-row-m14",
+    "timeline-row-m15",
+    "timeline-row-m16",
+    "timeline-row-m17",
+    "timeline-row-m18",
+    "timeline-row-m19",
+    "timeline-row-m20",
+];
+
+fn long_items() -> Vec<Value> {
+    (1..=LONG_ROW_SELECTORS.len())
+        .map(|ordinal| {
+            json!({
+                "item_id": format!("m{ordinal}"),
+                "thread_id": THREAD_ID,
+                "run_id": RUN_ID,
+                "ordinal": ordinal,
+                "type": "message",
+                "status": "completed",
+                "body": {
+                    "role": "user",
+                    "maker": "user",
+                    "text": format!("row {ordinal}"),
+                    "created_at": "2026-12-23T18:00:00Z"
+                },
+                "updated_at": "2026-12-23T18:00:00Z"
+            })
+        })
+        .collect()
+}
+
+fn first_visible_row(visual: &mut VisualTestContext) -> (&'static str, Bounds<Pixels>) {
+    let rows: Vec<(&'static str, Bounds<Pixels>)> = LONG_ROW_SELECTORS
+        .iter()
+        .filter_map(|selector| {
+            visual
+                .debug_bounds(selector)
+                .map(|bounds| (*selector, bounds))
+        })
+        .filter(|(_, bounds)| {
+            bounds.origin.y + bounds.size.height > 40.0 && bounds.origin.y < 500.0
+        })
+        .collect();
+    rows.into_iter()
+        .min_by(|(_, left), (_, right)| left.origin.y.total_cmp(&right.origin.y))
+        .expect("visible row")
 }
 
 #[gpui::test]
@@ -501,4 +575,64 @@ fn s2_stop_session_in_a_survives_b_and_ends_from_catalog_row(cx: &mut TestAppCon
         window,
         |view, _window, _cx| view.stop_timer_running()
     ));
+}
+
+#[gpui::test]
+fn u2_stop_line_at_live_end_keeps_last_row_above_line(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "stop-line-live-end", long_items());
+    assert!(visual.debug_bounds("timeline-row-m20").is_some());
+    click_selector(&mut visual, "composer-stop");
+    let line = visual.debug_bounds("stop-line").expect("stop line");
+    let last = visual
+        .debug_bounds("timeline-row-m20")
+        .expect("last row after line");
+    assert!(
+        last.origin.y + last.size.height <= line.origin.y + 0.5,
+        "last row ends above line: last={last:?} line={line:?}"
+    );
+}
+
+#[gpui::test]
+fn u2_stop_line_above_live_end_keeps_first_visible_row(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "stop-line-above-end", long_items());
+    let scroll_at = point(px(600.0), px(300.0));
+    visual.simulate_mouse_move(scroll_at, None::<MouseButton>, Modifiers::default());
+    support::draw(&mut visual);
+    visual.simulate_event(ScrollEvent {
+        position: scroll_at,
+        delta: ScrollDelta::Lines(point(0.0, 20.0)),
+        ..Default::default()
+    });
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    assert!(
+        visual.debug_bounds("timeline-scroll-to-end").is_some(),
+        "scrolled away from live end"
+    );
+    let (selector, before) = first_visible_row(&mut visual);
+    click_selector(&mut visual, "composer-stop");
+    let line = visual.debug_bounds("stop-line").expect("stop line");
+    let control = visual
+        .debug_bounds("timeline-scroll-to-end")
+        .expect("scroll control");
+    assert!(
+        control.origin.y + control.size.height <= line.origin.y + 0.5,
+        "scroll control above line: control={control:?} line={line:?}"
+    );
+    let with_line = visual.debug_bounds(selector).expect("first row after line");
+    assert!(
+        (with_line.origin.y - before.origin.y).abs() < 0.5,
+        "first visible row stays when line comes"
+    );
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "interrupted"));
+    assert!(visual.debug_bounds("stop-line").is_none());
+    let after_end = visual
+        .debug_bounds(selector)
+        .expect("first row after line leaves");
+    assert!(
+        (after_end.origin.y - before.origin.y).abs() < 0.5,
+        "first visible row stays when line leaves"
+    );
 }

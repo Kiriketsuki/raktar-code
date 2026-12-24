@@ -316,15 +316,11 @@ pub(crate) fn render_route_content(
             None => div(),
         },
         RouteResult::Ready(RouteContent::Thread { .. }) => {
-            let mut timeline = div()
-                .relative()
+            let timeline = div()
                 .flex_1()
                 .w_full()
                 .min_h(px(0.0))
                 .child(input.timeline.clone());
-            if let Some(stop_line) = input.stop_line {
-                timeline = timeline.child(stop_line);
-            }
             let mut column = div()
                 .flex()
                 .flex_col()
@@ -332,6 +328,9 @@ pub(crate) fn render_route_content(
                 .w_full()
                 .min_h(px(0.0))
                 .child(timeline);
+            if let Some(stop_line) = input.stop_line {
+                column = column.child(stop_line);
+            }
             if let Some(composer) = input.thread_composer {
                 column = column.child(composer);
             }

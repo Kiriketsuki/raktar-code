@@ -3,8 +3,8 @@ use raktar_messages::{
     FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply, TurnStopReply, TurnStopRequest,
 };
 use raktar_provider_acp::{
-    AcpError, ActivityBody, ActivityItemChange, ActivityStatus, ApprovalRequest, TurnEnd,
-    TurnEvent, TurnStatus,
+    AcpError, ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus, ApprovalRequest,
+    TurnEnd, TurnEvent, TurnStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -13,15 +13,16 @@ use super::super::data::{
     ProviderTurnStatus, TurnContext, TurnRecord, WorkerStatus,
 };
 use super::super::policy;
-use super::start::acp_failure;
+use super::start_support::acp_failure;
 use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
 use super::text::StreamingText;
 use super::{
     AgentRuntime, CloseReason, EVENT_APPROVAL_INPUT_REFUSED, EVENT_AUTO_APPROVAL_FAILED,
     EVENT_PENDING_CANCEL_FAILED, EVENT_REFUSED_CANCEL_FAILED, FinishedTurn, MSG_NO_ACTIVE_TURN,
-    MSG_REQUEST_NOT_FOUND, MSG_TURN_ALREADY_ACTIVE, PendingEntry, TAG_NO_ACTIVE_TURN,
-    TAG_PROMPT_ERROR, TAG_REFUSED_APPROVAL_CANCELLED, TAG_REQUEST_NOT_FOUND, TAG_STOP_TIMEOUT,
-    TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
+    MSG_REQUEST_NOT_FOUND, MSG_SETTINGS_CHANGED, MSG_TURN_ALREADY_ACTIVE, PendingEntry,
+    TAG_NO_ACTIVE_TURN, TAG_PROMPT_ERROR, TAG_REFUSED_APPROVAL_CANCELLED, TAG_REQUEST_NOT_FOUND,
+    TAG_SETTINGS_CHANGED, TAG_STOP_TIMEOUT, TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE,
+    TurnExit, TurnStep, WorkerActor, WorkerCommand, WorkerStartReply,
 };
 
 impl WorkerActor {
@@ -33,46 +34,10 @@ impl WorkerActor {
     ) -> bool {
         self.streaming_text = StreamingText::default();
         loop {
-            let step = {
-                let next = runtime.connection.next_turn_event();
-                tokio::pin!(next);
-                let quiet = async {
-                    match self.text_quiet_delay() {
-                        Some(delay) => tokio::time::sleep(delay).await,
-                        None => std::future::pending::<()>().await,
-                    }
-                };
-                tokio::pin!(quiet);
-                tokio::select! {
-                    result = &mut next => TurnStep::Event(result),
-                    command = inbox.recv() => TurnStep::Command(command),
-                    _ = &mut quiet => TurnStep::Quiet,
-                }
-            };
-            let exit = match step {
-                TurnStep::Event(Ok(event)) => {
-                    self.handle_turn_event(&mut runtime, &turn, event).await
-                }
-                TurnStep::Event(Err(error)) => {
-                    self.fail_transport_turn(&turn, &error).await;
-                    TurnExit::Ended {
-                        close_connection: true,
-                    }
-                }
-                TurnStep::Command(Some(command)) => {
-                    self.handle_turn_command(&mut runtime, &turn, command).await
-                }
-                TurnStep::Command(None) => {
-                    self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
-                        .await;
-                    self.finish_cancelled_turn(&turn).await;
-                    self.close_runtime_idle(runtime).await;
-                    return true;
-                }
-                TurnStep::Quiet => {
-                    self.handle_quiet_tick(&turn).await;
-                    TurnExit::Continue
-                }
+            let step = self.next_turn_step(&mut runtime, inbox).await;
+            let Some(exit) = self.handle_turn_step(&mut runtime, &turn, step).await else {
+                self.close_runtime_idle(runtime).await;
+                return true;
             };
             match exit {
                 TurnExit::Continue => {}
@@ -85,17 +50,77 @@ impl WorkerActor {
                     }
                     return false;
                 }
-                TurnExit::Closed { reply, send_close } => {
+                TurnExit::Closed {
+                    reply,
+                    send_close,
+                    reason,
+                    failure,
+                } => {
                     if send_close {
                         self.close_runtime_idle(runtime).await;
                     } else {
                         self.close_runtime(runtime).await;
                     }
                     self.finish_worker_close().await;
+                    self.complete_closed_turn(&turn, reason.turn_status(), failure)
+                        .await;
                     let _ = reply.send(());
                     return true;
                 }
             }
+        }
+    }
+
+    async fn handle_turn_step(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        turn: &TurnContext,
+        step: TurnStep,
+    ) -> Option<TurnExit> {
+        let exit = match step {
+            TurnStep::Event(Ok(event)) => self.handle_turn_event(runtime, turn, event).await,
+            TurnStep::Event(Err(error)) => {
+                self.fail_transport_turn(turn, &error).await;
+                TurnExit::Ended {
+                    close_connection: true,
+                }
+            }
+            TurnStep::Command(Some(command)) => {
+                self.handle_turn_command(runtime, turn, command).await
+            }
+            TurnStep::Command(None) => {
+                self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
+                    .await;
+                self.finish_cancelled_turn(turn).await;
+                return None;
+            }
+            TurnStep::Quiet => {
+                self.handle_quiet_tick(turn).await;
+                TurnExit::Continue
+            }
+        };
+        Some(exit)
+    }
+
+    async fn next_turn_step(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> TurnStep {
+        let quiet_delay = self.text_quiet_delay();
+        let next = runtime.connection.next_turn_event();
+        tokio::pin!(next);
+        let quiet = async move {
+            match quiet_delay {
+                Some(delay) => tokio::time::sleep(delay).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(quiet);
+        tokio::select! {
+            result = &mut next => TurnStep::Event(result),
+            command = inbox.recv() => TurnStep::Command(command),
+            _ = &mut quiet => TurnStep::Quiet,
         }
     }
 
@@ -131,9 +156,9 @@ impl WorkerActor {
     ) -> TurnExit {
         match command {
             WorkerCommand::StartTurn { reply, .. } => {
-                let _ = reply.send(TurnStartReply::Failed {
+                let _ = reply.send(WorkerStartReply::Reply(TurnStartReply::Failed {
                     error: failure(TAG_TURN_ALREADY_ACTIVE, MSG_TURN_ALREADY_ACTIVE),
-                });
+                }));
                 TurnExit::Continue
             }
             WorkerCommand::Answer { answer, reply } => {
@@ -145,25 +170,66 @@ impl WorkerActor {
                 self.stop_active_turn(runtime, turn, &request, reply).await
             }
             WorkerCommand::Close { reply, reason } => {
-                let had_pending = !self.pending.is_empty();
-                let (changes, cancel_error) = runtime
-                    .connection
-                    .close_active_turn(reason.activity_status());
-                if let Some(error) = cancel_error {
-                    self.log_event(EVENT_PENDING_CANCEL_FAILED, error.tag());
-                }
-                for change in changes {
-                    self.handle_activity_change(turn, change).await;
-                }
-                self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
-                    .await;
-                self.finish_closed_turn(turn, reason).await;
-                TurnExit::Closed {
-                    reply,
-                    send_close: !had_pending,
-                }
+                self.handle_close_command(runtime, turn, reply, reason)
+                    .await
             }
         }
+    }
+
+    async fn handle_close_command(
+        &mut self,
+        runtime: &mut AgentRuntime,
+        turn: &TurnContext,
+        reply: oneshot::Sender<()>,
+        reason: CloseReason,
+    ) -> TurnExit {
+        let had_pending = !self.pending.is_empty();
+        let (changes, cancel_error) = runtime
+            .connection
+            .close_active_turn(reason.activity_status());
+        if let Some(error) = cancel_error {
+            self.log_event(EVENT_PENDING_CANCEL_FAILED, error.tag());
+        }
+        for change in changes {
+            // Spec 05 B25: turning off a worker does not alter plan item status.
+            if reason == CloseReason::SettingsChanged
+                && matches!(change.kind, ActivityKind::Plan | ActivityKind::ProposedPlan)
+            {
+                continue;
+            }
+            self.handle_activity_change(turn, change).await;
+        }
+        self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
+            .await;
+        self.flush_held_text(turn, reason.activity_status()).await;
+        let failure_item = if reason == CloseReason::SettingsChanged {
+            let item = failure(TAG_SETTINGS_CHANGED, MSG_SETTINGS_CHANGED);
+            self.emit_settings_changed_error(turn, &item).await;
+            Some(item)
+        } else {
+            None
+        };
+        TurnExit::Closed {
+            reply,
+            send_close: !had_pending,
+            reason,
+            failure: failure_item,
+        }
+    }
+
+    pub(super) async fn emit_settings_changed_error(&self, turn: &TurnContext, item: &FailureItem) {
+        let change = ActivityItemChange {
+            item_id: format!("{}-error", turn.turn_id),
+            kind: ActivityKind::Error,
+            status: ActivityStatus::Failed,
+            streaming: false,
+            body: ActivityBody::Error {
+                tag: item.tag.clone(),
+                code: item.code.clone(),
+                message: item.message.clone(),
+            },
+        };
+        self.emit_activity(turn, change).await;
     }
 
     async fn stop_active_turn(
@@ -542,11 +608,30 @@ impl WorkerActor {
         }
     }
 
+    pub(super) async fn complete_closed_turn(
+        &mut self,
+        turn: &TurnContext,
+        status: ProviderTurnStatus,
+        error: Option<FailureItem>,
+    ) {
+        self.complete_turn_inner(turn, status, error, false).await;
+    }
+
     async fn complete_turn(
         &mut self,
         turn: &TurnContext,
         status: ProviderTurnStatus,
         error: Option<FailureItem>,
+    ) {
+        self.complete_turn_inner(turn, status, error, true).await;
+    }
+
+    async fn complete_turn_inner(
+        &mut self,
+        turn: &TurnContext,
+        status: ProviderTurnStatus,
+        error: Option<FailureItem>,
+        keep_worker: bool,
     ) {
         self.flush_held_text(turn, provider_activity_status(status))
             .await;
@@ -561,13 +646,18 @@ impl WorkerActor {
         };
         upsert_turn(&self.state, &record);
         self.publish(ProviderEvent::TurnChanged(record));
-        if self.conversation.status == ConversationStatus::Active {
+        let was_active = self.conversation.status == ConversationStatus::Active;
+        if was_active {
             self.conversation.status = ConversationStatus::Idle;
         }
-        self.conversation.worker_id = Some(self.worker_id.clone());
-        self.publish_conversation();
-        if self.record.status == WorkerStatus::Ready {
-            self.publish_worker();
+        if keep_worker {
+            self.conversation.worker_id = Some(self.worker_id.clone());
+            self.publish_conversation();
+            if self.record.status == WorkerStatus::Ready {
+                self.publish_worker();
+            }
+        } else if was_active {
+            self.publish_conversation();
         }
         self.active_turn = None;
         self.send_provider_input(ProviderInput::TurnEnded {

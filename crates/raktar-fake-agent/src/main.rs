@@ -17,10 +17,9 @@ use agent_client_protocol::v1::schema::{
     PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest, SessionCapabilities,
     SessionCloseCapabilities, SessionDeleteCapabilities, SessionNotification,
-    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, StopReason,
-    Terminal, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    StopReason, Terminal, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
@@ -61,7 +60,6 @@ const AGENT_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
-static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -77,7 +75,8 @@ fn main() -> Result<()> {
             .unwrap_or_else(|| SESSION_ID.to_owned()),
     );
     if let Some(path) = &options.run_counter {
-        append_run_counter(path).map_err(|_| Error::invalid_params().data("run counter failed"))?;
+        append_line(path, "run\n")
+            .map_err(|_| Error::invalid_params().data("run counter failed"))?;
     }
     if let Some(path) = &options.pid_file {
         write_pid_file(path).map_err(|_| Error::invalid_params().data("pid file failed"))?;
@@ -120,15 +119,6 @@ fn current_session_id() -> &'static str {
         .get()
         .map(String::as_str)
         .unwrap_or(SESSION_ID)
-}
-
-fn append_run_counter(path: &str) -> Result<(), std::io::Error> {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(file, "run")
 }
 
 macro_rules! on_request {
@@ -204,41 +194,10 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
 
 mod session_calls;
 use session_calls::{
-    handle_close_session, handle_delete_session, handle_load_session, handle_open_items_prompt,
-    handle_resume_session, wait_for_handshake, wait_for_prompt,
+    append_line, handle_close_session, handle_delete_session, handle_load_session,
+    handle_open_items_prompt, handle_resume_session, handle_set_config, handle_set_mode,
+    record_prompt_markers, wait_for_handshake, wait_for_prompt,
 };
-
-async fn handle_set_config(
-    _request: SetSessionConfigOptionRequest,
-    responder: Responder<SetSessionConfigOptionResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/set_config_option");
-    let count = SET_CONFIG_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-    if options.fail_set_config || options.fail_set_config_on == Some(count) {
-        return responder.respond_with_error(Error::invalid_params().data("model refused"));
-    }
-    if options.exit_on_set_config == Some(count) {
-        std::process::exit(0);
-    }
-    if options.hang_first_set_config && count == 1 {
-        tokio::time::sleep(Duration::from_millis(800)).await;
-    }
-    responder.respond(SetSessionConfigOptionResponse::new(
-        options.model_config_options().unwrap_or_default(),
-    ))
-}
-
-async fn handle_set_mode(
-    _request: SetSessionModeRequest,
-    responder: Responder<SetSessionModeResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/set_mode");
-    responder.respond(SetSessionModeResponse::new())
-}
 
 async fn handle_initialize(
     initialize: InitializeRequest,
@@ -377,6 +336,7 @@ async fn handle_prompt(
     if let Some(pid_file) = &options.child_pid_file {
         child_proc::ensure_child_spawned(pid_file)?;
     }
+    record_prompt_markers(options)?;
     let count = next_prompt_count(options);
     CANCEL_RECEIVED.store(false, Ordering::SeqCst);
     wait_for_prompt(options).await?;

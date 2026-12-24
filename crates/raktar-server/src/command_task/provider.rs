@@ -8,10 +8,11 @@ use super::system::CommandContext;
 use super::task_loop::environment_stream;
 use super::types::{CommandError, CommandTaskError, Rejection, SettingsSaveOutcome};
 use super::{LOCAL_AGENT_SETTINGS_COMMAND_NAME, LOCAL_AGENT_SETTINGS_REPLY_TAG};
-use crate::value_records::prepare_value_changes;
+use crate::value_records::{PreparedValueChanges, prepare_value_changes};
 use raktar_core::{
     CoreError, DecisionState, LocalAgentSettingsDecision, RecordProviderCheck,
-    decide_save_local_agent_settings, record_provider_check as core_record_provider_check,
+    decide_save_local_agent_settings, local_agent_worker_settings_changed,
+    record_provider_check as core_record_provider_check,
 };
 use raktar_messages::{
     Event, FromValue, LocalAgentSettings, MessageError, ProviderRecord, ToValue, VALUE_VERSION,
@@ -63,15 +64,22 @@ pub(super) async fn save_local_agent_settings(
         }
         Err(error) => Ok((
             state,
-            Ok((
-                SettingsSaveOutcome::Rejected(rejection_for_core(&error)),
-                None,
-            )),
+            Ok(LocalAgentSettingsCommit {
+                outcome: SettingsSaveOutcome::Rejected(rejection_for_core(&error)),
+                cursor: None,
+                close_workers: false,
+            }),
         )),
     }
 }
 
-pub(super) type SettingsSaveReply = (SettingsSaveOutcome, Option<i64>);
+pub(super) struct LocalAgentSettingsCommit {
+    pub(super) outcome: SettingsSaveOutcome,
+    pub(super) cursor: Option<i64>,
+    pub(super) close_workers: bool,
+}
+
+pub(super) type SettingsSaveReply = LocalAgentSettingsCommit;
 
 async fn commit_local_agent_decision(
     state: DecisionState,
@@ -81,6 +89,10 @@ async fn commit_local_agent_decision(
     decision: LocalAgentSettingsDecision,
     time: &ServerTime,
 ) -> Result<(DecisionState, Result<SettingsSaveReply, CommandError>), CommandTaskError> {
+    let settings_changed = local_agent_worker_settings_changed(
+        state.local_agent_settings(provider_id),
+        &decision.settings,
+    );
     let reply_text = match encode_local_agent_reply(&decision.settings) {
         Ok(text) => text,
         Err(error) => return Ok((state, Err(error))),
@@ -109,43 +121,75 @@ async fn commit_local_agent_decision(
             Ok(prepared) => prepared,
             Err(error) => return Ok((state, Err(CommandError::ValueRecord(error)))),
         };
+    let close_workers = settings_changed || prepared.value_changed();
     let result = match context.store.commit_with_edits(commit, edits).await {
         Ok(result) => result,
-        Err(error) => {
-            if let Err(rollback_error) = prepared.rollback() {
-                tracing::warn!(
-                    component = COMPONENT,
-                    event = "value_record_rollback_failed",
-                    error_tag = rollback_error.tag(),
-                    message = rollback_error.message()
-                );
-                return Ok((state, Err(CommandError::ValueRecord(rollback_error))));
-            }
-            return Ok((state, Err(map_store_error(error))));
-        }
+        Err(error) => return Ok((state, Err(rollback_after_store_error(prepared, error)))),
     };
     if result.repeat {
-        if let Err(error) = prepared.rollback() {
-            tracing::warn!(
-                component = COMPONENT,
-                event = "value_record_rollback_failed",
-                error_tag = error.tag(),
-                message = error.message()
-            );
-            return Ok((state, Err(CommandError::ValueRecord(error))));
-        }
-        let settings = match stored_reply(&result) {
-            Ok(settings) => settings,
-            Err(error) => return Ok((state, Err(error))),
-        };
-        return Ok((
-            state,
-            Ok((
-                SettingsSaveOutcome::Saved(settings),
-                Some(result.outcome_sequence),
-            )),
-        ));
+        return Ok((state, finish_repeat_local_agent_commit(prepared, &result)));
     }
+    finish_new_local_agent_commit(
+        state,
+        context,
+        command_id,
+        decision,
+        prepared,
+        result,
+        had_edits,
+        close_workers,
+    )
+    .await
+}
+
+fn rollback_after_store_error(
+    prepared: PreparedValueChanges,
+    error: StoreTaskError,
+) -> CommandError {
+    if let Err(rollback_error) = prepared.rollback() {
+        tracing::warn!(
+            component = COMPONENT,
+            event = "value_record_rollback_failed",
+            error_tag = rollback_error.tag(),
+            message = rollback_error.message()
+        );
+        return CommandError::ValueRecord(rollback_error);
+    }
+    map_store_error(error)
+}
+
+fn finish_repeat_local_agent_commit(
+    prepared: PreparedValueChanges,
+    result: &CommitResult,
+) -> Result<SettingsSaveReply, CommandError> {
+    if let Err(error) = prepared.rollback() {
+        tracing::warn!(
+            component = COMPONENT,
+            event = "value_record_rollback_failed",
+            error_tag = error.tag(),
+            message = error.message()
+        );
+        return Err(CommandError::ValueRecord(error));
+    }
+    let settings = stored_reply(result)?;
+    Ok(LocalAgentSettingsCommit {
+        outcome: SettingsSaveOutcome::Saved(settings),
+        cursor: Some(result.outcome_sequence),
+        close_workers: false,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_new_local_agent_commit(
+    state: DecisionState,
+    context: &CommandContext,
+    command_id: &str,
+    decision: LocalAgentSettingsDecision,
+    prepared: PreparedValueChanges,
+    result: CommitResult,
+    had_edits: bool,
+    close_workers: bool,
+) -> Result<(DecisionState, Result<SettingsSaveReply, CommandError>), CommandTaskError> {
     if let Err(error) = prepared.apply_after_commit() {
         tracing::warn!(
             component = COMPONENT,
@@ -175,10 +219,11 @@ async fn commit_local_agent_decision(
     }
     Ok((
         next_state,
-        Ok((
-            SettingsSaveOutcome::Saved(decision.settings),
-            Some(result.outcome_sequence),
-        )),
+        Ok(LocalAgentSettingsCommit {
+            outcome: SettingsSaveOutcome::Saved(decision.settings),
+            cursor: Some(result.outcome_sequence),
+            close_workers,
+        }),
     ))
 }
 

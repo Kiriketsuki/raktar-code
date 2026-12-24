@@ -6,21 +6,19 @@ mod data;
 mod error_text;
 mod paths;
 mod policy;
+mod router;
+mod settings;
 mod worker;
 
-use std::collections::HashMap;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use raktar_core::{
-    EmergencyStopOutcome, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, decode_local_agent_settings,
-};
+use raktar_core::EmergencyStopOutcome;
 use raktar_host::HostForceHandle;
 use raktar_messages::{
-    ConfiguredProviderRecord, FailureItem, LocalAgentSettings, RequestAnswer, RequestAnswerReply,
-    TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest,
+    ConfiguredProviderRecord, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
+    TurnStartRequest, TurnStopReply, TurnStopRequest,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::timeout;
@@ -28,9 +26,13 @@ use tokio::time::timeout;
 use crate::command_task::CommandHandle;
 use crate::host_link::{HostLink, HostLinkTasks, spawn_host_link};
 use crate::store_task::StoreHandle;
-use crate::value_records::read_value_record;
 
-use worker::{CloseReason, SharedState, WorkerCommand, WorkerInit, run_worker};
+use self::router::{RouterState, WorkerSlot, live_worker_commands, spawn_thread_worker_close};
+use self::settings::load_provider;
+use worker::{
+    CloseReason, MSG_SETTINGS_CHANGED, SharedState, TAG_SETTINGS_CHANGED, WorkerCommand,
+    WorkerInit, WorkerStartReply, run_worker,
+};
 
 pub use config::{
     CONNECTION_CLOSE_TIMEOUT, EMERGENCY_STOP_WAIT, EXECUTABLE_RESOLVE_TIMEOUT,
@@ -59,31 +61,18 @@ pub fn approval_outcome_for_case(
 const EVENT_CAPACITY: usize = 256;
 const WORKER_COMMAND_CAPACITY: usize = 32;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(6);
-const TAG_UNKNOWN_PROVIDER: &str = "unknown-provider";
-const TAG_PROVIDER_UNAVAILABLE: &str = "provider-unavailable";
-const TAG_PROVIDER_DISABLED: &str = "provider-disabled";
+const SETTINGS_CLOSE_BUFFER: Duration = Duration::from_secs(2);
+const MAX_START_ATTEMPTS_ON_SETTINGS_CHANGE: usize = 5;
 const TAG_WORKER_CLOSED: &str = "worker-closed";
 const TAG_NO_ACTIVE_TURN: &str = "no-active-turn";
 pub(crate) const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
-const MSG_UNKNOWN_PROVIDER: &str = "the configured provider is unknown";
-const MSG_PROVIDER_UNAVAILABLE: &str = "the configured provider is unavailable";
-const MSG_PROVIDER_DISABLED: &str = "The provider is disabled.";
 const MSG_WORKER_CLOSED: &str = "the provider worker is closed";
 const MSG_NO_ACTIVE_TURN: &str = "no turn is active on this conversation";
 const MSG_REQUEST_NOT_FOUND: &str = "approval request is not pending";
 
-struct WorkerSlot {
-    thread_id: String,
-    alive: Arc<AtomicBool>,
-    commands: mpsc::Sender<WorkerCommand>,
-}
-
-#[derive(Default)]
-struct RouterState {
-    slots: HashMap<String, WorkerSlot>,
-    thread_slot: HashMap<String, String>,
-    closing: HashMap<String, (u64, watch::Sender<bool>)>,
-    next_close_id: u64,
+enum StartAttempt {
+    Done(TurnStartReply),
+    RetryForSettings,
 }
 
 #[derive(Clone)]
@@ -190,18 +179,47 @@ impl ProviderWorkerHandle {
     }
 
     pub async fn start_turn(&self, request: TurnStartRequest) -> TurnStartReply {
-        let provider = match load_provider(&self.store, &request.configured_provider).await {
-            Ok(provider) => provider,
-            Err(error) => return TurnStartReply::Failed { error },
+        for _attempt in 0..MAX_START_ATTEMPTS_ON_SETTINGS_CHANGE {
+            self.wait_thread_close(&request.thread_id).await;
+            let gen_before = self.provider_generation(&request.configured_provider).await;
+            let provider = match load_provider(&self.store, &request.configured_provider).await {
+                Ok(provider) => provider,
+                Err(error) => return TurnStartReply::Failed { error },
+            };
+            match self
+                .send_start_turn(provider, request.clone(), gen_before)
+                .await
+            {
+                StartAttempt::Done(reply) => return reply,
+                StartAttempt::RetryForSettings => continue,
+            }
+        }
+        TurnStartReply::Failed {
+            error: failure(TAG_SETTINGS_CHANGED, MSG_SETTINGS_CHANGED),
+        }
+    }
+
+    async fn provider_generation(&self, provider_id: &str) -> u64 {
+        let router = self.router.lock().await;
+        router.provider_generation(provider_id)
+    }
+
+    async fn wait_thread_close(&self, thread_id: &str) {
+        let receiver = {
+            let router = self.router.lock().await;
+            router.closing_receiver(thread_id)
         };
-        self.send_start_turn(provider, request).await
+        if let Some(mut receiver) = receiver {
+            let _ = receiver.wait_for(|done| *done).await;
+        }
     }
 
     async fn send_start_turn(
         &self,
         provider: ConfiguredProviderRecord,
         request: TurnStartRequest,
-    ) -> TurnStartReply {
+        gen_before: u64,
+    ) -> StartAttempt {
         let (reply, reply_rx) = oneshot::channel();
         let command = WorkerCommand::StartTurn {
             provider: provider.clone(),
@@ -209,76 +227,99 @@ impl ProviderWorkerHandle {
             reply,
         };
         let mut router = self.router.lock().await;
-        if let Some(commands) = live_worker_commands(&router, &request.thread_id) {
-            if commands.send(command).await.is_err() {
-                router.remove_thread(&request.thread_id);
-                return TurnStartReply::Failed {
-                    error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
-                };
-            }
-        } else {
-            let stored_native = match conversation::read_stored_native_conversation(
-                &self.store,
-                &request.thread_id,
-            )
-            .await
+        if router.provider_generation(&request.configured_provider) != gen_before {
+            return StartAttempt::RetryForSettings;
+        }
+        if let Some(mut closing_rx) = router.closing_receiver(&request.thread_id) {
+            drop(router);
+            let _ = closing_rx.wait_for(|done| *done).await;
+            return StartAttempt::RetryForSettings;
+        }
+        let commands = match live_worker_commands(&router, &request.thread_id) {
+            Some(commands) => commands,
+            None => match self
+                .spawn_worker_for_turn(&mut router, provider, &request)
+                .await
             {
-                Ok(native) => native,
-                Err(error) => return TurnStartReply::Failed { error },
-            };
-            let conversation = conversation::ensure_conversation_record(
-                &self.state,
-                &self.events,
-                &request.thread_id,
-                &request.configured_provider,
-                stored_native,
-            );
-            let native_conversation_id = conversation.native_conversation_id.clone();
-            let worker_id = uuid::Uuid::new_v4().to_string();
-            let Some(worker_link) = lock_links(&self.links) else {
-                return TurnStartReply::Failed {
-                    error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
-                };
-            };
-            let (commands, inbox) = mpsc::channel(WORKER_COMMAND_CAPACITY);
-            let alive = Arc::new(AtomicBool::new(true));
-            spawn_worker(
-                WorkerInit {
-                    worker_id: worker_id.clone(),
-                    conversation_id: conversation.id,
-                    thread_id: request.thread_id.clone(),
-                    native_conversation_id,
-                    folder: request.folder.clone(),
-                    provider,
-                    config: self.config.clone(),
-                    links: worker_link,
-                    state: Arc::clone(&self.state),
-                    events: self.events.clone(),
-                    commands: self.commands.clone(),
-                },
-                inbox,
-                Arc::clone(&alive),
-            );
-            router.insert_worker(
-                worker_id,
-                request.thread_id.clone(),
-                alive,
-                commands.clone(),
-            );
-            if commands.send(command).await.is_err() {
-                router.remove_thread(&request.thread_id);
-                return TurnStartReply::Failed {
-                    error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
-                };
-            }
+                Ok(commands) => commands,
+                Err(error) => return StartAttempt::Done(TurnStartReply::Failed { error }),
+            },
+        };
+        if commands.send(command).await.is_err() {
+            router.remove_thread(&request.thread_id);
+            drop(router);
+            return self
+                .start_channel_closed(&request.configured_provider, gen_before)
+                .await;
         }
         drop(router);
         match reply_rx.await {
-            Ok(reply) => reply,
-            Err(_) => TurnStartReply::Failed {
-                error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
-            },
+            Ok(WorkerStartReply::Reply(reply)) => StartAttempt::Done(reply),
+            Ok(WorkerStartReply::RestartForSettings) => StartAttempt::RetryForSettings,
+            Err(_) => {
+                self.start_channel_closed(&request.configured_provider, gen_before)
+                    .await
+            }
         }
+    }
+
+    async fn start_channel_closed(&self, provider_id: &str, gen_before: u64) -> StartAttempt {
+        if self.provider_generation(provider_id).await != gen_before {
+            StartAttempt::RetryForSettings
+        } else {
+            StartAttempt::Done(TurnStartReply::Failed {
+                error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
+            })
+        }
+    }
+
+    async fn spawn_worker_for_turn(
+        &self,
+        router: &mut RouterState,
+        provider: ConfiguredProviderRecord,
+        request: &TurnStartRequest,
+    ) -> Result<mpsc::Sender<WorkerCommand>, FailureItem> {
+        let stored_native =
+            conversation::read_stored_native_conversation(&self.store, &request.thread_id).await?;
+        let conversation = conversation::ensure_conversation_record(
+            &self.state,
+            &self.events,
+            &request.thread_id,
+            &request.configured_provider,
+            stored_native,
+        );
+        let native_conversation_id = conversation.native_conversation_id.clone();
+        let worker_id = uuid::Uuid::new_v4().to_string();
+        let Some(worker_link) = lock_links(&self.links) else {
+            return Err(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
+        };
+        let (commands, inbox) = mpsc::channel(WORKER_COMMAND_CAPACITY);
+        let alive = Arc::new(AtomicBool::new(true));
+        spawn_worker(
+            WorkerInit {
+                worker_id: worker_id.clone(),
+                conversation_id: conversation.id,
+                thread_id: request.thread_id.clone(),
+                native_conversation_id,
+                folder: request.folder.clone(),
+                provider,
+                config: self.config.clone(),
+                links: worker_link,
+                state: Arc::clone(&self.state),
+                events: self.events.clone(),
+                commands: self.commands.clone(),
+            },
+            inbox,
+            Arc::clone(&alive),
+        );
+        router.insert_worker(
+            worker_id,
+            request.thread_id.clone(),
+            request.configured_provider.clone(),
+            alive,
+            commands.clone(),
+        );
+        Ok(commands)
     }
 
     pub async fn stop_turn(&self, request: TurnStopRequest) -> TurnStopReply {
@@ -380,49 +421,57 @@ impl ProviderWorkerHandle {
         }
     }
 
+    pub async fn close_provider_workers(&self, provider_id: &str) {
+        let closing = {
+            let mut router = self.router.lock().await;
+            router.take_provider_workers(provider_id)
+        };
+        if closing.is_empty() {
+            return;
+        }
+        let mut receivers = Vec::with_capacity(closing.len());
+        for slot in closing {
+            receivers.push(slot.receiver);
+            spawn_thread_worker_close(
+                slot.commands,
+                slot.sender,
+                slot.thread_id,
+                Arc::clone(&self.router),
+                slot.close_id,
+                CloseReason::SettingsChanged,
+            );
+        }
+        let deadline = tokio::time::Instant::now() + settings_close_wait(&self.config);
+        for mut receiver in receivers {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if timeout(remaining, receiver.wait_for(|done| *done))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    }
+
     async fn start_thread_worker_close(
         &self,
         thread_id: &str,
         reason: CloseReason,
     ) -> Option<watch::Receiver<bool>> {
         let mut router = self.router.lock().await;
-        if let Some(worker_id) = router.thread_slot.get(thread_id).cloned() {
-            let alive = router
-                .slots
-                .get(&worker_id)
-                .is_some_and(|slot| slot.alive.load(Ordering::SeqCst));
-            if alive {
-                let slot = router.slots.remove(&worker_id)?;
-                if router
-                    .thread_slot
-                    .get(thread_id)
-                    .is_some_and(|stored| stored == &worker_id)
-                {
-                    router.thread_slot.remove(thread_id);
-                }
-                let close_id = router.next_close_id;
-                router.next_close_id = router.next_close_id.wrapping_add(1);
-                let (sender, receiver) = watch::channel(false);
-                router
-                    .closing
-                    .insert(thread_id.to_string(), (close_id, sender.clone()));
-                drop(router);
-                spawn_thread_worker_close(
-                    slot.commands,
-                    sender,
-                    thread_id.to_string(),
-                    Arc::clone(&self.router),
-                    close_id,
-                    reason,
-                );
-                return Some(receiver);
-            }
-            router.remove_thread(thread_id);
+        if let Some(closing) = router.take_thread_worker(thread_id) {
+            drop(router);
+            spawn_thread_worker_close(
+                closing.commands,
+                closing.sender,
+                closing.thread_id,
+                Arc::clone(&self.router),
+                closing.close_id,
+                reason,
+            );
+            return Some(closing.receiver);
         }
-        router
-            .closing
-            .get(thread_id)
-            .map(|(_, sender)| sender.subscribe())
+        router.closing_receiver(thread_id)
     }
 
     pub async fn answer_request(&self, answer: RequestAnswer) -> RequestAnswerReply {
@@ -560,49 +609,13 @@ impl ProviderWorkerHandle {
             };
         }
         match reply_rx.await {
-            Ok(reply) => reply,
+            Ok(WorkerStartReply::Reply(reply)) => reply,
+            Ok(WorkerStartReply::RestartForSettings) => TurnStartReply::Failed {
+                error: failure(TAG_SETTINGS_CHANGED, MSG_SETTINGS_CHANGED),
+            },
             Err(_) => TurnStartReply::Failed {
                 error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
             },
-        }
-    }
-}
-
-impl RouterState {
-    fn insert_worker(
-        &mut self,
-        worker_id: String,
-        thread_id: String,
-        alive: Arc<AtomicBool>,
-        commands: mpsc::Sender<WorkerCommand>,
-    ) {
-        self.thread_slot
-            .insert(thread_id.clone(), worker_id.clone());
-        self.slots.insert(
-            worker_id,
-            WorkerSlot {
-                thread_id,
-                alive,
-                commands,
-            },
-        );
-    }
-
-    fn remove_worker(&mut self, worker_id: &str) -> Option<mpsc::Sender<WorkerCommand>> {
-        let slot = self.slots.remove(worker_id)?;
-        if self
-            .thread_slot
-            .get(&slot.thread_id)
-            .is_some_and(|stored| stored == worker_id)
-        {
-            self.thread_slot.remove(&slot.thread_id);
-        }
-        Some(slot.commands)
-    }
-
-    fn remove_thread(&mut self, thread_id: &str) {
-        if let Some(worker_id) = self.thread_slot.remove(thread_id) {
-            self.slots.remove(&worker_id);
         }
     }
 }
@@ -614,120 +627,11 @@ fn spawn_worker(init: WorkerInit, inbox: mpsc::Receiver<WorkerCommand>, alive: A
     });
 }
 
-fn spawn_thread_worker_close(
-    commands: mpsc::Sender<WorkerCommand>,
-    sender: watch::Sender<bool>,
-    thread_id: String,
-    router: Arc<tokio::sync::Mutex<RouterState>>,
-    close_id: u64,
-    reason: CloseReason,
-) {
-    tokio::spawn(async move {
-        let (reply, reply_rx) = oneshot::channel();
-        if commands
-            .send(WorkerCommand::Close { reply, reason })
-            .await
-            .is_ok()
-        {
-            let _ = reply_rx.await;
-        }
-        sender.send_replace(true);
-        let mut router = router.lock().await;
-        if router
-            .closing
-            .get(&thread_id)
-            .is_some_and(|(id, _)| *id == close_id)
-        {
-            router.closing.remove(&thread_id);
-        }
-    });
-}
-
-fn live_worker_commands(
-    router: &RouterState,
-    thread_id: &str,
-) -> Option<mpsc::Sender<WorkerCommand>> {
-    let worker_id = router.thread_slot.get(thread_id)?;
-    let slot = router.slots.get(worker_id)?;
-    if slot.alive.load(Ordering::SeqCst) {
-        Some(slot.commands.clone())
-    } else {
-        None
-    }
-}
-
-async fn load_provider(
-    store: &StoreHandle,
-    provider_id: &str,
-) -> Result<ConfiguredProviderRecord, FailureItem> {
-    if provider_id != LOCAL_PROVIDER_ID {
-        return Err(failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER));
-    }
-    let settings = load_worker_settings(store).await?;
-    if !settings.enabled {
-        return Err(failure(TAG_PROVIDER_DISABLED, MSG_PROVIDER_DISABLED));
-    }
-    Ok(ConfiguredProviderRecord {
-        id: provider_id.to_string(),
-        driver: "acp".to_string(),
-        enabled: settings.enabled,
-        executable: settings.executable,
-        arguments: settings.arguments,
-        environment: settings.environment,
-    })
-}
-
-async fn load_worker_settings(store: &StoreHandle) -> Result<LocalAgentSettings, FailureItem> {
-    if store.settings_file_rejected() {
-        return Ok(LocalAgentSettings::default());
-    }
-    let row = store
-        .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
-        .await
-        .map_err(|error| failure(TAG_PROVIDER_UNAVAILABLE, error.message()))?;
-    let mut settings = match row {
-        Some(text) => decode_local_agent_settings(&text)
-            .map_err(|_| failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE))?,
-        None => LocalAgentSettings::default(),
-    };
-    resolve_sensitive_values(store, &mut settings).await?;
-    Ok(settings)
-}
-
-async fn resolve_sensitive_values(
-    store: &StoreHandle,
-    settings: &mut LocalAgentSettings,
-) -> Result<(), FailureItem> {
-    let state_home = store.state_home();
-    for variable in &mut settings.environment {
-        if !variable.sensitive || !variable.redacted {
-            continue;
-        }
-        // Spec 15 E27: an absent record is empty and an unreadable record names the variable.
-        match resolve_sensitive_value(state_home, &variable.name).await? {
-            Some(value) => variable.value = value,
-            None => variable.value = String::new(),
-        }
-    }
-    Ok(())
-}
-
-async fn resolve_sensitive_value(
-    state_home: &Path,
-    variable: &str,
-) -> Result<Option<String>, FailureItem> {
-    let home = state_home.to_path_buf();
-    let name = variable.to_string();
-    let joined =
-        tokio::task::spawn_blocking(move || read_value_record(&home, LOCAL_PROVIDER_ID, &name))
-            .await;
-    match joined {
-        Ok(Ok(record)) => Ok(record),
-        Ok(Err(_)) | Err(_) => {
-            let message = format!("The value record for {} cannot be read.", variable);
-            Err(failure(TAG_PROVIDER_UNAVAILABLE, &message))
-        }
-    }
+fn settings_close_wait(config: &ProviderWorkerConfig) -> Duration {
+    config.close_session_timeout
+        + CONNECTION_CLOSE_TIMEOUT
+        + Duration::from_millis(config.stop_grace_ms)
+        + SETTINGS_CLOSE_BUFFER
 }
 
 fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, ProviderSnapshot> {
@@ -744,7 +648,7 @@ fn lock_links(links: &Arc<Mutex<Option<HostLink>>>) -> Option<HostLink> {
     }
 }
 
-fn failure(tag: &str, message: &str) -> FailureItem {
+pub(super) fn failure(tag: &str, message: &str) -> FailureItem {
     FailureItem {
         tag: tag.to_string(),
         code: None,

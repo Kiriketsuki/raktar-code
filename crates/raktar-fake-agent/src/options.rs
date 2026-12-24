@@ -57,10 +57,15 @@ const EXIT_ON_PROMPT_FLAG: &str = "--exit-on-prompt";
 const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
 const PROMPT_WAIT_FOR_FLAG: &str = "--prompt-wait-for";
 const PROMPT_COUNTER_FLAG: &str = "--prompt-counter";
+const PROMPT_PID_LOG_FLAG: &str = "--prompt-pid-log";
 const HANG_FIRST_SET_CONFIG_FLAG: &str = "--hang-first-set-config";
 const FAIL_SET_CONFIG_FLAG: &str = "--fail-set-config";
 const FAIL_SET_CONFIG_ON_FLAG: &str = "--fail-set-config-on";
 const EXIT_ON_SET_CONFIG_FLAG: &str = "--exit-on-set-config";
+const SET_CONFIG_ARRIVED_FLAG: &str = "--set-config-arrived";
+const SET_CONFIG_WAIT_FOR_FLAG: &str = "--set-config-wait-for";
+const LOG_ENV_NAME_FLAG: &str = "--log-env-name";
+const LOG_ENV_FILE_FLAG: &str = "--log-env-file";
 const CLOSE_ARRIVED_FILE_FLAG: &str = "--close-arrived-file";
 const CLOSE_WAIT_FOR_FLAG: &str = "--close-wait-for";
 const CLOSE_REPLIED_FILE_FLAG: &str = "--close-replied-file";
@@ -185,10 +190,15 @@ pub struct ScriptOptions {
     pub prompt_delay: Option<Duration>,
     pub prompt_wait_for: Option<String>,
     pub prompt_counter: Option<String>,
+    pub prompt_pid_log: Option<String>,
     pub hang_first_set_config: bool,
     pub fail_set_config: bool,
     pub fail_set_config_on: Option<usize>,
     pub exit_on_set_config: Option<usize>,
+    pub set_config_arrived: Option<String>,
+    pub set_config_wait_for: Option<String>,
+    pub log_env_name: Option<String>,
+    pub log_env_file: Option<String>,
     pub close_arrived_file: Option<String>,
     pub close_wait_for: Option<String>,
     pub close_replied_file: Option<String>,
@@ -358,6 +368,10 @@ impl ScriptOptions {
                     options.prompt_counter =
                         Some(parse_text_arg(PROMPT_COUNTER_FLAG, args.next())?);
                 }
+                PROMPT_PID_LOG_FLAG => {
+                    options.prompt_pid_log =
+                        Some(parse_text_arg(PROMPT_PID_LOG_FLAG, args.next())?);
+                }
                 HANG_FIRST_SET_CONFIG_FLAG => options.hang_first_set_config = true,
                 FAIL_SET_CONFIG_FLAG => options.fail_set_config = true,
                 FAIL_SET_CONFIG_ON_FLAG => {
@@ -367,6 +381,20 @@ impl ScriptOptions {
                 EXIT_ON_SET_CONFIG_FLAG => {
                     options.exit_on_set_config =
                         Some(parse_count_arg(EXIT_ON_SET_CONFIG_FLAG, args.next())?);
+                }
+                SET_CONFIG_ARRIVED_FLAG => {
+                    options.set_config_arrived =
+                        Some(parse_text_arg(SET_CONFIG_ARRIVED_FLAG, args.next())?);
+                }
+                SET_CONFIG_WAIT_FOR_FLAG => {
+                    options.set_config_wait_for =
+                        Some(parse_text_arg(SET_CONFIG_WAIT_FOR_FLAG, args.next())?);
+                }
+                LOG_ENV_NAME_FLAG => {
+                    options.log_env_name = Some(parse_text_arg(LOG_ENV_NAME_FLAG, args.next())?);
+                }
+                LOG_ENV_FILE_FLAG => {
+                    options.log_env_file = Some(parse_text_arg(LOG_ENV_FILE_FLAG, args.next())?);
                 }
                 CLOSE_ARRIVED_FILE_FLAG => {
                     options.close_arrived_file =
@@ -590,4 +618,53 @@ fn parse_millis_for_flag(flag: &str, value: Option<String>) -> Result<Duration, 
         .parse::<u64>()
         .map_err(|_| format!("invalid millisecond value: {value}"))?;
     Ok(Duration::from_millis(millis))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ScriptOptions;
+
+    fn parse(args: &[&str]) -> Result<ScriptOptions, String> {
+        ScriptOptions::from_args(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn parses_prompt_pid_log_flag() {
+        let options = parse(&["--prompt-pid-log", "pid.log"]).unwrap();
+        assert_eq!(options.prompt_pid_log.as_deref(), Some("pid.log"));
+    }
+
+    #[test]
+    fn parses_set_config_sync_flags() {
+        let options = parse(&[
+            "--set-config-arrived",
+            "arrived.flag",
+            "--set-config-wait-for",
+            "go.flag",
+        ])
+        .unwrap();
+        assert_eq!(options.set_config_arrived.as_deref(), Some("arrived.flag"));
+        assert_eq!(options.set_config_wait_for.as_deref(), Some("go.flag"));
+    }
+
+    #[test]
+    fn parses_log_env_flags() {
+        let options = parse(&["--log-env-name", "TEST_VAR", "--log-env-file", "env.log"]).unwrap();
+        assert_eq!(options.log_env_name.as_deref(), Some("TEST_VAR"));
+        assert_eq!(options.log_env_file.as_deref(), Some("env.log"));
+    }
+
+    #[test]
+    fn rejects_missing_or_empty_values_for_new_flags() {
+        for flag in [
+            "--prompt-pid-log",
+            "--set-config-arrived",
+            "--set-config-wait-for",
+            "--log-env-name",
+            "--log-env-file",
+        ] {
+            assert!(parse(&[flag]).is_err(), "{flag} must require a value");
+            assert!(parse(&[flag, ""]).is_err(), "{flag} must reject empty text");
+        }
+    }
 }

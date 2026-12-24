@@ -207,6 +207,12 @@ pub(crate) fn record_first_error(
 pub(crate) struct PreparedValueChanges {
     backups: Vec<(PathBuf, RecordBackup)>,
     deletes: Vec<PathBuf>,
+    value_changed: bool,
+}
+
+struct CollectedValueChanges {
+    puts: Vec<(PathBuf, Vec<u8>)>,
+    deletes: Vec<PathBuf>,
 }
 
 enum RecordBackup {
@@ -216,6 +222,10 @@ enum RecordBackup {
 }
 
 impl PreparedValueChanges {
+    pub(crate) fn value_changed(&self) -> bool {
+        self.value_changed
+    }
+
     pub(crate) fn rollback(mut self) -> Result<(), ValueRecordError> {
         let mut first_error = None;
         for (path, backup) in self.backups.drain(..).rev() {
@@ -266,6 +276,41 @@ pub(crate) fn prepare_value_changes(
     state_home: &Path,
     changes: &[raktar_core::ValueRecordChange],
 ) -> Result<PreparedValueChanges, ValueRecordError> {
+    let collected = collect_value_changes(state_home, changes)?;
+    let mut backups = Vec::with_capacity(collected.puts.len());
+    let mut value_changed = false;
+    for (path, value) in collected.puts {
+        let backup = match backup_existing_record(&path) {
+            Ok(backup) => backup,
+            Err(error) => {
+                rollback_backups(backups);
+                return Err(error);
+            }
+        };
+        let unchanged = matches!(
+            &backup,
+            RecordBackup::Bytes(existing) if existing.as_slice() == value.as_slice()
+        );
+        if !unchanged {
+            value_changed = true;
+        }
+        backups.push((path.clone(), backup));
+        if let Err(error) = write_value_bytes(&path, &value) {
+            rollback_backups(backups);
+            return Err(error);
+        }
+    }
+    Ok(PreparedValueChanges {
+        backups,
+        deletes: collected.deletes,
+        value_changed,
+    })
+}
+
+fn collect_value_changes(
+    state_home: &Path,
+    changes: &[raktar_core::ValueRecordChange],
+) -> Result<CollectedValueChanges, ValueRecordError> {
     let mut puts: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut deletes = Vec::new();
     for change in changes {
@@ -288,22 +333,7 @@ pub(crate) fn prepare_value_changes(
             }
         }
     }
-    let mut backups = Vec::with_capacity(puts.len());
-    for (path, value) in puts {
-        let backup = match backup_existing_record(&path) {
-            Ok(backup) => backup,
-            Err(error) => {
-                rollback_backups(backups);
-                return Err(error);
-            }
-        };
-        backups.push((path.clone(), backup));
-        if let Err(error) = write_value_bytes(&path, &value) {
-            rollback_backups(backups);
-            return Err(error);
-        }
-    }
-    Ok(PreparedValueChanges { backups, deletes })
+    Ok(CollectedValueChanges { puts, deletes })
 }
 
 fn validate_key(provider_id: &str, variable: &str) -> Result<(), ValueRecordError> {
@@ -495,4 +525,88 @@ fn injected_delete_failure(path: &Path) -> bool {
 fn set_unix_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ValueRecordError, prepare_value_changes, write_value_record};
+    use raktar_core::ValueRecordChange;
+    use std::fs;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    const TEST_PROVIDER_ID: &str = "local-acp";
+    const TEST_VARIABLE: &str = "API_TOKEN";
+    const TEST_VALUE: &str = "secret-one";
+    const OTHER_VALUE: &str = "secret-two";
+
+    struct TempStateHome {
+        path: PathBuf,
+    }
+
+    impl TempStateHome {
+        fn new() -> Self {
+            Self {
+                path: std::env::temp_dir().join(format!("raktar-value-records-{}", Uuid::new_v4())),
+            }
+        }
+    }
+
+    impl Drop for TempStateHome {
+        fn drop(&mut self) {
+            if self.path.exists() {
+                let _ = fs::remove_dir_all(&self.path);
+            }
+        }
+    }
+
+    fn put_change(value: &str) -> ValueRecordChange {
+        ValueRecordChange::Put {
+            provider_id: TEST_PROVIDER_ID.to_string(),
+            variable: TEST_VARIABLE.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    fn delete_change() -> ValueRecordChange {
+        ValueRecordChange::Delete {
+            provider_id: TEST_PROVIDER_ID.to_string(),
+            variable: TEST_VARIABLE.to_string(),
+        }
+    }
+
+    #[test]
+    fn b206_put_new_record_marks_value_changed() -> Result<(), ValueRecordError> {
+        let home = TempStateHome::new();
+        let prepared = prepare_value_changes(&home.path, &[put_change(TEST_VALUE)])?;
+        assert!(prepared.value_changed());
+        prepared.apply_after_commit()
+    }
+
+    #[test]
+    fn b206_put_same_bytes_marks_value_unchanged() -> Result<(), ValueRecordError> {
+        let home = TempStateHome::new();
+        write_value_record(&home.path, TEST_PROVIDER_ID, TEST_VARIABLE, TEST_VALUE)?;
+        let prepared = prepare_value_changes(&home.path, &[put_change(TEST_VALUE)])?;
+        assert!(!prepared.value_changed());
+        prepared.apply_after_commit()
+    }
+
+    #[test]
+    fn b206_put_different_bytes_marks_value_changed() -> Result<(), ValueRecordError> {
+        let home = TempStateHome::new();
+        write_value_record(&home.path, TEST_PROVIDER_ID, TEST_VARIABLE, TEST_VALUE)?;
+        let prepared = prepare_value_changes(&home.path, &[put_change(OTHER_VALUE)])?;
+        assert!(prepared.value_changed());
+        prepared.apply_after_commit()
+    }
+
+    #[test]
+    fn b206_delete_only_does_not_mark_put_value_changed() -> Result<(), ValueRecordError> {
+        let home = TempStateHome::new();
+        write_value_record(&home.path, TEST_PROVIDER_ID, TEST_VARIABLE, TEST_VALUE)?;
+        let prepared = prepare_value_changes(&home.path, &[delete_change()])?;
+        assert!(!prepared.value_changed());
+        prepared.apply_after_commit()
+    }
 }

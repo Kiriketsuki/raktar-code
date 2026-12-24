@@ -13,6 +13,7 @@ use gpui::{
 };
 use raktar_client::ThreadNote;
 
+use crate::approval_view::ApprovalViewState;
 use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
@@ -44,20 +45,21 @@ struct TextSource {
 }
 
 pub struct TimelineView {
-    model: TimelineModel,
-    list: ListState,
+    pub(crate) model: TimelineModel,
+    pub(crate) approval: ApprovalViewState,
+    pub(crate) list: ListState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
     entry_ranges: Vec<Range<usize>>,
     row_positions: HashMap<String, usize>,
     expanded: Rc<BTreeSet<String>>,
-    entry_count: usize,
+    pub(crate) entry_count: usize,
     text_sources: HashMap<String, TextSource>,
     text_blocks: TextBlocks,
     text_heights: TextHeights,
     dirty_sources: BTreeSet<String>,
     pending_place: Option<KeptPlace>,
-    focus: FocusMap,
+    pub(crate) focus: FocusMap,
     hovered: Option<String>,
     note: Option<ThreadNote>,
     started: Instant,
@@ -91,6 +93,7 @@ impl TimelineView {
         });
         Self {
             model: TimelineModel::new(),
+            approval: ApprovalViewState::new(),
             list,
             rows: Rc::new(RefCell::new(Vec::new())),
             entries: Rc::new(RefCell::new(Vec::new())),
@@ -155,6 +158,7 @@ impl TimelineView {
         self.text_heights.borrow_mut().clear();
         self.dirty_sources.clear();
         self.focus.borrow_mut().clear();
+        self.approval.clear();
         self.hovered = None;
         self.note = None;
         self.list.reset(0);
@@ -323,6 +327,7 @@ impl TimelineView {
         self.entry_count = new;
         prune_focus(&self.focus, &self.row_positions);
         let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
+        self.approval.retain_ids(&keep_ids);
         self.text_heights.borrow_mut().retain_ids(&keep_ids);
         self.restore_or_follow(previous_entry);
     }
@@ -712,6 +717,7 @@ impl TimelineView {
             text_blocks: self.text_blocks.clone(),
             text_heights: self.text_heights.clone(),
             weak: weak.clone(),
+            approval: self.approval.render_context(&self.model),
         }
     }
 

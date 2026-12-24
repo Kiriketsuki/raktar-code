@@ -1,5 +1,7 @@
 mod support;
 
+use support::connected_snapshot;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -12,13 +14,12 @@ use gpui::{
 use raktar_app::catalog_data::{CatalogData, ProjectRow};
 use raktar_app::dialog::{Dialog, DialogView};
 use raktar_app::draft_view::{DRAFT_COMPOSER_ID, DRAFT_HEADING_ID, DRAFT_VIEW_ID};
-use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::{
     Draft, LocalState, SavedThreadTexts, ThreadTextEntry, set_draft_text,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::Route;
-use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
+use raktar_app::shell_runner::ShellEvent;
 use raktar_app::state_writer::StateWriteRunner;
 use raktar_app::storage::{DRAFTS_FILE, FileStateStore, LocalStateStore};
 use raktar_app::texts;
@@ -27,7 +28,7 @@ use raktar_app::theme::{
     TEXT_FIELD_MIN_LINES, TEXT_FIELD_PADDING_Y, TOP_BAR_HEIGHT,
 };
 use raktar_app::window_placement::{Placement, PlacementTracker, default_placement};
-use raktar_client::{CatalogPhase, ConnectionState, ConnectionUpdate};
+use raktar_client::CatalogPhase;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const ENVIRONMENT_ID: &str = "env-1";
@@ -116,20 +117,6 @@ fn live_catalog(projects: Vec<ProjectRow>) -> CatalogData {
         projects: projects.into(),
         threads: Vec::new().into(),
     }
-}
-
-fn connected_snapshot(identity: &str) -> ShellEvent {
-    let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
-        state: ConnectionState::Connected,
-        failure: None,
-        retry_delay: None,
-        identity: Some(identity.to_string()),
-    });
-    ShellEvent::Snapshot(ShellSnapshot {
-        view,
-        server_ready: true,
-        readiness_seen: true,
-    })
 }
 
 fn install_runtime(

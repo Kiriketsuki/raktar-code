@@ -1,5 +1,7 @@
 mod support;
 
+use support::{connected_snapshot, connected_snapshot_optional};
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -17,17 +19,16 @@ use raktar_app::environment_data::{
     EnvironmentAction, EnvironmentDataController, EnvironmentEvent, EnvironmentViewData,
 };
 use raktar_app::error_notice::ErrorOrigin;
-use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::Draft;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_error_window, open_main_window};
 use raktar_app::new_thread::{new_thread_allowed, new_thread_project_id};
 use raktar_app::route_view::{Route, TopBarContent};
-use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
+use raktar_app::shell_runner::ShellEvent;
 use raktar_app::shortcuts::{Chord, Platform, effective_new_thread_chords, shortcut_label};
 use raktar_app::storage::FileStateStore;
 use raktar_app::texts;
 use raktar_app::window_placement::{PlacementTracker, default_placement};
-use raktar_client::{CatalogPhase, ConnectionState, ConnectionUpdate};
+use raktar_client::CatalogPhase;
 use raktar_wire::EnvironmentSnapshot;
 use serde_json::json;
 
@@ -112,24 +113,6 @@ fn live_catalog(projects: Vec<ProjectRow>, threads: Vec<ThreadRow>) -> CatalogDa
         projects: projects.into(),
         threads: threads.into(),
     }
-}
-
-fn connected_snapshot(identity: &str) -> ShellEvent {
-    connected_snapshot_optional(Some(identity))
-}
-
-fn connected_snapshot_optional(identity: Option<&str>) -> ShellEvent {
-    let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
-        state: ConnectionState::Connected,
-        failure: None,
-        retry_delay: None,
-        identity: identity.map(str::to_string),
-    });
-    ShellEvent::Snapshot(ShellSnapshot {
-        view,
-        server_ready: true,
-        readiness_seen: true,
-    })
 }
 
 fn open_window(

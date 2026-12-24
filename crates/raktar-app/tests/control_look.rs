@@ -5,17 +5,21 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    ClickEvent, Context, FocusHandle, Hsla, Modifiers, Role, TestAppContext, VisualTestContext,
-    Window, div, px, rgb,
+    ClickEvent, Context, Entity, FocusHandle, Hsla, Modifiers, MouseButton, Role, TestAppContext,
+    VisualTestContext, Window, div, px, rgb,
 };
 use raktar_app::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
-    focus_mark_visible, focus_origin_watcher, handle_window_tab, install_focus_origin,
-    sync_focus_origin,
+    ControlLook, apply_control_look, control_focus_handle, focus_mark_visible,
+    focus_origin_watcher, handle_window_tab, install_focus_origin, sync_focus_origin,
+    window_focus_origin,
 };
-use raktar_app::control_look_rule::ControlKind;
+use raktar_app::control_look_rule::{ControlKind, FocusOrigin};
+use raktar_app::dialog::{Dialog, DialogView};
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::error_window::ErrorDialog;
+use raktar_app::open_parts_state::OpenPartsState;
+use raktar_app::shared_texts::DISABLED_DESCRIPTION;
+use raktar_app::text_field::{TextConfig, TextFieldProps, TextFieldView, TextModel};
 use raktar_app::theme::{DARK_PALETTE, LIGHT_PALETTE, Palette, Theme};
 
 const PLACE_TOLERANCE: f32 = 1.0;
@@ -43,7 +47,7 @@ impl Render for ControlLookHarness {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sync_focus_origin(window, cx);
         let palette = raktar_app::theme::palette_for(cx);
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let clicks = self.button_clicks.clone();
         let button = apply_control_look(
             div()
@@ -90,6 +94,19 @@ impl Render for ControlLookHarness {
             Some(&self.disabled_focus),
             ControlLook::row(palette, origin, false),
         );
+        let disabled_reason_button = apply_control_look(
+            div()
+                .id("disabled-reason-button")
+                .debug_selector(|| "disabled-reason-button".to_string())
+                .role(Role::Button)
+                .aria_label("Busy action")
+                .aria_description("Busy right now")
+                .px(px(12.0))
+                .py(px(4.0))
+                .child("Busy"),
+            None,
+            ControlLook::button(palette, origin, false),
+        );
         let free_space = div()
             .id("free-space")
             .debug_selector(|| "free-space".to_string())
@@ -114,6 +131,7 @@ impl Render for ControlLookHarness {
             .child(row)
             .child(baseline_row)
             .child(disabled_row)
+            .child(disabled_reason_button)
             .child(free_space)
     }
 }
@@ -204,8 +222,18 @@ fn b60_b61_b63_k1_k2_focus_step_origin_and_borderless_size_match_main(cx: &mut T
     support::draw(visual);
     assert!(is_focused(visual, &row_focus));
     assert!(mark_visible(visual, &row_focus, ControlKind::Row));
+    // R11d: borderless control paints a real visible mark quad in light palette with no size change.
+    assert!(has_focus_mark_quad(visual, "test-row", LIGHT_PALETTE));
     let row_focused = visual.debug_bounds("test-row").expect("row focused");
     assert_same_size("borderless focused", baseline, row_focused);
+
+    // R1: pointer press ON the focused control hides its mark even when focus handle does not change.
+    let row_bounds = visual.debug_bounds("test-row").expect("row bounds");
+    visual.simulate_click(row_bounds.center(), Modifiers::none());
+    support::draw(visual);
+    assert!(is_focused(visual, &row_focus));
+    assert!(!mark_visible(visual, &row_focus, ControlKind::Row));
+    assert!(!has_focus_mark_quad(visual, "test-row", LIGHT_PALETTE));
 
     // Tab skips disabled control and wraps back to button.
     support::press(visual, "tab");
@@ -213,12 +241,20 @@ fn b60_b61_b63_k1_k2_focus_step_origin_and_borderless_size_match_main(cx: &mut T
     assert!(is_focused(visual, &button_focus));
     assert!(!is_focused(visual, &disabled_focus));
 
+    // R1: pointer press ON focused button hides its mark while focus stays on it.
+    let button_bounds = visual.debug_bounds("test-button").expect("button bounds");
+    visual.simulate_click(button_bounds.center(), Modifiers::none());
+    support::draw(visual);
+    assert!(is_focused(visual, &button_focus));
+    assert!(!has_focus_mark_quad(visual, "test-button", LIGHT_PALETTE));
+
     // Shift+Tab wraps back to row and skips disabled.
     support::press(visual, "shift-tab");
     support::draw(visual);
     assert!(is_focused(visual, &row_focus));
+    assert!(has_focus_mark_quad(visual, "test-row", LIGHT_PALETTE));
 
-    // Click button -> no focus mark.
+    // R1: pointer press moving focus to another control hides the mark.
     let button_bounds = visual.debug_bounds("test-button").expect("button bounds");
     visual.simulate_click(button_bounds.center(), Modifiers::none());
     support::draw(visual);
@@ -244,15 +280,23 @@ fn b60_b61_b63_k1_k2_focus_step_origin_and_borderless_size_match_main(cx: &mut T
     support::draw(visual);
     assert!(!is_focused(visual, &disabled_focus));
 
-    // Dark palette shows its own focus mark after Tab.
+    // R8: apply_control_look always sets DISABLED_DESCRIPTION and keeps any existing reason.
+    let tree = support::a11y_tree(visual);
+    assert!(tree.contains(DISABLED_DESCRIPTION));
+    assert!(tree.contains("Disabled, Busy right now"));
+
+    // Dark palette shows its own focus mark on bordered and borderless controls after Tab.
     visual.update(|_, app| app.set_global(Theme::dark()));
     support::press(visual, "tab");
     support::draw(visual);
     assert!(has_focus_mark_quad(visual, "test-button", DARK_PALETTE));
+    support::press(visual, "tab");
+    support::draw(visual);
+    assert!(has_focus_mark_quad(visual, "test-row", DARK_PALETTE));
 }
 
 #[gpui::test]
-fn b60_b61_error_window_tab_and_shift_tab_stay_on_quit_and_show_mark(cx: &mut TestAppContext) {
+fn b60_b61_r1_error_window_tab_and_pointer_press_rules(cx: &mut TestAppContext) {
     cx.update(|app| app.set_global(Theme::light()));
     let (_view, visual) = cx.add_window_view(|_window, cx| {
         ErrorDialog::new("Startup failed".to_string(), ErrorOrigin::Startup, cx)
@@ -268,6 +312,31 @@ fn b60_b61_error_window_tab_and_shift_tab_stay_on_quit_and_show_mark(cx: &mut Te
         LIGHT_PALETTE
     ));
 
+    // R1 rule 2: press on free space keeps focus and mark.
+    let quit = visual
+        .debug_bounds("error-dialog-quit")
+        .expect("quit bounds");
+    let free = gpui::point(px(6.0), px(6.0));
+    visual.simulate_click(free, Modifiers::none());
+    support::draw(visual);
+    assert!(has_focus_mark_quad(
+        visual,
+        "error-dialog-quit",
+        LIGHT_PALETTE
+    ));
+
+    // R1 rule 1: press on the focused Quit button hides its mark immediately.
+    visual.simulate_mouse_down(quit.center(), MouseButton::Left, Modifiers::none());
+    support::draw(visual);
+    assert!(!has_focus_mark_quad(
+        visual,
+        "error-dialog-quit",
+        LIGHT_PALETTE
+    ));
+    visual.simulate_mouse_up(free, MouseButton::Left, Modifiers::none());
+    support::draw(visual);
+
+    // Shift+Tab brings the keyboard mark back.
     support::press(visual, "shift-tab");
     support::draw(visual);
     assert!(has_focus_mark_quad(
@@ -275,4 +344,183 @@ fn b60_b61_error_window_tab_and_shift_tab_stay_on_quit_and_show_mark(cx: &mut Te
         "error-dialog-quit",
         LIGHT_PALETTE
     ));
+}
+
+struct DialogHarness {
+    dialog: Entity<DialogView>,
+}
+
+impl Render for DialogHarness {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_focus_origin(window, cx);
+        div()
+            .id("dialog-harness-root")
+            .relative()
+            .size_full()
+            .child(focus_origin_watcher())
+            .child(self.dialog.clone())
+    }
+}
+
+#[gpui::test]
+fn b61_r1_dialog_pointer_press_rules(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(Theme::light());
+        install_focus_origin(app);
+    });
+    let (_view, visual) = cx.add_window_view(|window, cx| {
+        let parts = cx.new(|_| OpenPartsState::new());
+        let dialog = cx.new(|cx| DialogView::new(cx, parts));
+        dialog.update(cx, |view, cx| {
+            view.open(
+                Dialog::new("Confirm action", "Check this choice.", "Confirm"),
+                window,
+                cx,
+            );
+        });
+        DialogHarness { dialog }
+    });
+    support::activate(visual);
+    support::draw(visual);
+
+    // Tab focuses Cancel with a visible painted borderless focus mark.
+    support::press(visual, "tab");
+    support::draw(visual);
+    assert!(has_focus_mark_quad(visual, "dialog-cancel", LIGHT_PALETTE));
+
+    // Rule 2: press on free space leaves the focus mark on Cancel.
+    let free = gpui::point(px(6.0), px(6.0));
+    visual.simulate_click(free, Modifiers::none());
+    support::draw(visual);
+    assert!(has_focus_mark_quad(visual, "dialog-cancel", LIGHT_PALETTE));
+
+    // Rule 1: pointer press on the same focused Cancel button hides its mark.
+    let cancel = visual.debug_bounds("dialog-cancel").expect("cancel bounds");
+    visual.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::none());
+    support::draw(visual);
+    assert!(!has_focus_mark_quad(visual, "dialog-cancel", LIGHT_PALETTE));
+    visual.simulate_mouse_up(free, MouseButton::Left, Modifiers::none());
+    support::draw(visual);
+
+    // Tab moves to Confirm with mark, then Rule 3: pointer press moves focus to Cancel with no mark.
+    support::press(visual, "tab");
+    support::draw(visual);
+    assert!(has_focus_mark_quad(visual, "dialog-confirm", LIGHT_PALETTE));
+    visual.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::none());
+    support::draw(visual);
+    assert!(!has_focus_mark_quad(
+        visual,
+        "dialog-confirm",
+        LIGHT_PALETTE
+    ));
+    assert!(!has_focus_mark_quad(visual, "dialog-cancel", LIGHT_PALETTE));
+    visual.simulate_mouse_up(free, MouseButton::Left, Modifiers::none());
+}
+
+#[gpui::test]
+fn r6_focus_origin_is_tracked_per_window(cx: &mut TestAppContext) {
+    cx.update(|app| app.set_global(Theme::light()));
+    let clicks_a = Rc::new(Cell::new(0));
+    let clicks_b = Rc::new(Cell::new(0));
+    let handle_a = cx
+        .add_window(|_window, cx| ControlLookHarness::new(cx, clicks_a.clone()))
+        .into();
+    let handle_b = cx
+        .add_window(|_window, cx| ControlLookHarness::new(cx, clicks_b.clone()))
+        .into();
+    let mut visual_a = VisualTestContext::from_window(handle_a, cx);
+    support::activate(&mut visual_a);
+    support::draw(&mut visual_a);
+    support::press(&mut visual_a, "tab");
+    support::draw(&mut visual_a);
+    assert_eq!(
+        visual_a.update(|window, cx| window_focus_origin(window, cx)),
+        FocusOrigin::Keyboard
+    );
+
+    let mut visual_b = VisualTestContext::from_window(handle_b, cx);
+    support::draw(&mut visual_b);
+    assert_eq!(
+        visual_b.update(|window, cx| window_focus_origin(window, cx)),
+        FocusOrigin::Pointer
+    );
+}
+
+struct TextFieldTabHarness {
+    field: Entity<TextFieldView>,
+    other_focus: FocusHandle,
+}
+
+impl Render for TextFieldTabHarness {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = raktar_app::theme::palette_for(cx);
+        div()
+            .id("tf-tab-root")
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.field.clone())
+            .child(apply_control_look(
+                div()
+                    .id("tf-tab-other")
+                    .role(Role::Button)
+                    .aria_label("Other")
+                    .child("Other"),
+                Some(&self.other_focus),
+                ControlLook::button(palette, FocusOrigin::Keyboard, true),
+            ))
+    }
+}
+
+#[gpui::test]
+fn r12_text_field_ignores_ctrl_tab_and_alt_tab_but_moves_on_plain_tab(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(Theme::light());
+        install_focus_origin(app);
+    });
+    let (view, visual) = cx.add_window_view(|window, cx| {
+        let parts = cx.new(|_| OpenPartsState::new());
+        let model = TextModel::new(TextConfig::single_line());
+        let field = cx.new(|cx| {
+            TextFieldView::new(
+                window,
+                cx,
+                parts,
+                model,
+                TextFieldProps::new("Name").width(200.0),
+            )
+        });
+        field.update(cx, |field, cx| field.focus(window, cx));
+        TextFieldTabHarness {
+            field,
+            other_focus: control_focus_handle(cx),
+        }
+    });
+    support::activate(visual);
+    support::draw(visual);
+
+    let field_focus = view.read_with(visual, |v, cx| v.field.read(cx).focus_handle().clone());
+    let other_focus = view.read_with(visual, |v, _| v.other_focus.clone());
+    assert!(is_focused(visual, &field_focus));
+
+    support::press(visual, "ctrl-tab");
+    support::draw(visual);
+    assert!(
+        is_focused(visual, &field_focus),
+        "Ctrl+Tab must not move focus out of TextField"
+    );
+
+    support::press(visual, "alt-tab");
+    support::draw(visual);
+    assert!(
+        is_focused(visual, &field_focus),
+        "Alt+Tab must not move focus out of TextField"
+    );
+
+    support::press(visual, "tab");
+    support::draw(visual);
+    assert!(
+        is_focused(visual, &other_focus),
+        "Plain Tab must move focus out of TextField"
+    );
 }

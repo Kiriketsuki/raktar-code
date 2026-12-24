@@ -14,7 +14,7 @@ use raktar_client::ConnectionState;
 use crate::catalog_data::ThreadRow;
 use crate::client_ids::random_id_source;
 use crate::control_look::{
-    control_focus_handle, current_focus_origin, record_lost_control_focus,
+    control_focus_handle, current_focus_origin, record_pending_check_return,
     restore_pending_focus_if_returned, sync_focus_origin,
 };
 use crate::environment_data::EnvironmentViewData;
@@ -307,7 +307,7 @@ impl ProvidersPage {
 impl Render for ProvidersPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.check_focus.is_focused(window) && !self.model.check_enabled() {
-            record_lost_control_focus(self.check_focus.clone(), cx);
+            record_pending_check_return(self.check_focus.clone(), window, cx);
         }
         sync_focus_origin(window, cx);
         window.defer(cx, |window, cx| {
@@ -391,7 +391,7 @@ impl ProvidersPage {
             let had_focus = this.check_focus.is_focused(window);
             this.dispatch(ProvidersEvent::CheckPressed, cx);
             if had_focus && !this.model.check_enabled() {
-                record_lost_control_focus(this.check_focus.clone(), cx);
+                record_pending_check_return(this.check_focus.clone(), window, cx);
             }
         });
         let button = plain_control(

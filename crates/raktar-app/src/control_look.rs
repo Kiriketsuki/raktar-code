@@ -1,27 +1,51 @@
 //! Shared GPUI focus handles, focus origin tracking, control look and Tab navigation.
-//! Spec 08 B60 to B64, B73.
+//! Spec 08 B60 to B64, B70, B73.
+
+use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, BoxShadow, DispatchPhase, Div, FocusHandle, Global, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseDownEvent, Stateful, StyleRefinement, Styled, Subscription,
-    Window, canvas, point, px, rgb,
+    AnyElement, AnyWindowHandle, App, BorderStyle, BoxShadow, DispatchPhase, Div, Edges,
+    FocusHandle, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
+    ParentElement, Position, Stateful, StyleRefinement, Styled, Subscription, Window, canvas,
+    outline, point, px, rgb,
 };
 
 use crate::control_look_rule::{
     ControlCursor, ControlKind, FocusInputKind, FocusOrigin, FocusOriginState, PendingFocusReturn,
     control_look_plan, next_focus_index, shows_focus_mark,
 };
+use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{
     DISABLED_CONTROL_OPACITY, FOCUS_MARK_BORDERLESS_SPREAD, FOCUS_MARK_RING_SPREAD, Palette,
 };
 
 #[derive(Default)]
-struct FocusOriginGlobal {
+struct WindowFocusState {
     state: FocusOriginState,
     last_handle: Option<FocusHandle>,
     next_id: u64,
     pending_return: PendingFocusReturn,
     pending_handle: Option<FocusHandle>,
+    pending_fallback: Option<FocusHandle>,
+}
+
+impl WindowFocusState {
+    fn clear_pending(&mut self) {
+        self.pending_return = self.pending_return.on_user_move();
+        self.pending_handle = None;
+        self.pending_fallback = None;
+    }
+
+    fn next_focus_id(&mut self) -> u64 {
+        self.next_id = self.next_id.wrapping_add(1);
+        self.next_id
+    }
+}
+
+#[derive(Default)]
+struct FocusOriginGlobal {
+    windows: HashMap<AnyWindowHandle, WindowFocusState>,
+    rendering_window: Option<AnyWindowHandle>,
     _keystroke_interceptor: Option<Subscription>,
 }
 
@@ -114,28 +138,39 @@ pub fn control_focus_handle(cx: &mut App) -> FocusHandle {
     cx.focus_handle().tab_stop(true)
 }
 
-/// Install the global focus-origin tracker once on the app.
+/// Install the per-window focus-origin tracker once on the app.
 pub fn install_focus_origin(cx: &mut App) {
     if cx.try_global::<FocusOriginGlobal>().is_some() {
         return;
     }
     let subscription = cx.intercept_keystrokes(|_event, window, cx| {
+        clear_pending_focus_return(window, cx);
         record_focus_input(FocusInputKind::Key, window, cx);
     });
     cx.set_global(FocusOriginGlobal {
-        state: FocusOriginState::new(),
-        last_handle: None,
-        next_id: 0,
-        pending_return: PendingFocusReturn::new(),
-        pending_handle: None,
+        windows: HashMap::new(),
+        rendering_window: None,
         _keystroke_interceptor: Some(subscription),
     });
 }
 
-/// Read whether the current focus arrived from a key or from the pointer.
-pub fn current_focus_origin(cx: &App) -> FocusOrigin {
+/// Read the focus origin tracked for one specific window.
+pub fn window_focus_origin(window: &Window, cx: &App) -> FocusOrigin {
+    let key = window.window_handle();
     cx.try_global::<FocusOriginGlobal>()
-        .map(|global| global.state.origin())
+        .and_then(|global| global.windows.get(&key))
+        .map(|win| win.state.origin())
+        .unwrap_or_default()
+}
+
+/// Read the focus origin of the window currently rendering or active.
+pub fn current_focus_origin(cx: &App) -> FocusOrigin {
+    let Some(global) = cx.try_global::<FocusOriginGlobal>() else {
+        return FocusOrigin::default();
+    };
+    let key = global.rendering_window.or_else(|| cx.active_window());
+    key.and_then(|handle| global.windows.get(&handle))
+        .map(|win| win.state.origin())
         .unwrap_or_default()
 }
 
@@ -146,115 +181,181 @@ pub fn focus_mark_visible(
     window: &Window,
     cx: &App,
 ) -> bool {
-    handle.is_focused(window) && shows_focus_mark(kind, current_focus_origin(cx))
+    handle.is_focused(window) && shows_focus_mark(kind, window_focus_origin(window, cx))
 }
 
 /// Record a raw input kind and sync focus origin once the event finishes moving focus.
 pub fn record_focus_input(input: FocusInputKind, window: &mut Window, cx: &mut App) {
     ensure_focus_global(cx);
+    let key = window.window_handle();
     {
         let global = cx.global_mut::<FocusOriginGlobal>();
-        global.state = global.state.on_input(input);
+        global.rendering_window = Some(key);
+        let win = global.windows.entry(key).or_default();
+        win.state = win.state.on_input(input);
     }
     window.defer(cx, |window, cx| {
         sync_focus_origin(window, cx);
     });
 }
 
-/// Sync the locked focus origin against the currently focused handle of the window.
+/// Record a pointer press on a control. Pressing the focused control hides its mark (B61).
+pub fn record_pointer_press_on_control(
+    handle: Option<&FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    ensure_focus_global(cx);
+    let key = window.window_handle();
+    let on_focused = handle.is_some_and(|candidate| candidate.is_focused(window));
+    let origin_changed = {
+        let global = cx.global_mut::<FocusOriginGlobal>();
+        global.rendering_window = Some(key);
+        let win = global.windows.entry(key).or_default();
+        win.clear_pending();
+        let before = win.state.origin();
+        if on_focused {
+            win.state = win.state.on_press_on_focused();
+        } else {
+            win.state = win.state.on_input(FocusInputKind::PointerPress);
+        }
+        win.state.origin() != before
+    };
+    if origin_changed {
+        window.refresh();
+    }
+    window.defer(cx, |window, cx| {
+        sync_focus_origin(window, cx);
+    });
+}
+
+/// Sync the locked focus origin against the currently focused handle of this window.
 pub fn sync_focus_origin(window: &mut Window, cx: &mut App) {
     ensure_focus_global(cx);
+    let key = window.window_handle();
     let focused = window.focused(cx);
     let origin_changed = {
         let global = cx.global_mut::<FocusOriginGlobal>();
-        if global.last_handle == focused {
+        global.rendering_window = Some(key);
+        let win = global.windows.entry(key).or_default();
+        if win.last_handle == focused {
             false
         } else {
-            let before = global.state.origin();
-            let id = focused.as_ref().map(|_| {
-                global.next_id = global.next_id.wrapping_add(1);
-                global.next_id
-            });
-            global.last_handle = focused;
-            global.state = global.state.on_focus_change(id);
-            global.state.origin() != before
+            if let Some(target) = focused.as_ref()
+                && win.pending_handle.as_ref() != Some(target)
+                && win.pending_fallback.as_ref() != Some(target)
+            {
+                win.clear_pending();
+            }
+            let before = win.state.origin();
+            let id = focused.as_ref().map(|_| win.next_focus_id());
+            win.last_handle = focused;
+            win.state = win.state.on_focus_change(id);
+            win.state.origin() != before
         }
     };
     if origin_changed {
         window.refresh();
-        cx.refresh_windows();
     }
 }
 
-/// Mark the current focused handle as reached by an explicit keyboard navigation step.
+/// Mark the current focused handle of this window as reached by a keyboard navigation step.
 pub fn record_keyboard_focus_step(window: &mut Window, cx: &mut App) {
     ensure_focus_global(cx);
+    let key = window.window_handle();
     let focused = window.focused(cx);
     let origin_changed = {
         let global = cx.global_mut::<FocusOriginGlobal>();
-        let before = global.state.origin();
-        let id = if global.last_handle == focused {
-            focused.as_ref().map(|_| global.next_id)
+        global.rendering_window = Some(key);
+        let win = global.windows.entry(key).or_default();
+        let before = win.state.origin();
+        let id = if win.last_handle == focused {
+            focused.as_ref().map(|_| win.next_id)
         } else {
-            global.last_handle = focused.clone();
-            focused.as_ref().map(|_| {
-                global.next_id = global.next_id.wrapping_add(1);
-                global.next_id
-            })
+            win.last_handle = focused.clone();
+            focused.as_ref().map(|_| win.next_focus_id())
         };
-        global.state = global.state.on_keyboard_step(id);
-        global.pending_return = global.pending_return.on_user_move();
-        global.pending_handle = None;
-        global.state.origin() != before
+        win.state = win.state.on_keyboard_step(id);
+        win.clear_pending();
+        win.state.origin() != before
     };
     if origin_changed {
         window.refresh();
-        cx.refresh_windows();
     }
 }
 
-/// Remember a control whose focus disappeared so it regains focus if it returns at once (B73).
-pub fn record_lost_control_focus(handle: FocusHandle, cx: &mut App) {
+/// Remember a check control disabled briefly in place so it regains focus when ready (B73).
+pub fn record_pending_check_return(handle: FocusHandle, window: &Window, cx: &mut App) {
     if !handle.tab_stop {
         return;
     }
     ensure_focus_global(cx);
+    let key = window.window_handle();
     let global = cx.global_mut::<FocusOriginGlobal>();
-    global.next_id = global.next_id.wrapping_add(1);
-    let id = global.next_id;
-    global.pending_return = global.pending_return.record_loss(id);
-    global.pending_handle = Some(handle);
+    let win = global.windows.entry(key).or_default();
+    let origin = win.state.origin();
+    let id = win.next_focus_id();
+    win.pending_return = win.pending_return.record_loss(id, origin);
+    win.pending_handle = Some(handle);
+    win.pending_fallback = None;
 }
 
-/// Clear any pending focus return when the person intentionally moves focus elsewhere.
-pub fn clear_pending_focus_return(cx: &mut App) {
-    if cx.try_global::<FocusOriginGlobal>().is_some() {
-        let global = cx.global_mut::<FocusOriginGlobal>();
-        global.pending_return = global.pending_return.on_user_move();
-        global.pending_handle = None;
+/// Record the automatic fallback handle chosen during focus recovery so it does not cancel
+/// a pending check return.
+pub fn record_recovery_fallback_handle(handle: Option<FocusHandle>, window: &Window, cx: &mut App) {
+    if cx.try_global::<FocusOriginGlobal>().is_none() {
+        return;
+    }
+    let key = window.window_handle();
+    let global = cx.global_mut::<FocusOriginGlobal>();
+    if let Some(win) = global.windows.get_mut(&key)
+        && win.pending_handle.is_some()
+    {
+        win.pending_fallback = handle;
     }
 }
 
-/// Restore focus to a temporarily disabled or hidden control as soon as it renders again (B73).
+/// Clear any pending focus return in this window after a key, text edit, press or move.
+pub fn clear_pending_focus_return(window: &Window, cx: &mut App) {
+    if cx.try_global::<FocusOriginGlobal>().is_none() {
+        return;
+    }
+    let key = window.window_handle();
+    let global = cx.global_mut::<FocusOriginGlobal>();
+    if let Some(win) = global.windows.get_mut(&key) {
+        win.clear_pending();
+    }
+}
+
+/// Restore focus to a temporarily disabled check control as soon as it renders again (B73).
 pub fn restore_pending_focus_if_returned(window: &mut Window, cx: &mut App) -> bool {
+    let key = window.window_handle();
     let Some((pending_rule, handle)) = cx
         .try_global::<FocusOriginGlobal>()
-        .and_then(|global| Some((global.pending_return, global.pending_handle.clone()?)))
+        .and_then(|global| global.windows.get(&key))
+        .and_then(|win| Some((win.pending_return, win.pending_handle.clone()?)))
     else {
         return false;
     };
     let rendered = handle.is_rendered(window);
     let (next_rule, taken) = pending_rule.take_if_returned(rendered);
-    if taken.is_none() {
+    let Some((_, saved_origin)) = taken else {
         return false;
-    }
+    };
     {
         let global = cx.global_mut::<FocusOriginGlobal>();
-        global.pending_return = next_rule;
-        global.pending_handle = None;
+        if let Some(win) = global.windows.get_mut(&key) {
+            win.pending_return = next_rule;
+            win.pending_handle = None;
+            win.pending_fallback = None;
+        }
     }
     window.focus(&handle, cx);
-    sync_focus_origin(window, cx);
+    if saved_origin == FocusOrigin::Keyboard {
+        record_keyboard_focus_step(window, cx);
+    } else {
+        sync_focus_origin(window, cx);
+    }
     true
 }
 
@@ -265,7 +366,7 @@ pub fn focus_origin_watcher() -> AnyElement {
         |_, _, window, cx| {
             window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
-                    clear_pending_focus_return(cx);
+                    clear_pending_focus_return(window, cx);
                     record_focus_input(FocusInputKind::PointerPress, window, cx);
                 }
             });
@@ -281,8 +382,8 @@ pub fn focus_origin_watcher() -> AnyElement {
     .into_any_element()
 }
 
-/// Apply the shared focus mark, pointer hover, disabled look and cursor style to one control.
-/// Borderless controls receive no border so layout never grows. Their mark is a 2px inset shadow.
+/// Apply the shared focus mark, pointer hover, disabled look, screen-reader state and cursor.
+/// Borderless controls receive no border so layout never grows. Their mark paints inside bounds.
 pub fn apply_control_look(
     mut element: Stateful<Div>,
     focus: Option<&FocusHandle>,
@@ -295,17 +396,18 @@ pub fn apply_control_look(
         ControlCursor::Default => element.cursor_default(),
     };
     if !look.enabled {
+        ensure_disabled_aria_description(&mut element);
         return element
             .opacity(DISABLED_CONTROL_OPACITY)
             .text_color(rgb(look.palette.muted_foreground));
     }
+    let control_handle = focus.cloned();
     if let Some(handle) = focus {
         element = element.track_focus(handle);
     }
     element = element
-        .capture_any_mouse_down(|_, window, cx| {
-            clear_pending_focus_return(cx);
-            record_focus_input(FocusInputKind::PointerPress, window, cx);
+        .capture_any_mouse_down(move |_, window, cx| {
+            record_pointer_press_on_control(control_handle.as_ref(), window, cx);
         })
         .capture_key_down(|_, window, cx| {
             record_focus_input(FocusInputKind::Key, window, cx);
@@ -315,11 +417,54 @@ pub fn apply_control_look(
         element = element.hover(move |style| style.bg(rgb(hover_bg)));
     }
     if plan.focus_mark {
-        let mark = look.palette.focus_mark;
-        let bordered = look.bordered;
-        element = element.focus(move |style| focus_mark_style(style, mark, bordered));
+        element = apply_focus_mark(element, focus, look.palette.focus_mark, look.bordered);
     }
     element
+}
+
+fn ensure_disabled_aria_description(element: &mut Stateful<Div>) {
+    let description = &mut element.interactivity().aria.description;
+    match description {
+        Some(existing) if existing.contains(DISABLED_DESCRIPTION) => {}
+        Some(existing) if !existing.is_empty() => {
+            *description = Some(format!("{DISABLED_DESCRIPTION}, {existing}").into());
+        }
+        _ => {
+            *description = Some(DISABLED_DESCRIPTION.into());
+        }
+    }
+}
+
+fn apply_focus_mark(
+    mut element: Stateful<Div>,
+    focus: Option<&FocusHandle>,
+    mark_color: u32,
+    bordered: bool,
+) -> Stateful<Div> {
+    if bordered {
+        return element.focus(move |style| focus_mark_style(style, mark_color, true));
+    }
+    if let Some(handle) = focus {
+        element.style().position.get_or_insert(Position::Relative);
+        element = element.child(borderless_focus_mark_overlay(handle.clone(), mark_color));
+    }
+    element
+}
+
+fn borderless_focus_mark_overlay(handle: FocusHandle, mark_color: u32) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            if handle.is_focused(window) {
+                let mut quad = outline(bounds, rgb(mark_color), BorderStyle::Solid);
+                quad.border_widths = Edges::all(px(FOCUS_MARK_BORDERLESS_SPREAD));
+                window.paint_quad(quad);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 /// Set the text cursor on selectable text elements. Spec 08 B64.

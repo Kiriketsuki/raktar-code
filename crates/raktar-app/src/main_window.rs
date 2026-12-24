@@ -558,6 +558,7 @@ impl Render for MainWindow {
                     this.on_overlay_outside_press(window, cx)
                 }),
             )
+            .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(focus_origin_watcher())
             .child(top_bar);

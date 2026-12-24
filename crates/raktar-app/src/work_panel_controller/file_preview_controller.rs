@@ -83,6 +83,14 @@ impl FilePreviewRuntime {
         self.controls.remove(key);
     }
 
+    pub(super) fn focus_handles_for(
+        &self,
+        key: &WorkPanelTabKey,
+    ) -> Option<(FocusHandle, FocusHandle)> {
+        let controls = self.controls.get(key)?;
+        Some((controls.wrap.clone(), controls.copy.clone()))
+    }
+
     pub(super) fn sync_lists(
         &mut self,
         key: &WorkPanelTabKey,

@@ -168,7 +168,7 @@ impl MainWindow {
         apply_control_look(button, Some(&focus), look).into_any_element()
     }
 
-    fn new_thread_enabled(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn new_thread_enabled(&self, cx: &Context<Self>) -> bool {
         let modal_open = {
             let parts = self.open_parts.read(cx);
             let overlay_only = self.frame.overlay_open() && parts.len() == 1;

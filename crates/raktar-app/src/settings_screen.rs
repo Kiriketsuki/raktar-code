@@ -22,6 +22,7 @@ use crate::providers_page::ProvidersPage;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource};
 use crate::settings_basic_page;
 use crate::settings_composer_page;
+use crate::settings_controls::{focus_list, nav_item_content, render_group_heading};
 use crate::settings_look_page;
 use crate::settings_model::{
     APPEARANCE_MODES, CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice, SEND_SHORTCUTS,
@@ -31,7 +32,7 @@ use crate::settings_model::{
 use crate::settings_scroll;
 use crate::settings_texts as texts;
 use crate::theme::{
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, SETTINGS_CONTENT_PADDING,
+    CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, SETTINGS_CONTENT_PADDING,
     SETTINGS_HEADER_HEIGHT, SETTINGS_NAV_ITEM_HEIGHT, SETTINGS_NAV_STRIP_WIDTH, SETTINGS_NAV_WIDTH,
     TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
 };
@@ -172,6 +173,32 @@ impl SettingsScreen {
 
     pub(crate) fn dialog_is_open(&self, cx: &App) -> bool {
         self.dialog.read(cx).is_open()
+    }
+
+    pub(crate) fn cycle_dialog_tab(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.dialog_is_open(cx) {
+            return false;
+        }
+        let dialog = self.dialog.clone();
+        dialog.update(cx, |dialog, cx| dialog.cycle_tab(backwards, window, cx))
+    }
+
+    pub(crate) fn cycle_tab(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.model.is_open() {
+            return false;
+        }
+        self.cycle_focus(window, cx, backwards);
+        true
     }
 
     pub(crate) fn focus_dialog_fallback(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -738,45 +765,6 @@ impl Render for SettingsScreen {
         let narrow = is_narrow_navigation(width);
         self.render_layer(&theme, &preferences, frame, narrow, cx)
     }
-}
-
-fn focus_list(count: usize, cx: &mut App) -> Vec<FocusHandle> {
-    (0..count).map(|_| control_focus_handle(cx)).collect()
-}
-
-fn nav_item_content(page: SettingsPageDef, narrow: bool) -> AnyElement {
-    if narrow {
-        return div().child(page.icon).into_any_element();
-    }
-    div()
-        .flex()
-        .items_center()
-        .gap(px(CONTENT_GAP))
-        .child(page.icon)
-        .child(page.title)
-        .into_any_element()
-}
-
-fn render_group_heading(theme: &Theme, group: SettingsGroup, narrow: bool) -> AnyElement {
-    if group.has_visible_heading() && !narrow {
-        return div()
-            .id(format!("settings-group-visible-{}", group.title()))
-            .role(Role::Heading)
-            .aria_label(group.title())
-            .px(px(CONTROL_PADDING_X))
-            .py(px(CONTROL_PADDING_Y))
-            .text_size(px(TEXT_SIZE_BODY))
-            .text_color(rgb(theme.palette.muted_foreground))
-            .child(group.title())
-            .into_any_element();
-    }
-    div()
-        .id(format!("settings-group-{}", group.title()))
-        .role(Role::Heading)
-        .aria_label(group.title())
-        .h(px(0.0))
-        .overflow_hidden()
-        .into_any_element()
 }
 
 pub(crate) fn current_preferences(cx: &App) -> DevicePreferences {

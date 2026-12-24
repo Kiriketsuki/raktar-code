@@ -1,7 +1,7 @@
 use crate::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
-    cycle_focus_handles, is_plain_tab_key, record_keyboard_focus_step,
-    restore_pending_focus_if_returned,
+    ControlLook, apply_control_look, control_focus_handle, cycle_focus_handles, is_plain_tab_key,
+    record_keyboard_focus_step, restore_pending_focus_if_returned, sync_focus_origin,
+    window_focus_origin,
 };
 use crate::control_look_rule::FocusOrigin;
 use crate::focus_return::FocusReturn;
@@ -231,6 +231,19 @@ impl DialogView {
         }
     }
 
+    pub(crate) fn cycle_tab(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.dialog.is_none() {
+            return false;
+        }
+        self.cycle_focus(window, cx, backwards);
+        true
+    }
+
     fn cycle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>, backwards: bool) {
         let Some(busy) = self.dialog.as_ref().map(|dialog| dialog.busy) else {
             return;
@@ -320,11 +333,12 @@ impl DialogView {
 
 impl Render for DialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_focus_origin(window, cx);
         window.defer(cx, |window, cx| {
             restore_pending_focus_if_returned(window, cx);
         });
         let palette = theme::palette_for(cx);
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         let Some(dialog) = self.dialog.as_ref() else {
             return div().into_any_element();
         };
@@ -353,9 +367,11 @@ impl Render for DialogView {
                             .aria_label(title.clone())
                             .aria_description(text.clone())
                             .track_focus(&self.focus_handle)
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                                this.on_key(event, window, cx)
-                            }))
+                            .capture_key_down(cx.listener(
+                                |this, event: &KeyDownEvent, window, cx| {
+                                    this.on_key(event, window, cx)
+                                },
+                            ))
                             .flex()
                             .flex_col()
                             .w(px(theme::DIALOG_WIDTH))

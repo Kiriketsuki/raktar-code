@@ -22,15 +22,14 @@ use crate::add_step_worker::{AddStepWorker, AddStepWorkerEvent};
 use crate::catalog_data::ProjectRow;
 use crate::client_ids::random_id_source;
 use crate::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
-    cycle_focus_handles, is_plain_tab_key,
+    ControlLook, apply_control_look, control_focus_handle, cycle_focus_handles, is_plain_tab_key,
+    sync_focus_origin, window_focus_origin,
 };
 use crate::control_look_rule::FocusOrigin;
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::project_path::PathPlatform;
 use crate::route_view::Route;
-use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::text_field::{
     FieldMode, TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey, TextModel,
 };
@@ -523,18 +522,28 @@ impl AddStepView {
         handles
     }
 
+    pub(crate) fn cycle_tab(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.model.is_open() {
+            return false;
+        }
+        cycle_focus_handles(&self.tab_focus_handles(cx), backwards, window, cx);
+        true
+    }
+
     fn on_capture_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !is_plain_tab_key(event) {
-            return;
+        if is_plain_tab_key(event) && self.cycle_tab(event.keystroke.modifiers.shift, window, cx) {
+            cx.stop_propagation();
         }
-        let handles = self.tab_focus_handles(cx);
-        cycle_focus_handles(&handles, event.keystroke.modifiers.shift, window, cx);
-        cx.stop_propagation();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -551,8 +560,9 @@ impl Render for AddStepView {
         if !self.model.is_open() {
             return div().into_any_element();
         }
+        sync_focus_origin(window, cx);
         let palette = palette_for(cx);
-        let origin = current_focus_origin(cx);
+        let origin = window_focus_origin(window, cx);
         self.sync_field_width(window, cx, palette);
         let outside_click =
             cx.listener(|this: &mut AddStepView, _: &MouseDownEvent, window, cx| {
@@ -660,7 +670,6 @@ fn render_field_row(
             origin,
             ADD_STEP_ADD_ID,
             add_label,
-            add_label,
             add_description(view),
             view.model.add_enabled(),
             &view.add_focus,
@@ -695,7 +704,6 @@ fn render_button_row(
             origin,
             ADD_STEP_FOLDER_ID,
             ADD_STEP_FOLDER_LABEL,
-            ADD_STEP_FOLDER_LABEL,
             folder_description,
             !view.model.is_busy(),
             &view.folder_focus,
@@ -706,7 +714,6 @@ fn render_button_row(
             origin,
             ADD_STEP_BACK_ID,
             ADD_STEP_BACK_LABEL,
-            ADD_STEP_BACK_LABEL,
             None,
             true,
             &view.back_focus,
@@ -715,13 +722,9 @@ fn render_button_row(
 }
 
 fn add_description(view: &AddStepView) -> Option<String> {
-    if view.model.add_enabled() {
-        return None;
-    }
-    match view.model.disabled_reason() {
-        Some(reason) => Some(format!("{DISABLED_DESCRIPTION}, {reason}")),
-        None => Some(DISABLED_DESCRIPTION.to_string()),
-    }
+    (!view.model.add_enabled())
+        .then(|| view.model.disabled_reason().map(str::to_string))
+        .flatten()
 }
 
 fn add_step_field_width(
@@ -757,7 +760,6 @@ fn control_button(
     origin: FocusOrigin,
     id: &'static str,
     label: &str,
-    aria_label: &str,
     description: Option<String>,
     enabled: bool,
     focus: &FocusHandle,
@@ -768,7 +770,7 @@ fn control_button(
         .debug_selector(move || id.to_string())
         .accessibility_id(id)
         .role(Role::Button)
-        .aria_label(aria_label.to_string())
+        .aria_label(label.to_string())
         .flex()
         .items_center()
         .justify_center()

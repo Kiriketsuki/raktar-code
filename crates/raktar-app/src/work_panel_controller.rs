@@ -237,6 +237,33 @@ impl MainWindow {
         &self.work_panel.panel_focus
     }
 
+    pub(crate) fn work_panel_overlay_tab_stops(&self, window: &Window) -> Vec<FocusHandle> {
+        let state = self.current_work_panel_state();
+        let mut stops = Vec::new();
+        for tab in state.tabs() {
+            if let Some(focus) = self.work_panel.tab_focuses.get(&tab.key()) {
+                if focus.tab.is_rendered(window) {
+                    stops.push(focus.tab.clone());
+                }
+                if focus.close.is_rendered(window) {
+                    stops.push(focus.close.clone());
+                }
+            }
+        }
+        if let Some(active) = state.active_tab()
+            && active.file_preview().is_some()
+            && let Some((wrap, copy)) = self.work_panel.preview.focus_handles_for(&active.key())
+        {
+            if wrap.is_rendered(window) {
+                stops.push(wrap);
+            }
+            if copy.is_rendered(window) {
+                stops.push(copy);
+            }
+        }
+        stops
+    }
+
     pub fn work_panel_has_focus(&self, window: &Window) -> bool {
         if self.work_panel.panel_focus.is_focused(window) {
             return true;

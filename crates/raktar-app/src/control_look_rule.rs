@@ -61,6 +61,20 @@ impl FocusOriginState {
         Self { last_input, ..self }
     }
 
+    pub const fn on_press_on_focused(self) -> Self {
+        match self.focused_id {
+            Some(_) => Self {
+                last_input: FocusOrigin::Pointer,
+                focus_origin: FocusOrigin::Pointer,
+                focused_id: self.focused_id,
+            },
+            None => Self {
+                last_input: FocusOrigin::Pointer,
+                ..self
+            },
+        }
+    }
+
     pub const fn on_focus_change(self, focused_id: Option<u64>) -> Self {
         let unchanged = match (self.focused_id, focused_id) {
             (None, None) => true,
@@ -94,34 +108,45 @@ impl FocusOriginState {
     }
 }
 
-/// Pure rule for returning focus when a temporarily disabled or hidden control comes back (B73).
+/// Pure rule for returning focus when a check control is temporarily disabled in place (B73).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PendingFocusReturn {
     lost_id: Option<u64>,
+    origin: FocusOrigin,
 }
 
 impl PendingFocusReturn {
     pub const fn new() -> Self {
-        Self { lost_id: None }
+        Self {
+            lost_id: None,
+            origin: FocusOrigin::Pointer,
+        }
     }
 
-    pub const fn record_loss(self, control_id: u64) -> Self {
+    pub const fn record_loss(self, control_id: u64, origin: FocusOrigin) -> Self {
         Self {
             lost_id: Some(control_id),
+            origin,
         }
     }
 
     pub const fn on_user_move(self) -> Self {
-        Self { lost_id: None }
+        Self {
+            lost_id: None,
+            origin: FocusOrigin::Pointer,
+        }
     }
 
     pub const fn pending_id(self) -> Option<u64> {
         self.lost_id
     }
 
-    pub const fn take_if_returned(self, returned_available: bool) -> (Self, Option<u64>) {
+    pub const fn take_if_returned(
+        self,
+        returned_available: bool,
+    ) -> (Self, Option<(u64, FocusOrigin)>) {
         match self.lost_id {
-            Some(id) if returned_available => (Self { lost_id: None }, Some(id)),
+            Some(id) if returned_available => (Self::new(), Some((id, self.origin))),
             _ => (self, None),
         }
     }
@@ -218,6 +243,7 @@ pub enum FocusArea {
     TopBar,
     SidebarRow {
         index: usize,
+        list_index: usize,
     },
     SidebarControl,
     Timeline,
@@ -262,6 +288,30 @@ pub const fn nearest_row_index(previous: usize, remaining: usize) -> Option<usiz
     }
 }
 
+/// Pick the nearest interactive row currently in view, without scrolling (B73).
+pub fn nearest_visible_row_index(
+    previous_list_index: usize,
+    visible_start: usize,
+    visible_end: usize,
+    interactive_list_indices: &[usize],
+) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for (row_index, &list_index) in interactive_list_indices.iter().enumerate() {
+        if list_index < visible_start || list_index >= visible_end {
+            continue;
+        }
+        let distance = list_index.abs_diff(previous_list_index);
+        let better = match best {
+            None => true,
+            Some((_, best_dist)) => distance < best_dist,
+        };
+        if better {
+            best = Some((row_index, distance));
+        }
+    }
+    best.map(|(row_index, _)| row_index)
+}
+
 pub const fn focus_recovery_target(
     area: FocusArea,
     availability: RecoveryAvailability,
@@ -283,7 +333,7 @@ pub const fn focus_recovery_target(
                 RecoveryTarget::AreaOrRoot
             }
         }
-        FocusArea::SidebarRow { index } => {
+        FocusArea::SidebarRow { index, .. } => {
             match nearest_row_index(index, availability.sidebar_rows) {
                 Some(target) => RecoveryTarget::SidebarRow(target),
                 None => RecoveryTarget::SidebarFallback,
@@ -370,21 +420,37 @@ mod tests {
         let after_move = after_enter_move.on_input(FocusInputKind::PointerMove);
         assert_eq!(after_move.origin(), FocusOrigin::Keyboard);
         assert_eq!(after_move.last_input(), FocusOrigin::Keyboard);
+
+        // R1: pointer press ON the focused control hides the mark even without handle change.
+        let after_same_press = after_move.on_press_on_focused();
+        assert_eq!(after_same_press.origin(), FocusOrigin::Pointer);
+        assert_eq!(after_same_press.last_input(), FocusOrigin::Pointer);
     }
 
     #[test]
     fn b73_k3_pending_focus_return_restores_same_control_unless_user_moves() {
-        let pending = PendingFocusReturn::new().record_loss(42);
+        let pending = PendingFocusReturn::new().record_loss(42, FocusOrigin::Keyboard);
         let (still_pending, none) = pending.take_if_returned(false);
         assert_eq!(none, None);
         assert_eq!(still_pending.pending_id(), Some(42));
         let (cleared, restored) = still_pending.take_if_returned(true);
-        assert_eq!(restored, Some(42));
+        assert_eq!(restored, Some((42, FocusOrigin::Keyboard)));
         assert_eq!(cleared.pending_id(), None);
 
-        let moved = PendingFocusReturn::new().record_loss(42).on_user_move();
+        let moved = PendingFocusReturn::new()
+            .record_loss(42, FocusOrigin::Keyboard)
+            .on_user_move();
         let (_, skipped) = moved.take_if_returned(true);
         assert_eq!(skipped, None);
+    }
+
+    #[test]
+    fn b73_r4_nearest_visible_row_picks_in_view_without_scroll() {
+        let indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        assert_eq!(nearest_visible_row_index(1, 5, 9, &indices), Some(5));
+        assert_eq!(nearest_visible_row_index(9, 2, 6, &indices), Some(5));
+        assert_eq!(nearest_visible_row_index(4, 2, 6, &indices), Some(4));
+        assert_eq!(nearest_visible_row_index(4, 5, 5, &indices), None);
     }
 
     #[test]
@@ -453,11 +519,23 @@ mod tests {
             RecoveryTarget::Composer
         );
         assert_eq!(
-            focus_recovery_target(FocusArea::SidebarRow { index: 1 }, ready),
+            focus_recovery_target(
+                FocusArea::SidebarRow {
+                    index: 1,
+                    list_index: 1,
+                },
+                ready
+            ),
             RecoveryTarget::SidebarRow(1)
         );
         assert_eq!(
-            focus_recovery_target(FocusArea::SidebarRow { index: 5 }, ready),
+            focus_recovery_target(
+                FocusArea::SidebarRow {
+                    index: 5,
+                    list_index: 5,
+                },
+                ready
+            ),
             RecoveryTarget::SidebarRow(2)
         );
         assert_eq!(

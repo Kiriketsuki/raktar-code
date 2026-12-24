@@ -14,7 +14,9 @@ use super::moves::{KeyModifiers as MoveModifiers, MoveCommand, command_for_key};
 use super::text::Position;
 use super::undo::EditKind;
 use crate::composer_model::ScrollAction;
-use crate::control_look::{control_focus_handle, record_keyboard_focus_step};
+use crate::control_look::{
+    clear_pending_focus_return, control_focus_handle, is_plain_tab_key, record_keyboard_focus_step,
+};
 use crate::open_parts_state::{OpenPartsState, handle_escape_key};
 use crate::theme;
 
@@ -589,6 +591,7 @@ impl TextFieldView {
         self.sync_layout();
         cx.notify();
         if changed {
+            clear_pending_focus_return(window, cx);
             window.notify_text_input_changed(&self.focus_handle);
             cx.emit(TextEvent::Changed);
         }
@@ -659,7 +662,7 @@ impl TextFieldView {
             self.on_escape(event, primary, window, cx);
             return;
         }
-        if key == "tab" {
+        if is_plain_tab_key(event) {
             self.handle_tab_key(event, primary, shift, window, cx);
             cx.stop_propagation();
             return;

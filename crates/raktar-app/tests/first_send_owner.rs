@@ -6,13 +6,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, AppContext, EntityInputHandler, TestAppContext, VisualTestContext};
+use gpui::{AnyWindowHandle, EntityInputHandler, TestAppContext, VisualTestContext};
 use raktar_app::composer_host::CreateThreadCall;
 use raktar_app::draft_view::{DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::local_state::{
     Draft, LocalState, PromotionTarget, SavedThreadTexts, ThreadTextKey,
 };
-use raktar_app::main_window::MainWindow;
 use raktar_app::promoting_draft_recovery::PromotingAnswer;
 use raktar_app::saved_text::set_thread_text;
 use raktar_app::shell_runner::ShellEvent;
@@ -218,24 +217,14 @@ fn composer_field_cursor(visual: &mut VisualTestContext, window: AnyWindowHandle
 }
 
 fn composer_field_key(visual: &mut VisualTestContext, window: AnyWindowHandle, text: &str) {
-    visual
-        .update_window(window, |root, _window, cx| {
-            let view = root
-                .downcast::<MainWindow>()
-                .map_err(|_| ())
-                .expect("main view");
-            let field = view
-                .read_with(cx, |view, cx| {
-                    view.composer_view().map(|composer| {
-                        composer.read_with(cx, |composer, _| composer.field().clone())
-                    })
-                })
-                .expect("composer field");
-            field.update_in(cx, |field, window, cx| {
-                field.replace_and_mark_text_in_range(None, text, None, window, cx);
-            });
-        })
-        .expect("update main window");
+    let field = with_main_view(visual, window, |view, _window, cx| {
+        view.composer_view()
+            .map(|composer| composer.read_with(cx, |composer, _| composer.field().clone()))
+            .expect("composer field")
+    });
+    field.update_in(visual, |field, window, cx| {
+        field.replace_and_mark_text_in_range(None, text, None, window, cx);
+    });
 }
 
 fn composer_composing(

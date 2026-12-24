@@ -619,6 +619,7 @@ mod tests {
             answers.failed_reason("r1"),
             Some("server refused the answer")
         );
+        port.result = Ok(());
         let retry = answers.press(
             &press_request("r1", ApprovalDecision::Approve),
             &mut next,

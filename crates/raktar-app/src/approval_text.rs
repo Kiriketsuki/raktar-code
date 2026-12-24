@@ -299,6 +299,13 @@ fn parts_for(
 mod tests {
     use super::*;
 
+    fn part_text(part: &ApprovalTextPart) -> String {
+        match part {
+            ApprovalTextPart::Plain(text) => text.clone(),
+            ApprovalTextPart::Named(name) => name.clone(),
+        }
+    }
+
     fn names_of(text: &str) -> Vec<String> {
         ApprovalText::parse(text)
             .parts
@@ -410,11 +417,7 @@ mod tests {
         end_case.push('😀');
         let parsed = ApprovalText::parse(&end_case);
         assert_eq!(parsed.hidden_code_units, 1);
-        let end_text = parsed
-            .parts
-            .last()
-            .map(|part| part.plain_text_for_test())
-            .unwrap_or_default();
+        let end_text = parsed.parts.last().map(part_text).unwrap_or_default();
         assert_eq!(end_text.chars().count(), 3_999);
         assert!(end_text.ends_with('😀'));
     }
@@ -427,9 +430,9 @@ mod tests {
         let parsed = ApprovalText::parse(&text);
         assert_eq!(parsed.hidden_code_units, 6);
         assert_eq!(parsed.named_count(), 0);
-        let start = parsed.parts.first().map(|part| part.plain_text_for_test());
+        let start = parsed.parts.first().map(part_text);
         assert_eq!(start, Some("a".repeat(95_999)));
-        let end = parsed.parts.last().map(|part| part.plain_text_for_test());
+        let end = parsed.parts.last().map(part_text);
         assert_eq!(end, Some("b".repeat(END_UTF16_UNITS)));
     }
 
@@ -454,15 +457,5 @@ mod tests {
         );
         assert_eq!(parsed.cut_after_part, None);
         assert_eq!(parsed.hidden_code_units, 0);
-    }
-}
-
-#[cfg(test)]
-impl ApprovalTextPart {
-    fn plain_text_for_test(&self) -> String {
-        match self {
-            ApprovalTextPart::Plain(text) => text.clone(),
-            ApprovalTextPart::Named(name) => name.clone(),
-        }
     }
 }

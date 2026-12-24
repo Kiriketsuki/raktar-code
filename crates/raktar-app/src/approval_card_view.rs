@@ -484,6 +484,6 @@ fn scroll_handle(context: &RenderContext, item_id: &str) -> ScrollHandle {
         .scroll
         .borrow_mut()
         .entry(item_id.to_string())
-        .or_insert_with(ScrollHandle::new)
+        .or_default()
         .clone()
 }

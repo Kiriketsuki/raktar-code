@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext, px};
+use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, px};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
@@ -162,6 +162,13 @@ fn long_command() -> String {
 fn click_at(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual.debug_bounds(selector).expect("click target");
     visual.simulate_click(bounds.center(), Modifiers::default());
+    draw(visual);
+}
+
+fn press_key(visual: &mut VisualTestContext, key: &'static str) {
+    let keystroke = Keystroke::parse(key).expect("keystroke");
+    visual.simulate_keystrokes(key);
+    visual.simulate_event(KeyUpEvent { keystroke });
     draw(visual);
 }
 
@@ -329,8 +336,7 @@ fn b32_a16_card_does_not_take_focus_and_no_key_from_root_answers(cx: &mut TestAp
     let before = visual.update(|window, cx| window.focused(cx).map(|handle| format!("{handle:?}")));
     let calls = install_port(&view, visual);
     set_thread(&view, visual, "t1", command_card(1, "cargo test", None));
-    visual.simulate_keystrokes("enter");
-    draw(visual);
+    press_key(visual, "enter");
     assert_eq!(command_calls(&calls).len(), 0);
     let after = visual.update(|window, cx| window.focused(cx).map(|handle| format!("{handle:?}")));
     assert_eq!(before, after);
@@ -348,8 +354,7 @@ fn b32_a16_enter_and_space_on_focused_button_answer(cx: &mut TestAppContext) {
         .expect("approve focus handle");
     visual.update(|window, cx| window.focus(&handle, cx));
     draw(visual);
-    visual.simulate_keystrokes("enter");
-    draw(visual);
+    press_key(visual, "enter");
     assert_eq!(command_calls(&calls).len(), 1);
     let first_id = command_calls(&calls)
         .first()
@@ -359,8 +364,7 @@ fn b32_a16_enter_and_space_on_focused_button_answer(cx: &mut TestAppContext) {
         view.answer_finished(&first_id, Ok(()), cx);
     });
     draw(visual);
-    visual.simulate_keystrokes("space");
-    draw(visual);
+    press_key(visual, "space");
     assert_eq!(command_calls(&calls).len(), 2);
 }
 

@@ -277,6 +277,12 @@ fn g2_status_tick_uses_the_app_clock_not_a_fixed_step(cx: &mut TestAppContext) {
             .expect("status row")
     });
     assert_eq!(label, "Working for 17s");
+    cx.simulate_accessibility_activation();
+    draw(cx);
+    let tree = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains("Working for 17s"));
     let present = view.read_with(cx, |view, _| view.model.present().unix_seconds());
     assert_eq!(present, 1_768_496_417);
 }
@@ -321,6 +327,116 @@ fn b21_h7_start_label_shows_after_the_one_second_wait(cx: &mut TestAppContext) {
     cx.run_until_parked();
     draw(cx);
     assert_eq!(thinking_label(&view, cx), "Starting the agent");
+    cx.simulate_accessibility_activation();
+    draw(cx);
+    let tree = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains("Starting the agent"));
+}
+
+fn running_first_run() -> ThreadData {
+    thread_data(
+        "t1",
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "running",
+            "started_at": "2026-01-15T17:00:00Z"})],
+        vec![
+            message("u1", "user", 1, "completed", "one", "t"),
+            tool_item("c1", "command", "running", json!({"title": "cmd"})),
+        ],
+    )
+}
+
+#[gpui::test]
+fn b21_tick_remeasures_only_status_row_and_skips_unchanged(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let base = 1_768_496_400;
+    view.update(cx, |view, _| {
+        view.test_present = Some(crate::local_time::PresentTime::from_unix_seconds(base));
+    });
+    set_thread(&view, cx, "t1", running_first_run());
+    let status_index = view.read_with(cx, |view, _| {
+        *view.row_positions.get("run-status:r1").expect("status pos")
+    });
+    let status_range = view.read_with(cx, |view, _| view.entry_ranges[status_index].clone());
+    view.update(cx, |view, _| view.remeasure_log.borrow_mut().clear());
+    let syncs_before = view.read_with(cx, |view, _| view.full_sync_count);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.remeasure_log.borrow().is_empty()));
+    view.update(cx, |view, _| {
+        view.test_present = Some(crate::local_time::PresentTime::from_unix_seconds(base + 3));
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.full_sync_count),
+        syncs_before
+    );
+    assert_eq!(
+        view.read_with(cx, |view, _| view.remeasure_log.borrow().clone()),
+        vec![(status_range.start, status_range.end)]
+    );
+}
+
+#[gpui::test]
+fn b21_run_switch_between_draws_keeps_single_timer(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let base = 1_768_496_400;
+    view.update(cx, |view, _| {
+        view.test_present = Some(crate::local_time::PresentTime::from_unix_seconds(base));
+    });
+    set_thread(&view, cx, "t1", running_first_run());
+    let ended = thread_data(
+        "t1",
+        2,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+        vec![message("u1", "user", 1, "completed", "one", "t")],
+    );
+    let run2 = thread_data(
+        "t1",
+        3,
+        vec![
+            json!({"run_id": "r1", "ordinal": 1, "status": "completed"}),
+            json!({"run_id": "r2", "ordinal": 2, "status": "running",
+                "started_at": "2026-01-15T17:00:03Z"}),
+        ],
+        vec![
+            message("u1", "user", 1, "completed", "one", "t"),
+            json!({"item_id": "u2", "thread_id": "t1", "run_id": "r2", "ordinal": 2,
+                "type": "message", "status": "completed",
+                "body": {"role": "user", "maker": "user", "text": "two", "created_at": "t"},
+                "updated_at": "t"}),
+        ],
+    );
+    view.update(cx, |view, cx| {
+        view.apply_thread_data(Some(ended), cx);
+        view.apply_thread_data(Some(run2), cx);
+    });
+    draw(cx);
+    let ticks_before = view.read_with(cx, |view, _| view.tool_views.ticks);
+    view.update(cx, |view, _| {
+        view.test_present = Some(crate::local_time::PresentTime::from_unix_seconds(base + 7));
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.tool_views.ticks),
+        ticks_before + 1
+    );
+    cx.simulate_accessibility_activation();
+    draw(cx);
+    let tree = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains("Working for 4s"));
 }
 
 #[gpui::test]

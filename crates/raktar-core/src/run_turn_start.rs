@@ -84,7 +84,7 @@ pub fn turn_start_request(
         .thread(&ids.thread_id)
         .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
     if thread.deleted_at.is_some() {
-        return Err(CoreError::Thread(crate::ThreadError::ThreadNotFound));
+        return Err(CoreError::Run(crate::RunError::ThreadDeleted));
     }
     if message_item.item_id != ids.user_message_id || message_item.thread_id != ids.thread_id {
         return Err(CoreError::Run(crate::RunError::MessageNotFound));

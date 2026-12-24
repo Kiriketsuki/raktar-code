@@ -240,6 +240,7 @@ fn a3_b9_e5_send_message_refuses_unknown_and_deleted_thread() {
         event_id: "evt-delete".to_string(),
         occurred_at: TIME_2.to_string(),
         thread_id: THREAD_ID.to_string(),
+        open_items: Vec::new(),
     });
     let decision = decide(&state, &delete).expect("delete thread");
     let mut deleted = state;

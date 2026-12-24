@@ -1,7 +1,10 @@
+use std::fmt;
+
 use raktar_core::{
-    AnswerApprovalRequest, CoreError, DecisionState, DeliveryChoice, EmergencyStop,
-    EmergencyStopOutcome, RunDecision, RunError, RunReply, SendMessage, StopThread,
-    decide_answer_approval_request, decide_emergency_stop, decide_send_message, decide_stop_thread,
+    AnswerApprovalRequest, CoreError, DecisionState, DeliveryChoice, EditQueuedMessage,
+    EmergencyStop, EmergencyStopOutcome, RemoveQueuedMessage, RunDecision, RunError, RunReply,
+    SendMessage, StopThread, decide_answer_approval_request, decide_edit_queued_message,
+    decide_emergency_stop, decide_remove_queued_message, decide_send_message, decide_stop_thread,
     thread_stream,
 };
 use raktar_messages::{
@@ -20,6 +23,8 @@ use super::system::CommandContext;
 use super::types::{CommandError, CommandTaskError, Rejection, RunCommandOutcome, RunCommandReply};
 
 const MESSAGE_SENT_REPLY_TAG: &str = "message_sent";
+const QUEUED_MESSAGE_EDITED_REPLY_TAG: &str = "queued_message_edited";
+const QUEUED_MESSAGE_REMOVED_REPLY_TAG: &str = "queued_message_removed";
 const THREAD_STOPPED_REPLY_TAG: &str = "thread_stopped";
 const EMERGENCY_STOPPED_REPLY_TAG: &str = "emergency_stopped";
 const APPROVAL_REQUEST_ANSWERED_REPLY_TAG: &str = "approval_request_answered";
@@ -28,10 +33,14 @@ const FIELD_MESSAGE_ID: &str = "message_id";
 const FIELD_RUN_ID: &str = "run_id";
 const FIELD_REQUEST_ID: &str = "request_id";
 const FIELD_OUTCOME: &str = "outcome";
+const REDACTED_DEBUG: &str = "[redacted]";
 const INVALID_REQUEST_TAG: &str = "invalid-request";
 const INVALID_REQUEST_MESSAGE: &str = "the message input is not valid";
+const BLANK_EDIT_TEXT_MESSAGE: &str = "the edited message text cannot be blank";
 const CONFLICT_TAG: &str = "conflict";
 const MESSAGE_ID_CONFLICT_MESSAGE: &str = "the message id already exists";
+const RUN_NOT_QUEUED_TAG: &str = "run-not-queued";
+const RUN_NOT_QUEUED_MESSAGE: &str = "the run is not queued";
 const NOT_FOUND_TAG: &str = "not-found";
 const RUN_NOT_FOUND_MESSAGE: &str = "the run was not found";
 const UNKNOWN_REQUEST_TAG: &str = "unknown-request";
@@ -44,12 +53,32 @@ const CANCEL_ACTION_REASON: &str = "turn start cancelled";
 const SUPERSEDED_TAG: &str = "superseded";
 const SUPERSEDED_MESSAGE: &str = "the emergency stop run is superseded";
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct EditQueuedMessageAction {
+    pub(super) run_id: String,
+    pub(super) text: String,
+}
+
+impl fmt::Debug for EditQueuedMessageAction {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EditQueuedMessageAction")
+            .field("run_id", &self.run_id)
+            .field("text", &REDACTED_DEBUG)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RunAction {
     SendMessage {
         message_id: String,
         text: String,
         delivery: DeliveryChoice,
+    },
+    EditQueuedMessage(EditQueuedMessageAction),
+    RemoveQueuedMessage {
+        run_id: String,
     },
     StopThread,
     EmergencyStop {
@@ -92,6 +121,7 @@ fn decide_run_command(
     request: &RunCommandRequest,
     time: &ServerTime,
 ) -> Result<RunDecision, CoreError> {
+    let event_id = uuid::Uuid::new_v4().to_string();
     match &request.action {
         RunAction::SendMessage {
             message_id,
@@ -101,7 +131,7 @@ fn decide_run_command(
             state,
             &SendMessage {
                 command_id: request.command_id.clone(),
-                event_id: uuid::Uuid::new_v4().to_string(),
+                event_id,
                 occurred_at: time.timestamp.clone(),
                 thread_id: request.thread_id.clone(),
                 message_id: message_id.clone(),
@@ -111,11 +141,43 @@ fn decide_run_command(
                 attempt_id: uuid::Uuid::new_v4().to_string(),
             },
         ),
+        RunAction::EditQueuedMessage(action) => decide_edit_queued_message(
+            state,
+            &EditQueuedMessage {
+                command_id: request.command_id.clone(),
+                event_id,
+                occurred_at: time.timestamp.clone(),
+                thread_id: request.thread_id.clone(),
+                run_id: action.run_id.clone(),
+                text: action.text.clone(),
+            },
+        ),
+        RunAction::RemoveQueuedMessage { run_id } => decide_remove_queued_message(
+            state,
+            &RemoveQueuedMessage {
+                command_id: request.command_id.clone(),
+                event_id,
+                occurred_at: time.timestamp.clone(),
+                thread_id: request.thread_id.clone(),
+                run_id: run_id.clone(),
+            },
+        ),
+        _ => decide_control_command(state, request, time, event_id),
+    }
+}
+
+fn decide_control_command(
+    state: &DecisionState,
+    request: &RunCommandRequest,
+    time: &ServerTime,
+    event_id: String,
+) -> Result<RunDecision, CoreError> {
+    match &request.action {
         RunAction::StopThread => decide_stop_thread(
             state,
             &StopThread {
                 command_id: request.command_id.clone(),
-                event_id: uuid::Uuid::new_v4().to_string(),
+                event_id,
                 occurred_at: time.timestamp.clone(),
                 thread_id: request.thread_id.clone(),
             },
@@ -124,7 +186,7 @@ fn decide_run_command(
             state,
             &EmergencyStop {
                 command_id: request.command_id.clone(),
-                event_id: uuid::Uuid::new_v4().to_string(),
+                event_id,
                 occurred_at: time.timestamp.clone(),
                 thread_id: request.thread_id.clone(),
                 run_id: run_id.clone(),
@@ -137,13 +199,18 @@ fn decide_run_command(
             state,
             &AnswerApprovalRequest {
                 command_id: request.command_id.clone(),
-                event_id: uuid::Uuid::new_v4().to_string(),
+                event_id,
                 occurred_at: time.timestamp.clone(),
                 thread_id: request.thread_id.clone(),
                 request_id: request_id.clone(),
                 decision: *decision,
             },
         ),
+        RunAction::SendMessage { .. }
+        | RunAction::EditQueuedMessage(_)
+        | RunAction::RemoveQueuedMessage { .. } => {
+            Err(CoreError::Run(RunError::MalformedStartAction))
+        }
     }
 }
 
@@ -298,7 +365,7 @@ pub(super) fn build_run_commit(
     })
 }
 
-fn cancel_action_ids(context: &CommandContext, action_ids: &[String]) {
+pub(super) fn cancel_action_ids(context: &CommandContext, action_ids: &[String]) {
     for action_id in action_ids {
         if let Err(error) = context.follow_up.cancel(action_id, CANCEL_ACTION_REASON) {
             tracing::warn!(
@@ -319,6 +386,12 @@ pub(super) fn run_rejection(error: &CoreError) -> Rejection {
         }
         CoreError::Run(RunError::MessageTooLong { .. }) => {
             Rejection::new(INVALID_REQUEST_TAG, INVALID_REQUEST_MESSAGE)
+        }
+        CoreError::Run(RunError::BlankEditText) => {
+            Rejection::new(INVALID_REQUEST_TAG, BLANK_EDIT_TEXT_MESSAGE)
+        }
+        CoreError::Run(RunError::InvalidRunState { .. }) => {
+            Rejection::new(RUN_NOT_QUEUED_TAG, RUN_NOT_QUEUED_MESSAGE)
         }
         CoreError::Run(RunError::MessageIdExists) => {
             Rejection::new(CONFLICT_TAG, MESSAGE_ID_CONFLICT_MESSAGE)
@@ -343,6 +416,7 @@ pub(super) fn run_rejection(error: &CoreError) -> Rejection {
 pub(super) fn rejection_from_tag(tag: &str) -> Option<Rejection> {
     match tag {
         CONFLICT_TAG => Some(Rejection::new(CONFLICT_TAG, MESSAGE_ID_CONFLICT_MESSAGE)),
+        RUN_NOT_QUEUED_TAG => Some(Rejection::new(RUN_NOT_QUEUED_TAG, RUN_NOT_QUEUED_MESSAGE)),
         INVALID_REQUEST_TAG => Some(Rejection::new(INVALID_REQUEST_TAG, INVALID_REQUEST_MESSAGE)),
         NOT_FOUND_TAG => Some(Rejection::new(NOT_FOUND_TAG, RUN_NOT_FOUND_MESSAGE)),
         UNKNOWN_REQUEST_TAG => Some(Rejection::new(UNKNOWN_REQUEST_TAG, UNKNOWN_REQUEST_MESSAGE)),
@@ -403,47 +477,60 @@ fn repeat_run_reply(result: &CommitResult) -> Result<RunCommandReply, CommandErr
     }
 }
 
+fn reply_variant(tag: &str, fields: Vec<(&str, String)>) -> Value {
+    let entries = fields
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), Value::Text(value)))
+        .collect();
+    Value::Variant {
+        tag: tag.to_string(),
+        value: Box::new(Value::Record(entries)),
+    }
+}
+
 fn encode_run_reply(reply: &RunReply) -> Result<String, CommandError> {
     let value = match reply {
         RunReply::MessageSent {
             thread_id,
             message_id,
             run_id,
-        } => Value::Variant {
-            tag: MESSAGE_SENT_REPLY_TAG.to_string(),
-            value: Box::new(Value::Record(vec![
-                (FIELD_THREAD_ID.to_string(), Value::Text(thread_id.clone())),
-                (
-                    FIELD_MESSAGE_ID.to_string(),
-                    Value::Text(message_id.clone()),
-                ),
-                (FIELD_RUN_ID.to_string(), Value::Text(run_id.clone())),
-            ])),
-        },
+        } => reply_variant(
+            MESSAGE_SENT_REPLY_TAG,
+            vec![
+                (FIELD_THREAD_ID, thread_id.clone()),
+                (FIELD_MESSAGE_ID, message_id.clone()),
+                (FIELD_RUN_ID, run_id.clone()),
+            ],
+        ),
+        RunReply::QueuedMessageEdited { thread_id, run_id } => reply_variant(
+            QUEUED_MESSAGE_EDITED_REPLY_TAG,
+            vec![
+                (FIELD_THREAD_ID, thread_id.clone()),
+                (FIELD_RUN_ID, run_id.clone()),
+            ],
+        ),
+        RunReply::QueuedMessageRemoved { thread_id, run_id } => reply_variant(
+            QUEUED_MESSAGE_REMOVED_REPLY_TAG,
+            vec![
+                (FIELD_THREAD_ID, thread_id.clone()),
+                (FIELD_RUN_ID, run_id.clone()),
+            ],
+        ),
         RunReply::ThreadStopped { run_id } => {
-            let mut fields = Vec::new();
-            if let Some(run_id) = run_id {
-                fields.push((FIELD_RUN_ID.to_string(), Value::Text(run_id.clone())));
-            }
-            Value::Variant {
-                tag: THREAD_STOPPED_REPLY_TAG.to_string(),
-                value: Box::new(Value::Record(fields)),
-            }
+            let fields = run_id
+                .as_ref()
+                .map(|id| vec![(FIELD_RUN_ID, id.clone())])
+                .unwrap_or_default();
+            reply_variant(THREAD_STOPPED_REPLY_TAG, fields)
         }
-        RunReply::ThreadEmergencyStopped { outcome } => Value::Variant {
-            tag: EMERGENCY_STOPPED_REPLY_TAG.to_string(),
-            value: Box::new(Value::Record(vec![(
-                FIELD_OUTCOME.to_string(),
-                Value::Text(outcome.as_str().to_string()),
-            )])),
-        },
-        RunReply::ApprovalRequestAnswered { request_id } => Value::Variant {
-            tag: APPROVAL_REQUEST_ANSWERED_REPLY_TAG.to_string(),
-            value: Box::new(Value::Record(vec![(
-                FIELD_REQUEST_ID.to_string(),
-                Value::Text(request_id.clone()),
-            )])),
-        },
+        RunReply::ThreadEmergencyStopped { outcome } => reply_variant(
+            EMERGENCY_STOPPED_REPLY_TAG,
+            vec![(FIELD_OUTCOME, outcome.as_str().to_string())],
+        ),
+        RunReply::ApprovalRequestAnswered { request_id } => reply_variant(
+            APPROVAL_REQUEST_ANSWERED_REPLY_TAG,
+            vec![(FIELD_REQUEST_ID, request_id.clone())],
+        ),
         _ => return Err(CommandError::UnknownStoredReply),
     };
     write(&value, VALUE_VERSION).map_err(|error| CommandError::Encode(MessageError::Write(error)))
@@ -464,6 +551,14 @@ fn decode_run_reply(text: &str) -> Result<RunReply, CommandError> {
             MESSAGE_SENT_REPLY_TAG => Ok(RunReply::MessageSent {
                 thread_id: text_field(value, FIELD_THREAD_ID)?,
                 message_id: text_field(value, FIELD_MESSAGE_ID)?,
+                run_id: text_field(value, FIELD_RUN_ID)?,
+            }),
+            QUEUED_MESSAGE_EDITED_REPLY_TAG => Ok(RunReply::QueuedMessageEdited {
+                thread_id: text_field(value, FIELD_THREAD_ID)?,
+                run_id: text_field(value, FIELD_RUN_ID)?,
+            }),
+            QUEUED_MESSAGE_REMOVED_REPLY_TAG => Ok(RunReply::QueuedMessageRemoved {
+                thread_id: text_field(value, FIELD_THREAD_ID)?,
                 run_id: text_field(value, FIELD_RUN_ID)?,
             }),
             THREAD_STOPPED_REPLY_TAG => Ok(RunReply::ThreadStopped {

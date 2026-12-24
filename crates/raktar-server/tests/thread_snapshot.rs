@@ -489,6 +489,7 @@ async fn delete_thread_and_check_view(harness: &mut SnapshotHarness) {
         event_id: "evt-delete-1".to_string(),
         occurred_at: TIME.to_string(),
         thread_id: THREAD_ID.to_string(),
+        open_items: Vec::new(),
     });
     let decision = decide(&harness.state, &command).expect("delete");
     harness

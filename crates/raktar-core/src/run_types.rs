@@ -155,6 +155,7 @@ pub enum RunError {
     BlankEditText,
     OrdinalOverflow,
     MalformedStartAction,
+    ThreadDeleted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

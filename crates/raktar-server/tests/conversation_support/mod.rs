@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use crate::common::ws::WebSocketClient;
 use crate::common::{ProcessOutput, ServerProcess, TempHome, WAIT_TIMEOUT};
 use crate::engine_support::{
-    FRAME_TIMEOUT, command_payload, command_response, expect_frame, open_socket, process_session,
-    project_payload, send_payload, spawn_process, subscribe, thread_payload,
+    FRAME_TIMEOUT, command_payload, command_response, expect_frame, open_socket,
+    open_socket_with_pass, process_session, project_payload, send_payload, spawn_process,
+    subscribe, thread_payload,
 };
 use raktar_wire::{
     CREATE_THREAD, Envelope, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE, PROJECT_CREATE,
@@ -36,7 +37,9 @@ impl RunningServer {
     pub fn start(home: &TempHome) -> Self {
         let (process, port, startup_token) = spawn_process(home);
         let session = process_session(port, &startup_token);
-        let mut env = open_socket(port, &session);
+        process.register_secret(&session);
+        let (mut env, env_pass) = open_socket_with_pass(port, &session);
+        process.register_secret(&env_pass);
         subscribe(&mut env, "env-sub", "environment", json!({}));
         Self {
             process,
@@ -97,17 +100,19 @@ impl RunningServer {
     }
 
     pub fn open_thread(&self) -> ThreadClient {
-        ThreadClient::open(self.port, &self.session, THREAD_ID)
+        let (client, pass) = ThreadClient::open_with_pass(self.port, &self.session, THREAD_ID);
+        self.process.register_secret(&pass);
+        client
     }
 
-    pub fn stop_in_order(mut self) -> ProcessOutput {
-        self.process.stop_in_order();
-        let status = self
-            .process
-            .wait_exit(WAIT_TIMEOUT)
-            .expect("the server stops in order");
-        assert_eq!(status.code(), Some(0));
-        let output = self.process.finish();
+    pub fn wait_exit_expect_zero(self) -> ProcessOutput {
+        let output = self.process.wait_exit_expect_zero(WAIT_TIMEOUT);
+        assert_no_internal_error(&output);
+        output
+    }
+
+    pub fn stop_in_order(self) -> ProcessOutput {
+        let output = self.process.stop_in_order_expect_zero(WAIT_TIMEOUT);
         assert_no_internal_error(&output);
         output
     }
@@ -125,7 +130,11 @@ pub struct ThreadClient {
 
 impl ThreadClient {
     pub fn open(port: u16, session: &str, thread_id: &str) -> Self {
-        let mut client = open_socket(port, session);
+        Self::open_with_pass(port, session, thread_id).0
+    }
+
+    pub fn open_with_pass(port: u16, session: &str, thread_id: &str) -> (Self, String) {
+        let (mut client, pass) = open_socket_with_pass(port, session);
         subscribe(
             &mut client,
             "thread-sub",
@@ -141,7 +150,7 @@ impl ThreadClient {
                     .collect()
             })
             .unwrap_or_default();
-        Self { client, known_runs }
+        (Self { client, known_runs }, pass)
     }
 
     pub fn send_and_wait_answer(

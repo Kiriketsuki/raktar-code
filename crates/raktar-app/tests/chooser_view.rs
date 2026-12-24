@@ -241,7 +241,7 @@ fn unsupported_draft_mode_shows_ask_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn agent_notice_settings_close_and_provider_control(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = setup_draft(
+    let (_dir, _window, mut visual) = setup_draft(
         cx,
         "draft-notice",
         draft(None, None, None, "hello"),
@@ -335,6 +335,23 @@ fn setup_mode_thread(
     (dir, window, visual)
 }
 
+fn mode_result(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    command_id: String,
+    result: Result<SetThreadPermissionModeReply, ClientError>,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::SetThreadPermissionMode { command_id, result },
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(visual);
+    support::draw(visual);
+}
+
 #[gpui::test]
 fn thread_mode_command_waits_and_then_sends(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = setup_mode_thread(cx, "mode-send");
@@ -364,15 +381,12 @@ fn thread_mode_command_waits_and_then_sends(cx: &mut TestAppContext) {
     assert!(send_call.requests().is_empty());
     assert_eq!(composer_text(&mut visual, window).as_deref(), Some("hello"));
     let command_id = calls[0].0.clone();
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_mode_command_result(
-            command_id,
-            Ok(SetThreadPermissionModeReply { cursor: 2 }),
-            cx,
-        );
-    });
-    support::draw(&mut visual);
-    support::draw(&mut visual);
+    mode_result(
+        &mut visual,
+        window,
+        command_id,
+        Ok(SetThreadPermissionModeReply { cursor: 2 }),
+    );
     let requests = wait_send_calls(&mut visual, window, &send_call, 1);
     assert_eq!(requests[0].1.text, "hello");
     assert_eq!(requests[0].1.thread_id, THREAD_ID);
@@ -395,10 +409,12 @@ fn thread_mode_failure_and_thread_switch_keep_text(cx: &mut TestAppContext) {
     support::press(&mut visual, "enter");
     support::draw(&mut visual);
     let command_id = mode_call.calls()[0].0.clone();
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_mode_command_result(command_id, Err(ClientError::runtime("scope denied")), cx);
-    });
-    support::draw(&mut visual);
+    mode_result(
+        &mut visual,
+        window,
+        command_id,
+        Err(ClientError::runtime("scope denied")),
+    );
     assert!(send_call.requests().is_empty());
     assert_eq!(composer_text(&mut visual, window).as_deref(), Some("stays"));
     let tree = support::a11y_tree(&mut visual);
@@ -418,10 +434,12 @@ fn thread_mode_failure_and_thread_switch_keep_text(cx: &mut TestAppContext) {
         );
     });
     support::draw(&mut visual);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_mode_command_result(second, Ok(SetThreadPermissionModeReply { cursor: 3 }), cx);
-    });
-    support::draw(&mut visual);
+    mode_result(
+        &mut visual,
+        window,
+        second,
+        Ok(SetThreadPermissionModeReply { cursor: 3 }),
+    );
     assert!(send_call.requests().is_empty());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("open thread changed"));

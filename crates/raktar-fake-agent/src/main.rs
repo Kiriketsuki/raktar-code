@@ -40,7 +40,7 @@ const FINAL_PREFIX: &str = "Permission choice: ";
 const FULL_FIRST_CHUNK: &str = "Stream";
 const FULL_SECOND_CHUNK: &str = "ing text.";
 const FULL_TOOL_TITLE: &str = "Run scripted tool";
-const FULL_TOOL_INPUT: &str = "echo hello";
+const FULL_TOOL_COMMAND: &str = "echo hello";
 const FULL_TOOL_OUTPUT: &str = "hello";
 const FULL_FINAL_CHUNK: &str = "Done.";
 const PERMISSION_MESSAGE_ID: &str = "permission-choice";
@@ -475,7 +475,9 @@ fn handle_full_prompt(
         .unwrap_or_else(|| FULL_TOOL_TITLE.to_owned());
     let mut tool_call = ToolCall::new(TOOL_CALL_ID, title)
         .status(ToolCallStatus::Pending)
-        .raw_input(FULL_TOOL_INPUT);
+        .raw_input(agent_client_protocol::__private::serde_json::json!({
+            "command": FULL_TOOL_COMMAND,
+        }));
     if !options.tool_call_no_kind {
         tool_call = tool_call.kind(options.tool_call_kind.unwrap_or(ToolKind::Execute));
     }

@@ -434,7 +434,7 @@ impl<'a> GroupPass<'a> {
     }
 }
 
-fn group_rows<'a>(rows: &'a [TimelineRow], start: usize, end: usize) -> Vec<&'a ToolRow> {
+fn group_rows(rows: &[TimelineRow], start: usize, end: usize) -> Vec<&ToolRow> {
     rows.get(start..end)
         .map(|slice| slice.iter().filter_map(group_tool).collect())
         .unwrap_or_default()

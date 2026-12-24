@@ -18,6 +18,8 @@ The results go into [issue 182](https://github.com/Kiriketsuki/raktar-code/issue
 
 Each step names one thing to do. The line below it says what you must see. The signs in brackets, such as 08 B2, name a rule in the folder `docs/specs`. You do not need them.
 
+Some parts begin with a sentence that has no number. Do what it says before the first step of this part. In a short run, do it only when it has the mark **S**.
+
 A step passes only when you see everything that its line names. When a step fails, write one sentence on what you saw. Then go on with the next step.
 
 These words stand in the steps:
@@ -37,13 +39,13 @@ You need these things:
 - A PC with Windows 10 or Windows 11, Git for Windows and a web browser.
 - The zip file of the app. (This line can change with [issue 449](https://github.com/Kiriketsuki/raktar-code/issues/449).)
 - The program `raktar-fake-agent.exe`. This is the **test agent**. It plays a fixed part, and it needs no account.
-- For part 3, a public agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com/). It is on your PC, and it needs no more sign-in. Its guide names its program and its arguments. Write both down.
+- For part 3, a public agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com/) and can load an old conversation. It is on your PC, and it needs no more sign-in. Its guide names its program and its arguments. Write both down.
 
-The person who asks you for this run gives you the zip file and the test agent. Both come from the same build.
+The person who asks you for this run gives you the zip file and the test agent. Both come from the same build. This person also names an agent for part 3.
 
 Do this one time:
 
-1. Make the folder `C:\raktar-check`. Unpack the zip file into `C:\raktar-check\app`.
+1. Make the folder `C:\raktar-check`. Unpack the zip file into `C:\raktar-check\app`. If an older folder `app` is there, delete it first.
 2. Put `raktar-fake-agent.exe` into `C:\raktar-check`.
 3. Open a command window: press the Windows key, type `cmd` and press Enter.
 4. Copy these lines into the command window and press Enter:
@@ -61,7 +63,7 @@ Do this one time:
 6. Set the scale of your screen to 100 % and the colours of Windows to light.
 7. Open the folder `C:\raktar-check\app`. Make a shortcut of `raktar.exe` on the desktop.
 
-For a short run with a new version of the app, do only the points 1, 2 and 5 again.
+For the next short run with a new version of the app, do only the points 1, 2 and 5 again. For a new whole run, delete the folder `C:\raktar-check` first and do all points.
 
 The test agent reads each message. It does one thing for each of these words:
 
@@ -69,39 +71,39 @@ The test agent reads each message. It does one thing for each of these words:
 |:--|:--|
 | `answer` | It writes a text with a list, a table, a block of code, a link and a file name. |
 | `long` | It writes a long text for half a minute. |
-| `ask` | It asks if it may run the command `echo hello`. |
-| `file` | It asks if it may add a line to `notes.md`. |
+| `ask` | It asks if it may run the command `echo hello`. After your yes it runs the command. |
+| `file` | It asks if it may add a line to `notes.md`. After your yes it adds the line. |
 | `wait` | It works until you stop it. |
-| `remember` | It says if it knows this conversation. |
+| `remember` | It says if it knows this conversation, and it names your first message. |
 
 ## 1. The way of a new user
 
 ### Start the app and set up the agent
 
 1. **S** Double-click the shortcut on the desktop.
-   - You see one window. It shows the sign of the app first and then a welcome page. It is never empty, and no error shows. (08 B2, 08 B4, 07 B16)
+   - One window opens, and no black command window. It shows the sign of the app first and then a welcome page. It is never empty, and no error shows. (08 B2, 08 B4, 07 B16, 01 B51)
 2. Look at the upper edge of the window.
    - Windows shows no title bar of its own there. The buttons to minimize, to maximize and to close stand at the right end. (08 B9, 08 B10)
 3. Drag the window by a free place of its upper edge.
    - The window follows the pointer. (08 B11, 07 B52)
-4. **S** Press the button in the row of the agent. It opens the settings of the agent.
-   - A form opens. It has a switch and fields for the name, the program and its arguments. (07 B51, 15 B206)
+4. **S** The welcome page has a row with the agent below its headline. Press the settings button in this row.
+   - The settings open with a form. It has a switch and fields for the name, the program and its arguments. (07 B51, 15 B206)
 5. Type `C:\raktar-check\project\notes.md` as the program and press Enter.
    - The page says that the agent has an error, and it says why. (06 B22, 15 B207)
 6. **S** Type `C:\raktar-check\raktar-fake-agent.exe` as the program and press Enter.
-   - In less than 15 seconds the page says that the agent is ready. (06 B18)
+   - In less than one minute the page says that the agent is ready. (06 B16, 06 B18)
 7. **S** Press the button that adds a row below the arguments. Type `--by-hand=C:\raktar-check\sessions` into the new row and press Enter.
    - The form shows the new argument. The agent is ready again after a short check. (15 B208, 06 B31)
 8. **S** Close the settings with the button at the right end of their header.
-   - The welcome page shows the ready agent. Its main button is not grey any more. (07 B23, 07 B26, 15 B215)
-9. **S** Press the main button.
+   - The welcome page shows the ready agent. Its main button, the last one on the page, is not grey any more. (07 B23, 07 B26, 07 B52, 15 B215)
+9. **S** Press the main button at the end of the page.
    - The page asks you to add a project. (07 B25, 08 B44)
 
 ### Add a project
 
 10. **S** Press the button that adds a project.
     - A field with a path opens, and the text cursor stands in it. (07 B41, 07 B42)
-11. **S** Press the button for the folder dialog.
+11. **S** Press the button that lets you choose a folder.
     - The folder dialog of Windows opens in front of the app. (07 B41, 07 B44)
 12. **S** Choose the folder `C:\raktar-check\project`.
     - A new empty thread opens. The top bar shows a coloured tile with the letters PT and the name `project`. (07 B45, 08 B20, 07 B37)
@@ -116,7 +118,7 @@ The test agent reads each message. It does one thing for each of these words:
     - The answer grows in steps, and a line counts the time of the work. (11 B21, 11 B23)
 16. **S** Read the finished answer from its start.
     - You see bold and slanted words, a list with ticked boxes, a table and a block of coloured code. No sign such as `**` or `|` stands in the text. (11 B48, 11 B49)
-17. Press the copy button of the block of code. Then open Notepad and paste.
+17. Press the copy button at the top of the block of code. Then open Notepad and paste.
     - Notepad gets the lines of the code and nothing else. (11 B61)
 18. Press the link in the answer.
     - Your web browser opens the page of the link. (11 B50)
@@ -127,6 +129,8 @@ The test agent reads each message. It does one thing for each of these words:
 
 ### Answer a question
 
+Wait until the agent has ended its work. If the button to the end of the timeline shows, press it.
+
 21. **S** Open the list of the models and modes beside the send button. Choose the mode that asks first.
     - The name of this mode now stands beside the button. (10 B12, 10 B79)
 22. **S** Send `ask`.
@@ -136,7 +140,7 @@ The test agent reads each message. It does one thing for each of these words:
 24. Send `file`.
     - A card names the file `notes.md`. (12 B2, 12 B3)
 25. Press the button to decline.
-    - The agent writes that you said no. (12 B7)
+    - The card goes away. The agent writes that the file did not change. (12 B7)
 26. Send `file` again and approve it.
     - A row in the timeline says that the agent changed `notes.md`. (11 B15)
 27. Open this row and press the name of the file.
@@ -151,11 +155,11 @@ The test agent reads each message. It does one thing for each of these words:
 
 ### Close the app and start it again
 
-Type `this text stays` into the message field first. Do not send it. Then move the window to a corner of the screen and make it smaller.
+**S** Type `this text stays` into the message field first. Do not send it. Then move the window to a corner of the screen and make it smaller.
 
 30. **S** Close the window with the button at its upper right corner.
     - The window goes away. (08 B12)
-31. **S** Press Ctrl, Shift and Esc. The Task Manager opens. Look at its page with the details.
+31. **S** Press Ctrl, Shift and Esc. The Task Manager opens. Choose its page Details. If you see no pages, press More details first.
     - After ten seconds the list has no `raktar.exe`, no `raktar-server.exe` and no `raktar-fake-agent.exe`. (01 B33, 01 B34, 05 B103)
 32. **S** Double-click the shortcut.
     - The window opens in the same corner and in the same size. No welcome page shows. The tile of the project has its old colour. (08 B8, 07 B19, 07 B39)
@@ -169,7 +173,7 @@ Type `this text stays` into the message field first. Do not send it. Then move t
 ### No other window
 
 35. **S** Send `ask`, approve it and look at the whole screen.
-    - No black command window opens, not even for a moment. (01 B51)
+    - No black command window opens, not even for a moment. None opened in the steps before. (01 B51)
 36. Minimize the window. Then double-click the shortcut again.
     - The same window comes to the front. The taskbar shows the app one time. (08 B57)
 
@@ -197,27 +201,29 @@ Open your first thread and press the file name `notes.md` in the last answer. Th
     - The app turns dark at once. The three window buttons are light now. (15 B12, 15 B13, 08 B10)
 43. Send `ask`. Look at the last answer with its block of code, at the card and at the work panel.
     - All of them have dark colours, and you can read each text without effort. (15 B11)
-44. Choose the light look in the settings of the app. Their button stands at the lower end of the sidebar.
+44. Press the settings button at the lower left corner of the window. Choose the page for the look. Choose the light look there.
     - The app is light at once, and Windows stays dark. (09 B65, 15 B9, 15 B27)
 
 ### The keyboard only
+
+The Tab key goes to the next part of the window. Shift with Tab goes back.
 
 45. Put the mouse away and press Escape.
     - The settings close. (15 B215)
 46. Hold Ctrl and press N.
     - A new empty thread opens, and the text cursor stands in the message field. (08 B29, 10 B76)
-47. Go to the mode below the message field with the Tab key. Choose the mode that asks first with the arrow keys and Enter.
+47. Press the Tab key until the mode below the message field has the keyboard. Press Enter, choose the mode that asks first with the arrow keys and press Enter.
     - You always see which part has the keyboard. The name of the new mode stands below the message field. (10 B12, 10 B79)
 48. Go back to the message field with the Tab key. Type `ask` and press Enter.
-    - A card shows the command `echo hello`. (08 B26, 12 B2)
+    - A card shows the command `echo hello`. (08 B26, 12 B2, 12 B3)
 49. Go to the button to approve with the Tab key and press Enter.
     - The card goes away, and the agent goes on. (12 B7, 12 B11)
 50. Go back to the message field with the Tab key. Send `wait` and press Escape.
-    - The work ends. (08 B31, 08 B32, 13 B19)
+    - The work ends. (08 B31, 08 B32, 08 B33, 13 B20)
 
 ### A sudden end
 
-51. Send `wait`. End the task `raktar.exe` in the Task Manager while the agent works.
+51. Send `wait` and open the Task Manager with Ctrl, Shift and Esc. On the page Details, press `raktar.exe` with the right mouse button and choose End task.
     - After ten seconds the Task Manager shows no `raktar-server.exe` and no `raktar-fake-agent.exe`. (01 B50)
 52. Start the app again and open the same thread.
     - A row says that the server started again. (04 B120, 11 B67)
@@ -231,23 +237,23 @@ Close the app first. Delete the folder `C:\raktar-check\sessions` and start the 
 
 ## 3. A real agent
 
-Now the app uses the public agent of your choice.
+**S** Press the settings button at the lower left corner of the window and choose the page with the agent. Remove the row with `--by-hand` with the button in this row.
 
-54. **S** Open the settings of the app and their page for the agent. Set the program and the arguments that you wrote down.
-    - In less than one minute the page says that the agent is ready, and it shows a version. If you must sign in first, the page says so. (06 B16, 06 B18, 06 B20)
-55. Open your first thread again and send `Hello`.
+54. **S** Type the program that you wrote down and press Enter. Add one row for each of its arguments. Press Enter in each row.
+    - In less than one minute the page says that the agent is ready, and it shows a version. (15 B207, 15 B208, 06 B16, 06 B18, 06 B38)
+55. Close the settings. Open your first thread and send `Hello`.
     - A row says that the agent does not know the messages above it. Then the agent answers. (05 B208, 05 B210)
-56. **S** Open a new thread and the list of the models.
-    - The list has the models of this agent. (06 B23, 10 B6)
-57. **S** Choose the mode that asks first. Send `Write the file hello.txt with the word hello.`
+56. **S** Close the settings if they are open. Press the button for a new thread at the top of the sidebar. Open the list of the models beside the send button.
+    - The list has the models of this agent. (09 B16, 06 B23, 10 B6)
+57. **S** In the same list, choose the mode that asks first. Send `Write the file hello.txt with the word hello.`
     - Rows show what the agent does. Then a card names the file `hello.txt`. (11 B15, 12 B2, 12 B3)
-58. **S** Approve it.
-    - The agent goes on. The folder `project` has the file `hello.txt`. (12 B10, 12 B11)
+58. **S** Approve it. Then open the folder `C:\raktar-check\project` in the Explorer.
+    - The agent goes on. The folder has the file `hello.txt`. (12 B10, 12 B11)
 59. Send `Count from 1 to 1000, one number in each line.` Press the stop button after some numbers.
-    - The work ends in less than ten seconds. (13 B20)
+    - The work ends. If it goes on for ten seconds, a notice offers an emergency stop. (13 B20, 13 B22)
 60. Close the app, start it again and open the same thread. Send `Which file did you write for me?`
     - The answer names `hello.txt`. (05 B15)
-61. Close the app and look at the Task Manager.
+61. Close the app. Open the Task Manager with Ctrl, Shift and Esc and look at its page Details.
     - After ten seconds the program that you wrote down is not there any more. (05 B103)
 
 ## After the checks
@@ -255,7 +261,7 @@ Now the app uses the public agent of your choice.
 1. Close the app. Set the scale and the colours of your screen as you like them.
 2. Delete the folder `raktar-code` in `%LOCALAPPDATA%`. It holds only the data of this run.
 3. If you have the folder `raktar-code-old`, change its name back to `raktar-code`.
-4. After a whole run, delete the shortcut and the folder `C:\raktar-check` too.
+4. Keep the shortcut and the folder `C:\raktar-check` for the next run.
 
 ## Table for the results
 

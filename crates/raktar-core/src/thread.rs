@@ -231,11 +231,7 @@ pub(crate) fn decide_delete_thread(
             None,
             deleted.to_value(),
         )?;
-        let mut decision = builder.finish_as_decision(Reply::ThreadDeleted)?;
-        decision
-            .read_model_changes
-            .push(conversation_record_delete(&deleted.thread_id));
-        return Ok(decision);
+        return builder.finish_as_decision(Reply::ThreadDeleted);
     }
     let thread_id = current.thread_id.clone();
     let runs: Vec<RunRecord> = state.thread_runs(&thread_id).into_iter().cloned().collect();

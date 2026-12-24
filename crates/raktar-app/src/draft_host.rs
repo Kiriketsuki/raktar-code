@@ -1,10 +1,12 @@
 //! Main window wiring for the draft route, composer and saved draft writes.
 
-use gpui::{App, AppContext, Context, Entity, Subscription, Window};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Window};
 
 use crate::app_lifecycle::{
     local_state, set_draft_text, set_drafts, set_thread_texts, with_drafts,
 };
+use crate::composer_model::{TextCheck, text_check};
+use crate::composer_texts;
 use crate::composer_view::{ComposerEvent, ComposerView};
 use crate::draft_model::{draft_content, draft_route_missing, draft_top_bar};
 use crate::draft_view::DraftRenderInput;
@@ -13,7 +15,7 @@ use crate::open_parts_state::OpenPartsState;
 use crate::route_view::{Route, TopBarContent};
 use crate::saved_text::delete_environment_saved_data;
 use crate::shell_runner::ShellSnapshot;
-use crate::theme::TOP_BAR_HEIGHT;
+use crate::theme::{COMPOSER_BANNER_HEIGHT, TOP_BAR_HEIGHT};
 use crate::timeline_layout::column_layout;
 
 #[derive(Default)]
@@ -23,6 +25,7 @@ pub struct DraftHost {
     pub focus_pending: bool,
     pub reset_pending: bool,
     pub area_width: f32,
+    pub text_check: TextCheck,
     subscriptions: Vec<Subscription>,
 }
 
@@ -36,9 +39,11 @@ impl DraftHost {
         window: &mut Window,
         cx: &mut Context<MainWindow>,
         open_parts: Entity<OpenPartsState>,
+        free_focus: FocusHandle,
     ) {
-        let composer =
-            cx.new(move |composer_cx| ComposerView::new(window, composer_cx, open_parts, ""));
+        let composer = cx.new(move |composer_cx| {
+            ComposerView::new(window, composer_cx, open_parts, free_focus, "")
+        });
         self.composer = Some(composer.clone());
         let composer_subscription = cx.subscribe(&composer, |this, _composer, event, cx| {
             this.on_composer_event(event, cx);
@@ -50,7 +55,8 @@ impl DraftHost {
 impl MainWindow {
     pub(crate) fn install_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open_parts = self.open_parts.clone();
-        self.drafts.install(window, cx, open_parts);
+        let root_focus = self.root_focus.clone();
+        self.drafts.install(window, cx, open_parts, root_focus);
     }
 
     pub(crate) fn apply_snapshot_with_draft_cleanup(
@@ -68,6 +74,7 @@ impl MainWindow {
     }
 
     pub(crate) fn sync_composer_for_route(&mut self, cx: &mut Context<Self>) {
+        self.sync_thread_composer(cx);
         let route_draft = self.view.route().draft_id().map(str::to_string);
         if route_draft == self.drafts.bound_draft_id {
             if route_draft.is_some() {
@@ -89,6 +96,7 @@ impl MainWindow {
         if let Some(composer) = self.drafts.composer.clone() {
             composer.update(cx, |composer, cx| composer.set_text(&text, cx));
         }
+        self.drafts.text_check = text_check(&text);
     }
 
     pub(crate) fn apply_draft_composer_requests(
@@ -118,8 +126,21 @@ impl MainWindow {
     }
 
     pub(crate) fn on_composer_event(&mut self, event: &ComposerEvent, cx: &mut Context<Self>) {
-        if !matches!(event, ComposerEvent::Changed) {
-            return;
+        match event {
+            ComposerEvent::Changed => {
+                if self.current_thread_key().is_some() {
+                    self.on_thread_text_changed(cx);
+                    return;
+                }
+            }
+            ComposerEvent::Send => {
+                self.on_composer_send(cx);
+                return;
+            }
+            ComposerEvent::TimelineScroll(action) => {
+                self.on_composer_scroll(*action, cx);
+                return;
+            }
         }
         let Some(draft_id) = self.view.route().draft_id().map(str::to_string) else {
             return;
@@ -128,6 +149,7 @@ impl MainWindow {
             return;
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        self.drafts.text_check = text_check(&text);
         set_draft_text(cx, &draft_id, text);
     }
 
@@ -185,16 +207,44 @@ impl MainWindow {
             .as_ref()
             .map(|composer| composer.read_with(cx, |composer, cx| composer.height(cx)))
             .unwrap_or(0.0);
+        let (limit_notice, banner, banner_height) = self.draft_overlays();
         let window_height = window.viewport_size().height.as_f32();
         let area_height = (window_height - TOP_BAR_HEIGHT).max(0.0);
         Some(DraftRenderInput {
             content,
             composer,
             composer_height,
+            limit_notice,
+            banner,
+            banner_height,
             window_height,
             area_height,
             on_area_width: cx.weak_entity(),
         })
+    }
+
+    fn draft_overlays(
+        &self,
+    ) -> (
+        Option<String>,
+        Option<Entity<crate::notice_view::StandingNoticeView>>,
+        f32,
+    ) {
+        let limit_notice = match self.drafts.text_check {
+            TextCheck::TooLong { excess } => Some(composer_texts::too_long_notice(excess)),
+            _ => None,
+        };
+        let banner = if matches!(self.view.route(), Route::Draft { .. }) {
+            self.notice_view.clone()
+        } else {
+            None
+        };
+        let banner_height = if banner.is_some() {
+            COMPOSER_BANNER_HEIGHT
+        } else {
+            0.0
+        };
+        (limit_notice, banner, banner_height)
     }
 
     pub fn top_bar_content(&self, cx: &App) -> TopBarContent {

@@ -91,6 +91,7 @@ impl MainWindow {
         self.maybe_start_home_draft(cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
+        self.apply_saved_text_recovery(cx);
         cx.notify();
     }
 
@@ -101,6 +102,8 @@ impl MainWindow {
         self.maybe_start_home_draft(cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
+        self.apply_saved_text_recovery(cx);
+        self.check_abandoned_messages(cx);
         cx.notify();
     }
 
@@ -154,6 +157,8 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         self.apply_draft_composer_requests(window, cx);
+        self.apply_thread_composer_requests(window, cx);
+        let thread_composer = self.thread_composer_element(theme, window, cx);
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
         let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
@@ -168,6 +173,7 @@ impl MainWindow {
             add_click: Box::new(add_click),
             retry_click: Box::new(retry_click),
             draft: self.draft_render_input(window, cx),
+            thread_composer,
             home_note: self.home_note,
             timeline: &self.timeline,
         };
@@ -269,6 +275,7 @@ pub(crate) struct RouteRenderInput<'a> {
     pub add_click: ClickAction,
     pub retry_click: ClickAction,
     pub draft: Option<DraftRenderInput>,
+    pub thread_composer: Option<Div>,
     pub home_note: Option<&'static str>,
     pub timeline: &'a Entity<TimelineView>,
 }
@@ -294,12 +301,19 @@ pub(crate) fn render_route_content(
             Some(draft) => render_draft_view(theme, draft),
             None => div(),
         },
-        RouteResult::Ready(RouteContent::Thread { .. }) => div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .w_full()
-            .child(input.timeline.clone()),
+        RouteResult::Ready(RouteContent::Thread { .. }) => {
+            let mut column = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.0))
+                .child(input.timeline.clone());
+            if let Some(composer) = input.thread_composer {
+                column = column.child(composer);
+            }
+            column
+        }
         RouteResult::Failed(failure) => render_thread_failure(theme, failure),
         RouteResult::NotFound => render_not_found(theme, input.home_focus, input.home_click),
         // RouteView settle replaces ReturnHome with Route::Home before render.

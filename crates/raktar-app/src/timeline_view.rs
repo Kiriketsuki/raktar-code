@@ -796,3 +796,5 @@ impl TimelineView {
 #[cfg(test)]
 #[path = "timeline_view_tests.rs"]
 mod tests;
+
+mod timeline_scroll;

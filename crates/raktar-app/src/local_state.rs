@@ -484,6 +484,20 @@ pub fn schedule_last_choice_write(state: WriteSchedule, now_ms: i64) -> WriteSch
     }
 }
 
+pub fn cancel_thread_text_write(state: WriteSchedule) -> WriteSchedule {
+    WriteSchedule {
+        thread_texts_due_at_ms: None,
+        ..state
+    }
+}
+
+pub fn reschedule_thread_text_now(state: WriteSchedule) -> WriteSchedule {
+    WriteSchedule {
+        thread_texts_due_at_ms: Some(0),
+        ..state
+    }
+}
+
 pub fn take_due_writes(state: WriteSchedule, now_ms: i64) -> (WriteSchedule, DueWrites) {
     let sidebar_due = is_due(state.sidebar_due_at_ms, now_ms);
     let drafts_due = is_due(state.drafts_due_at_ms, now_ms);

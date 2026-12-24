@@ -53,7 +53,7 @@ const OVERFLOW_COUNT: usize = 64;
 const MAX_SCROLL_STEPS: usize = 40;
 const SCROLL_STEP_Y: f32 = -128.0;
 
-const SECONDS_WORK_OFFSET_MS: i64 = -25 * MS_PER_SECOND;
+const SECONDS_WORK_OFFSET_MS: i64 = -5 * MS_PER_SECOND;
 const MINUTES_WORK_OFFSET_MS: i64 = -(5 * MS_PER_MINUTE + 10 * MS_PER_SECOND);
 const HOURS_WORK_OFFSET_MS: i64 = -(2 * MS_PER_HOUR + 10 * MS_PER_MINUTE + 10 * MS_PER_SECOND);
 
@@ -65,8 +65,10 @@ const REST_THREE_DAYS_MS: i64 = -(3 * MS_PER_DAY + 10 * MS_PER_SECOND);
 const PRIOR_UPDATE_MS: i64 = -10 * MS_PER_MINUTE;
 const RUN_FINISHED_TWO_MIN_MS: i64 = -(2 * MS_PER_MINUTE + 10 * MS_PER_SECOND);
 const CREATED_OLD_MS: i64 = -20 * MS_PER_MINUTE;
+const REVIVED_OLDER_MS: i64 = -18 * MS_PER_MINUTE;
 const CREATED_MID_MS: i64 = -15 * MS_PER_MINUTE;
 const CREATED_NEW_MS: i64 = -10 * MS_PER_MINUTE;
+const CREATED_LATER_THAN_REVIVED_MS: i64 = -8 * MS_PER_MINUTE;
 const REVIVED_NEWEST_MS: i64 = -5 * MS_PER_MINUTE;
 const PROJECT_UPDATE_OFFSET_MS: i64 = -10 * MS_PER_SECOND;
 const DEFAULT_ROW_UPDATE_MS: i64 = -2 * MS_PER_MINUTE;
@@ -179,17 +181,6 @@ fn open_route(visual: &mut VisualTestContext, window: AnyWindowHandle, route: Ro
     draw(visual);
 }
 
-fn open_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, thread_id: &str) {
-    open_route(
-        visual,
-        window,
-        Route::Thread {
-            environment_id: ENV_ID.to_string(),
-            thread_id: thread_id.to_string(),
-        },
-    );
-}
-
 fn ts(offset_ms: i64) -> Timestamp {
     ts_at(Timestamp::now().as_millisecond() + offset_ms)
 }
@@ -250,6 +241,13 @@ fn scroll_sidebar(visual: &mut VisualTestContext, delta_y: f32) {
 
 fn click_id(visual: &mut VisualTestContext, id: &'static str) {
     let bounds: Bounds<Pixels> = visual.debug_bounds(id).expect("control bounds");
+    visual.simulate_click(bounds.center(), Modifiers::none());
+    visual.run_until_parked();
+    draw(visual);
+}
+
+fn click_row(visual: &mut VisualTestContext, id: &str) {
+    let bounds = row_bounds(visual, id);
     visual.simulate_click(bounds.center(), Modifiers::none());
     visual.run_until_parked();
     draw(visual);
@@ -415,7 +413,7 @@ fn assert_focus_clears_unread(
     running.presented_run = Some(run(STATUS_RUNNING, Some(prior), None));
     apply_catalog(&mut visual, window, catalog(vec![running.clone()]));
     support::activate(&mut visual);
-    open_thread(&mut visual, window, "t1");
+    click_row(&mut visual, "t1");
     visual.deactivate_window();
     visual.run_until_parked();
     draw(&mut visual);
@@ -453,26 +451,34 @@ fn assert_focus_clears_unread(
 #[gpui::test]
 fn b3_a2_rows_sort_newest_first_using_later_of_created_and_revived(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_at(cx, "sort-order");
-    let mut revived = row("t-revived", "Revived oldest", CREATED_OLD_MS);
+    let mut revived = row("z-revived", "Revived oldest", CREATED_OLD_MS);
     revived.revived_at = Some(ts(REVIVED_NEWEST_MS));
-    let newer = row("t-new", "Newer unrevived", CREATED_NEW_MS);
+    let mut created_later = row(
+        "m-created-later",
+        "Created later than revived",
+        CREATED_LATER_THAN_REVIVED_MS,
+    );
+    created_later.revived_at = Some(ts(REVIVED_OLDER_MS));
+    let newer = row("a-plain", "Newer unrevived", CREATED_NEW_MS);
     let tied_time = ts(CREATED_MID_MS);
-    let mut tie_a = row("t-tie-a", "Tie A", CREATED_MID_MS);
-    tie_a.created_at = Some(tied_time);
-    let mut tie_b = row("t-tie-b", "Tie B", CREATED_MID_MS);
-    tie_b.created_at = Some(tied_time);
+    let mut tie_first = row("b-tie", "Tie first", CREATED_MID_MS);
+    tie_first.created_at = Some(tied_time);
+    let mut tie_second = row("c-tie", "Tie second", CREATED_MID_MS);
+    tie_second.created_at = Some(tied_time);
     apply_catalog(
         &mut visual,
         window,
-        catalog(vec![tie_b, newer, revived, tie_a]),
+        catalog(vec![tie_second, newer, created_later, revived, tie_first]),
     );
-    let y_revived = row_y(&mut visual, "t-revived");
-    let y_new = row_y(&mut visual, "t-new");
-    let y_tie_a = row_y(&mut visual, "t-tie-a");
-    let y_tie_b = row_y(&mut visual, "t-tie-b");
-    assert_y_above("t-revived", y_revived, "t-new", y_new);
-    assert_y_above("t-new", y_new, "t-tie-a", y_tie_a);
-    assert_y_above("t-tie-a", y_tie_a, "t-tie-b", y_tie_b);
+    let y_revived = row_y(&mut visual, "z-revived");
+    let y_created_later = row_y(&mut visual, "m-created-later");
+    let y_plain = row_y(&mut visual, "a-plain");
+    let y_tie_first = row_y(&mut visual, "b-tie");
+    let y_tie_second = row_y(&mut visual, "c-tie");
+    assert_y_above("z-revived", y_revived, "m-created-later", y_created_later);
+    assert_y_above("m-created-later", y_created_later, "a-plain", y_plain);
+    assert_y_above("a-plain", y_plain, "b-tie", y_tie_first);
+    assert_y_above("b-tie", y_tie_first, "c-tie", y_tie_second);
 }
 
 // Sidebar thread list. Overflow list keeps top order and scrolls to oldest row. 09 A2, B3.
@@ -635,7 +641,7 @@ fn b9_a7_unread_done_and_failed_clear_after_visit(cx: &mut TestAppContext) {
         catalog(vec![done.clone(), failed.clone()]),
     );
     support::activate(&mut visual);
-    open_thread(&mut visual, window, "t-done");
+    click_row(&mut visual, "t-done");
     open_route(&mut visual, window, Route::Unknown);
     done.updated_at = Some(finished_at);
     done.presented_run = Some(run(STATUS_COMPLETED, Some(prior), Some(finished_at)));
@@ -643,11 +649,11 @@ fn b9_a7_unread_done_and_failed_clear_after_visit(cx: &mut TestAppContext) {
     let tree = support::a11y_tree(&mut visual);
     assert_row_parts(&tree, "Done row", &[texts::THREAD_ROW_LABEL_DONE]);
     assert_row_parts(&tree, "Failed row", &[texts::THREAD_ROW_LABEL_FAILED]);
-    open_thread(&mut visual, window, "t-done");
+    click_row(&mut visual, "t-done");
     let tree = support::a11y_tree(&mut visual);
     assert_row_parts(&tree, "Done row", &["2m", texts::THREAD_ROW_OPEN_MARK]);
     assert_row_parts(&tree, "Failed row", &[texts::THREAD_ROW_LABEL_FAILED]);
-    open_thread(&mut visual, window, "t-failed");
+    click_row(&mut visual, "t-failed");
     let tree = support::a11y_tree(&mut visual);
     assert_row_parts(&tree, "Done row", &["2m"]);
     assert_row_parts(&tree, "Failed row", &["2m", texts::THREAD_ROW_OPEN_MARK]);

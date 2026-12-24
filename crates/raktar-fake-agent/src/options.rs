@@ -26,6 +26,9 @@ const CLOSE_SESSION_FLAG: &str = "--close-session";
 const CLOSE_SESSION_DELAY_FLAG: &str = "--close-session-delay-ms";
 const REQUEST_LOG_FLAG: &str = "--request-log";
 const FAIL_LOAD_FLAG: &str = "--fail-load";
+const LOAD_ERROR_MESSAGE_FLAG: &str = "--load-error-message";
+const EXIT_ON_LOAD_FLAG: &str = "--exit-on-load";
+const SESSION_ID_FLAG: &str = "--session-id";
 const IGNORE_CANCEL_FLAG: &str = "--ignore-cancel";
 const PERMISSION_KIND_FLAG: &str = "--permission-kind";
 const PERMISSION_OPTIONS_FLAG: &str = "--permission-options";
@@ -51,6 +54,11 @@ const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
 const PROMPT_COUNTER_FLAG: &str = "--prompt-counter";
 const HANG_FIRST_SET_CONFIG_FLAG: &str = "--hang-first-set-config";
 const FAIL_SET_CONFIG_FLAG: &str = "--fail-set-config";
+const FAIL_SET_CONFIG_ON_FLAG: &str = "--fail-set-config-on";
+const EXIT_ON_SET_CONFIG_FLAG: &str = "--exit-on-set-config";
+const CLOSE_ARRIVED_FILE_FLAG: &str = "--close-arrived-file";
+const CLOSE_WAIT_FOR_FLAG: &str = "--close-wait-for";
+const CLOSE_REPLIED_FILE_FLAG: &str = "--close-replied-file";
 const PROMPT_ERROR_MESSAGE_FLAG: &str = "--prompt-error-message";
 const PROMPT_ERROR_CODE_FLAG: &str = "--prompt-error-code";
 const PROMPT_ERROR_DATA_FLAG: &str = "--prompt-error-data";
@@ -82,6 +90,7 @@ pub enum TurnScript {
     AnswerThenExit,
     AskThenEnd,
     StreamText,
+    OpenItems,
 }
 
 impl TurnScript {
@@ -104,6 +113,7 @@ impl TurnScript {
             "answer-then-exit" => Ok(Self::AnswerThenExit),
             "ask-then-end" => Ok(Self::AskThenEnd),
             "stream-text" => Ok(Self::StreamText),
+            "open-items" => Ok(Self::OpenItems),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -138,6 +148,9 @@ pub struct ScriptOptions {
     pub close_session_delay: Option<Duration>,
     pub request_log: Option<String>,
     pub fail_load: bool,
+    pub load_error_message: Option<String>,
+    pub exit_on_load: bool,
+    pub session_id: Option<String>,
     pub ignore_cancel: bool,
     pub permission_kind: Option<ToolKind>,
     pub permission_options: Option<Vec<PermissionOptionKind>>,
@@ -163,6 +176,11 @@ pub struct ScriptOptions {
     pub prompt_counter: Option<String>,
     pub hang_first_set_config: bool,
     pub fail_set_config: bool,
+    pub fail_set_config_on: Option<usize>,
+    pub exit_on_set_config: Option<usize>,
+    pub close_arrived_file: Option<String>,
+    pub close_wait_for: Option<String>,
+    pub close_replied_file: Option<String>,
     pub prompt_error_message: Option<String>,
     pub prompt_error_code: Option<i32>,
     pub prompt_error_data: Option<String>,
@@ -227,6 +245,14 @@ impl ScriptOptions {
                     options.request_log = Some(parse_text_arg(REQUEST_LOG_FLAG, args.next())?);
                 }
                 FAIL_LOAD_FLAG => options.fail_load = true,
+                LOAD_ERROR_MESSAGE_FLAG => {
+                    options.load_error_message =
+                        Some(parse_text_arg(LOAD_ERROR_MESSAGE_FLAG, args.next())?);
+                }
+                EXIT_ON_LOAD_FLAG => options.exit_on_load = true,
+                SESSION_ID_FLAG => {
+                    options.session_id = Some(parse_text_arg(SESSION_ID_FLAG, args.next())?);
+                }
                 IGNORE_CANCEL_FLAG => options.ignore_cancel = true,
                 PERMISSION_KIND_FLAG => {
                     let value = parse_text_arg(PERMISSION_KIND_FLAG, args.next())?;
@@ -305,6 +331,26 @@ impl ScriptOptions {
                 }
                 HANG_FIRST_SET_CONFIG_FLAG => options.hang_first_set_config = true,
                 FAIL_SET_CONFIG_FLAG => options.fail_set_config = true,
+                FAIL_SET_CONFIG_ON_FLAG => {
+                    options.fail_set_config_on =
+                        Some(parse_count_arg(FAIL_SET_CONFIG_ON_FLAG, args.next())?);
+                }
+                EXIT_ON_SET_CONFIG_FLAG => {
+                    options.exit_on_set_config =
+                        Some(parse_count_arg(EXIT_ON_SET_CONFIG_FLAG, args.next())?);
+                }
+                CLOSE_ARRIVED_FILE_FLAG => {
+                    options.close_arrived_file =
+                        Some(parse_text_arg(CLOSE_ARRIVED_FILE_FLAG, args.next())?);
+                }
+                CLOSE_WAIT_FOR_FLAG => {
+                    options.close_wait_for =
+                        Some(parse_text_arg(CLOSE_WAIT_FOR_FLAG, args.next())?);
+                }
+                CLOSE_REPLIED_FILE_FLAG => {
+                    options.close_replied_file =
+                        Some(parse_text_arg(CLOSE_REPLIED_FILE_FLAG, args.next())?);
+                }
                 PROMPT_ERROR_MESSAGE_FLAG => {
                     options.prompt_error_message =
                         Some(parse_text_arg(PROMPT_ERROR_MESSAGE_FLAG, args.next())?);

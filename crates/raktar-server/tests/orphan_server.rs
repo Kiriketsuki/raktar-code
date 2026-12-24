@@ -10,9 +10,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::http::{send_command, start_session};
+#[cfg(windows)]
+use common::process::process_alive;
 use common::process::{
     processes_with_marker, wait_child_exit, wait_no_processes_with_marker, wait_process_gone,
 };
+#[cfg(windows)]
+use common::spawn_server;
 use common::{
     TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, launch_line, owner_record,
     spawn_ready, unique_secret,
@@ -51,6 +55,10 @@ const AGENT_WAIT: Duration = Duration::from_secs(10);
 const LOG_POLL: Duration = Duration::from_millis(20);
 const AGENT_MODELS: &[&str] = &["--models", "a=Alpha,b=Beta"];
 const DESKTOP_PARENT_EXAMPLE: &str = "desktop_parent";
+#[cfg(windows)]
+const SUSPENDED_SPAWN_MARKER_EXTENSION: &str = "suspended";
+#[cfg(windows)]
+const SUSPENDED_SPAWN_RELEASE_NAME: &str = "suspended-spawn-release";
 
 fn server_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_raktar-server"))
@@ -364,6 +372,39 @@ fn idle_close_agent_settings(request_log: &str) -> LocalAgentSettings {
     agent_settings(&fake_agent_path(), &args(&arguments))
 }
 
+#[cfg(windows)]
+fn ready_agent_settings(request_log: &str) -> LocalAgentSettings {
+    let mut arguments = vec!["--turn-script", "end-turn"];
+    arguments.extend_from_slice(AGENT_MODELS);
+    arguments.extend_from_slice(&["--request-log", request_log]);
+    agent_settings(&fake_agent_path(), &args(&arguments))
+}
+
+#[cfg(windows)]
+fn read_suspended_pid(path: &Path) -> Option<u32> {
+    fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|pid| *pid != 0)
+}
+
+#[cfg(windows)]
+fn wait_suspended_marker(path: &Path, timeout: Duration) -> u32 {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(pid) = read_suspended_pid(path) {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no suspended agent marker appeared"
+        );
+        thread::sleep(LOG_POLL);
+    }
+}
+
 fn assert_second_start_works(home: &TempHome) {
     let port = free_loopback_port("127.0.0.1");
     let mut process = spawn_ready(&home.path, "127.0.0.1", port);
@@ -645,4 +686,49 @@ fn app_end_before_readiness_exits_with_readiness_write_failed() {
         "server log did not hold readiness-write-failed: {text}"
     );
     assert!(!owner_record_path(&home).exists(), "owner record stayed");
+}
+
+#[cfg(windows)]
+#[test]
+fn b504_server_job_ends_suspended_agent_when_server_is_killed() {
+    let home = TempHome::new("sleeping-agent");
+    let workspace = home.path.join(WORKSPACE_FOLDER);
+    fs::create_dir_all(&workspace).expect("create workspace");
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let request_log = home.path.join(REQUEST_LOG_NAME);
+    let request_log_text = request_log.to_string_lossy().into_owned();
+    let workspace_text = workspace.to_string_lossy().into_owned();
+    seed_turn_state(
+        &home,
+        &identity,
+        &workspace_text,
+        ready_agent_settings(&request_log_text),
+    );
+    let release = home.path.join(SUSPENDED_SPAWN_RELEASE_NAME);
+    let release_text = release.to_string_lossy().into_owned();
+    let port = free_loopback_port("127.0.0.1");
+    let secret = unique_secret("sleeping-secret");
+    let token = derive_token(&secret);
+    let line = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
+    let mut process = spawn_server(
+        Some(&line),
+        &[(raktar_host::SUSPENDED_SPAWN_WAIT_ENV, release_text.as_str())],
+    );
+    let _ = process.wait_for_readiness_line(WAIT_TIMEOUT);
+    let marker = release.with_extension(SUSPENDED_SPAWN_MARKER_EXTENSION);
+    let agent_pid = wait_suspended_marker(&marker, AGENT_WAIT);
+    assert!(
+        process_alive(agent_pid),
+        "the suspended agent did not start"
+    );
+    process.hard_kill();
+    let _ = process.finish();
+    assert!(
+        wait_process_gone(agent_pid, STOP_WAIT),
+        "the suspended agent stayed after the server ended"
+    );
+    assert!(
+        wait_no_processes_with_marker(&request_log_text, STOP_WAIT),
+        "an agent process stayed after the server ended"
+    );
 }

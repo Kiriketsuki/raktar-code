@@ -36,8 +36,15 @@ const READY_CHECK_START_WAIT: Duration = Duration::from_secs(2);
 const READY_CHECK_START_POLL: Duration = Duration::from_millis(5);
 
 pub fn run() -> ExitCode {
+    #[cfg(windows)]
+    let server_job = raktar_win32::begin_server_job();
     if logging::init().is_err() {
         return ExitCode::from(EXIT_STARTUP_FAILURE);
+    }
+    logging::install_panic_hook();
+    #[cfg(windows)]
+    if let Err(reason) = server_job {
+        logging::warn_event(UNKNOWN_IDENTITY, "server_job_failed", reason);
     }
     let (config, runtime_state) = match load_config() {
         Ok(pair) => pair,

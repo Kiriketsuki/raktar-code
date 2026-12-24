@@ -104,11 +104,21 @@ mod tests {
 
     #[test]
     fn p3_column_width_counts_wide_letters_and_tab_stops() {
+        assert_eq!(CODE_TAB_WIDTH, 4);
         assert_eq!(column_width("中a"), 3);
         assert_eq!(column_width("中中"), 4);
-        assert_eq!(column_width("a\tb"), 9);
-        assert_eq!(column_width("12345678\tb"), 17);
+        assert_eq!(column_width("a\tb"), 5);
+        assert_eq!(column_width("1234\tb"), 9);
+        assert_eq!(column_width("中\tb"), 5);
         assert_eq!(column_width("\t"), CODE_TAB_WIDTH);
+    }
+
+    #[test]
+    fn b2_longest_line_counts_four_column_tabs_from_line_text() {
+        let contents = "\ta\n123456";
+        let lines = FilePreviewLines::new(contents);
+        assert_eq!(column_width("\ta"), 5);
+        assert_eq!(lines.longest_line_index(), Some(1));
     }
 
     #[test]

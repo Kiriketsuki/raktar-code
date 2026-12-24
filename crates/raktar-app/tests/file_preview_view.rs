@@ -816,7 +816,7 @@ fn p3b_preview_uses_the_code_font_and_counts_columns(cx: &mut TestAppContext) {
     assert_eq!(font, theme::code_font());
     assert_eq!(font.family.as_ref(), theme::CODE_FONT_FAMILY);
     assert_eq!(column_width("中"), 2);
-    assert_eq!(column_width("a\tb"), 9);
+    assert_eq!(column_width("a\tb"), 5);
     let (_dir, window, mut visual) = open_panel(cx, "p3b-font", "/work");
     let read = open_preview(&mut visual, window, "docs/font.txt", Some(1));
     apply_result(

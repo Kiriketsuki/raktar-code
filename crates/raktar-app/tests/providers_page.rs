@@ -95,6 +95,8 @@ fn open_at(cx: &mut TestAppContext, name: &str) -> (TempDir, AnyWindowHandle, Vi
     support::draw(&mut visual);
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_catalog_data(CatalogData::default(), cx);
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
         cx.notify();
     });
     support::draw(&mut visual);

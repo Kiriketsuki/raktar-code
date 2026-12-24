@@ -9,16 +9,18 @@ use gpui::{
     AnyWindowHandle, AppContext, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, Window, point, px,
 };
+use raktar_app::file_preview_lines::column_width;
 use raktar_app::file_preview_texts;
 use raktar_app::file_preview_view::{
     FILE_PREVIEW_COPY_ID, FILE_PREVIEW_EMPTY_ID, FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LAST_LINE_ID,
-    FILE_PREVIEW_LIMIT_ID, FILE_PREVIEW_LINE_TEXT_ID, FILE_PREVIEW_LINES_ID,
-    FILE_PREVIEW_MARKED_LINE_ID, FILE_PREVIEW_WRAP_ID,
+    FILE_PREVIEW_LIMIT_ID, FILE_PREVIEW_LINE_NUMBER_ID, FILE_PREVIEW_LINE_TEXT_ID,
+    FILE_PREVIEW_LINES_ID, FILE_PREVIEW_MARKED_LINE_ID, FILE_PREVIEW_WRAP_ID, preview_line_font,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::FileStateStore;
+use raktar_app::theme;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_app::work_panel_model::WorkPanelTab;
 use raktar_client::{CatalogPhase, ClientError, FileContentResult, ThreadPhase};
@@ -764,6 +766,31 @@ fn p3_b22_multibyte_line_does_not_block_the_wider_plain_line(cx: &mut TestAppCon
             <= view.origin.x.as_f32() + view.size.width.as_f32() + 0.5
     );
     assert!(after.origin.x.as_f32() + after.size.width.as_f32() > view.origin.x.as_f32());
+}
+
+#[gpui::test]
+fn p3b_preview_uses_the_code_font_and_counts_columns(cx: &mut TestAppContext) {
+    let font = preview_line_font();
+    assert_eq!(font, theme::code_font());
+    assert_eq!(font.family.as_ref(), theme::CODE_FONT_FAMILY);
+    assert_eq!(column_width("中"), 2);
+    assert_eq!(column_width("a\tb"), 9);
+    let (_dir, window, mut visual) = open_panel(cx, "p3b-font", "/work");
+    let read = open_preview(&mut visual, window, "docs/font.txt", Some(1));
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/font.txt", "iiiiiiii\nWWWWWWWW", false)),
+    );
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("line 1");
+    let last = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("line 2");
+    assert!((marked.size.width.as_f32() - last.size.width.as_f32()).abs() <= 0.5);
+    assert!(visual.debug_bounds(FILE_PREVIEW_LINE_NUMBER_ID).is_some());
 }
 
 #[gpui::test]

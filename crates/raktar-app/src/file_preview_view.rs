@@ -4,9 +4,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FocusHandle, HighlightStyle, InteractiveElement, IntoElement,
-    ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState, ParentElement, Role,
-    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
+    AnyElement, App, ClickEvent, Div, FocusHandle, Font, HighlightStyle, InteractiveElement,
+    IntoElement, ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState, ParentElement,
+    Role, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
     Toggled, UniformListScrollHandle, Window, div, list, px, rgb, uniform_list,
 };
 
@@ -17,7 +17,7 @@ use crate::file_preview_model::{
 };
 use crate::file_preview_texts;
 use crate::theme::{
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme, code_color,
+    self, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme, code_color,
 };
 
 pub const FILE_PREVIEW_ID: &str = "file-preview";
@@ -33,6 +33,7 @@ pub const FILE_PREVIEW_REASON_ID: &str = "file-preview-reason";
 pub const FILE_PREVIEW_MARKED_LINE_ID: &str = "file-preview-marked-line";
 pub const FILE_PREVIEW_LAST_LINE_ID: &str = "file-preview-last-line";
 pub const FILE_PREVIEW_LINE_TEXT_ID: &str = "file-preview-line-text";
+pub const FILE_PREVIEW_LINE_NUMBER_ID: &str = "file-preview-line-number";
 
 const FILE_PREVIEW_LINE_HEIGHT: f32 = 18.0;
 const FILE_PREVIEW_LINE_NUMBER_WIDTH: f32 = 40.0;
@@ -52,6 +53,11 @@ struct PendingTarget {
 
 /// Click closure of one preview control.
 pub type PreviewClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+pub fn preview_line_font() -> Font {
+    theme::code_font()
+}
+
 #[derive(Clone)]
 pub struct FilePreviewLists {
     wrapped: ListState,
@@ -579,10 +585,13 @@ fn render_line_row(
         .items_start()
         .min_h(px(FILE_PREVIEW_LINE_HEIGHT))
         .bg(rgb(row_bg))
+        .font(preview_line_font())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(palette.foreground))
         .child(
             div()
+                .id(("file-preview-line-number", line.number as usize))
+                .debug_selector(|| FILE_PREVIEW_LINE_NUMBER_ID.to_string())
                 .w(px(FILE_PREVIEW_LINE_NUMBER_WIDTH))
                 .flex_none()
                 .flex()

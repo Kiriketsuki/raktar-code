@@ -7,14 +7,15 @@ use std::time::Duration;
 
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort};
-use raktar_app::approval_text::{END_UTF16_UNITS, MAX_UTF16_UNITS};
 use raktar_app::approval_texts::{
-    APPROVAL_CONNECTION_NOT_READY_REASON, APPROVAL_STALE_NOTICE, answer_error_text,
-    approve_action_label, decline_action_label, hidden_units_text,
+    APPROVAL_CONNECTION_NOT_READY_REASON, APPROVAL_STALE_NOTICE, APPROVAL_STATUS_COMPLETED,
+    answer_error_text, approve_action_label, decline_action_label, hidden_units_text,
 };
 use raktar_app::route_view::ThreadData;
 use raktar_app::shared_texts::DISABLED_DESCRIPTION;
-use raktar_app::theme::TIMELINE_APPROVAL_TEXT_MAX_HEIGHT;
+use raktar_app::texts::{
+    TIMELINE_STATUS_CANCELLED, TIMELINE_STATUS_FAILED, TIMELINE_STATUS_INTERRUPTED,
+};
 use raktar_client::{ApprovalDecision, ThreadPhase};
 use serde_json::{Value, json};
 use support::composer::{
@@ -30,8 +31,11 @@ const KIND_COMMAND: &str = "command";
 const KIND_FILE_CHANGE: &str = "file change";
 const ANSWER_LIVE: &str = "live";
 const ANSWER_UNAVAILABLE: &str = "unavailable";
+const SPEC_MAX_UTF16_UNITS: usize = 100_000;
+const SPEC_END_UTF16_UNITS: usize = 4_000;
+const SPEC_DETAIL_BOX_MAX_HEIGHT: f32 = 160.0;
 const OVER_LIMIT_EXTRA: usize = 50;
-const LONG_DETAIL_UNITS: usize = MAX_UTF16_UNITS + OVER_LIMIT_EXTRA;
+const LONG_DETAIL_UNITS: usize = SPEC_MAX_UTF16_UNITS + OVER_LIMIT_EXTRA;
 const LONG_PREFIX: &str = "PREFIX-START-";
 const LONG_MIDDLE: &str = "MIDDLE-DROPPED-MARK";
 const LONG_TAIL_START: &str = "TAIL-START-";
@@ -46,7 +50,24 @@ const SAMPLE_TIME: &str = "2026-12-23T18:00:00Z";
 const REASON_LEFT_TO_RIGHT: &str = "allow \u{202E}first second\u{200B} now";
 const CARRIAGE_RETURN_DETAIL: &str = "before\rafter\r\nend";
 const CARRIAGE_RETURN_EXPECTED: &str = "before\\rafter\\r\nend";
-const END_STATUSES: [&str; 4] = ["completed", "cancelled", "interrupted", "failed"];
+const END_CASES: [(&str, ApprovalDecision, &str); 4] = [
+    (
+        "completed",
+        ApprovalDecision::Approve,
+        APPROVAL_STATUS_COMPLETED,
+    ),
+    (
+        "cancelled",
+        ApprovalDecision::Decline,
+        TIMELINE_STATUS_CANCELLED,
+    ),
+    (
+        "interrupted",
+        ApprovalDecision::Approve,
+        TIMELINE_STATUS_INTERRUPTED,
+    ),
+    ("failed", ApprovalDecision::Decline, TIMELINE_STATUS_FAILED),
+];
 
 struct RecordingPort {
     calls: RecordedCalls,
@@ -254,28 +275,35 @@ fn assert_order_in_text(text: &str, parts: &[&str]) {
     }
 }
 
-fn build_long_detail() -> (String, String) {
-    let start_len = MAX_UTF16_UNITS - END_UTF16_UNITS;
-    let mut text = String::with_capacity(LONG_DETAIL_UNITS);
+fn build_detail_with_units(total_units: usize, cut_marker: Option<&str>) -> (String, String) {
+    let start_len = SPEC_MAX_UTF16_UNITS - SPEC_END_UTF16_UNITS;
+    let extra = total_units.saturating_sub(SPEC_MAX_UTF16_UNITS);
+    let mut text = String::with_capacity(total_units);
     text.push_str(LONG_PREFIX);
     while text.len() < start_len {
         text.push('a');
     }
-    text.push_str(LONG_MIDDLE);
-    while text.len() < start_len + OVER_LIMIT_EXTRA {
+    if let Some(marker) = cut_marker {
+        text.push_str(marker);
+    }
+    while text.len() < start_len + extra {
         text.push('b');
     }
     let tail_start = text.len();
     text.push_str(LONG_TAIL_START);
-    let fill_end = LONG_DETAIL_UNITS - LONG_TAIL_END.len();
+    let fill_end = total_units - LONG_TAIL_END.len();
     while text.len() < fill_end {
         text.push('c');
     }
     text.push_str(LONG_TAIL_END);
-    assert_eq!(text.encode_utf16().count(), LONG_DETAIL_UNITS);
+    assert_eq!(text.encode_utf16().count(), total_units);
     let tail = text[tail_start..].to_string();
-    assert_eq!(tail.encode_utf16().count(), END_UTF16_UNITS);
+    assert_eq!(tail.encode_utf16().count(), SPEC_END_UTF16_UNITS);
     (text, tail)
+}
+
+fn build_long_detail() -> (String, String) {
+    build_detail_with_units(LONG_DETAIL_UNITS, Some(LONG_MIDDLE))
 }
 
 fn single_command_projection(detail: &str, reason: Option<&str>, answer_state: &str) -> Value {
@@ -364,7 +392,71 @@ fn assert_vertical_order(
     );
 }
 
-fn assert_end_status_keeps_place(cx: &mut TestAppContext, status: &str) {
+fn send_decision_for_r1(
+    visual: &mut VisualTestContext,
+    calls: &RecordedCalls,
+    decision: ApprovalDecision,
+) {
+    let action_selector = match decision {
+        ApprovalDecision::Approve => "timeline-approval-approve-r1",
+        ApprovalDecision::Decline => "timeline-approval-decline-r1",
+    };
+    click_selector(visual, action_selector);
+    let sent = recorded_calls(calls);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].input.request_id, "r1");
+    assert_eq!(sent[0].input.decision, decision);
+}
+
+fn assert_ended_row_visible(
+    visual: &mut VisualTestContext,
+    status: &str,
+    expected_status_word: &str,
+) {
+    assert!(
+        visual.debug_bounds("timeline-approval-card-r1").is_none(),
+        "pending card stayed visible for status {status}"
+    );
+    let done_row = visual
+        .debug_bounds("timeline-approval-done-r1")
+        .expect("done row");
+    assert!(
+        visual
+            .debug_bounds("timeline-approval-done-text-r1")
+            .is_some(),
+        "done text missing for status {status}"
+    );
+    let status_bounds = visual
+        .debug_bounds("timeline-approval-done-status-r1")
+        .expect("done status label bounds");
+    assert!(
+        status_bounds.origin.y.as_f32() >= done_row.origin.y.as_f32() - PIXEL_TOLERANCE
+            && status_bounds.bottom().as_f32() <= done_row.bottom().as_f32() + PIXEL_TOLERANCE,
+        "done status label outside row for {status}"
+    );
+    assert_vertical_order(
+        visual,
+        "timeline-row-u1",
+        "timeline-approval-done-r1",
+        "timeline-row-a1",
+    );
+    let (_raw, root) = parse_a11y(visual);
+    assert!(
+        has_exact_label(&root, END_ROW_DETAIL),
+        "done row text missing in a11y tree for status {status}"
+    );
+    assert!(
+        has_exact_label(&root, expected_status_word),
+        "done status word {expected_status_word:?} missing in a11y tree for status {status}"
+    );
+}
+
+fn assert_end_status_keeps_place(
+    cx: &mut TestAppContext,
+    status: &str,
+    decision: ApprovalDecision,
+    expected_status_word: &str,
+) {
     let name = format!("end-kind-{status}");
     let (_dir, window, mut visual) = open_window(cx, &name, |_| {});
     let waiting = between_messages_projection(
@@ -373,6 +465,7 @@ fn assert_end_status_keeps_place(cx: &mut TestAppContext, status: &str) {
         END_ROW_DETAIL,
     );
     setup_thread(&mut visual, window, waiting);
+    let calls = install_port(&mut visual, window);
     assert!(visual.debug_bounds("timeline-approval-card-r1").is_some());
     assert_vertical_order(
         &mut visual,
@@ -380,33 +473,10 @@ fn assert_end_status_keeps_place(cx: &mut TestAppContext, status: &str) {
         "timeline-approval-card-r1",
         "timeline-row-a1",
     );
+    send_decision_for_r1(&mut visual, &calls, decision);
     let ended = between_messages_projection(Vec::new(), status, END_ROW_DETAIL);
     push_thread_rev(&mut visual, window, SECOND_REVISION, ended);
-    assert!(
-        visual.debug_bounds("timeline-approval-card-r1").is_none(),
-        "pending card stayed visible for status {status}"
-    );
-    assert!(
-        visual.debug_bounds("timeline-approval-done-r1").is_some(),
-        "done row missing for status {status}"
-    );
-    assert!(
-        visual
-            .debug_bounds("timeline-approval-done-text-r1")
-            .is_some(),
-        "done text missing for status {status}"
-    );
-    assert_vertical_order(
-        &mut visual,
-        "timeline-row-u1",
-        "timeline-approval-done-r1",
-        "timeline-row-a1",
-    );
-    let (_raw, root) = parse_a11y(&mut visual);
-    assert!(
-        has_exact_label(&root, END_ROW_DETAIL),
-        "done row text missing in a11y tree for status {status}"
-    );
+    assert_ended_row_visible(&mut visual, status, expected_status_word);
     visual.update(|win, _| win.remove_window());
     drop(visual);
     cx.run_until_parked();
@@ -506,11 +576,11 @@ fn request_unavailable_error_switches_live_card_to_stale(cx: &mut TestAppContext
     assert!(has_exact_label(&root, APPROVAL_STALE_NOTICE));
 }
 
-// Answer a question. Keep ended row text and place for all four end kinds. 12 A3, A4, A6, B7, B11, B13, B14, B15, B16, B18.
+// Answer a question. Keep ended row text, place and status word after Approve or Decline. 12 A3, A4, A6, B7, B11, B13, B14, B15, B16, B18.
 #[gpui::test]
 fn ended_request_keeps_text_and_place_for_all_four_end_kinds(cx: &mut TestAppContext) {
-    for status in END_STATUSES {
-        assert_end_status_keeps_place(cx, status);
+    for (status, decision, expected_word) in END_CASES {
+        assert_end_status_keeps_place(cx, status, decision, expected_word);
     }
 }
 
@@ -568,8 +638,8 @@ fn long_detail_over_limit_cuts_middle_and_keeps_tail(cx: &mut TestAppContext) {
         .expect("detail text box");
     let height = bounds.size.height.as_f32();
     assert!(
-        height <= TIMELINE_APPROVAL_TEXT_MAX_HEIGHT + PIXEL_TOLERANCE,
-        "detail box height {height} exceeded limit {TIMELINE_APPROVAL_TEXT_MAX_HEIGHT}"
+        (height - SPEC_DETAIL_BOX_MAX_HEIGHT).abs() <= PIXEL_TOLERANCE,
+        "detail box height {height} differed from spec limit {SPEC_DETAIL_BOX_MAX_HEIGHT}"
     );
     assert!(visual.debug_bounds("timeline-approval-hint-r1").is_some());
     let (_raw, root) = parse_a11y(&mut visual);
@@ -579,6 +649,41 @@ fn long_detail_over_limit_cuts_middle_and_keeps_tail(cx: &mut TestAppContext) {
     assert!(label.contains(&tail), "missing full tail in detail label");
     assert!(!label.contains(LONG_MIDDLE), "dropped middle text leaked");
     assert_order_in_text(label, &[LONG_PREFIX, &cut_note, &tail]);
+}
+
+// Answer a question. Show 100,000 units uncut and cut 100,001 by one while keeping the last 4,000. 12 A16, B29, B30.
+#[gpui::test]
+fn detail_border_keeps_100000_uncut_and_cuts_100001_by_one(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "detail-border", |_| {});
+    let (at_limit, at_tail) = build_detail_with_units(SPEC_MAX_UTF16_UNITS, None);
+    setup_thread(
+        &mut visual,
+        window,
+        single_command_projection(&at_limit, None, ANSWER_LIVE),
+    );
+    let (_raw, at_root) = parse_a11y(&mut visual);
+    let at_label = find_label_containing(&at_root, LONG_PREFIX);
+    assert_eq!(at_label.len(), SPEC_MAX_UTF16_UNITS);
+    assert!(at_label.ends_with(&at_tail));
+    assert!(!at_label.contains(&hidden_units_text(1)));
+
+    let (one_over, over_tail) = build_detail_with_units(SPEC_MAX_UTF16_UNITS + 1, Some("Z"));
+    push_thread_rev(
+        &mut visual,
+        window,
+        SECOND_REVISION,
+        single_command_projection(&one_over, None, ANSWER_LIVE),
+    );
+    let (_raw, over_root) = parse_a11y(&mut visual);
+    let over_label = find_label_containing(&over_root, LONG_PREFIX);
+    let cut_one = hidden_units_text(1);
+    assert!(
+        over_label.contains(&cut_one),
+        "missing cut note {cut_one:?}"
+    );
+    assert!(over_label.ends_with(&over_tail), "missing last 4,000 units");
+    assert!(!over_label.contains('Z'), "dropped single unit leaked");
+    assert_order_in_text(over_label, &[LONG_PREFIX, &cut_one, &over_tail]);
 }
 
 // Answer a question. Show carriage return by name with no raw character. 12 A16, B31, B34.

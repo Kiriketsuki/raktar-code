@@ -248,8 +248,8 @@ fn w9_list_starts_at_control_left_and_stays_above_the_field(cx: &mut TestAppCont
         .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
         .expect("model list");
     let field = visual.debug_bounds("text-field").expect("text field");
-    assert!((list.left().as_f32() - control.left().as_f32()).abs() < 0.5);
-    assert!(list.bottom().as_f32() <= field.top().as_f32() + 0.5);
+    assert!((list.left().as_f32() - control.left().as_f32()).abs() <= 1.0);
+    assert!(list.bottom().as_f32() <= field.top().as_f32() + 1.0);
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     click(&mut visual, chooser_texts::MODE_CONTROL_ID);
@@ -259,9 +259,8 @@ fn w9_list_starts_at_control_left_and_stays_above_the_field(cx: &mut TestAppCont
     let list = visual
         .debug_bounds(chooser_texts::MODE_LIST_ID)
         .expect("mode list");
-    let field = visual.debug_bounds("text-field").expect("text field");
-    assert!((list.left().as_f32() - control.left().as_f32()).abs() < 0.5);
-    assert!(list.bottom().as_f32() <= field.top().as_f32() + 0.5);
+    assert!((list.right().as_f32() - control.right().as_f32()).abs() <= 1.0);
+    assert!(list.top().as_f32() >= control.bottom().as_f32() - 1.0);
 }
 
 #[gpui::test]

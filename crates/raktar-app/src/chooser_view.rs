@@ -18,6 +18,7 @@ use crate::mode_view;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::permission_mode_view::ModeRow;
 use crate::shared_texts::DISABLED_DESCRIPTION;
+use crate::stop_host::StopButtonInput;
 use crate::theme::{
     CHOOSER_LIST_MAX_HEIGHT, CHOOSER_LIST_MIN_HEIGHT, COMPOSER_ROW_GAP, COMPOSER_ROW_HEIGHT,
     COMPOSER_ROW_PADDING_X, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, PANEL_WIDTH,
@@ -459,6 +460,8 @@ pub(crate) struct ComposerRowTargets {
     pub mode_click: ClickAction,
     pub settings_click: ClickAction,
     pub send_click: ClickAction,
+    pub stop: Option<StopButtonInput>,
+    pub stop_click: Option<ClickAction>,
 }
 
 fn chooser_label(view: &ChooserViewModel) -> String {
@@ -652,13 +655,32 @@ pub(crate) fn render_composer_row(
             layout.mode_width,
         ));
     }
-    row = row.child(send_button(
-        theme,
-        view,
-        layout.send_width,
-        &targets.send_focus,
-        targets.send_click,
-    ));
+    match (targets.stop, targets.stop_click) {
+        (Some(stop), Some(click)) => {
+            let button = crate::stop_line_view::render_composer_stop_button(
+                theme,
+                &stop,
+                &targets.send_focus,
+                move |event, window, cx| click(event, window, cx),
+            );
+            row = row.child(
+                div()
+                    .w(px(layout.send_width))
+                    .flex()
+                    .justify_end()
+                    .child(button),
+            );
+        }
+        _ => {
+            row = row.child(send_button(
+                theme,
+                view,
+                layout.send_width,
+                &targets.send_focus,
+                targets.send_click,
+            ));
+        }
+    }
     row.child(popup)
 }
 

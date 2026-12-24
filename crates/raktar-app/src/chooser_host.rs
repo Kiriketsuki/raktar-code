@@ -357,6 +357,18 @@ impl MainWindow {
         };
         let layout = composer_row_layout(width, view.mode_placement != ModePlacement::ChooserOnly);
         let changing = self.composer_mode_changing();
+        let stop = self.composer_stop_button();
+        let stop_click = stop.as_ref().map(|stop| {
+            let run_id = stop.run_id.clone();
+            Box::new(cx.listener(
+                move |this: &mut MainWindow, event: &ClickEvent, window, cx| {
+                    if event.click_count() > 1 {
+                        return;
+                    }
+                    this.handle_stop_click(run_id.clone(), window, cx);
+                },
+            )) as crate::home_view::ClickAction
+        });
         let targets = ComposerRowTargets {
             chooser_focus: self.composer.chooser_focus.clone(),
             mode_focus: self.composer.mode_focus.clone(),
@@ -381,6 +393,8 @@ impl MainWindow {
                     this.handle_send_click(window, cx);
                 },
             )),
+            stop,
+            stop_click,
         };
         render_composer_row(theme, view, layout, changing, popup, targets)
     }

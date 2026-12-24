@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
     ClientError, ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
-    FileContentResult, LocalAgentSettingsReply, LocalAgentSettingsUpdate, SendMessageInput,
-    SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply, VisitThreadInput,
+    EmergencyStopInput, EmergencyStopReply, FileContentResult, LocalAgentSettingsReply,
+    LocalAgentSettingsUpdate, SendMessageInput, SendMessageReply, SetThreadPermissionModeInput,
+    SetThreadPermissionModeReply, StopThreadInput, StopThreadReply, VisitThreadInput,
     VisitThreadReply,
 };
 
@@ -20,6 +21,10 @@ use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
+use crate::shell_call_helpers::{
+    fail_pending_file_reads, start_check_request, start_file_call,
+    start_local_agent_settings_update, start_mode_call,
+};
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
 pub use crate::shell_types::{FileContentReply, ShellSnapshot, ShellWorkerError};
 use crate::supervision::SupervisionEffect;
@@ -73,6 +78,15 @@ pub enum ShellEvent {
         command_id: String,
         result: CheckRequestOutcome,
     },
+    StopThread {
+        command_id: String,
+        result: Result<StopThreadReply, ClientError>,
+    },
+    EmergencyStop {
+        command_id: String,
+        input: EmergencyStopInput,
+        result: Result<EmergencyStopReply, ClientError>,
+    },
     FileContent {
         read_id: u64,
         result: FileContentReply,
@@ -119,6 +133,14 @@ enum ShellCommand {
     CheckRequest {
         command_id: String,
         input: CheckRequestInput,
+    },
+    StopThread {
+        command_id: String,
+        input: StopThreadInput,
+    },
+    EmergencyStop {
+        command_id: String,
+        input: EmergencyStopInput,
     },
     ReadFile {
         read_id: u64,
@@ -254,6 +276,22 @@ impl ShellHandle {
         self.send_command(ShellCommand::SetThreadPermissionMode { command_id, input })
     }
 
+    pub fn start_stop_thread(
+        &self,
+        command_id: String,
+        input: StopThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::StopThread { command_id, input })
+    }
+
+    pub fn start_emergency_stop(
+        &self,
+        command_id: String,
+        input: EmergencyStopInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::EmergencyStop { command_id, input })
+    }
+
     /// Start one File content read without blocking the worker loop.
     pub fn start_file_content_read(
         &self,
@@ -356,6 +394,8 @@ type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
 type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 type CheckCalls = CommandRunner<CheckRequestOutcome>;
 type ModeCalls = CommandRunner<Result<SetThreadPermissionModeReply, ClientError>>;
+type StopCalls = CommandRunner<Result<StopThreadReply, ClientError>>;
+type EmergencyCalls = CommandRunner<(EmergencyStopInput, Result<EmergencyStopReply, ClientError>)>;
 
 struct ShellCalls {
     project: ProjectCalls,
@@ -365,6 +405,8 @@ struct ShellCalls {
     visit: VisitCalls,
     settings: SettingsCalls,
     check: CheckCalls,
+    stop: StopCalls,
+    emergency: EmergencyCalls,
     file: FileCalls,
     mode: ModeCalls,
     pending_file_reads: BTreeSet<u64>,
@@ -380,6 +422,8 @@ impl ShellCalls {
             visit: CommandRunner::new(),
             settings: CommandRunner::new(),
             check: CommandRunner::new(),
+            stop: CommandRunner::new(),
+            emergency: CommandRunner::new(),
             file: CommandRunner::new(),
             mode: CommandRunner::new(),
             pending_file_reads: BTreeSet::new(),
@@ -394,6 +438,8 @@ impl ShellCalls {
         self.visit.clear();
         self.settings.clear();
         self.check.clear();
+        self.stop.clear();
+        self.emergency.clear();
         self.file.clear();
         self.mode.clear();
     }
@@ -448,6 +494,12 @@ fn handle_shell_command(
         ShellCommand::CheckRequest { command_id, input } => {
             start_check_request(&mut calls.check, shell, events, command_id, input);
         }
+        ShellCommand::StopThread { command_id, input } => {
+            start_stop_call(shell, command_id, input, &mut calls.stop, events);
+        }
+        ShellCommand::EmergencyStop { command_id, input } => {
+            start_emergency_call(shell, command_id, input, &mut calls.emergency, events);
+        }
         ShellCommand::ReadFile {
             read_id,
             folder,
@@ -468,33 +520,6 @@ fn handle_shell_command(
         }
     }
     true
-}
-
-fn start_file_call(
-    shell: &LocalConnectionShell,
-    read_id: u64,
-    folder: String,
-    file_path: String,
-    file_calls: &mut FileCalls,
-    pending_file_reads: &mut BTreeSet<u64>,
-    events: &Sender<ShellEvent>,
-) {
-    let Some(client) = shell.client() else {
-        emit(
-            events,
-            ShellEvent::FileContent {
-                read_id,
-                result: FileContentReply(Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE))),
-            },
-        );
-        return;
-    };
-    pending_file_reads.insert(read_id);
-    let call_id = read_id.to_string();
-    file_calls.start(call_id, async move {
-        let result = read_file_content(client, folder, file_path).await;
-        (read_id, result)
-    });
 }
 
 fn start_project_call(
@@ -571,6 +596,19 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.check.poll_ready() {
         emit(events, ShellEvent::CheckRequest { command_id, result });
     }
+    for (command_id, result) in calls.stop.poll_ready() {
+        emit(events, ShellEvent::StopThread { command_id, result });
+    }
+    for (command_id, (input, result)) in calls.emergency.poll_ready() {
+        emit(
+            events,
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result,
+            },
+        );
+    }
     for (_command_id, (read_id, result)) in calls.file.poll_ready() {
         calls.pending_file_reads.remove(&read_id);
         emit(
@@ -589,27 +627,6 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     }
 }
 
-async fn read_file_content(
-    client: Arc<ConnectionClient>,
-    folder: String,
-    file_path: String,
-) -> Result<FileContentResult, ClientError> {
-    client.read_file_content(&folder, &file_path).await
-}
-
-fn fail_pending_file_reads(pending: &mut BTreeSet<u64>, events: &Sender<ShellEvent>) {
-    let read_ids: Vec<u64> = pending.iter().copied().collect();
-    pending.clear();
-    for read_id in read_ids {
-        emit(
-            events,
-            ShellEvent::FileContent {
-                read_id,
-                result: FileContentReply(Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE))),
-            },
-        );
-    }
-}
 fn start_send_call(
     shell: &LocalConnectionShell,
     command_id: String,
@@ -679,6 +696,54 @@ fn start_visit_call(
     });
 }
 
+fn start_stop_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: StopThreadInput,
+    stop_calls: &mut StopCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::StopThread {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    stop_calls.start(command_id, async move {
+        client.stop_thread(&call_id, input).await
+    });
+}
+
+fn start_emergency_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: EmergencyStopInput,
+    emergency_calls: &mut EmergencyCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    let event_input = input.clone();
+    emergency_calls.start(command_id, async move {
+        (event_input, client.emergency_stop(&call_id, input).await)
+    });
+}
+
 fn emit_step_outcome(
     shell: &mut LocalConnectionShell,
     last_snapshot: &mut ShellSnapshot,
@@ -723,73 +788,4 @@ fn snapshot(shell: &LocalConnectionShell) -> ShellSnapshot {
 fn emit(events: &Sender<ShellEvent>, event: ShellEvent) {
     // A closed receiver only means the app dropped its handle.
     let _ = events.send(event);
-}
-
-fn start_local_agent_settings_update(
-    calls: &mut CommandRunner<LocalAgentSettingsOutcome>,
-    shell: &LocalConnectionShell,
-    events: &Sender<ShellEvent>,
-    command_id: String,
-    input: LocalAgentSettingsUpdate,
-) {
-    if let Some(client) = shell.client() {
-        let call_id = command_id.clone();
-        calls.start(command_id, async move {
-            client.update_local_agent_settings(&call_id, input).await
-        });
-    } else {
-        emit(
-            events,
-            ShellEvent::LocalAgentSettingsUpdate {
-                command_id,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-    }
-}
-
-fn start_check_request(
-    calls: &mut CommandRunner<CheckRequestOutcome>,
-    shell: &LocalConnectionShell,
-    events: &Sender<ShellEvent>,
-    command_id: String,
-    input: CheckRequestInput,
-) {
-    if let Some(client) = shell.client() {
-        let call_id = command_id.clone();
-        calls.start(command_id, async move {
-            client.check_request(&call_id, input).await
-        });
-    } else {
-        emit(
-            events,
-            ShellEvent::CheckRequest {
-                command_id,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-    }
-}
-
-fn start_mode_call(
-    calls: &mut ModeCalls,
-    shell: &LocalConnectionShell,
-    events: &Sender<ShellEvent>,
-    command_id: String,
-    input: SetThreadPermissionModeInput,
-) {
-    if let Some(client) = shell.client() {
-        let call_id = command_id.clone();
-        calls.start(command_id, async move {
-            client.set_thread_permission_mode(&call_id, input).await
-        });
-    } else {
-        emit(
-            events,
-            ShellEvent::SetThreadPermissionMode {
-                command_id,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-    }
 }

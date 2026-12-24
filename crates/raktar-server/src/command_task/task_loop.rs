@@ -5,6 +5,7 @@ use raktar_core::{
     ResetServerSettings, RetireThread, RunError, SaveServerSettings, SetThreadPermissionMode,
     VisitThread, decide, rebuild_with_item_places_and_stream_positions,
 };
+use raktar_messages::ActivityItemRecord;
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store};
@@ -16,6 +17,7 @@ use super::super::provider_worker::ProviderInput;
 use super::super::timestamp::ServerTime;
 use super::ENVIRONMENT_STREAM_PREFIX;
 use super::commit::{commit_decision, rejection_for_core, submit_rejection};
+use super::open_items::load_delete_open_items;
 use super::run_commands::RunCommandRequest;
 use super::system::{CommandContext, CommandMessage};
 use super::types::{
@@ -394,7 +396,11 @@ async fn handle_submit(
         )
         .await;
     }
-    let command = match build_core_command(&state, &request, &time) {
+    let open_items = match load_delete_open_items(&state, &context.store, &request).await {
+        Ok(items) => items,
+        Err(error) => return Ok((state, Err(CommandError::Store(error)))),
+    };
+    let command = match build_core_command(&state, &request, &time, open_items) {
         Ok(command) => command,
         Err(rejection) => {
             let result =
@@ -456,6 +462,7 @@ fn build_core_command(
     state: &DecisionState,
     request: &CommandRequest,
     time: &ServerTime,
+    open_items: Vec<ActivityItemRecord>,
 ) -> Result<CoreCommand, Rejection> {
     if let CommandPayload::CreateProject {
         title,
@@ -479,12 +486,13 @@ fn build_core_command(
         stream: environment_stream(&request.target),
         occurred_at: time.timestamp.clone(),
     };
-    build_payload_command(&ids, request)
+    build_payload_command(&ids, request, open_items)
 }
 
 fn build_payload_command(
     ids: &CoreCommandIds,
     request: &CommandRequest,
+    open_items: Vec<ActivityItemRecord>,
 ) -> Result<CoreCommand, Rejection> {
     match &request.payload {
         CommandPayload::CreateThread { .. } => ids.create_thread(request),
@@ -496,7 +504,7 @@ fn build_payload_command(
             Ok(ids.visit_thread(&request.target, visit_time))
         }
         CommandPayload::MarkThreadUnread => Ok(ids.mark_thread_unread(&request.target)),
-        CommandPayload::DeleteThread => Ok(ids.delete_thread(&request.target)),
+        CommandPayload::DeleteThread => Ok(ids.delete_thread(&request.target, open_items)),
         CommandPayload::RetireThread => Ok(ids.retire_thread(&request.target)),
         CommandPayload::SaveServerSettings { display_name } => {
             Ok(ids.save_server_settings(display_name))
@@ -584,12 +592,13 @@ impl CoreCommandIds {
         })
     }
 
-    fn delete_thread(&self, thread_id: &str) -> CoreCommand {
+    fn delete_thread(&self, thread_id: &str, open_items: Vec<ActivityItemRecord>) -> CoreCommand {
         CoreCommand::DeleteThread(DeleteThread {
             command_id: self.command_id.clone(),
             event_id: self.event_id.clone(),
             occurred_at: self.occurred_at.clone(),
             thread_id: thread_id.to_string(),
+            open_items,
         })
     }
 

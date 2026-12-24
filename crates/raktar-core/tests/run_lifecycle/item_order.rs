@@ -511,6 +511,7 @@ fn spec09_b26_spec13_e2_e3_edit_and_remove_fail_for_unknown_or_deleted_thread() 
         event_id: "evt-delete".to_string(),
         occurred_at: TIME_3.to_string(),
         thread_id: THREAD_ID.to_string(),
+        open_items: Vec::new(),
     });
     let delete_decision = decide(&state, &delete).expect("delete thread");
     let mut deleted = state;

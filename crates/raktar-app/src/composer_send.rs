@@ -140,6 +140,10 @@ impl MainWindow {
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
         let check = text_check(&text);
         self.composer.text_check = check;
+        if self.is_thread_declining(&key) {
+            self.on_decline_second_send(&key, check != TextCheck::Empty, cx);
+            return;
+        }
         if check == TextCheck::Empty {
             return;
         }
@@ -158,15 +162,35 @@ impl MainWindow {
         if !view.send.enabled {
             return;
         }
-        let decision = self.begin_thread_mode_send(&key.thread_id, cx);
-        match decision {
-            ModeSendDecision::SendMessage => self.start_thread_send(&key, &text, cx),
-            ModeSendDecision::StartModeCommand(command) => self.start_mode_command(command, cx),
-            ModeSendDecision::DoNothing => {}
+        let needs_mode = self.thread_needs_mode_command(&key.thread_id);
+        self.begin_thread_decline_send(&key, &text, needs_mode, cx);
+        self.sync_chooser_popup(cx);
+        if needs_mode && self.is_thread_waiting_mode(&key) {
+            self.start_mode_after_decline_start(&key.thread_id, cx);
         }
     }
 
-    fn start_thread_send(&mut self, key: &ThreadTextKey, text: &str, cx: &mut gpui::Context<Self>) {
+    fn start_mode_after_decline_start(&mut self, thread_id: &str, cx: &mut gpui::Context<Self>) {
+        match self.begin_thread_mode_send(thread_id, cx) {
+            ModeSendDecision::StartModeCommand(command) => {
+                self.start_mode_command(command, cx);
+                self.sync_chooser_popup(cx);
+            }
+            ModeSendDecision::SendMessage => {
+                self.on_mode_command_succeeded_for_send(thread_id, cx);
+            }
+            ModeSendDecision::DoNothing => {
+                self.on_mode_command_aborted_for_send(thread_id, cx);
+            }
+        }
+    }
+
+    pub(crate) fn start_thread_send(
+        &mut self,
+        key: &ThreadTextKey,
+        text: &str,
+        cx: &mut gpui::Context<Self>,
+    ) {
         let Some((message_id, command_id)) = self.new_send_ids(cx) else {
             return;
         };
@@ -181,6 +205,7 @@ impl MainWindow {
             .machine_mut(key)
             .on_event(SendEvent::Requested(request));
         self.apply_send_actions(actions, cx);
+        self.sync_chooser_popup(cx);
     }
 
     pub(crate) fn push_pending_send_notice(&mut self, cx: &mut gpui::Context<Self>) {

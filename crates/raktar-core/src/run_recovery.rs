@@ -140,7 +140,7 @@ fn cancel_in_flight(
     )
 }
 
-fn cancel_open_items(
+pub(crate) fn cancel_open_items(
     builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &RunRecord,
@@ -170,7 +170,7 @@ fn cancel_open_items(
     Ok(())
 }
 
-fn is_open_item_status(status: &str) -> bool {
+pub fn is_open_item_status(status: &str) -> bool {
     matches!(
         status,
         ACTIVITY_ITEM_STATUS_PENDING | ACTIVITY_ITEM_STATUS_RUNNING | ACTIVITY_ITEM_STATUS_WAITING

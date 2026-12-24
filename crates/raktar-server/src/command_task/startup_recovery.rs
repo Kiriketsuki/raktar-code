@@ -1,21 +1,19 @@
 use std::collections::BTreeSet;
 
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_PENDING, ACTIVITY_ITEM_STATUS_RUNNING,
-    ACTIVITY_ITEM_STATUS_WAITING, ActionQueue, DecisionState, PROCESS_ENDED_REASON, QueuedAction,
-    RunDecision, START_TURN_ACTION_KIND, StartupRecovery, THREAD_STATUS_PREPARING,
-    THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, THREAD_STREAM_PREFIX, approval_request_row_id,
-    cancel_action, decide_startup_recovery, decode_start_turn_ids, queued_message_from_item,
-    read_activity_item_record, record_request_row,
+    ACTIVITY_ITEM_RECORD_KIND, ActionQueue, DecisionState, PROCESS_ENDED_REASON, QueuedAction,
+    RunDecision, START_TURN_ACTION_KIND, StartupRecovery, THREAD_STATUS_STARTING,
+    THREAD_STREAM_PREFIX, approval_request_row_id, cancel_action, decide_startup_recovery,
+    decode_start_turn_ids, queued_message_from_item, read_activity_item_record, record_request_row,
 };
-use raktar_messages::{ActionStatus, ActivityItemRecord, Event, QueuedMessage, RunRecord};
+use raktar_messages::{ActionStatus, Event, QueuedMessage, RunRecord};
 use raktar_store::{CommandStatus, CommitRequest, Store, TargetKind};
 
 use super::action_records::records_from_requests;
 use super::commit::{apply_events, convert_read_model_change, encode_event};
+use super::open_items::collect_open_items_sync;
 use super::types::CommandSystemError;
 use crate::follow_up_task::{FollowUpConfig, encode_action};
-use crate::thread_parts::THREAD_ROW_READ_BATCH;
 use crate::timestamp::ServerTime;
 
 const RECOVERY_COMMAND_NAME: &str = "run.recovery";
@@ -32,7 +30,7 @@ pub(super) fn recover_at_startup(
     let state = attach_request_rows(store, state)?;
     let begun = begun_run_ids(begun_starts);
     let queued_messages = collect_queued_messages(store, &state, &begun);
-    let open_items = collect_open_items(store, &state)?;
+    let open_items = collect_open_items_sync(store, &state)?;
     let input = StartupRecovery {
         command_id: uuid::Uuid::new_v4().to_string(),
         event_id: uuid::Uuid::new_v4().to_string(),
@@ -135,82 +133,6 @@ fn log_starting_run_without_message(run_id: &str, reason: &'static str) {
         run_id = run_id,
         reason = reason,
         message = "a starting run has no readable user message and ends cancelled"
-    );
-}
-
-fn collect_open_items(
-    store: &Store,
-    state: &DecisionState,
-) -> Result<Vec<ActivityItemRecord>, CommandSystemError> {
-    let mut items = Vec::new();
-    for thread in state.threads() {
-        if !thread_has_in_flight_run(state, &thread.thread_id) {
-            continue;
-        }
-        read_thread_open_items(store, &thread.thread_id, &mut items)?;
-    }
-    Ok(items)
-}
-
-fn thread_has_in_flight_run(state: &DecisionState, thread_id: &str) -> bool {
-    state.thread_runs(thread_id).iter().any(|run| {
-        matches!(
-            run.status.as_str(),
-            THREAD_STATUS_PREPARING | THREAD_STATUS_RUNNING | THREAD_STATUS_STARTING
-        )
-    })
-}
-
-fn read_thread_open_items(
-    store: &Store,
-    thread_id: &str,
-    items: &mut Vec<ActivityItemRecord>,
-) -> Result<(), CommandSystemError> {
-    let batch = THREAD_ROW_READ_BATCH;
-    let batch_len = batch as usize;
-    let mut below_place: Option<i64> = None;
-    loop {
-        let snapshot = store
-            .read_model_thread_rows_snapshot(
-                ACTIVITY_ITEM_RECORD_KIND,
-                thread_id,
-                below_place,
-                batch,
-            )
-            .map_err(CommandSystemError::Store)?;
-        let row_count = snapshot.rows.len();
-        let mut last_place = None;
-        for row in snapshot.rows {
-            last_place = row.place;
-            match read_activity_item_record(&row.record_text) {
-                Ok(item) if is_open_item_status(&item.status) => items.push(item),
-                Ok(_) => {}
-                Err(_) => log_open_item_unreadable(),
-            }
-        }
-        if row_count < batch_len {
-            break;
-        }
-        let Some(place) = last_place else {
-            break;
-        };
-        below_place = Some(place);
-    }
-    Ok(())
-}
-
-fn is_open_item_status(status: &str) -> bool {
-    matches!(
-        status,
-        ACTIVITY_ITEM_STATUS_PENDING | ACTIVITY_ITEM_STATUS_RUNNING | ACTIVITY_ITEM_STATUS_WAITING
-    )
-}
-
-fn log_open_item_unreadable() {
-    tracing::warn!(
-        component = crate::logging::COMPONENT,
-        event = "startup_open_item_unreadable",
-        message = "an activity item row could not be read at server start"
     );
 }
 

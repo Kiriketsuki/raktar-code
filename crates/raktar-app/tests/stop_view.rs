@@ -84,6 +84,32 @@ fn catalog(run_id: &str, status: &str) -> CatalogData {
     }
 }
 
+fn failed_threads_catalog() -> CatalogData {
+    let mut first = ThreadRow::plain(THREAD_ID, PROJECT_ID, "Release plan");
+    first.presented_run = Some(PresentedRunRow {
+        run_id: RUN_ID.to_string(),
+        status: "failed".to_string(),
+        ..PresentedRunRow::default()
+    });
+    let mut second = ThreadRow::plain(OTHER_THREAD_ID, PROJECT_ID, "Other");
+    second.presented_run = Some(PresentedRunRow {
+        run_id: RUN_ID.to_string(),
+        status: "failed".to_string(),
+        ..PresentedRunRow::default()
+    });
+    CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: PROJECT_ID.to_string(),
+            title: "Harbor Notes".to_string(),
+            workspace_root: String::new(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: vec![first, second].into(),
+    }
+}
+
 fn projection(run_id: &str, status: &str, items: Vec<Value>) -> Value {
     run_projection(run_id, status, None, false, items)
 }
@@ -211,6 +237,18 @@ fn draw_settled(visual: &mut VisualTestContext) {
     for _ in 0..3 {
         support::draw(visual);
     }
+}
+
+fn scroll_to_middle(visual: &mut VisualTestContext) {
+    let scroll_at = point(px(600.0), px(300.0));
+    visual.simulate_mouse_move(scroll_at, None::<MouseButton>, Modifiers::default());
+    support::draw(visual);
+    visual.simulate_event(ScrollEvent {
+        position: scroll_at,
+        delta: ScrollDelta::Lines(point(0.0, 20.0)),
+        ..Default::default()
+    });
+    draw_settled(visual);
 }
 
 fn click_selector_with_count(visual: &mut VisualTestContext, selector: &'static str, count: usize) {
@@ -799,4 +837,74 @@ fn b47_notice_at_live_end_keeps_last_row_above_composer(cx: &mut TestAppContext)
         .debug_bounds("timeline-row-m20")
         .expect("last row after notice");
     assert!(last.origin.y.as_f32() + last.size.height.as_f32() <= field.origin.y.as_f32() + 0.5);
+}
+
+#[gpui::test]
+fn y2_failed_notice_keeps_place_after_three_visits(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "notice-visit-place", long_items());
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(RUN_ID, "failed", long_items()),
+    );
+    draw_settled(&mut visual);
+    scroll_to_middle(&mut visual);
+    let (selector, before) = first_visible_row(&mut visual);
+    for _ in 0..3 {
+        open_route_only(&mut visual, window, OTHER_THREAD_ID);
+        draw_settled(&mut visual);
+        open_route_only(&mut visual, window, THREAD_ID);
+        draw_settled(&mut visual);
+        assert!(visual.debug_bounds("run-failure-notice").is_some());
+        let after = visual.debug_bounds(selector).expect("row after visit");
+        assert!(
+            (after.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5,
+            "visit keeps the first row in place"
+        );
+    }
+}
+
+#[gpui::test]
+fn y2_failed_thread_to_failed_thread_and_back_keeps_place(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "notice-switch-place", long_items());
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(RUN_ID, "failed", long_items()),
+    );
+    draw_settled(&mut visual);
+    scroll_to_middle(&mut visual);
+    let (selector, before) = first_visible_row(&mut visual);
+    apply_catalog(&mut visual, window, failed_threads_catalog());
+    draw_settled(&mut visual);
+    open_route_only(&mut visual, window, OTHER_THREAD_ID);
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    open_route_only(&mut visual, window, THREAD_ID);
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    let after = visual.debug_bounds(selector).expect("row after switch");
+    assert!((after.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
+}
+
+#[gpui::test]
+fn y2_thread_fails_while_open_keeps_first_row(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "notice-fails-open", long_items());
+    scroll_to_middle(&mut visual);
+    let (selector, before) = first_visible_row(&mut visual);
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(RUN_ID, "failed", long_items()),
+    );
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    let after = visual.debug_bounds(selector).expect("row after failure");
+    assert!((after.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
 }

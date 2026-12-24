@@ -28,6 +28,8 @@ pub struct RunFailureHost {
     pub(crate) model: RunFailureNoticeModel,
     pub(crate) notice: Option<RunFailureNotice>,
     pub(crate) notice_height: f32,
+    pub(crate) open_thread: Option<String>,
+    pub(crate) scroll_on_measure: bool,
     pub(crate) close_focus: FocusHandle,
     pub(crate) copy_focus: FocusHandle,
 }
@@ -38,6 +40,8 @@ impl RunFailureHost {
             model: RunFailureNoticeModel::new(),
             notice: None,
             notice_height: 0.0,
+            open_thread: None,
+            scroll_on_measure: false,
             close_focus: cx.focus_handle().tab_stop(true),
             copy_focus: cx.focus_handle().tab_stop(true),
         }
@@ -69,14 +73,11 @@ impl MainWindow {
         let was_visible = self.run_failure.notice.is_some();
         let next_visible = next.is_some();
         let changed = self.run_failure.notice != next;
-        let same_thread = self
-            .run_failure
-            .notice
-            .as_ref()
-            .is_some_and(|notice| thread_id.as_deref() == Some(notice.thread_id.as_str()));
-        let scroll_delta = if was_visible && !next_visible && same_thread {
+        let same_thread_open = thread_id.is_some() && self.run_failure.open_thread == thread_id;
+        let scroll_delta = if was_visible && !next_visible && same_thread_open {
             let height = self.run_failure.notice_height;
             self.run_failure.notice_height = 0.0;
+            self.run_failure.scroll_on_measure = false;
             -height
         } else {
             if was_visible && !next_visible {
@@ -84,12 +85,14 @@ impl MainWindow {
             }
             0.0
         };
+        self.run_failure.scroll_on_measure = !was_visible && next_visible && same_thread_open;
         self.run_failure.notice = next;
         if was_visible != next_visible {
             self.timeline.update(cx, |timeline, cx| {
                 timeline.adjust_for_notice(scroll_delta, cx)
             });
         }
+        self.run_failure.open_thread = thread_id;
         if changed {
             cx.notify();
         }
@@ -101,8 +104,11 @@ impl MainWindow {
         }
         let delta = height - self.run_failure.notice_height;
         self.run_failure.notice_height = height;
-        self.timeline
-            .update(cx, |timeline, cx| timeline.adjust_for_notice(delta, cx));
+        if self.run_failure.scroll_on_measure {
+            self.run_failure.scroll_on_measure = false;
+            self.timeline
+                .update(cx, |timeline, cx| timeline.adjust_for_notice(delta, cx));
+        }
     }
 
     pub(crate) fn close_run_failure_notice(&mut self, cx: &mut Context<Self>) {

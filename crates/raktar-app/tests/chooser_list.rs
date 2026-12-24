@@ -190,3 +190,20 @@ fn g2_list_opens_at_the_chosen_model(cx: &mut TestAppContext) {
     let (_dir, _window, mut visual) = open_long_list(cx, "list-chosen", "m50");
     assert_in_list(&mut visual, "chooser-model-50");
 }
+
+#[gpui::test]
+fn g3_promoting_draft_keeps_both_lists_closed(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual) = open_long_list(cx, "list-promoting", "m0");
+    support::press(&mut visual, "escape");
+    draw_settled(&mut visual);
+    support::press(&mut visual, "enter");
+    draw_settled(&mut visual);
+    click(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+            .is_none()
+    );
+    click(&mut visual, chooser_texts::MODE_CONTROL_ID);
+    assert!(visual.debug_bounds(chooser_texts::MODE_LIST_ID).is_none());
+}

@@ -157,6 +157,12 @@ impl MainWindow {
             self.composer.chooser_route = None;
             return;
         };
+        if view.controls_locked {
+            popup.update(cx, |popup, cx| popup.close_on_route_change(cx));
+            self.composer.chooser_route = None;
+            self.drafts.focus_pending = true;
+            return;
+        }
         let changing = self.composer_mode_changing();
         let placement = popup.read_with(cx, |popup, _| popup.placement());
         let data = Self::popup_data_with(view, changing, placement);

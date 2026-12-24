@@ -694,3 +694,15 @@ fn b85_p3_rows_have_at_most_one_selected_model_when_the_model_left_the_list() {
         assert!(count <= 1, "selected rows: {count}");
     }
 }
+
+#[test]
+fn b86_promoting_draft_locks_the_controls() {
+    let fixture = local_fixture(&[("m1", "First", false)], &[PermissionMode::AskFirst]);
+    let state = AgentNoticeState::new();
+    let context = draft_context(Some("local"), Some("m1"), None);
+    let idle = chooser_view_model(fixture.input(context.clone(), &state));
+    assert!(!idle.controls_locked);
+    let mut input = fixture.input(context, &state);
+    input.promoting = true;
+    assert!(chooser_view_model(input).controls_locked);
+}

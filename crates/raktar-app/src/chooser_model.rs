@@ -97,6 +97,8 @@ pub struct ChooserViewModel {
     pub mode_label: Option<&'static str>,
     pub agent_notice: Option<AgentNoticeView>,
     pub send: SendControl,
+    /// A promoting draft has its Create thread command on the way. Spec 10 B86.
+    pub controls_locked: bool,
 }
 
 pub struct ChooserInput<'a> {
@@ -517,6 +519,7 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
         mode_label,
         agent_notice,
         send,
+        controls_locked: input.promoting,
     }
 }
 

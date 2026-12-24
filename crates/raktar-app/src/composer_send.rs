@@ -388,6 +388,7 @@ impl MainWindow {
                 let key =
                     ThreadTextKey::new(target.environment_id.clone(), target.thread_id.clone());
                 link_draft_for_save(cx, &draft_id, target, first_message_id);
+                self.sync_chooser_popup(cx);
                 self.composer.pending_saves.insert(message_id.clone(), key);
                 if matches!(
                     self.view.route(),

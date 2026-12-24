@@ -503,7 +503,7 @@ fn chooser_button(
     click: ClickAction,
 ) -> Stateful<Div> {
     let label = chooser_label(view);
-    let enabled = view.provider_line.provider_id.is_some();
+    let enabled = view.provider_line.provider_id.is_some() && !view.controls_locked;
     let mut button = div()
         .id(chooser_texts::CHOOSER_CONTROL_ID)
         .debug_selector(|| chooser_texts::CHOOSER_CONTROL_ID.to_string())
@@ -731,7 +731,8 @@ fn mode_slot(
     if mode_changing {
         label.push_str(chooser_texts::MODE_CHANGING_LABEL);
     }
-    mode_view::mode_control(theme, &label, focus, click, width, view.mode_known)
+    let enabled = view.mode_known && !view.controls_locked;
+    mode_view::mode_control(theme, &label, focus, click, width, enabled)
 }
 
 fn action_slot(

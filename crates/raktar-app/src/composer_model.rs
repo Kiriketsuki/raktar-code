@@ -2,11 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use raktar_client::{CatalogPhase, MessageDelivery, ThreadPhase};
+use raktar_client::{CatalogPhase, MessageDelivery, ProviderRecord, ProviderStatus, ThreadPhase};
 use serde_json::Value;
 
 use crate::catalog_data::CatalogData;
 use crate::environment_data::EnvironmentViewData;
+use crate::environment_parts::parse_provider_records;
 use crate::local_state::ThreadTextKey;
 use crate::preferences::SendShortcut;
 use crate::saved_text::LiveDataFacts;
@@ -20,12 +21,6 @@ const STATUS_FIELD: &str = "status";
 const ITEM_ID_FIELD: &str = "item_id";
 const QUEUED_MESSAGE_FIELD: &str = "queued_message";
 const MESSAGE_ID_FIELD: &str = "message_id";
-const PROVIDER_ID_FIELD: &str = "provider_id";
-const PROVIDER_STATUS_FIELD: &str = "status";
-const PROVIDER_READY: &str = "ready";
-const PROVIDER_WARNING: &str = "warning";
-const PROVIDER_ERROR: &str = "error";
-const PROVIDER_DISABLED: &str = "disabled";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextCheck {
@@ -334,7 +329,7 @@ pub fn provider_available(
     let Some(parts) = environment.parts() else {
         return true;
     };
-    let records = provider_statuses(&parts.provider_records);
+    let records = parse_provider_records(&parts.provider_records);
     let settings = &parts.local_agent_settings;
     if records.is_empty() && settings.is_empty() {
         return true;
@@ -346,45 +341,27 @@ pub fn provider_available(
     if enabled_ids.is_empty() {
         return false;
     }
-    records.iter().any(|(provider_id, status)| {
-        if !enabled_ids.iter().any(|id| id == provider_id) {
+    records.iter().any(|record| {
+        if !enabled_ids.iter().any(|id| id == &record.provider_id) {
             return false;
         }
-        match status.as_str() {
-            PROVIDER_READY | PROVIDER_WARNING => true,
-            PROVIDER_ERROR => in_started_thread || draft_has_model_choice,
-            PROVIDER_DISABLED => false,
-            _ => true,
+        match record.status {
+            ProviderStatus::Ready | ProviderStatus::Warning => true,
+            ProviderStatus::Error => in_started_thread || draft_has_model_choice,
+            ProviderStatus::Disabled => false,
         }
     })
 }
 
-fn provider_statuses(value: &Value) -> Vec<(String, String)> {
-    let Some(records) = value.as_array() else {
-        return Vec::new();
-    };
-    records
-        .iter()
-        .filter_map(|record| {
-            let provider_id = record.get(PROVIDER_ID_FIELD).and_then(Value::as_str)?;
-            let status = record
-                .get(PROVIDER_STATUS_FIELD)
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            Some((provider_id.to_string(), status.to_string()))
-        })
-        .collect()
-}
-
 fn enabled_provider_ids(
     settings: &[crate::environment_parts::LocalAgentSettings],
-    records: &[(String, String)],
+    records: &[ProviderRecord],
 ) -> Vec<String> {
     if settings.is_empty() {
         return records
             .iter()
-            .filter(|(_, status)| status != PROVIDER_DISABLED)
-            .map(|(provider_id, _)| provider_id.clone())
+            .filter(|record| record.status != ProviderStatus::Disabled)
+            .map(|record| record.provider_id.clone())
             .collect();
     }
     settings

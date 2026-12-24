@@ -474,6 +474,9 @@ fn provider_environment(status: &str) -> EnvironmentViewData {
         provider_records: Arc::new(json!([{
             "provider_id": "local",
             "status": status,
+            "found": true,
+            "sign_in_status": "unknown",
+            "checked_at": "t",
             "models": [{"id": "model-1", "name": "model-1", "default_flag": true}]
         }])),
         local_agent_settings: Arc::new(vec![LocalAgentSettings {

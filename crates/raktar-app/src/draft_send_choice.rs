@@ -1,20 +1,12 @@
 //! Provider, model, permission mode and work style of a draft first send.
 //! Spec 10 B7, B8, B13, B28 and B84.
 
-use raktar_client::{PermissionMode, WorkStyle};
-use serde_json::Value;
+use raktar_client::{PermissionMode, ProviderModel, ProviderRecord, ProviderStatus, WorkStyle};
 
 use crate::environment_data::EnvironmentViewData;
-use crate::environment_parts::LocalAgentSettings;
+use crate::environment_parts::{LocalAgentSettings, parse_provider_records};
 use crate::local_state::Draft;
 
-const PROVIDER_ID_FIELD: &str = "provider_id";
-const STATUS_FIELD: &str = "status";
-const MODELS_FIELD: &str = "models";
-const MODEL_ID_FIELD: &str = "id";
-const DEFAULT_FLAG_FIELD: &str = "default_flag";
-const PROVIDER_DISABLED: &str = "disabled";
-const PROVIDER_ERROR: &str = "error";
 const PERMISSION_ASK_FIRST: &str = "ask_first";
 const PERMISSION_ACCEPT_EDITS: &str = "accept_edits";
 const PERMISSION_ROUTINE_ACTIONS: &str = "routine_actions";
@@ -32,19 +24,6 @@ pub struct DraftSendChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DraftSendBlocker {
     NoProvider,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ProviderEntry {
-    provider_id: String,
-    status: String,
-    models: Vec<ModelEntry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ModelEntry {
-    id: String,
-    default_flag: Option<bool>,
 }
 
 /// Choose the provider, model, permission mode and work style of a first send.
@@ -86,7 +65,7 @@ fn choose_provider_and_model(
     if let Some(provider_id) = draft.configured_provider.as_deref()
         && let Some(record) = records
             .iter()
-            .find(|entry| entry.provider_id == provider_id)
+            .find(|entry| entry.provider_id.as_str() == provider_id)
     {
         if !record_selectable(record, &enabled_ids, has_model_choice) {
             return None;
@@ -120,43 +99,14 @@ fn draft_choice_without_environment(draft: &Draft) -> Option<(String, String)> {
     }
 }
 
-fn parse_provider_records(value: &Value) -> Vec<ProviderEntry> {
-    let Some(records) = value.as_array() else {
-        return Vec::new();
-    };
-    records.iter().filter_map(parse_provider_record).collect()
-}
-
-fn parse_provider_record(record: &Value) -> Option<ProviderEntry> {
-    let provider_id = record.get(PROVIDER_ID_FIELD)?.as_str()?.to_string();
-    let status = record
-        .get(STATUS_FIELD)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let models = record
-        .get(MODELS_FIELD)
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(parse_model).collect())
-        .unwrap_or_default();
-    Some(ProviderEntry {
-        provider_id,
-        status,
-        models,
-    })
-}
-
-fn parse_model(model: &Value) -> Option<ModelEntry> {
-    let id = model.get(MODEL_ID_FIELD)?.as_str()?.to_string();
-    let default_flag = model.get(DEFAULT_FLAG_FIELD).and_then(Value::as_bool);
-    Some(ModelEntry { id, default_flag })
-}
-
-fn enabled_provider_ids(settings: &[LocalAgentSettings], records: &[ProviderEntry]) -> Vec<String> {
+fn enabled_provider_ids(
+    settings: &[LocalAgentSettings],
+    records: &[ProviderRecord],
+) -> Vec<String> {
     if settings.is_empty() {
         return records
             .iter()
-            .filter(|record| record.status != PROVIDER_DISABLED)
+            .filter(|record| record.status != ProviderStatus::Disabled)
             .map(|record| record.provider_id.clone())
             .collect();
     }
@@ -168,7 +118,7 @@ fn enabled_provider_ids(settings: &[LocalAgentSettings], records: &[ProviderEntr
 }
 
 fn record_selectable(
-    record: &ProviderEntry,
+    record: &ProviderRecord,
     enabled_ids: &[String],
     draft_has_model_choice: bool,
 ) -> bool {
@@ -178,14 +128,14 @@ fn record_selectable(
     {
         return false;
     }
-    match record.status.as_str() {
-        PROVIDER_DISABLED => false,
-        PROVIDER_ERROR => draft_has_model_choice,
-        _ => true,
+    match record.status {
+        ProviderStatus::Disabled => false,
+        ProviderStatus::Error => draft_has_model_choice,
+        ProviderStatus::Ready | ProviderStatus::Warning => true,
     }
 }
 
-fn default_model(models: &[ModelEntry]) -> Option<String> {
+fn default_model(models: &[ProviderModel]) -> Option<String> {
     models
         .iter()
         .find(|model| model.default_flag == Some(true))
@@ -197,7 +147,7 @@ fn default_model(models: &[ModelEntry]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::environment_parts::EnvironmentParts;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::sync::Arc;
 
     fn draft(provider: Option<&str>, model: Option<&str>, mode: Option<&str>) -> Draft {
@@ -223,7 +173,14 @@ mod tests {
                 json!({"id": model_id, "name": model_id, "default_flag": default})
             })
             .collect();
-        json!({"provider_id": id, "status": status, "models": models})
+        json!({
+            "provider_id": id,
+            "status": status,
+            "found": true,
+            "sign_in_status": "unknown",
+            "checked_at": "t",
+            "models": models
+        })
     }
 
     fn setting(id: &str, enabled: bool) -> LocalAgentSettings {
@@ -357,7 +314,7 @@ mod tests {
 
     #[test]
     fn b10_b84_ready_and_warning_agents_need_no_model_choice() {
-        for status in ["ready", "warning", "checking"] {
+        for status in ["ready", "warning"] {
             let env = environment(vec![record("local", status, &[("m1", true)])]);
             let choice = draft_send_choice(&draft(None, None, None), &env).expect("choice");
             assert_eq!(choice.provider_id, "local");

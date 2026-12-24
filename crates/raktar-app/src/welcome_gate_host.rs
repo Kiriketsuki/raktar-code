@@ -14,7 +14,7 @@ use crate::app_lifecycle::{
 };
 use crate::appearance::apply_theme;
 use crate::environment_data::EnvironmentViewData;
-use crate::environment_parts::EnvironmentParts;
+use crate::environment_parts::{EnvironmentParts, parse_provider_records};
 use crate::error_notice::ErrorOrigin;
 use crate::main_window::{MainWindow, open_error_window};
 use crate::route_view::{CatalogData, Route};
@@ -529,12 +529,8 @@ fn welcome_agent_and_record(
             enabled: settings.enabled,
         }
     });
-    let record = parts
-        .provider_records
-        .as_array()
+    let record = parse_provider_records(&parts.provider_records)
         .into_iter()
-        .flatten()
-        .filter_map(|value| serde_json::from_value::<ProviderRecord>(value.clone()).ok())
         .find(|record| record.provider_id == provider_id);
     (settings, record)
 }

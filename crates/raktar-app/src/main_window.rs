@@ -298,6 +298,14 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
+        let timeline = self.timeline.clone();
+        let timeline_answer = cx.subscribe(
+            &timeline,
+            |view, _timeline, event: &crate::approval_view::ApprovalAnswerStarted, cx| {
+                view.on_other_approval_answer_started(&event.thread_id, &event.request_id, cx);
+            },
+        );
+        self._subscriptions.push(timeline_answer);
         self.install_drafts(window, cx);
         self.install_chooser_events(cx);
         self.install_add_step_events(window, cx);
@@ -323,6 +331,7 @@ impl MainWindow {
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
+            self.on_composer_focus_changed(false, cx);
             return;
         }
         let next = match cx.try_global::<SystemClockFormat>() {
@@ -339,6 +348,7 @@ impl MainWindow {
         self.timeline
             .update(cx, |timeline, cx| timeline.refresh_clock(cx));
         self.on_window_activation_composer(window, cx);
+        self.sync_composer_focus_for_approvals(window, cx);
         cx.notify();
     }
 

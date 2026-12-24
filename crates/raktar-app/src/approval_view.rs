@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{App, Context, Entity, ScrollHandle};
+use gpui::{App, Context, Entity, EventEmitter, ScrollHandle};
 use raktar_client::ApprovalDecision;
 
 use crate::app_lifecycle::start_approval_answer;
@@ -106,6 +106,14 @@ impl ApprovalAnswerPort for ShellAnswerPort<'_> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ApprovalAnswerStarted {
+    pub thread_id: String,
+    pub request_id: String,
+}
+
+impl EventEmitter<ApprovalAnswerStarted> for TimelineView {}
+
 impl TimelineView {
     pub fn set_answer_port(&mut self, port: Box<dyn ApprovalAnswerPort>) {
         self.approval.set_port(port);
@@ -129,6 +137,14 @@ impl TimelineView {
             self.model
                 .press_approval(request_id, decision, click_count, &mut make_id, &mut port)
         };
+        if matches!(outcome, ApprovalPressOutcome::Started(_))
+            && let Some(thread_id) = self.model.thread_id().map(str::to_string)
+        {
+            cx.emit(ApprovalAnswerStarted {
+                thread_id,
+                request_id: request_id.to_string(),
+            });
+        }
         if !matches!(outcome, ApprovalPressOutcome::Ignored) {
             cx.notify();
         }

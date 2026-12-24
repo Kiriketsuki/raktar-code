@@ -181,7 +181,7 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn on_thread_text_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn on_thread_text_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(key) = self.current_thread_key() else {
             return;
         };
@@ -189,8 +189,11 @@ impl MainWindow {
             return;
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        let focused = composer
+            .read_with(cx, |composer, cx| composer.focus_handle(cx))
+            .is_focused(window);
         self.composer.text_check = text_check(&text);
-        self.on_thread_text_changed_for_approvals(&key, &text, cx);
+        self.on_thread_text_changed_for_approvals(&key, &text, focused, cx);
         set_thread_text(cx, &key, text);
     }
 
@@ -274,6 +277,7 @@ impl MainWindow {
             && matches!(self.view.route(), Route::Thread { .. })
         {
             window.focus(&handle, cx);
+            self.on_composer_focus_changed(true, cx);
             self.composer.focus_pending = false;
         }
     }

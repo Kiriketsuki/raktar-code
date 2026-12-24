@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort};
-use raktar_app::approval_decline::DeclineOutcome;
 use raktar_app::approval_decline_texts;
 use raktar_app::approval_hold::APPROVAL_HOLD_DELAY;
 use raktar_app::chooser_texts;
@@ -18,8 +17,8 @@ use raktar_app::permission_mode_view::SetPermissionModeCall;
 use raktar_app::shell_runner::ShellEvent;
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_client::{
-    ApprovalDecision, MessageDelivery, PermissionMode, SendMessageReply,
-    SetThreadPermissionModeInput, SetThreadPermissionModeReply,
+    ApprovalDecision, ClientError, FailureReason, MessageDelivery, PermissionMode,
+    SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
 };
 use serde_json::{Value, json};
 use support::composer::*;
@@ -439,36 +438,6 @@ fn b26_a13_open_other_thread_during_declines_stops_silently_and_keeps_draft(
 }
 
 #[gpui::test]
-fn b26_open_other_thread_before_first_decline_sends_message_to_first_thread(
-    cx: &mut TestAppContext,
-) {
-    let (dir, window, mut visual) = open_window(cx, "b26-switch-before", |_| {});
-    setup_thread(&mut visual, window, two_cards_projection());
-    let (answers, send_call) = install_ports(&mut visual, window, &dir);
-    with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.pause_decline_flush_for_test(true);
-    });
-
-    visual.simulate_input("Go to first thread");
-    support::draw(&mut visual);
-    support::press(&mut visual, "enter");
-    support::draw(&mut visual);
-    assert!(answers.borrow().is_empty());
-
-    open_thread(
-        &mut visual,
-        window,
-        OTHER_THREAD_ID,
-        json!({"runs": [], "items": []}),
-    );
-    let sends = wait_send_calls(&mut visual, window, &send_call, 1);
-    assert!(answers.borrow().is_empty());
-    assert_eq!(sends.len(), 1);
-    assert_eq!(sends[0].1.thread_id, THREAD_ID);
-    assert_eq!(sends[0].1.text, "Go to first thread");
-}
-
-#[gpui::test]
 fn b166_restart_in_middle_of_declines_finds_text_in_saved_draft(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_window(cx, "b166-restart-draft", |_| {});
     setup_thread(&mut visual, window, one_card_projection("req-1", "live"));
@@ -648,7 +617,17 @@ fn b36_a19_second_press_of_send_with_and_without_text(cx: &mut TestAppContext) {
 
     let cmd = answers.borrow()[0].command_id.clone();
     with_main_view(&mut visual, window, |view, _window, cx| {
-        view.finish_decline_answer(&cmd, DeclineOutcome::TimeLimit, cx);
+        view.apply_shell_event(
+            ShellEvent::ApprovalAnswer {
+                command_id: cmd,
+                result: Err(ClientError::transport(
+                    FailureReason::TimeLimit,
+                    "time limit",
+                )),
+            },
+            Duration::ZERO,
+            cx,
+        );
     });
     settle_poll(&mut visual, window);
     assert!(send_call.requests().is_empty());

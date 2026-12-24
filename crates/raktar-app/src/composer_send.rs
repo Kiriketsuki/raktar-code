@@ -164,8 +164,13 @@ impl MainWindow {
         }
         let decision = self.begin_thread_mode_send(&key.thread_id, cx);
         match decision {
-            ModeSendDecision::SendMessage => self.begin_thread_decline_send(&key, &text, cx),
-            ModeSendDecision::StartModeCommand(command) => self.start_mode_command(command, cx),
+            ModeSendDecision::SendMessage => {
+                self.begin_thread_decline_send(&key, &text, false, cx);
+            }
+            ModeSendDecision::StartModeCommand(command) => {
+                self.begin_thread_decline_send(&key, &text, true, cx);
+                self.start_mode_command(command, cx);
+            }
             ModeSendDecision::DoNothing => {}
         }
     }

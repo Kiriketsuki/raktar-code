@@ -33,6 +33,7 @@ fn start_input(
     active_thread_id: Option<&str>,
     text: &str,
     pending_requests: Vec<PendingRequestSnapshot>,
+    needs_mode_command: bool,
 ) -> DeclineStartInput {
     DeclineStartInput {
         key: key(thread_id),
@@ -41,7 +42,12 @@ fn start_input(
         pending_requests,
         connection_ready: true,
         has_state_operate: true,
+        needs_mode_command,
     }
+}
+
+fn set(ids: &[&str]) -> BTreeSet<String> {
+    ids.iter().map(|id| (*id).to_string()).collect()
 }
 
 #[test]
@@ -53,6 +59,7 @@ fn b24_b25_a12_two_requests_both_accepted_then_message_sent_in_order() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
     let actions = machine.on_event(DeclineEvent::Start(input), &mut make_id);
     assert_eq!(
@@ -64,26 +71,14 @@ fn b24_b25_a12_two_requests_both_accepted_then_message_sent_in_order() {
             DeclineAction::FlushDraft {
                 key: key(THREAD_ONE),
             },
+            DeclineAction::SendDecline {
+                command_id: "cmd-1".to_string(),
+                thread_id: THREAD_ONE.to_string(),
+                request_id: "req-1".to_string(),
+            },
         ]
     );
     assert!(machine.is_active());
-
-    let actions = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
-    assert_eq!(
-        actions,
-        vec![DeclineAction::SendDecline {
-            command_id: "cmd-1".to_string(),
-            thread_id: THREAD_ONE.to_string(),
-            request_id: "req-1".to_string(),
-        }]
-    );
 
     let actions = machine.on_event(
         DeclineEvent::AnswerFinished {
@@ -131,16 +126,9 @@ fn b24_b26_e12_a13_second_answer_refused_stops_message_and_shows_reason() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
     let second = machine.on_event(
         DeclineEvent::AnswerFinished {
             command_id: "cmd-1".to_string(),
@@ -188,16 +176,9 @@ fn b26_no_reply_until_limit_stops_message_and_shows_notice() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
 
     let actions = machine.on_event(
         DeclineEvent::AnswerFinished {
@@ -224,16 +205,9 @@ fn b26_e12_another_client_answered_first_stops_message_and_shows_reason() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
     let _ = machine.on_event(
         DeclineEvent::AnswerFinished {
             command_id: "cmd-1".to_string(),
@@ -263,7 +237,7 @@ fn b26_e12_another_client_answered_first_stops_message_and_shows_reason() {
 }
 
 #[test]
-fn b26_answer_of_person_on_its_way_before_or_during_declines_stops_message() {
+fn b26_d3_answer_of_person_on_its_way_before_or_during_declines_stops_message() {
     let mut machine = DeclineMachine::new();
     let mut make_id = id_maker();
     let input = start_input(
@@ -279,6 +253,7 @@ fn b26_answer_of_person_on_its_way_before_or_during_declines_stops_message() {
             },
             live_visible("req-2"),
         ],
+        false,
     );
     let actions = machine.on_event(DeclineEvent::Start(input), &mut make_id);
     assert_eq!(
@@ -297,21 +272,22 @@ fn b26_answer_of_person_on_its_way_before_or_during_declines_stops_message() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input_two), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
+    let started = machine.on_event(
+        DeclineEvent::OtherAnswerStarted {
             key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
+            request_id: "req-2".to_string(),
         },
         &mut make_id,
     );
+    assert!(started.is_empty());
     let actions = machine.on_event(
         DeclineEvent::AnswerFinished {
             command_id: "cmd-1".to_string(),
             outcome: DeclineOutcome::Accepted,
-            other_running: BTreeSet::from(["req-2".to_string()]),
+            other_running: set(&["req-2"]),
             connection_ready: true,
         },
         &mut make_id,
@@ -334,25 +310,14 @@ fn b26_a13_new_request_during_declines_stops_message_and_shows_notice() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
 
     let arrived = machine.on_event(
         DeclineEvent::PendingUpdated {
             key: key(THREAD_ONE),
-            pending_ids: BTreeSet::from([
-                "req-1".to_string(),
-                "req-2".to_string(),
-                "req-3".to_string(),
-            ]),
+            pending_ids: set(&["req-1", "req-2", "req-3"]),
         },
         &mut make_id,
     );
@@ -383,16 +348,9 @@ fn b26_text_changed_during_declines_stops_message_and_shows_notice() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
 
     let changed = machine.on_event(
         DeclineEvent::TextChanged {
@@ -425,36 +383,20 @@ fn b26_another_thread_opened_before_first_decline_declines_nothing_and_sends_to_
     let mut make_id = id_maker();
     let input = start_input(
         THREAD_ONE,
-        Some(THREAD_ONE),
+        Some(THREAD_TWO),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
-    let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-
-    let switched = machine.on_event(
-        DeclineEvent::ActiveThreadChanged {
-            active_thread_id: Some(THREAD_TWO.to_string()),
-        },
-        &mut make_id,
-    );
+    let actions = machine.on_event(DeclineEvent::Start(input), &mut make_id);
     assert_eq!(
-        switched,
+        actions,
         vec![DeclineAction::SendMessage {
             key: key(THREAD_ONE),
             text: MESSAGE_TEXT.to_string(),
         }]
     );
     assert!(!machine.is_active());
-
-    let late_flush = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
-    assert!(late_flush.is_empty());
 }
 
 #[test]
@@ -466,16 +408,9 @@ fn b26_a13_another_thread_opened_during_declines_stops_silently_with_no_notice()
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
 
     let switched = machine.on_event(
         DeclineEvent::ActiveThreadChanged {
@@ -507,16 +442,9 @@ fn b26_connection_lost_between_two_declines_stops_second_decline_and_message() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1"), live_visible("req-2")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
 
     let stopped = machine.on_event(
         DeclineEvent::AnswerFinished {
@@ -545,16 +473,9 @@ fn b36_a19_second_press_of_send_with_and_without_text_sends_and_declines_nothing
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
 
     let with_text = machine.on_event(DeclineEvent::SecondSend { has_text: true }, &mut make_id);
     assert_eq!(
@@ -591,6 +512,7 @@ fn b24_request_with_no_live_answer_path_is_left_out() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![stale.clone()],
+        false,
     );
     let actions = machine.on_event(DeclineEvent::Start(only_stale), &mut make_id);
     assert_eq!(
@@ -612,23 +534,24 @@ fn b24_request_with_no_live_answer_path_is_left_out() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-live"), stale],
+        false,
     );
-    let _ = machine.on_event(DeclineEvent::Start(mixed), &mut make_id);
-    let first = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
+    let started = machine.on_event(DeclineEvent::Start(mixed), &mut make_id);
     assert_eq!(
-        first,
-        vec![DeclineAction::SendDecline {
-            command_id: "cmd-1".to_string(),
-            thread_id: THREAD_ONE.to_string(),
-            request_id: "req-live".to_string(),
-        }]
+        started,
+        vec![
+            DeclineAction::EndHold {
+                thread_id: THREAD_ONE.to_string(),
+            },
+            DeclineAction::FlushDraft {
+                key: key(THREAD_ONE),
+            },
+            DeclineAction::SendDecline {
+                command_id: "cmd-1".to_string(),
+                thread_id: THREAD_ONE.to_string(),
+                request_id: "req-live".to_string(),
+            },
+        ]
     );
     let done = machine.on_event(
         DeclineEvent::AnswerFinished {
@@ -663,6 +586,7 @@ fn b24_b27_b28_b33_a15_request_held_back_by_b28_gets_no_decline_and_message_goes
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![held.clone()],
+        false,
     );
     let actions = machine.on_event(DeclineEvent::Start(only_held), &mut make_id);
     assert_eq!(
@@ -684,28 +608,29 @@ fn b24_b27_b28_b33_a15_request_held_back_by_b28_gets_no_decline_and_message_goes
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-shown"), held],
+        false,
     );
-    let _ = machine.on_event(DeclineEvent::Start(visible_and_held), &mut make_id);
-    let first = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
+    let started = machine.on_event(DeclineEvent::Start(visible_and_held), &mut make_id);
     assert_eq!(
-        first,
-        vec![DeclineAction::SendDecline {
-            command_id: "cmd-1".to_string(),
-            thread_id: THREAD_ONE.to_string(),
-            request_id: "req-shown".to_string(),
-        }]
+        started,
+        vec![
+            DeclineAction::EndHold {
+                thread_id: THREAD_ONE.to_string(),
+            },
+            DeclineAction::FlushDraft {
+                key: key(THREAD_ONE),
+            },
+            DeclineAction::SendDecline {
+                command_id: "cmd-1".to_string(),
+                thread_id: THREAD_ONE.to_string(),
+                request_id: "req-shown".to_string(),
+            },
+        ]
     );
     let pending_same = machine.on_event(
         DeclineEvent::PendingUpdated {
             key: key(THREAD_ONE),
-            pending_ids: BTreeSet::from(["req-shown".to_string(), "req-held".to_string()]),
+            pending_ids: set(&["req-shown", "req-held"]),
         },
         &mut make_id,
     );
@@ -748,16 +673,9 @@ fn late_reply_for_gone_request_or_stopped_run_changes_nothing() {
         Some(THREAD_ONE),
         MESSAGE_TEXT,
         vec![live_visible("req-1")],
+        false,
     );
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
-    let _ = machine.on_event(
-        DeclineEvent::DraftFlushed {
-            key: key(THREAD_ONE),
-            other_running: BTreeSet::new(),
-            connection_ready: true,
-        },
-        &mut make_id,
-    );
     let lost = machine.on_event(
         DeclineEvent::ConnectionChanged { ready: false },
         &mut make_id,

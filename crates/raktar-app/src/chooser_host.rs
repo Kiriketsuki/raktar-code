@@ -484,18 +484,32 @@ impl MainWindow {
             return;
         };
         let outcome = finish_mode_command(state, &command_id, result, current.as_deref());
-        self.dispatch_mode_outcome(outcome, cx);
+        self.dispatch_mode_outcome(&thread_id, outcome, cx);
         self.sync_chooser_popup(cx);
         cx.notify();
     }
 
-    fn dispatch_mode_outcome(&mut self, outcome: ModeCommandOutcome, cx: &mut Context<Self>) {
+    fn dispatch_mode_outcome(
+        &mut self,
+        thread_id: &str,
+        outcome: ModeCommandOutcome,
+        cx: &mut Context<Self>,
+    ) {
         match outcome {
-            ModeCommandOutcome::SendMessage => self.on_thread_composer_send(cx),
+            ModeCommandOutcome::SendMessage => {
+                self.on_mode_command_succeeded_for_send(thread_id, cx)
+            }
             ModeCommandOutcome::StartModeCommand(command) => self.start_mode_command(command, cx),
-            ModeCommandOutcome::Uncertain { reason } => self.push_mode_uncertain(&reason, cx),
-            ModeCommandOutcome::Failed { reason } => self.push_mode_failure(&reason, cx),
+            ModeCommandOutcome::Uncertain { reason } => {
+                self.on_mode_command_aborted_for_send(thread_id, cx);
+                self.push_mode_uncertain(&reason, cx);
+            }
+            ModeCommandOutcome::Failed { reason } => {
+                self.on_mode_command_aborted_for_send(thread_id, cx);
+                self.push_mode_failure(&reason, cx);
+            }
             ModeCommandOutcome::DroppedWrongThread => {
+                self.on_mode_command_aborted_for_send(thread_id, cx);
                 self.push_notice(
                     Notice::timed(
                         MODE_FAILED_NOTICE_ID,
@@ -554,6 +568,7 @@ impl MainWindow {
                 continue;
             };
             let outcome = state.on_command_lost(&command_id, PROGRESS_NOTE.to_string());
+            self.on_mode_command_aborted_for_send(&thread_id, cx);
             if let ModeCommandOutcome::Uncertain { reason } = outcome {
                 self.push_mode_uncertain(&reason, cx);
             }

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context};
+use gpui::{App, Context, Window};
 use raktar_client::{ClientError, ClientErrorKind, ConnectionState, FailureReason};
 use serde_json::Value;
 
@@ -29,8 +29,6 @@ pub(crate) struct ApprovalDeclineHost {
     hold: ApprovalHold,
     hold_started: Instant,
     hold_timer_gen: u64,
-    pause_flush_for_test: bool,
-    paused_flush_key: Option<ThreadTextKey>,
 }
 
 impl ApprovalDeclineHost {
@@ -40,37 +38,11 @@ impl ApprovalDeclineHost {
             hold: ApprovalHold::new(),
             hold_started: cx.background_executor().now(),
             hold_timer_gen: 0,
-            pause_flush_for_test: false,
-            paused_flush_key: None,
         }
     }
 }
 
 impl MainWindow {
-    pub fn pause_decline_flush_for_test(&mut self, paused: bool) {
-        self.composer.approval_decline.pause_flush_for_test = paused;
-    }
-
-    pub fn flush_pending_decline_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.composer.approval_decline.paused_flush_key.take() else {
-            return;
-        };
-        self.complete_decline_draft_flush(key, cx);
-    }
-
-    pub fn finish_decline_answer(
-        &mut self,
-        command_id: &str,
-        outcome: DeclineOutcome,
-        cx: &mut Context<Self>,
-    ) {
-        let card_outcome = card_outcome_from_decline(&outcome);
-        self.timeline.update(cx, |timeline, cx| {
-            timeline.answer_finished(command_id, card_outcome, cx)
-        });
-        self.on_decline_answer_finished(command_id, outcome, cx);
-    }
-
     pub(crate) fn is_thread_declining(&self, key: &ThreadTextKey) -> bool {
         self.composer
             .approval_decline
@@ -100,13 +72,35 @@ impl MainWindow {
         self.schedule_approval_hold_timer(cx);
     }
 
+    pub(crate) fn sync_composer_focus_for_approvals(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = window.is_window_active()
+            && self
+                .composer_focus_handle(cx)
+                .is_some_and(|handle| handle.is_focused(window));
+        self.on_composer_focus_changed(focused, cx);
+    }
+
     pub(crate) fn on_thread_text_changed_for_approvals(
         &mut self,
         key: &ThreadTextKey,
         raw_text: &str,
+        composer_focused: bool,
         cx: &mut Context<Self>,
     ) {
         let now = self.approval_hold_now(cx);
+        let changed = self
+            .composer
+            .approval_decline
+            .hold
+            .on_composer_focus_changed(composer_focused, now);
+        if changed {
+            self.sync_held_approvals_to_timeline(cx);
+            cx.notify();
+        }
         self.composer.approval_decline.hold.on_text_changed(now);
         self.schedule_approval_hold_timer(cx);
         self.dispatch_decline_event(
@@ -117,6 +111,32 @@ impl MainWindow {
             },
             cx,
         );
+    }
+
+    pub(crate) fn on_other_approval_answer_started(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let keys: Vec<ThreadTextKey> = self
+            .composer
+            .approval_decline
+            .machines
+            .keys()
+            .filter(|key| key.thread_id == thread_id)
+            .cloned()
+            .collect();
+        for key in keys {
+            self.dispatch_decline_event(
+                &key,
+                DeclineEvent::OtherAnswerStarted {
+                    key: key.clone(),
+                    request_id: request_id.to_string(),
+                },
+                cx,
+            );
+        }
     }
 
     pub(crate) fn on_active_thread_changed_for_approvals(
@@ -227,6 +247,7 @@ impl MainWindow {
         &mut self,
         key: &ThreadTextKey,
         raw_text: &str,
+        needs_mode_command: bool,
         cx: &mut Context<Self>,
     ) {
         // Capture visible requests BEFORE ending the B28 hold so hidden cards are never declined.
@@ -241,8 +262,52 @@ impl MainWindow {
             pending_requests,
             connection_ready: self.state.connection.state == ConnectionState::Connected,
             has_state_operate: LOCAL_SESSION_CAN_OPERATE,
+            needs_mode_command,
         };
         self.dispatch_decline_event(key, DeclineEvent::Start(input), cx);
+    }
+
+    pub(crate) fn on_mode_command_succeeded_for_send(
+        &mut self,
+        thread_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.waiting_mode_key(thread_id) else {
+            return;
+        };
+        let current_pending: BTreeSet<String> = self
+            .view
+            .thread()
+            .filter(|thread| thread.thread_id == thread_id)
+            .map(|thread| projection_pending_ids(thread.content()))
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let other_running = self
+            .timeline
+            .read_with(cx, |timeline, _| timeline.running_approval_ids(thread_id));
+        let connection_ready = self.state.connection.state == ConnectionState::Connected;
+        self.dispatch_decline_event(
+            &key,
+            DeclineEvent::ModeSucceeded {
+                key: key.clone(),
+                current_pending,
+                other_running,
+                connection_ready,
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_mode_command_aborted_for_send(
+        &mut self,
+        thread_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.waiting_mode_key(thread_id) else {
+            return;
+        };
+        self.dispatch_decline_event(&key, DeclineEvent::ModeAborted { key: key.clone() }, cx);
     }
 
     pub(crate) fn on_decline_answer_finished(
@@ -268,6 +333,15 @@ impl MainWindow {
             },
             cx,
         );
+    }
+
+    fn waiting_mode_key(&self, thread_id: &str) -> Option<ThreadTextKey> {
+        self.composer
+            .approval_decline
+            .machines
+            .iter()
+            .find(|(key, machine)| key.thread_id == thread_id && machine.is_waiting_mode())
+            .map(|(key, _)| key.clone())
     }
 
     fn decline_key_for_command(&self, command_id: &str) -> Option<ThreadTextKey> {
@@ -303,7 +377,7 @@ impl MainWindow {
     fn apply_decline_action(&mut self, action: DeclineAction, cx: &mut Context<Self>) {
         match action {
             DeclineAction::EndHold { thread_id } => self.end_hold_for_send(&thread_id, cx),
-            DeclineAction::FlushDraft { key } => self.flush_decline_draft(key, cx),
+            DeclineAction::FlushDraft { .. } => flush_state_on_close(cx),
             DeclineAction::SendDecline {
                 command_id,
                 thread_id,
@@ -327,31 +401,6 @@ impl MainWindow {
             self.sync_held_approvals_to_timeline(cx);
             cx.notify();
         }
-    }
-
-    fn flush_decline_draft(&mut self, key: ThreadTextKey, cx: &mut Context<Self>) {
-        flush_state_on_close(cx);
-        if self.composer.approval_decline.pause_flush_for_test {
-            self.composer.approval_decline.paused_flush_key = Some(key);
-            return;
-        }
-        self.complete_decline_draft_flush(key, cx);
-    }
-
-    fn complete_decline_draft_flush(&mut self, key: ThreadTextKey, cx: &mut Context<Self>) {
-        let other_running = self.timeline.read_with(cx, |timeline, _| {
-            timeline.running_approval_ids(&key.thread_id)
-        });
-        let connection_ready = self.state.connection.state == ConnectionState::Connected;
-        self.dispatch_decline_event(
-            &key,
-            DeclineEvent::DraftFlushed {
-                key: key.clone(),
-                other_running,
-                connection_ready,
-            },
-            cx,
-        );
     }
 
     fn start_decline_command(
@@ -453,22 +502,6 @@ pub(crate) fn decline_outcome_from_answer_error(error: ApprovalAnswerError) -> D
         ApprovalAnswerError::RequestEnded => DeclineOutcome::RequestEnded,
         ApprovalAnswerError::RequestUnavailable => DeclineOutcome::RequestUnavailable,
         ApprovalAnswerError::Message(reason) => DeclineOutcome::Refused { reason },
-    }
-}
-
-fn card_outcome_from_decline(outcome: &DeclineOutcome) -> Result<(), ApprovalAnswerError> {
-    match outcome {
-        DeclineOutcome::Accepted => Ok(()),
-        DeclineOutcome::Refused { reason } => Err(ApprovalAnswerError::Message(reason.clone())),
-        DeclineOutcome::RequestEnded => Err(ApprovalAnswerError::RequestEnded),
-        DeclineOutcome::RequestUnavailable => Err(ApprovalAnswerError::RequestUnavailable),
-        DeclineOutcome::UnknownRequest => Err(ApprovalAnswerError::UnknownRequest),
-        DeclineOutcome::TimeLimit => Err(ApprovalAnswerError::Message(
-            approval_decline_texts::DECLINE_TIME_LIMIT_TEXT.to_string(),
-        )),
-        DeclineOutcome::ConnectionLost { reason } => {
-            Err(ApprovalAnswerError::Message(reason.clone()))
-        }
     }
 }
 

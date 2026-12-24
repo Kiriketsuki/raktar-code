@@ -52,9 +52,10 @@ impl DraftHost {
             ComposerView::new(window, composer_cx, open_parts, free_focus, "")
         });
         self.composer = Some(composer.clone());
-        let composer_subscription = cx.subscribe(&composer, |this, _composer, event, cx| {
-            this.on_composer_event(event, cx);
-        });
+        let composer_subscription =
+            cx.subscribe_in(&composer, window, |this, _composer, event, window, cx| {
+                this.on_composer_event(event, window, cx);
+            });
         self.subscriptions.push(composer_subscription);
     }
 }
@@ -154,11 +155,16 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn on_composer_event(&mut self, event: &ComposerEvent, cx: &mut Context<Self>) {
+    pub(crate) fn on_composer_event(
+        &mut self,
+        event: &ComposerEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             ComposerEvent::Changed => {
                 if self.current_thread_key().is_some() {
-                    self.on_thread_text_changed(cx);
+                    self.on_thread_text_changed(window, cx);
                     return;
                 }
                 if self.save_promoting_draft_text(cx) {

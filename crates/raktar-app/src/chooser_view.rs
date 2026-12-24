@@ -388,17 +388,9 @@ impl ChooserPopupView {
                     origin,
                 );
                 if self.mode_known {
-                    mode_control = mode_control
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    mode_control =
+                        mode_control.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.show_modes(window, cx);
-                        }))
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                            if is_activate_key(event) {
-                                cx.stop_propagation();
-                                if !event.is_held {
-                                    this.show_modes(window, cx);
-                                }
-                            }
                         }));
                 }
                 children.push(model_header(theme, &line, mode_control).into_any_element());
@@ -409,11 +401,6 @@ impl ChooserPopupView {
         }
         children
     }
-}
-
-fn is_activate_key(event: &KeyDownEvent) -> bool {
-    !event.keystroke.modifiers.modified()
-        && matches!(event.keystroke.key.as_str(), "enter" | "space" | " ")
 }
 
 fn key_from_text(key: &str) -> Option<ChooserKey> {

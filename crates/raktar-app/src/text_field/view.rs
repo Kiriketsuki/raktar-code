@@ -7,7 +7,10 @@ use gpui::{
     KeyDownEvent, Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
 };
 
-use super::focus_state::{clear_non_composer_focus, set_composition_state, set_non_composer_focus};
+use super::focus_state::{
+    clear_non_composer_focus, clear_text_field_focus, install_text_field_focus,
+    set_composition_state, set_non_composer_focus, set_text_field_focus,
+};
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 use super::model::{FieldMode, ShownRow, TextConfig, TextModel};
 use super::mouse::key_event;
@@ -255,9 +258,11 @@ impl TextFieldView {
             let elapsed = cx.background_executor().now().duration_since(start);
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         });
+        install_text_field_focus(cx);
         let non_composer = !props.composer_mode;
         let focus_in_handle = focus_handle.clone();
         let focus_in = cx.on_focus_in(&focus_handle, window, move |_view, _window, cx| {
+            set_text_field_focus(cx, focus_in_handle.clone());
             if non_composer {
                 set_non_composer_focus(cx, focus_in_handle.clone());
             }
@@ -265,6 +270,7 @@ impl TextFieldView {
         });
         let focus_out_handle = focus_handle.clone();
         let focus_out = cx.on_blur(&focus_handle, window, move |view, window, cx| {
+            clear_text_field_focus(cx, &focus_out_handle);
             if non_composer {
                 clear_non_composer_focus(cx, &focus_out_handle);
             }

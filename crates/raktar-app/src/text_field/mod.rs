@@ -17,7 +17,8 @@ mod render;
 mod view;
 
 pub(crate) use focus_state::{
-    install_text_field_focus, non_composer_text_field_focused, text_field_composition_open,
+    any_text_field_focused, install_text_field_focus, non_composer_text_field_focused,
+    text_field_composition_open,
 };
 pub use layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 pub use model::{FieldMode, ShownRow, TextConfig, TextModel};

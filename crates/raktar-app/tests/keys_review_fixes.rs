@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers,
-    TestAppContext, VisualTestContext, Window, px, size,
+    AnyWindowHandle, AppContext, EntityInputHandler, Modifiers, TestAppContext, VisualTestContext,
+    Window, px, size,
 };
 use raktar_app::add_step;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
@@ -242,6 +242,15 @@ fn u1_settings_close_returns_to_approve_but_resize_and_card_change_go_to_compose
     visual.simulate_click(close_bounds.center(), Modifiers::none());
     draw_frames(&mut visual);
     assert_eq!(focused_id(&mut visual).as_deref(), Some(APPROVE_REQ_1));
+    let focused_after_press = visual
+        .update(|window, cx| window.focused(cx))
+        .expect("approve focus after close press");
+    assert!(visual.update(|window, cx| focus_mark_visible(
+        &focused_after_press,
+        ControlKind::Button,
+        window,
+        cx
+    )));
 
     // Card changed while settings was open -> composer, never Approve.
     with_main(&mut visual, window, |view, window, cx| {
@@ -457,16 +466,9 @@ fn u3_narrow_single_overlay_modal_blocks_sidebar_and_last_tab_stays_in_overlay(
     );
 }
 
-fn dispatch_held_key(visual: &mut VisualTestContext, key: &str) {
-    let keystroke = Keystroke {
-        key: key.to_string(),
-        ..Default::default()
-    };
-    visual.simulate_event(KeyDownEvent {
-        keystroke,
-        is_held: true,
-        prefer_character_input: false,
-    });
+fn dispatch_held_key(visual: &mut VisualTestContext, key: &'static str) {
+    support::key_down(visual, key, true);
+    support::key_up(visual, key);
     draw_frames(visual);
 }
 

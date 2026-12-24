@@ -37,6 +37,9 @@ struct FieldLook {
 
 impl Render for TextFieldView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_handle.is_focused(window) {
+            super::focus_state::set_text_field_focus(cx, self.focus_handle.clone());
+        }
         self.sync_layout();
         let palette = theme::palette_for(cx);
         let origin = window_focus_origin(window, cx);

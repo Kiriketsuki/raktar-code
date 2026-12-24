@@ -454,7 +454,13 @@ pub fn restore_pending_focus_if_returned(window: &mut Window, cx: &mut App) -> b
     true
 }
 
-/// Zero-size window watcher that tracks pointer presses and focus changes, even over overlays.
+fn is_held_activate_key(event: &KeyDownEvent) -> bool {
+    event.is_held
+        && !event.keystroke.modifiers.modified()
+        && matches!(event.keystroke.key.as_str(), "enter" | "space" | " ")
+}
+
+/// Zero-size window watcher that tracks pointer presses, guards held activate keys, and syncs focus.
 pub fn focus_origin_watcher() -> AnyElement {
     canvas(
         |_, _, _| {},
@@ -463,6 +469,17 @@ pub fn focus_origin_watcher() -> AnyElement {
                 if phase == DispatchPhase::Capture {
                     clear_pending_focus_return(window, cx);
                     record_focus_input(FocusInputKind::PointerPress, window, cx);
+                }
+            });
+            // W1 safety guard: a held Enter or Space with no modifier never arms on_click on any
+            // control in the window, while text fields keep repeats and IME composition intact.
+            window.on_key_event(|event: &KeyDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && is_held_activate_key(event)
+                    && !crate::text_field::any_text_field_focused(window, cx)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
                 }
             });
             window.defer(cx, |window, cx| {

@@ -211,7 +211,7 @@ async fn spec05_a38_b128_setup_exit_gives_thread_error_item() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn e5_sign_in_error_keeps_sign_in_words_when_agent_exits() {
+async fn b204_sign_in_error_keeps_sign_in_words_when_agent_exits() {
     let rig = start_rig("turn-sign-in-exit", fast_config()).await;
     save_agent(
         &rig,

@@ -518,7 +518,7 @@ fn failed_start(step: StartStepKind, error: &AcpError, exit: Option<Option<i32>>
 }
 
 fn uses_exit_code(error: &AcpError) -> bool {
-    is_fatal_connection_error(error) || matches!(error, AcpError::TransportClosed)
+    is_fatal_connection_error(error)
 }
 
 enum StartCall<T> {

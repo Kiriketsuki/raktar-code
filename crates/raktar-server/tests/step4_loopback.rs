@@ -11,9 +11,9 @@ use engine_support::{
 };
 use raktar_core::LOCAL_PROVIDER_ID;
 use raktar_wire::{
-    CREATE_THREAD, DELETE_THREAD, Envelope, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE,
-    PROJECT_CREATE, PROVIDER_RECORD_READ, RENAME_THREAD, RETIRE_THREAD, SEND_MESSAGE,
-    STARTUP_REPORT_READ, STOP_THREAD,
+    CATALOG_CHANGE_THREAD_REMOVED, CREATE_THREAD, DELETE_THREAD, Envelope, EnvelopeKind,
+    LOCAL_AGENT_SETTINGS_UPDATE, PROJECT_CREATE, PROVIDER_RECORD_READ, RENAME_THREAD,
+    RETIRE_THREAD, SEND_MESSAGE, STARTUP_REPORT_READ, STOP_THREAD,
 };
 use serde_json::{Value, json};
 
@@ -285,13 +285,14 @@ fn delete_and_verify_hidden(port: u16, session: &str, catalog: &mut common::ws::
     );
     assert!(deleted["cursor"].as_i64().is_some());
     wait_for_update(catalog, CATALOG_STREAM, |payload| {
-        payload["change"]["type"] == "thread_removed" && payload["change"]["id"] == "thread-2"
+        payload["change"]["type"] == CATALOG_CHANGE_THREAD_REMOVED
+            && payload["change"]["id"] == "thread-2"
     });
     let auth = format!("Bearer {session}");
     let history = request(
         port,
         "GET",
-        "/v1/threads/thread-2/history",
+        "/v1/threads/thread-2/history?cursor=0",
         &[("Authorization", &auth)],
         None,
     );

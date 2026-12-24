@@ -16,8 +16,9 @@ use raktar_core::{
 };
 use raktar_store::EventFilter;
 use raktar_wire::{
-    CREATE_THREAD, DELETE_THREAD, Envelope, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE,
-    PROJECT_CREATE, RENAME_THREAD, RETIRE_THREAD, SEND_MESSAGE, STOP_THREAD,
+    CATALOG_CHANGE_THREAD_REMOVED, CREATE_THREAD, DELETE_THREAD, Envelope, EnvelopeKind,
+    LOCAL_AGENT_SETTINGS_UPDATE, PROJECT_CREATE, RENAME_THREAD, RETIRE_THREAD, SEND_MESSAGE,
+    STOP_THREAD,
 };
 use serde_json::{Value, json};
 
@@ -69,7 +70,7 @@ fn history_response(port: u16, session: &str, thread_id: &str) -> Response {
     request(
         port,
         "GET",
-        &format!("/v1/threads/{thread_id}/history"),
+        &format!("/v1/threads/{thread_id}/history?cursor=0"),
         &[("Authorization", &auth)],
         None,
     )
@@ -520,7 +521,8 @@ fn assert_deleted_thread_hidden_and_repeat_safe(
     catalog: &mut common::ws::WebSocketClient,
 ) {
     wait_for_update(catalog, CATALOG_STREAM, |payload| {
-        payload["change"]["type"] == "thread_removed" && payload["change"]["id"] == "thread-live"
+        payload["change"]["type"] == CATALOG_CHANGE_THREAD_REMOVED
+            && payload["change"]["id"] == "thread-live"
     });
     let repeated = command_payload(
         port,

@@ -14,6 +14,7 @@ use gpui::{
 use raktar_client::ThreadNote;
 
 use crate::approval_view::ApprovalViewState;
+use crate::control_look::current_focus_origin;
 use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
@@ -193,6 +194,14 @@ impl TimelineView {
             self.sync_rows_full(cx);
             cx.notify();
         }
+    }
+
+    pub(crate) fn owns_focus_handle(&self, handle: &gpui::FocusHandle, cx: &App) -> bool {
+        self.focus.borrow().values().any(|own| own == handle)
+            || self
+                .text_sources
+                .values()
+                .any(|entry| entry.source.read(cx).owns_focus_handle(handle))
     }
 
     pub(crate) fn set_hovered(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
@@ -643,14 +652,15 @@ impl Render for TimelineView {
         let notice = self.model.notice().map(|item| item.reason.clone());
         let show_scroll = self.model.follow().shows_scroll_to_end();
         self.ensure_controls(&focus, cx, notice.is_some(), show_scroll);
+        let focus_origin = current_focus_origin(cx);
         let weak = cx.weak_entity();
         let context = self.render_context(&theme, column_width, &focus, &weak, cx);
         let list_el = self.list_element(context);
         let root = div().relative().flex().flex_col().size_full();
-        let root = self.add_notice(root, &theme, notice, &focus, &weak);
+        let root = self.add_notice(root, &theme, focus_origin, notice, &focus, &weak);
         let root = self.add_body(root, &theme, list_el);
         let root = self.add_note(root, &theme);
-        let root = self.add_scroll_control(root, &theme, show_scroll, &focus, &weak);
+        let root = self.add_scroll_control(root, &theme, focus_origin, show_scroll, &focus, &weak);
         let area_weak = weak.clone();
         root.on_children_prepainted(move |bounds, _window, cx| {
             let width = bounds
@@ -690,12 +700,12 @@ impl TimelineView {
         show_scroll: bool,
     ) {
         if show_scroll {
-            let _ = ensure_focus_in(focus, "scroll-end", || cx.focus_handle());
+            let _ = ensure_focus_in(focus, "scroll-end", cx);
         } else {
             focus.borrow_mut().remove("scroll-end");
         }
         if notice {
-            let _ = ensure_focus_in(focus, "notice-close", || cx.focus_handle());
+            let _ = ensure_focus_in(focus, "notice-close", cx);
         } else {
             focus.borrow_mut().remove("notice-close");
         }

@@ -8,6 +8,8 @@ use gpui::{
     StyledText, Toggled, Window, div, px, rgb,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::message_text_parser::CodeBlock;
 use crate::message_text_texts as texts;
 use crate::message_text_view::{MessageTextView, RenderState, leaf_highlights, selectable_text};
@@ -102,6 +104,7 @@ fn code_buttons(
         texts::wrap_label(wrap).to_string(),
         Some(wrap),
         state.palette,
+        state.focus_origin,
         wrap_click,
     );
     let copy_click = cx.listener(move |this, _: &ClickEvent, _window, cx| {
@@ -114,11 +117,13 @@ fn code_buttons(
         texts::copy_label(copied).to_string(),
         None,
         state.palette,
+        state.focus_origin,
         copy_click,
     );
     buttons.child(wrap_button).child(copy_button)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn control_button(
     id: (&'static str, usize),
     focus: &FocusHandle,
@@ -126,6 +131,7 @@ fn control_button(
     visible: String,
     toggled: Option<bool>,
     palette: Palette,
+    focus_origin: FocusOrigin,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let (prefix, block_id) = id;
@@ -134,8 +140,6 @@ fn control_button(
         .debug_selector(move || format!("{prefix}-{block_id}"))
         .role(Role::Button)
         .aria_label(aria_label)
-        .track_focus(focus)
-        .tab_stop(true)
         .px(px(theme::CONTROL_PADDING_X))
         .py(px(theme::CONTROL_PADDING_Y))
         .border_1()
@@ -145,5 +149,9 @@ fn control_button(
     if let Some(toggled) = toggled {
         button = button.aria_toggled(Toggled::from(toggled));
     }
-    button
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(palette, focus_origin, true),
+    )
 }

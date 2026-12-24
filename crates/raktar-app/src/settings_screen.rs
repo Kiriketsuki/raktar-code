@@ -9,6 +9,10 @@ use gpui::{
 
 use crate::app_lifecycle::save_preferences_now;
 use crate::appearance::apply_theme;
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
+    cycle_focus_handles, is_plain_tab_key, restore_pending_focus_if_returned, sync_focus_origin,
+};
 use crate::dialog::{Dialog, DialogEvent, DialogView};
 use crate::focus_return::FocusReturn;
 use crate::main_window::{current_theme, heading_text};
@@ -134,29 +138,14 @@ impl SettingsScreen {
             model: SettingsModel::new(),
             dialog,
             providers_page,
-            focus_handle: cx.focus_handle().tab_stop(true),
-            close_focus: cx.focus_handle().tab_stop(true),
-            nav_focus: available_pages()
-                .iter()
-                .map(|_| cx.focus_handle().tab_stop(true))
-                .collect(),
-            look_focus: APPEARANCE_MODES
-                .iter()
-                .map(|_| cx.focus_handle().tab_stop(true))
-                .collect(),
-            language_focus: INTERFACE_LANGUAGES
-                .iter()
-                .map(|_| cx.focus_handle().tab_stop(true))
-                .collect(),
-            clock_focus: CLOCK_FORMATS
-                .iter()
-                .map(|_| cx.focus_handle().tab_stop(true))
-                .collect(),
-            send_focus: SEND_SHORTCUTS
-                .iter()
-                .map(|_| cx.focus_handle().tab_stop(true))
-                .collect(),
-            restore_focus: cx.focus_handle().tab_stop(true),
+            focus_handle: cx.focus_handle(),
+            close_focus: control_focus_handle(cx),
+            nav_focus: focus_list(available_pages().len(), cx),
+            look_focus: focus_list(APPEARANCE_MODES.len(), cx),
+            language_focus: focus_list(INTERFACE_LANGUAGES.len(), cx),
+            clock_focus: focus_list(CLOCK_FORMATS.len(), cx),
+            send_focus: focus_list(SEND_SHORTCUTS.len(), cx),
+            restore_focus: control_focus_handle(cx),
             page_scroll,
             nav_scroll,
             page_bar,
@@ -179,6 +168,33 @@ impl SettingsScreen {
 
     pub fn has_keyboard_focus(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
+    }
+
+    pub(crate) fn dialog_is_open(&self, cx: &App) -> bool {
+        self.dialog.read(cx).is_open()
+    }
+
+    pub(crate) fn focus_dialog_fallback(&self, window: &mut Window, cx: &mut App) -> bool {
+        if !self.dialog_is_open(cx) {
+            return false;
+        }
+        let dialog = self.dialog.clone();
+        dialog.update(cx, |dialog, cx| dialog.focus_fallback(window, cx))
+    }
+
+    pub(crate) fn focus_fallback(&self, window: &mut Window, cx: &mut App) -> bool {
+        let preferences = current_preferences(cx);
+        for entry in self.focus_entries(&preferences, cx) {
+            if entry.handle.is_rendered(window) {
+                window.focus(&entry.handle, cx);
+                return true;
+            }
+        }
+        if self.focus_handle.is_rendered(window) {
+            window.focus(&self.focus_handle, cx);
+            return true;
+        }
+        false
     }
 
     pub fn open(
@@ -353,31 +369,27 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key.as_str() != "tab" {
+    fn on_capture_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog.read(cx).is_open() || !is_plain_tab_key(event) {
             return;
         }
         cx.stop_propagation();
-        let backwards = event.keystroke.modifiers.shift;
-        self.cycle_focus(window, cx, backwards);
+        self.cycle_focus(window, cx, event.keystroke.modifiers.shift);
     }
 
     fn cycle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>, backwards: bool) {
         let preferences = current_preferences(cx);
         let entries = self.focus_entries(&preferences, cx);
-        if entries.is_empty() {
+        let handles: Vec<FocusHandle> = entries.iter().map(|entry| entry.handle.clone()).collect();
+        let Some(next) = cycle_focus_handles(&handles, backwards, window, cx) else {
             return;
-        }
-        let current = entries
-            .iter()
-            .position(|entry| entry.handle.is_focused(window));
-        let next = match current {
-            Some(index) if backwards => (index + entries.len() - 1) % entries.len(),
-            Some(index) => (index + 1) % entries.len(),
-            None => 0,
         };
         if let Some(entry) = entries.get(next) {
-            window.focus(&entry.handle, cx);
             match entry.scroll {
                 Some(ScrollTarget::Nav(index)) => self.nav_scroll.scroll_to_item(index),
                 Some(ScrollTarget::Page(index)) => self.page_scroll.scroll_to_item(index),
@@ -388,16 +400,10 @@ impl SettingsScreen {
     }
 
     fn focus_entries(&self, preferences: &DevicePreferences, cx: &App) -> Vec<FocusEntry> {
-        let mut entries = vec![
-            FocusEntry {
-                handle: self.focus_handle.clone(),
-                scroll: None,
-            },
-            FocusEntry {
-                handle: self.close_focus.clone(),
-                scroll: None,
-            },
-        ];
+        let mut entries = vec![FocusEntry {
+            handle: self.close_focus.clone(),
+            scroll: None,
+        }];
         let mut nav_child = 0;
         for group in SettingsGroup::ALL {
             let pages = pages_in_group(group);
@@ -529,11 +535,10 @@ impl SettingsScreen {
             theme.palette.panel
         };
         let content = nav_item_content(page, narrow);
-        div()
+        let origin = current_focus_origin(cx);
+        let element = div()
             .id(format!("settings-nav-{key}"))
             .debug_selector(move || format!("settings-nav-{key}"))
-            .track_focus(focus)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(page.title)
             .aria_selected(selected)
@@ -546,8 +551,13 @@ impl SettingsScreen {
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
             .on_click(click)
-            .child(content)
-            .into_any_element()
+            .child(content);
+        apply_control_look(
+            element,
+            Some(focus),
+            ControlLook::row(theme.palette, origin, true),
+        )
+        .into_any_element()
     }
 
     fn render_page(
@@ -578,11 +588,10 @@ impl SettingsScreen {
             this.close(window, cx);
         });
         let border = theme.palette.border;
-        div()
+        let origin = current_focus_origin(cx);
+        let element = div()
             .id(SETTINGS_CLOSE_ID)
             .debug_selector(|| SETTINGS_CLOSE_ID.to_string())
-            .track_focus(&self.close_focus)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(texts::CLOSE_ARIA_LABEL)
             .px(px(CONTROL_PADDING_X))
@@ -593,8 +602,13 @@ impl SettingsScreen {
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
             .on_click(click)
-            .child(texts::CLOSE_LABEL)
-            .into_any_element()
+            .child(texts::CLOSE_LABEL);
+        apply_control_look(
+            element,
+            Some(&self.close_focus),
+            ControlLook::button(theme.palette, origin, true),
+        )
+        .into_any_element()
     }
 
     fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -650,7 +664,7 @@ impl SettingsScreen {
             .w(px(frame.width))
             .h(px(frame.height))
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(SettingsScreen::on_key_down))
+            .capture_key_down(cx.listener(SettingsScreen::on_capture_key_down))
             .on_mouse_down(MouseButton::Left, screen_down)
             .on_mouse_up(MouseButton::Left, screen_up)
             .flex()
@@ -712,6 +726,10 @@ impl Render for SettingsScreen {
         if !self.model.is_open() {
             return div().into_any_element();
         }
+        sync_focus_origin(window, cx);
+        window.defer(cx, |window, cx| {
+            let _ = restore_pending_focus_if_returned(window, cx);
+        });
         let theme = current_theme(cx);
         let preferences = current_preferences(cx);
         let width = window.viewport_size().width.as_f32();
@@ -720,6 +738,10 @@ impl Render for SettingsScreen {
         let narrow = is_narrow_navigation(width);
         self.render_layer(&theme, &preferences, frame, narrow, cx)
     }
+}
+
+fn focus_list(count: usize, cx: &mut App) -> Vec<FocusHandle> {
+    (0..count).map(|_| control_focus_handle(cx)).collect()
 }
 
 fn nav_item_content(page: SettingsPageDef, narrow: bool) -> AnyElement {

@@ -62,7 +62,12 @@ impl FocusOriginState {
     }
 
     pub const fn on_focus_change(self, focused_id: Option<u64>) -> Self {
-        if self.focused_id == focused_id {
+        let unchanged = match (self.focused_id, focused_id) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
+        if unchanged {
             return self;
         }
         let focus_origin = match focused_id {

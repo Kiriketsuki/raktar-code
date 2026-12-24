@@ -16,6 +16,9 @@ use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadR
 use crate::app_lifecycle::{fatal_shown, runtime_now, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
 use crate::client_ids::{new_command_id, random_id_source};
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
+};
 use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
@@ -107,7 +110,7 @@ impl ThreadListView {
             focus_handles: BTreeMap::new(),
             row_focus_subscriptions: BTreeMap::new(),
             row_focus_from_pointer: None,
-            new_thread_focus: cx.focus_handle().tab_stop(true),
+            new_thread_focus: control_focus_handle(cx),
             scroll_handle: UniformListScrollHandle::new(),
             timer: None,
             timer_kind: ThreadListTimer::NONE,
@@ -351,12 +354,11 @@ impl MainWindow {
             texts::sidebar_tooltip_text(texts::SIDEBAR_NEW_THREAD_LABEL, &labels.join(", "));
         let enabled = self.new_thread_enabled(cx);
         let focus = self.thread_list.new_thread_focus.clone();
+        let origin = current_focus_origin(cx);
         let tooltip_for_view = tooltip.clone();
         let mut button = div()
             .id(SIDEBAR_NEW_THREAD_ID)
             .debug_selector(|| SIDEBAR_NEW_THREAD_ID.to_string())
-            .track_focus(&focus)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(texts::SIDEBAR_NEW_THREAD_LABEL)
             .flex()
@@ -371,18 +373,17 @@ impl MainWindow {
             .text_color(rgb(theme.palette.foreground))
             .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
             .child(texts::SIDEBAR_NEW_THREAD_LABEL);
-        if enabled {
-            button = button.aria_description(tooltip).on_click(cx.listener(
+        button = if enabled {
+            button.aria_description(tooltip).on_click(cx.listener(
                 |this: &mut MainWindow, _: &ClickEvent, window, cx| {
                     this.on_new_thread_action(&NewThread, window, cx);
                 },
-            ));
+            ))
         } else {
-            button = button
-                .aria_description(format!("{tooltip}, {DISABLED_DESCRIPTION}"))
-                .text_color(rgb(theme.palette.muted_foreground));
-        }
-        button.into_any_element()
+            button.aria_description(format!("{tooltip}, {DISABLED_DESCRIPTION}"))
+        };
+        let look = ControlLook::button(theme.palette, origin, enabled);
+        apply_control_look(button, Some(&focus), look).into_any_element()
     }
 
     fn new_thread_enabled(&self, cx: &Context<Self>) -> bool {
@@ -481,11 +482,10 @@ impl MainWindow {
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
         let press_row = row_id.clone();
-        let mut element = div()
+        let origin = current_focus_origin(cx);
+        let element = div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())
-            .track_focus(handle)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())
             .aria_selected(row.mark.open)
@@ -507,6 +507,11 @@ impl MainWindow {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
             }));
+        let mut element = apply_control_look(
+            element,
+            Some(handle),
+            ControlLook::row(theme.palette, origin, true),
+        );
         if row.mark.open {
             element = element
                 .bg(rgb(theme.palette.selection_background))
@@ -533,7 +538,7 @@ impl MainWindow {
         if let Some(handle) = self.thread_list.focus_handles.get(&row_key) {
             return handle.clone();
         }
-        let handle = cx.focus_handle().tab_stop(true);
+        let handle = control_focus_handle(cx);
         let leave_id = row_key.clone();
         let blur = cx.on_blur(&handle, window, move |this, window, cx| {
             if !window.is_window_active() {

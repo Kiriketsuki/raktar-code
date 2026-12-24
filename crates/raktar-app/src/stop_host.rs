@@ -13,6 +13,7 @@ use raktar_client::{
 use crate::app_lifecycle::{has_shell, start_emergency_stop, start_stop_thread};
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::TextCheck;
+use crate::control_look::control_focus_handle;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::route_view::Route;
@@ -62,7 +63,7 @@ impl StopHost {
             timer_active: false,
             stop_call: None,
             clock_start: cx.background_executor().now(),
-            emergency_focus: cx.focus_handle().tab_stop(true),
+            emergency_focus: control_focus_handle(cx),
         }
     }
 }

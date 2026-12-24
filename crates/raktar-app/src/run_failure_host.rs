@@ -3,6 +3,7 @@
 use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, FocusHandle, div};
 
+use crate::control_look::{control_focus_handle, current_focus_origin};
 use crate::main_window::MainWindow;
 use crate::run_failure_notice::{PresentedRunRef, RunFailureNotice, RunFailureNoticeModel};
 use crate::theme::Theme;
@@ -43,8 +44,8 @@ impl RunFailureHost {
             model: RunFailureNoticeModel::new(),
             notice: None,
             column: TopNoticeHeight::default(),
-            close_focus: cx.focus_handle().tab_stop(true),
-            copy_focus: cx.focus_handle().tab_stop(true),
+            close_focus: control_focus_handle(cx),
+            copy_focus: control_focus_handle(cx),
         }
     }
 }
@@ -174,6 +175,7 @@ impl MainWindow {
             notice,
             &self.run_failure.close_focus,
             &self.run_failure.copy_focus,
+            current_focus_origin(cx),
             close,
             copy,
         ))

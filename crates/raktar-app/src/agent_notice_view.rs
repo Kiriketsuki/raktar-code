@@ -7,6 +7,8 @@ use gpui::{
 
 use crate::agent_notice::AgentNoticeView;
 use crate::chooser_texts;
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::home_view::ClickAction;
 use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT, DISABLED_DESCRIPTION};
 use crate::theme::{
@@ -20,16 +22,20 @@ pub struct AgentNoticeActions<'a> {
     pub check_focus: &'a FocusHandle,
     pub settings_focus: &'a FocusHandle,
     pub close_focus: &'a FocusHandle,
+    pub focus_origin: FocusOrigin,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn notice_action(
     theme: &Theme,
     id: &str,
     label: &str,
     aria: String,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     click: Option<ClickAction>,
 ) -> Stateful<Div> {
+    let enabled = click.is_some();
     let mut button = div()
         .id(id.to_string())
         .debug_selector({
@@ -44,23 +50,20 @@ fn notice_action(
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
         .child(label.to_string());
     if let Some(click) = click {
-        button = button
-            .track_focus(focus)
-            .tab_stop(true)
-            .text_color(rgb(theme.palette.foreground))
-            .on_click(
-                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    click(event, window, cx)
-                },
-            );
+        button = button.on_click(
+            move |event: &ClickEvent, window: &mut Window, cx: &mut App| click(event, window, cx),
+        );
     } else {
-        button = button
-            .aria_description(DISABLED_DESCRIPTION)
-            .text_color(rgb(theme.palette.muted_foreground));
+        button = button.aria_description(DISABLED_DESCRIPTION);
     }
-    button
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, origin, enabled),
+    )
 }
 
 pub fn render_agent_notice(
@@ -115,6 +118,7 @@ fn notice_body(theme: &Theme, view: &AgentNoticeView) -> Div {
 
 fn notice_actions(theme: &Theme, view: &AgentNoticeView, actions: AgentNoticeActions<'_>) -> Div {
     let check_click = view.check_enabled.then_some(actions.check_click);
+    let origin = actions.focus_origin;
     div()
         .flex()
         .items_center()
@@ -125,6 +129,7 @@ fn notice_actions(theme: &Theme, view: &AgentNoticeView, actions: AgentNoticeAct
             view.check_label,
             view.check_label.to_string(),
             actions.check_focus,
+            origin,
             check_click,
         ))
         .child(notice_action(
@@ -133,6 +138,7 @@ fn notice_actions(theme: &Theme, view: &AgentNoticeView, actions: AgentNoticeAct
             chooser_texts::AGENT_NOTICE_SETTINGS_LABEL,
             chooser_texts::AGENT_NOTICE_SETTINGS_LABEL.to_string(),
             actions.settings_focus,
+            origin,
             Some(actions.settings_click),
         ))
         .child(notice_action(
@@ -141,6 +147,7 @@ fn notice_actions(theme: &Theme, view: &AgentNoticeView, actions: AgentNoticeAct
             CLOSE_NOTICE_TEXT,
             CLOSE_NOTICE_LABEL.to_string(),
             actions.close_focus,
+            origin,
             Some(actions.close_click),
         ))
 }

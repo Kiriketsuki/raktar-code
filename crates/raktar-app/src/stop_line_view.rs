@@ -6,6 +6,8 @@ use gpui::{
     StatefulInteractiveElement, Window, div, px, rgb,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::stop_host::StopButtonInput;
 use crate::stop_model::StopLine;
 use crate::stop_texts;
@@ -16,6 +18,7 @@ pub fn render_stop_line(
     line: &StopLine,
     column_width: f32,
     emergency_focus: &FocusHandle,
+    origin: FocusOrigin,
     on_emergency: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> Div {
     let mut row = div()
@@ -44,7 +47,13 @@ pub fn render_stop_line(
                 .child(line.text.clone()),
         );
     if line.is_unanswered() {
-        row = row.child(emergency_button(theme, line, emergency_focus, on_emergency));
+        row = row.child(emergency_button(
+            theme,
+            line,
+            emergency_focus,
+            origin,
+            on_emergency,
+        ));
     }
     div()
         .flex_none()
@@ -59,6 +68,7 @@ fn emergency_button(
     theme: &Theme,
     line: &StopLine,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     on_emergency: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let (label, aria) = if line.emergency_busy {
@@ -72,18 +82,11 @@ fn emergency_button(
             stop_texts::EMERGENCY_STOP_ARIA_LABEL,
         )
     };
-    let text_color = if line.emergency_enabled {
-        theme.palette.foreground
-    } else {
-        theme.palette.muted_foreground
-    };
     let mut button = div()
         .id(stop_texts::STOP_LINE_EMERGENCY_ID)
         .debug_selector(|| stop_texts::STOP_LINE_EMERGENCY_ID.to_string())
         .role(Role::Button)
         .aria_label(aria)
-        .track_focus(focus)
-        .tab_stop(true)
         .flex()
         .items_center()
         .justify_center()
@@ -93,19 +96,26 @@ fn emergency_button(
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(text_color))
-        .on_click(on_emergency)
+        .text_color(rgb(theme.palette.foreground))
         .child(label);
+    if line.emergency_enabled {
+        button = button.on_click(on_emergency);
+    }
     if let Some(reason) = line.emergency_disabled_reason {
         button = button.aria_description(reason);
     }
-    button
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, origin, line.emergency_enabled),
+    )
 }
 
 pub fn render_composer_stop_button(
     theme: &Theme,
     stop: &StopButtonInput,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     on_stop: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let mut button = div()
@@ -113,8 +123,6 @@ pub fn render_composer_stop_button(
         .debug_selector(|| "composer-stop".to_string())
         .role(Role::Button)
         .aria_label(stop_texts::STOP_ARIA_LABEL)
-        .track_focus(focus)
-        .tab_stop(true)
         .flex()
         .items_center()
         .justify_center()
@@ -124,16 +132,16 @@ pub fn render_composer_stop_button(
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
         .child(stop_texts::STOP_LABEL);
     if stop.enabled {
-        button = button
-            .text_color(rgb(theme.palette.foreground))
-            .on_click(on_stop);
-    } else {
-        if let Some(reason) = stop.disabled_reason.as_ref() {
-            button = button.aria_description(reason.clone());
-        }
-        button = button.text_color(rgb(theme.palette.muted_foreground));
+        button = button.on_click(on_stop);
+    } else if let Some(reason) = stop.disabled_reason.as_ref() {
+        button = button.aria_description(reason.clone());
     }
-    button
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, origin, stop.enabled),
+    )
 }

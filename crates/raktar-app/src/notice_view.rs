@@ -1,3 +1,7 @@
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
+};
+use crate::control_look_rule::FocusOrigin;
 use crate::notices::{Notice, NoticeKind, NoticeList, NoticePause};
 use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT};
 use crate::theme::{self, Palette};
@@ -162,7 +166,7 @@ impl NoticeHost {
             self.items.insert(0, item);
             return;
         }
-        let close_focus = cx.focus_handle().tab_stop(true);
+        let close_focus = control_focus_handle(cx);
         let enter_id = notice.id.clone();
         let focus_in = cx.on_focus_in(&close_focus, window, move |this, _window, cx| {
             this.set_pause(enter_id.clone(), true, true, cx);
@@ -172,7 +176,7 @@ impl NoticeHost {
             this.set_pause(leave_id.clone(), false, true, cx);
         });
         let (copy_focus, copy_focus_in, copy_focus_out) = if notice.copy_text.is_some() {
-            let handle = cx.focus_handle().tab_stop(true);
+            let handle = control_focus_handle(cx);
             let enter_id = notice.id.clone();
             let focus_in = cx.on_focus_in(&handle, window, move |this, _window, cx| {
                 this.set_pause(enter_id.clone(), true, true, cx);
@@ -199,19 +203,29 @@ impl NoticeHost {
         );
     }
 
-    fn render_close(index: usize, item: &NoticeItem, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_close(
+        index: usize,
+        item: &NoticeItem,
+        palette: Palette,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let id = item.id.clone();
-        div()
+        let element = div()
             .id(format!("notice-close-{}", item.id))
             .flex_none()
             .role(Role::Button)
             .aria_label(CLOSE_NOTICE_LABEL)
             .debug_selector(move || format!("notice-close-{index}"))
-            .track_focus(&item.close_focus)
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                 this.dismiss(&id, cx);
             }))
-            .child(CLOSE_NOTICE_TEXT)
+            .child(CLOSE_NOTICE_TEXT);
+        apply_control_look(
+            element,
+            Some(&item.close_focus),
+            ControlLook::borderless_button(palette, origin, true),
+        )
     }
 
     fn render_notice(
@@ -219,6 +233,7 @@ impl NoticeHost {
         notice: &Notice,
         item: &NoticeItem,
         palette: Palette,
+        origin: FocusOrigin,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = notice.id.clone();
@@ -241,28 +256,27 @@ impl NoticeHost {
         if let (Some(copy_text), Some(copy_focus)) =
             (notice.copy_text.clone(), item.copy_focus.as_ref())
         {
-            row = row.child(
-                div()
-                    .id(format!("notice-copy-{}", notice.id))
-                    .flex_none()
-                    .role(Role::Button)
-                    .aria_label(crate::composer_texts::COPY_MESSAGE_ARIA_LABEL)
-                    .debug_selector(move || format!("notice-copy-{index}"))
-                    .track_focus(copy_focus)
-                    .tab_stop(true)
-                    .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                    }))
-                    .child(crate::composer_texts::COPY_MESSAGE_LABEL),
-            );
+            let copy = div()
+                .id(format!("notice-copy-{}", notice.id))
+                .flex_none()
+                .role(Role::Button)
+                .aria_label(crate::composer_texts::COPY_MESSAGE_ARIA_LABEL)
+                .debug_selector(move || format!("notice-copy-{index}"))
+                .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                }))
+                .child(crate::composer_texts::COPY_MESSAGE_LABEL);
+            let look = ControlLook::borderless_button(palette, origin, true);
+            row = row.child(apply_control_look(copy, Some(copy_focus), look));
         }
-        row.child(Self::render_close(index, item, cx))
+        row.child(Self::render_close(index, item, palette, origin, cx))
     }
 }
 
 impl Render for NoticeHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette_for(cx);
+        let origin = current_focus_origin(cx);
         let rows: Vec<AnyElement> = self
             .list
             .notices()
@@ -270,7 +284,7 @@ impl Render for NoticeHost {
             .zip(self.items.iter())
             .enumerate()
             .map(|(index, (notice, item))| {
-                Self::render_notice(index, notice, item, palette, cx).into_any_element()
+                Self::render_notice(index, notice, item, palette, origin, cx).into_any_element()
             })
             .collect();
         div()
@@ -335,6 +349,7 @@ impl StandingNoticeView {
 impl Render for StandingNoticeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette_for(cx);
+        let origin = current_focus_origin(cx);
         let mut row = div()
             .id("standing-notice")
             .role(notice_role(self.kind))
@@ -354,29 +369,27 @@ impl Render for StandingNoticeView {
             .child(self.text.clone());
         if let Some(retry) = &self.retry {
             let action = Rc::clone(&retry.on_click);
-            row = row.child(
-                div()
-                    .id("standing-notice-retry")
-                    .debug_selector(|| "standing-notice-retry".to_string())
-                    .track_focus(&retry.focus)
-                    .tab_stop(true)
-                    .role(Role::Button)
-                    .aria_label(retry.aria_label.clone())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px(px(theme::CONTROL_PADDING_X))
-                    .py(px(theme::CONTROL_PADDING_Y))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .rounded_sm()
-                    .on_click(
-                        move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            action(event, window, cx)
-                        },
-                    )
-                    .child(retry.label.clone()),
-            );
+            let button = div()
+                .id("standing-notice-retry")
+                .debug_selector(|| "standing-notice-retry".to_string())
+                .role(Role::Button)
+                .aria_label(retry.aria_label.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(theme::CONTROL_PADDING_X))
+                .py(px(theme::CONTROL_PADDING_Y))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .rounded_sm()
+                .on_click(
+                    move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        action(event, window, cx)
+                    },
+                )
+                .child(retry.label.clone());
+            let look = ControlLook::button(palette, origin, true);
+            row = row.child(apply_control_look(button, Some(&retry.focus), look));
         }
         row
     }

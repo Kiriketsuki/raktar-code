@@ -14,6 +14,7 @@ use super::moves::{KeyModifiers as MoveModifiers, MoveCommand, command_for_key};
 use super::text::Position;
 use super::undo::EditKind;
 use crate::composer_model::ScrollAction;
+use crate::control_look::{control_focus_handle, record_keyboard_focus_step};
 use crate::open_parts_state::{OpenPartsState, handle_escape_key};
 use crate::theme;
 
@@ -273,7 +274,7 @@ impl TextFieldView {
         model: TextModel,
         props: TextFieldProps,
     ) -> Self {
-        let focus_handle = cx.focus_handle().tab_stop(true);
+        let focus_handle = control_focus_handle(cx);
         let metrics = ViewMetrics::new(Rc::clone(window.text_system()), theme::palette_for(cx));
         let config = layout_config(&model, &props);
         let mut layout = FieldLayout::new(config);
@@ -696,6 +697,7 @@ impl TextFieldView {
         } else {
             window.focus_next(cx);
         }
+        record_keyboard_focus_step(window, cx);
     }
 
     fn on_enter(

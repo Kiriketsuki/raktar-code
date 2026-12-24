@@ -2,9 +2,12 @@
 
 use gpui::{Context, FocusHandle, KeyDownEvent, ScrollStrategy, Window};
 
-use crate::control_look::{handle_window_tab, is_plain_tab_key, record_focus_input};
+use crate::control_look::{
+    handle_window_tab, is_plain_tab_key, record_keyboard_focus_step, record_lost_control_focus,
+    sync_focus_origin,
+};
 use crate::control_look_rule::{
-    FocusArea, FocusInputKind, RecoveryAvailability, RecoveryTarget, focus_recovery_target,
+    FocusArea, RecoveryAvailability, RecoveryTarget, focus_recovery_target,
 };
 use crate::main_window::MainWindow;
 use crate::sidebar_frame::SidebarMode;
@@ -24,6 +27,7 @@ impl MainWindow {
             return;
         }
         self.last_focus_area = self.classify_focus_area(&focused, window, cx);
+        self.last_focused_handle = Some(focused);
     }
 
     pub(crate) fn handle_main_window_tab(
@@ -47,23 +51,41 @@ impl MainWindow {
     }
 
     pub(crate) fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(lost) = self.last_focused_handle.clone()
+            && !lost.is_rendered(window)
+        {
+            record_lost_control_focus(lost, cx);
+        }
         let rows = self.sidebar_interactive_rows();
+        let settings_open = self.settings_ui.screen.read(cx).is_open();
+        let settings_dialog_open = settings_open
+            && self
+                .settings_ui
+                .screen
+                .read_with(cx, |screen, cx| screen.dialog_is_open(cx));
+        let add_step_open = self.add_step.read(cx).is_open();
         let availability = RecoveryAvailability {
             sidebar_rows: rows.len(),
             has_composer: self.active_composer_focus(cx).is_some(),
             has_work_panel: self.work_panel.panel_focus.is_rendered(window)
                 || self.work_panel.toggle_focus.is_rendered(window),
+            settings_dialog_open,
+            settings_open,
+            add_step_open,
         };
         let target = focus_recovery_target(self.last_focus_area, availability);
         if self.apply_recovery_target(target, &rows, window, cx) {
+            sync_focus_origin(window, cx);
             return;
         }
         if let Some(ancestor) = window.focus_lost_restore_target(cx) {
             window.focus(&ancestor, cx);
+            sync_focus_origin(window, cx);
             return;
         }
         if self.root_focus.is_rendered(window) {
             window.focus(&self.root_focus, cx);
+            sync_focus_origin(window, cx);
         }
     }
 
@@ -73,13 +95,27 @@ impl MainWindow {
         window: &Window,
         cx: &Context<Self>,
     ) -> FocusArea {
+        if self.settings_ui.screen.read(cx).is_open() {
+            let dialog_open = self
+                .settings_ui
+                .screen
+                .read_with(cx, |screen, cx| screen.dialog_is_open(cx));
+            return if dialog_open {
+                FocusArea::SettingsDialog
+            } else {
+                FocusArea::SettingsScreen
+            };
+        }
+        if self.add_step.read(cx).is_open() {
+            return FocusArea::AddStepDialog;
+        }
         if let Some(index) = self.sidebar_row_index_for_handle(focused) {
             return FocusArea::SidebarRow { index };
         }
         if focused == self.new_thread_button_focus() || focused == &self.settings_ui.sidebar_focus {
             return FocusArea::SidebarControl;
         }
-        if self.timeline_area_focus.contains_focused(window, cx) {
+        if self.timeline.read(cx).owns_focus_handle(focused, cx) {
             return FocusArea::Timeline;
         }
         if self.is_composer_focus(focused, cx) {
@@ -135,6 +171,18 @@ impl MainWindow {
             RecoveryTarget::SidebarFallback => self.focus_sidebar_fallback(window, cx),
             RecoveryTarget::WorkPanelFallback => self.focus_work_panel_fallback(window, cx),
             RecoveryTarget::TopBarFallback => self.focus_top_bar_fallback(window, cx),
+            RecoveryTarget::SettingsDialogFallback => {
+                let screen = self.settings_ui.screen.clone();
+                screen.update(cx, |screen, cx| screen.focus_dialog_fallback(window, cx))
+            }
+            RecoveryTarget::SettingsScreenFallback => {
+                let screen = self.settings_ui.screen.clone();
+                screen.update(cx, |screen, cx| screen.focus_fallback(window, cx))
+            }
+            RecoveryTarget::AddStepFallback => {
+                let step = self.add_step.clone();
+                step.update(cx, |step, cx| step.focus_fallback(window, cx))
+            }
             RecoveryTarget::AreaOrRoot => false,
         }
     }
@@ -249,8 +297,11 @@ impl MainWindow {
         let Some(entry) = target else {
             return false;
         };
-        record_focus_input(FocusInputKind::Key, window, cx);
-        self.focus_sidebar_row_entry(Some(entry), window, cx)
+        let moved = self.focus_sidebar_row_entry(Some(entry), window, cx);
+        if moved {
+            record_keyboard_focus_step(window, cx);
+        }
+        moved
     }
 
     fn scroll_focused_sidebar_row_into_view(&self, window: &Window, cx: &Context<Self>) {

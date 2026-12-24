@@ -21,7 +21,10 @@ use crate::app_lifecycle::{
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
-use crate::control_look::{control_focus_handle, focus_origin_watcher, install_focus_origin};
+use crate::control_look::{
+    control_focus_handle, current_focus_origin, focus_origin_watcher, install_focus_origin,
+    sync_focus_origin,
+};
 use crate::control_look_rule::FocusArea;
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_view::{AppliedShortcuts, initial_shortcuts};
@@ -223,9 +226,9 @@ pub struct MainWindow {
     retry_focus: FocusHandle,
     pub(crate) home_focus: FocusHandle,
     pub(crate) notice_focus: FocusHandle,
-    pub(crate) timeline_area_focus: FocusHandle,
     pub(crate) root_focus: FocusHandle,
     pub(crate) last_focus_area: FocusArea,
+    pub(crate) last_focused_handle: Option<FocusHandle>,
     _poll_task: Task<()>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
@@ -277,9 +280,9 @@ impl MainWindow {
             retry_focus: control_focus_handle(cx),
             home_focus: control_focus_handle(cx),
             notice_focus: control_focus_handle(cx),
-            timeline_area_focus: cx.focus_handle(),
             root_focus,
             last_focus_area: FocusArea::Other,
+            last_focused_handle: None,
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         }
@@ -516,6 +519,7 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_focus_origin(window, cx);
         self.record_current_focus(window, cx);
         let theme = current_theme(cx);
         self.apply_window_title(window);
@@ -527,7 +531,13 @@ impl Render for MainWindow {
         let main_area = if self.app_shown {
             self.render_app_area(&theme, window, cx)
         } else {
-            render_main_content(&theme, content, &self.retry_focus, retry_click)
+            render_main_content(
+                &theme,
+                content,
+                &self.retry_focus,
+                current_focus_origin(cx),
+                retry_click,
+            )
         };
         let top_bar = self.render_top_bar_with_control(&theme, cx);
         let mut root = div()

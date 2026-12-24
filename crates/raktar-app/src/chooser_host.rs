@@ -23,6 +23,7 @@ use crate::chooser_view::{ChooserEvent, ComposerRowTargets, render_composer_row}
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::{TextCheck, thread_provider};
 use crate::composer_row_layout::composer_row_layout;
+use crate::control_look::current_focus_origin;
 use crate::local_state::put_draft;
 use crate::main_window::MainWindow;
 use crate::model_choice::{
@@ -391,6 +392,7 @@ impl MainWindow {
             stop,
             stop_click,
             popup_anchor: self.composer.chooser_anchor,
+            focus_origin: current_focus_origin(cx),
         };
         render_composer_row(theme, view, layout, changing, popup, targets)
     }
@@ -588,6 +590,7 @@ impl MainWindow {
             check_focus: &self.composer.notice_check_focus,
             settings_focus: &self.composer.notice_settings_focus,
             close_focus: &self.composer.notice_close_focus,
+            focus_origin: current_focus_origin(cx),
         };
         Some(render_agent_notice(theme, &view, actions))
     }

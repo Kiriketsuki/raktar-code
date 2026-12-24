@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::layout::{FieldLayout, VisibleRow};
-use super::model::TextModel;
+use super::model::{FieldMode, TextModel};
 use super::paint::{
     accessibility_description, paint_row_decorations, paint_row_selection, paint_row_text,
 };
@@ -20,6 +20,8 @@ use super::view::{
     CachedShape, FieldGeometry, GeometryRow, PaintMarks, RenderStats, ShapeCache, TextFieldView,
     field_height,
 };
+use crate::control_look::{ControlLook, apply_control_look, current_focus_origin};
+use crate::control_look_rule::FocusOrigin;
 use crate::scroll_bar_view::{
     MULTI_LINE_TEXT_FIELD_KEY_CONTEXT, SINGLE_LINE_TEXT_FIELD_KEY_CONTEXT,
 };
@@ -27,20 +29,28 @@ use crate::theme;
 
 const FIELD_DEBUG_SELECTOR: &str = "text-field";
 
+struct FieldLook {
+    palette: theme::Palette,
+    origin: FocusOrigin,
+    enabled: bool,
+}
+
 impl Render for TextFieldView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_layout();
         let palette = theme::palette_for(cx);
+        let origin = current_focus_origin(cx);
         let total_height = {
             let layout = self.layout.borrow();
             field_height(&layout)
         };
-        let (role, description, value) = {
+        let (role, description, value, enabled) = {
             let model = self.model.borrow();
             (
                 field_role(&model),
                 accessibility_description(&model, &self.props),
                 accessibility_value(&model, window),
+                model.mode() != FieldMode::Disabled,
             )
         };
         let mut stats = self.stats.borrow_mut();
@@ -48,6 +58,11 @@ impl Render for TextFieldView {
         drop(stats);
         *self.marks.borrow_mut() = PaintMarks::default();
         let shared = PaintShared::new(self, cx, palette);
+        let look = FieldLook {
+            palette,
+            origin,
+            enabled,
+        };
         field_element(
             self,
             cx,
@@ -56,7 +71,7 @@ impl Render for TextFieldView {
             role,
             description,
             value,
-            palette,
+            look,
         )
     }
 }
@@ -70,7 +85,7 @@ fn field_element(
     role: Role,
     description: Option<String>,
     value: Option<String>,
-    palette: theme::Palette,
+    look: FieldLook,
 ) -> Stateful<Div> {
     let selector = format!("text-field-{:x}", cx.entity_id().as_u64());
     let mut element = div()
@@ -87,7 +102,6 @@ fn field_element(
     }
     let element =
         element
-            .track_focus(&view.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.on_key_down(event, window, cx)
             }))
@@ -106,7 +120,7 @@ fn field_element(
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.on_scroll(event, window, cx)
             }));
-    style_field(element, view, shared, total_height, palette)
+    style_field(element, view, shared, total_height, look)
 }
 
 fn style_field(
@@ -114,20 +128,30 @@ fn style_field(
     view: &TextFieldView,
     shared: PaintShared,
     total_height: f32,
-    palette: theme::Palette,
+    look: FieldLook,
 ) -> Stateful<Div> {
-    element
+    let styled = element
         .w(px(view.props.width))
         .h(px(total_height))
-        .bg(rgb(palette.panel))
+        .bg(rgb(look.palette.panel))
         .border_1()
         .border_color(if view.props.invalid {
-            rgb(palette.danger)
+            rgb(look.palette.danger)
         } else {
-            rgb(palette.border)
+            rgb(look.palette.border)
         })
         .overflow_hidden()
-        .child(field_canvas(shared))
+        .child(field_canvas(shared));
+    apply_control_look(
+        styled,
+        Some(&view.focus_handle),
+        ControlLook::text_field(
+            look.palette,
+            look.origin,
+            look.enabled,
+            view.props.composer_mode,
+        ),
+    )
 }
 
 fn field_canvas(shared: PaintShared) -> Canvas<()> {

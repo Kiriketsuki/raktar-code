@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::app_lifecycle::fatal_shown;
+use crate::control_look::current_focus_origin;
 use crate::focus_return::FocusReturn;
 use crate::main_window::MainWindow;
 use crate::open_parts_state::CloseHandler;
@@ -467,9 +468,11 @@ impl MainWindow {
             tab_scroll: self.work_panel.tab_strip_scroll.clone(),
             preview,
         };
+        let origin = current_focus_origin(cx);
         match frame.placement {
             WorkPanelPlacement::Docked => row.child(render_work_panel_panel(
                 theme,
+                origin,
                 state,
                 &frame,
                 self.work_panel_panel_focus(),
@@ -483,6 +486,7 @@ impl MainWindow {
                     });
                 row.child(render_work_panel_overlay(
                     theme,
+                    origin,
                     state,
                     &frame,
                     self.work_panel_panel_focus(),
@@ -507,6 +511,7 @@ impl MainWindow {
         });
         let toggle = render_work_panel_toggle(
             theme,
+            current_focus_origin(cx),
             has_project,
             open,
             self.environment.keyboard_bindings(),

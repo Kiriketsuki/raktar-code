@@ -1,3 +1,5 @@
+use crate::control_look::{ControlLook, apply_control_look, current_focus_origin, trap_tab_key};
+use crate::control_look_rule::FocusOrigin;
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::panel_model::PanelModel;
@@ -40,7 +42,7 @@ impl<M: PanelModel> ListPanelState<M> {
         let state = Self {
             model: <M as Default>::default(),
             open: false,
-            focus_handle: cx.focus_handle().tab_stop(true),
+            focus_handle: cx.focus_handle(),
             focus_return: FocusReturn::new(),
             open_parts,
             part_id,
@@ -139,6 +141,10 @@ pub(crate) trait PanelHost: Sized + EventEmitter<ListEvent> + 'static {
         if !self.panel().open {
             return;
         }
+        if trap_tab_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let key = event.keystroke.key.as_str();
         if key == "escape" {
             let open_parts = self.panel().open_parts.clone();
@@ -185,6 +191,7 @@ fn render_panel_row<V: PanelHost>(
     entry: &<V::Model as PanelModel>::Entry,
     selected: bool,
     palette: Palette,
+    origin: FocusOrigin,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let label = <V::Model as PanelModel>::label(entry).to_string();
@@ -214,7 +221,7 @@ fn render_panel_row<V: PanelHost>(
     } else {
         element = element.aria_description(DISABLED_DESCRIPTION);
     }
-    element
+    apply_control_look(element, None, ControlLook::row(palette, origin, enabled))
 }
 
 pub(crate) fn render_panel<V: PanelHost>(
@@ -223,6 +230,7 @@ pub(crate) fn render_panel<V: PanelHost>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let palette = theme::palette_for(cx);
+    let origin = current_focus_origin(cx);
     if !view.panel().open {
         return div().into_any_element();
     }
@@ -234,7 +242,7 @@ pub(crate) fn render_panel<V: PanelHost>(
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            render_panel_row::<V>(index, entry, active == Some(index), palette, cx)
+            render_panel_row::<V>(index, entry, active == Some(index), palette, origin, cx)
                 .into_any_element()
         })
         .collect();

@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::app_lifecycle::set_sidebar_open;
+use crate::control_look::current_focus_origin;
 use crate::main_window::{MainWindow, main_content_area};
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::shortcuts::Platform;
@@ -129,6 +130,7 @@ impl MainWindow {
 
     pub(crate) fn render_top_bar_with_control(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let view = self.frame.view();
+        let origin = current_focus_origin(cx);
         let leading: AnyElement = if view.control == ControlPlace::TopBarLeft {
             let platform = Platform::current();
             let chord = self.sidebar_shortcut_chord();
@@ -141,6 +143,7 @@ impl MainWindow {
                 platform,
                 &chord,
                 &self.sidebar_toggle_focus,
+                origin,
                 click,
             )
             .into_any_element()
@@ -151,6 +154,7 @@ impl MainWindow {
             minimize: &self.minimize_focus,
             maximize: &self.maximize_focus,
             close: &self.close_focus,
+            origin,
         };
         let start_move = !self.frame.overlay_open();
         render_top_bar(
@@ -238,10 +242,11 @@ impl MainWindow {
     }
 
     fn sidebar_settings_control(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let origin = current_focus_origin(cx);
         let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
             this.on_sidebar_settings_click(window, cx);
         });
-        render_sidebar_settings_control(theme, &self.settings_ui.sidebar_focus, click)
+        render_sidebar_settings_control(theme, &self.settings_ui.sidebar_focus, origin, click)
     }
 
     fn sync_overlay_change(

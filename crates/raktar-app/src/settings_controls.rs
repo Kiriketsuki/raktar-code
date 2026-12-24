@@ -3,16 +3,20 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, FocusHandle, Role, Toggled, Window, div, px, rgb};
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::main_window::heading_text;
 use crate::settings_texts as texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_radio_option(
     theme: &Theme,
     id: String,
     label: String,
     selected: bool,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let border = if selected {
@@ -26,11 +30,9 @@ pub(crate) fn render_radio_option(
         texts::UNSELECTED_MARK
     };
     let selector = id.clone();
-    div()
+    let element = div()
         .id(id)
         .debug_selector(move || selector)
-        .track_focus(focus)
-        .tab_stop(true)
         .role(Role::RadioButton)
         .aria_label(label.clone())
         .aria_toggled(if selected {
@@ -50,8 +52,13 @@ pub(crate) fn render_radio_option(
         .text_color(rgb(theme.palette.foreground))
         .on_click(on_click)
         .child(mark)
-        .child(label)
-        .into_any_element()
+        .child(label);
+    apply_control_look(
+        element,
+        Some(focus),
+        ControlLook::button(theme.palette, origin, true),
+    )
+    .into_any_element()
 }
 
 pub(crate) fn render_page_heading(theme: &Theme, title: &'static str) -> AnyElement {

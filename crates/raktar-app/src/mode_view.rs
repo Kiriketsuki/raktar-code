@@ -7,6 +7,8 @@ use gpui::{
 };
 
 use crate::chooser_texts;
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::home_view::ClickAction;
 use crate::permission_mode_view::ModeRow;
 use crate::settings_texts;
@@ -22,6 +24,7 @@ pub(crate) fn mode_control(
     click: ClickAction,
     width: f32,
     enabled: bool,
+    origin: FocusOrigin,
 ) -> Stateful<Div> {
     let aria = if enabled {
         format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label)
@@ -45,22 +48,26 @@ pub(crate) fn mode_control(
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
         .child(label.to_string());
     if enabled {
-        button = button
-            .track_focus(&focus)
-            .tab_stop(true)
-            .text_color(rgb(theme.palette.foreground))
-            .on_click(click);
+        button = button.on_click(click);
     } else {
-        button = button
-            .aria_description(DISABLED_DESCRIPTION)
-            .text_color(rgb(theme.palette.muted_foreground));
+        button = button.aria_description(DISABLED_DESCRIPTION);
     }
-    button
+    apply_control_look(
+        button,
+        Some(&focus),
+        ControlLook::button(theme.palette, origin, enabled),
+    )
 }
 
-pub(crate) fn mode_header_control(theme: &Theme, label: &str, enabled: bool) -> Stateful<Div> {
+pub(crate) fn mode_header_control(
+    theme: &Theme,
+    label: &str,
+    enabled: bool,
+    origin: FocusOrigin,
+) -> Stateful<Div> {
     let aria = if enabled {
         format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label)
     } else {
@@ -78,18 +85,24 @@ pub(crate) fn mode_header_control(theme: &Theme, label: &str, enabled: bool) -> 
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
         .child(label.to_string());
-    if enabled {
-        control = control.text_color(rgb(theme.palette.foreground));
-    } else {
-        control = control
-            .aria_description(DISABLED_DESCRIPTION)
-            .text_color(rgb(theme.palette.muted_foreground));
+    if !enabled {
+        control = control.aria_description(DISABLED_DESCRIPTION);
     }
-    control
+    apply_control_look(
+        control,
+        None,
+        ControlLook::button(theme.palette, origin, enabled),
+    )
 }
 
-pub(crate) fn mode_row(theme: &Theme, row: &ModeRow, active: bool) -> Stateful<Div> {
+pub(crate) fn mode_row(
+    theme: &Theme,
+    row: &ModeRow,
+    active: bool,
+    origin: FocusOrigin,
+) -> Stateful<Div> {
     let mut element = div()
         .id(row.element_id.clone())
         .debug_selector({
@@ -106,11 +119,7 @@ pub(crate) fn mode_row(theme: &Theme, row: &ModeRow, active: bool) -> Stateful<D
         .h(px(COMPOSER_ROW_HEIGHT))
         .px(px(CONTROL_PADDING_X))
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(if row.enabled {
-            theme.palette.foreground
-        } else {
-            theme.palette.muted_foreground
-        }))
+        .text_color(rgb(theme.palette.foreground))
         .when(active || row.selected, |row| {
             row.bg(rgb(theme.palette.sidebar))
         });
@@ -133,5 +142,9 @@ pub(crate) fn mode_row(theme: &Theme, row: &ModeRow, active: bool) -> Stateful<D
     if !row.enabled {
         element = element.aria_description(DISABLED_DESCRIPTION);
     }
-    element
+    apply_control_look(
+        element,
+        None,
+        ControlLook::row(theme.palette, origin, row.enabled),
+    )
 }

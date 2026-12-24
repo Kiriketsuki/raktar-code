@@ -11,6 +11,7 @@ use gpui::{
     WeakEntity, Window, div, px, rgb,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
 use crate::message_text_view::MessageTextView;
 use crate::theme::code_font;
 use crate::theme::{
@@ -127,7 +128,7 @@ pub(crate) fn render_tool_row(
         container = if row.kind == ToolRowKind::Reasoning {
             container.child(reasoning_detail(row, context))
         } else if let Some(text) = detail.as_ref() {
-            container.child(planned_or_plain_detail(row, text, context, window))
+            container.child(planned_or_plain_detail(row, text, context, window, cx))
         } else {
             container
         };
@@ -144,7 +145,7 @@ fn row_header(
 ) -> Stateful<Div> {
     let focus = row
         .has_detail
-        .then(|| ensure_focus_in(&context.focus, &format!("tool:{id}"), || cx.focus_handle()));
+        .then(|| ensure_focus_in(&context.focus, &format!("tool:{id}"), cx));
     let label = display_label(row, open);
     let mut header = div()
         .id(format!("timeline-tool-header-{id}"))
@@ -160,18 +161,20 @@ fn row_header(
         .children(state_mark_element(row, &context.theme))
         .children(time_element(row, context));
     if let Some(handle) = focus {
-        header = header
-            .role(Role::Button)
-            .aria_label(row_aria_label_for(row, &label))
-            .aria_expanded(open)
-            .aria_description(if open {
-                texts::ROW_OPEN_STATE
-            } else {
-                texts::ROW_CLOSED_STATE
-            })
-            .track_focus(&handle)
-            .tab_stop(true)
-            .on_click(click_listener(id, &context.weak));
+        header = apply_control_look(
+            header
+                .role(Role::Button)
+                .aria_label(row_aria_label_for(row, &label))
+                .aria_expanded(open)
+                .aria_description(if open {
+                    texts::ROW_OPEN_STATE
+                } else {
+                    texts::ROW_CLOSED_STATE
+                })
+                .on_click(click_listener(id, &context.weak)),
+            Some(&handle),
+            ControlLook::row(context.theme.palette, context.focus_origin, true),
+        );
     } else {
         header = header
             .role(Role::Group)
@@ -245,7 +248,7 @@ fn mark_element(mark: ToolStateMark, theme: &Theme) -> Option<AnyElement> {
 pub(crate) fn render_fold_row(row: &FoldRow, context: &RenderContext, cx: &mut App) -> AnyElement {
     let open = context.tool.open_folds.contains(&row.item_id);
     let id = row.item_id.as_str();
-    let handle = ensure_focus_in(&context.focus, &format!("fold:{id}"), || cx.focus_handle());
+    let handle = ensure_focus_in(&context.focus, &format!("fold:{id}"), cx);
     let mut container = div()
         .debug_selector({
             let id = id.to_string();
@@ -282,7 +285,7 @@ fn fold_header(
 ) -> Stateful<Div> {
     let id = row.item_id.as_str();
     let key = row.item_id.clone();
-    div()
+    let header = div()
         .id(format!("timeline-fold-header-{id}"))
         .flex()
         .items_center()
@@ -312,13 +315,16 @@ fn fold_header(
         .aria_label(row.aria_label.clone())
         .aria_expanded(open)
         .aria_description(fold_state_text(open))
-        .track_focus(handle)
-        .tab_stop(true)
         .on_click(
             move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
                 let _ = weak.update(cx, |view, cx| view.toggle_fold_key(&key, cx));
             },
-        )
+        );
+    apply_control_look(
+        header,
+        Some(handle),
+        ControlLook::row(context.theme.palette, context.focus_origin, true),
+    )
 }
 
 fn fold_state_text(open: bool) -> &'static str {
@@ -409,6 +415,7 @@ fn planned_or_plain_detail(
     detail: &ToolDetail,
     context: &RenderContext,
     window: &Window,
+    cx: &mut App,
 ) -> AnyElement {
     let id = row.item_id.as_str();
     let handle = scroll_handle(context, id);
@@ -426,12 +433,19 @@ fn planned_or_plain_detail(
         body = body.child(detail_section(section));
     }
     let mut box_el = detail_shell(id, context).child(body);
+    let focus_key = format!("tool-detail:{id}");
     box_el = if overflows {
-        box_el
-            .h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .track_scroll(&handle)
+        let focus = ensure_focus_in(&context.focus, &focus_key, cx);
+        apply_control_look(
+            box_el
+                .h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
+                .overflow_y_scroll()
+                .track_scroll(&handle),
+            Some(&focus),
+            ControlLook::scroll_box(context.theme.palette, context.focus_origin),
+        )
     } else {
+        context.focus.borrow_mut().remove(&focus_key);
         box_el.max_h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
     };
     box_el.into_any_element()

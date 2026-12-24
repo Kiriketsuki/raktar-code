@@ -228,7 +228,8 @@ pub fn record_lost_control_focus(handle: FocusHandle, cx: &mut App) {
 
 /// Clear any pending focus return when the person intentionally moves focus elsewhere.
 pub fn clear_pending_focus_return(cx: &mut App) {
-    if let Some(global) = cx.try_global_mut::<FocusOriginGlobal>() {
+    if cx.try_global::<FocusOriginGlobal>().is_some() {
+        let global = cx.global_mut::<FocusOriginGlobal>();
         global.pending_return = global.pending_return.on_user_move();
         global.pending_handle = None;
     }

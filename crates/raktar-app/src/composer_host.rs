@@ -20,6 +20,7 @@ use crate::composer_model::{
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
+use crate::control_look::control_focus_handle;
 use crate::local_state::{LocalState, ThreadTextKey, set_draft_text as set_draft_text_in_state};
 use crate::main_window::MainWindow;
 use crate::notice_view::StandingNoticeView;
@@ -137,12 +138,12 @@ impl ComposerHost {
             mode_call: None,
             notice_state: AgentNoticeState::new(),
             notice_check: None,
-            chooser_focus: cx.focus_handle().tab_stop(true),
-            mode_focus: cx.focus_handle().tab_stop(true),
-            notice_check_focus: cx.focus_handle().tab_stop(true),
-            notice_settings_focus: cx.focus_handle().tab_stop(true),
-            notice_close_focus: cx.focus_handle().tab_stop(true),
-            send_focus: cx.focus_handle().tab_stop(true),
+            chooser_focus: control_focus_handle(cx),
+            mode_focus: control_focus_handle(cx),
+            notice_check_focus: control_focus_handle(cx),
+            notice_settings_focus: control_focus_handle(cx),
+            notice_close_focus: control_focus_handle(cx),
+            send_focus: control_focus_handle(cx),
             area_width: 0.0,
         }
     }

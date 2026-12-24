@@ -13,6 +13,10 @@ use raktar_client::ConnectionState;
 
 use crate::catalog_data::ThreadRow;
 use crate::client_ids::random_id_source;
+use crate::control_look::{
+    control_focus_handle, current_focus_origin, record_lost_control_focus,
+    restore_pending_focus_if_returned, sync_focus_origin,
+};
 use crate::environment_data::EnvironmentViewData;
 use crate::main_window::current_theme;
 use crate::open_parts_state::OpenPartsState;
@@ -32,7 +36,7 @@ use crate::providers_texts as texts;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::settings_controls::render_page_heading;
 use crate::settings_texts;
-use crate::text_field::TextFieldView;
+use crate::text_field::{FieldMode, TextFieldView};
 use crate::theme::{CONTENT_GAP, PROVIDERS_RECORD_WIDTH, SETTINGS_CONTENT_PADDING, Theme};
 
 const PAGE_ID: &str = "settings-page-providers";
@@ -109,10 +113,10 @@ impl ProvidersPage {
             arguments: HashMap::new(),
             variable_names: HashMap::new(),
             variable_values: HashMap::new(),
-            switch_focus: cx.focus_handle().tab_stop(true),
-            check_focus: cx.focus_handle().tab_stop(true),
-            add_argument_focus: cx.focus_handle().tab_stop(true),
-            add_variable_focus: cx.focus_handle().tab_stop(true),
+            switch_focus: control_focus_handle(cx),
+            check_focus: control_focus_handle(cx),
+            add_argument_focus: control_focus_handle(cx),
+            add_variable_focus: control_focus_handle(cx),
             remove_argument_focus: HashMap::new(),
             remove_variable_focus: HashMap::new(),
             sensitive_focus: HashMap::new(),
@@ -258,44 +262,57 @@ impl ProvidersPage {
         if !self.model.form_visible() {
             return stops;
         }
-        stops.push(self.check_focus.clone());
-        stops.push(self.switch_focus.clone());
-        if let Some(slot) = self.display_name.as_ref() {
-            stops.push(slot.entity.read(cx).focus_handle().clone());
+        let editable = self.model.editable();
+        if self.model.check_enabled() {
+            stops.push(self.check_focus.clone());
         }
-        if let Some(slot) = self.executable.as_ref() {
-            stops.push(slot.entity.read(cx).focus_handle().clone());
+        if editable {
+            stops.push(self.switch_focus.clone());
         }
+        push_enabled_field(&mut stops, self.display_name.as_ref(), cx);
+        push_enabled_field(&mut stops, self.executable.as_ref(), cx);
         for row in self.model.arguments() {
-            if let Some(slot) = self.arguments.get(&row.id) {
-                stops.push(slot.entity.read(cx).focus_handle().clone());
-            }
-            if let Some(handle) = self.remove_argument_focus.get(&row.id) {
+            push_enabled_field(&mut stops, self.arguments.get(&row.id), cx);
+            if editable && let Some(handle) = self.remove_argument_focus.get(&row.id) {
                 stops.push(handle.clone());
             }
         }
-        stops.push(self.add_argument_focus.clone());
-        for row in self.model.variables() {
-            if let Some(slot) = self.variable_names.get(&row.id) {
-                stops.push(slot.entity.read(cx).focus_handle().clone());
-            }
-            if let Some(slot) = self.variable_values.get(&row.id) {
-                stops.push(slot.entity.read(cx).focus_handle().clone());
-            }
-            if let Some(handle) = self.sensitive_focus.get(&row.id) {
-                stops.push(handle.clone());
-            }
-            if let Some(handle) = self.remove_variable_focus.get(&row.id) {
-                stops.push(handle.clone());
-            }
+        if editable {
+            stops.push(self.add_argument_focus.clone());
         }
-        stops.push(self.add_variable_focus.clone());
+        self.push_variable_tab_stops(&mut stops, editable, cx);
+        if editable {
+            stops.push(self.add_variable_focus.clone());
+        }
         stops
+    }
+
+    fn push_variable_tab_stops(&self, stops: &mut Vec<FocusHandle>, editable: bool, cx: &App) {
+        for row in self.model.variables() {
+            push_enabled_field(stops, self.variable_names.get(&row.id), cx);
+            push_enabled_field(stops, self.variable_values.get(&row.id), cx);
+            if editable
+                && !variable_identity_locked(row)
+                && let Some(handle) = self.sensitive_focus.get(&row.id)
+            {
+                stops.push(handle.clone());
+            }
+            if editable && let Some(handle) = self.remove_variable_focus.get(&row.id) {
+                stops.push(handle.clone());
+            }
+        }
     }
 }
 
 impl Render for ProvidersPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.check_focus.is_focused(window) && !self.model.check_enabled() {
+            record_lost_control_focus(self.check_focus.clone(), cx);
+        }
+        sync_focus_origin(window, cx);
+        window.defer(cx, |window, cx| {
+            let _ = restore_pending_focus_if_returned(window, cx);
+        });
         let content = self.render_content(window, cx);
         let source = ScrollSource::Handle(self.page_scroll.clone());
         let bar = self.page_bar.clone();
@@ -365,8 +382,12 @@ impl ProvidersPage {
     fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.model.check_enabled();
         let label = self.model.check_label().to_string();
-        let click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+        let click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, window, cx| {
+            let had_focus = this.check_focus.is_focused(window);
             this.dispatch(ProvidersEvent::CheckPressed, cx);
+            if had_focus && !this.model.check_enabled() {
+                record_lost_control_focus(this.check_focus.clone(), cx);
+            }
         });
         let button = plain_control(
             theme.palette,
@@ -375,6 +396,7 @@ impl ProvidersPage {
             texts::CHECK_ARIA_LABEL.to_string(),
             enabled,
             &self.check_focus,
+            current_focus_origin(cx),
             click,
         );
         let time = note_element(
@@ -462,6 +484,7 @@ impl ProvidersPage {
             Role::Switch,
             self.model.editable(),
             &self.switch_focus,
+            current_focus_origin(cx),
             click,
         );
         div()
@@ -511,6 +534,7 @@ impl ProvidersPage {
             self.remove_argument_focus
                 .get(&id)
                 .unwrap_or(&self.switch_focus),
+            current_focus_origin(cx),
             remove_click,
         );
         div()
@@ -534,6 +558,7 @@ impl ProvidersPage {
             texts::ADD_ARGUMENT_LABEL.to_string(),
             self.model.editable(),
             &self.add_argument_focus,
+            current_focus_origin(cx),
             add_click,
         )
         .into_any_element()
@@ -554,6 +579,7 @@ impl ProvidersPage {
             texts::ADD_VARIABLE_LABEL.to_string(),
             self.model.editable(),
             &self.add_variable_focus,
+            current_focus_origin(cx),
             add_click,
         ));
         if let Some(note) = self.model.variable_note() {
@@ -623,6 +649,7 @@ impl ProvidersPage {
             self.remove_variable_focus
                 .get(&id)
                 .unwrap_or(&self.switch_focus),
+            current_focus_origin(cx),
             remove_click,
         );
         let name = self.variable_names.get(&id).map(|slot| slot.entity.clone());
@@ -663,6 +690,7 @@ impl ProvidersPage {
             Role::CheckBox,
             editable && !locked,
             self.sensitive_focus.get(&id).unwrap_or(&self.switch_focus),
+            current_focus_origin(cx),
             click,
         )
         .into_any_element()
@@ -712,5 +740,14 @@ impl ProvidersPage {
             }
         }
         column.into_any_element()
+    }
+}
+
+fn push_enabled_field(stops: &mut Vec<FocusHandle>, slot: Option<&FieldSlot>, cx: &App) {
+    if let Some(slot) = slot {
+        let field = slot.entity.read(cx);
+        if field.mode() != FieldMode::Disabled {
+            stops.push(field.focus_handle().clone());
+        }
     }
 }

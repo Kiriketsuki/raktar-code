@@ -1,10 +1,16 @@
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
+    cycle_focus_handles, is_plain_tab_key, record_keyboard_focus_step,
+    restore_pending_focus_if_returned,
+};
+use crate::control_look_rule::FocusOrigin;
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::shared_texts::{DIALOG_BUSY_LABEL, DIALOG_CANCEL_LABEL, DISABLED_DESCRIPTION};
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Role,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Role,
     Subscription, Window, div, px, rgb,
 };
 
@@ -97,9 +103,9 @@ impl DialogView {
         });
         Self {
             dialog: None,
-            focus_handle: cx.focus_handle().tab_stop(true),
-            cancel_focus: cx.focus_handle().tab_stop(true),
-            confirm_focus: cx.focus_handle().tab_stop(true),
+            focus_handle: cx.focus_handle(),
+            cancel_focus: control_focus_handle(cx),
+            confirm_focus: control_focus_handle(cx),
             focus_return: FocusReturn::new(),
             open_parts,
             part_id,
@@ -130,6 +136,25 @@ impl DialogView {
 
     pub fn is_open(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    pub(crate) fn focus_fallback(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(dialog) = self.dialog.as_ref() else {
+            return false;
+        };
+        if !dialog.busy {
+            for handle in [&self.confirm_focus, &self.cancel_focus] {
+                if handle.is_rendered(window) {
+                    window.focus(handle, cx);
+                    return true;
+                }
+            }
+        }
+        if self.focus_handle.is_rendered(window) {
+            window.focus(&self.focus_handle, cx);
+            return true;
+        }
+        false
     }
 
     pub fn set_busy(&mut self, busy: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -200,7 +225,7 @@ impl DialogView {
             }
             return;
         }
-        if key == "tab" {
+        if is_plain_tab_key(event) {
             cx.stop_propagation();
             self.cycle_focus(window, cx, event.keystroke.modifiers.shift);
         }
@@ -212,18 +237,11 @@ impl DialogView {
         };
         if busy {
             window.focus(&self.focus_handle, cx);
+            record_keyboard_focus_step(window, cx);
             return;
         }
-        let order = [&self.focus_handle, &self.cancel_focus, &self.confirm_focus];
-        let current = order.iter().position(|handle| handle.is_focused(window));
-        let next = match current {
-            Some(index) if backwards => (index + order.len() - 1) % order.len(),
-            Some(index) => (index + 1) % order.len(),
-            None => 0,
-        };
-        if let Some(handle) = order.get(next) {
-            window.focus(handle, cx);
-        }
+        let handles = [self.cancel_focus.clone(), self.confirm_focus.clone()];
+        let _ = cycle_focus_handles(&handles, backwards, window, cx);
     }
 
     fn on_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -246,7 +264,13 @@ impl DialogView {
         }
     }
 
-    fn render_button(&self, confirm: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_button(
+        &self,
+        confirm: bool,
+        palette: Palette,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(dialog) = self.dialog.as_ref() else {
             return div().into_any_element();
         };
@@ -279,32 +303,35 @@ impl DialogView {
             .text_color(color)
             .child(label);
         if !dialog.busy {
-            element = element.track_focus(focus).on_click(cx.listener(
-                move |this, _: &ClickEvent, window, cx| {
-                    if confirm {
-                        this.on_confirm(cx);
-                    } else {
-                        this.on_cancel(window, cx);
-                    }
-                },
-            ));
+            element = element.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if confirm {
+                    this.on_confirm(cx);
+                } else {
+                    this.on_cancel(window, cx);
+                }
+            }));
         } else {
             element = element.aria_description(DISABLED_DESCRIPTION);
         }
-        element.into_any_element()
+        let look = ControlLook::borderless_button(palette, origin, !dialog.busy);
+        apply_control_look(element, Some(focus), look).into_any_element()
     }
 }
 
 impl Render for DialogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.defer(cx, |window, cx| {
+            restore_pending_focus_if_returned(window, cx);
+        });
         let palette = theme::palette_for(cx);
+        let origin = current_focus_origin(cx);
         let Some(dialog) = self.dialog.as_ref() else {
             return div().into_any_element();
         };
         let title = dialog.title.clone();
         let text = dialog.text.clone();
-        let cancel = self.render_button(false, palette, cx);
-        let confirm = self.render_button(true, palette, cx);
+        let cancel = self.render_button(false, palette, origin, cx);
+        let confirm = self.render_button(true, palette, origin, cx);
         div()
             .relative()
             .size_full()

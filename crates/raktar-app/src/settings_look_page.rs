@@ -3,6 +3,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, ClickEvent, Context, div, px};
 
+use crate::control_look::current_focus_origin;
 use crate::preferences::{AppearanceMode, DevicePreferences};
 use crate::settings_controls::{render_page_heading, render_radio_option, render_setting_section};
 use crate::settings_model::{APPEARANCE_MODES, PreferenceChoice};
@@ -16,6 +17,7 @@ pub(crate) fn render(
     preferences: &DevicePreferences,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
+    let origin = current_focus_origin(cx);
     let mut options = Vec::new();
     for (mode, focus) in APPEARANCE_MODES
         .iter()
@@ -33,6 +35,7 @@ pub(crate) fn render(
             texts::appearance_label(mode).to_string(),
             preferences.appearance_mode == mode,
             focus,
+            origin,
             click,
         ));
     }

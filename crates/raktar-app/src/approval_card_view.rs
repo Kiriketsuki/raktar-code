@@ -22,6 +22,7 @@ use crate::approval_scroll::{
 };
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
+use crate::control_look::{ControlLook, apply_control_look, control_focus_handle};
 use crate::scroll_bar_view::{ScrollSource, handle_scroll_key};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
@@ -385,10 +386,8 @@ fn text_box(
     let bar = ensure_box_bar(context, item_id, slot, handle, cx);
     let source = ScrollSource::Handle(handle.clone());
     let key_bar = bar.clone();
-    shell
+    let element = shell
         .h(px(TIMELINE_APPROVAL_TEXT_MAX_HEIGHT))
-        .track_focus(&focus)
-        .tab_stop(true)
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if handle_scroll_key(&source, &key_bar, event, window, cx) {
                 cx.stop_propagation();
@@ -406,8 +405,13 @@ fn text_box(
                 .py(px(CONTROL_PADDING_Y))
                 .child(styled),
         )
-        .child(bar)
-        .into_any_element()
+        .child(bar);
+    apply_control_look(
+        element,
+        Some(&focus),
+        ControlLook::scroll_box(context.theme.palette, context.focus_origin),
+    )
+    .into_any_element()
 }
 
 fn plain_text_box(
@@ -531,7 +535,7 @@ fn action_focus(context: &RenderContext, item_id: &str, suffix: &str, cx: &mut A
     if let Some(handle) = context.focus.borrow().get(&key) {
         return handle.clone();
     }
-    let handle = cx.focus_handle().tab_stop(true);
+    let handle = control_focus_handle(cx);
     context.focus.borrow_mut().insert(key, handle.clone());
     handle
 }
@@ -551,24 +555,18 @@ fn action_button(spec: ActionButton<'_>) -> AnyElement {
     let suffix = spec.suffix;
     let request_id = spec.request_id.to_string();
     let selector = spec.request_id.to_string();
-    let color = if spec.enabled {
-        spec.context.theme.palette.foreground
-    } else {
-        spec.context.theme.palette.muted_foreground
-    };
     let mut button = div()
         .id(format!("timeline-approval-{suffix}-{request_id}"))
         .debug_selector(move || format!("timeline-approval-{suffix}-{selector}"))
         .role(Role::Button)
         .aria_label(spec.aria_label)
-        .track_focus(spec.focus)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
         .border_color(rgb(spec.context.theme.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(color))
+        .text_color(rgb(spec.context.theme.palette.foreground))
         .child(spec.label);
     if spec.enabled {
         let weak = spec.context.weak.clone();
@@ -585,7 +583,16 @@ fn action_button(spec: ActionButton<'_>) -> AnyElement {
     } else {
         button = button.aria_description(DISABLED_DESCRIPTION);
     }
-    button.into_any_element()
+    apply_control_look(
+        button,
+        Some(spec.focus),
+        ControlLook::button(
+            spec.context.theme.palette,
+            spec.context.focus_origin,
+            spec.enabled,
+        ),
+    )
+    .into_any_element()
 }
 
 fn note_line(selector: String, text: &str, color: u32) -> Stateful<Div> {

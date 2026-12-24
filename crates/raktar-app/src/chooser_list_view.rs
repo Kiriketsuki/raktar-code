@@ -6,6 +6,8 @@ use gpui::{Div, InteractiveElement, ParentElement, Role, Stateful, Styled, Windo
 use crate::chooser_keys::OpenPanel;
 use crate::chooser_model::{ModelRow, ProviderLine};
 use crate::chooser_texts;
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::settings_texts;
 use crate::theme::{
     CHOOSER_LIST_MAX_HEIGHT, CHOOSER_LIST_MIN_HEIGHT, COMPOSER_ROW_HEIGHT, CONTENT_GAP,
@@ -32,7 +34,12 @@ pub(crate) fn list_max_height(window: &Window) -> f32 {
         .clamp(CHOOSER_LIST_MIN_HEIGHT, CHOOSER_LIST_MAX_HEIGHT)
 }
 
-pub(crate) fn model_row_element(theme: &Theme, row: &ModelRow, active: bool) -> Stateful<Div> {
+pub(crate) fn model_row_element(
+    theme: &Theme,
+    row: &ModelRow,
+    active: bool,
+    origin: FocusOrigin,
+) -> Stateful<Div> {
     let id = row.element_id.clone();
     let mut name_line = div()
         .flex()
@@ -62,11 +69,7 @@ pub(crate) fn model_row_element(theme: &Theme, row: &ModelRow, active: bool) -> 
         .px(px(CONTROL_PADDING_X))
         .py(px(LIST_ROW_PADDING_Y))
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(if row.enabled {
-            theme.palette.foreground
-        } else {
-            theme.palette.muted_foreground
-        }))
+        .text_color(rgb(theme.palette.foreground))
         .when(active || row.selected, |element| {
             element.bg(rgb(theme.palette.sidebar))
         })
@@ -78,7 +81,11 @@ pub(crate) fn model_row_element(theme: &Theme, row: &ModelRow, active: bool) -> 
                 .child(reason.clone()),
         );
     }
-    element
+    apply_control_look(
+        element,
+        None,
+        ControlLook::row(theme.palette, origin, row.enabled),
+    )
 }
 
 pub(crate) fn model_header(

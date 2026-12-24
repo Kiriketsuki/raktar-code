@@ -71,8 +71,8 @@ impl FilePreviewRuntime {
             self.controls
                 .entry(key.clone())
                 .or_insert_with(|| FilePreviewControls {
-                    wrap: cx.focus_handle().tab_stop(true),
-                    copy: cx.focus_handle().tab_stop(true),
+                    wrap: crate::control_look::control_focus_handle(cx),
+                    copy: crate::control_look::control_focus_handle(cx),
                 });
             self.lists.entry(key.clone()).or_default();
         }

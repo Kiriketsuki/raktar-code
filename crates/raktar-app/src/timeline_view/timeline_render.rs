@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use super::TimelineView;
+use crate::control_look::current_focus_origin;
 use crate::theme::Theme;
 use crate::timeline_row_view::RenderContext;
 use crate::timeline_view::FocusMap;
@@ -14,11 +15,12 @@ impl TimelineView {
         column_width: f32,
         focus: &FocusMap,
         weak: &gpui::WeakEntity<Self>,
-        _cx: &gpui::Context<Self>,
+        cx: &gpui::Context<Self>,
     ) -> RenderContext {
-        let now = self.now(_cx);
+        let now = self.now(cx);
         RenderContext {
             theme: *theme,
+            focus_origin: current_focus_origin(cx),
             column_width,
             clock: Rc::new(self.model.clock_config()),
             expanded: self.expanded.clone(),

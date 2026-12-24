@@ -5,15 +5,19 @@ use gpui::{
     ClickEvent, Div, FocusHandle, Role, Stateful, StatefulInteractiveElement, Window, div, px, rgb,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::run_failure_notice::RunFailureNotice;
 use crate::run_failure_texts as texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_run_failure_notice(
     theme: &Theme,
     notice: &RunFailureNotice,
     close_focus: &FocusHandle,
     copy_focus: &FocusHandle,
+    origin: FocusOrigin,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     on_copy: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> Div {
@@ -52,6 +56,7 @@ pub fn render_run_failure_notice(
             texts::COPY_LABEL,
             texts::COPY_ARIA_LABEL,
             copy_focus,
+            origin,
             on_copy,
         ))
         .child(notice_button(
@@ -60,6 +65,7 @@ pub fn render_run_failure_notice(
             texts::CLOSE_LABEL,
             texts::CLOSE_ARIA_LABEL,
             close_focus,
+            origin,
             on_close,
         ));
     div().w_full().flex_none().child(row)
@@ -71,15 +77,14 @@ fn notice_button(
     label: &'static str,
     aria: &'static str,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
-    div()
+    let button = div()
         .id(id)
         .debug_selector(move || id.to_string())
         .role(Role::Button)
         .aria_label(aria)
-        .track_focus(focus)
-        .tab_stop(true)
         .flex_none()
         .flex()
         .items_center()
@@ -92,5 +97,10 @@ fn notice_button(
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
         .on_click(click)
-        .child(label)
+        .child(label);
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, origin, true),
+    )
 }

@@ -21,6 +21,12 @@ const NO_LINES: u32 = 0;
 const NO_LINE_COUNT: u64 = 0;
 const ONE_LINE: u32 = 1;
 const INITIAL_WIDTH: usize = 0;
+const ESTIMATED_COLUMN_PX: usize = 8;
+const BANNER_HORIZONTAL_CHROME_PX: usize = 16;
+const UNIFIED_GUTTER_CHROME_PX: usize = 96;
+const SPLIT_LEFT_GUTTER_CHROME_PX: usize = 57;
+const SPLIT_RIGHT_GUTTER_CHROME_PX: usize = 56;
+const SPLIT_SIDE_MIN_WIDTH_PX: usize = 220;
 const CONTEXT_PREFIX: char = ' ';
 const ADDED_PREFIX: char = '+';
 const REMOVED_PREFIX: char = '-';
@@ -624,22 +630,30 @@ fn flush_pending_pairs(
 
 fn unified_row_width(row: &DiffUnifiedRow) -> usize {
     match row {
-        DiffUnifiedRow::HunkHeader(text) | DiffUnifiedRow::Note(text) => column_width(text),
-        DiffUnifiedRow::Line { text, .. } => column_width(text),
+        DiffUnifiedRow::HunkHeader(text) | DiffUnifiedRow::Note(text) => {
+            BANNER_HORIZONTAL_CHROME_PX
+                .saturating_add(column_width(text).saturating_mul(ESTIMATED_COLUMN_PX))
+        }
+        DiffUnifiedRow::Line { text, .. } => UNIFIED_GUTTER_CHROME_PX
+            .saturating_add(column_width(text).saturating_mul(ESTIMATED_COLUMN_PX)),
     }
+}
+
+fn split_side_width(side: Option<&DiffSideLine>, gutter_chrome_px: usize) -> usize {
+    let text_cols = side.map_or(INITIAL_WIDTH, |line| column_width(&line.text));
+    gutter_chrome_px
+        .saturating_add(text_cols.saturating_mul(ESTIMATED_COLUMN_PX))
+        .max(SPLIT_SIDE_MIN_WIDTH_PX)
 }
 
 fn split_row_width(row: &DiffSplitRow) -> usize {
     match row {
-        DiffSplitRow::HunkHeader(text) | DiffSplitRow::Note(text) => column_width(text),
+        DiffSplitRow::HunkHeader(text) | DiffSplitRow::Note(text) => BANNER_HORIZONTAL_CHROME_PX
+            .saturating_add(column_width(text).saturating_mul(ESTIMATED_COLUMN_PX)),
         DiffSplitRow::Pair { left, right } => {
-            let left_cols = left
-                .as_ref()
-                .map_or(INITIAL_WIDTH, |s| column_width(&s.text));
-            let right_cols = right
-                .as_ref()
-                .map_or(INITIAL_WIDTH, |s| column_width(&s.text));
-            left_cols.saturating_add(right_cols)
+            split_side_width(left.as_ref(), SPLIT_LEFT_GUTTER_CHROME_PX).saturating_add(
+                split_side_width(right.as_ref(), SPLIT_RIGHT_GUTTER_CHROME_PX),
+            )
         }
     }
 }

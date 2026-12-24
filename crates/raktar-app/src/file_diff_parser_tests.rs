@@ -316,6 +316,59 @@ fn b34_split_layout_pairs_removed_and_added_rows() {
 }
 
 #[test]
+fn f4_row_width_constants_match_theme_geometry() {
+    assert_eq!(
+        BANNER_HORIZONTAL_CHROME_PX,
+        (2.0 * crate::theme::CONTENT_GAP) as usize
+    );
+    assert_eq!(
+        UNIFIED_GUTTER_CHROME_PX,
+        (2.0 * crate::theme::DIFF_LINE_NUMBER_WIDTH + crate::theme::DIFF_SIGN_WIDTH) as usize
+    );
+    assert_eq!(
+        SPLIT_RIGHT_GUTTER_CHROME_PX,
+        (crate::theme::DIFF_LINE_NUMBER_WIDTH + crate::theme::DIFF_SIGN_WIDTH) as usize
+    );
+    assert_eq!(
+        SPLIT_LEFT_GUTTER_CHROME_PX,
+        SPLIT_RIGHT_GUTTER_CHROME_PX + 1
+    );
+    assert_eq!(
+        SPLIT_SIDE_MIN_WIDTH_PX,
+        crate::theme::DIFF_SPLIT_SIDE_MIN_WIDTH as usize
+    );
+}
+
+#[test]
+fn f4_longest_row_counts_gutters_padding_and_split_min_width() {
+    let split_pair_patch = format!(
+        "@@ -1,1 +1,2 @@\n-{}\n+{}\n+{}\n",
+        "a".repeat(45),
+        "b".repeat(45),
+        "c".repeat(80),
+    );
+    let split_pair = expect_hunks(parse_unified_patch(&split_pair_patch, None, false));
+    assert_eq!(split_pair.longest_split_index, Some(2));
+
+    let split_pair_reversed = format!(
+        "@@ -1,1 +1,2 @@\n+{}\n-{}\n+{}\n",
+        "c".repeat(80),
+        "a".repeat(45),
+        "b".repeat(45),
+    );
+    let reversed = expect_hunks(parse_unified_patch(&split_pair_reversed, None, false));
+    assert_eq!(reversed.longest_split_index, Some(1));
+
+    let unified_header_patch = format!("@@ -0,0 +1,1 @@ {}\n+{}\n", "h".repeat(56), "c".repeat(70));
+    let unified_header = expect_hunks(parse_unified_patch(&unified_header_patch, None, false));
+    assert_eq!(unified_header.longest_unified_index, Some(1));
+
+    let split_header_patch = format!("@@ -0,0 +1,1 @@ {}\n+{}\n", "h".repeat(66), "d".repeat(80));
+    let split_header = expect_hunks(parse_unified_patch(&split_header_patch, None, false));
+    assert_eq!(split_header.longest_split_index, Some(1));
+}
+
+#[test]
 fn longest_row_uses_column_width_and_first_row_wins_ties() {
     let wide = "中".repeat(10);
     let ascii = "a".repeat(22);

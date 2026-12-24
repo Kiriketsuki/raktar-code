@@ -5,7 +5,7 @@
     {"run_id": "run-1", "thread_id": "release-plan", "ordinal": 1, "status": "running"}
   ],
   "pending_requests": [
-    {"request_id": "req-dark", "kind": "file change", "state": "pending", "answer_state": "live", "created_at": "2026-12-23T18:03:10Z"}
+    {"request_id": "req-dark", "kind": "command", "state": "pending", "answer_state": "live", "created_at": "2026-12-23T18:03:10Z"}
   ],
   "items": [
     {
@@ -27,9 +27,9 @@
       "status": "waiting",
       "body": {
         "request_id": "req-dark",
-        "kind": "file change",
-        "detail": "src/release.rs\nsrc/archive.rs\n../shared-notes.txt",
-        "paths_unknown": true,
+        "kind": "command",
+        "detail": "./package.sh --channel stable --archive harbor-2026.12.tar.gz \\\n  --notes \"\u202eReady for release?\" \\\n  --keep-cache \\\n  --check-signature \\\n  --write-report reports/release.txt \\\n  --log-level info \\\n  --copy-to staging/harbor-2026.12.tar.gz \\\n  --verify-checksums \\\n  --include-licenses \\\n  --sign-packages \\\n  --clean-temp \\\n  --wait-for-locks \\\n  --lock-timeout 120 \\\n  --retry-count 3 \\\n  --retry-delay 5 \\\n  --notify-channel release-team \\\n  --archive-format tar.gz \\\n  --compression level-9 \\\n  --threads 4 \\\n  --memory-limit 2G \\\n  --strict-mode \\\n  --dry-run-summary \\\n  --emit-manifest \\\n  --record-hashes \\\n  --keep-artifacts \\\n  --clean-after-push \\\n  --push-to-destination s3://harbor-releases/2026.12 \\\n  --verify-destination \\\n  --update-index \\\n  --publish-report",
+        "reason": "The release needs the archive and the manifest before the window closes.",
         "started_at": "2026-12-23T18:03:10Z"
       },
       "updated_at": "2026-12-23T18:03:10Z"

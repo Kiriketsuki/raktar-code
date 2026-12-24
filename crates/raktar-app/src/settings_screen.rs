@@ -15,6 +15,7 @@ use crate::main_window::{current_theme, heading_text};
 use crate::open_parts_state::{CloseHandler, OpenPartsState};
 use crate::preferences::{DevicePreferences, DeviceSetting};
 use crate::providers_page::ProvidersPage;
+use crate::scroll_bar_view::{ScrollBarView, ScrollSource};
 use crate::settings_basic_page;
 use crate::settings_composer_page;
 use crate::settings_look_page;
@@ -23,6 +24,7 @@ use crate::settings_model::{
     SettingsFrame, SettingsGroup, SettingsModel, SettingsPageDef, SettingsPageId, available_pages,
     is_narrow_navigation, pages_in_group, restore_dialog_text,
 };
+use crate::settings_scroll;
 use crate::settings_texts as texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, SETTINGS_CONTENT_PADDING,
@@ -34,7 +36,6 @@ const SETTINGS_PART_ID: &str = "settings-screen";
 const SETTINGS_SCREEN_ID: &str = "settings-screen";
 const SETTINGS_BACKDROP_ID: &str = "settings-backdrop";
 const SETTINGS_HEADER_ID: &str = "settings-header";
-const SETTINGS_NAV_ID: &str = "settings-nav";
 const SETTINGS_CLOSE_ID: &str = "settings-close";
 
 type PageDraw =
@@ -109,6 +110,8 @@ pub struct SettingsScreen {
     pub(crate) restore_focus: FocusHandle,
     pub(crate) page_scroll: ScrollHandle,
     nav_scroll: ScrollHandle,
+    page_bar: Entity<ScrollBarView>,
+    nav_bar: Entity<ScrollBarView>,
     fallback_focus: FocusHandle,
     focus_return: FocusReturn,
     open_parts: Entity<OpenPartsState>,
@@ -126,6 +129,7 @@ impl SettingsScreen {
         let dialog = cx.new(move |cx| DialogView::new(cx, dialog_parts));
         let page_parts = open_parts.clone();
         let providers_page = cx.new(move |cx| ProvidersPage::new(cx, page_parts));
+        let (page_scroll, nav_scroll, page_bar, nav_bar) = settings_scroll::scroll_parts(cx);
         Self {
             model: SettingsModel::new(),
             dialog,
@@ -153,8 +157,10 @@ impl SettingsScreen {
                 .map(|_| cx.focus_handle().tab_stop(true))
                 .collect(),
             restore_focus: cx.focus_handle().tab_stop(true),
-            page_scroll: ScrollHandle::new(),
-            nav_scroll: ScrollHandle::new(),
+            page_scroll,
+            nav_scroll,
+            page_bar,
+            nav_bar,
             fallback_focus,
             focus_return: FocusReturn::new(),
             open_parts,
@@ -290,6 +296,10 @@ impl SettingsScreen {
                 .update(cx, |page, cx| page.leave_page(cx));
         }
         self.press_on_dim = false;
+        let page_bar = self.page_bar.clone();
+        page_bar.update(cx, |bar, cx| bar.cancel_drag(cx));
+        let nav_bar = self.nav_bar.clone();
+        nav_bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         if restore {
             self.focus_return
                 .restore_visible_or(&self.fallback_focus, window, cx);
@@ -468,21 +478,15 @@ impl SettingsScreen {
             SETTINGS_NAV_WIDTH
         };
         let mut column = div()
-            .id(SETTINGS_NAV_ID)
-            .debug_selector(|| SETTINGS_NAV_ID.to_string())
-            .role(Role::Navigation)
-            .aria_label(texts::SCREEN_TITLE)
+            .id("settings-nav-scroll")
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(width))
-            .h_full()
+            .flex_1()
+            .w_full()
             .min_h(px(0.0))
             .py(px(SETTINGS_CONTENT_PADDING))
             .overflow_y_scroll()
-            .track_scroll(&self.nav_scroll)
-            .border_r_1()
-            .border_color(rgb(theme.palette.border));
+            .track_scroll(&self.nav_scroll);
         for group in SettingsGroup::ALL {
             let pages = pages_in_group(group);
             if pages.is_empty() {
@@ -494,7 +498,14 @@ impl SettingsScreen {
                 column = column.child(self.render_nav_item(theme, page, focus, narrow, cx));
             }
         }
-        column.into_any_element()
+        settings_scroll::nav_wrapper(
+            theme,
+            width,
+            column,
+            ScrollSource::Handle(self.nav_scroll.clone()),
+            self.nav_bar.clone(),
+            cx,
+        )
     }
 
     fn render_nav_item(
@@ -547,10 +558,19 @@ impl SettingsScreen {
     ) -> AnyElement {
         let page = self.model.page();
         let entries = page_entries();
-        match entries.iter().find(|entry| entry.def.id == page) {
+        let body = match entries.iter().find(|entry| entry.def.id == page) {
             Some(entry) => (entry.draw)(self, theme, preferences, cx),
             None => div().into_any_element(),
+        };
+        if page == SettingsPageId::Providers {
+            return body;
         }
+        settings_scroll::page_wrapper(
+            body,
+            ScrollSource::Handle(self.page_scroll.clone()),
+            self.page_bar.clone(),
+            cx,
+        )
     }
 
     fn render_close_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

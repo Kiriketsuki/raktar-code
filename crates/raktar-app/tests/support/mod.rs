@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod composer;
+pub mod stop;
 pub mod timeline_model;
 
 use std::path::{Path, PathBuf};

@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
-use raktar_client::{CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate};
+use raktar_client::{
+    AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate,
+};
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
 use crate::local_state::{Draft, LocalState, SavedThreadTexts};
@@ -125,6 +127,20 @@ pub(crate) fn start_project_create(
         return false;
     };
     shell.start_project_create(command_id, input).is_ok()
+}
+
+pub(crate) fn start_approval_answer(
+    cx: &App,
+    command_id: String,
+    input: AnswerApprovalRequestInput,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_approval_answer(command_id, input).is_ok()
 }
 
 pub(crate) fn start_local_agent_settings_update(

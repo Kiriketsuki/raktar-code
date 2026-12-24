@@ -33,7 +33,7 @@ use crate::preferences::DevicePreferences;
 use crate::route_view::{RouteContent, RouteResult, RouteView};
 use crate::settings_ui::SettingsUi;
 use crate::shell_connection::LocalConnectionShell;
-use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle};
+use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle, ShellSnapshot};
 use crate::sidebar_controller::bind_sidebar_shortcut;
 use crate::sidebar_frame::SidebarFrame;
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
@@ -131,6 +131,10 @@ pub fn open_main_window(cx: &mut App) {
         open_error_window(cx, ErrorOrigin::Startup, message);
         return;
     }
+    if let Err(message) = crate::work_panel_controller::bind_work_panel_shortcuts(cx) {
+        open_error_window(cx, ErrorOrigin::Startup, message);
+        return;
+    }
     let placement = current_placement(cx).unwrap_or_else(|| default_placement(primary_display(cx)));
     let title = window_title(None, None);
     let options = main_window_options(placement, title);
@@ -206,6 +210,7 @@ pub struct MainWindow {
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
     pub(crate) drafts: crate::draft_host::DraftHost,
+    pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
@@ -245,6 +250,7 @@ impl MainWindow {
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
+            work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
@@ -355,6 +361,17 @@ impl MainWindow {
         }
     }
 
+    fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
+        self.apply_snapshot_with_draft_cleanup(snapshot, cx);
+        self.sync_approval_connection(cx);
+        true
+    }
+
+    fn apply_process_ended_event(&mut self) -> bool {
+        self.state.process_ended();
+        true
+    }
+
     pub fn apply_shell_event(
         &mut self,
         event: ShellEvent,
@@ -366,10 +383,7 @@ impl MainWindow {
                 self.state.apply_migration(report, now);
                 true
             }
-            ShellEvent::ProcessEnded => {
-                self.state.process_ended();
-                true
-            }
+            ShellEvent::ProcessEnded => self.apply_process_ended_event(),
             ShellEvent::Effects(effects) => {
                 self.state.apply_effects(&effects);
                 if let Some(message) = crate::second_start::fatal_effect_message(&effects) {
@@ -377,10 +391,7 @@ impl MainWindow {
                 }
                 true
             }
-            ShellEvent::Snapshot(snapshot) => {
-                self.apply_snapshot_with_draft_cleanup(snapshot, cx);
-                true
-            }
+            ShellEvent::Snapshot(snapshot) => self.apply_snapshot_event(snapshot, cx),
             ShellEvent::Catalog(data) => {
                 self.apply_catalog_data(data, cx);
                 true
@@ -417,11 +428,15 @@ impl MainWindow {
                 open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
                 false
             }
+            ShellEvent::ApprovalAnswer { command_id, result } => {
+                self.apply_approval_answer(command_id, result, cx)
+            }
         }
     }
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resize_sidebar_frame(viewport_width(window), window, cx);
+        self.sync_work_panel_overlay(Some(&mut *window), cx);
         let (bounds, maximized) = window_bounds_of(window);
         let now = runtime_now(&*cx);
         bounds_changed(cx, bounds, maximized, now);

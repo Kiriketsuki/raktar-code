@@ -62,6 +62,7 @@ impl MainWindow {
             return;
         }
         self.maybe_start_home_draft(cx);
+        self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
         self.sync_composer_for_route(cx);
         cx.notify();
@@ -77,6 +78,7 @@ impl MainWindow {
             return;
         }
         self.maybe_start_home_draft(cx);
+        self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
         self.sync_composer_for_route(cx);
         cx.notify();
@@ -87,6 +89,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
         self.maybe_start_home_draft(cx);
+        self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
         cx.notify();
     }
@@ -96,6 +99,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_thread(data);
         self.maybe_start_home_draft(cx);
+        self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
         cx.notify();
     }
@@ -167,7 +171,8 @@ impl MainWindow {
             home_note: self.home_note,
             timeline: &self.timeline,
         };
-        render_route_content(theme, self.view.result(), input)
+        let content = render_route_content(theme, self.view.result(), input);
+        self.render_work_panel_route(theme, content, cx)
     }
 
     pub(crate) fn maybe_start_home_draft(&mut self, cx: &mut Context<Self>) {

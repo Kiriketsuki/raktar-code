@@ -57,12 +57,14 @@ function Invoke-AppWindowRun {
     if (-not $first.Passed) {
         Add-SummaryLine '- Second start: skipped because the first run did not pass every check.'
         Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
+        Invoke-WorkPanelPictures -ArtifactRoot $ArtifactDir
         return
     }
     $secondCompleted = Invoke-SecondRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     if (-not $secondCompleted) {
         Add-SummaryLine '- Third start: skipped because the second run did not complete.'
         Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
+        Invoke-WorkPanelPictures -ArtifactRoot $ArtifactDir
         return
     }
     Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
@@ -73,6 +75,7 @@ function Invoke-AppWindowRun {
     Invoke-ProvidersDarkEmptyNameRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersNarrowRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
+    Invoke-WorkPanelPictures -ArtifactRoot $ArtifactDir
 }
 
 function Invoke-CleanupRuns {

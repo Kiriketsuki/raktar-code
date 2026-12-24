@@ -29,6 +29,9 @@ fn geometry(part_height: f32, content_height: f32) -> Option<(f32, f32, f32)> {
     if part_height <= 0.0 || content_height <= part_height {
         return None;
     }
+    if part_height < SCROLL_THUMB_MIN_HEIGHT {
+        return None;
+    }
     let sized = part_height * part_height / content_height;
     let height = if sized.is_finite() {
         sized.clamp(SCROLL_THUMB_MIN_HEIGHT, part_height)
@@ -206,6 +209,30 @@ mod tests {
             assert!(offset_for_track_press(200.0, 400.0, value).is_some());
             assert!(drag.offset_for_pointer(value).is_finite());
             assert!(drag.thumb_at(value).top.is_finite());
+        }
+    }
+
+    #[test]
+    fn b66_small_parts_hide_the_bar_without_panics() {
+        let content = 10_000.0;
+        for half in 1..=60 {
+            let part = half as f32 * 0.5;
+            let thumb = thumb(part, content, 100.0);
+            let press = offset_for_track_press(part, content, part / 2.0);
+            let grab = ScrollBarDrag::grab(part, content, 100.0, part / 2.0);
+            let dragged = ScrollBarDrag::after_track_press(part, content, 100.0, part / 2.0);
+            if part < SCROLL_THUMB_MIN_HEIGHT {
+                assert!(thumb.is_none() && press.is_none());
+                assert!(grab.is_none() && dragged.is_none());
+                continue;
+            }
+            let thumb = thumb.expect("thumb");
+            assert!(thumb.height <= part);
+            assert!(press.is_some_and(f32::is_finite));
+            if let Some(drag) = dragged {
+                assert!(drag.offset_for_pointer(part).is_finite());
+                assert!(drag.thumb_at(100.0).top.is_finite());
+            }
         }
     }
 }

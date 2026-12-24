@@ -1,3 +1,4 @@
+mod by_hand;
 mod options;
 mod permissions;
 mod prompt_error;
@@ -214,7 +215,7 @@ async fn handle_initialize(
         session = session.close(SessionCloseCapabilities::new());
     }
     let capabilities = AgentCapabilities::new()
-        .load_session(options.load_session)
+        .load_session(options.load_session || options.by_hand.is_some())
         .session_capabilities(session);
     let auth_methods = match &options.sign_in_method {
         Some(name) => vec![AuthMethod::Agent(AuthMethodAgent::new(
@@ -253,6 +254,9 @@ async fn handle_new_session(
     if options.strict_ready_check && !request.mcp_servers.is_empty() {
         return responder
             .respond_with_error(Error::invalid_params().data("ready check passed a tool server"));
+    }
+    if let Some(folder) = &options.by_hand {
+        return by_hand::handle_new_session(&request, responder, folder);
     }
     if options.early_model_update {
         send_model_update(&cx, options)?;
@@ -301,13 +305,13 @@ fn send_model_update(cx: &ConnectionTo<Client>, options: &ScriptOptions) -> Resu
 }
 
 async fn handle_load_session(
-    _request: LoadSessionRequest,
+    request: LoadSessionRequest,
     responder: Responder<LoadSessionResponse>,
-    _cx: ConnectionTo<Client>,
+    cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/load");
-    if !options.load_session {
+    if !options.load_session && options.by_hand.is_none() {
         return responder.respond_with_error(Error::method_not_found());
     }
     if options.fail_load {
@@ -316,6 +320,9 @@ async fn handle_load_session(
     }
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
+    }
+    if let Some(folder) = &options.by_hand {
+        return by_hand::handle_load_session(request, responder, cx, folder);
     }
     responder.respond(LoadSessionResponse::new().config_options(options.model_config_options()))
 }
@@ -375,7 +382,7 @@ async fn handle_delete_session(
 }
 
 async fn handle_prompt(
-    _request: PromptRequest,
+    request: PromptRequest,
     responder: Responder<PromptResponse>,
     cx: ConnectionTo<Client>,
     options: &ScriptOptions,
@@ -391,6 +398,9 @@ async fn handle_prompt(
             return handle_exit_permission_prompt(responder, cx, options);
         }
         return handle_exit_prompt(responder, cx);
+    }
+    if let Some(folder) = &options.by_hand {
+        return by_hand::handle_prompt(request, responder, cx, options, folder);
     }
     match options.turn_script {
         TurnScript::Legacy => handle_legacy_prompt(responder, cx, options),

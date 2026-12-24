@@ -138,7 +138,7 @@ fn apply_update(
     base: &ThreadData,
     runs: &[Value],
     entries: &mut Vec<Arc<ItemOverride>>,
-    items: &mut Vec<Value>,
+    items: &mut [Value],
     revision: u64,
     id: &str,
     next_item: Value,
@@ -257,7 +257,7 @@ fn b18_b20_short_way_and_full_way_give_the_same_rows() {
         command("c2", "r1", 3, "completed"),
         assistant_message("a1", "r1", 4, "completed", "start"),
     ];
-    let updates = vec![
+    let updates = [
         ("a1", assistant_message("a1", "r1", 4, "completed", "one")),
         ("a1", assistant_message("a1", "r1", 4, "completed", "two")),
         ("c1", command("c1", "r1", 2, "completed")),

@@ -14,6 +14,7 @@ use crate::provider_ready::ReadyCheckHandle;
 use crate::runtime::RuntimeState;
 use crate::timestamp::Clock;
 
+use super::check_in_flight::InFlightCheckRequests;
 use super::routes;
 use super::session::{SessionHandle, SessionRegistry};
 use super::socket::SocketTiming;
@@ -29,6 +30,7 @@ pub struct HttpState {
     pub(super) sessions: Arc<SessionHandle>,
     pub(super) commands: Arc<StdMutex<Option<CommandHandle>>>,
     pub(super) ready_check: Arc<StdMutex<Option<ReadyCheckHandle>>>,
+    pub(super) check_in_flight: InFlightCheckRequests,
     host: Arc<StdMutex<Option<HostRuntime>>>,
     pub(super) socket_timing: SocketTiming,
 }
@@ -54,6 +56,7 @@ impl HttpState {
             sessions: Arc::new(SessionHandle::new(SessionRegistry::default())),
             commands: Arc::new(StdMutex::new(None)),
             ready_check: Arc::new(StdMutex::new(None)),
+            check_in_flight: InFlightCheckRequests::default(),
             host: Arc::new(StdMutex::new(None)),
             socket_timing: SocketTiming::default(),
         }
@@ -230,6 +233,11 @@ impl HttpState {
     #[cfg(feature = "test-support")]
     pub async fn live_socket_binding_count(&self) -> usize {
         self.sessions.live_binding_count().await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn in_flight_check_waiter_count(&self, command_id: &str) -> usize {
+        self.check_in_flight.waiter_count(command_id)
     }
 }
 

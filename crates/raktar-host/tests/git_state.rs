@@ -160,6 +160,35 @@ async fn e1_not_a_repository_returns_empty_state_and_diff() {
 }
 
 #[tokio::test]
+async fn e1_a7_repository_state_of_missing_folder_is_empty_state() {
+    let parent = TempDir::new("e1-missing");
+    let missing = parent.path().join("missing-folder");
+    let missing_text = missing.to_string_lossy().into_owned();
+    let host = spawn_git_host();
+    let state = read_state(&host.handle, &missing_text)
+        .await
+        .expect("state read");
+    assert_eq!(state, RepositoryState::not_a_repository());
+}
+
+#[tokio::test]
+async fn a7_b1_repository_state_of_existing_folder_still_works() {
+    let repo = TempRepo::new("a7-existing");
+    repo.write_text("a.txt", "one\n");
+    repo.commit("initial");
+    let host = spawn_git_host();
+    let state = read_state(&host.handle, &repo.folder())
+        .await
+        .expect("state read");
+    assert!(state.is_repository);
+    assert_eq!(state.branch_name.as_deref(), Some("main"));
+    assert_path_eq(
+        state.repository_root.as_deref().expect("repository root"),
+        repo.path(),
+    );
+}
+
+#[tokio::test]
 async fn e8_index_lock_fails_repository_state_with_index_locked() {
     let repo = TempRepo::new("e8");
     repo.write_text("a.txt", "one\n");

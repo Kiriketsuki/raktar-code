@@ -1,5 +1,6 @@
 //! HTTP routes of the wire protocol for the local environment server.
 
+mod check_in_flight;
 mod command_execute;
 mod commands;
 mod file_content;

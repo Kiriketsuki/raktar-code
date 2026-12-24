@@ -459,7 +459,7 @@ fn a8_stop_interrupts_turn_and_closes_tools() {
         },
         ..ScriptOptions::default()
     };
-    let (end, log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+    let (events, log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
         connection
             .start_turn(normal("model"))
             .await
@@ -470,11 +470,56 @@ fn a8_stop_interrupts_turn_and_closes_tools() {
             TurnEvent::Activity(ActivityItemChange { .. })
         ));
         connection.stop_turn().await.expect("stop");
-        let remaining = collect_events(connection).await;
-        turn_end(&remaining).clone()
+        let mut events = vec![first];
+        events.extend(collect_events(connection).await);
+        events
     });
+    let end = turn_end(&events);
     assert_eq!(end.status, TurnStatus::Interrupted);
     assert!(end.error_item.is_none());
+    let tools = changes_of(&events, ActivityKind::OtherTool);
+    assert!(tools.len() >= 2, "tool start and tool end");
+    assert_eq!(
+        tools.first().map(|tool| &tool.item_id),
+        tools.last().map(|tool| &tool.item_id)
+    );
+    assert_eq!(
+        tools.last().expect("tool end").status,
+        ActivityStatus::Interrupted
+    );
     let log = log.lock().expect("script log");
     assert_eq!(log.cancel_notifications, 1);
+}
+
+#[test]
+// Spec 05 B29 and A8. A failed turn closes an open tool as failed.
+fn spec05_a8_b29_failed_turn_closes_open_tool_as_failed() {
+    let script = ScriptOptions {
+        turn: TurnScript::Updates {
+            updates: vec![SessionUpdate::ToolCall(
+                ToolCall::new("tool-1", "Running tool").status(ToolCallStatus::InProgress),
+            )],
+            stop_reason: StopReason::MaxTokens,
+        },
+        ..ScriptOptions::default()
+    };
+    let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        connection
+            .start_turn(normal("model"))
+            .await
+            .expect("start turn");
+        collect_events(connection).await
+    });
+    let end = turn_end(&events);
+    assert_eq!(end.status, TurnStatus::Failed);
+    let tools = changes_of(&events, ActivityKind::OtherTool);
+    assert!(tools.len() >= 2, "tool start and tool end");
+    assert_eq!(
+        tools.first().map(|tool| &tool.item_id),
+        tools.last().map(|tool| &tool.item_id)
+    );
+    assert_eq!(
+        tools.last().expect("tool end").status,
+        ActivityStatus::Failed
+    );
 }

@@ -229,7 +229,7 @@ fn check_card(prompt: &str, card: Option<&serde_json::Value>) -> Result<(), Stri
         .as_object()
         .ok_or_else(|| "card is not a record".to_owned())?;
     if fields.is_empty() {
-        return if prompt.is_empty() {
+        return if prompt.trim().is_empty() {
             Err("empty card gave a blank prompt".to_owned())
         } else {
             Ok(())

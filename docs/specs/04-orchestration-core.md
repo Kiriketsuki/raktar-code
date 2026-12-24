@@ -239,7 +239,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 
 ### Slice 1 clarification: Place of a message in the timeline
 
-- B116. Each timeline item has one place in the order of its thread. Runs stand in the order in which they started. Inside a run, a new item comes after each item that the run already has. It keeps this place when its text or its status changes. A late item of an older run stays with its run, so it comes before the message of the next run. This is baseline behaviour.
+- B116. Each timeline item has one place in the order of its thread. Runs stand in the order in which they started. Inside a run, a new item comes after each item that the run already has. `05-provider-engine.md` B210 names the one item with another place. It keeps this place when its text or its status changes. A late item of an older run stays with its run, so it comes before the message of the next run. This is baseline behaviour.
 - B117. A queued message has no timeline item while it waits. A client reads its text from the queued message of the run record in `03-durable-state.md`. `10-thread-creation-and-composer.md` B23 says where the app shows it. When its run starts, the server writes the item of the message as the first item of the run. So the message comes after all items of each run that started before. This holds also for a newer run that started while the message was on hold. Such a queued run gets a new ordinal at its start, the next one of the thread. So the ordinals keep the order of the starts. This is baseline behaviour.
 - B118. A run that goes back to the queue under B35 keeps the item of its message, and its run record has the queued message again. The timeline leaves the item out while the run waits. An edit of the message changes the item too. When the run starts again, the item stands at this new start, after all items of each run that started before. After a removal under `13-thread-operations-and-status.md` B32 it stays out of the timeline. This is baseline behaviour.
 - B119. A steer under B20 gets its item in the same commit as the new attempt. The item belongs to the run that goes on. It comes after each item that the run has then, so an answer that the agent had begun stays above it. The items of the new attempt come after it. A message that waits under B21 gets its item when it joins the run. This is baseline behaviour.
@@ -262,6 +262,10 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Slice 1 clarification: Used message id
 
 - B126. A message id names one message of the environment. The server refuses Send message and Create thread with a first message when another message has this id already. This holds for each thread, also when that message waits in the queue, joined a run as a steer or belongs to an ended run. The refusal has the tag `conflict`, and it changes nothing. A repeat of the same command id is no such case, and `03-durable-state.md` B17 and B18 hold for it. This is a rule of Raktar Code, not baseline behaviour. In the baseline the second message takes the place of the first one.
+
+### Slice 1 clarification: Items not yet ended in a cut run
+
+- B127. A run that the server cancels under B34 or B121 can have items of the agent that are not yet ended. An item not yet ended has the status pending, running or waiting. The server gives each of them the status cancelled. This holds for a tool call, for a text of the agent that still grows and for a plan. The item keeps its place, its text and its output. The text then no longer counts as growing. The steps of a plan keep the states that the agent sent last. This is baseline behaviour.
 
 ## States and transitions
 
@@ -386,7 +390,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - E13. Retire arrives with a pending approval request. It fails and the request stays pending.
 - E14. Retire arrives on a retired thread. It succeeds and keeps the retired time.
 - E15. Send message arrives on a retired thread. The thread returns to the active list and the message runs under B33.
-- E16. Server restart cuts an in-flight run and a pending approval request. Run, attempt and turn become cancelled. The request expires. Queued messages stay held.
+- E16. Server restart cuts an in-flight run and a pending approval request. Run, attempt and turn become cancelled. B127 says how the items of the run end. The request expires. Queued messages stay held.
 - E17. A client repeats a command id. The stored result returns under `03-durable-state.md`. No duplicate work appears.
 - E18. Offline: no case.
 - E19. A tool caller command finds an invalid caller state. The state is no in-flight run or a run on another configured provider. It fails with the refusal of B43 and changes nothing.
@@ -443,6 +447,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A35. (B124, B125) Create a thread with the mode Ask first and let its run end. Set the mode Unrestricted and read the thread snapshot. Check that the thread record holds the new mode. Send a message. Check that its run asks for no approval. Set the mode Ask first while the agent works. Check that the turn in flight asks for no approval. Steer the run. Check that the new attempt asks for an approval. Queue a message, and set the mode Unrestricted before its run starts. Check that this run asks for no approval.
 - A36. (B9, B126) Send a message and let its run end. Send another text with the same message id and a new command id. Check that the command gets `conflict`. Check that the timeline still shows the first text. Repeat the first command with its command id. Check that the reply is the stored one. Create a thread with a first message that has the used message id. Check that the command gets `conflict`. Check that the catalog shows no new thread. Steer a run that works. Send another text with the message id of the steer. Check that the command gets `conflict`.
 - A37. (B8, B46, B48, B54, B68, B105) Give the thread of a tool caller the mode Routine actions with the local agent. Let it create a thread with the mode Accept edits. Check the refusal. Let it create one with the mode Ask first. Check that the thread exists. Let it create one with no named mode. Check that the new thread has the mode Ask first. Let it send a message to its own thread. Check that the message arrives. Let it send one to another thread with the mode Routine actions. Check the refusal. Send a message of a person with white space at both ends. Check that the thread holds it as sent. Send the same text from a tool caller. Check that the thread holds it with no white space at its ends. Check that the line before the text that the agent gets holds the id of the sending thread and not its title.
+- A38. (B127) Let an agent start a command, send a plan with a running step and then write a part of an answer. End the server by force and start it again. Check that the items of the command, of the answer and of the plan have the status cancelled. Check that the answer keeps the text of its last step and no longer counts as growing. Check that the plan has the same steps as before. Do the same with an orderly stop of the server. Check the same results.
 
 ## Open questions
 

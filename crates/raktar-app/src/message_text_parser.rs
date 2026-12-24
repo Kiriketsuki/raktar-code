@@ -2,6 +2,8 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+use crate::message_text_table_source::pad_table_headers;
+
 pub const MAX_BLOCK_DEPTH: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -72,7 +74,8 @@ pub fn parse_message_text(input: &str, preserve_line_breaks: bool) -> ParsedText
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
-    let mut events = Parser::new_ext(input, options);
+    let normalized = pad_table_headers(input);
+    let mut events = Parser::new_ext(&normalized, options);
     ParsedText {
         blocks: parse_blocks(&mut events, preserve_line_breaks, None, 0),
     }

@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use raktar_client::{CatalogPhase, ThreadPhase};
+use raktar_client::CatalogPhase;
+
+pub use crate::thread_data::{ThreadData, ThreadFailure};
 
 /// The newest message of a person field of a catalog thread row. Spec 08 B42 and 10 B40.
 pub const LAST_PERSON_MESSAGE_AT_FIELD: &str = "last_person_message_at";
@@ -62,19 +64,4 @@ impl CatalogData {
             .iter()
             .find(|row| row.project_id == project_id)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadFailure {
-    pub cause: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadData {
-    pub thread_id: String,
-    pub phase: ThreadPhase,
-    pub has_projection: bool,
-    pub failure: Option<ThreadFailure>,
-    pub absent: bool,
-    pub title: Option<String>,
 }

@@ -17,6 +17,7 @@
 //! The crate depends only on `raktar-messages`.
 
 mod action_queue;
+mod approval;
 pub mod binding_rules;
 mod local_agent_settings;
 mod model_list;
@@ -39,6 +40,7 @@ mod settings_file;
 mod startup_report;
 pub mod text;
 mod thread;
+mod thread_catalog;
 
 use binding_rules::{
     BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT, BindingCommand, BindingProblem,
@@ -51,6 +53,11 @@ pub use action_queue::{
     QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, STEER_ACTION_KIND, STOP_ACTION_KIND,
     cancel_action, claim, enqueue, fail_unknown_kind, next_eligible_action, record_failure,
     record_success, retry_delay_ms, startup_recovery, stop_exception,
+};
+pub use approval::{
+    AnswerApprovalRequest, ApprovalRequestEndReason, ApprovalRequestEnded, ApprovalRequestPending,
+    approval_request_row_id, decide_answer_approval_request, decide_approval_request_ended,
+    decide_approval_request_pending, record_request_row,
 };
 pub use local_agent_settings::{
     ENVIRONMENT_NAME_MAX_CHARS, LOCAL_AGENT_DISPLAY_NAME_MIN_CHARS, LOCAL_AGENT_SETTINGS_KIND,
@@ -83,11 +90,7 @@ pub use provider::{
 };
 pub use raktar_messages::{ProjectRecord, StartupReportRecord, ThreadRecord};
 pub use run_activity::{ActivityItemUpdate, decide_activity_item_changed, stored_activity_item_id};
-pub use run_commands::{
-    ApprovalRequestEnded, ApprovalRequestPending, SendMessage, StopThread,
-    decide_approval_request_ended, decide_approval_request_pending, decide_send_message,
-    decide_stop_thread,
-};
+pub use run_commands::{SendMessage, StopThread, decide_send_message, decide_stop_thread};
 pub use run_create::{CreateThreadWithFirstMessage, decide_create_thread_with_first_message};
 pub use run_inputs::{
     TurnEnded, TurnStartFailed, TurnStarted, WorkspaceReady, decide_turn_ended,
@@ -98,7 +101,8 @@ pub use run_queue::{
     decide_remove_queued_message,
 };
 pub use run_read_models::{
-    read_activity_item_record, read_attempt_record, read_pending_request_mark, read_run_record,
+    read_activity_item_record, read_approval_request_record, read_attempt_record,
+    read_pending_request_mark, read_run_record, read_thread_catalog_summary,
 };
 pub use run_recovery::{
     StartupRecovery, decide_startup_recovery, queued_message_from_item, recovery_notice_item_id,
@@ -106,12 +110,14 @@ pub use run_recovery::{
 pub use run_state::{presented_run, retire_blocker, thread_status_from_runs};
 pub use run_turn_start::{StartTurnIds, decode_start_turn_ids, turn_start_request};
 pub use run_types::{
-    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_STATUS_FAILED,
-    ACTIVITY_ITEM_STATUS_PENDING, ACTIVITY_ITEM_STATUS_RUNNING, ACTIVITY_ITEM_TYPE_ERROR,
-    ACTIVITY_ITEM_TYPE_MESSAGE, ACTIVITY_ITEM_TYPE_NOTICE, ACTIVITY_ITEM_TYPE_REASONING,
-    APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
-    ATTEMPT_REASON_INITIAL, ATTEMPT_REASON_STEER_RESTART, ATTEMPT_RECORD_KIND,
-    ATTEMPT_STATUS_CANCELLED, ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_FAILED,
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_COMPLETED,
+    ACTIVITY_ITEM_STATUS_FAILED, ACTIVITY_ITEM_STATUS_INTERRUPTED, ACTIVITY_ITEM_STATUS_PENDING,
+    ACTIVITY_ITEM_STATUS_RUNNING, ACTIVITY_ITEM_STATUS_WAITING,
+    ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_MESSAGE,
+    ACTIVITY_ITEM_TYPE_NOTICE, ACTIVITY_ITEM_TYPE_REASONING, ANSWER_REQUEST_ACTION_KIND,
+    APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, APPROVAL_REQUEST_RECORD_KIND,
+    ATTEMPT_CREATED_EVENT, ATTEMPT_REASON_INITIAL, ATTEMPT_REASON_STEER_RESTART,
+    ATTEMPT_RECORD_KIND, ATTEMPT_STATUS_CANCELLED, ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_FAILED,
     ATTEMPT_STATUS_INTERRUPTED, ATTEMPT_STATUS_PENDING, ATTEMPT_STATUS_RUNNING,
     ATTEMPT_STATUS_SUPERSEDED, ATTEMPT_UPDATED_EVENT, DeliveryChoice, EMERGENCY_STOP_ACTION_KIND,
     FIRST_ATTEMPT_ORDINAL, FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL, MESSAGE_MAKER_AGENT,
@@ -119,9 +125,10 @@ pub use run_types::{
     NOTICE_MARK_WARNING, PENDING_REQUEST_MARK_RECORD_KIND, RELEASE_WORKER_ACTION_KIND,
     RESTART_NOTICE_TEXT, RUN_CREATED_EVENT, RUN_ORDINAL_STRIDE, RUN_RECORD_KIND, RUN_UPDATED_EVENT,
     RetireBlocker, RunDecision, RunError, RunReply, START_TURN_ACTION_KIND,
-    THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED,
-    THREAD_STATUS_FAILED, THREAD_STATUS_IDLE, THREAD_STATUS_INTERRUPTED, THREAD_STATUS_PREPARING,
-    THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING, TurnEndState,
+    THREAD_CATALOG_RECORD_KIND, THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED,
+    THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, THREAD_STATUS_IDLE, THREAD_STATUS_INTERRUPTED,
+    THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, THREAD_STATUS_STARTING,
+    TurnEndState,
 };
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
@@ -149,6 +156,7 @@ pub use thread::{
     THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL,
     WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record, thread_stream,
 };
+pub use thread_catalog::{thread_catalog_changes, thread_catalog_summary};
 
 use raktar_messages::{
     ActionRequest, AttemptRecord, Event, LocalAgentSettings, MessageError, ProviderRecord,
@@ -232,7 +240,8 @@ pub struct DecisionState {
     runs: BTreeMap<String, RunRecord>,
     attempts: BTreeMap<String, AttemptRecord>,
     item_numbers: BTreeMap<String, u64>,
-    pending_approval_requests: BTreeMap<String, Vec<run_state::PendingApprovalRequest>>,
+    approval_requests: BTreeMap<String, approval::ApprovalRequestState>,
+    thread_revived_at: BTreeMap<String, String>,
     settings_file_rejected: bool,
 }
 
@@ -291,6 +300,16 @@ impl DecisionState {
 
     pub fn settings_file_rejected(&self) -> bool {
         self.settings_file_rejected
+    }
+
+    pub(crate) fn revived_at(&self, thread_id: &str) -> Option<&str> {
+        self.thread_revived_at.get(thread_id).map(String::as_str)
+    }
+
+    pub(crate) fn record_revived_at(mut self, thread_id: &str, occurred_at: &str) -> Self {
+        self.thread_revived_at
+            .insert(thread_id.to_string(), occurred_at.to_string());
+        self
     }
 
     pub(crate) fn with_stream_position(mut self, stream_position: u64) -> Self {

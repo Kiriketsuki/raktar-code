@@ -74,11 +74,15 @@ fn a9_b34_b35_b36_b37_restart_recovery_cancels_run_expires_request_holds_queue()
         decide_startup_recovery(&state, &recovery_input(TIME_3)).expect("startup recovery");
     assert_eq!(decision.reply, RunReply::ServerRecovered);
     let items = item_events(&decision);
-    assert_eq!(items.len(), 1, "only the cancelled run gets a notice");
-    let notice = &items[0];
+    let notices: Vec<&ActivityItemRecord> = items
+        .iter()
+        .filter(|item| item.item_type == ACTIVITY_ITEM_TYPE_NOTICE)
+        .collect();
+    assert_eq!(notices.len(), 1, "only the cancelled run gets a notice");
+    let notice = notices[0];
     assert_eq!(notice.item_id, recovery_notice_item_id(RUN_ID));
     assert_eq!(notice.item_type, ACTIVITY_ITEM_TYPE_NOTICE);
-    assert_eq!(notice.ordinal, item_ordinal(FIRST_RUN_ORDINAL, 2));
+    assert_eq!(notice.ordinal, item_ordinal(FIRST_RUN_ORDINAL, 3));
     assert_eq!(body_text(notice).as_deref(), Some(RESTART_NOTICE_TEXT));
     assert_eq!(
         body_field(notice, "mark").as_deref(),
@@ -142,7 +146,7 @@ fn a9_b34_b35_b36_b37_restart_recovery_cancels_run_expires_request_holds_queue()
         read_activity_item_record(&notice_row)
             .expect("notice item")
             .ordinal,
-        item_ordinal(FIRST_RUN_ORDINAL, 2)
+        item_ordinal(FIRST_RUN_ORDINAL, 3)
     );
     assert!(decision.read_model_changes.iter().any(|change| matches!(
         change,

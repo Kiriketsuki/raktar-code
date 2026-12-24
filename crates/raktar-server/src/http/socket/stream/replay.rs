@@ -33,6 +33,20 @@ pub(super) async fn read_replay(
     stream: Option<String>,
     stream_text: bool,
 ) -> Result<Replay, ReplayError> {
+    if kind == SubscriptionKind::Catalog && stream.is_none() {
+        return super::catalog_row::read_catalog_replay(commands, id, cursor, latest).await;
+    }
+    let events = read_events_for_replay(commands, kind, cursor, latest, stream).await?;
+    build_replay(kind, id, cursor, &events, stream_text)
+}
+
+pub(super) async fn read_events_for_replay(
+    commands: &CommandHandle,
+    kind: SubscriptionKind,
+    cursor: u64,
+    latest: u64,
+    stream: Option<String>,
+) -> Result<Vec<StoredEvent>, ReplayError> {
     let (max_events, _) = replay_limits(kind)?;
     let start = i64::try_from(cursor).map_err(|_| ReplayError::Internal)?;
     let end = i64::try_from(latest).map_err(|_| ReplayError::Internal)?;
@@ -46,11 +60,10 @@ pub(super) async fn read_replay(
         command_id: None,
         limit: Some(limit),
     };
-    let events = commands
+    commands
         .read_events(filter)
         .await
-        .map_err(|_| ReplayError::Internal)?;
-    build_replay(kind, id, cursor, &events, stream_text)
+        .map_err(|_| ReplayError::Internal)
 }
 
 pub(super) fn build_replay(
@@ -129,7 +142,7 @@ fn update_envelope(
     }
 }
 
-fn replay_limits(kind: SubscriptionKind) -> Result<(usize, usize), ReplayError> {
+pub(super) fn replay_limits(kind: SubscriptionKind) -> Result<(usize, usize), ReplayError> {
     match kind {
         SubscriptionKind::Catalog => Ok((CATALOG_REPLAY_MAX_EVENTS, CATALOG_REPLAY_MAX_BYTES)),
         SubscriptionKind::Thread => Ok((THREAD_REPLAY_MAX_EVENTS, THREAD_REPLAY_MAX_BYTES)),

@@ -29,6 +29,9 @@ use serde_json::json;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const REQUESTED_FRAME_LIMIT: usize = 8;
+const SHORT_TARGET_FRAME_LIMIT: usize = 4;
+const SHORT_LINE_COUNT: usize = 400;
+const SHORT_LINE_LENGTH: usize = 16;
 const PREVIEW_LINE_HEIGHT: f32 = 18.0;
 const PANEL_WINDOW_WIDTH: i32 = 1100;
 const PANEL_WINDOW_HEIGHT: i32 = 700;
@@ -326,6 +329,32 @@ fn assert_inside(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pi
         inner.origin.y.as_f32() + inner.size.height.as_f32()
             <= outer.origin.y.as_f32() + outer.size.height.as_f32() + 0.5
     );
+}
+
+fn assert_no_frame_request(visual: &mut VisualTestContext) {
+    let requested = visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx)
+    });
+    assert_eq!(requested, 0);
+}
+
+fn open_short_line_target(
+    cx: &mut TestAppContext,
+    name: &str,
+    target_line: u32,
+) -> (TempDir, VisualTestContext) {
+    let (dir, window, mut visual) = open_panel(cx, name, "/work");
+    let read = open_preview(&mut visual, window, "docs/short.txt", Some(target_line));
+    let contents = numbered_file(SHORT_LINE_COUNT, SHORT_LINE_LENGTH);
+    apply_result_undrawn(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/short.txt", &contents, false)),
+    );
+    support::draw_requested_frames(&mut visual, SHORT_TARGET_FRAME_LIMIT);
+    (dir, visual)
 }
 
 #[gpui::test]
@@ -884,4 +913,48 @@ fn p1_b19_wrapped_line_target_shows_with_requested_frames(cx: &mut TestAppContex
         .expect("marked line 250");
     assert!(marked.origin.y.as_f32() + marked.size.height.as_f32() > view.origin.y.as_f32());
     assert!(marked.origin.y.as_f32() < view.origin.y.as_f32() + view.size.height.as_f32());
+}
+
+#[gpui::test]
+fn b1_b19_short_lines_target_centers_in_normal_window(cx: &mut TestAppContext) {
+    let (_dir, mut visual) = open_short_line_target(cx, "b1-short-center", 250);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 250");
+    let marked_middle = marked.origin.y.as_f32() + marked.size.height.as_f32() / 2.0;
+    let view_middle = view.origin.y.as_f32() + view.size.height.as_f32() / 2.0;
+    assert!(
+        (marked_middle - view_middle).abs() <= PREVIEW_LINE_HEIGHT,
+        "marked={marked:?} view={view:?}"
+    );
+    assert_no_frame_request(&mut visual);
+}
+
+#[gpui::test]
+fn b1_b19_short_lines_near_start_settles_without_extra_frames(cx: &mut TestAppContext) {
+    let (_dir, mut visual) = open_short_line_target(cx, "b1-short-start", 3);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 3");
+    assert_inside(marked, view);
+    assert_no_frame_request(&mut visual);
+}
+
+#[gpui::test]
+fn b1_b19_short_lines_near_end_settles_without_extra_frames(cx: &mut TestAppContext) {
+    let (_dir, mut visual) = open_short_line_target(cx, "b1-short-end", 399);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 399");
+    assert_inside(marked, view);
+    assert_no_frame_request(&mut visual);
 }

@@ -4,10 +4,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FocusHandle, Font, HighlightStyle, InteractiveElement,
-    IntoElement, ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState, ParentElement,
-    Role, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
-    Toggled, UniformListScrollHandle, Window, div, list, px, rgb, uniform_list,
+    AnyElement, App, Bounds, ClickEvent, Div, FocusHandle, Font, HighlightStyle,
+    InteractiveElement, IntoElement, ListAlignment, ListHorizontalSizingBehavior, ListOffset,
+    ListState, ParentElement, Pixels, Role, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Toggled, UniformListScrollHandle, Window, div,
+    list, px, rgb, uniform_list,
 };
 
 use crate::code_tokenizer::CodeLanguage;
@@ -45,10 +46,16 @@ const FILE_PREVIEW_TARGET_FRAMES_LIMIT: u8 = 8;
 const FILE_PREVIEW_TARGET_TOLERANCE: f32 = 1.0;
 
 #[derive(Clone, Copy)]
+struct ScrollSnapshot {
+    top: ListOffset,
+    item_y: f32,
+}
+
+#[derive(Clone, Copy)]
 struct PendingTarget {
     index: usize,
-    scrolled: bool,
     frames: u8,
+    last_scroll: Option<ScrollSnapshot>,
 }
 
 /// Click closure of one preview control.
@@ -105,8 +112,8 @@ impl FilePreviewLists {
             });
             self.pending_target.set(Some(PendingTarget {
                 index,
-                scrolled: false,
                 frames: 0,
+                last_scroll: None,
             }));
         } else {
             self.pending_target.set(None);
@@ -436,61 +443,63 @@ fn advance_pending_target(
     target: &mut PendingTarget,
     window: &mut Window,
 ) -> bool {
-    if !target.scrolled {
-        if target_is_inside_view(state, target.index) {
-            return true;
-        }
-        target.scrolled = true;
+    if target.frames >= FILE_PREVIEW_TARGET_FRAMES_LIMIT {
+        return true;
+    }
+    if settle_target_center(state, target) {
+        return true;
+    }
+    target.frames = target.frames.saturating_add(1);
+    window.request_animation_frame();
+    false
+}
+
+fn settle_target_center(state: &ListState, target: &mut PendingTarget) -> bool {
+    let viewport = state.viewport_bounds();
+    let Some(bounds) = state.bounds_for_item(target.index) else {
+        target.last_scroll = None;
         state.scroll_to(ListOffset {
             item_ix: target.index,
             offset_in_item: px(0.0),
         });
-        window.request_animation_frame();
-        return false;
-    }
-    target.frames = target.frames.saturating_add(1);
-    settle_target_center(state, target.index, window)
-        || target.frames >= FILE_PREVIEW_TARGET_FRAMES_LIMIT
-}
-
-fn target_is_inside_view(state: &ListState, index: usize) -> bool {
-    let viewport = state.viewport_bounds();
-    state
-        .bounds_for_item(index)
-        .is_some_and(|bounds| bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom())
-}
-
-fn settle_target_center(state: &ListState, index: usize, window: &mut Window) -> bool {
-    let viewport = state.viewport_bounds();
-    let Some(bounds) = state.bounds_for_item(index) else {
-        state.scroll_to(ListOffset {
-            item_ix: index,
-            offset_in_item: px(0.0),
-        });
-        window.request_animation_frame();
         return false;
     };
+    let offset = target_scroll_offset(viewport, bounds);
+    if offset.abs() <= FILE_PREVIEW_TARGET_TOLERANCE {
+        return true;
+    }
+    let current = ScrollSnapshot {
+        top: state.logical_scroll_top(),
+        item_y: bounds.origin.y.as_f32() - viewport.origin.y.as_f32(),
+    };
+    if target
+        .last_scroll
+        .is_some_and(|previous| scroll_unchanged(previous, current))
+    {
+        return true;
+    }
+    target.last_scroll = Some(current);
+    state.scroll_by(px(offset));
+    false
+}
+
+fn target_scroll_offset(viewport: Bounds<Pixels>, bounds: Bounds<Pixels>) -> f32 {
     let view_height = viewport.size.height.as_f32();
     let line_height = bounds.size.height.as_f32();
     if line_height >= view_height {
-        let top_gap = (bounds.origin.y.as_f32() - viewport.origin.y.as_f32()).abs();
-        if top_gap <= FILE_PREVIEW_TARGET_TOLERANCE {
-            return true;
-        }
-        let top_offset = bounds.origin.y.as_f32() - viewport.origin.y.as_f32();
-        state.scroll_by(px(top_offset));
-        window.request_animation_frame();
-        return false;
+        bounds.origin.y.as_f32() - viewport.origin.y.as_f32()
+    } else {
+        let line_middle = bounds.origin.y.as_f32() + line_height / 2.0;
+        let view_middle = viewport.origin.y.as_f32() + view_height / 2.0;
+        line_middle - view_middle
     }
-    let line_middle = bounds.origin.y.as_f32() + line_height / 2.0;
-    let view_middle = viewport.origin.y.as_f32() + view_height / 2.0;
-    let middle_offset = line_middle - view_middle;
-    if middle_offset.abs() <= FILE_PREVIEW_TARGET_TOLERANCE {
-        return true;
-    }
-    state.scroll_by(px(middle_offset));
-    window.request_animation_frame();
-    false
+}
+
+fn scroll_unchanged(previous: ScrollSnapshot, current: ScrollSnapshot) -> bool {
+    previous.top.item_ix == current.top.item_ix
+        && (previous.top.offset_in_item.as_f32() - current.top.offset_in_item.as_f32()).abs()
+            <= FILE_PREVIEW_TARGET_TOLERANCE
+        && (previous.item_y - current.item_y).abs() <= FILE_PREVIEW_TARGET_TOLERANCE
 }
 
 fn render_plain_lines(

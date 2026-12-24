@@ -283,9 +283,11 @@ fn b90_sidebar_row_focused_by_key_keeps_focus_on_activation(cx: &mut TestAppCont
         view.thread_row_focus_handle(THREAD_ID).expect("row focus")
     });
     focus_root(&mut visual, window);
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
     let mut reached = false;
     for _ in 0..120 {
-        support::press(&mut visual, "tab");
+        visual.update(|window, cx| window.focus_next(cx));
         support::draw(&mut visual);
         let focused = with_main_view(&mut visual, window, |_view, window, cx| window.focused(cx));
         if focused.as_ref() == Some(&row_handle) {
@@ -310,13 +312,12 @@ fn b90_sidebar_row_pressed_by_pointer_gives_focus_to_composer(cx: &mut TestAppCo
     let (_dir, window, mut visual) = open_window(cx, "b90-pointer-row", |_| {});
     setup_thread(&mut visual, window, json!({"runs": [], "items": []}));
     let bounds = visual
-        .debug_bounds("thread-row:t2")
+        .debug_bounds("thread-row:t1")
         .expect("thread row bounds");
     visual.simulate_click(bounds.center(), gpui::Modifiers::none());
     support::draw(&mut visual);
     let row_handle = with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.thread_row_focus_handle(OTHER_THREAD_ID)
-            .expect("row focus")
+        view.thread_row_focus_handle(THREAD_ID).expect("row focus")
     });
     visual.deactivate_window();
     visual.update(|window, _| window.activate_window());

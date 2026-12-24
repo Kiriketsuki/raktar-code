@@ -293,7 +293,7 @@ impl MainWindow {
             None => ActivationFocus::Free,
             Some(handle) if handle == composer_handle => ActivationFocus::Composer,
             Some(handle) if handle == self.root_focus => ActivationFocus::Free,
-            Some(handle) if self.is_sidebar_row_focus(&handle) => {
+            Some(handle) if self.is_sidebar_row_focus_from_key(&handle) => {
                 ActivationFocus::SidebarRowFromKey
             }
             Some(_) => ActivationFocus::Control,

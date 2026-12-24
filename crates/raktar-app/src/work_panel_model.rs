@@ -302,6 +302,7 @@ pub struct PreviewReplyApplied {
     pub pending_scroll: bool,
     pub has_text: bool,
     pub line_count: usize,
+    pub wrap_on: bool,
 }
 
 /// Identity of one issued preview read, including its folder.
@@ -553,12 +554,14 @@ fn apply_preview_to_thread(
         if !preview.apply_reply(read_number, outcome) {
             return None;
         }
-        let pending_scroll = preview.pending_scroll_to_line;
-        preview.pending_scroll_to_line = false;
         let line_count = preview
             .text
             .as_ref()
             .map_or(0, crate::file_preview_model::FilePreviewText::line_count);
+        let pending_scroll = preview.pending_scroll_to_line && preview.text.is_some();
+        if preview.text.is_some() {
+            preview.pending_scroll_to_line = false;
+        }
         return Some(PreviewReplyApplied {
             thread_key: thread_key.clone(),
             tab_key: WorkPanelTabKey::Preview(file_path.clone()),
@@ -567,6 +570,7 @@ fn apply_preview_to_thread(
             pending_scroll,
             has_text: preview.text.is_some(),
             line_count,
+            wrap_on: preview.wrap_on,
         });
     }
     None

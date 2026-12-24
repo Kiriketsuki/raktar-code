@@ -6,12 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext, Window, point, px,
+    AnyWindowHandle, AppContext, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, Window, point, px,
 };
 use raktar_app::file_preview_texts;
 use raktar_app::file_preview_view::{
-    FILE_PREVIEW_COPY_ID, FILE_PREVIEW_EMPTY_ID, FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LIMIT_ID,
-    FILE_PREVIEW_LINES_ID, FILE_PREVIEW_WRAP_ID,
+    FILE_PREVIEW_COPY_ID, FILE_PREVIEW_EMPTY_ID, FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LAST_LINE_ID,
+    FILE_PREVIEW_LIMIT_ID, FILE_PREVIEW_LINE_TEXT_ID, FILE_PREVIEW_LINES_ID,
+    FILE_PREVIEW_MARKED_LINE_ID, FILE_PREVIEW_WRAP_ID,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
@@ -250,6 +252,52 @@ fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
     let y = bounds.origin.y.as_f32() + bounds.size.height.as_f32() / 2.0;
     visual.simulate_click(point(px(x), px(y)), Modifiers::none());
     support::draw(visual);
+}
+
+fn numbered_file(lines: usize, line_len: usize) -> String {
+    (1..=lines)
+        .map(|index| {
+            let prefix = format!("line {index} ");
+            let pad = line_len.saturating_sub(prefix.len());
+            format!("{prefix}{}", "a".repeat(pad))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn wheel_preview(visual: &mut VisualTestContext, x: f32, y: f32) {
+    let bounds = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let position = bounds.center();
+    visual.simulate_mouse_move(position, None::<gpui::MouseButton>, Modifiers::none());
+    visual.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(x), px(y))),
+        ..Default::default()
+    });
+    support::draw(visual);
+}
+
+fn wheel_preview_to_end(visual: &mut VisualTestContext) {
+    for _ in 0..500 {
+        if visual.debug_bounds(FILE_PREVIEW_LAST_LINE_ID).is_some() {
+            return;
+        }
+        wheel_preview(visual, 0.0, -8_000.0);
+    }
+    assert!(
+        visual.debug_bounds(FILE_PREVIEW_LAST_LINE_ID).is_some(),
+        "the last line must come into view"
+    );
+}
+
+fn assert_inside(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) {
+    assert!(inner.origin.y.as_f32() >= outer.origin.y.as_f32() - 0.5);
+    assert!(
+        inner.origin.y.as_f32() + inner.size.height.as_f32()
+            <= outer.origin.y.as_f32() + outer.size.height.as_f32() + 0.5
+    );
 }
 
 #[gpui::test]
@@ -538,4 +586,93 @@ fn b17_b23_e1_no_shell_preview_shows_the_error_state(cx: &mut TestAppContext) {
     assert!(tree.contains(file_preview_texts::REASON_FILE_ACCESS_FAILED_TEXT));
     assert!(tree.contains("src/a.txt"));
     assert!(tree.contains("/work"));
+}
+
+#[gpui::test]
+fn p2_b19_b22_four_hundred_lines_scroll_and_line_target(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "long-file", "/work");
+    let read = open_preview(&mut visual, window, "src/long.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("src/long.txt", &numbered_file(400, 16), false)),
+    );
+    wheel_preview_to_end(&mut visual);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let last = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("last line");
+    assert_inside(last, view);
+    let next = open_preview(&mut visual, window, "src/long.txt", Some(250));
+    apply_result(
+        &mut visual,
+        window,
+        next,
+        Ok(text_result("src/long.txt", &numbered_file(400, 16), false)),
+    );
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let marked = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 250");
+    assert_inside(marked, view);
+    assert!(support::a11y_tree(&mut visual).contains("line 250"));
+}
+
+#[gpui::test]
+fn p4_b22_wrapped_long_file_reaches_the_last_line(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "wrapped-long", "/work");
+    let read = open_preview(&mut visual, window, "docs/long.txt", None);
+    let contents = numbered_file(400, 2_000);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/long.txt", &contents, false)),
+    );
+    wheel_preview_to_end(&mut visual);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let last = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("last wrapped line");
+    assert!(
+        last.origin.y.as_f32() + last.size.height.as_f32()
+            <= view.origin.y.as_f32() + view.size.height.as_f32() + 0.5
+    );
+    assert!(last.origin.y.as_f32() + last.size.height.as_f32() > view.origin.y.as_f32());
+}
+
+#[gpui::test]
+fn p4_b22_wrap_off_long_line_scrolls_sideways(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "sideways", "/work");
+    let read = open_preview(&mut visual, window, "docs/long.txt", None);
+    let contents = format!("line one {}", "b".repeat(2_000));
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/long.txt", &contents, false)),
+    );
+    click_selector(&mut visual, FILE_PREVIEW_WRAP_ID);
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let before = visual
+        .debug_bounds(FILE_PREVIEW_LINE_TEXT_ID)
+        .expect("line text");
+    assert!(
+        before.origin.x.as_f32() + before.size.width.as_f32()
+            > view.origin.x.as_f32() + view.size.width.as_f32()
+    );
+    wheel_preview(&mut visual, -600.0, 0.0);
+    let after = visual
+        .debug_bounds(FILE_PREVIEW_LINE_TEXT_ID)
+        .expect("line text after scroll");
+    assert!(after.origin.x.as_f32() < before.origin.x.as_f32());
 }

@@ -4,13 +4,15 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, FocusHandle, HighlightStyle, InteractiveElement, IntoElement,
-    ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledText, Toggled, Window, div, px, rgb,
+    ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState, ParentElement, Role,
+    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
+    Toggled, UniformListScrollHandle, Window, div, list, px, rgb, uniform_list,
 };
+use std::sync::Arc;
 
 use crate::file_preview_model::{
-    FilePreviewError, FilePreviewTab, FilePreviewText, PreviewLine, centered_scroll_line,
-    effective_marked_line, language_for_path, visible_line_count, visible_lines,
+    FilePreviewError, FilePreviewTab, FilePreviewText, PreviewLine, effective_marked_line,
+    language_for_path, visible_lines,
 };
 use crate::file_preview_texts;
 use crate::theme::{
@@ -23,21 +25,78 @@ pub const FILE_PREVIEW_EMPTY_ID: &str = "file-preview-empty";
 pub const FILE_PREVIEW_ERROR_ID: &str = "file-preview-error";
 pub const FILE_PREVIEW_LIMIT_ID: &str = "file-preview-limit";
 pub const FILE_PREVIEW_LINES_ID: &str = "file-preview-lines";
+const FILE_PREVIEW_LIST_ID: &str = "file-preview-lines-list";
 pub const FILE_PREVIEW_WRAP_ID: &str = "file-preview-wrap";
 pub const FILE_PREVIEW_COPY_ID: &str = "file-preview-copy";
 pub const FILE_PREVIEW_REASON_ID: &str = "file-preview-reason";
+pub const FILE_PREVIEW_MARKED_LINE_ID: &str = "file-preview-marked-line";
+pub const FILE_PREVIEW_LAST_LINE_ID: &str = "file-preview-last-line";
+pub const FILE_PREVIEW_LINE_TEXT_ID: &str = "file-preview-line-text";
 
 const FILE_PREVIEW_LINE_HEIGHT: f32 = 18.0;
 const FILE_PREVIEW_LINE_NUMBER_WIDTH: f32 = 40.0;
 const FILE_PREVIEW_GUTTER_GAP: f32 = 12.0;
-const FILE_PREVIEW_DEFAULT_VIEWPORT_HEIGHT: f32 = 560.0;
-const FILE_PREVIEW_BUFFER_ROWS: usize = 4;
 const FILE_PREVIEW_ERROR_PADDING: f32 = 12.0;
+const FILE_PREVIEW_TARGET_CENTER_ROWS: usize = 10;
+const FILE_PREVIEW_OVERDRAW: f32 = 80.0;
 
 /// Click closure of one preview control.
 pub type PreviewClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-/// Scroll notify closure of one preview tab.
-pub type PreviewScrollNotify = Rc<dyn Fn(&mut Window, &mut App)>;
+#[derive(Clone)]
+pub struct FilePreviewLists {
+    wrapped: ListState,
+    plain: UniformListScrollHandle,
+    synced_read: u64,
+    synced_lines: usize,
+    synced_wrap: bool,
+}
+
+impl FilePreviewLists {
+    pub fn new() -> Self {
+        Self {
+            wrapped: ListState::new(0, ListAlignment::Top, px(FILE_PREVIEW_OVERDRAW)),
+            plain: UniformListScrollHandle::new(),
+            synced_read: 0,
+            synced_lines: 0,
+            synced_wrap: true,
+        }
+    }
+
+    pub fn sync(&mut self, wrap_on: bool, line_count: usize, read_number: u64) {
+        if wrap_on != self.synced_wrap || line_count != self.synced_lines {
+            if wrap_on {
+                self.wrapped
+                    .reset_with_uniform_height(line_count, px(FILE_PREVIEW_LINE_HEIGHT));
+            }
+            self.synced_wrap = wrap_on;
+            self.synced_lines = line_count;
+        } else if wrap_on && read_number != self.synced_read {
+            self.wrapped.remeasure();
+        }
+        self.synced_read = read_number;
+    }
+
+    pub fn scroll_to_line(&self, wrap_on: bool, marked_line: u32, line_count: usize) {
+        let index = usize::try_from(marked_line.saturating_sub(1))
+            .unwrap_or(0)
+            .min(line_count.saturating_sub(1));
+        if wrap_on {
+            self.wrapped.scroll_to(ListOffset {
+                item_ix: index.saturating_sub(FILE_PREVIEW_TARGET_CENTER_ROWS),
+                offset_in_item: px(0.0),
+            });
+        } else {
+            self.plain
+                .scroll_to_item_strict(index, ScrollStrategy::Center);
+        }
+    }
+}
+
+impl Default for FilePreviewLists {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Closures and handles owned by the work panel runtime for one preview tab.
 #[derive(Clone)]
@@ -46,8 +105,7 @@ pub struct FilePreviewHandlers {
     pub copy_click: PreviewClick,
     pub wrap_focus: FocusHandle,
     pub copy_focus: FocusHandle,
-    pub scroll: ScrollHandle,
-    pub scroll_notify: PreviewScrollNotify,
+    pub lists: FilePreviewLists,
 }
 
 pub fn render_file_preview(
@@ -274,34 +332,6 @@ fn control_button(
     button
 }
 
-struct PreviewWindow {
-    first_line: usize,
-    row_count: usize,
-    total_lines: usize,
-}
-
-fn preview_window(total_lines: usize, handlers: &FilePreviewHandlers) -> PreviewWindow {
-    let bounds = handlers.scroll.bounds();
-    let viewport_height = if bounds.size.height.as_f32() > 0.0 {
-        bounds.size.height.as_f32()
-    } else {
-        FILE_PREVIEW_DEFAULT_VIEWPORT_HEIGHT
-    };
-    let row_count = visible_line_count(
-        viewport_height,
-        FILE_PREVIEW_LINE_HEIGHT,
-        FILE_PREVIEW_BUFFER_ROWS,
-    );
-    let offset = handlers.scroll.offset().y.as_f32().max(0.0);
-    let first_line =
-        ((offset / FILE_PREVIEW_LINE_HEIGHT).floor() as usize).min(total_lines.saturating_sub(1));
-    PreviewWindow {
-        first_line,
-        row_count,
-        total_lines,
-    }
-}
-
 fn render_lines(
     theme: &Theme,
     file_path: &str,
@@ -312,20 +342,42 @@ fn render_lines(
 ) -> AnyElement {
     let total_lines = text.line_count();
     let marked = effective_marked_line(line_target, total_lines);
-    let window = preview_window(total_lines, handlers);
-    let lines = visible_lines(
-        language_for_path(file_path),
-        text.contents.as_ref(),
-        window.first_line,
-        window.row_count,
-        marked,
-    );
-    let rows = render_line_rows(theme, &lines, preview.wrap_on);
-    let block_top = window.first_line as f32 * FILE_PREVIEW_LINE_HEIGHT;
-    let total_height =
-        (window.total_lines as f32 * FILE_PREVIEW_LINE_HEIGHT).max(FILE_PREVIEW_LINE_HEIGHT);
-    let notify = handlers.scroll_notify.clone();
-    let mut scroller = div()
+    let language = language_for_path(file_path);
+    let body = if preview.wrap_on {
+        let state = handlers.lists.wrapped.clone();
+        let contents = Arc::clone(&text.contents);
+        let theme = *theme;
+        list(state, move |index, _window, _cx| {
+            let line = visible_lines(language, &contents, index, 1, marked)
+                .into_iter()
+                .next();
+            match line {
+                Some(line) => render_line_row(&theme, &line, true, total_lines),
+                None => div().into_any_element(),
+            }
+        })
+        .flex_1()
+        .w_full()
+        .into_any_element()
+    } else {
+        let handle = handlers.lists.plain.clone();
+        let contents = Arc::clone(&text.contents);
+        let theme = *theme;
+        uniform_list(
+            FILE_PREVIEW_LIST_ID,
+            total_lines,
+            move |range, _window, _cx| {
+                let lines = visible_lines(language, &contents, range.start, range.len(), marked);
+                render_line_rows(&theme, &lines, false, total_lines)
+            },
+        )
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .track_scroll(&handle)
+        .h_full()
+        .w_full()
+        .into_any_element()
+    };
+    div()
         .id(FILE_PREVIEW_LINES_ID)
         .debug_selector(|| FILE_PREVIEW_LINES_ID.to_string())
         .role(Role::Code)
@@ -335,41 +387,28 @@ fn render_lines(
         .flex_1()
         .w_full()
         .min_h(px(0.0))
-        .overflow_y_scroll()
-        .track_scroll(&handlers.scroll)
-        .on_scroll(move |_, window, cx| notify(window, cx));
-    if !preview.wrap_on {
-        scroller = scroller.overflow_x_scroll();
-    }
-    scroller
-        .child(
-            div()
-                .relative()
-                .flex_none()
-                .w_full()
-                .h(px(total_height))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .right(px(0.0))
-                        .top(px(block_top))
-                        .flex()
-                        .flex_col()
-                        .children(rows),
-                ),
-        )
+        .child(body)
         .into_any_element()
 }
 
-fn render_line_rows(theme: &Theme, lines: &[PreviewLine], wrap_on: bool) -> Vec<AnyElement> {
+fn render_line_rows(
+    theme: &Theme,
+    lines: &[PreviewLine],
+    wrap_on: bool,
+    total_lines: usize,
+) -> Vec<AnyElement> {
     lines
         .iter()
-        .map(|line| render_line_row(theme, line, wrap_on))
+        .map(|line| render_line_row(theme, line, wrap_on, total_lines))
         .collect()
 }
 
-fn render_line_row(theme: &Theme, line: &PreviewLine, wrap_on: bool) -> AnyElement {
+fn render_line_row(
+    theme: &Theme,
+    line: &PreviewLine,
+    wrap_on: bool,
+    total_lines: usize,
+) -> AnyElement {
     let palette = theme.palette;
     let mut text = String::new();
     let mut highlights = Vec::new();
@@ -392,22 +431,23 @@ fn render_line_row(theme: &Theme, line: &PreviewLine, wrap_on: bool) -> AnyEleme
     } else {
         palette.code_background
     };
-    let mut text_element = div()
+    let text_element = div()
         .id(("file-preview-line-text", line.number as usize))
-        .flex_1()
-        .min_w(px(0.0));
-    if !wrap_on {
-        text_element = text_element.whitespace_nowrap();
-    }
+        .debug_selector(|| FILE_PREVIEW_LINE_TEXT_ID.to_string());
+    let text_element = if wrap_on {
+        text_element.flex_1().min_w(px(0.0))
+    } else {
+        text_element.flex_none().whitespace_nowrap()
+    };
     let text_element = text_element
         .role(Role::Label)
         .aria_label(label)
         .child(styled);
-    div()
+    let row = div()
+        .id(("file-preview-line", line.number as usize))
         .flex()
         .flex_row()
         .items_start()
-        .w_full()
         .min_h(px(FILE_PREVIEW_LINE_HEIGHT))
         .bg(rgb(row_bg))
         .text_size(px(TEXT_SIZE_BODY))
@@ -422,18 +462,20 @@ fn render_line_row(theme: &Theme, line: &PreviewLine, wrap_on: bool) -> AnyEleme
                 .text_color(rgb(palette.muted_foreground))
                 .child(format!("{}", line.number)),
         )
-        .child(text_element)
-        .into_any_element()
-}
-
-pub fn scroll_offset_for_line(marked_line: u32, line_count: usize, visible_rows: usize) -> f32 {
-    centered_scroll_line(marked_line, line_count, visible_rows) as f32 * FILE_PREVIEW_LINE_HEIGHT
-}
-
-pub fn preview_visible_rows(viewport_height: f32) -> usize {
-    visible_line_count(
-        viewport_height.max(FILE_PREVIEW_DEFAULT_VIEWPORT_HEIGHT),
-        FILE_PREVIEW_LINE_HEIGHT,
-        FILE_PREVIEW_BUFFER_ROWS,
-    )
+        .child(text_element);
+    let row = if wrap_on {
+        row.w_full()
+    } else {
+        row.flex_none()
+    };
+    let is_last = line.number as usize == total_lines;
+    if line.marked {
+        row.debug_selector(|| FILE_PREVIEW_MARKED_LINE_ID.to_string())
+            .into_any_element()
+    } else if is_last {
+        row.debug_selector(|| FILE_PREVIEW_LAST_LINE_ID.to_string())
+            .into_any_element()
+    } else {
+        row.into_any_element()
+    }
 }

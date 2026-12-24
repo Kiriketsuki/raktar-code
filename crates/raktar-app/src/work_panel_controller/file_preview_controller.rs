@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, ClickEvent, ClipboardItem, Context, FocusHandle, ScrollHandle, Window, px};
+use gpui::{App, ClickEvent, ClipboardItem, Context, FocusHandle, Window};
 
 use raktar_client::{ClientError, FileContentResult};
 
@@ -12,7 +12,7 @@ use crate::file_preview_model::{
     FilePreviewError, FilePreviewOutcome, FilePreviewText, REASON_FILE_ACCESS_FAILED,
     effective_marked_line, file_preview_error_from_client_error,
 };
-use crate::file_preview_view::{FilePreviewHandlers, preview_visible_rows, scroll_offset_for_line};
+use crate::file_preview_view::{FilePreviewHandlers, FilePreviewLists};
 use crate::main_window::MainWindow;
 use crate::shell_runner::FileContentReply;
 use crate::work_panel_model::{WorkPanelTabKey, WorkPanelThreadKey};
@@ -31,7 +31,7 @@ struct PreviewFront {
 }
 
 pub(super) struct FilePreviewRuntime {
-    scrolls: BTreeMap<WorkPanelTabKey, ScrollHandle>,
+    lists: BTreeMap<WorkPanelTabKey, FilePreviewLists>,
     controls: BTreeMap<WorkPanelTabKey, FilePreviewControls>,
     front: Option<PreviewFront>,
 }
@@ -39,7 +39,7 @@ pub(super) struct FilePreviewRuntime {
 impl FilePreviewRuntime {
     pub(super) fn new() -> Self {
         Self {
-            scrolls: BTreeMap::new(),
+            lists: BTreeMap::new(),
             controls: BTreeMap::new(),
             front: None,
         }
@@ -74,17 +74,37 @@ impl FilePreviewRuntime {
                     wrap: cx.focus_handle().tab_stop(true),
                     copy: cx.focus_handle().tab_stop(true),
                 });
-            self.scrolls.entry(key.clone()).or_default();
+            self.lists.entry(key.clone()).or_default();
         }
     }
 
     pub(super) fn forget(&mut self, key: &WorkPanelTabKey) {
-        self.scrolls.remove(key);
+        self.lists.remove(key);
         self.controls.remove(key);
     }
 
-    pub(super) fn scroll_for(&self, key: &WorkPanelTabKey) -> Option<ScrollHandle> {
-        self.scrolls.get(key).cloned()
+    pub(super) fn sync_lists(
+        &mut self,
+        key: &WorkPanelTabKey,
+        wrap_on: bool,
+        line_count: usize,
+        read_number: u64,
+    ) {
+        if let Some(lists) = self.lists.get_mut(key) {
+            lists.sync(wrap_on, line_count, read_number);
+        }
+    }
+
+    pub(super) fn scroll_to_line(
+        &self,
+        key: &WorkPanelTabKey,
+        wrap_on: bool,
+        marked_line: u32,
+        line_count: usize,
+    ) {
+        if let Some(lists) = self.lists.get(key) {
+            lists.scroll_to_line(wrap_on, marked_line, line_count);
+        }
     }
 
     pub(super) fn handlers_for(
@@ -93,10 +113,9 @@ impl FilePreviewRuntime {
         cx: &mut Context<MainWindow>,
     ) -> Option<FilePreviewHandlers> {
         let controls = self.controls.get(key)?;
-        let scroll = self.scrolls.get(key)?.clone();
+        let lists = self.lists.get(key)?.clone();
         let wrap_weak = cx.entity().downgrade();
         let copy_weak = cx.entity().downgrade();
-        let scroll_weak = cx.entity().downgrade();
         let wrap_click = Rc::new(
             move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
                 let _ = wrap_weak.update(cx, |view, cx| view.toggle_work_panel_preview_wrap(cx));
@@ -107,16 +126,12 @@ impl FilePreviewRuntime {
                 let _ = copy_weak.update(cx, |view, cx| view.copy_work_panel_preview_contents(cx));
             },
         );
-        let scroll_notify = Rc::new(move |_window: &mut Window, cx: &mut App| {
-            let _ = scroll_weak.update(cx, |_view, cx| cx.notify());
-        });
         Some(FilePreviewHandlers {
             wrap_click,
             copy_click,
             wrap_focus: controls.wrap.clone(),
             copy_focus: controls.copy.clone(),
-            scroll,
-            scroll_notify,
+            lists,
         })
     }
 }
@@ -200,6 +215,19 @@ impl MainWindow {
             return;
         };
         self.work_panel.model.toggle_active_preview_wrap(&key);
+        let state = self.current_work_panel_state();
+        if let Some(tab) = state.active_tab() {
+            let tab_key = tab.key();
+            if let Some(preview) = tab.file_preview() {
+                let line_count = preview.text.as_ref().map_or(0, |text| text.line_count());
+                self.work_panel.preview.sync_lists(
+                    &tab_key,
+                    preview.wrap_on,
+                    line_count,
+                    preview.read_number,
+                );
+            }
+        }
         cx.notify();
     }
 
@@ -294,14 +322,24 @@ impl MainWindow {
         let Some(applied) = applied else {
             return;
         };
+        let line_count = if applied.has_text {
+            applied.line_count
+        } else {
+            0
+        };
+        self.work_panel
+            .preview
+            .sync_lists(&applied.tab_key, applied.wrap_on, line_count, read_id);
         if applied.pending_scroll
             && applied.has_text
             && let Some(marked) = effective_marked_line(applied.line_target, applied.line_count)
-            && let Some(scroll) = self.work_panel.preview.scroll_for(&applied.tab_key)
         {
-            let visible_rows = preview_visible_rows(scroll.bounds().size.height.as_f32());
-            let offset = scroll_offset_for_line(marked, applied.line_count, visible_rows);
-            scroll.set_offset(gpui::point(px(0.0), px(offset)));
+            self.work_panel.preview.scroll_to_line(
+                &applied.tab_key,
+                applied.wrap_on,
+                marked,
+                applied.line_count,
+            );
         }
         cx.notify();
     }

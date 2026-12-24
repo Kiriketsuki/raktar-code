@@ -31,8 +31,6 @@ const WINDOWS_PATH_SEPARATOR: char = ':';
 const FIRST_LINE_NUMBER: u32 = 1;
 const EMPTY_LINE_COUNT: usize = 0;
 const ONE_LINE: usize = 1;
-const ONE_ROW: usize = 1;
-const ROW_CENTER_DIVISOR: usize = 2;
 
 /// Text returned by one successful File content read.
 #[derive(Clone, PartialEq, Eq)]
@@ -198,7 +196,6 @@ impl FilePreviewTab {
             FilePreviewOutcome::Error(error) => {
                 self.text = None;
                 self.error = Some(error);
-                self.pending_scroll_to_line = false;
             }
         }
         true
@@ -281,18 +278,6 @@ pub fn effective_marked_line(line_target: Option<u32>, line_count: usize) -> Opt
     Some(target.max(FIRST_LINE_NUMBER).min(last))
 }
 
-pub fn centered_scroll_line(marked_line: u32, line_count: usize, visible_rows: usize) -> usize {
-    if line_count == EMPTY_LINE_COUNT || marked_line < FIRST_LINE_NUMBER {
-        return 0;
-    }
-    let visible = visible_rows.max(ONE_ROW).min(line_count);
-    let line_ix = usize::try_from(marked_line.saturating_sub(FIRST_LINE_NUMBER))
-        .unwrap_or(usize::MAX)
-        .min(line_count.saturating_sub(ONE_LINE));
-    let centered = line_ix.saturating_sub(visible / ROW_CENTER_DIVISOR);
-    centered.min(line_count.saturating_sub(visible))
-}
-
 pub fn language_for_path(file_path: &str) -> CodeLanguage {
     let name = file_path
         .rsplit(['/', '\\'])
@@ -341,18 +326,6 @@ pub fn visible_lines(
         });
     }
     lines
-}
-
-pub fn visible_line_count(viewport_height: f32, row_height: f32, buffer_rows: usize) -> usize {
-    if row_height <= 0.0 {
-        return buffer_rows.max(ONE_ROW);
-    }
-    let rows = if viewport_height <= 0.0 {
-        0
-    } else {
-        (viewport_height / row_height).ceil() as usize
-    };
-    rows.max(ONE_ROW).saturating_add(buffer_rows)
 }
 
 pub fn is_workspace_path(file_path: &str) -> bool {
@@ -452,15 +425,6 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].number, 11);
         assert_eq!(crate::code_tokenizer::tokenize_call_count(), 3);
-    }
-
-    #[test]
-    fn b19_a3_centered_scroll_line_clamps_the_top() {
-        assert_eq!(centered_scroll_line(10, 30, 5), 7);
-        assert_eq!(centered_scroll_line(1, 30, 5), 0);
-        assert_eq!(centered_scroll_line(30, 30, 5), 25);
-        assert_eq!(centered_scroll_line(10, 3, 5), 0);
-        assert_eq!(centered_scroll_line(10, 0, 5), 0);
     }
 
     #[test]

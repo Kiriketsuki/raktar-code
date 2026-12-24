@@ -13,7 +13,6 @@ use raktar_app::environment_bindings::STOP_WORK_ACTION;
 use raktar_app::environment_data::{
     EnvironmentAction, EnvironmentDataController, EnvironmentEvent, EnvironmentViewData,
 };
-use raktar_app::main_window::MainWindow;
 use raktar_app::route_view::ThreadData;
 use raktar_app::shell_runner::ShellEvent;
 use raktar_app::stop_host::StopCall;
@@ -298,7 +297,7 @@ fn a14_a6_stop_line_emergency_stop_and_run_end(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a17_b20_second_stop_after_ten_seconds_sends_new_command(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual, calls) = open_running_thread(cx, "second-stop");
+    let (_dir, _window, mut visual, calls) = open_running_thread(cx, "second-stop");
     click_selector(&mut visual, "composer-stop");
     let first = calls.stops();
     assert_eq!(first.len(), 1);

@@ -88,6 +88,16 @@ impl TimelineModel {
         let Some(&row_index) = self.row_positions.get(id) else {
             return self.apply_hidden_override(id, next_row, data);
         };
+        if let (Some(TimelineRow::Tool(old_tool)), TimelineRow::Tool(next_tool)) =
+            (self.rows.get(row_index), &next_row)
+            && old_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
+            && next_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
+            && old_tool.item_status == next_tool.item_status
+            && old_tool.state_mark == next_tool.state_mark
+            && !self.visible_reasoning_affects_folds(old_tool)
+        {
+            return self.apply_visible_reasoning(row_index, id, next_row, data);
+        }
         if !matches!(next_row, TimelineRow::User(_) | TimelineRow::Assistant(_)) {
             return None;
         }
@@ -117,6 +127,68 @@ impl TimelineModel {
             changed_row: Some(row_index),
             first_load: false,
         })
+    }
+
+    fn apply_visible_reasoning(
+        &mut self,
+        row_index: usize,
+        id: &str,
+        next_row: TimelineRow,
+        data: &ThreadData,
+    ) -> Option<TimelineChange> {
+        let row_changed = self.rows.get(row_index) != Some(&next_row);
+        if let Some(&base_index) = self.base_row_positions.get(id)
+            && let Some(base_slot) = self.base_rows.get_mut(base_index)
+        {
+            *base_slot = next_row.clone();
+        }
+        if let Some(slot) = self.rows.get_mut(row_index) {
+            *slot = next_row;
+        }
+        self.item_overrides = data.item_overrides.clone();
+        if !row_changed {
+            return Some(TimelineChange::default());
+        }
+        if self.open_rows.contains(id) {
+            self.refresh_tool_details();
+        }
+        self.follow = self.follow.apply(FollowEvent::NewContent);
+        Some(TimelineChange {
+            rows_reset: false,
+            changed_row: Some(row_index),
+            first_load: false,
+        })
+    }
+
+    fn visible_reasoning_affects_folds(&self, tool: &crate::tool_rows::ToolRow) -> bool {
+        let Some(active_id) = self.active_run_id() else {
+            return false;
+        };
+        if tool.run_id.as_deref() != Some(active_id.as_str()) {
+            return false;
+        }
+        let Some(base_index) = self.base_row_positions.get(&tool.item_id).copied() else {
+            return false;
+        };
+        let mut start = base_index;
+        while start > 0
+            && self
+                .base_rows
+                .get(start - 1)
+                .is_some_and(|row| is_active_group_row(row, &active_id))
+        {
+            start -= 1;
+        }
+        let mut end = base_index + 1;
+        while end < self.base_rows.len()
+            && self
+                .base_rows
+                .get(end)
+                .is_some_and(|row| is_active_group_row(row, &active_id))
+        {
+            end += 1;
+        }
+        end.saturating_sub(start) >= 2 && self.in_active_end_group(base_index, &active_id)
     }
 
     fn hidden_change_affects_folds(
@@ -292,6 +364,17 @@ fn streaming_flag_changed(left: Option<&TimelineRow>, right: &TimelineRow) -> bo
         (Some(TimelineRow::Assistant(old)), TimelineRow::Assistant(new)) => {
             old.streaming != new.streaming
         }
+        _ => false,
+    }
+}
+
+fn is_active_group_row(row: &TimelineRow, active_id: &str) -> bool {
+    if timeline_row_run_id(row) != Some(active_id) {
+        return false;
+    }
+    match row {
+        TimelineRow::Tool(tool) => tool.kind.is_tool_activity(),
+        TimelineRow::Approval(approval) => approval.status != crate::thread_status::STATUS_WAITING,
         _ => false,
     }
 }

@@ -1,29 +1,28 @@
 mod common;
 mod provider_worker_support;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Duration;
 
 use provider_worker_support::*;
 use raktar_messages::{PermissionMode, WorkStyle};
 use raktar_server::provider_worker::{ProviderTurnStatus, WorkerStatus};
 
-struct CloseCase {
-    thread_id: &'static str,
-    arrived: PathBuf,
-    wait_for: PathBuf,
-    replied: PathBuf,
-    request_log: PathBuf,
-}
+const CLOSE_WORKER_COUNT: &str = "2";
+const EXPECTED_CLOSE_COUNT: usize = 2;
 
-async fn start_close_worker(rig: &WorkerRig, case: &CloseCase) {
-    let arrived = case.arrived.to_string_lossy().into_owned();
-    let wait_for = case.wait_for.to_string_lossy().into_owned();
-    let replied = case.replied.to_string_lossy().into_owned();
-    let request_log = case.request_log.to_string_lossy().into_owned();
+async fn save_parallel_close_agent(
+    rig: &WorkerRig,
+    arrived: &Path,
+    replied: &Path,
+    request_log: &Path,
+) {
+    let arrived_text = arrived.to_string_lossy().into_owned();
+    let replied_text = replied.to_string_lossy().into_owned();
+    let log_text = request_log.to_string_lossy().into_owned();
     save_agent(
         rig,
-        &format!("cmd-{}", case.thread_id),
+        "cmd-close-parallel",
         agent_settings(
             &fake_agent_path(),
             &args(&[
@@ -31,21 +30,26 @@ async fn start_close_worker(rig: &WorkerRig, case: &CloseCase) {
                 "end-turn",
                 "--close-session",
                 "--close-arrived-file",
-                &arrived,
+                &arrived_text,
                 "--close-wait-for",
-                &wait_for,
+                &arrived_text,
+                "--close-wait-count",
+                CLOSE_WORKER_COUNT,
                 "--close-replied-file",
-                &replied,
+                &replied_text,
                 "--request-log",
-                &request_log,
+                &log_text,
             ]),
         ),
     )
     .await;
+}
+
+async fn start_close_worker(rig: &WorkerRig, thread_id: &str) {
     let (status, error, _) = simple_turn(
         rig,
         turn_request(
-            case.thread_id,
+            thread_id,
             &rig.workspace,
             PermissionMode::AskFirst,
             WorkStyle::Normal,
@@ -62,48 +66,30 @@ async fn spec05_a27_b103_two_slow_closes_run_together() {
     let mut config = fast_config();
     config.close_session_timeout = Duration::from_secs(2);
     let mut rig = start_rig("worker-close-parallel", config).await;
-    let arrived_a = rig.home.path.join("close-a.arrived");
-    let arrived_b = rig.home.path.join("close-b.arrived");
-    let replied_a = rig.home.path.join("close-a.replied");
-    let replied_b = rig.home.path.join("close-b.replied");
-    let log_a = rig.home.path.join("requests-close-a.txt");
-    let log_b = rig.home.path.join("requests-close-b.txt");
-    let case_a = CloseCase {
-        thread_id: "thread-close-a",
-        arrived: arrived_a.clone(),
-        wait_for: arrived_b.clone(),
-        replied: replied_a.clone(),
-        request_log: log_a.clone(),
-    };
-    let case_b = CloseCase {
-        thread_id: "thread-close-b",
-        arrived: arrived_b.clone(),
-        wait_for: arrived_a,
-        replied: replied_b.clone(),
-        request_log: log_b.clone(),
-    };
-    start_close_worker(&rig, &case_a).await;
-    start_close_worker(&rig, &case_b).await;
+    let arrived = rig.home.path.join("close.arrived");
+    let replied = rig.home.path.join("close.replied");
+    let request_log = rig.home.path.join("requests-close.txt");
+    save_parallel_close_agent(&rig, &arrived, &replied, &request_log).await;
+    start_close_worker(&rig, "thread-close-a").await;
+    start_close_worker(&rig, "thread-close-b").await;
     let handle = rig.workers.clone();
     rig.system.shutdown().await;
-    assert!(
-        replied_a.is_file(),
-        "first close gave no reply before the second close"
-    );
-    assert!(
-        replied_b.is_file(),
-        "second close gave no reply before the first close"
+    assert_eq!(
+        log_lines(&replied).len(),
+        EXPECTED_CLOSE_COUNT,
+        "both closes must reply together before timeout"
     );
     let snapshot = handle.snapshot();
-    assert_eq!(snapshot.workers.len(), 2);
+    assert_eq!(snapshot.workers.len(), EXPECTED_CLOSE_COUNT);
     assert!(
         snapshot
             .workers
             .iter()
             .all(|worker| worker.status == WorkerStatus::Stopped)
     );
-    for log in [&log_a, &log_b] {
-        let lines = log_lines(log);
-        assert_eq!(lines.last().map(String::as_str), Some("session/close"));
-    }
+    let close_count = log_lines(&request_log)
+        .iter()
+        .filter(|line| line.as_str() == "session/close")
+        .count();
+    assert_eq!(close_count, EXPECTED_CLOSE_COUNT);
 }

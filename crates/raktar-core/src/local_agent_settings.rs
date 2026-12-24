@@ -376,10 +376,101 @@ pub(crate) fn apply_local_agent_settings_saved(
     Ok(next)
 }
 
+/// Spec 05 B206: true when a setting that affects live workers changes.
+/// Display name does not count.
+pub fn local_agent_worker_settings_changed(
+    previous: Option<&LocalAgentSettings>,
+    next: &LocalAgentSettings,
+) -> bool {
+    let default_previous = LocalAgentSettings::default();
+    let previous = previous.unwrap_or(&default_previous);
+    previous.enabled != next.enabled
+        || previous.executable != next.executable
+        || previous.arguments != next.arguments
+        || previous.environment != next.environment
+}
+
 pub(crate) fn validate_provider_id(provider_id: &str) -> Result<(), CoreError> {
     if is_valid_provider_id(provider_id) {
         Ok(())
     } else {
         Err(CoreError::InvalidProviderId)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_agent_worker_settings_changed;
+    use raktar_messages::{LocalAgentEnvironmentVariable, LocalAgentSettings};
+
+    fn sample_settings() -> LocalAgentSettings {
+        LocalAgentSettings {
+            enabled: true,
+            display_name: Some("Local Agent".to_string()),
+            executable: "agent-bin".to_string(),
+            arguments: vec!["--stdio".to_string()],
+            environment: vec![LocalAgentEnvironmentVariable {
+                name: "API_TOKEN".to_string(),
+                value: String::new(),
+                sensitive: true,
+                redacted: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn b206_display_name_only_change_returns_false() {
+        let previous = sample_settings();
+        let mut next = previous.clone();
+        next.display_name = Some("Renamed Agent".to_string());
+        assert!(!local_agent_worker_settings_changed(Some(&previous), &next));
+    }
+
+    #[test]
+    fn b206_same_settings_returns_false() {
+        let previous = sample_settings();
+        let next = previous.clone();
+        assert!(!local_agent_worker_settings_changed(Some(&previous), &next));
+    }
+
+    #[test]
+    fn b206_enabled_executable_argument_and_environment_changes_return_true() {
+        let previous = sample_settings();
+
+        let mut toggled = previous.clone();
+        toggled.enabled = false;
+        assert!(local_agent_worker_settings_changed(
+            Some(&previous),
+            &toggled
+        ));
+
+        let mut moved = previous.clone();
+        moved.executable = "other-agent".to_string();
+        assert!(local_agent_worker_settings_changed(Some(&previous), &moved));
+
+        let mut rearged = previous.clone();
+        rearged.arguments.push("--debug".to_string());
+        assert!(local_agent_worker_settings_changed(
+            Some(&previous),
+            &rearged
+        ));
+
+        let mut reenv = previous.clone();
+        reenv.environment.push(LocalAgentEnvironmentVariable {
+            name: "MODE".to_string(),
+            value: "fast".to_string(),
+            sensitive: false,
+            redacted: false,
+        });
+        assert!(local_agent_worker_settings_changed(Some(&previous), &reenv));
+    }
+
+    #[test]
+    fn b206_default_previous_with_only_display_name_returns_false() {
+        let next = LocalAgentSettings {
+            display_name: Some("Local Agent".to_string()),
+            ..LocalAgentSettings::default()
+        };
+        assert!(!local_agent_worker_settings_changed(None, &next));
     }
 }

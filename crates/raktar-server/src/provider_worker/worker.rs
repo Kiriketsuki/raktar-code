@@ -1,5 +1,7 @@
+mod approvals;
 mod close;
 mod start;
+mod start_support;
 mod state;
 mod text;
 mod turn;
@@ -54,6 +56,7 @@ const TAG_PROMPT_ERROR: &str = "prompt-error";
 const TAG_CLOSE_TASK_FAILED: &str = "close-task-failed";
 const TAG_CLOSE_TIMEOUT: &str = "connection-close-timeout";
 const TAG_CONVERSATION_RECORD_FAILED: &str = "conversation-record-failed";
+pub(super) const TAG_SETTINGS_CHANGED: &str = "provider-settings-changed";
 const MSG_TURN_ALREADY_ACTIVE: &str = "a turn is already active on this conversation";
 const MSG_REQUEST_NOT_FOUND: &str = "approval request is not pending";
 const MSG_NO_ACTIVE_TURN: &str = "no turn is active on this conversation";
@@ -64,6 +67,8 @@ const MSG_EXECUTABLE_EMPTY: &str = "The agent executable is not set.";
 const MSG_FOLDER_MISSING: &str = "The workspace folder does not exist or is not a directory: ";
 const MSG_INTERRUPTED: &str = "The turn start was stopped.";
 const MSG_CONVERSATION_RECORD_FAILED: &str = "The conversation record could not be saved.";
+pub(super) const MSG_SETTINGS_CHANGED: &str =
+    "The agent settings changed and the server closed the worker.";
 
 pub(crate) type SharedState = Arc<std::sync::Mutex<ProviderSnapshot>>;
 
@@ -81,11 +86,16 @@ pub(super) struct WorkerInit {
     pub(super) commands: Option<CommandHandle>,
 }
 
+pub(super) enum WorkerStartReply {
+    Reply(TurnStartReply),
+    RestartForSettings,
+}
+
 pub(super) enum WorkerCommand {
     StartTurn {
         provider: ConfiguredProviderRecord,
         request: Box<TurnStartRequest>,
-        reply: oneshot::Sender<TurnStartReply>,
+        reply: oneshot::Sender<WorkerStartReply>,
     },
     StopTurn {
         request: TurnStopRequest,
@@ -105,13 +115,14 @@ pub(super) enum WorkerCommand {
 pub(super) enum CloseReason {
     Orderly,
     EmergencyStop,
+    SettingsChanged,
 }
 
 impl CloseReason {
     pub(super) const fn activity_status(self) -> ActivityStatus {
         match self {
             Self::Orderly => ActivityStatus::Cancelled,
-            Self::EmergencyStop => ActivityStatus::Interrupted,
+            Self::EmergencyStop | Self::SettingsChanged => ActivityStatus::Interrupted,
         }
     }
 
@@ -119,6 +130,7 @@ impl CloseReason {
         match self {
             Self::Orderly => ProviderTurnStatus::Cancelled,
             Self::EmergencyStop => ProviderTurnStatus::Interrupted,
+            Self::SettingsChanged => ProviderTurnStatus::Failed,
         }
     }
 }
@@ -126,6 +138,7 @@ impl CloseReason {
 struct AgentRuntime {
     process: HostProcess,
     connection: AcpConnection,
+    initialized: bool,
     loaded_conversation: bool,
 }
 
@@ -300,18 +313,18 @@ impl WorkerActor {
             } => {
                 let request = *request;
                 if request.thread_id != self.thread_id {
-                    let _ = reply.send(TurnStartReply::Failed {
+                    let _ = reply.send(WorkerStartReply::Reply(TurnStartReply::Failed {
                         error: failure(
                             "worker-thread-conflict",
                             "The worker serves another thread.",
                         ),
-                    });
+                    }));
                     return false;
                 }
                 if self.active_turn.is_some() {
-                    let _ = reply.send(TurnStartReply::Failed {
+                    let _ = reply.send(WorkerStartReply::Reply(TurnStartReply::Failed {
                         error: failure(TAG_TURN_ALREADY_ACTIVE, MSG_TURN_ALREADY_ACTIVE),
-                    });
+                    }));
                     return false;
                 }
                 self.run_turn_flow(provider, request, reply, inbox).await
@@ -432,5 +445,24 @@ enum TurnExit {
     Closed {
         reply: oneshot::Sender<()>,
         send_close: bool,
+        reason: CloseReason,
+        failure: Option<FailureItem>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b207_settings_changed_close_reason_ends_open_items_interrupted_and_turn_failed() {
+        assert_eq!(
+            CloseReason::SettingsChanged.activity_status(),
+            ActivityStatus::Interrupted
+        );
+        assert_eq!(
+            CloseReason::SettingsChanged.turn_status(),
+            ProviderTurnStatus::Failed
+        );
+    }
 }

@@ -636,3 +636,42 @@ fn l4_keys_ignore_the_run_attempt_because_items_have_none() {
     assert_eq!(group, "fold:group:r1:c1");
     assert!(!group.contains("attempt-a"));
 }
+
+#[test]
+fn l5_run_key_is_the_run_and_an_older_page_keeps_the_group_open() {
+    let run = ended("r1", 12);
+    let page = vec![
+        cmd("c1", 2),
+        message("a1", "r1", 3, "assistant", "completed", "done"),
+    ];
+    let first = folded(&[run.clone()], &page, &BTreeSet::new());
+    let key = fold_row(&first.rows, FoldKind::Run)
+        .expect("run fold")
+        .item_id
+        .clone();
+    assert_eq!(key, "fold:run:r1");
+    let mut older = vec![message("u1", "r1", 1, "user", "completed", "start")];
+    older.extend(page);
+    let opened = folded(&[run.clone()], &older, &BTreeSet::from([key.clone()]));
+    let fold = fold_row(&opened.rows, FoldKind::Run).expect("run fold");
+    assert_eq!(fold.item_id, key);
+    assert!(has_id(&opened.rows, "c1"));
+    let running = vec![run("r1", 1, "running")];
+    let current = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c2", 3),
+        cmd("c3", 4),
+    ];
+    let old_key = fold_key_of(&base(&running, &current), FoldKind::Group, "r1").expect("group key");
+    let older_items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        cmd("c2", 3),
+        cmd("c3", 4),
+    ];
+    let older_rows = base(&running, &older_items);
+    let group_open = apply_folds(&older_rows, &running, &BTreeSet::from([old_key.clone()]));
+    let fold = fold_row(&group_open.rows, FoldKind::Group).expect("group fold");
+    assert_eq!(fold.item_id, "fold:group:r1:c1");
+    assert!(has_id(&group_open.rows, "c1"));
+}

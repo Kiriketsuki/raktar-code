@@ -5,8 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 
 use crate::fold_texts::{
-    FOLD_KIND_GROUP, FOLD_KIND_RUN, ended_run_label, fold_counts_label, fold_key,
-    run_duration_seconds,
+    FOLD_KIND_GROUP, ended_run_label, fold_counts_label, fold_key, run_duration_seconds, run_key,
 };
 use crate::timeline_rows::TimelineRow;
 use crate::tool_row_texts as texts;
@@ -150,8 +149,7 @@ fn ended_plans(
         if hidden.is_empty() {
             continue;
         }
-        let first_item = ended_first_item(base_rows, info);
-        let key = fold_key(FOLD_KIND_RUN, &info.run_id, &first_item);
+        let key = run_key(&info.run_id);
         let open = open_folds.contains(&key);
         let label = ended_run_label(&info.status, info.stopped_by.as_deref(), info.duration);
         plans.push(EndedPlan {
@@ -204,21 +202,6 @@ fn ended_row_is_hidden(row: &TimelineRow, final_assistant: &str) -> bool {
         },
         TimelineRow::Fold(_) => false,
     }
-}
-
-fn ended_first_item(base_rows: &[TimelineRow], info: &RunInfo) -> String {
-    if let Some(user_message_id) = &info.user_message_id
-        && base_rows
-            .iter()
-            .any(|row| row.item_id() == user_message_id.as_str())
-    {
-        return user_message_id.clone();
-    }
-    base_rows
-        .iter()
-        .find(|row| row_run_id(row) == Some(info.run_id.as_str()))
-        .map(|row| row.item_id().to_string())
-        .unwrap_or_else(|| info.run_id.clone())
 }
 
 fn ended_anchor(base_rows: &[TimelineRow], info: &RunInfo) -> FoldAnchor {
@@ -383,7 +366,7 @@ impl<'a> GroupPass<'a> {
             .map(|row| row.item_id.as_str())
             .unwrap_or_default();
         let key = fold_key(FOLD_KIND_GROUP, run_id, first_item);
-        let open = self.open_folds.contains(&key);
+        let open = group_is_open(self.open_folds, &key, run_id, &group);
         let active_end =
             self.active_run == Some(run_id) && group_at_run_end(self.rows, end, run_id);
         let note = if active_end {
@@ -426,6 +409,82 @@ fn group_rows(rows: &[TimelineRow], start: usize, end: usize) -> Vec<&ToolRow> {
     rows.get(start..end)
         .map(|slice| slice.iter().filter_map(group_tool).collect())
         .unwrap_or_default()
+}
+
+fn group_is_open(
+    open_folds: &BTreeSet<String>,
+    key: &str,
+    run_id: &str,
+    group: &[&ToolRow],
+) -> bool {
+    if open_folds.contains(key) {
+        return true;
+    }
+    let prefix = format!("{KEY_PREFIX}:{FOLD_KIND_GROUP}:{run_id}:");
+    open_folds.iter().any(|open| {
+        open.strip_prefix(&prefix)
+            .is_some_and(|first| group.iter().any(|row| row.item_id == first))
+    })
+}
+
+pub(crate) fn migrate_open_group_keys(
+    base_rows: &[TimelineRow],
+    open_folds: &mut BTreeSet<String>,
+) {
+    let descriptors = group_descriptors(base_rows);
+    let keys: Vec<String> = open_folds.iter().cloned().collect();
+    for key in keys {
+        let Some(old_first) = group_key_first_item(&key) else {
+            continue;
+        };
+        let Some((new_key, _)) = descriptors
+            .iter()
+            .find(|(_, members)| members.iter().any(|member| member == old_first))
+        else {
+            continue;
+        };
+        if new_key != &key {
+            open_folds.remove(&key);
+            open_folds.insert(new_key.clone());
+        }
+    }
+}
+
+fn group_key_first_item(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("fold:group:")?;
+    let (_, first) = rest.split_once(':')?;
+    Some(first)
+}
+
+fn group_descriptors(base_rows: &[TimelineRow]) -> Vec<(String, Vec<String>)> {
+    let mut result = Vec::new();
+    let mut index = 0;
+    while index < base_rows.len() {
+        let Some(row) = base_rows.get(index) else {
+            break;
+        };
+        let Some(tool) = group_tool(row) else {
+            index += 1;
+            continue;
+        };
+        let Some(run_id) = tool.run_id.as_deref() else {
+            index += 1;
+            continue;
+        };
+        let end = group_end(base_rows, index, run_id, &HashSet::new());
+        if end.saturating_sub(index) >= 2 {
+            let group = group_rows(base_rows, index, end);
+            let first = group
+                .first()
+                .map(|row| row.item_id.as_str())
+                .unwrap_or_default();
+            let key = fold_key(FOLD_KIND_GROUP, run_id, first);
+            let members = group.iter().map(|row| row.item_id.clone()).collect();
+            result.push((key, members));
+        }
+        index = end;
+    }
+    result
 }
 
 fn group_summary(group: &[&ToolRow]) -> String {

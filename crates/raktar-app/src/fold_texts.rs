@@ -76,6 +76,10 @@ pub fn fold_key(kind: &str, run_id: &str, first_item: &str) -> String {
     [KEY_PREFIX, kind, run_id, first_item].join(KEY_SEPARATOR)
 }
 
+pub fn run_key(run_id: &str) -> String {
+    [KEY_PREFIX, FOLD_KIND_RUN, run_id].join(KEY_SEPARATOR)
+}
+
 pub fn count_words(wire: &str, count: usize) -> &'static str {
     let normalized = normalize_wire(wire);
     let Some(row) = COUNT_WORDS.iter().find(|row| row.wire == normalized) else {

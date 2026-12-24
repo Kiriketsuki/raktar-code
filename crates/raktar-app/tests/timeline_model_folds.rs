@@ -358,3 +358,43 @@ fn l3_normal_stop_opens_the_fold_when_the_message_ends_first() {
     assert!(model.is_fold_open(&key));
     assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
 }
+
+#[test]
+fn l5_older_page_migrates_the_open_group_key() {
+    let active = vec![run("r1", "running")];
+    let current = thread_data(
+        1,
+        active.clone(),
+        vec![
+            user_message("u1", "r1", 1, "start"),
+            command("c2", "r1", 3, "completed"),
+            command("c3", "r1", 4, "completed"),
+        ],
+    );
+    let mut model = model_with(current);
+    let old_key = find_fold(model.rows(), FoldKind::Group)
+        .expect("group fold")
+        .item_id
+        .clone();
+    assert_eq!(old_key, "fold:group:r1:c2");
+    assert!(model.toggle_fold_key(&old_key));
+    let older = thread_data(
+        2,
+        active,
+        vec![
+            user_message("u1", "r1", 1, "start"),
+            command("c1", "r1", 2, "completed"),
+            command("c2", "r1", 3, "completed"),
+            command("c3", "r1", 4, "completed"),
+        ],
+    );
+    model.apply_thread_data(Some(&older));
+    let new_key = find_fold(model.rows(), FoldKind::Group)
+        .expect("group fold")
+        .item_id
+        .clone();
+    assert_eq!(new_key, "fold:group:r1:c1");
+    assert!(model.is_fold_open(&new_key));
+    assert!(!model.is_fold_open(&old_key));
+    assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
+}

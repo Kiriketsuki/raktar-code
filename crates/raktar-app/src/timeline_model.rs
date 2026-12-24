@@ -17,7 +17,7 @@ use crate::local_time::{
     format_server_time,
 };
 use crate::route_view::{ItemOverrides, ThreadData};
-use crate::timeline_folds::{FoldKind, apply_folds};
+use crate::timeline_folds::{FoldKind, apply_folds, migrate_open_group_keys};
 use crate::timeline_follow::{FollowEvent, FollowMode, FollowState, KeptPlace, KeptPlaces};
 use crate::timeline_rows::{
     EarlyMessage, RowContext, TimelineRow, shows_empty_note, timeline_rows_with_context,
@@ -562,6 +562,7 @@ impl TimelineModel {
         if let Some((base_rows, context)) = base {
             self.base_rows = base_rows;
             self.row_context = context;
+            migrate_open_group_keys(&self.base_rows, &mut self.open_folds);
         }
         if let Some(key) = events.close_fold_key {
             self.open_folds.remove(&key);

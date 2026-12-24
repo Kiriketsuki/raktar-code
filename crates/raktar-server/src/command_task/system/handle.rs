@@ -277,7 +277,7 @@ impl CommandHandle {
         self.submit_run(request).await
     }
 
-    pub(super) async fn submit_run(
+    pub(in crate::command_task) async fn submit_run(
         &self,
         request: RunCommandRequest,
     ) -> Result<RunCommandReply, CommandError> {

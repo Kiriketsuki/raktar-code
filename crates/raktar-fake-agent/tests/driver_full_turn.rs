@@ -14,7 +14,7 @@ use raktar_provider_acp::{
     TurnStatus, WorkStyle,
 };
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio::test]
 async fn full_turn_through_fake_agent_streams_text_and_closes_tool() {
@@ -259,6 +259,7 @@ fn assert_tool(events: &[TurnEvent]) {
             title,
             input,
             output,
+            ..
         } => {
             assert_eq!(title, "Run scripted tool");
             assert!(

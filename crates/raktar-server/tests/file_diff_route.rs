@@ -9,7 +9,7 @@ use common::http::{Response, envelope, request, start_session};
 use common::rig::Rig;
 use common::{
     ServerProcess, TempHome, WAIT_TIMEOUT, assert_ready_line, derive_token, free_loopback_port,
-    launch_line, spawn_server_in_folder, unique_secret,
+    spawn_ready_reports_in_folder_with_env, unique_secret,
 };
 use raktar_server::startup_paths::record_startup_paths;
 use raktar_wire::FILE_DIFF_READ;
@@ -214,10 +214,17 @@ impl RealServer {
         let port = free_loopback_port("127.0.0.1");
         let secret = unique_secret("file-diff-secret");
         let token = derive_token(&secret);
-        let message = launch_line(&home.path, "127.0.0.1", port, &secret, &token);
-        let mut process = spawn_server_in_folder(Some(&message), env, Some(folder));
-        let line = process.wait_for_readiness_line(WAIT_TIMEOUT);
+        let (process, _, line) = spawn_ready_reports_in_folder_with_env(
+            &home.path,
+            Some(folder),
+            "127.0.0.1",
+            port,
+            &secret,
+            &token,
+            env,
+        );
         assert_ready_line(&line);
+        let port = process.port();
         let started = start_session(port, &token);
         assert_eq!(started.status, 200, "{:?}", started.json());
         let session = started.json()["payload"]["session_token"]

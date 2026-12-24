@@ -274,3 +274,59 @@ fn b89_b90_unfocused_word_paste_button_and_activation_focus(cx: &mut TestAppCont
     support::draw(&mut visual);
     assert!(composer_focused(&mut visual, window));
 }
+
+#[gpui::test]
+fn b90_sidebar_row_focused_by_key_keeps_focus_on_activation(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "b90-key-row", |_| {});
+    setup_thread(&mut visual, window, json!({"runs": [], "items": []}));
+    let row_handle = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.thread_row_focus_handle(THREAD_ID).expect("row focus")
+    });
+    focus_root(&mut visual, window);
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    let mut reached = false;
+    for _ in 0..120 {
+        visual.update(|window, cx| window.focus_next(cx));
+        support::draw(&mut visual);
+        let focused = with_main_view(&mut visual, window, |_view, window, cx| window.focused(cx));
+        if focused.as_ref() == Some(&row_handle) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "tab moves focus to the thread row");
+    visual.deactivate_window();
+    visual.update(|window, _| window.activate_window());
+    support::draw(&mut visual);
+    let focused_row = with_main_view(&mut visual, window, |_view, window, cx| {
+        window
+            .focused(cx)
+            .is_some_and(|handle| handle == row_handle.clone())
+    });
+    assert!(focused_row);
+}
+
+#[gpui::test]
+fn b90_sidebar_row_pressed_by_pointer_gives_focus_to_composer(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "b90-pointer-row", |_| {});
+    setup_thread(&mut visual, window, json!({"runs": [], "items": []}));
+    let bounds = visual
+        .debug_bounds("thread-row:t1")
+        .expect("thread row bounds");
+    visual.simulate_click(bounds.center(), gpui::Modifiers::none());
+    support::draw(&mut visual);
+    let row_handle = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.thread_row_focus_handle(THREAD_ID).expect("row focus")
+    });
+    visual.deactivate_window();
+    visual.update(|window, _| window.activate_window());
+    support::draw(&mut visual);
+    assert!(composer_focused(&mut visual, window));
+    let focused_row = with_main_view(&mut visual, window, |_view, window, cx| {
+        window
+            .focused(cx)
+            .is_some_and(|handle| handle == row_handle)
+    });
+    assert!(!focused_row);
+}

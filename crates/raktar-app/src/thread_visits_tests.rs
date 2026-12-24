@@ -1,6 +1,4 @@
 use super::*;
-use crate::catalog_data::ServerVisitTime;
-use crate::thread_list_model::{UnreadState, effective_last_visit, unread_state};
 
 fn at(seconds: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + seconds).expect("timestamp")
@@ -207,10 +205,10 @@ fn visit_call_one_visit_gives_one_call_and_nothing_new_gives_none() {
 }
 
 #[test]
-fn visit_call_refusal_logs_without_notice_or_repeat() {
+fn visit_call_refusal_logs_and_does_not_repeat() {
     let mut outbox = VisitOutbox::new();
     let visit = outbox.deliver(true, "t1", 100).expect("call");
-    outbox.started("c1".to_string(), visit);
+    outbox.started("c1".to_string(), visit.clone());
     let failure = outbox
         .finished("c1", Some("scope-denied"))
         .expect("failure log");
@@ -224,18 +222,22 @@ fn visit_call_refusal_logs_without_notice_or_repeat() {
     assert!(outbox.in_flight.is_empty());
     assert!(outbox.take_pending(true).is_empty());
     assert_eq!(outbox.deliver(true, "t1", 100), None);
-    let mut row = ThreadRow::plain("t1", "p1", "Title");
-    row.last_visited_at = ServerVisitTime::Value(Some(at(5)));
-    let mut saved = BTreeMap::new();
-    saved.insert("t1".to_string(), at(100).as_millisecond());
-    let last_visit = effective_last_visit(&row, &saved);
-    assert_eq!(last_visit, Some(at(100)));
-    let run = crate::catalog_data::PresentedRunRow {
-        status: "failed".to_string(),
-        completed_at: Some(at(100)),
-        ..Default::default()
-    };
-    assert_eq!(unread_state(Some(&run), last_visit), UnreadState::None);
+    assert_eq!(outbox.deliver(true, "t1", 200), None);
+    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(5)), true);
+    assert_eq!(visit, Some(at(10)));
+    let (machine, visit) = machine.record_changed(secs(1), Some(at(10)), Some(at(5)));
+    assert_eq!(visit, None);
+    outbox.forget_thread("t1");
+    assert_eq!(
+        outbox
+            .deliver(true, "t1", 200)
+            .expect("reopened thread call")
+            .visit_ms,
+        200
+    );
+    assert_eq!(outbox.deliver(true, "t1", 200), None);
+    let (_machine, visit) = machine.run_ended(secs(2), Some(at(10)), Some(at(10)), Some(at(5)));
+    assert_eq!(visit, None);
 }
 
 #[test]
@@ -276,11 +278,85 @@ fn visit_call_reply_after_a_thread_change_keeps_the_newer_visit() {
     assert!(outbox.in_flight.contains_key("c2"));
     assert_eq!(outbox.finished("c2", None), None);
     assert!(outbox.pending.is_empty());
-    let mut row = ThreadRow::plain("t1", "p1", "Title");
-    row.last_visited_at = ServerVisitTime::Value(Some(at(100)));
-    let mut saved = BTreeMap::new();
-    saved.insert("t1".to_string(), at(200).as_millisecond());
-    assert_eq!(effective_last_visit(&row, &saved), Some(at(200)));
+}
+
+#[test]
+fn visit_call_lost_with_connection_goes_out_once_after_reconnect() {
+    let mut outbox = VisitOutbox::new();
+    let first = outbox.deliver(true, "t1", 100).expect("first call");
+    outbox.started("c1".to_string(), first.clone());
+    let failure = outbox
+        .finished("c1", Some("transport"))
+        .expect("lost call log");
+    assert_eq!(failure.error, "transport");
+    assert_eq!(outbox.deliver(true, "t1", 100), None);
+    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(5)), true);
+    assert_eq!(visit, Some(at(10)));
+    let (machine, visit) = machine.record_changed(secs(1), Some(at(10)), Some(at(5)));
+    assert_eq!(visit, None);
+    outbox.clear_last_delivered();
+    let retry = outbox
+        .deliver(true, "t1", 100)
+        .expect("one call after reconnect");
+    outbox.started("c2".to_string(), retry);
+    assert_eq!(outbox.finished("c2", None), None);
+    let (machine, visit) =
+        machine
+            .clear_reported_change()
+            .run_ended(secs(2), Some(at(10)), Some(at(10)), Some(at(5)));
+    assert_eq!(visit, Some(at(10)));
+    let (_, visit) = machine.run_ended(secs(3), Some(at(10)), Some(at(10)), Some(at(5)));
+    assert_eq!(visit, None);
+}
+
+#[test]
+fn visit_call_reconnect_unblocks_and_sends_newest_change() {
+    let mut outbox = VisitOutbox::new();
+    let first = outbox.deliver(true, "t1", 100).expect("first call");
+    outbox.started("c1".to_string(), first);
+    let _ = outbox.finished("c1", Some("refused")).expect("failure log");
+    assert_eq!(outbox.deliver(true, "t1", 200), None);
+    outbox.clear_last_delivered();
+    let newest = outbox
+        .deliver(true, "t1", 200)
+        .expect("one call after reconnect");
+    assert_eq!(newest.visit_ms, 200);
+    outbox.started("c2".to_string(), newest);
+    assert_eq!(outbox.deliver(true, "t1", 200), None);
+    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(5)), true);
+    assert_eq!(visit, Some(at(10)));
+    let (machine, newer) = machine.record_changed(secs(70), Some(at(20)), Some(at(5)));
+    assert_eq!(newer, Some(at(20)));
+    let (machine, visit) = machine.record_changed(secs(71), Some(at(20)), Some(at(5)));
+    assert_eq!(visit, None);
+    let (machine, visit) =
+        machine
+            .clear_reported_change()
+            .record_changed(secs(72), Some(at(20)), Some(at(5)));
+    assert_eq!(visit, Some(at(20)));
+    let (_, visit) = machine.record_changed(secs(73), Some(at(20)), Some(at(5)));
+    assert_eq!(visit, None);
+}
+
+#[test]
+fn visit_call_late_error_after_newer_good_call_does_not_block() {
+    let mut outbox = VisitOutbox::new();
+    let first = outbox.deliver(true, "t1", 100).expect("first call");
+    outbox.started("c1".to_string(), first);
+    let second = outbox.deliver(true, "t1", 200).expect("second call");
+    outbox.started("c2".to_string(), second);
+    assert_eq!(outbox.finished("c2", None), None);
+    let failure = outbox
+        .finished("c1", Some("transport"))
+        .expect("late error log");
+    assert_eq!(failure.thread_id, "t1");
+    assert_eq!(
+        outbox
+            .deliver(true, "t1", 300)
+            .expect("not blocked")
+            .visit_ms,
+        300
+    );
 }
 
 #[test]

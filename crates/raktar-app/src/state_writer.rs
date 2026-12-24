@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::local_state::{
     Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, ThreadTextKey, WriteSchedule,
-    cancel_thread_text_write, flush_writes, reschedule_thread_text_now, retry_failed_writes,
-    schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write,
+    cancel_thread_text_write, flush_writes, link_draft_for_send, reschedule_thread_text_now,
+    retry_failed_writes, schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write,
     set_draft_text as set_draft_text_in_state, take_due_writes,
 };
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
@@ -264,11 +264,6 @@ impl StateWriteRunner {
         self.set_sidebar(sidebar, now_ms);
     }
 
-    pub fn clear_thread_visit(&mut self, thread_id: &str, now_ms: i64) {
-        let sidebar = self.state.sidebar.clone().clear_thread_visit(thread_id);
-        self.set_sidebar(sidebar, now_ms);
-    }
-
     pub fn set_drafts(&mut self, drafts: BTreeMap<String, Draft>, now_ms: i64) {
         self.state.drafts = drafts;
         self.schedule = schedule_draft_write(self.schedule, now_ms);
@@ -278,6 +273,17 @@ impl StateWriteRunner {
         let state = std::mem::take(&mut self.state);
         self.state = set_draft_text_in_state(state, draft_id, text);
         self.schedule = schedule_draft_write(self.schedule, now_ms);
+    }
+
+    /// Link a draft to its new thread before the save-before-send write.
+    pub fn link_draft_now(
+        &mut self,
+        draft_id: &str,
+        target: crate::local_state::PromotionTarget,
+        message_id: &str,
+    ) {
+        let state = std::mem::take(&mut self.state);
+        self.state = link_draft_for_send(state, draft_id, target, message_id);
     }
 
     pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {

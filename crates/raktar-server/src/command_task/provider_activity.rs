@@ -32,6 +32,7 @@ const FIELD_CREATED_AT: &str = "created_at";
 const FIELD_TITLE: &str = "title";
 const FIELD_INPUT: &str = "input";
 const FIELD_OUTPUT: &str = "output";
+const FIELD_CHANGED_FILES: &str = "changed_files";
 const FIELD_STEPS: &str = "steps";
 const FIELD_STATE: &str = "state";
 const FIELD_PATH: &str = "path";
@@ -114,7 +115,15 @@ fn activity_body(
             title,
             input,
             output,
-        } => tool_body(title, input.as_deref(), output.as_deref(), created_at),
+            changed_files,
+        } => tool_body(
+            change.kind,
+            title,
+            input.as_deref(),
+            output.as_deref(),
+            changed_files,
+            created_at,
+        ),
         ActivityBody::Plan { steps } => plan_body(steps, created_at),
         ActivityBody::ProposedPlan { text, path } => {
             proposed_plan_body(text, path.as_deref(), created_at)
@@ -155,7 +164,14 @@ fn text_body(
     ])
 }
 
-fn tool_body(title: &str, input: Option<&str>, output: Option<&str>, created_at: &str) -> Value {
+fn tool_body(
+    kind: ActivityKind,
+    title: &str,
+    input: Option<&str>,
+    output: Option<&str>,
+    changed_files: &[String],
+    created_at: &str,
+) -> Value {
     let mut fields = vec![
         (FIELD_TITLE.to_string(), Value::Text(title.to_string())),
         (
@@ -165,6 +181,13 @@ fn tool_body(title: &str, input: Option<&str>, output: Option<&str>, created_at:
     ];
     push_optional(&mut fields, FIELD_INPUT, input);
     push_optional(&mut fields, FIELD_OUTPUT, output);
+    if kind == ActivityKind::FileChange && !changed_files.is_empty() {
+        let files = changed_files
+            .iter()
+            .map(|path| Value::Text(path.clone()))
+            .collect();
+        fields.push((FIELD_CHANGED_FILES.to_string(), Value::List(files)));
+    }
     Value::Record(fields)
 }
 

@@ -19,7 +19,7 @@ use raktar_wire::{Envelope, EnvelopeKind};
 use serde_json::{Value as JsonValue, json};
 
 const THREAD_ID: &str = "thread-1";
-const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+const FRAME_TIMEOUT: Duration = common::WAIT_TIMEOUT;
 
 struct AgentCatalogRig {
     worker: WorkerRig,

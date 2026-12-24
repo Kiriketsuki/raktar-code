@@ -90,7 +90,6 @@ impl MainWindow {
         self.set_app_shown();
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
-        self.reconcile_thread_visits(cx);
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
@@ -155,7 +154,7 @@ impl MainWindow {
         };
     }
 
-    fn current_thread_id(&self) -> Option<String> {
+    pub(crate) fn current_thread_id(&self) -> Option<String> {
         self.view.route().thread_id().map(str::to_string)
     }
 
@@ -181,7 +180,7 @@ impl MainWindow {
             home_click: Box::new(home_click),
             add_click: Box::new(add_click),
             retry_click: Box::new(retry_click),
-            draft: self.draft_render_input(window, cx),
+            draft: self.draft_render_input(theme, window, cx),
             thread_composer,
             home_note: self.home_note,
             timeline: &self.timeline,
@@ -248,7 +247,7 @@ impl MainWindow {
         Ok(draft.draft_id)
     }
 
-    fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
         if before != after {
             if let Some(message) = set_shell_thread(cx, after.clone()) {

@@ -135,7 +135,7 @@ function Wait-WindowCondition {
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while ([DateTime]::UtcNow -lt $deadline) {
         $result = & $Condition
-        if ($null -ne $result -and $result -ne $false) {
+        if ($null -ne $result -and (-not ($result -is [bool] -and -not $result))) {
             return $result
         }
         Start-Sleep -Milliseconds $UiPollMilliseconds

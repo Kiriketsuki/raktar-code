@@ -4,7 +4,8 @@ $ShortRunSessionsFolderName = 'sessions'
 $ShortRunShortcutName = 'RaktarCodeShortRun.lnk'
 $ShortRunProcessWaitSeconds = 15.0
 $ShortRunTileOffsetLogicalPx = 16
-$ShortRunTileHalfSizeLogicalPx = 4
+$ShortRunTileHalfSizeLogicalPx = 8
+$ShortRunTileMinSpread = 15
 $ShortRunPeSignatureOffset = 0x3C
 $ShortRunPeSubsystemOffset = 0x5C
 $ShortRunPeGuiSubsystem = 2
@@ -188,22 +189,26 @@ function Sample-TopBarTileColor {
     try {
         $relX = [int][Math]::Round(($bounds.Left - $metrics.Left) - ($ShortRunTileOffsetLogicalPx * $scale))
         $relY = [int][Math]::Round((($bounds.Top + $bounds.Bottom) / 2.0) - $metrics.Top)
-        $half = [int][Math]::Max(1, [Math]::Round($ShortRunTileHalfSizeLogicalPx * $scale))
-        $best = $null
-        $bestSat = -1
+        $half = [int][Math]::Max(2, [Math]::Round($ShortRunTileHalfSizeLogicalPx * $scale))
+        $counts = @{}
         for ($dy = -$half; $dy -le $half; $dy++) {
             for ($dx = -$half; $dx -le $half; $dx++) {
                 $px = [Math]::Min($bitmap.Width - 1, [Math]::Max(0, $relX + $dx))
                 $py = [Math]::Min($bitmap.Height - 1, [Math]::Max(0, $relY + $dy))
                 $c = $bitmap.GetPixel($px, $py)
                 $sat = [Math]::Max($c.R, [Math]::Max($c.G, $c.B)) - [Math]::Min($c.R, [Math]::Min($c.G, $c.B))
-                if ($sat -gt $bestSat) {
-                    $bestSat = $sat
-                    $best = [pscustomobject]@{ R = [int]$c.R; G = [int]$c.G; B = [int]$c.B; Spread = [int]$sat }
-                }
+                if ($sat -le $ShortRunTileMinSpread) { continue }
+                $key = "$($c.R),$($c.G),$($c.B)"
+                if (-not $counts.ContainsKey($key)) { $counts[$key] = 0 }
+                $counts[$key]++
             }
         }
-        return $best
+        if ($counts.Count -eq 0) { return $null }
+        $top = $counts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+        $parts = $top.Key.Split(',')
+        $r = [int]$parts[0]; $g = [int]$parts[1]; $b = [int]$parts[2]
+        $spread = [Math]::Max($r, [Math]::Max($g, $b)) - [Math]::Min($r, [Math]::Min($g, $b))
+        return [pscustomobject]@{ R = $r; G = $g; B = $b; Spread = [int]$spread }
     } finally {
         $bitmap.Dispose()
     }

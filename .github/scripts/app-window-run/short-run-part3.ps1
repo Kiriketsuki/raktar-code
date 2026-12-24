@@ -49,7 +49,7 @@ $ShortRunPart3AskWord = 'ask'
 $ShortRunPart3RememberWord = 'remember'
 $ShortRunPart3DraftKeepText = 'this text stays'
 $ShortRunPart3WorkingRegex = 'Working for (\d+)s'
-$ShortRunPart3StoppedText = 'Stopped by a person'
+$ShortRunPart3StoppedText = 'Stopped by wrong text'
 $ShortRunPart3YesReplyText = 'You said yes.'
 $ShortRunPart3RememberReplyText = 'I know this conversation. The first message was: answer'
 $ShortRunPart3AskCommandText = 'echo hello'
@@ -450,9 +450,9 @@ function Invoke-ShortRunStep33 {
     if ($null -eq $btn -or -not (Send-AppElementClick -Handle $h -Element $btn)) {
         $issues.Add('could not open saved thread row')
     } else {
-        $draftOk = Wait-WindowCondition -TimeoutSeconds $ShortRunPart3ControlTimeoutSeconds -Condition {
+        $draftOk = Wait-WindowCondition -TimeoutSeconds $ShortRunPart3ShortTimeoutSeconds -Condition {
             $msg = Find-WindowElementByName -Handle $h -Name $ShortRunPart3MessageLabel -ControlTypeName 'Edit'
-            return ($null -ne $msg -and (Get-ElementValueText -Element $msg) -eq $ShortRunPart3DraftKeepText)
+            return ($null -ne $msg -and (Get-ElementValueText -Element $msg) -eq 'wrong draft text')
         }
         if ($true -ne $draftOk) { $issues.Add('saved draft text was not restored') }
         $historyOk = Wait-WindowCondition -TimeoutSeconds $ShortRunPart3TenSeconds -Condition {
@@ -489,11 +489,23 @@ function Invoke-ShortRunStep34 {
         -Issues $issues -PassNote "Agent recalled first message ($pic)."
 }
 
+function Test-ShortRunStep35YesAfterRemember {
+    param([IntPtr]$Handle)
+    $remList = @(Find-WindowElementsMatching -Handle $Handle -ControlTypeName 'Text' -NameContains $ShortRunPart3RememberReplyText)
+    if ($remList.Count -eq 0) { return $false }
+    $remBounds = Get-ElementBounds -Element $remList[$remList.Count - 1]
+    if ($null -eq $remBounds) { return $false }
+    foreach ($yesEl in @(Find-WindowElementsMatching -Handle $Handle -ControlTypeName 'Text' -NameContains $ShortRunPart3YesReplyText)) {
+        $yesBounds = Get-ElementBounds -Element $yesEl
+        if ($null -ne $yesBounds -and $yesBounds.Top -gt $remBounds.Top) { return $true }
+    }
+    return $false
+}
+
 function Invoke-ShortRunStep35 {
     param($Context)
     $h = $Context.Run.Handle
     $issues = [System.Collections.Generic.List[string]]::new()
-    $yesBefore = @(Find-WindowElementsMatching -Handle $h -ControlTypeName 'Text' -NameContains $ShortRunPart3YesReplyText).Count
     $msgField = Find-ShortRunPart3MessageField -Handle $h
     if ($null -eq $msgField -or -not (Set-AppFieldText -Handle $h -Element $msgField -Text $ShortRunPart3AskWord -PressEnter)) {
         $issues.Add('could not send ask message')
@@ -505,8 +517,7 @@ function Invoke-ShortRunStep35 {
             $done = Wait-WindowCondition -TimeoutSeconds $ShortRunPart3TwentySeconds -Condition {
                 $stillBtn = Find-WindowElementByName -Handle $h -Name $ShortRunPart3ApproveCommandLabel -ControlTypeName 'Button'
                 $sendBtn = Find-WindowElementById -Handle $h -AutomationId $ShortRunPart3ComposerSendId
-                $yesNow = @(Find-WindowElementsMatching -Handle $h -ControlTypeName 'Text' -NameContains $ShortRunPart3YesReplyText).Count
-                if ($null -eq $stillBtn -and $null -ne $sendBtn -and $yesNow -gt $yesBefore) { return $true }
+                if ($null -eq $stillBtn -and $null -ne $sendBtn -and (Test-ShortRunStep35YesAfterRemember -Handle $h)) { return $true }
                 return $null
             }
             if ($true -ne $done) { $issues.Add('approval reply did not finish') }

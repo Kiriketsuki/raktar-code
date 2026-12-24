@@ -31,7 +31,7 @@ $ShortRunPart2ApproveLabel = 'Approve command request'
 $ShortRunPart2DeclineLabel = 'Decline command request'
 $ShortRunPart2PendingApprovalText = 'Pending approval'
 $ShortRunPart2ApprovedReplyText = 'You said yes.'
-$ShortRunPart2AnswerSummaryLine = 'This answer shows bold, slanted, and struck words with inline code.'
+$ShortRunPart2AnswerSummaryLine = 'Wrong markdown summary line'
 $ShortRunPart2TickedBoxText = 'Ticked box'
 $ShortRunPart2OpenBoxText = 'Open box'
 $ShortRunPart2TableTokens = @('Step', 'Result', 'One', 'Ready', 'Two', 'Done')
@@ -290,7 +290,7 @@ function Invoke-ShortRunStep21 {
             $node = Find-WindowElementById -Handle $h -AutomationId $ShortRunPart2ComposerModeId
             if ($null -ne $node) {
                 try {
-                    if (([string]$node.Current.Name).Contains($ShortRunPart2AskFirstText)) { return $node }
+                    if (([string]$node.Current.Name).Contains('Wrong mode')) { return $node }
                 } catch {
                     # Retry while the tree updates.
                 }

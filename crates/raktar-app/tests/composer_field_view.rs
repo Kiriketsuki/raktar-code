@@ -44,6 +44,7 @@ const SECOND_LINE_BREAKS: usize = 2;
 const THREAD_ITEM_ORDINALS: [u64; 3] = [1, 2, 3];
 const PRIMARY_ENTER_MACOS: &str = "cmd-enter";
 const PRIMARY_ENTER_OTHER: &str = "ctrl-enter";
+const ROLE_BUTTON: &str = "Button";
 
 fn primary_enter() -> &'static str {
     match Platform::current() {
@@ -161,7 +162,9 @@ fn send_button_description(tree: &str) -> Option<String> {
     let root: Value = serde_json::from_str(tree).ok()?;
     root.get("nodes")?.as_object()?.values().find_map(|node| {
         let aria = node.get("aria")?;
-        if aria.get("label")?.as_str() != Some(composer_texts::SEND_ARIA_LABEL) {
+        if aria.get("role")?.as_str() != Some(ROLE_BUTTON)
+            || aria.get("label")?.as_str() != Some(composer_texts::SEND_ARIA_LABEL)
+        {
             return None;
         }
         aria.get("description")?.as_str().map(str::to_string)

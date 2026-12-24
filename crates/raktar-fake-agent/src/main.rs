@@ -3,6 +3,7 @@ mod child_proc;
 mod options;
 mod permissions;
 mod prompt_error;
+mod real_shape;
 mod updates;
 
 use std::sync::OnceLock;
@@ -17,10 +18,9 @@ use agent_client_protocol::v1::schema::{
     PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest, SessionCapabilities,
     SessionCloseCapabilities, SessionDeleteCapabilities, SessionNotification,
-    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, StopReason,
-    Terminal, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    StopReason, Terminal, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
@@ -61,7 +61,6 @@ const AGENT_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
-static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -77,7 +76,8 @@ fn main() -> Result<()> {
             .unwrap_or_else(|| SESSION_ID.to_owned()),
     );
     if let Some(path) = &options.run_counter {
-        append_run_counter(path).map_err(|_| Error::invalid_params().data("run counter failed"))?;
+        append_line(path, "run\n")
+            .map_err(|_| Error::invalid_params().data("run counter failed"))?;
     }
     if let Some(path) = &options.pid_file {
         write_pid_file(path).map_err(|_| Error::invalid_params().data("pid file failed"))?;
@@ -122,32 +122,34 @@ fn current_session_id() -> &'static str {
         .unwrap_or(SESSION_ID)
 }
 
-fn append_run_counter(path: &str) -> Result<(), std::io::Error> {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(file, "run")
-}
-
-macro_rules! on_request {
-    ($builder:expr, $request:ty, $handler:ident, $options:expr) => {{
-        let handler_options = $options;
-        $builder.on_receive_request(
-            async move |request: $request, responder, cx| {
-                $handler(request, responder, cx, &handler_options).await
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
+macro_rules! on_requests {
+    ($builder:expr, $options:expr, $(($request:ty => $handler:ident)),+ $(,)?) => {{
+        let builder = $builder;
+        $(
+            let handler_options = $options.clone();
+            let builder = builder.on_receive_request(
+                async move |request: $request, responder, cx| {
+                    $handler(request, responder, cx, &handler_options).await
+                },
+                agent_client_protocol::on_receive_request!(),
+            );
+        )+
+        builder
     }};
 }
 
 fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
+    let dispatch_options = options.clone();
     let cancel_options = options.clone();
     let agent = Agent
         .v1()
         .name("raktar-fake-agent")
+        .on_receive_dispatch(
+            async move |dispatch, cx| {
+                real_shape::handle_dispatch(dispatch, cx, &dispatch_options).await
+            },
+            agent_client_protocol::on_receive_dispatch!(),
+        )
         .on_receive_notification(
             async move |_notification: CancelNotification, _cx| {
                 log_request(&cancel_options, "session/cancel");
@@ -156,89 +158,27 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
             },
             agent_client_protocol::on_receive_notification!(),
         );
-    let agent = on_request!(agent, InitializeRequest, handle_initialize, options.clone());
-    let agent = on_request!(
+    on_requests!(
         agent,
-        NewSessionRequest,
-        handle_new_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        LoadSessionRequest,
-        handle_load_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        ResumeSessionRequest,
-        handle_resume_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        CloseSessionRequest,
-        handle_close_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        DeleteSessionRequest,
-        handle_delete_session,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        SetSessionConfigOptionRequest,
-        handle_set_config,
-        options.clone()
-    );
-    let agent = on_request!(
-        agent,
-        SetSessionModeRequest,
-        handle_set_mode,
-        options.clone()
-    );
-    on_request!(agent, PromptRequest, handle_prompt, options)
+        options,
+        (InitializeRequest => handle_initialize),
+        (NewSessionRequest => handle_new_session),
+        (LoadSessionRequest => handle_load_session),
+        (ResumeSessionRequest => handle_resume_session),
+        (CloseSessionRequest => handle_close_session),
+        (DeleteSessionRequest => handle_delete_session),
+        (SetSessionConfigOptionRequest => handle_set_config),
+        (SetSessionModeRequest => handle_set_mode),
+        (PromptRequest => handle_prompt),
+    )
 }
 
 mod session_calls;
 use session_calls::{
-    handle_close_session, handle_delete_session, handle_file_change_prompt, handle_load_session,
-    handle_open_items_prompt, handle_resume_session, wait_for_handshake, wait_for_prompt,
+    append_line, handle_close_session, handle_delete_session, handle_file_change_prompt,
+    handle_load_session, handle_open_items_prompt, handle_resume_session, handle_set_config,
+    handle_set_mode, record_prompt_markers, wait_for_handshake, wait_for_prompt,
 };
-
-async fn handle_set_config(
-    _request: SetSessionConfigOptionRequest,
-    responder: Responder<SetSessionConfigOptionResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/set_config_option");
-    let count = SET_CONFIG_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-    if options.fail_set_config || options.fail_set_config_on == Some(count) {
-        return responder.respond_with_error(Error::invalid_params().data("model refused"));
-    }
-    if options.exit_on_set_config == Some(count) {
-        std::process::exit(0);
-    }
-    if options.hang_first_set_config && count == 1 {
-        tokio::time::sleep(Duration::from_millis(800)).await;
-    }
-    responder.respond(SetSessionConfigOptionResponse::new(
-        options.model_config_options().unwrap_or_default(),
-    ))
-}
-
-async fn handle_set_mode(
-    _request: SetSessionModeRequest,
-    responder: Responder<SetSessionModeResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/set_mode");
-    responder.respond(SetSessionModeResponse::new())
-}
 
 async fn handle_initialize(
     initialize: InitializeRequest,
@@ -377,6 +317,7 @@ async fn handle_prompt(
     if let Some(pid_file) = &options.child_pid_file {
         child_proc::ensure_child_spawned(pid_file)?;
     }
+    record_prompt_markers(options)?;
     let count = next_prompt_count(options);
     CANCEL_RECEIVED.store(false, Ordering::SeqCst);
     wait_for_prompt(options).await?;
@@ -389,6 +330,14 @@ async fn handle_prompt(
     if let Some(folder) = &options.by_hand {
         return by_hand::handle_prompt(request, responder, cx, options, folder);
     }
+    dispatch_turn_script(responder, cx, options)
+}
+
+fn dispatch_turn_script(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
     match options.turn_script {
         TurnScript::Legacy => handle_legacy_prompt(responder, cx, options),
         TurnScript::Full => handle_full_prompt(responder, cx, options),
@@ -430,6 +379,7 @@ async fn handle_prompt(
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
         TurnScript::FileChange => handle_file_change_prompt(responder, cx, options),
+        TurnScript::RealShape => real_shape::unexpected_prompt(responder),
     }
 }
 

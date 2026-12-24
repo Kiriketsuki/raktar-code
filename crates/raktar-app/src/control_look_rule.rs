@@ -251,6 +251,7 @@ pub enum FocusArea {
         list_index: usize,
     },
     SidebarControl,
+    SidebarFooterControl,
     Timeline,
     Composer,
     WorkPanel,
@@ -274,6 +275,7 @@ pub enum RecoveryTarget {
     Composer,
     SidebarRow(usize),
     SidebarFallback,
+    SidebarFooterFallback,
     WorkPanelFallback,
     TopBarFallback,
     SettingsDialogFallback,
@@ -345,6 +347,7 @@ pub const fn focus_recovery_target(
             }
         }
         FocusArea::SidebarControl => RecoveryTarget::SidebarFallback,
+        FocusArea::SidebarFooterControl => RecoveryTarget::SidebarFooterFallback,
         FocusArea::WorkPanel => {
             if availability.has_work_panel {
                 RecoveryTarget::WorkPanelFallback

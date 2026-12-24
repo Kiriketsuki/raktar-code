@@ -18,8 +18,9 @@ pub(crate) fn log_request(options: &ScriptOptions, method: &str) {
         .open(path)
     {
         use std::io::Write as _;
-        // Logging request names is best effort for test assertions.
-        let _ = writeln!(file, "{method}");
+        // Write the full line in one call so concurrent processes do not interleave bytes.
+        let line = format!("{method}\n");
+        let _ = file.write_all(line.as_bytes());
     }
 }
 

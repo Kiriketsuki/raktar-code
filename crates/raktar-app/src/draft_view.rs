@@ -7,14 +7,13 @@ use gpui::{
 
 use crate::composer_host::render_limit_notice;
 use crate::composer_view::ComposerView;
-use crate::draft_model::{DraftHeading, DraftViewContent, draft_composer_top};
+use crate::draft_model::{
+    DraftHeading, DraftViewContent, draft_composer_block_height, draft_composer_top,
+};
 use crate::main_window::MainWindow;
 use crate::notice_view::StandingNoticeView;
 use crate::texts;
-use crate::theme::{
-    COMPOSER_ROW_HEIGHT, COMPOSER_STATUS_HEIGHT, CONTENT_GAP, TEXT_SIZE_BODY, TEXT_SIZE_HEADING,
-    Theme,
-};
+use crate::theme::{COMPOSER_STATUS_HEIGHT, CONTENT_GAP, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, Theme};
 use crate::timeline_view::TimelineView;
 
 pub const DRAFT_VIEW_ID: &str = "draft-view";
@@ -29,6 +28,7 @@ pub struct DraftRenderInput {
     pub composer_width: f32,
     pub provider_line: Option<String>,
     pub send_row: Div,
+    pub below_mode_row: Option<Div>,
     pub timeline: Option<Entity<TimelineView>>,
     pub limit_notice: Option<String>,
     pub banner: Option<Entity<StandingNoticeView>>,
@@ -48,6 +48,7 @@ pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
                 composer_width: input.composer_width,
                 provider_line: input.provider_line,
                 send_row: input.send_row,
+                below_mode_row: input.below_mode_row,
                 limit_notice: input.limit_notice,
                 banner: input.banner,
                 timeline: input.timeline,
@@ -59,8 +60,13 @@ pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
 }
 
 fn render_placed_draft(theme: &Theme, input: DraftRenderInput) -> Div {
-    let block_height =
-        composer_block_height(input.composer_height, input.provider_line.is_some(), true);
+    let has_below_mode = input.below_mode_row.is_some();
+    let block_height = draft_composer_block_height(
+        input.composer_height,
+        input.provider_line.is_some(),
+        true,
+        has_below_mode,
+    );
     let heading_text = match input.content.heading {
         DraftHeading::Project(title) => title,
         DraftHeading::Unavailable => texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
@@ -80,6 +86,7 @@ fn render_placed_draft(theme: &Theme, input: DraftRenderInput) -> Div {
             composer_width: input.composer_width,
             provider_line: input.provider_line,
             send_row: input.send_row,
+            below_mode_row: input.below_mode_row,
             limit_notice: None,
             banner: None,
             timeline: None,
@@ -107,20 +114,10 @@ struct DraftComposerParts {
     composer_width: f32,
     provider_line: Option<String>,
     send_row: Div,
+    below_mode_row: Option<Div>,
     limit_notice: Option<String>,
     banner: Option<Entity<StandingNoticeView>>,
     timeline: Option<Entity<TimelineView>>,
-}
-
-fn composer_block_height(composer_height: f32, has_provider_line: bool, has_send_row: bool) -> f32 {
-    let mut height = composer_height;
-    if has_provider_line {
-        height += CONTENT_GAP + COMPOSER_STATUS_HEIGHT;
-    }
-    if has_send_row {
-        height += CONTENT_GAP + COMPOSER_ROW_HEIGHT;
-    }
-    height
 }
 
 fn draft_composer_area(
@@ -167,6 +164,9 @@ fn draft_composer_column(theme: &Theme, parts: DraftComposerParts) -> Div {
         column = column.child(provider_line_view(theme, line));
     }
     column = column.child(parts.send_row);
+    if let Some(below_mode) = parts.below_mode_row {
+        column = column.child(below_mode);
+    }
     if let Some(banner) = parts.banner {
         column = column.child(banner);
     }

@@ -281,6 +281,66 @@ fn b49_late_folder_check_answer_for_old_text_never_shows() {
     assert!(!late.missing_folder_note_visible());
 }
 
+fn harbor_project() -> ProjectRow {
+    ProjectRow {
+        project_id: "p1".to_string(),
+        title: "Harbor".to_string(),
+        workspace_root: "C:\\Work\\Harbor".to_string(),
+        updated_at: None,
+    }
+}
+
+fn harbor_thread(id: &str, created: &str, retired: bool) -> ThreadRow {
+    ThreadRow {
+        thread_id: id.to_string(),
+        project_id: "p1".to_string(),
+        title: id.to_string(),
+        retired,
+        created_at: created.parse().ok(),
+        last_person_message_at: None,
+    }
+}
+
+fn assert_existing_project_actions(project: &ProjectRow) {
+    let empty = CatalogData {
+        phase: raktar_client::CatalogPhase::Live,
+        projects: vec![project.clone()].into(),
+        threads: Arc::new(Vec::new()),
+    };
+    assert_eq!(
+        existing_project_action(&empty, "p1"),
+        ExistingProjectAction::OpenDraft {
+            project_id: "p1".to_string()
+        }
+    );
+    let with_threads = CatalogData {
+        phase: raktar_client::CatalogPhase::Live,
+        projects: vec![project.clone()].into(),
+        threads: vec![
+            harbor_thread("t1", "2027-01-01T00:00:00Z", false),
+            harbor_thread("t2", "2027-01-02T00:00:00Z", false),
+        ]
+        .into(),
+    };
+    assert_eq!(
+        existing_project_action(&with_threads, "p1"),
+        ExistingProjectAction::OpenThread {
+            thread_id: "t2".to_string()
+        }
+    );
+    let retired = CatalogData {
+        phase: raktar_client::CatalogPhase::Live,
+        projects: vec![project.clone()].into(),
+        threads: vec![harbor_thread("t-retired", "2027-01-03T00:00:00Z", true)].into(),
+    };
+    assert_eq!(
+        existing_project_action(&retired, "p1"),
+        ExistingProjectAction::OpenDraft {
+            project_id: "p1".to_string()
+        }
+    );
+}
+
 #[test]
 fn b8_b9_b45_existing_project_match_and_newest_thread_or_draft() {
     let mut with_projects = env(PathPlatform::Windows);
@@ -300,55 +360,5 @@ fn b8_b9_b45_existing_project_match_and_newest_thread_or_draft() {
             project_id: "p1".to_string()
         }
     );
-    let project = ProjectRow {
-        project_id: "p1".to_string(),
-        title: "Harbor".to_string(),
-        workspace_root: "C:\\Work\\Harbor".to_string(),
-        updated_at: None,
-    };
-    let thread = |id: &str, created: &str, retired: bool| ThreadRow {
-        thread_id: id.to_string(),
-        project_id: "p1".to_string(),
-        title: id.to_string(),
-        retired,
-        created_at: created.parse().ok(),
-        last_person_message_at: None,
-    };
-    let empty = CatalogData {
-        phase: raktar_client::CatalogPhase::Live,
-        projects: vec![project.clone()].into(),
-        threads: Arc::new(Vec::new()),
-    };
-    assert_eq!(
-        existing_project_action(&empty, "p1"),
-        ExistingProjectAction::OpenDraft {
-            project_id: "p1".to_string()
-        }
-    );
-    let with_threads = CatalogData {
-        phase: raktar_client::CatalogPhase::Live,
-        projects: vec![project.clone()].into(),
-        threads: vec![
-            thread("t1", "2027-01-01T00:00:00Z", false),
-            thread("t2", "2027-01-02T00:00:00Z", false),
-        ]
-        .into(),
-    };
-    assert_eq!(
-        existing_project_action(&with_threads, "p1"),
-        ExistingProjectAction::OpenThread {
-            thread_id: "t2".to_string()
-        }
-    );
-    let retired = CatalogData {
-        phase: raktar_client::CatalogPhase::Live,
-        projects: vec![project].into(),
-        threads: vec![thread("t-retired", "2027-01-03T00:00:00Z", true)].into(),
-    };
-    assert_eq!(
-        existing_project_action(&retired, "p1"),
-        ExistingProjectAction::OpenDraft {
-            project_id: "p1".to_string()
-        }
-    );
+    assert_existing_project_actions(&harbor_project());
 }

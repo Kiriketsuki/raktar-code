@@ -30,7 +30,7 @@ impl NoticeLayer {
 
     pub(crate) fn with_layer(
         &mut self,
-        mut root: Stateful<Div>,
+        root: Stateful<Div>,
         window: &mut Window,
         cx: &mut Context<MainWindow>,
     ) -> Stateful<Div> {

@@ -692,10 +692,7 @@ fn a20_b8_b45_existing_project_opens_newest_thread_or_draft_without_command(
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_catalog_data(catalog, cx);
     });
-    open_step_direct(&mut visual, window);
-    set_path(&mut visual, window, &root_text);
-    click_id(&mut visual, ADD_STEP_ADD_ID);
-    support::draw(&mut visual);
+    add_existing_folder(&mut visual, window, &root_text);
     assert!(call.requests().is_empty());
     assert_eq!(
         route_of(&mut visual, window),
@@ -717,12 +714,16 @@ fn a20_b8_b45_existing_project_opens_newest_thread_or_draft_without_command(
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_catalog_data(next_catalog, cx);
     });
-    open_step_direct(&mut visual, window);
-    set_path(&mut visual, window, &plain_text);
-    click_id(&mut visual, ADD_STEP_ADD_ID);
-    support::draw(&mut visual);
+    add_existing_folder(&mut visual, window, &plain_text);
     assert!(call.requests().is_empty());
     assert!(matches!(route_of(&mut visual, window), Route::Draft { .. }));
+}
+
+fn add_existing_folder(visual: &mut VisualTestContext, window: AnyWindowHandle, path: &str) {
+    open_step_direct(visual, window);
+    set_path(visual, window, path);
+    click_id(visual, ADD_STEP_ADD_ID);
+    support::draw(visual);
 }
 
 #[gpui::test]

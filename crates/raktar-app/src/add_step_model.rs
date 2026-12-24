@@ -490,4 +490,5 @@ fn id_refused(error: IdError) -> SubmitDecision {
 }
 
 #[cfg(test)]
+#[path = "add_step_model_tests.rs"]
 mod tests;

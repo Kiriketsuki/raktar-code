@@ -30,13 +30,13 @@ pub fn composer_row_layout(width: f32, shows_mode_beside_chooser: bool) -> Compo
     let send_width = theme::COMPOSER_SEND_WIDTH.min(inner_width);
     let mut remaining = (inner_width - send_width - theme::COMPOSER_ROW_GAP).max(0.0);
     let mode_width = if shows_mode_beside_chooser {
-        let width = remaining.min(theme::COMPOSER_MODE_MAX_WIDTH).max(0.0);
+        let width = remaining.clamp(0.0, theme::COMPOSER_MODE_MAX_WIDTH);
         remaining = (remaining - width - theme::COMPOSER_ROW_GAP).max(0.0);
         width
     } else {
         0.0
     };
-    let chooser_width = remaining.min(theme::COMPOSER_CHOOSER_MAX_WIDTH).max(0.0);
+    let chooser_width = remaining.clamp(0.0, theme::COMPOSER_CHOOSER_MAX_WIDTH);
     ComposerRowLayout {
         inner_width,
         send_width,

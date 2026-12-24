@@ -1,5 +1,7 @@
 use super::*;
-use crate::chooser_keys::{ChooserAction, ChooserKey, ChooserOpenState, OpenPanel};
+use crate::chooser_keys::{
+    ChooserAction, ChooserKey, ChooserOpenState, OpenPanel, chooser_key_action,
+};
 use raktar_client::{PermissionMode, ProviderModel, SignInStatus};
 
 const LOCAL_MODES: [PermissionMode; 3] = [

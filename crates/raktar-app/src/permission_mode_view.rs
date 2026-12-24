@@ -370,7 +370,7 @@ mod tests {
             state.begin_send("c2".to_string()),
             ModeSendDecision::SendMessage
         );
-        let mut stand_in = StandInCall::default();
+        let stand_in = StandInCall::default();
         let mut second = ThreadModeState::new("t2", Unrestricted);
         second.choose_mode(AcceptEdits);
         let decision = second.begin_send("c9".to_string());

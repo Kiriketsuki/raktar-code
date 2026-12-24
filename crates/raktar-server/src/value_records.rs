@@ -207,6 +207,12 @@ pub(crate) fn record_first_error(
 pub(crate) struct PreparedValueChanges {
     backups: Vec<(PathBuf, RecordBackup)>,
     deletes: Vec<PathBuf>,
+    value_changed: bool,
+}
+
+struct CollectedValueChanges {
+    puts: Vec<(PathBuf, Vec<u8>)>,
+    deletes: Vec<PathBuf>,
 }
 
 enum RecordBackup {
@@ -216,6 +222,10 @@ enum RecordBackup {
 }
 
 impl PreparedValueChanges {
+    pub(crate) fn value_changed(&self) -> bool {
+        self.value_changed
+    }
+
     pub(crate) fn rollback(mut self) -> Result<(), ValueRecordError> {
         let mut first_error = None;
         for (path, backup) in self.backups.drain(..).rev() {
@@ -266,6 +276,41 @@ pub(crate) fn prepare_value_changes(
     state_home: &Path,
     changes: &[raktar_core::ValueRecordChange],
 ) -> Result<PreparedValueChanges, ValueRecordError> {
+    let collected = collect_value_changes(state_home, changes)?;
+    let mut backups = Vec::with_capacity(collected.puts.len());
+    let mut value_changed = false;
+    for (path, value) in collected.puts {
+        let backup = match backup_existing_record(&path) {
+            Ok(backup) => backup,
+            Err(error) => {
+                rollback_backups(backups);
+                return Err(error);
+            }
+        };
+        let unchanged = matches!(
+            &backup,
+            RecordBackup::Bytes(existing) if existing.as_slice() == value.as_slice()
+        );
+        if !unchanged {
+            value_changed = true;
+        }
+        backups.push((path.clone(), backup));
+        if let Err(error) = write_value_bytes(&path, &value) {
+            rollback_backups(backups);
+            return Err(error);
+        }
+    }
+    Ok(PreparedValueChanges {
+        backups,
+        deletes: collected.deletes,
+        value_changed,
+    })
+}
+
+fn collect_value_changes(
+    state_home: &Path,
+    changes: &[raktar_core::ValueRecordChange],
+) -> Result<CollectedValueChanges, ValueRecordError> {
     let mut puts: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut deletes = Vec::new();
     for change in changes {
@@ -288,22 +333,7 @@ pub(crate) fn prepare_value_changes(
             }
         }
     }
-    let mut backups = Vec::with_capacity(puts.len());
-    for (path, value) in puts {
-        let backup = match backup_existing_record(&path) {
-            Ok(backup) => backup,
-            Err(error) => {
-                rollback_backups(backups);
-                return Err(error);
-            }
-        };
-        backups.push((path.clone(), backup));
-        if let Err(error) = write_value_bytes(&path, &value) {
-            rollback_backups(backups);
-            return Err(error);
-        }
-    }
-    Ok(PreparedValueChanges { backups, deletes })
+    Ok(CollectedValueChanges { puts, deletes })
 }
 
 fn validate_key(provider_id: &str, variable: &str) -> Result<(), ValueRecordError> {
@@ -496,3 +526,7 @@ fn set_unix_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
 }
+
+#[cfg(test)]
+#[path = "value_records_tests.rs"]
+mod tests;

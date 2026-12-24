@@ -238,6 +238,8 @@ fn timestamp(text: &str) -> jiff::Timestamp {
 mod part_a;
 
 #[path = "providers_form_model_tests_b.rs"]
+mod part_b;
+
 #[test]
 fn b72_provider_error_notices_attach_copyable_reason() {
     let cases = [
@@ -250,5 +252,3 @@ fn b72_provider_error_notices_attach_copyable_reason() {
         assert_eq!(notice.copy_reason(), Some(expected));
     }
 }
-
-mod part_b;

@@ -579,3 +579,22 @@ fn b78_lone_failed_call_keeps_a_plain_note_without_control() {
         if tool.kind == ToolRowKind::Thinking && !tool.has_detail))
     );
 }
+
+#[test]
+fn l2_failed_calls_left_by_a_closed_run_fold_stay_alone() {
+    let runs = vec![ended("r1", 12)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        failed_cmd("c1", 2),
+        cmd("c2", 3),
+        failed_cmd("c3", 4),
+        message("a1", "r1", 5, "assistant", "completed", "final"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Run).expect("run fold");
+    assert_eq!(fold.label, "Run ended after 12s");
+    assert!(has_id(&outcome.rows, "c1"));
+    assert!(has_id(&outcome.rows, "c3"));
+    assert!(!has_id(&outcome.rows, "c2"));
+    assert!(fold_row(&outcome.rows, FoldKind::Group).is_none());
+}

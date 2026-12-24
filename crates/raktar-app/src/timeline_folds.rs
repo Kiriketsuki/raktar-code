@@ -104,8 +104,8 @@ pub fn apply_folds(
 ) -> FoldOutcome {
     let infos = run_infos(runs);
     let plans = ended_plans(base_rows, &infos, open_folds);
-    let (run_rows, mut owners) = fold_ended_runs(base_rows, &plans);
-    let (rows, group_owners) = fold_tool_groups(&run_rows, &infos, open_folds);
+    let (run_rows, mut owners, standalone) = fold_ended_runs(base_rows, &plans);
+    let (rows, group_owners) = fold_tool_groups(&run_rows, &infos, open_folds, &standalone);
     owners.extend(group_owners);
     FoldOutcome { rows, owners }
 }
@@ -259,7 +259,7 @@ fn ended_anchor(base_rows: &[TimelineRow], info: &RunInfo) -> FoldAnchor {
 fn fold_ended_runs(
     base_rows: &[TimelineRow],
     plans: &[EndedPlan],
-) -> (Vec<TimelineRow>, HashMap<String, String>) {
+) -> (Vec<TimelineRow>, HashMap<String, String>, HashSet<String>) {
     let mut owners = HashMap::new();
     let mut before: HashMap<&str, Vec<&EndedPlan>> = HashMap::new();
     let mut after: HashMap<&str, Vec<&EndedPlan>> = HashMap::new();
@@ -278,6 +278,12 @@ fn fold_ended_runs(
     }
     let mut rows = Vec::new();
     let mut inserted = HashSet::new();
+    let mut standalone = HashSet::new();
+    let closed_runs: HashSet<&str> = plans
+        .iter()
+        .filter(|plan| !plan.hidden.is_empty())
+        .map(|plan| plan.row.run_id.as_str())
+        .collect();
     for row in base_rows {
         let id = row.item_id();
         if let Some(list) = before.get(id) {
@@ -286,6 +292,11 @@ fn fold_ended_runs(
         let hidden = plans.iter().any(|plan| plan.hidden.contains(id));
         if !hidden {
             rows.push(row.clone());
+            if group_tool(row).is_some()
+                && row_run_id(row).is_some_and(|run| closed_runs.contains(run))
+            {
+                standalone.insert(id.to_string());
+            }
         }
         if let Some(list) = after.get(id) {
             push_plans(&mut rows, list, &mut inserted);
@@ -296,7 +307,7 @@ fn fold_ended_runs(
             rows.push(TimelineRow::Fold(plan.row.clone()));
         }
     }
-    (rows, owners)
+    (rows, owners, standalone)
 }
 
 fn push_plans(rows: &mut Vec<TimelineRow>, plans: &[&EndedPlan], inserted: &mut HashSet<String>) {
@@ -311,14 +322,16 @@ fn fold_tool_groups(
     rows: &[TimelineRow],
     infos: &HashMap<String, RunInfo>,
     open_folds: &BTreeSet<String>,
+    standalone: &HashSet<String>,
 ) -> (Vec<TimelineRow>, HashMap<String, String>) {
-    GroupPass::new(rows, infos, open_folds).run()
+    GroupPass::new(rows, infos, open_folds, standalone).run()
 }
 
 struct GroupPass<'a> {
     rows: &'a [TimelineRow],
     infos: &'a HashMap<String, RunInfo>,
     open_folds: &'a BTreeSet<String>,
+    standalone: &'a HashSet<String>,
     active_run: Option<&'a str>,
     out: Vec<TimelineRow>,
     owners: HashMap<String, String>,
@@ -330,6 +343,7 @@ impl<'a> GroupPass<'a> {
         rows: &'a [TimelineRow],
         infos: &'a HashMap<String, RunInfo>,
         open_folds: &'a BTreeSet<String>,
+        standalone: &'a HashSet<String>,
     ) -> Self {
         let active_run = infos
             .values()
@@ -340,6 +354,7 @@ impl<'a> GroupPass<'a> {
             rows,
             infos,
             open_folds,
+            standalone,
             active_run,
             out: Vec::new(),
             owners: HashMap::new(),
@@ -353,6 +368,11 @@ impl<'a> GroupPass<'a> {
             let Some(row) = self.rows.get(index) else {
                 break;
             };
+            if self.standalone.contains(row.item_id()) {
+                self.push_row(row);
+                index += 1;
+                continue;
+            }
             let Some(tool) = group_tool(row) else {
                 self.push_row(row);
                 index += 1;
@@ -368,7 +388,14 @@ impl<'a> GroupPass<'a> {
                 .get(run_id)
                 .map(|info| info.attempt.as_str())
                 .unwrap_or(RUN_ATTEMPT_FALLBACK);
-            let end = group_end(self.rows, index, run_id, attempt, self.infos);
+            let end = group_end(
+                self.rows,
+                index,
+                run_id,
+                attempt,
+                self.infos,
+                self.standalone,
+            );
             if end.saturating_sub(index) < 2 {
                 self.push_row(row);
                 index += 1;
@@ -451,9 +478,14 @@ fn group_end(
     run_id: &str,
     attempt: &str,
     infos: &HashMap<String, RunInfo>,
+    standalone: &HashSet<String>,
 ) -> usize {
     let mut end = start + 1;
-    while let Some(next) = rows.get(end).and_then(group_tool) {
+    while let Some(next) = rows
+        .get(end)
+        .filter(|row| !standalone.contains(row.item_id()))
+        .and_then(group_tool)
+    {
         let same_run = next.run_id.as_deref() == Some(run_id);
         let next_attempt = next
             .run_id

@@ -104,6 +104,7 @@ fn b48_b49_edit_keeps_earlier_text_and_restores_on_cancel_and_update() {
         submit,
         vec![QueueEditAction::SendEdit {
             command_id: "cmd-1".to_string(),
+            attempt_id: 1,
             thread_id: THREAD_ID.to_string(),
             run_id: "r1".to_string(),
             text: "Updated text".to_string(),
@@ -119,7 +120,7 @@ fn b48_b49_edit_keeps_earlier_text_and_restores_on_cancel_and_update() {
     );
 
     // Reply accepted restores the earlier composer text with no notice.
-    let done = model.on_edit_reply("cmd-1", QueueEditOutcome::Accepted, "Unsent draft");
+    let done = model.on_edit_reply("cmd-1", 1, QueueEditOutcome::Accepted, "Unsent draft");
     assert_eq!(
         done,
         vec![QueueEditAction::RestoreSavedUnsent { key, focus: true }]
@@ -178,7 +179,7 @@ fn b50_in_flight_update_waits_for_reply_when_message_leaves_queue() {
     let _ = model.submit_edit(true, true, || next_id(&mut id));
     assert!(model.on_queue_updated(&key, &[], "Earlier").is_empty());
     assert!(model.is_updating());
-    let accepted = model.on_edit_reply("cmd-1", QueueEditOutcome::Accepted, "Earlier");
+    let accepted = model.on_edit_reply("cmd-1", 1, QueueEditOutcome::Accepted, "Earlier");
     assert_eq!(
         accepted,
         vec![QueueEditAction::RestoreSavedUnsent {
@@ -194,6 +195,7 @@ fn b50_in_flight_update_waits_for_reply_when_message_leaves_queue() {
     assert!(model.on_queue_updated(&key, &[], "Earlier").is_empty());
     let refused = model.on_edit_reply(
         "cmd-2",
+        2,
         QueueEditOutcome::Refused {
             reason: "run not queued".to_string(),
             left_queue: false,
@@ -286,6 +288,7 @@ fn e19_refused_update_shows_closable_standing_notice_and_keeps_edit_open() {
     let _ = model.submit_edit(true, true, || next_id(&mut id));
     let refused = model.on_edit_reply(
         "cmd-1",
+        1,
         QueueEditOutcome::Refused {
             reason: "bad state".to_string(),
             left_queue: false,
@@ -308,6 +311,7 @@ fn e19_refused_update_shows_closable_standing_notice_and_keeps_edit_open() {
     let _ = model.submit_edit(true, true, || next_id(&mut id));
     let _ = model.on_edit_reply(
         "cmd-2",
+        2,
         QueueEditOutcome::Refused {
             reason: "still refused".to_string(),
             left_queue: false,
@@ -340,6 +344,7 @@ fn lost_answer_reuses_command_id_for_same_text_and_uses_new_id_for_changed_text(
 
     let lost = model.on_edit_reply(
         "cmd-1",
+        1,
         QueueEditOutcome::LostAnswer {
             reason: "connection break".to_string(),
         },
@@ -352,19 +357,20 @@ fn lost_answer_reuses_command_id_for_same_text_and_uses_new_id_for_changed_text(
         QueueEditAction::PushTimedNotice { id, .. } if id == queue_texts::EDIT_LOST_NOTICE_ID
     ));
 
-    // Retry with identical text reuses cmd-1 (repeat-safe).
+    // Retry with identical text reuses cmd-1 (repeat-safe) with a new attempt id.
     let retry_same = model.submit_edit(true, true, || next_id(&mut id));
     assert_eq!(
         retry_same,
         vec![QueueEditAction::SendEdit {
             command_id: "cmd-1".to_string(),
+            attempt_id: 2,
             thread_id: THREAD_ID.to_string(),
             run_id: "r1".to_string(),
             text: "Same retry text".to_string(),
         }]
     );
 
-    // Lose answer again, then edit text -> must allocate a new command id.
+    // Lose answer again, then edit text -> must allocate a new command id and attempt id.
     let _ = model.on_connection_changed(false, "Earlier");
     model.on_text_changed("Different text");
     let retry_new = model.submit_edit(true, true, || next_id(&mut id));
@@ -372,6 +378,7 @@ fn lost_answer_reuses_command_id_for_same_text_and_uses_new_id_for_changed_text(
         retry_new,
         vec![QueueEditAction::SendEdit {
             command_id: "cmd-2".to_string(),
+            attempt_id: 3,
             thread_id: THREAD_ID.to_string(),
             run_id: "r1".to_string(),
             text: "Different text".to_string(),
@@ -419,9 +426,12 @@ fn b31_b57_e17_remove_sends_once_reports_refusal_and_suppresses_scope_denied() {
     let after_stream = model.on_queue_updated(&key, &[row("r2", "Two", false)], "");
     assert_eq!(
         after_stream,
-        vec![QueueEditAction::MoveFocusAfterRemove(RemoveFocusPlan {
-            candidates: vec!["r2".to_string()],
-        })]
+        vec![QueueEditAction::MoveFocusAfterRemove {
+            run_id: "r1".to_string(),
+            plan: RemoveFocusPlan {
+                candidates: vec!["r2".to_string()],
+            },
+        }]
     );
     assert!(!model.is_removing("r1"));
 
@@ -491,8 +501,12 @@ fn lifecycle_events_thread_change_delete_env_change_and_stop_hold() {
     assert!(held_update.is_empty());
     assert_eq!(model.editing_run_id(&key), Some("r1"));
 
-    // Switching thread closes edit and clears notice; pre-edit unsent text was never overwritten.
-    model.on_thread_changed(Some(&other_thread_key()));
+    // Switching thread closes edit and clears composer bound to the old thread (T2).
+    let left = model.on_thread_changed(Some(&other_thread_key()));
+    assert_eq!(
+        left,
+        vec![QueueEditAction::ClearComposer { key: key.clone() }]
+    );
     assert!(!model.is_editing());
 
     // Deleted thread clears edit and composer with no B50 notice (Q4).
@@ -500,9 +514,7 @@ fn lifecycle_events_thread_change_delete_env_change_and_stop_hold() {
     let deleted = model.on_thread_deleted(&key);
     assert_eq!(
         deleted,
-        vec![QueueEditAction::ClearComposer {
-            thread_id: THREAD_ID.to_string(),
-        }]
+        vec![QueueEditAction::ClearComposer { key: key.clone() }]
     );
     assert!(!model.is_editing());
 
@@ -518,12 +530,7 @@ fn lifecycle_events_thread_change_delete_env_change_and_stop_hold() {
         || next_id(&mut id),
     );
     let env_changed = model.on_environment_identity_changed(ENV_ID);
-    assert_eq!(
-        env_changed,
-        vec![QueueEditAction::ClearComposer {
-            thread_id: THREAD_ID.to_string(),
-        }]
-    );
+    assert_eq!(env_changed, vec![QueueEditAction::ClearComposer { key }]);
     assert!(!model.is_editing());
     assert!(!model.is_removing("r2"));
 }
@@ -539,7 +546,7 @@ fn q2_typing_while_updating_keeps_new_text_and_allocates_new_command_id() {
     model.on_text_changed("First edit");
     let _ = model.submit_edit(true, true, || next_id(&mut id));
     model.on_text_changed("First edit plus more");
-    let accepted = model.on_edit_reply("cmd-1", QueueEditOutcome::Accepted, "Prior");
+    let accepted = model.on_edit_reply("cmd-1", 1, QueueEditOutcome::Accepted, "Prior");
     assert!(accepted.is_empty());
     assert_eq!(model.editing_run_id(&key), Some("r1"));
     assert!(!model.is_updating());
@@ -549,6 +556,7 @@ fn q2_typing_while_updating_keeps_new_text_and_allocates_new_command_id() {
         next_submit,
         vec![QueueEditAction::SendEdit {
             command_id: "cmd-2".to_string(),
+            attempt_id: 2,
             thread_id: THREAD_ID.to_string(),
             run_id: "r1".to_string(),
             text: "First edit plus more".to_string(),
@@ -558,7 +566,7 @@ fn q2_typing_while_updating_keeps_new_text_and_allocates_new_command_id() {
     // Typing more and then message leaves queue before Accepted -> B50 runs for new text.
     model.on_text_changed("Even newer text");
     assert!(model.on_queue_updated(&key, &[], "").is_empty());
-    let b50 = model.on_edit_reply("cmd-2", QueueEditOutcome::Accepted, "");
+    let b50 = model.on_edit_reply("cmd-2", 2, QueueEditOutcome::Accepted, "");
     assert_eq!(
         b50,
         vec![
@@ -590,7 +598,7 @@ fn q10_late_accepted_disconnect_remove_notice_and_left_queue_focus() {
     let _ = model.submit_edit(true, true, || next_id(&mut id));
     let _ = model.on_connection_changed(false, "Prior");
     assert!(model.is_editing());
-    let late = model.on_edit_reply("cmd-1", QueueEditOutcome::Accepted, "Prior");
+    let late = model.on_edit_reply("cmd-1", 1, QueueEditOutcome::Accepted, "Prior");
     assert_eq!(
         late,
         vec![QueueEditAction::RestoreSavedUnsent {
@@ -620,10 +628,80 @@ fn q10_late_accepted_disconnect_remove_notice_and_left_queue_focus() {
     let moved = model.on_queue_updated(&key, &[row("r2", "Two", false)], "");
     assert_eq!(
         moved,
-        vec![QueueEditAction::MoveFocusAfterRemove(RemoveFocusPlan {
-            candidates: vec!["r2".to_string()],
-        })]
+        vec![QueueEditAction::MoveFocusAfterRemove {
+            run_id: "r1".to_string(),
+            plan: RemoveFocusPlan {
+                candidates: vec!["r2".to_string()],
+            },
+        }]
     );
+}
+
+#[test]
+fn t3_cancel_during_update_changes_nothing() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "Original", false);
+    let mut id = 0;
+
+    let _ = model.start_edit(key.clone(), &first);
+    model.on_text_changed("In flight");
+    let _ = model.submit_edit(true, true, || next_id(&mut id));
+    assert!(model.is_updating());
+
+    assert!(model.cancel_edit().is_empty());
+    assert!(model.is_updating());
+    assert_eq!(model.editing_run_id(&key), Some("r1"));
+
+    let done = model.on_edit_reply("cmd-1", 1, QueueEditOutcome::Accepted, "Prior");
+    assert_eq!(
+        done,
+        vec![QueueEditAction::RestoreSavedUnsent { key, focus: true }]
+    );
+    assert!(!model.is_editing());
+}
+
+#[test]
+fn t4_stale_failure_ignores_old_attempt_while_late_accepted_still_closes() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "Original", false);
+    let mut id = 0;
+
+    let _ = model.start_edit(key.clone(), &first);
+    model.on_text_changed("Retry me");
+    let _ = model.submit_edit(true, true, || next_id(&mut id));
+    let _ = model.on_connection_changed(false, "Prior");
+    let retry = model.submit_edit(true, true, || next_id(&mut id));
+    assert!(matches!(
+        retry.as_slice(),
+        [QueueEditAction::SendEdit { command_id, attempt_id: 2, .. }] if command_id == "cmd-1"
+    ));
+
+    // Stale refusal and stale lost answer for attempt 1 never end attempt 2.
+    assert!(
+        model
+            .on_edit_reply(
+                "cmd-1",
+                1,
+                QueueEditOutcome::Refused {
+                    reason: "old failure".to_string(),
+                    left_queue: false,
+                },
+                "Prior",
+            )
+            .is_empty()
+    );
+    assert!(model.is_updating());
+    assert!(model.standing_notice(THREAD_ID).is_none());
+
+    // Late Accepted of attempt 1 still counts as accepted for the same command id.
+    let done = model.on_edit_reply("cmd-1", 1, QueueEditOutcome::Accepted, "Prior");
+    assert_eq!(
+        done,
+        vec![QueueEditAction::RestoreSavedUnsent { key, focus: true }]
+    );
+    assert!(!model.is_editing());
 }
 
 #[test]

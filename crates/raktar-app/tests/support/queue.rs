@@ -34,12 +34,12 @@ pub type AnswerCalls = Rc<RefCell<Vec<ApprovalAnswerCall>>>;
 
 #[derive(Default)]
 pub struct RecordingQueueCall {
-    edits: Mutex<Vec<(String, EditQueuedMessageInput)>>,
+    edits: Mutex<Vec<(String, u64, EditQueuedMessageInput)>>,
     removes: Mutex<Vec<(String, RemoveQueuedMessageInput)>>,
 }
 
 impl RecordingQueueCall {
-    pub fn edits(&self) -> Vec<(String, EditQueuedMessageInput)> {
+    pub fn edits(&self) -> Vec<(String, u64, EditQueuedMessageInput)> {
         self.edits.lock().expect("edits lock").clone()
     }
 
@@ -49,8 +49,16 @@ impl RecordingQueueCall {
 }
 
 impl QueueCall for RecordingQueueCall {
-    fn start_edit_queued_message(&self, id: String, input: EditQueuedMessageInput) {
-        self.edits.lock().expect("edits lock").push((id, input));
+    fn start_edit_queued_message(
+        &self,
+        id: String,
+        attempt_id: u64,
+        input: EditQueuedMessageInput,
+    ) {
+        self.edits
+            .lock()
+            .expect("edits lock")
+            .push((id, attempt_id, input));
     }
 
     fn start_remove_queued_message(&self, id: String, input: RemoveQueuedMessageInput) {

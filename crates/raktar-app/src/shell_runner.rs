@@ -104,6 +104,7 @@ pub enum ShellEvent {
     },
     EditQueuedMessage {
         command_id: String,
+        attempt_id: u64,
         result: Result<EditQueuedMessageReply, ClientError>,
     },
     RemoveQueuedMessage {
@@ -176,6 +177,7 @@ enum ShellCommand {
     },
     EditQueuedMessage {
         command_id: String,
+        attempt_id: u64,
         input: EditQueuedMessageInput,
     },
     RemoveQueuedMessage {
@@ -310,9 +312,14 @@ impl ShellHandle {
     pub fn start_edit_queued_message(
         &self,
         command_id: String,
+        attempt_id: u64,
         input: EditQueuedMessageInput,
     ) -> Result<(), ShellWorkerError> {
-        self.send_command(ShellCommand::EditQueuedMessage { command_id, input })
+        self.send_command(ShellCommand::EditQueuedMessage {
+            command_id,
+            attempt_id,
+            input,
+        })
     }
 
     pub fn start_remove_queued_message(
@@ -612,8 +619,19 @@ fn handle_shell_command(
         ShellCommand::SetThreadPermissionMode { command_id, input } => {
             start_mode_call(&mut calls.mode, shell, events, command_id, input);
         }
-        ShellCommand::EditQueuedMessage { command_id, input } => {
-            start_edit_queued_message_call(&mut calls.edit_queue, shell, events, command_id, input);
+        ShellCommand::EditQueuedMessage {
+            command_id,
+            attempt_id,
+            input,
+        } => {
+            start_edit_queued_message_call(
+                &mut calls.edit_queue,
+                shell,
+                events,
+                command_id,
+                attempt_id,
+                input,
+            );
         }
         ShellCommand::RemoveQueuedMessage { command_id, input } => {
             start_remove_queued_message_call(
@@ -692,8 +710,15 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
             ShellEvent::SetThreadPermissionMode { command_id, result },
         );
     }
-    for (command_id, result) in calls.edit_queue.poll_ready() {
-        emit(events, ShellEvent::EditQueuedMessage { command_id, result });
+    for (command_id, (attempt_id, result)) in calls.edit_queue.poll_ready() {
+        emit(
+            events,
+            ShellEvent::EditQueuedMessage {
+                command_id,
+                attempt_id,
+                result,
+            },
+        );
     }
     for (command_id, result) in calls.remove_queue.poll_ready() {
         emit(

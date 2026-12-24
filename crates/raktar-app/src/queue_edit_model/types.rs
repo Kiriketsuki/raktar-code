@@ -140,10 +140,11 @@ pub enum QueueEditAction {
         focus: bool,
     },
     ClearComposer {
-        thread_id: String,
+        key: ThreadTextKey,
     },
     SendEdit {
         command_id: String,
+        attempt_id: u64,
         thread_id: String,
         run_id: String,
         text: String,
@@ -158,66 +159,96 @@ pub enum QueueEditAction {
         kind: NoticeKind,
         text: String,
     },
-    MoveFocusAfterRemove(RemoveFocusPlan),
+    MoveFocusAfterRemove {
+        run_id: String,
+        plan: RemoveFocusPlan,
+    },
 }
 
 impl fmt::Debug for QueueEditAction {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SetComposerText {
                 key,
                 persist_unsent,
                 focus,
                 ..
-            } => formatter
-                .debug_struct("SetComposerText")
-                .field("key", key)
-                .field("text", &REDACTED_DEBUG)
-                .field("persist_unsent", persist_unsent)
-                .field("focus", focus)
-                .finish(),
-            Self::RestoreSavedUnsent { key, focus } => formatter
+            } => fmt_set_composer(f, key, *persist_unsent, *focus),
+            Self::RestoreSavedUnsent { key, focus } => f
                 .debug_struct("RestoreSavedUnsent")
                 .field("key", key)
                 .field("focus", focus)
                 .finish(),
-            Self::ClearComposer { thread_id } => formatter
-                .debug_struct("ClearComposer")
-                .field("thread_id", thread_id)
-                .finish(),
+            Self::ClearComposer { key } => {
+                f.debug_struct("ClearComposer").field("key", key).finish()
+            }
             Self::SendEdit {
                 command_id,
+                attempt_id,
                 thread_id,
                 run_id,
                 ..
-            } => formatter
-                .debug_struct("SendEdit")
-                .field("command_id", command_id)
-                .field("thread_id", thread_id)
-                .field("run_id", run_id)
-                .field("text", &REDACTED_DEBUG)
-                .finish(),
+            } => fmt_send_edit(f, command_id, *attempt_id, thread_id, run_id),
             Self::SendRemove {
                 command_id,
                 thread_id,
                 run_id,
-            } => formatter
-                .debug_struct("SendRemove")
-                .field("command_id", command_id)
-                .field("thread_id", thread_id)
-                .field("run_id", run_id)
-                .finish(),
-            Self::PushTimedNotice { id, kind, .. } => formatter
+            } => fmt_send_remove(f, command_id, thread_id, run_id),
+            Self::PushTimedNotice { id, kind, .. } => f
                 .debug_struct("PushTimedNotice")
                 .field("id", id)
                 .field("kind", kind)
                 .finish(),
-            Self::MoveFocusAfterRemove(plan) => formatter
-                .debug_tuple("MoveFocusAfterRemove")
-                .field(plan)
+            Self::MoveFocusAfterRemove { run_id, plan } => f
+                .debug_struct("MoveFocusAfterRemove")
+                .field("run_id", run_id)
+                .field("plan", plan)
                 .finish(),
         }
     }
+}
+
+fn fmt_set_composer(
+    f: &mut fmt::Formatter<'_>,
+    key: &ThreadTextKey,
+    persist_unsent: bool,
+    focus: bool,
+) -> fmt::Result {
+    f.debug_struct("SetComposerText")
+        .field("key", key)
+        .field("text", &REDACTED_DEBUG)
+        .field("persist_unsent", &persist_unsent)
+        .field("focus", &focus)
+        .finish()
+}
+
+fn fmt_send_edit(
+    f: &mut fmt::Formatter<'_>,
+    command_id: &str,
+    attempt_id: u64,
+    thread_id: &str,
+    run_id: &str,
+) -> fmt::Result {
+    f.debug_struct("SendEdit")
+        .field("command_id", &command_id)
+        .field("attempt_id", &attempt_id)
+        .field("thread_id", &thread_id)
+        .field("run_id", &run_id)
+        .field("text", &REDACTED_DEBUG)
+        .finish()
+}
+
+fn fmt_send_remove(
+    f: &mut fmt::Formatter<'_>,
+    command_id: &str,
+    thread_id: &str,
+    run_id: &str,
+) -> fmt::Result {
+    f.debug_struct("SendRemove")
+        .field("command_id", &command_id)
+        .field("thread_id", &thread_id)
+        .field("run_id", &run_id)
+        .finish()
 }
 
 fn is_lost_answer(error: &ClientError, connected: bool) -> bool {

@@ -33,7 +33,7 @@ pub(crate) type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>
 pub(crate) type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 pub(crate) type CheckCalls = CommandRunner<CheckRequestOutcome>;
 pub(crate) type ModeCalls = CommandRunner<Result<SetThreadPermissionModeReply, ClientError>>;
-pub(crate) type EditQueueCalls = CommandRunner<Result<EditQueuedMessageReply, ClientError>>;
+pub(crate) type EditQueueCalls = CommandRunner<(u64, Result<EditQueuedMessageReply, ClientError>)>;
 pub(crate) type RemoveQueueCalls = CommandRunner<Result<RemoveQueuedMessageReply, ClientError>>;
 pub(crate) type StopCalls = CommandRunner<Result<StopThreadReply, ClientError>>;
 pub(crate) type EmergencyCalls =
@@ -398,18 +398,23 @@ pub(crate) fn start_edit_queued_message_call(
     shell: &LocalConnectionShell,
     events: &Sender<ShellEvent>,
     command_id: String,
+    attempt_id: u64,
     input: EditQueuedMessageInput,
 ) {
     if let Some(client) = shell.client() {
         let call_id = command_id.clone();
         calls.start(command_id, async move {
-            client.edit_queued_message(&call_id, input).await
+            (
+                attempt_id,
+                client.edit_queued_message(&call_id, input).await,
+            )
         });
     } else {
         emit(
             events,
             ShellEvent::EditQueuedMessage {
                 command_id,
+                attempt_id,
                 result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
             },
         );

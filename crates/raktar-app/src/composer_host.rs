@@ -217,9 +217,16 @@ impl MainWindow {
         let Some(key) = self.current_thread_key() else {
             if let Some(old) = previous {
                 self.drop_accepted_early(&old);
+                if self.view.route().draft_id().is_none() {
+                    if let Some(composer) = self.drafts.composer.clone() {
+                        composer.update(cx, |composer, cx| composer.set_text("", cx));
+                    }
+                    self.composer.reset_pending = true;
+                }
+            } else {
+                self.composer.reset_pending = false;
             }
             self.composer.bound_thread = None;
-            self.composer.reset_pending = false;
             self.composer.focus_pending = false;
             self.composer.text_check = TextCheck::Empty;
             return;

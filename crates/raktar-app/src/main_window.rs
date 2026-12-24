@@ -533,9 +533,11 @@ impl MainWindow {
                 self.sync_queue_tail_only(cx);
                 true
             }
-            ShellEvent::EditQueuedMessage { command_id, result } => {
-                self.apply_queue_edit_reply(command_id, result, cx)
-            }
+            ShellEvent::EditQueuedMessage {
+                command_id,
+                attempt_id,
+                result,
+            } => self.apply_queue_edit_reply(command_id, attempt_id, result, cx),
             ShellEvent::RemoveQueuedMessage { command_id, result } => {
                 self.apply_queue_remove_reply(command_id, result, cx)
             }

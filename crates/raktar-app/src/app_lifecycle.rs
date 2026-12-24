@@ -263,6 +263,7 @@ pub(crate) fn start_set_thread_permission_mode(
 pub(crate) fn start_edit_queued_message(
     cx: &App,
     command_id: String,
+    attempt_id: u64,
     input: EditQueuedMessageInput,
 ) -> bool {
     let Some(shell) = cx
@@ -271,7 +272,9 @@ pub(crate) fn start_edit_queued_message(
     else {
         return false;
     };
-    shell.start_edit_queued_message(command_id, input).is_ok()
+    shell
+        .start_edit_queued_message(command_id, attempt_id, input)
+        .is_ok()
 }
 
 pub(crate) fn start_remove_queued_message(
@@ -715,6 +718,11 @@ pub(crate) fn latest_state_write_due_ms(cx: &App) -> Option<i64> {
 pub(crate) fn preference_writes_pending(cx: &App) -> bool {
     cx.try_global::<AppRuntime>()
         .is_some_and(|runtime| runtime.state_writer.has_pending_preferences())
+}
+
+pub(crate) fn state_writes_pending(cx: &App) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.state_writer.has_pending_writes())
 }
 
 pub(crate) fn save_preferences_now(

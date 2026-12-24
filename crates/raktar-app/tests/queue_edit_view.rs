@@ -97,9 +97,15 @@ impl QueueHarness {
         draw_settled(&mut self.visual);
     }
 
-    fn reply_edit(&mut self, id: String, result: Result<EditQueuedMessageReply, ClientError>) {
+    fn reply_edit(
+        &mut self,
+        id: String,
+        attempt_id: u64,
+        result: Result<EditQueuedMessageReply, ClientError>,
+    ) {
         let event = ShellEvent::EditQueuedMessage {
             command_id: id,
+            attempt_id,
             result,
         };
         self.apply_event(event);
@@ -122,16 +128,19 @@ impl QueueHarness {
 
     fn wait_saved_text(&mut self, expected: Option<&str>) {
         let key = ThreadTextKey::new(ENVIRONMENT_ID.to_string(), THREAD_ID.to_string());
-        let ok = wait_for(|| {
+        let drained = wait_for(|| {
             settle_poll(&mut self.visual, self.window);
-            let loaded = FileStateStore::new(self.dir.path())
-                .load_state()
-                .thread_texts
-                .unsent_text(&key)
-                .map(str::to_string);
-            loaded.as_deref() == expected
+            !with_main_view(&mut self.visual, self.window, |view, _window, cx| {
+                view.state_writes_pending(cx)
+            })
         });
-        assert!(ok, "expected saved text {expected:?}");
+        assert!(drained, "state writer did not finish pending writes");
+        let loaded = FileStateStore::new(self.dir.path())
+            .load_state()
+            .thread_texts
+            .unsent_text(&key)
+            .map(str::to_string);
+        assert_eq!(loaded.as_deref(), expected, "saved text on disk mismatch");
     }
 
     fn queue_ids(&mut self) -> Vec<String> {
@@ -328,15 +337,19 @@ fn a16_edit_and_send_shortcut_update_only_queued_message(cx: &mut TestAppContext
     assert_eq!(
         (
             edits.len(),
-            edits[0].1.run_id.as_str(),
-            edits[0].1.text.as_str()
+            edits[0].2.run_id.as_str(),
+            edits[0].2.text.as_str()
         ),
         (1, Q1, "first updated")
     );
     assert!(
         h.send.requests().is_empty() && h.mode.calls().is_empty() && h.answers.borrow().is_empty()
     );
-    h.reply_edit(edits[0].0.clone(), Ok(EditQueuedMessageReply { cursor: 1 }));
+    h.reply_edit(
+        edits[0].0.clone(),
+        edits[0].1,
+        Ok(EditQueuedMessageReply { cursor: 1 }),
+    );
     h.apply_proj(two_queued("first updated", TEXT_2));
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
     assert!(h.tree().contains("first updated"));
@@ -369,9 +382,10 @@ fn a16_e19_refused_update_shows_notice_under_top_bar_until_closed(cx: &mut TestA
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q2);
     h.set_text("changed text");
     h.submit_enter();
-    let first_id = h.queue.edits()[0].0.clone();
+    let first = h.queue.edits()[0].clone();
     h.reply_edit(
-        first_id,
+        first.0,
+        first.1,
         Err(server_error(ErrorTag::InvalidRequest, "edit refused")),
     );
     assert_notice_under_top_bar(&mut h);
@@ -383,9 +397,10 @@ fn a16_e19_refused_update_shows_notice_under_top_bar_until_closed(cx: &mut TestA
     h.click(queue_texts::EDIT_NOTICE_CLOSE_ID);
     assert!(h.bounds(queue_texts::EDIT_NOTICE_ID).is_none());
     h.submit_enter();
-    let second_id = h.queue.edits()[1].0.clone();
+    let second = h.queue.edits()[1].clone();
     h.reply_edit(
-        second_id,
+        second.0,
+        second.1,
         Err(server_error(ErrorTag::InvalidRequest, "refused again")),
     );
     assert!(h.bounds(queue_texts::EDIT_NOTICE_ID).is_some());
@@ -402,9 +417,10 @@ fn a16_b50_remove_while_editing_drops_or_moves_changed_text(cx: &mut TestAppCont
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q2);
     h.set_text("dropped change");
     h.submit_enter();
-    let edit_id = h.queue.edits()[0].0.clone();
+    let edit = h.queue.edits()[0].clone();
     h.reply_edit(
-        edit_id,
+        edit.0,
+        edit.1,
         Err(server_error(ErrorTag::InvalidRequest, "conflict")),
     );
     assert!(h.bounds(queue_texts::EDIT_NOTICE_ID).is_some());

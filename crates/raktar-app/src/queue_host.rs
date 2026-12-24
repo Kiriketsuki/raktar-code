@@ -1,23 +1,24 @@
 //! Main window wiring for the queued message list, edit, remove and notices.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use gpui::{ClipboardItem, Context, Div, FocusHandle, Window};
+use gpui::{App, ClipboardItem, Context, Div, FocusHandle, Window};
 use raktar_client::{
-    ClientError, ConnectionState, EditQueuedMessageInput, EditQueuedMessageReply,
+    CatalogPhase, ClientError, ConnectionState, EditQueuedMessageInput, EditQueuedMessageReply,
     RemoveQueuedMessageInput, RemoveQueuedMessageReply, ThreadPhase,
 };
 
 use crate::app_lifecycle::{
     has_shell, saved_unsent_text, set_thread_text, start_edit_queued_message,
-    start_remove_queued_message,
+    start_remove_queued_message, state_writes_pending,
 };
 use crate::approval_card::LOCAL_SESSION_CAN_OPERATE;
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::text_check;
 use crate::control_look::{
-    clear_pending_focus_return, control_focus_handle, record_keyboard_focus_step,
-    window_focus_origin,
+    clear_pending_focus_return, control_focus_handle, has_pending_focus_return_for,
+    record_keyboard_focus_step, sync_focus_origin, window_focus_origin,
 };
 use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
@@ -36,8 +37,18 @@ const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
 
 /// Test seam for queued message edit and remove commands.
 pub trait QueueCall: Send + Sync + 'static {
-    fn start_edit_queued_message(&self, command_id: String, input: EditQueuedMessageInput);
+    fn start_edit_queued_message(
+        &self,
+        command_id: String,
+        attempt_id: u64,
+        input: EditQueuedMessageInput,
+    );
     fn start_remove_queued_message(&self, command_id: String, input: RemoveQueuedMessageInput);
+}
+
+pub(crate) struct PendingRemoveFocus {
+    pub(crate) remove_focus: FocusHandle,
+    pub(crate) plan: RemoveFocusPlan,
 }
 
 pub struct QueueHost {
@@ -45,7 +56,8 @@ pub struct QueueHost {
     pub(crate) rows: Vec<QueuedMessageRow>,
     pub(crate) call: Option<Arc<dyn QueueCall>>,
     pub(crate) can_operate: bool,
-    pub(crate) pending_focus: Option<RemoveFocusPlan>,
+    pub(crate) pending_focus: Option<PendingRemoveFocus>,
+    pub(crate) remove_focus_by_run: HashMap<String, FocusHandle>,
     pub(crate) pending_composer_focus: bool,
     pub(crate) notice_close_focus: FocusHandle,
     pub(crate) notice_copy_focus: FocusHandle,
@@ -59,6 +71,7 @@ impl QueueHost {
             call: None,
             can_operate: LOCAL_SESSION_CAN_OPERATE,
             pending_focus: None,
+            remove_focus_by_run: HashMap::new(),
             pending_composer_focus: false,
             notice_close_focus: control_focus_handle(cx),
             notice_copy_focus: control_focus_handle(cx),
@@ -80,6 +93,29 @@ impl MainWindow {
         self.current_thread_key()
             .as_ref()
             .is_some_and(|key| self.queue.model.is_editing_thread(key))
+    }
+
+    pub fn is_queue_updating(&self) -> bool {
+        self.queue.model.is_updating()
+    }
+
+    pub fn is_queue_removing(&self, run_id: &str) -> bool {
+        self.queue.model.is_removing(run_id)
+    }
+
+    pub fn state_writes_pending(&self, cx: &App) -> bool {
+        state_writes_pending(cx)
+    }
+
+    pub fn leave_follow_at_end(&mut self, cx: &mut Context<Self>) {
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.model.leave_follow_at_end();
+            cx.notify();
+        });
+    }
+
+    pub fn cancel_editing_queued_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_queue_edit_cancel(window, cx);
     }
 
     pub fn queued_messages(&self) -> &[QueuedMessageRow] {
@@ -200,6 +236,7 @@ impl MainWindow {
         &mut self,
         run_id: String,
         by_keyboard: bool,
+        return_focus: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
         let Some(key) = self.current_thread_key() else {
@@ -213,6 +250,12 @@ impl MainWindow {
                 .request_remove(&key, &run_id, &rows, by_keyboard, connected, || {
                     new_command_id(random_id_source).map_err(|error| error.message().to_string())
                 });
+        if by_keyboard
+            && let Some(handle) = return_focus
+            && self.queue.model.is_removing(&run_id)
+        {
+            self.queue.remove_focus_by_run.insert(run_id, handle);
+        }
         self.apply_queue_actions(actions, cx);
         self.sync_queue_tail_only(cx);
         cx.notify();
@@ -221,6 +264,7 @@ impl MainWindow {
     pub(crate) fn apply_queue_edit_reply(
         &mut self,
         command_id: String,
+        attempt_id: u64,
         result: Result<EditQueuedMessageReply, ClientError>,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -233,10 +277,10 @@ impl MainWindow {
             .current_thread_key()
             .map(|key| self.live_saved_unsent(&key, cx))
             .unwrap_or_default();
-        let actions = self
-            .queue
-            .model
-            .on_edit_reply(&command_id, outcome, &saved_unsent);
+        let actions =
+            self.queue
+                .model
+                .on_edit_reply(&command_id, attempt_id, outcome, &saved_unsent);
         self.apply_queue_actions(actions, cx);
         self.sync_queue_tail_only(cx);
         cx.notify();
@@ -255,6 +299,7 @@ impl MainWindow {
             Err(error) => map_remove_reply_error(&error, connected),
         };
         let actions = self.queue.model.on_remove_reply(&command_id, outcome);
+        self.prune_remove_focus_handles();
         self.apply_queue_actions(actions, cx);
         self.sync_queue_tail_only(cx);
         cx.notify();
@@ -271,16 +316,51 @@ impl MainWindow {
             .queue
             .model
             .on_connection_changed(connected, &saved_unsent);
+        self.prune_remove_focus_handles();
         self.apply_queue_actions(actions, cx);
         self.sync_queue_tail_only(cx);
     }
 
-    pub(crate) fn sync_queue_for_route_change(&mut self) {
+    pub(crate) fn sync_queue_for_route_change(&mut self, cx: &mut Context<Self>) {
         let key = self.current_thread_key();
-        self.queue.model.on_thread_changed(key.as_ref());
+        let actions = self.queue.model.on_thread_changed(key.as_ref());
+        self.apply_queue_actions(actions, cx);
         self.queue.pending_focus = None;
         self.queue.pending_composer_focus = false;
         self.queue.rows.clear();
+    }
+
+    pub(crate) fn drop_queue_removes_for_thread(&mut self, thread_id: &str) {
+        self.queue.model.drop_thread_removes(thread_id);
+        self.prune_remove_focus_handles();
+    }
+
+    pub(crate) fn prune_queue_removes_for_catalog(&mut self) {
+        if self.view.catalog().phase != CatalogPhase::Live {
+            return;
+        }
+        let Some(environment_id) = self.state.connection.identity.as_deref() else {
+            return;
+        };
+        let live_threads: BTreeSet<&str> = self
+            .view
+            .catalog()
+            .threads
+            .iter()
+            .map(|row| row.thread_id.as_str())
+            .collect();
+        let open = self.current_thread_id();
+        self.queue
+            .model
+            .prune_removes_not_in(environment_id, &live_threads, open.as_deref());
+        self.prune_remove_focus_handles();
+    }
+
+    fn prune_remove_focus_handles(&mut self) {
+        let active = self.queue.model.removing_ids();
+        self.queue
+            .remove_focus_by_run
+            .retain(|run_id, _| active.contains(run_id));
     }
 
     pub(crate) fn on_queue_environment_identity_changed(
@@ -295,6 +375,7 @@ impl MainWindow {
         self.queue.rows.clear();
         self.queue.pending_focus = None;
         self.queue.pending_composer_focus = false;
+        self.prune_remove_focus_handles();
         self.apply_queue_actions(actions, cx);
         self.sync_queue_tail_only(cx);
     }
@@ -352,14 +433,36 @@ impl MainWindow {
             self.queue.pending_composer_focus = false;
             self.focus_composer_handle(window, cx);
         }
-        let Some(plan) = self.queue.pending_focus.take() else {
+        if self.queue.pending_focus.is_some() {
+            let weak = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.apply_pending_remove_focus_after_draw(window, cx);
+                });
+            });
+        }
+    }
+
+    fn apply_pending_remove_focus_after_draw(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.queue.pending_focus.take() else {
             return;
         };
-        clear_pending_focus_return(window, cx);
-        if self.focus_first_valid_queue_row(&plan.candidates, window, cx) {
+        if self.focus_blocked_by_open_part(cx) || self.is_editing_queued_message() {
             return;
         }
-        self.focus_composer_handle(window, cx);
+        sync_focus_origin(window, cx);
+        if !has_pending_focus_return_for(&pending.remove_focus, window, cx) {
+            return;
+        }
+        clear_pending_focus_return(window, cx);
+        if !self.focus_first_valid_queue_row(&pending.plan.candidates, window, cx) {
+            self.focus_composer_handle(window, cx);
+        }
+        cx.notify();
     }
 
     fn focus_first_valid_queue_row(
@@ -479,13 +582,14 @@ impl MainWindow {
                     self.apply_composer_text_change(&text, focus, cx);
                 }
             }
-            QueueEditAction::ClearComposer { thread_id } => {
-                if self.current_thread_id().as_deref() == Some(thread_id.as_str()) {
+            QueueEditAction::ClearComposer { key } => {
+                if self.composer.bound_thread.as_ref() == Some(&key) {
                     self.apply_composer_text_change("", false, cx);
                 }
             }
             QueueEditAction::SendEdit {
                 command_id,
+                attempt_id,
                 thread_id,
                 run_id,
                 text,
@@ -495,7 +599,7 @@ impl MainWindow {
                     run_id,
                     text,
                 };
-                self.start_queue_edit_command(command_id, input, cx);
+                self.start_queue_edit_command(command_id, attempt_id, input, cx);
             }
             QueueEditAction::SendRemove {
                 command_id,
@@ -508,8 +612,10 @@ impl MainWindow {
             QueueEditAction::PushTimedNotice { id, kind, text } => {
                 self.push_notice(Notice::timed(id, kind, text), cx);
             }
-            QueueEditAction::MoveFocusAfterRemove(plan) => {
-                self.queue.pending_focus = Some(plan);
+            QueueEditAction::MoveFocusAfterRemove { run_id, plan } => {
+                if let Some(remove_focus) = self.queue.remove_focus_by_run.remove(&run_id) {
+                    self.queue.pending_focus = Some(PendingRemoveFocus { remove_focus, plan });
+                }
             }
         }
     }
@@ -544,13 +650,14 @@ impl MainWindow {
     fn start_queue_edit_command(
         &mut self,
         command_id: String,
+        attempt_id: u64,
         input: EditQueuedMessageInput,
         cx: &mut Context<Self>,
     ) {
         let started = if has_shell(cx) {
-            start_edit_queued_message(cx, command_id.clone(), input)
+            start_edit_queued_message(cx, command_id.clone(), attempt_id, input)
         } else if let Some(call) = self.queue.call.clone() {
-            call.start_edit_queued_message(command_id.clone(), input);
+            call.start_edit_queued_message(command_id.clone(), attempt_id, input);
             true
         } else {
             false
@@ -558,6 +665,7 @@ impl MainWindow {
         if !started {
             self.apply_queue_edit_reply(
                 command_id,
+                attempt_id,
                 Err(ClientError::runtime(SHELL_UNAVAILABLE_MESSAGE)),
                 cx,
             );

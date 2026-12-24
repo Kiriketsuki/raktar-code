@@ -121,10 +121,15 @@ impl SendMessageCall for SharedShell {
 }
 
 impl QueueCall for SharedShell {
-    fn start_edit_queued_message(&self, command_id: String, input: EditQueuedMessageInput) {
+    fn start_edit_queued_message(
+        &self,
+        command_id: String,
+        attempt_id: u64,
+        input: EditQueuedMessageInput,
+    ) {
         self.with(|handle| {
             handle
-                .start_edit_queued_message(command_id, input)
+                .start_edit_queued_message(command_id, attempt_id, input)
                 .expect("start edit queued message");
         });
     }

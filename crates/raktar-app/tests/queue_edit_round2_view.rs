@@ -126,9 +126,15 @@ impl Round2Harness {
         draw_settled(&mut self.visual);
     }
 
-    fn reply_edit(&mut self, id: String, result: Result<EditQueuedMessageReply, ClientError>) {
+    fn reply_edit(
+        &mut self,
+        id: String,
+        attempt_id: u64,
+        result: Result<EditQueuedMessageReply, ClientError>,
+    ) {
         self.apply_event(ShellEvent::EditQueuedMessage {
             command_id: id,
+            attempt_id,
             result,
         });
     }
@@ -149,16 +155,19 @@ impl Round2Harness {
 
     fn wait_saved_text(&mut self, expected: Option<&str>) {
         let key = ThreadTextKey::new(ENVIRONMENT_ID.to_string(), THREAD_ID.to_string());
-        let ok = wait_for(|| {
+        let drained = wait_for(|| {
             settle_poll(&mut self.visual, self.window);
-            let loaded = FileStateStore::new(self.dir.path())
-                .load_state()
-                .thread_texts
-                .unsent_text(&key)
-                .map(str::to_string);
-            loaded.as_deref() == expected
+            !with_main_view(&mut self.visual, self.window, |view, _window, cx| {
+                view.state_writes_pending(cx)
+            })
         });
-        assert!(ok, "expected saved text {expected:?}");
+        assert!(drained, "state writer did not finish pending writes");
+        let loaded = FileStateStore::new(self.dir.path())
+            .load_state()
+            .thread_texts
+            .unsent_text(&key)
+            .map(str::to_string);
+        assert_eq!(loaded.as_deref(), expected, "saved text on disk mismatch");
     }
 
     fn is_editing(&mut self) -> bool {
@@ -317,7 +326,11 @@ fn q2_typing_while_updating_keeps_new_text_and_sends_new_command_id(cx: &mut Tes
     assert!(h.focused());
     h.type_text(" plus");
     assert_eq!(h.text().as_deref(), Some("first edit plus"));
-    h.reply_edit(first.0.clone(), Ok(EditQueuedMessageReply { cursor: 1 }));
+    h.reply_edit(
+        first.0.clone(),
+        first.1,
+        Ok(EditQueuedMessageReply { cursor: 1 }),
+    );
     assert_eq!(h.text().as_deref(), Some("first edit plus"));
     assert!(
         h.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_some(),
@@ -327,8 +340,12 @@ fn q2_typing_while_updating_keeps_new_text_and_sends_new_command_id(cx: &mut Tes
     let edits = h.queue.edits();
     assert_eq!(edits.len(), 2);
     assert_ne!(edits[0].0, edits[1].0);
-    assert_eq!(edits[1].1.text, "first edit plus");
-    h.reply_edit(edits[1].0.clone(), Ok(EditQueuedMessageReply { cursor: 2 }));
+    assert_eq!(edits[1].2.text, "first edit plus");
+    h.reply_edit(
+        edits[1].0.clone(),
+        edits[1].1,
+        Ok(EditQueuedMessageReply { cursor: 2 }),
+    );
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
 }
 
@@ -508,10 +525,11 @@ fn q6_real_typing_switch_edit_blank_save_click_copy_and_no_hold_mark(cx: &mut Te
     h.set_text("clicked update");
     h.click(COMPOSER_SEND_ID);
     assert_eq!(h.queue.edits().len(), 1);
-    assert_eq!(h.queue.edits()[0].1.run_id, Q2);
-    let cmd_id = h.queue.edits()[0].0.clone();
+    assert_eq!(h.queue.edits()[0].2.run_id, Q2);
+    let edit = h.queue.edits()[0].clone();
     h.reply_edit(
-        cmd_id,
+        edit.0,
+        edit.1,
         Err(server_error(ErrorTag::InvalidRequest, "copy me")),
     );
     h.click(queue_texts::EDIT_NOTICE_COPY_ID);
@@ -602,6 +620,17 @@ fn q8_long_queue_keeps_place_on_tail_change_and_shows_scroll_to_end(cx: &mut Tes
         "q8-tail-scroll",
         proj_with(runs, Vec::new(), items.clone()),
     );
+    with_main_view(&mut h.visual, h.window, |view, _window, cx| {
+        view.leave_follow_at_end(cx);
+    });
+    draw_settled(&mut h.visual);
+    assert!(h.bounds(SCROLL_TO_END_ID).is_none());
+    h.apply_proj(proj_with(many_queued_runs(26), Vec::new(), items.clone()));
+    assert!(
+        h.bounds(SCROLL_TO_END_ID).is_some(),
+        "growing only the queue with follow off at the end must show scroll-to-end"
+    );
+
     let at = point(px(600.0), px(300.0));
     h.visual
         .simulate_mouse_move(at, None::<MouseButton>, Modifiers::none());
@@ -613,8 +642,8 @@ fn q8_long_queue_keeps_place_on_tail_change_and_shows_scroll_to_end(cx: &mut Tes
     });
     draw_settled(&mut h.visual);
     assert!(h.bounds("timeline-row-m20").is_none());
-    assert!(h.q_bounds(queue_texts::QUEUE_ROW_PREFIX, "q25").is_none());
-    let (top_sel, before) = (1..=25usize)
+    assert!(h.q_bounds(queue_texts::QUEUE_ROW_PREFIX, "q26").is_none());
+    let (top_sel, before) = (1..=26usize)
         .filter_map(|idx| {
             let sel = format!("{}q{idx}", queue_texts::QUEUE_ROW_PREFIX);
             h.bounds(&sel).map(|b| (sel, b))
@@ -628,7 +657,7 @@ fn q8_long_queue_keeps_place_on_tail_change_and_shows_scroll_to_end(cx: &mut Tes
         stop_drift <= PLACE_TOLERANCE,
         "stop line moved tail reader: top={top_sel} before={before:?} after={after_stop:?}"
     );
-    h.apply_proj(proj_with(many_queued_runs(26), Vec::new(), items));
+    h.apply_proj(proj_with(many_queued_runs(27), Vec::new(), items));
     let after_grow = h.expect_bounds(&top_sel);
     let grow_drift = (after_grow.origin.y.as_f32() - before.origin.y.as_f32()).abs();
     assert!(
@@ -644,16 +673,37 @@ fn q9_typing_in_edit_refreshes_approval_hold(cx: &mut TestAppContext) {
     let mut h = Round2Harness::open(cx, "q9-hold", with_approval(runs.clone()));
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
     assert!(h.focused());
-    h.type_text("z");
+    h.type_text("a");
+    h.visual
+        .executor()
+        .advance_clock(Duration::from_millis(1000));
+    h.visual.run_until_parked();
+    draw_settled(&mut h.visual);
+    h.type_text("b");
     let with_second = proj_with(
         runs,
         vec![pending_entry("req-1"), pending_entry("req-2")],
         vec![approval_item("req-1", 1), approval_item("req-2", 2)],
     );
     h.apply_proj(with_second);
+    assert!(h.bounds("timeline-approval-approve-req-2").is_none());
+    h.visual
+        .executor()
+        .advance_clock(Duration::from_millis(1000));
+    h.visual.run_until_parked();
+    draw_settled(&mut h.visual);
     assert!(
         h.bounds("timeline-approval-approve-req-2").is_none(),
-        "typing in edit must hold newly arriving approval card for 1.5s"
+        "second edit keystroke must refresh the 1.5s approval hold"
+    );
+    h.visual
+        .executor()
+        .advance_clock(Duration::from_millis(500));
+    h.visual.run_until_parked();
+    draw_settled(&mut h.visual);
+    assert!(
+        h.bounds("timeline-approval-approve-req-2").is_some(),
+        "approval card must appear once 1.5s test clock elapses"
     );
 }
 
@@ -664,9 +714,9 @@ fn q10_late_accepted_disconnect_remove_notice_and_left_queue_focus(cx: &mut Test
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
     h.set_text("late accepted text");
     h.submit_enter();
-    let edit_id = h.queue.edits()[0].0.clone();
+    let edit = h.queue.edits()[0].clone();
     h.apply_event(reconnecting_snapshot());
-    h.reply_edit(edit_id, Ok(EditQueuedMessageReply { cursor: 1 }));
+    h.reply_edit(edit.0, edit.1, Ok(EditQueuedMessageReply { cursor: 1 }));
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
     assert!(h.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_none());
 

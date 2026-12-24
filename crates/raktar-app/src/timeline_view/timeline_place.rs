@@ -3,6 +3,8 @@
 use gpui::{ListOffset, px};
 
 use super::TimelineView;
+use crate::queue_view::is_tail_id;
+use crate::timeline_follow::KeptPlace;
 use crate::timeline_view_parts::{entry_identity, entry_position, row_id};
 
 impl TimelineView {
@@ -67,6 +69,40 @@ impl TimelineView {
             if self.scroll_to_row(&candidate, None, px(0.0)) {
                 return;
             }
+        }
+        if is_tail_id(&row) {
+            self.scroll_to_tail_fallback();
+        }
+    }
+
+    pub(super) fn try_restore_tail_place(&mut self, place: &KeptPlace) -> Option<bool> {
+        if !is_tail_id(&place.first_row) {
+            return None;
+        }
+        if self.entry_count == 0 {
+            return Some(false);
+        }
+        let base_len = self.entries.borrow().len();
+        if let Some(tail_ix) = self.queue_tail.entry_index(&place.first_row) {
+            self.list.scroll_to(ListOffset {
+                item_ix: base_len + tail_ix,
+                offset_in_item: px(place.offset.max(0) as f32),
+            });
+            return Some(true);
+        }
+        self.scroll_to_tail_fallback();
+        Some(true)
+    }
+
+    pub(super) fn scroll_to_tail_fallback(&mut self) {
+        if self.queue_tail.entry_count() > 0 {
+            let base_len = self.entries.borrow().len();
+            self.list.scroll_to(ListOffset {
+                item_ix: base_len,
+                offset_in_item: px(0.0),
+            });
+        } else if self.entry_count > 0 {
+            self.list.scroll_to_end();
         }
     }
 

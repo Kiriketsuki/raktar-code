@@ -681,6 +681,9 @@ impl TimelineView {
     }
 
     fn try_restore_place(&mut self, place: &KeptPlace) -> bool {
+        if let Some(done) = self.try_restore_tail_place(place) {
+            return done;
+        }
         let entries = self.entries.borrow();
         let rows = self.rows.borrow();
         if restore_place(&self.list, &entries, &rows, self.entry_count, place) {

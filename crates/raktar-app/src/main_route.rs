@@ -107,10 +107,14 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
         self.prune_discard_undo_for_catalog(cx);
+        self.prune_queue_removes_for_catalog();
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
-        self.sync_thread(before, cx);
+        self.sync_thread(before.clone(), cx);
+        if before != self.current_thread_id() {
+            self.sync_composer_for_route(cx);
+        }
         self.sync_run_failure_notice(cx);
         self.apply_saved_text_recovery(cx);
         cx.notify();
@@ -129,10 +133,19 @@ impl MainWindow {
         self.view = self.view.clone().apply_thread(data);
         if let Some(thread_id) = deleted_thread_id {
             self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
+            self.drop_queue_removes_for_thread(&thread_id);
+        }
+        if let Some(gone) = before.as_deref()
+            && self.view.route() == &Route::Home
+        {
+            self.drop_queue_removes_for_thread(gone);
         }
         self.maybe_start_home_draft(cx);
         self.sync_work_panel_overlay(None, cx);
-        self.sync_thread(before, cx);
+        self.sync_thread(before.clone(), cx);
+        if before != self.current_thread_id() {
+            self.sync_composer_for_route(cx);
+        }
         self.apply_saved_text_recovery(cx);
         self.check_abandoned_messages(cx);
         cx.notify();
@@ -338,7 +351,7 @@ impl MainWindow {
     pub(crate) fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
         if before != after {
-            self.sync_queue_for_route_change();
+            self.sync_queue_for_route_change(cx);
             self.run_failure.column.forget_thread();
             self.on_thread_left_for_mode(before.as_deref());
             self.prune_thread_mode_state(before.as_deref());

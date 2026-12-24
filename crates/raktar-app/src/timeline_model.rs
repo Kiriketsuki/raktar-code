@@ -168,6 +168,10 @@ impl TimelineModel {
         self.follow = self.follow.apply(FollowEvent::NewContent);
     }
 
+    pub(crate) fn leave_follow_at_end(&mut self) {
+        self.follow = self.follow.apply(FollowEvent::Left);
+    }
+
     pub fn kept_places(&self) -> &KeptPlaces {
         &self.kept
     }

@@ -28,9 +28,14 @@ const QUEUE_STACK_COLUMN_WIDTH: f32 = 480.0;
 const EDIT_FOCUS_PREFIX: &str = "edit:";
 const REMOVE_FOCUS_PREFIX: &str = "remove:";
 const CANCEL_FOCUS_PREFIX: &str = "cancel:";
+const TAIL_ID_PREFIX: &str = "tail:";
 const TAIL_STOP_LINE_ID: &str = "tail:stop-line";
 const TAIL_QUEUE_HEADER_ID: &str = "tail:queue-header";
 const TAIL_QUEUE_ROW_PREFIX: &str = "tail:queue:";
+
+pub(crate) fn is_tail_id(id: &str) -> bool {
+    id.starts_with(TAIL_ID_PREFIX)
+}
 
 /// Plain snapshot passed from MainWindow to TimelineView for the timeline tail.
 #[derive(Clone)]
@@ -504,12 +509,15 @@ fn remove_button(
             origin: state.origin,
         },
         move |by_key, window, cx| {
-            if by_key {
+            let return_handle = if by_key {
                 crate::control_look::record_pending_check_return(return_focus.clone(), window, cx);
-            }
+                Some(return_focus.clone())
+            } else {
+                None
+            };
             if let Some(target) = target.as_ref() {
                 let _ = target.update(cx, |view, cx| {
-                    view.handle_queue_remove(run_id_owned.clone(), by_key, cx);
+                    view.handle_queue_remove(run_id_owned.clone(), by_key, return_handle, cx);
                 });
             }
         },

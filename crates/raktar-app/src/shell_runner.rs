@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
-    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, EmergencyStopInput,
-    EmergencyStopReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate, SendMessageInput,
+    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, EditQueuedMessageInput,
+    EditQueuedMessageReply, EmergencyStopInput, EmergencyStopReply, LocalAgentSettingsReply,
+    LocalAgentSettingsUpdate, RemoveQueuedMessageInput, RemoveQueuedMessageReply, SendMessageInput,
     SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply, StopThreadInput,
     StopThreadReply, VisitThreadInput, VisitThreadReply,
 };
@@ -20,12 +21,13 @@ use crate::launcher::MigrationReport;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::shell_call_helpers::{
-    AnswerCalls, CheckCalls, CreateCalls, DiffCalls, EmergencyCalls, FileCalls,
-    FileDiffReadRequest, ModeCalls, ProjectCalls, SendCalls, SettingsCalls, StopCalls, VisitCalls,
-    fail_pending_file_diff_reads, fail_pending_file_reads, start_answer_call, start_check_request,
-    start_create_thread_call, start_emergency_call, start_file_call, start_file_diff_call,
-    start_local_agent_settings_update, start_mode_call, start_project_call, start_send_call,
-    start_stop_call, start_visit_call,
+    AnswerCalls, CheckCalls, CreateCalls, DiffCalls, EditQueueCalls, EmergencyCalls, FileCalls,
+    FileDiffReadRequest, ModeCalls, ProjectCalls, RemoveQueueCalls, SendCalls, SettingsCalls,
+    StopCalls, VisitCalls, fail_pending_file_diff_reads, fail_pending_file_reads,
+    start_answer_call, start_check_request, start_create_thread_call,
+    start_edit_queued_message_call, start_emergency_call, start_file_call, start_file_diff_call,
+    start_local_agent_settings_update, start_mode_call, start_project_call,
+    start_remove_queued_message_call, start_send_call, start_stop_call, start_visit_call,
 };
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
 pub use crate::shell_types::{FileContentReply, FileDiffReply, ShellSnapshot, ShellWorkerError};
@@ -100,6 +102,14 @@ pub enum ShellEvent {
         command_id: String,
         result: Result<SetThreadPermissionModeReply, ClientError>,
     },
+    EditQueuedMessage {
+        command_id: String,
+        result: Result<EditQueuedMessageReply, ClientError>,
+    },
+    RemoveQueuedMessage {
+        command_id: String,
+        result: Result<RemoveQueuedMessageReply, ClientError>,
+    },
     RetryStarted,
 }
 
@@ -163,6 +173,14 @@ enum ShellCommand {
     SetThreadPermissionMode {
         command_id: String,
         input: SetThreadPermissionModeInput,
+    },
+    EditQueuedMessage {
+        command_id: String,
+        input: EditQueuedMessageInput,
+    },
+    RemoveQueuedMessage {
+        command_id: String,
+        input: RemoveQueuedMessageInput,
     },
 }
 
@@ -287,6 +305,22 @@ impl ShellHandle {
         input: SetThreadPermissionModeInput,
     ) -> Result<(), ShellWorkerError> {
         self.send_command(ShellCommand::SetThreadPermissionMode { command_id, input })
+    }
+
+    pub fn start_edit_queued_message(
+        &self,
+        command_id: String,
+        input: EditQueuedMessageInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::EditQueuedMessage { command_id, input })
+    }
+
+    pub fn start_remove_queued_message(
+        &self,
+        command_id: String,
+        input: RemoveQueuedMessageInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::RemoveQueuedMessage { command_id, input })
     }
 
     pub fn start_stop_thread(
@@ -435,6 +469,8 @@ struct ShellCalls {
     file: FileCalls,
     diff: DiffCalls,
     mode: ModeCalls,
+    edit_queue: EditQueueCalls,
+    remove_queue: RemoveQueueCalls,
     pending_file_reads: BTreeSet<u64>,
     pending_file_diff_reads: BTreeSet<u64>,
 }
@@ -454,6 +490,8 @@ impl ShellCalls {
             file: CommandRunner::new(),
             diff: CommandRunner::new(),
             mode: CommandRunner::new(),
+            edit_queue: CommandRunner::new(),
+            remove_queue: CommandRunner::new(),
             pending_file_reads: BTreeSet::new(),
             pending_file_diff_reads: BTreeSet::new(),
         }
@@ -472,6 +510,8 @@ impl ShellCalls {
         self.file.clear();
         self.diff.clear();
         self.mode.clear();
+        self.edit_queue.clear();
+        self.remove_queue.clear();
     }
 }
 
@@ -572,6 +612,18 @@ fn handle_shell_command(
         ShellCommand::SetThreadPermissionMode { command_id, input } => {
             start_mode_call(&mut calls.mode, shell, events, command_id, input);
         }
+        ShellCommand::EditQueuedMessage { command_id, input } => {
+            start_edit_queued_message_call(&mut calls.edit_queue, shell, events, command_id, input);
+        }
+        ShellCommand::RemoveQueuedMessage { command_id, input } => {
+            start_remove_queued_message_call(
+                &mut calls.remove_queue,
+                shell,
+                events,
+                command_id,
+                input,
+            );
+        }
     }
     true
 }
@@ -638,6 +690,15 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
         emit(
             events,
             ShellEvent::SetThreadPermissionMode { command_id, result },
+        );
+    }
+    for (command_id, result) in calls.edit_queue.poll_ready() {
+        emit(events, ShellEvent::EditQueuedMessage { command_id, result });
+    }
+    for (command_id, result) in calls.remove_queue.poll_ready() {
+        emit(
+            events,
+            ShellEvent::RemoveQueuedMessage { command_id, result },
         );
     }
 }

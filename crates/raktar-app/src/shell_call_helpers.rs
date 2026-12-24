@@ -6,10 +6,12 @@ use std::sync::mpsc::Sender;
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, ClientError,
-    ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply, EmergencyStopInput,
-    EmergencyStopReply, FileContentResult, FileDiffResult, LocalAgentSettingsUpdate,
-    SendMessageInput, SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
-    StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply,
+    ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
+    EditQueuedMessageInput, EditQueuedMessageReply, EmergencyStopInput, EmergencyStopReply,
+    FileContentResult, FileDiffResult, LocalAgentSettingsUpdate, RemoveQueuedMessageInput,
+    RemoveQueuedMessageReply, SendMessageInput, SendMessageReply, SetThreadPermissionModeInput,
+    SetThreadPermissionModeReply, StopThreadInput, StopThreadReply, VisitThreadInput,
+    VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -31,6 +33,8 @@ pub(crate) type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>
 pub(crate) type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 pub(crate) type CheckCalls = CommandRunner<CheckRequestOutcome>;
 pub(crate) type ModeCalls = CommandRunner<Result<SetThreadPermissionModeReply, ClientError>>;
+pub(crate) type EditQueueCalls = CommandRunner<Result<EditQueuedMessageReply, ClientError>>;
+pub(crate) type RemoveQueueCalls = CommandRunner<Result<RemoveQueuedMessageReply, ClientError>>;
 pub(crate) type StopCalls = CommandRunner<Result<StopThreadReply, ClientError>>;
 pub(crate) type EmergencyCalls =
     CommandRunner<(EmergencyStopInput, Result<EmergencyStopReply, ClientError>)>;
@@ -382,6 +386,52 @@ pub(crate) fn start_mode_call(
         emit(
             events,
             ShellEvent::SetThreadPermissionMode {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
+}
+
+pub(crate) fn start_edit_queued_message_call(
+    calls: &mut EditQueueCalls,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+    input: EditQueuedMessageInput,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            client.edit_queued_message(&call_id, input).await
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::EditQueuedMessage {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
+}
+
+pub(crate) fn start_remove_queued_message_call(
+    calls: &mut RemoveQueueCalls,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+    input: RemoveQueuedMessageInput,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            client.remove_queued_message(&call_id, input).await
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::RemoveQueuedMessage {
                 command_id,
                 result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
             },

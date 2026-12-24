@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::{
     AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, CreateThreadInput,
-    EmergencyStopInput, LocalAgentSettingsUpdate, SendMessageInput, SetThreadPermissionModeInput,
-    StopThreadInput, VisitThreadInput,
+    EditQueuedMessageInput, EmergencyStopInput, LocalAgentSettingsUpdate, RemoveQueuedMessageInput,
+    SendMessageInput, SetThreadPermissionModeInput, StopThreadInput, VisitThreadInput,
 };
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
@@ -258,6 +258,34 @@ pub(crate) fn start_set_thread_permission_mode(
     shell
         .start_set_thread_permission_mode(command_id, input)
         .is_ok()
+}
+
+pub(crate) fn start_edit_queued_message(
+    cx: &App,
+    command_id: String,
+    input: EditQueuedMessageInput,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_edit_queued_message(command_id, input).is_ok()
+}
+
+pub(crate) fn start_remove_queued_message(
+    cx: &App,
+    command_id: String,
+    input: RemoveQueuedMessageInput,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_remove_queued_message(command_id, input).is_ok()
 }
 
 pub(crate) fn start_create_thread(cx: &App, command_id: String, input: CreateThreadInput) -> bool {

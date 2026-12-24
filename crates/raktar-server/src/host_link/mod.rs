@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use raktar_host::{
     EnvironmentVariable, HostCall, HostConfig, HostForceHandle, HostHandle, HostReply, HostTask,
@@ -71,6 +71,7 @@ pub(crate) struct HostProcess {
     grace_ms: u64,
     input: Option<HostInputWriter>,
     output: Option<HostOutputReader>,
+    exit_code: Arc<OnceLock<Option<i32>>>,
     stopped: bool,
 }
 
@@ -99,6 +100,10 @@ impl HostProcess {
         let input = self.input.take()?;
         let output = self.output.take()?;
         Some((input, output))
+    }
+
+    pub(crate) fn exit_code(&self) -> Option<Option<i32>> {
+        self.exit_code.get().copied()
     }
 
     pub(crate) async fn stop(mut self) {
@@ -136,13 +141,16 @@ async fn start_process(
             guard.register(process_id, sender);
             let (input_tx, input_rx) = mpsc::unbounded_channel();
             tokio::spawn(run_writer(links.handle.clone(), process_id, input_rx));
+            let output = HostOutputReader::new(receiver);
+            let exit_code = output.exit_code_handle();
             Ok(HostProcess {
                 host: links.handle.clone(),
                 routes: Arc::clone(&links.routes),
                 process_id,
                 grace_ms,
                 input: Some(HostInputWriter::new(input_tx)),
-                output: Some(HostOutputReader::new(receiver)),
+                output: Some(output),
+                exit_code,
                 stopped: false,
             })
         }

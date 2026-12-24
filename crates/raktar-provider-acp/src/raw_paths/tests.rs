@@ -472,3 +472,143 @@ fn b200_damaged_first_message_gives_only_the_mark() {
             .contains(&"/tmp/inside.txt".to_owned())
     );
 }
+
+#[test]
+// Spec 05 B213: each path stands one time, in the order of the agent.
+fn b213_activity_files_keep_order_and_remove_duplicates() {
+    let mut tracker = ToolPathTracker::default();
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c",
+                "kind": "edit",
+                "locations": [
+                    {"path": "a.txt"},
+                    {"path": "b.txt"},
+                    {"path": "a.txt"},
+                ],
+            },
+        }),
+    );
+    assert_eq!(
+        tracker.activity_files("c"),
+        vec!["a.txt".to_owned(), "b.txt".to_owned()]
+    );
+}
+
+#[test]
+// Spec 05 B213 and B194: a path that makes paths unknown and a guard-only path stay out.
+fn b213_activity_files_leave_out_unknown_and_guard_paths() {
+    let mut tracker = ToolPathTracker::default();
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c",
+                "kind": "edit",
+                "locations": [{"path": "a.txt"}, {"path": "~/x"}],
+                "rawInput": {"newPath": "only-new.txt"},
+            },
+        }),
+    );
+    assert_eq!(tracker.activity_files("c"), vec!["a.txt".to_owned()]);
+
+    let mut guard_only = ToolPathTracker::default();
+    record_update(
+        &mut guard_only,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c",
+                "kind": "edit",
+                "rawInput": {"newPath": "only-new.txt"},
+            },
+        }),
+    );
+    assert!(guard_only.activity_files("c").is_empty());
+}
+
+#[test]
+// Spec 05 B213: the paths of each approval request count, and earlier paths come first.
+fn b213_activity_files_add_request_paths_and_keep_them() {
+    let mut tracker = ToolPathTracker::default();
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c",
+                "kind": "edit",
+                "locations": [{"path": "first.txt"}],
+            },
+        }),
+    );
+    record_permission(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "toolCall": {
+                "toolCallId": "c",
+                "kind": "edit",
+                "locations": [{"path": "second.txt"}],
+            },
+        }),
+    );
+    let request = tracker.approval_request("r".to_owned(), "c");
+    assert_eq!(request.prompt, "first.txt\nsecond.txt");
+    assert_eq!(
+        tracker.activity_files("c"),
+        vec!["first.txt".to_owned(), "second.txt".to_owned()]
+    );
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "c",
+                "locations": [{"path": "third.txt"}],
+            },
+        }),
+    );
+    assert_eq!(
+        tracker.activity_files("c"),
+        vec![
+            "first.txt".to_owned(),
+            "second.txt".to_owned(),
+            "third.txt".to_owned(),
+        ]
+    );
+}
+
+#[test]
+// Spec 05 B213: at most the first 256 paths stay in the list.
+fn b213_activity_files_keep_at_most_256_paths() {
+    let locations: Vec<serde_json::Value> = (0..300usize)
+        .map(|index| json!({"path": format!("file-{index}.txt")}))
+        .collect();
+    let mut tracker = ToolPathTracker::default();
+    record_update(
+        &mut tracker,
+        &json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c",
+                "kind": "edit",
+                "locations": locations,
+            },
+        }),
+    );
+    let files = tracker.activity_files("c");
+    assert_eq!(files.len(), 256);
+    assert_eq!(files.first().map(String::as_str), Some("file-0.txt"));
+    assert_eq!(files.last().map(String::as_str), Some("file-255.txt"));
+}

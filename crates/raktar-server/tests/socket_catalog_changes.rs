@@ -23,7 +23,7 @@ use raktar_wire::{
 };
 
 const BASE_SECONDS: i64 = 1_798_761_600;
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = common::WAIT_TIMEOUT;
 const FIXED_TIME: &str = "2027-01-15T08:00:00Z";
 const SUBSCRIPTION_ID: &str = "sub";
 const PROJECT_ID: &str = "project-1";

@@ -83,7 +83,7 @@ function Invoke-AgentSettingsUpdate {
         payload = @{
             enabled = $true
             executable = $AgentExe
-            arguments = @()
+            arguments = @('--turn-script=end-turn', '--models=model-1=Model 1,model-2=Model 2')
             environment_variables = @()
         }
     } | ConvertTo-Json -Depth 6 -Compress

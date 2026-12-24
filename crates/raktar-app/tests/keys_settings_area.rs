@@ -23,7 +23,7 @@ use raktar_app::preferences::{AppearanceMode, DevicePreferences};
 use raktar_app::providers_form_model::{CheckRequest, ProviderAction};
 use raktar_app::route_view::CatalogData;
 use raktar_app::settings_model::SettingsPageId;
-use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
+use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
 use raktar_app::theme::{LIGHT_PALETTE, Palette, Theme};
 use raktar_app::window_placement::{Placement, PlacementTracker};

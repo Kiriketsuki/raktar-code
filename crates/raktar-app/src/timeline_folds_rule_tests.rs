@@ -663,3 +663,14 @@ fn r2_presented_stopped_run_keeps_failed_rows_alone_then_folds() {
     let folded_ids = ["u1", "fold:run:r1", "a1", "fb", "db", "run-stop:r1", "u2"];
     assert_eq!(ids, folded_ids);
 }
+
+#[test]
+fn r3_run_cancelled_at_a_restart_folds_at_once() {
+    let runs = vec![json!({
+        "run_id": "r1", "ordinal": 1, "status": "cancelled", "user_message_id": "u1",
+        "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:05Z"
+    })];
+    let outcome = folded(&runs, &s4_items(), &BTreeSet::new());
+    let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(ids, vec!["u1", "fold:run:r1", "a1"]);
+}

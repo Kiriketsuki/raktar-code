@@ -54,6 +54,10 @@ pub(crate) struct WelcomeGateHost {
     pub(crate) reload_focus: FocusHandle,
     pub(crate) settings_path: String,
     settings_path_field: Option<Entity<TextFieldView>>,
+    catalog_revision: u64,
+    environment_revision: u64,
+    reload_catalog_revision: u64,
+    reload_environment_revision: u64,
     last_output: WelcomeOutput,
     focus_target: Option<WelcomeFocusTarget>,
     focus_pending: bool,
@@ -76,6 +80,10 @@ impl WelcomeGateHost {
             reload_focus: cx.focus_handle().tab_stop(true),
             settings_path: local_settings_path(cx),
             settings_path_field: None,
+            catalog_revision: 0,
+            environment_revision: 0,
+            reload_catalog_revision: 0,
+            reload_environment_revision: 0,
             last_output,
             focus_target: None,
             focus_pending: false,
@@ -90,6 +98,20 @@ impl WelcomeGateHost {
             WelcomeFocusTarget::Retry => &self.retry_focus,
             WelcomeFocusTarget::Reload => &self.reload_focus,
         }
+    }
+
+    pub(crate) fn record_catalog_data(&mut self) {
+        self.catalog_revision = self.catalog_revision.saturating_add(1);
+    }
+
+    pub(crate) fn record_environment_data(&mut self) {
+        self.environment_revision = self.environment_revision.saturating_add(1);
+    }
+
+    fn apply_reload(&mut self, now: Duration) {
+        self.model.apply_in_place(WelcomeEvent::Reload, now);
+        self.reload_catalog_revision = self.catalog_revision;
+        self.reload_environment_revision = self.environment_revision;
     }
 }
 
@@ -289,14 +311,35 @@ impl MainWindow {
             .settings_ui
             .screen
             .read_with(cx, |screen, _| screen.is_open());
-        let catalog = welcome_catalog_event(self.view.catalog());
+        let connection = self.welcome_gate.model.connection();
+        let catalog_fresh =
+            self.welcome_gate.catalog_revision > self.welcome_gate.reload_catalog_revision;
+        let environment_fresh =
+            self.welcome_gate.environment_revision > self.welcome_gate.reload_environment_revision;
+        let catalog = welcome_catalog_event(connection, self.view.catalog());
         let environment = welcome_environment_facts(&self.environment);
         let model = &mut self.welcome_gate.model;
         model.apply_in_place(WelcomeEvent::SettingsScreenOpen(settings_open), now);
         model.apply_in_place(WelcomeEvent::RouteHome(route_home), now);
-        model.apply_in_place(catalog, now);
-        model.apply_in_place(WelcomeEvent::EnvironmentLive(environment.live), now);
-        model.apply_in_place(WelcomeEvent::StartupReport(environment.startup_report), now);
+        if catalog_fresh {
+            model.apply_in_place(catalog, now);
+        }
+        if environment_fresh {
+            model.apply_in_place(
+                WelcomeEvent::EnvironmentLive {
+                    connection,
+                    live: environment.live,
+                },
+                now,
+            );
+            model.apply_in_place(
+                WelcomeEvent::StartupReport {
+                    connection,
+                    report: environment.startup_report,
+                },
+                now,
+            );
+        }
         model.apply_in_place(
             WelcomeEvent::Agent {
                 settings: environment.settings,
@@ -405,9 +448,7 @@ impl MainWindow {
         ) {
             return;
         }
-        self.welcome_gate
-            .model
-            .apply_in_place(WelcomeEvent::Reload, now);
+        self.welcome_gate.apply_reload(now);
         request_local_settings_read(cx);
         if let Some(message) = retry_shell(cx) {
             open_error_window(cx, ErrorOrigin::Running, message);
@@ -468,7 +509,7 @@ fn welcome_clicks(cx: &mut Context<MainWindow>) -> WelcomeClicks {
     }
 }
 
-fn welcome_catalog_event(catalog: &CatalogData) -> WelcomeEvent {
+fn welcome_catalog_event(connection: u64, catalog: &CatalogData) -> WelcomeEvent {
     let projects = catalog
         .projects
         .iter()
@@ -488,6 +529,7 @@ fn welcome_catalog_event(catalog: &CatalogData) -> WelcomeEvent {
         })
         .collect();
     WelcomeEvent::Catalog {
+        connection,
         phase: catalog.phase,
         projects,
         threads,
@@ -608,7 +650,7 @@ mod tests {
             ]
             .into(),
         };
-        let WelcomeEvent::Catalog { threads, .. } = welcome_catalog_event(&catalog) else {
+        let WelcomeEvent::Catalog { threads, .. } = welcome_catalog_event(0, &catalog) else {
             panic!("expected catalog event");
         };
         assert!(!threads[0].has_run_or_active_work);

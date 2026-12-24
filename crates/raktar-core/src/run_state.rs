@@ -267,7 +267,7 @@ pub fn retire_blocker(state: &DecisionState, thread_id: &str) -> Option<RetireBl
     None
 }
 
-pub(crate) fn is_in_flight_status(status: &str) -> bool {
+pub fn is_in_flight_status(status: &str) -> bool {
     matches!(
         status,
         THREAD_STATUS_PREPARING | THREAD_STATUS_STARTING | THREAD_STATUS_RUNNING

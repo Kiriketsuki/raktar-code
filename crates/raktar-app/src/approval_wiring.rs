@@ -4,6 +4,10 @@ use gpui::Context;
 use raktar_client::{AnswerApprovalRequestReply, ClientError, ConnectionState};
 
 use crate::approval_card::{ApprovalAnswerError, ApprovalAnswerPort, answer_failure};
+use crate::approval_decline::DeclineOutcome;
+use crate::approval_decline_host::{
+    decline_outcome_from_answer_error, decline_outcome_from_client_error,
+};
 use crate::main_window::MainWindow;
 
 impl MainWindow {
@@ -22,9 +26,14 @@ impl MainWindow {
         result: Result<(), ApprovalAnswerError>,
         cx: &mut Context<Self>,
     ) {
+        let decline_outcome = match &result {
+            Ok(()) => DeclineOutcome::Accepted,
+            Err(error) => decline_outcome_from_answer_error(error.clone()),
+        };
         self.timeline.update(cx, |timeline, cx| {
             timeline.answer_finished(command_id, result, cx)
         });
+        self.on_decline_answer_finished(command_id, decline_outcome, cx);
     }
 
     pub(crate) fn apply_approval_answer(
@@ -33,11 +42,17 @@ impl MainWindow {
         result: Result<AnswerApprovalRequestReply, ClientError>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let outcome = match result {
-            Ok(_) => Ok(()),
-            Err(error) => Err(answer_failure(&error)),
+        let (card_outcome, decline_outcome) = match result {
+            Ok(_) => (Ok(()), DeclineOutcome::Accepted),
+            Err(error) => (
+                Err(answer_failure(&error)),
+                decline_outcome_from_client_error(&error),
+            ),
         };
-        self.finish_timeline_answer(&command_id, outcome, cx);
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.answer_finished(&command_id, card_outcome, cx)
+        });
+        self.on_decline_answer_finished(&command_id, decline_outcome, cx);
         true
     }
 

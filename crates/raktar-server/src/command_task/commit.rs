@@ -16,14 +16,17 @@ use super::{
     BINDING_RULE_RESET_REPLY_TAG, BINDING_RULE_SAVED_REPLY_TAG, CORE_REJECTION_TAG,
     DEFAULT_REJECTION_MESSAGE, DEFAULT_REJECTION_TAG, DISPLAY_NAME_FIELD,
     DISPLAY_NAME_TOO_LONG_MESSAGE, DISPLAY_NAME_TOO_LONG_TAG, PROJECT_CREATED_REPLY_TAG,
-    SERVER_SETTINGS_SAVED_REPLY_TAG, SETTINGS_FILE_NOT_REJECTED_MESSAGE,
-    SETTINGS_FILE_NOT_REJECTED_TAG, SETTINGS_FILE_REJECTED_MESSAGE, SETTINGS_FILE_REJECTED_TAG,
-    THREAD_CREATED_REPLY_TAG, THREAD_DELETED_REPLY_TAG, THREAD_MARKED_UNREAD_REPLY_TAG,
-    THREAD_PERMISSION_MODE_SET_REPLY_TAG, THREAD_RENAMED_REPLY_TAG, THREAD_RETIRED_REPLY_TAG,
-    THREAD_VISITED_REPLY_TAG,
+    RETIRE_BLOCKED_APPROVAL_MESSAGE, RETIRE_BLOCKED_IN_FLIGHT_MESSAGE,
+    RETIRE_BLOCKED_QUEUED_MESSAGE, RETIRE_BLOCKED_TAG, SERVER_SETTINGS_SAVED_REPLY_TAG,
+    SETTINGS_FILE_NOT_REJECTED_MESSAGE, SETTINGS_FILE_NOT_REJECTED_TAG,
+    SETTINGS_FILE_REJECTED_MESSAGE, SETTINGS_FILE_REJECTED_TAG, THREAD_CREATED_REPLY_TAG,
+    THREAD_DELETED_REPLY_TAG, THREAD_MARKED_UNREAD_REPLY_TAG, THREAD_PERMISSION_MODE_SET_REPLY_TAG,
+    THREAD_RENAMED_REPLY_TAG, THREAD_RETIRED_REPLY_TAG, THREAD_VISITED_REPLY_TAG,
 };
 use raktar_core::binding_rules::{BindingProblem, BindingRule, BindingRuleError};
-use raktar_core::{CoreError, Decision, DecisionState, Reply, apply, thread_stream};
+use raktar_core::{
+    CoreError, Decision, DecisionState, Reply, RetireBlocker, RunError, apply, thread_stream,
+};
 use raktar_messages::{
     ErrorKind, Event, FromValue, MessageError, ProjectRecord,
     ReadModelChange as MessageReadModelChange, ThreadRecord, ToValue, VALUE_VERSION, Value, read,
@@ -119,6 +122,7 @@ fn finish_new_commit(
             });
         }
     };
+    super::run_commands::cancel_action_ids(context, &decision.cancelled_action_ids);
     log_decision_warnings(&decision);
     if super::reset::is_reset_decision(&decision) {
         super::reset::finish_accepted_reset(context);
@@ -640,9 +644,19 @@ pub(super) fn rejection_for_core(error: &CoreError) -> Rejection {
             SETTINGS_FILE_NOT_REJECTED_MESSAGE,
         ),
         CoreError::BindingRule(error) => binding_rejection(error),
+        CoreError::Run(RunError::RetireBlocked { blocker }) => retire_blocked_rejection(*blocker),
         _ => (CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE),
     };
     Rejection::new(tag, message)
+}
+
+fn retire_blocked_rejection(blocker: RetireBlocker) -> (&'static str, &'static str) {
+    let message = match blocker {
+        RetireBlocker::InFlightRun => RETIRE_BLOCKED_IN_FLIGHT_MESSAGE,
+        RetireBlocker::QueuedMessage => RETIRE_BLOCKED_QUEUED_MESSAGE,
+        RetireBlocker::PendingApprovalRequest => RETIRE_BLOCKED_APPROVAL_MESSAGE,
+    };
+    (RETIRE_BLOCKED_TAG, message)
 }
 
 fn binding_rejection(error: &BindingRuleError) -> (&'static str, &'static str) {

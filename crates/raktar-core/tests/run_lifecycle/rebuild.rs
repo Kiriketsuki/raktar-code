@@ -157,6 +157,7 @@ fn a2_spec09_b26_delete_cancels_active_run_attempt_turn_and_requests() {
         event_id: "evt-delete".to_string(),
         occurred_at: TIME_3.to_string(),
         thread_id: THREAD_ID.to_string(),
+        open_items: Vec::new(),
     });
     let decision = decide(&state, &command).expect("delete running thread");
     assert_eq!(decision.reply, raktar_core::Reply::ThreadDeleted);
@@ -204,6 +205,7 @@ fn a7_e9_delete_starting_run_cancels_turn_start_action() {
         event_id: "evt-delete".to_string(),
         occurred_at: TIME_3.to_string(),
         thread_id: THREAD_ID.to_string(),
+        open_items: Vec::new(),
     });
     let decision = decide(&state, &command).expect("delete starting thread");
     assert_eq!(
@@ -237,6 +239,7 @@ fn a2_b18_spec09_b26_delete_cancels_all_runs_attempts_requests_and_waiting_actio
         event_id: "evt-delete".to_string(),
         occurred_at: TIME_3.to_string(),
         thread_id: THREAD_ID.to_string(),
+        open_items: Vec::new(),
     });
     let decision = decide(&state, &command).expect("delete thread");
     assert_eq!(decision.reply, raktar_core::Reply::ThreadDeleted);

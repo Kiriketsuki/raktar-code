@@ -365,7 +365,7 @@ pub(super) fn build_run_commit(
     })
 }
 
-fn cancel_action_ids(context: &CommandContext, action_ids: &[String]) {
+pub(super) fn cancel_action_ids(context: &CommandContext, action_ids: &[String]) {
     for action_id in action_ids {
         if let Err(error) = context.follow_up.cancel(action_id, CANCEL_ACTION_REASON) {
             tracing::warn!(

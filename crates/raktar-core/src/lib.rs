@@ -110,9 +110,10 @@ pub use run_read_models::{
     read_pending_request_mark, read_run_record, read_thread_catalog_summary,
 };
 pub use run_recovery::{
-    StartupRecovery, decide_startup_recovery, queued_message_from_item, recovery_notice_item_id,
+    StartupRecovery, decide_startup_recovery, is_open_item_status, queued_message_from_item,
+    recovery_notice_item_id,
 };
-pub use run_state::{presented_run, retire_blocker, thread_status_from_runs};
+pub use run_state::{is_in_flight_status, presented_run, retire_blocker, thread_status_from_runs};
 pub use run_turn_start::{StartTurnIds, decode_start_turn_ids, turn_start_request};
 pub use run_types::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_COMPLETED,

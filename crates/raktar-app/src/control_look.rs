@@ -460,7 +460,26 @@ fn is_held_activate_key(event: &KeyDownEvent) -> bool {
         && matches!(event.keystroke.key.as_str(), "enter" | "space" | " ")
 }
 
-/// Zero-size window watcher that tracks pointer presses, guards held activate keys, and syncs focus.
+/// W1 safety guard: a held Enter or Space with no modifier never arms on_click on any control
+/// outside a text field, while text fields keep repeats and IME composition intact.
+pub fn guard_held_activate_key(event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+    if is_held_activate_key(event) && !crate::text_field::any_text_field_focused(window, cx) {
+        window.prevent_default();
+        cx.stop_propagation();
+        return true;
+    }
+    false
+}
+
+/// Attach the window-root held-key capture guard and pointer/focus watcher in one place.
+pub fn with_window_focus_watcher(root: Stateful<Div>) -> Stateful<Div> {
+    root.capture_key_down(|event, window, cx| {
+        let _ = guard_held_activate_key(event, window, cx);
+    })
+    .child(focus_origin_watcher())
+}
+
+/// Zero-size window watcher that tracks pointer presses and focus changes, even over overlays.
 pub fn focus_origin_watcher() -> AnyElement {
     canvas(
         |_, _, _| {},
@@ -469,17 +488,6 @@ pub fn focus_origin_watcher() -> AnyElement {
                 if phase == DispatchPhase::Capture {
                     clear_pending_focus_return(window, cx);
                     record_focus_input(FocusInputKind::PointerPress, window, cx);
-                }
-            });
-            // W1 safety guard: a held Enter or Space with no modifier never arms on_click on any
-            // control in the window, while text fields keep repeats and IME composition intact.
-            window.on_key_event(|event: &KeyDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && is_held_activate_key(event)
-                    && !crate::text_field::any_text_field_focused(window, cx)
-                {
-                    window.prevent_default();
-                    cx.stop_propagation();
                 }
             });
             window.defer(cx, |window, cx| {

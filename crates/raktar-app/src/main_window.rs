@@ -22,8 +22,8 @@ use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::control_look::{
-    control_focus_handle, focus_origin_watcher, install_focus_origin, remove_window_focus_state,
-    sync_focus_origin, update_window_composer_focus, window_focus_origin,
+    control_focus_handle, install_focus_origin, remove_window_focus_state, sync_focus_origin,
+    update_window_composer_focus, window_focus_origin, with_window_focus_watcher,
 };
 use crate::control_look_rule::FocusArea;
 use crate::environment_data::EnvironmentViewData;
@@ -561,26 +561,27 @@ impl Render for MainWindow {
             )
         };
         let top_bar = self.render_top_bar_with_control(&theme, window, cx);
-        let mut root = div()
-            .id("main-window-root")
-            .relative()
-            .flex()
-            .flex_col()
-            .size_full()
-            .track_focus(&self.root_focus)
-            .bg(rgb(theme.palette.background))
-            .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
-            .on_action(cx.listener(MainWindow::on_new_thread_action))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
-                    this.on_overlay_outside_press(window, cx)
-                }),
-            )
-            .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
-            .on_key_down(cx.listener(MainWindow::on_root_key_down))
-            .child(focus_origin_watcher())
-            .child(top_bar);
+        let mut root = with_window_focus_watcher(
+            div()
+                .id("main-window-root")
+                .relative()
+                .flex()
+                .flex_col()
+                .size_full()
+                .track_focus(&self.root_focus)
+                .bg(rgb(theme.palette.background)),
+        )
+        .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+        .on_action(cx.listener(MainWindow::on_new_thread_action))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
+                this.on_overlay_outside_press(window, cx)
+            }),
+        )
+        .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
+        .on_key_down(cx.listener(MainWindow::on_root_key_down))
+        .child(top_bar);
         if self.app_shown
             && !self.route_has_composer()
             && let Some(notice) = self.notice_view.clone()

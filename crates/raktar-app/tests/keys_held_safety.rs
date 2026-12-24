@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{
     AnyWindowHandle, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, Keystroke, Modifiers,
-    Role, TestAppContext, VisualTestContext, Window, div, rgb,
+    PlatformInput, Role, TestAppContext, VisualTestContext, Window, div, rgb,
 };
 use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use raktar_app::catalog_data::ThreadData;
 use raktar_app::chooser_texts;
 use raktar_app::control_look::{
-    control_focus_handle, focus_origin_watcher, handle_window_tab, install_focus_origin,
+    control_focus_handle, handle_window_tab, install_focus_origin, with_window_focus_watcher,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::menu::{MenuEntry, MenuEvent, MenuView};
@@ -368,20 +368,21 @@ impl Render for ListReturnHarness {
             .track_focus(&self.decline_focus)
             .on_click(move |_: &ClickEvent, _, _| decline_clicks.set(decline_clicks.get() + 1))
             .child("Decline");
-        div()
-            .id("list-return-root")
-            .size_full()
-            .bg(rgb(palette.background))
-            .track_focus(&self.root_focus)
-            .on_key_down(|event, window, cx| {
-                if handle_window_tab(event, window, cx) {
-                    cx.stop_propagation();
-                }
-            })
-            .child(focus_origin_watcher())
-            .child(approve)
-            .child(decline)
-            .child(self.menu.clone())
+        with_window_focus_watcher(
+            div()
+                .id("list-return-root")
+                .size_full()
+                .bg(rgb(palette.background))
+                .track_focus(&self.root_focus)
+                .on_key_down(|event, window, cx| {
+                    if handle_window_tab(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+        )
+        .child(approve)
+        .child(decline)
+        .child(self.menu.clone())
     }
 }
 
@@ -453,7 +454,7 @@ fn w1_long_press_on_approve_clicks_exactly_once_and_held_space_in_composer_still
         ApprovalDecision::Approve
     );
 
-    // 2. Held Space in the composer still types spaces.
+    // 2. Held Space in the composer is NOT blocked by the W1 guard and still types spaces.
     let mut c = open_approval_fixture(cx, "w1-composer-space");
     with_main(&mut c.visual, c.window, |view, window, cx| {
         view.replace_composer_text("hi", cx);
@@ -464,11 +465,21 @@ fn w1_long_press_on_approve_clicks_exactly_once_and_held_space_in_composer_still
     let mut space_key = Keystroke::parse("space").expect("space keystroke");
     space_key.key_char = Some(" ".to_string());
     for _ in 0..3 {
-        c.visual.simulate_event(KeyDownEvent {
-            keystroke: space_key.clone(),
-            is_held: true,
-            prefer_character_input: true,
+        let res = c.visual.update(|w, cx| {
+            w.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: space_key.clone(),
+                    is_held: true,
+                    prefer_character_input: true,
+                }),
+                cx,
+            )
         });
+        assert!(
+            res.propagate && !res.default_prevented,
+            "held Space in composer must not be blocked by W1 guard"
+        );
+        c.visual.simulate_input(" ");
     }
     support::key_up(&mut c.visual, "space");
     draw_frames(&mut c.visual);

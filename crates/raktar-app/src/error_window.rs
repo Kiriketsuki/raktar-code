@@ -9,8 +9,8 @@ use gpui::{
 use crate::app_lifecycle::claim_fatal_error;
 use crate::control_look::{
     ControlLook, apply_control_look, control_focus_handle, cycle_focus_handles,
-    focus_origin_watcher, install_focus_origin, is_plain_tab_key, remove_window_focus_state,
-    sync_focus_origin, window_focus_origin,
+    install_focus_origin, is_plain_tab_key, remove_window_focus_state, sync_focus_origin,
+    window_focus_origin, with_window_focus_watcher,
 };
 use crate::error_notice::ErrorOrigin;
 use crate::main_window::{body_text, current_theme, heading_text};
@@ -102,17 +102,18 @@ impl Render for ErrorDialog {
             .on_any_mouse_down(|_event, window, _cx| {
                 window.prevent_default();
             })
-            .child(focus_origin_watcher())
             .child(heading_text(&theme, texts::error_heading(self.origin)))
             .child(body_text(&theme, self.message.clone()))
             .child(body_text(&theme, log_folder_line()))
             .child(quit);
-        div()
-            .id("error-dialog-root")
-            .size_full()
-            .track_focus(&self.root_focus)
-            .on_key_down(cx.listener(ErrorDialog::on_key_down))
-            .child(body)
+        with_window_focus_watcher(
+            div()
+                .id("error-dialog-root")
+                .size_full()
+                .track_focus(&self.root_focus)
+                .on_key_down(cx.listener(ErrorDialog::on_key_down))
+                .child(body),
+        )
     }
 }
 

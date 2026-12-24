@@ -1,6 +1,6 @@
 //! Pure visit state machine of spec 13 B35, B39, B53 and A19.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use crate::catalog_data::ThreadRow;
 
 pub const VISIT_MIN_INTERVAL: Duration = Duration::from_secs(60);
+pub const VISIT_RETRY_DELAY: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisitRunMarker {
@@ -121,6 +122,30 @@ impl ThreadVisits {
             return (self, None);
         }
         (self.emit(at, change_time), Some(change_time))
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn has_unreported_pending(&self) -> bool {
+        if !self.open || !self.focused {
+            return false;
+        }
+        let Some(pending) = self.pending else {
+            return false;
+        };
+        !self.is_reported(pending)
+    }
+
+    pub fn defer_unsent(mut self, prior: &Self, change_time: Timestamp) -> Self {
+        self.reported_change = prior.reported_change;
+        self.last_sent_at = prior.last_sent_at;
+        self.pending = match self.pending {
+            Some(current) if current >= change_time => Some(current),
+            _ => Some(change_time),
+        };
+        self
     }
 
     pub fn pending_deadline(&self) -> Option<Duration> {
@@ -298,20 +323,47 @@ pub struct VisitFailure {
     pub error: &'static str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VisitDelivery {
+    Send(PendingVisit),
+    QueuedOffline,
+    Blocked,
+    RetryAt(Duration),
+    Duplicate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisitRetryState {
+    Ready,
+    BlockedOnConnection,
+    RetryAt(Duration),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VisitOutbox {
     last_delivered: BTreeMap<String, i64>,
     pending: BTreeMap<String, PendingVisit>,
     in_flight: BTreeMap<String, InFlightVisit>,
-    blocked: BTreeSet<String>,
+    blocks: BTreeMap<String, ThreadRetryBlock>,
     latest_call: BTreeMap<String, u64>,
     next_call: u64,
+    connection_epoch: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InFlightVisit {
     thread_id: String,
+    visit_ms: i64,
     sequence: u64,
+    sent_at: Duration,
+    connection_epoch: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ThreadRetryBlock {
+    refused_visit_ms: i64,
+    retry_at: Duration,
+    blocked_on_connection: bool,
 }
 
 impl VisitOutbox {
@@ -319,21 +371,40 @@ impl VisitOutbox {
         Self::default()
     }
 
+    pub fn has_blocks(&self) -> bool {
+        !self.blocks.is_empty()
+    }
+
+    pub fn retry_state(&self, thread_id: &str) -> VisitRetryState {
+        match self.blocks.get(thread_id) {
+            None => VisitRetryState::Ready,
+            Some(block) if block.blocked_on_connection => VisitRetryState::BlockedOnConnection,
+            Some(block) => VisitRetryState::RetryAt(block.retry_at),
+        }
+    }
+
     pub fn deliver(
         &mut self,
         connected: bool,
         thread_id: &str,
         visit_ms: i64,
-    ) -> Option<PendingVisit> {
-        if self.blocked.contains(thread_id) {
-            return None;
+        at: Duration,
+    ) -> VisitDelivery {
+        if let Some(block) = self.blocks.get(thread_id).copied() {
+            if block.blocked_on_connection {
+                return VisitDelivery::Blocked;
+            }
+            if at < block.retry_at {
+                return VisitDelivery::RetryAt(block.retry_at);
+            }
+            self.blocks.remove(thread_id);
         }
         if self
             .last_delivered
             .get(thread_id)
             .is_some_and(|last| visit_ms <= *last)
         {
-            return None;
+            return VisitDelivery::Duplicate;
         }
         self.last_delivered.insert(thread_id.to_string(), visit_ms);
         let visit = PendingVisit {
@@ -342,47 +413,98 @@ impl VisitOutbox {
         };
         if connected {
             self.pending.remove(thread_id);
-            Some(visit)
+            VisitDelivery::Send(visit)
         } else {
             self.pending.insert(thread_id.to_string(), visit);
-            None
+            VisitDelivery::QueuedOffline
         }
     }
 
-    pub fn take_pending(&mut self, connected: bool) -> Vec<PendingVisit> {
+    pub fn take_pending(&mut self, connected: bool, at: Duration) -> Vec<PendingVisit> {
         if !connected {
             return Vec::new();
         }
-        let pending = std::mem::take(&mut self.pending);
-        for visit in pending.values() {
+        let mut ready = Vec::new();
+        let mut kept = BTreeMap::new();
+        for (thread_id, visit) in std::mem::take(&mut self.pending) {
+            if let Some(block) = self.blocks.get(&thread_id).copied() {
+                if block.blocked_on_connection || at < block.retry_at {
+                    kept.insert(thread_id, visit);
+                    continue;
+                }
+                self.blocks.remove(&thread_id);
+            }
             self.last_delivered
                 .insert(visit.thread_id.clone(), visit.visit_ms);
+            ready.push(visit);
         }
-        pending.into_values().collect()
+        self.pending = kept;
+        ready
     }
 
-    pub fn clear_last_delivered(&mut self) {
+    pub fn on_new_connection(&mut self) {
+        self.connection_epoch = self.connection_epoch.wrapping_add(1);
         self.last_delivered.clear();
-        self.blocked.clear();
-        self.latest_call.clear();
+        for block in self.blocks.values_mut() {
+            block.blocked_on_connection = false;
+        }
+        for call in self.in_flight.values() {
+            if call.connection_epoch == self.connection_epoch {
+                continue;
+            }
+            if self.latest_call.get(&call.thread_id) != Some(&call.sequence) {
+                continue;
+            }
+            let retry_at = call.sent_at.saturating_add(VISIT_RETRY_DELAY);
+            self.blocks
+                .entry(call.thread_id.clone())
+                .and_modify(|block| {
+                    block.retry_at = block.retry_at.max(retry_at);
+                    block.refused_visit_ms = block.refused_visit_ms.max(call.visit_ms);
+                    block.blocked_on_connection = false;
+                })
+                .or_insert(ThreadRetryBlock {
+                    refused_visit_ms: call.visit_ms,
+                    retry_at,
+                    blocked_on_connection: false,
+                });
+        }
     }
 
-    pub fn forget_thread(&mut self, thread_id: &str) {
+    pub fn reopen_thread(&mut self, thread_id: &str) {
         self.last_delivered.remove(thread_id);
         self.pending.remove(thread_id);
-        self.blocked.remove(thread_id);
+        self.blocks.remove(thread_id);
         self.latest_call.remove(thread_id);
     }
 
-    pub fn started(&mut self, command_id: String, visit: PendingVisit) {
+    pub fn observe_server_visit(&mut self, thread_id: &str, server_visit: Timestamp) -> bool {
+        let Some(block) = self.blocks.get(thread_id).copied() else {
+            return false;
+        };
+        let covered = Timestamp::from_millisecond(block.refused_visit_ms)
+            .is_ok_and(|refused| server_visit >= refused);
+        if covered {
+            self.blocks.remove(thread_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn started(&mut self, command_id: String, visit: PendingVisit, at: Duration) {
         self.next_call = self.next_call.wrapping_add(1);
         let sequence = self.next_call;
+        self.blocks.remove(&visit.thread_id);
         self.latest_call.insert(visit.thread_id.clone(), sequence);
         self.in_flight.insert(
             command_id,
             InFlightVisit {
                 thread_id: visit.thread_id,
+                visit_ms: visit.visit_ms,
                 sequence,
+                sent_at: at,
+                connection_epoch: self.connection_epoch,
             },
         );
     }
@@ -393,14 +515,58 @@ impl VisitOutbox {
         error: Option<&'static str>,
     ) -> Option<VisitFailure> {
         let call = self.in_flight.remove(command_id)?;
-        let error = error?;
-        if self.latest_call.get(&call.thread_id) == Some(&call.sequence) {
-            self.blocked.insert(call.thread_id.clone());
+        let latest = self.latest_call.get(&call.thread_id) == Some(&call.sequence);
+        let Some(error) = error else {
+            if latest {
+                self.blocks.remove(&call.thread_id);
+            }
+            self.last_delivered
+                .entry(call.thread_id)
+                .and_modify(|last| *last = (*last).max(call.visit_ms))
+                .or_insert(call.visit_ms);
+            return None;
+        };
+        if latest {
+            let retry_at = call.sent_at.saturating_add(VISIT_RETRY_DELAY);
+            let same_connection = call.connection_epoch == self.connection_epoch;
+            self.blocks.insert(
+                call.thread_id.clone(),
+                ThreadRetryBlock {
+                    refused_visit_ms: call.visit_ms,
+                    retry_at,
+                    blocked_on_connection: same_connection,
+                },
+            );
+            self.pending.remove(&call.thread_id);
         }
         Some(VisitFailure {
             thread_id: call.thread_id,
             error,
         })
+    }
+}
+
+pub fn next_visit_deadline(
+    machine: &ThreadVisits,
+    outbox: &VisitOutbox,
+    thread_id: Option<&str>,
+    connected: bool,
+) -> Option<Duration> {
+    if !connected {
+        return None;
+    }
+    let thread_id = thread_id?;
+    if !machine.has_unreported_pending() {
+        return None;
+    }
+    let min_interval_due = machine.pending_deadline();
+    match outbox.retry_state(thread_id) {
+        VisitRetryState::BlockedOnConnection => None,
+        VisitRetryState::Ready => min_interval_due,
+        VisitRetryState::RetryAt(retry_at) => Some(match min_interval_due {
+            Some(due) => due.max(retry_at),
+            None => retry_at,
+        }),
     }
 }
 

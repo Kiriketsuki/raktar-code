@@ -6,16 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled,
     Subscription, Task, UniformListScrollHandle, Window, div, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
-use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadReply};
 
-use crate::app_lifecycle::{fatal_shown, runtime_now, with_drafts, with_sidebar_visits};
+use crate::app_lifecycle::{fatal_shown, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
-use crate::client_ids::{new_command_id, random_id_source};
 use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
@@ -31,41 +29,18 @@ use crate::theme::{
 };
 use crate::thread_list_model::{
     EVERY_SECOND, ThreadList, ThreadListInput, ThreadListKey, ThreadListRow, ThreadListTick,
-    build_thread_list, effective_last_visit,
-};
-use crate::thread_visits::{
-    PendingVisit, ThreadVisitMarker, ThreadVisits, VisitOutbox, visit_millis_ceil, visit_time_text,
+    build_thread_list,
 };
 
 pub const SIDEBAR_NEW_THREAD_ID: &str = "sidebar-new-thread";
 const THREAD_ROWS_LIST_ID: &str = "thread-list-rows";
 pub(crate) const EMPTY_NOTE_ID: &str = "sidebar-empty-note";
-const VISIT_FAILED_LOG_EVENT: &str = "thread_visit_failed";
-const VISIT_ERROR_START: &str = "start";
-const VISIT_ERROR_TIME: &str = "visit-time";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListTimer {
     None,
     EverySecond,
     Minute { due_ms: i64 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ThreadListTimer {
-    list: ListTimer,
-    visit_due: Option<Duration>,
-}
-
-impl ThreadListTimer {
-    const NONE: Self = Self {
-        list: ListTimer::None,
-        visit_due: None,
-    };
-
-    fn is_none(self) -> bool {
-        self.list == ListTimer::None && self.visit_due.is_none()
-    }
 }
 
 pub(crate) struct ThreadListView {
@@ -81,14 +56,8 @@ pub(crate) struct ThreadListView {
     new_thread_focus: FocusHandle,
     pub(crate) scroll_handle: UniformListScrollHandle,
     timer: Option<Task<()>>,
-    timer_kind: ThreadListTimer,
+    timer_kind: ListTimer,
     timer_generation: u64,
-    visit_thread_id: Option<String>,
-    visit_machine: ThreadVisits,
-    visit_seen: Option<ThreadVisitMarker>,
-    visit_outbox: VisitOutbox,
-    visit_focused: bool,
-    visit_connection: ConnectionState,
 }
 
 struct RowFocusSubscriptions {
@@ -110,15 +79,13 @@ impl ThreadListView {
             new_thread_focus: cx.focus_handle().tab_stop(true),
             scroll_handle: UniformListScrollHandle::new(),
             timer: None,
-            timer_kind: ThreadListTimer::NONE,
+            timer_kind: ListTimer::None,
             timer_generation: 0,
-            visit_thread_id: None,
-            visit_machine: ThreadVisits::new(),
-            visit_seen: None,
-            visit_outbox: VisitOutbox::new(),
-            visit_focused: false,
-            visit_connection: ConnectionState::Connecting,
         }
+    }
+
+    pub(crate) fn bump_visits_revision(&mut self) {
+        self.visits_revision = self.visits_revision.wrapping_add(1);
     }
 }
 
@@ -142,191 +109,6 @@ impl MainWindow {
 
     pub fn new_thread_button_focus(&self) -> &FocusHandle {
         &self.thread_list.new_thread_focus
-    }
-
-    pub(crate) fn sync_thread_visit_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = window.is_window_active();
-        self.apply_visit_focus(focused, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn sync_thread_visit(&mut self, focused: Option<bool>, cx: &mut Context<Self>) {
-        if let Some(focused) = focused {
-            self.apply_visit_focus(focused, cx);
-        }
-        let next_thread = self.view.route().thread_id().map(str::to_string);
-        if next_thread != self.thread_list.visit_thread_id {
-            self.open_visit_thread(next_thread, cx);
-            return;
-        }
-        self.observe_visit_row(cx);
-    }
-
-    fn apply_visit_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
-        if self.thread_list.visit_focused == focused {
-            return;
-        }
-        self.thread_list.visit_focused = focused;
-        let Some(thread_id) = self.thread_list.visit_thread_id.clone() else {
-            return;
-        };
-        if !focused {
-            self.thread_list.visit_machine = self.thread_list.visit_machine.clone().focus_lost();
-            return;
-        }
-        let last_visit = self.open_row_last_visit(cx);
-        let at = runtime_now(&*cx);
-        let (machine, visit) = self
-            .thread_list
-            .visit_machine
-            .clone()
-            .focus_gained(at, last_visit);
-        self.thread_list.visit_machine = machine;
-        if let Some(visit) = visit {
-            self.deliver_thread_visit(&thread_id, visit, cx);
-        }
-    }
-
-    fn open_visit_thread(&mut self, next_thread: Option<String>, cx: &mut Context<Self>) {
-        self.thread_list.visit_thread_id = next_thread;
-        self.thread_list.visit_seen = None;
-        self.thread_list.visit_machine = ThreadVisits::new();
-        let Some(thread_id) = self.thread_list.visit_thread_id.clone() else {
-            return;
-        };
-        let Some(row) = self.view.catalog().thread(&thread_id).cloned() else {
-            return;
-        };
-        self.thread_list.visit_outbox.forget_thread(&thread_id);
-        let last_visit = visit_last_visit(cx, &row);
-        let at = runtime_now(&*cx);
-        let focused = self.thread_list.visit_focused;
-        let marker = ThreadVisitMarker::from_row(&row);
-        let (machine, visit) =
-            ThreadVisits::new().opened(at, marker.change_time, last_visit, focused);
-        self.thread_list.visit_machine = machine;
-        self.thread_list.visit_seen = Some(marker);
-        if let Some(visit) = visit {
-            self.deliver_thread_visit(&thread_id, visit, cx);
-        }
-    }
-
-    fn observe_visit_row(&mut self, cx: &mut Context<Self>) {
-        let Some(thread_id) = self.thread_list.visit_thread_id.clone() else {
-            return;
-        };
-        let Some(row) = self.view.catalog().thread(&thread_id).cloned() else {
-            return;
-        };
-        let marker = ThreadVisitMarker::from_row(&row);
-        if self.thread_list.visit_seen.as_ref() == Some(&marker) {
-            return;
-        }
-        let previous = self.thread_list.visit_seen.replace(marker.clone());
-        let last_visit = visit_last_visit(cx, &row);
-        let at = runtime_now(&*cx);
-        let finish_time = marker.run.as_ref().and_then(|run| run.finish_time);
-        let current = self.thread_list.visit_machine.clone();
-        let (machine, visit) = if ThreadVisitMarker::run_ended(previous.as_ref(), &marker) {
-            current.run_ended(at, marker.change_time, finish_time, last_visit)
-        } else {
-            current.record_changed(at, marker.change_time, last_visit)
-        };
-        self.thread_list.visit_machine = machine;
-        if let Some(visit) = visit {
-            self.deliver_thread_visit(&thread_id, visit, cx);
-        }
-    }
-
-    fn open_row_last_visit(&self, cx: &App) -> Option<Timestamp> {
-        let thread_id = self.thread_list.visit_thread_id.as_deref()?;
-        let row = self.view.catalog().thread(thread_id)?;
-        visit_last_visit(cx, row)
-    }
-
-    fn deliver_thread_visit(&mut self, thread_id: &str, visit: Timestamp, cx: &mut Context<Self>) {
-        let visit_ms = visit_millis_ceil(visit);
-        crate::app_lifecycle::record_thread_visit(cx, thread_id, visit_ms);
-        let connected = self.state.connection.state == ConnectionState::Connected;
-        if let Some(pending) = self
-            .thread_list
-            .visit_outbox
-            .deliver(connected, thread_id, visit_ms)
-        {
-            self.start_visit_call(pending, cx);
-        }
-        self.thread_list.visits_revision = self.thread_list.visits_revision.wrapping_add(1);
-        cx.notify();
-    }
-
-    pub(crate) fn sync_pending_thread_visits(&mut self, cx: &mut Context<Self>) {
-        let connection = self.state.connection.state;
-        let connected = connection == ConnectionState::Connected;
-        let new_connection =
-            connected && self.thread_list.visit_connection != ConnectionState::Connected;
-        self.thread_list.visit_connection = connection;
-        if new_connection {
-            self.thread_list.visit_outbox.clear_last_delivered();
-            self.thread_list.visit_machine = self
-                .thread_list
-                .visit_machine
-                .clone()
-                .clear_reported_change();
-            self.thread_list.visit_seen = None;
-            self.observe_visit_row(cx);
-        }
-        let pending = self.thread_list.visit_outbox.take_pending(connected);
-        for visit in pending {
-            self.start_visit_call(visit, cx);
-        }
-    }
-
-    pub(crate) fn apply_visit_thread_result(
-        &mut self,
-        command_id: &str,
-        result: Result<VisitThreadReply, ClientError>,
-    ) {
-        let error = result.as_ref().err().map(ClientError::tag);
-        if let Some(failure) = self.thread_list.visit_outbox.finished(command_id, error) {
-            log_visit_failure(&failure.thread_id, failure.error);
-        }
-    }
-
-    fn start_visit_call(&mut self, visit: PendingVisit, cx: &mut Context<Self>) {
-        let Some(visit_time) = visit_time_text(visit.visit_ms) else {
-            log_visit_failure(&visit.thread_id, VISIT_ERROR_TIME);
-            return;
-        };
-        let command_id = match new_command_id(random_id_source) {
-            Ok(command_id) => command_id,
-            Err(error) => {
-                log_visit_failure(&visit.thread_id, error.tag());
-                return;
-            }
-        };
-        let input = VisitThreadInput {
-            thread_id: visit.thread_id.clone(),
-            visit_time,
-        };
-        if crate::app_lifecycle::start_thread_visit(cx, command_id.clone(), input) {
-            self.thread_list.visit_outbox.started(command_id, visit);
-        } else {
-            log_visit_failure(&visit.thread_id, VISIT_ERROR_START);
-        }
-    }
-
-    fn advance_visit_tick(&mut self, cx: &mut Context<Self>) {
-        let Some(thread_id) = self.thread_list.visit_thread_id.clone() else {
-            return;
-        };
-        let last_visit = self.open_row_last_visit(cx);
-        let at = runtime_now(&*cx);
-        let current = self.thread_list.visit_machine.clone();
-        let (machine, visit) = current.tick(at, last_visit);
-        self.thread_list.visit_machine = machine;
-        if let Some(visit) = visit {
-            self.deliver_thread_visit(&thread_id, visit, cx);
-        }
     }
 
     pub(crate) fn render_sidebar_content(
@@ -648,21 +430,15 @@ impl MainWindow {
         tick
     }
 
-    fn desired_timer(&self) -> ThreadListTimer {
-        let list = list_timer_kind(self.thread_list.tick);
-        let visit_due = if self.thread_list.visit_thread_id.is_some() {
-            self.thread_list.visit_machine.pending_deadline()
-        } else {
-            None
-        };
-        ThreadListTimer { list, visit_due }
+    fn desired_timer(&self) -> ListTimer {
+        list_timer_kind(self.thread_list.tick)
     }
 
     fn sync_thread_list_timer(&mut self, cx: &mut Context<Self>) {
         let desired = self.desired_timer();
-        if desired.is_none() {
+        if desired == ListTimer::None {
             self.thread_list.timer = None;
-            self.thread_list.timer_kind = ThreadListTimer::NONE;
+            self.thread_list.timer_kind = ListTimer::None;
             self.thread_list.timer_generation = self.thread_list.timer_generation.wrapping_add(1);
             return;
         }
@@ -672,11 +448,11 @@ impl MainWindow {
         self.start_thread_list_timer(desired, cx);
     }
 
-    fn start_thread_list_timer(&mut self, kind: ThreadListTimer, cx: &mut Context<Self>) {
+    fn start_thread_list_timer(&mut self, kind: ListTimer, cx: &mut Context<Self>) {
         self.thread_list.timer_kind = kind;
         self.thread_list.timer_generation = self.thread_list.timer_generation.wrapping_add(1);
         let generation = self.thread_list.timer_generation;
-        let mut delay = timer_delay(kind, runtime_now(&*cx));
+        let mut delay = timer_delay(kind);
         self.thread_list.timer = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(delay).await;
@@ -685,15 +461,14 @@ impl MainWindow {
                         return None;
                     }
                     view.thread_list.tick_revision = view.thread_list.tick_revision.wrapping_add(1);
-                    view.advance_visit_tick(cx);
                     view.update_thread_list(cx);
                     let next_kind = view.desired_timer();
                     view.thread_list.timer_kind = next_kind;
                     cx.notify();
-                    if next_kind.is_none() {
+                    if next_kind == ListTimer::None {
                         None
                     } else {
-                        Some(timer_delay(next_kind, runtime_now(&*cx)))
+                        Some(timer_delay(next_kind))
                     }
                 });
                 match next {
@@ -714,17 +489,6 @@ fn attach_title(element: Stateful<Div>, row: &ThreadListRow) -> Stateful<Div> {
             .truncate()
             .child(row.title.clone()),
     )
-}
-
-fn visit_last_visit(cx: &App, row: &ThreadRow) -> Option<Timestamp> {
-    with_sidebar_visits(cx, |saved| effective_last_visit(row, saved)).flatten()
-}
-
-fn log_visit_failure(thread_id: &str, error: &'static str) {
-    crate::app_log_writer::log_event(
-        VISIT_FAILED_LOG_EVENT,
-        &[("thread_id", thread_id), ("error", error)],
-    );
 }
 
 fn attach_status_slot(element: Stateful<Div>, row: &ThreadListRow, theme: &Theme) -> Stateful<Div> {
@@ -765,21 +529,14 @@ fn list_timer_kind(tick: ThreadListTick) -> ListTimer {
     }
 }
 
-fn timer_delay(kind: ThreadListTimer, now: Duration) -> Duration {
-    let list = match kind.list {
-        ListTimer::None => None,
-        ListTimer::EverySecond => Some(EVERY_SECOND),
+fn timer_delay(kind: ListTimer) -> Duration {
+    match kind {
+        ListTimer::None => Duration::ZERO,
+        ListTimer::EverySecond => EVERY_SECOND,
         ListTimer::Minute { due_ms } => {
             let now_ms = Timestamp::now().as_millisecond();
             let delay_ms = due_ms.saturating_sub(now_ms).max(0);
-            Some(Duration::from_millis(u64::try_from(delay_ms).unwrap_or(0)))
+            Duration::from_millis(u64::try_from(delay_ms).unwrap_or(0))
         }
-    };
-    let visit = kind.visit_due.map(|due| due.saturating_sub(now));
-    match (list, visit) {
-        (Some(list), Some(visit)) => list.min(visit),
-        (Some(list), None) => list,
-        (None, Some(visit)) => visit,
-        (None, None) => Duration::ZERO,
     }
 }

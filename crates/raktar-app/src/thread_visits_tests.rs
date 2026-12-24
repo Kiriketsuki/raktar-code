@@ -171,12 +171,17 @@ fn v8_opened_sends_none_when_last_visit_covers_change() {
     assert_eq!(visit, None);
 }
 
+fn expect_send(delivery: VisitDelivery) -> PendingVisit {
+    match delivery {
+        VisitDelivery::Send(visit) => visit,
+        other => panic!("expected send delivery, got {other:?}"),
+    }
+}
+
 #[test]
 fn visit_call_one_visit_gives_one_call_and_nothing_new_gives_none() {
     let mut outbox = VisitOutbox::new();
-    let visit = outbox
-        .deliver(true, "t1", 100)
-        .expect("one call for the visit");
+    let visit = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
     assert_eq!(
         visit,
         PendingVisit {
@@ -184,10 +189,13 @@ fn visit_call_one_visit_gives_one_call_and_nothing_new_gives_none() {
             visit_ms: 100,
         }
     );
-    assert!(outbox.take_pending(true).is_empty());
-    outbox.started("c1".to_string(), visit);
+    assert!(outbox.take_pending(true, secs(0)).is_empty());
+    outbox.started("c1".to_string(), visit, secs(0));
     assert_eq!(outbox.finished("c1", None), None);
-    assert_eq!(outbox.deliver(true, "t1", 100), None);
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(1)),
+        VisitDelivery::Duplicate
+    );
     let mut row = ThreadRow::plain("t1", "p1", "Title");
     row.updated_at = Some(at(100));
     assert_eq!(
@@ -196,19 +204,16 @@ fn visit_call_one_visit_gives_one_call_and_nothing_new_gives_none() {
     );
     assert!(outbox.in_flight.is_empty());
     assert_eq!(
-        outbox
-            .deliver(true, "t1", 101)
-            .expect("next visit")
-            .visit_ms,
+        expect_send(outbox.deliver(true, "t1", 101, secs(1))).visit_ms,
         101
     );
 }
 
 #[test]
-fn visit_call_refusal_logs_and_does_not_repeat() {
+fn b53_same_connection_never_retries_after_refusal_even_after_ten_seconds() {
     let mut outbox = VisitOutbox::new();
-    let visit = outbox.deliver(true, "t1", 100).expect("call");
-    outbox.started("c1".to_string(), visit.clone());
+    let visit = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
+    outbox.started("c1".to_string(), visit, secs(0));
     let failure = outbox
         .finished("c1", Some("scope-denied"))
         .expect("failure log");
@@ -220,33 +225,91 @@ fn visit_call_refusal_logs_and_does_not_repeat() {
         }
     );
     assert!(outbox.in_flight.is_empty());
-    assert!(outbox.take_pending(true).is_empty());
-    assert_eq!(outbox.deliver(true, "t1", 100), None);
-    assert_eq!(outbox.deliver(true, "t1", 200), None);
-    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(5)), true);
-    assert_eq!(visit, Some(at(10)));
-    let (machine, visit) = machine.record_changed(secs(1), Some(at(10)), Some(at(5)));
-    assert_eq!(visit, None);
-    outbox.forget_thread("t1");
+    assert!(outbox.take_pending(true, secs(20)).is_empty());
     assert_eq!(
-        outbox
-            .deliver(true, "t1", 200)
-            .expect("reopened thread call")
-            .visit_ms,
-        200
+        outbox.deliver(true, "t1", 100, secs(5)),
+        VisitDelivery::Blocked
     );
-    assert_eq!(outbox.deliver(true, "t1", 200), None);
-    let (_machine, visit) = machine.run_ended(secs(2), Some(at(10)), Some(at(10)), Some(at(5)));
-    assert_eq!(visit, None);
+    assert_eq!(
+        outbox.deliver(true, "t1", 200, secs(10)),
+        VisitDelivery::Blocked
+    );
+    assert_eq!(
+        outbox.deliver(true, "t1", 300, secs(120)),
+        VisitDelivery::Blocked
+    );
+    assert_eq!(
+        outbox.retry_state("t1"),
+        VisitRetryState::BlockedOnConnection
+    );
+}
+
+#[test]
+fn b53_reopening_thread_sends_at_once_inside_ten_seconds_on_same_connection() {
+    let mut outbox = VisitOutbox::new();
+    let visit = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
+    outbox.started("c1".to_string(), visit, secs(0));
+    let _ = outbox
+        .finished("c1", Some("scope-denied"))
+        .expect("failure log");
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(3)),
+        VisitDelivery::Blocked
+    );
+    outbox.reopen_thread("t1");
+    let reopened = expect_send(outbox.deliver(true, "t1", 100, secs(3)));
+    assert_eq!(reopened.visit_ms, 100);
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(3)),
+        VisitDelivery::Duplicate
+    );
+}
+
+#[test]
+fn b53_ten_second_wait_starts_at_send_time_not_refusal_time() {
+    let mut outbox = VisitOutbox::new();
+    let first = expect_send(outbox.deliver(true, "t1", 100, secs(2)));
+    outbox.started("c1".to_string(), first, secs(2));
+    // The refusal arrives four seconds later, at t = 6s.
+    let _ = outbox.finished("c1", Some("refused")).expect("failure log");
+    outbox.on_new_connection();
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(11)),
+        VisitDelivery::RetryAt(secs(12))
+    );
+    let retry = expect_send(outbox.deliver(true, "t1", 100, secs(12)));
+    assert_eq!(retry.visit_ms, 100);
+}
+
+#[test]
+fn b53_reopen_try_resets_the_ten_second_clock() {
+    let mut outbox = VisitOutbox::new();
+    let first = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
+    outbox.started("c1".to_string(), first, secs(0));
+    let _ = outbox.finished("c1", Some("refused")).expect("failure log");
+    outbox.reopen_thread("t1");
+    let second = expect_send(outbox.deliver(true, "t1", 100, secs(6)));
+    outbox.started("c2".to_string(), second, secs(6));
+    let _ = outbox.finished("c2", Some("refused")).expect("failure log");
+    outbox.on_new_connection();
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(15)),
+        VisitDelivery::RetryAt(secs(16))
+    );
+    let retry = expect_send(outbox.deliver(true, "t1", 100, secs(16)));
+    assert_eq!(retry.visit_ms, 100);
 }
 
 #[test]
 fn visit_call_waits_for_connection_and_goes_out_once() {
     let mut outbox = VisitOutbox::new();
-    assert_eq!(outbox.deliver(false, "t1", 100), None);
+    assert_eq!(
+        outbox.deliver(false, "t1", 100, secs(0)),
+        VisitDelivery::QueuedOffline
+    );
     assert!(outbox.in_flight.is_empty());
-    assert!(outbox.take_pending(false).is_empty());
-    let pending = outbox.take_pending(true);
+    assert!(outbox.take_pending(false, secs(0)).is_empty());
+    let pending = outbox.take_pending(true, secs(1));
     assert_eq!(
         pending,
         vec![PendingVisit {
@@ -254,23 +317,26 @@ fn visit_call_waits_for_connection_and_goes_out_once() {
             visit_ms: 100,
         }]
     );
-    assert!(outbox.take_pending(true).is_empty());
-    outbox.started("c1".to_string(), pending[0].clone());
+    assert!(outbox.take_pending(true, secs(1)).is_empty());
+    outbox.started("c1".to_string(), pending[0].clone(), secs(1));
     let failure = outbox
         .finished("c1", Some("transport"))
         .expect("lost call log");
     assert_eq!(failure.error, "transport");
-    assert_eq!(outbox.deliver(true, "t1", 100), None);
-    assert!(outbox.take_pending(true).is_empty());
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(2)),
+        VisitDelivery::Blocked
+    );
+    assert!(outbox.take_pending(true, secs(20)).is_empty());
 }
 
 #[test]
 fn visit_call_reply_after_a_thread_change_keeps_the_newer_visit() {
     let mut outbox = VisitOutbox::new();
-    let first = outbox.deliver(true, "t1", 100).expect("first call");
-    outbox.started("c1".to_string(), first);
-    let second = outbox.deliver(true, "t1", 200).expect("second call");
-    outbox.started("c2".to_string(), second);
+    let first = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
+    outbox.started("c1".to_string(), first, secs(0));
+    let second = expect_send(outbox.deliver(true, "t1", 200, secs(1)));
+    outbox.started("c2".to_string(), second, secs(1));
     let failure = outbox
         .finished("c1", Some("transport"))
         .expect("old reply log");
@@ -281,80 +347,151 @@ fn visit_call_reply_after_a_thread_change_keeps_the_newer_visit() {
 }
 
 #[test]
-fn visit_call_lost_with_connection_goes_out_once_after_reconnect() {
+fn b53_lost_call_waits_ten_seconds_across_reconnect_and_broken_reconnect() {
     let mut outbox = VisitOutbox::new();
-    let first = outbox.deliver(true, "t1", 100).expect("first call");
-    outbox.started("c1".to_string(), first.clone());
+    let first = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
+    outbox.started("c1".to_string(), first, secs(0));
     let failure = outbox
         .finished("c1", Some("transport"))
         .expect("lost call log");
     assert_eq!(failure.error, "transport");
-    assert_eq!(outbox.deliver(true, "t1", 100), None);
-    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(5)), true);
-    assert_eq!(visit, Some(at(10)));
-    let (machine, visit) = machine.record_changed(secs(1), Some(at(10)), Some(at(5)));
-    assert_eq!(visit, None);
-    outbox.clear_last_delivered();
-    let retry = outbox
-        .deliver(true, "t1", 100)
-        .expect("one call after reconnect");
-    outbox.started("c2".to_string(), retry);
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(2)),
+        VisitDelivery::Blocked
+    );
+    outbox.on_new_connection();
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(3)),
+        VisitDelivery::RetryAt(secs(10))
+    );
+    // A second reconnect before ten seconds keeps the same deadline.
+    outbox.on_new_connection();
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(9)),
+        VisitDelivery::RetryAt(secs(10))
+    );
+    let retry = expect_send(outbox.deliver(true, "t1", 200, secs(10)));
+    assert_eq!(retry.visit_ms, 200);
+    outbox.started("c2".to_string(), retry, secs(10));
     assert_eq!(outbox.finished("c2", None), None);
-    let (machine, visit) =
-        machine
-            .clear_reported_change()
-            .run_ended(secs(2), Some(at(10)), Some(at(10)), Some(at(5)));
-    assert_eq!(visit, Some(at(10)));
-    let (_, visit) = machine.run_ended(secs(3), Some(at(10)), Some(at(10)), Some(at(5)));
-    assert_eq!(visit, None);
 }
 
 #[test]
-fn visit_call_reconnect_unblocks_and_sends_newest_change() {
+fn b53_in_flight_lost_call_across_reconnect_waits_ten_seconds() {
     let mut outbox = VisitOutbox::new();
-    let first = outbox.deliver(true, "t1", 100).expect("first call");
-    outbox.started("c1".to_string(), first);
+    let first = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
+    outbox.started("c1".to_string(), first, secs(0));
+    outbox.on_new_connection();
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(3)),
+        VisitDelivery::RetryAt(secs(10))
+    );
+    let failure = outbox
+        .finished("c1", Some("transport"))
+        .expect("late lost call");
+    assert_eq!(failure.error, "transport");
+    assert_eq!(outbox.retry_state("t1"), VisitRetryState::RetryAt(secs(10)));
+    assert_eq!(
+        outbox.deliver(true, "t1", 100, secs(9)),
+        VisitDelivery::RetryAt(secs(10))
+    );
+    let retry = expect_send(outbox.deliver(true, "t1", 100, secs(10)));
+    assert_eq!(retry.visit_ms, 100);
+}
+
+#[test]
+fn b53_server_visit_at_or_after_refused_ends_block_while_older_does_not() {
+    let mut outbox = VisitOutbox::new();
+    let refused_time = at(10);
+    let refused_ms = visit_millis_ceil(refused_time);
+    let first = expect_send(outbox.deliver(true, "t1", refused_ms, secs(0)));
+    outbox.started("c1".to_string(), first, secs(0));
     let _ = outbox.finished("c1", Some("refused")).expect("failure log");
-    assert_eq!(outbox.deliver(true, "t1", 200), None);
-    outbox.clear_last_delivered();
-    let newest = outbox
-        .deliver(true, "t1", 200)
-        .expect("one call after reconnect");
-    assert_eq!(newest.visit_ms, 200);
-    outbox.started("c2".to_string(), newest);
-    assert_eq!(outbox.deliver(true, "t1", 200), None);
-    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(5)), true);
-    assert_eq!(visit, Some(at(10)));
-    let (machine, newer) = machine.record_changed(secs(70), Some(at(20)), Some(at(5)));
-    assert_eq!(newer, Some(at(20)));
-    let (machine, visit) = machine.record_changed(secs(71), Some(at(20)), Some(at(5)));
-    assert_eq!(visit, None);
-    let (machine, visit) =
-        machine
-            .clear_reported_change()
-            .record_changed(secs(72), Some(at(20)), Some(at(5)));
-    assert_eq!(visit, Some(at(20)));
-    let (_, visit) = machine.record_changed(secs(73), Some(at(20)), Some(at(5)));
-    assert_eq!(visit, None);
+    assert!(!outbox.observe_server_visit("t1", at(9)));
+    assert_eq!(
+        outbox.deliver(true, "t1", refused_ms + 1_000, secs(2)),
+        VisitDelivery::Blocked
+    );
+    assert!(outbox.observe_server_visit("t1", refused_time));
+    assert_eq!(outbox.retry_state("t1"), VisitRetryState::Ready);
+    let next = expect_send(outbox.deliver(true, "t1", refused_ms + 1_000, secs(3)));
+    assert_eq!(next.visit_ms, refused_ms + 1_000);
+}
+
+#[test]
+fn b53_block_of_one_thread_does_not_hold_another_thread() {
+    let mut outbox = VisitOutbox::new();
+    let first = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
+    outbox.started("c1".to_string(), first, secs(0));
+    let _ = outbox.finished("c1", Some("refused")).expect("failure log");
+    assert_eq!(
+        outbox.deliver(true, "t1", 200, secs(2)),
+        VisitDelivery::Blocked
+    );
+    let other = expect_send(outbox.deliver(true, "t2", 100, secs(2)));
+    assert_eq!(other.thread_id, "t2");
+    assert_eq!(other.visit_ms, 100);
+    assert!(!outbox.observe_server_visit("t2", at(100)));
+    assert_eq!(
+        outbox.retry_state("t1"),
+        VisitRetryState::BlockedOnConnection
+    );
+}
+
+#[test]
+fn b53_deadline_requires_connected_open_focused_and_uncovered() {
+    let mut outbox = VisitOutbox::new();
+    let first = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
+    outbox.started("c1".to_string(), first, secs(0));
+    let _ = outbox.finished("c1", Some("refused")).expect("failure log");
+    let (machine, emitted) = ThreadVisits::new().opened(secs(0), Some(at(10)), None, true);
+    assert_eq!(emitted, Some(at(10)));
+    let prior = machine.clear_reported_change();
+    let (next, emitted) = prior.clone().record_changed(secs(3), Some(at(10)), None);
+    assert_eq!(emitted, Some(at(10)));
+    let deferred = next.defer_unsent(&prior, at(10));
+    assert_eq!(
+        next_visit_deadline(&deferred, &outbox, Some("t1"), true),
+        None
+    );
+    outbox.on_new_connection();
+    assert_eq!(
+        next_visit_deadline(&deferred, &outbox, Some("t1"), false),
+        None
+    );
+    assert_eq!(
+        next_visit_deadline(&deferred, &outbox, Some("t1"), true),
+        Some(secs(10))
+    );
+    let unfocused = deferred.clone().focus_lost();
+    assert_eq!(
+        next_visit_deadline(&unfocused, &outbox, Some("t1"), true),
+        None
+    );
+    let (covered, emitted) = deferred.clone().tick(secs(10), Some(at(10)));
+    assert_eq!(emitted, None);
+    assert_eq!(
+        next_visit_deadline(&covered, &outbox, Some("t1"), true),
+        None
+    );
+    let (_sent, emitted) = deferred.tick(secs(10), Some(at(5)));
+    assert_eq!(emitted, Some(at(10)));
 }
 
 #[test]
 fn visit_call_late_error_after_newer_good_call_does_not_block() {
     let mut outbox = VisitOutbox::new();
-    let first = outbox.deliver(true, "t1", 100).expect("first call");
-    outbox.started("c1".to_string(), first);
-    let second = outbox.deliver(true, "t1", 200).expect("second call");
-    outbox.started("c2".to_string(), second);
+    let first = expect_send(outbox.deliver(true, "t1", 100, secs(0)));
+    outbox.started("c1".to_string(), first, secs(0));
+    let second = expect_send(outbox.deliver(true, "t1", 200, secs(1)));
+    outbox.started("c2".to_string(), second, secs(1));
     assert_eq!(outbox.finished("c2", None), None);
     let failure = outbox
         .finished("c1", Some("transport"))
         .expect("late error log");
     assert_eq!(failure.thread_id, "t1");
     assert_eq!(
-        outbox
-            .deliver(true, "t1", 300)
-            .expect("not blocked")
-            .visit_ms,
+        expect_send(outbox.deliver(true, "t1", 300, secs(2))).visit_ms,
         300
     );
 }
@@ -370,11 +507,20 @@ fn visit_time_text_keeps_the_saved_millisecond() {
 #[test]
 fn visit_outbox_keeps_only_the_newest_visit_for_each_thread() {
     let mut outbox = VisitOutbox::new();
-    assert_eq!(outbox.deliver(false, "t1", 100), None);
-    assert_eq!(outbox.deliver(false, "t1", 200), None);
-    assert_eq!(outbox.deliver(false, "t2", 300), None);
     assert_eq!(
-        outbox.take_pending(true),
+        outbox.deliver(false, "t1", 100, secs(0)),
+        VisitDelivery::QueuedOffline
+    );
+    assert_eq!(
+        outbox.deliver(false, "t1", 200, secs(1)),
+        VisitDelivery::QueuedOffline
+    );
+    assert_eq!(
+        outbox.deliver(false, "t2", 300, secs(2)),
+        VisitDelivery::QueuedOffline
+    );
+    assert_eq!(
+        outbox.take_pending(true, secs(3)),
         vec![
             PendingVisit {
                 thread_id: "t1".to_string(),
@@ -386,5 +532,5 @@ fn visit_outbox_keeps_only_the_newest_visit_for_each_thread() {
             },
         ]
     );
-    assert!(outbox.take_pending(true).is_empty());
+    assert!(outbox.take_pending(true, secs(4)).is_empty());
 }

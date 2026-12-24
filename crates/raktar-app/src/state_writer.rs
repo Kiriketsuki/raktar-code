@@ -13,7 +13,10 @@ use crate::local_state::{
     set_draft_text as set_draft_text_in_state, take_due_writes,
 };
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
-use crate::saved_text::{SaveBeforeSendError, SendSave, record_send_copy, save_before_send};
+use crate::saved_text::{
+    SaveBeforeSendError, SavedTextEffect, SendSave, accept_send_copy, dismiss_send_copy, fail_send,
+    record_send_copy, save_before_send, set_thread_text_owned,
+};
 use crate::storage::LocalStateStore;
 
 const WRITER_THREAD_NAME: &str = "local-state-writer";
@@ -217,6 +220,58 @@ impl StateWriteRunner {
     pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {
         self.state.thread_texts = thread_texts;
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn set_thread_text(&mut self, key: &ThreadTextKey, text: String, now_ms: i64) {
+        let state = std::mem::take(&mut self.state);
+        self.state = set_thread_text_owned(state, key, text);
+        self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn thread_text_is_empty(&self, key: &ThreadTextKey) -> bool {
+        self.state.thread_texts.unsent_text(key).is_none()
+    }
+
+    pub fn accept_send_copy_now(&mut self, key: &ThreadTextKey, message_id: &str, now_ms: i64) {
+        let state = std::mem::take(&mut self.state);
+        self.state = accept_send_copy(state, key, message_id);
+        self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn dismiss_send_copy_now(&mut self, key: &ThreadTextKey, message_id: &str, now_ms: i64) {
+        let state = std::mem::take(&mut self.state);
+        self.state = dismiss_send_copy(state, key, message_id);
+        self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn fail_send_now(
+        &mut self,
+        key: &ThreadTextKey,
+        message_id: &str,
+        now_ms: i64,
+    ) -> Option<SavedTextEffect> {
+        let state = std::mem::take(&mut self.state);
+        let (next, effect) = fail_send(state, key, message_id);
+        self.state = next;
+        self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+        effect
+    }
+
+    pub fn saved_recovery_needed(&self) -> bool {
+        let copy = self
+            .state
+            .thread_texts
+            .environments
+            .values()
+            .flat_map(|threads| threads.values())
+            .flat_map(|entries| entries.iter())
+            .any(|entry| entry.message_id.is_some() && !entry.sent_this_run);
+        let promoting = self
+            .state
+            .drafts
+            .values()
+            .any(|draft| draft.promotion_target.is_some() && !draft.promotion_started_this_run);
+        copy || promoting
     }
 
     pub fn save_before_send_now(&mut self, message_id: String, save: SendSave) {

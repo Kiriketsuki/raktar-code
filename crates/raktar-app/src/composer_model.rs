@@ -27,10 +27,13 @@ const PROVIDER_WARNING: &str = "warning";
 const PROVIDER_ERROR: &str = "error";
 const PROVIDER_DISABLED: &str = "disabled";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextCheck {
+    #[default]
     Empty,
-    TooLong { excess: usize },
+    TooLong {
+        excess: usize,
+    },
     Ok,
 }
 
@@ -74,8 +77,9 @@ pub enum FocusPlace {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TakeLeave {
-    Take,
+pub enum UnfocusedDecision {
+    TypeText,
+    Paste,
     Leave,
 }
 
@@ -229,9 +233,9 @@ pub fn unfocused_key_decision(
     platform: Platform,
     focus: FocusPlace,
     open_parts: usize,
-) -> TakeLeave {
+) -> UnfocusedDecision {
     if open_parts > 0 || focus != FocusPlace::Free {
-        return TakeLeave::Leave;
+        return UnfocusedDecision::Leave;
     }
     let primary = primary_down(modifiers, platform);
     let other_control = platform == Platform::MacOs && modifiers.control;
@@ -241,17 +245,17 @@ pub fn unfocused_key_decision(
         && !modifiers.shift
         && !other_control
     {
-        return TakeLeave::Take;
+        return UnfocusedDecision::Paste;
     }
     if !has_key_char {
-        return TakeLeave::Leave;
+        return UnfocusedDecision::Leave;
     }
     let blocked = primary || modifiers.control || modifiers.alt || modifiers.function;
     let platform_key = platform == Platform::Other && modifiers.platform;
     if blocked || platform_key {
-        TakeLeave::Leave
+        UnfocusedDecision::Leave
     } else {
-        TakeLeave::Take
+        UnfocusedDecision::TypeText
     }
 }
 
@@ -302,7 +306,15 @@ pub fn thread_send_blocker(
     connection_connected: bool,
     provider_available: bool,
 ) -> Option<SendBlocker> {
-    match text_check(text) {
+    send_blocker_from_check(text_check(text), connection_connected, provider_available)
+}
+
+pub fn send_blocker_from_check(
+    check: TextCheck,
+    connection_connected: bool,
+    provider_available: bool,
+) -> Option<SendBlocker> {
+    match check {
         TextCheck::Empty => Some(SendBlocker::Blank),
         TextCheck::TooLong { excess } => Some(SendBlocker::TooLong { excess }),
         TextCheck::Ok => {

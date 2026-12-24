@@ -18,7 +18,7 @@ use raktar_app::state_writer::StateWriteRunner;
 use raktar_app::system_clock::SystemClockFormat;
 use raktar_app::text_field::{TextConfig, TextModel};
 use raktar_app::timeline_rows::EarlyMessage;
-use raktar_app::window_placement::{PlacementTracker, default_placement};
+use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{
     CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, FailureReason, ThreadPhase,
 };
@@ -211,12 +211,11 @@ fn print_composer_copy_time() {
     let draft_us = started.elapsed().as_micros();
     let key = ThreadTextKey::new(BENCH_ENVIRONMENT_ID, BENCH_THREAD_ID);
     let thread_state = set_thread_text(LocalState::default(), &key, &big);
+    let mut thread_runner = StateWriteRunner::memory_only(thread_state);
     let started = Instant::now();
     let copied = model.value();
-    let snapshot = thread_state.clone();
-    let next = set_thread_text(snapshot, &key, &copied);
+    thread_runner.set_thread_text(&key, copied, 0);
     let thread_us = started.elapsed().as_micros();
-    let _ = next;
     println!("composer_copy_time_120000_us draft={draft_us} thread={thread_us}");
 }
 
@@ -227,7 +226,7 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
     apply_theme(cx, &preferences);
     cx.set_global(AppRuntime::new(
         None,
-        PlacementTracker::new(default_placement(None)),
+        PlacementTracker::new(picture_placement()),
         None,
         Instant::now(),
     ));
@@ -257,6 +256,16 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+fn picture_placement() -> Placement {
+    Placement {
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 700,
+        maximized: false,
+    }
 }
 
 fn inject_picture(

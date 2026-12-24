@@ -3,7 +3,7 @@
 use gpui::{Context, KeyDownEvent, Window};
 
 use crate::composer_model::{
-    ComposerKeyAction, FocusPlace, KeyModifiers, ScrollAction, TakeLeave, send_key_action,
+    ComposerKeyAction, FocusPlace, KeyModifiers, ScrollAction, UnfocusedDecision, send_key_action,
     timeline_scroll_action, unfocused_key_decision,
 };
 use crate::preferences::DevicePreferences;
@@ -68,7 +68,7 @@ impl TextFieldView {
             Platform::current(),
             FocusPlace::Free,
             open_parts,
-        ) == TakeLeave::Take
+        ) == UnfocusedDecision::TypeText
     }
 
     pub(crate) fn accepts_input_now(&self, window: &Window, cx: &Context<Self>) -> bool {

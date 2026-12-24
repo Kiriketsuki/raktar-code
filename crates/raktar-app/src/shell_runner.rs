@@ -39,11 +39,11 @@ pub enum ShellEvent {
         command_id: String,
         result: ProjectCreateOutcome,
     },
+    Error(ShellConnectionError),
     SendMessage {
         command_id: String,
         result: Result<SendMessageReply, ClientError>,
     },
-    Error(ShellConnectionError),
 }
 
 enum ShellCommand {
@@ -54,11 +54,11 @@ enum ShellCommand {
         command_id: String,
         input: CreateProjectInput,
     },
+    Quit,
     SendMessage {
         command_id: String,
         input: SendMessageInput,
     },
-    Quit,
 }
 
 /// Error from the shell worker thread handle.

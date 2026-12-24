@@ -78,7 +78,9 @@ pub enum SendAction {
         message_id: String,
         text: String,
     },
-    ClearEarlyRow,
+    ClearEarlyRow {
+        key: ThreadTextKey,
+    },
     PutTextBack {
         key: ThreadTextKey,
         message_id: String,
@@ -97,6 +99,7 @@ pub enum SendEvent {
     SaveFinished {
         message_id: String,
         outcome: Result<(), String>,
+        composer_empty: bool,
     },
     CommandFinished {
         command_id: String,
@@ -147,6 +150,28 @@ impl SendMachine {
         }
     }
 
+    pub fn is_sending(&self) -> bool {
+        matches!(self.state, SendState::Saving(_) | SendState::Sent(_))
+    }
+
+    pub fn has_command(&self, command_id: &str) -> bool {
+        let state_match = match &self.state {
+            SendState::Idle => false,
+            SendState::Saving(request)
+            | SendState::Sent(request)
+            | SendState::Ended { request, .. } => request.command_id == command_id,
+        };
+        state_match
+            || self
+                .abandoned
+                .iter()
+                .any(|send| send.command_id == command_id)
+    }
+
+    pub fn waits_for_late(&self) -> bool {
+        !self.abandoned.is_empty()
+    }
+
     pub fn message_seen_actions(
         &mut self,
         message_ids: &std::collections::BTreeSet<String>,
@@ -164,7 +189,8 @@ impl SendMachine {
             SendEvent::SaveFinished {
                 message_id,
                 outcome,
-            } => self.save_finished(&message_id, outcome),
+                composer_empty,
+            } => self.save_finished(&message_id, outcome, composer_empty),
             SendEvent::CommandFinished {
                 command_id,
                 outcome,
@@ -188,7 +214,12 @@ impl SendMachine {
         vec![SendAction::SaveBeforeSend { message_id, save }]
     }
 
-    fn save_finished(&mut self, message_id: &str, outcome: Result<(), String>) -> Vec<SendAction> {
+    fn save_finished(
+        &mut self,
+        message_id: &str,
+        outcome: Result<(), String>,
+        composer_empty: bool,
+    ) -> Vec<SendAction> {
         let SendState::Saving(request) = &self.state else {
             return Vec::new();
         };
@@ -213,12 +244,7 @@ impl SendMachine {
             }
             Err(reason) => {
                 self.state = SendState::Idle;
-                vec![notice_action(
-                    &format!("send-save-{}", request.message_id),
-                    NoticeCause::SaveFailed { reason },
-                    None,
-                    NoticeEnd::AfterFiveSeconds,
-                )]
+                failure_actions(&request, composer_empty, NoticeCause::SaveFailed { reason })
             }
         }
     }
@@ -237,9 +263,13 @@ impl SendMachine {
         }
         let request = request.clone();
         match outcome {
-            SendOutcome::Accepted => {
-                self.finish_end(request, SendEnd::Accepted, composer_empty, None, false)
-            }
+            SendOutcome::Accepted => self.finish_end(
+                request.clone(),
+                SendEnd::Accepted,
+                composer_empty,
+                None,
+                false,
+            ),
             SendOutcome::Refused { reason } => self.finish_end(
                 request,
                 SendEnd::Refused,
@@ -281,13 +311,10 @@ impl SendMachine {
         }
         match cause {
             Some(cause) => failure_actions(&request, composer_empty, cause),
-            None => vec![
-                SendAction::ClearEarlyRow,
-                SendAction::ClearSavedCopy {
-                    key: request.key,
-                    message_id: request.message_id,
-                },
-            ],
+            None => vec![SendAction::ClearSavedCopy {
+                key: request.key,
+                message_id: request.message_id,
+            }],
         }
     }
 
@@ -340,7 +367,9 @@ fn failure_actions(
 ) -> Vec<SendAction> {
     if composer_empty {
         vec![
-            SendAction::ClearEarlyRow,
+            SendAction::ClearEarlyRow {
+                key: request.key.clone(),
+            },
             SendAction::PutTextBack {
                 key: request.key.clone(),
                 message_id: request.message_id.clone(),
@@ -360,7 +389,9 @@ fn failure_actions(
             text: request.text.clone(),
         };
         vec![
-            SendAction::ClearEarlyRow,
+            SendAction::ClearEarlyRow {
+                key: request.key.clone(),
+            },
             notice_action(
                 &format!("send-copy-{}", request.message_id),
                 cause,
@@ -407,6 +438,7 @@ mod tests {
         machine.on_event(SendEvent::SaveFinished {
             message_id: "m1".to_string(),
             outcome: Ok(()),
+            composer_empty: true,
         });
         (machine, request)
     }
@@ -436,6 +468,7 @@ mod tests {
         let next = machine.on_event(SendEvent::SaveFinished {
             message_id: "m1".to_string(),
             outcome: Ok(()),
+            composer_empty: true,
         });
         assert_eq!(next.len(), 2);
         assert!(matches!(
@@ -462,17 +495,30 @@ mod tests {
         let actions = machine.on_event(SendEvent::SaveFinished {
             message_id: "m1".to_string(),
             outcome: Err("saved state could not be written".to_string()),
+            composer_empty: true,
         });
-        assert_eq!(actions.len(), 1);
-        match actions.first() {
-            Some(SendAction::PushNotice(notice)) => assert_eq!(
-                notice.cause,
-                NoticeCause::SaveFailed {
-                    reason: "saved state could not be written".to_string(),
-                }
-            ),
-            other => panic!("expected a notice, got {other:?}"),
-        }
+        assert_eq!(
+            actions,
+            vec![
+                SendAction::ClearEarlyRow {
+                    key: request.key.clone(),
+                },
+                SendAction::PutTextBack {
+                    key: request.key.clone(),
+                    message_id: "m1".to_string(),
+                    text: " hello ".to_string(),
+                },
+                SendAction::PushNotice(ComposerNoticeSpec {
+                    id: "send-failed-m1".to_string(),
+                    kind: NoticeKind::Error,
+                    cause: NoticeCause::SaveFailed {
+                        reason: "saved state could not be written".to_string(),
+                    },
+                    copy: None,
+                    end: NoticeEnd::AfterFiveSeconds,
+                }),
+            ]
+        );
         assert_eq!(machine.state(), &SendState::Idle);
         assert!(!actions.iter().any(|action| matches!(
             action,
@@ -481,7 +527,31 @@ mod tests {
     }
 
     #[test]
-    fn accepted_clears_early_row_and_saved_copy_and_new_press_gets_new_ids() {
+    fn save_failure_with_filled_composer_offers_copy() {
+        let mut machine = SendMachine::new();
+        let request = sample_request("m1", "c1");
+        machine.on_event(SendEvent::Requested(request.clone()));
+        let actions = machine.on_event(SendEvent::SaveFinished {
+            message_id: "m1".to_string(),
+            outcome: Err("saved state could not be written".to_string()),
+            composer_empty: false,
+        });
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                SendAction::ClearEarlyRow { .. },
+                SendAction::PushNotice(ComposerNoticeSpec {
+                    cause: NoticeCause::SaveFailed { .. },
+                    copy: Some(CopyOffer { .. }),
+                    end: NoticeEnd::UntilRemoved,
+                    ..
+                })
+            ]
+        ));
+    }
+
+    #[test]
+    fn accepted_keeps_early_row_and_clears_saved_copy_and_new_press_gets_new_ids() {
         let (mut machine, request) = saved_machine();
         let actions = machine.on_event(SendEvent::CommandFinished {
             command_id: "c1".to_string(),
@@ -490,13 +560,10 @@ mod tests {
         });
         assert_eq!(
             actions,
-            vec![
-                SendAction::ClearEarlyRow,
-                SendAction::ClearSavedCopy {
-                    key: request.key.clone(),
-                    message_id: "m1".to_string(),
-                },
-            ]
+            vec![SendAction::ClearSavedCopy {
+                key: request.key.clone(),
+                message_id: "m1".to_string(),
+            }]
         );
         assert_eq!(
             machine.state(),
@@ -525,7 +592,9 @@ mod tests {
         assert_eq!(
             actions,
             vec![
-                SendAction::ClearEarlyRow,
+                SendAction::ClearEarlyRow {
+                    key: request.key.clone(),
+                },
                 SendAction::PutTextBack {
                     key: request.key.clone(),
                     message_id: "m1".to_string(),
@@ -555,7 +624,9 @@ mod tests {
         assert_eq!(
             actions,
             vec![
-                SendAction::ClearEarlyRow,
+                SendAction::ClearEarlyRow {
+                    key: request.key.clone(),
+                },
                 SendAction::PushNotice(ComposerNoticeSpec {
                     id: "send-copy-m1".to_string(),
                     kind: NoticeKind::Error,
@@ -589,7 +660,7 @@ mod tests {
         assert!(matches!(
             actions.as_slice(),
             [
-                SendAction::ClearEarlyRow,
+                SendAction::ClearEarlyRow { .. },
                 SendAction::PutTextBack { .. },
                 SendAction::PushNotice(ComposerNoticeSpec {
                     cause: NoticeCause::NotConfirmed,

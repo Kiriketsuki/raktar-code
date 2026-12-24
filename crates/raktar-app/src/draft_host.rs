@@ -25,6 +25,7 @@ pub struct DraftHost {
     pub focus_pending: bool,
     pub reset_pending: bool,
     pub area_width: f32,
+    pub text_check: TextCheck,
     subscriptions: Vec<Subscription>,
 }
 
@@ -95,6 +96,7 @@ impl MainWindow {
         if let Some(composer) = self.drafts.composer.clone() {
             composer.update(cx, |composer, cx| composer.set_text(&text, cx));
         }
+        self.drafts.text_check = text_check(&text);
     }
 
     pub(crate) fn apply_draft_composer_requests(
@@ -147,6 +149,7 @@ impl MainWindow {
             return;
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        self.drafts.text_check = text_check(&text);
         set_draft_text(cx, &draft_id, text);
     }
 
@@ -204,7 +207,7 @@ impl MainWindow {
             .as_ref()
             .map(|composer| composer.read_with(cx, |composer, cx| composer.height(cx)))
             .unwrap_or(0.0);
-        let (limit_notice, banner, banner_height) = self.draft_overlays(composer.as_ref(), cx);
+        let (limit_notice, banner, banner_height) = self.draft_overlays();
         let window_height = window.viewport_size().height.as_f32();
         let area_height = (window_height - TOP_BAR_HEIGHT).max(0.0);
         Some(DraftRenderInput {
@@ -222,17 +225,12 @@ impl MainWindow {
 
     fn draft_overlays(
         &self,
-        composer: Option<&Entity<ComposerView>>,
-        cx: &mut Context<Self>,
     ) -> (
         Option<String>,
         Option<Entity<crate::notice_view::StandingNoticeView>>,
         f32,
     ) {
-        let texts = composer
-            .map(|composer| composer.read_with(cx, |composer, cx| composer.text(cx)))
-            .unwrap_or_default();
-        let limit_notice = match text_check(&texts) {
+        let limit_notice = match self.drafts.text_check {
             TextCheck::TooLong { excess } => Some(composer_texts::too_long_notice(excess)),
             _ => None,
         };

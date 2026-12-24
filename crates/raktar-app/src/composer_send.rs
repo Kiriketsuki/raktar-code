@@ -6,22 +6,23 @@ use raktar_client::{
 };
 
 use crate::app_lifecycle::{
-    has_shell, local_state, record_sent_copy, save_before_send, set_thread_texts,
-    start_send_message, take_save_outcomes,
+    accept_saved_copy, dismiss_saved_copy, fail_saved_send, has_shell, record_sent_copy,
+    save_before_send, start_send_message, take_save_outcomes, thread_text_is_empty,
 };
 use crate::client_ids::{new_command_id, new_message_id, random_id_source};
 use crate::composer_host::SendMessageCall;
 use crate::composer_model::{
-    delivery_for_projection, projection_message_ids, provider_available, thread_send_blocker,
-    trimmed_send_text,
+    TextCheck, delivery_for_projection, projection_message_ids, provider_available,
+    send_blocker_from_check, text_check, trimmed_send_text,
 };
 use crate::composer_texts;
 use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeEnd, NoticeKind};
-use crate::saved_text::{SaveBeforeSendError, accept_send_copy, dismiss_send_copy, fail_send};
+use crate::saved_text::{SaveBeforeSendError, SavedTextEffect, SendSave};
 use crate::send_machine::{
-    ComposerNoticeSpec, SendAction, SendEvent, SendOutcome, SendRequest, SendState,
+    ComposerNoticeSpec, SendAction, SendEnd, SendEvent, SendMachine, SendOutcome, SendRequest,
+    SendState,
 };
 use crate::timeline_rows::EarlyMessage;
 
@@ -33,8 +34,20 @@ impl MainWindow {
         self.composer.send_call = Some(call);
     }
 
-    pub fn composer_send_state(&self) -> &SendState {
-        self.composer.machine.state()
+    pub fn composer_send_state(&self) -> SendState {
+        self.current_thread_key()
+            .and_then(|key| self.composer.machines.get(&key))
+            .map(|machine| machine.state().clone())
+            .unwrap_or(SendState::Idle)
+    }
+
+    pub fn composer_machine_count(&self) -> usize {
+        self.composer.machines.len()
+    }
+
+    pub fn timeline_early_message_id(&self, cx: &gpui::App) -> Option<String> {
+        self.timeline
+            .read_with(cx, |timeline, _| timeline.early_message_id())
     }
 
     pub fn apply_send_result(
@@ -43,19 +56,15 @@ impl MainWindow {
         result: Result<SendMessageReply, ClientError>,
         cx: &mut gpui::Context<Self>,
     ) {
+        let Some(key) = self.machine_key_for_command(command_id) else {
+            return;
+        };
         let outcome = match result {
             Ok(_) => SendOutcome::Accepted,
             Err(error) => map_send_error(&error),
         };
-        let key = self
-            .composer
-            .machine
-            .current_request()
-            .map(|request| request.key.clone());
-        let composer_empty = key
-            .as_ref()
-            .is_none_or(|key| self.thread_text_is_empty(key, cx));
-        let actions = self.composer.machine.on_event(SendEvent::CommandFinished {
+        let composer_empty = thread_text_is_empty(cx, &key);
+        let actions = self.machine_mut(&key).on_event(SendEvent::CommandFinished {
             command_id: command_id.to_string(),
             outcome,
             composer_empty,
@@ -63,28 +72,62 @@ impl MainWindow {
         self.apply_send_actions(actions, cx);
     }
 
-    fn thread_text_is_empty(&self, key: &ThreadTextKey, cx: &gpui::Context<Self>) -> bool {
-        local_state(cx).is_none_or(|state| state.thread_texts.unsent_text(key).is_none())
+    fn machine_key_for_command(&self, command_id: &str) -> Option<ThreadTextKey> {
+        self.composer
+            .machines
+            .iter()
+            .find(|(_, machine)| machine.has_command(command_id))
+            .map(|(key, _)| key.clone())
+    }
+
+    fn machine_mut(&mut self, key: &ThreadTextKey) -> &mut SendMachine {
+        self.composer.machines.entry(key.clone()).or_default()
+    }
+
+    fn prune_machines(&mut self) {
+        self.composer
+            .machines
+            .retain(|_, machine| match machine.state() {
+                SendState::Idle => false,
+                SendState::Ended {
+                    end: SendEnd::Accepted | SendEnd::Refused,
+                    ..
+                } => false,
+                SendState::Ended { .. } => machine.waits_for_late(),
+                SendState::Saving(_) | SendState::Sent(_) => true,
+            });
     }
 
     pub(crate) fn on_composer_send(&mut self, cx: &mut gpui::Context<Self>) {
         if !matches!(self.view.route(), crate::route_view::Route::Thread { .. }) {
             return;
         }
-        if matches!(
-            self.composer.machine.state(),
-            SendState::Saving(_) | SendState::Sent(_)
-        ) {
-            return;
-        }
         let Some(key) = self.current_thread_key() else {
             return;
         };
+        if self
+            .composer
+            .machines
+            .get(&key)
+            .is_some_and(SendMachine::is_sending)
+        {
+            self.push_notice(
+                Notice::timed(
+                    composer_texts::SEND_PENDING_NOTICE_ID,
+                    NoticeKind::Warning,
+                    composer_texts::SEND_PENDING_NOTICE_TEXT,
+                ),
+                cx,
+            );
+            return;
+        }
         let Some(composer) = self.drafts.composer.clone() else {
             return;
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
-        if !self.thread_can_send(&text) {
+        let check = text_check(&text);
+        self.composer.text_check = check;
+        if !self.thread_can_send(check) {
             return;
         }
         let Some((message_id, command_id)) = self.new_send_ids(cx) else {
@@ -98,16 +141,15 @@ impl MainWindow {
             command_id,
         };
         let actions = self
-            .composer
-            .machine
+            .machine_mut(&key)
             .on_event(SendEvent::Requested(request));
         self.apply_send_actions(actions, cx);
     }
 
-    fn thread_can_send(&self, text: &str) -> bool {
+    fn thread_can_send(&self, check: TextCheck) -> bool {
         let connected = self.state.connection.state == ConnectionState::Connected;
         let available = provider_available(&self.environment, true, false);
-        thread_send_blocker(text, connected, available).is_none()
+        send_blocker_from_check(check, connected, available).is_none()
     }
 
     fn current_delivery(&self, key: &ThreadTextKey) -> MessageDelivery {
@@ -153,10 +195,15 @@ impl MainWindow {
         result: Result<(), SaveBeforeSendError>,
         cx: &mut gpui::Context<Self>,
     ) {
+        let Some(key) = self.composer.pending_saves.remove(&message_id) else {
+            return;
+        };
+        let composer_empty = thread_text_is_empty(cx, &key);
         let outcome = result.map_err(|error| error.message().to_string());
-        let actions = self.composer.machine.on_event(SendEvent::SaveFinished {
+        let actions = self.machine_mut(&key).on_event(SendEvent::SaveFinished {
             message_id,
             outcome,
+            composer_empty,
         });
         self.apply_send_actions(actions, cx);
     }
@@ -172,18 +219,12 @@ impl MainWindow {
             for action in actions {
                 self.apply_send_action(action, cx);
             }
-            let Some((command_id, outcome)) = self.composer.deferred.pop() else {
+            let Some((key, command_id, outcome)) = self.composer.deferred.pop() else {
+                self.prune_machines();
                 break;
             };
-            let key = self
-                .composer
-                .machine
-                .current_request()
-                .map(|request| request.key.clone());
-            let composer_empty = key
-                .as_ref()
-                .is_none_or(|key| self.thread_text_is_empty(key, cx));
-            actions = self.composer.machine.on_event(SendEvent::CommandFinished {
+            let composer_empty = thread_text_is_empty(cx, &key);
+            actions = self.machine_mut(&key).on_event(SendEvent::CommandFinished {
                 command_id,
                 outcome,
                 composer_empty,
@@ -194,7 +235,7 @@ impl MainWindow {
     fn apply_send_action(&mut self, action: SendAction, cx: &mut gpui::Context<Self>) {
         match action {
             SendAction::SaveBeforeSend { message_id, save } => {
-                save_before_send(cx, message_id, save);
+                self.apply_save_before_send(message_id, save, cx);
             }
             SendAction::SendMessage {
                 command_id,
@@ -205,17 +246,41 @@ impl MainWindow {
                 message_id,
                 text,
             } => self.show_early_row(key, message_id, text, cx),
-            SendAction::ClearEarlyRow => self.clear_early_row(cx),
+            SendAction::ClearEarlyRow { key } => self.clear_early_row(&key, cx),
             SendAction::PutTextBack {
                 key,
                 message_id,
                 text,
             } => self.put_failed_text_back(&key, &message_id, &text, cx),
             SendAction::ClearSavedCopy { key, message_id } => {
-                self.clear_saved_copy(&key, &message_id, cx);
+                accept_saved_copy(cx, &key, &message_id);
             }
             SendAction::PushNotice(spec) => self.push_composer_notice(spec, cx),
         }
+    }
+
+    fn apply_save_before_send(
+        &mut self,
+        message_id: String,
+        save: SendSave,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let SendSave::Thread { key, text, .. } = &save else {
+            save_before_send(cx, message_id, save);
+            return;
+        };
+        let key = key.clone();
+        record_sent_copy(cx, &key, &message_id, text);
+        self.composer
+            .pending_saves
+            .insert(message_id.clone(), key.clone());
+        if self.current_thread_key().as_ref() == Some(&key) {
+            if let Some(composer) = self.drafts.composer.clone() {
+                composer.update(cx, |composer, cx| composer.set_text("", cx));
+            }
+            self.composer.text_check = TextCheck::Empty;
+        }
+        save_before_send(cx, message_id, save);
     }
 
     fn start_send_command(
@@ -224,6 +289,7 @@ impl MainWindow {
         request: SendRequest,
         cx: &mut gpui::Context<Self>,
     ) {
+        let key = request.key.clone();
         let input = SendMessageInput {
             thread_id: request.key.thread_id.clone(),
             message_id: request.message_id.clone(),
@@ -240,6 +306,7 @@ impl MainWindow {
         };
         if !started {
             self.composer.deferred.push((
+                key,
                 command_id,
                 SendOutcome::ConnectionLost {
                     reason: SHELL_UNAVAILABLE_MESSAGE.to_string(),
@@ -255,28 +322,22 @@ impl MainWindow {
         text: String,
         cx: &mut gpui::Context<Self>,
     ) {
-        record_sent_copy(cx, &key, &message_id, &text);
-        let matches_route = self.current_thread_key().as_ref() == Some(&key);
-        if matches_route && let Some(composer) = self.drafts.composer.clone() {
-            composer.update(cx, |composer, cx| composer.set_text("", cx));
-        }
         let message = EarlyMessage {
             message_id,
             text,
             created_at: None,
         };
-        self.composer.early = Some((key.clone(), message.clone()));
+        let matches_route = self.current_thread_key().as_ref() == Some(&key);
+        self.composer.early.insert(key, message.clone());
         if matches_route {
             let timeline = self.timeline.clone();
             timeline.update(cx, |timeline, cx| timeline.set_early(Some(message), cx));
         }
     }
 
-    fn clear_early_row(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, _message)) = self.composer.early.take() else {
-            return;
-        };
-        if self.current_thread_key().as_ref() == Some(&key) {
+    fn clear_early_row(&mut self, key: &ThreadTextKey, cx: &mut gpui::Context<Self>) {
+        self.composer.early.remove(key);
+        if self.current_thread_key().as_ref() == Some(key) {
             let timeline = self.timeline.clone();
             timeline.update(cx, |timeline, cx| timeline.set_early(None, cx));
         }
@@ -289,30 +350,17 @@ impl MainWindow {
         text: &str,
         cx: &mut gpui::Context<Self>,
     ) {
-        let Some(state) = local_state(cx) else {
+        if !matches!(
+            fail_saved_send(cx, key, message_id),
+            Some(SavedTextEffect::PutInComposer { .. })
+        ) {
             return;
-        };
-        let (next, _effect) = fail_send(state, key, message_id);
-        set_thread_texts(cx, next.thread_texts);
+        }
         if self.current_thread_key().as_ref() == Some(key)
             && let Some(composer) = self.drafts.composer.clone()
         {
-            composer.update(cx, |composer, cx| composer.set_text(text, cx));
-        }
-    }
-
-    fn clear_saved_copy(
-        &mut self,
-        key: &ThreadTextKey,
-        message_id: &str,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        let Some(state) = local_state(cx) else {
-            return;
-        };
-        let next = accept_send_copy(state.clone(), key, message_id);
-        if next != state {
-            set_thread_texts(cx, next.thread_texts);
+            self.composer.text_check = text_check(text);
+            composer.update(cx, |composer, cx| composer.restore_text(text, cx));
         }
     }
 
@@ -324,10 +372,7 @@ impl MainWindow {
         };
         if let Some(copy) = spec.copy.as_ref() {
             notice = notice.with_copy(copy.text.clone());
-            if let Some(state) = local_state(cx) {
-                let (next, _effect) = fail_send(state, &copy.key, &copy.message_id);
-                set_thread_texts(cx, next.thread_texts);
-            }
+            let _ = fail_saved_send(cx, &copy.key, &copy.message_id);
             self.composer
                 .notice_copies
                 .insert(spec.id.clone(), (copy.key.clone(), copy.message_id.clone()));
@@ -343,11 +388,7 @@ impl MainWindow {
         let Some((key, message_id)) = self.composer.notice_copies.remove(&event.id) else {
             return;
         };
-        let Some(state) = local_state(cx) else {
-            return;
-        };
-        let next = dismiss_send_copy(state, &key, &message_id);
-        set_thread_texts(cx, next.thread_texts);
+        dismiss_saved_copy(cx, &key, &message_id);
     }
 
     pub(crate) fn handle_send_click(
@@ -363,6 +404,9 @@ impl MainWindow {
     }
 
     pub(crate) fn check_abandoned_messages(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(current_key) = self.current_thread_key() else {
+            return;
+        };
         let Some(thread) = self.view.thread() else {
             return;
         };
@@ -370,8 +414,26 @@ impl MainWindow {
             .content()
             .map(projection_message_ids)
             .unwrap_or_default();
-        let actions = self.composer.machine.message_seen_actions(&ids);
-        if !actions.is_empty() {
+        if let Some(early) = self.composer.early.get(&current_key)
+            && ids.contains(&early.message_id)
+        {
+            self.composer.early.remove(&current_key);
+            let timeline = self.timeline.clone();
+            timeline.update(cx, |timeline, cx| timeline.set_early(None, cx));
+        }
+        if let Some(early) = self.composer.early.get(&current_key).cloned() {
+            let timeline = self.timeline.clone();
+            timeline.update(cx, |timeline, cx| timeline.set_early(Some(early), cx));
+        }
+        let actions = self
+            .composer
+            .machines
+            .get_mut(&current_key)
+            .map(|machine| machine.message_seen_actions(&ids))
+            .unwrap_or_default();
+        if actions.is_empty() {
+            self.prune_machines();
+        } else {
             self.apply_send_actions(actions, cx);
         }
     }

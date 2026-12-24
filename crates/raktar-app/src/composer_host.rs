@@ -9,11 +9,14 @@ use gpui::{
 };
 use raktar_client::SendMessageInput;
 
-use crate::app_lifecycle::{local_state, set_drafts, set_thread_texts};
+use crate::app_lifecycle::{
+    local_state, saved_text_recovery_needed, saved_unsent_text, set_drafts, set_thread_text,
+    set_thread_texts,
+};
 use crate::composer_model::{
-    ActivationFocus, FocusPlace, KeyModifiers, ScrollAction, SendBlocker, TakeLeave,
-    activation_focus_target, live_data_facts, provider_available, saved_unsent_text,
-    thread_send_blocker, thread_text_key, unfocused_key_decision,
+    ActivationFocus, FocusPlace, KeyModifiers, ScrollAction, SendBlocker, TextCheck,
+    UnfocusedDecision, activation_focus_target, live_data_facts, provider_available,
+    send_blocker_from_check, text_check, thread_text_key, unfocused_key_decision,
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
@@ -22,7 +25,7 @@ use crate::main_window::MainWindow;
 use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
 use crate::route_view::Route;
-use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start, set_thread_text};
+use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start};
 use crate::send_machine::{SendMachine, SendOutcome};
 use crate::shortcuts::Platform;
 use crate::theme::{
@@ -38,14 +41,16 @@ pub trait SendMessageCall: Send + Sync + 'static {
 }
 
 pub struct ComposerHost {
-    pub(crate) machine: SendMachine,
+    pub(crate) machines: BTreeMap<ThreadTextKey, SendMachine>,
+    pub(crate) pending_saves: BTreeMap<String, ThreadTextKey>,
     pub(crate) send_call: Option<Arc<dyn SendMessageCall>>,
-    pub(crate) early: Option<(ThreadTextKey, EarlyMessage)>,
+    pub(crate) early: BTreeMap<ThreadTextKey, EarlyMessage>,
     pub(crate) bound_thread: Option<ThreadTextKey>,
     pub(crate) reset_pending: bool,
     pub(crate) focus_pending: bool,
     pub(crate) notice_copies: BTreeMap<String, (ThreadTextKey, String)>,
-    pub(crate) deferred: Vec<(String, SendOutcome)>,
+    pub(crate) deferred: Vec<(ThreadTextKey, String, SendOutcome)>,
+    pub(crate) text_check: TextCheck,
     pub send_focus: FocusHandle,
     pub area_width: f32,
 }
@@ -53,14 +58,16 @@ pub struct ComposerHost {
 impl ComposerHost {
     pub fn new(cx: &mut Context<MainWindow>) -> Self {
         Self {
-            machine: SendMachine::new(),
+            machines: BTreeMap::new(),
+            pending_saves: BTreeMap::new(),
             send_call: None,
-            early: None,
+            early: BTreeMap::new(),
             bound_thread: None,
             reset_pending: false,
             focus_pending: false,
             notice_copies: BTreeMap::new(),
             deferred: Vec::new(),
+            text_check: TextCheck::Empty,
             send_focus: cx.focus_handle().tab_stop(true),
             area_width: 0.0,
         }
@@ -86,6 +93,18 @@ impl MainWindow {
         )
     }
 
+    pub fn replace_composer_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(composer) = self.drafts.composer.clone() {
+            composer.update(cx, |composer, cx| composer.set_text(text, cx));
+        }
+        self.composer.text_check = text_check(text);
+        if let Some(key) = self.current_thread_key() {
+            set_thread_text(cx, &key, text.to_string());
+        } else if self.view.route().draft_id().is_some() {
+            self.drafts.text_check = self.composer.text_check;
+        }
+    }
+
     pub(crate) fn on_thread_text_changed(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.current_thread_key() else {
             return;
@@ -94,11 +113,8 @@ impl MainWindow {
             return;
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
-        let Some(state) = local_state(cx) else {
-            return;
-        };
-        let next = set_thread_text(state, &key, &text);
-        set_thread_texts(cx, next.thread_texts);
+        self.composer.text_check = text_check(&text);
+        set_thread_text(cx, &key, text);
     }
 
     pub(crate) fn on_composer_scroll(&mut self, action: ScrollAction, cx: &mut Context<Self>) {
@@ -113,6 +129,7 @@ impl MainWindow {
             self.composer.bound_thread = None;
             self.composer.reset_pending = false;
             self.composer.focus_pending = false;
+            self.composer.text_check = TextCheck::Empty;
             return;
         };
         if self.composer.bound_thread.as_ref() == Some(&key) {
@@ -121,12 +138,18 @@ impl MainWindow {
         self.composer.bound_thread = Some(key.clone());
         self.composer.reset_pending = true;
         self.composer.focus_pending = true;
-        let text = local_state(cx)
-            .and_then(|state| saved_unsent_text(&state.thread_texts, &key))
-            .unwrap_or_default();
+        let text = saved_unsent_text(cx, &key).unwrap_or_default();
+        self.composer.text_check = text_check(&text);
         if let Some(composer) = self.drafts.composer.clone() {
             composer.update(cx, |composer, cx| composer.set_text(&text, cx));
         }
+        self.sync_early_row_for_thread(&key, cx);
+    }
+
+    fn sync_early_row_for_thread(&self, key: &ThreadTextKey, cx: &mut Context<Self>) {
+        let early = self.composer.early.get(key).cloned();
+        let timeline = self.timeline.clone();
+        timeline.update(cx, |timeline, cx| timeline.set_early(early, cx));
     }
 
     pub(crate) fn apply_thread_composer_requests(
@@ -227,15 +250,15 @@ impl MainWindow {
         let key = event.keystroke.key.as_str();
         let has_char = event.keystroke.key_char.is_some();
         let open_parts = self.open_parts.read(cx).len();
-        let take = unfocused_key_decision(
+        if unfocused_key_decision(
             key,
             modifiers,
             has_char,
             Platform::current(),
             focus,
             open_parts,
-        );
-        if take != TakeLeave::Take || !key.eq_ignore_ascii_case("v") {
+        ) != UnfocusedDecision::Paste
+        {
             return false;
         }
         self.paste_into_composer(window, cx);
@@ -256,6 +279,9 @@ impl MainWindow {
     }
 
     pub(crate) fn apply_saved_text_recovery(&mut self, cx: &mut Context<Self>) {
+        if !saved_text_recovery_needed(cx) {
+            return;
+        }
         let Some(environment_id) = self.state.connection.identity.clone() else {
             return;
         };
@@ -281,6 +307,7 @@ impl MainWindow {
                 if self.current_thread_key().as_ref() == Some(&key)
                     && let Some(composer) = self.drafts.composer.clone()
                 {
+                    self.composer.text_check = text_check(&text);
                     composer.update(cx, |composer, cx| composer.set_text(&text, cx));
                 }
             }
@@ -345,10 +372,27 @@ impl MainWindow {
         };
         let composer_width = column_layout(window_width, area_width).width;
         composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));
-        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        let (enabled, disabled_reason, limit_notice) = self.thread_send_controls();
+        Some(ThreadComposerInput {
+            composer,
+            composer_width,
+            enabled,
+            disabled_reason,
+            limit_notice,
+            banner: self.notice_view.clone(),
+            send_focus: self.composer.send_focus.clone(),
+            on_area_width: cx.weak_entity(),
+        })
+    }
+
+    fn thread_send_controls(&self) -> (bool, Option<String>, Option<String>) {
+        let pending = self
+            .current_thread_key()
+            .and_then(|key| self.composer.machines.get(&key))
+            .is_some_and(SendMachine::is_sending);
         let connected = self.state.connection.state == raktar_client::ConnectionState::Connected;
-        let blocker = thread_send_blocker(
-            &text,
+        let blocker = send_blocker_from_check(
+            self.composer.text_check,
             connected,
             provider_available(&self.environment, true, false),
         );
@@ -356,17 +400,18 @@ impl MainWindow {
             Some(SendBlocker::TooLong { excess }) => Some(composer_texts::too_long_notice(excess)),
             _ => None,
         };
-        let disabled_reason = blocker.map(composer_texts::send_disabled_reason);
-        Some(ThreadComposerInput {
-            composer,
-            composer_width,
-            enabled: blocker.is_none(),
-            disabled_reason,
-            limit_notice,
-            banner: self.notice_view.clone(),
-            send_focus: self.composer.send_focus.clone(),
-            on_area_width: cx.weak_entity(),
-        })
+        let (enabled, disabled_reason) = if pending {
+            (
+                false,
+                Some(composer_texts::SEND_DISABLED_PENDING.to_string()),
+            )
+        } else {
+            (
+                blocker.is_none(),
+                blocker.map(composer_texts::send_disabled_reason),
+            )
+        };
+        (enabled, disabled_reason, limit_notice)
     }
 
     pub(crate) fn current_thread_key(&self) -> Option<ThreadTextKey> {

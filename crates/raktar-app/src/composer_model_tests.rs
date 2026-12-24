@@ -176,15 +176,19 @@ fn b89_unfocused_text_and_paste_take_only_on_free_focus_without_alters() {
     let other = Platform::Other;
     assert_eq!(
         unfocused_key_decision("a", none, true, other, FocusPlace::Free, 0),
-        TakeLeave::Take
+        UnfocusedDecision::TypeText
+    );
+    assert_eq!(
+        unfocused_key_decision("v", none, true, other, FocusPlace::Free, 0),
+        UnfocusedDecision::TypeText
     );
     assert_eq!(
         unfocused_key_decision("a", none, true, other, FocusPlace::Control, 0),
-        TakeLeave::Leave
+        UnfocusedDecision::Leave
     );
     assert_eq!(
         unfocused_key_decision("a", none, true, other, FocusPlace::Free, 1),
-        TakeLeave::Leave
+        UnfocusedDecision::Leave
     );
     let ctrl_v = KeyModifiers {
         control: true,
@@ -192,16 +196,16 @@ fn b89_unfocused_text_and_paste_take_only_on_free_focus_without_alters() {
     };
     assert_eq!(
         unfocused_key_decision("v", ctrl_v, false, other, FocusPlace::Free, 0),
-        TakeLeave::Take
+        UnfocusedDecision::Paste
     );
     assert_eq!(
         unfocused_key_decision("c", ctrl_v, false, other, FocusPlace::Free, 0),
-        TakeLeave::Leave
+        UnfocusedDecision::Leave
     );
     let alt_a = KeyModifiers { alt: true, ..none };
     assert_eq!(
         unfocused_key_decision("a", alt_a, true, other, FocusPlace::Free, 0),
-        TakeLeave::Leave
+        UnfocusedDecision::Leave
     );
     let shift_a = KeyModifiers {
         shift: true,
@@ -209,7 +213,7 @@ fn b89_unfocused_text_and_paste_take_only_on_free_focus_without_alters() {
     };
     assert_eq!(
         unfocused_key_decision("a", shift_a, true, other, FocusPlace::Free, 0),
-        TakeLeave::Take
+        UnfocusedDecision::TypeText
     );
 }
 

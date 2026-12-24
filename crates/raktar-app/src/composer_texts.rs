@@ -11,6 +11,9 @@ pub const COMPOSER_LIMIT_NOTICE_ID: &str = "composer-limit-notice";
 pub const SEND_DISABLED_BLANK: &str = "Disabled. Enter a message to send.";
 pub const SEND_DISABLED_CONNECTION: &str = "Disabled. The local connection is not ready.";
 pub const SEND_DISABLED_PROVIDER: &str = "Disabled. No agent is available.";
+pub const SEND_PENDING_NOTICE_TEXT: &str = "The app still sends the previous message.";
+pub const SEND_DISABLED_PENDING: &str = "Disabled. The app still sends the previous message.";
+pub const SEND_PENDING_NOTICE_ID: &str = "send-pending";
 pub const RECOVERED_COPY_NOTICE: &str =
     "A message from before the restart was not confirmed. Copy its text or close this notice.";
 

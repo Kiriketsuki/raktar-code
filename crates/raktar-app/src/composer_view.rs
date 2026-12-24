@@ -73,9 +73,9 @@ impl ComposerView {
             .update(cx, |field, cx| field.set_value_quiet(text, cx));
     }
 
-    pub fn restore_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn restore_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.field
-            .update(cx, |field, cx| field.restore_value(text, window, cx));
+            .update(cx, |field, cx| field.restore_value_quiet(text, cx));
     }
 
     pub fn append_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {

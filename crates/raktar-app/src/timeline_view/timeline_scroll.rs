@@ -14,6 +14,10 @@ impl TimelineView {
             .any(|source| source.source.read_with(cx, |view, _| view.has_selection()))
     }
 
+    pub(crate) fn early_message_id(&self) -> Option<String> {
+        self.model.early().map(|early| early.message_id.clone())
+    }
+
     pub(crate) fn apply_composer_scroll(&mut self, action: ScrollAction, cx: &mut Context<Self>) {
         match action {
             ScrollAction::PageUp => self.scroll_page(false),

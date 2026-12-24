@@ -390,6 +390,17 @@ impl TextFieldView {
         self.store_model(next, false, window, cx);
     }
 
+    pub fn restore_value_quiet(&mut self, text: &str, cx: &mut Context<Self>) {
+        let now = self.now_ms(cx);
+        let current = self.take_model();
+        let next = current.restore_value(text, now);
+        *self.model.borrow_mut() = next;
+        self.scroll_remainder = 0.0;
+        self.layout.borrow_mut().follow_cursor();
+        self.sync_layout();
+        cx.notify();
+    }
+
     pub fn insert_line_break(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.model.borrow().multiline() {
             return;

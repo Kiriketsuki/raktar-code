@@ -90,6 +90,10 @@ impl MainWindow {
             cx.stop_propagation();
             return;
         }
+        if self.handle_main_window_tab(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if handle_escape_key(&self.open_parts, event, window, cx) {
             cx.stop_propagation();
             return;

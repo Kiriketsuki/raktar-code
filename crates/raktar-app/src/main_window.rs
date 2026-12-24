@@ -21,6 +21,8 @@ use crate::app_lifecycle::{
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
+use crate::control_look::{control_focus_handle, focus_origin_watcher, install_focus_origin};
+use crate::control_look_rule::FocusArea;
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_view::{AppliedShortcuts, initial_shortcuts};
 use crate::error_notice::ErrorOrigin;
@@ -221,7 +223,9 @@ pub struct MainWindow {
     retry_focus: FocusHandle,
     pub(crate) home_focus: FocusHandle,
     pub(crate) notice_focus: FocusHandle,
+    pub(crate) timeline_area_focus: FocusHandle,
     pub(crate) root_focus: FocusHandle,
+    pub(crate) last_focus_area: FocusArea,
     _poll_task: Task<()>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
@@ -229,6 +233,7 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
         crate::text_field::install_text_field_focus(cx);
+        install_focus_origin(cx);
         let poll_task = shell_poll_task(cx);
         let root_focus = cx.focus_handle();
         let open_parts = cx.new(|_| OpenPartsState::new());
@@ -252,7 +257,7 @@ impl MainWindow {
             settings_ui,
             add_step,
             notice_layer: NoticeLayer::new(),
-            sidebar_toggle_focus: cx.focus_handle(),
+            sidebar_toggle_focus: control_focus_handle(cx),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
@@ -266,13 +271,15 @@ impl MainWindow {
             environment: EnvironmentViewData::NotReadYet,
             applied_shortcuts: initial_shortcuts(cx),
             applied_title: None,
-            minimize_focus: cx.focus_handle(),
-            maximize_focus: cx.focus_handle(),
-            close_focus: cx.focus_handle(),
-            retry_focus: cx.focus_handle(),
-            home_focus: cx.focus_handle(),
-            notice_focus: cx.focus_handle(),
+            minimize_focus: control_focus_handle(cx),
+            maximize_focus: control_focus_handle(cx),
+            close_focus: control_focus_handle(cx),
+            retry_focus: control_focus_handle(cx),
+            home_focus: control_focus_handle(cx),
+            notice_focus: control_focus_handle(cx),
+            timeline_area_focus: cx.focus_handle(),
             root_focus,
+            last_focus_area: FocusArea::Other,
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         }
@@ -338,12 +345,6 @@ impl MainWindow {
             .update(cx, |timeline, cx| timeline.refresh_clock(cx));
         self.on_window_activation_composer(window, cx);
         cx.notify();
-    }
-
-    fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.root_focus.is_rendered(window) {
-            window.focus(&self.root_focus, cx);
-        }
     }
 
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
@@ -515,6 +516,7 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.record_current_focus(window, cx);
         let theme = current_theme(cx);
         self.apply_window_title(window);
         let now = runtime_now(&*cx);
@@ -545,6 +547,7 @@ impl Render for MainWindow {
                 }),
             )
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
+            .child(focus_origin_watcher())
             .child(top_bar);
         if self.app_shown
             && !self.route_has_composer()

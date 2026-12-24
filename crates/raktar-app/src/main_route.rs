@@ -223,6 +223,7 @@ impl MainWindow {
             top_notices,
             home_note: self.home_note,
             timeline: &self.timeline,
+            timeline_area_focus: &self.timeline_area_focus,
         };
         let content = render_route_content(theme, self.view.result(), input);
         self.render_work_panel_route(theme, content, cx)
@@ -350,6 +351,7 @@ pub(crate) struct RouteRenderInput<'a> {
     pub top_notices: Div,
     pub home_note: Option<&'static str>,
     pub timeline: &'a Entity<TimelineView>,
+    pub timeline_area_focus: &'a FocusHandle,
 }
 
 pub(crate) fn render_route_content(
@@ -397,6 +399,7 @@ pub(crate) fn render_route_content(
                 .flex_1()
                 .w_full()
                 .min_h(px(0.0))
+                .track_focus(input.timeline_area_focus)
                 .child(input.timeline.clone());
             let mut column = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
             column = column.child(input.top_notices).child(timeline);

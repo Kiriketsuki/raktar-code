@@ -37,9 +37,9 @@ use file_preview_controller::FilePreviewRuntime;
 
 pub(crate) struct WorkPanelRuntime {
     model: WorkPanelModel,
-    toggle_focus: FocusHandle,
-    panel_focus: FocusHandle,
-    tab_focuses: BTreeMap<WorkPanelTabKey, WorkPanelTabFocus>,
+    pub(crate) toggle_focus: FocusHandle,
+    pub(crate) panel_focus: FocusHandle,
+    pub(crate) tab_focuses: BTreeMap<WorkPanelTabKey, WorkPanelTabFocus>,
     overlay_focus_return: FocusReturn,
     overlay_registered: bool,
     preview: FilePreviewRuntime,
@@ -50,7 +50,7 @@ impl WorkPanelRuntime {
     pub(crate) fn new(cx: &mut Context<MainWindow>) -> Self {
         Self {
             model: WorkPanelModel::new(),
-            toggle_focus: cx.focus_handle(),
+            toggle_focus: crate::control_look::control_focus_handle(cx),
             panel_focus: cx.focus_handle(),
             tab_focuses: BTreeMap::new(),
             overlay_focus_return: FocusReturn::new(),
@@ -65,8 +65,8 @@ impl WorkPanelRuntime {
         self.preview.ensure_for_keys(&keys, cx);
         for key in keys {
             self.tab_focuses.entry(key).or_insert_with(|| {
-                let tab = cx.focus_handle().tab_stop(true);
-                let close = cx.focus_handle().tab_stop(true);
+                let tab = crate::control_look::control_focus_handle(cx);
+                let close = crate::control_look::control_focus_handle(cx);
                 WorkPanelTabFocus { tab, close }
             });
         }

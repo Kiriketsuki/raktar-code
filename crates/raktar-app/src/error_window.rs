@@ -1,12 +1,16 @@
 //! Error dialog of spec 08 B5, E3 and the running app error text.
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, px, rgb, size,
+    App, AppContext, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, px, rgb, size,
 };
 
 use crate::app_lifecycle::claim_fatal_error;
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
+    focus_origin_watcher, handle_window_tab, install_focus_origin,
+};
 use crate::error_notice::ErrorOrigin;
 use crate::main_window::{body_text, current_theme, heading_text};
 use crate::texts;
@@ -24,11 +28,18 @@ pub struct ErrorDialog {
 
 impl ErrorDialog {
     pub fn new(message: String, origin: ErrorOrigin, cx: &mut Context<Self>) -> Self {
+        install_focus_origin(cx);
         crate::app_log_writer::log_event("error_window", &[("origin", origin_tag(origin))]);
         Self {
             origin,
             message,
-            quit_focus: cx.focus_handle(),
+            quit_focus: control_focus_handle(cx),
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if handle_window_tab(event, window, cx) {
+            cx.stop_propagation();
         }
     }
 
@@ -45,9 +56,30 @@ impl ErrorDialog {
 impl Render for ErrorDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current_theme(cx);
+        let focus_origin = current_focus_origin(cx);
         let quit_click =
             cx.listener(|_this: &mut ErrorDialog, _: &ClickEvent, _window, cx| cx.quit());
+        let quit = apply_control_look(
+            div()
+                .id("error-dialog-quit")
+                .debug_selector(|| "error-dialog-quit".to_string())
+                .role(Role::Button)
+                .aria_label(texts::QUIT_ARIA_LABEL)
+                .px(px(CONTROL_PADDING_X))
+                .py(px(CONTROL_PADDING_Y))
+                .border_1()
+                .border_color(rgb(theme.palette.border))
+                .rounded_sm()
+                .text_size(px(TEXT_SIZE_BODY))
+                .text_color(rgb(theme.palette.foreground))
+                .on_click(quit_click)
+                .child(texts::QUIT_LABEL),
+            Some(&self.quit_focus),
+            ControlLook::button(theme.palette, focus_origin, true),
+        );
         div()
+            .id("error-dialog-root")
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -56,26 +88,12 @@ impl Render for ErrorDialog {
             .gap(px(CONTENT_GAP))
             .p(px(ERROR_DIALOG_PADDING))
             .bg(rgb(theme.palette.background))
+            .on_key_down(cx.listener(ErrorDialog::on_key_down))
+            .child(focus_origin_watcher())
             .child(heading_text(&theme, texts::error_heading(self.origin)))
             .child(body_text(&theme, self.message.clone()))
             .child(body_text(&theme, log_folder_line()))
-            .child(
-                div()
-                    .id("error-dialog-quit")
-                    .track_focus(&self.quit_focus)
-                    .tab_stop(true)
-                    .role(Role::Button)
-                    .aria_label(texts::QUIT_ARIA_LABEL)
-                    .px(px(CONTROL_PADDING_X))
-                    .py(px(CONTROL_PADDING_Y))
-                    .border_1()
-                    .border_color(rgb(theme.palette.border))
-                    .rounded_sm()
-                    .text_size(px(TEXT_SIZE_BODY))
-                    .text_color(rgb(theme.palette.foreground))
-                    .on_click(quit_click)
-                    .child(texts::QUIT_LABEL),
-            )
+            .child(quit)
     }
 }
 

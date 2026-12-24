@@ -324,25 +324,6 @@ fn desc_has(tree: &str, role: &str, label: &str, word: &str) -> bool {
     aria_str(tree, role, label, "description").is_some_and(|text| text.contains(word))
 }
 
-fn count_labels_starting_with(tree: &str, prefix: &str) -> usize {
-    let Ok(root) = serde_json::from_str::<Value>(tree) else {
-        return 0;
-    };
-    root.get("nodes")
-        .and_then(Value::as_object)
-        .map_or(0, |nodes| {
-            nodes
-                .values()
-                .filter(|node| {
-                    node.get("aria")
-                        .and_then(|aria| aria.get("label"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|label| label.starts_with(prefix))
-                })
-                .count()
-        })
-}
-
 fn focused_label(tree: &str) -> Option<String> {
     let root = serde_json::from_str::<Value>(tree).ok()?;
     let focus = root.get("gpui_focus")?.as_str()?;
@@ -672,7 +653,7 @@ fn refuse_argument_and_variable(
         aria_str(&tree, ROLE_TEXT_INPUT, VAR_NAME_TWO, "value").as_deref(),
         Some("EXTRA")
     );
-    assert_eq!(count_labels_starting_with(&tree, LIST_REFUSAL_PREFIX), 2);
+    assert_eq!(tree.matches(LIST_REFUSAL_PREFIX).count(), 2);
 }
 
 // Set up the agent. Check button state and screen reader label while check runs. 15 A61, B211, 08 B70.

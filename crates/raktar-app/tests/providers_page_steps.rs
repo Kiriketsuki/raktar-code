@@ -398,7 +398,7 @@ fn set_ready_agent(
     submit_field(visual, texts::EXECUTABLE_LABEL, &agent_text, false);
     let ready = state_line(ProviderStatus::Ready, true);
     wait_for_page(visual, window, origin, |tree| {
-        has_aria(tree, "label", &ready) && has_aria(tree, "value", &agent_text)
+        has_aria(tree, "value", &ready) && has_aria(tree, "value", &agent_text)
     });
     agent_text
 }
@@ -548,7 +548,7 @@ fn b208_a60_real_server_typed_argument_saves_and_checks_ready(cx: &mut TestAppCo
     let ready = state_line(ProviderStatus::Ready, true);
     let tree = support::a11y_tree(&mut visual);
     assert!(
-        has_aria(&tree, "label", &ready),
+        has_aria(&tree, "value", &ready),
         "missing ready state: {tree}"
     );
     assert!(
@@ -615,7 +615,7 @@ fn remove_first_argument_and_check_error(
     let warning = state_line(ProviderStatus::Warning, true);
     let tree = support::a11y_tree(visual);
     assert!(
-        has_aria(&tree, "label", &warning),
+        has_aria(&tree, "value", &warning),
         "missing warning state: {tree}"
     );
     assert!(
@@ -702,7 +702,7 @@ fn toggle_enabled_off_and_back_on(
     });
     let tree = support::a11y_tree(visual);
     assert!(
-        has_aria(&tree, "label", &disabled),
+        has_aria(&tree, "value", &disabled),
         "missing disabled state: {tree}"
     );
     assert_eq!(
@@ -715,7 +715,7 @@ fn toggle_enabled_off_and_back_on(
     });
     let tree = support::a11y_tree(visual);
     assert!(
-        has_aria(&tree, "label", &ready),
+        has_aria(&tree, "value", &ready),
         "missing ready state: {tree}"
     );
     assert_eq!(

@@ -227,15 +227,19 @@ fn aria_field<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
 }
 
-fn find_label_containing<'a>(root: &'a Value, needle: &str) -> &'a str {
+fn find_value_containing<'a>(root: &'a Value, needle: &str) -> &'a str {
     nodes_iter(root)
-        .filter_map(|node| aria_field(node, "label"))
-        .find(|label| label.contains(needle))
-        .unwrap_or_else(|| panic!("no a11y label contains {needle:?}"))
+        .filter_map(|node| aria_field(node, "value"))
+        .find(|value| value.contains(needle))
+        .unwrap_or_else(|| panic!("no a11y value contains {needle:?}"))
 }
 
 fn has_exact_label(root: &Value, expected: &str) -> bool {
     nodes_iter(root).any(|node| aria_field(node, "label") == Some(expected))
+}
+
+fn has_exact_value(root: &Value, expected: &str) -> bool {
+    nodes_iter(root).any(|node| aria_field(node, "value") == Some(expected))
 }
 
 fn assert_button_disabled(root: &Value, label: &str, expected: bool) {
@@ -446,7 +450,7 @@ fn assert_ended_row_visible(
     );
     let (_raw, root) = parse_a11y(visual);
     assert!(
-        has_exact_label(&root, END_ROW_DETAIL),
+        has_exact_value(&root, END_ROW_DETAIL),
         "done row text missing in a11y tree for status {status}"
     );
     assert!(
@@ -494,7 +498,7 @@ fn reason_names_invisible_chars_in_order(cx: &mut TestAppContext) {
     setup_thread(&mut visual, window, body);
     assert!(visual.debug_bounds("timeline-approval-reason-r1").is_some());
     let (_raw, root) = parse_a11y(&mut visual);
-    let label = find_label_containing(&root, "first second");
+    let label = find_value_containing(&root, "first second");
     assert!(label.contains("U+202E"), "missing U+202E in {label:?}");
     assert!(label.contains("U+200B"), "missing U+200B in {label:?}");
     assert!(
@@ -647,7 +651,7 @@ fn long_detail_over_limit_cuts_middle_and_keeps_tail(cx: &mut TestAppContext) {
     );
     assert!(visual.debug_bounds("timeline-approval-hint-r1").is_some());
     let (_raw, root) = parse_a11y(&mut visual);
-    let label = find_label_containing(&root, LONG_PREFIX);
+    let label = find_value_containing(&root, LONG_PREFIX);
     let cut_note = hidden_units_text(OVER_LIMIT_EXTRA);
     assert!(label.contains(&cut_note), "missing cut note {cut_note:?}");
     assert!(label.contains(&tail), "missing full tail in detail label");
@@ -666,7 +670,7 @@ fn detail_border_keeps_100000_uncut_and_cuts_100001_by_one(cx: &mut TestAppConte
         single_command_projection(&at_limit, None, ANSWER_LIVE),
     );
     let (_raw, at_root) = parse_a11y(&mut visual);
-    let at_label = find_label_containing(&at_root, LONG_PREFIX);
+    let at_label = find_value_containing(&at_root, LONG_PREFIX);
     assert_eq!(at_label.len(), SPEC_MAX_UTF16_UNITS);
     assert!(at_label.ends_with(&at_tail));
     assert!(!at_label.contains(&hidden_units_text(1)));
@@ -679,7 +683,7 @@ fn detail_border_keeps_100000_uncut_and_cuts_100001_by_one(cx: &mut TestAppConte
         single_command_projection(&one_over, None, ANSWER_LIVE),
     );
     let (_raw, over_root) = parse_a11y(&mut visual);
-    let over_label = find_label_containing(&over_root, LONG_PREFIX);
+    let over_label = find_value_containing(&over_root, LONG_PREFIX);
     let cut_one = hidden_units_text(1);
     assert!(
         over_label.contains(&cut_one),
@@ -697,7 +701,7 @@ fn detail_with_carriage_return_shows_name_only(cx: &mut TestAppContext) {
     let body = single_command_projection(CARRIAGE_RETURN_DETAIL, None, ANSWER_LIVE);
     setup_thread(&mut visual, window, body);
     let (raw, root) = parse_a11y(&mut visual);
-    let label = find_label_containing(&root, "before");
+    let label = find_value_containing(&root, "before");
     assert_eq!(label, CARRIAGE_RETURN_EXPECTED);
     assert!(!label.contains('\r'), "raw carriage return in label");
     assert!(!any_string_contains(&root, '\r'));

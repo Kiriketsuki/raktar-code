@@ -350,7 +350,7 @@ fn provider_line(
     }
 }
 
-fn stored_mode(context: &ChoiceContext) -> PermissionMode {
+fn context_mode(context: &ChoiceContext) -> PermissionMode {
     match context {
         ChoiceContext::Draft {
             permission_mode, ..
@@ -470,7 +470,7 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
         .map(|record| record.permission_modes.as_slice())
         .unwrap_or(&[]);
     let shown_mode =
-        permission_mode_view::effective_mode(stored_mode(&input.context), record_modes);
+        permission_mode_view::effective_mode(context_mode(&input.context), record_modes);
     let mode_rows = permission_mode_view::mode_rows(record_modes, shown_mode);
     let mode_placement = permission_mode_view::mode_placement(started, shown_mode);
     let mode_label = match mode_placement {

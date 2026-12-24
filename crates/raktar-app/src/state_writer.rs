@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::local_state::{
     Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, ThreadTextKey, WriteSchedule,
-    cancel_thread_text_write, flush_writes, reschedule_thread_text_now, retry_failed_writes,
-    link_draft_for_send, schedule_draft_write, schedule_last_choice_write, schedule_sidebar_write,
+    cancel_thread_text_write, flush_writes, link_draft_for_send, reschedule_thread_text_now,
+    retry_failed_writes, schedule_draft_write, schedule_last_choice_write, schedule_sidebar_write,
     schedule_thread_text_write, set_draft_text as set_draft_text_in_state, take_due_writes,
 };
 use crate::model_choice::LastModelChoice;

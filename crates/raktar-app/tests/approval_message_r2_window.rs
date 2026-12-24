@@ -20,7 +20,7 @@ use raktar_app::stop_host::StopCall;
 use raktar_app::stop_texts;
 use raktar_app::tool_row_texts;
 use raktar_client::{
-    ApprovalDecision, ClientError, EmergencyStopInput, SetThreadPermissionModeInput,
+    ApprovalDecision, ClientError, EmergencyStopInput, FailureReason, SetThreadPermissionModeInput,
     SetThreadPermissionModeReply, StopThreadInput, ThreadPhase,
 };
 use serde_json::{Value, json};
@@ -101,47 +101,23 @@ impl StopCall for RecordingStopCall {
 }
 
 fn pending_entry(request_id: &str) -> Value {
-    json!({
-        "request_id": request_id,
-        "kind": "command",
-        "state": "pending",
-        "answer_state": "live",
-        "created_at": "2026-12-24T12:00:00Z"
-    })
+    json!({"request_id": request_id, "kind": "command", "state": "pending", "answer_state": "live", "created_at": "2026-12-24T12:00:00Z"})
 }
 
 fn approval_item(request_id: &str, detail: &str, ordinal: u64) -> Value {
     json!({
-        "item_id": format!("request:{request_id}"),
-        "thread_id": THREAD_ID,
-        "run_id": "r1",
-        "ordinal": ordinal,
-        "type": "approval_request",
-        "status": "waiting",
-        "body": {
-            "request_id": request_id,
-            "kind": "command",
-            "detail": detail,
-            "reason": "Need permission to run this command.",
-            "paths_unknown": false,
-            "started_at": "2026-12-24T12:00:00Z"
-        },
+        "item_id": format!("request:{request_id}"), "thread_id": THREAD_ID, "run_id": "r1",
+        "ordinal": ordinal, "type": "approval_request", "status": "waiting",
+        "body": {"request_id": request_id, "kind": "command", "detail": detail, "reason": "Need permission.", "paths_unknown": false, "started_at": "2026-12-24T12:00:00Z"},
         "updated_at": "2026-12-24T12:00:00Z"
     })
 }
 
 fn running_tool_item(item_id: &str, title: &str, ordinal: u64) -> Value {
     json!({
-        "item_id": item_id,
-        "thread_id": THREAD_ID,
-        "run_id": "r1",
-        "ordinal": ordinal,
-        "type": "command",
-        "status": "running",
-        "body": {
-            "title": title,
-            "created_at": "2026-12-24T12:00:00Z"
-        },
+        "item_id": item_id, "thread_id": THREAD_ID, "run_id": "r1", "ordinal": ordinal,
+        "type": "command", "status": "running",
+        "body": {"title": title, "created_at": "2026-12-24T12:00:00Z"},
         "updated_at": "2026-12-24T12:00:00Z"
     })
 }
@@ -155,16 +131,9 @@ fn projection(
     position: u64,
 ) -> Value {
     json!({
-        "thread": {
-            "thread_id": thread_id,
-            "provider": "local",
-            "model": "m1",
-            "permission_mode": mode
-        },
+        "thread": {"thread_id": thread_id, "provider": "local", "model": "m1", "permission_mode": mode},
         "runs": [{"run_id": "r1", "ordinal": 1, "status": run_status}],
-        "pending_requests": pending,
-        "items": items,
-        "position": position
+        "pending_requests": pending, "items": items, "position": position
     })
 }
 
@@ -273,21 +242,39 @@ fn reply_mode(
     support::draw(visual);
 }
 
-fn run_s1_case(
-    cx: &mut TestAppContext,
-    name: &str,
-    approve_result: Result<(), ApprovalAnswerError>,
-) {
-    let (dir, window, mut visual) = open_window(cx, name, |_| {});
-    let initial = projection(
+fn one_card_projection() -> Value {
+    projection(
         THREAD_ID,
         "ask_first",
         "running",
         vec![pending_entry("req-1")],
         vec![approval_item("req-1", "echo one", 1)],
         1,
-    );
-    let (mode_call, answers, send_call) = install_ports(&mut visual, window, &dir, initial);
+    )
+}
+
+fn two_cards_projection() -> Value {
+    projection(
+        THREAD_ID,
+        "ask_first",
+        "running",
+        vec![pending_entry("req-1"), pending_entry("req-2")],
+        vec![
+            approval_item("req-1", "echo one", 1),
+            approval_item("req-2", "echo two", 2),
+        ],
+        1,
+    )
+}
+
+fn run_s1_case(
+    cx: &mut TestAppContext,
+    name: &str,
+    approve_result: Result<(), ApprovalAnswerError>,
+) {
+    let (dir, window, mut visual) = open_window(cx, name, |_| {});
+    let (mode_call, answers, send_call) =
+        install_ports(&mut visual, window, &dir, one_card_projection());
     click(&mut visual, chooser_texts::MODE_CONTROL_ID);
     click(&mut visual, "permission-mode-row-2");
     click(&mut visual, "timeline-approval-approve-req-1");
@@ -339,18 +326,30 @@ fn s1_approve_in_flight_at_press_blocks_mode_command_when_approve_fails(cx: &mut
     );
 }
 
+fn assert_aria_desc(tree: &str, pred: impl Fn(&str) -> bool, expected: &str) {
+    let root: Value = serde_json::from_str(tree).expect("parse a11y");
+    let found = root
+        .get("nodes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|map| map.values())
+        .find(|n| {
+            n.pointer("/aria/label")
+                .and_then(Value::as_str)
+                .is_some_and(&pred)
+        })
+        .expect("matching control");
+    assert_eq!(
+        found.pointer("/aria/description").and_then(Value::as_str),
+        Some(expected)
+    );
+}
+
 #[gpui::test]
 fn s2_send_locks_mode_and_chooser_closes_popup_and_announces_reason(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_window(cx, "s2-locks-controls", |_| {});
-    let initial = projection(
-        THREAD_ID,
-        "ask_first",
-        "running",
-        vec![pending_entry("req-1")],
-        vec![approval_item("req-1", "echo one", 1)],
-        1,
-    );
-    let (_mode_call, answers, _send_call) = install_ports(&mut visual, window, &dir, initial);
+    let (_mode_call, answers, _send_call) =
+        install_ports(&mut visual, window, &dir, one_card_projection());
     set_composer_text(&mut visual, window, "Lock during decline");
     click(&mut visual, chooser_texts::MODE_CONTROL_ID);
     assert!(visual.debug_bounds(chooser_texts::MODE_LIST_ID).is_some());
@@ -367,7 +366,16 @@ fn s2_send_locks_mode_and_chooser_closes_popup_and_announces_reason(cx: &mut Tes
     assert!(visual.debug_bounds(chooser_texts::MODE_LIST_ID).is_none());
 
     let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains(composer_texts::SEND_DISABLED_PENDING));
+    assert_aria_desc(
+        &tree,
+        |l| l == "Ask first",
+        composer_texts::SEND_DISABLED_PENDING,
+    );
+    assert_aria_desc(
+        &tree,
+        |l| l.starts_with(chooser_texts::CHOOSER_ARIA_PREFIX),
+        composer_texts::SEND_DISABLED_PENDING,
+    );
     click(&mut visual, chooser_texts::MODE_CONTROL_ID);
     assert!(visual.debug_bounds(chooser_texts::MODE_LIST_ID).is_none());
     click(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
@@ -448,18 +456,8 @@ fn s3_leave_a_to_b_and_return_to_a_during_mode_command_drops_send_and_re_enables
 #[gpui::test]
 fn s4_stop_during_declines_stops_send_and_shows_notice(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_window(cx, "s4-stop-declines", |_| {});
-    let initial = projection(
-        THREAD_ID,
-        "ask_first",
-        "running",
-        vec![pending_entry("req-1"), pending_entry("req-2")],
-        vec![
-            approval_item("req-1", "echo one", 1),
-            approval_item("req-2", "echo two", 2),
-        ],
-        1,
-    );
-    let (_mode, answers, send_call) = install_ports(&mut visual, window, &dir, initial);
+    let (_mode, answers, send_call) =
+        install_ports(&mut visual, window, &dir, two_cards_projection());
     let stop_call = Arc::new(RecordingStopCall::default());
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.set_stop_call(stop_call.clone());
@@ -497,18 +495,8 @@ fn s4_stop_during_declines_stops_send_and_shows_notice(cx: &mut TestAppContext) 
 #[gpui::test]
 fn s4_emergency_stop_during_declines_stops_send_and_shows_notice(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_window(cx, "s4-emergency-stop", |_| {});
-    let initial = projection(
-        THREAD_ID,
-        "ask_first",
-        "running",
-        vec![pending_entry("req-1"), pending_entry("req-2")],
-        vec![
-            approval_item("req-1", "echo one", 1),
-            approval_item("req-2", "echo two", 2),
-        ],
-        1,
-    );
-    let (_mode, answers, send_call) = install_ports(&mut visual, window, &dir, initial);
+    let (_mode, answers, send_call) =
+        install_ports(&mut visual, window, &dir, two_cards_projection());
     let stop_call = Arc::new(RecordingStopCall::default());
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.set_stop_call(stop_call.clone());
@@ -542,52 +530,58 @@ fn s4_emergency_stop_during_declines_stops_send_and_shows_notice(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn s4_agent_exit_run_failed_during_declines_never_hangs(cx: &mut TestAppContext) {
-    let (dir, window, mut visual) = open_window(cx, "s4-agent-exit", |_| {});
-    let initial = projection(
-        THREAD_ID,
-        "ask_first",
-        "running",
-        vec![pending_entry("req-1")],
-        vec![approval_item("req-1", "echo one", 1)],
-        1,
-    );
-    let (_mode, answers, send_call) = install_ports(&mut visual, window, &dir, initial);
-    set_composer_text(&mut visual, window, "Agent exited text");
+fn v2_no_reply_ends_at_time_limit_frees_send_and_mode_control_and_shows_notice(
+    cx: &mut TestAppContext,
+) {
+    let (dir, window, mut visual) = open_window(cx, "v2-limit-frees", |_| {});
+    let (_mode, answers, send_call) =
+        install_ports(&mut visual, window, &dir, one_card_projection());
+    set_composer_text(&mut visual, window, "Wait for time limit");
     support::press(&mut visual, "enter");
     support::draw(&mut visual);
-    assert_eq!(answers.borrow().len(), 1);
+    let cmd = answers.borrow()[0].command_id.clone();
 
-    // Agent exits: run transitions to failed and pending_requests clears with no answer reply.
     let exited = projection(THREAD_ID, "ask_first", "failed", Vec::new(), Vec::new(), 2);
     apply_rev(&mut visual, window, THREAD_ID, 2, exited);
+    click(&mut visual, chooser_texts::MODE_CONTROL_ID);
+    assert!(visual.debug_bounds(chooser_texts::MODE_LIST_ID).is_none());
+
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::ApprovalAnswer {
+                command_id: cmd,
+                result: Err(ClientError::transport(
+                    FailureReason::TimeLimit,
+                    "time limit",
+                )),
+            },
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    support::draw(&mut visual);
     assert!(send_call.requests().is_empty());
     assert!(
-        support::a11y_tree(&mut visual)
-            .contains(approval_decline_texts::DECLINE_REQUEST_ENDED_TEXT)
+        support::a11y_tree(&mut visual).contains(approval_decline_texts::DECLINE_TIME_LIMIT_TEXT)
     );
     assert_eq!(
         composer_text(&mut visual, window).as_deref(),
-        Some("Agent exited text")
+        Some("Wait for time limit")
     );
-
-    // Send is no longer hung: pressing Send sends the message right away.
-    support::press(&mut visual, "enter");
+    click(&mut visual, chooser_texts::MODE_CONTROL_ID);
+    assert!(visual.debug_bounds(chooser_texts::MODE_LIST_ID).is_some());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    click(&mut visual, "composer-send");
     let sends = wait_send_calls(&mut visual, window, &send_call, 1);
-    assert_eq!(sends[0].1.text, "Agent exited text");
+    assert_eq!(sends[0].1.text, "Wait for time limit");
 }
 
 #[gpui::test]
 fn s6_thread_data_without_content_keeps_shown_card_visible(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window(cx, "s6-no-content", |_| {});
-    let initial = projection(
-        THREAD_ID,
-        "ask_first",
-        "running",
-        vec![pending_entry("req-1")],
-        vec![approval_item("req-1", "echo one", 1)],
-        1,
-    );
+    let initial = one_card_projection();
     setup_thread(&mut visual, window, initial.clone());
     assert!(
         visual
@@ -632,10 +626,14 @@ fn s7_inactive_window_focus_and_text_change_never_hold_new_card(cx: &mut TestApp
         let composer = view.composer_view().expect("composer");
         composer.update(cx, |composer, cx| {
             composer.focus(window, cx);
-            composer.set_text("inactive edit", cx);
+            composer.append_text("inactive edit", window, cx);
         });
     });
     support::draw(&mut visual);
+    assert_eq!(
+        composer_text(&mut visual, window).as_deref(),
+        Some("inactive edit")
+    );
     let with_card = projection(
         THREAD_ID,
         "ask_first",
@@ -750,17 +748,7 @@ fn s9_leave_thread_during_declines_ends_machine_at_once_and_card_keeps_running(
     cx: &mut TestAppContext,
 ) {
     let (dir, window, mut visual) = open_window(cx, "s9-leave-during-decline", |_| {});
-    let two_cards = projection(
-        THREAD_ID,
-        "ask_first",
-        "running",
-        vec![pending_entry("req-1"), pending_entry("req-2")],
-        vec![
-            approval_item("req-1", "echo one", 1),
-            approval_item("req-2", "echo two", 2),
-        ],
-        1,
-    );
+    let two_cards = two_cards_projection();
     let (_mode, answers, send_call) = install_ports(&mut visual, window, &dir, two_cards.clone());
     set_composer_text(&mut visual, window, "Leave then return");
     support::press(&mut visual, "enter");

@@ -324,7 +324,6 @@ fn b26_a13_new_request_during_declines_stops_message_and_shows_notice() {
         DeclineEvent::PendingUpdated {
             key: key(THREAD_ONE),
             pending_ids: set(&["req-1", "req-2", "req-3"]),
-            run_ended: false,
         },
         &mut make_id,
     );
@@ -644,7 +643,6 @@ fn b24_b27_b28_b33_a15_request_held_back_by_b28_gets_no_decline_and_message_goes
         DeclineEvent::PendingUpdated {
             key: key(THREAD_ONE),
             pending_ids: set(&["req-shown", "req-held"]),
-            run_ended: false,
         },
         &mut make_id,
     );

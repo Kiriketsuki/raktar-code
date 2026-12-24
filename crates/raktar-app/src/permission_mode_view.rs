@@ -289,6 +289,9 @@ impl ThreadModeState {
         }
         let live_ok = reply_is_newest || self.last_live_mode == target;
         if !waiting {
+            if self.pending_mode == Some(self.confirmed_mode) {
+                self.pending_mode = None;
+            }
             return ModeCommandOutcome::Ignored;
         }
         if left_thread || current_thread_id != Some(command.input.thread_id.as_str()) {

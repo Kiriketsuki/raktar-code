@@ -20,16 +20,9 @@ use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::route_view::ThreadData;
-use crate::thread_status::{
-    STATUS_CANCELLED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PREPARING, STATUS_QUEUED,
-    STATUS_RUNNING, STATUS_STARTING,
-};
 
 const PENDING_REQUESTS_FIELD: &str = "pending_requests";
 const REQUEST_ID_FIELD: &str = "request_id";
-const RUNS_FIELD: &str = "runs";
-const ORDINAL_FIELD: &str = "ordinal";
-const STATUS_FIELD: &str = "status";
 
 pub(crate) struct ApprovalDeclineHost {
     machines: BTreeMap<ThreadTextKey, DeclineMachine>,
@@ -217,13 +210,11 @@ impl MainWindow {
         };
         let pending_ids: BTreeSet<String> =
             projection_pending_ids(Some(content)).into_iter().collect();
-        let run_ended = thread_run_ended_without_active(content);
         self.dispatch_decline_event(
             &key,
             DeclineEvent::PendingUpdated {
                 key: key.clone(),
                 pending_ids,
-                run_ended,
             },
             cx,
         );
@@ -292,19 +283,17 @@ impl MainWindow {
         let Some(key) = self.waiting_mode_key(thread_id) else {
             return;
         };
-        let current_pending: BTreeSet<String> = self
+        let current_pending: Option<BTreeSet<String>> = self
             .view
             .thread()
             .filter(|thread| thread.thread_id == thread_id)
-            .map(|thread| projection_pending_ids(thread.content()))
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+            .and_then(|thread| thread.content())
+            .map(|content| projection_pending_ids(Some(content)).into_iter().collect());
         let other_running = self
             .timeline
             .read_with(cx, |timeline, _| timeline.running_approval_ids(thread_id));
         let connection_ready = self.state.connection.state == ConnectionState::Connected;
-        let mode_change_pending = self.thread_needs_mode_command(thread_id);
+        let mode_change_pending = self.thread_has_pending_mode_change(thread_id);
         self.dispatch_decline_event(
             &key,
             DeclineEvent::ModeSucceeded {
@@ -342,7 +331,7 @@ impl MainWindow {
             timeline.running_approval_ids(&key.thread_id)
         });
         let connection_ready = self.state.connection.state == ConnectionState::Connected;
-        let mode_change_pending = self.thread_needs_mode_command(&key.thread_id);
+        let mode_change_pending = self.thread_has_pending_mode_change(&key.thread_id);
         self.dispatch_decline_event(
             &key,
             DeclineEvent::AnswerFinished {
@@ -421,7 +410,7 @@ impl MainWindow {
                 request_id,
             } => self.start_decline_command(command_id, thread_id, request_id, cx),
             DeclineAction::SendMessage { key, text } => {
-                if self.thread_needs_mode_command(&key.thread_id) {
+                if self.thread_has_pending_mode_change(&key.thread_id) {
                     self.push_decline_notice(DeclineNotice::ModeChanged, cx);
                     return;
                 }
@@ -611,33 +600,6 @@ fn projection_pending_ids(projection: Option<&Value>) -> Vec<String> {
                 .map(str::to_string)
         })
         .collect()
-}
-
-fn thread_run_ended_without_active(projection: &Value) -> bool {
-    let Some(runs) = projection.get(RUNS_FIELD).and_then(Value::as_array) else {
-        return false;
-    };
-    if runs.is_empty() {
-        return false;
-    }
-    let has_active = runs.iter().any(|run| {
-        matches!(
-            run.get(STATUS_FIELD).and_then(Value::as_str),
-            Some(STATUS_QUEUED | STATUS_PREPARING | STATUS_STARTING | STATUS_RUNNING)
-        )
-    });
-    if has_active {
-        return false;
-    }
-    runs.iter()
-        .max_by_key(|run| run.get(ORDINAL_FIELD).and_then(Value::as_u64).unwrap_or(0))
-        .and_then(|run| run.get(STATUS_FIELD).and_then(Value::as_str))
-        .is_some_and(|status| {
-            matches!(
-                status,
-                STATUS_FAILED | STATUS_INTERRUPTED | STATUS_CANCELLED
-            )
-        })
 }
 
 #[cfg(test)]

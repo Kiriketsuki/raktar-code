@@ -123,7 +123,7 @@ pub enum DeclineEvent {
     Start(DeclineStartInput),
     ModeSucceeded {
         key: ThreadTextKey,
-        current_pending: BTreeSet<String>,
+        current_pending: Option<BTreeSet<String>>,
         other_running: BTreeSet<String>,
         connection_ready: bool,
         mode_change_pending: bool,
@@ -141,7 +141,6 @@ pub enum DeclineEvent {
     PendingUpdated {
         key: ThreadTextKey,
         pending_ids: BTreeSet<String>,
-        run_ended: bool,
     },
     RunStopped {
         key: ThreadTextKey,
@@ -242,7 +241,7 @@ impl DeclineMachine {
                     connection_ready,
                     mode_change_pending,
                 };
-                self.on_mode_succeeded(&key, &current_pending, ctx, make_command_id)
+                self.on_mode_succeeded(&key, current_pending.as_ref(), ctx, make_command_id)
             }
             DeclineEvent::ModeAborted { key } => self.on_mode_aborted(&key),
             DeclineEvent::AnswerFinished {
@@ -265,11 +264,10 @@ impl DeclineMachine {
 
     fn on_status_event(&mut self, event: DeclineEvent) -> Vec<DeclineAction> {
         match event {
-            DeclineEvent::PendingUpdated {
-                key,
-                pending_ids,
-                run_ended,
-            } => self.on_pending_updated(&key, &pending_ids, run_ended),
+            DeclineEvent::PendingUpdated { key, pending_ids } => {
+                self.on_pending_updated(&key, &pending_ids);
+                Vec::new()
+            }
             DeclineEvent::RunStopped { key } => self.on_run_stopped(&key),
             DeclineEvent::TextChanged { key, raw_text } => {
                 self.on_text_changed(&key, &raw_text);
@@ -299,9 +297,11 @@ impl DeclineMachine {
         if self.is_active() {
             return Vec::new();
         }
-        if !input.needs_mode_command
-            && input.active_thread_id.as_deref() != Some(input.key.thread_id.as_str())
-        {
+        let thread_open = input.active_thread_id.as_deref() == Some(input.key.thread_id.as_str());
+        if !thread_open {
+            if input.needs_mode_command {
+                return Vec::new();
+            }
             return vec![DeclineAction::SendMessage {
                 key: input.key,
                 text: input.raw_text,
@@ -315,7 +315,7 @@ impl DeclineMachine {
             .iter()
             .filter(|request| request.visible && request.live)
             .collect();
-        if !targets.is_empty()
+        if (input.needs_mode_command || !targets.is_empty())
             && let Some(notice) = start_blocker(&input, &targets)
         {
             return vec![end_hold, DeclineAction::PushNotice(notice)];
@@ -366,7 +366,7 @@ impl DeclineMachine {
     fn on_mode_succeeded(
         &mut self,
         key: &ThreadTextKey,
-        current_pending: &BTreeSet<String>,
+        current_pending: Option<&BTreeSet<String>>,
         ctx: AdvanceContext<'_>,
         make_command_id: &mut impl FnMut() -> Result<String, String>,
     ) -> Vec<DeclineAction> {
@@ -377,20 +377,24 @@ impl DeclineMachine {
         let DeclineState::WaitingMode(mut run) = std::mem::take(&mut self.state) else {
             return Vec::new();
         };
-        if current_pending
-            .iter()
-            .any(|id| !run.known_pending.contains(id))
-        {
-            set_stop_reason(&mut run, DeclineNotice::NewRequestArrived);
+        if let Some(current_pending) = current_pending {
+            if current_pending
+                .iter()
+                .any(|id| !run.known_pending.contains(id))
+            {
+                set_stop_reason(&mut run, DeclineNotice::NewRequestArrived);
+            }
+            if let Some(notice) = run.stop_reason {
+                return notice_action(notice);
+            }
+            run.remaining.retain(|id| current_pending.contains(id));
+        } else if let Some(notice) = run.stop_reason {
+            return notice_action(notice);
         }
-        if let Some(notice) = run.stop_reason {
-            return vec![DeclineAction::PushNotice(notice)];
-        }
-        run.remaining.retain(|id| current_pending.contains(id));
         if !run.remaining.is_empty() && !run.has_state_operate {
-            return vec![DeclineAction::PushNotice(DeclineNotice::AnswerFailed {
+            return notice_action(DeclineNotice::AnswerFailed {
                 reason: APPROVAL_MISSING_RIGHT_REASON.to_string(),
-            })];
+            });
         }
         self.advance_run(run, ctx, make_command_id)
     }
@@ -430,17 +434,17 @@ impl DeclineMachine {
         if let Some(notice) = run.stop_reason {
             return vec![DeclineAction::PushNotice(notice)];
         }
+        if !ctx.connection_ready {
+            return notice_action(DeclineNotice::ConnectionLost {
+                reason: String::new(),
+            });
+        }
         if has_running_target(&run.remaining, ctx.other_running) {
             return notice_action(DeclineNotice::OtherAnswerInFlight);
         }
         let Some(request_id) = run.remaining.pop_front() else {
             return finish_or_block_mode(run, ctx.mode_change_pending);
         };
-        if !ctx.connection_ready {
-            return notice_action(DeclineNotice::ConnectionLost {
-                reason: String::new(),
-            });
-        }
         let command_id = match make_command_id() {
             Ok(id) => id,
             Err(reason) => return notice_action(DeclineNotice::AnswerFailed { reason }),
@@ -460,37 +464,13 @@ impl DeclineMachine {
         }]
     }
 
-    fn on_pending_updated(
-        &mut self,
-        key: &ThreadTextKey,
-        pending_ids: &BTreeSet<String>,
-        run_ended: bool,
-    ) -> Vec<DeclineAction> {
-        let new_request = self.active_run_mut(key).is_some_and(|run| {
-            if pending_ids.iter().any(|id| !run.known_pending.contains(id)) {
-                set_stop_reason(run, DeclineNotice::NewRequestArrived);
-                true
-            } else {
-                false
-            }
-        });
-        if new_request || !run_ended {
-            return Vec::new();
-        }
-        let should_end = matches!(
-            &self.state,
-            DeclineState::Declining { run, in_flight }
-                if &run.key == key && !pending_ids.contains(&in_flight.request_id)
-        );
-        if !should_end {
-            return Vec::new();
-        }
-        let DeclineState::Declining { run, .. } = std::mem::take(&mut self.state) else {
-            return Vec::new();
+    fn on_pending_updated(&mut self, key: &ThreadTextKey, pending_ids: &BTreeSet<String>) {
+        let Some(run) = self.active_run_mut(key) else {
+            return;
         };
-        vec![DeclineAction::PushNotice(
-            run.stop_reason.unwrap_or(DeclineNotice::RequestEnded),
-        )]
+        if pending_ids.iter().any(|id| !run.known_pending.contains(id)) {
+            set_stop_reason(run, DeclineNotice::NewRequestArrived);
+        }
     }
 
     fn on_run_stopped(&mut self, key: &ThreadTextKey) -> Vec<DeclineAction> {

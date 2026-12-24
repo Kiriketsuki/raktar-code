@@ -73,14 +73,13 @@ fn d1_mode_command_with_new_request_during_command_declines_nothing_and_stops() 
         DeclineEvent::PendingUpdated {
             key: key(THREAD_ONE),
             pending_ids: set(&["req-1", "req-2"]),
-            run_ended: false,
         },
         &mut make_id,
     );
     let after_mode = machine.on_event(
         DeclineEvent::ModeSucceeded {
             key: key(THREAD_ONE),
-            current_pending: set(&["req-1", "req-2"]),
+            current_pending: Some(set(&["req-1", "req-2"])),
             other_running: BTreeSet::new(),
             connection_ready: true,
             mode_change_pending: false,
@@ -110,7 +109,7 @@ fn d1_mode_command_with_held_card_at_press_does_not_decline_held_card() {
     let after_mode = machine.on_event(
         DeclineEvent::ModeSucceeded {
             key: key(THREAD_ONE),
-            current_pending: set(&["req-1", "req-held"]),
+            current_pending: Some(set(&["req-1", "req-held"])),
             other_running: BTreeSet::new(),
             connection_ready: true,
             mode_change_pending: false,
@@ -148,7 +147,7 @@ fn d1_mode_command_with_held_card_at_press_does_not_decline_held_card() {
     let after_mode_only_held = machine.on_event(
         DeclineEvent::ModeSucceeded {
             key: key(THREAD_ONE),
-            current_pending: set(&["req-held"]),
+            current_pending: Some(set(&["req-held"])),
             other_running: BTreeSet::new(),
             connection_ready: true,
             mode_change_pending: false,
@@ -173,7 +172,7 @@ fn d1_mode_command_request_ended_during_command_gets_no_decline_and_message_goes
     let after_mode = machine.on_event(
         DeclineEvent::ModeSucceeded {
             key: key(THREAD_ONE),
-            current_pending: BTreeSet::new(),
+            current_pending: Some(BTreeSet::new()),
             other_running: BTreeSet::new(),
             connection_ready: true,
             mode_change_pending: false,
@@ -389,23 +388,176 @@ fn s4_run_stopped_during_declines_or_waiting_mode_ends_immediately() {
 }
 
 #[test]
-fn s4_run_ended_during_declines_ends_immediately_with_request_ended() {
+fn v1_mode_succeeded_with_none_pending_keeps_captured_targets_and_declines() {
     let mut machine = DeclineMachine::new();
     let mut make_id = id_maker();
-    let input = start_input(vec![live_visible("req-1"), live_visible("req-2")], false);
+    let input = start_input(vec![live_visible("req-1")], true);
     let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
 
-    let ended = machine.on_event(
-        DeclineEvent::PendingUpdated {
+    let after_mode = machine.on_event(
+        DeclineEvent::ModeSucceeded {
             key: key(THREAD_ONE),
-            pending_ids: BTreeSet::new(),
-            run_ended: true,
+            current_pending: None,
+            other_running: BTreeSet::new(),
+            connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
     assert_eq!(
-        ended,
-        vec![DeclineAction::PushNotice(DeclineNotice::RequestEnded)]
+        after_mode,
+        vec![DeclineAction::SendDecline {
+            command_id: "cmd-1".to_string(),
+            thread_id: THREAD_ONE.to_string(),
+            request_id: "req-1".to_string(),
+        }]
+    );
+    assert!(machine.is_active());
+}
+
+#[test]
+fn v2_pending_update_without_reply_keeps_waiting_until_time_limit() {
+    let mut machine = DeclineMachine::new();
+    let mut make_id = id_maker();
+    let input = start_input(vec![live_visible("req-1")], false);
+    let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
+
+    let updated = machine.on_event(
+        DeclineEvent::PendingUpdated {
+            key: key(THREAD_ONE),
+            pending_ids: BTreeSet::new(),
+        },
+        &mut make_id,
+    );
+    assert!(updated.is_empty());
+    assert!(machine.is_active());
+
+    let timed_out = machine.on_event(
+        DeclineEvent::AnswerFinished {
+            command_id: "cmd-1".to_string(),
+            outcome: DeclineOutcome::TimeLimit,
+            other_running: BTreeSet::new(),
+            connection_ready: true,
+            mode_change_pending: false,
+        },
+        &mut make_id,
+    );
+    assert_eq!(
+        timed_out,
+        vec![DeclineAction::PushNotice(DeclineNotice::TimeLimit)]
     );
     assert!(!machine.is_active());
+}
+
+#[test]
+fn v3_stop_during_mode_command_clears_confirmed_pending_so_narrower_mode_stays() {
+    let mut state = ThreadModeState::new(THREAD_ONE, PermissionMode::AskFirst, 1);
+    state.choose_mode(PermissionMode::Unrestricted);
+    assert!(matches!(
+        state.begin_send("c1".to_string()),
+        ModeSendDecision::StartModeCommand(_)
+    ));
+    state.cancel_send();
+    let reply = state.on_command_finished("c1", Ok(()), Some(THREAD_ONE), 2, "c2".to_string());
+    assert_eq!(reply, ModeCommandOutcome::Ignored);
+    assert_eq!(state.pending_mode, None);
+
+    state.apply_thread_mode(PermissionMode::AskFirst, 3);
+    assert_eq!(state.confirmed_mode, PermissionMode::AskFirst);
+    assert_eq!(state.pending_mode, None);
+    assert_eq!(
+        state.begin_send("c3".to_string()),
+        ModeSendDecision::SendMessage
+    );
+}
+
+#[test]
+fn v5_advance_run_checks_connection_before_sending_message_when_none_left() {
+    let mut machine = DeclineMachine::new();
+    let mut make_id = id_maker();
+    let input = start_input(vec![live_visible("req-1")], false);
+    let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
+
+    let after_decline = machine.on_event(
+        DeclineEvent::AnswerFinished {
+            command_id: "cmd-1".to_string(),
+            outcome: DeclineOutcome::Accepted,
+            other_running: BTreeSet::new(),
+            connection_ready: false,
+            mode_change_pending: false,
+        },
+        &mut make_id,
+    );
+    assert_eq!(
+        after_decline,
+        vec![DeclineAction::PushNotice(DeclineNotice::ConnectionLost {
+            reason: String::new(),
+        })]
+    );
+    assert!(!machine.is_active());
+
+    let mode_only = start_input(Vec::new(), true);
+    let _ = machine.on_event(DeclineEvent::Start(mode_only), &mut make_id);
+    let after_mode = machine.on_event(
+        DeclineEvent::ModeSucceeded {
+            key: key(THREAD_ONE),
+            current_pending: Some(BTreeSet::new()),
+            other_running: BTreeSet::new(),
+            connection_ready: false,
+            mode_change_pending: false,
+        },
+        &mut make_id,
+    );
+    assert_eq!(
+        after_mode,
+        vec![DeclineAction::PushNotice(DeclineNotice::ConnectionLost {
+            reason: String::new(),
+        })]
+    );
+    assert!(!machine.is_active());
+}
+
+#[test]
+fn v6_start_with_mode_command_blocks_unopened_thread_offline_and_no_right() {
+    let mut machine = DeclineMachine::new();
+    let mut make_id = id_maker();
+
+    let mut unopened = start_input(Vec::new(), true);
+    unopened.active_thread_id = Some(THREAD_TWO.to_string());
+    assert!(
+        machine
+            .on_event(DeclineEvent::Start(unopened), &mut make_id)
+            .is_empty()
+    );
+    assert!(!machine.is_waiting_mode());
+
+    let mut offline = start_input(Vec::new(), true);
+    offline.connection_ready = false;
+    assert_eq!(
+        machine.on_event(DeclineEvent::Start(offline), &mut make_id),
+        vec![
+            DeclineAction::EndHold {
+                thread_id: THREAD_ONE.to_string(),
+            },
+            DeclineAction::PushNotice(DeclineNotice::ConnectionLost {
+                reason: APPROVAL_CONNECTION_NOT_READY_REASON.to_string(),
+            }),
+        ]
+    );
+    assert!(!machine.is_waiting_mode());
+
+    let mut no_right = start_input(Vec::new(), true);
+    no_right.has_state_operate = false;
+    assert_eq!(
+        machine.on_event(DeclineEvent::Start(no_right), &mut make_id),
+        vec![
+            DeclineAction::EndHold {
+                thread_id: THREAD_ONE.to_string(),
+            },
+            DeclineAction::PushNotice(DeclineNotice::AnswerFailed {
+                reason: APPROVAL_MISSING_RIGHT_REASON.to_string(),
+            }),
+        ]
+    );
+    assert!(!machine.is_waiting_mode());
 }

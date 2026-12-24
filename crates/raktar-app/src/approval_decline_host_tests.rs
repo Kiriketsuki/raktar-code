@@ -5,17 +5,21 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext, TestAppContext, VisualTestContext};
 use raktar_client::{
-    CatalogPhase, ConnectionState, ConnectionUpdate, PermissionMode, SendMessageInput, ThreadPhase,
+    CatalogPhase, ConnectionState, ConnectionUpdate, PermissionMode, SendMessageInput,
+    SetThreadPermissionModeInput, SetThreadPermissionModeReply, StopThreadInput, ThreadPhase,
 };
 use serde_json::{Value, json};
 
 use crate::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use crate::approval_decline_texts;
+use crate::catalog_data::PresentedRunRow;
 use crate::composer_host::SendMessageCall;
 use crate::local_connection::LocalConnectionView;
 use crate::main_window::{AppRuntime, MainWindow, open_main_window};
+use crate::permission_mode_view::SetPermissionModeCall;
 use crate::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use crate::shell_runner::{ShellEvent, ShellSnapshot};
+use crate::stop_host::StopCall;
 use crate::window_placement::{PlacementTracker, initial_placement};
 
 const ENV_ID: &str = "env-1";
@@ -279,4 +283,272 @@ fn s10_hold_timer_waking_early_schedules_again_until_delay_passes(cx: &mut TestA
         })
         .expect("check");
     assert!(!still_held);
+}
+
+#[derive(Default)]
+struct RecordingModeCall {
+    calls: Mutex<Vec<(String, SetThreadPermissionModeInput)>>,
+}
+
+impl RecordingModeCall {
+    fn calls(&self) -> Vec<(String, SetThreadPermissionModeInput)> {
+        self.calls.lock().expect("mode calls").clone()
+    }
+}
+
+impl SetPermissionModeCall for RecordingModeCall {
+    fn start_set_permission_mode(&self, command_id: String, input: SetThreadPermissionModeInput) {
+        self.calls
+            .lock()
+            .expect("mode calls")
+            .push((command_id, input));
+    }
+}
+
+#[derive(Default)]
+struct RecordingStopCall {
+    stops: Mutex<Vec<(String, StopThreadInput)>>,
+}
+
+impl StopCall for RecordingStopCall {
+    fn start_stop(&self, command_id: String, input: StopThreadInput) {
+        self.stops.lock().expect("stops").push((command_id, input));
+    }
+
+    fn start_emergency_stop(&self, _command_id: String, _input: raktar_client::EmergencyStopInput) {
+    }
+}
+
+fn empty_thread_data(revision: u64) -> ThreadData {
+    ThreadData {
+        thread_id: THREAD_ID.to_string(),
+        revision,
+        phase: ThreadPhase::Synchronizing,
+        has_projection: false,
+        failure: None,
+        absent: false,
+        title: Some("Thread".to_string()),
+        note: None,
+        projection: None,
+        item_overrides: None,
+    }
+}
+
+#[gpui::test]
+fn v1_thread_data_without_content_during_mode_command_still_declines_visible_card(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut visual) = open_thread_window(cx);
+    let (port, answers) = RecordingAnswerPort::new();
+    let mode_call = Arc::new(RecordingModeCall::default());
+    let send_call = Arc::new(RecordingSend::default());
+    visual
+        .update_window(window, |root, _window, cx| {
+            let main = root.downcast::<MainWindow>().map_err(|_| ()).expect("main");
+            main.update(cx, |view, cx| {
+                view.set_timeline_answer_port(Box::new(port), cx);
+                view.set_set_permission_mode_call(mode_call.clone());
+                view.set_send_call(send_call.clone());
+                view.composer
+                    .mode_states
+                    .get_mut(THREAD_ID)
+                    .expect("mode state")
+                    .choose_mode(PermissionMode::AskFirst);
+                view.replace_composer_text("Must decline req-1", cx);
+                view.on_composer_send(cx);
+            });
+        })
+        .expect("send");
+    draw(&mut visual);
+    let mode_cmd = mode_call.calls()[0].0.clone();
+
+    visual
+        .update_window(window, |root, _window, cx| {
+            let main = root.downcast::<MainWindow>().map_err(|_| ()).expect("main");
+            main.update(cx, |view, cx| {
+                view.apply_thread_data(Some(empty_thread_data(2)), cx);
+                view.apply_shell_event(
+                    ShellEvent::SetThreadPermissionMode {
+                        command_id: mode_cmd,
+                        result: Ok(SetThreadPermissionModeReply { cursor: 2 }),
+                    },
+                    Duration::ZERO,
+                    cx,
+                );
+            });
+        })
+        .expect("mode reply");
+    draw(&mut visual);
+
+    assert_eq!(answers.borrow().len(), 1);
+    assert_eq!(answers.borrow()[0].input.request_id, "req-1");
+    assert!(send_call.requests().is_empty());
+}
+
+#[gpui::test]
+fn v3_choose_send_stop_reply_other_client_narrows_then_send_sends_no_mode_command(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut visual) = open_thread_window(cx);
+    let mode_call = Arc::new(RecordingModeCall::default());
+    let send_call = Arc::new(RecordingSend::default());
+    let stop_call = Arc::new(RecordingStopCall::default());
+    let mut row = ThreadRow::plain(THREAD_ID, PROJECT_ID, "Thread");
+    row.presented_run = Some(PresentedRunRow {
+        run_id: "r1".to_string(),
+        status: "running".to_string(),
+        ..PresentedRunRow::default()
+    });
+    let catalog = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: PROJECT_ID.to_string(),
+            title: "Project".to_string(),
+            workspace_root: String::new(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: vec![row].into(),
+    };
+    let initial_ask = json!({
+        "thread": {
+            "thread_id": THREAD_ID,
+            "provider": "local",
+            "model": "m1",
+            "permission_mode": "ask_first"
+        },
+        "runs": [{"run_id": "r1", "ordinal": 1, "status": "running"}],
+        "pending_requests": [],
+        "items": [],
+        "position": 2
+    });
+    visual
+        .update_window(window, |root, _window, cx| {
+            let main = root.downcast::<MainWindow>().map_err(|_| ()).expect("main");
+            main.update(cx, |view, cx| {
+                view.set_set_permission_mode_call(mode_call.clone());
+                view.set_send_call(send_call.clone());
+                view.set_stop_call(stop_call.clone());
+                view.apply_catalog_data(catalog, cx);
+                view.apply_thread_data(
+                    Some(ThreadData {
+                        thread_id: THREAD_ID.to_string(),
+                        revision: 2,
+                        phase: ThreadPhase::Live,
+                        has_projection: true,
+                        failure: None,
+                        absent: false,
+                        title: Some("Thread".to_string()),
+                        note: None,
+                        projection: Some(Arc::new(initial_ask)),
+                        item_overrides: None,
+                    }),
+                    cx,
+                );
+                view.composer
+                    .mode_states
+                    .get_mut(THREAD_ID)
+                    .expect("mode state")
+                    .choose_mode(PermissionMode::Unrestricted);
+                view.replace_composer_text("Stopped mode send", cx);
+                view.on_composer_send(cx);
+                view.press_stop_current(cx);
+            });
+        })
+        .expect("send and stop");
+    draw(&mut visual);
+    assert_eq!(mode_call.calls().len(), 1);
+    let mode_cmd = mode_call.calls()[0].0.clone();
+
+    let narrowed = json!({
+        "thread": {
+            "thread_id": THREAD_ID,
+            "provider": "local",
+            "model": "m1",
+            "permission_mode": "ask_first"
+        },
+        "runs": [],
+        "pending_requests": [],
+        "items": [],
+        "position": 5
+    });
+    visual
+        .update_window(window, |root, _window, cx| {
+            let main = root.downcast::<MainWindow>().map_err(|_| ()).expect("main");
+            main.update(cx, |view, cx| {
+                view.apply_shell_event(
+                    ShellEvent::SetThreadPermissionMode {
+                        command_id: mode_cmd,
+                        result: Ok(SetThreadPermissionModeReply { cursor: 3 }),
+                    },
+                    Duration::ZERO,
+                    cx,
+                );
+                view.apply_thread_data(
+                    Some(ThreadData {
+                        thread_id: THREAD_ID.to_string(),
+                        revision: 3,
+                        phase: ThreadPhase::Live,
+                        has_projection: true,
+                        failure: None,
+                        absent: false,
+                        title: Some("Thread".to_string()),
+                        note: None,
+                        projection: Some(Arc::new(narrowed)),
+                        item_overrides: None,
+                    }),
+                    cx,
+                );
+                view.on_composer_send(cx);
+            });
+        })
+        .expect("reply narrow and send");
+    draw(&mut visual);
+
+    assert_eq!(mode_call.calls().len(), 1);
+}
+
+#[gpui::test]
+fn v7_second_guard_blocks_message_even_when_thread_has_no_content(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_thread_window(cx);
+    let (port, answers) = RecordingAnswerPort::new();
+    let send_call = Arc::new(RecordingSend::default());
+    visual
+        .update_window(window, |root, _window, cx| {
+            let main = root.downcast::<MainWindow>().map_err(|_| ()).expect("main");
+            main.update(cx, |view, cx| {
+                view.set_timeline_answer_port(Box::new(port), cx);
+                view.set_send_call(send_call.clone());
+                view.replace_composer_text("Guard with no content", cx);
+                view.on_composer_send(cx);
+            });
+        })
+        .expect("send");
+    draw(&mut visual);
+    let cmd = answers.borrow()[0].command_id.clone();
+
+    visual
+        .update_window(window, |root, _window, cx| {
+            let main = root.downcast::<MainWindow>().map_err(|_| ()).expect("main");
+            main.update(cx, |view, cx| {
+                view.apply_thread_data(Some(empty_thread_data(2)), cx);
+                view.composer
+                    .mode_states
+                    .get_mut(THREAD_ID)
+                    .expect("mode state")
+                    .choose_mode(PermissionMode::AskFirst);
+                view.finish_timeline_answer(&cmd, Ok(()), cx);
+            });
+        })
+        .expect("finish");
+    draw(&mut visual);
+
+    assert!(send_call.requests().is_empty());
+    let notices = visual
+        .update_window(window, |root, _window, cx| {
+            let main = root.downcast::<MainWindow>().map_err(|_| ()).expect("main");
+            main.read_with(cx, |view, cx| view.notice_texts(cx))
+        })
+        .expect("read");
+    assert!(notices.contains(&approval_decline_texts::DECLINE_MODE_CHANGED_TEXT.to_string()));
 }

@@ -1,0 +1,217 @@
+//! Pure visit state machine of spec 13 B35, B39, B53 and A19.
+
+use std::time::Duration;
+
+use jiff::Timestamp;
+
+use crate::catalog_data::ThreadRow;
+
+pub const VISIT_MIN_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisitRunMarker {
+    pub run_id: String,
+    pub status: String,
+    pub finish_time: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadVisitMarker {
+    pub updated_at: Option<Timestamp>,
+    pub run: Option<VisitRunMarker>,
+}
+
+impl ThreadVisitMarker {
+    pub fn from_row(row: &ThreadRow) -> Self {
+        Self {
+            updated_at: row.updated_at,
+            run: row.presented_run.as_ref().map(|run| VisitRunMarker {
+                run_id: run.run_id.clone(),
+                status: run.status.clone(),
+                finish_time: run.completed_at,
+            }),
+        }
+    }
+
+    pub fn run_ended(previous: Option<&Self>, next: &Self) -> bool {
+        let Some(run) = next.run.as_ref() else {
+            return false;
+        };
+        if !is_terminal_status(&run.status) {
+            return false;
+        }
+        match previous.and_then(|value| value.run.as_ref()) {
+            Some(previous_run) => {
+                previous_run.run_id != run.run_id || !is_terminal_status(&previous_run.status)
+            }
+            None => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadVisits {
+    open: bool,
+    focused: bool,
+    reported_change: Option<Timestamp>,
+    last_sent_at: Option<Duration>,
+    pending: Option<Timestamp>,
+}
+
+impl Default for ThreadVisits {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ThreadVisits {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            focused: false,
+            reported_change: None,
+            last_sent_at: None,
+            pending: None,
+        }
+    }
+
+    pub fn opened(
+        mut self,
+        at: Duration,
+        change_time: Option<Timestamp>,
+        last_visit: Option<Timestamp>,
+        focused: bool,
+    ) -> (Self, Option<Timestamp>) {
+        self.open = true;
+        self.focused = focused;
+        self.reported_change = None;
+        self.last_sent_at = None;
+        self.pending = None;
+        let Some(change_time) = change_time else {
+            return (self, None);
+        };
+        if focused {
+            (self.emit(at, change_time), Some(change_time))
+        } else {
+            self.pending = Some(change_time);
+            (self, None)
+        }
+    }
+
+    pub fn focus_gained(
+        mut self,
+        at: Duration,
+        last_visit: Option<Timestamp>,
+    ) -> (Self, Option<Timestamp>) {
+        self.focused = true;
+        if !self.open {
+            return (self, None);
+        }
+        let Some(change_time) = self.pending.take() else {
+            return (self, None);
+        };
+        if self.is_reported(change_time) || is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            return (self, None);
+        }
+        (self.emit(at, change_time), Some(change_time))
+    }
+
+    pub fn focus_lost(mut self) -> Self {
+        self.focused = false;
+        self
+    }
+
+    pub fn record_changed(
+        mut self,
+        at: Duration,
+        change_time: Option<Timestamp>,
+        last_visit: Option<Timestamp>,
+    ) -> (Self, Option<Timestamp>) {
+        let Some(change_time) = change_time else {
+            return (self, None);
+        };
+        if self.is_reported(change_time) {
+            return (self, None);
+        }
+        if is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            self.pending = None;
+            return (self, None);
+        }
+        if !self.open {
+            return (self, None);
+        }
+        if !self.focused {
+            self.pending = Some(change_time);
+            return (self, None);
+        }
+        if self.is_due(at) {
+            (self.emit(at, change_time), Some(change_time))
+        } else {
+            self.pending = Some(change_time);
+            (self, None)
+        }
+    }
+
+    pub fn run_ended(
+        mut self,
+        at: Duration,
+        change_time: Option<Timestamp>,
+        finish_time: Option<Timestamp>,
+        last_visit: Option<Timestamp>,
+    ) -> (Self, Option<Timestamp>) {
+        let Some(change_time) = change_time else {
+            return (self, None);
+        };
+        if self.is_reported(change_time) || is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            self.pending = None;
+            return (self, None);
+        }
+        let unseen =
+            finish_time.is_some_and(|finish| last_visit.is_none_or(|visit| finish > visit));
+        if !unseen {
+            return self.record_changed(at, Some(change_time), last_visit);
+        }
+        if !self.open {
+            return (self, None);
+        }
+        if !self.focused {
+            self.pending = Some(change_time);
+            return (self, None);
+        }
+        (self.emit(at, change_time), Some(change_time))
+    }
+
+    fn emit(mut self, at: Duration, change_time: Timestamp) -> Self {
+        self.reported_change = Some(change_time);
+        self.last_sent_at = Some(at);
+        self.pending = None;
+        self
+    }
+
+    fn is_reported(&self, change_time: Timestamp) -> bool {
+        self.reported_change
+            .is_some_and(|reported| change_time <= reported)
+    }
+
+    fn is_due(&self, at: Duration) -> bool {
+        match self.last_sent_at {
+            Some(sent) => at.saturating_sub(sent) >= VISIT_MIN_INTERVAL,
+            None => true,
+        }
+    }
+}
+
+fn is_terminal_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "interrupted" | "cancelled")
+}
+
+fn is_covered(last_visit: Option<Timestamp>, change_time: Timestamp) -> bool {
+    last_visit.is_some_and(|visit| change_time <= visit)
+}
+
+#[cfg(test)]
+#[path = "thread_visits_tests.rs"]
+mod tests;

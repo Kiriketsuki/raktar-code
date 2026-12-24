@@ -58,6 +58,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
         self.maybe_start_home_draft(cx);
+        self.sync_thread_visit(Some(window.is_window_active()), cx);
         self.sync_thread(before, cx);
         cx.notify();
     }
@@ -68,6 +69,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
         self.maybe_start_home_draft(cx);
+        self.sync_thread_visit(Some(window.is_window_active()), cx);
         self.sync_thread(before, cx);
         cx.notify();
     }
@@ -77,6 +79,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
         self.maybe_start_home_draft(cx);
+        self.sync_thread_visit(None, cx);
         self.sync_thread(before, cx);
         cx.notify();
     }

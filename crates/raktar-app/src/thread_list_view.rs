@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Task,
     UniformListScrollHandle, Window, div, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
 
-use crate::app_lifecycle::local_state;
+use crate::app_lifecycle::{local_state, runtime_now};
 use crate::error_notice::ErrorOrigin;
 use crate::main_window::{MainWindow, open_error_window};
 use crate::route_view::Route;
@@ -27,8 +27,9 @@ use crate::theme::{
 };
 use crate::thread_list_model::{
     EVERY_SECOND, ThreadList, ThreadListInput, ThreadListRow, ThreadListTick, active_project_id,
-    build_thread_list,
+    build_thread_list, effective_last_visit,
 };
+use crate::thread_visits::{ThreadVisitMarker, ThreadVisits};
 
 pub const SIDEBAR_NEW_THREAD_ID: &str = "sidebar-new-thread";
 const THREAD_ROWS_LIST_ID: &str = "thread-list-rows";
@@ -50,6 +51,10 @@ pub(crate) struct ThreadListView {
     timer: Option<Task<()>>,
     timer_kind: ThreadListTimer,
     timer_generation: u64,
+    visit_thread_id: Option<String>,
+    visit_machine: ThreadVisits,
+    visit_seen: Option<ThreadVisitMarker>,
+    visit_focused: bool,
 }
 
 impl ThreadListView {
@@ -63,6 +68,10 @@ impl ThreadListView {
             timer: None,
             timer_kind: ThreadListTimer::None,
             timer_generation: 0,
+            visit_thread_id: None,
+            visit_machine: ThreadVisits::new(),
+            visit_seen: None,
+            visit_focused: false,
         }
     }
 }
@@ -78,6 +87,111 @@ impl MainWindow {
 
     pub fn new_thread_button_focus(&self) -> &FocusHandle {
         &self.thread_list.new_thread_focus
+    }
+
+    pub(crate) fn sync_thread_visit_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.is_window_active();
+        self.apply_visit_focus(focused, cx);
+    }
+
+    pub(crate) fn sync_thread_visit(&mut self, focused: Option<bool>, cx: &mut Context<Self>) {
+        if let Some(focused) = focused {
+            self.apply_visit_focus(focused, cx);
+        }
+        let next_thread = self.view.route().thread_id().map(str::to_string);
+        if next_thread != self.thread_list.visit_thread_id {
+            self.open_visit_thread(next_thread, cx);
+            return;
+        }
+        self.observe_visit_row(cx);
+    }
+
+    fn apply_visit_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if self.thread_list.visit_focused == focused {
+            return;
+        }
+        self.thread_list.visit_focused = focused;
+        let Some(thread_id) = self.thread_list.visit_thread_id.clone() else {
+            return;
+        };
+        if !focused {
+            self.thread_list.visit_machine = self.thread_list.visit_machine.clone().focus_lost();
+            return;
+        }
+        let last_visit = self.open_row_last_visit(cx);
+        let at = runtime_now(&*cx);
+        let (machine, visit) = self
+            .thread_list
+            .visit_machine
+            .clone()
+            .focus_gained(at, last_visit);
+        self.thread_list.visit_machine = machine;
+        if let Some(visit) = visit {
+            self.deliver_thread_visit(&thread_id, visit, cx);
+        }
+    }
+
+    fn open_visit_thread(&mut self, next_thread: Option<String>, cx: &mut Context<Self>) {
+        self.thread_list.visit_thread_id = next_thread;
+        self.thread_list.visit_seen = None;
+        self.thread_list.visit_machine = ThreadVisits::new();
+        let Some(thread_id) = self.thread_list.visit_thread_id.clone() else {
+            return;
+        };
+        let Some(row) = self.view.catalog().thread(&thread_id).cloned() else {
+            return;
+        };
+        let saved = saved_visits(cx);
+        let last_visit = effective_last_visit(&row, &saved);
+        let at = runtime_now(&*cx);
+        let focused = self.thread_list.visit_focused;
+        let (machine, visit) = ThreadVisits::new().opened(at, row.updated_at, last_visit, focused);
+        self.thread_list.visit_machine = machine;
+        self.thread_list.visit_seen = Some(ThreadVisitMarker::from_row(&row));
+        if let Some(visit) = visit {
+            self.deliver_thread_visit(&thread_id, visit, cx);
+        }
+    }
+
+    fn observe_visit_row(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_list.visit_thread_id.clone() else {
+            return;
+        };
+        let Some(row) = self.view.catalog().thread(&thread_id).cloned() else {
+            return;
+        };
+        let marker = ThreadVisitMarker::from_row(&row);
+        if self.thread_list.visit_seen.as_ref() == Some(&marker) {
+            return;
+        }
+        let previous = self.thread_list.visit_seen.replace(marker.clone());
+        let saved = saved_visits(cx);
+        let last_visit = effective_last_visit(&row, &saved);
+        let at = runtime_now(&*cx);
+        let finish_time = marker.run.as_ref().and_then(|run| run.finish_time);
+        let current = self.thread_list.visit_machine.clone();
+        let (machine, visit) = if ThreadVisitMarker::run_ended(previous.as_ref(), &marker) {
+            current.run_ended(at, marker.updated_at, finish_time, last_visit)
+        } else {
+            current.record_changed(at, marker.updated_at, last_visit)
+        };
+        self.thread_list.visit_machine = machine;
+        if let Some(visit) = visit {
+            self.deliver_thread_visit(&thread_id, visit, cx);
+        }
+    }
+
+    fn open_row_last_visit(&self, cx: &App) -> Option<Timestamp> {
+        let thread_id = self.thread_list.visit_thread_id.as_deref()?;
+        let row = self.view.catalog().thread(thread_id)?;
+        let saved = saved_visits(cx);
+        effective_last_visit(row, &saved)
+    }
+
+    fn deliver_thread_visit(&mut self, thread_id: &str, visit: Timestamp, cx: &mut Context<Self>) {
+        // Issue #367 sends the typed Visit thread command here before the saved time.
+        crate::app_lifecycle::record_thread_visit(cx, thread_id, visit.as_millisecond());
+        cx.notify();
     }
 
     pub(crate) fn render_sidebar_content(
@@ -279,9 +393,7 @@ impl MainWindow {
     }
 
     fn compute_thread_list(&self, cx: &mut Context<Self>) -> ThreadList {
-        let saved_visits = local_state(cx)
-            .map(|state| state.sidebar.last_visit_times)
-            .unwrap_or_default();
+        let saved_visits = saved_visits(cx);
         let catalog = self.view.catalog();
         let project_id = active_project_id(catalog).map(str::to_string);
         let open_thread = self.view.route().thread_id().map(str::to_string);
@@ -431,4 +543,10 @@ fn timer_delay(kind: ThreadListTimer) -> Duration {
             Duration::from_millis(u64::try_from(delay_ms).unwrap_or(0))
         }
     }
+}
+
+fn saved_visits(cx: &App) -> BTreeMap<String, i64> {
+    local_state(cx)
+        .map(|state| state.sidebar.last_visit_times)
+        .unwrap_or_default()
 }

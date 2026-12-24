@@ -309,6 +309,7 @@ impl MainWindow {
     }
 
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
             return;
         }

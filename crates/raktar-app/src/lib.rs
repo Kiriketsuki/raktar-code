@@ -96,6 +96,8 @@ pub mod theme;
 mod thread_data;
 pub mod thread_list_model;
 pub mod thread_list_view;
+mod thread_view_keep;
+pub mod thread_visits;
 pub mod timeline_follow;
 pub mod timeline_layout;
 pub mod timeline_model;

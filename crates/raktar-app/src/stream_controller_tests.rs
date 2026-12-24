@@ -451,3 +451,48 @@ fn e8_b150_r1_3_catalog_stream_error_keeps_rows_and_retries() {
             .any(|action| matches!(action, StreamAction::SubscribeCatalog(None)))
     );
 }
+
+#[test]
+fn b18_a8_reopen_after_four_minutes_keeps_content_and_after_six_loads_new() {
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    let _ = controller.start(now);
+    let _ = controller.route_changed(Some("t1".to_string()), now);
+    let snapshot = ThreadSnapshot {
+        cursor: 4,
+        projection: json!({"thread": {"thread_id": "t1", "title": "Alpha"}}),
+        older_page_token: None,
+        has_older_items: None,
+    };
+    let _ = controller.thread_event(ThreadStreamEvent::Snapshot(snapshot), now);
+    let _ = controller.thread_event(ThreadStreamEvent::Marker, now);
+    let _ = controller.route_changed(Some("t2".to_string()), now);
+    let four = now + Duration::from_secs(240);
+    let _ = controller.tick(four);
+    let actions = controller.route_changed(Some("t1".to_string()), four);
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        StreamAction::SubscribeThread {
+            thread_id,
+            cursor: Some(4),
+            stream_text: true
+        } if thread_id == "t1"
+    )));
+    let data = controller.thread_data().expect("cached thread data");
+    assert!(data.has_projection);
+    assert!(data.projection.is_some());
+    let _ = controller.route_changed(Some("t2".to_string()), four);
+    let ten = four + Duration::from_secs(360);
+    let _ = controller.tick(ten);
+    let actions = controller.route_changed(Some("t1".to_string()), ten);
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        StreamAction::SubscribeThread {
+            thread_id,
+            cursor: None,
+            ..
+        } if thread_id == "t1"
+    )));
+    let data = controller.thread_data().expect("fresh thread data");
+    assert!(!data.has_projection);
+}

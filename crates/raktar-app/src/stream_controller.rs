@@ -18,6 +18,7 @@ use crate::route_view::{CatalogData, ItemOverride, ThreadData, ThreadFailure};
 use crate::stream_thread_cache::{
     item_from_projection, next_item_overrides, next_projection, same_override,
 };
+use crate::thread_view_keep::ClosedThreadViews;
 
 // The local server binary keeps its version and migration head for one app run.
 // raktar-client does not expose the environment profile here, so one stamp is enough.
@@ -125,6 +126,7 @@ pub struct StreamController {
     thread_cache: Option<ThreadData>,
     thread_copies: u64,
     logged_unknown_events: BTreeSet<(String, String)>,
+    closed_threads: ClosedThreadViews,
 }
 
 impl Default for StreamController {
@@ -145,6 +147,7 @@ impl StreamController {
             thread_cache: None,
             thread_copies: 0,
             logged_unknown_events: BTreeSet::new(),
+            closed_threads: ClosedThreadViews::new(),
         }
     }
 
@@ -166,13 +169,19 @@ impl StreamController {
             return Vec::new();
         }
         let mut actions = Vec::new();
-        if self.thread.take().is_some() {
+        if let Some(stream) = self.thread.take() {
             actions.push(StreamAction::UnsubscribeThread);
+            self.closed_threads
+                .close(stream.thread_id, stream.view, now);
         }
         if let Some(thread_id) = thread_id {
+            let view = self
+                .closed_threads
+                .take(&thread_id)
+                .unwrap_or_else(ThreadView::new);
             let mut stream = ThreadStream {
                 thread_id,
-                view: ThreadView::new(),
+                view,
                 failure: None,
                 absent: false,
                 subscription_open: false,
@@ -326,6 +335,7 @@ impl StreamController {
         }
         self.retry_catalog(now, &mut actions);
         self.retry_thread(now, &mut actions);
+        self.closed_threads.tick(now);
         self.refresh_thread_cache(content_changed, None);
         actions
     }

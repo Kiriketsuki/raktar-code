@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, FocusHandle, Pixels, TestAppContext, VisualTestContext,
-    Window,
+    Window, point, px,
 };
 use jiff::Timestamp;
 use raktar_app::catalog_data::{
@@ -22,7 +22,8 @@ use raktar_app::sidebar_view::SIDEBAR_LIST_ID;
 use raktar_app::storage::FileStateStore;
 use raktar_app::texts;
 use raktar_app::texts::SIDEBAR_LIST_PLACEHOLDER;
-use raktar_app::thread_list_view::{SIDEBAR_NEW_THREAD_ID, thread_row_id};
+use raktar_app::theme::{SIDEBAR_PART_HEIGHT, SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
+use raktar_app::thread_list_view::SIDEBAR_NEW_THREAD_ID;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::ConnectionState;
 
@@ -171,9 +172,17 @@ fn route(visual: &mut VisualTestContext, window: AnyWindowHandle) -> Route {
     with_main_view(visual, window, |view, _window, _cx| view.route().clone())
 }
 
-fn click_id(visual: &mut VisualTestContext, id: &str) {
+fn click_id(visual: &mut VisualTestContext, id: &'static str) {
     let bounds: Bounds<Pixels> = visual.debug_bounds(id).expect("control bounds");
     visual.simulate_click(bounds.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    draw(visual);
+}
+
+fn click_first_row(visual: &mut VisualTestContext) {
+    let x = SIDEBAR_WIDTH / 2.0;
+    let y = TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + SIDEBAR_ROW_HEIGHT / 2.0;
+    visual.simulate_click(point(px(x), px(y)), gpui::Modifiers::none());
     visual.run_until_parked();
     draw(visual);
 }
@@ -231,7 +240,7 @@ fn b1_b4_to_b12_a1_to_a8_rows_show_states_and_live_updates(cx: &mut TestAppConte
             .as_f32(),
         256.0
     );
-    assert!(visual.debug_bounds(thread_row_id("working")).is_some());
+    assert!(visual.debug_bounds("thread-list-rows").is_some());
 }
 
 #[gpui::test]
@@ -283,7 +292,7 @@ fn a9_click_enter_and_space_open_the_thread_route(cx: &mut TestAppContext) {
         window,
         catalog(vec![row("t1", "Alpha", 1_000)]),
     );
-    click_id(&mut visual, &thread_row_id("t1"));
+    click_first_row(&mut visual);
     assert_eq!(
         route(&mut visual, window),
         Route::Thread {

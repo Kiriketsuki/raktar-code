@@ -93,8 +93,8 @@ impl MainWindow {
                 workspace_root: request.folder,
                 create_folder: request.create_missing,
             };
-            if let Some(message) = start_project_create(cx, command_id.clone(), input) {
-                self.apply_start_failure(&command_id, &message, cx);
+            if !start_project_create(cx, command_id.clone(), input) {
+                self.apply_start_failure(&command_id, cx);
             }
             return;
         }
@@ -102,12 +102,12 @@ impl MainWindow {
         if let Some(call) = stand_in {
             call.start_project_create(request);
         } else {
-            self.apply_start_failure(&command_id, SHELL_UNAVAILABLE_MESSAGE, cx);
+            self.apply_start_failure(&command_id, cx);
         }
     }
 
-    fn apply_start_failure(&self, command_id: &str, message: &str, cx: &mut Context<Self>) {
-        let error = ClientError::runtime(message);
+    fn apply_start_failure(&self, command_id: &str, cx: &mut Context<Self>) {
+        let error = ClientError::runtime(SHELL_UNAVAILABLE_MESSAGE);
         self.add_step.update(cx, |step, cx| {
             step.apply_project_result(command_id, Err(error), cx);
         });

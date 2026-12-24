@@ -116,12 +116,14 @@ pub(crate) fn start_project_create(
     cx: &App,
     command_id: String,
     input: CreateProjectInput,
-) -> Option<String> {
-    let shell = cx.try_global::<AppRuntime>()?.shell.as_ref()?;
-    shell
-        .start_project_create(command_id, input)
-        .err()
-        .map(|error| error.message().to_string())
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_project_create(command_id, input).is_ok()
 }
 
 pub(crate) fn local_state(cx: &App) -> Option<LocalState> {

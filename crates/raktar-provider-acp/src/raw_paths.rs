@@ -102,6 +102,7 @@ fn record_tool_update(
         tracker.add_mark(id);
     } else {
         tracker.call_mut(id).apply_valid(overlay);
+        tracker.record_call_activity_files(id);
     }
 }
 

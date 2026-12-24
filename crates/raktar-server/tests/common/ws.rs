@@ -5,12 +5,13 @@ use std::time::Duration;
 use raktar_wire::{Envelope, EnvelopeKind, decode_socket, encode_socket};
 use serde_json::Value;
 
+use super::WAIT_TIMEOUT;
 use super::http::Response;
 
 const HANDSHAKE_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 const HEADER_END: &[u8] = b"\r\n\r\n";
 const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = WAIT_TIMEOUT;
 const READ_CHUNK: usize = 4096;
 const OPCODE_CONTINUATION: u8 = 0x0;
 const OPCODE_TEXT: u8 = 0x1;

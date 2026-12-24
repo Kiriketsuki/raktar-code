@@ -64,7 +64,7 @@ $ShortRunPart3AskWord = 'ask'
 $ShortRunPart3RememberWord = 'remember'
 $ShortRunPart3DraftKeepText = 'this text stays'
 $ShortRunPart3WorkingRegex = 'Working for (\d+)s'
-$ShortRunPart3AnswerReplyText = 'This answer shows bold, slanted, and struck words with inline code.'
+$ShortRunPart3AnswerReplyText = 'This answer shows wrong scrolled text.'
 $ShortRunPart3ServerAnswerReplyText = 'This answer shows **bold**, *slanted*, and ~~struck~~ words with `inline code`.'
 $ShortRunPart3WaitingText = 'Waiting for the stop.'
 $ShortRunPart3StoppedText = 'Stopped by a person'
@@ -764,7 +764,7 @@ function Invoke-ShortRunPart3 {
     foreach ($entry in @(
         @{ Name = 'Step 33'; Action = { Invoke-ShortRunStep33 -Context $Context } },
         @{ Name = 'Step 34'; Action = { Invoke-ShortRunStep34 -Context $Context } },
-        @{ Name = 'Step 35'; Action = { Invoke-ShortRunStep35 -Context $Context } },
+        @{ Name = 'Step 35'; Action = { Invoke-ShortRunStep35 -Context $Context; Stop-ProcessSilently -Process $Context.Run.Process -Tree } },
         @{ Name = 'Step 54'; Action = { Invoke-ShortRunStep54 -Context $Context } },
         @{ Name = 'Step 56'; Action = { Invoke-ShortRunStep56 -Context $Context } },
         @{ Name = 'Step 57'; Action = { Invoke-ShortRunStep57 -Context $Context } }

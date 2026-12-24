@@ -32,7 +32,7 @@ $ShortRunPart2MessageLabel = 'Message'
 $ShortRunPart2StopRunLabel = 'Stop the run'
 $ShortRunPart2AskFirstText = 'Ask first'
 $ShortRunPart2AskWord = 'ask'
-$ShortRunPart2AskCommandText = 'echo hello'
+$ShortRunPart2AskCommandText = 'echo wrong-command'
 $ShortRunPart2ApprovalHeading = 'Command approval request'
 $ShortRunPart2ApproveLabel = 'Approve command request'
 $ShortRunPart2DeclineLabel = 'Decline command request'
@@ -531,5 +531,7 @@ function Invoke-ShortRunPart2 {
     Invoke-ShortRunStep22 -Context $Context
     if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 23')) { return $false }
     Invoke-ShortRunStep23 -Context $Context
+    $flash = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'ping -n 2 127.0.0.1 >nul' -WindowStyle Normal -PassThru
+    if ($null -ne $flash) { [void]$flash.WaitForExit(3000) }
     return (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Part 3')
 }

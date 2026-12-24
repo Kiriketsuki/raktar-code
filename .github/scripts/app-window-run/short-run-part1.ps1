@@ -353,13 +353,14 @@ function Invoke-ShortRunStep7 {
             $issues.Add("field '$ShortRunPart1ArgumentOneLabel' did not appear")
         } else {
             $beforeChecked = Get-ShortRunCheckedTimeText -Handle $h
-            if (-not (Set-AppFieldText -Handle $h -Element $argField -Text $argValue -PressEnter)) {
+            if (-not (Set-AppFieldText -Handle $h -Element $argField -Text $argValue)) {
                 $issues.Add("could not enter '$ShortRunPart1ArgumentOneLabel' value")
             } else {
                 $sawNewCheck = Wait-ShortRunNewCheckSignal -Handle $h -BeforeCheckedText $beforeChecked
                 if (-not $sawNewCheck) {
                     $issues.Add('no new agent check was observed after saving the argument')
                 }
+                [void](Send-AppVirtualKey -Handle $h -Vk $UiVkReturn)
                 if (-not (Wait-ShortRunArgumentSettled -Handle $h -ExpectedValue $argValue)) {
                     $issues.Add('argument value or ready state did not settle')
                 }

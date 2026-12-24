@@ -7,7 +7,7 @@ use raktar_client::{ThreadEvent, ThreadPhase, ThreadView};
 
 pub const MAX_CLOSED_THREAD_VIEWS: usize = 10;
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ClosedThreadViews {
     entries: VecDeque<(String, ThreadView)>,
 }

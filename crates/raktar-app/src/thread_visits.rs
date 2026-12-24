@@ -8,7 +8,7 @@ use crate::catalog_data::ThreadRow;
 
 pub const VISIT_MIN_INTERVAL: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisitRunMarker {
     pub run_id: String,
     pub status: String,
@@ -79,7 +79,7 @@ impl ThreadVisits {
         mut self,
         at: Duration,
         change_time: Option<Timestamp>,
-        last_visit: Option<Timestamp>,
+        _last_visit: Option<Timestamp>,
         focused: bool,
     ) -> (Self, Option<Timestamp>) {
         self.open = true;

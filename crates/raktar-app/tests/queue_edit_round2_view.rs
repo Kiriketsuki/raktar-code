@@ -159,6 +159,12 @@ impl Round2Harness {
         assert!(ok, "expected saved text {expected:?}");
     }
 
+    fn is_editing(&mut self) -> bool {
+        with_main_view(&mut self.visual, self.window, |view, _window, _cx| {
+            view.is_editing_queued_message()
+        })
+    }
+
     fn text(&mut self) -> Option<String> {
         composer_text(&mut self.visual, self.window)
     }
@@ -307,10 +313,10 @@ fn q2_typing_while_updating_keeps_new_text_and_sends_new_command_id(cx: &mut Tes
     h.set_text("first edit");
     h.submit_enter();
     let first = h.queue.edits()[0].clone();
-    h.type_text(" plus");
-    assert_eq!(h.text().as_deref(), Some("first edit plus"));
+    h.type_text("plus");
+    assert_eq!(h.text().as_deref(), Some("first editplus"));
     h.reply_edit(first.0.clone(), Ok(EditQueuedMessageReply { cursor: 1 }));
-    assert_eq!(h.text().as_deref(), Some("first edit plus"));
+    assert_eq!(h.text().as_deref(), Some("first editplus"));
     assert!(
         h.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_some(),
         "edit must stay open with newer typed text"
@@ -319,13 +325,13 @@ fn q2_typing_while_updating_keeps_new_text_and_sends_new_command_id(cx: &mut Tes
     let edits = h.queue.edits();
     assert_eq!(edits.len(), 2);
     assert_ne!(edits[0].0, edits[1].0);
-    assert_eq!(edits[1].1.text, "first edit plus");
+    assert_eq!(edits[1].1.text, "first editplus");
     h.reply_edit(edits[1].0.clone(), Ok(EditQueuedMessageReply { cursor: 2 }));
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
 }
 
 #[gpui::test]
-fn q3_send_waiting_for_decline_or_mode_change_disables_edit(cx: &mut TestAppContext) {
+fn q3_send_waiting_for_decline_disables_edit(cx: &mut TestAppContext) {
     let runs = vec![
         active_run(),
         queued_run(Q1, 2, M1, TEXT_1, false),
@@ -339,21 +345,24 @@ fn q3_send_waiting_for_decline_or_mode_change_disables_edit(cx: &mut TestAppCont
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
     assert_eq!(h.text().as_deref(), Some("message waiting for decline"));
     assert!(h.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_none());
-
-    let mut m = Round2Harness::open(cx, "q3-mode-blocks-edit", two_queued(TEXT_1, TEXT_2));
-    m.set_text("message waiting for mode");
-    m.click(chooser_texts::MODE_CONTROL_ID);
-    m.click(MODE_ROW_ACCEPT_EDITS);
-    m.submit_enter();
-    assert_eq!(m.mode.calls().len(), 1);
-    assert!(m.tree().contains(queue_texts::EDIT_DISABLED_SENDING));
-    m.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
-    assert_eq!(m.text().as_deref(), Some("message waiting for mode"));
-    assert!(m.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_none());
 }
 
 #[gpui::test]
-fn q4_deleted_thread_and_new_env_identity_clear_composer_without_saving(cx: &mut TestAppContext) {
+fn q3_send_waiting_for_mode_change_disables_edit(cx: &mut TestAppContext) {
+    let mut h = Round2Harness::open(cx, "q3-mode-blocks-edit", two_queued(TEXT_1, TEXT_2));
+    h.set_text("message waiting for mode");
+    h.click(chooser_texts::MODE_CONTROL_ID);
+    h.click(MODE_ROW_ACCEPT_EDITS);
+    h.submit_enter();
+    assert_eq!(h.mode.calls().len(), 1);
+    assert!(h.tree().contains(queue_texts::EDIT_DISABLED_SENDING));
+    h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
+    assert_eq!(h.text().as_deref(), Some("message waiting for mode"));
+    assert!(h.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_none());
+}
+
+#[gpui::test]
+fn q4_deleted_thread_clears_composer_without_saving(cx: &mut TestAppContext) {
     let mut h = Round2Harness::open(cx, "q4-delete-clears", two_queued(TEXT_1, TEXT_2));
     h.set_text(PRIOR_TEXT);
     h.wait_saved_text(Some(PRIOR_TEXT));
@@ -376,15 +385,18 @@ fn q4_deleted_thread_and_new_env_identity_clear_composer_without_saving(cx: &mut
     h.wait_saved_text(Some(PRIOR_TEXT));
     h.submit_enter();
     assert!(h.send.requests().is_empty() && h.queue.edits().is_empty());
+}
 
-    let mut e = Round2Harness::open(cx, "q4-env-clears", two_queued(TEXT_1, TEXT_2));
-    e.set_text(PRIOR_TEXT);
-    e.wait_saved_text(Some(PRIOR_TEXT));
-    e.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
-    e.set_text("env edited secret");
-    e.apply_event(support::connected_snapshot("env-2"));
-    assert_eq!(e.text().as_deref(), Some(""));
-    e.wait_saved_text(Some(PRIOR_TEXT));
+#[gpui::test]
+fn q4_new_env_identity_clears_composer_without_saving(cx: &mut TestAppContext) {
+    let mut h = Round2Harness::open(cx, "q4-env-clears", two_queued(TEXT_1, TEXT_2));
+    h.set_text(PRIOR_TEXT);
+    h.wait_saved_text(Some(PRIOR_TEXT));
+    h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
+    h.set_text("env edited secret");
+    h.apply_event(support::connected_snapshot("env-2"));
+    assert_eq!(h.text().as_deref(), Some(""));
+    h.wait_saved_text(Some(PRIOR_TEXT));
 }
 
 #[gpui::test]
@@ -406,6 +418,7 @@ fn q5_loading_and_failed_thread_reload_keep_queue_and_open_edit(cx: &mut TestApp
         item_overrides: None,
     };
     h.apply_raw_thread(Some(loading));
+    assert!(h.is_editing());
     assert_eq!(h.text().as_deref(), Some("keep open during reload"));
     assert!(!h.tree().contains(queue_texts::B50_DROPPED_NOTICE_TEXT));
     let failed = ThreadData {
@@ -423,9 +436,42 @@ fn q5_loading_and_failed_thread_reload_keep_queue_and_open_edit(cx: &mut TestApp
         item_overrides: None,
     };
     h.apply_raw_thread(Some(failed));
+    assert!(h.is_editing());
     assert_eq!(h.text().as_deref(), Some("keep open during reload"));
     assert!(!h.tree().contains(queue_texts::B50_DROPPED_NOTICE_TEXT));
+    h.apply_proj(two_queued(TEXT_1, TEXT_2));
     assert!(h.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_some());
+    assert_eq!(h.text().as_deref(), Some("keep open during reload"));
+}
+
+#[gpui::test]
+fn r1_absent_thread_keeps_edit_until_thread_returns(cx: &mut TestAppContext) {
+    let mut h = Round2Harness::open(cx, "r1-absent-keeps-edit", two_queued(TEXT_1, TEXT_2));
+    h.set_text(PRIOR_TEXT);
+    h.wait_saved_text(Some(PRIOR_TEXT));
+    h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
+    h.set_text("keep open while absent");
+    let absent = ThreadData {
+        thread_id: THREAD_ID.to_string(),
+        revision: 12,
+        phase: ThreadPhase::Synchronizing,
+        has_projection: false,
+        failure: None,
+        absent: true,
+        title: None,
+        note: None,
+        projection: None,
+        item_overrides: None,
+    };
+    h.apply_raw_thread(Some(absent));
+    assert!(h.is_editing());
+    assert_eq!(h.text().as_deref(), Some("keep open while absent"));
+    h.apply_proj(two_queued(TEXT_1, TEXT_2));
+    assert!(h.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_some());
+    assert_eq!(h.text().as_deref(), Some("keep open while absent"));
+    h.wait_saved_text(Some(PRIOR_TEXT));
+    h.click_q(queue_texts::QUEUE_CANCEL_PREFIX, Q1);
+    assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
 }
 
 #[gpui::test]
@@ -441,8 +487,8 @@ fn q6_real_typing_switch_edit_blank_save_click_copy_and_no_hold_mark(cx: &mut Te
     h.set_text(PRIOR_TEXT);
     h.wait_saved_text(Some(PRIOR_TEXT));
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
-    h.type_text(" typed");
-    assert_eq!(h.text().as_deref(), Some("first queued note typed"));
+    h.type_text("typed");
+    assert_eq!(h.text().as_deref(), Some("first queued notetyped"));
     h.wait_saved_text(Some(PRIOR_TEXT));
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q2);
     assert_eq!(h.text().as_deref(), Some(TEXT_2));

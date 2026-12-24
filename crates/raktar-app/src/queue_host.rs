@@ -307,7 +307,7 @@ impl MainWindow {
         let key = self.current_thread_key();
         let rows = match (&key, data.as_ref()) {
             (Some(key), Some(thread)) if thread.thread_id == key.thread_id => {
-                if thread.phase == ThreadPhase::Deleted || thread.absent {
+                if thread.phase == ThreadPhase::Deleted {
                     let actions = self.queue.model.on_thread_deleted(key);
                     self.apply_queue_actions(actions, cx);
                     Vec::new()

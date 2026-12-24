@@ -264,6 +264,48 @@ fn w9_list_starts_at_control_left_and_stays_above_the_field(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn w10_send_right_edge_matches_the_text_field(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = setup_draft(
+        cx,
+        "row-right-edge",
+        draft(None, None, None, "hello"),
+        Some(local_environment("ready", None, true)),
+    );
+    let send = visual.debug_bounds("composer-send").expect("send control");
+    let field = visual.debug_bounds("text-field").expect("text field");
+    assert!((send.right().as_f32() - field.right().as_f32()).abs() < 0.5);
+    send_event(
+        &mut visual,
+        window,
+        ShellEvent::Environment(local_environment("ready", None, false)),
+    );
+    let send = visual
+        .debug_bounds("composer-send")
+        .expect("disabled send control");
+    let field = visual.debug_bounds("text-field").expect("text field");
+    assert!((send.right().as_f32() - field.right().as_f32()).abs() < 0.5);
+    let (_thread_dir, thread_window, mut thread_visual) =
+        open_window(cx, "thread-right-edge", |_| {});
+    setup_thread(
+        &mut thread_visual,
+        thread_window,
+        json!({"runs": [], "items": []}),
+    );
+    send_event(
+        &mut thread_visual,
+        thread_window,
+        ShellEvent::Environment(local_environment("ready", None, true)),
+    );
+    let send = thread_visual
+        .debug_bounds("composer-send")
+        .expect("thread send control");
+    let field = thread_visual
+        .debug_bounds("text-field")
+        .expect("thread text field");
+    assert!((send.right().as_f32() - field.right().as_f32()).abs() < 0.5);
+}
+
+#[gpui::test]
 fn w1_open_list_updates_when_another_model_leaves(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = setup_draft(
         cx,

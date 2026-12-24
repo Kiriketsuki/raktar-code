@@ -680,7 +680,7 @@ fn composer_row_base() -> Div {
         .w_full()
         .h(px(COMPOSER_ROW_HEIGHT))
         .gap(px(COMPOSER_ROW_GAP))
-        .px(px(COMPOSER_ROW_PADDING_X))
+        .pl(px(COMPOSER_ROW_PADDING_X))
 }
 
 fn primary_control(

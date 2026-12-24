@@ -1,0 +1,363 @@
+//! Pure visit state machine of spec 13 B35, B39, B53 and A19.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use jiff::Timestamp;
+
+use crate::catalog_data::ThreadRow;
+
+pub const VISIT_MIN_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitRunMarker {
+    pub run_id: String,
+    pub status: String,
+    pub finish_time: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadVisitMarker {
+    pub change_time: Option<Timestamp>,
+    pub run: Option<VisitRunMarker>,
+}
+
+impl ThreadVisitMarker {
+    pub fn from_row(row: &ThreadRow) -> Self {
+        Self {
+            change_time: visit_change_time(row),
+            run: row.presented_run.as_ref().map(|run| VisitRunMarker {
+                run_id: run.run_id.clone(),
+                status: run.status.clone(),
+                finish_time: run.completed_at,
+            }),
+        }
+    }
+
+    pub fn run_ended(previous: Option<&Self>, next: &Self) -> bool {
+        let Some(run) = next.run.as_ref() else {
+            return false;
+        };
+        if !is_terminal_status(&run.status) {
+            return false;
+        }
+        match previous.and_then(|value| value.run.as_ref()) {
+            Some(previous_run) => {
+                previous_run.run_id != run.run_id || !is_terminal_status(&previous_run.status)
+            }
+            None => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadVisits {
+    open: bool,
+    focused: bool,
+    reported_change: Option<Timestamp>,
+    last_sent_at: Option<Duration>,
+    pending: Option<Timestamp>,
+}
+
+impl Default for ThreadVisits {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ThreadVisits {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            focused: false,
+            reported_change: None,
+            last_sent_at: None,
+            pending: None,
+        }
+    }
+
+    pub fn opened(
+        mut self,
+        at: Duration,
+        change_time: Option<Timestamp>,
+        last_visit: Option<Timestamp>,
+        focused: bool,
+    ) -> (Self, Option<Timestamp>) {
+        self.open = true;
+        self.focused = focused;
+        self.reported_change = None;
+        self.last_sent_at = None;
+        self.pending = None;
+        let Some(change_time) = change_time else {
+            return (self, None);
+        };
+        if is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            self.pending = None;
+            return (self, None);
+        }
+        if focused {
+            (self.emit(at, change_time), Some(change_time))
+        } else {
+            self.pending = Some(change_time);
+            (self, None)
+        }
+    }
+
+    pub fn focus_gained(
+        mut self,
+        at: Duration,
+        last_visit: Option<Timestamp>,
+    ) -> (Self, Option<Timestamp>) {
+        self.focused = true;
+        if !self.open {
+            return (self, None);
+        }
+        let Some(change_time) = self.pending.take() else {
+            return (self, None);
+        };
+        if self.is_reported(change_time) || is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            return (self, None);
+        }
+        (self.emit(at, change_time), Some(change_time))
+    }
+
+    pub fn pending_deadline(&self) -> Option<Duration> {
+        if !self.open || !self.focused {
+            return None;
+        }
+        let pending = self.pending?;
+        if self.is_reported(pending) {
+            return None;
+        }
+        self.last_sent_at?.checked_add(VISIT_MIN_INTERVAL)
+    }
+
+    pub fn tick(
+        mut self,
+        at: Duration,
+        last_visit: Option<Timestamp>,
+    ) -> (Self, Option<Timestamp>) {
+        if !self.open || !self.focused {
+            return (self, None);
+        }
+        let Some(change_time) = self.pending else {
+            return (self, None);
+        };
+        if self.is_reported(change_time) {
+            self.pending = None;
+            return (self, None);
+        }
+        if is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            self.pending = None;
+            return (self, None);
+        }
+        if self.is_due(at) {
+            (self.emit(at, change_time), Some(change_time))
+        } else {
+            (self, None)
+        }
+    }
+
+    pub fn focus_lost(mut self) -> Self {
+        self.focused = false;
+        self
+    }
+
+    pub fn record_changed(
+        mut self,
+        at: Duration,
+        change_time: Option<Timestamp>,
+        last_visit: Option<Timestamp>,
+    ) -> (Self, Option<Timestamp>) {
+        let Some(change_time) = change_time else {
+            return (self, None);
+        };
+        if self.is_reported(change_time) {
+            return (self, None);
+        }
+        if is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            self.pending = None;
+            return (self, None);
+        }
+        if !self.open {
+            return (self, None);
+        }
+        if !self.focused {
+            self.pending = Some(change_time);
+            return (self, None);
+        }
+        if self.is_due(at) {
+            (self.emit(at, change_time), Some(change_time))
+        } else {
+            self.pending = Some(change_time);
+            (self, None)
+        }
+    }
+
+    pub fn run_ended(
+        mut self,
+        at: Duration,
+        change_time: Option<Timestamp>,
+        finish_time: Option<Timestamp>,
+        last_visit: Option<Timestamp>,
+    ) -> (Self, Option<Timestamp>) {
+        let Some(change_time) = change_time else {
+            return (self, None);
+        };
+        if self.is_reported(change_time) || is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            self.pending = None;
+            return (self, None);
+        }
+        let unseen =
+            finish_time.is_some_and(|finish| last_visit.is_none_or(|visit| finish > visit));
+        if !unseen {
+            return self.record_changed(at, Some(change_time), last_visit);
+        }
+        if !self.open {
+            return (self, None);
+        }
+        if !self.focused {
+            self.pending = Some(change_time);
+            return (self, None);
+        }
+        (self.emit(at, change_time), Some(change_time))
+    }
+
+    fn emit(mut self, at: Duration, change_time: Timestamp) -> Self {
+        self.reported_change = Some(change_time);
+        self.last_sent_at = Some(at);
+        self.pending = None;
+        self
+    }
+
+    fn is_reported(&self, change_time: Timestamp) -> bool {
+        self.reported_change
+            .is_some_and(|reported| change_time <= reported)
+    }
+
+    fn is_due(&self, at: Duration) -> bool {
+        match self.last_sent_at {
+            Some(sent) => at.saturating_sub(sent) >= VISIT_MIN_INTERVAL,
+            None => true,
+        }
+    }
+}
+
+fn is_terminal_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "interrupted" | "cancelled")
+}
+
+fn is_covered(last_visit: Option<Timestamp>, change_time: Timestamp) -> bool {
+    last_visit.is_some_and(|visit| change_time <= visit)
+}
+
+pub fn visit_change_time(row: &ThreadRow) -> Option<Timestamp> {
+    let run = row.presented_run.as_ref();
+    [
+        row.updated_at,
+        row.revived_at,
+        row.last_person_message_at,
+        run.and_then(|run| run.requested_at),
+        run.and_then(|run| run.started_at),
+        run.and_then(|run| run.completed_at),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+}
+
+pub fn visit_millis_ceil(time: Timestamp) -> i64 {
+    let millis = time.as_millisecond();
+    if time.subsec_nanosecond().rem_euclid(1_000_000) == 0 {
+        millis
+    } else {
+        millis.saturating_add(1)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingVisit {
+    pub thread_id: String,
+    pub visit_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitFailure {
+    pub thread_id: String,
+    pub error: &'static str,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VisitOutbox {
+    last_delivered: BTreeMap<String, i64>,
+    pending: BTreeMap<String, PendingVisit>,
+    in_flight: BTreeMap<String, String>,
+}
+
+impl VisitOutbox {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn deliver(
+        &mut self,
+        connected: bool,
+        thread_id: &str,
+        visit_ms: i64,
+    ) -> Option<PendingVisit> {
+        if self
+            .last_delivered
+            .get(thread_id)
+            .is_some_and(|last| visit_ms <= *last)
+        {
+            return None;
+        }
+        self.last_delivered.insert(thread_id.to_string(), visit_ms);
+        let visit = PendingVisit {
+            thread_id: thread_id.to_string(),
+            visit_ms,
+        };
+        if connected {
+            self.pending.remove(thread_id);
+            Some(visit)
+        } else {
+            self.pending.insert(thread_id.to_string(), visit);
+            None
+        }
+    }
+
+    pub fn take_pending(&mut self, connected: bool) -> Vec<PendingVisit> {
+        if !connected {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.pending).into_values().collect()
+    }
+
+    pub fn started(&mut self, command_id: String, visit: PendingVisit) {
+        self.in_flight.insert(command_id, visit.thread_id);
+    }
+
+    pub fn finished(
+        &mut self,
+        command_id: &str,
+        error: Option<&'static str>,
+    ) -> Option<VisitFailure> {
+        let thread_id = self.in_flight.remove(command_id)?;
+        error.map(|error| VisitFailure { thread_id, error })
+    }
+}
+
+pub fn visit_time_text(visit_ms: i64) -> Option<String> {
+    Timestamp::from_millisecond(visit_ms)
+        .ok()
+        .map(|time| time.to_string())
+}
+
+#[cfg(test)]
+#[path = "thread_visits_tests.rs"]
+mod tests;

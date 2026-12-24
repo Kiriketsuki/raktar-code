@@ -37,6 +37,16 @@ function Find-VisibleAttempt {
     return $null
 }
 
+function Invoke-ExamplePictures {
+    param([string]$ArtifactRoot)
+    if ($script:PackageProgramsDir) {
+        Add-SummaryLine '- Example pictures: skipped in package mode.'
+        return
+    }
+    Invoke-TimelinePictures -ArtifactRoot $ArtifactRoot
+    Invoke-WorkPanelPictures -ArtifactRoot $ArtifactRoot
+}
+
 function Invoke-AppWindowRun {
     Add-SummaryLine '# App window run'
     Add-SummaryLine ''
@@ -56,23 +66,20 @@ function Invoke-AppWindowRun {
     $first = Invoke-FirstRun -Successful $successful -ArtifactRoot $ArtifactDir
     if (-not $first.Passed) {
         Add-SummaryLine '- Second start: skipped because the first run did not pass every check.'
-        Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
-        Invoke-WorkPanelPictures -ArtifactRoot $ArtifactDir
+        Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
         return
     }
     $secondCompleted = Invoke-SecondRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     if (-not $secondCompleted) {
         Add-SummaryLine '- Third start: skipped because the second run did not complete.'
-        Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
-        Invoke-WorkPanelPictures -ArtifactRoot $ArtifactDir
+        Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
         return
     }
     Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-FourthRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
-    Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
-    Invoke-WorkPanelPictures -ArtifactRoot $ArtifactDir
+    Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
 }
 
 function Invoke-CleanupRuns {

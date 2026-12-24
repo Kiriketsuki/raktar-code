@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, AppContext, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, Window, point, px,
+    VisualTestContext, Window, point,
 };
 use raktar_app::add_step;
 use raktar_app::add_step_view::{ADD_STEP_BACK_ID, ADD_STEP_FOLDER_ID};
@@ -26,9 +26,7 @@ use raktar_app::theme::Theme;
 use raktar_app::thread_list_view::{SIDEBAR_NEW_THREAD_ID, thread_row_id};
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_app::work_panel_view::{WORK_PANEL_OVERLAY_ID, work_panel_tab_id};
-use raktar_client::{
-    ApprovalDecision, CatalogPhase, ClientError, ConnectionState, FileContentResult, ThreadPhase,
-};
+use raktar_client::{ApprovalDecision, CatalogPhase, ClientError, FileContentResult, ThreadPhase};
 use serde_json::{Value, json};
 use support::agent::{agent_environment, apply_environment};
 use support::composer::*;
@@ -94,7 +92,7 @@ fn open_sized(
         app.set_global(raktar_app::main_window::AppRuntime::new(
             None::<ShellHandle>,
             PlacementTracker::new(placement),
-            Some(FileStateStore::new(&dir.path)),
+            Some(FileStateStore::new(dir.path())),
             std::time::Instant::now(),
         ));
     });
@@ -305,7 +303,7 @@ fn r2_narrow_window_sidebar_and_work_panel_overlays_trap_tab(cx: &mut TestAppCon
         view.apply_catalog_data(many_threads_catalog(3, true), cx);
         view.open_route(
             Route::Thread {
-                environment_id: ENV_ID.to_string(),
+                environment_id: ENVIRONMENT_ID.to_string(),
                 thread_id: "row-00".to_string(),
             },
             window,
@@ -387,7 +385,7 @@ fn r3_safety_failed_approval_never_steals_focus_back_from_composer(cx: &mut Test
         view.apply_catalog_data(live_catalog(&[THREAD_ID]), cx);
         view.open_route(
             Route::Thread {
-                environment_id: ENV_ID.to_string(),
+                environment_id: ENVIRONMENT_ID.to_string(),
                 thread_id: THREAD_ID.to_string(),
             },
             window,
@@ -452,7 +450,7 @@ fn r3_agent_notice_check_returns_focus_only_when_no_user_input_intervenes(cx: &m
         view.apply_catalog_data(live_catalog(&[THREAD_ID]), cx);
         view.open_route(
             Route::Thread {
-                environment_id: ENV_ID.to_string(),
+                environment_id: ENVIRONMENT_ID.to_string(),
                 thread_id: THREAD_ID.to_string(),
             },
             window,
@@ -477,7 +475,7 @@ fn r3_agent_notice_check_returns_focus_only_when_no_user_input_intervenes(cx: &m
     );
     with_main(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(
-            ShellEvent::CheckReply {
+            ShellEvent::CheckRequest {
                 command_id: "cmd-check-1".to_string(),
                 result: Err(ClientError::runtime("still missing")),
             },
@@ -527,7 +525,7 @@ fn r3_agent_notice_check_returns_focus_only_when_no_user_input_intervenes(cx: &m
         support::draw(&mut visual);
         with_main(&mut visual, window, |view, _window, cx| {
             view.apply_shell_event(
-                ShellEvent::CheckReply {
+                ShellEvent::CheckRequest {
                     command_id: cmd_id,
                     result: Err(ClientError::runtime("still missing")),
                 },
@@ -598,7 +596,7 @@ fn r10_agent_and_run_failure_notices_recover_focus_to_composer(cx: &mut TestAppC
         view.apply_catalog_data(failed_run_catalog(), cx);
         view.open_route(
             Route::Thread {
-                environment_id: ENV_ID.to_string(),
+                environment_id: ENVIRONMENT_ID.to_string(),
                 thread_id: THREAD_ID.to_string(),
             },
             window,
@@ -701,20 +699,4 @@ fn with_main<R>(
             view.update(cx, |view, cx| change(view, window, cx))
         })
         .expect("update main window")
-}
-
-fn connected_snapshot() -> ShellEvent {
-    let view = raktar_app::local_connection::LocalConnectionView::initial().apply_update(
-        raktar_client::ConnectionUpdate {
-            state: ConnectionState::Connected,
-            failure: None,
-            retry_delay: None,
-            identity: Some(ENV_ID.to_string()),
-        },
-    );
-    ShellEvent::Snapshot(raktar_app::shell_runner::ShellSnapshot {
-        view,
-        server_ready: true,
-        readiness_seen: true,
-    })
 }

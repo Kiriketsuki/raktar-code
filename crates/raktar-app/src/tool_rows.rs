@@ -13,6 +13,7 @@ use crate::timeline_rows::TimelineRow;
 use crate::tool_row_texts as texts;
 
 pub const MAX_DETAIL_BYTES: usize = 262_144;
+pub const LABEL_MAX_CHARS: usize = 300;
 const UNKNOWN_ITEM_TYPE: &str = "unknown";
 const UNKNOWN_TIMELINE_ITEM_LOG_EVENT: &str = "unknown_timeline_item";
 const ITEM_ID_FIELD: &str = "item_id";
@@ -407,11 +408,11 @@ fn plan_row_item(
         run_id,
         kind: ToolRowKind::Plan,
         icon: ToolRowKind::Plan.icon(),
-        label: single_line_label(&texts::plan_label(
+        label: cut_label(single_line_label(&texts::plan_label(
             summary.done,
             summary.total,
             summary.current.as_deref(),
-        )),
+        ))),
         state_mark: None,
         has_detail: true,
         time,
@@ -471,9 +472,18 @@ fn label_from_title(title: Option<&str>, fallback: &str, kind: ToolRowKind) -> S
         }
     });
     match label {
-        Some(label) if !label.is_empty() => label,
+        Some(label) if !label.is_empty() => cut_label(label),
         _ => fallback.to_string(),
     }
+}
+
+fn cut_label(label: String) -> String {
+    if label.chars().count() <= LABEL_MAX_CHARS {
+        return label;
+    }
+    let mut cut: String = label.chars().take(LABEL_MAX_CHARS - 1).collect();
+    cut.push('…');
+    cut
 }
 
 pub(crate) fn single_line_label(text: &str) -> String {
@@ -705,6 +715,28 @@ mod tests {
         let other = tool_item("c2", "other_tool", "completed", json!({"title": title}));
         let row = tool_row_from_item(&other, KnownItemType::OtherTool, false).expect("row");
         assert_eq!(row.label, "echo test next tab");
+    }
+
+    #[test]
+    fn g7_long_title_and_step_labels_cut_at_the_named_limit() {
+        let command = tool_item(
+            "c1",
+            "command",
+            "completed",
+            json!({"title": "x".repeat(LABEL_MAX_CHARS + 50)}),
+        );
+        let row = tool_row_from_item(&command, KnownItemType::Command, false).expect("row");
+        assert_eq!(row.label.chars().count(), LABEL_MAX_CHARS);
+        assert!(row.label.ends_with('…'));
+        let plan = tool_item(
+            "p1",
+            "plan",
+            "running",
+            json!({"steps": [{"text": "y".repeat(1000), "state": "pending"}]}),
+        );
+        let row = tool_row_from_item(&plan, KnownItemType::Plan, false).expect("row");
+        assert_eq!(row.label.chars().count(), LABEL_MAX_CHARS);
+        assert!(row.label.ends_with('…'));
     }
 
     #[test]

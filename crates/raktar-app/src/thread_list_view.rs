@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window, div, point, px, rgb, uniform_list,
+    MouseButton, MouseDownEvent, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Task, UniformListScrollHandle, Window, div, point, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
 use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadReply};
@@ -74,6 +74,8 @@ pub(crate) struct ThreadListView {
     visits_revision: u64,
     tick_revision: u64,
     focus_handles: BTreeMap<String, FocusHandle>,
+    row_focus_subscriptions: BTreeMap<String, RowFocusSubscriptions>,
+    row_focus_from_pointer: Option<String>,
     new_thread_focus: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     timer: Option<Task<()>>,
@@ -87,6 +89,10 @@ pub(crate) struct ThreadListView {
     visit_connection: ConnectionState,
 }
 
+struct RowFocusSubscriptions {
+    _blur: Subscription,
+}
+
 impl ThreadListView {
     pub(crate) fn new(cx: &mut Context<MainWindow>) -> Self {
         Self {
@@ -96,6 +102,8 @@ impl ThreadListView {
             visits_revision: 0,
             tick_revision: 0,
             focus_handles: BTreeMap::new(),
+            row_focus_subscriptions: BTreeMap::new(),
+            row_focus_from_pointer: None,
             new_thread_focus: cx.focus_handle().tab_stop(true),
             scroll_handle: UniformListScrollHandle::new(),
             timer: None,
@@ -118,6 +126,12 @@ pub fn thread_row_id(thread_id: &str) -> String {
 impl MainWindow {
     pub fn thread_row_focus_handle(&self, thread_id: &str) -> Option<FocusHandle> {
         self.thread_list.focus_handles.get(thread_id).cloned()
+    }
+
+    pub(crate) fn is_sidebar_row_focus_from_key(&self, handle: &FocusHandle) -> bool {
+        self.thread_list.focus_handles.iter().any(|(id, row)| {
+            row == handle && self.thread_list.row_focus_from_pointer.as_deref() != Some(id.as_str())
+        })
     }
 
     pub fn new_thread_button_focus(&self) -> &FocusHandle {
@@ -462,11 +476,11 @@ impl MainWindow {
     fn render_thread_row(
         &mut self,
         row: &ThreadListRow,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = crate::main_window::current_theme(cx);
-        let handle = self.thread_row_focus(&row.thread_id, cx);
+        let handle = self.thread_row_focus(&row.thread_id, window, cx);
         let element = self.thread_row_element(row, &handle, &theme, cx);
         let element = attach_title(element, row);
         attach_status_slot(element, row, &theme).into_any_element()
@@ -482,6 +496,7 @@ impl MainWindow {
         let row_id = thread_row_id(&row.thread_id);
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
+        let press_thread = row.thread_id.clone();
         let mut element = div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())
@@ -498,6 +513,13 @@ impl MainWindow {
             .px(px(SIDEBAR_ROW_PADDING_X))
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                    this.thread_list.row_focus_from_pointer = Some(press_thread.clone());
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
             }));
@@ -518,14 +540,32 @@ impl MainWindow {
         element
     }
 
-    fn thread_row_focus(&mut self, thread_id: &str, cx: &mut Context<Self>) -> FocusHandle {
+    fn thread_row_focus(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
         if let Some(handle) = self.thread_list.focus_handles.get(thread_id) {
             return handle.clone();
         }
         let handle = cx.focus_handle().tab_stop(true);
+        let leave_id = thread_id.to_string();
+        let blur = cx.on_blur(&handle, window, move |this, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
+            if this.thread_list.row_focus_from_pointer.as_deref() == Some(leave_id.as_str()) {
+                this.thread_list.row_focus_from_pointer = None;
+                cx.notify();
+            }
+        });
         self.thread_list
             .focus_handles
             .insert(thread_id.to_string(), handle.clone());
+        self.thread_list
+            .row_focus_subscriptions
+            .insert(thread_id.to_string(), RowFocusSubscriptions { _blur: blur });
         handle
     }
 
@@ -597,6 +637,9 @@ impl MainWindow {
         let ids: BTreeSet<String> = list.rows.iter().map(|row| row.thread_id.clone()).collect();
         self.thread_list
             .focus_handles
+            .retain(|id, _| ids.contains(id));
+        self.thread_list
+            .row_focus_subscriptions
             .retain(|id, _| ids.contains(id));
         let ThreadList {
             rows: model_rows,

@@ -21,7 +21,7 @@ use raktar_server::timestamp::SystemClock;
 use raktar_store::Store;
 use tokio::sync::broadcast;
 
-pub const WAIT: Duration = Duration::from_secs(10);
+pub const WAIT: Duration = crate::common::WAIT_TIMEOUT;
 pub const POLL: Duration = Duration::from_millis(5);
 
 pub struct WorkerRig {

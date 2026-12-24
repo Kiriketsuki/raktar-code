@@ -27,7 +27,7 @@ use raktar_wire::{EMERGENCY_STOP, SEND_MESSAGE, SET_THREAD_PERMISSION_MODE, STOP
 use serde_json::{Value, json};
 
 const STATE_OPERATE_SCOPE: &str = "state-operate";
-const PROCESS_EXIT_WAIT: Duration = Duration::from_secs(5);
+const PROCESS_EXIT_WAIT: Duration = WAIT_TIMEOUT;
 const PROCESS_POLL: Duration = Duration::from_millis(20);
 
 struct RouteRig {

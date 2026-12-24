@@ -16,7 +16,7 @@ use raktar_core::{LOCAL_PROVIDER_ID, ProviderCheckResult, RecordProviderCheck};
 use raktar_wire::{ErrorReason, ErrorTag, SEND_MESSAGE, Scope, SessionToken, StartupToken};
 use serde_json::json;
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = common::WAIT_TIMEOUT;
 const SESSION_TOKEN: &str = "read-only";
 const PROVIDER_TIME: &str = "2027-01-01T00:00:00Z";
 const REQUEST_UNAVAILABLE_MESSAGE: &str = "the approval request has no live answer path";

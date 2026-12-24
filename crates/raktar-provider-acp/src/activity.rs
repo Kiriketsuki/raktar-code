@@ -56,6 +56,7 @@ pub enum ActivityBody {
         title: String,
         input: Option<String>,
         output: Option<String>,
+        changed_files: Vec<String>,
     },
     Plan {
         steps: Vec<PlanStep>,
@@ -107,6 +108,7 @@ struct TrackedTool {
     raw_output: Option<serde_json::Value>,
     content: Vec<ToolCallContent>,
     output: Option<String>,
+    changed_files: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,7 +137,11 @@ impl ActivityMapper {
         }
     }
 
-    pub(crate) fn apply_update(&mut self, update: &SessionUpdate) -> Vec<ActivityItemChange> {
+    pub(crate) fn apply_update_with_changed_files(
+        &mut self,
+        update: &SessionUpdate,
+        changed_files: Vec<String>,
+    ) -> Vec<ActivityItemChange> {
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 self.text_chunk(TextSource::AgentMessage, chunk)
@@ -150,13 +156,13 @@ impl ActivityMapper {
                 let Some(call_id) = normalized_id(&call.tool_call_id.to_string()) else {
                     return Vec::new();
                 };
-                self.after_closing_texts(|this| this.upsert_tool(call_id, call))
+                self.after_closing_texts(|this| this.upsert_tool(call_id, call, changed_files))
             }
             SessionUpdate::ToolCallUpdate(update) => {
                 let Some(call_id) = normalized_id(&update.tool_call_id.to_string()) else {
                     return Vec::new();
                 };
-                self.after_closing_texts(|this| this.update_tool(call_id, update))
+                self.after_closing_texts(|this| this.update_tool(call_id, update, changed_files))
             }
             SessionUpdate::Plan(plan) => {
                 let steps = plan_steps(&plan.entries);
@@ -254,7 +260,12 @@ impl ActivityMapper {
         out
     }
 
-    fn upsert_tool(&mut self, call_id: String, call: &ToolCall) -> Option<ActivityItemChange> {
+    fn upsert_tool(
+        &mut self,
+        call_id: String,
+        call: &ToolCall,
+        changed_files: Vec<String>,
+    ) -> Option<ActivityItemChange> {
         let index = self
             .tools
             .iter()
@@ -282,6 +293,7 @@ impl ActivityMapper {
             raw_output,
             content,
             output,
+            changed_files,
         };
         if let Some(input) = call.raw_input.as_ref() {
             record_tool_input(&mut tool, input);
@@ -302,6 +314,7 @@ impl ActivityMapper {
         &mut self,
         call_id: String,
         update: &ToolCallUpdate,
+        changed_files: Vec<String>,
     ) -> Option<ActivityItemChange> {
         let fields = &update.fields;
         if let Some(index) = self
@@ -312,6 +325,9 @@ impl ActivityMapper {
             let tool = &mut self.tools[index];
             let was_open = tool_is_open(tool.status);
             apply_tool_fields(tool, fields);
+            if !changed_files.is_empty() {
+                tool.changed_files = changed_files;
+            }
             if was_open && tool_ended(tool.status) {
                 drop_tool_sources(tool);
             }
@@ -342,6 +358,7 @@ impl ActivityMapper {
             raw_output,
             content,
             output,
+            changed_files,
         };
         if let Some(input) = fields.raw_input.as_ref() {
             record_tool_input(&mut tool, input);
@@ -416,6 +433,23 @@ impl ActivityMapper {
         let plan = &mut self.plans[index];
         plan.status = ActivityStatus::Superseded;
         Some(plan_change(plan))
+    }
+
+    pub(crate) fn apply_changed_files(
+        &mut self,
+        call_id: &str,
+        changed_files: Vec<String>,
+    ) -> Option<ActivityItemChange> {
+        let call_id = normalized_id(call_id)?;
+        let tool = self
+            .tools
+            .iter_mut()
+            .find(|tool| tool.tool_call_id == call_id)?;
+        if tool.changed_files == changed_files {
+            return None;
+        }
+        tool.changed_files = changed_files;
+        Some(tool_change(tool))
     }
 }
 
@@ -531,6 +565,7 @@ fn tool_change(tool: &TrackedTool) -> ActivityItemChange {
             title: tool.title.clone(),
             input: tool.input.clone(),
             output: tool.output.clone(),
+            changed_files: tool.changed_files.clone(),
         },
     }
 }
@@ -604,14 +639,15 @@ mod tests {
         call.content = vec![ToolCallContent::Content(Content::new(ContentBlock::Text(
             TextContent::new("entry"),
         )))];
-        let _ = mapper.apply_update(&SessionUpdate::ToolCall(call));
+        let _ = mapper.apply_update_with_changed_files(&SessionUpdate::ToolCall(call), Vec::new());
         assert!(mapper.tools[0].raw_output.is_some());
         assert!(!mapper.tools[0].content.is_empty());
         let update = ToolCallUpdate::new(
             ToolCallId::new("tool-1"),
             ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
         );
-        let changes = mapper.apply_update(&SessionUpdate::ToolCallUpdate(update));
+        let changes = mapper
+            .apply_update_with_changed_files(&SessionUpdate::ToolCallUpdate(update), Vec::new());
         assert_eq!(changes.len(), 1);
         match &changes[0].body {
             ActivityBody::Tool {
@@ -634,7 +670,7 @@ mod tests {
             let update = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
                 TextContent::new("a"),
             )));
-            queued.extend(mapper.apply_update(&update));
+            queued.extend(mapper.apply_update_with_changed_files(&update, Vec::new()));
         }
         assert_eq!(queued.len(), 40_000);
         let queued_bytes: usize = queued

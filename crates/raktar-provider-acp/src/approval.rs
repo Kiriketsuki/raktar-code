@@ -115,6 +115,7 @@ pub(crate) fn policy_tool_kind(tool_kind: ToolKind) -> ApprovalToolKind {
 pub(crate) struct ChangedPathCollector {
     paths: Vec<String>,
     against: Vec<String>,
+    changed_files: Vec<String>,
     unreadable: bool,
 }
 
@@ -122,10 +123,11 @@ struct CollectedPaths {
     changed_paths: ChangedPaths,
     against_paths: ChangedPaths,
     readable_paths: Vec<String>,
+    changed_files: Vec<String>,
     paths_unknown: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PathRole {
     Changed,
     Against,
@@ -152,32 +154,50 @@ impl ChangedPathCollector {
         for path in &other.against {
             self.insert_path(path.clone(), PathRole::Against);
         }
+        for path in &other.changed_files {
+            if self.paths.contains(path) {
+                self.insert_changed_file(path.clone());
+            }
+        }
     }
 
     fn push_path(&mut self, path: &str, role: PathRole) {
-        if path_form_unknown(path) {
+        let unknown_form = path_form_unknown(path);
+        if unknown_form {
             self.unreadable = true;
         }
         let display = path.replace('\0', "\u{FFFD}");
-        self.insert_path(display, role);
+        if self.insert_path(display.clone(), role) && role == PathRole::Changed && !unknown_form {
+            self.insert_changed_file(display);
+        }
     }
 
-    fn insert_path(&mut self, path: String, role: PathRole) {
+    fn insert_path(&mut self, path: String, role: PathRole) -> bool {
         let known = match role {
             PathRole::Changed => self.paths.contains(&path),
             PathRole::Against => self.against.contains(&path),
         };
         if known {
-            return;
+            return false;
         }
         if self.paths.len() + self.against.len() >= MAX_CHANGED_PATHS {
             self.unreadable = true;
-            return;
+            return false;
         }
         match role {
             PathRole::Changed => self.paths.push(path),
             PathRole::Against => self.against.push(path),
         }
+        true
+    }
+
+    fn insert_changed_file(&mut self, path: String) {
+        if self.changed_files.len() >= MAX_CHANGED_PATHS
+            || self.changed_files.iter().any(|existing| existing == &path)
+        {
+            return;
+        }
+        self.changed_files.push(path);
     }
 
     fn record_input_paths(&mut self, value: &serde_json::Value) {
@@ -240,11 +260,13 @@ impl ChangedPathCollector {
     fn into_paths(self) -> CollectedPaths {
         let readable_paths = readable_union(&self.paths, &self.against);
         let paths_unknown = self.unreadable;
+        let changed_files = self.changed_files;
         if self.unreadable {
             return CollectedPaths {
                 changed_paths: ChangedPaths::Unknown,
                 against_paths: ChangedPaths::Unknown,
                 readable_paths,
+                changed_files,
                 paths_unknown,
             };
         }
@@ -262,6 +284,7 @@ impl ChangedPathCollector {
             changed_paths,
             against_paths,
             readable_paths,
+            changed_files,
             paths_unknown,
         }
     }
@@ -368,6 +391,10 @@ impl ToolCallData {
         self.paths.record_changed(path);
     }
 
+    pub(crate) fn changed_files(&self) -> Vec<String> {
+        self.paths.clone().into_paths().changed_files
+    }
+
     pub(crate) fn mark_unreadable(&mut self) {
         self.paths.mark_unreadable();
     }
@@ -421,6 +448,7 @@ pub(crate) struct ToolPathTracker {
     calls: HashMap<String, ToolCallData>,
     pending_request: Option<(ToolCallData, bool)>,
     marks: CallMarks,
+    activity_files: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -498,7 +526,42 @@ impl ToolPathTracker {
         self.pending_request = None;
     }
 
-    pub(crate) fn approval_request(&self, request_id: String, call_id: &str) -> ApprovalRequest {
+    pub(crate) fn record_call_activity_files(&mut self, call_id: &str) {
+        let files = self
+            .calls
+            .get(call_id)
+            .map(ToolCallData::changed_files)
+            .unwrap_or_default();
+        self.merge_activity_files(call_id, &files);
+    }
+
+    pub(crate) fn merge_activity_files(&mut self, call_id: &str, files: &[String]) {
+        if files.is_empty() {
+            return;
+        }
+        let entry = self.activity_files.entry(call_id.to_owned()).or_default();
+        for path in files {
+            if entry.len() >= MAX_CHANGED_PATHS {
+                break;
+            }
+            if !entry.iter().any(|existing| existing == path) {
+                entry.push(path.clone());
+            }
+        }
+    }
+
+    pub(crate) fn activity_files(&self, call_id: &str) -> Vec<String> {
+        self.activity_files
+            .get(call_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn approval_request(
+        &mut self,
+        request_id: String,
+        call_id: &str,
+    ) -> ApprovalRequest {
         let mut call = self.calls.get(call_id).cloned().unwrap_or_default();
         if let Some((overlay, damaged)) = &self.pending_request {
             if *damaged {
@@ -518,6 +581,7 @@ impl ToolPathTracker {
             CommandTextStyle::Card,
         );
         let paths = call.paths.into_paths();
+        self.merge_activity_files(call_id, &paths.changed_files);
         let prompt = approval_prompt(
             kind,
             command_text.as_deref(),

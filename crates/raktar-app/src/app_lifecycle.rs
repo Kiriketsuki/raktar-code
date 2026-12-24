@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
-use raktar_client::{CreateProjectInput, SendMessageInput};
+use raktar_client::{AnswerApprovalRequestInput, CreateProjectInput, SendMessageInput};
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
 use crate::local_state::{Draft, LocalState, SavedThreadTexts};
@@ -136,6 +136,20 @@ pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessag
         return false;
     };
     shell.start_send_message(command_id, input).is_ok()
+}
+
+pub(crate) fn start_approval_answer(
+    cx: &App,
+    command_id: String,
+    input: AnswerApprovalRequestInput,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_approval_answer(command_id, input).is_ok()
 }
 
 pub(crate) fn save_before_send(cx: &mut App, message_id: String, save: SendSave) {

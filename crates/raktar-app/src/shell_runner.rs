@@ -4,7 +4,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use raktar_client::{ClientError, CreateProjectInput, SendMessageInput, SendMessageReply};
+use raktar_client::{
+    AnswerApprovalRequestInput, AnswerApprovalRequestReply, ClientError, CreateProjectInput,
+    SendMessageInput, SendMessageReply,
+};
 
 use crate::add_step_model::ProjectCreateOutcome;
 use crate::command_runner::CommandRunner;
@@ -40,6 +43,10 @@ pub enum ShellEvent {
         result: ProjectCreateOutcome,
     },
     Error(ShellConnectionError),
+    ApprovalAnswer {
+        command_id: String,
+        result: Result<AnswerApprovalRequestReply, ClientError>,
+    },
     SendMessage {
         command_id: String,
         result: Result<SendMessageReply, ClientError>,
@@ -55,6 +62,10 @@ enum ShellCommand {
         input: CreateProjectInput,
     },
     Quit,
+    AnswerApproval {
+        command_id: String,
+        input: AnswerApprovalRequestInput,
+    },
     SendMessage {
         command_id: String,
         input: SendMessageInput,
@@ -143,6 +154,14 @@ impl ShellHandle {
         self.send_command(ShellCommand::CreateProject { command_id, input })
     }
 
+    pub fn start_approval_answer(
+        &self,
+        command_id: String,
+        input: AnswerApprovalRequestInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::AnswerApproval { command_id, input })
+    }
+
     pub fn start_send_message(
         &self,
         command_id: String,
@@ -187,70 +206,33 @@ fn run_worker(
 ) {
     let mut last_snapshot = snapshot(&shell);
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
-    let mut project_calls: CommandRunner<ProjectCreateOutcome> = CommandRunner::new();
-    let mut send_calls: CommandRunner<Result<SendMessageReply, ClientError>> = CommandRunner::new();
-    let mut keep_stepping = true;
-    while keep_stepping {
+    let mut project_calls: ProjectCalls = CommandRunner::new();
+    let mut answer_calls: AnswerCalls = CommandRunner::new();
+    let mut send_calls: SendCalls = CommandRunner::new();
+    loop {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
-            Ok(ShellCommand::Quit) => {
-                project_calls.clear();
-                send_calls.clear();
-                break;
-            }
-            Ok(ShellCommand::Sync) => {
-                shell.resend_notices();
-                emit(&events, ShellEvent::Snapshot(snapshot(&shell)));
-            }
-            Ok(ShellCommand::Retry) => {
-                if let Err(error) = shell.retry() {
-                    emit(&events, ShellEvent::Error(error));
-                }
-            }
-            Ok(ShellCommand::SetThread(thread_id)) => shell.set_thread(thread_id),
-            Ok(ShellCommand::CreateProject { command_id, input }) => {
-                if let Some(client) = shell.client() {
-                    let call_id = command_id.clone();
-                    project_calls.start(command_id, async move {
-                        match client.create_project(&call_id, input).await {
-                            Ok(reply) => Ok(reply.project.project_id),
-                            Err(error) => Err(error),
-                        }
-                    });
-                } else {
-                    emit(
-                        &events,
-                        ShellEvent::ProjectCreate {
-                            command_id,
-                            result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-                        },
-                    );
-                }
-            }
-            Ok(ShellCommand::SendMessage { command_id, input }) => {
-                if let Some(client) = shell.client() {
-                    let call_id = command_id.clone();
-                    send_calls.start(command_id, async move {
-                        client.send_message(&call_id, input).await
-                    });
-                } else {
-                    emit(
-                        &events,
-                        ShellEvent::SendMessage {
-                            command_id,
-                            result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-                        },
-                    );
+            Ok(command) => {
+                let keep = handle_shell_command(
+                    &mut shell,
+                    command,
+                    &mut project_calls,
+                    &mut answer_calls,
+                    &mut send_calls,
+                    &events,
+                );
+                if !keep {
+                    break;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        for (command_id, result) in project_calls.poll_ready() {
-            emit(&events, ShellEvent::ProjectCreate { command_id, result });
-        }
-        for (command_id, result) in send_calls.poll_ready() {
-            emit(&events, ShellEvent::SendMessage { command_id, result });
-        }
+        poll_calls(
+            &mut project_calls,
+            &mut answer_calls,
+            &mut send_calls,
+            &events,
+        );
         match shell.step(origin.elapsed()) {
             Ok(effects) => {
                 let process_ended = shell.take_process_ended();
@@ -264,17 +246,148 @@ fn run_worker(
             }
             Err(error) => {
                 emit(&events, ShellEvent::Error(error));
-                keep_stepping = false;
+                break;
             }
         }
     }
     project_calls.clear();
+    answer_calls.clear();
     send_calls.clear();
+    quit_shell(&mut shell, origin, &events);
+}
+
+fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender<ShellEvent>) {
     match shell.quit(origin.elapsed()) {
-        Ok(effects) if !effects.is_empty() => emit(&events, ShellEvent::Effects(effects)),
+        Ok(effects) if !effects.is_empty() => emit(events, ShellEvent::Effects(effects)),
         Ok(_) => {}
-        Err(error) => emit(&events, ShellEvent::Error(error)),
+        Err(error) => emit(events, ShellEvent::Error(error)),
     }
+}
+
+type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
+type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
+type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
+
+fn handle_shell_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    project_calls: &mut ProjectCalls,
+    answer_calls: &mut AnswerCalls,
+    send_calls: &mut SendCalls,
+    events: &Sender<ShellEvent>,
+) -> bool {
+    match command {
+        ShellCommand::Quit => return false,
+        ShellCommand::Sync => {
+            shell.resend_notices();
+            emit(events, ShellEvent::Snapshot(snapshot(shell)));
+        }
+        ShellCommand::Retry => {
+            if let Err(error) = shell.retry() {
+                emit(events, ShellEvent::Error(error));
+            }
+        }
+        ShellCommand::SetThread(thread_id) => shell.set_thread(thread_id),
+        ShellCommand::CreateProject { command_id, input } => {
+            start_project_call(shell, command_id, input, project_calls, events);
+        }
+        ShellCommand::AnswerApproval { command_id, input } => {
+            start_answer_call(shell, command_id, input, answer_calls, events);
+        }
+        ShellCommand::SendMessage { command_id, input } => {
+            start_send_call(shell, command_id, input, send_calls, events);
+        }
+    }
+    true
+}
+
+fn start_project_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: CreateProjectInput,
+    project_calls: &mut ProjectCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::ProjectCreate {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    project_calls.start(command_id, async move {
+        match client.create_project(&call_id, input).await {
+            Ok(reply) => Ok(reply.project.project_id),
+            Err(error) => Err(error),
+        }
+    });
+}
+
+fn start_answer_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: AnswerApprovalRequestInput,
+    answer_calls: &mut AnswerCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::ApprovalAnswer {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    answer_calls.start(command_id, async move {
+        client.answer_approval_request(&call_id, input).await
+    });
+}
+
+fn poll_calls(
+    project_calls: &mut ProjectCalls,
+    answer_calls: &mut AnswerCalls,
+    send_calls: &mut SendCalls,
+    events: &Sender<ShellEvent>,
+) {
+    for (command_id, result) in project_calls.poll_ready() {
+        emit(events, ShellEvent::ProjectCreate { command_id, result });
+    }
+    for (command_id, result) in answer_calls.poll_ready() {
+        emit(events, ShellEvent::ApprovalAnswer { command_id, result });
+    }
+    for (command_id, result) in send_calls.poll_ready() {
+        emit(events, ShellEvent::SendMessage { command_id, result });
+    }
+}
+
+fn start_send_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: SendMessageInput,
+    send_calls: &mut SendCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::SendMessage {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    send_calls.start(command_id, async move {
+        client.send_message(&call_id, input).await
+    });
 }
 
 fn emit_step_outcome(

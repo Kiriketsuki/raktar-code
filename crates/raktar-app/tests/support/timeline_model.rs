@@ -73,7 +73,7 @@ pub fn messages(rows: &[TimelineRow]) -> Vec<&raktar_app::timeline_rows::Message
     rows.iter()
         .filter_map(|row| match row {
             TimelineRow::User(message) | TimelineRow::Assistant(message) => Some(message),
-            TimelineRow::Tool(_) | TimelineRow::Approval(_) => None,
+            TimelineRow::Tool(_) | TimelineRow::Approval(_) | TimelineRow::Fold(_) => None,
         })
         .collect()
 }

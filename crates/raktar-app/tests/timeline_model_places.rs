@@ -74,6 +74,7 @@ fn b25_kept_places_keep_last_hundred_threads() {
                 block_index: None,
                 offset: 0,
                 open_rows: BTreeSet::new(),
+                open_folds: BTreeSet::new(),
                 expanded_rows: BTreeSet::new(),
                 follow_was_on: false,
                 at_end: false,

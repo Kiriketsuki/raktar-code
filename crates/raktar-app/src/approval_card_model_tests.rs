@@ -26,6 +26,7 @@ impl ApprovalAnswerPort for StandInPort {
 fn row(kind: &str, detail: &str) -> ApprovalRow {
     ApprovalRow {
         item_id: "request:r1".to_string(),
+        run_id: Some("r1".to_string()),
         request_id: "r1".to_string(),
         kind: kind.to_string(),
         detail: detail.to_string(),

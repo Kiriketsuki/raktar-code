@@ -38,6 +38,7 @@ impl PendingApprovalRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalRow {
     pub item_id: String,
+    pub run_id: Option<String>,
     pub request_id: String,
     pub kind: String,
     pub detail: String,

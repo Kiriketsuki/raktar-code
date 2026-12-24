@@ -11,6 +11,7 @@ use crate::run_status_row::{
     StatusPlace, active_work_run, append_thinking_row, interrupted_run_row, interrupted_runs,
     mark_active_row, run_started_seconds, status_place_for, status_row,
 };
+use crate::timeline_folds::FoldRow;
 pub use crate::tool_rows::ToolRow;
 pub(crate) use crate::tool_rows::log_unknown_item_types;
 use crate::tool_rows::{KnownItemType, approval_waits, tool_row_from_item};
@@ -160,6 +161,7 @@ pub enum TimelineRow {
     Assistant(MessageRow),
     Tool(ToolRow),
     Approval(ApprovalRow),
+    Fold(FoldRow),
 }
 
 impl TimelineRow {
@@ -168,6 +170,7 @@ impl TimelineRow {
             TimelineRow::User(message) | TimelineRow::Assistant(message) => &message.item_id,
             TimelineRow::Tool(tool) => &tool.item_id,
             TimelineRow::Approval(approval) => &approval.item_id,
+            TimelineRow::Fold(fold) => &fold.item_id,
         }
     }
 }
@@ -591,6 +594,7 @@ fn approval_row(
     let pending = pending_requests.get(request_id).cloned();
     Some(ApprovalRow {
         item_id: item_id.to_string(),
+        run_id: text_field(item, RUN_ID_FIELD).map(str::to_string),
         request_id: request_id.to_string(),
         kind: text_field(body, KIND_FIELD).unwrap_or_default().to_string(),
         detail: text_field(body, DETAIL_FIELD)

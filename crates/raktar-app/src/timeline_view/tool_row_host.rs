@@ -30,6 +30,24 @@ impl TimelineView {
         cx.notify();
     }
 
+    pub(crate) fn toggle_fold_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let changed = self.model.toggle_fold_key(key);
+        if changed {
+            self.sync_rows_full(cx);
+        }
+        if self.model.follow().is_following() && self.entry_count > 0 {
+            self.list.scroll_to_end();
+        }
+        cx.notify();
+    }
+
+    pub fn open_fold_keys(&mut self, keys: &[String], cx: &mut Context<Self>) {
+        if self.model.open_fold_keys(keys) {
+            self.sync_rows_full(cx);
+        }
+        cx.notify();
+    }
+
     pub fn open_tool_rows(&mut self, ids: &[String], cx: &mut Context<Self>) {
         for id in ids {
             if !self.model.is_row_open(id) {

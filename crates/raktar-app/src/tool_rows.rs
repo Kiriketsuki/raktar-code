@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::control_pictures::control_pictures;
 pub(crate) use crate::item_kinds::{KnownItemType, log_unknown_item_types};
 use crate::plan_row::plan_summary;
+use crate::thought_label::thought_label;
 pub(crate) use crate::tool_row_detail::{ToolDetailCache, sync_tool_details};
 use crate::tool_row_texts as texts;
 
@@ -133,6 +134,8 @@ pub struct ToolRow {
     pub time: Option<String>,
     pub text: Option<Arc<str>>,
     pub changed_files: Vec<String>,
+    pub item_status: Option<String>,
+    pub thought: Option<String>,
 }
 
 pub(crate) struct ApprovalWaits {
@@ -246,7 +249,8 @@ fn reasoning_row(
     status: &str,
     time: Option<String>,
 ) -> ToolRow {
-    let has_text = text_field(body, TEXT_FIELD).is_some_and(|text| !text.is_empty());
+    let raw = text_field(body, TEXT_FIELD).filter(|text| !text.is_empty());
+    let has_text = raw.is_some();
     ToolRow {
         item_id: item_id.to_string(),
         run_id,
@@ -258,6 +262,8 @@ fn reasoning_row(
         time,
         text: None,
         changed_files: Vec::new(),
+        item_status: Some(status.to_string()),
+        thought: raw.map(thought_label),
     }
 }
 
@@ -281,6 +287,8 @@ fn error_row(
         time,
         text: (!message.is_empty()).then(|| Arc::from(message)),
         changed_files: Vec::new(),
+        item_status: Some(status.to_string()),
+        thought: None,
     }
 }
 
@@ -302,6 +310,8 @@ fn notice_row(
         time,
         text: (!text.is_empty()).then(|| Arc::from(text)),
         changed_files: Vec::new(),
+        item_status: None,
+        thought: None,
     }
 }
 
@@ -327,6 +337,8 @@ fn plan_row_item(
         time,
         text: None,
         changed_files: Vec::new(),
+        item_status: None,
+        thought: None,
     })
 }
 
@@ -357,6 +369,8 @@ fn tool_activity_row(
         time,
         text: None,
         changed_files,
+        item_status: Some(status.to_string()),
+        thought: None,
     }
 }
 

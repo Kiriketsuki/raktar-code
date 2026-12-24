@@ -17,6 +17,7 @@ use crate::local_time::{
     format_server_time,
 };
 use crate::route_view::{ItemOverrides, ThreadData};
+use crate::timeline_folds::{FoldKind, apply_folds};
 use crate::timeline_follow::{FollowEvent, FollowMode, FollowState, KeptPlace, KeptPlaces};
 use crate::timeline_rows::{
     EarlyMessage, RowContext, TimelineRow, shows_empty_note, timeline_rows_with_context,
@@ -29,6 +30,11 @@ const RUNS_FIELD: &str = "runs";
 const ITEMS_FIELD: &str = "items";
 const PENDING_REQUESTS_FIELD: &str = "pending_requests";
 const REQUEST_ID_FIELD: &str = "request_id";
+const RUN_ID_FIELD: &str = "run_id";
+const RUN_STATUS_FIELD: &str = "status";
+const RUN_ORDINAL_FIELD: &str = "ordinal";
+const RUN_INTERRUPTED: &str = "interrupted";
+const RUN_WORK_STATUSES: [&str; 3] = ["preparing", "starting", "running"];
 
 pub trait ClipboardPort {
     fn write(&mut self, text: &str) -> Result<(), String>;
@@ -58,18 +64,27 @@ struct CopiedMark {
     until: Duration,
 }
 
+#[derive(Default)]
+struct FoldEvents {
+    close_fold_key: Option<String>,
+    open_run: Option<String>,
+}
+
 pub struct TimelineModel {
     thread_id: Option<String>,
     loaded_revision: Option<u64>,
     content: Option<Arc<Value>>,
     item_overrides: Option<Arc<ItemOverrides>>,
     rows: Vec<TimelineRow>,
+    base_rows: Vec<TimelineRow>,
+    fold_owners: HashMap<String, String>,
     row_positions: HashMap<String, usize>,
     row_context: RowContext,
     empty_note: bool,
     follow: FollowState,
     kept: KeptPlaces,
     open_rows: BTreeSet<String>,
+    open_folds: BTreeSet<String>,
     tool_details: ToolDetailCache,
     expanded_rows: BTreeSet<String>,
     early: Option<EarlyMessage>,
@@ -97,12 +112,15 @@ impl TimelineModel {
             content: None,
             item_overrides: None,
             rows: Vec::new(),
+            base_rows: Vec::new(),
+            fold_owners: HashMap::new(),
             row_positions: HashMap::new(),
             row_context: RowContext::default(),
             empty_note: false,
             follow: FollowState::new(),
             kept: KeptPlaces::new(),
             open_rows: BTreeSet::new(),
+            open_folds: BTreeSet::new(),
             tool_details: ToolDetailCache::new(),
             expanded_rows: BTreeSet::new(),
             early: None,
@@ -231,6 +249,18 @@ impl TimelineModel {
         &self.open_rows
     }
 
+    pub fn open_folds(&self) -> &BTreeSet<String> {
+        &self.open_folds
+    }
+
+    pub fn is_fold_open(&self, key: &str) -> bool {
+        self.open_folds.contains(key)
+    }
+
+    pub fn fold_anchor(&self, old_id: &str) -> Option<&str> {
+        self.fold_owners.get(old_id).map(String::as_str)
+    }
+
     pub fn tool_detail(&self, item_id: &str) -> Option<Arc<str>> {
         self.tool_details.detail(item_id).cloned()
     }
@@ -239,6 +269,24 @@ impl TimelineModel {
         if !self.open_rows.remove(row_id) {
             self.open_rows.insert(row_id.to_string());
         }
+    }
+
+    pub fn toggle_fold_key(&mut self, key: &str) -> bool {
+        if !self.open_folds.remove(key) {
+            self.open_folds.insert(key.to_string());
+        }
+        self.refold()
+    }
+
+    pub fn open_fold_keys(&mut self, keys: &[String]) -> bool {
+        let mut changed = false;
+        for key in keys {
+            changed |= self.open_folds.insert(key.clone());
+        }
+        if changed {
+            self.refold();
+        }
+        changed
     }
 
     pub(crate) fn refresh_tool_details(&mut self) {
@@ -258,7 +306,7 @@ impl TimelineModel {
         sync_tool_details(
             &mut open_rows,
             &mut self.tool_details,
-            &self.rows,
+            &self.base_rows,
             items,
             overrides,
             content_tag,
@@ -268,15 +316,53 @@ impl TimelineModel {
     }
 
     pub(crate) fn refresh_status_labels_at(&mut self, now: PresentTime) -> Option<usize> {
-        let content = self.content.as_deref()?;
-        let runs = array_field(content, RUNS_FIELD);
-        crate::run_status_row::refresh_status_labels(&mut self.rows, runs, now.unix_seconds())
+        let runs = self.runs_snapshot();
+        if runs.is_empty() && self.content.is_none() {
+            return None;
+        }
+        let _ = crate::run_status_row::refresh_status_labels(
+            &mut self.base_rows,
+            &runs,
+            now.unix_seconds(),
+        );
+        crate::run_status_row::refresh_status_labels(&mut self.rows, &runs, now.unix_seconds())
     }
 
     pub(crate) fn refresh_thinking_labels_at(&mut self, now: PresentTime) -> Option<usize> {
-        let content = self.content.as_deref()?;
-        let runs = array_field(content, RUNS_FIELD);
-        crate::run_status_row::refresh_thinking_labels(&mut self.rows, runs, now.unix_seconds())
+        if self.content.is_none() {
+            return None;
+        }
+        let runs = self.runs_snapshot();
+        let _ = crate::run_status_row::refresh_thinking_labels(
+            &mut self.base_rows,
+            &runs,
+            now.unix_seconds(),
+        );
+        let run = crate::run_status_row::active_work_run(&runs)?;
+        let label = crate::run_status_row::thinking_label(crate::run_status_row::provider_state(
+            run,
+            now.unix_seconds(),
+        ))
+        .to_string();
+        let mut changed = None;
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            match row {
+                TimelineRow::Tool(tool) if tool.kind == crate::tool_rows::ToolRowKind::Thinking => {
+                    if tool.label != label {
+                        tool.label = label.clone();
+                        changed = Some(index);
+                    }
+                }
+                TimelineRow::Fold(fold) if fold.activity_note => {
+                    if fold.label != label {
+                        fold.label = label.clone();
+                        changed = Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        changed
     }
 
     pub fn leave_thread(&mut self, first_row: &str, block_index: Option<usize>, offset: i32) {
@@ -292,6 +378,7 @@ impl TimelineModel {
             block_index,
             offset,
             open_rows: self.open_rows.clone(),
+            open_folds: self.open_folds.clone(),
             expanded_rows: self.expanded_rows.clone(),
             follow_was_on: self.follow.is_following(),
             at_end,
@@ -311,6 +398,8 @@ impl TimelineModel {
         self.content = None;
         self.item_overrides = None;
         self.rows.clear();
+        self.base_rows.clear();
+        self.fold_owners.clear();
         self.row_positions.clear();
         self.tool_details.clear();
         self.row_context = RowContext::default();
@@ -322,6 +411,10 @@ impl TimelineModel {
         self.open_rows = saved
             .as_ref()
             .map(|place| place.open_rows.clone())
+            .unwrap_or_default();
+        self.open_folds = saved
+            .as_ref()
+            .map(|place| place.open_folds.clone())
             .unwrap_or_default();
         self.expanded_rows = saved
             .as_ref()
@@ -353,15 +446,25 @@ impl TimelineModel {
         let first_load = self.loaded_revision.is_none();
         self.loaded_revision = Some(data.revision);
         self.observe_pending(data);
+        let old_content = self.content.clone();
         let content_same = match (&self.content, &data.projection) {
             (Some(left), Some(right)) => Arc::ptr_eq(left, right),
             (None, None) => true,
             _ => false,
         };
         if first_load || !content_same {
+            let events = if first_load {
+                FoldEvents::default()
+            } else {
+                fold_events(
+                    old_content.as_deref(),
+                    data.projection.as_deref(),
+                    &self.rows,
+                )
+            };
             self.content = data.projection.clone();
             self.item_overrides = data.item_overrides.clone();
-            return self.replace_all_rows(first_load);
+            return self.replace_all_rows(first_load, events);
         }
         self.apply_same_content_change(data)
     }
@@ -390,7 +493,7 @@ impl TimelineModel {
             return TimelineChange::default();
         }
         self.item_overrides = data.item_overrides.clone();
-        self.replace_all_rows(false)
+        self.replace_all_rows(false, FoldEvents::default())
     }
 
     fn apply_one_override(&mut self, id: &str, data: &ThreadData) -> Option<TimelineChange> {
@@ -407,6 +510,9 @@ impl TimelineModel {
             return None;
         }
         let row_changed = self.rows.get(row_index) != Some(&next_row);
+        if let Some(base_slot) = self.base_rows.iter_mut().find(|row| row.item_id() == id) {
+            *base_slot = next_row.clone();
+        }
         if let Some(slot) = self.rows.get_mut(row_index) {
             *slot = next_row;
         }
@@ -423,12 +529,25 @@ impl TimelineModel {
         })
     }
 
-    fn replace_all_rows(&mut self, first_load: bool) -> TimelineChange {
+    fn replace_all_rows(&mut self, first_load: bool, events: FoldEvents) -> TimelineChange {
         self.log_unknown_timeline_items();
-        let (rows, context) = self.build_rows_with_context();
-        let rows_changed = rows != self.rows;
-        self.rows = rows;
+        let (base_rows, context) = self.build_rows_with_context();
+        self.base_rows = base_rows;
         self.row_context = context;
+        if let Some(key) = events.close_fold_key {
+            self.open_folds.remove(&key);
+        }
+        let runs = self.runs_snapshot();
+        let mut outcome = apply_folds(&self.base_rows, &runs, &self.open_folds);
+        if let Some(run_id) = events.open_run
+            && let Some(key) = run_fold_key(&outcome.rows, &run_id)
+            && self.open_folds.insert(key)
+        {
+            outcome = apply_folds(&self.base_rows, &runs, &self.open_folds);
+        }
+        let rows_changed = outcome.rows != self.rows;
+        self.rows = outcome.rows;
+        self.fold_owners = outcome.owners;
         self.rebuild_row_positions();
         self.refresh_tool_details();
         let _ = self.refresh_status_labels_at(self.present);
@@ -442,6 +561,23 @@ impl TimelineModel {
             changed_row: None,
             first_load,
         }
+    }
+
+    fn refold(&mut self) -> bool {
+        let runs = self.runs_snapshot();
+        let outcome = apply_folds(&self.base_rows, &runs, &self.open_folds);
+        let rows_changed = outcome.rows != self.rows;
+        self.rows = outcome.rows;
+        self.fold_owners = outcome.owners;
+        self.rebuild_row_positions();
+        rows_changed
+    }
+
+    fn runs_snapshot(&self) -> Vec<Value> {
+        self.content
+            .as_deref()
+            .map(|content| array_field(content, RUNS_FIELD).to_vec())
+            .unwrap_or_default()
     }
 
     fn rebuild_row_positions(&mut self) {
@@ -716,6 +852,7 @@ fn same_row_kind(left: Option<&TimelineRow>, right: &TimelineRow) -> bool {
             | (Some(TimelineRow::Assistant(_)), TimelineRow::Assistant(_))
             | (Some(TimelineRow::Tool(_)), TimelineRow::Tool(_))
             | (Some(TimelineRow::Approval(_)), TimelineRow::Approval(_))
+            | (Some(TimelineRow::Fold(_)), TimelineRow::Fold(_))
     )
 }
 
@@ -726,4 +863,84 @@ fn streaming_flag_changed(left: Option<&TimelineRow>, right: &TimelineRow) -> bo
         }
         _ => false,
     }
+}
+
+fn fold_events(
+    old_content: Option<&Value>,
+    new_content: Option<&Value>,
+    old_rows: &[TimelineRow],
+) -> FoldEvents {
+    let Some(new_content) = new_content else {
+        return FoldEvents::default();
+    };
+    let old_runs = old_content
+        .map(|content| array_field(content, RUNS_FIELD))
+        .unwrap_or(&[]);
+    let new_runs = array_field(new_content, RUNS_FIELD);
+    FoldEvents {
+        close_fold_key: close_fold_key(old_runs, new_runs, old_rows),
+        open_run: interrupted_streaming_run(old_runs, new_runs, old_rows),
+    }
+}
+
+fn close_fold_key(
+    old_runs: &[Value],
+    new_runs: &[Value],
+    old_rows: &[TimelineRow],
+) -> Option<String> {
+    let old_max = old_runs.iter().filter_map(run_ordinal).max()?;
+    let new_max = new_runs.iter().filter_map(run_ordinal).max()?;
+    if new_max <= old_max {
+        return None;
+    }
+    let previous = old_runs
+        .iter()
+        .find(|run| run_ordinal(run) == Some(old_max))?;
+    let previous_id = field(previous, RUN_ID_FIELD)?;
+    run_fold_key(old_rows, previous_id)
+}
+
+fn interrupted_streaming_run(
+    old_runs: &[Value],
+    new_runs: &[Value],
+    old_rows: &[TimelineRow],
+) -> Option<String> {
+    new_runs.iter().find_map(|run| {
+        let run_id = field(run, RUN_ID_FIELD)?;
+        if field(run, RUN_STATUS_FIELD) != Some(RUN_INTERRUPTED) {
+            return None;
+        }
+        let old = old_runs
+            .iter()
+            .find(|old| field(old, RUN_ID_FIELD) == Some(run_id))?;
+        let old_status = field(old, RUN_STATUS_FIELD).unwrap_or("");
+        if !RUN_WORK_STATUSES.contains(&old_status) {
+            return None;
+        }
+        old_rows_has_streaming_assistant(old_rows, run_id).then(|| run_id.to_string())
+    })
+}
+
+fn old_rows_has_streaming_assistant(rows: &[TimelineRow], run_id: &str) -> bool {
+    rows.iter().any(|row| {
+        matches!(row, TimelineRow::Assistant(message)
+            if message.run_id.as_deref() == Some(run_id) && message.streaming)
+    })
+}
+
+fn run_fold_key(rows: &[TimelineRow], run_id: &str) -> Option<String> {
+    rows.iter().find_map(|row| match row {
+        TimelineRow::Fold(fold) if fold.kind == FoldKind::Run && fold.run_id == run_id => {
+            Some(fold.item_id.clone())
+        }
+        _ => None,
+    })
+}
+
+fn run_ordinal(run: &Value) -> Option<u64> {
+    run.get(RUN_ORDINAL_FIELD).and_then(Value::as_u64)
+}
+
+fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+    value.get(name).and_then(Value::as_str)
 }

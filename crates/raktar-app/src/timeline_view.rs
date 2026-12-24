@@ -307,6 +307,7 @@ impl TimelineView {
             self.full_sync_count = self.full_sync_count.saturating_add(1);
         }
         let previous_entry = self.scroll_identity();
+        let previous_visible = self.previous_visible_rows();
         let next_rows = self.model.rows().to_vec();
         self.row_positions.clear();
         for (index, row) in next_rows.iter().enumerate() {
@@ -342,7 +343,7 @@ impl TimelineView {
         let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
         self.approval.retain_ids(&keep_ids);
         self.text_heights.borrow_mut().retain_ids(&keep_ids);
-        self.restore_or_follow(previous_entry);
+        self.restore_or_follow(previous_entry, previous_visible);
     }
 
     fn resolve_parsed_place(&mut self, id: &str) {
@@ -360,14 +361,11 @@ impl TimelineView {
         self.pending_place = None;
     }
 
-    fn scroll_identity(&self) -> Option<(String, Option<usize>, gpui::Pixels)> {
-        let top = self.list.logical_scroll_top();
-        let entries = self.entries.borrow();
-        let rows = self.rows.borrow();
-        entry_identity(&entries, &rows, top.item_ix, top.offset_in_item)
-    }
-
-    fn restore_or_follow(&mut self, previous_entry: Option<(String, Option<usize>, gpui::Pixels)>) {
+    fn restore_or_follow(
+        &mut self,
+        previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
+        previous_visible: Vec<String>,
+    ) {
         if self.model.follow().is_following() {
             self.pending_place = None;
             if self.entry_count > 0 {
@@ -377,15 +375,8 @@ impl TimelineView {
             if self.try_restore_place(&place) {
                 self.pending_place = None;
             }
-        } else if let Some((row, block, offset)) = previous_entry {
-            let entries = self.entries.borrow();
-            let rows = self.rows.borrow();
-            if let Some(index) = entry_position(&entries, &rows, &row, block) {
-                self.list.scroll_to(ListOffset {
-                    item_ix: index,
-                    offset_in_item: offset,
-                });
-            }
+        } else {
+            self.restore_previous_place(previous_entry, previous_visible);
         }
     }
 
@@ -739,5 +730,7 @@ mod timeline_scroll;
 mod timeline_render;
 
 mod timeline_chrome;
+
+mod timeline_place;
 
 mod tool_row_host;

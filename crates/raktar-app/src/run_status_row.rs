@@ -95,6 +95,8 @@ pub fn status_row(run: &Value, now_seconds: i64) -> Option<ToolRow> {
         time: None,
         text: None,
         changed_files: Vec::new(),
+        item_status: None,
+        thought: None,
     })
 }
 
@@ -297,6 +299,8 @@ pub fn thinking_row(run_id: &str, label: String) -> ToolRow {
         time: None,
         text: None,
         changed_files: Vec::new(),
+        item_status: None,
+        thought: None,
     }
 }
 
@@ -313,6 +317,8 @@ pub fn interrupted_run_row(run: &Value) -> Option<ToolRow> {
         time: None,
         text: None,
         changed_files: Vec::new(),
+        item_status: None,
+        thought: None,
     })
 }
 

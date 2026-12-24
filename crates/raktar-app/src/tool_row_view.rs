@@ -16,6 +16,7 @@ use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_MESSAGE_PADDING_X,
     TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
 };
+use crate::timeline_folds::FoldRow;
 use crate::timeline_model::TimelineModel;
 use crate::timeline_row_view::{RenderContext, cached_text_height};
 use crate::timeline_view::TimelineView;
@@ -59,6 +60,7 @@ impl ToolViewState {
 
     pub(crate) fn render_state(&self, model: &TimelineModel) -> ToolRenderState {
         let open_rows = model.open_rows();
+        let open_folds = model.open_folds().clone();
         let details = open_rows
             .iter()
             .filter_map(|id| model.tool_detail(id).map(|text| (id.clone(), text)))
@@ -71,6 +73,7 @@ impl ToolViewState {
             .collect();
         ToolRenderState {
             open_rows: Rc::new(open_rows.clone()),
+            open_folds: Rc::new(open_folds),
             details: Rc::new(details),
             reasoning,
             scroll: self.scroll.clone(),
@@ -81,6 +84,7 @@ impl ToolViewState {
 #[derive(Clone, Default)]
 pub(crate) struct ToolRenderState {
     pub(crate) open_rows: Rc<BTreeSet<String>>,
+    pub(crate) open_folds: Rc<BTreeSet<String>>,
     pub(crate) details: Rc<HashMap<String, Arc<str>>>,
     pub(crate) reasoning: HashMap<String, Entity<MessageTextView>>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
@@ -218,7 +222,10 @@ fn display_label(row: &ToolRow, open: bool) -> String {
 }
 
 fn state_mark_element(row: &ToolRow, theme: &Theme) -> Option<AnyElement> {
-    let mark = row.state_mark?;
+    mark_element(row.state_mark?, theme)
+}
+
+fn mark_element(mark: ToolStateMark, theme: &Theme) -> Option<AnyElement> {
     let color = match mark {
         ToolStateMark::Running => theme.palette.accent,
         ToolStateMark::Failed => theme.palette.danger,
@@ -231,6 +238,77 @@ fn state_mark_element(row: &ToolRow, theme: &Theme) -> Option<AnyElement> {
             .child(mark.word())
             .into_any_element(),
     )
+}
+
+pub(crate) fn render_fold_row(row: &FoldRow, context: &RenderContext, cx: &mut App) -> AnyElement {
+    let open = context.tool.open_folds.contains(&row.item_id);
+    let id = row.item_id.as_str();
+    let handle = ensure_focus_in(&context.focus, &format!("fold:{id}"), || cx.focus_handle());
+    let weak = context.weak.clone();
+    let key = row.item_id.clone();
+    let mut container = div()
+        .debug_selector({
+            let id = id.to_string();
+            move || format!("timeline-fold-row-{id}")
+        })
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(CONTENT_GAP / 2.0));
+    if let Some(above) = &row.above {
+        let above_selector = format!("timeline-fold-above-{id}");
+        container = container.child(
+            div()
+                .debug_selector(move || above_selector.clone())
+                .w_full()
+                .truncate()
+                .text_size(px(TEXT_SIZE_BODY))
+                .text_color(rgb(context.theme.palette.muted_foreground))
+                .child(above.clone()),
+        );
+    }
+    let header = div()
+        .id(format!("timeline-fold-header-{id}"))
+        .flex()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .w_full()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(context.theme.palette.foreground))
+        .child(
+            div()
+                .w(px(TIMELINE_TOOL_ICON_WIDTH))
+                .flex_none()
+                .text_color(rgb(context.theme.palette.muted_foreground))
+                .child(texts::disclosure_mark(open)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .child(row.label.clone()),
+        )
+        .children(
+            row.state_mark
+                .and_then(|mark| mark_element(mark, &context.theme)),
+        )
+        .role(Role::Button)
+        .aria_label(row.aria_label.clone())
+        .aria_expanded(open)
+        .aria_description(if open {
+            texts::ROW_OPEN_STATE
+        } else {
+            texts::ROW_CLOSED_STATE
+        })
+        .track_focus(&handle)
+        .tab_stop(true)
+        .on_click(
+            move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.toggle_fold_key(&key, cx));
+            },
+        );
+    container.child(header).into_any_element()
 }
 
 fn time_element(row: &ToolRow, context: &RenderContext) -> Option<AnyElement> {
@@ -367,6 +445,8 @@ mod tests {
             time: None,
             text: None,
             changed_files: Vec::new(),
+            item_status: Some("running".to_string()),
+            thought: None,
         };
         assert!(row_aria_label_for(&row, &row.label).contains(texts::STATE_RUNNING));
     }
@@ -384,6 +464,8 @@ mod tests {
             time: None,
             text: None,
             changed_files: Vec::new(),
+            item_status: Some("completed".to_string()),
+            thought: None,
         };
         assert_eq!(display_label(&row, false), "First sentence.");
         assert_eq!(display_label(&row, true), texts::KIND_REASONING);

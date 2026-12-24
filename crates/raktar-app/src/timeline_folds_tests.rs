@@ -797,12 +797,12 @@ fn l7_failed_call_without_a_note_shows_the_counts() {
     let (fold, hides_note) = build_group_fold(
         "fold:group:r1:t0",
         "r1",
-        "1 command, 1 thought",
+        "1 command",
         &[&thought, &failed],
         true,
         None,
     );
-    assert_eq!(fold.label, "1 command, 1 thought");
+    assert_eq!(fold.label, "1 command");
     assert!(!fold.activity_note);
     assert_eq!(fold.state_mark, None);
     assert!(!hides_note);
@@ -836,8 +836,68 @@ fn l7_approval_wait_group_shows_counts_not_the_note() {
     assert!(!has_tool_kind(&rows, ToolRowKind::Thinking));
     let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
     let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
-    assert_eq!(fold.label, "1 command, 1 thought");
+    assert_eq!(fold.label, "1 command");
     assert!(!fold.activity_note);
+}
+
+#[test]
+fn t3_counts_leave_out_requests_and_thoughts() {
+    let runs = vec![run("r1", 1, "running")];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        request("req1", 3, "completed"),
+        item(
+            "t1",
+            "r1",
+            4,
+            "reasoning",
+            "completed",
+            json!({"text": "a"}),
+        ),
+        cmd("c2", 5),
+        message("a1", "r1", 6, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
+    assert_eq!(fold.label, "2 commands");
+}
+
+#[test]
+fn t3_counts_name_thoughts_and_requests_when_they_are_alone() {
+    let runs = vec![run("r1", 1, "running")];
+    let thoughts = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        item(
+            "t1",
+            "r1",
+            2,
+            "reasoning",
+            "completed",
+            json!({"text": "a"}),
+        ),
+        item(
+            "t2",
+            "r1",
+            3,
+            "reasoning",
+            "completed",
+            json!({"text": "b"}),
+        ),
+        message("a1", "r1", 4, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &thoughts, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("thought group");
+    assert_eq!(fold.label, "2 thoughts");
+    let requests = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        request("req1", 2, "completed"),
+        request("req2", 3, "completed"),
+        message("a1", "r1", 4, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &requests, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("request group");
+    assert_eq!(fold.label, "2 requests");
 }
 
 #[test]

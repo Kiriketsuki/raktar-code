@@ -27,7 +27,7 @@ pub struct CountWords {
     pub many: &'static str,
 }
 
-pub const COUNT_WORDS: [CountWords; 7] = [
+pub const COUNT_WORDS: [CountWords; 8] = [
     CountWords {
         wire: "command",
         one: "command",
@@ -62,6 +62,11 @@ pub const COUNT_WORDS: [CountWords; 7] = [
         wire: "reasoning",
         one: "thought",
         many: "thoughts",
+    },
+    CountWords {
+        wire: "request",
+        one: "request",
+        many: "requests",
     },
 ];
 

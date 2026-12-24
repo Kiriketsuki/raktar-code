@@ -622,12 +622,24 @@ fn group_descriptors(base_rows: &[TimelineRow]) -> Vec<(String, Vec<String>)> {
 }
 
 fn group_summary(group: &[GroupMember<'_>]) -> String {
-    let types: Vec<&str> = group
+    let calls: Vec<&str> = group
         .iter()
         .filter_map(GroupMember::as_tool)
+        .filter(|row| row.kind != ToolRowKind::Reasoning)
         .map(|row| kind_wire_type(row.kind))
         .collect();
-    fold_counts_label(&types)
+    if !calls.is_empty() {
+        return fold_counts_label(&calls);
+    }
+    let others: Vec<&str> = group
+        .iter()
+        .filter_map(|member| match member {
+            GroupMember::Tool(row) if row.kind == ToolRowKind::Reasoning => Some("reasoning"),
+            GroupMember::Approval(_) => Some("request"),
+            _ => None,
+        })
+        .collect();
+    fold_counts_label(&others)
 }
 
 fn group_end(

@@ -211,8 +211,7 @@ impl Round2Harness {
     }
 
     fn type_text(&mut self, text: &str) {
-        focus_composer(&mut self.visual, self.window);
-        self.visual.simulate_keystrokes(text);
+        self.visual.simulate_input(text);
         draw_settled(&mut self.visual);
     }
 
@@ -313,10 +312,11 @@ fn q2_typing_while_updating_keeps_new_text_and_sends_new_command_id(cx: &mut Tes
     h.set_text("first edit");
     h.submit_enter();
     let first = h.queue.edits()[0].clone();
-    h.type_text("plus");
-    assert_eq!(h.text().as_deref(), Some("first editplus"));
+    assert!(h.focused());
+    h.type_text(" plus");
+    assert_eq!(h.text().as_deref(), Some("first edit plus"));
     h.reply_edit(first.0.clone(), Ok(EditQueuedMessageReply { cursor: 1 }));
-    assert_eq!(h.text().as_deref(), Some("first editplus"));
+    assert_eq!(h.text().as_deref(), Some("first edit plus"));
     assert!(
         h.q_bounds(queue_texts::QUEUE_CANCEL_PREFIX, Q1).is_some(),
         "edit must stay open with newer typed text"
@@ -325,7 +325,7 @@ fn q2_typing_while_updating_keeps_new_text_and_sends_new_command_id(cx: &mut Tes
     let edits = h.queue.edits();
     assert_eq!(edits.len(), 2);
     assert_ne!(edits[0].0, edits[1].0);
-    assert_eq!(edits[1].1.text, "first editplus");
+    assert_eq!(edits[1].1.text, "first edit plus");
     h.reply_edit(edits[1].0.clone(), Ok(EditQueuedMessageReply { cursor: 2 }));
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
 }
@@ -396,7 +396,12 @@ fn q4_new_env_identity_clears_composer_without_saving(cx: &mut TestAppContext) {
     h.set_text("env edited secret");
     h.apply_event(support::connected_snapshot("env-2"));
     assert_eq!(h.text().as_deref(), Some(""));
-    h.wait_saved_text(Some(PRIOR_TEXT));
+    h.wait_saved_text(None);
+    let saved = FileStateStore::new(h.dir.path()).load_state().thread_texts;
+    assert!(
+        saved.environments.is_empty(),
+        "expected old environment texts deleted and edit not saved: {saved:?}"
+    );
 }
 
 #[gpui::test]
@@ -487,8 +492,9 @@ fn q6_real_typing_switch_edit_blank_save_click_copy_and_no_hold_mark(cx: &mut Te
     h.set_text(PRIOR_TEXT);
     h.wait_saved_text(Some(PRIOR_TEXT));
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
-    h.type_text("typed");
-    assert_eq!(h.text().as_deref(), Some("first queued notetyped"));
+    assert!(h.focused());
+    h.type_text(" typed");
+    assert_eq!(h.text().as_deref(), Some("first queued note typed"));
     h.wait_saved_text(Some(PRIOR_TEXT));
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q2);
     assert_eq!(h.text().as_deref(), Some(TEXT_2));
@@ -635,6 +641,7 @@ fn q9_typing_in_edit_refreshes_approval_hold(cx: &mut TestAppContext) {
     let runs = vec![active_run(), queued_run(Q1, 2, M1, TEXT_1, false)];
     let mut h = Round2Harness::open(cx, "q9-hold", with_approval(runs.clone()));
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
+    assert!(h.focused());
     h.type_text("z");
     let with_second = proj_with(
         runs,

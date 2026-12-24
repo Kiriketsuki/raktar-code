@@ -91,3 +91,47 @@ function Send-OverlayToggleKey {
         return $false
     }
 }
+
+function Send-LogicalClick {
+    param([IntPtr]$Handle, [double]$LogicalX, [double]$LogicalY)
+    try {
+        [void][AppWindowRunNative]::SetForegroundWindow($Handle)
+        Start-Sleep -Milliseconds 150
+        if ([AppWindowRunNative]::GetForegroundWindow().ToInt64() -ne $Handle.ToInt64()) {
+            return $false
+        }
+        $metrics = Get-WindowMetrics -Handle $Handle
+        $scale = $metrics.Dpi / 96.0
+        $x = [int][Math]::Round($metrics.PhysicalClientX + $LogicalX * $scale)
+        $y = [int][Math]::Round($metrics.PhysicalClientY + $LogicalY * $scale)
+        [void][AppWindowRunNative]::SetCursorPos($x - 1, $y)
+        Start-Sleep -Milliseconds 100
+        [void][AppWindowRunNative]::SetCursorPos($x, $y)
+        Start-Sleep -Milliseconds 150
+        [AppWindowRunNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        [AppWindowRunNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 150
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Save-SettingsScreenshots {
+    param([IntPtr]$Handle, [string]$ArtifactRoot, [string]$Stem, [int[]]$Points)
+    for ($index = 0; $index -lt $Points.Count; $index += 2) {
+        $sent = Send-LogicalClick -Handle $Handle -LogicalX $Points[$index] -LogicalY $Points[$index + 1]
+        if (-not $sent) {
+            Add-SummaryLine "- Settings pictures ${Stem}: skipped because the runner did not send the click."
+            return
+        }
+        Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+    }
+    try {
+        Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName "screen-$Stem.png" -WindowName "window-$Stem.png"
+        Add-SummaryLine "- Settings pictures: screen-$Stem.png and window-$Stem.png."
+    } catch {
+        Add-Failure "Settings pictures $Stem failed: $($_.Exception.Message)"
+    }
+}

@@ -447,7 +447,7 @@ impl MainWindow {
             return true;
         }
         if self.is_row_menu_open() {
-            let menu_focus = self.row_menu.menu().read(cx).focus_handle(cx);
+            let menu_focus = self.row_menu.menu().read(cx).focus_handle();
             if focused == menu_focus || menu_focus.contains_focused(window, cx) {
                 return true;
             }

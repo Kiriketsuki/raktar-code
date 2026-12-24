@@ -88,7 +88,7 @@ fn render_top_bar_middle(
     content: &TopBarContent,
     title_slot: Option<AnyElement>,
     drag_press: Rc<dyn Fn(&mut Window)>,
-) -> Div {
+) -> impl IntoElement {
     let title_element = title_slot.or_else(|| {
         content
             .thread_title
@@ -120,7 +120,6 @@ fn render_top_bar_middle(
                 .debug_selector(|| TOP_BAR_TITLE_SLOT_ID.to_string())
                 .flex()
                 .items_center()
-                .flex_shrink()
                 .min_w(px(0.0))
                 .h_full()
                 .overflow_hidden()

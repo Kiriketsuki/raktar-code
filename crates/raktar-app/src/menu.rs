@@ -3,7 +3,7 @@ use crate::open_parts_state::OpenPartsState;
 use crate::panel_model::{PanelModel, select_at, step};
 use crate::shared_texts::MENU_LABEL;
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, Role, Subscription, Window};
+use gpui::{Context, Entity, EventEmitter, FocusHandle, Role, Subscription, Window};
 
 pub use crate::list_panel::ListEvent as MenuEvent;
 
@@ -188,6 +188,10 @@ impl MenuView {
 
     pub(crate) fn last_select_by_keyboard(&self) -> bool {
         self.panel.last_select_by_keyboard()
+    }
+
+    pub(crate) fn focus_handle(&self) -> FocusHandle {
+        self.panel.focus_handle().clone()
     }
 }
 

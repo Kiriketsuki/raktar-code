@@ -218,7 +218,6 @@ impl MainWindow {
             .w(px(width))
             .min_w(px(0.0))
             .max_w_full()
-            .flex_shrink()
             .flex()
             .items_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

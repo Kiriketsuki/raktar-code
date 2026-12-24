@@ -8,7 +8,7 @@ use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent,
-    MouseDownEvent, Role, Stateful, Subscription, Window, div, px, rgb,
+    MouseButton, MouseDownEvent, Role, Stateful, Subscription, Window, div, px, rgb,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +53,10 @@ impl<M: PanelModel> ListPanelState<M> {
 
     pub(crate) fn last_select_by_keyboard(&self) -> bool {
         self.last_select_by_keyboard
+    }
+
+    pub(crate) fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
     }
 }
 

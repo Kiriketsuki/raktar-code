@@ -360,6 +360,9 @@ impl MainWindow {
 
     pub fn close_active_work_panel_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.current_work_panel_state();
+        if !state.is_open() {
+            return;
+        }
         let Some(index) = state.active_index() else {
             return;
         };

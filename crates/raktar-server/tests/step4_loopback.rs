@@ -1,32 +1,28 @@
 mod common;
 mod engine_support;
 
-use std::time::{Duration, Instant};
+use std::path::Path;
 
-use common::WAIT_TIMEOUT;
 use common::http::{Response, envelope, request};
-use common::ws::WsRead;
+use common::ws::WebSocketClient;
 use engine_support::{
-    assert_error, command_payload, command_response, fake_agent_path, open_socket, process_session,
-    project_payload, send_payload, spawn_process, subscribe, thread_payload, workspace_folder,
+    CATALOG_STREAM, ENVIRONMENT_STREAM, HTTP_OK, THREAD_STREAM, assert_cursor_only,
+    assert_no_internal_errors, assert_unknown_thread, command_payload,
+    configure_local_agent_on_socket, history_response, open_socket, process_session,
+    project_payload, send_payload, spawn_process, subscribe, thread_payload, wait_catalog_update,
+    wait_file_line, wait_run_status, wait_snapshot, wait_thread_event, wait_until_ready,
+    workspace_folder,
 };
 use raktar_core::LOCAL_PROVIDER_ID;
 use raktar_wire::{
-    CATALOG_CHANGE_THREAD_REMOVED, CREATE_THREAD, DELETE_THREAD, Envelope, EnvelopeKind,
-    LOCAL_AGENT_SETTINGS_UPDATE, PROJECT_CREATE, PROVIDER_RECORD_READ, RENAME_THREAD,
-    RETIRE_THREAD, SEND_MESSAGE, STOP_THREAD,
+    CATALOG_CHANGE_THREAD_REMOVED, CREATE_THREAD, DELETE_THREAD, PROJECT_CREATE,
+    PROVIDER_RECORD_READ, RENAME_THREAD, RETIRE_THREAD, SEND_MESSAGE, STOP_THREAD,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 const PROVIDER_RECORDS_PATH: &str = "/v1/providers/records";
-const ENVIRONMENT_STREAM: &str = "environment";
 const ENVIRONMENT_SUB_ID: &str = "sub-env";
-const CATALOG_STREAM: &str = "catalog";
 const CATALOG_SUB_ID: &str = "sub-catalog";
-const THREAD_STREAM: &str = "thread";
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
-const HTTP_OK: u16 = 200;
-const HTTP_NOT_FOUND: u16 = 404;
 const EXPECTED_PROVIDER_COUNT: usize = 1;
 const MIN_PROMPT_COUNT: usize = 2;
 
@@ -45,135 +41,12 @@ fn post_read(port: u16, path: &str, session: &str, id: &str, name: &str) -> Resp
     )
 }
 
-fn agent_payload(executable: &str, arguments: &[&str]) -> Value {
-    json!({
-        "enabled": true,
-        "executable": executable,
-        "arguments": arguments,
-        "environment_variables": [],
-    })
-}
-
-fn recv_before(
-    client: &mut common::ws::WebSocketClient,
-    deadline: Instant,
-    label: &str,
-) -> Envelope {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    assert!(!remaining.is_zero(), "timed out waiting for {label}");
-    match client.recv(remaining) {
-        WsRead::Frame(envelope) => envelope,
-        WsRead::Closed => panic!("socket closed while waiting for {label}"),
-        WsRead::Timeout => panic!("timed out waiting for {label}"),
-    }
-}
-
-fn wait_provider_ready(client: &mut common::ws::WebSocketClient) {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let frame = recv_before(client, deadline, "provider ready");
-        if frame.kind == EnvelopeKind::Update
-            && frame.name == ENVIRONMENT_STREAM
-            && frame.payload["part"] == "provider_records"
-            && frame.payload["value"][0]["status"] == "ready"
-        {
-            return;
-        }
-    }
-}
-
-fn wait_snapshot(client: &mut common::ws::WebSocketClient, sub_id: &str) -> Envelope {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    let label = format!("snapshot for {sub_id}");
-    loop {
-        let frame = recv_before(client, deadline, &label);
-        if frame.kind == EnvelopeKind::Snapshot && frame.id.as_deref() == Some(sub_id) {
-            return frame;
-        }
-    }
-}
-
-fn wait_catalog_update<F>(client: &mut common::ws::WebSocketClient, mut predicate: F) -> Envelope
-where
-    F: FnMut(&Value) -> bool,
-{
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let frame = recv_before(client, deadline, "catalog update");
-        if frame.kind == EnvelopeKind::Update
-            && frame.name == CATALOG_STREAM
-            && predicate(&frame.payload)
-        {
-            return frame;
-        }
-    }
-}
-
-fn thread_event(frame: &Envelope) -> Option<&Value> {
-    if frame.kind == EnvelopeKind::Update && frame.name == THREAD_STREAM {
-        frame.payload.get("event")
-    } else {
-        None
-    }
-}
-
-fn wait_run_status(client: &mut common::ws::WebSocketClient, expected: &str) -> String {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    let label = format!("run status {expected}");
-    loop {
-        let frame = recv_before(client, deadline, &label);
-        let Some(event) = thread_event(&frame) else {
-            continue;
-        };
-        if event["type"] == "run.updated" && event["payload"]["status"] == expected {
-            return event["payload"]["run_id"]
-                .as_str()
-                .expect("run id")
-                .to_string();
-        }
-    }
-}
-
-fn wait_queued_run(client: &mut common::ws::WebSocketClient, message_id: &str) {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let frame = recv_before(client, deadline, "queued run");
-        let Some(event) = thread_event(&frame) else {
-            continue;
-        };
-        if event["type"] == "run.created"
+fn wait_queued_run(client: &mut WebSocketClient, message_id: &str) {
+    wait_thread_event(client, "queued run", |event| {
+        event["type"] == "run.created"
             && event["payload"]["user_message_id"] == message_id
             && event["payload"]["status"] == "queued"
-        {
-            return;
-        }
-    }
-}
-
-fn wait_until_ready<F>(mut predicate: F, message: &str)
-where
-    F: FnMut() -> bool,
-{
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        if predicate() {
-            return;
-        }
-        assert!(Instant::now() < deadline, "{message}");
-        std::thread::sleep(POLL_INTERVAL);
-    }
-}
-
-fn wait_for_log_line(path: &str, needle: &str) {
-    let message = format!("timed out waiting for log line {needle}");
-    wait_until_ready(
-        || {
-            std::fs::read_to_string(path)
-                .map(|text| text.lines().any(|line| line == needle))
-                .unwrap_or(false)
-        },
-        &message,
-    );
+    });
 }
 
 fn verify_welcome_reads(port: u16, session: &str) {
@@ -318,11 +191,11 @@ fn queue_and_stop_second_thread(
         STOP_THREAD,
         json!({"thread_id": "thread-2"}),
     );
-    wait_for_log_line(request_log_text, "session/cancel");
+    wait_file_line(Path::new(request_log_text), "session/cancel");
     wait_run_status(thread_ws, "interrupted");
 }
 
-fn delete_and_verify_hidden(port: u16, session: &str, catalog: &mut common::ws::WebSocketClient) {
+fn delete_and_verify_hidden(port: u16, session: &str, catalog: &mut WebSocketClient) {
     let deleted = command_payload(
         port,
         session,
@@ -330,53 +203,40 @@ fn delete_and_verify_hidden(port: u16, session: &str, catalog: &mut common::ws::
         DELETE_THREAD,
         json!({"thread_id": "thread-2"}),
     );
-    assert!(deleted["cursor"].as_i64().is_some());
+    assert!(assert_cursor_only(&deleted) > 0);
     wait_catalog_update(catalog, |payload| {
         payload["change"]["type"] == CATALOG_CHANGE_THREAD_REMOVED
             && payload["change"]["id"] == "thread-2"
     });
-    let auth = format!("Bearer {session}");
-    let history = request(
-        port,
-        "GET",
-        "/v1/threads/thread-2/history?cursor=0",
-        &[("Authorization", &auth)],
-        None,
-    );
-    assert_error(&history, HTTP_NOT_FOUND, "not-found");
+    let history = history_response(port, session, "thread-2");
+    assert_unknown_thread(&history);
 }
 
-fn configure_agent(
+fn configure_step4_agent(
     port: u16,
     session: &str,
     command_id: &str,
     script: &str,
     request_log_text: &str,
-    env_ws: &mut common::ws::WebSocketClient,
+    env_ws: &mut WebSocketClient,
 ) {
-    let binary = fake_agent_path().to_string_lossy().into_owned();
-    let response = command_response(
+    configure_local_agent_on_socket(
         port,
         session,
         command_id,
-        LOCAL_AGENT_SETTINGS_UPDATE,
-        agent_payload(
-            &binary,
-            &[
-                "--turn-script",
-                script,
-                "--models",
-                "default=Default",
-                "--request-log",
-                request_log_text,
-            ],
-        ),
+        &[
+            "--turn-script",
+            script,
+            "--models",
+            "default=Default",
+            "--request-log",
+            request_log_text,
+        ],
+        env_ws,
     );
-    assert_eq!(response.status, HTTP_OK);
-    wait_provider_ready(env_ws);
 }
 
-fn open_environment_socket(port: u16, session: &str) -> common::ws::WebSocketClient {
+fn open_environment_socket(port: u16, session: &str) -> WebSocketClient {
     let mut env_ws = open_socket(port, session);
     subscribe(
         &mut env_ws,
@@ -389,20 +249,11 @@ fn open_environment_socket(port: u16, session: &str) -> common::ws::WebSocketCli
     env_ws
 }
 
-fn open_catalog_socket(port: u16, session: &str) -> common::ws::WebSocketClient {
+fn open_catalog_socket(port: u16, session: &str) -> WebSocketClient {
     let mut catalog = open_socket(port, session);
     subscribe(&mut catalog, CATALOG_SUB_ID, CATALOG_STREAM, json!({}));
     wait_snapshot(&mut catalog, CATALOG_SUB_ID);
     catalog
-}
-
-fn assert_no_internal_errors(output: &common::ProcessOutput) {
-    for line in output.stderr.iter().chain(output.stdout.iter()) {
-        assert!(
-            !line.contains("internal-error"),
-            "server logged an internal error: {line}"
-        );
-    }
 }
 
 fn create_project(port: u16, session: &str, workspace: &str) {
@@ -429,7 +280,7 @@ fn step4_loopback_project_thread_message_queue_stop_rename_retire_delete_and_rea
     let session = process_session(port, &startup_token);
 
     let mut env_ws = open_environment_socket(port, &session);
-    configure_agent(
+    configure_step4_agent(
         port,
         &session,
         "cmd-agent-full",
@@ -442,7 +293,7 @@ fn step4_loopback_project_thread_message_queue_stop_rename_retire_delete_and_rea
     let mut catalog = open_catalog_socket(port, &session);
     create_project(port, &session, &workspace);
     run_first_thread_retire_flow(port, &session, &mut catalog);
-    configure_agent(
+    configure_step4_agent(
         port,
         &session,
         "cmd-agent-cancel",

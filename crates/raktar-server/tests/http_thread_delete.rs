@@ -2,199 +2,73 @@ mod common;
 mod engine_support;
 
 use std::path::Path;
-use std::process::Command;
-use std::time::{Duration, Instant};
 
-use common::http::{Response, request};
-use common::ws::{WebSocketClient, WsRead};
+use common::process::wait_process_gone;
+use common::ws::WebSocketClient;
 use common::{TempHome, WAIT_TIMEOUT};
 use engine_support::{
-    assert_error, command_payload, command_response, fake_agent_path, open_socket, process_session,
-    project_payload, send_payload, spawn_process, subscribe, thread_payload, workspace_folder,
+    CATALOG_STREAM, NOT_FOUND_TAG, THREAD_STREAM, UNKNOWN_THREAD_REASON, assert_cursor_only,
+    assert_no_internal_errors, assert_unknown_thread, command_payload, configure_local_agent,
+    count_log_lines, history_response, open_socket, process_session, project_payload, send_payload,
+    spawn_process, subscribe, thread_payload, wait_catalog_update, wait_for_frame, wait_pid_file,
+    wait_snapshot, wait_thread_event, wait_until_ready, workspace_folder,
 };
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_PENDING,
-    ACTIVITY_ITEM_STATUS_RUNNING, ACTIVITY_ITEM_STATUS_WAITING, APPROVAL_REQUEST_RECORD_KIND,
-    LOCAL_PROVIDER_ID, RELEASE_WORKER_ACTION_KIND, RUN_RECORD_KIND, START_TURN_ACTION_KIND,
-    THREAD_STATUS_CANCELLED, read_activity_item_record, read_approval_request_record,
-    read_run_record,
+    ACTIVITY_ITEM_STATUS_RUNNING, ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST,
+    APPROVAL_REQUEST_RECORD_KIND, LOCAL_PROVIDER_ID, RELEASE_WORKER_ACTION_KIND, RUN_RECORD_KIND,
+    START_TURN_ACTION_KIND, THREAD_STATUS_CANCELLED, is_open_item_status,
+    read_activity_item_record, read_approval_request_record, read_run_record,
 };
 use raktar_messages::{ActivityItemRecord, Value as CoreValue, record_field};
 use raktar_server::state_home;
 use raktar_store::{ActionStatus, Store};
 use raktar_wire::{
-    CATALOG_CHANGE_THREAD_REMOVED, CREATE_THREAD, DELETE_THREAD, Envelope, EnvelopeKind,
-    LOCAL_AGENT_SETTINGS_UPDATE, PROJECT_CREATE, SEND_MESSAGE,
+    CATALOG_CHANGE_THREAD_REMOVED, CREATE_THREAD, DELETE_THREAD, EnvelopeKind, PROJECT_CREATE,
+    SEND_MESSAGE,
 };
 use serde_json::{Value, json};
 
-const THREAD_STREAM: &str = "thread";
-const CATALOG_STREAM: &str = "catalog";
-const ENVIRONMENT_STREAM: &str = "environment";
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const ACTIVITY_READ_LIMIT: u32 = 100;
+const EXIT_CODE_OK: i32 = 0;
+const EXPECTED_CANCELLED_RUNS: usize = 2;
+const EXPECTED_APPROVAL_ROWS: usize = 1;
+const EXPECTED_PROMPT_COUNT: usize = 1;
+const EXPECTED_ACTION_COUNT: usize = 1;
+const EXPECTED_START_ATTEMPTS: i64 = 1;
+const MIN_OPEN_PLAN_COUNT: usize = 2;
+const OPEN_ITEM_COUNT: usize = 5;
+const APPROVAL_STATE_CANCELLED: &str = "cancelled";
+const SESSION_PROMPT: &str = "session/prompt";
+const TURN_START_INVALID_TAG: &str = "turn-start-inputs-invalid";
 const TEXT_MARKER: &str = "Growing text.";
 const TOOL_MARKER: &str = "partial output";
 const PENDING_TOOL_MARKER: &str = "Pending tool call";
 const PENDING_PLAN_MARKER: &str = "Pending plan step";
-const OPEN_ITEM_COUNT: usize = 5;
-
-fn assert_cursor_only(payload: &Value) -> i64 {
-    assert_eq!(payload.as_object().map(serde_json::Map::len), Some(1));
-    payload["cursor"].as_i64().expect("cursor integer")
-}
-
-fn recv_until(client: &mut WebSocketClient, deadline: Instant, context: &str) -> Envelope {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    assert!(!remaining.is_zero(), "timed out waiting for {context}");
-    match client.recv(remaining) {
-        WsRead::Frame(envelope) => envelope,
-        WsRead::Closed => panic!("socket closed while waiting for {context}"),
-        WsRead::Timeout => panic!("timed out waiting for {context}"),
-    }
-}
-
-fn wait_snapshot(client: &mut WebSocketClient, sub_id: &str) -> Envelope {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let frame = recv_until(client, deadline, sub_id);
-        if frame.kind == EnvelopeKind::Snapshot && frame.id.as_deref() == Some(sub_id) {
-            return frame;
-        }
-    }
-}
-
-fn wait_provider_ready(client: &mut WebSocketClient) {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let frame = recv_until(client, deadline, "provider ready");
-        if frame.kind == EnvelopeKind::Update
-            && frame.name == ENVIRONMENT_STREAM
-            && frame.payload["part"] == "provider_records"
-            && frame.payload["value"][0]["status"] == "ready"
-        {
-            return;
-        }
-    }
-}
 
 fn wait_catalog_removed(client: &mut WebSocketClient, thread_id: &str) {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let frame = recv_until(client, deadline, "catalog thread removal");
-        if frame.kind == EnvelopeKind::Update
-            && frame.name == CATALOG_STREAM
-            && frame.payload["change"]["type"] == CATALOG_CHANGE_THREAD_REMOVED
-            && frame.payload["change"]["id"] == thread_id
-        {
-            return;
-        }
-    }
-}
-
-fn wait_thread_event<F>(client: &mut WebSocketClient, context: &str, mut predicate: F) -> Value
-where
-    F: FnMut(&Value) -> bool,
-{
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let frame = recv_until(client, deadline, context);
-        if frame.kind == EnvelopeKind::Update
-            && frame.name == THREAD_STREAM
-            && predicate(&frame.payload["event"])
-        {
-            return frame.payload["event"].clone();
-        }
-    }
-}
-
-fn wait_pid_file(path: &Path) -> u32 {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        if let Ok(text) = std::fs::read_to_string(path)
-            && let Ok(pid) = text.trim().parse::<u32>()
-        {
-            return pid;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for pid file");
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    wait_catalog_update(client, |payload| {
+        payload["change"]["type"] == CATALOG_CHANGE_THREAD_REMOVED
+            && payload["change"]["id"] == thread_id
+    });
 }
 
 fn wait_process_ended(pid: u32) {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        if !process_alive(pid) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "agent process stayed alive after delete"
-        );
-        std::thread::sleep(POLL_INTERVAL);
-    }
-}
-
-#[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
-    let filter = format!("PID eq {pid}");
-    let output = Command::new("tasklist.exe")
-        .args(["/FI", &filter, "/NH", "/FO", "CSV"])
-        .output()
-        .expect("tasklist runs");
-    String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
-}
-
-#[cfg(not(windows))]
-fn process_alive(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-fn configure_agent(port: u16, session: &str, command_id: &str, arguments: &[&str]) {
-    let binary = fake_agent_path().to_string_lossy().into_owned();
-    let mut env_ws = open_socket(port, session);
-    subscribe(&mut env_ws, "env-sub", ENVIRONMENT_STREAM, json!({}));
-    wait_snapshot(&mut env_ws, "env-sub");
-    let response = command_response(
-        port,
-        session,
-        command_id,
-        LOCAL_AGENT_SETTINGS_UPDATE,
-        json!({
-            "enabled": true,
-            "executable": binary,
-            "arguments": arguments,
-            "environment_variables": [],
-        }),
+    assert!(
+        wait_process_gone(pid, WAIT_TIMEOUT),
+        "agent process stayed alive after delete"
     );
-    assert_eq!(response.status, 200);
-    wait_provider_ready(&mut env_ws);
-}
-
-fn history_response(port: u16, session: &str, thread_id: &str) -> Response {
-    let auth = format!("Bearer {session}");
-    request(
-        port,
-        "GET",
-        &format!("/v1/threads/{thread_id}/history?cursor=0"),
-        &[("Authorization", &auth)],
-        None,
-    )
 }
 
 fn stop_and_assert_clean(mut process: common::ServerProcess) {
     process.stop_in_order();
     let status = process.wait_exit(WAIT_TIMEOUT).expect("server stops");
-    assert_eq!(status.code(), Some(0));
+    assert_eq!(status.code(), Some(EXIT_CODE_OK));
     let output = process.finish();
+    assert_no_internal_errors(&output);
     for line in output.stderr.iter().chain(output.stdout.iter()) {
-        assert!(!line.contains("internal-error"), "unexpected error: {line}");
         assert!(
-            !line.contains("turn-start-inputs-invalid"),
+            !line.contains(TURN_START_INVALID_TAG),
             "unexpected turn start retry: {line}"
         );
     }
@@ -214,11 +88,7 @@ fn assert_thread_absent_after_restart(home: &TempHome, thread_id: &str) {
     assert!(retired.iter().all(|row| row["id"] != thread_id));
 
     let history = history_response(port, &session, thread_id);
-    let history_env = assert_error(&history, 404, "not-found");
-    assert_eq!(
-        history_env["payload"]["details"]["reason"],
-        "unknown-thread"
-    );
+    assert_unknown_thread(&history);
     stop_and_assert_clean(process);
 }
 
@@ -246,11 +116,7 @@ fn assert_deleted_hidden_and_repeat_safe(
     assert!(assert_cursor_only(&second) > assert_cursor_only(first_reply));
 
     let history = history_response(port, session, thread_id);
-    let history_env = assert_error(&history, 404, "not-found");
-    assert_eq!(
-        history_env["payload"]["details"]["reason"],
-        "unknown-thread"
-    );
+    assert_unknown_thread(&history);
     let mut sub_ws = open_socket(port, session);
     subscribe(
         &mut sub_ws,
@@ -258,10 +124,26 @@ fn assert_deleted_hidden_and_repeat_safe(
         THREAD_STREAM,
         json!({"thread_id": thread_id, "stream_text": false}),
     );
-    let err = recv_until(&mut sub_ws, Instant::now() + WAIT_TIMEOUT, "not-found");
+    let err = wait_for_frame(&mut sub_ws, NOT_FOUND_TAG, |_| true);
     assert_eq!(err.kind, EnvelopeKind::Error);
-    assert_eq!(err.payload["tag"], "not-found");
-    assert_eq!(err.payload["details"]["reason"], "unknown-thread");
+    assert_eq!(err.payload["tag"], NOT_FOUND_TAG);
+    assert_eq!(err.payload["details"]["reason"], UNKNOWN_THREAD_REASON);
+}
+
+fn read_thread_items(home: &TempHome, thread_id: &str) -> Vec<ActivityItemRecord> {
+    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
+    store
+        .read_model_thread_rows_snapshot(
+            ACTIVITY_ITEM_RECORD_KIND,
+            thread_id,
+            None,
+            ACTIVITY_READ_LIMIT,
+        )
+        .expect("activity rows")
+        .rows
+        .into_iter()
+        .map(|row| read_activity_item_record(&row.record_text).expect("decode item"))
+        .collect()
 }
 
 fn assert_stored_runs_and_approval_cancelled(home: &TempHome, thread_id: &str) {
@@ -273,7 +155,7 @@ fn assert_stored_runs_and_approval_cancelled(home: &TempHome, thread_id: &str) {
         .map(|row| read_run_record(&row.record_text).expect("decode run"))
         .filter(|run| run.thread_id == thread_id)
         .collect();
-    assert_eq!(runs.len(), 2);
+    assert_eq!(runs.len(), EXPECTED_CANCELLED_RUNS);
     assert!(runs.iter().all(|run| run.status == THREAD_STATUS_CANCELLED));
 
     let requests: Vec<_> = store
@@ -282,8 +164,15 @@ fn assert_stored_runs_and_approval_cancelled(home: &TempHome, thread_id: &str) {
         .into_iter()
         .map(|row| read_approval_request_record(&row.record_text).expect("decode approval"))
         .collect();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].state, "cancelled");
+    assert_eq!(requests.len(), EXPECTED_APPROVAL_ROWS);
+    assert_eq!(requests[0].state, APPROVAL_STATE_CANCELLED);
+
+    let approval_items: Vec<_> = read_thread_items(home, thread_id)
+        .into_iter()
+        .filter(|item| item.item_type == ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST)
+        .collect();
+    assert_eq!(approval_items.len(), EXPECTED_APPROVAL_ROWS);
+    assert_eq!(approval_items[0].status, ACTIVITY_ITEM_STATUS_CANCELLED);
 }
 
 fn ask_first_thread_payload(thread_id: &str) -> Value {
@@ -362,28 +251,43 @@ fn start_approval_and_queued_run(
     (catalog, agent_pid)
 }
 
+fn assert_single_prompt_and_cancelled_state(
+    home: &TempHome,
+    thread_id: &str,
+    request_log_text: &str,
+) {
+    assert_eq!(
+        count_log_lines(request_log_text, SESSION_PROMPT),
+        EXPECTED_PROMPT_COUNT
+    );
+    assert_stored_runs_and_approval_cancelled(home, thread_id);
+}
+
 #[test]
 fn a19_a38_b26_b123_delete_running_approval_and_queue_ends_agent_and_survives_restart() {
     let home = TempHome::new("engine-delete-a19");
     let workspace = workspace_folder(&home);
     let pid_file = home.path.join("a19.pid");
     let pid_text = pid_file.to_string_lossy().into_owned();
+    let request_log_text = home
+        .path
+        .join("a19-requests.txt")
+        .to_string_lossy()
+        .into_owned();
     let (process, port, startup_token) = spawn_process(&home);
     let session = process_session(port, &startup_token);
 
-    configure_agent(
-        port,
-        &session,
-        "cmd-agent",
-        &[
-            "--turn-script",
-            "full",
-            "--models",
-            "default=Default",
-            "--pid-file",
-            &pid_text,
-        ],
-    );
+    let args = [
+        "--turn-script",
+        "full",
+        "--models",
+        "default=Default",
+        "--pid-file",
+        &pid_text,
+        "--request-log",
+        &request_log_text,
+    ];
+    configure_local_agent(port, &session, "cmd-agent", &args);
     // Clear the ready-check pid file before the turn process writes its pid.
     let _ = std::fs::remove_file(&pid_file);
     let (mut catalog, agent_pid) =
@@ -402,16 +306,9 @@ fn a19_a38_b26_b123_delete_running_approval_and_queue_ends_agent_and_survives_re
     assert_deleted_hidden_and_repeat_safe(port, &session, "thread-live", &deleted);
     stop_and_assert_clean(process);
 
-    assert_stored_runs_and_approval_cancelled(&home, "thread-live");
+    assert_single_prompt_and_cancelled_state(&home, "thread-live", &request_log_text);
     assert_thread_absent_after_restart(&home, "thread-live");
-    assert_stored_runs_and_approval_cancelled(&home, "thread-live");
-}
-
-fn is_open_status(status: &str) -> bool {
-    matches!(
-        status,
-        ACTIVITY_ITEM_STATUS_PENDING | ACTIVITY_ITEM_STATUS_RUNNING | ACTIVITY_ITEM_STATUS_WAITING
-    )
+    assert_single_prompt_and_cancelled_state(&home, "thread-live", &request_log_text);
 }
 
 fn body_contains(item: &ActivityItemRecord, field: &str, needle: &str) -> bool {
@@ -438,42 +335,33 @@ fn is_open_items_set(items: &[ActivityItemRecord]) -> bool {
         .iter()
         .filter(|item| item.item_type == "plan" && item.status == ACTIVITY_ITEM_STATUS_RUNNING)
         .count();
-    has_text && has_tool && has_pending_tool && open_plans >= 2
-}
-
-fn read_thread_items(home: &TempHome, thread_id: &str) -> Vec<ActivityItemRecord> {
-    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
-    store
-        .read_model_thread_rows_snapshot(ACTIVITY_ITEM_RECORD_KIND, thread_id, None, 100)
-        .expect("activity rows")
-        .rows
-        .into_iter()
-        .map(|row| read_activity_item_record(&row.record_text).expect("decode item"))
-        .collect()
+    has_text && has_tool && has_pending_tool && open_plans >= MIN_OPEN_PLAN_COUNT
 }
 
 fn wait_open_items_stored(home: &TempHome, thread_id: &str) -> Vec<ActivityItemRecord> {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let open: Vec<ActivityItemRecord> = read_thread_items(home, thread_id)
-            .into_iter()
-            .filter(|item| is_open_status(&item.status))
-            .collect();
-        if open.len() >= OPEN_ITEM_COUNT && is_open_items_set(&open) {
-            return open;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for open items"
-        );
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    let mut found = Vec::new();
+    wait_until_ready(
+        || {
+            let open: Vec<ActivityItemRecord> = read_thread_items(home, thread_id)
+                .into_iter()
+                .filter(|item| is_open_item_status(&item.status))
+                .collect();
+            if open.len() >= OPEN_ITEM_COUNT && is_open_items_set(&open) {
+                found = open;
+                true
+            } else {
+                false
+            }
+        },
+        "timed out waiting for open items",
+    );
+    found
 }
 
 fn assert_items_cancelled(home: &TempHome, thread_id: &str, expected: &[ActivityItemRecord]) {
     let items = read_thread_items(home, thread_id);
     assert!(
-        items.iter().all(|item| !is_open_status(&item.status)),
+        items.iter().all(|item| !is_open_item_status(&item.status)),
         "open item remained after delete"
     );
     for before in expected {
@@ -533,7 +421,7 @@ fn b26_b127_b29_delete_during_open_items_cancels_tool_text_and_plan_and_survives
     let (process, port, startup_token) = spawn_process(&home);
     let session = process_session(port, &startup_token);
 
-    configure_agent(
+    configure_local_agent(
         port,
         &session,
         "cmd-agent",
@@ -582,14 +470,15 @@ fn assert_turn_start_cancelled_and_release_done(home: &TempHome, thread_id: &str
         .iter()
         .filter(|action| action.kind == START_TURN_ACTION_KIND)
         .collect();
-    assert_eq!(start_actions.len(), 1);
+    assert_eq!(start_actions.len(), EXPECTED_ACTION_COUNT);
     assert_eq!(start_actions[0].status, ActionStatus::Cancelled);
+    assert_eq!(start_actions[0].attempt_count, EXPECTED_START_ATTEMPTS);
 
     let release_actions: Vec<_> = actions
         .iter()
         .filter(|action| action.kind == RELEASE_WORKER_ACTION_KIND)
         .collect();
-    assert_eq!(release_actions.len(), 1);
+    assert_eq!(release_actions.len(), EXPECTED_ACTION_COUNT);
     assert_eq!(release_actions[0].status, ActionStatus::Succeeded);
 }
 
@@ -597,7 +486,7 @@ fn configure_gated_agent(port: u16, session: &str, gate_file: &Path, pid_file: &
     let gate_text = gate_file.to_string_lossy().into_owned();
     let pid_text = pid_file.to_string_lossy().into_owned();
     std::fs::write(gate_file, "ready").expect("write initial gate");
-    configure_agent(
+    configure_local_agent(
         port,
         session,
         "cmd-agent",
@@ -618,7 +507,7 @@ fn configure_gated_agent(port: u16, session: &str, gate_file: &Path, pid_file: &
 }
 
 #[test]
-fn b26_b28_delete_while_turn_start_queued_cancels_action_ends_agent_and_survives_restart() {
+fn b26_b28_delete_during_turn_start_cancels_action_ends_agent_and_survives_restart() {
     let home = TempHome::new("engine-delete-turn-start");
     let workspace = workspace_folder(&home);
     let gate_file = home.path.join("handshake.gate");

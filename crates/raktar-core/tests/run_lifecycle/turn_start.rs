@@ -1,7 +1,8 @@
 use super::*;
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS,
-    START_TURN_ACTION_KIND, WORK_STYLE_NORMAL, decode_start_turn_ids, read_activity_item_record,
+    ACTIVITY_ITEM_RECORD_KIND, ATTEMPT_CREATED_EVENT, DeleteThread, PERMISSION_MODE_ASK_FIRST,
+    PERMISSION_MODE_ROUTINE_ACTIONS, RUN_CREATED_EVENT, RunError, START_TURN_ACTION_KIND,
+    ThreadError, WORK_STYLE_NORMAL, decode_start_turn_ids, read_activity_item_record,
     turn_start_request,
 };
 use raktar_messages::{PermissionMode, ProviderRecordChanged, ToValue, WorkStyle};
@@ -219,4 +220,45 @@ fn b196_local_agent_without_record_runs_routine_actions_as_ask_first() {
         state.thread(THREAD_ID).expect("thread").permission_mode,
         PERMISSION_MODE_ROUTINE_ACTIONS
     );
+}
+
+#[test]
+fn b26_turn_start_request_returns_thread_deleted_for_deleted_thread() {
+    let state = idle_thread_state();
+    let (state, decision) =
+        send_message_state(state, "cmd-send-1", RUN_ID, DeliveryChoice::Automatic);
+    let ids = decode_start_turn_ids(&decision.queued_actions[0].request_body).expect("action ids");
+    let item = message_item(&decision, "message-run-1");
+    let delete = Command::DeleteThread(DeleteThread {
+        command_id: "cmd-delete".to_string(),
+        event_id: "evt-delete".to_string(),
+        occurred_at: TIME_3.to_string(),
+        thread_id: THREAD_ID.to_string(),
+        open_items: Vec::new(),
+    });
+    let deleted = decide(&state, &delete).expect("delete thread");
+    let mut after = state;
+    for event in &deleted.events {
+        after = apply(after, event).expect("apply delete");
+    }
+    let error = turn_start_request(&after, &ids, &item).expect_err("deleted thread rejects start");
+    assert_eq!(error, CoreError::Run(RunError::ThreadDeleted));
+}
+
+#[test]
+fn b26_b27_turn_start_request_returns_thread_not_found_when_thread_missing() {
+    let state = idle_thread_state();
+    let (_after_send, decision) =
+        send_message_state(state, "cmd-send-1", RUN_ID, DeliveryChoice::Automatic);
+    let ids = decode_start_turn_ids(&decision.queued_actions[0].request_body).expect("action ids");
+    let item = message_item(&decision, "message-run-1");
+    let mut orphan = DecisionState::default();
+    for event in &decision.events {
+        if event.event_type == RUN_CREATED_EVENT || event.event_type == ATTEMPT_CREATED_EVENT {
+            orphan = apply(orphan, event).expect("apply run or attempt without thread");
+        }
+    }
+    assert!(orphan.thread(THREAD_ID).is_none());
+    let error = turn_start_request(&orphan, &ids, &item).expect_err("missing thread rejects start");
+    assert_eq!(error, CoreError::Thread(ThreadError::ThreadNotFound));
 }

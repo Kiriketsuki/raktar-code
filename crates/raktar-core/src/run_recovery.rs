@@ -170,7 +170,7 @@ pub(crate) fn cancel_open_items(
     Ok(())
 }
 
-fn is_open_item_status(status: &str) -> bool {
+pub fn is_open_item_status(status: &str) -> bool {
     matches!(
         status,
         ACTIVITY_ITEM_STATUS_PENDING | ACTIVITY_ITEM_STATUS_RUNNING | ACTIVITY_ITEM_STATUS_WAITING

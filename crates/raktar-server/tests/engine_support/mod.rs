@@ -1,5 +1,9 @@
 #![allow(dead_code)]
 
+mod wait;
+#[allow(unused_imports)]
+pub use wait::*;
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

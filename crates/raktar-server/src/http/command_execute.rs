@@ -1,8 +1,6 @@
 //! Execution of parsed command operations and response mapping.
 
 use axum::response::Response;
-use raktar_core::binding_rules::BindingRule;
-use raktar_messages::ApprovalDecision;
 use raktar_wire::ErrorTag;
 
 use super::check_in_flight::{
@@ -12,7 +10,8 @@ use super::commands::{self, CommandOperation, SendMessageOperation};
 use super::respond;
 use super::state::HttpState;
 use crate::command_task::{
-    CommandError, CommandHandle, CommandReply, CreateThreadInput, ThreadCreateOutcome,
+    CommandError, CommandHandle, CommandReply, CreateThreadInput, RunCommandReply,
+    ThreadCreateOutcome,
 };
 use crate::environment_parts;
 use crate::thread_parts::thread_projection;
@@ -22,8 +21,9 @@ const READY_CHECK_UNAVAILABLE_EVENT: &str = "ready-check-unavailable";
 const READY_CHECK_FAILED_EVENT: &str = "ready-check-request-failed";
 const PROVIDER_RECORDS_ENCODE_FAILED: &str = "provider-records-encode-failed";
 const PROVIDER_RECORDS_DECODE_FAILED: &str = "provider-records-decode-failed";
+const UNEXPECTED_COMMAND_EVENT: &str = "internal-error";
 
-struct CommandContext<'a> {
+struct CommandCall<'a> {
     state: &'a HttpState,
     commands: &'a CommandHandle,
     id: Option<String>,
@@ -31,194 +31,27 @@ struct CommandContext<'a> {
     command_id: &'a str,
 }
 
-impl CommandContext<'_> {
+impl CommandCall<'_> {
     fn reply(self, result: Result<CommandReply, CommandError>) -> Response {
-        command_reply_response(self.state, self.id, self.name, self.command_id, result)
+        match result {
+            Ok(reply) => commands::outcome_response(self.id, self.name, reply.outcome),
+            Err(CommandError::Conflict) => commands::conflict_response(self.id, self.name),
+            Err(error) => {
+                self.state
+                    .command_failed(error.tag(), self.command_id, self.id, self.name)
+            }
+        }
     }
 
-    fn run_reply(
-        self,
-        result: Result<crate::command_task::RunCommandReply, CommandError>,
-    ) -> Response {
-        run_command_result(self.state, self.id, self.name, self.command_id, result)
-    }
-
-    async fn save_settings(self, display_name: Option<String>) -> Response {
-        let result = self
-            .commands
-            .save_server_settings(self.command_id, display_name.as_deref())
-            .await;
-        self.reply(result)
-    }
-
-    async fn reset_settings(self) -> Response {
-        let result = self.commands.reset_server_settings(self.command_id).await;
-        self.reply(result)
-    }
-
-    async fn save_binding(self, binding: BindingRule, replaced: Option<BindingRule>) -> Response {
-        let result = self
-            .commands
-            .save_keyboard_binding(self.command_id, binding, replaced)
-            .await;
-        self.reply(result)
-    }
-
-    async fn reset_binding(self, default: BindingRule, replaced: BindingRule) -> Response {
-        let result = self
-            .commands
-            .reset_keyboard_binding(self.command_id, default, replaced)
-            .await;
-        self.reply(result)
-    }
-
-    async fn create_project(
-        self,
-        project_id: String,
-        title: String,
-        workspace_root: String,
-        create_folder: bool,
-    ) -> Response {
-        let result = self
-            .commands
-            .create_project(
-                self.command_id,
-                &project_id,
-                &title,
-                &workspace_root,
-                create_folder,
-            )
-            .await;
-        self.reply(result)
-    }
-
-    async fn create_thread(self, op: commands::CreateThreadOperation) -> Response {
-        create_thread(
-            self.state,
-            self.commands,
-            self.id,
-            self.name,
-            self.command_id,
-            op,
-        )
-        .await
-    }
-
-    async fn send_message(self, op: SendMessageOperation) -> Response {
-        send_message(
-            self.state,
-            self.commands,
-            self.id,
-            self.name,
-            self.command_id,
-            op,
-        )
-        .await
-    }
-
-    async fn stop_thread(self, thread_id: &str) -> Response {
-        stop_thread(
-            self.state,
-            self.commands,
-            self.id,
-            self.name,
-            self.command_id,
-            thread_id,
-        )
-        .await
-    }
-
-    async fn emergency_stop(self, thread_id: String, run_id: Option<String>) -> Response {
-        let result = self
-            .commands
-            .emergency_stop(self.command_id, &thread_id, run_id.as_deref())
-            .await;
-        self.run_reply(result)
-    }
-
-    async fn set_permission(self, thread_id: String, permission_mode: String) -> Response {
-        let result = self
-            .commands
-            .set_thread_permission_mode(self.command_id, &thread_id, &permission_mode)
-            .await;
-        self.reply(result)
-    }
-
-    async fn visit_thread(self, thread_id: String, visit_time: String) -> Response {
-        let result = self
-            .commands
-            .visit_thread(self.command_id, &thread_id, &visit_time)
-            .await;
-        self.reply(result)
-    }
-
-    async fn mark_unread(self, thread_id: String) -> Response {
-        let result = self
-            .commands
-            .mark_thread_unread(self.command_id, &thread_id)
-            .await;
-        self.reply(result)
-    }
-
-    async fn rename(self, thread_id: String, title: String) -> Response {
-        let result = self
-            .commands
-            .rename_thread(self.command_id, &thread_id, &title)
-            .await;
-        self.reply(result)
-    }
-
-    async fn delete(self, thread_id: String) -> Response {
-        let result = self
-            .commands
-            .delete_thread(self.command_id, &thread_id)
-            .await;
-        self.reply(result)
-    }
-
-    async fn retire(self, thread_id: String) -> Response {
-        let result = self
-            .commands
-            .retire_thread(self.command_id, &thread_id)
-            .await;
-        self.reply(result)
-    }
-
-    async fn answer_approval(
-        self,
-        thread_id: String,
-        request_id: String,
-        decision: ApprovalDecision,
-    ) -> Response {
-        let result = self
-            .commands
-            .answer_approval_request(self.command_id, &thread_id, &request_id, decision)
-            .await;
-        self.run_reply(result)
-    }
-
-    async fn update_local_agent(self, settings: raktar_messages::LocalAgentSettings) -> Response {
-        update_local_agent_settings(
-            self.state,
-            self.commands,
-            self.id,
-            self.name,
-            self.command_id,
-            settings,
-        )
-        .await
-    }
-
-    async fn check_request(self, provider_id: Option<String>) -> Response {
-        check_request(
-            self.state,
-            self.commands,
-            self.id,
-            self.name,
-            self.command_id,
-            provider_id,
-        )
-        .await
+    fn run_reply(self, result: Result<RunCommandReply, CommandError>) -> Response {
+        match result {
+            Ok(reply) => commands::run_command_response(self.id, self.name, reply.outcome),
+            Err(CommandError::Conflict) => commands::conflict_response(self.id, self.name),
+            Err(error) => {
+                self.state
+                    .command_failed(error.tag(), self.command_id, self.id, self.name)
+            }
+        }
     }
 }
 
@@ -230,88 +63,167 @@ pub(super) async fn execute_command(
     command_id: &str,
     operation: CommandOperation,
 ) -> Response {
-    let ctx = CommandContext {
+    let call = CommandCall {
         state,
         commands: &commands,
         id,
         name,
         command_id,
     };
-    dispatch_command(ctx, operation).await
+    match operation {
+        CommandOperation::SaveServerSettings { .. }
+        | CommandOperation::ResetServerSettings
+        | CommandOperation::SaveKeyboardBinding { .. }
+        | CommandOperation::ResetKeyboardBinding { .. }
+        | CommandOperation::CreateProject { .. } => {
+            dispatch_environment_command(call, operation).await
+        }
+        CommandOperation::CreateThread(_)
+        | CommandOperation::SetThreadPermissionMode { .. }
+        | CommandOperation::VisitThread { .. }
+        | CommandOperation::MarkThreadUnread { .. }
+        | CommandOperation::RenameThread { .. }
+        | CommandOperation::DeleteThread { .. }
+        | CommandOperation::RetireThread { .. } => dispatch_thread_command(call, operation).await,
+        _ => dispatch_run_or_provider_command(call, operation).await,
+    }
 }
 
-async fn dispatch_command(ctx: CommandContext<'_>, op: CommandOperation) -> Response {
+async fn dispatch_environment_command(call: CommandCall<'_>, op: CommandOperation) -> Response {
     use CommandOperation as Op;
-    match op {
-        Op::SaveServerSettings { display_name } => ctx.save_settings(display_name).await,
-        Op::ResetServerSettings => ctx.reset_settings().await,
+    let commands = call.commands;
+    let cid = call.command_id;
+    let result = match op {
+        Op::SaveServerSettings { display_name } => {
+            commands
+                .save_server_settings(cid, display_name.as_deref())
+                .await
+        }
+        Op::ResetServerSettings => commands.reset_server_settings(cid).await,
         Op::SaveKeyboardBinding {
             binding,
             replaced_binding,
-        } => ctx.save_binding(binding, replaced_binding).await,
+        } => {
+            commands
+                .save_keyboard_binding(cid, binding, replaced_binding)
+                .await
+        }
         Op::ResetKeyboardBinding {
             default_binding,
             replaced_binding,
-        } => ctx.reset_binding(default_binding, replaced_binding).await,
+        } => {
+            commands
+                .reset_keyboard_binding(cid, default_binding, replaced_binding)
+                .await
+        }
         Op::CreateProject {
             project_id,
             title,
             workspace_root,
             create_folder,
         } => {
-            ctx.create_project(project_id, title, workspace_root, create_folder)
+            commands
+                .create_project(cid, &project_id, &title, &workspace_root, create_folder)
                 .await
         }
-        Op::CreateThread(o) => ctx.create_thread(o).await,
-        Op::SendMessage(o) => ctx.send_message(o).await,
-        Op::StopThread { thread_id } => ctx.stop_thread(&thread_id).await,
-        Op::EmergencyStop { thread_id, run_id } => ctx.emergency_stop(thread_id, run_id).await,
-        Op::SetThreadPermissionMode {
+        _ => {
+            return call
+                .state
+                .failed(UNEXPECTED_COMMAND_EVENT, call.id, call.name);
+        }
+    };
+    call.reply(result)
+}
+
+async fn dispatch_thread_command(call: CommandCall<'_>, op: CommandOperation) -> Response {
+    let result = match op {
+        CommandOperation::CreateThread(operation) => return create_thread(call, operation).await,
+        CommandOperation::SetThreadPermissionMode {
             thread_id,
             permission_mode,
-        } => ctx.set_permission(thread_id, permission_mode).await,
-        Op::VisitThread {
+        } => {
+            call.commands
+                .set_thread_permission_mode(call.command_id, &thread_id, &permission_mode)
+                .await
+        }
+        CommandOperation::VisitThread {
             thread_id,
             visit_time,
-        } => ctx.visit_thread(thread_id, visit_time).await,
-        Op::MarkThreadUnread { thread_id } => ctx.mark_unread(thread_id).await,
-        Op::RenameThread { thread_id, title } => ctx.rename(thread_id, title).await,
-        Op::DeleteThread { thread_id } => ctx.delete(thread_id).await,
-        Op::RetireThread { thread_id } => ctx.retire(thread_id).await,
-        Op::AnswerApprovalRequest {
+        } => {
+            call.commands
+                .visit_thread(call.command_id, &thread_id, &visit_time)
+                .await
+        }
+        CommandOperation::MarkThreadUnread { thread_id } => {
+            call.commands
+                .mark_thread_unread(call.command_id, &thread_id)
+                .await
+        }
+        CommandOperation::RenameThread { thread_id, title } => {
+            call.commands
+                .rename_thread(call.command_id, &thread_id, &title)
+                .await
+        }
+        CommandOperation::DeleteThread { thread_id } => {
+            call.commands
+                .delete_thread(call.command_id, &thread_id)
+                .await
+        }
+        CommandOperation::RetireThread { thread_id } => {
+            call.commands
+                .retire_thread(call.command_id, &thread_id)
+                .await
+        }
+        _ => {
+            return call
+                .state
+                .failed(UNEXPECTED_COMMAND_EVENT, call.id, call.name);
+        }
+    };
+    call.reply(result)
+}
+
+async fn dispatch_run_or_provider_command(call: CommandCall<'_>, op: CommandOperation) -> Response {
+    match op {
+        CommandOperation::SendMessage(operation) => send_message(call, operation).await,
+        CommandOperation::StopThread { thread_id } => {
+            let result = call.commands.stop_thread(call.command_id, &thread_id).await;
+            call.run_reply(result)
+        }
+        CommandOperation::EmergencyStop { thread_id, run_id } => {
+            let result = call
+                .commands
+                .emergency_stop(call.command_id, &thread_id, run_id.as_deref())
+                .await;
+            call.run_reply(result)
+        }
+        CommandOperation::AnswerApprovalRequest {
             thread_id,
             request_id,
             decision,
-        } => ctx.answer_approval(thread_id, request_id, decision).await,
-        Op::UpdateLocalAgentSettings(s) => ctx.update_local_agent(s).await,
-        Op::CheckRequest { provider_id } => ctx.check_request(provider_id).await,
-    }
-}
-
-fn command_reply_response(
-    state: &HttpState,
-    id: Option<String>,
-    name: &str,
-    command_id: &str,
-    result: Result<CommandReply, CommandError>,
-) -> Response {
-    match result {
-        Ok(reply) => commands::outcome_response(id, name, reply.outcome),
-        Err(CommandError::Conflict) => commands::conflict_response(id, name),
-        Err(error) => state.command_failed(error.tag(), command_id, id, name),
+        } => {
+            let result = call
+                .commands
+                .answer_approval_request(call.command_id, &thread_id, &request_id, decision)
+                .await;
+            call.run_reply(result)
+        }
+        CommandOperation::UpdateLocalAgentSettings(settings) => {
+            update_local_agent_settings(call, settings).await
+        }
+        CommandOperation::CheckRequest { provider_id } => check_request(call, provider_id).await,
+        _ => call
+            .state
+            .failed(UNEXPECTED_COMMAND_EVENT, call.id, call.name),
     }
 }
 
 async fn create_thread(
-    state: &HttpState,
-    commands: &CommandHandle,
-    id: Option<String>,
-    name: &str,
-    command_id: &str,
+    call: CommandCall<'_>,
     operation: commands::CreateThreadOperation,
 ) -> Response {
     let input = CreateThreadInput {
-        command_id,
+        command_id: call.command_id,
         thread_id: operation.thread_id.as_deref(),
         project_id: &operation.project_id,
         title: &operation.title,
@@ -322,7 +234,7 @@ async fn create_thread(
     };
     let result = match &operation.first_message {
         Some(message) => {
-            commands
+            call.commands
                 .create_thread_with_first_message(
                     input,
                     message.message_id.as_deref(),
@@ -330,103 +242,69 @@ async fn create_thread(
                 )
                 .await
         }
-        None => commands.create_thread(input).await,
+        None => call.commands.create_thread(input).await,
     };
     let reply = match result {
         Ok(reply) => reply,
-        Err(CommandError::Conflict) => return commands::conflict_response(id, name),
-        Err(error) => return state.command_failed(error.tag(), command_id, id, name),
+        Err(CommandError::Conflict) => return commands::conflict_response(call.id, call.name),
+        Err(error) => {
+            return call
+                .state
+                .command_failed(error.tag(), call.command_id, call.id, call.name);
+        }
     };
     let projection = match &reply.outcome {
         ThreadCreateOutcome::Accepted { thread_id, .. } => {
-            match thread_projection(&commands.store_handle(), thread_id).await {
+            match thread_projection(&call.commands.store_handle(), thread_id).await {
                 Ok(projection) => projection,
-                Err(error) => return state.failed(error.tag(), id, name),
+                Err(error) => return call.state.failed(error.tag(), call.id, call.name),
             }
         }
         ThreadCreateOutcome::Rejected { .. } => None,
     };
-    commands::thread_create_response(id, name, reply, projection)
+    commands::thread_create_response(call.id, call.name, reply, projection)
 }
 
-async fn send_message(
-    state: &HttpState,
-    commands: &CommandHandle,
-    id: Option<String>,
-    name: &str,
-    command_id: &str,
-    operation: SendMessageOperation,
-) -> Response {
-    let result = commands
+async fn send_message(call: CommandCall<'_>, operation: SendMessageOperation) -> Response {
+    let result = call
+        .commands
         .send_message(
-            command_id,
+            call.command_id,
             &operation.thread_id,
             &operation.message_id,
             &operation.text,
             operation.delivery,
         )
         .await;
-    run_command_result(state, id, name, command_id, result)
-}
-
-async fn stop_thread(
-    state: &HttpState,
-    commands: &CommandHandle,
-    id: Option<String>,
-    name: &str,
-    command_id: &str,
-    thread_id: &str,
-) -> Response {
-    let result = commands.stop_thread(command_id, thread_id).await;
-    run_command_result(state, id, name, command_id, result)
-}
-
-fn run_command_result(
-    state: &HttpState,
-    id: Option<String>,
-    name: &str,
-    command_id: &str,
-    result: Result<crate::command_task::RunCommandReply, CommandError>,
-) -> Response {
-    match result {
-        Ok(reply) => commands::run_command_response(id, name, reply.outcome),
-        Err(CommandError::Conflict) => commands::conflict_response(id, name),
-        Err(error) => state.command_failed(error.tag(), command_id, id, name),
-    }
+    call.run_reply(result)
 }
 
 async fn update_local_agent_settings(
-    state: &HttpState,
-    commands: &CommandHandle,
-    id: Option<String>,
-    name: &str,
-    command_id: &str,
+    call: CommandCall<'_>,
     settings: raktar_messages::LocalAgentSettings,
 ) -> Response {
-    let result = commands
-        .save_local_agent_settings_with_cursor(command_id, settings)
+    let result = call
+        .commands
+        .save_local_agent_settings_with_cursor(call.command_id, settings)
         .await;
     match result {
-        Ok((outcome, cursor)) => commands::settings_save_response(id, name, outcome, cursor),
-        Err(CommandError::Conflict) => commands::conflict_response(id, name),
-        Err(error) => state.command_failed(error.tag(), command_id, id, name),
+        Ok((outcome, cursor)) => {
+            commands::settings_save_response(call.id, call.name, outcome, cursor)
+        }
+        Err(CommandError::Conflict) => commands::conflict_response(call.id, call.name),
+        Err(error) => call
+            .state
+            .command_failed(error.tag(), call.command_id, call.id, call.name),
     }
 }
 
-async fn check_request(
-    state: &HttpState,
-    commands: &CommandHandle,
-    id: Option<String>,
-    name: &str,
-    command_id: &str,
-    provider_id: Option<String>,
-) -> Response {
-    let outcome = match state.check_in_flight.claim(command_id) {
+async fn check_request(call: CommandCall<'_>, provider_id: Option<String>) -> Response {
+    let outcome = match call.state.check_in_flight.claim(call.command_id) {
         CheckSlot::Leader { guard, waiter } => {
             spawn_check_request(
-                state.clone(),
-                commands.clone(),
-                command_id.to_string(),
+                call.state.clone(),
+                call.commands.clone(),
+                call.command_id.to_string(),
                 provider_id,
                 guard,
             );
@@ -434,7 +312,7 @@ async fn check_request(
         }
         CheckSlot::Waiter(waiter) => InFlightCheckRequests::wait(waiter).await,
     };
-    check_request_outcome_response(state, id, name, command_id, outcome)
+    check_request_outcome_response(call.state, call.id, call.name, call.command_id, outcome)
 }
 
 fn spawn_check_request(

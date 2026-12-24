@@ -1,11 +1,9 @@
 use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
-    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_PENDING,
-    ACTIVITY_ITEM_STATUS_RUNNING, ACTIVITY_ITEM_STATUS_WAITING, Command as CoreCommand, CoreError,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, Command as CoreCommand, CoreError,
     CreateThread, DecisionState, DeleteThread, MarkThreadUnread, RUN_ORDINAL_STRIDE, RenameThread,
     ResetServerSettings, RetireThread, RunError, SaveServerSettings, SetThreadPermissionMode,
-    VisitThread, decide, read_activity_item_record, rebuild_with_item_places_and_stream_positions,
-    trim_white_space,
+    VisitThread, decide, rebuild_with_item_places_and_stream_positions,
 };
 use raktar_messages::ActivityItemRecord;
 #[cfg(feature = "test-support")]
@@ -16,11 +14,10 @@ use uuid::Uuid;
 
 use super::super::logging::COMPONENT;
 use super::super::provider_worker::ProviderInput;
-use super::super::store_task::{StoreHandle, StoreTaskError};
-use super::super::thread_parts::THREAD_ROW_READ_BATCH;
 use super::super::timestamp::ServerTime;
 use super::ENVIRONMENT_STREAM_PREFIX;
 use super::commit::{commit_decision, rejection_for_core, submit_rejection};
+use super::open_items::load_delete_open_items;
 use super::run_commands::RunCommandRequest;
 use super::system::{CommandContext, CommandMessage};
 use super::types::{
@@ -399,7 +396,7 @@ async fn handle_submit(
         )
         .await;
     }
-    let open_items = match load_delete_open_items(&state, context, &request).await {
+    let open_items = match load_delete_open_items(&state, &context.store, &request).await {
         Ok(items) => items,
         Err(error) => return Ok((state, Err(CommandError::Store(error)))),
     };
@@ -458,79 +455,6 @@ fn follow_up_outcome_tag(outcome: &FollowUpOutcome) -> &'static str {
         FollowUpOutcome::Failed(_) => "failed",
         FollowUpOutcome::Cancelled(_) => "cancelled",
         FollowUpOutcome::Unreadable(_) => "unreadable",
-    }
-}
-
-async fn load_delete_open_items(
-    state: &DecisionState,
-    context: &CommandContext,
-    request: &CommandRequest,
-) -> Result<Vec<ActivityItemRecord>, StoreTaskError> {
-    if !matches!(request.payload, CommandPayload::DeleteThread) {
-        return Ok(Vec::new());
-    }
-    let thread_id = trim_white_space(&request.target);
-    if !state
-        .thread(thread_id)
-        .is_some_and(|thread| thread.deleted_at.is_none())
-    {
-        return Ok(Vec::new());
-    }
-    read_thread_open_items(&context.store, thread_id).await
-}
-
-async fn read_thread_open_items(
-    store: &StoreHandle,
-    thread_id: &str,
-) -> Result<Vec<ActivityItemRecord>, StoreTaskError> {
-    let batch = THREAD_ROW_READ_BATCH;
-    let batch_len = batch as usize;
-    let mut items = Vec::new();
-    let mut below_place: Option<i64> = None;
-    loop {
-        let snapshot = store
-            .read_model_thread_rows_snapshot(
-                ACTIVITY_ITEM_RECORD_KIND,
-                thread_id,
-                below_place,
-                batch,
-            )
-            .await?;
-        let row_count = snapshot.rows.len();
-        let mut last_place = None;
-        for row in snapshot.rows {
-            last_place = row.place;
-            collect_open_item(&row.record_text, &mut items);
-        }
-        if row_count < batch_len {
-            break;
-        }
-        let Some(place) = last_place else {
-            break;
-        };
-        below_place = Some(place);
-    }
-    Ok(items)
-}
-
-fn collect_open_item(record_text: &str, items: &mut Vec<ActivityItemRecord>) {
-    match read_activity_item_record(record_text) {
-        Ok(item)
-            if matches!(
-                item.status.as_str(),
-                ACTIVITY_ITEM_STATUS_PENDING
-                    | ACTIVITY_ITEM_STATUS_RUNNING
-                    | ACTIVITY_ITEM_STATUS_WAITING
-            ) =>
-        {
-            items.push(item);
-        }
-        Ok(_) => {}
-        Err(_) => tracing::warn!(
-            component = COMPONENT,
-            event = "delete_open_item_unreadable",
-            message = "an activity item row could not be read before thread delete"
-        ),
     }
 }
 

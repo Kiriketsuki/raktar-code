@@ -1,55 +1,41 @@
 mod common;
 mod engine_support;
 
-use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
-use common::http::{Response, request};
+use common::TempHome;
+use common::http::Response;
 use common::rig::Rig;
-use common::ws::{WebSocketClient, WsRead};
-use common::{TempHome, WAIT_TIMEOUT};
+use common::ws::WebSocketClient;
 use engine_support::{
-    BASE_SECONDS, assert_error, command_payload as cmd_ok, command_response as cmd_raw,
-    fake_agent_path, open_socket, process_session, project_payload, rig_session, seed_provider,
-    send_payload, spawn_process, spawn_rig, subscribe, thread_payload, workspace_folder,
+    BASE_SECONDS, CATALOG_STREAM, HTTP_BAD_REQUEST, HTTP_CONFLICT, HTTP_FORBIDDEN, HTTP_OK,
+    THREAD_STREAM, assert_cursor_only, assert_error, assert_no_internal_errors,
+    assert_unknown_thread, command_payload as cmd_ok, command_response as cmd_raw,
+    configure_local_agent, history_response, open_socket, process_session, project_payload,
+    rig_session, seed_provider, send_payload, spawn_process, spawn_rig, subscribe, thread_payload,
+    wait_catalog_update, wait_file_line, wait_run_status, wait_snapshot, workspace_folder,
 };
 use raktar_core::{
-    RUN_UPDATED_EVENT, THREAD_RETIRED_EVENT, THREAD_STATUS_INTERRUPTED, THREAD_STATUS_QUEUED,
-    THREAD_STATUS_RUNNING, THREAD_TITLE_MAX_CHARS,
+    THREAD_RETIRED_EVENT, THREAD_STATUS_INTERRUPTED, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING,
+    THREAD_TITLE_MAX_CHARS,
 };
 use raktar_store::EventFilter;
 use raktar_wire::{
-    CATALOG_CHANGE_THREAD_CHANGED, CREATE_THREAD, DELETE_THREAD, Envelope, EnvelopeKind,
-    LOCAL_AGENT_SETTINGS_UPDATE, PROJECT_CREATE, RENAME_THREAD, RETIRE_BLOCKED, RETIRE_THREAD,
-    SEND_MESSAGE, STOP_THREAD,
+    CATALOG_CHANGE_THREAD_CHANGED, CREATE_THREAD, DELETE_THREAD, PROJECT_CREATE, RENAME_THREAD,
+    RETIRE_BLOCKED, RETIRE_THREAD, SEND_MESSAGE, STOP_THREAD,
 };
 use serde_json::{Value, json};
 
-const HTTP_OK: u16 = 200;
-const HTTP_BAD_REQUEST: u16 = 400;
-const HTTP_FORBIDDEN: u16 = 403;
-const HTTP_NOT_FOUND: u16 = 404;
-const HTTP_CONFLICT: u16 = 409;
 const INVALID_REQUEST_TAG: &str = "invalid-request";
 const SCOPE_DENIED_TAG: &str = "scope-denied";
-const NOT_FOUND_TAG: &str = "not-found";
 const CONFLICT_TAG: &str = "conflict";
-const INTERNAL_ERROR_TAG: &str = "internal-error";
-const UNKNOWN_THREAD_REASON: &str = "unknown-thread";
 const STATE_READ_SCOPE: &str = "state-read";
 const STATE_OPERATE_SCOPE: &str = "state-operate";
 const SESSION_EXPIRY: i64 = BASE_SECONDS + 1_000;
 const OVER_ID_LIMIT: usize = 257;
-const SINGLE_FIELD_LEN: usize = 1;
-const THREAD_STREAM: &str = "thread";
-const CATALOG_STREAM: &str = "catalog";
-const ENV_STREAM: &str = "environment";
 const LOC_ACTIVE: &str = "active";
 const LOC_RETIRED: &str = "retired";
-const PROVIDER_READY: &str = "ready";
 const SESSION_PROMPT: &str = "session/prompt";
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const EXPECTED_RETIRE_EVENTS: usize = 1;
 const PROJECT_ID: &str = "project-1";
 const PRIMARY_ID: &str = "thread-1";
@@ -59,7 +45,6 @@ const APPROVAL_ID: &str = "thread-approval";
 const LIVE_RENAMED_TITLE: &str = "Renamed while running";
 const CAT_SUB: &str = "cat-sub";
 const THR_SUB: &str = "thr-sub";
-const ENV_SUB: &str = "env-sub";
 
 fn tid(id: &str) -> Value {
     json!({"thread_id": id})
@@ -75,104 +60,10 @@ fn assert_scope_denied(response: &Response, expected_scope: &str, name: &str) {
     assert_eq!(env["payload"]["details"]["required_scope"], expected_scope);
 }
 
-fn assert_cursor_only(payload: &Value) -> i64 {
-    assert_eq!(
-        payload.as_object().map(serde_json::Map::len),
-        Some(SINGLE_FIELD_LEN)
-    );
-    payload["cursor"].as_i64().expect("cursor integer")
-}
-
-fn assert_unknown_thread(response: &Response) {
-    let env = assert_error(response, HTTP_NOT_FOUND, NOT_FOUND_TAG);
-    assert_eq!(env["payload"]["details"]["reason"], UNKNOWN_THREAD_REASON);
-}
-
 fn assert_retire_blocked(response: &Response) -> Value {
     let env = assert_error(response, HTTP_CONFLICT, CONFLICT_TAG);
     assert_eq!(env["payload"]["details"]["reason"], RETIRE_BLOCKED);
     env
-}
-
-fn assert_no_internal_error(output: &common::ProcessOutput) {
-    for line in output.stderr.iter().chain(output.stdout.iter()) {
-        assert!(
-            !line.contains(INTERNAL_ERROR_TAG),
-            "server logged an internal error: {line}"
-        );
-    }
-}
-
-fn history_response(port: u16, session: &str, thread_id: &str) -> Response {
-    let auth = format!("Bearer {session}");
-    let path = format!("/v1/threads/{thread_id}/history?cursor=0");
-    request(port, "GET", &path, &[("Authorization", &auth)], None)
-}
-
-fn wait_for_frame<F>(client: &mut WebSocketClient, label: &str, mut pred: F) -> Envelope
-where
-    F: FnMut(&Envelope) -> bool,
-{
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            panic!("timed out waiting for {label}");
-        }
-        match client.recv(remaining) {
-            WsRead::Frame(frame) if pred(&frame) => return frame,
-            WsRead::Frame(_) => {}
-            WsRead::Closed => panic!("socket closed while waiting for {label}"),
-            WsRead::Timeout => panic!("timed out waiting for {label}"),
-        }
-    }
-}
-
-fn wait_snapshot(client: &mut WebSocketClient, sub_id: &str) -> Envelope {
-    wait_for_frame(client, &format!("snapshot {sub_id}"), |f| {
-        f.kind == EnvelopeKind::Snapshot && f.id.as_deref() == Some(sub_id)
-    })
-}
-
-fn wait_provider_ready(client: &mut WebSocketClient) {
-    wait_for_frame(client, "provider ready", |f| {
-        f.kind == EnvelopeKind::Update
-            && f.name == ENV_STREAM
-            && f.payload["part"] == "provider_records"
-            && f.payload["value"][0]["status"] == PROVIDER_READY
-    });
-}
-
-fn wait_run_status(client: &mut WebSocketClient, expected: &str) {
-    wait_for_frame(client, &format!("run status {expected}"), |f| {
-        f.kind == EnvelopeKind::Update
-            && f.name == THREAD_STREAM
-            && f.payload["event"]["type"] == RUN_UPDATED_EVENT
-            && f.payload["event"]["payload"]["status"] == expected
-    });
-}
-
-fn wait_catalog_update<F>(client: &mut WebSocketClient, mut pred: F) -> Envelope
-where
-    F: FnMut(&Value) -> bool,
-{
-    wait_for_frame(client, "catalog update", |f| {
-        f.kind == EnvelopeKind::Update && f.name == CATALOG_STREAM && pred(&f.payload)
-    })
-}
-
-fn wait_log_line(path: &Path, needle: &str) {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let found = fs::read_to_string(path)
-            .map(|text| text.lines().any(|line| line == needle))
-            .unwrap_or(false);
-        if found {
-            return;
-        }
-        assert!(Instant::now() < deadline, "timeout waiting for {needle}");
-        std::thread::sleep(POLL_INTERVAL);
-    }
 }
 
 async fn setup_rig_with_thread(name: &str) -> (Rig, String) {
@@ -328,25 +219,19 @@ async fn a15_b21_b22_e3_e5_rename_thread_limits_repeat_retired_and_deleted() {
 }
 
 fn configure_wait_cancel_agent(port: u16, session: &str, request_log_text: &str) {
-    let binary = fake_agent_path().to_string_lossy().into_owned();
-    let mut env_ws = open_socket(port, session);
-    subscribe(&mut env_ws, ENV_SUB, ENV_STREAM, json!({}));
-    wait_snapshot(&mut env_ws, ENV_SUB);
-    let body = json!({
-        "enabled": true,
-        "executable": binary,
-        "arguments": ["--turn-script", "wait-cancel", "--models", "default=Default", "--request-log", request_log_text],
-        "environment_variables": [],
-    });
-    let configured = cmd_raw(
+    configure_local_agent(
         port,
         session,
         "cmd-agent",
-        LOCAL_AGENT_SETTINGS_UPDATE,
-        body,
+        &[
+            "--turn-script",
+            "wait-cancel",
+            "--models",
+            "default=Default",
+            "--request-log",
+            request_log_text,
+        ],
     );
-    assert_eq!(configured.status, HTTP_OK);
-    wait_provider_ready(&mut env_ws);
 }
 
 fn start_live_run(
@@ -368,7 +253,7 @@ fn start_live_run(
     wait_snapshot(&mut thread_ws, THR_SUB);
     let msg = send_payload(LIVE_ID, "msg-live", "Run now", "automatic");
     cmd_ok(port, session, "cmd-send-live", SEND_MESSAGE, msg);
-    wait_log_line(request_log, SESSION_PROMPT);
+    wait_file_line(request_log, SESSION_PROMPT);
     wait_run_status(&mut thread_ws, THREAD_STATUS_RUNNING);
     (catalog, thread_ws)
 }
@@ -400,7 +285,7 @@ fn b22_rename_thread_during_active_run_updates_title_and_catalog() {
     cmd_ok(port, &session, "cmd-stop-live", STOP_THREAD, tid(LIVE_ID));
     wait_run_status(&mut thread_ws, THREAD_STATUS_INTERRUPTED);
     let output = process.finish();
-    assert_no_internal_error(&output);
+    assert_no_internal_errors(&output);
 }
 
 async fn assert_retire_blocked_by_in_flight(rig: &Rig, session: &str) {

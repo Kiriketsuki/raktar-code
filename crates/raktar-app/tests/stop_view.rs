@@ -856,6 +856,11 @@ fn y2_failed_notice_keeps_place_after_three_visits(cx: &mut TestAppContext) {
         open_route_only(&mut visual, window, OTHER_THREAD_ID);
         draw_settled(&mut visual);
         open_route_only(&mut visual, window, THREAD_ID);
+        apply_projection(
+            &mut visual,
+            window,
+            projection(RUN_ID, "failed", long_items()),
+        );
         draw_settled(&mut visual);
         assert!(visual.debug_bounds("run-failure-notice").is_some());
         let after = visual.debug_bounds(selector).expect("row after visit");
@@ -885,6 +890,11 @@ fn y2_failed_thread_to_failed_thread_and_back_keeps_place(cx: &mut TestAppContex
     draw_settled(&mut visual);
     assert!(visual.debug_bounds("run-failure-notice").is_some());
     open_route_only(&mut visual, window, THREAD_ID);
+    apply_projection(
+        &mut visual,
+        window,
+        projection(RUN_ID, "failed", long_items()),
+    );
     draw_settled(&mut visual);
     assert!(visual.debug_bounds("run-failure-notice").is_some());
     let after = visual.debug_bounds(selector).expect("row after switch");

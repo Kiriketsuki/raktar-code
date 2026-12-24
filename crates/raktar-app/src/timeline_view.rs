@@ -18,22 +18,18 @@ use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
 use crate::route_view::ThreadData;
-use crate::texts;
-use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT, TIMELINE_SCROLL_INSET, Theme};
+use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT, Theme};
 use crate::timeline_follow::KeptPlace;
 use crate::timeline_layout::column_layout;
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
-use crate::timeline_row_view::{
-    RenderContext, TimelineEntry, copy_notice_line, note_line, notice_close_button, render_row,
-    scroll_to_end_button,
-};
+use crate::timeline_row_view::{RenderContext, TimelineEntry, render_row};
 use crate::timeline_rows::{EarlyMessage, TimelineRow, TimelineRow::Assistant};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_blocks,
-    build_entries_and_ranges, centered_note, centered_row, clock_style, distance_from_end,
-    ensure_focus_in, entry_identity, entry_position, focus_handle, note_text, place_from_top,
-    prune_focus, restore_parsed_place, restore_place, row_entries, row_id, text_message,
+    build_entries_and_ranges, clock_style, distance_from_end, ensure_focus_in, entry_identity,
+    entry_position, focus_handle, place_from_top, prune_focus, restore_parsed_place, restore_place,
+    row_entries, row_id, text_message,
 };
 
 struct TextSource {
@@ -728,63 +724,6 @@ impl TimelineView {
         .flex_1()
         .w_full()
     }
-
-    fn add_notice(
-        &self,
-        mut root: gpui::Div,
-        theme: &Theme,
-        notice: Option<String>,
-        focus: &FocusMap,
-        weak: &gpui::WeakEntity<Self>,
-    ) -> gpui::Div {
-        if let Some(reason) = notice {
-            let close = focus_handle(focus, "notice-close")
-                .map(|handle| notice_close_button(theme, &handle, weak))
-                .unwrap_or_else(|| div().into_any_element());
-            root = root.child(copy_notice_line(theme, &reason, close));
-        }
-        root
-    }
-
-    fn add_body(&self, mut root: gpui::Div, theme: &Theme, list_el: gpui::List) -> gpui::Div {
-        if self.model.shows_empty_note() {
-            root = root.child(centered_note(
-                theme,
-                "timeline-empty",
-                texts::TIMELINE_EMPTY_NOTE,
-            ));
-        } else {
-            root = root.child(list_el);
-        }
-        root
-    }
-
-    fn add_note(&self, mut root: gpui::Div, theme: &Theme) -> gpui::Div {
-        if let Some(text) = self.note.map(note_text) {
-            root = root.child(centered_row(note_line(theme, "timeline-note", text)));
-        }
-        root
-    }
-
-    fn add_scroll_control(
-        &self,
-        mut root: gpui::Div,
-        theme: &Theme,
-        show_scroll: bool,
-        focus: &FocusMap,
-        weak: &gpui::WeakEntity<Self>,
-    ) -> gpui::Div {
-        if show_scroll && let Some(handle) = focus_handle(focus, "scroll-end") {
-            root = root.child(
-                div()
-                    .absolute()
-                    .bottom(px(TIMELINE_SCROLL_INSET))
-                    .right(px(TIMELINE_SCROLL_INSET))
-                    .child(scroll_to_end_button(theme, &handle, weak)),
-            );
-        }
-        root
-    }
 }
 
 #[cfg(test)]
@@ -798,5 +737,7 @@ mod tool_tests;
 mod timeline_scroll;
 
 mod timeline_render;
+
+mod timeline_chrome;
 
 mod tool_row_host;

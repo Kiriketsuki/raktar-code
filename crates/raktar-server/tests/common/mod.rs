@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod http;
 pub mod process;
 pub mod rig;
+pub mod stop_output;
 pub mod thread_support;
 pub mod ws;
 
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -32,10 +34,6 @@ const FAILURE_STDERR_WAIT: Duration = WAIT_TIMEOUT;
 const FINISH_READER_WAIT: Duration = WAIT_TIMEOUT;
 const MAX_FAILURE_STDERR_LINES: usize = 64;
 const MAX_FAILURE_STDERR_BYTES: usize = 16 * 1024;
-const EXPECTED_CLEAN_EXIT_CODE: i32 = 0;
-const MAX_STOP_OUTPUT_LINES: usize = 64;
-const MAX_STOP_OUTPUT_BYTES: usize = 16 * 1024;
-const REDACTED_SECRET: &str = "[redacted]";
 const LISTENER_BIND_FAILED_TAG: &str = "listener-bind-failed";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -110,7 +108,7 @@ pub struct ServerProcess {
     stderr_rx: Receiver<String>,
     stdout_thread: Option<JoinHandle<()>>,
     stderr_thread: Option<JoinHandle<()>>,
-    secrets: Vec<String>,
+    secrets: Arc<Mutex<Vec<String>>>,
 }
 
 pub fn spawn_server(input: Option<&str>, env: &[(&str, &str)]) -> ServerProcess {
@@ -173,7 +171,7 @@ pub fn spawn_server_in_folder(
         stderr_rx,
         stdout_thread: Some(stdout_thread),
         stderr_thread: Some(stderr_thread),
-        secrets: Vec::new(),
+        secrets: Arc::new(Mutex::new(Vec::new())),
     }
 }
 
@@ -452,10 +450,30 @@ impl ServerProcess {
         self.terminate();
     }
 
-    pub fn register_secret(&mut self, secret: &str) {
-        if !secret.is_empty() && !self.secrets.iter().any(|existing| existing == secret) {
-            self.secrets.push(secret.to_string());
+    pub fn register_secret(&self, secret: &str) {
+        if secret.is_empty() {
+            return;
         }
+        let mut guard = match self.secrets.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !guard.iter().any(|existing| existing == secret) {
+            guard.push(secret.to_string());
+        }
+    }
+
+    pub fn secrets_snapshot(&self) -> Vec<String> {
+        let mut secrets = match self.secrets.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        for secret in stop_output::port_secrets(self.port) {
+            if !secrets.iter().any(|existing| existing == &secret) {
+                secrets.push(secret);
+            }
+        }
+        secrets
     }
 
     pub fn stop_in_order(&mut self) {
@@ -466,16 +484,23 @@ impl ServerProcess {
         self.stdin = None;
     }
 
-    pub fn stop_in_order_expect_zero(mut self, timeout: Duration) -> ProcessOutput {
-        self.stop_in_order();
+    pub fn wait_exit_expect_zero(mut self, timeout: Duration) -> ProcessOutput {
         let status = self.wait_exit(timeout);
-        let secrets = std::mem::take(&mut self.secrets);
+        let secrets = self.secrets_snapshot();
         let output = self.finish();
-        if status.and_then(|value| value.code()) != Some(EXPECTED_CLEAN_EXIT_CODE) {
-            let failure = stop_failure_kind(status, timeout);
-            panic!("{}", format_stop_failure(&failure, &output, &secrets));
+        if status.and_then(|value| value.code()) != Some(stop_output::EXPECTED_CLEAN_EXIT_CODE) {
+            let failure = stop_output::stop_failure_kind(status, timeout);
+            panic!(
+                "{}",
+                stop_output::format_stop_failure(&failure, &output, &secrets)
+            );
         }
         output
+    }
+
+    pub fn stop_in_order_expect_zero(mut self, timeout: Duration) -> ProcessOutput {
+        self.stop_in_order();
+        self.wait_exit_expect_zero(timeout)
     }
 
     pub fn finish(mut self) -> ProcessOutput {
@@ -558,105 +583,10 @@ fn ended_message(status: &Option<ExitStatus>, output: &BoundedOutput) -> String 
     message
 }
 
-pub enum StopFailureKind {
-    ExitCode(i32),
-    NoExitCode(String),
-    TimedOut(Duration),
-}
-
-fn stop_failure_kind(status: Option<ExitStatus>, timeout: Duration) -> StopFailureKind {
-    match status {
-        Some(status) => match status.code() {
-            Some(code) => StopFailureKind::ExitCode(code),
-            None => StopFailureKind::NoExitCode(status.to_string()),
-        },
-        None => StopFailureKind::TimedOut(timeout),
-    }
-}
-
-pub fn format_stop_failure(
-    failure: &StopFailureKind,
-    output: &ProcessOutput,
-    secrets: &[String],
-) -> String {
-    let reason = match failure {
-        StopFailureKind::ExitCode(code) => format!(
-            "the server stopped in order with exit code {code} instead of {EXPECTED_CLEAN_EXIT_CODE}"
-        ),
-        StopFailureKind::NoExitCode(status) => {
-            format!("the server stopped in order without an exit code ({status})")
-        }
-        StopFailureKind::TimedOut(timeout) => {
-            format!("the server did not stop in order within {timeout:?}")
-        }
-    };
-    let mut message = reason;
-    append_redacted_tail(&mut message, "server stdout:", &output.stdout, secrets);
-    append_redacted_tail(&mut message, "server stderr:", &output.stderr, secrets);
-    message
-}
-
-fn append_redacted_tail(message: &mut String, label: &str, lines: &[String], secrets: &[String]) {
-    message.push('\n');
-    message.push_str(label);
-    let (kept, truncated) = tail_redacted_lines(lines, secrets);
-    if truncated {
-        message.push_str("\n  [earlier output truncated]");
-    }
-    if kept.is_empty() && !truncated {
-        message.push_str("\n  <empty>");
-        return;
-    }
-    for line in kept {
-        message.push_str("\n  ");
-        message.push_str(&line);
-    }
-}
-
-fn tail_redacted_lines(lines: &[String], secrets: &[String]) -> (Vec<String>, bool) {
-    let mut kept = Vec::new();
-    let mut bytes = 0usize;
-    let mut truncated = false;
-    for line in lines.iter().rev() {
-        let redacted = redact_secrets(line, secrets);
-        if kept.len() >= MAX_STOP_OUTPUT_LINES || bytes + redacted.len() > MAX_STOP_OUTPUT_BYTES {
-            if kept.is_empty() {
-                kept.push(trim_utf8_tail(&redacted, MAX_STOP_OUTPUT_BYTES));
-            }
-            truncated = true;
-            break;
-        }
-        bytes += redacted.len();
-        kept.push(redacted);
-    }
-    kept.reverse();
-    (kept, truncated)
-}
-
-fn trim_utf8_tail(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
-    }
-    let mut start = text.len().saturating_sub(max_bytes);
-    while start < text.len() && !text.is_char_boundary(start) {
-        start += 1;
-    }
-    text[start..].to_string()
-}
-
-fn redact_secrets(line: &str, secrets: &[String]) -> String {
-    let mut text = line.to_string();
-    for secret in secrets {
-        if !secret.is_empty() && text.contains(secret.as_str()) {
-            text = text.replace(secret.as_str(), REDACTED_SECRET);
-        }
-    }
-    text
-}
-
 impl Drop for ServerProcess {
     fn drop(&mut self) {
         self.terminate();
+        stop_output::clear_port_secrets(self.port);
         if let Some(handle) = self.stdout_thread.take() {
             let _ = handle.join();
         }

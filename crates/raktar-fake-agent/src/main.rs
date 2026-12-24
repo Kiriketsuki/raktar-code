@@ -85,7 +85,18 @@ fn run_agent(options: ScriptOptions) -> Result<()> {
                 .enable_all()
                 .build()
                 .map_err(|_| Error::invalid_params().data("runtime start failed"))?;
-            runtime.block_on(async move { build_agent(options).connect_to(Stdio::new()).await })
+            runtime.block_on(async move {
+                let ignore_stop = options.ignore_stop;
+                #[cfg(unix)]
+                let _terminate = options
+                    .install_ignore_stop_handler()
+                    .map_err(|_| Error::invalid_params().data("signal handler failed"))?;
+                let result = build_agent(options).connect_to(Stdio::new()).await;
+                if ignore_stop {
+                    std::future::pending::<()>().await;
+                }
+                result
+            })
         })
         .map_err(|_| Error::invalid_params().data("agent thread start failed"))?
         .join()

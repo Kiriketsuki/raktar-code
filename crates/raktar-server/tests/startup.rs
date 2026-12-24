@@ -410,29 +410,35 @@ fn stop_failure_output_prints_logs_and_redacts_test_secrets() {
     let startup_secret = unique_secret("stop-print-secret");
     let startup_token = derive_token(&startup_secret);
     let session_token = "session-secret-token-value".to_string();
+    let socket_pass = "socket-pass-secret-value".to_string();
     let secrets = vec![
         startup_secret.clone(),
         startup_token.clone(),
         session_token.clone(),
+        socket_pass.clone(),
     ];
     let output = common::ProcessOutput {
         exit_code: Some(1),
-        stdout: vec![format!("ready line {startup_token}")],
+        stdout: vec![format!("ready line {startup_token} {socket_pass}")],
         stderr: vec![
             format!("event with {startup_secret}"),
             format!("event with {session_token} and server_stop_forced"),
         ],
     };
-    let nonzero =
-        common::format_stop_failure(&common::StopFailureKind::ExitCode(1), &output, &secrets);
+    let nonzero = common::stop_output::format_stop_failure(
+        &common::stop_output::StopFailureKind::ExitCode(1),
+        &output,
+        &secrets,
+    );
     assert!(nonzero.contains("exit code 1 instead of 0"));
     assert!(nonzero.contains("server_stop_forced"));
     assert!(nonzero.contains("[redacted]"));
     assert!(!nonzero.contains(&startup_secret));
     assert!(!nonzero.contains(&startup_token));
     assert!(!nonzero.contains(&session_token));
-    let timed_out = common::format_stop_failure(
-        &common::StopFailureKind::TimedOut(WAIT_TIMEOUT),
+    assert!(!nonzero.contains(&socket_pass));
+    let timed_out = common::stop_output::format_stop_failure(
+        &common::stop_output::StopFailureKind::TimedOut(WAIT_TIMEOUT),
         &output,
         &secrets,
     );
@@ -441,6 +447,7 @@ fn stop_failure_output_prints_logs_and_redacts_test_secrets() {
     assert!(!timed_out.contains(&startup_secret));
     assert!(!timed_out.contains(&startup_token));
     assert!(!timed_out.contains(&session_token));
+    assert!(!timed_out.contains(&socket_pass));
 }
 
 fn write_schema_history(path: &std::path::Path, versions: &[i64]) {

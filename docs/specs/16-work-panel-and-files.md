@@ -85,7 +85,7 @@ This spec uses the terms of [00-overview.md](00-overview.md). It uses Work panel
 - B10. A tab shows title and close control. A preview title is the last path segment. A diff title names the diff view. The look of the tabs, of the empty panel and of the headers is a build choice.
 - B11. Closing a tab removes it. Closing the active tab selects its neighbor or the last remaining tab.
 - B12. Closing the last tab hides the panel and keeps no tabs.
-- B13. With focus outside a terminal, the close window shortcut closes the active panel tab.
+- B13. With focus outside a terminal, the close window shortcut closes the active panel tab. While the panel is hidden or has no tab, the shortcut does nothing, so a hidden tab stays. A held key closes one tab only. While a menu, a list or a dialog is open, this shortcut and the shortcut of the toggle do nothing. This is baseline behaviour.
 
 ### Path reference and file preview
 
@@ -296,7 +296,7 @@ Field names belong to Raktar Code. Wire encoding, scopes and error tags belong t
 ## Acceptance criteria
 
 - A1. (B1, B2, B3, B4, B5, E15) One project and no project: toggle, tooltip, chord, pressed state, show, hide, disabled.
-- A2. (B6, B7, B8, B9, B10, B11, B12, B13, E16, E17) Two file tabs and one diff tab. Check titles, close, active tab, last close, hide, reopen, empty state, close shortcut, terminal focus.
+- A2. (B6, B7, B8, B9, B10, B11, B12, B13, E16, E17) Two file tabs and one diff tab. Check titles, close, active tab, last close, hide, reopen, empty state, close shortcut, terminal focus. Hide the panel with a tab in it and press the close shortcut. Show the panel. Check that the tab is still there. Open a second tab and hold the close shortcut. Check that one tab stays.
 - A3. (B14, B15, B16, B17, B18, B19, B22, E9) Path references: two paths, repeat, line target, no line first open, past end. Panel, one tab per path, loading, source view, lines, highlight, wrap, centering, mark, top, clamp.
 - A4. (B20, B21, E4, E5, E18) Empty, large and normal file: empty view, truncation, notice, copy contents, copy result.
 - A5. (B23, B64, E1, E2, E3) Open a path reference to a missing file. Check that the error view shows the reason. Do the same with a file that the account of the server may not read. Open a reference to a folder and one to a file with a zero byte. Check that each one shows the error view with its own reason and the attempted path. On Linux and macOS, open a reference to a named pipe that no program writes to. Check that the error view shows its reason at once. Read a file that starts with a byte order mark. Check that `contents` holds no such mark.

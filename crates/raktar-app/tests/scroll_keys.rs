@@ -81,9 +81,19 @@ fn b67_open_list_keeps_its_keys_on_a_scrolling_page(cx: &mut TestAppContext) {
     support::draw(visual);
     let start = view.read_with(visual, |view, _| view.scroll.offset());
     support::press(visual, "down");
+    support::press(visual, "enter");
     assert_eq!(events.try_recv().ok(), Some(PickerEvent::Selected(1)));
+    list.update_in(visual, |list, window, cx| {
+        list.open(entries(), Some(1), window, cx);
+    });
+    support::draw(visual);
     support::press(visual, "up");
+    support::press(visual, "enter");
     assert_eq!(events.try_recv().ok(), Some(PickerEvent::Selected(0)));
+    list.update_in(visual, |list, window, cx| {
+        list.open(entries(), Some(0), window, cx);
+    });
+    support::draw(visual);
     for key in ["home", "end", "pagedown"] {
         support::press(visual, key);
     }

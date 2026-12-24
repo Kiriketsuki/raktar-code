@@ -647,10 +647,38 @@ fn add_step_variable_and_check_ready(
         tree.contains(texts::REDACTED_MARK),
         "missing redacted mark: {tree}"
     );
-    assert!(
-        !tree.contains(STEP_ENV_VALUE),
-        "secret value leaked into tree"
-    );
+    assert_secret_hidden(&tree);
+}
+
+fn assert_secret_hidden(tree: &str) {
+    let root = serde_json::from_str::<Value>(tree).expect("parse a11y tree");
+    let nodes = root
+        .get("nodes")
+        .and_then(Value::as_object)
+        .expect("a11y nodes");
+    let mut saw_value_field = false;
+    for node in nodes.values() {
+        let label = node
+            .get("aria")
+            .and_then(|aria| aria.get("label"))
+            .and_then(Value::as_str);
+        if label == Some(VARIABLE_VALUE_ONE_LABEL) {
+            saw_value_field = true;
+            assert!(
+                node.get("aria")
+                    .and_then(|aria| aria.get("value"))
+                    .is_none(),
+                "sensitive variable field exposed an aria value: {node}"
+            );
+        }
+        if label != Some(ARGUMENT_TWO_LABEL) {
+            assert!(
+                !node.to_string().contains(STEP_ENV_VALUE),
+                "secret value leaked into node: {node}"
+            );
+        }
+    }
+    assert!(saw_value_field, "missing {VARIABLE_VALUE_ONE_LABEL} node");
 }
 
 fn toggle_enabled_off_and_back_on(

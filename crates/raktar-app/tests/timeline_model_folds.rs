@@ -329,3 +329,32 @@ fn l1_set_early_keeps_the_run_fold_and_the_closed_group() {
         Some(group_key)
     );
 }
+
+#[test]
+fn l3_normal_stop_opens_the_fold_when_the_message_ends_first() {
+    let base = thread_data(
+        1,
+        vec![running_record("r1", 1, "u1")],
+        streaming_items("running"),
+    );
+    let mut model = model_with(base);
+    let message_ends = thread_data(
+        2,
+        vec![running_record("r1", 1, "u1")],
+        streaming_items("interrupted"),
+    );
+    model.apply_thread_data(Some(&message_ends));
+    assert!(model.open_folds().is_empty());
+    let run_ends = thread_data(
+        3,
+        vec![interrupted_record("r1", 1, "u1")],
+        streaming_items("interrupted"),
+    );
+    model.apply_thread_data(Some(&run_ends));
+    let key = find_fold(model.rows(), FoldKind::Run)
+        .expect("run fold")
+        .item_id
+        .clone();
+    assert!(model.is_fold_open(&key));
+    assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
+}

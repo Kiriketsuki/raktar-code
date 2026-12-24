@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
     ClientError, CreateProjectInput, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
+    SendMessageInput, SendMessageReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -50,6 +51,10 @@ pub enum ShellEvent {
         command_id: String,
         result: Result<AnswerApprovalRequestReply, ClientError>,
     },
+    SendMessage {
+        command_id: String,
+        result: Result<SendMessageReply, ClientError>,
+    },
     LocalAgentSettingsUpdate {
         command_id: String,
         result: LocalAgentSettingsOutcome,
@@ -72,6 +77,10 @@ enum ShellCommand {
     AnswerApproval {
         command_id: String,
         input: AnswerApprovalRequestInput,
+    },
+    SendMessage {
+        command_id: String,
+        input: SendMessageInput,
     },
     UpdateLocalAgentSettings {
         command_id: String,
@@ -173,6 +182,14 @@ impl ShellHandle {
         self.send_command(ShellCommand::AnswerApproval { command_id, input })
     }
 
+    pub fn start_send_message(
+        &self,
+        command_id: String,
+        input: SendMessageInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::SendMessage { command_id, input })
+    }
+
     pub fn start_local_agent_settings_update(
         &self,
         command_id: String,
@@ -269,12 +286,14 @@ fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender
 
 type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
+type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
 type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 type CheckCalls = CommandRunner<CheckRequestOutcome>;
 
 struct ShellCalls {
     project: ProjectCalls,
     answer: AnswerCalls,
+    send: SendCalls,
     settings: SettingsCalls,
     check: CheckCalls,
 }
@@ -284,6 +303,7 @@ impl ShellCalls {
         Self {
             project: CommandRunner::new(),
             answer: CommandRunner::new(),
+            send: CommandRunner::new(),
             settings: CommandRunner::new(),
             check: CommandRunner::new(),
         }
@@ -292,6 +312,7 @@ impl ShellCalls {
     fn clear(&mut self) {
         self.project.clear();
         self.answer.clear();
+        self.send.clear();
         self.settings.clear();
         self.check.clear();
     }
@@ -332,6 +353,9 @@ fn handle_shell_command(
         }
         ShellCommand::CheckRequest { command_id, input } => {
             start_check_request(&mut calls.check, shell, events, command_id, input);
+        }
+        ShellCommand::SendMessage { command_id, input } => {
+            start_send_call(shell, command_id, input, &mut calls.send, events);
         }
     }
     true
@@ -393,6 +417,9 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.answer.poll_ready() {
         emit(events, ShellEvent::ApprovalAnswer { command_id, result });
     }
+    for (command_id, result) in calls.send.poll_ready() {
+        emit(events, ShellEvent::SendMessage { command_id, result });
+    }
     for (command_id, result) in calls.settings.poll_ready() {
         emit(
             events,
@@ -402,6 +429,29 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.check.poll_ready() {
         emit(events, ShellEvent::CheckRequest { command_id, result });
     }
+}
+
+fn start_send_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: SendMessageInput,
+    send_calls: &mut SendCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::SendMessage {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    send_calls.start(command_id, async move {
+        client.send_message(&call_id, input).await
+    });
 }
 
 fn emit_step_outcome(

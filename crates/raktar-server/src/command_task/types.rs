@@ -51,6 +51,10 @@ pub enum CommandPayload {
     SetThreadPermissionMode {
         permission_mode: String,
     },
+    VisitThread {
+        visit_time: String,
+    },
+    MarkThreadUnread,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +311,10 @@ fn thread_error_text(error: &ThreadError) -> (&'static str, &'static str) {
         }
         ThreadError::ProviderDisabled => {
             ("provider-disabled", "the configured provider is disabled")
+        }
+        ThreadError::InvalidVisitTime => ("invalid-request", "the visit time is not valid"),
+        ThreadError::MarkUnreadUnavailable => {
+            ("invalid-request", "the thread cannot be marked unread")
         }
         ThreadError::MalformedEventPayload | ThreadError::Message(_) => {
             ("core-rejection", "command failed a core check")

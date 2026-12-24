@@ -178,6 +178,10 @@ impl TextModel {
         self.lines.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.lines.iter().all(|line| line.text.is_empty())
+    }
+
     pub fn line_revision(&self, line: usize) -> Option<u64> {
         self.lines.get(line).map(|line| line.revision)
     }

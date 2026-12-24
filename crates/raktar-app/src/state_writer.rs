@@ -7,11 +7,16 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::local_state::{
-    Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, WriteSchedule, flush_writes,
-    retry_failed_writes, schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write,
+    Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, ThreadTextKey, WriteSchedule,
+    cancel_thread_text_write, flush_writes, reschedule_thread_text_now, retry_failed_writes,
+    schedule_draft_write, schedule_sidebar_write, schedule_thread_text_write,
     set_draft_text as set_draft_text_in_state, take_due_writes,
 };
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
+use crate::saved_text::{
+    SaveBeforeSendError, SavedTextEffect, SendSave, accept_send_copy, dismiss_send_copy, fail_send,
+    record_send_copy, save_before_send, set_thread_text_owned,
+};
 use crate::storage::{LocalStateStore, StorageError, StorageErrorKind};
 
 pub type PreferenceReadOutcome = Result<DevicePreferences, StorageError>;
@@ -39,6 +44,11 @@ enum WriteCommand {
         task: WriteTask,
         reply: Option<Sender<DueWrites>>,
     },
+    SaveBeforeSend {
+        message_id: String,
+        state: LocalState,
+        save: SendSave,
+    },
     Preferences {
         preferences: DevicePreferences,
         outcome: PreferenceWriteOutcome,
@@ -65,6 +75,8 @@ pub struct StateWriteRunner {
     schedule: WriteSchedule,
     commands: Option<Sender<WriteCommand>>,
     outcomes: Receiver<DueWrites>,
+    save_outcomes: Receiver<(String, Result<(), SaveBeforeSendError>)>,
+    pending_save_outcomes: Vec<(String, Result<(), SaveBeforeSendError>)>,
     preference_outcomes: Receiver<PreferenceWriteOutcome>,
     preference_reads: Receiver<PreferenceReadOutcome>,
     pending_read_outcomes: Vec<PreferenceReadOutcome>,
@@ -86,6 +98,7 @@ impl StateWriteRunner {
         let store = shared_store(store);
         let (command_sender, command_receiver) = mpsc::channel();
         let (outcome_sender, outcomes) = mpsc::channel();
+        let (save_sender, save_outcomes) = mpsc::channel();
         let (preference_sender, preference_outcomes) = mpsc::channel();
         let (preference_read_sender, preference_reads) = mpsc::channel();
         let (done_sender, done) = mpsc::channel();
@@ -97,6 +110,7 @@ impl StateWriteRunner {
                     thread_store,
                     command_receiver,
                     outcome_sender,
+                    save_sender,
                     preference_sender,
                     preference_read_sender,
                 );
@@ -112,6 +126,8 @@ impl StateWriteRunner {
             schedule: WriteSchedule::default(),
             commands,
             outcomes,
+            save_outcomes,
+            pending_save_outcomes: Vec::new(),
             preference_outcomes,
             preference_reads,
             pending_read_outcomes: Vec::new(),
@@ -128,6 +144,7 @@ impl StateWriteRunner {
     pub fn memory_only(state: LocalState) -> Self {
         let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
         let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
+        let (_save_sender, save_outcomes) = mpsc::channel();
         let (_preference_sender, preference_outcomes) = mpsc::channel();
         let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
@@ -135,6 +152,8 @@ impl StateWriteRunner {
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
+            save_outcomes,
+            pending_save_outcomes: Vec::new(),
             preference_outcomes,
             preference_reads,
             pending_read_outcomes: Vec::new(),
@@ -157,6 +176,7 @@ impl StateWriteRunner {
         let store = shared_store(store);
         let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
         let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
+        let (_save_sender, save_outcomes) = mpsc::channel();
         let (_preference_sender, preference_outcomes) = mpsc::channel();
         let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
@@ -164,6 +184,8 @@ impl StateWriteRunner {
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
+            save_outcomes,
+            pending_save_outcomes: Vec::new(),
             preference_outcomes,
             preference_reads,
             pending_read_outcomes: Vec::new(),
@@ -247,6 +269,93 @@ impl StateWriteRunner {
     pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {
         self.state.thread_texts = thread_texts;
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn set_thread_text(&mut self, key: &ThreadTextKey, text: String, now_ms: i64) {
+        let state = std::mem::take(&mut self.state);
+        self.state = set_thread_text_owned(state, key, text);
+        self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn thread_text_is_empty(&self, key: &ThreadTextKey) -> bool {
+        self.state.thread_texts.unsent_text(key).is_none()
+    }
+
+    pub fn accept_send_copy_now(&mut self, key: &ThreadTextKey, message_id: &str, now_ms: i64) {
+        let state = std::mem::take(&mut self.state);
+        self.state = accept_send_copy(state, key, message_id);
+        self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn dismiss_send_copy_now(&mut self, key: &ThreadTextKey, message_id: &str, now_ms: i64) {
+        let state = std::mem::take(&mut self.state);
+        self.state = dismiss_send_copy(state, key, message_id);
+        self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    pub fn fail_send_now(
+        &mut self,
+        key: &ThreadTextKey,
+        message_id: &str,
+        now_ms: i64,
+    ) -> Option<SavedTextEffect> {
+        let state = std::mem::take(&mut self.state);
+        let (next, effect) = fail_send(state, key, message_id);
+        self.state = next;
+        self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+        effect
+    }
+
+    pub fn saved_recovery_needed(&self) -> bool {
+        let copy = self
+            .state
+            .thread_texts
+            .environments
+            .values()
+            .flat_map(|threads| threads.values())
+            .flat_map(|entries| entries.iter())
+            .any(|entry| entry.message_id.is_some() && !entry.sent_this_run);
+        let promoting = self
+            .state
+            .drafts
+            .values()
+            .any(|draft| draft.promotion_target.is_some() && !draft.promotion_started_this_run);
+        copy || promoting
+    }
+
+    pub fn save_before_send_now(&mut self, message_id: String, save: SendSave) {
+        let Some(commands) = self.commands.as_ref() else {
+            self.pending_save_outcomes
+                .push((message_id, Err(SaveBeforeSendError::WriterStopped)));
+            return;
+        };
+        let command = WriteCommand::SaveBeforeSend {
+            message_id: message_id.clone(),
+            state: self.state.clone(),
+            save,
+        };
+        if commands.send(command).is_err() {
+            self.pending_save_outcomes
+                .push((message_id, Err(SaveBeforeSendError::WriterStopped)));
+        } else {
+            self.schedule = cancel_thread_text_write(self.schedule);
+        }
+    }
+
+    pub fn take_save_outcomes(&mut self) -> Vec<(String, Result<(), SaveBeforeSendError>)> {
+        while let Ok(outcome) = self.save_outcomes.try_recv() {
+            self.pending_save_outcomes.push(outcome);
+        }
+        let outcomes = std::mem::take(&mut self.pending_save_outcomes);
+        if outcomes.iter().any(|(_, result)| result.is_err()) {
+            self.schedule = reschedule_thread_text_now(self.schedule);
+        }
+        outcomes
+    }
+
+    pub fn record_sent_copy(&mut self, key: &ThreadTextKey, message_id: &str, text: &str) {
+        let state = std::mem::take(&mut self.state);
+        self.state = record_send_copy(state, key, message_id, text);
     }
 
     pub fn save_preferences_now(&mut self, preferences: DevicePreferences, changed: DeviceSetting) {
@@ -484,6 +593,7 @@ fn run_writer(
     store: SharedStore,
     commands: Receiver<WriteCommand>,
     outcomes: Sender<DueWrites>,
+    save_outcomes: Sender<(String, Result<(), SaveBeforeSendError>)>,
     preference_outcomes: Sender<PreferenceWriteOutcome>,
     preference_reads: Sender<PreferenceReadOutcome>,
 ) {
@@ -495,6 +605,19 @@ fn run_writer(
                     // A closed reply receiver means the flush caller stopped waiting.
                     let _ = reply.send(failed);
                 } else if outcomes.send(failed).is_err() {
+                    break;
+                }
+            }
+            WriteCommand::SaveBeforeSend {
+                message_id,
+                state,
+                save,
+            } => {
+                let result = match store.lock() {
+                    Ok(guard) => save_before_send(&**guard, &state, save).map(|_| ()),
+                    Err(_) => Err(SaveBeforeSendError::WriterStopped),
+                };
+                if save_outcomes.send((message_id, result)).is_err() {
                     break;
                 }
             }

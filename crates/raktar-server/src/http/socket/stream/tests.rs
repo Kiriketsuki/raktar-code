@@ -37,6 +37,7 @@ fn thread_record(thread_id: &str, title: &str, retired: bool) -> ThreadRecord {
         retired_at: retired.then(|| FIXED_TIME.to_string()),
         created_at: FIXED_TIME.to_string(),
         updated_at: FIXED_TIME.to_string(),
+        last_visited_at: None,
         deleted_at: None,
     }
 }

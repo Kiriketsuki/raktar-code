@@ -7,11 +7,13 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::{
     AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate,
+    SendMessageInput,
 };
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
 use crate::local_state::{Draft, LocalState, SavedThreadTexts};
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
+use crate::saved_text::{SaveBeforeSendError, SendSave};
 use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::{PreferenceReadOutcome, StateWriteRunner};
 use crate::storage::{FileStateStore, LocalStateStore, PREFERENCES_FILE, app_data_dir};
@@ -188,6 +190,16 @@ pub(crate) fn start_project_create(
     shell.start_project_create(command_id, input).is_ok()
 }
 
+pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_send_message(command_id, input).is_ok()
+}
+
 pub(crate) fn start_approval_answer(
     cx: &App,
     command_id: String,
@@ -226,6 +238,38 @@ pub(crate) fn request_check(cx: &App, command_id: String, input: CheckRequestInp
         return false;
     };
     shell.request_check(command_id, input).is_ok()
+}
+
+pub(crate) fn save_before_send(cx: &mut App, message_id: String, save: SendSave) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .save_before_send_now(message_id, save);
+}
+
+pub(crate) fn take_save_outcomes(cx: &mut App) -> Vec<(String, Result<(), SaveBeforeSendError>)> {
+    if !cx.has_global::<AppRuntime>() {
+        return Vec::new();
+    }
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .take_save_outcomes()
+}
+
+pub(crate) fn record_sent_copy(
+    cx: &mut App,
+    key: &crate::local_state::ThreadTextKey,
+    message_id: &str,
+    text: &str,
+) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .record_sent_copy(key, message_id, text);
 }
 
 pub(crate) fn local_state(cx: &App) -> Option<LocalState> {
@@ -269,6 +313,81 @@ pub(crate) fn set_thread_texts(cx: &mut App, thread_texts: SavedThreadTexts) {
     cx.global_mut::<AppRuntime>()
         .state_writer
         .set_thread_texts(thread_texts, now_ms);
+}
+
+pub(crate) fn set_thread_text(cx: &mut App, key: &crate::local_state::ThreadTextKey, text: String) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .set_thread_text(key, text, now_ms);
+}
+
+pub(crate) fn saved_text_recovery_needed(cx: &App) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.state_writer.saved_recovery_needed())
+}
+
+pub(crate) fn thread_text_is_empty(cx: &App, key: &crate::local_state::ThreadTextKey) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_none_or(|runtime| runtime.state_writer.thread_text_is_empty(key))
+}
+
+pub(crate) fn saved_unsent_text(
+    cx: &App,
+    key: &crate::local_state::ThreadTextKey,
+) -> Option<String> {
+    let runtime = cx.try_global::<AppRuntime>()?;
+    runtime
+        .state_writer
+        .state()
+        .thread_texts
+        .unsent_text(key)
+        .map(str::to_string)
+}
+
+pub(crate) fn accept_saved_copy(
+    cx: &mut App,
+    key: &crate::local_state::ThreadTextKey,
+    message_id: &str,
+) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .accept_send_copy_now(key, message_id, now_ms);
+}
+
+pub(crate) fn dismiss_saved_copy(
+    cx: &mut App,
+    key: &crate::local_state::ThreadTextKey,
+    message_id: &str,
+) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .dismiss_send_copy_now(key, message_id, now_ms);
+}
+
+pub(crate) fn fail_saved_send(
+    cx: &mut App,
+    key: &crate::local_state::ThreadTextKey,
+    message_id: &str,
+) -> Option<crate::saved_text::SavedTextEffect> {
+    if !cx.has_global::<AppRuntime>() {
+        return None;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .fail_send_now(key, message_id, now_ms)
 }
 
 pub(crate) fn shortcut_bindings(cx: &App) -> Option<AppliedShortcuts> {

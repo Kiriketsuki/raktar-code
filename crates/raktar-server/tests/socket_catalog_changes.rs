@@ -174,6 +174,7 @@ fn thread_record(thread_id: &str, title: &str) -> ThreadRecord {
         retired_at: None,
         created_at: FIXED_TIME.to_string(),
         updated_at: FIXED_TIME.to_string(),
+        last_visited_at: None,
         deleted_at: None,
     }
 }

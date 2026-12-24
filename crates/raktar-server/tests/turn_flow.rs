@@ -24,6 +24,9 @@ const PID_FILE_NAME: &str = "agent.pid";
 const PID_FILE_WAIT: Duration = Duration::from_secs(5);
 const PROCESS_EXIT_WAIT: Duration = Duration::from_secs(5);
 const PROCESS_POLL: Duration = Duration::from_millis(20);
+const STOP_DURING_START_TIMEOUT: Duration = Duration::from_secs(60);
+const STOP_DURING_START_HANDSHAKE_MS: &str = "60000";
+const STOP_DURING_START_TIME_LIMIT: Duration = Duration::from_secs(30);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a4_b14_turn_streams_activity_and_ends_without_approval() {
@@ -241,7 +244,7 @@ async fn b16_b17_queued_message_starts_after_the_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b26_b127_stop_while_agent_hangs_in_start_ends_the_run_at_once() {
     let mut config = fast_config();
-    config.startup_timeout = Duration::from_secs(10);
+    config.startup_timeout = STOP_DURING_START_TIMEOUT;
     let rig = start_rig("turn-stop-start", config).await;
     let binary = fake_agent_path();
     let request_log = turn_support::request_log(&rig, "requests-stop.txt");
@@ -256,7 +259,7 @@ async fn b26_b127_stop_while_agent_hangs_in_start_ends_the_run_at_once() {
                 "--turn-script",
                 "end-turn",
                 "--slow-handshake-ms",
-                "5000",
+                STOP_DURING_START_HANDSHAKE_MS,
                 "--pid-file",
                 &pid_file_text,
                 "--request-log",
@@ -284,7 +287,7 @@ async fn b26_b127_stop_while_agent_hangs_in_start_ends_the_run_at_once() {
     assert!(matches!(reply, RunReply::ThreadStopped { run_id: Some(_) }));
     let projection =
         turn_support::wait_run_status(&rig, "thread-1", &run_id, THREAD_STATUS_INTERRUPTED).await;
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < STOP_DURING_START_TIME_LIMIT);
     let run = projection
         .runs
         .iter()

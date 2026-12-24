@@ -8,7 +8,8 @@ use crate::run_state::{
 };
 use crate::run_types::*;
 use crate::text::{trim_white_space, utf16_length};
-use crate::thread::require_thread;
+use crate::thread::{THREAD_VISITED_EVENT, require_thread};
+use crate::thread_visits::last_visit_before;
 use crate::{CoreError, DecisionState};
 use raktar_messages::{ActivityItemChanged, QueuedMessage, ThreadRecord, ToValue};
 
@@ -41,6 +42,9 @@ pub fn decide_send_message(
     let (thread, ids) = validate_send_message(state, command)?;
     let (mut builder, in_flight) = prepare_send_builder(state, command, &thread, &ids)?;
     emit_new_message_run(&mut builder, command, &thread, &ids, in_flight)?;
+    if thread.last_visited_at.is_none() {
+        emit_first_message_visit(&mut builder, &ids.thread_id, &command.occurred_at)?;
+    }
     builder.finish(RunReply::MessageSent {
         thread_id: ids.thread_id,
         message_id: ids.message_id,
@@ -227,6 +231,23 @@ fn emit_starting_message_item(
         }
         .to_value(),
     )
+}
+
+fn emit_first_message_visit(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    occurred_at: &str,
+) -> Result<(), CoreError> {
+    let current = builder
+        .state
+        .thread(thread_id)
+        .cloned()
+        .ok_or(CoreError::Thread(crate::ThreadError::ThreadNotFound))?;
+    let record = ThreadRecord {
+        last_visited_at: Some(last_visit_before(occurred_at)?),
+        ..current
+    };
+    builder.emit(THREAD_VISITED_EVENT, thread_id, None, record.to_value())
 }
 
 fn reactivate_thread(builder: &mut RunBuilder<'_>, thread: &ThreadRecord) -> Result<(), CoreError> {

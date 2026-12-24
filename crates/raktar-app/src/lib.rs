@@ -85,6 +85,17 @@ pub mod picker_list;
 pub mod port_scan;
 pub mod preferences;
 pub mod project_path;
+pub mod providers_form_model;
+mod providers_form_read;
+pub mod providers_form_rows;
+pub mod providers_page;
+mod providers_page_controls;
+#[cfg(test)]
+mod providers_page_field_tests;
+mod providers_page_fields;
+mod providers_page_layout;
+pub mod providers_texts;
+pub mod refusal_words;
 pub mod route_history;
 pub mod route_view;
 pub mod run_failure_notice;

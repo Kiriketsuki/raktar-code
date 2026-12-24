@@ -5,8 +5,8 @@ use raktar_wire::{CATALOG_ROW_ID_FIELD, PAYLOAD_FIELD_WORKSPACE_ROOT};
 use serde_json::Value;
 
 use crate::catalog_data::{
-    CREATED_AT_FIELD, LAST_PERSON_MESSAGE_AT_FIELD, PendingRequestRow, PresentedRunRow, ProjectRow,
-    ServerVisitTime, ThreadRow, UPDATED_AT_FIELD,
+    CREATED_AT_FIELD, LAST_PERSON_MESSAGE_AT_FIELD, PROVIDER_FIELD, PendingRequestRow,
+    PresentedRunRow, ProjectRow, ServerVisitTime, ThreadRow, UPDATED_AT_FIELD,
 };
 
 pub(crate) const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
@@ -49,6 +49,7 @@ pub(crate) fn thread_row(value: &Value) -> Option<ThreadRow> {
         created_at: parse_time_field(value, CREATED_AT_FIELD, &thread_id),
         updated_at: parse_time_field(value, UPDATED_AT_FIELD, &thread_id),
         last_person_message_at: parse_time_field(value, LAST_PERSON_MESSAGE_AT_FIELD, &thread_id),
+        provider: text_field(value, PROVIDER_FIELD),
         revived_at: parse_time_field(value, REVIVED_AT_FIELD, &thread_id),
         presented_run: parse_presented_run(value, &thread_id),
         pending_request: parse_pending_request(value, &thread_id),
@@ -148,6 +149,7 @@ mod tests {
             "id": "t9",
             "project_id": "p9",
             "title": "Nine",
+            "provider": "local-acp",
             "created_at": "2027-01-01T00:00:00Z",
             "last_person_message_at": "2027-01-01T00:05:00Z",
         });
@@ -155,6 +157,7 @@ mod tests {
         assert_eq!(row.thread_id, "t9");
         assert_eq!(row.project_id, "p9");
         assert_eq!(row.title, "Nine");
+        assert_eq!(row.provider, "local-acp");
         assert_eq!(row.created_at, parse_time("2027-01-01T00:00:00Z"));
         assert_eq!(
             row.last_person_message_at,

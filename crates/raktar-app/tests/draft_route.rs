@@ -159,6 +159,11 @@ fn open_window(
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
     support::draw(&mut visual);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
     (dir, window, visual)
 }
 
@@ -430,7 +435,7 @@ fn b71_b72_a17_low_window_grows_down_moves_up_and_caps_at_208(cx: &mut TestAppCo
     ));
 
     for _ in 0..12 {
-        support::press(&mut visual, "enter");
+        support::press(&mut visual, "shift-enter");
     }
     support::draw(&mut visual);
     let draft_bounds = visual.debug_bounds(DRAFT_VIEW_ID).expect("draft view long");

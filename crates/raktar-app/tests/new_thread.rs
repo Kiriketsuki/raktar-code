@@ -134,6 +134,10 @@ fn open_window(
     cx.run_until_parked();
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
     support::activate(&mut visual);
     support::draw(&mut visual);
     (dir, window, visual)
@@ -547,7 +551,7 @@ fn b76_a16_new_thread_shortcut_on_open_draft_focuses_composer(cx: &mut TestAppCo
     press_shortcut(&mut visual, primary_key("n"));
     let draft = draft_id(&mut visual, window).expect("new draft");
     assert!(composer_focused(&mut visual, window));
-    support::press(&mut visual, "enter");
+    support::press(&mut visual, "shift-enter");
     support::draw(&mut visual);
     let text_before = composer_text(&mut visual, window);
     let undo_before = composer_undo_depth(&mut visual, window);

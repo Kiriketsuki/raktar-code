@@ -3,8 +3,9 @@ use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT};
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BackgroundExecutor, ClickEvent, Context, Div, FocusHandle, HoverListenerMode,
-    Role, SharedString, Stateful, Subscription, Window, div, px, rgb,
+    AnyElement, App, BackgroundExecutor, ClickEvent, ClipboardItem, Context, Div, EventEmitter,
+    FocusHandle, HoverListenerMode, Role, SharedString, Stateful, Subscription, Window, div, px,
+    rgb,
 };
 use std::rc::Rc;
 use std::time::Duration;
@@ -15,9 +16,19 @@ type NoticeAction = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 struct NoticeItem {
     id: String,
     close_focus: FocusHandle,
+    copy_focus: Option<FocusHandle>,
     _focus_in: Subscription,
     _focus_out: Subscription,
+    _copy_focus_in: Option<Subscription>,
+    _copy_focus_out: Option<Subscription>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeDismissed {
+    pub id: String,
+}
+
+impl EventEmitter<NoticeDismissed> for NoticeHost {}
 
 pub struct NoticeHost {
     list: NoticeList,
@@ -69,6 +80,7 @@ impl NoticeHost {
         self.list = self.list.clone().remove(id);
         self.prune_items();
         self.schedule_timer(cx);
+        cx.emit(NoticeDismissed { id: id.to_string() });
         cx.notify();
     }
 
@@ -159,13 +171,30 @@ impl NoticeHost {
         let focus_out = cx.on_blur(&close_focus, window, move |this, _window, cx| {
             this.set_pause(leave_id.clone(), false, true, cx);
         });
+        let (copy_focus, copy_focus_in, copy_focus_out) = if notice.copy_text.is_some() {
+            let handle = cx.focus_handle().tab_stop(true);
+            let enter_id = notice.id.clone();
+            let focus_in = cx.on_focus_in(&handle, window, move |this, _window, cx| {
+                this.set_pause(enter_id.clone(), true, true, cx);
+            });
+            let leave_id = notice.id.clone();
+            let focus_out = cx.on_blur(&handle, window, move |this, _window, cx| {
+                this.set_pause(leave_id.clone(), false, true, cx);
+            });
+            (Some(handle), Some(focus_in), Some(focus_out))
+        } else {
+            (None, None, None)
+        };
         self.items.insert(
             0,
             NoticeItem {
                 id: notice.id.clone(),
                 close_focus,
+                copy_focus,
                 _focus_in: focus_in,
                 _focus_out: focus_out,
+                _copy_focus_in: copy_focus_in,
+                _copy_focus_out: copy_focus_out,
             },
         );
     }
@@ -192,7 +221,7 @@ impl NoticeHost {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = notice.id.clone();
-        div()
+        let mut row = div()
             .id(format!("notice-row-{}", notice.id))
             .role(notice_role(notice.kind))
             .aria_label(notice.text.clone())
@@ -205,8 +234,25 @@ impl NoticeHost {
             .justify_between()
             .bg(rgb(palette.panel))
             .text_color(rgb(palette.foreground))
-            .child(notice.text.clone())
-            .child(Self::render_close(index, item, cx))
+            .child(notice.text.clone());
+        if let (Some(copy_text), Some(copy_focus)) =
+            (notice.copy_text.clone(), item.copy_focus.as_ref())
+        {
+            row = row.child(
+                div()
+                    .id(format!("notice-copy-{}", notice.id))
+                    .role(Role::Button)
+                    .aria_label(crate::composer_texts::COPY_MESSAGE_ARIA_LABEL)
+                    .debug_selector(move || format!("notice-copy-{index}"))
+                    .track_focus(copy_focus)
+                    .tab_stop(true)
+                    .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                    }))
+                    .child(crate::composer_texts::COPY_MESSAGE_LABEL),
+            );
+        }
+        row.child(Self::render_close(index, item, cx))
     }
 }
 

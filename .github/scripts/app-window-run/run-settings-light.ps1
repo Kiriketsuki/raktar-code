@@ -12,6 +12,9 @@ function Invoke-SettingsLightRun {
     }
     Add-SummaryLine "- Settings light start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
     Start-Sleep -Seconds $SettleSeconds
+    if (-not (Leave-WelcomeGate -Handle $run.Handle)) {
+        Add-Failure 'Settings light start: the runner did not leave the welcome gate.'
+    }
     Save-SettingsScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'settings-basic-light' -Points @(40, ($RestorePlacement.Height - 20))
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'Settings light close'

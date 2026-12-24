@@ -491,7 +491,6 @@ impl MainWindow {
         let conversation = div()
             .id(WORK_PANEL_CONVERSATION_ID)
             .debug_selector(|| WORK_PANEL_CONVERSATION_ID.to_string())
-            .track_focus(&self.work_panel.conversation_focus)
             .flex()
             .flex_col()
             .flex_1()
@@ -536,6 +535,11 @@ impl MainWindow {
             && let Some(focus) = self.work_panel.tab_focuses.get(&active.key())
         {
             let handle = focus.tab.clone();
+            window.focus(&handle, cx);
+            return;
+        }
+        if let Some(composer) = self.composer_view() {
+            let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
             window.focus(&handle, cx);
             return;
         }

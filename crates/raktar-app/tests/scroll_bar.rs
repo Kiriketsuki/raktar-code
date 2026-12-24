@@ -78,6 +78,7 @@ fn settle(cx: &mut VisualTestContext) -> usize {
 
 fn active_bar(cx: &mut TestAppContext, height: f32) -> (Entity<Harness>, &mut VisualTestContext) {
     let (view, visual) = cx.add_window_view(|_, cx| Harness::new(cx, height));
+    visual.simulate_resize(size(px(240.0), px(300.0)));
     visual.update(|window, _| window.activate_window());
     settle(visual);
     (view, visual)
@@ -111,6 +112,7 @@ fn b66_bar_shows_only_with_more_content_and_has_role(cx: &mut TestAppContext) {
 #[gpui::test]
 fn b66_first_frame_shows_bar_without_another_manual_draw(cx: &mut TestAppContext) {
     let (view, visual) = cx.add_window_view(|_, cx| Harness::new(cx, 10_000.0));
+    visual.simulate_resize(size(px(240.0), px(300.0)));
     visual.update(|window, _| window.activate_window());
     let draws = settle(visual);
     assert!(visual.debug_bounds("scroll-bar-test").is_some());

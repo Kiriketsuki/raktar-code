@@ -17,9 +17,6 @@ const CMDS_PER_RUN: u64 = 10;
 const TIME_0: &str = "2026-01-15T17:00:00Z";
 const TIME_1: &str = "2026-01-15T17:00:02Z";
 const TIME_2: &str = "2026-01-15T17:00:05Z";
-const TIME_3: &str = "2026-01-15T17:00:08Z";
-const TIME_4: &str = "2026-01-15T17:00:10Z";
-const TIME_5: &str = "2026-01-15T17:00:13Z";
 const TIME_6: &str = "2026-01-15T17:00:16Z";
 const TIME_7: &str = "2026-01-15T17:00:20Z";
 
@@ -146,7 +143,7 @@ fn c1_no_superseded_attempt_borrows_rows_and_builds_no_attempt_map() {
     let rows = base(&runs, &items);
     let scan = scan_runs(&runs);
     let mut attempts = ItemAttemptLookup::new(&items, None, scan.superseded_runs.clone());
-    let mut item_times = ItemTimeLookup::new(&items, None);
+    let item_times = ItemTimeLookup::new(&items, None);
     let open = BTreeSet::new();
     let cut_out = fold_cut_attempts(
         &rows,

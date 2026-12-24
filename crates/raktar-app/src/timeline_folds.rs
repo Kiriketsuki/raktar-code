@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::fold_texts::{ended_run_label, run_duration_seconds, run_key};
 use crate::thread_status::{
     STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PREPARING,
-    STATUS_QUEUED, STATUS_RUNNING, STATUS_STARTING,
+    STATUS_RUNNING, STATUS_STARTING, run_has_started,
 };
 use crate::timeline_rows::TimelineRow;
 use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
@@ -153,7 +153,7 @@ fn run_infos(runs: &[Value]) -> (HashMap<String, RunInfo>, Vec<String>) {
             ended: CLOSED_STATUSES.contains(&status.as_str()),
             active,
             status,
-            started: run_has_started(run),
+            started: run_value_started(run),
             stopped_by: text_field(run, STOPPED_BY_FIELD).map(str::to_string),
             duration: run_duration_seconds(run),
             user_message_id: text_field(run, USER_MESSAGE_ID_FIELD).map(str::to_string),
@@ -164,15 +164,9 @@ fn run_infos(runs: &[Value]) -> (HashMap<String, RunInfo>, Vec<String>) {
     (infos, order)
 }
 
-pub(crate) fn run_has_started(run: &Value) -> bool {
+pub(crate) fn run_value_started(run: &Value) -> bool {
     let status = text_field(run, STATUS_FIELD).unwrap_or("");
-    if status == STATUS_QUEUED {
-        return false;
-    }
-    if status == STATUS_CANCELLED {
-        return text_field(run, STARTED_AT_FIELD).is_some();
-    }
-    true
+    run_has_started(status, text_field(run, STARTED_AT_FIELD))
 }
 
 fn is_work_status(status: &str) -> bool {

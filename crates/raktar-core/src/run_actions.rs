@@ -12,6 +12,7 @@ const TURN_START_ACTION_PREFIX: &str = "turn-start:";
 const TURN_STOP_ACTION_PREFIX: &str = "turn-stop:";
 const RELEASE_WORKER_ACTION_PREFIX: &str = "worker-release:";
 const ANSWER_REQUEST_ACTION_PREFIX: &str = "request-answer:";
+const EMERGENCY_STOP_ACTION_PREFIX: &str = "emergency-stop:";
 
 pub(crate) fn turn_start_action_id(attempt_id: &str, run_ordinal: u64) -> String {
     // A run can return to the queue and start again. The start place keeps
@@ -108,6 +109,30 @@ pub(crate) fn release_worker_action(
         RELEASE_WORKER_ACTION_KIND,
         action_id,
         body,
+    )
+}
+
+pub(crate) fn emergency_stop_action(
+    command_id: &str,
+    occurred_at: &str,
+    thread: &ThreadRecord,
+    run: Option<&RunRecord>,
+) -> ActionRequest {
+    let mut fields = vec![text_field("thread_id", &thread.thread_id)];
+    if let Some(run) = run {
+        fields.push(text_field("run_id", &run.run_id));
+    }
+    let action_id = format!(
+        "{EMERGENCY_STOP_ACTION_PREFIX}{}:{command_id}",
+        thread.thread_id
+    );
+    action_request(
+        command_id,
+        occurred_at,
+        &thread.thread_id,
+        crate::EMERGENCY_STOP_ACTION_KIND,
+        action_id,
+        Value::Record(fields),
     )
 }
 

@@ -6,6 +6,7 @@ use crate::thread::{
     THREAD_CREATED_EVENT, require_active_project, validate_model, validate_permission_mode,
     validate_provider_available, validate_provider_id_text, validate_work_style, validated_title,
 };
+use crate::thread_visits::last_visit_before;
 use crate::{CoreError, DecisionState};
 use raktar_messages::{ActivityItemChanged, ActivityItemRecord, ThreadRecord, ToValue};
 
@@ -105,7 +106,7 @@ fn validate_first_message(
     require_new_user_message_id(state, &message_id)?;
     let provider = validate_provider_available(state, &command.provider)?;
     let thread_record =
-        first_message_thread_record(command, &thread_id, &project_id, title, provider);
+        first_message_thread_record(command, &thread_id, &project_id, title, provider)?;
     let ids = FirstMessageIds {
         thread_id,
         message_id,
@@ -185,8 +186,9 @@ fn first_message_thread_record(
     project_id: &str,
     title: String,
     provider: String,
-) -> ThreadRecord {
-    ThreadRecord {
+) -> Result<ThreadRecord, CoreError> {
+    let last_visited_at = Some(last_visit_before(&command.occurred_at)?);
+    Ok(ThreadRecord {
         thread_id: thread_id.to_string(),
         project_id: project_id.to_string(),
         title,
@@ -199,6 +201,7 @@ fn first_message_thread_record(
         retired_at: None,
         created_at: command.occurred_at.clone(),
         updated_at: command.occurred_at.clone(),
+        last_visited_at,
         deleted_at: None,
-    }
+    })
 }

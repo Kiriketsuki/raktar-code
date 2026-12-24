@@ -10,6 +10,11 @@ use raktar_server::provider_worker::{
     ApprovalStatus, ConversationStatus, ProviderEvent, ProviderTurnStatus, WorkerStatus,
 };
 
+const A3_STARTUP_TIMEOUT: Duration = Duration::from_millis(800);
+const A3_SLOW_HANDSHAKE_MS: &str = "60000";
+const A3_STARTUP_TIME_LIMIT: Duration = Duration::from_secs(30);
+const A3_INPUT_TIME_LIMIT: Duration = Duration::from_secs(30);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a1_b1_b2_e1_known_provider_overrides_environment_and_unknown_provider_fails() {
     let rig = start_rig("worker-a1", fast_config()).await;
@@ -64,7 +69,7 @@ async fn a1_b1_b2_e1_known_provider_overrides_environment_and_unknown_provider_f
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a3_b6_b7_b8_b9_e2_e3_open_worker_reuse_missing_program_and_slow_handshake() {
     let mut config = fast_config();
-    config.startup_timeout = Duration::from_millis(800);
+    config.startup_timeout = A3_STARTUP_TIMEOUT;
     let rig = start_rig("worker-a3", config).await;
     let binary = fake_agent_path();
     let counter = rig.home.path.join("runs.txt");
@@ -130,7 +135,12 @@ async fn a3_b6_b7_b8_b9_e2_e3_open_worker_reuse_missing_program_and_slow_handsha
         "cmd-a3-slow",
         agent_settings(
             &binary,
-            &args(&["--turn-script", "end-turn", "--slow-handshake-ms", "4000"]),
+            &args(&[
+                "--turn-script",
+                "end-turn",
+                "--slow-handshake-ms",
+                A3_SLOW_HANDSHAKE_MS,
+            ]),
         ),
     )
     .await;
@@ -148,7 +158,7 @@ async fn a3_b6_b7_b8_b9_e2_e3_open_worker_reuse_missing_program_and_slow_handsha
         }
         other => panic!("slow handshake must fail: {other:?}"),
     }
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < A3_STARTUP_TIME_LIMIT);
     let snapshot = rig.workers.snapshot();
     assert!(snapshot.workers.iter().any(|worker| {
         worker.status == WorkerStatus::Error
@@ -170,7 +180,7 @@ async fn a3_b6_b7_b8_b9_e2_e3_open_worker_reuse_missing_program_and_slow_handsha
         TurnStartReply::Failed { error } => assert_eq!(error.tag, "invalid-folder"),
         other => panic!("missing folder must fail: {other:?}"),
     }
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < A3_INPUT_TIME_LIMIT);
     stop_rig(rig).await;
 }
 

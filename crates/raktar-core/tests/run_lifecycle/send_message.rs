@@ -2,7 +2,7 @@ use super::*;
 use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ATTEMPT_CREATED_EVENT, ATTEMPT_STATUS_PENDING,
     ATTEMPT_STATUS_RUNNING, DeleteThread, RUN_CREATED_EVENT, RunReply, START_TURN_ACTION_KIND,
-    THREAD_STATUS_STARTING,
+    THREAD_STATUS_STARTING, THREAD_VISITED_EVENT,
 };
 use raktar_messages::{Value, record_field};
 
@@ -42,7 +42,8 @@ fn a3_b7_b8_b10_b12_send_message_starts_run_and_reports_commit() {
         vec![
             ACTIVITY_ITEM_CHANGED_EVENT,
             RUN_CREATED_EVENT,
-            ATTEMPT_CREATED_EVENT
+            ATTEMPT_CREATED_EVENT,
+            THREAD_VISITED_EVENT,
         ]
     );
     assert_eq!(decision.queued_actions.len(), 1);
@@ -134,6 +135,51 @@ fn a3_b7_b8_b10_b12_send_message_starts_run_and_reports_commit() {
             "message-run-1",
         ),
         Some((Some(THREAD_ID.to_string()), Some(recorded_item.ordinal)))
+    );
+}
+
+#[test]
+fn b36_a8_first_message_sets_last_visit_time_one_millisecond_before() {
+    let state = idle_thread_state();
+    assert_eq!(
+        state.thread(THREAD_ID).expect("thread").last_visited_at,
+        None
+    );
+    let (next, decision) = send_message_state(
+        state,
+        "cmd-send-first",
+        "run-first",
+        DeliveryChoice::Automatic,
+    );
+    let expected = "2026-12-21T16:59:59.999Z";
+    let thread = next.thread(THREAD_ID).expect("thread");
+    assert_eq!(thread.last_visited_at.as_deref(), Some(expected));
+    let recorded = thread_from_changes(&decision.read_model_changes).expect("thread record");
+    assert_eq!(recorded.last_visited_at.as_deref(), Some(expected));
+    let visit_event = decision.events.last().expect("visit event");
+    assert_eq!(visit_event.event_type, THREAD_VISITED_EVENT);
+    let mut second = send_command(
+        "cmd-send-second",
+        "run-second",
+        "attempt-run-second",
+        DeliveryChoice::Queue,
+    );
+    second.occurred_at = TIME_3.to_string();
+    let second_decision = decide_send_message(&next, &second).expect("second message");
+    let after = apply_run(next, &second_decision);
+    assert_eq!(
+        after
+            .thread(THREAD_ID)
+            .expect("thread")
+            .last_visited_at
+            .as_deref(),
+        Some(expected)
+    );
+    assert!(
+        second_decision
+            .events
+            .iter()
+            .all(|event| event.event_type != THREAD_VISITED_EVENT)
     );
 }
 

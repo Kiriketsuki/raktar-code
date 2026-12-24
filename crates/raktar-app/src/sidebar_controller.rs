@@ -89,6 +89,10 @@ impl MainWindow {
         self.record_work_panel_key_event(event.is_held);
         if handle_escape_key(&self.open_parts, event, window, cx) {
             cx.stop_propagation();
+            return;
+        }
+        if self.handle_unfocused_composer_key(event, window, cx) {
+            cx.stop_propagation();
         }
     }
 

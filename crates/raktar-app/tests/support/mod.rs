@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod composer;
+
 use gpui::{
     AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
 };

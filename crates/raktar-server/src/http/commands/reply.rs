@@ -6,10 +6,10 @@ use raktar_core::{Reply, RunReply};
 use raktar_messages::{LocalAgentSettings, ToValue};
 use raktar_wire::{
     ErrorPayload, ErrorTag, PAYLOAD_FIELD_ACTION, PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION,
-    PAYLOAD_FIELD_CURSOR, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_PROJECT,
+    PAYLOAD_FIELD_CURSOR, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_OUTCOME, PAYLOAD_FIELD_PROJECT,
     PAYLOAD_FIELD_PROJECTION, PAYLOAD_FIELD_PROVIDER_RECORDS, PAYLOAD_FIELD_REASON,
-    PAYLOAD_FIELD_REPEAT, PAYLOAD_FIELD_SETTINGS, PAYLOAD_FIELD_THREAD_ID,
-    SETTINGS_FILE_NOT_REJECTED, SETTINGS_FILE_REJECTED,
+    PAYLOAD_FIELD_REPEAT, PAYLOAD_FIELD_SETTINGS, PAYLOAD_FIELD_SHARED_THREAD_IDS,
+    PAYLOAD_FIELD_THREAD_ID, SETTINGS_FILE_NOT_REJECTED, SETTINGS_FILE_REJECTED,
 };
 use serde_json::{Map, Value, json};
 
@@ -33,6 +33,7 @@ const UNKNOWN_PROVIDER_TAG: &str = "unknown-provider";
 const UNKNOWN_REQUEST_TAG: &str = "unknown-request";
 const REQUEST_ENDED_TAG: &str = "request-ended";
 const REQUEST_UNAVAILABLE_TAG: &str = "request-unavailable";
+const SUPERSEDED_TAG: &str = "superseded";
 
 const CONFLICT_REASONS: &[&str] = &[
     CONFLICT_TAG,
@@ -42,6 +43,7 @@ const CONFLICT_REASONS: &[&str] = &[
     PROVIDER_DISABLED_TAG,
     REQUEST_ENDED_TAG,
     REQUEST_UNAVAILABLE_TAG,
+    SUPERSEDED_TAG,
 ];
 const NOT_FOUND_REASONS: &[&str] = &[
     UNKNOWN_THREAD_TAG,
@@ -107,6 +109,9 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
         }
         Reply::ThreadRenamed | Reply::ThreadDeleted | Reply::ThreadRetired => {
             respond::internal_error_response(id, name)
+        }
+        Reply::ThreadPermissionModeSet | Reply::ThreadVisited | Reply::ThreadMarkedUnread => {
+            respond::reply_response(id, name, json!({ PAYLOAD_FIELD_CURSOR: cursor }))
         }
     }
 }
@@ -194,6 +199,15 @@ pub(crate) fn run_command_response(
             | RunReply::ApprovalRequestAnswered { .. } => {
                 respond::reply_response(id, name, json!({ PAYLOAD_FIELD_CURSOR: cursor }))
             }
+            RunReply::ThreadEmergencyStopped { outcome } => respond::reply_response(
+                id,
+                name,
+                json!({
+                    PAYLOAD_FIELD_CURSOR: cursor,
+                    PAYLOAD_FIELD_OUTCOME: outcome.as_str(),
+                    PAYLOAD_FIELD_SHARED_THREAD_IDS: Vec::<String>::new(),
+                }),
+            ),
             _ => respond::internal_error_response(id, name),
         },
         RunCommandOutcome::Rejected { rejection, .. } => rejected_response(id, name, rejection),

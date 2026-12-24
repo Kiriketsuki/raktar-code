@@ -19,14 +19,17 @@ pub use crate::run_types::THREAD_STATUS_IDLE;
 
 pub const THREAD_CREATED_EVENT: &str = "thread.created";
 pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
+pub const THREAD_PERMISSION_MODE_SET_EVENT: &str = "thread.permission_mode_set";
+pub const THREAD_VISITED_EVENT: &str = "thread.visited";
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
 pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation_opened";
 pub const THREAD_CONVERSATION_RECORD_KIND: &str = "thread_conversation";
-pub const THREAD_EVENT_TYPES: [&str; 13] = [
+pub const THREAD_EVENT_TYPES: [&str; 15] = [
     THREAD_CREATED_EVENT,
     THREAD_RENAMED_EVENT,
+    THREAD_PERMISSION_MODE_SET_EVENT,
     THREAD_RETIRED_EVENT,
     THREAD_DELETED_EVENT,
     THREAD_REACTIVATED_EVENT,
@@ -38,6 +41,7 @@ pub const THREAD_EVENT_TYPES: [&str; 13] = [
     APPROVAL_REQUEST_PENDING_EVENT,
     APPROVAL_REQUEST_ENDED_EVENT,
     ACTIVITY_ITEM_CHANGED_EVENT,
+    THREAD_VISITED_EVENT,
 ];
 pub const THREAD_RECORD_KIND: &str = "thread";
 pub const THREAD_STREAM_PREFIX: &str = "thread:";
@@ -88,6 +92,15 @@ pub struct RenameThread {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetThreadPermissionMode {
+    pub command_id: String,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub thread_id: String,
+    pub permission_mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetireThread {
     pub command_id: String,
     pub event_id: String,
@@ -116,6 +129,8 @@ pub enum ThreadError {
     ThreadNotFound,
     ProviderUnknown,
     ProviderDisabled,
+    InvalidVisitTime,
+    MarkUnreadUnavailable,
     MalformedEventPayload,
     Message(MessageError),
 }
@@ -193,6 +208,40 @@ pub(crate) fn decide_rename_thread(
         queued_actions: Vec::new(),
         cancelled_action_ids: Vec::new(),
         reply: Reply::ThreadRenamed,
+        dropped_rule_count: 0,
+    })
+}
+
+pub(crate) fn decide_set_thread_permission_mode(
+    state: &DecisionState,
+    command: &SetThreadPermissionMode,
+) -> Result<Decision, CoreError> {
+    validate_common_ids(&command.command_id, &command.thread_id)?;
+    let permission_mode = validate_permission_mode(&command.permission_mode)?;
+    let current = require_thread(state, &command.thread_id)?.clone();
+    let record = ThreadRecord {
+        permission_mode,
+        updated_at: command.occurred_at.clone(),
+        ..current
+    };
+    let position = state.next_thread_stream_position(&record.thread_id)?;
+    let event = thread_event(
+        &EventInput {
+            command_id: &command.command_id,
+            event_id: &command.event_id,
+            occurred_at: &command.occurred_at,
+            event_type: THREAD_PERMISSION_MODE_SET_EVENT,
+        },
+        &record,
+        position,
+    );
+    let change = thread_read_model_change(&record)?;
+    Ok(Decision {
+        events: vec![event],
+        read_model_changes: vec![change],
+        queued_actions: Vec::new(),
+        cancelled_action_ids: Vec::new(),
+        reply: Reply::ThreadPermissionModeSet,
         dropped_rule_count: 0,
     })
 }
@@ -398,14 +447,14 @@ pub(crate) fn apply_thread_event(
     }
 }
 
-struct EventInput<'a> {
-    command_id: &'a str,
-    event_id: &'a str,
-    occurred_at: &'a str,
-    event_type: &'a str,
+pub(crate) struct EventInput<'a> {
+    pub(crate) command_id: &'a str,
+    pub(crate) event_id: &'a str,
+    pub(crate) occurred_at: &'a str,
+    pub(crate) event_type: &'a str,
 }
 
-fn thread_event(input: &EventInput<'_>, record: &ThreadRecord, position: u64) -> Event {
+pub(crate) fn thread_event(input: &EventInput<'_>, record: &ThreadRecord, position: u64) -> Event {
     Event {
         event_sequence: 0,
         event_id: input.event_id.to_string(),
@@ -430,7 +479,7 @@ fn validate_create_ids(command: &CreateThread) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn validate_common_ids(command_id: &str, thread_id: &str) -> Result<(), CoreError> {
+pub(crate) fn validate_common_ids(command_id: &str, thread_id: &str) -> Result<(), CoreError> {
     if !id_within_limit(command_id) || !id_within_limit(thread_id) {
         return Err(CoreError::Thread(ThreadError::InvalidId));
     }
@@ -542,11 +591,14 @@ fn new_thread_record(
         retired_at: None,
         created_at: command.occurred_at.clone(),
         updated_at: command.occurred_at.clone(),
+        last_visited_at: None,
         deleted_at: None,
     }
 }
 
-fn thread_read_model_change(record: &ThreadRecord) -> Result<ReadModelChange, CoreError> {
+pub(crate) fn thread_read_model_change(
+    record: &ThreadRecord,
+) -> Result<ReadModelChange, CoreError> {
     let record_text = to_text(record)
         .map_err(|error| CoreError::Thread(ThreadError::Message(MessageError::Write(error))))?;
     Ok(ReadModelChange::Put {

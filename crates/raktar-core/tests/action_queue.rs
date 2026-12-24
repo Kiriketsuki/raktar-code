@@ -229,6 +229,50 @@ fn b22_b23_b105_stop_release_and_emergency_stop_pass_a_running_start() {
 }
 
 #[test]
+fn b45_emergency_stop_passes_a_running_stop_action() {
+    let state_kinds = QueueKinds::default()
+        .with_stop(STOP_KIND)
+        .with_stop(EMERGENCY_STOP_KIND)
+        .with_start_override(EMERGENCY_STOP_KIND)
+        .with_abort(EMERGENCY_STOP_KIND);
+    let state = ActionQueue::with_actions(
+        state_kinds,
+        vec![
+            action("stop", STOP_KIND, NOW),
+            action("emergency", EMERGENCY_STOP_KIND, NOW + 1),
+        ],
+    );
+    let state = claim_ok(state, "stop", WORKER, NOW + 2);
+    let (_state, next) = next_eligible_action(state.clone(), THREAD, NOW + 3);
+    assert_eq!(
+        next.expect("emergency stop passes running stop").action_id,
+        "emergency"
+    );
+    let (_state, result) = claim(state, "emergency", OTHER_WORKER, NOW + 3);
+    result.expect("claim emergency stop while stop runs");
+
+    let delayed_stop_kinds = QueueKinds::default()
+        .with_stop(STOP_KIND)
+        .with_abort(EMERGENCY_STOP_KIND);
+    let state = ActionQueue::with_actions(
+        delayed_stop_kinds,
+        vec![
+            action("stop", STOP_KIND, NOW),
+            action("emergency", EMERGENCY_STOP_KIND, NOW + 50),
+        ],
+    );
+    let (state, result) = claim(state, "stop", WORKER, NOW + 2);
+    result.expect("claim stop");
+    let (state, result) = record_failure(state, "stop", WORKER, "retry", NOW + 2);
+    result.expect("fail stop");
+    let (_state, next) = next_eligible_action(state, THREAD, NOW + 50);
+    assert_eq!(
+        next.expect("emergency stop passes delayed stop").action_id,
+        "emergency"
+    );
+}
+
+#[test]
 fn a11_b24_claim_sets_owner_and_raises_attempt_count() {
     let state = queue(vec![action("a1", ORDINARY_KIND, NOW)]);
     let (state, result) = claim(state, "a1", WORKER, NOW + 10);

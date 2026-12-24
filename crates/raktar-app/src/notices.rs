@@ -24,6 +24,7 @@ pub struct Notice {
     pub text: String,
     pub end: NoticeEnd,
     pub remaining: Duration,
+    pub copy_text: Option<String>,
 }
 
 impl Notice {
@@ -48,7 +49,13 @@ impl Notice {
             text: text.into(),
             end,
             remaining,
+            copy_text: None,
         }
+    }
+
+    pub fn with_copy(mut self, text: impl Into<String>) -> Self {
+        self.copy_text = Some(text.into());
+        self
     }
 
     pub const fn is_timed(&self) -> bool {

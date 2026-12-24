@@ -16,11 +16,13 @@ pub(super) fn request_permission_after(
     cx: ConnectionTo<Client>,
     permission_request: RequestPermissionRequest,
     responder: Responder<PromptResponse>,
+    options: &ScriptOptions,
     after: impl FnOnce(ConnectionTo<Client>, Responder<PromptResponse>, String, bool) -> Result<()>
     + Send
     + 'static,
 ) -> Result<()> {
     let task_cx = cx.clone();
+    let outcome_file = options.permission_outcome_file.clone();
     cx.spawn(async move {
         let permission = task_cx
             .clone()
@@ -29,6 +31,7 @@ pub(super) fn request_permission_after(
             .await?;
         let cancelled = CANCEL_RECEIVED.swap(false, Ordering::SeqCst);
         let choice = permission_choice(&permission.outcome);
+        record_permission_outcome(outcome_file.as_deref(), &choice);
         after(task_cx, responder, choice, cancelled)
     })
 }
@@ -37,11 +40,13 @@ pub(super) fn request_raw_permission_after(
     cx: ConnectionTo<Client>,
     tool_call: Value,
     responder: Responder<PromptResponse>,
+    options: &ScriptOptions,
     after: impl FnOnce(ConnectionTo<Client>, Responder<PromptResponse>, String, bool) -> Result<()>
     + Send
     + 'static,
 ) -> Result<()> {
     let task_cx = cx.clone();
+    let outcome_file = options.permission_outcome_file.clone();
     cx.spawn(async move {
         let params = json!({
             "sessionId": SESSION_ID,
@@ -58,8 +63,15 @@ pub(super) fn request_raw_permission_after(
         });
         let cancelled = CANCEL_RECEIVED.swap(false, Ordering::SeqCst);
         let choice = permission_choice(&permission.outcome);
+        record_permission_outcome(outcome_file.as_deref(), &choice);
         after(task_cx, responder, choice, cancelled)
     })
+}
+
+fn record_permission_outcome(path: Option<&str>, choice: &str) {
+    if let Some(path) = path {
+        let _ = std::fs::write(path, choice);
+    }
 }
 
 fn permission_choice(outcome: &RequestPermissionOutcome) -> String {

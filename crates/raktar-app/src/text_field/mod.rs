@@ -1,5 +1,6 @@
 //! Shared text field model and GPUI view.
 
+mod composer;
 mod composition;
 mod edit;
 mod input;

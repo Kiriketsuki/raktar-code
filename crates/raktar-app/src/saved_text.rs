@@ -151,6 +151,7 @@ impl fmt::Debug for SendSave {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveBeforeSendError {
     DraftNotFound,
+    WriterStopped,
     Storage(StorageError),
 }
 
@@ -158,6 +159,7 @@ impl SaveBeforeSendError {
     pub fn tag(self) -> &'static str {
         match self {
             Self::DraftNotFound => "draft-not-found",
+            Self::WriterStopped => "save-writer-stopped",
             Self::Storage(error) => error.kind().as_str(),
         }
     }
@@ -165,6 +167,7 @@ impl SaveBeforeSendError {
     pub fn message(self) -> &'static str {
         match self {
             Self::DraftNotFound => "the draft for the first send was not found",
+            Self::WriterStopped => "the state writer is not running",
             Self::Storage(error) => error.message(),
         }
     }
@@ -217,20 +220,41 @@ pub fn save_before_send<S: LocalStateStore + ?Sized>(
 
 /// Save or clear the unsent text of the composer for one started thread.
 pub fn set_thread_text(state: LocalState, key: &ThreadTextKey, text: &str) -> LocalState {
-    let mut next = state;
-    let mut entries = entries_for(&next.thread_texts, key);
+    set_thread_text_owned(state, key, text.to_string())
+}
+
+pub fn set_thread_text_owned(
+    mut state: LocalState,
+    key: &ThreadTextKey,
+    text: String,
+) -> LocalState {
     if text.is_empty() {
-        entries.retain(|entry| entry.message_id.is_some());
-    } else if !update_unsent_text(&mut entries, text) {
-        entries.push(ThreadTextEntry {
-            text: text.to_string(),
-            message_id: None,
-            notice_offered: false,
-            sent_this_run: false,
-        });
+        if let Some(threads) = state.thread_texts.environments.get_mut(&key.environment_id)
+            && let Some(entries) = threads.get_mut(&key.thread_id)
+        {
+            entries.retain(|entry| entry.message_id.is_some());
+            if entries.is_empty() {
+                threads.remove(&key.thread_id);
+            }
+            if threads.is_empty() {
+                state.thread_texts.environments.remove(&key.environment_id);
+            }
+        }
+        return state;
     }
-    store_entries(&mut next.thread_texts, key, entries);
-    next
+    let threads = state
+        .thread_texts
+        .environments
+        .entry(key.environment_id.clone())
+        .or_default();
+    let entries = threads.entry(key.thread_id.clone()).or_default();
+    if let Some(entry) = entries.iter_mut().find(|entry| entry.message_id.is_none()) {
+        entry.text = text;
+        entry.notice_offered = false;
+    } else {
+        entries.push(unsent_entry(text));
+    }
+    state
 }
 
 pub fn clear_thread_text(state: LocalState, key: &ThreadTextKey) -> LocalState {
@@ -491,15 +515,6 @@ fn mark_notice_offered(texts: &mut SavedThreadTexts, key: &ThreadTextKey, messag
 
 fn entries_for(texts: &SavedThreadTexts, key: &ThreadTextKey) -> Vec<ThreadTextEntry> {
     texts.entries(key).to_vec()
-}
-
-fn update_unsent_text(entries: &mut [ThreadTextEntry], text: &str) -> bool {
-    if let Some(entry) = entries.iter_mut().find(|entry| entry.message_id.is_none()) {
-        entry.text = text.to_string();
-        entry.notice_offered = false;
-        return true;
-    }
-    false
 }
 
 fn upsert_send_copy(entries: &mut Vec<ThreadTextEntry>, message_id: &str, text: &str) {

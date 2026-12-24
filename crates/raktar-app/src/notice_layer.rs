@@ -1,15 +1,16 @@
 //! Notice layer of the main window of spec 08 B49 and B50.
 
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, Stateful, Window, div, px};
+use gpui::{App, Context, Div, Entity, Stateful, Subscription, Window, div, px};
 
 use crate::main_window::MainWindow;
-use crate::notice_view::NoticeHost;
+use crate::notice_view::{NoticeDismissed, NoticeHost};
 use crate::notices::Notice;
 
 pub struct NoticeLayer {
     host: Option<Entity<NoticeHost>>,
     pending: Vec<Notice>,
+    _subscription: Option<Subscription>,
 }
 
 impl NoticeLayer {
@@ -17,15 +18,33 @@ impl NoticeLayer {
         Self {
             host: None,
             pending: Vec::new(),
+            _subscription: None,
         }
     }
 
     pub(crate) fn install(&mut self, window: &mut Window, cx: &mut Context<MainWindow>) {
-        self.host = Some(cx.new(|cx| NoticeHost::new(window, cx)));
+        let host = cx.new(|cx| NoticeHost::new(window, cx));
+        let subscription = cx.subscribe(&host, |this, _host, event: &NoticeDismissed, cx| {
+            this.on_notice_dismissed(event, cx);
+        });
+        self.host = Some(host);
+        self._subscription = Some(subscription);
     }
 
     pub(crate) fn push(&mut self, notice: Notice) {
         self.pending.push(notice);
+    }
+
+    pub(crate) fn ids(&self, cx: &App) -> Vec<String> {
+        let Some(host) = &self.host else {
+            return Vec::new();
+        };
+        host.read_with(cx, |host, _| {
+            host.notices()
+                .iter()
+                .map(|notice| notice.id.clone())
+                .collect()
+        })
     }
 
     pub(crate) fn with_layer(
@@ -56,5 +75,9 @@ impl MainWindow {
     pub fn push_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
         self.notice_layer.push(notice);
         cx.notify();
+    }
+
+    pub fn notice_ids(&self, cx: &App) -> Vec<String> {
+        self.notice_layer.ids(cx)
     }
 }

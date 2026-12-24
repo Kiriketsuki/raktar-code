@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, ClientError, ConnectionClient,
-    CreateProjectInput, FileContentResult,
+    CreateProjectInput, FileContentResult, SendMessageInput, SendMessageReply,
 };
 use raktar_wire::FILE_CONTENT_READ;
 
@@ -52,6 +52,10 @@ pub enum ShellEvent {
         command_id: String,
         result: Result<AnswerApprovalRequestReply, ClientError>,
     },
+    SendMessage {
+        command_id: String,
+        result: Result<SendMessageReply, ClientError>,
+    },
     FileContent {
         read_id: u64,
         result: FileContentReply,
@@ -80,6 +84,10 @@ enum ShellCommand {
     AnswerApproval {
         command_id: String,
         input: AnswerApprovalRequestInput,
+    },
+    SendMessage {
+        command_id: String,
+        input: SendMessageInput,
     },
     ReadFile {
         read_id: u64,
@@ -178,6 +186,14 @@ impl ShellHandle {
         self.send_command(ShellCommand::AnswerApproval { command_id, input })
     }
 
+    pub fn start_send_message(
+        &self,
+        command_id: String,
+        input: SendMessageInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::SendMessage { command_id, input })
+    }
+
     /// Start one File content read without blocking the worker loop.
     pub fn start_file_content_read(
         &self,
@@ -232,6 +248,7 @@ fn run_worker(
     let mut answer_calls: AnswerCalls = CommandRunner::new();
     let mut file_calls: FileCalls = CommandRunner::new();
     let mut pending_file_reads = BTreeSet::new();
+    let mut send_calls: SendCalls = CommandRunner::new();
     loop {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(command) => {
@@ -242,6 +259,7 @@ fn run_worker(
                     &mut answer_calls,
                     &mut file_calls,
                     &mut pending_file_reads,
+                    &mut send_calls,
                     &events,
                 );
                 if !keep {
@@ -256,6 +274,7 @@ fn run_worker(
             &mut answer_calls,
             &mut file_calls,
             &mut pending_file_reads,
+            &mut send_calls,
             &events,
         );
         match shell.step(origin.elapsed()) {
@@ -279,6 +298,7 @@ fn run_worker(
     answer_calls.clear();
     file_calls.clear();
     fail_pending_file_reads(&mut pending_file_reads, &events);
+    send_calls.clear();
     quit_shell(&mut shell, origin, &events);
 }
 
@@ -293,6 +313,7 @@ fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender
 type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
 type FileCalls = CommandRunner<(u64, Result<FileContentResult, ClientError>)>;
+type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
 
 fn handle_shell_command(
     shell: &mut LocalConnectionShell,
@@ -301,6 +322,7 @@ fn handle_shell_command(
     answer_calls: &mut AnswerCalls,
     file_calls: &mut FileCalls,
     pending_file_reads: &mut BTreeSet<u64>,
+    send_calls: &mut SendCalls,
     events: &Sender<ShellEvent>,
 ) -> bool {
     match command {
@@ -335,6 +357,9 @@ fn handle_shell_command(
                 pending_file_reads,
                 events,
             );
+        }
+        ShellCommand::SendMessage { command_id, input } => {
+            start_send_call(shell, command_id, input, send_calls, events);
         }
     }
     true
@@ -421,6 +446,7 @@ fn poll_calls(
     answer_calls: &mut AnswerCalls,
     file_calls: &mut FileCalls,
     pending_file_reads: &mut BTreeSet<u64>,
+    send_calls: &mut SendCalls,
     events: &Sender<ShellEvent>,
 ) {
     for (command_id, result) in project_calls.poll_ready() {
@@ -438,6 +464,9 @@ fn poll_calls(
                 result: FileContentReply(result),
             },
         );
+    }
+    for (command_id, result) in send_calls.poll_ready() {
+        emit(events, ShellEvent::SendMessage { command_id, result });
     }
 }
 
@@ -467,6 +496,29 @@ fn fail_pending_file_reads(pending: &mut BTreeSet<u64>, events: &Sender<ShellEve
             },
         );
     }
+}
+
+fn start_send_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: SendMessageInput,
+    send_calls: &mut SendCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::SendMessage {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    send_calls.start(command_id, async move {
+        client.send_message(&call_id, input).await
+    });
 }
 
 fn emit_step_outcome(

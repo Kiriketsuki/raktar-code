@@ -242,6 +242,37 @@ impl CommandHandle {
         self.submit(request).await
     }
 
+    pub async fn visit_thread(
+        &self,
+        command_id: &str,
+        thread_id: &str,
+        visit_time: &str,
+    ) -> Result<CommandReply, CommandError> {
+        let request = self.thread_request(
+            command_id,
+            raktar_wire::VISIT_THREAD,
+            thread_id,
+            CommandPayload::VisitThread {
+                visit_time: visit_time.to_string(),
+            },
+        );
+        self.submit(request).await
+    }
+
+    pub async fn mark_thread_unread(
+        &self,
+        command_id: &str,
+        thread_id: &str,
+    ) -> Result<CommandReply, CommandError> {
+        let request = self.thread_request(
+            command_id,
+            raktar_wire::MARK_THREAD_UNREAD,
+            thread_id,
+            CommandPayload::MarkThreadUnread,
+        );
+        self.submit(request).await
+    }
+
     pub async fn send_message(
         &self,
         command_id: &str,
@@ -301,7 +332,7 @@ impl CommandHandle {
         reply_rx.await.map_err(|_| CommandError::TaskClosed)
     }
 
-    fn thread_request(
+    pub(in crate::command_task) fn thread_request(
         &self,
         command_id: &str,
         command_name: &str,

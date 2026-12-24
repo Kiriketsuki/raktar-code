@@ -221,6 +221,10 @@ impl MessageTextView {
         }
     }
 
+    pub(crate) fn has_selection(&self) -> bool {
+        self.model.selection().is_some()
+    }
+
     fn on_pointer_move(&mut self, event: &MouseMoveEvent) {
         if event.pressed_button != Some(MouseButton::Left) {
             self.model.finish_selection();

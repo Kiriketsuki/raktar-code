@@ -79,6 +79,34 @@ pub(super) async fn execute_command(
         CommandOperation::StopThread { thread_id } => {
             stop_thread(state, &commands, id, name, command_id, &thread_id).await
         }
+        CommandOperation::EmergencyStop { thread_id, run_id } => {
+            let result = commands
+                .emergency_stop(command_id, &thread_id, run_id.as_deref())
+                .await;
+            run_command_result(state, id, name, command_id, result)
+        }
+        CommandOperation::SetThreadPermissionMode {
+            thread_id,
+            permission_mode,
+        } => {
+            let result = commands
+                .set_thread_permission_mode(command_id, &thread_id, &permission_mode)
+                .await;
+            command_reply_response(state, id, name, command_id, result)
+        }
+        CommandOperation::VisitThread {
+            thread_id,
+            visit_time,
+        } => {
+            let result = commands
+                .visit_thread(command_id, &thread_id, &visit_time)
+                .await;
+            command_reply_response(state, id, name, command_id, result)
+        }
+        CommandOperation::MarkThreadUnread { thread_id } => {
+            let result = commands.mark_thread_unread(command_id, &thread_id).await;
+            command_reply_response(state, id, name, command_id, result)
+        }
         CommandOperation::AnswerApprovalRequest {
             thread_id,
             request_id,

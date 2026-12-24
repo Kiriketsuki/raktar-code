@@ -48,6 +48,13 @@ pub enum CommandPayload {
     },
     DeleteThread,
     RetireThread,
+    SetThreadPermissionMode {
+        permission_mode: String,
+    },
+    VisitThread {
+        visit_time: String,
+    },
+    MarkThreadUnread,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +312,10 @@ fn thread_error_text(error: &ThreadError) -> (&'static str, &'static str) {
         ThreadError::ProviderDisabled => {
             ("provider-disabled", "the configured provider is disabled")
         }
+        ThreadError::InvalidVisitTime => ("invalid-request", "the visit time is not valid"),
+        ThreadError::MarkUnreadUnavailable => {
+            ("invalid-request", "the thread cannot be marked unread")
+        }
         ThreadError::MalformedEventPayload | ThreadError::Message(_) => {
             ("core-rejection", "command failed a core check")
         }
@@ -321,6 +332,7 @@ fn run_error_text(error: &RunError) -> (&'static str, &'static str) {
             "request-unavailable",
             "the approval request has no live answer path",
         ),
+        RunError::Superseded => ("superseded", "the run is not the current target"),
         RunError::RunNotFound | RunError::AttemptNotFound | RunError::MessageNotFound => {
             ("not-found", "the run was not found")
         }

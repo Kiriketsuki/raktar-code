@@ -202,7 +202,7 @@ pub(crate) fn migrate_open_group_keys(
     }
 }
 
-fn group_key_first_item(key: &str) -> Option<&str> {
+pub(crate) fn group_key_first_item(key: &str) -> Option<&str> {
     let rest = key.strip_prefix("fold:group:")?;
     let (_, first) = rest.split_once(':')?;
     Some(first)

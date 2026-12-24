@@ -10,6 +10,7 @@ use crate::tool_row_texts as texts;
 
 pub const FOLD_KIND_GROUP: &str = "group";
 pub const FOLD_KIND_RUN: &str = "run";
+pub const FOLD_KIND_SPLIT: &str = "split";
 pub const KEY_PREFIX: &str = "fold";
 const KEY_SEPARATOR: &str = ":";
 const COUNT_SEPARATOR: &str = ", ";
@@ -18,7 +19,9 @@ const COMPLETED_AT_FIELD: &str = "completed_at";
 const RUN_FAILED_WORD: &str = "Run failed";
 const RUN_CANCELLED_WORD: &str = "Run cancelled";
 const RUN_ENDED_WORD: &str = "Run ended";
+const SPLIT_WORKED_WORD: &str = "Worked";
 const DURATION_JOINER: &str = " after ";
+const SPLIT_DURATION_JOINER: &str = " for ";
 const UNKNOWN_COUNT_WIRE: &str = "other_tool";
 
 pub struct CountWords {
@@ -78,6 +81,10 @@ pub fn run_key(run_id: &str) -> String {
     [KEY_PREFIX, FOLD_KIND_RUN, run_id].join(KEY_SEPARATOR)
 }
 
+pub fn split_run_key(run_id: &str, message_id: &str) -> String {
+    fold_key(FOLD_KIND_SPLIT, run_id, message_id)
+}
+
 pub fn count_words(wire: &str, count: usize) -> &'static str {
     let normalized = normalize_wire(wire);
     let Some(row) = COUNT_WORDS.iter().find(|row| row.wire == normalized) else {
@@ -110,8 +117,18 @@ fn normalize_wire(wire: &str) -> &str {
 }
 
 pub fn run_duration_seconds(run: &Value) -> Option<u64> {
-    let start = parse_seconds(run.get(STARTED_AT_FIELD)?)?;
-    let end = parse_seconds(run.get(COMPLETED_AT_FIELD)?)?;
+    let start = run.get(STARTED_AT_FIELD).and_then(parse_seconds);
+    let end = run.get(COMPLETED_AT_FIELD).and_then(parse_seconds);
+    duration_between_seconds(start, end)
+}
+
+pub fn parse_timestamp_seconds(text: &str) -> Option<i64> {
+    text.parse::<Timestamp>().ok().map(Timestamp::as_second)
+}
+
+pub fn duration_between_seconds(start: Option<i64>, end: Option<i64>) -> Option<u64> {
+    let start = start?;
+    let end = end?;
     if end < start {
         return None;
     }
@@ -119,8 +136,7 @@ pub fn run_duration_seconds(run: &Value) -> Option<u64> {
 }
 
 fn parse_seconds(value: &Value) -> Option<i64> {
-    let text = value.as_str()?;
-    text.parse::<Timestamp>().ok().map(Timestamp::as_second)
+    value.as_str().and_then(parse_timestamp_seconds)
 }
 
 pub fn ended_run_label(status: &str, stopped_by: Option<&str>, duration: Option<u64>) -> String {
@@ -136,5 +152,15 @@ pub fn ended_run_label(status: &str, stopped_by: Option<&str>, duration: Option<
             texts::duration_text(Duration::from_secs(seconds))
         ),
         None => base.to_string(),
+    }
+}
+
+pub fn split_run_label(duration: Option<u64>) -> String {
+    match duration {
+        Some(seconds) => format!(
+            "{SPLIT_WORKED_WORD}{SPLIT_DURATION_JOINER}{}",
+            texts::duration_text(Duration::from_secs(seconds))
+        ),
+        None => SPLIT_WORKED_WORD.to_string(),
     }
 }

@@ -95,6 +95,12 @@ pub(super) enum CommandMessage {
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
     #[cfg(feature = "test-support")]
+    SeedTestUnavailableRequest {
+        thread_id: String,
+        request_id: String,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
+    #[cfg(feature = "test-support")]
     FinishTestTurn {
         run_id: String,
         attempt_id: String,
@@ -722,6 +728,25 @@ impl CommandHandle {
                 thread_id: thread_id.to_string(),
                 run_id: run_id.to_string(),
                 attempt_id: attempt_id.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    #[cfg(feature = "test-support")]
+    /// Seed a pending approval request with no live answer path for refusal tests.
+    pub async fn seed_test_unavailable_request(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+    ) -> Result<(), CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::SeedTestUnavailableRequest {
+                thread_id: thread_id.to_string(),
+                request_id: request_id.to_string(),
                 reply,
             })
             .await

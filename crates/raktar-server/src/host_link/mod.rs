@@ -1,8 +1,8 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use raktar_host::{
-    EnvironmentVariable, HostCall, HostConfig, HostHandle, HostReply, HostTask, ProcessId,
-    StartProcess,
+    EnvironmentVariable, HostCall, HostConfig, HostForceHandle, HostHandle, HostReply, HostTask,
+    ProcessId, StartProcess,
 };
 use raktar_messages::LocalAgentEnvironmentVariable;
 use tokio::sync::{mpsc, oneshot};
@@ -22,7 +22,14 @@ const PROCESS_START_FAILED_MESSAGE: &str = "process start failed";
 #[derive(Clone)]
 pub(crate) struct HostLink {
     handle: HostHandle,
+    force: HostForceHandle,
     routes: Routes,
+}
+
+impl HostLink {
+    pub(crate) fn force_handle(&self) -> HostForceHandle {
+        self.force.clone()
+    }
 }
 
 pub(crate) struct HostLinkTasks {
@@ -34,6 +41,7 @@ pub(crate) struct HostLinkTasks {
 pub(crate) fn spawn_host_link() -> HostLinkTasks {
     let HostTask {
         handle,
+        force,
         events,
         join: host_join,
     } = raktar_host::spawn_host(HostConfig::default());
@@ -46,7 +54,11 @@ pub(crate) fn spawn_host_link() -> HostLinkTasks {
         }
     });
     HostLinkTasks {
-        links: HostLink { handle, routes },
+        links: HostLink {
+            handle,
+            force,
+            routes,
+        },
         router_join,
         host_join,
     }
@@ -59,6 +71,7 @@ pub(crate) struct HostProcess {
     grace_ms: u64,
     input: Option<HostInputWriter>,
     output: Option<HostOutputReader>,
+    exit_code: Arc<OnceLock<Option<i32>>>,
     stopped: bool,
 }
 
@@ -87,6 +100,10 @@ impl HostProcess {
         let input = self.input.take()?;
         let output = self.output.take()?;
         Some((input, output))
+    }
+
+    pub(crate) fn exit_code(&self) -> Option<Option<i32>> {
+        self.exit_code.get().copied()
     }
 
     pub(crate) async fn stop(mut self) {
@@ -124,13 +141,16 @@ async fn start_process(
             guard.register(process_id, sender);
             let (input_tx, input_rx) = mpsc::unbounded_channel();
             tokio::spawn(run_writer(links.handle.clone(), process_id, input_rx));
+            let output = HostOutputReader::new(receiver);
+            let exit_code = output.exit_code_handle();
             Ok(HostProcess {
                 host: links.handle.clone(),
                 routes: Arc::clone(&links.routes),
                 process_id,
                 grace_ms,
                 input: Some(HostInputWriter::new(input_tx)),
-                output: Some(HostOutputReader::new(receiver)),
+                output: Some(output),
+                exit_code,
                 stopped: false,
             })
         }

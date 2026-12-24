@@ -166,7 +166,7 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 ### Slice 1 clarification: Notice row
 
-- B67. A timeline item of the kind notice shows as a row of its own with a mark and its text. The restart notice of `04-orchestration-core.md` B120 has a warning mark. B18 and B19 do not fold the row. It has no control, and it stays in the history. This is baseline behaviour. The look of the row is a build choice. A notice that an agent sends can have another mark, and it waits.
+- B67. A timeline item of the kind notice shows as a row of its own with a mark and its text. The restart notice of `04-orchestration-core.md` B120 has a warning mark. B18 and B19 do not fold the row. It has no control, and it stays in the history. This is baseline behaviour. The look of the row is a build choice. A notice that an agent sends can have another mark, and it waits. The notice of `05-provider-engine.md` B210 has a warning mark too. This mark is a rule of Raktar Code, not baseline behaviour.
 
 ### Slice 1 clarification: Language and title of a code block
 
@@ -180,6 +180,10 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 - B72. The control of B71 opens nothing in two cases. The environment has no such thread, for example because a person deleted it. The app does not know the environment of the link. The control then looks different. A hint says that the thread is no longer there when the link names the environment of the message. When the link names another environment, the hint says that the thread stands on another machine. This is baseline behaviour.
 - B73. The tool row of a call of `show_thread` names the thread that the agent read by its title. The words of the row give the state of the read: running, completed, failed, declined or stopped. A press on the title opens the thread. While the read runs, the title is plain text, and a press on it opens nothing. When the app does not know the title, the row shows the label of the tool. This is baseline behaviour.
 - B74. The result of a call can say that the call failed, with the error flag of a tool result or with an error object. The tool row then shows the failure mark of B16, also when the agent reports the call as completed. This is baseline behaviour.
+
+### Slice 1 clarification: Scroll keys of the timeline
+
+- B75. While the composer has the keyboard focus, Page Up and Page Down scroll the timeline by about one page. They do so when the text in the composer cannot scroll further in this direction. A held key scrolls on without a stop, and faster after a short time. With an empty composer, Home goes to the start of the thread, and End goes to the live end. With a text in the composer, these two keys move the text cursor. A modifier key or an open text composition turns this rule off. Home first loads the older history under B31. Page Up and Home stop follow under B27, and End starts it as in B29. This is baseline behaviour. The speed of the scroll is a build choice. `08-desktop-shell-and-frame.md` B67 holds while the focus is in the timeline.
 
 ## States and transitions
 
@@ -278,6 +282,7 @@ Field names and encoding belong to `02-wire-protocol.md`, `05-provider-engine.md
 - A20. (B49, B68, B69) Let the agent send a code block with the fence words `rust title=src/main.rs`. Check that the head shows `src/main.rs`. Check that the code has colours. Send one with `rust lib.rs file=src/main.rs`. Check that the head shows `src/main.rs`. Send one with `rust ./src/lib.rs`. Check that the head shows `./src/lib.rs`. Send one with `rust /src/lib.rs`. Check that the head shows the language. Send one with `src/main.rs` only. Check that the head shows this path. Check that the code has no colours. Send one with no word. Check that the head shows the name text.
 - A21. (B52, B70, B71, B72) Let an agent write a link to a thread of its environment into its answer. Check that the control shows the title. Press it. Check that the thread opens. Delete the thread. Check that the control opens nothing. Check that its hint says that the thread is no longer there. Let the agent write a link with an environment id that the app does not know. Check that the control opens nothing. Check that its hint names another machine.
 - A22. (B16, B64, B73, B74) Let an agent read another thread with `show_thread`. Check that the row names this thread by its title. Press the title. Check that the thread opens. Let a call end with the error flag while the agent reports it as completed. Check the failure mark. Let an agent stop a run with a reason. Check that the row at the end of the run names an agent and shows the reason. Let a person stop a run. Check that the row at its end names a person.
+- A23. (B75) Open a thread that is longer than three windows and has older history. Keep the focus in the empty composer. Press Page Up two times. Check that the timeline moves by about one page each time and that follow is off. Press Page Down one time. Press Home. Check that the older history loads and that the first message shows. Press End. Check that the live end shows. Send a message that gives a long answer. Check that the new text of the agent stays in view. Type a word and press Home. Check that only the text cursor moves. Press Page Up with this word in the composer. Check that the timeline moves. Hold Shift and press Page Up. Check that the timeline stays.
 
 ## Open questions
 

@@ -5,9 +5,9 @@ use raktar_core::{
     ATTEMPT_STATUS_PENDING, EditQueuedMessage, FIRST_ITEM_NUMBER, FIRST_RUN_ORDINAL,
     NOTICE_MARK_WARNING, PENDING_REQUEST_MARK_RECORD_KIND, RESTART_NOTICE_TEXT, RUN_ORDINAL_STRIDE,
     RemoveQueuedMessage, START_TURN_ACTION_KIND, StartupRecovery, THREAD_STATUS_CANCELLED,
-    THREAD_STATUS_IDLE, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
-    decide_edit_queued_message, decide_remove_queued_message, decide_startup_recovery,
-    read_activity_item_record, recovery_notice_item_id,
+    THREAD_STATUS_COMPLETED, THREAD_STATUS_IDLE, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED,
+    THREAD_STATUS_STARTING, decide_edit_queued_message, decide_remove_queued_message,
+    decide_startup_recovery, read_activity_item_record, recovery_notice_item_id,
 };
 use raktar_messages::{
     ActivityItemChanged, ApprovalRequestEnd, ApprovalRequestOutcome, FromValue, QueuedMessage,
@@ -21,6 +21,7 @@ fn recovery_input(occurred_at: &str) -> StartupRecovery {
         occurred_at: occurred_at.to_string(),
         begun_start_run_ids: Vec::new(),
         queued_messages: Vec::new(),
+        open_items: Vec::new(),
     }
 }
 
@@ -58,6 +59,33 @@ fn item_ordinal(run_ordinal: u64, item_number: u64) -> u64 {
 fn starting_item_state() -> (DecisionState, RunDecision) {
     let state = idle_thread_state();
     send_message_state(state, "cmd-send-1", RUN_ID, DeliveryChoice::Automatic)
+}
+
+fn assert_recovery_writes_nothing(state: &DecisionState) {
+    let decision =
+        decide_startup_recovery(state, &recovery_input(TIME_3)).expect("startup recovery");
+    assert!(decision.events.is_empty());
+    assert!(decision.read_model_changes.is_empty());
+    assert!(decision.queued_actions.is_empty());
+    assert!(decision.cancelled_action_ids.is_empty());
+    assert_eq!(&apply_run(state.clone(), &decision), state);
+}
+
+#[test]
+fn b34_b35_b36_b37_idle_and_completed_threads_get_no_recovery_change() {
+    assert_recovery_writes_nothing(&idle_thread_state());
+    let (completed, _) = turn_ended(
+        running_state(),
+        "cmd-end",
+        RUN_ID,
+        ATTEMPT_ID,
+        TurnEndState::Completed,
+    );
+    assert_eq!(
+        completed.run(RUN_ID).expect("run").status,
+        THREAD_STATUS_COMPLETED
+    );
+    assert_recovery_writes_nothing(&completed);
 }
 
 #[test]

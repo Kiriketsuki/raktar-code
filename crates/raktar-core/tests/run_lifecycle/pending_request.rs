@@ -64,7 +64,7 @@ fn a4_b17_b18_e18_pending_request_mark_is_separate_and_clears_with_last_request(
     );
     let end_first = decide_approval_request_ended(
         &state,
-        &ended_command("cmd-end-1", "request-1", ApprovalRequestOutcome::Resolved),
+        &ended_command("cmd-end-1", "request-1", ApprovalRequestEndReason::Approved),
     )
     .expect("end first");
     let state = apply_run(state, &end_first);
@@ -81,7 +81,7 @@ fn a4_b17_b18_e18_pending_request_mark_is_separate_and_clears_with_last_request(
     );
     let end_second = decide_approval_request_ended(
         &state,
-        &ended_command("cmd-end-2", "request-2", ApprovalRequestOutcome::Resolved),
+        &ended_command("cmd-end-2", "request-2", ApprovalRequestEndReason::Approved),
     )
     .expect("end second");
     assert!(end_second.read_model_changes.iter().any(|change| matches!(
@@ -132,8 +132,7 @@ fn decision_state_drops_request_text_after_one_thousand_ended_requests() {
                 occurred_at: TIME_3.to_string(),
                 thread_id: THREAD_ID.to_string(),
                 request_id,
-                outcome: ApprovalRequestOutcome::Cancelled,
-                reason: Some(ApprovalRequestEndReason::AgentExit),
+                reason: ApprovalRequestEndReason::AgentExit,
                 previous_row: None,
             },
         )
@@ -142,6 +141,90 @@ fn decision_state_drops_request_text_after_one_thousand_ended_requests() {
     }
     let debug = format!("{state:?}");
     assert!(!debug.contains("request detail"));
+}
+
+const END_REASON_CASES: [(
+    ApprovalRequestEndReason,
+    ApprovalRequestOutcome,
+    Option<&str>,
+); 7] = [
+    (
+        ApprovalRequestEndReason::Approved,
+        ApprovalRequestOutcome::Resolved,
+        Some("approve"),
+    ),
+    (
+        ApprovalRequestEndReason::Declined,
+        ApprovalRequestOutcome::Resolved,
+        Some("decline"),
+    ),
+    (
+        ApprovalRequestEndReason::Stop,
+        ApprovalRequestOutcome::Cancelled,
+        None,
+    ),
+    (
+        ApprovalRequestEndReason::AgentExit,
+        ApprovalRequestOutcome::Cancelled,
+        None,
+    ),
+    (
+        ApprovalRequestEndReason::OrderlyClose,
+        ApprovalRequestOutcome::Cancelled,
+        None,
+    ),
+    (
+        ApprovalRequestEndReason::FailedConnection,
+        ApprovalRequestOutcome::Expired,
+        None,
+    ),
+    (
+        ApprovalRequestEndReason::StartAfterCrash,
+        ApprovalRequestOutcome::Expired,
+        None,
+    ),
+];
+
+fn ended_payload(reason: ApprovalRequestEndReason) -> ApprovalRequestEnd {
+    let state = running_state();
+    let pending = decide_approval_request_pending(
+        &state,
+        &pending_command("cmd-pending", RUN_ID, "request-1", TIME_2),
+    )
+    .expect("pending request");
+    let state = apply_run(state, &pending);
+    let decision = decide_approval_request_ended(
+        &state,
+        &ApprovalRequestEnded {
+            command_id: "cmd-end".to_string(),
+            event_id: "evt-end".to_string(),
+            occurred_at: TIME_3.to_string(),
+            thread_id: THREAD_ID.to_string(),
+            request_id: "request-1".to_string(),
+            reason,
+            previous_row: None,
+        },
+    )
+    .expect("ended request");
+    let event = decision
+        .events
+        .iter()
+        .find(|event| event.event_type == APPROVAL_REQUEST_ENDED_EVENT)
+        .expect("ended event");
+    ApprovalRequestEnd::from_value(event.payload.clone()).expect("end payload")
+}
+
+#[test]
+fn approval_request_end_takes_its_outcome_from_the_required_reason() {
+    for (reason, expected_outcome, expected_decision) in END_REASON_CASES {
+        let end = ended_payload(reason);
+        assert_eq!(end.outcome, expected_outcome);
+        assert_eq!(end.approval_decision.as_deref(), expected_decision);
+        assert!(
+            end.approval_decision.as_deref() != Some("approve")
+                || reason == ApprovalRequestEndReason::Approved
+        );
+    }
 }
 
 #[test]
@@ -423,8 +506,7 @@ fn failed_connection_expires_and_marks_row_failed() {
             occurred_at: TIME_3.to_string(),
             thread_id: THREAD_ID.to_string(),
             request_id: "request-1".to_string(),
-            outcome: ApprovalRequestOutcome::Expired,
-            reason: Some(ApprovalRequestEndReason::FailedConnection),
+            reason: ApprovalRequestEndReason::FailedConnection,
             previous_row: None,
         },
     )

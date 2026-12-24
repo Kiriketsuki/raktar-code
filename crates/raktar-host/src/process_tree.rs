@@ -3,6 +3,8 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+#[cfg(all(windows, feature = "test-support"))]
+use process_wrap::tokio::CommandWrapper;
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
 #[cfg(unix)]
@@ -42,6 +44,12 @@ const TASKKILL_PID_ARG: &str = "/PID";
 const TASKKILL_TREE_ARG: &str = "/T";
 #[cfg(windows)]
 const TASKKILL_FORCE_ARG: &str = "/F";
+#[cfg(all(windows, feature = "test-support"))]
+pub const SUSPENDED_SPAWN_WAIT_ENV: &str = "RAKTAR_TEST_SUSPENDED_SPAWN_WAIT";
+#[cfg(all(windows, feature = "test-support"))]
+const SUSPENDED_SPAWN_MARKER_EXTENSION: &str = "suspended";
+#[cfg(all(windows, feature = "test-support"))]
+const SUSPENDED_SPAWN_POLL_MS: u64 = 10;
 
 pub(crate) struct ChildTree {
     child: Box<dyn ChildWrapper>,
@@ -298,10 +306,48 @@ fn spawn_child(
 fn build_windows_command(request: &StartProcess, use_job: bool) -> CommandWrap {
     let mut wrapped = CommandWrap::from(base_command(request));
     wrapped.wrap(KillOnDrop);
+    #[cfg(feature = "test-support")]
+    if use_job {
+        wrapped.wrap(SuspendedSpawnWait::from_env());
+    }
     if use_job {
         wrapped.wrap(JobObject);
     }
     wrapped
+}
+
+#[cfg(all(windows, feature = "test-support"))]
+#[derive(Debug)]
+struct SuspendedSpawnWait {
+    release_path: Option<PathBuf>,
+}
+
+#[cfg(all(windows, feature = "test-support"))]
+impl SuspendedSpawnWait {
+    fn from_env() -> Self {
+        Self {
+            release_path: std::env::var_os(SUSPENDED_SPAWN_WAIT_ENV).map(PathBuf::from),
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "test-support"))]
+impl CommandWrapper for SuspendedSpawnWait {
+    fn wrap_child(
+        &mut self,
+        child: Box<dyn ChildWrapper>,
+        _core: &CommandWrap,
+    ) -> Result<Box<dyn ChildWrapper>, IoError> {
+        let Some(release_path) = &self.release_path else {
+            return Ok(child);
+        };
+        let marker_path = release_path.with_extension(SUSPENDED_SPAWN_MARKER_EXTENSION);
+        std::fs::write(&marker_path, child.id().unwrap_or_default().to_string())?;
+        while !release_path.exists() {
+            std::thread::sleep(Duration::from_millis(SUSPENDED_SPAWN_POLL_MS));
+        }
+        Ok(child)
+    }
 }
 
 #[cfg(windows)]
@@ -397,12 +443,22 @@ pub(crate) struct ChildExit {
 pub(crate) async fn wait_for_child(
     tree: &mut ChildTree,
     control: &mut mpsc::Receiver<ControlMessage>,
+    force: &watch::Receiver<bool>,
     input_close: &watch::Sender<bool>,
     exit_read_timeout_ms: u64,
 ) -> Result<ChildExit, IoError> {
     let mut state = WaitState::new();
     loop {
-        match run_step(tree, control, input_close, exit_read_timeout_ms, &mut state).await {
+        match run_step(
+            tree,
+            control,
+            force,
+            input_close,
+            exit_read_timeout_ms,
+            &mut state,
+        )
+        .await
+        {
             Ok(Some(status)) => {
                 answer_stops(&mut state.replies, HostReply::ProcessStopped);
                 let output_deadline = state.exit_deadline.unwrap_or_else(Instant::now);
@@ -424,6 +480,7 @@ pub(crate) async fn wait_for_child(
 async fn run_step(
     tree: &mut ChildTree,
     control: &mut mpsc::Receiver<ControlMessage>,
+    force: &watch::Receiver<bool>,
     input_close: &watch::Sender<bool>,
     exit_read_timeout_ms: u64,
     state: &mut WaitState,
@@ -438,6 +495,7 @@ async fn run_step(
     if state.leader_exited.is_some() && !state.end_requested {
         begin_natural_end(tree, state).await?;
     }
+    apply_forced_end(tree, state, force, exit_read_timeout_ms).await?;
     check_force_deadline(tree, state, now, exit_read_timeout_ms).await?;
     if let Some(status) = state.leader_exited {
         if state.group_ended || tree.tree_exited()? {
@@ -456,6 +514,24 @@ async fn run_step(
         }
     }
     Ok(None)
+}
+
+async fn apply_forced_end(
+    tree: &mut ChildTree,
+    state: &mut WaitState,
+    force: &watch::Receiver<bool>,
+    exit_read_timeout_ms: u64,
+) -> Result<(), IoError> {
+    if !*force.borrow() || state.force_sent {
+        return Ok(());
+    }
+    state.force_sent = true;
+    state.end_requested = true;
+    if state.leader_exited.is_some() {
+        force_end_after_exit(tree).await
+    } else {
+        force_end_before_exit(tree, state, exit_read_timeout_ms).await
+    }
 }
 
 fn record_exit_deadline(state: &mut WaitState, exit_read_timeout_ms: u64, now: Instant) {

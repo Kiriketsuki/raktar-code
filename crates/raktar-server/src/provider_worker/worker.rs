@@ -35,13 +35,17 @@ const EVENT_CLOSE_FAILED: &str = "provider_worker_close_failed";
 const EVENT_CLOSE_SESSION_FAILED: &str = "provider_worker_close_session_failed";
 const EVENT_CLOSE_TASK_FAILED: &str = "provider_worker_close_task_failed";
 const EVENT_CLOSE_TIMEOUT: &str = "provider_worker_close_timeout";
+const EVENT_CONVERSATION_LOAD_FAILED: &str = "provider_worker_conversation_load_failed";
 const EVENT_PENDING_CANCEL_FAILED: &str = "provider_worker_pending_cancel_failed";
 const EVENT_REFUSED_CANCEL_FAILED: &str = "provider_worker_refused_cancel_failed";
 const TAG_AGENT_START_FAILED: &str = "agent-start-failed";
+const TAG_CONVERSATION_OPEN_FAILED: &str = "conversation-open-failed";
+const TAG_CONVERSATION_RESUME_FAILED: &str = "conversation-resume-failed";
 const TAG_INVALID_FOLDER: &str = "invalid-folder";
 const TAG_INTERRUPTED: &str = "interrupted";
 const TAG_TURN_ALREADY_ACTIVE: &str = "turn-already-active";
 const TAG_NO_ACTIVE_TURN: &str = "no-active-turn";
+const TAG_REFUSED_APPROVAL_CANCELLED: &str = "refused-approval-cancelled";
 const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
 const TAG_STOP_TIMEOUT: &str = "stop-timeout";
 const TAG_WORKER_CLOSED: &str = "worker-closed";
@@ -49,6 +53,7 @@ const TAG_TRANSPORT_CLOSED: &str = "transport-closed";
 const TAG_PROMPT_ERROR: &str = "prompt-error";
 const TAG_CLOSE_TASK_FAILED: &str = "close-task-failed";
 const TAG_CLOSE_TIMEOUT: &str = "connection-close-timeout";
+const TAG_CONVERSATION_RECORD_FAILED: &str = "conversation-record-failed";
 const MSG_TURN_ALREADY_ACTIVE: &str = "a turn is already active on this conversation";
 const MSG_REQUEST_NOT_FOUND: &str = "approval request is not pending";
 const MSG_NO_ACTIVE_TURN: &str = "no turn is active on this conversation";
@@ -58,6 +63,7 @@ const MSG_RESOLVE_FAILED: &str = "The agent executable check did not finish.";
 const MSG_EXECUTABLE_EMPTY: &str = "The agent executable is not set.";
 const MSG_FOLDER_MISSING: &str = "The workspace folder does not exist or is not a directory: ";
 const MSG_INTERRUPTED: &str = "The turn start was stopped.";
+const MSG_CONVERSATION_RECORD_FAILED: &str = "The conversation record could not be saved.";
 
 pub(crate) type SharedState = Arc<std::sync::Mutex<ProviderSnapshot>>;
 
@@ -65,6 +71,7 @@ pub(super) struct WorkerInit {
     pub(super) worker_id: String,
     pub(super) conversation_id: String,
     pub(super) thread_id: String,
+    pub(super) native_conversation_id: Option<String>,
     pub(super) folder: String,
     pub(super) provider: ConfiguredProviderRecord,
     pub(super) config: ProviderWorkerConfig,
@@ -208,6 +215,9 @@ impl WorkerActor {
             });
         conversation.worker_id = Some(init.worker_id.clone());
         conversation.configured_provider = init.provider.id.clone();
+        if conversation.native_conversation_id.is_none() {
+            conversation.native_conversation_id = init.native_conversation_id;
+        }
         Self {
             worker_id: init.worker_id,
             conversation_id: init.conversation_id,
@@ -353,6 +363,16 @@ impl WorkerActor {
             error_tag = error_tag,
             worker_id = self.worker_id.as_str(),
             message = "provider worker warning"
+        );
+    }
+
+    pub(super) fn log_conversation_load_failed(&self, error_tag: &str, message: &str) {
+        tracing::warn!(
+            component = crate::logging::COMPONENT,
+            event = EVENT_CONVERSATION_LOAD_FAILED,
+            error_tag = error_tag,
+            worker_id = self.worker_id.as_str(),
+            message = message
         );
     }
 

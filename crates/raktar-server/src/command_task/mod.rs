@@ -5,6 +5,7 @@ mod live;
 mod project_create;
 mod provider;
 mod provider_activity;
+mod provider_conversation;
 mod provider_inputs;
 mod reset;
 mod run_commands;
@@ -24,9 +25,9 @@ mod value_lifecycle;
 
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
-    CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpOutcome, FollowUpResult,
-    LiveEvent, ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply,
+    CatalogRowRef, CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest,
+    CommandSystemError, CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpOutcome,
+    FollowUpResult, LiveEvent, ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply,
     SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
 };
 

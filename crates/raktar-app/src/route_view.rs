@@ -5,6 +5,7 @@ use raktar_client::{CatalogPhase, ThreadPhase};
 pub use crate::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadFailure, ThreadRow};
 use crate::home_route::{HomeContent, HomeDraftCompletion, HomeDraftRequest, HomeState};
 pub use crate::route_history::RouteHistory;
+pub use crate::thread_data::{ItemOverride, ItemOverrides};
 use crate::window_title::window_title;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,6 +319,7 @@ mod tests {
         ProjectRow {
             project_id: project_id.to_string(),
             title: title.to_string(),
+            workspace_root: String::new(),
             updated_at: Some(time("2027-01-01T00:00:00Z")),
         }
     }
@@ -327,6 +329,7 @@ mod tests {
             thread_id: thread_id.to_string(),
             project_id: project_id.to_string(),
             title: title.to_string(),
+            retired: false,
             created_at: Some(time("2027-01-01T00:00:00Z")),
             last_person_message_at: None,
         }
@@ -351,11 +354,15 @@ mod tests {
     fn thread_data(thread_id: &str, phase: ThreadPhase) -> ThreadData {
         ThreadData {
             thread_id: thread_id.to_string(),
+            revision: 0,
             phase,
             has_projection: true,
             failure: None,
             absent: false,
             title: None,
+            note: None,
+            projection: None,
+            item_overrides: None,
         }
     }
 
@@ -436,12 +443,9 @@ mod tests {
         let live = catalog(CatalogPhase::Live);
         assert_eq!(resolve_route(&route, &live, None), RouteResult::Loading);
         let unknown = ThreadData {
-            thread_id: "missing".to_string(),
-            phase: ThreadPhase::Synchronizing,
             has_projection: false,
-            failure: None,
             absent: true,
-            title: None,
+            ..thread_data("missing", ThreadPhase::Synchronizing)
         };
         assert_eq!(
             resolve_route(&route, &live, Some(&unknown)),
@@ -551,11 +555,15 @@ mod tests {
         ));
         let late = view.apply_thread(Some(ThreadData {
             thread_id: "t1".to_string(),
+            revision: 0,
             phase: ThreadPhase::Live,
             has_projection: true,
             failure: None,
             absent: false,
             title: Some("Alpha".to_string()),
+            note: None,
+            projection: None,
+            item_overrides: None,
         }));
         assert!(matches!(
             late.result(),
@@ -633,11 +641,15 @@ mod tests {
             .apply_catalog(catalog(CatalogPhase::Live))
             .apply_thread(Some(ThreadData {
                 thread_id: "t1".to_string(),
+                revision: 0,
                 phase: ThreadPhase::Live,
                 has_projection: true,
                 failure: None,
                 absent: false,
                 title: Some("Projection title".to_string()),
+                note: None,
+                projection: None,
+                item_overrides: None,
             }));
         assert_eq!(
             view.top_bar().thread_title.as_deref(),
@@ -654,12 +666,8 @@ mod tests {
             threads: Vec::new().into(),
         };
         let loading = ThreadData {
-            thread_id: "t9".to_string(),
-            phase: ThreadPhase::Synchronizing,
             has_projection: false,
-            failure: None,
-            absent: false,
-            title: None,
+            ..thread_data("t9", ThreadPhase::Synchronizing)
         };
         assert_eq!(
             resolve_route(&route, &live, Some(&loading)),
@@ -704,11 +712,15 @@ mod tests {
         };
         let never = ThreadData {
             thread_id: "t1".to_string(),
+            revision: 0,
             phase: ThreadPhase::Synchronizing,
             has_projection: false,
             failure: Some(failure.clone()),
             absent: false,
             title: None,
+            note: None,
+            projection: None,
+            item_overrides: None,
         };
         assert_eq!(
             resolve_route(&route, &live, Some(&never)),

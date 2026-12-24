@@ -4402,10 +4402,12 @@ dependencies = [
  "raktar-client",
  "raktar-launch",
  "raktar-store",
+ "raktar-win32",
  "raktar-wire",
  "serde",
  "serde_json",
  "unicode-segmentation",
+ "windows-registry",
 ]
 
 [[package]]
@@ -4445,6 +4447,7 @@ dependencies = [
 name = "raktar-host"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "process-wrap",
  "serde",
  "serde_json",
@@ -4490,6 +4493,7 @@ dependencies = [
  "raktar-provider-acp",
  "raktar-server",
  "raktar-store",
+ "raktar-win32",
  "raktar-wire",
  "rusqlite",
  "serde",
@@ -4505,6 +4509,13 @@ name = "raktar-store"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+]
+
+[[package]]
+name = "raktar-win32"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

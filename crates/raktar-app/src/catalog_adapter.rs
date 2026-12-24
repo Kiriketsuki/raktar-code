@@ -1,7 +1,7 @@
 //! Adapter from catalog wire rows to the plain route rows.
 
 use jiff::Timestamp;
-use raktar_wire::CATALOG_ROW_ID_FIELD;
+use raktar_wire::{CATALOG_ROW_ID_FIELD, PAYLOAD_FIELD_WORKSPACE_ROOT};
 use serde_json::Value;
 
 use crate::catalog_data::{
@@ -10,13 +10,16 @@ use crate::catalog_data::{
 
 pub(crate) const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
 pub(crate) const TITLE_FIELD: &str = "title";
+const INVALID_THREAD_TIME_LOG_EVENT: &str = "catalog_thread_time_invalid";
 const PROJECT_ID_FIELD: &str = "project_id";
+const RETIRED_FIELD: &str = "retired";
 
 pub(crate) fn project_row(value: &Value) -> Option<ProjectRow> {
     let project_id = value.get(ID_FIELD)?.as_str()?.to_string();
     Some(ProjectRow {
         project_id,
         title: text_field(value, TITLE_FIELD),
+        workspace_root: text_field(value, PAYLOAD_FIELD_WORKSPACE_ROOT),
         updated_at: parse_time(&text_field(value, UPDATED_AT_FIELD)),
     })
 }
@@ -28,6 +31,10 @@ pub(crate) fn thread_row(value: &Value) -> Option<ThreadRow> {
         thread_id,
         project_id: text_field(value, PROJECT_ID_FIELD),
         title: text_field(value, TITLE_FIELD),
+        retired: value
+            .get(RETIRED_FIELD)
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         created_at: parse_time(&text_field(value, CREATED_AT_FIELD)),
         last_person_message_at,
     })
@@ -47,8 +54,7 @@ fn parse_last_person_message_at(value: &Value, thread_id: &str) -> Option<Timest
 }
 
 fn log_invalid_thread_time(thread_id: &str) {
-    let line = format!("catalog thread time is not valid: thread_id={thread_id}\n");
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    crate::app_log_writer::log_event(INVALID_THREAD_TIME_LOG_EVENT, &[("thread_id", thread_id)]);
 }
 
 fn text_field(value: &Value, name: &str) -> String {

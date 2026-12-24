@@ -33,7 +33,10 @@ function New-AppProcess {
 }
 
 function Wait-AppWindow {
-    param($Process, [int]$WaitSeconds)
+    param($Process, [int]$WaitSeconds, [string]$WindowTitle = '')
+    if (-not $WindowTitle) {
+        $WindowTitle = $ExpectedTitle
+    }
     $started = [System.Diagnostics.Stopwatch]::StartNew()
     $limit = [double]$WaitSeconds
     $seenTitle = ''
@@ -52,7 +55,7 @@ function Wait-AppWindow {
         if ($handle -ne [IntPtr]::Zero) {
             $seenTitle = $title
         }
-        if ($handle -ne [IntPtr]::Zero -and $title -eq $ExpectedTitle) {
+        if ($handle -ne [IntPtr]::Zero -and $title -eq $WindowTitle) {
             return [pscustomobject]@{
                 Visible = $true
                 Handle = $handle
@@ -82,7 +85,8 @@ function Start-AppRun {
         [string]$RepoRootPath,
         [string]$LogPath,
         [string]$ExecutablePath = '',
-        [string[]]$Arguments = @()
+        [string[]]$Arguments = @(),
+        [string]$WindowTitle = ''
     )
     $process = New-AppProcess -Tag $Tag -LocalAppData $LocalAppData -ExtraEnv $ExtraEnv -RepoRootPath $RepoRootPath -ExecutablePath $ExecutablePath -Arguments $Arguments
     $run = @{
@@ -100,7 +104,7 @@ function Start-AppRun {
         ServerInfo = [System.Collections.Generic.List[object]]::new()
     }
     $script:LiveRuns.Add($run)
-    $window = Wait-AppWindow -Process $process -WaitSeconds $WaitSeconds
+    $window = Wait-AppWindow -Process $process -WaitSeconds $WaitSeconds -WindowTitle $WindowTitle
     $run.Visible = $window.Visible
     $run.Handle = $window.Handle
     $run.Title = $window.Title

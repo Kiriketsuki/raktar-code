@@ -40,14 +40,45 @@ pub const HOME_DRAFT_ERROR_HEADING: &str = "The draft could not open";
 pub const HOME_DRAFT_ERROR_TEXT: &str = "The project is still there.";
 pub const HOME_DRAFT_RETRY_ARIA_LABEL: &str = "Retry opening the draft";
 pub const DRAFT_NEW_THREAD_TEXT: &str = "New thread";
+pub const DRAFT_PROJECT_UNAVAILABLE_TEXT: &str = "Project not available";
+pub const COMPOSER_LABEL: &str = "Message";
+pub const NEW_THREAD_OPEN_ERROR_TEXT: &str = "The new thread could not open: ";
 pub const TOP_BAR_SEPARATOR: &str = "/";
 pub const LETTER_TILE_FALLBACK: &str = "RC";
+pub const TIMELINE_EMPTY_NOTE: &str = "Send a message to start the conversation.";
+pub const TIMELINE_USER_HEADING: &str = "You";
+pub const TIMELINE_EMPTY_RESPONSE_NOTE: &str = "The agent sent no text.";
+pub const TIMELINE_COPY_LABEL: &str = "Copy";
+pub const TIMELINE_COPY_ARIA_LABEL: &str = "Copy message";
+pub const TIMELINE_COPIED_LABEL: &str = "Copied";
+pub const TIMELINE_STATUS_FAILED: &str = "Failed";
+pub const TIMELINE_STATUS_INTERRUPTED: &str = "Interrupted";
+pub const TIMELINE_STATUS_CANCELLED: &str = "Cancelled";
+pub const TIMELINE_SHOW_ALL_TEXT: &str = "Show full message";
+pub const TIMELINE_FOLD_TEXT: &str = "Fold message";
+pub const TIMELINE_SCROLL_TO_END: &str = "Scroll to end";
+pub const TIMELINE_LOADING_NOTE: &str = "Loading messages";
+pub const TIMELINE_SYNCING_NOTE: &str = "Catching up";
+pub const TIMELINE_FAILED_NOTE: &str = "Could not catch up";
+pub const TIMELINE_COPY_REFUSED_REASON: &str = "the system refused the copy";
+pub const TIMELINE_TODAY: &str = "Today";
+pub const TIMELINE_YESTERDAY: &str = "Yesterday";
+
+pub fn timeline_copy_error(reason: &str) -> String {
+    format!("Could not copy the message: {reason}")
+}
+
+pub fn timeline_time_hint(day: &str, clock: &str) -> String {
+    format!("{day} at {clock}")
+}
+
 pub const SIDEBAR_SHOW_LABEL: &str = "Show sidebar";
 pub const SIDEBAR_HIDE_LABEL: &str = "Hide sidebar";
 pub const SIDEBAR_TOGGLE_SYMBOL: &str = "☰";
 pub const SIDEBAR_ARIA_LABEL: &str = "Sidebar";
 pub const SIDEBAR_LIST_ARIA_LABEL: &str = "Threads";
 pub const SIDEBAR_LIST_PLACEHOLDER: &str = "No threads";
+pub const SIDEBAR_SETTINGS_LABEL: &str = "Settings";
 
 pub fn sidebar_tooltip_text(label: &str, shortcut: &str) -> String {
     format!("{label} ({shortcut})")

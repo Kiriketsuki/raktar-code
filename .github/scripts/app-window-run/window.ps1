@@ -29,6 +29,10 @@ public static class AppWindowRunNative {
     public static extern bool SetForegroundWindow(IntPtr handle);
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
 }
 "@
     [void][AppWindowRunNative]::SetProcessDpiAwarenessContext([IntPtr](-4))
@@ -81,6 +85,8 @@ function Get-WindowMetrics {
         ClientHeight = $clientHeight
         ClientX = $clientOrigin.X
         ClientY = $clientOrigin.Y
+        PhysicalClientX = [int]$origin.X
+        PhysicalClientY = [int]$origin.Y
         BoundsX = $boundsOrigin.X
         BoundsY = $boundsOrigin.Y
         Dpi = [int]$dpi

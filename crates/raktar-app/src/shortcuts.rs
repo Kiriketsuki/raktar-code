@@ -1,8 +1,8 @@
 //! Shortcut chords and platform labels of spec 08 B22, B34 and A19.
 
 use crate::environment_bindings::{
-    DEFAULT_BINDINGS, KeyboardBindingRule, KeyboardBindings, SIDEBAR_SHOW_HIDE_ACTION,
-    effective_chords_for_action,
+    DEFAULT_BINDINGS, KeyboardBindingRule, KeyboardBindings, NEW_THREAD_ACTION,
+    SIDEBAR_SHOW_HIDE_ACTION, effective_chords_for_action,
 };
 
 pub const PRIMARY_MODIFIER_MACOS_LABEL: &str = "Command";
@@ -72,11 +72,7 @@ pub fn effective_sidebar_toggle_chord(bindings: Option<&KeyboardBindings>) -> Ch
 
 /// All effective sidebar shortcuts of the local environment bindings.
 pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> Vec<Chord> {
-    let server: &[KeyboardBindingRule] = match bindings {
-        Some(bindings) => bindings.effective.as_slice(),
-        None => &[],
-    };
-    let chords = effective_chords_for_action(&DEFAULT_BINDINGS, server, SIDEBAR_SHOW_HIDE_ACTION);
+    let chords = action_chords(bindings, SIDEBAR_SHOW_HIDE_ACTION);
     if chords.is_empty() {
         vec![Chord::primary(SIDEBAR_TOGGLE_KEY)]
     } else {
@@ -99,6 +95,19 @@ pub fn effective_work_panel_toggle_chord() -> Chord {
 /// The default close panel tab shortcut of spec 15.
 pub fn effective_close_panel_tab_chord() -> Chord {
     Chord::primary(CLOSE_PANEL_TAB_KEY)
+}
+
+/// All effective new thread shortcuts of the local environment bindings.
+pub fn effective_new_thread_chords(bindings: Option<&KeyboardBindings>) -> Vec<Chord> {
+    action_chords(bindings, NEW_THREAD_ACTION)
+}
+
+fn action_chords(bindings: Option<&KeyboardBindings>, action: &str) -> Vec<Chord> {
+    let server: &[KeyboardBindingRule] = match bindings {
+        Some(bindings) => bindings.effective.as_slice(),
+        None => &[],
+    };
+    effective_chords_for_action(&DEFAULT_BINDINGS, server, action)
 }
 
 /// Turn one chord and platform into the words that a control label shows.

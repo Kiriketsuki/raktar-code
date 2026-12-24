@@ -415,7 +415,7 @@ fn resolve_relative_blocking(root: &Path, target: &Path) -> Option<String> {
 }
 
 fn resolve_links(path: &Path) -> Result<PathBuf, PathResolveError> {
-    // Spec 19 B69 can replace link resolution in this one function.
+    // Spec 16 B69 can replace link resolution in this one function.
     resolve_path_links(path)
 }
 

@@ -1,6 +1,6 @@
 use raktar_app::client_ids::{
-    IdError, MAX_CLIENT_ID_CHARS, new_command_id, new_draft_id, new_message_id, new_thread_id,
-    random_id_source,
+    IdError, MAX_CLIENT_ID_CHARS, new_command_id, new_draft_id, new_message_id, new_project_id,
+    new_thread_id, random_id_source,
 };
 
 const FIXED_RANDOM: &str = "0123456789abcdef0123456789abcdef";
@@ -23,6 +23,10 @@ fn b167_ids_come_from_the_supplied_id_source() {
     assert_eq!(
         new_command_id(fixed_source).expect("command id"),
         format!("command-{FIXED_RANDOM}")
+    );
+    assert_eq!(
+        new_project_id(fixed_source).expect("project id"),
+        format!("project-{FIXED_RANDOM}")
     );
     assert_eq!(
         new_draft_id(fixed_source).expect("draft id"),

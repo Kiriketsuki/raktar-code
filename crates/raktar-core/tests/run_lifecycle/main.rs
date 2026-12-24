@@ -1,17 +1,17 @@
 use raktar_core::{
-    ApprovalRequestEnded, ApprovalRequestPending, Command, CoreError, CreateProject, CreateThread,
-    CreateThreadWithFirstMessage, DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID,
-    PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck, RunDecision, RunError,
-    RunReply, SendMessage, StopThread, TurnEndState, TurnEnded, TurnStartFailed, TurnStarted,
-    WORK_STYLE_NORMAL, WorkspaceReady, apply, decide, decide_activity_item_changed,
-    decide_approval_request_ended, decide_approval_request_pending,
+    ApprovalRequestEndReason, ApprovalRequestEnded, ApprovalRequestPending, Command, CoreError,
+    CreateProject, CreateThread, CreateThreadWithFirstMessage, DecisionState, DeliveryChoice,
+    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck,
+    RunDecision, RunError, RunReply, SendMessage, StopThread, TurnEndState, TurnEnded,
+    TurnStartFailed, TurnStarted, WORK_STYLE_NORMAL, WorkspaceReady, apply, decide,
+    decide_activity_item_changed, decide_approval_request_ended, decide_approval_request_pending,
     decide_create_thread_with_first_message, decide_send_message, decide_stop_thread,
     decide_turn_ended, decide_turn_start_failed, decide_turn_started, decide_workspace_ready,
     read_run_record, rebuild, record_provider_check,
 };
 use raktar_messages::{
-    ActivityItemChanged, ActivityItemRecord, ApprovalRequestOutcome, FromValue, ReadModelChange,
-    RunRecord, ThreadRecord, to_text,
+    ActivityItemChanged, ActivityItemRecord, FromValue, ReadModelChange, RunRecord, ThreadRecord,
+    to_text,
 };
 
 const TIME: &str = "2026-12-21T16:00:00Z";
@@ -26,6 +26,7 @@ const ATTEMPT_ID: &str = "attempt-1";
 const MESSAGE_ID: &str = "message-1";
 
 mod activity;
+mod catalog_summary;
 mod create_first_message;
 mod item_order;
 mod pending_request;
@@ -326,7 +327,7 @@ fn pending_command(
 fn ended_command(
     command_id: &str,
     request_id: &str,
-    outcome: ApprovalRequestOutcome,
+    reason: ApprovalRequestEndReason,
 ) -> ApprovalRequestEnded {
     ApprovalRequestEnded {
         command_id: command_id.to_string(),
@@ -334,8 +335,7 @@ fn ended_command(
         occurred_at: TIME_3.to_string(),
         thread_id: THREAD_ID.to_string(),
         request_id: request_id.to_string(),
-        outcome,
-        reason: None,
+        reason,
         previous_row: None,
     }
 }

@@ -155,11 +155,11 @@ fn b55_b56_r1_3_post_open_compare_requires_same_path_and_identity() {
     let second = Path::new("folder/b.txt");
     let one = FileIdentity {
         device: 1,
-        inode: 2,
+        file_id: 2,
     };
     let two = FileIdentity {
         device: 1,
-        inode: 3,
+        file_id: 3,
     };
     assert_eq!(
         compare_post_open(first, one, first, one),

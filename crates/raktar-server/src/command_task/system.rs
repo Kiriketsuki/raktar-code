@@ -1,32 +1,25 @@
+mod agent_hosts;
+
 use std::sync::Arc;
 
-use raktar_core::binding_rules::BindingRule;
-use raktar_core::{
-    DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID, RecordProviderCheck, StartupReportRecord,
-    reject_settings_file, trim_white_space,
-};
+use raktar_core::{DecisionState, RecordProviderCheck, StartupReportRecord, reject_settings_file};
 use raktar_messages::{LocalAgentSettings, ProviderRecord};
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
-use raktar_store::{EventFilter, Store, StoredEvent, TargetKind};
-use raktar_wire::{
-    CREATE_THREAD, DELETE_THREAD, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PROJECT_CREATE,
-    RENAME_THREAD, RETIRE_THREAD, SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE,
-};
+use raktar_store::{Store, TargetKind};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::super::logging::COMPONENT;
 use super::super::store_task::StoreHandle;
-use super::run_commands::{RunAction, RunCommandRequest};
+use super::run_commands::RunCommandRequest;
 use super::startup_clear::clear_begun_starts;
 use super::startup_recovery::recover_at_startup;
 use super::task_loop::{rebuild_decision_state, run_command_task};
-use super::thread_commands::{derived_thread_id, thread_create_reply};
 use super::types::{
-    CommandError, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpResult, LiveEvent,
-    ProviderInputReply, RunCommandReply, SettingsSaveOutcome, ThreadCreateReply,
+    CatalogRowHintMap, CommandError, CommandReply, CommandRequest, CommandSystemError,
+    CommandTaskError, FollowUpResult, LiveEvent, ProviderInputReply, RunCommandReply,
+    SettingsSaveOutcome,
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
 use crate::follow_up_task::{
@@ -40,6 +33,8 @@ use crate::provider_worker::{
 use crate::settings_file;
 use crate::timestamp::Clock;
 
+mod handle;
+
 #[derive(Clone)]
 struct EnvironmentTarget {
     kind: TargetKind,
@@ -50,6 +45,7 @@ struct EnvironmentTarget {
 pub struct CommandHandle {
     inbox: mpsc::Sender<CommandMessage>,
     live: broadcast::Sender<LiveEvent>,
+    pub(super) catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     environment_target: EnvironmentTarget,
     store: StoreHandle,
 }
@@ -95,6 +91,12 @@ pub(super) enum CommandMessage {
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
     #[cfg(feature = "test-support")]
+    SeedTestUnavailableRequest {
+        thread_id: String,
+        request_id: String,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
+    #[cfg(feature = "test-support")]
     FinishTestTurn {
         run_id: String,
         attempt_id: String,
@@ -113,6 +115,7 @@ pub(super) enum CommandMessage {
 pub(super) struct CommandContext {
     pub(super) store: StoreHandle,
     pub(super) live: broadcast::Sender<LiveEvent>,
+    pub(super) catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) follow_up: FollowUpHandle,
     pub(super) environment_id: String,
@@ -170,6 +173,8 @@ impl CommandSystem {
         crate::sensitive_migration::migrate_sensitive_values(&mut store, &environment_identity)
             .map_err(CommandSystemError::Store)?;
         let state = rebuild_decision_state(&store)?;
+        crate::catalog_migration::migrate_thread_catalog(&mut store, &state)
+            .map_err(CommandSystemError::Store)?;
         let (state, settings_file_rejected) =
             prepare_start_state(&store, state, &environment_identity)?;
         super::value_lifecycle::start_value_records(&mut store, settings_file_rejected)?;
@@ -190,6 +195,7 @@ impl CommandSystem {
         )?;
         let (store_handle, store_join) = StoreHandle::spawn(store, settings_file_rejected);
         let (live, _) = broadcast::channel(LIVE_SUBSCRIBER_CAPACITY);
+        let catalog_hints = Arc::new(std::sync::Mutex::new(CatalogRowHintMap::new()));
         let (inbox_tx, inbox_rx) = mpsc::channel(COMMAND_INBOX_CAPACITY);
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let environment_target = EnvironmentTarget {
@@ -199,6 +205,7 @@ impl CommandSystem {
         let commands = CommandHandle {
             inbox: inbox_tx,
             live: live.clone(),
+            catalog_hints: catalog_hints.clone(),
             environment_target,
             store: store_handle.clone(),
         };
@@ -236,6 +243,7 @@ impl CommandSystem {
         let context = CommandContext {
             store: store_handle.clone(),
             live: live.clone(),
+            catalog_hints,
             clock: context_clock,
             follow_up: follow_up_handle.clone(),
             environment_id: environment_identity,
@@ -377,446 +385,4 @@ fn prepare_follow_up(
     let startup_time = config.clock.now().map_err(CommandSystemError::Clock)?;
     prepare_queue(store, &config.kinds, startup_time.unix_millis)
         .map_err(CommandSystemError::FollowUp)
-}
-
-impl CommandHandle {
-    pub(crate) fn store_handle(&self) -> StoreHandle {
-        self.store.clone()
-    }
-
-    pub async fn save_server_settings(
-        &self,
-        command_id: &str,
-        display_name: Option<&str>,
-    ) -> Result<CommandReply, CommandError> {
-        let request = self.environment_request(
-            command_id,
-            SERVER_SETTINGS_SAVE,
-            CommandPayload::SaveServerSettings {
-                display_name: display_name.map(str::to_string),
-            },
-        );
-        self.submit(request).await
-    }
-
-    pub async fn reset_server_settings(
-        &self,
-        command_id: &str,
-    ) -> Result<CommandReply, CommandError> {
-        let request = self.environment_request(
-            command_id,
-            SERVER_SETTINGS_RESET,
-            CommandPayload::ResetServerSettings,
-        );
-        self.submit(request).await
-    }
-
-    pub async fn save_keyboard_binding(
-        &self,
-        command_id: &str,
-        binding: BindingRule,
-        replaced_binding: Option<BindingRule>,
-    ) -> Result<CommandReply, CommandError> {
-        let request = self.environment_request(
-            command_id,
-            KEYBOARD_BINDING_SAVE,
-            CommandPayload::SaveBindingRule {
-                binding,
-                replaced_binding,
-            },
-        );
-        self.submit(request).await
-    }
-
-    pub async fn reset_keyboard_binding(
-        &self,
-        command_id: &str,
-        default_binding: BindingRule,
-        replaced_binding: BindingRule,
-    ) -> Result<CommandReply, CommandError> {
-        let request = self.environment_request(
-            command_id,
-            KEYBOARD_BINDING_RESET,
-            CommandPayload::ResetBindingRule {
-                default_binding,
-                replaced_binding,
-            },
-        );
-        self.submit(request).await
-    }
-
-    pub async fn save_local_agent_settings(
-        &self,
-        command_id: &str,
-        settings: LocalAgentSettings,
-    ) -> Result<SettingsSaveOutcome, CommandError> {
-        self.save_local_agent_settings_with_cursor(command_id, settings)
-            .await
-            .map(|(outcome, _)| outcome)
-    }
-
-    pub(crate) async fn save_local_agent_settings_with_cursor(
-        &self,
-        command_id: &str,
-        settings: LocalAgentSettings,
-    ) -> Result<(SettingsSaveOutcome, Option<i64>), CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::SaveLocalAgentSettings {
-                command_id: command_id.to_string(),
-                provider_id: LOCAL_PROVIDER_ID.to_string(),
-                settings,
-                reply,
-            })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
-    }
-
-    pub async fn record_provider_check(
-        &self,
-        mut input: RecordProviderCheck,
-    ) -> Result<ProviderRecord, CommandError> {
-        input.stream = super::task_loop::environment_stream(&self.environment_target.id);
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::RecordProviderCheck { input, reply })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
-    }
-
-    pub async fn record_startup_report(
-        &self,
-        report: StartupReportRecord,
-    ) -> Result<StartupReportRecord, CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::RecordStartupReport { report, reply })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
-    }
-
-    pub async fn create_project(
-        &self,
-        command_id: &str,
-        project_id: &str,
-        title: &str,
-        workspace_root: &str,
-        create_folder: bool,
-    ) -> Result<CommandReply, CommandError> {
-        let request = CommandRequest {
-            command_id: command_id.to_string(),
-            command_name: PROJECT_CREATE.to_string(),
-            target_kind: TargetKind::Project,
-            target: project_id.to_string(),
-            payload: CommandPayload::CreateProject {
-                title: title.to_string(),
-                workspace_root: workspace_root.to_string(),
-                create_folder,
-            },
-        };
-        self.submit(request).await
-    }
-
-    pub async fn create_thread(
-        &self,
-        input: CreateThreadInput<'_>,
-    ) -> Result<ThreadCreateReply, CommandError> {
-        let thread_id = match input.thread_id {
-            Some(thread_id) => trim_white_space(thread_id).to_string(),
-            None => derived_thread_id(input.command_id),
-        };
-        let request = create_thread_request(&input, thread_id, None);
-        let reply = self.submit(request).await?;
-        thread_create_reply(reply)
-    }
-
-    pub(crate) async fn create_thread_with_first_message(
-        &self,
-        input: CreateThreadInput<'_>,
-        message_id: Option<&str>,
-        text: &str,
-    ) -> Result<ThreadCreateReply, CommandError> {
-        let thread_id = match input.thread_id {
-            Some(thread_id) => trim_white_space(thread_id).to_string(),
-            None => derived_thread_id(input.command_id),
-        };
-        let first_message = FirstMessageInput {
-            message_id: message_id.map(str::to_string),
-            text: text.to_string(),
-        };
-        let request = create_thread_request(&input, thread_id, Some(first_message));
-        let reply = self.submit(request).await?;
-        thread_create_reply(reply)
-    }
-
-    pub async fn rename_thread(
-        &self,
-        command_id: &str,
-        thread_id: &str,
-        title: &str,
-    ) -> Result<CommandReply, CommandError> {
-        let request = self.thread_request(
-            command_id,
-            RENAME_THREAD,
-            thread_id,
-            CommandPayload::RenameThread {
-                title: title.to_string(),
-            },
-        );
-        self.submit(request).await
-    }
-
-    pub async fn delete_thread(
-        &self,
-        command_id: &str,
-        thread_id: &str,
-    ) -> Result<CommandReply, CommandError> {
-        let request = self.thread_request(
-            command_id,
-            DELETE_THREAD,
-            thread_id,
-            CommandPayload::DeleteThread,
-        );
-        self.submit(request).await
-    }
-
-    pub async fn retire_thread(
-        &self,
-        command_id: &str,
-        thread_id: &str,
-    ) -> Result<CommandReply, CommandError> {
-        let request = self.thread_request(
-            command_id,
-            RETIRE_THREAD,
-            thread_id,
-            CommandPayload::RetireThread,
-        );
-        self.submit(request).await
-    }
-
-    pub async fn send_message(
-        &self,
-        command_id: &str,
-        thread_id: &str,
-        message_id: &str,
-        text: &str,
-        delivery: DeliveryChoice,
-    ) -> Result<RunCommandReply, CommandError> {
-        let request = RunCommandRequest {
-            command_id: command_id.to_string(),
-            command_name: raktar_wire::SEND_MESSAGE.to_string(),
-            thread_id: trim_white_space(thread_id).to_string(),
-            action: RunAction::SendMessage {
-                message_id: message_id.to_string(),
-                text: text.to_string(),
-                delivery,
-            },
-        };
-        self.submit_run(request).await
-    }
-
-    pub async fn stop_thread(
-        &self,
-        command_id: &str,
-        thread_id: &str,
-    ) -> Result<RunCommandReply, CommandError> {
-        let request = RunCommandRequest {
-            command_id: command_id.to_string(),
-            command_name: raktar_wire::STOP_THREAD.to_string(),
-            thread_id: trim_white_space(thread_id).to_string(),
-            action: RunAction::StopThread,
-        };
-        self.submit_run(request).await
-    }
-
-    pub(super) async fn submit_run(
-        &self,
-        request: RunCommandRequest,
-    ) -> Result<RunCommandReply, CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::SubmitRun { request, reply })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
-    }
-
-    pub(crate) async fn submit_provider_input(
-        &self,
-        input: ProviderInput,
-    ) -> Result<ProviderInputReply, CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::ProviderInput { input, reply })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)
-    }
-
-    fn thread_request(
-        &self,
-        command_id: &str,
-        command_name: &str,
-        thread_id: &str,
-        payload: CommandPayload,
-    ) -> CommandRequest {
-        CommandRequest {
-            command_id: command_id.to_string(),
-            command_name: command_name.to_string(),
-            target_kind: TargetKind::Thread,
-            target: trim_white_space(thread_id).to_string(),
-            payload,
-        }
-    }
-
-    fn environment_request(
-        &self,
-        command_id: &str,
-        command_name: &str,
-        payload: CommandPayload,
-    ) -> CommandRequest {
-        CommandRequest {
-            command_id: command_id.to_string(),
-            command_name: command_name.to_string(),
-            target_kind: self.environment_target.kind,
-            target: self.environment_target.id.clone(),
-            payload,
-        }
-    }
-
-    pub async fn submit(&self, request: CommandRequest) -> Result<CommandReply, CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::Submit { request, reply })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
-    }
-
-    pub async fn submit_follow_up_result(
-        &self,
-        result: FollowUpResult,
-    ) -> Result<(), CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::FollowUpResult { result, reply })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)
-    }
-
-    #[cfg(feature = "test-support")]
-    /// Seed an in-flight turn without a stored command for worker tests.
-    pub async fn seed_test_turn(
-        &self,
-        thread_id: &str,
-        run_id: &str,
-        attempt_id: &str,
-    ) -> Result<(), CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::SeedTestTurn {
-                thread_id: thread_id.to_string(),
-                run_id: run_id.to_string(),
-                attempt_id: attempt_id.to_string(),
-                reply,
-            })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
-    }
-
-    #[cfg(feature = "test-support")]
-    /// End a seeded turn in the decision state for a refused worker input test.
-    pub async fn finish_test_turn(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-    ) -> Result<(), CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::FinishTestTurn {
-                run_id: run_id.to_string(),
-                attempt_id: attempt_id.to_string(),
-                reply,
-            })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
-    }
-
-    #[cfg(feature = "test-support")]
-    pub async fn commit_test_action_batch(
-        &self,
-        command_id: &str,
-        thread_id: &str,
-        actions: Vec<ActionRecord>,
-    ) -> Result<CommitResult, CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::CommitTestActions {
-                command_id: command_id.to_string(),
-                thread_id: thread_id.to_string(),
-                actions,
-                reply,
-            })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
-    }
-
-    pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
-        self.live.subscribe()
-    }
-
-    #[cfg(feature = "test-support")]
-    /// Publish one live event for the socket lag tests.
-    pub fn broadcast_live_for_test(&self, live: LiveEvent) -> bool {
-        self.live.send(live).is_ok()
-    }
-
-    pub async fn latest_sequence(&self) -> Result<i64, crate::store_task::StoreTaskError> {
-        self.store.latest_sequence().await
-    }
-
-    pub async fn read_events(
-        &self,
-        filter: EventFilter,
-    ) -> Result<Vec<StoredEvent>, crate::store_task::StoreTaskError> {
-        self.store.read_events(filter).await
-    }
-
-    pub async fn decision_state(&self) -> Result<DecisionState, CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::DecisionState { reply })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)
-    }
-}
-
-fn create_thread_request(
-    input: &CreateThreadInput<'_>,
-    thread_id: String,
-    first_message: Option<FirstMessageInput>,
-) -> CommandRequest {
-    CommandRequest {
-        command_id: input.command_id.to_string(),
-        command_name: CREATE_THREAD.to_string(),
-        target_kind: TargetKind::Thread,
-        target: thread_id,
-        payload: CommandPayload::CreateThread {
-            project_id: input.project_id.to_string(),
-            title: input.title.to_string(),
-            provider: input.provider.to_string(),
-            model: input.model.to_string(),
-            permission_mode: input.permission_mode.to_string(),
-            work_style: input.work_style.to_string(),
-            first_message,
-        },
-    }
 }

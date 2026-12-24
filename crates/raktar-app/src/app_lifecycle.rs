@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::{
-    AnswerApprovalRequestInput, CreateProjectInput, SendMessageInput, VisitThreadInput,
+    AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate,
+    SendMessageInput, VisitThreadInput,
 };
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
@@ -221,6 +222,32 @@ pub(crate) fn start_approval_answer(
         return false;
     };
     shell.start_approval_answer(command_id, input).is_ok()
+}
+
+pub(crate) fn start_local_agent_settings_update(
+    cx: &App,
+    command_id: String,
+    input: LocalAgentSettingsUpdate,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell
+        .start_local_agent_settings_update(command_id, input)
+        .is_ok()
+}
+
+pub(crate) fn request_check(cx: &App, command_id: String, input: CheckRequestInput) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.request_check(command_id, input).is_ok()
 }
 
 pub(crate) fn save_before_send(cx: &mut App, message_id: String, save: SendSave) {

@@ -9,6 +9,7 @@ pub use crate::thread_data::{ThreadData, ThreadFailure};
 
 /// The newest message of a person field of a catalog thread row. Spec 08 B42 and 10 B40.
 pub const LAST_PERSON_MESSAGE_AT_FIELD: &str = "last_person_message_at";
+pub const PROVIDER_FIELD: &str = "provider";
 pub const CREATED_AT_FIELD: &str = "created_at";
 pub const UPDATED_AT_FIELD: &str = "updated_at";
 
@@ -53,6 +54,7 @@ pub struct ThreadRow {
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
     pub last_person_message_at: Option<Timestamp>,
+    pub provider: String,
     pub revived_at: Option<Timestamp>,
     pub presented_run: Option<PresentedRunRow>,
     pub pending_request: Option<PendingRequestRow>,

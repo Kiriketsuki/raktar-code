@@ -5,7 +5,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use raktar_client::{
-    AnswerApprovalRequestInput, AnswerApprovalRequestReply, ClientError, CreateProjectInput,
+    AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
+    ClientError, CreateProjectInput, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
     SendMessageInput, SendMessageReply, VisitThreadInput, VisitThreadReply,
 };
 
@@ -21,6 +22,9 @@ use crate::supervision::SupervisionEffect;
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const WORKER_THREAD_NAME: &str = "shell-worker";
 const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
+
+pub type LocalAgentSettingsOutcome = Result<LocalAgentSettingsReply, ClientError>;
+pub type CheckRequestOutcome = Result<CheckRequestReply, ClientError>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSnapshot {
@@ -55,6 +59,14 @@ pub enum ShellEvent {
         command_id: String,
         result: Result<VisitThreadReply, ClientError>,
     },
+    LocalAgentSettingsUpdate {
+        command_id: String,
+        result: LocalAgentSettingsOutcome,
+    },
+    CheckRequest {
+        command_id: String,
+        result: CheckRequestOutcome,
+    },
 }
 
 enum ShellCommand {
@@ -77,6 +89,14 @@ enum ShellCommand {
     VisitThread {
         command_id: String,
         input: VisitThreadInput,
+    },
+    UpdateLocalAgentSettings {
+        command_id: String,
+        input: LocalAgentSettingsUpdate,
+    },
+    CheckRequest {
+        command_id: String,
+        input: CheckRequestInput,
     },
 }
 
@@ -186,6 +206,22 @@ impl ShellHandle {
         self.send_command(ShellCommand::VisitThread { command_id, input })
     }
 
+    pub fn start_local_agent_settings_update(
+        &self,
+        command_id: String,
+        input: LocalAgentSettingsUpdate,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::UpdateLocalAgentSettings { command_id, input })
+    }
+
+    pub fn request_check(
+        &self,
+        command_id: String,
+        input: CheckRequestInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::CheckRequest { command_id, input })
+    }
+
     fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
@@ -268,12 +304,16 @@ type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
 type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
 type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
+type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
+type CheckCalls = CommandRunner<CheckRequestOutcome>;
 
 struct ShellCalls {
     project: ProjectCalls,
     answer: AnswerCalls,
     send: SendCalls,
     visit: VisitCalls,
+    settings: SettingsCalls,
+    check: CheckCalls,
 }
 
 impl ShellCalls {
@@ -283,6 +323,8 @@ impl ShellCalls {
             answer: CommandRunner::new(),
             send: CommandRunner::new(),
             visit: CommandRunner::new(),
+            settings: CommandRunner::new(),
+            check: CommandRunner::new(),
         }
     }
 
@@ -291,6 +333,8 @@ impl ShellCalls {
         self.answer.clear();
         self.send.clear();
         self.visit.clear();
+        self.settings.clear();
+        self.check.clear();
     }
 }
 
@@ -323,6 +367,18 @@ fn handle_shell_command(
         }
         ShellCommand::VisitThread { command_id, input } => {
             start_visit_call(shell, command_id, input, &mut calls.visit, events);
+        }
+        ShellCommand::UpdateLocalAgentSettings { command_id, input } => {
+            start_local_agent_settings_update(
+                &mut calls.settings,
+                shell,
+                events,
+                command_id,
+                input,
+            );
+        }
+        ShellCommand::CheckRequest { command_id, input } => {
+            start_check_request(&mut calls.check, shell, events, command_id, input);
         }
     }
     true
@@ -389,6 +445,15 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     }
     for (command_id, result) in calls.visit.poll_ready() {
         emit(events, ShellEvent::VisitThread { command_id, result });
+    }
+    for (command_id, result) in calls.settings.poll_ready() {
+        emit(
+            events,
+            ShellEvent::LocalAgentSettingsUpdate { command_id, result },
+        );
+    }
+    for (command_id, result) in calls.check.poll_ready() {
+        emit(events, ShellEvent::CheckRequest { command_id, result });
     }
 }
 
@@ -479,4 +544,50 @@ fn snapshot(shell: &LocalConnectionShell) -> ShellSnapshot {
 fn emit(events: &Sender<ShellEvent>, event: ShellEvent) {
     // A closed receiver only means the app dropped its handle.
     let _ = events.send(event);
+}
+
+fn start_local_agent_settings_update(
+    calls: &mut CommandRunner<LocalAgentSettingsOutcome>,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+    input: LocalAgentSettingsUpdate,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            client.update_local_agent_settings(&call_id, input).await
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::LocalAgentSettingsUpdate {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
+}
+
+fn start_check_request(
+    calls: &mut CommandRunner<CheckRequestOutcome>,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+    input: CheckRequestInput,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            client.check_request(&call_id, input).await
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::CheckRequest {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
 }

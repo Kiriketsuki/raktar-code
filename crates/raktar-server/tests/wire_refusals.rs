@@ -71,7 +71,7 @@ fn thread_input(thread_id: &str) -> CreateThreadInput {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scope_denied_reaches_the_typed_client_refusal() {
-    let rig = Rig::spawn("wire-scope", test_clock()).await.ready();
+    let rig = Rig::spawn("wire-scope", test_clock()).await.ready().await;
     rig.state
         .install_test_session(SESSION_TOKEN, &["state-read"], BASE_SECONDS + 1_000)
         .await;
@@ -101,7 +101,10 @@ async fn scope_denied_reaches_the_typed_client_refusal() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answer_unavailable_request_reaches_the_typed_client_refusal() {
-    let rig = Rig::spawn("wire-unavailable", test_clock()).await.ready();
+    let rig = Rig::spawn("wire-unavailable", test_clock())
+        .await
+        .ready()
+        .await;
     let root = workspace_root(&rig);
     let (client, updates) = start_client(&rig);
     wait_connected(&updates);

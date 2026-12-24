@@ -242,3 +242,92 @@ fn b47_model_cache_uses_revision_and_error_item() {
     assert_eq!(fifth, fourth);
     assert_eq!(model.builds(), 3);
 }
+
+fn table_runs(runs: &[TableRun]) -> Value {
+    let rows: Vec<Value> = runs
+        .iter()
+        .enumerate()
+        .map(|(index, (status, started_at))| {
+            let ordinal = index + 1;
+            json!({
+                "run_id": format!("r{ordinal}"),
+                "ordinal": ordinal,
+                "status": status,
+                "started_at": started_at
+            })
+        })
+        .collect();
+    Value::Array(rows)
+}
+
+type TableRun = (&'static str, Option<&'static str>);
+
+const STARTED: Option<&str> = Some("t");
+
+const NOTICE_TABLE: [(&[TableRun], Option<&str>); 8] = [
+    (
+        &[("failed", STARTED), ("running", STARTED), ("queued", None)],
+        None,
+    ),
+    (
+        &[
+            ("failed", STARTED),
+            ("completed", STARTED),
+            ("queued", None),
+        ],
+        None,
+    ),
+    (
+        &[("failed", STARTED), ("cancelled", None), ("queued", None)],
+        Some("r1"),
+    ),
+    (
+        &[
+            ("failed", STARTED),
+            ("cancelled", STARTED),
+            ("queued", None),
+        ],
+        None,
+    ),
+    (
+        &[
+            ("failed", STARTED),
+            ("interrupted", STARTED),
+            ("queued", None),
+        ],
+        None,
+    ),
+    (
+        &[("failed", STARTED), ("queued", None), ("queued", None)],
+        Some("r1"),
+    ),
+    (
+        &[
+            ("failed", STARTED),
+            ("completed", STARTED),
+            ("failed", STARTED),
+            ("queued", None),
+        ],
+        Some("r3"),
+    ),
+    (&[("failed", STARTED)], Some("r1")),
+];
+
+#[test]
+fn b47_newest_started_run_before_the_queued_run_decides_the_notice() {
+    for (runs, expected) in NOTICE_TABLE {
+        let mut model = RunFailureNoticeModel::new();
+        let presented_id = format!("r{}", runs.len());
+        let presented = Some(PresentedRunRef {
+            run_id: &presented_id,
+            status: runs.last().map_or("", |run| run.0),
+        });
+        let data = projection(table_runs(runs), json!([]));
+        let notice = model.notice("t1", 1, presented, Some(&data));
+        assert_eq!(
+            notice.as_ref().map(|found| found.run_id.as_str()),
+            expected,
+            "{runs:?}"
+        );
+    }
+}

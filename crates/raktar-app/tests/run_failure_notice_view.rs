@@ -249,3 +249,41 @@ fn b47_notice_stays_in_thread_area_and_sidebar_does_not_jump(cx: &mut TestAppCon
             >= sidebar_after.origin.x.as_f32() + sidebar_after.size.width.as_f32() - 0.5
     );
 }
+
+#[gpui::test]
+fn b47_old_failure_stays_away_when_a_message_waits_after_a_started_run(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_failed_window(cx, "failure-queued-after-start");
+    apply_projection(
+        &mut visual,
+        window,
+        failed_projection(RUN_ID, "agent-error", "model refused"),
+    );
+    assert!(visual.debug_bounds(texts::NOTICE_ID).is_some());
+    apply_catalog(&mut visual, window, catalog("r2", "running"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(
+            json!([
+                {"run_id": RUN_ID, "ordinal": 1, "status": "failed", "started_at": "t1"},
+                {"run_id": "r2", "ordinal": 2, "status": "running", "started_at": "t2"}
+            ]),
+            json!([error_item(RUN_ID, "agent-error", "model refused")]),
+        ),
+    );
+    assert!(visual.debug_bounds(texts::NOTICE_ID).is_none());
+    apply_catalog(&mut visual, window, catalog("r3", "queued"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(
+            json!([
+                {"run_id": RUN_ID, "ordinal": 1, "status": "failed", "started_at": "t1"},
+                {"run_id": "r2", "ordinal": 2, "status": "running", "started_at": "t2"},
+                {"run_id": "r3", "ordinal": 3, "status": "queued"}
+            ]),
+            json!([error_item(RUN_ID, "agent-error", "model refused")]),
+        ),
+    );
+    assert!(visual.debug_bounds(texts::NOTICE_ID).is_none());
+}

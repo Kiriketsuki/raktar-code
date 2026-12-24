@@ -61,6 +61,16 @@ pub fn is_active_status(status: &str) -> bool {
     ThreadStatus::from_run_status(status).is_some_and(ThreadStatus::is_active)
 }
 
+/// True when a run started for spec 13 B47. A queued run did not start yet.
+/// A cancelled run without a start time never started, so it changes nothing.
+pub fn run_has_started(status: &str, started_at: Option<&str>) -> bool {
+    match status {
+        STATUS_QUEUED => false,
+        STATUS_CANCELLED => started_at.is_some(),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +108,24 @@ mod tests {
         assert_eq!(ThreadStatus::from_presented_run(Some("waiting")), None);
         assert!(!is_active_status("waiting"));
         assert!(!is_active_status(""));
+    }
+
+    #[test]
+    fn b47_run_has_started_skips_queued_and_cancelled_without_start() {
+        let cases = [
+            (STATUS_QUEUED, None, false),
+            (STATUS_QUEUED, Some("t"), false),
+            (STATUS_CANCELLED, None, false),
+            (STATUS_CANCELLED, Some("t"), true),
+            (STATUS_PREPARING, None, true),
+            (STATUS_STARTING, None, true),
+            (STATUS_RUNNING, Some("t"), true),
+            (STATUS_COMPLETED, Some("t"), true),
+            (STATUS_INTERRUPTED, Some("t"), true),
+            (STATUS_FAILED, None, true),
+        ];
+        for (status, started_at, expected) in cases {
+            assert_eq!(run_has_started(status, started_at), expected, "{status}");
+        }
     }
 }

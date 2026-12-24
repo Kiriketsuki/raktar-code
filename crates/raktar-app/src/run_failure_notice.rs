@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::control_pictures::control_pictures;
 use crate::run_failure_texts as texts;
-use crate::thread_status::ThreadStatus;
+use crate::thread_status::{ThreadStatus, run_has_started};
 use crate::tool_row_texts::error_label;
 
 const RUNS_FIELD: &str = "runs";
@@ -15,6 +15,7 @@ const ITEMS_FIELD: &str = "items";
 const RUN_ID_FIELD: &str = "run_id";
 const ORDINAL_FIELD: &str = "ordinal";
 const STATUS_FIELD: &str = "status";
+const STARTED_AT_FIELD: &str = "started_at";
 const TYPE_FIELD: &str = "type";
 const BODY_FIELD: &str = "body";
 const TAG_FIELD: &str = "tag";
@@ -183,19 +184,26 @@ fn failed_run_id(
     }
     let ordinal = runs.iter().find_map(|run| {
         (text_field(run, RUN_ID_FIELD) == Some(presented.run_id))
-            .then(|| run.get(ORDINAL_FIELD).and_then(Value::as_u64))
+            .then(|| run_ordinal(run))
             .flatten()
     })?;
+    // The newest started run before the queued one decides, so a later start clears an old failure.
     runs.iter()
-        .filter(|run| text_field(run, STATUS_FIELD) == Some(STATUS_FAILED))
-        .filter(|run| {
-            run.get(ORDINAL_FIELD)
-                .and_then(Value::as_u64)
-                .is_some_and(|failed| failed < ordinal)
-        })
-        .max_by_key(|run| run.get(ORDINAL_FIELD).and_then(Value::as_u64).unwrap_or(0))
-        .and_then(|run| text_field(run, RUN_ID_FIELD))
+        .filter_map(|run| run_ordinal(run).map(|earlier| (earlier, run)))
+        .filter(|(earlier, run)| *earlier < ordinal && started(run))
+        .max_by_key(|(earlier, _)| *earlier)
+        .filter(|(_, run)| text_field(run, STATUS_FIELD) == Some(STATUS_FAILED))
+        .and_then(|(_, run)| text_field(run, RUN_ID_FIELD))
         .map(str::to_string)
+}
+
+fn run_ordinal(run: &Value) -> Option<u64> {
+    run.get(ORDINAL_FIELD).and_then(Value::as_u64)
+}
+
+fn started(run: &Value) -> bool {
+    let status = text_field(run, STATUS_FIELD).unwrap_or("");
+    run_has_started(status, text_field(run, STARTED_AT_FIELD))
 }
 
 fn error_item<'a>(items: &'a [Value], run_id: &str) -> Option<&'a Value> {

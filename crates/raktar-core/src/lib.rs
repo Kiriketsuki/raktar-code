@@ -43,6 +43,8 @@ pub mod text;
 mod thread;
 mod thread_catalog;
 mod thread_conversation;
+mod thread_visits;
+mod visit_time;
 
 use binding_rules::{
     BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT, BindingCommand, BindingProblem,
@@ -158,13 +160,16 @@ pub use thread::{
     THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_ID_NAMESPACE,
     THREAD_MODEL_MAX_CHARS, THREAD_PERMISSION_MODE_SET_EVENT, THREAD_RECORD_KIND,
     THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS,
-    ThreadError, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record,
-    thread_stream,
+    THREAD_VISITED_EVENT, ThreadError, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES,
+    read_thread_record, thread_stream,
 };
 pub use thread_catalog::{thread_catalog_changes, thread_catalog_summary};
 pub use thread_conversation::{
     CONVERSATION_LOST_NOTICE_TEXT, RecordThreadConversation, ThreadConversationDecision,
     decide_record_thread_conversation,
+};
+pub use thread_visits::{
+    MarkThreadUnread, VisitThread, decide_mark_thread_unread, decide_visit_thread,
 };
 
 use raktar_messages::{
@@ -201,6 +206,8 @@ pub enum Command {
     SetThreadPermissionMode(SetThreadPermissionMode),
     DeleteThread(DeleteThread),
     RetireThread(RetireThread),
+    VisitThread(VisitThread),
+    MarkThreadUnread(MarkThreadUnread),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +243,8 @@ pub enum Reply {
     ThreadPermissionModeSet,
     ThreadDeleted,
     ThreadRetired,
+    ThreadVisited,
+    ThreadMarkedUnread,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -441,6 +450,10 @@ pub fn decide(state: &DecisionState, command: &Command) -> Result<Decision, Core
         Command::SetThreadPermissionMode(command) => {
             thread::decide_set_thread_permission_mode(state, command)
         }
+        Command::VisitThread(command) => thread_visits::decide_visit_thread(state, command),
+        Command::MarkThreadUnread(command) => {
+            thread_visits::decide_mark_thread_unread(state, command)
+        }
         Command::DeleteThread(command) => thread::decide_delete_thread(state, command),
         Command::RetireThread(command) => thread::decide_retire_thread(state, command),
     }
@@ -502,6 +515,7 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
         THREAD_CREATED_EVENT
         | THREAD_RENAMED_EVENT
         | THREAD_PERMISSION_MODE_SET_EVENT
+        | THREAD_VISITED_EVENT
         | THREAD_RETIRED_EVENT
         | THREAD_DELETED_EVENT
         | THREAD_REACTIVATED_EVENT => thread::apply_thread_event(state, event),

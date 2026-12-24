@@ -42,6 +42,8 @@ pub const REMOVE_QUEUED_MESSAGE: &str = "remove-queued-message";
 pub const VISIT_THREAD: &str = "visit-thread";
 /// Wire operation name for the mark thread unread command in spec 13.
 pub const MARK_THREAD_UNREAD: &str = "mark-thread-unread";
+/// Payload field name for a visit time in spec 13.
+pub const PAYLOAD_FIELD_VISIT_TIME: &str = "visit_time";
 /// Wire operation name for the server settings read message in spec 15.
 pub const SERVER_SETTINGS_READ: &str = "server-settings-read";
 /// Wire operation name for the server settings save message in spec 15.

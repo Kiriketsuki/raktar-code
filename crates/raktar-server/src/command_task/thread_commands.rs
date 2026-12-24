@@ -42,6 +42,12 @@ pub(super) fn rejection_for_thread_error(error: &ThreadError) -> Rejection {
         ThreadError::ProviderDisabled => {
             Rejection::new(PROVIDER_DISABLED_TAG, PROVIDER_DISABLED_MESSAGE)
         }
+        ThreadError::InvalidVisitTime => {
+            Rejection::new(INVALID_REQUEST_TAG, "the visit time is not valid")
+        }
+        ThreadError::MarkUnreadUnavailable => {
+            Rejection::new(INVALID_REQUEST_TAG, "the thread cannot be marked unread")
+        }
         ThreadError::MalformedEventPayload | ThreadError::Message(_) => {
             Rejection::new(CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE)
         }

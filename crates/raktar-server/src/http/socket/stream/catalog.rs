@@ -5,7 +5,7 @@ use raktar_core::{
     PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, RUN_CREATED_EVENT, RUN_UPDATED_EVENT,
     THREAD_CATALOG_RECORD_KIND, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
     THREAD_PERMISSION_MODE_SET_EVENT, THREAD_REACTIVATED_EVENT, THREAD_RECORD_KIND,
-    THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
+    THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_VISITED_EVENT,
 };
 use raktar_messages::Event;
 use raktar_store::{ReadModelRow, StoredEvent};
@@ -300,6 +300,7 @@ pub(super) fn catalog_event_kind(event_type: &str) -> Option<CatalogEventKind> {
         THREAD_CREATED_EVENT
         | THREAD_RENAMED_EVENT
         | THREAD_PERMISSION_MODE_SET_EVENT
+        | THREAD_VISITED_EVENT
         | THREAD_RETIRED_EVENT
         | THREAD_REACTIVATED_EVENT => Some(CatalogEventKind::ThreadChanged),
         THREAD_DELETED_EVENT => Some(CatalogEventKind::ThreadRemoved),
@@ -340,6 +341,7 @@ mod tests {
             retired_at: Some(retired_at.to_string()),
             created_at: "2027-01-01T00:00:00Z".to_string(),
             updated_at: "2027-01-01T00:00:00Z".to_string(),
+            last_visited_at: None,
             deleted_at: None,
         };
         ReadModelRow {

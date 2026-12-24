@@ -1,9 +1,9 @@
 use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, Command as CoreCommand, CoreError,
-    CreateThread, DecisionState, DeleteThread, RUN_ORDINAL_STRIDE, RenameThread,
+    CreateThread, DecisionState, DeleteThread, MarkThreadUnread, RUN_ORDINAL_STRIDE, RenameThread,
     ResetServerSettings, RetireThread, RunError, SaveServerSettings, SetThreadPermissionMode,
-    decide, rebuild_with_item_places_and_stream_positions,
+    VisitThread, decide, rebuild_with_item_places_and_stream_positions,
 };
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
@@ -492,6 +492,10 @@ fn build_payload_command(
         CommandPayload::SetThreadPermissionMode { permission_mode } => {
             Ok(ids.set_thread_permission_mode(&request.target, permission_mode))
         }
+        CommandPayload::VisitThread { visit_time } => {
+            Ok(ids.visit_thread(&request.target, visit_time))
+        }
+        CommandPayload::MarkThreadUnread => Ok(ids.mark_thread_unread(&request.target)),
         CommandPayload::DeleteThread => Ok(ids.delete_thread(&request.target)),
         CommandPayload::RetireThread => Ok(ids.retire_thread(&request.target)),
         CommandPayload::SaveServerSettings { display_name } => {
@@ -558,6 +562,25 @@ impl CoreCommandIds {
             occurred_at: self.occurred_at.clone(),
             thread_id: thread_id.to_string(),
             title: title.to_string(),
+        })
+    }
+
+    fn visit_thread(&self, thread_id: &str, visit_time: &str) -> CoreCommand {
+        CoreCommand::VisitThread(VisitThread {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            occurred_at: self.occurred_at.clone(),
+            thread_id: thread_id.to_string(),
+            visit_time: visit_time.to_string(),
+        })
+    }
+
+    fn mark_thread_unread(&self, thread_id: &str) -> CoreCommand {
+        CoreCommand::MarkThreadUnread(MarkThreadUnread {
+            command_id: self.command_id.clone(),
+            event_id: self.event_id.clone(),
+            occurred_at: self.occurred_at.clone(),
+            thread_id: thread_id.to_string(),
         })
     }
 

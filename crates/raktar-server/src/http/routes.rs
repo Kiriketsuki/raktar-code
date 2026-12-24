@@ -32,6 +32,9 @@ const FILE_CONTENT_PATH: &str = "/v1/files/content";
 const SOCKET_PATH: &str = "/v1/socket";
 const HISTORY_PATH: &str = "/v1/threads/{thread_id}/history";
 const FILE_DIFF_PATH: &str = "/v1/files/diff";
+const PROVIDER_RECORDS_PATH: &str = "/v1/providers/records";
+const STARTUP_REPORT_PATH: &str = "/v1/environment/startup-report";
+const REPOSITORY_STATE_PATH: &str = "/v1/git/repository-state";
 const UNAUTHENTICATED_SESSION: &str = "the session token is not valid";
 const UNAUTHENTICATED_STARTUP: &str = "the startup token is not valid";
 const INVALID_ENVELOPE_MESSAGE: &str = "the request envelope is not valid";
@@ -62,6 +65,18 @@ pub(super) fn router(state: HttpState) -> Router {
         .route(SOCKET_PATH, get(super::socket::socket_route))
         .route(HISTORY_PATH, get(super::history::history_route))
         .route(FILE_DIFF_PATH, post(super::file_diff::file_diff_route))
+        .route(
+            PROVIDER_RECORDS_PATH,
+            post(super::record_reads::provider_record_read_route),
+        )
+        .route(
+            STARTUP_REPORT_PATH,
+            post(super::record_reads::startup_report_read_route),
+        )
+        .route(
+            REPOSITORY_STATE_PATH,
+            post(super::repository_state::repository_state_route),
+        )
         .fallback(not_found)
         .with_state(state)
 }

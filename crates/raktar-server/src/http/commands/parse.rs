@@ -4,8 +4,8 @@ use raktar_core::binding_rules::BindingRule;
 use raktar_core::{DeliveryChoice, is_valid_provider_id, trim_white_space};
 use raktar_messages::{ApprovalDecision, LocalAgentEnvironmentVariable, LocalAgentSettings};
 use raktar_wire::{
-    ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, CREATE_THREAD, DELIVERY_AUTOMATIC, DELIVERY_QUEUE,
-    DELIVERY_STEER, EMERGENCY_STOP, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE,
+    ANSWER_APPROVAL_REQUEST, CHECK_REQUEST, CREATE_THREAD, DELETE_THREAD, DELIVERY_AUTOMATIC,
+    DELIVERY_QUEUE, DELIVERY_STEER, EMERGENCY_STOP, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE,
     LOCAL_AGENT_SETTINGS_UPDATE, MARK_THREAD_UNREAD, PAYLOAD_FIELD_ACTION,
     PAYLOAD_FIELD_APPROVAL_DECISION, PAYLOAD_FIELD_ARGUMENTS, PAYLOAD_FIELD_BINDING,
     PAYLOAD_FIELD_CHORD, PAYLOAD_FIELD_CONDITION, PAYLOAD_FIELD_CREATE_FOLDER,
@@ -16,8 +16,9 @@ use raktar_wire::{
     PAYLOAD_FIELD_REDACTED, PAYLOAD_FIELD_REPLACED_BINDING, PAYLOAD_FIELD_REQUEST_ID,
     PAYLOAD_FIELD_RUN_ID, PAYLOAD_FIELD_SENSITIVE, PAYLOAD_FIELD_TEXT, PAYLOAD_FIELD_THREAD_ID,
     PAYLOAD_FIELD_TITLE, PAYLOAD_FIELD_VALUE, PAYLOAD_FIELD_VISIT_TIME, PAYLOAD_FIELD_WORK_STYLE,
-    PAYLOAD_FIELD_WORKSPACE_ROOT, PROJECT_CREATE, SEND_MESSAGE, SERVER_SETTINGS_RESET,
-    SERVER_SETTINGS_SAVE, SET_THREAD_PERMISSION_MODE, STOP_THREAD, VISIT_THREAD,
+    PAYLOAD_FIELD_WORKSPACE_ROOT, PROJECT_CREATE, RENAME_THREAD, RETIRE_THREAD, SEND_MESSAGE,
+    SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE, SET_THREAD_PERMISSION_MODE, STOP_THREAD,
+    VISIT_THREAD,
 };
 use serde_json::{Map, Value};
 
@@ -71,6 +72,16 @@ pub(crate) enum CommandOperation {
         visit_time: String,
     },
     MarkThreadUnread {
+        thread_id: String,
+    },
+    RenameThread {
+        thread_id: String,
+        title: String,
+    },
+    DeleteThread {
+        thread_id: String,
+    },
+    RetireThread {
         thread_id: String,
     },
     AnswerApprovalRequest {
@@ -131,6 +142,9 @@ pub(crate) fn required_scopes(name: &str) -> Option<&'static [&'static str]> {
         | SET_THREAD_PERMISSION_MODE
         | VISIT_THREAD
         | MARK_THREAD_UNREAD
+        | RENAME_THREAD
+        | DELETE_THREAD
+        | RETIRE_THREAD
         | ANSWER_APPROVAL_REQUEST => Some(STATE_OPERATE_SCOPES),
         LOCAL_AGENT_SETTINGS_UPDATE => Some(PROVIDERS_CONFIGURE_SCOPES),
         CHECK_REQUEST => Some(CHECK_REQUEST_SCOPES),
@@ -156,6 +170,9 @@ pub(crate) fn parse_operation(
         SET_THREAD_PERMISSION_MODE => parse_set_thread_permission_mode(payload),
         VISIT_THREAD => parse_visit_thread(payload),
         MARK_THREAD_UNREAD => parse_mark_thread_unread(payload),
+        RENAME_THREAD => parse_rename_thread(payload),
+        DELETE_THREAD => parse_delete_thread(payload),
+        RETIRE_THREAD => parse_retire_thread(payload),
         ANSWER_APPROVAL_REQUEST => parse_answer_approval_request(payload),
         LOCAL_AGENT_SETTINGS_UPDATE => parse_local_agent_settings_update(payload),
         CHECK_REQUEST => parse_check_request(payload),
@@ -297,6 +314,28 @@ fn parse_visit_thread(payload: &Value) -> Result<CommandOperation, CommandParseE
 fn parse_mark_thread_unread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
     Ok(CommandOperation::MarkThreadUnread {
+        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+    })
+}
+
+fn parse_rename_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    Ok(CommandOperation::RenameThread {
+        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+        title: required_string(object, PAYLOAD_FIELD_TITLE)?,
+    })
+}
+
+fn parse_delete_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    Ok(CommandOperation::DeleteThread {
+        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+    })
+}
+
+fn parse_retire_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
+    let object = payload_object(payload)?;
+    Ok(CommandOperation::RetireThread {
         thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
     })
 }

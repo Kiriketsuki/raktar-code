@@ -69,6 +69,12 @@ const BINDING_RULE_INVALID_TAG: &str = "keyboard-binding-invalid";
 const BINDING_RULE_INVALID_MESSAGE: &str = "keyboard binding fails a save check";
 const BINDING_LIST_FULL_TAG: &str = raktar_core::binding_rules::BINDING_LIST_FULL_REASON;
 const BINDING_LIST_FULL_MESSAGE: &str = "keyboard binding list is full";
+const RETIRE_BLOCKED_TAG: &str = "retire-blocked";
+const RETIRE_BLOCKED_IN_FLIGHT_MESSAGE: &str = "the thread cannot retire while a run is active";
+const RETIRE_BLOCKED_QUEUED_MESSAGE: &str = "the thread cannot retire while a message is queued";
+const RETIRE_BLOCKED_APPROVAL_MESSAGE: &str =
+    "the thread cannot retire while an approval request is pending";
+const RETIRE_BLOCKED_DEFAULT_MESSAGE: &str = "the thread cannot retire while work is active";
 const CORE_REJECTION_TAG: &str = "core-rejection";
 const DEFAULT_REJECTION_TAG: &str = "command-rejected";
 const DEFAULT_REJECTION_MESSAGE: &str = "command failed a core check";

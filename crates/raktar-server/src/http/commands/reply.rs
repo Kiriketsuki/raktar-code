@@ -34,6 +34,7 @@ const UNKNOWN_REQUEST_TAG: &str = "unknown-request";
 const REQUEST_ENDED_TAG: &str = "request-ended";
 const REQUEST_UNAVAILABLE_TAG: &str = "request-unavailable";
 const SUPERSEDED_TAG: &str = "superseded";
+const RETIRE_BLOCKED_TAG: &str = "retire-blocked";
 
 const CONFLICT_REASONS: &[&str] = &[
     CONFLICT_TAG,
@@ -44,6 +45,7 @@ const CONFLICT_REASONS: &[&str] = &[
     REQUEST_ENDED_TAG,
     REQUEST_UNAVAILABLE_TAG,
     SUPERSEDED_TAG,
+    RETIRE_BLOCKED_TAG,
 ];
 const NOT_FOUND_REASONS: &[&str] = &[
     UNKNOWN_THREAD_TAG,
@@ -107,10 +109,12 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
             });
             respond::reply_response(id, name, payload)
         }
-        Reply::ThreadRenamed | Reply::ThreadDeleted | Reply::ThreadRetired => {
-            respond::internal_error_response(id, name)
-        }
-        Reply::ThreadPermissionModeSet | Reply::ThreadVisited | Reply::ThreadMarkedUnread => {
+        Reply::ThreadRenamed
+        | Reply::ThreadDeleted
+        | Reply::ThreadRetired
+        | Reply::ThreadPermissionModeSet
+        | Reply::ThreadVisited
+        | Reply::ThreadMarkedUnread => {
             respond::reply_response(id, name, json!({ PAYLOAD_FIELD_CURSOR: cursor }))
         }
     }

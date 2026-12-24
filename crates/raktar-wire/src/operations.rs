@@ -138,6 +138,10 @@ pub const PAYLOAD_FIELD_REPEAT: &str = "repeat";
 pub const PAYLOAD_FIELD_SETTINGS: &str = "settings";
 /// Payload field name for provider records in spec 06.
 pub const PAYLOAD_FIELD_PROVIDER_RECORDS: &str = "provider_records";
+/// Payload field name for the startup report in spec 07.
+pub const PAYLOAD_FIELD_STARTUP_REPORT: &str = "startup_report";
+/// Wire operation name for the startup report read message in spec 07 and spec 02.
+pub const STARTUP_REPORT_READ: &str = "startup-report-read";
 /// Payload detail field name for an error reason in spec 02.
 pub const PAYLOAD_FIELD_REASON: &str = "reason";
 /// Payload detail field name for a required scope in spec 02.

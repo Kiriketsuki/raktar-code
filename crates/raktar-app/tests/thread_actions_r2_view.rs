@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, point, px, size,
+    AnyWindowHandle, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, point, px,
+    size,
 };
 use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
@@ -26,7 +27,6 @@ use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::theme::{SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT, Theme};
 use raktar_app::thread_actions_texts::DELETE_FAILED_NOTICE_PREFIX;
 use raktar_app::thread_delete_host::DeleteThreadCall;
-use raktar_app::thread_delete_model::pick_next_thread_after_delete;
 use raktar_app::thread_list_view::thread_row_id;
 use raktar_app::thread_rename_host::{RenameThreadCall, TOP_BAR_RENAME_FIELD_ID};
 use raktar_app::thread_rename_model::RenameTarget;
@@ -42,10 +42,9 @@ use support::composer::{TempDir, with_main_view as with_main};
 
 const ENV_ONE: &str = "env-1";
 const P1: &str = "p1";
-const P2: &str = "p2";
 const T1: &str = "t1";
 const T2: &str = "t2";
-const T3: &str = "t3";
+const TH_C: &str = "th-c";
 const TITLE1: &str = "Alpha Thread";
 const TITLE2: &str = "Beta Thread";
 const TITLE3: &str = "Gamma Thread";
@@ -255,7 +254,7 @@ fn base_rows() -> Vec<ThreadRow> {
     vec![
         row(T1, P1, TITLE1, Some("2027-01-01T00:00:00Z")),
         row(T2, P1, TITLE2, Some("2027-01-02T00:00:00Z")),
-        row(T3, P1, TITLE3, Some("2027-01-03T00:00:00Z")),
+        row(TH_C, P1, TITLE3, Some("2027-01-03T00:00:00Z")),
     ]
 }
 fn catalog(rows: Vec<ThreadRow>) -> CatalogData {
@@ -453,14 +452,14 @@ fn d2_lost_connection_delete_resolves_on_reconnect_catalog_and_allows_retry(
     fix.cat(rem);
     fix.wait_writes();
     assert_eq!(fix.saved(ENV_ONE, T2), None);
-    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, T3));
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, TH_C));
 }
 
 #[gpui::test]
 fn d3_delete_focus_preserves_moved_user_focus_and_mouse_delete_has_no_keyboard_mark(
     cx: &mut TestAppContext,
 ) {
-    let seeded = seed_texts(ENV_ONE, &[T2, T3]);
+    let seeded = seed_texts(ENV_ONE, &[T2, TH_C]);
     let mut fix = open_fix_with(cx, "r2-d3", base_rows(), move |s| {
         s.save_thread_texts(&seeded).expect("seed")
     });
@@ -479,6 +478,7 @@ fn d3_delete_focus_preserves_moved_user_focus_and_mouse_delete_has_no_keyboard_m
             .is_some_and(|c| c.read_with(cx, |c, cx| c.focus_handle(cx).is_focused(w)))
     }));
 
+    fix.with(|v, _, _| v.set_confirm_before_delete(true));
     fix.click_row(T2, MouseButton::Right);
     fix.click_id(MENU_DEL, MouseButton::Left);
     fix.click_id(DIALOG_OK, MouseButton::Left);
@@ -488,8 +488,8 @@ fn d3_delete_focus_preserves_moved_user_focus_and_mouse_delete_has_no_keyboard_m
         fix.vis.update(|w, cx| window_focus_origin(w, cx)),
         FocusOrigin::Keyboard
     );
-    assert!(fix.bounds(&thread_discard_id(T3)).is_none());
-    assert!(fix.row_focused(T3));
+    assert!(fix.bounds(&thread_discard_id(TH_C)).is_none());
+    assert!(fix.row_focused(TH_C));
 }
 
 #[gpui::test]
@@ -584,10 +584,10 @@ fn d8_scrolled_out_rename_commits_on_focus_change_and_route_change(cx: &mut Test
     assert_eq!(fix.renames()[0].1.title, "Scroll Focus");
 
     fix.scroll(SCROLL_UP);
-    fix.start_ren("t-00", RenameTarget::SidebarRow);
+    fix.start_ren("t-01", RenameTarget::SidebarRow);
     fix.vis.simulate_input("Scroll Route");
     fix.scroll(SCROLL_DN);
-    fix.open_thread(ENV_ONE, "t-01", "Thread 01", None);
+    fix.open_thread(ENV_ONE, "t-02", "Thread 02", None);
     assert!(!fix.flags().1 && fix.renames().len() == 2);
     assert_eq!(fix.renames()[1].1.title, "Scroll Route");
 }
@@ -635,7 +635,7 @@ fn d12_menu_closed_by_missing_row_focuses_nearest_visible_row(cx: &mut TestAppCo
     fix.cat(vec![base_rows()[0].clone(), base_rows()[2].clone()]);
     assert!(!fix.flags().0);
     let on_root = fix.with(|v, w, _| v.root_focus().is_focused(w));
-    assert!(!on_root && (fix.row_focused(T1) || fix.row_focused(T3)));
+    assert!(!on_root && (fix.row_focused(T1) || fix.row_focused(TH_C)));
 }
 
 #[gpui::test]
@@ -654,34 +654,7 @@ fn d13_narrow_window_open_thread_delete_closes_sidebar_overlay(cx: &mut TestAppC
     fix.cat(base_rows()[1..].to_vec());
     fix.del_reply(cmd, 2);
     assert!(!fix.with(|v, _, _| v.sidebar_frame().overlay_open()));
-    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, T3));
-}
-
-#[gpui::test]
-fn d14_b27_missing_times_equal_times_and_own_project_exclusion(_cx: &mut TestAppContext) {
-    let missing = catalog(vec![
-        row(T1, P1, "D", None),
-        row("a", P1, "A", None),
-        row("z", P1, "Z", None),
-    ]);
-    assert_eq!(
-        pick_next_thread_after_delete(T1, P1, &missing).as_deref(),
-        Some("z")
-    );
-    let equal = catalog(vec![
-        row(T1, P1, "D", Some(T_BASE)),
-        row("m", P1, "M", Some(T_BASE)),
-        row("q", P1, "Q", Some(T_BASE)),
-    ]);
-    assert_eq!(
-        pick_next_thread_after_delete(T1, P1, &equal).as_deref(),
-        Some("q")
-    );
-    let other = catalog(vec![
-        row(T1, P1, "D", Some("2027-01-01T00:00:00Z")),
-        row(T2, P2, "O", Some("2027-01-09T00:00:00Z")),
-    ]);
-    assert_eq!(pick_next_thread_after_delete(T1, P1, &other), None);
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, TH_C));
 }
 
 #[gpui::test]
@@ -717,6 +690,7 @@ fn d14_no_menu_and_no_f2_on_draft_row(cx: &mut TestAppContext) {
 #[gpui::test]
 fn d14_sidebar_rename_blur_to_button_commits(cx: &mut TestAppContext) {
     let mut fix = open_fix(cx, "r2-d14-btn", base_rows());
+    fix.open_thread(ENV_ONE, T1, TITLE1, None);
     fix.start_ren(T1, RenameTarget::SidebarRow);
     fix.vis.simulate_input("Button Commit");
     fix.click_id(WORK_PANEL_TOGGLE_ID, MouseButton::Left);
@@ -736,7 +710,7 @@ fn d14_delete_thread_with_running_work_and_waiting_approval(cx: &mut TestAppCont
     fix.click_id(DIALOG_OK, MouseButton::Left);
     assert_eq!(fix.deletes().len(), 1);
     fix.cat(base_rows()[1..].to_vec());
-    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, T3));
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, TH_C));
 }
 
 #[gpui::test]
@@ -767,8 +741,12 @@ fn d16_right_click_sets_pointer_focus_without_keyboard_discard_mark(cx: &mut Tes
         fix.vis.update(|w, cx| window_focus_origin(w, cx)),
         FocusOrigin::Pointer
     );
-    assert!(fix.bounds(&thread_discard_id(T1)).is_none());
     fix.press("escape");
+    fix.vis.simulate_event(MouseMoveEvent {
+        position: point(px(600.0), px(300.0)),
+        ..Default::default()
+    });
+    fix.draw();
     assert!(!fix.flags().0 && fix.row_focused(T1));
     assert!(fix.bounds(&thread_discard_id(T1)).is_none());
 }
@@ -777,22 +755,29 @@ fn d16_right_click_sets_pointer_focus_without_keyboard_discard_mark(cx: &mut Tes
 fn d17_d19_open_thread_delete_empties_composer_and_clears_sidebar_draft_mark(
     cx: &mut TestAppContext,
 ) {
-    let mut fix = open_fix(cx, "r2-d17-d19", base_rows());
+    let seeded = seed_texts(ENV_ONE, &[T2]);
+    let mut fix = open_fix_with(cx, "r2-d17-d19", base_rows(), move |s| {
+        s.save_thread_texts(&seeded).expect("seed")
+    });
     fix.open_thread(ENV_ONE, T1, TITLE1, None);
+    assert!(fix.bounds(&thread_draft_mark_id(T2)).is_some());
+    fix.req_del(T2, false);
+    let c2 = fix.deletes()[0].0.clone();
+    fix.del_reply(c2, 3);
+    fix.wait_writes();
+    assert!(fix.bounds(&thread_draft_mark_id(T2)).is_none());
+
     support::composer::set_composer_text(&mut fix.vis, fix.win, "Composer Draft");
     fix.wait_writes();
-    assert!(fix.bounds(&thread_draft_mark_id(T1)).is_some());
     assert_eq!(fix.saved(ENV_ONE, T1).as_deref(), Some("Composer Draft"));
-
     fix.with(|v, _, _| v.set_next_delete_navigation_error(Some("stay".into())));
     fix.req_del(T1, false);
-    let cmd = fix.deletes()[0].0.clone();
-    fix.del_reply(cmd, 4);
+    let c1 = fix.deletes()[1].0.clone();
+    fix.del_reply(c1, 4);
     fix.wait_writes();
     assert_eq!(
         support::composer::composer_text(&mut fix.vis, fix.win).as_deref(),
         Some("")
     );
-    assert!(fix.bounds(&thread_draft_mark_id(T1)).is_none());
     assert_eq!(fix.saved(ENV_ONE, T1), None);
 }

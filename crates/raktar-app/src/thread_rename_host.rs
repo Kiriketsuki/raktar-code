@@ -321,7 +321,11 @@ impl MainWindow {
             return;
         }
         let should_commit = self.thread_rename.scrolled_out
-            || self.thread_rename.active_target() == Some(RenameTarget::TopBar);
+            || self.thread_rename.active_target() == Some(RenameTarget::TopBar)
+            || self
+                .thread_rename
+                .active_thread_id()
+                .is_some_and(|id| !self.sidebar_thread_row_visible(id));
         if should_commit {
             self.commit_rename_as_blur(RenameBlurCause::Other, window, cx);
         }

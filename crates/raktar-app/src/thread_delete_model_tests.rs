@@ -89,7 +89,7 @@ fn pick_order_catalog() -> CatalogData {
         Some("2027-01-05T00:00:00Z"),
     );
     let t2 = live_row("t-middle", "p1", "2027-01-02T00:00:00Z", None);
-    let t3 = live_row("t-newest", "p1", "2027-01-03T00:00:00Z", None);
+    let t_third = live_row("t-newest", "p1", "2027-01-03T00:00:00Z", None);
     let retired = row(
         "t-retired",
         "p1",
@@ -103,7 +103,7 @@ fn pick_order_catalog() -> CatalogData {
         "2027-01-06T00:00:00Z",
         Some("2027-01-10T00:00:00Z"),
     );
-    catalog(CatalogPhase::Live, vec![t1, t2, t3, retired, other])
+    catalog(CatalogPhase::Live, vec![t1, t2, t_third, retired, other])
 }
 
 #[test]
@@ -419,4 +419,41 @@ fn d7_retiring_thread_closes_delete_dialog_and_keeps_saved_text() {
     let (model, effects) = model.on_catalog_changed(&retired, &thread_route("t1"), "env-1");
     assert!(!model.is_confirming());
     assert_eq!(effects, vec![DeleteEffect::CloseDialog]);
+}
+
+#[test]
+fn d14_b27_missing_times_equal_times_and_own_project_exclusion() {
+    let bare = |id: &str, project: &str| ThreadRow {
+        thread_id: id.to_string(),
+        project_id: project.to_string(),
+        ..ThreadRow::default()
+    };
+    let missing = catalog(
+        CatalogPhase::Live,
+        vec![bare("t1", "p1"), bare("a", "p1"), bare("z", "p1")],
+    );
+    assert_eq!(
+        pick_next_thread_after_delete("t1", "p1", &missing).as_deref(),
+        Some("z")
+    );
+    let equal = catalog(
+        CatalogPhase::Live,
+        vec![
+            live_row("t1", "p1", "2027-01-01T00:00:00Z", None),
+            live_row("m", "p1", "2027-01-01T00:00:00Z", None),
+            live_row("q", "p1", "2027-01-01T00:00:00Z", None),
+        ],
+    );
+    assert_eq!(
+        pick_next_thread_after_delete("t1", "p1", &equal).as_deref(),
+        Some("q")
+    );
+    let other = catalog(
+        CatalogPhase::Live,
+        vec![
+            live_row("t1", "p1", "2027-01-01T00:00:00Z", None),
+            live_row("t2", "p2", "2027-01-09T00:00:00Z", None),
+        ],
+    );
+    assert_eq!(pick_next_thread_after_delete("t1", "p1", &other), None);
 }

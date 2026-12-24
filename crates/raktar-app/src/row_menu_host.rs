@@ -209,6 +209,11 @@ impl MainWindow {
     fn on_row_menu_event_queued(&mut self, event: MenuEvent, cx: &mut Context<Self>) {
         match event {
             MenuEvent::Dismissed => {
+                if let Some(open) = self.row_menu.state.open_menu()
+                    && !open.opened_by_keyboard
+                {
+                    self.thread_list.row_focus_from_pointer = Some(thread_row_id(&open.thread_id));
+                }
                 let state = std::mem::take(&mut self.row_menu.state);
                 self.row_menu.state = state.close();
                 self.row_menu.pending_close = false;

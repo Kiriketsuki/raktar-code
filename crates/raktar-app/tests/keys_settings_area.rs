@@ -1,14 +1,16 @@
 mod support;
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, Bounds, FocusHandle, Hsla, Modifiers, Pixels, TestAppContext,
-    VisualTestContext, Window, point, px, rgb, size,
+    AnyWindowHandle, AppContext, Bounds, FocusHandle, Hsla, Modifiers, Pixels, Subscription,
+    TestAppContext, VisualTestContext, Window, point, px, rgb, size,
 };
 use raktar_app::control_look::{current_focus_origin, focus_mark_visible};
 use raktar_app::control_look_rule::{ControlKind, FocusOrigin};
@@ -18,14 +20,14 @@ use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings, LocalA
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
-use raktar_app::providers_form_model::ProvidersEvent;
+use raktar_app::providers_form_model::{CheckRequest, ProviderAction};
 use raktar_app::route_view::CatalogData;
 use raktar_app::settings_model::SettingsPageId;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
 use raktar_app::theme::{LIGHT_PALETTE, Palette, Theme};
 use raktar_app::window_placement::{Placement, PlacementTracker};
-use raktar_client::{ConnectionState, ProviderRecord};
+use raktar_client::{CheckRequestReply, ConnectionState, ProviderRecord};
 use serde_json::{Value, json};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -160,7 +162,16 @@ fn with_main_view<R>(
 }
 
 fn open_app(cx: &mut TestAppContext, name: &str) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    open_app_inner(cx, name, false)
+}
+
+fn open_app_inner(
+    cx: &mut TestAppContext,
+    name: &str,
+    with_worker: bool,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
+    let shell = with_worker.then(|| support::spawn_unstarted_worker(dir.path()));
     let store = FileStateStore::new(dir.path());
     let placement = Placement {
         x: 0,
@@ -173,7 +184,7 @@ fn open_app(cx: &mut TestAppContext, name: &str) -> (TempDir, AnyWindowHandle, V
         app.set_global(DevicePreferences::defaults());
         app.set_global(Theme::light());
         app.set_global(AppRuntime::new(
-            None::<ShellHandle>,
+            shell,
             PlacementTracker::new(placement),
             Some(store),
             Instant::now(),
@@ -359,19 +370,6 @@ fn provider_record() -> Value {
     })
 }
 
-fn checking_record() -> ProviderRecord {
-    serde_json::from_value(json!({
-        "provider_id": "local-acp",
-        "status": "warning",
-        "found": false,
-        "sign_in_status": "unknown",
-        "checked_at": "2026-01-15T12:00:00Z",
-        "models": [],
-        "permission_modes": []
-    }))
-    .expect("checking record")
-}
-
 fn ready_record() -> ProviderRecord {
     serde_json::from_value(provider_record()).expect("ready record")
 }
@@ -440,21 +438,52 @@ fn providers_tab_stops(
     })
 }
 
-fn send_provider_record(
+fn capture_check_requests(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
-    record: ProviderRecord,
+) -> (Rc<RefCell<Vec<CheckRequest>>>, Subscription) {
+    let checks = Rc::new(RefCell::new(Vec::new()));
+    let copy = Rc::clone(&checks);
+    let sub = with_main_view(visual, window, |view, _window, cx| {
+        let page = view.settings_screen().read(cx).providers_page().clone();
+        cx.subscribe(&page, move |_this, _page, action: &ProviderAction, _cx| {
+            if let ProviderAction::Check(request) = action {
+                copy.borrow_mut().push(request.clone());
+            }
+        })
+    });
+    (checks, sub)
+}
+
+fn deliver_check_reply(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    command_id: String,
 ) {
+    let reply = CheckRequestReply {
+        cursor: 2,
+        provider_records: vec![ready_record()],
+    };
     with_main_view(visual, window, |view, _window, cx| {
-        let page = view
-            .settings_screen()
-            .read_with(cx, |screen, _| screen.providers_page().clone());
-        page.update(cx, |page, cx| {
-            page.apply_from_main(ProvidersEvent::Record(Some(record)), cx);
-        });
+        view.apply_shell_event(
+            ShellEvent::CheckRequest {
+                command_id,
+                result: Ok(reply),
+            },
+            Duration::ZERO,
+            cx,
+        );
     });
     support::draw(visual);
     support::draw(visual);
+}
+
+fn check_button_enabled(visual: &mut VisualTestContext, window: AnyWindowHandle) -> bool {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.settings_screen().read_with(cx, |screen, cx| {
+            screen.providers_page().read(cx).model().check_enabled()
+        })
+    })
 }
 
 #[gpui::test]
@@ -571,40 +600,50 @@ fn b60_b61_providers_tab_wraps_from_text_field_and_keeps_field_mark(cx: &mut Tes
 fn b73_k3_providers_check_disables_keeps_focus_in_settings_and_returns_focus(
     cx: &mut TestAppContext,
 ) {
-    let (_dir, window, mut visual) = open_app(cx, "providers-check-k3");
+    let (_dir, window, mut visual) = open_app_inner(cx, "providers-check-k3", true);
     with_main_view(&mut visual, window, |view, _window, cx| {
         connect_local(view, cx);
     });
     open_settings_page(&mut visual, window, SettingsPageId::Providers);
+    let (checks, _sub) = capture_check_requests(&mut visual, window);
 
     let check_focus = providers_tab_stops(&mut visual, window)[0].clone();
-    visual.update(|window, cx| window.focus(&check_focus, cx));
-    support::draw(&mut visual);
+    for _ in 0..BASIC_DIRTY_STOPS.len() {
+        if visual.update(|window, _| check_focus.is_focused(window)) {
+            break;
+        }
+        support::press(&mut visual, "tab");
+        support::draw(&mut visual);
+    }
     assert!(visual.update(|window, _| check_focus.is_focused(window)));
+    assert!(has_focus_mark_quad(
+        &mut visual,
+        "providers-check",
+        LIGHT_PALETTE
+    ));
 
-    send_provider_record(&mut visual, window, checking_record());
-    let still_enabled = with_main_view(&mut visual, window, |view, _window, cx| {
-        view.settings_screen().read_with(cx, |screen, cx| {
-            screen.providers_page().read(cx).model().check_enabled()
-        })
-    });
-    assert!(!still_enabled);
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    assert_eq!(checks.borrow().len(), 1);
+    assert!(!check_button_enabled(&mut visual, window));
     assert!(!visual.update(|window, _| check_focus.is_focused(window)));
     assert_outside_focus_not_active(&mut visual, window);
     assert!(focused_handle(&mut visual).is_some());
 
-    send_provider_record(&mut visual, window, ready_record());
-    let enabled_again = with_main_view(&mut visual, window, |view, _window, cx| {
-        view.settings_screen().read_with(cx, |screen, cx| {
-            screen.providers_page().read(cx).model().check_enabled()
-        })
-    });
-    assert!(enabled_again);
+    let command_id = checks.borrow()[0].command_id.clone();
+    deliver_check_reply(&mut visual, window, command_id);
+    assert!(check_button_enabled(&mut visual, window));
     assert!(visual.update(|window, _| check_focus.is_focused(window)));
-
-    support::press(&mut visual, "enter");
-    support::draw(&mut visual);
-    assert!(visual.update(|window, _| check_focus.is_focused(window)));
+    assert_eq!(
+        visual.update(|_, app| current_focus_origin(app)),
+        FocusOrigin::Keyboard
+    );
+    assert!(has_focus_mark_quad(
+        &mut visual,
+        "providers-check",
+        LIGHT_PALETTE
+    ));
 }
 
 #[gpui::test]

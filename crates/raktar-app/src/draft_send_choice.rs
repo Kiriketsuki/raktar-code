@@ -1,5 +1,5 @@
 //! Provider, model, permission mode and work style of a draft first send.
-//! Spec 10 B7, B8, B13, B28 and B84.
+//! Spec 10 B7, B8, B13, B28, B51, B84 and B85.
 
 use raktar_client::{PermissionMode, ProviderModel, ProviderRecord, ProviderStatus, WorkStyle};
 
@@ -11,6 +11,7 @@ const PERMISSION_ASK_FIRST: &str = "ask_first";
 const PERMISSION_ACCEPT_EDITS: &str = "accept_edits";
 const PERMISSION_ROUTINE_ACTIONS: &str = "routine_actions";
 const PERMISSION_UNRESTRICTED: &str = "unrestricted";
+const DEFAULT_MODEL_ID: &str = "default";
 
 /// The first send fields chosen from the draft and the live data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,36 +64,45 @@ fn choose_provider_and_model(
     };
     let records = parse_provider_records(&parts.provider_records);
     let enabled_ids = enabled_provider_ids(&parts.local_agent_settings, &records);
-    let has_model_choice = draft.model.is_some();
+    let has_model_choice = chosen_model_id(draft).is_some();
 
-    if let Some(provider_id) = draft.configured_provider.as_deref()
-        && let Some(record) = records
+    if let Some(provider_id) = draft.configured_provider.as_deref() {
+        if let Some(record) = records
             .iter()
             .find(|entry| entry.provider_id.as_str() == provider_id)
-    {
-        if !record_selectable(record, &enabled_ids, has_model_choice) {
-            return None;
+        {
+            if !record_selectable(record, &enabled_ids, has_model_choice) {
+                return None;
+            }
+            let model = chosen_model(draft, record)?;
+            return Some((record.provider_id.clone(), model));
         }
-        let model = draft
-            .model
-            .clone()
-            .or_else(|| default_model(&record.models))?;
+        let record = records
+            .iter()
+            .find(|entry| record_selectable(entry, &enabled_ids, has_model_choice))?;
+        let model = default_model(&record.models)?;
         return Some((record.provider_id.clone(), model));
-    }
-    if let (Some(provider_id), Some(model)) =
-        (draft.configured_provider.as_deref(), draft.model.clone())
-    {
-        return Some((provider_id.to_string(), model));
     }
 
     let record = records
         .iter()
         .find(|entry| record_selectable(entry, &enabled_ids, has_model_choice))?;
-    let model = draft
-        .model
-        .clone()
-        .or_else(|| default_model(&record.models))?;
+    let model = chosen_model(draft, record)?;
     Some((record.provider_id.clone(), model))
+}
+
+fn chosen_model_id(draft: &Draft) -> Option<&str> {
+    draft
+        .model
+        .as_deref()
+        .filter(|model| *model != DEFAULT_MODEL_ID)
+}
+
+fn chosen_model(draft: &Draft, record: &ProviderRecord) -> Option<String> {
+    if let Some(model) = chosen_model_id(draft) {
+        return Some(model.to_string());
+    }
+    default_model(&record.models)
 }
 
 fn draft_choice_without_environment(draft: &Draft) -> Option<(String, String)> {
@@ -349,5 +359,53 @@ mod tests {
             draft_send_choice(&draft(Some("local"), Some("gone"), None), &env).expect("choice");
         assert_eq!(choice.provider_id, "local");
         assert_eq!(choice.model, "gone");
+    }
+
+    #[test]
+    fn p2_missing_draft_provider_takes_enabled_provider_and_b7_model() {
+        let env = environment_with(
+            vec![
+                record("off", "ready", &[("x", true)]),
+                record("local", "ready", &[("m1", false), ("m2", true)]),
+            ],
+            vec![setting("off", false), setting("local", true)],
+        );
+        let choice =
+            draft_send_choice(&draft(Some("gone"), Some("old-model"), None), &env).expect("choice");
+        assert_eq!(choice.provider_id, "local");
+        assert_eq!(choice.model, "m2");
+        let not_loaded = EnvironmentViewData::NotReadYet;
+        let choice = draft_send_choice(&draft(Some("gone"), Some("old-model"), None), &not_loaded)
+            .expect("old pair before data");
+        assert_eq!(choice.provider_id, "gone");
+        assert_eq!(choice.model, "old-model");
+    }
+
+    #[test]
+    fn p2_default_model_entry_takes_b7_model_and_is_no_error_choice() {
+        let env = environment(vec![record("local", "ready", &[("m1", true)])]);
+        let choice =
+            draft_send_choice(&draft(Some("local"), Some("default"), None), &env).expect("choice");
+        assert_eq!(choice.model, "m1");
+        let no_default = environment(vec![record(
+            "local",
+            "ready",
+            &[("first", false), ("second", false)],
+        )]);
+        let choice = draft_send_choice(&draft(Some("local"), Some("default"), None), &no_default)
+            .expect("choice");
+        assert_eq!(choice.model, "first");
+        let error = environment(vec![record("local", "error", &[("m1", true)])]);
+        assert_eq!(
+            draft_send_choice(&draft(Some("local"), Some("default"), None), &error),
+            Err(DraftSendBlocker::NoProvider)
+        );
+        assert_eq!(
+            draft_send_choice(&draft(Some("local"), None, None), &error),
+            Err(DraftSendBlocker::NoProvider)
+        );
+        let kept = draft_send_choice(&draft(Some("local"), Some("gone"), None), &error)
+            .expect("chosen model stays for the error rule");
+        assert_eq!(kept.model, "gone");
     }
 }

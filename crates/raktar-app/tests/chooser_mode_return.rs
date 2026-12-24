@@ -1,18 +1,40 @@
 mod support;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::chooser_texts;
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
+use raktar_app::permission_mode_view::SetPermissionModeCall;
 use raktar_app::shell_runner::ShellEvent;
-use raktar_client::{PermissionMode, SetThreadPermissionModeReply};
+use raktar_client::{PermissionMode, SetThreadPermissionModeInput, SetThreadPermissionModeReply};
 use serde_json::{Value, json};
 use support::composer::*;
 
 const LOCAL_MODES: [&str; 3] = ["ask_first", "accept_edits", "unrestricted"];
+
+#[derive(Default)]
+struct RecordingModeCall {
+    calls: Mutex<Vec<(String, SetThreadPermissionModeInput)>>,
+}
+
+impl RecordingModeCall {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn calls(&self) -> Vec<(String, SetThreadPermissionModeInput)> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+impl SetPermissionModeCall for RecordingModeCall {
+    fn start_set_permission_mode(&self, command_id: String, input: SetThreadPermissionModeInput) {
+        self.calls.lock().expect("calls").push((command_id, input));
+    }
+}
 
 fn environment() -> EnvironmentViewData {
     let record = json!({

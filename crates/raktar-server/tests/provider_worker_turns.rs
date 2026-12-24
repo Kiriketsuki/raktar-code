@@ -737,24 +737,6 @@ async fn b26_b127_close_during_a_slow_agent_start_ends_the_start_with_no_prompt(
     let rig = start_rig("worker-b127-close", config).await;
     let binary = fake_agent_path();
     let request_log = rig.home.path.join("requests-b127-close.txt");
-    let missing = rig.workspace.join("missing-agent.exe");
-    save_agent(
-        &rig,
-        "cmd-b127-close-missing",
-        agent_settings(&missing, &args(&[])),
-    )
-    .await;
-    let request = turn_request(
-        "thread-b127-close",
-        &rig.workspace,
-        PermissionMode::AskFirst,
-        WorkStyle::Normal,
-    );
-    match rig.workers.start_turn(request.clone()).await {
-        TurnStartReply::Failed { error } => assert_eq!(error.tag, "agent-start-failed"),
-        other => panic!("missing program must fail: {other:?}"),
-    }
-    let worker_id = rig.workers.snapshot().workers[0].id.clone();
     let log_text = request_log.to_string_lossy().into_owned();
     save_agent(
         &rig,
@@ -772,13 +754,21 @@ async fn b26_b127_close_during_a_slow_agent_start_ends_the_start_with_no_prompt(
         ),
     )
     .await;
+    let request = turn_request(
+        "thread-b127-close",
+        &rig.workspace,
+        PermissionMode::AskFirst,
+        WorkStyle::Normal,
+    );
     let handle = rig.workers.clone();
-    let worker = worker_id.clone();
-    let first_start =
-        tokio::spawn(async move { handle.start_turn_on_worker_for_test(&worker, request).await });
+    let first_start = tokio::spawn(async move { handle.start_turn(request).await });
     wait_log_line(&request_log, "initialize").await;
     let started = Instant::now();
-    assert!(rig.workers.close_worker(&worker_id).await);
+    assert!(
+        rig.workers
+            .close_worker_for_thread("thread-b127-close")
+            .await
+    );
     assert!(started.elapsed() < B127_STOP_TIME_LIMIT);
     match first_start.await.expect("start task") {
         TurnStartReply::Failed { error } => assert_eq!(error.tag, "worker-closed"),

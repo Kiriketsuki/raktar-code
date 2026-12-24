@@ -123,11 +123,12 @@ async fn a3_b6_b7_b8_b9_e2_e3_open_worker_reuse_missing_program_and_slow_handsha
             .iter()
             .any(|worker| worker.status == WorkerStatus::Error && worker.last_error.is_some())
     );
+    // Spec 05 B206: saving a new program closes the earlier live worker.
     assert!(
         snapshot
             .workers
             .iter()
-            .any(|worker| worker.id == worker_id && worker.status == WorkerStatus::Ready)
+            .any(|worker| worker.id == worker_id && worker.status == WorkerStatus::Stopped)
     );
 
     save_agent(

@@ -112,6 +112,7 @@ fn delete_thread(state: DecisionState, thread_id: &str, cmd_id: &str) -> Decisio
         event_id: format!("evt-{cmd_id}"),
         occurred_at: TIME_2.to_string(),
         thread_id: thread_id.to_string(),
+        open_items: Vec::new(),
     });
     let decision = decide(&state, &command).expect("delete thread");
     let mut next = state;

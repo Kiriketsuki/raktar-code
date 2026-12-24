@@ -19,6 +19,13 @@ function Invoke-FirstRun {
         Add-SummaryLine '- Pictures: screen.png and window.png.'
         Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-home-empty.png' -WindowName 'home-empty.png'
         Add-SummaryLine '- Empty home pictures: home-empty.png and screen-home-empty.png.'
+        if (Send-HomeAddClick -Handle $run.Handle) {
+            Start-Sleep -Milliseconds 500
+            Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-add-step-empty.png' -WindowName 'add-step-empty.png'
+            Add-SummaryLine '- Add step pictures: add-step-empty.png and screen-add-step-empty.png.'
+        } else {
+            Add-Failure 'Add step picture: the runner did not click the home add control.'
+        }
     } catch {
         Add-Failure "Pictures failed: $($_.Exception.Message)"
         Add-SummaryLine "- Pictures: not saved. $($_.Exception.Message)"
@@ -36,5 +43,39 @@ function Invoke-FirstRun {
         Placement = $placement
         DefaultWidth = $defaultMetrics.LogicalWidth
         DefaultHeight = $defaultMetrics.LogicalHeight
+    }
+}
+
+function Send-HomeAddClick {
+    param([IntPtr]$Handle)
+    try {
+        [void][AppWindowRunNative]::SetForegroundWindow($Handle)
+        Start-Sleep -Milliseconds 150
+        if ([AppWindowRunNative]::GetForegroundWindow().ToInt64() -ne $Handle.ToInt64()) {
+            return $false
+        }
+        $metrics = Get-WindowMetrics -Handle $Handle
+        $scale = $metrics.Dpi / 96.0
+        $sidebarWidth = 256.0
+        $topBarHeight = 36.0
+        $controlOffsetY = 27.0
+        $logicalX = $sidebarWidth + (($metrics.LogicalWidth - $sidebarWidth) / 2.0)
+        $logicalY = $topBarHeight + (($metrics.LogicalHeight - $topBarHeight) / 2.0) + $controlOffsetY
+        $origin = [AppWindowRunNative+WindowPoint]::new()
+        if (-not [AppWindowRunNative]::ClientToScreen($Handle, [ref]$origin)) {
+            return $false
+        }
+        $x = $origin.X + [int][Math]::Round($logicalX * $scale)
+        $y = $origin.Y + [int][Math]::Round($logicalY * $scale)
+        if (-not [AppWindowRunNative]::SetCursorPos($x, $y)) {
+            return $false
+        }
+        Start-Sleep -Milliseconds 100
+        [AppWindowRunNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 50
+        [AppWindowRunNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        return $true
+    } catch {
+        return $false
     }
 }

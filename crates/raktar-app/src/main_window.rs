@@ -10,6 +10,7 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
 };
 
+use crate::add_step_view::AddStepView;
 pub use crate::app_lifecycle::AppRuntime;
 pub use crate::app_lifecycle::install_quit_observer;
 use crate::app_lifecycle::{
@@ -25,6 +26,7 @@ use crate::environment_view::initial_sidebar_shortcuts;
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
+use crate::notice_layer::NoticeLayer;
 use crate::notice_view::StandingNoticeView;
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
@@ -196,6 +198,8 @@ pub struct MainWindow {
     pub(crate) home_note: Option<&'static str>,
     pub(crate) frame: SidebarFrame,
     pub(crate) open_parts: Entity<OpenPartsState>,
+    pub(crate) add_step: Entity<AddStepView>,
+    pub(crate) notice_layer: NoticeLayer,
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
@@ -213,7 +217,7 @@ pub struct MainWindow {
     pub(crate) notice_focus: FocusHandle,
     pub(crate) root_focus: FocusHandle,
     _poll_task: Task<()>,
-    _subscriptions: Vec<Subscription>,
+    pub(crate) _subscriptions: Vec<Subscription>,
 }
 
 impl MainWindow {
@@ -237,6 +241,8 @@ impl MainWindow {
         } else {
             Task::ready(())
         };
+        let open_parts = cx.new(|_| OpenPartsState::new());
+        let add_step = cx.new(|cx| AddStepView::new(cx, open_parts.clone()));
         Self {
             state: MainViewState::new(),
             view: RouteView::new(),
@@ -244,7 +250,9 @@ impl MainWindow {
             app_shown: false,
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
-            open_parts: cx.new(|_| OpenPartsState::new()),
+            open_parts,
+            add_step,
+            notice_layer: NoticeLayer::new(),
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
@@ -268,6 +276,7 @@ impl MainWindow {
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.frame = self.frame.clone().resized(viewport_width(window));
+        self.notice_layer.install(window, cx);
         let subscription = cx.observe_window_bounds(window, |view, window, cx| {
             view.on_bounds_changed(window, cx);
         });
@@ -276,6 +285,7 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
+        self.install_add_step_events(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);
         });
@@ -321,6 +331,8 @@ impl MainWindow {
     }
 
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
+        self.sync_add_step_environment(cx);
+        self.poll_add_step(cx);
         let events = drain_shell_events(cx);
         let mut changed = false;
         for event in events {
@@ -383,6 +395,12 @@ impl MainWindow {
                 self.apply_environment_data(data, cx);
                 true
             }
+            ShellEvent::ProjectCreate { command_id, result } => {
+                self.add_step.update(cx, |step, cx| {
+                    step.apply_project_result(&command_id, result, cx);
+                });
+                true
+            }
             ShellEvent::Error(error) => {
                 open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
                 false
@@ -431,6 +449,7 @@ impl Render for MainWindow {
             .id("main-window-root")
             .flex()
             .flex_col()
+            .relative()
             .size_full()
             .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))
@@ -453,7 +472,8 @@ impl Render for MainWindow {
         } else {
             self.render_frame_content(&theme, main_area, cx)
         };
-        root.child(content_row)
+        let root = root.child(content_row).child(self.add_step.clone());
+        self.notice_layer.with_layer(root, window, cx)
     }
 }
 

@@ -104,6 +104,7 @@ impl PictureData {
             projects: vec![ProjectRow {
                 project_id: file.project.project_id.clone(),
                 title: file.project.title.clone(),
+                workspace_root: String::new(),
                 updated_at: None,
             }]
             .into(),
@@ -111,6 +112,7 @@ impl PictureData {
                 thread_id: file.thread.thread_id.clone(),
                 project_id: file.project.project_id,
                 title: file.thread.title.clone(),
+                retired: false,
                 created_at: None,
                 last_person_message_at: None,
             }]

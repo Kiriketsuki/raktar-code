@@ -27,7 +27,7 @@ jobs:
       - name: Restore and save the build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the app and the server
-        run: cargo build --bin raktar --bin raktar-server --example timeline_picture --example prepare_state_home --example work_panel_picture
+        run: cargo build --bin raktar --bin raktar-server --example timeline_picture --example work_panel_picture
       - name: Run the app in a window
         shell: pwsh
         run: |

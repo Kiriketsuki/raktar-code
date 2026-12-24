@@ -174,12 +174,17 @@ impl TimelineView {
         let note_changed = self.note != next_note;
         self.note = next_note;
         let change = self.model.apply_thread_data_change(data.as_ref());
-        if change.rows_reset {
+        let live_changed = if change.rows_reset {
             self.sync_rows_full(cx);
-        } else if let Some(index) = change.changed_row {
-            self.update_changed_row(index, cx);
-        }
-        if change.rows_changed() || note_changed {
+            false
+        } else {
+            if let Some(index) = change.changed_row {
+                self.update_changed_row(index, cx);
+            }
+            self.sync_live_run_labels()
+        };
+        self.ensure_run_status_timer(cx);
+        if change.rows_changed() || live_changed || note_changed {
             cx.notify();
         }
     }
@@ -190,6 +195,8 @@ impl TimelineView {
 
     pub(crate) fn refresh_clock(&mut self, cx: &mut Context<Self>) {
         self.sync_clock(cx);
+        let _ = self.sync_live_run_labels();
+        self.ensure_run_status_timer(cx);
         cx.notify();
     }
 
@@ -604,6 +611,19 @@ impl TimelineView {
         } else {
             self.entry_count.saturating_sub(old_len - new_len)
         };
+    }
+
+    pub(super) fn sync_row_at(&self, index: usize) {
+        let Some(next_row) = self.model.rows().get(index).cloned() else {
+            return;
+        };
+        {
+            let mut rows = self.rows.borrow_mut();
+            if let Some(slot) = rows.get_mut(index) {
+                *slot = next_row;
+            }
+        }
+        self.remeasure_row(index);
     }
 
     fn remeasure_row(&self, index: usize) {

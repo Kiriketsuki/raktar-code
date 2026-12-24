@@ -319,7 +319,11 @@ impl TimelineModel {
                     changed = Some(index);
                 }
                 TimelineRow::Fold(fold) if fold.activity_note && fold.label != label => {
-                    fold.label = label.clone();
+                    let old_label = std::mem::replace(&mut fold.label, label.clone());
+                    fold.aria_label = match fold.aria_label.strip_prefix(&old_label) {
+                        Some(rest) => format!("{label}{rest}"),
+                        None => label.clone(),
+                    };
                     changed = Some(index);
                 }
                 _ => {}
@@ -465,8 +469,6 @@ impl TimelineModel {
         let base = self.build_rows_with_context();
         let rows_changed = self.write_rows(Some(base), events);
         self.refresh_tool_details();
-        let _ = self.refresh_status_labels_at(self.present);
-        let _ = self.refresh_thinking_labels_at(self.present);
         self.empty_note = self.compute_empty_note();
         if rows_changed && !first_load {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -504,8 +506,6 @@ impl TimelineModel {
         let base = self.build_rows_with_context();
         let rows_changed = self.write_rows(Some(base), FoldEvents::default());
         self.refresh_tool_details();
-        let _ = self.refresh_status_labels_at(self.present);
-        let _ = self.refresh_thinking_labels_at(self.present);
         self.empty_note = self.compute_empty_note();
         if rows_changed && !self.rows.is_empty() {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -663,13 +663,17 @@ impl TimelineModel {
         let runs = array_field(content, RUNS_FIELD);
         let pending_requests = array_field(content, PENDING_REQUESTS_FIELD);
         let items = array_field(content, ITEMS_FIELD);
-        timeline_rows_with_context(
+        let (mut rows, context) = timeline_rows_with_context(
             runs,
             pending_requests,
             items,
             self.early.as_ref(),
             self.item_overrides.as_deref(),
-        )
+        );
+        let now = self.present.unix_seconds();
+        let _ = crate::run_status_row::refresh_status_labels(&mut rows, runs, now);
+        let _ = crate::run_status_row::refresh_thinking_labels(&mut rows, runs, now);
+        (rows, context)
     }
 
     fn compute_empty_note(&self) -> bool {

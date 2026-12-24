@@ -9,6 +9,7 @@ use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadR
 use raktar_app::local_time::PresentTime;
 use raktar_app::main_window::open_main_window;
 use raktar_app::route_view::{ItemOverride, ItemOverrides, ThreadData};
+use raktar_app::stop_texts;
 use raktar_app::storage::FileStateStore;
 use raktar_app::system_clock::AppClock;
 use raktar_app::tool_row_texts;
@@ -513,6 +514,17 @@ fn b76_b77_b78_activity_note_and_folded_activity_note_update_in_window(cx: &mut 
     );
 }
 
+fn stop_line_text(visual: &mut VisualTestContext, window: AnyWindowHandle) -> Option<String> {
+    with_main_view(visual, window, |view, _, _| {
+        view.stop_line().map(|line| line.text.clone())
+    })
+}
+
+fn assert_stop_line(visual: &mut VisualTestContext, window: AnyWindowHandle, expected: &str) {
+    assert!(visual.debug_bounds("stop-line-text").is_some());
+    assert_eq!(stop_line_text(visual, window).as_deref(), Some(expected));
+}
+
 // 13 A14, B46: stop line counts seconds in the window and stops its timer when the run ends.
 #[gpui::test]
 fn a14_b46_stop_line_counts_seconds_and_clears_at_run_end(cx: &mut TestAppContext) {
@@ -528,17 +540,18 @@ fn a14_b46_stop_line_counts_seconds_and_clears_at_run_end(cx: &mut TestAppContex
         thread_data_with(THREAD_ID, 1, active_run_projection(), None),
     );
     click_selector(&mut visual, "composer-stop");
-    assert!(support::a11y_tree(&mut visual).contains("Stopping the run: 0s"));
+    assert_stop_line(&mut visual, window, "Stopping the run: 0s");
+    assert!(support::a11y_tree(&mut visual).contains(stop_texts::STOP_LINE_PENDING_ARIA));
     tick_clock(&mut visual, BASE_UNIX_SEC + 1, 1);
-    assert!(support::a11y_tree(&mut visual).contains("Stopping the run: 1s"));
+    assert_stop_line(&mut visual, window, "Stopping the run: 1s");
     tick_clock(&mut visual, BASE_UNIX_SEC + 2, 1);
-    assert!(support::a11y_tree(&mut visual).contains("Stopping the run: 2s"));
+    assert_stop_line(&mut visual, window, "Stopping the run: 2s");
     tick_clock(&mut visual, BASE_UNIX_SEC + 10, 8);
-    let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains("The agent did not answer Stop: 10s"));
+    assert_stop_line(&mut visual, window, "The agent did not answer Stop: 10s");
+    assert!(support::a11y_tree(&mut visual).contains(stop_texts::STOP_LINE_UNANSWERED_ARIA));
     assert!(visual.debug_bounds("stop-line-emergency-stop").is_some());
     tick_clock(&mut visual, BASE_UNIX_SEC + 11, 1);
-    assert!(support::a11y_tree(&mut visual).contains("The agent did not answer Stop: 11s"));
+    assert_stop_line(&mut visual, window, "The agent did not answer Stop: 11s");
     let ended = projection_arc(
         vec![run_json(
             "r1",

@@ -1,24 +1,31 @@
 //! GPUI chooser, list and composer row of spec 10 B6 to B9, B78 to B80 and B91.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Render, Role,
-    ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px, rgb,
+    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Render, Role, ScrollHandle, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, point, px, rgb,
 };
 
 use crate::chooser_keys::{
     ChooserAction, ChooserKey, ChooserOpenState, OpenPanel, chooser_key_action,
     highlight_child_index, scroll_target_for_key,
 };
-use crate::chooser_list_view::{list_max_height, model_header, model_row_element, panel_ids};
+use crate::chooser_list_view::{
+    chooser_button, list_max_height, model_header, model_row_element, panel_ids, send_button,
+    settings_button,
+};
 use crate::chooser_model::{ChooserViewModel, ModelRow, ProviderLine};
 use crate::chooser_texts;
 use crate::composer_row_layout::ComposerRowLayout;
+use crate::control_look::{
+    control_focus_handle, cycle_focus_handles, is_plain_tab_key, record_keyboard_focus_step,
+    window_focus_origin,
+};
+use crate::control_look_rule::FocusOrigin;
 use crate::home_view::ClickAction;
 use crate::mode_view;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::permission_mode_view::ModeRow;
-use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::stop_host::StopButtonInput;
 use crate::theme::{
     CHOOSER_LIST_MAX_HEIGHT, COMPOSER_ROW_GAP, COMPOSER_ROW_HEIGHT, COMPOSER_ROW_PADDING_X,
@@ -86,6 +93,7 @@ pub struct ChooserPopupView {
     placement: PopupPlacement,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
+    mode_header_focus: FocusHandle,
     open_parts: Entity<OpenPartsState>,
     return_focus: Option<FocusHandle>,
 }
@@ -104,7 +112,8 @@ impl ChooserPopupView {
             mode_known: false,
             placement: PopupPlacement::default(),
             scroll: ScrollHandle::new(),
-            focus_handle: cx.focus_handle().tab_stop(true),
+            focus_handle: cx.focus_handle(),
+            mode_header_focus: control_focus_handle(cx),
             open_parts,
             return_focus: None,
         }
@@ -112,6 +121,27 @@ impl ChooserPopupView {
 
     pub(crate) fn is_open(&self) -> bool {
         self.open.panel != OpenPanel::None
+    }
+
+    pub(crate) fn handle_tab(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        if self.open.panel == OpenPanel::Models && self.provider_line.is_some() && self.mode_known {
+            let handles = [self.focus_handle.clone(), self.mode_header_focus.clone()];
+            if cycle_focus_handles(&handles, backwards, window, cx) == Some(1) {
+                self.scroll.scroll_to_item(0);
+            }
+            return true;
+        }
+        window.focus(&self.focus_handle, cx);
+        record_keyboard_focus_step(window, cx);
+        true
     }
 
     pub(crate) fn open_models(
@@ -279,20 +309,37 @@ impl ChooserPopupView {
         cx.emit(ChooserEvent::ModeChosen(mode));
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key.as_str() == "escape" {
+    fn on_capture_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if is_plain_tab_key(event) {
+            if crate::text_field::text_field_composition_open(window, cx) {
+                return;
+            }
+            self.handle_tab(event.keystroke.modifiers.shift, window, cx);
+            cx.stop_propagation();
+        } else if event.keystroke.key.as_str() == "escape" {
             let parts = self.open_parts.clone();
             if handle_escape_key(&parts, event, window, cx) {
                 cx.stop_propagation();
             }
-            return;
         }
-        if event.keystroke.modifiers.modified() {
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode_header_focus.is_focused(window) || event.keystroke.modifiers.modified() {
             return;
         }
         let Some(key) = key_from_text(event.keystroke.key.as_str()) else {
             return;
         };
+        if event.is_held && matches!(key, ChooserKey::Enter | ChooserKey::Space) {
+            cx.stop_propagation();
+            return;
+        }
         let (next, action) = chooser_key_action(&self.open, &self.model_rows, &self.mode_rows, key);
         self.open = next;
         match action {
@@ -316,7 +363,13 @@ impl ChooserPopupView {
         }
     }
 
-    fn panel_children(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn panel_children(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let origin = window_focus_origin(window, cx);
         let mut children = Vec::new();
         if self.open.panel == OpenPanel::Models {
             if let Some(line) = self.provider_line.clone() {
@@ -327,8 +380,13 @@ impl ChooserPopupView {
                 if self.mode_changing {
                     mode_text.push_str(chooser_texts::MODE_CHANGING_LABEL);
                 }
-                let mut mode_control =
-                    mode_view::mode_header_control(theme, &mode_text, self.mode_known);
+                let mut mode_control = mode_view::mode_header_control(
+                    theme,
+                    &mode_text,
+                    &self.mode_header_focus,
+                    self.mode_known,
+                    origin,
+                );
                 if self.mode_known {
                     mode_control =
                         mode_control.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -337,9 +395,9 @@ impl ChooserPopupView {
                 }
                 children.push(model_header(theme, &line, mode_control).into_any_element());
             }
-            render_model_rows(theme, self, cx, &mut children);
+            render_model_rows(theme, self, origin, cx, &mut children);
         } else {
-            render_mode_rows(theme, self, cx, &mut children);
+            render_mode_rows(theme, self, origin, cx, &mut children);
         }
         children
     }
@@ -360,6 +418,7 @@ fn key_from_text(key: &str) -> Option<ChooserKey> {
 fn render_model_rows(
     theme: &Theme,
     view: &mut ChooserPopupView,
+    origin: FocusOrigin,
     cx: &mut Context<ChooserPopupView>,
     children: &mut Vec<AnyElement>,
 ) {
@@ -370,6 +429,7 @@ fn render_model_rows(
             theme,
             &row,
             active.as_deref() == Some(row.model_id.as_str()),
+            origin,
         );
         if row.enabled {
             let provider_id = row.provider_id.clone();
@@ -379,12 +439,6 @@ fn render_model_rows(
                     this.choose_model(provider_id.clone(), model_id.clone(), window, cx);
                 },
             ));
-        } else {
-            element = element.aria_description(
-                row.reason
-                    .clone()
-                    .unwrap_or_else(|| DISABLED_DESCRIPTION.to_string()),
-            );
         }
         children.push(element.into_any_element());
     }
@@ -403,14 +457,19 @@ fn render_model_rows(
 fn render_mode_rows(
     theme: &Theme,
     view: &mut ChooserPopupView,
+    origin: FocusOrigin,
     cx: &mut Context<ChooserPopupView>,
     children: &mut Vec<AnyElement>,
 ) {
     let rows = view.mode_rows.clone();
     let active = view.open.highlighted_id.clone();
     for row in rows {
-        let mut element =
-            mode_view::mode_row(theme, &row, active.as_deref() == Some(row.mode.as_str()));
+        let mut element = mode_view::mode_row(
+            theme,
+            &row,
+            active.as_deref() == Some(row.mode.as_str()),
+            origin,
+        );
         if row.enabled {
             let mode = row.mode;
             element = element.on_click(cx.listener(
@@ -423,6 +482,32 @@ fn render_mode_rows(
     }
 }
 
+fn popup_dimensions(placement: PopupPlacement, window: &Window) -> (f32, f32) {
+    let max_height = if placement.above_field {
+        placement.max_height
+    } else {
+        list_max_height(window)
+    };
+    let bottom = if placement.above_field {
+        COMPOSER_ROW_HEIGHT + placement.field_height + 2.0 * CONTENT_GAP
+    } else {
+        COMPOSER_ROW_HEIGHT + COMPOSER_ROW_GAP
+    };
+    (max_height, bottom)
+}
+
+fn popup_scroll_area(scroll: &ScrollHandle, children: Vec<AnyElement>) -> Stateful<Div> {
+    // The scroll is inside of the border, so a row at the end shows in full.
+    div()
+        .id(CHOOSER_SCROLL_ID)
+        .flex()
+        .flex_col()
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .children(children)
+}
+
 impl Render for ChooserPopupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.is_open() {
@@ -430,17 +515,8 @@ impl Render for ChooserPopupView {
         }
         let theme = crate::main_window::current_theme(cx);
         let (id, label) = panel_ids(self.open.panel);
-        let children = self.panel_children(&theme, cx);
-        let max_height = if self.placement.above_field {
-            self.placement.max_height
-        } else {
-            list_max_height(window)
-        };
-        let bottom = if self.placement.above_field {
-            COMPOSER_ROW_HEIGHT + self.placement.field_height + 2.0 * CONTENT_GAP
-        } else {
-            COMPOSER_ROW_HEIGHT + COMPOSER_ROW_GAP
-        };
+        let children = self.panel_children(&theme, window, cx);
+        let (max_height, bottom) = popup_dimensions(self.placement, window);
         div()
             .id(id)
             .debug_selector(|| id.to_string())
@@ -448,11 +524,8 @@ impl Render for ChooserPopupView {
             .role(Role::ListBox)
             .aria_label(label)
             .track_focus(&self.focus_handle)
-            .on_key_down(
-                cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    this.on_key(event, window, cx)
-                }),
-            )
+            .capture_key_down(cx.listener(ChooserPopupView::on_capture_key))
+            .on_key_down(cx.listener(ChooserPopupView::on_key))
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                 if this.is_open() {
                     this.close_by_user(window, cx);
@@ -473,17 +546,7 @@ impl Render for ChooserPopupView {
             .rounded_md()
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
-            // The scroll is inside of the border, so a row at the end shows in full.
-            .child(
-                div()
-                    .id(CHOOSER_SCROLL_ID)
-                    .flex()
-                    .flex_col()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(children),
-            )
+            .child(popup_scroll_area(&self.scroll, children))
             .into_any_element()
     }
 }
@@ -499,155 +562,7 @@ pub(crate) struct ComposerRowTargets {
     pub stop: Option<StopButtonInput>,
     pub stop_click: Option<ClickAction>,
     pub popup_anchor: PopupAnchor,
-}
-
-fn chooser_label(view: &ChooserViewModel) -> String {
-    let line = &view.provider_line;
-    if line.provider_id.is_none() {
-        return chooser_texts::CHOOSER_LABEL.to_string();
-    }
-    let model = view
-        .model_rows
-        .iter()
-        .find(|row| row.selected)
-        .map(|row| row.name.as_str());
-    match model {
-        Some(name) => format!("{}: {}", line.name, name),
-        None => line.name.clone(),
-    }
-}
-
-fn chooser_button(
-    theme: &Theme,
-    view: &ChooserViewModel,
-    width: f32,
-    focus: &FocusHandle,
-    click: ClickAction,
-) -> Stateful<Div> {
-    let label = chooser_label(view);
-    let enabled = view.provider_line.provider_id.is_some() && !view.controls_locked;
-    let mut button = div()
-        .id(chooser_texts::CHOOSER_CONTROL_ID)
-        .debug_selector(|| chooser_texts::CHOOSER_CONTROL_ID.to_string())
-        .accessibility_id(chooser_texts::CHOOSER_CONTROL_ID)
-        .role(Role::Button)
-        .aria_label(format!("{}{}", chooser_texts::CHOOSER_ARIA_PREFIX, label))
-        .w(px(width))
-        .h(px(COMPOSER_ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY))
-        .overflow_hidden();
-    if enabled {
-        button = button
-            .track_focus(focus)
-            .tab_stop(true)
-            .text_color(rgb(theme.palette.foreground))
-            .on_click(
-                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    click(event, window, cx)
-                },
-            )
-            .child(div().w_full().truncate().child(label));
-    } else {
-        button = mode_view::apply_disabled_reason(button, view.controls_lock_reason)
-            .text_color(rgb(theme.palette.muted_foreground))
-            .child(label);
-    }
-    button
-}
-
-fn settings_button(
-    theme: &Theme,
-    width: f32,
-    focus: &FocusHandle,
-    click: ClickAction,
-) -> Stateful<Div> {
-    div()
-        .id(chooser_texts::CHOOSER_SETTINGS_ID)
-        .debug_selector(|| chooser_texts::CHOOSER_SETTINGS_ID.to_string())
-        .role(Role::Button)
-        .aria_label(chooser_texts::AGENT_NOTICE_SETTINGS_LABEL)
-        .track_focus(focus)
-        .tab_stop(true)
-        .w(px(width))
-        .h(px(COMPOSER_ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .overflow_hidden()
-        .on_click(
-            move |event: &ClickEvent, window: &mut Window, cx: &mut App| click(event, window, cx),
-        )
-        .child(
-            div()
-                .w_full()
-                .truncate()
-                .child(chooser_texts::AGENT_NOTICE_SETTINGS_LABEL),
-        )
-}
-
-fn send_button(
-    theme: &Theme,
-    view: &ChooserViewModel,
-    width: f32,
-    focus: &FocusHandle,
-    click: ClickAction,
-) -> Stateful<Div> {
-    let mut button = div()
-        .id("composer-send")
-        .debug_selector(|| "composer-send".to_string())
-        .accessibility_id("composer-send")
-        .role(Role::Button)
-        .aria_label(crate::composer_texts::SEND_ARIA_LABEL)
-        .w(px(width))
-        .h(px(COMPOSER_ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY));
-    if view.send.enabled {
-        button = button
-            .track_focus(focus)
-            .tab_stop(true)
-            .text_color(rgb(theme.palette.foreground))
-            .on_click(
-                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    click(event, window, cx)
-                },
-            );
-    } else {
-        if let Some(reason) = view.send.reason_text.clone() {
-            button = button.aria_description(reason);
-        }
-        if view.send.reason == Some(crate::composer_model::SendBlocker::Sending) {
-            button = button.on_click(
-                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    click(event, window, cx)
-                },
-            );
-        }
-        button = button.text_color(rgb(theme.palette.muted_foreground));
-    }
-    button.child(crate::composer_texts::SEND_LABEL)
+    pub focus_origin: FocusOrigin,
 }
 
 pub(crate) fn render_composer_row(
@@ -669,6 +584,7 @@ pub(crate) fn render_composer_row(
         stop,
         stop_click,
         popup_anchor,
+        focus_origin,
     } = targets;
     let mut row = composer_row_base();
     let mut chooser_slot = div().relative().child(primary_control(
@@ -676,6 +592,7 @@ pub(crate) fn render_composer_row(
         view,
         layout.chooser_width,
         &chooser_focus,
+        focus_origin,
         settings_click,
         chooser_click,
     ));
@@ -687,6 +604,7 @@ pub(crate) fn render_composer_row(
             layout.mode_width,
             mode_changing,
             mode_focus,
+            focus_origin,
             mode_click,
         ));
     }
@@ -709,6 +627,7 @@ pub(crate) fn render_composer_row(
         view,
         layout,
         &send_focus,
+        focus_origin,
         stop,
         stop_click,
         send_click,
@@ -734,21 +653,24 @@ fn primary_control(
     view: &ChooserViewModel,
     width: f32,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     settings_click: ClickAction,
     chooser_click: ClickAction,
 ) -> Stateful<Div> {
     if view.provider_line.show_settings_control {
-        settings_button(theme, width, focus, settings_click)
+        settings_button(theme, width, focus, origin, settings_click)
     } else {
-        chooser_button(theme, view, width, focus, chooser_click)
+        chooser_button(theme, view, width, focus, origin, chooser_click)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn action_slot(
     theme: &Theme,
     view: &ChooserViewModel,
     layout: ComposerRowLayout,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     stop: Option<StopButtonInput>,
     stop_click: Option<ClickAction>,
     send_click: ClickAction,
@@ -759,6 +681,7 @@ fn action_slot(
                 theme,
                 &stop,
                 focus,
+                origin,
                 move |event, window, cx| click(event, window, cx),
             );
             div()
@@ -768,7 +691,8 @@ fn action_slot(
                 .child(button)
                 .into_any_element()
         }
-        _ => send_button(theme, view, layout.send_width, focus, send_click).into_any_element(),
+        _ => send_button(theme, view, layout.send_width, focus, origin, send_click)
+            .into_any_element(),
     }
 }
 

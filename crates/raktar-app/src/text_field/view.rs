@@ -3,10 +3,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Global, Hsla,
+    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Hsla,
     KeyDownEvent, Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
 };
 
+use super::focus_state::{
+    clear_non_composer_focus, clear_text_field_focus, install_text_field_focus,
+    set_composition_state, set_non_composer_focus, set_text_field_focus,
+};
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 use super::model::{FieldMode, ShownRow, TextConfig, TextModel};
 use super::mouse::key_event;
@@ -14,42 +18,13 @@ use super::moves::{KeyModifiers as MoveModifiers, MoveCommand, command_for_key};
 use super::text::Position;
 use super::undo::EditKind;
 use crate::composer_model::ScrollAction;
+use crate::control_look::{
+    clear_pending_focus_return, control_focus_handle, is_plain_tab_key, record_keyboard_focus_step,
+};
 use crate::open_parts_state::{OpenPartsState, handle_escape_key};
 use crate::theme;
 
 const MAX_CACHED_SHAPES: usize = 256;
-
-#[derive(Default)]
-struct TextFieldFocus {
-    non_composer: Option<FocusHandle>,
-}
-
-impl Global for TextFieldFocus {}
-
-pub(crate) fn install_text_field_focus(cx: &mut App) {
-    cx.set_global(TextFieldFocus::default());
-}
-
-pub(crate) fn non_composer_text_field_focused(window: &Window, cx: &App) -> bool {
-    cx.try_global::<TextFieldFocus>()
-        .and_then(|state| state.non_composer.as_ref())
-        .is_some_and(|handle| handle.is_focused(window))
-}
-
-fn set_non_composer_focus(cx: &mut App, handle: FocusHandle) {
-    if cx.try_global::<TextFieldFocus>().is_some() {
-        cx.global_mut::<TextFieldFocus>().non_composer = Some(handle);
-    }
-}
-
-fn clear_non_composer_focus(cx: &mut App, handle: &FocusHandle) {
-    if cx.try_global::<TextFieldFocus>().is_some() {
-        let state = cx.global_mut::<TextFieldFocus>();
-        if state.non_composer.as_ref() == Some(handle) {
-            state.non_composer = None;
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextKey {
@@ -273,7 +248,7 @@ impl TextFieldView {
         model: TextModel,
         props: TextFieldProps,
     ) -> Self {
-        let focus_handle = cx.focus_handle().tab_stop(true);
+        let focus_handle = control_focus_handle(cx);
         let metrics = ViewMetrics::new(Rc::clone(window.text_system()), theme::palette_for(cx));
         let config = layout_config(&model, &props);
         let mut layout = FieldLayout::new(config);
@@ -283,9 +258,11 @@ impl TextFieldView {
             let elapsed = cx.background_executor().now().duration_since(start);
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         });
+        install_text_field_focus(cx);
         let non_composer = !props.composer_mode;
         let focus_in_handle = focus_handle.clone();
         let focus_in = cx.on_focus_in(&focus_handle, window, move |_view, _window, cx| {
+            set_text_field_focus(cx, focus_in_handle.clone());
             if non_composer {
                 set_non_composer_focus(cx, focus_in_handle.clone());
             }
@@ -293,9 +270,11 @@ impl TextFieldView {
         });
         let focus_out_handle = focus_handle.clone();
         let focus_out = cx.on_blur(&focus_handle, window, move |view, window, cx| {
+            clear_text_field_focus(cx, &focus_out_handle);
             if non_composer {
                 clear_non_composer_focus(cx, &focus_out_handle);
             }
+            set_composition_state(cx, &focus_out_handle, false);
             view.blur_commit(window, cx);
         });
         Self {
@@ -547,7 +526,9 @@ impl TextFieldView {
         cx: &mut Context<Self>,
     ) {
         let before_revision = self.model.borrow().text_revision();
+        let composing = next.is_composing();
         *self.model.borrow_mut() = next;
+        set_composition_state(cx, &self.focus_handle, composing);
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
         self.sync_layout();
@@ -574,12 +555,14 @@ impl TextFieldView {
         let before_selection = current.selection();
         let before_composition = current.composition_range();
         let next = edit(current);
+        let composing = next.is_composing();
         let changed = next.text_revision() != before_revision;
         let state_changed = changed
             || next.cursor() != before_cursor
             || next.selection() != before_selection
             || next.composition_range() != before_composition;
         *self.model.borrow_mut() = next;
+        set_composition_state(cx, &self.focus_handle, composing);
         if !state_changed {
             return;
         }
@@ -588,6 +571,7 @@ impl TextFieldView {
         self.sync_layout();
         cx.notify();
         if changed {
+            clear_pending_focus_return(window, cx);
             window.notify_text_input_changed(&self.focus_handle);
             cx.emit(TextEvent::Changed);
         }
@@ -658,7 +642,7 @@ impl TextFieldView {
             self.on_escape(event, primary, window, cx);
             return;
         }
-        if key == "tab" {
+        if is_plain_tab_key(event) {
             self.handle_tab_key(event, primary, shift, window, cx);
             cx.stop_propagation();
             return;
@@ -691,11 +675,15 @@ impl TextFieldView {
             primary,
             composition_open,
         )));
+        if composition_open {
+            return;
+        }
         if shift {
             window.focus_prev(cx);
         } else {
             window.focus_next(cx);
         }
+        record_keyboard_focus_step(window, cx);
     }
 
     fn on_enter(

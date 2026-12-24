@@ -7,7 +7,7 @@ use crate::common::http::{Response, request};
 use crate::common::ws::{WebSocketClient, WsRead};
 use crate::common::{ProcessOutput, WAIT_TIMEOUT};
 use raktar_core::RUN_UPDATED_EVENT;
-use raktar_wire::{Envelope, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE};
+use raktar_wire::{ANSWER_APPROVAL_REQUEST, Envelope, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE};
 use serde_json::{Value, json};
 
 use super::{assert_error, command_response, fake_agent_path, open_socket, subscribe};
@@ -80,12 +80,18 @@ pub fn wait_snapshot(client: &mut WebSocketClient, sub_id: &str) -> Envelope {
 }
 
 pub fn wait_provider_ready(client: &mut WebSocketClient) {
-    wait_for_frame(client, "provider ready", |frame| {
+    let record = wait_provider_settled_record(client);
+    assert_eq!(record["status"], PROVIDER_READY);
+}
+
+pub fn wait_provider_settled_record(client: &mut WebSocketClient) -> Value {
+    let frame = wait_for_frame(client, "settled provider record", |frame| {
         frame.kind == EnvelopeKind::Update
             && frame.name == ENVIRONMENT_STREAM
             && frame.payload["part"] == "provider_records"
-            && frame.payload["value"][0]["status"] == PROVIDER_READY
+            && frame.payload["value"][0]["found"] == true
     });
+    frame.payload["value"][0].clone()
 }
 
 pub fn wait_catalog_update<F>(client: &mut WebSocketClient, mut pred: F) -> Envelope
@@ -165,13 +171,7 @@ pub fn configure_local_agent(port: u16, session: &str, command_id: &str, argumen
     configure_local_agent_on_socket(port, session, command_id, arguments, &mut env_ws);
 }
 
-pub fn configure_local_agent_on_socket(
-    port: u16,
-    session: &str,
-    command_id: &str,
-    arguments: &[&str],
-    env_ws: &mut WebSocketClient,
-) {
+pub fn send_local_agent_settings(port: u16, session: &str, command_id: &str, arguments: &[&str]) {
     let binary = fake_agent_path().to_string_lossy().into_owned();
     let response = command_response(
         port,
@@ -186,5 +186,50 @@ pub fn configure_local_agent_on_socket(
         }),
     );
     assert_eq!(response.status, HTTP_OK);
+}
+
+pub fn configure_local_agent_on_socket(
+    port: u16,
+    session: &str,
+    command_id: &str,
+    arguments: &[&str],
+    env_ws: &mut WebSocketClient,
+) {
+    send_local_agent_settings(port, session, command_id, arguments);
     wait_provider_ready(env_ws);
+}
+
+pub fn answer_approval_request(
+    port: u16,
+    session: &str,
+    command_id: &str,
+    thread_id: &str,
+    request_id: &str,
+    decision: &str,
+) {
+    let response = command_response(
+        port,
+        session,
+        command_id,
+        ANSWER_APPROVAL_REQUEST,
+        json!({
+            "thread_id": thread_id,
+            "request_id": request_id,
+            "approval_decision": decision,
+        }),
+    );
+    assert_eq!(response.status, HTTP_OK);
+}
+
+pub fn thread_projection(port: u16, session: &str, thread_id: &str) -> Value {
+    const SNAPSHOT_SUB_ID: &str = "thread-projection-sub";
+    let mut client = open_socket(port, session);
+    subscribe(
+        &mut client,
+        SNAPSHOT_SUB_ID,
+        THREAD_STREAM,
+        json!({ "thread_id": thread_id, "stream_text": false }),
+    );
+    let frame = wait_snapshot(&mut client, SNAPSHOT_SUB_ID);
+    frame.payload["projection"].clone()
 }

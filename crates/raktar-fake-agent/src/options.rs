@@ -103,6 +103,7 @@ pub enum TurnScript {
     AskThenEnd,
     StreamText,
     OpenItems,
+    RealShape,
 }
 
 impl TurnScript {
@@ -126,6 +127,7 @@ impl TurnScript {
             "ask-then-end" => Ok(Self::AskThenEnd),
             "stream-text" => Ok(Self::StreamText),
             "open-items" => Ok(Self::OpenItems),
+            "real-shape" => Ok(Self::RealShape),
             other => Err(format!("unknown turn script: {other}")),
         }
     }

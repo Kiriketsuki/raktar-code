@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgb,
 };
 
-use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look::{ControlLook, apply_control_look, with_sign_control_hint};
 use crate::control_look_rule::FocusOrigin;
 use crate::letter_tile::{LetterTile, letter_tile};
 use crate::route_view::TopBarContent;
@@ -180,7 +180,7 @@ fn control_button(
     origin: FocusOrigin,
     action: WindowControlAction,
 ) -> impl IntoElement {
-    apply_control_look(
+    let button = with_sign_control_hint(
         div()
             .id(id)
             .debug_selector(move || id.to_string())
@@ -191,7 +191,6 @@ fn control_button(
             .h_full()
             .window_control_area(area)
             .role(Role::Button)
-            .aria_label(label)
             .text_size(px(WINDOW_CONTROL_FONT_SIZE))
             .text_color(rgb(theme.palette.foreground))
             .on_click(move |event, window, _| {
@@ -200,6 +199,14 @@ fn control_button(
                 }
             })
             .child(symbol),
+        id,
+        label,
+        None,
+        Some(focus),
+        true,
+    );
+    apply_control_look(
+        button,
         Some(focus),
         ControlLook::borderless_button(theme.palette, origin, true),
     )

@@ -3,12 +3,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Toggled, Window, actions, div, px, rgb, rgba,
+    App, ClickEvent, Div, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Role, ScrollHandle, Stateful, StatefulInteractiveElement,
+    Styled, Toggled, Window, actions, div, px, rgb, rgba,
 };
 
-use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look::{ControlLook, apply_control_look, with_sign_control_hint};
 use crate::control_look_rule::FocusOrigin;
 use crate::environment_bindings::KeyboardBindings;
 use crate::file_diff_view::{FileDiffHandlers, render_file_diff};
@@ -17,7 +17,7 @@ use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
 use crate::theme::{
     CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
-    WORK_PANEL_BODY_PADDING, WORK_PANEL_HEADER_HEIGHT, WORK_PANEL_TAB_HEIGHT, palette_for,
+    WORK_PANEL_BODY_PADDING, WORK_PANEL_HEADER_HEIGHT, WORK_PANEL_TAB_HEIGHT,
 };
 use crate::work_panel_model::{
     WorkPanelFrameView, WorkPanelPlacement, WorkPanelTab, WorkPanelThreadState,
@@ -35,7 +35,6 @@ pub const WORK_PANEL_EMPTY_ID: &str = "work-panel-empty";
 pub const WORK_PANEL_CONTENT_ID: &str = "work-panel-content";
 pub const WORK_PANEL_HEADER_ID: &str = "thread-view-header";
 pub const WORK_PANEL_CONVERSATION_ID: &str = "work-panel-conversation";
-const WORK_PANEL_TOOLTIP_ID: &str = "work-panel-tooltip";
 
 pub type WorkPanelTabAction = Rc<dyn Fn(usize, &ClickEvent, &mut Window, &mut App)>;
 
@@ -52,27 +51,6 @@ pub struct WorkPanelTabHandlers {
     pub tab_scroll: ScrollHandle,
     pub preview: Option<FilePreviewHandlers>,
     pub diff: Option<FileDiffHandlers>,
-}
-
-struct WorkPanelTooltip {
-    text: SharedString,
-}
-
-impl Render for WorkPanelTooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = palette_for(cx);
-        div()
-            .id(WORK_PANEL_TOOLTIP_ID)
-            .debug_selector(|| WORK_PANEL_TOOLTIP_ID.to_string())
-            .px(px(CONTROL_PADDING_X))
-            .py(px(CONTROL_PADDING_Y))
-            .bg(rgb(palette.panel))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .text_size(px(TEXT_SIZE_BODY))
-            .text_color(rgb(palette.foreground))
-            .child(self.text.clone())
-    }
 }
 
 pub fn work_panel_tab_id(index: usize) -> String {
@@ -109,39 +87,37 @@ pub fn render_work_panel_toggle(
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = work_panel_toggle_label(open);
-    let tooltip = work_panel_toggle_tooltip(open, Platform::current(), bindings);
-    let tooltip_for_view = tooltip.clone();
+    let shortcut = effective_work_panel_toggle_chord(bindings)
+        .map(|chord| shortcut_label(&chord, Platform::current()));
     let (text_color, background, border) = toggle_colors(theme, enabled, open);
-    let description = if enabled {
-        tooltip
-    } else {
-        DISABLED_DESCRIPTION.to_string()
-    };
-    let mut control = div()
-        .id(WORK_PANEL_TOGGLE_ID)
-        .debug_selector(|| WORK_PANEL_TOGGLE_ID.to_string())
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(WORK_PANEL_TAB_HEIGHT))
-        .px(px(CONTROL_PADDING_X))
-        .border_1()
-        .border_color(rgb(border))
-        .rounded_sm()
-        .bg(rgb(background))
-        .role(Role::Button)
-        .aria_label(label)
-        .aria_description(description)
-        .aria_toggled(Toggled::from(open))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(text_color))
-        .tooltip(move |_window, cx| {
-            let text: SharedString = tooltip_for_view.clone().into();
-            cx.new(|_| WorkPanelTooltip { text }).into()
-        })
-        .child(work_panel_texts::TOGGLE_SYMBOL);
+    let mut control = with_sign_control_hint(
+        div()
+            .id(WORK_PANEL_TOGGLE_ID)
+            .debug_selector(|| WORK_PANEL_TOGGLE_ID.to_string())
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(WORK_PANEL_TAB_HEIGHT))
+            .px(px(CONTROL_PADDING_X))
+            .border_1()
+            .border_color(rgb(border))
+            .rounded_sm()
+            .bg(rgb(background))
+            .role(Role::Button)
+            .aria_toggled(Toggled::from(open))
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(text_color))
+            .child(work_panel_texts::TOGGLE_SYMBOL),
+        WORK_PANEL_TOGGLE_ID,
+        label,
+        shortcut,
+        Some(focus),
+        enabled,
+    );
     if enabled {
         control = control.on_click(click);
+    } else {
+        control = control.aria_description(DISABLED_DESCRIPTION);
     }
     let look = ControlLook::button(theme.palette, origin, enabled);
     apply_control_look(control, Some(focus), look)
@@ -356,23 +332,29 @@ fn tab_close_control(
     let close_id = work_panel_tab_close_id(index);
     let close_selector = close_id.clone();
     let close_label = work_panel_texts::close_tab_label(&title);
-    let element = div()
-        .id(close_id)
-        .debug_selector(move || close_selector.clone())
-        .role(Role::Button)
-        .aria_label(close_label)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h_full()
-        .px(px(CONTROL_PADDING_X))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            close_tab(index, event, window, cx);
-        })
-        .child(work_panel_texts::TAB_CLOSE_SYMBOL);
+    let element = with_sign_control_hint(
+        div()
+            .id(close_id.clone())
+            .debug_selector(move || close_selector.clone())
+            .role(Role::Button)
+            .flex()
+            .items_center()
+            .justify_center()
+            .h_full()
+            .px(px(CONTROL_PADDING_X))
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.muted_foreground))
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                close_tab(index, event, window, cx);
+            })
+            .child(work_panel_texts::TAB_CLOSE_SYMBOL),
+        close_id,
+        close_label,
+        None,
+        Some(&focus.close),
+        true,
+    );
     apply_control_look(
         element,
         Some(&focus.close),

@@ -54,6 +54,8 @@ pub mod composer_send;
 pub mod composer_texts;
 pub mod composer_view;
 pub mod connection_notice;
+pub mod control_hint;
+pub mod control_hint_rule;
 pub mod control_look;
 pub mod control_look_rule;
 pub mod control_pictures;

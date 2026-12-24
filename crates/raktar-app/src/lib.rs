@@ -110,6 +110,9 @@ pub mod timeline_rows;
 pub mod timeline_view;
 mod timeline_view_parts;
 pub mod top_bar;
+pub mod welcome_gate_model;
+pub mod welcome_gate_texts;
+pub mod welcome_gate_view;
 pub mod window_placement;
 pub mod window_title;
 

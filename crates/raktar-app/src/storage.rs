@@ -72,7 +72,7 @@ pub struct StorageError {
 }
 
 impl StorageError {
-    fn new(kind: StorageErrorKind) -> Self {
+    pub(crate) fn new(kind: StorageErrorKind) -> Self {
         Self { kind }
     }
 
@@ -96,6 +96,9 @@ impl std::error::Error for StorageError {}
 pub trait LocalStateStore {
     fn load_state(&self) -> LocalState;
     fn load_preferences(&self) -> DevicePreferences;
+    fn read_preferences_checked(&self) -> Result<DevicePreferences, StorageError> {
+        Ok(self.load_preferences())
+    }
     fn load_window_placement(&self) -> Option<Placement>;
     fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError>;
     fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError>;
@@ -142,6 +145,16 @@ impl FileStateStore {
         state.drafts
     }
 
+    /// Read settings with a distinct result for a missing file and a failed read.
+    /// Spec 07 E13: a missing file is no error and starts with the default values.
+    pub fn read_preferences_checked(&self) -> Result<DevicePreferences, StorageError> {
+        match read_document::<DevicePreferences>(&self.path(PREFERENCES_FILE)) {
+            Ok(Some(preferences)) => Ok(preferences),
+            Ok(None) => Ok(DevicePreferences::default()),
+            Err(error) => Err(error),
+        }
+    }
+
     fn load_thread_texts(&self) -> SavedThreadTexts {
         match read_document::<SavedThreadTexts>(&self.path(THREAD_TEXTS_FILE)) {
             Ok(Some(texts)) if thread_texts_are_valid(&texts) => texts,
@@ -181,6 +194,10 @@ impl LocalStateStore for FileStateStore {
 
     fn load_preferences(&self) -> DevicePreferences {
         load_default(&self.path(PREFERENCES_FILE))
+    }
+
+    fn read_preferences_checked(&self) -> Result<DevicePreferences, StorageError> {
+        FileStateStore::read_preferences_checked(self)
     }
 
     fn load_window_placement(&self) -> Option<Placement> {

@@ -10,8 +10,9 @@ use crate::environment_view::default_sidebar_shortcut_text;
 use crate::local_state::{Draft, LocalState};
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::shell_runner::{ShellEvent, ShellHandle};
-use crate::state_writer::StateWriteRunner;
+use crate::state_writer::{PreferenceReadOutcome, StateWriteRunner};
 use crate::storage::{FileStateStore, LocalStateStore};
+use crate::welcome_gate_model::LocalSettingsState;
 use crate::window_placement::{Placement, PlacementTracker, Rect};
 
 /// App state that outlives the main window. The runtime stops the server on quit.
@@ -22,6 +23,7 @@ pub struct AppRuntime {
     started: Instant,
     fatal_shown: bool,
     state_writer: StateWriteRunner,
+    local_settings: LocalSettingsState,
     pub(crate) sidebar_shortcuts: Vec<String>,
 }
 
@@ -34,10 +36,18 @@ impl AppRuntime {
         store: Option<FileStateStore>,
         started: Instant,
     ) -> Self {
-        let state_writer = match store.as_ref() {
+        let local_settings = match store.as_ref() {
+            Some(store) => match FileStateStore::read_preferences_checked(store) {
+                Ok(_) => LocalSettingsState::Ready,
+                Err(_) => LocalSettingsState::Failed,
+            },
+            None => LocalSettingsState::Ready,
+        };
+        let mut state_writer = match store.as_ref() {
             Some(store) => StateWriteRunner::new(store.load_state(), store.clone()),
             None => StateWriteRunner::memory_only(LocalState::default()),
         };
+        state_writer.set_preferences_writable(local_settings == LocalSettingsState::Ready);
         Self {
             shell,
             placement,
@@ -45,9 +55,42 @@ impl AppRuntime {
             started,
             fatal_shown: false,
             state_writer,
+            local_settings,
             sidebar_shortcuts: vec![default_sidebar_shortcut_text()],
         }
     }
+}
+
+pub(crate) fn initial_local_settings(cx: &App) -> LocalSettingsState {
+    cx.try_global::<AppRuntime>()
+        .map_or(LocalSettingsState::Reading, |runtime| {
+            runtime.local_settings
+        })
+}
+
+pub(crate) fn request_local_settings_read(cx: &mut App) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let runtime = cx.global_mut::<AppRuntime>();
+    runtime.local_settings = LocalSettingsState::Reading;
+    runtime.state_writer.request_preferences_read();
+}
+
+pub(crate) fn take_local_settings_reads(cx: &mut App) -> Vec<PreferenceReadOutcome> {
+    if !cx.has_global::<AppRuntime>() {
+        return Vec::new();
+    }
+    let runtime = cx.global_mut::<AppRuntime>();
+    let outcomes = runtime.state_writer.take_preference_read_outcomes();
+    if let Some(last) = outcomes.last() {
+        runtime.local_settings = if last.is_ok() {
+            LocalSettingsState::Ready
+        } else {
+            LocalSettingsState::Failed
+        };
+    }
+    outcomes
 }
 
 pub(crate) fn fatal_shown(cx: &App) -> bool {

@@ -153,7 +153,23 @@ fn render_agent_row(
     open_focus: &FocusHandle,
     open_click: WelcomeClickAction,
 ) -> AnyElement {
-    let mut row = div()
+    let mut row = agent_row_shell(theme, parts).children(agent_field_views(theme, parts));
+    if parts.open_providers_visible {
+        row = row.child(control_button(
+            theme,
+            WELCOME_OPEN_PROVIDERS_ID,
+            gate_texts::OPEN_PROVIDERS_LABEL,
+            gate_texts::OPEN_PROVIDERS_ARIA_LABEL,
+            true,
+            Some(open_focus),
+            Some(open_click),
+        ));
+    }
+    row.into_any_element()
+}
+
+fn agent_row_shell(theme: &Theme, parts: &WelcomeGateParts) -> Stateful<Div> {
+    div()
         .id(WELCOME_AGENT_ROW_ID)
         .debug_selector(|| WELCOME_AGENT_ROW_ID.to_string())
         .flex()
@@ -169,57 +185,49 @@ fn render_agent_row(
             theme,
             WELCOME_AGENT_NAME_ID,
             parts.agent_name.clone(),
-        ));
+        ))
+}
+
+fn agent_field_views(theme: &Theme, parts: &WelcomeGateParts) -> Vec<AnyElement> {
+    let mut fields = Vec::new();
     if parts.checking_note_visible {
-        row = row.child(labeled_text(
+        fields.push(labeled_text(
             theme,
             WELCOME_AGENT_CHECKING_ID,
             gate_texts::CHECKING_NOTE,
         ));
     }
-    row = row
-        .child(labeled_text(
-            theme,
-            WELCOME_AGENT_STATUS_ID,
-            gate_texts::labeled_field(
-                gate_texts::STATUS_LABEL,
-                gate_texts::agent_status_text(parts.agent_status),
-            ),
-        ))
-        .child(labeled_text(
-            theme,
-            WELCOME_AGENT_SIGN_IN_ID,
-            gate_texts::labeled_field(
-                gate_texts::SIGN_IN_LABEL,
-                gate_texts::sign_in_status_text(parts.sign_in_status),
-            ),
-        ));
-    if let Some(message) = parts.message.clone() {
-        row = row.child(labeled_text(
+    fields.push(labeled_text(
+        theme,
+        WELCOME_AGENT_STATUS_ID,
+        gate_texts::labeled_field(
+            gate_texts::STATUS_LABEL,
+            gate_texts::agent_status_text(parts.agent_status),
+        ),
+    ));
+    fields.push(labeled_text(
+        theme,
+        WELCOME_AGENT_SIGN_IN_ID,
+        gate_texts::labeled_field(
+            gate_texts::SIGN_IN_LABEL,
+            gate_texts::sign_in_status_text(parts.sign_in_status),
+        ),
+    ));
+    if let Some(message) = parts.message.as_ref() {
+        fields.push(labeled_text(
             theme,
             WELCOME_AGENT_MESSAGE_ID,
-            gate_texts::labeled_field(gate_texts::MESSAGE_LABEL, &message),
+            gate_texts::labeled_field(gate_texts::MESSAGE_LABEL, message),
         ));
     }
-    if let Some(version) = parts.version.clone() {
-        row = row.child(labeled_text(
+    if let Some(version) = parts.version.as_ref() {
+        fields.push(labeled_text(
             theme,
             WELCOME_AGENT_VERSION_ID,
-            gate_texts::labeled_field(gate_texts::VERSION_LABEL, &version),
+            gate_texts::labeled_field(gate_texts::VERSION_LABEL, version),
         ));
     }
-    if parts.open_providers_visible {
-        row = row.child(control_button(
-            theme,
-            WELCOME_OPEN_PROVIDERS_ID,
-            gate_texts::OPEN_PROVIDERS_LABEL,
-            gate_texts::OPEN_PROVIDERS_ARIA_LABEL,
-            true,
-            Some(open_focus),
-            Some(open_click),
-        ));
-    }
-    row.into_any_element()
+    fields
 }
 
 fn render_start_actions(

@@ -183,79 +183,102 @@ impl WelcomeGateModel {
 
     pub fn apply(mut self, event: WelcomeEvent, now: Duration) -> Self {
         match event {
-            WelcomeEvent::LocalSettings(state) => {
-                if state != LocalSettingsState::Reading {
-                    self.retrying_local_settings = false;
-                }
-                if state == LocalSettingsState::Ready {
-                    if self.local_settings != LocalSettingsState::Ready {
-                        self.settings_ready_at = Some(now);
-                    }
-                } else {
-                    self.settings_ready_at = None;
-                }
-                self.local_settings = state;
-            }
+            WelcomeEvent::LocalSettings(state) => self = self.with_local_settings(state, now),
             WelcomeEvent::Catalog {
                 phase,
                 projects,
                 threads,
-            } => {
-                self.projects = projects;
-                self.threads = threads;
-                if phase == CatalogPhase::Live {
-                    self.catalog_live = true;
-                }
-            }
+            } => self = self.with_catalog(phase, projects, threads),
             WelcomeEvent::EnvironmentLive(live) => {
-                if live {
-                    self.environment_live = true;
-                }
+                self.environment_live |= live;
             }
-            WelcomeEvent::StartupReport(report) => {
-                self.startup_report = report;
-            }
+            WelcomeEvent::StartupReport(report) => self.startup_report = report,
             WelcomeEvent::Agent { settings, record } => {
                 self.agent_settings = settings;
                 self.provider_record = record;
             }
-            WelcomeEvent::RouteHome(home) => {
-                self.route_home = home;
+            WelcomeEvent::RouteHome(home) => self.route_home = home,
+            WelcomeEvent::SettingsScreenOpen(open) => self.settings_open = open,
+            WelcomeEvent::Retry => self = self.retry(now),
+            WelcomeEvent::Reload => self = self.reload(now),
+            WelcomeEvent::Start => self = self.start(now),
+            WelcomeEvent::StartWithoutAgent => self = self.start_without_agent(),
+        }
+        self
+    }
+
+    pub fn apply_in_place(&mut self, event: WelcomeEvent, now: Duration) {
+        let next = std::mem::take(self).apply(event, now);
+        *self = next;
+    }
+
+    fn with_local_settings(mut self, state: LocalSettingsState, now: Duration) -> Self {
+        if state != LocalSettingsState::Reading {
+            self.retrying_local_settings = false;
+        }
+        if state == LocalSettingsState::Ready {
+            if self.local_settings != LocalSettingsState::Ready {
+                self.settings_ready_at = Some(now);
             }
-            WelcomeEvent::SettingsScreenOpen(open) => {
-                self.settings_open = open;
+        } else {
+            self.settings_ready_at = None;
+        }
+        self.local_settings = state;
+        self
+    }
+
+    fn with_catalog(
+        mut self,
+        phase: CatalogPhase,
+        projects: Vec<WelcomeProject>,
+        threads: Vec<WelcomeThread>,
+    ) -> Self {
+        self.projects = projects;
+        self.threads = threads;
+        if phase == CatalogPhase::Live {
+            self.catalog_live = true;
+        }
+        self
+    }
+
+    fn retry(mut self, now: Duration) -> Self {
+        let enabled = matches!(
+            self.output(now),
+            WelcomeOutput::RecoveryRetry {
+                retry_enabled: true
             }
-            WelcomeEvent::Retry => {
-                if matches!(
-                    self.output(now),
-                    WelcomeOutput::RecoveryRetry {
-                        retry_enabled: true
-                    }
-                ) {
-                    self.local_settings = LocalSettingsState::Reading;
-                    self.retrying_local_settings = true;
-                    self.settings_ready_at = None;
-                }
-            }
-            WelcomeEvent::Reload => {
-                if matches!(self.output(now), WelcomeOutput::RecoveryReload) {
-                    self.local_settings = LocalSettingsState::Reading;
-                    self.retrying_local_settings = false;
-                    self.settings_ready_at = None;
-                }
-            }
-            WelcomeEvent::Start => {
-                if let WelcomeOutput::Gate(parts) = self.output(now)
-                    && parts.primary_enabled
-                {
-                    self.left = true;
-                }
-            }
-            WelcomeEvent::StartWithoutAgent => {
-                if !self.left && self.route_home && !self.provider_ready() {
-                    self.left = true;
-                }
-            }
+        );
+        if enabled {
+            self.begin_local_read(true);
+        }
+        self
+    }
+
+    fn reload(mut self, now: Duration) -> Self {
+        if matches!(self.output(now), WelcomeOutput::RecoveryReload) {
+            self.begin_local_read(false);
+        }
+        self
+    }
+
+    fn begin_local_read(&mut self, retrying: bool) {
+        self.local_settings = LocalSettingsState::Reading;
+        self.retrying_local_settings = retrying;
+        self.settings_ready_at = None;
+    }
+
+    fn start(mut self, now: Duration) -> Self {
+        if let WelcomeOutput::Gate(parts) = self.output(now)
+            && parts.primary_enabled
+        {
+            self.left = true;
+        }
+        self
+    }
+
+    fn start_without_agent(mut self) -> Self {
+        if !self.left && self.route_home && !self.provider_ready() {
+            self.left = true;
         }
         self
     }
@@ -291,6 +314,10 @@ impl WelcomeGateModel {
         } else {
             WelcomeOutput::Skipped
         }
+    }
+
+    pub const fn local_settings_state(&self) -> LocalSettingsState {
+        self.local_settings
     }
 
     fn facts_complete(&self) -> bool {

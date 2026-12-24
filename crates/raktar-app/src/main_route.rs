@@ -171,6 +171,9 @@ impl MainWindow {
     }
 
     pub(crate) fn maybe_start_home_draft(&mut self, cx: &mut Context<Self>) {
+        if !self.welcome_gate_allows_home(cx) {
+            return;
+        }
         if self.view.route() != &Route::Home {
             return;
         }

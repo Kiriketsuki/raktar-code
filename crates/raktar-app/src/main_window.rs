@@ -45,6 +45,7 @@ use crate::theme::{
     TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
 use crate::timeline_view::TimelineView;
+use crate::welcome_gate_host::WelcomeGateHost;
 use crate::window_placement::{
     Placement, PlacementTracker, Rect, default_placement, restore_placement,
 };
@@ -193,6 +194,7 @@ fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainW
 /// Main window view. Its content is a pure view model plus the top bar strip.
 pub struct MainWindow {
     pub(crate) state: MainViewState,
+    pub(crate) welcome_gate: WelcomeGateHost,
     pub(crate) view: RouteView,
     pub(crate) timeline: Entity<TimelineView>,
     pub(crate) app_shown: bool,
@@ -230,8 +232,10 @@ impl MainWindow {
         let open_parts = cx.new(|_| OpenPartsState::new());
         let settings_ui = SettingsUi::new(cx, open_parts.clone(), root_focus.clone());
         let add_step = cx.new(|cx| AddStepView::new(cx, open_parts.clone()));
+        let welcome_gate = WelcomeGateHost::new(cx);
         Self {
             state: MainViewState::new(),
+            welcome_gate,
             view: RouteView::new(),
             timeline: cx.new(TimelineView::new),
             app_shown: false,
@@ -340,6 +344,7 @@ impl MainWindow {
         }
         self.refresh_connection_notice(now, cx);
         self.apply_preference_outcomes(poll_state_writer(now, cx), cx);
+        self.poll_welcome_gate(now, cx);
         poll_placement(now, cx);
         let migrating = matches!(
             self.state.content(now),
@@ -436,7 +441,7 @@ impl Render for MainWindow {
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
         let thread_ready = self.thread_ready();
         let main_area = if self.app_shown {
-            self.render_route_area(&theme, window, cx)
+            self.render_app_area(&theme, window, cx)
         } else {
             render_main_content(&theme, content, &self.retry_focus, retry_click)
         };

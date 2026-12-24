@@ -194,6 +194,8 @@ fn open_at(
     let (dir, window, mut visual) = open_raw(cx, name, width, height, prepare);
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_catalog_data(CatalogData::default(), cx);
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
         cx.notify();
     });
     support::draw(&mut visual);

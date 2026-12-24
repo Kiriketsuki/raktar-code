@@ -308,6 +308,16 @@ fn b21_b22_b38_agent_row_shows_name_fields_and_checking_note() {
     assert_eq!(parts.agent_name, "My Agent");
     assert_eq!(parts.agent_status, WelcomeAgentStatus::Checking);
     assert!(parts.checking_note_visible);
+}
+
+#[test]
+fn b21_b38_agent_row_shows_warning_fields() {
+    let model = base(
+        LocalSettingsState::Ready,
+        Vec::new(),
+        Vec::new(),
+        empty_report(),
+    );
     let warning = record(
         ProviderStatus::Warning,
         true,

@@ -5,19 +5,22 @@ mod support;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
     TestAppContext, VisualTestContext, point, px,
 };
 use raktar_app::catalog_data::CatalogData;
+use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::{Draft, LocalState, ThreadTextKey};
 use raktar_app::queue_texts;
 use raktar_app::route_view::{Route, ThreadData};
+use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::stop_texts;
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::timeline_rows::EarlyMessage;
-use raktar_client::ThreadPhase;
+use raktar_client::{ClientError, ConnectionState, ConnectionUpdate, FailureReason, ThreadPhase};
 use serde_json::Value;
 use support::composer::*;
 use support::queue::*;
@@ -96,6 +99,13 @@ impl Round4Harness {
 
     fn apply_cat(&mut self, data: CatalogData) {
         apply_catalog(&mut self.visual, self.window, data);
+        draw_settled(&mut self.visual);
+    }
+
+    fn apply_event(&mut self, event: ShellEvent) {
+        with_main_view(&mut self.visual, self.window, |view, _window, cx| {
+            view.apply_shell_event(event, Duration::ZERO, cx);
+        });
         draw_settled(&mut self.visual);
     }
 
@@ -487,4 +497,62 @@ fn u4_stop_line_gone_with_no_tail_rows_left_lands_at_timeline_end(cx: &mut TestA
     assert!(h.bounds(stop_texts::STOP_LINE_ID).is_none());
     assert!(h.bounds(queue_texts::QUEUE_HEADER_ID).is_none());
     assert!(h.bounds("timeline-row-m20").is_some());
+}
+
+fn snapshot_without_identity() -> ShellEvent {
+    let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
+        state: ConnectionState::Reconnecting,
+        failure: Some(ClientError::transport(
+            FailureReason::ConnectionBreak,
+            "connection break",
+        )),
+        retry_delay: None,
+        identity: None,
+    });
+    ShellEvent::Snapshot(ShellSnapshot {
+        view,
+        server_ready: true,
+        readiness_seen: true,
+    })
+}
+
+#[gpui::test]
+fn env_identity_change_across_empty_identity_ends_edit_without_saving(cx: &mut TestAppContext) {
+    let mut h = Round4Harness::open(cx, "env-change-via-none", two_queued(TEXT_1, TEXT_2));
+    h.set_text(PRIOR_TEXT);
+    h.wait_saved_text(Some(PRIOR_TEXT));
+    h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
+    h.set_text("secret across reconnect");
+
+    h.apply_event(snapshot_without_identity());
+    assert!(h.is_editing());
+    assert_eq!(h.text().as_deref(), Some("secret across reconnect"));
+
+    h.apply_event(support::connected_snapshot("env-2"));
+    assert!(!h.is_editing());
+    assert_eq!(h.text().as_deref(), Some(""));
+    h.wait_saved_text(None);
+    let saved = FileStateStore::new(h.dir.path()).load_state().thread_texts;
+    assert!(
+        saved.environments.is_empty(),
+        "old environment texts must be gone and edit must not be saved: {saved:?}"
+    );
+}
+
+#[gpui::test]
+fn same_env_identity_after_new_connection_keeps_open_edit(cx: &mut TestAppContext) {
+    let mut h = Round4Harness::open(cx, "same-env-reconnect", two_queued(TEXT_1, TEXT_2));
+    h.set_text(PRIOR_TEXT);
+    h.wait_saved_text(Some(PRIOR_TEXT));
+    h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
+    h.set_text("keep across same env");
+
+    h.apply_event(snapshot_without_identity());
+    h.apply_event(support::connected_snapshot(ENVIRONMENT_ID));
+    assert!(h.is_editing());
+    assert_eq!(h.text().as_deref(), Some("keep across same env"));
+
+    h.click_q(queue_texts::QUEUE_CANCEL_PREFIX, Q1);
+    assert!(!h.is_editing());
+    assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
 }

@@ -94,7 +94,7 @@ pub fn step_line(state_word: &str, text: &str) -> String {
     format!("{state_word}: {text}")
 }
 
-pub const fn error_label(tag: &str) -> &'static str {
+pub fn error_label(tag: &str) -> &'static str {
     match tag {
         "initialize-timeout"
         | "session-new-timeout"
@@ -112,7 +112,7 @@ pub const fn error_label(tag: &str) -> &'static str {
     }
 }
 
-pub const fn interrupted_label(stopped_by: Option<&str>) -> &'static str {
+pub fn interrupted_label(stopped_by: Option<&str>) -> &'static str {
     match stopped_by {
         Some("agent") => STOPPED_GENERIC,
         _ => STOPPED_BY_PERSON,

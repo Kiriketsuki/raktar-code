@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn b21_one_status_row_and_thinking_only_without_tool_or_streaming_reply() {
         let runs = vec![run("r1", 1, "running", "2026-01-15T17:00:00Z")];
-        let items = vec![json!({
+        let items = [json!({
             "item_id": "m1", "run_id": "r1", "ordinal": 1, "type": "message",
             "status": "completed",
             "body": {"role": "assistant", "text": "first\nlast thought"}

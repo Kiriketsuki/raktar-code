@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui::Context;
+use gpui::{AppContext, Context};
 
 use super::TimelineView;
 use crate::local_time::PresentTime;
@@ -90,7 +90,7 @@ impl TimelineView {
         self.tool_views
             .reasoning
             .retain(|id, _| wanted_ids.contains(id));
-        let keep_scroll: HashSet<String> = self.model.open_rows().clone();
+        let keep_scroll: HashSet<String> = self.model.open_rows().iter().cloned().collect();
         self.tool_views
             .scroll
             .borrow_mut()

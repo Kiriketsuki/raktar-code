@@ -661,7 +661,8 @@ fn b17_a6_row_opening_above_reading_place_keeps_the_text_place(cx: &mut TestAppC
     view.update(cx, |view, cx| view.toggle_tool_row("c1", cx));
     draw(cx);
     let after = cx.debug_bounds("timeline-row-u6").expect("u6 after");
-    assert!((before.origin.y - after.origin.y).abs() < 0.5);
+    let moved = before.origin.y.as_f32() - after.origin.y.as_f32();
+    assert!(moved.abs() < 0.5);
     assert!(!view.read_with(cx, |view, _| view.model.follow().is_following()));
 }
 

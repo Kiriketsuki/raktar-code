@@ -8,7 +8,6 @@ const FIELD_BODY: &str = "body";
 const FIELD_STEPS: &str = "steps";
 const FIELD_TEXT: &str = "text";
 const FIELD_STATE: &str = "state";
-const STEP_PENDING: &str = "pending";
 const STEP_RUNNING: &str = "running";
 const STEP_COMPLETED: &str = "completed";
 

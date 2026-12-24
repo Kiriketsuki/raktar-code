@@ -106,17 +106,16 @@ pub(crate) fn render_tool_row(
         .gap(px(CONTENT_GAP / 2.0));
     let header = row_header(row, context, open, id, cx);
     container = container.child(header);
-    if row.kind == ToolRowKind::Notice
-        || row.kind == ToolRowKind::Error
-        || row.kind == ToolRowKind::InterruptedRun
+    if matches!(
+        row.kind,
+        ToolRowKind::Notice | ToolRowKind::Error | ToolRowKind::InterruptedRun
+    ) && let Some(text) = row.text.as_ref()
     {
-        if let Some(text) = row.text.as_ref() {
-            container = container.child(plain_text_block(
-                &format!("timeline-tool-text-{id}"),
-                text,
-                &context.theme,
-            ));
-        }
+        container = container.child(plain_text_block(
+            &format!("timeline-tool-text-{id}"),
+            text,
+            &context.theme,
+        ));
     }
     if open {
         container = if row.kind == ToolRowKind::Reasoning {

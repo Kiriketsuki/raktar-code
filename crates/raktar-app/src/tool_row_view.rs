@@ -16,8 +16,9 @@ use crate::approval_text::ApprovalText;
 use crate::message_text_view::MessageTextView;
 use crate::theme::code_font;
 use crate::theme::{
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_MESSAGE_PADDING_X,
-    TIMELINE_TEXT_LINE_HEIGHT, TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
+    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_STATUS_FONT_SIZE, TEXT_SIZE_BODY,
+    TIMELINE_MESSAGE_PADDING_X, TIMELINE_TEXT_LINE_HEIGHT, TIMELINE_TOOL_DETAIL_MAX_HEIGHT,
+    TIMELINE_TOOL_ICON_WIDTH, Theme,
 };
 use crate::timeline_folds::FoldRow;
 use crate::timeline_model::TimelineModel;
@@ -29,7 +30,9 @@ use crate::tool_row_texts as texts;
 use crate::tool_rows::{ToolDetail, ToolRow, ToolRowKind, ToolStateMark};
 
 const DIFF_BUTTON_BORDER_WIDTH: f32 = 1.0;
-const DIFF_CONTROL_LABEL_ESTIMATED_WIDTH: f32 = 180.0;
+const DIFF_BUTTON_PADDING_Y: f32 = 4.0;
+const DIFF_BUTTON_INNER_GAP: f32 = 2.0;
+const DIFF_ACTION_LINE_HEIGHT: f32 = 16.0;
 const DIFF_PATH_MIN_WIDTH: f32 = 60.0;
 
 pub(crate) struct ReasoningView {
@@ -545,20 +548,22 @@ fn changed_files_block_height(
     }
     let heading = format!("{}:", texts::DETAIL_CHANGED_FILES_LABEL);
     let heading_h = measured_text_height(window, &heading, width);
-    let path_width = (width
-        - CONTROL_PADDING_X * 2.0
-        - DIFF_BUTTON_BORDER_WIDTH * 2.0
-        - CONTENT_GAP
-        - DIFF_CONTROL_LABEL_ESTIMATED_WIDTH)
-        .max(DIFF_PATH_MIN_WIDTH);
+    let inner_width =
+        (width - CONTROL_PADDING_X * 2.0 - DIFF_BUTTON_BORDER_WIDTH * 2.0).max(DIFF_PATH_MIN_WIDTH);
     let font = code_font();
     let row_gap = CONTENT_GAP / 2.0;
+    let action_h = measured_text_height(window, texts::OPEN_DIFF_CONTROL_LABEL, inner_width)
+        .max(DIFF_ACTION_LINE_HEIGHT);
     let controls_h: f32 = items
         .iter()
         .map(|(_, display)| {
-            let text_h = measured_text_height_in_font(window, &display.text, path_width, &font)
+            let path_h = measured_text_height_in_font(window, &display.text, inner_width, &font)
                 .max(TIMELINE_TEXT_LINE_HEIGHT);
-            text_h + CONTROL_PADDING_Y * 2.0 + DIFF_BUTTON_BORDER_WIDTH * 2.0
+            path_h
+                + DIFF_BUTTON_INNER_GAP
+                + action_h
+                + DIFF_BUTTON_PADDING_Y * 2.0
+                + DIFF_BUTTON_BORDER_WIDTH * 2.0
         })
         .sum();
     let gaps = row_gap * items.len() as f32;
@@ -607,10 +612,11 @@ fn diff_file_button(
         .tab_stop(true)
         .w_full()
         .flex()
-        .items_center()
-        .gap(px(CONTENT_GAP))
+        .flex_col()
+        .items_start()
+        .gap(px(DIFF_BUTTON_INNER_GAP))
         .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
+        .py(px(DIFF_BUTTON_PADDING_Y))
         .bg(rgb(palette.panel))
         .border_1()
         .border_color(rgb(palette.border))
@@ -624,7 +630,7 @@ fn diff_file_button(
 
 fn diff_file_path(display: &ApprovalDisplay) -> Div {
     div()
-        .flex_1()
+        .w_full()
         .min_w(px(0.0))
         .font(code_font())
         .child(styled_text(display))
@@ -632,7 +638,8 @@ fn diff_file_path(display: &ApprovalDisplay) -> Div {
 
 fn diff_file_action(color: u32) -> Div {
     div()
-        .flex_none()
+        .w_full()
+        .text_size(px(SIDEBAR_STATUS_FONT_SIZE))
         .text_color(rgb(color))
         .child(texts::OPEN_DIFF_CONTROL_LABEL)
 }

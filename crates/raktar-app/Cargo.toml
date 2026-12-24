@@ -26,5 +26,10 @@ unicode-segmentation = "1.14.0"
 gpui = { version = "0.3.0", features = ["test-support"] }
 raktar-store = { path = "../raktar-store", features = ["test-support"] }
 
+[[test]]
+name = "app_log_crash"
+path = "tests/app_log_crash.rs"
+harness = false
+
 [lints]
 workspace = true

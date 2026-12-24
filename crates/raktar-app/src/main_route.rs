@@ -105,7 +105,15 @@ impl MainWindow {
         self.welcome_gate.record_catalog_data();
         self.set_app_shown();
         let before = self.current_thread_id();
+        let delete_route = self.handle_delete_catalog_update(&data, cx);
         self.view = self.view.clone().apply_catalog(data);
+        self.sync_rename_for_catalog(cx);
+        self.sync_row_menu_for_catalog(cx);
+        if let Some(route) = delete_route {
+            self.apply_delete_replacement_route(route, cx);
+            self.apply_saved_text_recovery(cx);
+            return;
+        }
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
@@ -118,7 +126,15 @@ impl MainWindow {
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.set_app_shown();
         let before = self.current_thread_id();
+        let delete_route = self.handle_delete_thread_update(data.as_ref(), cx);
+        self.sync_rename_for_thread(data.as_ref(), cx);
         self.view = self.view.clone().apply_thread(data);
+        if let Some(route) = delete_route {
+            self.apply_delete_replacement_route(route, cx);
+            self.apply_saved_text_recovery(cx);
+            self.check_abandoned_messages(cx);
+            return;
+        }
         self.maybe_start_home_draft(cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);

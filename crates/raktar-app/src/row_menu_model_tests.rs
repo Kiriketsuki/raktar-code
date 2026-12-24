@@ -104,16 +104,44 @@ fn b73_a37_keyboard_triggers_work_on_windows_and_linux_not_macos() {
 
 #[test]
 fn clamp_menu_position_keeps_menu_inside_window() {
-    let clamped = clamp_menu_position(980.0, 740.0, 240.0, 80.0, 1000.0, 760.0, ROW_MENU_EDGE_MARGIN);
-    assert_eq!(clamped, MenuRect { left: 752.0, top: 672.0 });
+    let clamped = clamp_menu_position(
+        980.0,
+        740.0,
+        240.0,
+        80.0,
+        1000.0,
+        760.0,
+        ROW_MENU_EDGE_MARGIN,
+    );
+    assert_eq!(
+        clamped,
+        MenuRect {
+            left: 752.0,
+            top: 672.0
+        }
+    );
 
-    let top_left = clamp_menu_position(-20.0, 0.0, 240.0, 80.0, 1000.0, 760.0, ROW_MENU_EDGE_MARGIN);
-    assert_eq!(top_left, MenuRect { left: 8.0, top: 8.0 });
+    let top_left =
+        clamp_menu_position(-20.0, 0.0, 240.0, 80.0, 1000.0, 760.0, ROW_MENU_EDGE_MARGIN);
+    assert_eq!(
+        top_left,
+        MenuRect {
+            left: 8.0,
+            top: 8.0
+        }
+    );
 }
 
 #[test]
 fn row_menu_closes_when_its_row_leaves_live_catalog() {
-    let state = RowMenuState::new().open("t1", MenuRect { left: 20.0, top: 40.0 }, false);
+    let state = RowMenuState::new().open(
+        "t1",
+        MenuRect {
+            left: 20.0,
+            top: 40.0,
+        },
+        false,
+    );
     let (state, closed) = state.on_catalog_changed(&live_catalog(&["t1", "t2"]));
     assert!(!closed);
     assert!(state.is_open());
@@ -125,7 +153,14 @@ fn row_menu_closes_when_its_row_leaves_live_catalog() {
 
 #[test]
 fn row_menu_select_respects_scope_and_returns_thread_action() {
-    let state = RowMenuState::new().open("t1", MenuRect { left: 20.0, top: 40.0 }, true);
+    let state = RowMenuState::new().open(
+        "t1",
+        MenuRect {
+            left: 20.0,
+            top: 40.0,
+        },
+        true,
+    );
     let (state, none) = state.take_selection(ROW_MENU_RENAME_INDEX, false);
     assert_eq!(none, None);
     assert!(state.is_open());

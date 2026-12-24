@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
-    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, EmergencyStopInput,
-    EmergencyStopReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate, SendMessageInput,
+    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, DeleteThreadInput,
+    DeleteThreadReply, EmergencyStopInput, EmergencyStopReply, LocalAgentSettingsReply,
+    LocalAgentSettingsUpdate, RenameThreadInput, RenameThreadReply, SendMessageInput,
     SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply, StopThreadInput,
     StopThreadReply, VisitThreadInput, VisitThreadReply,
 };
@@ -20,12 +21,12 @@ use crate::launcher::MigrationReport;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::shell_call_helpers::{
-    AnswerCalls, CheckCalls, CreateCalls, DiffCalls, EmergencyCalls, FileCalls,
-    FileDiffReadRequest, ModeCalls, ProjectCalls, SendCalls, SettingsCalls, StopCalls, VisitCalls,
-    fail_pending_file_diff_reads, fail_pending_file_reads, start_answer_call, start_check_request,
-    start_create_thread_call, start_emergency_call, start_file_call, start_file_diff_call,
-    start_local_agent_settings_update, start_mode_call, start_project_call, start_send_call,
-    start_stop_call, start_visit_call,
+    AnswerCalls, CheckCalls, CreateCalls, DeleteCalls, DiffCalls, EmergencyCalls, FileCalls,
+    FileDiffReadRequest, ModeCalls, ProjectCalls, RenameCalls, SendCalls, SettingsCalls, StopCalls,
+    VisitCalls, fail_pending_file_diff_reads, fail_pending_file_reads, start_answer_call,
+    start_check_request, start_create_thread_call, start_delete_call, start_emergency_call,
+    start_file_call, start_file_diff_call, start_local_agent_settings_update, start_mode_call,
+    start_project_call, start_rename_call, start_send_call, start_stop_call, start_visit_call,
 };
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
 pub use crate::shell_types::{FileContentReply, FileDiffReply, ShellSnapshot, ShellWorkerError};
@@ -82,6 +83,14 @@ pub enum ShellEvent {
     StopThread {
         command_id: String,
         result: Result<StopThreadReply, ClientError>,
+    },
+    RenameThread {
+        command_id: String,
+        result: Result<RenameThreadReply, ClientError>,
+    },
+    DeleteThread {
+        command_id: String,
+        result: Result<DeleteThreadReply, ClientError>,
     },
     EmergencyStop {
         command_id: String,
@@ -143,6 +152,14 @@ enum ShellCommand {
     StopThread {
         command_id: String,
         input: StopThreadInput,
+    },
+    RenameThread {
+        command_id: String,
+        input: RenameThreadInput,
+    },
+    DeleteThread {
+        command_id: String,
+        input: DeleteThreadInput,
     },
     EmergencyStop {
         command_id: String,
@@ -297,6 +314,22 @@ impl ShellHandle {
         self.send_command(ShellCommand::StopThread { command_id, input })
     }
 
+    pub fn start_rename_thread(
+        &self,
+        command_id: String,
+        input: RenameThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::RenameThread { command_id, input })
+    }
+
+    pub fn start_delete_thread(
+        &self,
+        command_id: String,
+        input: DeleteThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::DeleteThread { command_id, input })
+    }
+
     pub fn start_emergency_stop(
         &self,
         command_id: String,
@@ -431,6 +464,8 @@ struct ShellCalls {
     settings: SettingsCalls,
     check: CheckCalls,
     stop: StopCalls,
+    rename: RenameCalls,
+    delete: DeleteCalls,
     emergency: EmergencyCalls,
     file: FileCalls,
     diff: DiffCalls,
@@ -450,6 +485,8 @@ impl ShellCalls {
             settings: CommandRunner::new(),
             check: CommandRunner::new(),
             stop: CommandRunner::new(),
+            rename: CommandRunner::new(),
+            delete: CommandRunner::new(),
             emergency: CommandRunner::new(),
             file: CommandRunner::new(),
             diff: CommandRunner::new(),
@@ -468,6 +505,8 @@ impl ShellCalls {
         self.settings.clear();
         self.check.clear();
         self.stop.clear();
+        self.rename.clear();
+        self.delete.clear();
         self.emergency.clear();
         self.file.clear();
         self.diff.clear();
@@ -528,6 +567,12 @@ fn handle_shell_command(
         }
         ShellCommand::StopThread { command_id, input } => {
             start_stop_call(shell, command_id, input, &mut calls.stop, events);
+        }
+        ShellCommand::RenameThread { command_id, input } => {
+            start_rename_call(shell, command_id, input, &mut calls.rename, events);
+        }
+        ShellCommand::DeleteThread { command_id, input } => {
+            start_delete_call(shell, command_id, input, &mut calls.delete, events);
         }
         ShellCommand::EmergencyStop { command_id, input } => {
             start_emergency_call(shell, command_id, input, &mut calls.emergency, events);
@@ -603,6 +648,12 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     }
     for (command_id, result) in calls.stop.poll_ready() {
         emit(events, ShellEvent::StopThread { command_id, result });
+    }
+    for (command_id, result) in calls.rename.poll_ready() {
+        emit(events, ShellEvent::RenameThread { command_id, result });
+    }
+    for (command_id, result) in calls.delete.poll_ready() {
+        emit(events, ShellEvent::DeleteThread { command_id, result });
     }
     for (command_id, (input, result)) in calls.emergency.poll_ready() {
         emit(

@@ -300,7 +300,11 @@ impl ThreadRenameModel {
 
     /// Keep draft text on external title updates, and close if the thread leaves a live catalog.
     pub fn on_catalog_changed(mut self, catalog: &CatalogData) -> (Self, Vec<RenameEffect>) {
-        let Some(thread_id) = self.active.as_ref().map(|session| session.thread_id.clone()) else {
+        let Some(thread_id) = self
+            .active
+            .as_ref()
+            .map(|session| session.thread_id.clone())
+        else {
             return (self, Vec::new());
         };
         if let Some(row) = catalog.thread(&thread_id) {
@@ -409,7 +413,8 @@ impl ThreadRenameModel {
         };
         let restore_row_focus = from_enter && session.target == RenameTarget::SidebarRow;
         let mut effects = vec![RenameEffect::CloseField { restore_row_focus }];
-        if let Some(effect) = self.validate_and_send(session, connected, can_operate, new_command_id)
+        if let Some(effect) =
+            self.validate_and_send(session, connected, can_operate, new_command_id)
         {
             effects.push(effect);
         }

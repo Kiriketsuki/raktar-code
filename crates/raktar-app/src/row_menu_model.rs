@@ -182,7 +182,11 @@ impl RowMenuState {
     }
 
     /// Resolve a selected menu index into `(thread_id, action)`.
-    pub fn take_selection(self, index: usize, can_operate: bool) -> (Self, Option<(String, RowMenuAction)>) {
+    pub fn take_selection(
+        self,
+        index: usize,
+        can_operate: bool,
+    ) -> (Self, Option<(String, RowMenuAction)>) {
         let Some(open) = self.open else {
             return (Self { open: None }, None);
         };

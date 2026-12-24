@@ -38,6 +38,7 @@ struct WindowFocusState {
     pending_fallback: Option<FocusHandle>,
     approval_actions: Vec<(FocusHandle, ApprovalActionStamp)>,
     composer_focus: Option<FocusHandle>,
+    pointer_press_on_button: bool,
 }
 
 impl WindowFocusState {
@@ -178,6 +179,7 @@ pub fn install_focus_origin(cx: &mut App) {
     }
     let subscription = cx.intercept_keystrokes(|_event, window, cx| {
         clear_pending_focus_return(window, cx);
+        set_pointer_press_on_button(false, window, cx);
         record_focus_input(FocusInputKind::Key, window, cx);
     });
     cx.set_global(FocusOriginGlobal {
@@ -270,6 +272,25 @@ pub(crate) fn window_composer_focus(window: &Window, cx: &App) -> Option<FocusHa
     cx.try_global::<FocusOriginGlobal>()
         .and_then(|global| global.windows.get(&key))
         .and_then(|win| win.composer_focus.clone())
+}
+
+/// True when the most recent pointer press in this window landed on a button control.
+pub(crate) fn last_pointer_press_was_button(window: &Window, cx: &App) -> bool {
+    let key = window.window_handle();
+    cx.try_global::<FocusOriginGlobal>()
+        .and_then(|global| global.windows.get(&key))
+        .is_some_and(|win| win.pointer_press_on_button)
+}
+
+fn set_pointer_press_on_button(on_button: bool, window: &Window, cx: &mut App) {
+    ensure_focus_global(cx);
+    let key = window.window_handle();
+    let win = cx
+        .global_mut::<FocusOriginGlobal>()
+        .windows
+        .entry(key)
+        .or_default();
+    win.pointer_press_on_button = on_button;
 }
 
 /// Check whether a focused control currently shows its focus mark under B61.
@@ -487,6 +508,7 @@ pub fn focus_origin_watcher() -> AnyElement {
             window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     clear_pending_focus_return(window, cx);
+                    set_pointer_press_on_button(false, window, cx);
                     record_focus_input(FocusInputKind::PointerPress, window, cx);
                 }
             });
@@ -523,10 +545,12 @@ pub fn apply_control_look(
             .text_color(rgb(look.palette.muted_foreground));
     }
     let control_handle = focus.cloned();
+    let is_button = matches!(look.kind, ControlKind::Button | ControlKind::HiddenButton);
     if let Some(handle) = focus {
         element = element.track_focus(handle);
     }
     element = element.capture_any_mouse_down(move |_, window, cx| {
+        set_pointer_press_on_button(is_button, window, cx);
         record_pointer_press_on_control(control_handle.as_ref(), window, cx);
     });
     if plan.hover_fill {

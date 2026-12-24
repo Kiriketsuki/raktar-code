@@ -26,7 +26,8 @@ fn id_ok(value: &str) -> impl FnOnce() -> Result<String, String> + '_ {
 
 #[test]
 fn b19_b5_start_blocked_without_operate_scope() {
-    let (model, effects) = ThreadRenameModel::new().start("t1", RenameTarget::SidebarRow, "Old", false);
+    let (model, effects) =
+        ThreadRenameModel::new().start("t1", RenameTarget::SidebarRow, "Old", false);
     assert!(!model.is_open());
     assert!(effects.is_empty());
 
@@ -37,7 +38,8 @@ fn b19_b5_start_blocked_without_operate_scope() {
 
 #[test]
 fn b20_b21_e1_e2_enter_commits_once_and_trailing_blur_sends_nothing() {
-    let (model, effects) = ThreadRenameModel::new().start("t1", RenameTarget::SidebarRow, "Old", true);
+    let (model, effects) =
+        ThreadRenameModel::new().start("t1", RenameTarget::SidebarRow, "Old", true);
     assert!(matches!(
         effects.as_slice(),
         [RenameEffect::OpenField {
@@ -75,7 +77,8 @@ fn b20_b21_e1_e2_enter_commits_once_and_trailing_blur_sends_nothing() {
 fn b20_escape_never_commits_and_trailing_blur_sends_nothing() {
     let (model, _) = ThreadRenameModel::new().start("t1", RenameTarget::SidebarRow, "Old", true);
     let model = model.set_draft("Edited");
-    let (model, effects) = model.on_key(RenameKey::Escape, false, false, true, true, id_ok("cmd-1"));
+    let (model, effects) =
+        model.on_key(RenameKey::Escape, false, false, true, true, id_ok("cmd-1"));
     assert!(!model.is_open());
     assert_eq!(
         effects,
@@ -107,8 +110,12 @@ fn b20_11_b3_blur_rules_for_sidebar_top_bar_button_and_window_deactivation() {
     let (model, _) = ThreadRenameModel::new().start("t1", RenameTarget::TopBar, "Old", true);
     let model = model.set_draft("Draft");
 
-    let (model, deactivated) =
-        model.on_blur(RenameBlurCause::WindowDeactivated, true, true, id_ok("cmd-1"));
+    let (model, deactivated) = model.on_blur(
+        RenameBlurCause::WindowDeactivated,
+        true,
+        true,
+        id_ok("cmd-1"),
+    );
     assert!(model.is_open());
     assert!(deactivated.is_empty());
 

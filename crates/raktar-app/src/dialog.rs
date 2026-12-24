@@ -11,7 +11,7 @@ use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Role,
-    Subscription, Window, div, px, rgb,
+    Subscription, Window, div, px, rgb, rgba,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,12 +114,36 @@ impl DialogView {
     }
 
     pub fn open(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_internal(dialog, false, window, cx);
+    }
+
+    /// Open a confirmation dialog with initial focus on Cancel (spec 09 B25).
+    pub fn open_focusing_cancel(
+        &mut self,
+        dialog: Dialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_internal(dialog, true, window, cx);
+    }
+
+    fn open_internal(
+        &mut self,
+        dialog: Dialog,
+        focus_cancel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.dialog.is_none() {
             self.focus_return.remember(window, cx);
         }
         let busy = dialog.busy;
         self.dialog = Some(dialog.reset_confirm());
-        window.focus(&self.focus_handle, cx);
+        if focus_cancel && !busy {
+            window.focus(&self.cancel_focus, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
         let weak = cx.entity().downgrade();
         let handler: CloseHandler = Box::new(move |window, cx| {
             let updated = weak.update(cx, |view, cx| view.close_from_state(window, cx));
@@ -158,7 +182,12 @@ impl DialogView {
             return false;
         };
         if !dialog.busy {
-            for handle in [&self.confirm_focus, &self.cancel_focus] {
+            let order = if dialog.destructive {
+                [&self.cancel_focus, &self.confirm_focus]
+            } else {
+                [&self.confirm_focus, &self.cancel_focus]
+            };
+            for handle in order {
                 if handle.is_rendered(window) {
                     window.focus(handle, cx);
                     return true;
@@ -234,6 +263,13 @@ impl DialogView {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if event.is_held
+            && !event.keystroke.modifiers.modified()
+            && matches!(key, "enter" | "space" | " ")
+        {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" {
             if handle_escape_key(&self.open_parts, event, window, cx) {
                 cx.stop_propagation();
@@ -318,6 +354,10 @@ impl DialogView {
             .role(Role::Button)
             .aria_label(label.clone())
             .debug_selector(move || selector.to_string())
+            .px(px(theme::CONTROL_PADDING_X))
+            .py(px(theme::CONTROL_PADDING_Y))
+            .rounded_sm()
+            .text_size(px(theme::TEXT_SIZE_BODY))
             .text_color(color)
             .child(label);
         if !dialog.busy {
@@ -351,6 +391,7 @@ impl Render for DialogView {
         let text = dialog.text.clone();
         let cancel = self.render_button(false, palette, origin, cx);
         let confirm = self.render_button(true, palette, origin, cx);
+        let card = self.render_dialog_card(title, text, cancel, confirm, palette, cx);
         div()
             .relative()
             .size_full()
@@ -361,30 +402,62 @@ impl Render for DialogView {
                     .top(px(0.0))
                     .left(px(0.0))
                     .size_full()
+                    .bg(rgba(theme::OVERLAY_DIM_RGBA))
                     .occlude()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .id("shared-dialog")
-                            .role(Role::Dialog)
-                            .aria_label(title.clone())
-                            .aria_description(text.clone())
-                            .track_focus(&self.focus_handle)
-                            .capture_key_down(cx.listener(
-                                |this, event: &KeyDownEvent, window, cx| {
-                                    this.on_key(event, window, cx)
-                                },
-                            ))
-                            .flex()
-                            .flex_col()
-                            .w(px(theme::DIALOG_WIDTH))
-                            .bg(rgb(palette.panel))
-                            .child(title)
-                            .child(text)
-                            .child(div().flex().child(cancel).child(confirm)),
-                    ),
+                    .child(card),
+            )
+            .into_any_element()
+    }
+}
+
+impl DialogView {
+    fn render_dialog_card(
+        &self,
+        title: String,
+        text: String,
+        cancel: AnyElement,
+        confirm: AnyElement,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id("shared-dialog")
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .aria_description(text.clone())
+            .track_focus(&self.focus_handle)
+            .capture_key_down(
+                cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    this.on_key(event, window, cx)
+                }),
+            )
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTENT_GAP))
+            .p(px(theme::ERROR_DIALOG_PADDING))
+            .w(px(theme::DIALOG_WIDTH))
+            .bg(rgb(palette.panel))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .rounded_sm()
+            .text_color(rgb(palette.foreground))
+            .child(div().text_size(px(theme::TEXT_SIZE_HEADING)).child(title))
+            .child(
+                div()
+                    .text_size(px(theme::TEXT_SIZE_BODY))
+                    .text_color(rgb(palette.muted_foreground))
+                    .child(text),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(theme::CONTENT_GAP))
+                    .child(cancel)
+                    .child(confirm),
             )
             .into_any_element()
     }

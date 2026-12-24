@@ -272,6 +272,7 @@ impl MainWindow {
         }
         if self.composer.focus_pending
             && self.open_parts.read(cx).is_empty()
+            && !self.is_thread_rename_open()
             && matches!(self.view.route(), Route::Thread { .. })
         {
             window.focus(&handle, cx);
@@ -314,6 +315,9 @@ impl MainWindow {
     }
 
     fn activation_focus_place(&self, window: &Window, cx: &Context<Self>) -> ActivationFocus {
+        if self.is_thread_rename_open() {
+            return ActivationFocus::OtherTextField;
+        }
         let Some(composer) = self.drafts.composer.clone() else {
             return ActivationFocus::Free;
         };

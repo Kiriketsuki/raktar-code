@@ -16,8 +16,8 @@ use crate::local_state::{
 use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::saved_text::{
-    SaveBeforeSendError, SavedTextEffect, SendSave, accept_send_copy, dismiss_send_copy, fail_send,
-    record_send_copy, save_before_send, set_thread_text_owned,
+    SaveBeforeSendError, SavedTextEffect, SendSave, accept_send_copy, delete_thread_texts,
+    dismiss_send_copy, fail_send, record_send_copy, save_before_send, set_thread_text_owned,
 };
 use crate::storage::{LocalStateStore, StorageError, StorageErrorKind};
 
@@ -333,6 +333,16 @@ impl StateWriteRunner {
         let state = std::mem::take(&mut self.state);
         self.state = set_thread_text_owned(state, key, text);
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    /// Delete all saved texts for a deleted thread under spec 14 B166.
+    pub fn delete_thread_texts(&mut self, key: &ThreadTextKey, now_ms: i64) {
+        let before = self.state.thread_texts.clone();
+        let state = std::mem::take(&mut self.state);
+        self.state = delete_thread_texts(state, key);
+        if self.state.thread_texts != before {
+            self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+        }
     }
 
     /// Ask the background writer to save thread texts right away without blocking.

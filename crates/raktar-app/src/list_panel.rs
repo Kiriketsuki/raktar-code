@@ -4,7 +4,6 @@ use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::panel_model::PanelModel;
 use crate::scroll_bar_view::OPEN_LIST_KEY_CONTEXT;
-use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
@@ -200,6 +199,9 @@ fn render_panel_row<V: PanelHost>(
     let label = <V::Model as PanelModel>::label(entry).to_string();
     let enabled = <V::Model as PanelModel>::enabled(entry);
     let destructive = <V::Model as PanelModel>::destructive(entry);
+    let disabled_reason = (!enabled)
+        .then(|| <V::Model as PanelModel>::disabled_reason(entry))
+        .flatten();
     let color = if destructive {
         rgb(palette.danger)
     } else {
@@ -212,8 +214,21 @@ fn render_panel_row<V: PanelHost>(
         .aria_label(label.clone())
         .aria_selected(selected)
         .debug_selector(move || format!("{prefix}-{index}"))
+        .flex()
+        .flex_col()
+        .px(px(theme::CONTROL_PADDING_X))
+        .py(px(theme::CONTROL_PADDING_Y))
+        .text_size(px(theme::TEXT_SIZE_BODY))
         .text_color(color)
         .child(label);
+    if let Some(reason) = disabled_reason {
+        element = element.child(
+            div()
+                .text_size(px(theme::SIDEBAR_STATUS_FONT_SIZE))
+                .text_color(rgb(palette.muted_foreground))
+                .child(reason.to_string()),
+        );
+    }
     if selected {
         element = element.bg(rgb(palette.sidebar)).aria_active_descendant();
     }
@@ -221,10 +236,9 @@ fn render_panel_row<V: PanelHost>(
         element = element.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.panel_select_at(index, window, cx);
         }));
-    } else {
-        element = element.aria_description(DISABLED_DESCRIPTION);
     }
-    apply_control_look(element, None, ControlLook::row(palette, origin, enabled))
+    let look = ControlLook::row(palette, origin, enabled).with_disabled_reason(disabled_reason);
+    apply_control_look(element, None, look)
 }
 
 pub(crate) fn render_panel<V: PanelHost>(
@@ -266,6 +280,11 @@ pub(crate) fn render_panel<V: PanelHost>(
             }
         }))
         .w(px(theme::PANEL_WIDTH))
+        .bg(rgb(palette.panel))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .rounded_sm()
+        .py(px(theme::COMPOSER_GAP))
         .flex()
         .flex_col()
         .children(rows)

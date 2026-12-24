@@ -12,6 +12,7 @@ pub struct MenuEntry {
     pub label: String,
     pub enabled: bool,
     pub destructive: bool,
+    pub disabled_reason: Option<String>,
 }
 
 impl MenuEntry {
@@ -20,11 +21,17 @@ impl MenuEntry {
             label: label.into(),
             enabled: true,
             destructive: false,
+            disabled_reason: None,
         }
     }
 
     pub fn disabled(mut self) -> Self {
         self.enabled = false;
+        self
+    }
+
+    pub fn with_disabled_reason(mut self, reason: impl Into<String>) -> Self {
+        self.disabled_reason = Some(reason.into());
         self
     }
 
@@ -122,6 +129,10 @@ impl PanelModel for Menu {
 
     fn destructive(entry: &MenuEntry) -> bool {
         entry.destructive
+    }
+
+    fn disabled_reason(entry: &MenuEntry) -> Option<&str> {
+        entry.disabled_reason.as_deref()
     }
 }
 

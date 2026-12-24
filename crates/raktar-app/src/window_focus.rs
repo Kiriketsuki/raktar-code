@@ -84,6 +84,10 @@ impl MainWindow {
     }
 
     pub(crate) fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.restore_thread_action_focus(window, cx) {
+            self.finish_focus_recovery(window, cx);
+            return;
+        }
         let sidebar_rows = self.sidebar_interactive_count();
         let settings_open = self.settings_ui.screen.read(cx).is_open();
         let settings_dialog_open = settings_open
@@ -129,6 +133,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.handle_thread_action_tab(backwards, window, cx) {
+            return true;
+        }
         if self.settings_ui.screen.read(cx).is_open() {
             let notice_stops = self.notice_layer.tab_stops(cx);
             let screen = self.settings_ui.screen.clone();

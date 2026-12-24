@@ -305,11 +305,7 @@ fn check_rename_validation_and_limits(
     let missing_err =
         block_on(client.rename_thread("cmd-rename-missing", rename_input(MISSING_THREAD_ID, "X")))
             .expect_err("unknown thread rename must fail");
-    assert_refusal(
-        &missing_err,
-        ErrorTag::NotFound,
-        ErrorReason::UnknownThread,
-    );
+    assert_refusal(&missing_err, ErrorTag::NotFound, ErrorReason::UnknownThread);
 }
 
 fn check_delete_calls(
@@ -320,11 +316,7 @@ fn check_delete_calls(
     let missing_err =
         block_on(client.delete_thread("cmd-delete-missing", delete_input(MISSING_THREAD_ID)))
             .expect_err("unknown thread delete must fail");
-    assert_refusal(
-        &missing_err,
-        ErrorTag::NotFound,
-        ErrorReason::UnknownThread,
-    );
+    assert_refusal(&missing_err, ErrorTag::NotFound, ErrorReason::UnknownThread);
 
     let deleted = block_on(client.delete_thread("cmd-delete-1", delete_input(THREAD_ID)))
         .expect("delete running thread");
@@ -358,9 +350,7 @@ fn rename_input_debug_redacts_title() {
 fn a15_a16_a19_a21_b21_b22_b26_b30_rename_and_delete_against_real_server() {
     let (server, client) = start_real_client(SERVER_LABEL);
     setup_thread(&server, &client);
-    let mut catalog_sub = client
-        .subscribe_catalog(None)
-        .expect("subscribe catalog");
+    let mut catalog_sub = client.subscribe_catalog(None).expect("subscribe catalog");
     let mut thread_sub = client
         .subscribe_thread(THREAD_ID, None, false)
         .expect("subscribe thread");

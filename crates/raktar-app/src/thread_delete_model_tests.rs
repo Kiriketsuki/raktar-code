@@ -52,15 +52,34 @@ fn id_ok(value: &str) -> impl FnOnce() -> Result<String, String> + '_ {
 }
 
 #[test]
-fn b27_a20_next_thread_picks_latest_person_message_then_creation_then_greater_id_excluding_retired() {
+fn b27_a20_next_thread_picks_latest_person_message_then_creation_then_greater_id_excluding_retired()
+{
     let data = catalog(
         CatalogPhase::Live,
         vec![
-            row("t-oldest", "p1", "2027-01-01T00:00:00Z", Some("2027-01-05T00:00:00Z"), false),
+            row(
+                "t-oldest",
+                "p1",
+                "2027-01-01T00:00:00Z",
+                Some("2027-01-05T00:00:00Z"),
+                false,
+            ),
             row("t-middle", "p1", "2027-01-02T00:00:00Z", None, false),
             row("t-newest", "p1", "2027-01-03T00:00:00Z", None, false),
-            row("t-retired", "p1", "2027-01-06T00:00:00Z", Some("2027-01-09T00:00:00Z"), true),
-            row("t-other-proj", "p2", "2027-01-06T00:00:00Z", Some("2027-01-10T00:00:00Z"), false),
+            row(
+                "t-retired",
+                "p1",
+                "2027-01-06T00:00:00Z",
+                Some("2027-01-09T00:00:00Z"),
+                true,
+            ),
+            row(
+                "t-other-proj",
+                "p2",
+                "2027-01-06T00:00:00Z",
+                Some("2027-01-10T00:00:00Z"),
+                false,
+            ),
         ],
     );
     assert_eq!(
@@ -197,7 +216,13 @@ fn b27_catalog_before_reply_and_missing_reply_still_open_next_thread_once() {
         CatalogPhase::Live,
         vec![
             row("t1", "p1", "2027-01-03T00:00:00Z", None, false),
-            row("t2", "p1", "2027-01-01T00:00:00Z", Some("2027-01-04T00:00:00Z"), false),
+            row(
+                "t2",
+                "p1",
+                "2027-01-01T00:00:00Z",
+                Some("2027-01-04T00:00:00Z"),
+                false,
+            ),
         ],
     );
     let after = catalog(
@@ -210,9 +235,18 @@ fn b27_catalog_before_reply_and_missing_reply_still_open_next_thread_once() {
             false,
         )],
     );
-    let (model, _) = ThreadDeleteModel::new().on_catalog_changed(&before, &thread_route("t1"), "env-1");
     let (model, _) =
-        model.request_delete("t1", "env-1", "p1", "One", true, true, false, id_ok("cmd-1"));
+        ThreadDeleteModel::new().on_catalog_changed(&before, &thread_route("t1"), "env-1");
+    let (model, _) = model.request_delete(
+        "t1",
+        "env-1",
+        "p1",
+        "One",
+        true,
+        true,
+        false,
+        id_ok("cmd-1"),
+    );
 
     let (model, cat_effects) = model.on_catalog_changed(&after, &thread_route("t1"), "env-1");
     assert!(cat_effects.contains(&DeleteEffect::ClearSavedText {
@@ -222,8 +256,12 @@ fn b27_catalog_before_reply_and_missing_reply_still_open_next_thread_once() {
     assert!(cat_effects.contains(&DeleteEffect::ReplaceRoute(thread_route("t2"))));
 
     // Late transport error after catalog already proved deletion shows no false error notice.
-    let (model, late_err) =
-        model.on_command_finished("cmd-1", Err("connection dropped".to_string()), &thread_route("t2"), &after);
+    let (model, late_err) = model.on_command_finished(
+        "cmd-1",
+        Err("connection dropped".to_string()),
+        &thread_route("t2"),
+        &after,
+    );
     assert!(late_err.is_empty());
     assert_eq!(model.in_flight_count(), 0);
 }
@@ -248,7 +286,11 @@ fn b27_non_open_or_navigated_away_delete_changes_no_route() {
         id_ok("cmd-1"),
     );
     let (_model, effects) = model.on_command_finished("cmd-1", Ok(10), &thread_route("t2"), &data);
-    assert!(!effects.iter().any(|effect| matches!(effect, DeleteEffect::ReplaceRoute(_))));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, DeleteEffect::ReplaceRoute(_)))
+    );
     assert!(effects.contains(&DeleteEffect::ClearSavedText {
         environment_id: "env-1".to_string(),
         thread_id: "t1".to_string(),
@@ -264,7 +306,8 @@ fn b28_b29_14_b166_failed_delete_keeps_row_and_remote_delete_clears_text_only_on
     let held_empty = catalog(CatalogPhase::Held, Vec::new());
     let live_empty = catalog(CatalogPhase::Live, Vec::new());
 
-    let (model, _) = ThreadDeleteModel::new().on_catalog_changed(&before, &thread_route("t1"), "env-1");
+    let (model, _) =
+        ThreadDeleteModel::new().on_catalog_changed(&before, &thread_route("t1"), "env-1");
     let (model, held_effects) = model.on_catalog_changed(&held_empty, &thread_route("t1"), "env-1");
     assert!(held_effects.is_empty());
 
@@ -276,12 +319,28 @@ fn b28_b29_14_b166_failed_delete_keeps_row_and_remote_delete_clears_text_only_on
             thread_id: "t1".to_string(),
         }]
     );
-    assert!(!live_effects.iter().any(|effect| matches!(effect, DeleteEffect::ReplaceRoute(_))));
+    assert!(
+        !live_effects
+            .iter()
+            .any(|effect| matches!(effect, DeleteEffect::ReplaceRoute(_)))
+    );
 
-    let (model, _) =
-        model.request_delete("t2", "env-1", "p1", "Two", true, true, false, id_ok("cmd-fail"));
-    let (model, fail_effects) =
-        model.on_command_finished("cmd-fail", Err("server error".to_string()), &thread_route("t2"), &before);
+    let (model, _) = model.request_delete(
+        "t2",
+        "env-1",
+        "p1",
+        "Two",
+        true,
+        true,
+        false,
+        id_ok("cmd-fail"),
+    );
+    let (model, fail_effects) = model.on_command_finished(
+        "cmd-fail",
+        Err("server error".to_string()),
+        &thread_route("t2"),
+        &before,
+    );
     assert_eq!(model.in_flight_count(), 0);
     assert!(matches!(
         fail_effects.as_slice(),

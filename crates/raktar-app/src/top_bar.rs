@@ -1,8 +1,8 @@
 //! Top bar strip of the main window. Spec 08 B9 to B11.
 
 use gpui::{
-    Div, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgb,
+    AnyElement, Div, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Role, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgb,
 };
 
 use crate::control_look::{ControlLook, apply_control_look};
@@ -72,30 +72,40 @@ pub fn render_top_bar(
 
 /// Render the project icon, display title, separator and thread title of B20.
 pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent) -> Div {
+    render_top_bar_content_with_title(theme, content, None)
+}
+
+/// Render top bar content with an optional custom thread title element (spec 11 B1 to B6).
+pub fn render_top_bar_content_with_title(
+    theme: &Theme,
+    content: &TopBarContent,
+    title_slot: Option<AnyElement>,
+) -> Div {
     let row = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(TOP_BAR_GAP))
         .h_full();
-    match (
-        content.project_title.as_deref(),
-        content.thread_title.as_deref(),
-    ) {
-        (Some(project_title), Some(thread_title)) => row
+    let title_element = title_slot.or_else(|| {
+        content
+            .thread_title
+            .as_deref()
+            .map(|text| top_bar_text(text, theme.palette.foreground).into_any_element())
+    });
+    match (content.project_title.as_deref(), title_element) {
+        (Some(project_title), Some(title_element)) => row
             .child(letter_tile_view(&letter_tile(project_title)))
             .child(project_name_text(project_title, theme.palette.foreground))
             .child(top_bar_text(
                 texts::TOP_BAR_SEPARATOR,
                 theme.palette.muted_foreground,
             ))
-            .child(top_bar_text(thread_title, theme.palette.foreground)),
+            .child(title_element),
         (Some(project_title), None) => row
             .child(letter_tile_view(&letter_tile(project_title)))
             .child(project_name_text(project_title, theme.palette.foreground)),
-        (None, Some(thread_title)) => {
-            row.child(top_bar_text(thread_title, theme.palette.foreground))
-        }
+        (None, Some(title_element)) => row.child(title_element),
         (None, None) => row,
     }
 }

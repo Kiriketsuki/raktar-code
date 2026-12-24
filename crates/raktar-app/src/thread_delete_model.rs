@@ -128,7 +128,9 @@ pub fn pick_next_thread_after_delete(
         .threads
         .iter()
         .filter(|row| {
-            row.thread_id != deleted_thread_id && row.project_id == deleted_project_id && !row.retired
+            row.thread_id != deleted_thread_id
+                && row.project_id == deleted_project_id
+                && !row.retired
         })
         .max_by(|left, right| {
             left.activity_time()
@@ -325,7 +327,13 @@ impl ThreadDeleteModel {
             .map(|row| row.thread_id.clone())
             .collect();
         let mut cleared = BTreeSet::new();
-        self.apply_own_catalog_removals(catalog, current_route, &live_ids, &mut cleared, &mut effects);
+        self.apply_own_catalog_removals(
+            catalog,
+            current_route,
+            &live_ids,
+            &mut cleared,
+            &mut effects,
+        );
         for previous_id in &self.seen_live_threads {
             if !live_ids.contains(previous_id) && cleared.insert(previous_id.clone()) {
                 effects.push(DeleteEffect::ClearSavedText {

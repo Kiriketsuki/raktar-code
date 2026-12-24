@@ -1,8 +1,9 @@
 //! Main window wiring for the sidebar frame, overlay, focus and shortcut.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    MouseDownEvent, ParentElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 use crate::app_lifecycle::{fatal_shown, set_sidebar_open};
@@ -15,8 +16,9 @@ use crate::sidebar_view::{
     ToggleSidebar, render_sidebar_control, render_sidebar_overlay, render_sidebar_panel,
     render_sidebar_settings_control,
 };
-use crate::theme::Theme;
-use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
+use crate::theme::{TOP_BAR_TEXT_SIZE, Theme};
+use crate::thread_rename_model::RenameTarget;
+use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content_with_title};
 
 const OVERLAY_PART_ID: &str = "sidebar-overlay";
 
@@ -186,17 +188,50 @@ impl MainWindow {
             origin,
         };
         let start_move = !self.frame.overlay_open();
+        let top_content = self.top_bar_content(cx);
+        let title_slot = self.render_top_bar_thread_title_slot(theme, &top_content, cx);
         render_top_bar(
             theme,
             cfg!(not(target_os = "macos")),
             &focus,
             leading,
-            render_top_bar_content(theme, &self.top_bar_content(cx)),
+            render_top_bar_content_with_title(theme, &top_content, title_slot),
             move |window| {
                 if start_move {
                     window.start_window_move();
                 }
             },
+        )
+    }
+
+    fn render_top_bar_thread_title_slot(
+        &self,
+        theme: &Theme,
+        content: &crate::route_view::TopBarContent,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(field) = self.render_top_bar_rename_field(cx) {
+            return Some(field);
+        }
+        let thread_id = self.current_thread_id()?;
+        let title = content.thread_title.as_deref()?;
+        let label = title.to_string();
+        Some(
+            div()
+                .id("top-bar-thread-title")
+                .debug_selector(|| "top-bar-thread-title".to_string())
+                .role(Role::Label)
+                .aria_label(label.clone())
+                .text_size(px(TOP_BAR_TEXT_SIZE))
+                .text_color(rgb(theme.palette.foreground))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if !event.is_keyboard() && event.click_count() >= 2 {
+                        this.start_thread_rename(&thread_id, RenameTarget::TopBar, window, cx);
+                    }
+                }))
+                .child(label)
+                .into_any_element(),
         )
     }
 

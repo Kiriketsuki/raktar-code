@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, UniformListScrollHandle, Window, div, px, rgb, uniform_list,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Role, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window,
+    canvas, div, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
 
@@ -34,6 +35,7 @@ use crate::thread_list_model::{
     EVERY_SECOND, ThreadList, ThreadListInput, ThreadListKey, ThreadListRow, ThreadListTick,
     build_thread_list,
 };
+use crate::thread_rename_model::RenameTarget;
 
 pub const SIDEBAR_NEW_THREAD_ID: &str = "sidebar-new-thread";
 const THREAD_ROWS_LIST_ID: &str = "thread-list-rows";
@@ -252,6 +254,17 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(field) = self.render_sidebar_rename_row(&row.thread_id, cx) {
+            return div()
+                .id(thread_row_id(&row.thread_id))
+                .flex()
+                .items_center()
+                .h(px(SIDEBAR_ROW_HEIGHT))
+                .w_full()
+                .px(px(SIDEBAR_ROW_PADDING_X))
+                .child(field)
+                .into_any_element();
+        }
         let theme = crate::main_window::current_theme(cx);
         let handle = self.sidebar_row_focus(thread_row_id(&row.thread_id), window, cx);
         let element = self.thread_row_element(row, &handle, &theme, window, cx);
@@ -269,15 +282,14 @@ impl MainWindow {
     ) -> Stateful<Div> {
         let row_id = thread_row_id(&row.thread_id);
         let debug_id = row_id.clone();
-        let click_thread = row.thread_id.clone();
-        let press_row = row_id.clone();
         let origin = window_focus_origin(window, cx);
         let element = div()
-            .id(row_id)
+            .id(row_id.clone())
             .debug_selector(move || debug_id.clone())
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())
             .aria_selected(row.mark.open)
+            .relative()
             .flex()
             .items_center()
             .gap(px(SIDEBAR_ROW_GAP))
@@ -285,7 +297,40 @@ impl MainWindow {
             .w_full()
             .px(px(SIDEBAR_ROW_PADDING_X))
             .text_size(px(TEXT_SIZE_BODY))
-            .text_color(rgb(theme.palette.foreground))
+            .text_color(rgb(theme.palette.foreground));
+        let element = self.attach_thread_row_handlers(element, &row.thread_id, row_id, cx);
+        let mut element = apply_control_look(
+            element,
+            Some(handle),
+            ControlLook::row(theme.palette, origin, true),
+        );
+        if row.mark.open {
+            element = element.bg(rgb(theme.palette.selection_background)).child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(SIDEBAR_OPEN_BAR_WIDTH))
+                    .bg(rgb(theme.palette.accent)),
+            );
+        }
+        element
+    }
+
+    fn attach_thread_row_handlers(
+        &self,
+        element: Stateful<Div>,
+        thread_id: &str,
+        press_row: String,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let click_thread = thread_id.to_string();
+        let right_thread = thread_id.to_string();
+        let key_thread = thread_id.to_string();
+        let bounds_thread = thread_id.to_string();
+        let bounds_store = self.row_menu.row_bounds_store();
+        element
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -293,29 +338,35 @@ impl MainWindow {
                     cx.notify();
                 }),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_sidebar_thread(click_thread.clone(), window, cx);
-            }));
-        let mut element = apply_control_look(
-            element,
-            Some(handle),
-            ControlLook::row(theme.palette, origin, true),
-        );
-        if row.mark.open {
-            element = element
-                .bg(rgb(theme.palette.selection_background))
-                .relative()
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .bottom(px(0.0))
-                        .w(px(SIDEBAR_OPEN_BAR_WIDTH))
-                        .bg(rgb(theme.palette.accent)),
-                );
-        }
-        element
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_row_menu_at_pointer(right_thread.clone(), event.position, window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if !event.is_keyboard() && event.click_count() >= 2 {
+                    this.start_thread_rename(&click_thread, RenameTarget::SidebarRow, window, cx);
+                } else {
+                    this.open_sidebar_thread(click_thread.clone(), window, cx);
+                }
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                this.handle_thread_row_key_down(&key_thread, event, window, cx);
+            }))
+            .child(
+                canvas(
+                    move |bounds, _window, _cx| {
+                        bounds_store
+                            .borrow_mut()
+                            .insert(bounds_thread.clone(), bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
     }
 
     pub(crate) fn sidebar_row_focus(

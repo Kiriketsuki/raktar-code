@@ -209,6 +209,9 @@ pub struct MainWindow {
     pub(crate) home_note: Option<&'static str>,
     pub(crate) frame: SidebarFrame,
     pub(crate) thread_list: crate::thread_list_view::ThreadListView,
+    pub(crate) row_menu: crate::row_menu_host::RowMenuHost,
+    pub(crate) thread_rename: crate::thread_rename_host::ThreadRenameHost,
+    pub(crate) thread_delete: crate::thread_delete_host::ThreadDeleteHost,
     pub(crate) visits: crate::thread_visit_host::VisitHost,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) settings_ui: SettingsUi,
@@ -249,6 +252,9 @@ impl MainWindow {
         let root_focus = cx.focus_handle();
         let open_parts = cx.new(|_| OpenPartsState::new());
         let settings_ui = SettingsUi::new(cx, open_parts.clone(), root_focus.clone());
+        let row_menu = crate::row_menu_host::RowMenuHost::new(cx, open_parts.clone());
+        let thread_delete =
+            crate::thread_delete_host::ThreadDeleteHost::new(cx, open_parts.clone());
         let add_step = cx.new(|cx| AddStepView::new(cx, open_parts.clone()));
         let welcome_gate = WelcomeGateHost::new(cx);
         let chooser_popup =
@@ -265,6 +271,9 @@ impl MainWindow {
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
             thread_list: crate::thread_list_view::ThreadListView::new(cx),
+            row_menu,
+            thread_rename: crate::thread_rename_host::ThreadRenameHost::new(),
+            thread_delete,
             visits: crate::thread_visit_host::VisitHost::new(cx),
             open_parts,
             settings_ui,
@@ -326,6 +335,7 @@ impl MainWindow {
         self._subscriptions.push(timeline_answer);
         self.install_drafts(window, cx);
         self.install_chooser_events(cx);
+        self.install_thread_actions(cx);
         self.install_add_step_events(window, cx);
         self.install_providers_events(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
@@ -430,6 +440,7 @@ impl MainWindow {
         self.sync_approval_connection(cx);
         self.on_connection_changed_for_approvals(cx);
         self.sync_stop_connection(cx);
+        self.sync_rename_for_connection(cx);
         self.sync_pending_thread_visits(cx);
         true
     }
@@ -534,6 +545,14 @@ impl MainWindow {
             ShellEvent::StopThread { command_id, result } => {
                 self.apply_stop_reply(command_id, result, cx)
             }
+            ShellEvent::RenameThread { command_id, result } => {
+                self.apply_rename_result(&command_id, result, cx);
+                true
+            }
+            ShellEvent::DeleteThread { command_id, result } => {
+                self.apply_delete_result(&command_id, result, cx);
+                true
+            }
             ShellEvent::EmergencyStop {
                 command_id,
                 input,
@@ -568,6 +587,8 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sync_focus_origin(window, cx);
+        self.flush_pending_thread_action_ui(window, cx);
+        self.thread_rename.sidebar_row_painted = false;
         update_window_composer_focus(window, self.active_composer_focus(cx), cx);
         self.record_current_focus(window, cx);
         let theme = current_theme(cx);
@@ -622,6 +643,7 @@ impl Render for MainWindow {
             self.render_frame_content(&theme, main_area, window, cx)
         };
         let root = root.child(content_row).child(self.add_step.clone());
+        let root = self.with_thread_action_layers(root, cx);
         let root = self.settings_ui.with_screen(root);
         self.notice_layer.with_layer(root, window, cx)
     }

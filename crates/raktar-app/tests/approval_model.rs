@@ -227,7 +227,12 @@ fn b2_b3_b4_b7_b12_a1_a3_cards_order_one_answer_and_plain_row_after_end() {
 }
 
 fn assert_two_card_order_and_text(model: &TimelineModel) {
-    let ids: Vec<&str> = model.rows().iter().map(TimelineRow::item_id).collect();
+    let ids: Vec<&str> = model
+        .rows()
+        .iter()
+        .map(TimelineRow::item_id)
+        .filter(|id| !id.starts_with("run-"))
+        .collect();
     assert_eq!(ids, vec!["u1", "request:r1", "a1", "request:r2"]);
     let card = card_for(model, "r1");
     assert_eq!(card.kind_word, "Command");

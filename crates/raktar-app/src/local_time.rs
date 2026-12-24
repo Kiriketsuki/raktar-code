@@ -25,6 +25,10 @@ impl PresentTime {
         Self(seconds)
     }
 
+    pub const fn unix_seconds(self) -> i64 {
+        self.0
+    }
+
     pub fn now() -> Option<Self> {
         let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
         i64::try_from(elapsed.as_secs()).ok().map(Self)

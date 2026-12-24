@@ -346,7 +346,7 @@ fn reply_for_first_send(
             Ok(CreateThreadReply {
                 thread_id: thread_id.clone(),
                 projection,
-                repeated: false,
+                repeat: false,
                 cursor: 1,
             }),
             cx,

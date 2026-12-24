@@ -65,7 +65,7 @@ impl TimelineModel {
         {
             return None;
         }
-        if self.hidden_change_affects_folds(base_index, old_tool) {
+        if self.hidden_change_affects_folds(base_index, old_tool, next_tool) {
             return None;
         }
         if let Some(slot) = self.base_rows.get_mut(base_index) {
@@ -94,7 +94,7 @@ impl TimelineModel {
             && next_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
             && old_tool.item_status == next_tool.item_status
             && old_tool.state_mark == next_tool.state_mark
-            && !self.visible_reasoning_affects_folds(old_tool)
+            && !self.visible_reasoning_affects_folds(old_tool, next_tool)
         {
             return self.apply_visible_reasoning(row_index, id, next_row, data);
         }
@@ -160,7 +160,14 @@ impl TimelineModel {
         })
     }
 
-    fn visible_reasoning_affects_folds(&self, tool: &crate::tool_rows::ToolRow) -> bool {
+    fn visible_reasoning_affects_folds(
+        &self,
+        tool: &crate::tool_rows::ToolRow,
+        next_tool: &crate::tool_rows::ToolRow,
+    ) -> bool {
+        if reasoning_fold_text_same(tool, next_tool) {
+            return false;
+        }
         let Some(active_id) = self.active_run_id() else {
             return false;
         };
@@ -195,7 +202,11 @@ impl TimelineModel {
         &self,
         base_index: usize,
         tool: &crate::tool_rows::ToolRow,
+        next_tool: &crate::tool_rows::ToolRow,
     ) -> bool {
+        if reasoning_fold_text_same(tool, next_tool) {
+            return false;
+        }
         let Some(active_id) = self.active_run_id() else {
             return false;
         };
@@ -366,6 +377,16 @@ fn streaming_flag_changed(left: Option<&TimelineRow>, right: &TimelineRow) -> bo
         }
         _ => false,
     }
+}
+
+fn reasoning_fold_text_same(
+    old: &crate::tool_rows::ToolRow,
+    new: &crate::tool_rows::ToolRow,
+) -> bool {
+    old.kind == crate::tool_rows::ToolRowKind::Reasoning
+        && new.kind == crate::tool_rows::ToolRowKind::Reasoning
+        && old.label == new.label
+        && old.thought == new.thought
 }
 
 fn is_active_group_row(row: &TimelineRow, active_id: &str) -> bool {

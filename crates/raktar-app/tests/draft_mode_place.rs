@@ -157,6 +157,12 @@ fn open_draft(
     (dir, window, visual)
 }
 
+fn node_element_id(node: &Value) -> Option<&str> {
+    node.get("element_id")
+        .and_then(Value::as_str)
+        .map(support::normalize_element_id)
+}
+
 fn count_a11y_id(tree: &str, target: &str) -> usize {
     let root: Value = serde_json::from_str(tree).expect("a11y json");
     root.get("nodes")
@@ -164,12 +170,7 @@ fn count_a11y_id(tree: &str, target: &str) -> usize {
         .map(|nodes| {
             nodes
                 .values()
-                .filter(|node| {
-                    node.get("aria")
-                        .and_then(|aria| aria.get("id"))
-                        .and_then(Value::as_str)
-                        == Some(target)
-                })
+                .filter(|node| node_element_id(node) == Some(target))
                 .count()
         })
         .unwrap_or(0)
@@ -178,24 +179,18 @@ fn count_a11y_id(tree: &str, target: &str) -> usize {
 fn a11y_label_for_id(tree: &str, target: &str) -> Option<String> {
     let root: Value = serde_json::from_str(tree).ok()?;
     root.get("nodes")?.as_object()?.values().find_map(|node| {
-        let aria = node.get("aria")?;
-        if aria.get("id")?.as_str() != Some(target) {
+        if node_element_id(node) != Some(target) {
             return None;
         }
-        aria.get("label")?.as_str().map(str::to_string)
+        node.get("aria")?.get("label")?.as_str().map(str::to_string)
     })
 }
 
 fn focused_a11y_id(visual: &mut VisualTestContext) -> Option<String> {
     let tree = support::a11y_tree(visual);
     let root: Value = serde_json::from_str(&tree).ok()?;
-    let focus_id = root.get("focus")?.as_u64()?.to_string();
-    root.get("nodes")?
-        .get(&focus_id)?
-        .get("aria")?
-        .get("id")?
-        .as_str()
-        .map(str::to_string)
+    let key = root.get("gpui_focus")?.as_str()?;
+    node_element_id(root.get("nodes")?.get(key)?).map(str::to_string)
 }
 
 fn assert_approx(label: &str, actual: f32, expected: f32) {
@@ -313,7 +308,9 @@ fn reply_for_first_send(
     create: &Arc<RecordingCreate>,
 ) {
     let ready = wait_for(|| {
-        settle_poll(visual, window);
+        with_main_view(visual, window, |view, _window, cx| {
+            view.poll_at(Duration::from_secs(1), cx);
+        });
         !create.calls().is_empty()
     });
     assert!(ready, "first send create call must start");

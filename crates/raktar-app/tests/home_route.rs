@@ -220,11 +220,15 @@ fn apply_absent_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, 
         view.apply_thread_data(
             Some(ThreadData {
                 thread_id: thread_id.to_string(),
+                revision: 0,
                 phase: ThreadPhase::Synchronizing,
                 has_projection: false,
                 failure: None,
                 absent: true,
                 title: None,
+                note: None,
+                projection: None,
+                item_overrides: None,
             }),
             cx,
         );

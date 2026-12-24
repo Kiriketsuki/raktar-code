@@ -407,6 +407,26 @@ fn b32_e7_a2_failed_first_send_brings_draft_text_and_place_back(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn b66_a35_first_send_takes_row_away_and_failed_send_brings_it_back(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) =
+        setup_draft(cx, "first-row", vec![draft(DRAFT_ID, "first")], DRAFT_ID);
+    assert!(support::a11y_tree(&mut visual).contains("Draft, first, Harbor Notes"));
+    let call = Arc::new(RecordingCreateCall::new(dir.path()));
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_create_thread_call(call.clone());
+    });
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    assert!(!support::a11y_tree(&mut visual).contains("Draft, first, Harbor Notes"));
+    let requests = wait_create_calls(&mut visual, window, &call, 1);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_create_thread_result(&requests[0].0, Err(ClientError::runtime("refused")), cx);
+    });
+    support::draw(&mut visual);
+    assert!(support::a11y_tree(&mut visual).contains("Draft, first, Harbor Notes"));
+}
+
+#[gpui::test]
 fn b25_b32_first_send_failure_with_filled_composer_offers_copy(cx: &mut TestAppContext) {
     let (dir, window, mut visual) =
         setup_draft(cx, "first-copy", vec![draft(DRAFT_ID, "first")], DRAFT_ID);

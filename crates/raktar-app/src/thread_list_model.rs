@@ -75,6 +75,7 @@ pub struct ThreadListKey {
     pub open_thread: Option<String>,
     pub visits_revision: u64,
     pub tick_revision: u64,
+    pub drafts_revision: u64,
 }
 
 impl PartialEq for ThreadListKey {
@@ -84,6 +85,7 @@ impl PartialEq for ThreadListKey {
             && self.open_thread == other.open_thread
             && self.visits_revision == other.visits_revision
             && self.tick_revision == other.tick_revision
+            && self.drafts_revision == other.drafts_revision
     }
 }
 

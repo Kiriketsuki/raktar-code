@@ -85,6 +85,7 @@ function Invoke-AppWindowRun {
     Invoke-WelcomeGateReadyRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-WelcomeGateSettingsNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-DraftRowsRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FirstSendRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersLightRun -Successful $successful -ArtifactRoot $ArtifactDir

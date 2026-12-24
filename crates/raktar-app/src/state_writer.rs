@@ -72,6 +72,7 @@ struct PreferenceWrites {
 /// State plus the delayed, flushed and retried save runner of spec 14.
 pub struct StateWriteRunner {
     state: LocalState,
+    drafts_revision: u64,
     schedule: WriteSchedule,
     commands: Option<Sender<WriteCommand>>,
     outcomes: Receiver<DueWrites>,
@@ -123,6 +124,7 @@ impl StateWriteRunner {
         };
         Self {
             state,
+            drafts_revision: 0,
             schedule: WriteSchedule::default(),
             commands,
             outcomes,
@@ -149,6 +151,7 @@ impl StateWriteRunner {
         let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
             state,
+            drafts_revision: 0,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
@@ -181,6 +184,7 @@ impl StateWriteRunner {
         let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
             state,
+            drafts_revision: 0,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
@@ -201,6 +205,10 @@ impl StateWriteRunner {
 
     pub fn state(&self) -> &LocalState {
         &self.state
+    }
+
+    pub fn drafts_revision(&self) -> u64 {
+        self.drafts_revision
     }
 
     pub fn has_pending_writes(&self) -> bool {
@@ -264,12 +272,23 @@ impl StateWriteRunner {
         self.set_sidebar(sidebar, now_ms);
     }
 
+    /// Change the drafts and raise their revision. Spec 09 B66.
+    fn change_drafts(&mut self, change: impl FnOnce(LocalState) -> LocalState) {
+        let state = std::mem::take(&mut self.state);
+        self.state = change(state);
+        self.drafts_revision = self.drafts_revision.wrapping_add(1);
+    }
+
     pub fn set_drafts(&mut self, drafts: BTreeMap<String, Draft>, now_ms: i64) {
-        self.state.drafts = drafts;
+        self.change_drafts(|mut state| {
+            state.drafts = drafts;
+            state
+        });
         self.schedule = schedule_draft_write(self.schedule, now_ms);
     }
 
     pub fn set_draft_text(&mut self, draft_id: &str, text: String, now_ms: i64) {
+        // A composer key press changes only the open draft text. Its row keeps its snapshot text.
         let state = std::mem::take(&mut self.state);
         self.state = set_draft_text_in_state(state, draft_id, text);
         self.schedule = schedule_draft_write(self.schedule, now_ms);
@@ -282,8 +301,7 @@ impl StateWriteRunner {
         target: crate::local_state::PromotionTarget,
         message_id: &str,
     ) {
-        let state = std::mem::take(&mut self.state);
-        self.state = link_draft_for_send(state, draft_id, target, message_id);
+        self.change_drafts(|state| link_draft_for_send(state, draft_id, target, message_id));
     }
 
     pub fn set_thread_texts(&mut self, thread_texts: SavedThreadTexts, now_ms: i64) {

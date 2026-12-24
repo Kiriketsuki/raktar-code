@@ -2,6 +2,8 @@
 
 pub mod composer;
 
+use std::path::PathBuf;
+
 use gpui::{
     AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
 };
@@ -68,4 +70,27 @@ pub fn a11y_tree(cx: &mut VisualTestContext) -> String {
     draw(cx);
     cx.update(|window, _| window.debug_a11y_tree_json())
         .unwrap_or_default()
+}
+
+const FAKE_AGENT_BINARY_ENV: &str = "RAKTAR_FAKE_AGENT_BIN";
+const FAKE_AGENT_BINARY_STEM: &str = "raktar-fake-agent";
+const MAX_ANCESTOR_DEPTH: usize = 6;
+
+/// Find the test agent binary in the Cargo target folder, or from the test override.
+pub fn find_fake_agent_binary() -> PathBuf {
+    if let Some(path) = std::env::var_os(FAKE_AGENT_BINARY_ENV) {
+        return PathBuf::from(path);
+    }
+    let name = format!("{FAKE_AGENT_BINARY_STEM}{}", std::env::consts::EXE_SUFFIX);
+    let current = std::env::current_exe().expect("current test executable");
+    let Some(directory) = current.parent() else {
+        panic!("the test executable has no folder");
+    };
+    for ancestor in directory.ancestors().take(MAX_ANCESTOR_DEPTH) {
+        let candidate = ancestor.join(&name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!("the test agent binary {name} was not found");
 }

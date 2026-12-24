@@ -721,7 +721,7 @@ fn action_slot(
     stop: Option<StopButtonInput>,
     stop_click: Option<ClickAction>,
     send_click: ClickAction,
-) -> Div {
+) -> AnyElement {
     match (stop, stop_click) {
         (Some(stop), Some(click)) => {
             let button = crate::stop_line_view::render_composer_stop_button(
@@ -735,8 +735,9 @@ fn action_slot(
                 .flex()
                 .justify_end()
                 .child(button)
+                .into_any_element()
         }
-        _ => send_button(theme, view, layout.send_width, focus, send_click),
+        _ => send_button(theme, view, layout.send_width, focus, send_click).into_any_element(),
     }
 }
 

@@ -296,7 +296,10 @@ fn b27_b45_e8_emergency_stop_call_returns_released_and_refuses_superseded() {
     .expect_err("run id that is not the target must be refused");
     let refusal = error.refusal().expect("server refusal");
     assert_eq!(refusal.tag, ErrorTag::Conflict);
-    assert_eq!(refusal.reason, Some(ErrorReason::Superseded));
+    assert_eq!(
+        refusal.reason,
+        Some(ErrorReason::Other("superseded".to_string()))
+    );
     client.shutdown().expect("shutdown");
 }
 

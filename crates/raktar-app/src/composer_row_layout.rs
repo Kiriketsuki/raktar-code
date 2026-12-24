@@ -130,7 +130,7 @@ pub fn below_mode_popup_placement(
         field_height: 0.0,
         vertical,
         align_right: true,
-        max_height: available.min(theme::CHOOSER_LIST_MAX_HEIGHT).max(0.0),
+        max_height: available.clamp(0.0, theme::CHOOSER_LIST_MAX_HEIGHT),
     }
 }
 

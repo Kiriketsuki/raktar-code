@@ -62,7 +62,7 @@ fn owner_rule_24_dec_b34_b103_t2_orderly_stop_with_agent_ignoring_stop_exits_zer
 
     let started = Instant::now();
     let output = server.stop_in_order();
-    assert_cut_stop_finished(&home, &output, started.elapsed(), &log_text);
+    assert_orderly_stop_finished(&home, &output, started.elapsed(), &log_text, cfg!(unix));
 }
 
 #[cfg(unix)]
@@ -169,13 +169,25 @@ fn assert_cut_stop_finished(
     elapsed: Duration,
     marker: &str,
 ) {
+    assert_orderly_stop_finished(home, output, elapsed, marker, true);
+}
+
+fn assert_orderly_stop_finished(
+    home: &TempHome,
+    output: &ProcessOutput,
+    elapsed: Duration,
+    marker: &str,
+    expect_cut: bool,
+) {
     assert!(
         elapsed < WIDE_STOP_MARGIN,
         "orderly stop took {elapsed:?}, beyond the wide margin {WIDE_STOP_MARGIN:?}"
     );
     assert!(!home.path.join(state_home::OWNER_RUNTIME_FILE_NAME).exists());
     let logs = parse_logs(&output.stderr);
-    assert_cut_log(&logs, CUT_STAGE_PROVIDER_WORKERS, &home.path);
+    if expect_cut {
+        assert_cut_log(&logs, CUT_STAGE_PROVIDER_WORKERS, &home.path);
+    }
     assert!(logs.iter().any(|log| log["event"] == "server_stopped"));
     assert!(
         wait_no_processes_with_marker(marker, AGENT_GONE_WAIT),

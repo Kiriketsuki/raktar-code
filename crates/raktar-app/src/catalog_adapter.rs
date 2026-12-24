@@ -10,6 +10,7 @@ use crate::catalog_data::{
 
 pub(crate) const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
 pub(crate) const TITLE_FIELD: &str = "title";
+const INVALID_THREAD_TIME_LOG_EVENT: &str = "catalog_thread_time_invalid";
 const PROJECT_ID_FIELD: &str = "project_id";
 
 pub(crate) fn project_row(value: &Value) -> Option<ProjectRow> {
@@ -47,8 +48,7 @@ fn parse_last_person_message_at(value: &Value, thread_id: &str) -> Option<Timest
 }
 
 fn log_invalid_thread_time(thread_id: &str) {
-    let line = format!("catalog thread time is not valid: thread_id={thread_id}\n");
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    crate::app_log_writer::log_event(INVALID_THREAD_TIME_LOG_EVENT, &[("thread_id", thread_id)]);
 }
 
 fn text_field(value: &Value, name: &str) -> String {

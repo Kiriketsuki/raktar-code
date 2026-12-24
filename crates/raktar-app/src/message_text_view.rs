@@ -17,7 +17,7 @@ use crate::message_text_code_block::render_code_block;
 use crate::message_text_model::{COPY_CONFIRMATION_DURATION, MessageTextModel, ParseRequest};
 use crate::message_text_parser::{Block, ListBlock, parse_message_text};
 use crate::message_text_prepared::{PreparedLeaf, PreparedText, RunStyle, prepare_text};
-use crate::message_text_table::render_table;
+use crate::message_text_table::{CachedTableWidths, render_table};
 use crate::theme::{self, Palette};
 
 type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
@@ -32,6 +32,7 @@ pub struct MessageTextView {
     focus_handle: FocusHandle,
     controls: BTreeMap<usize, BlockControls>,
     table_scrolls: BTreeMap<usize, ScrollHandle>,
+    table_columns: BTreeMap<usize, CachedTableWidths>,
     clock: ElapsedClock,
     parse_timer_pending: bool,
     renders: u64,
@@ -53,6 +54,7 @@ impl MessageTextView {
             focus_handle: cx.focus_handle(),
             controls: BTreeMap::new(),
             table_scrolls: BTreeMap::new(),
+            table_columns: BTreeMap::new(),
             clock,
             parse_timer_pending: false,
             renders: 0,
@@ -173,9 +175,10 @@ impl MessageTextView {
             });
         }
         self.table_scrolls.retain(|id, _| table_ids.contains(id));
-        for id in table_ids {
+        for &id in &table_ids {
             self.table_scrolls.entry(id).or_default();
         }
+        self.table_columns.retain(|id, _| table_ids.contains(id));
     }
 
     pub(crate) fn toggle_wrap(&mut self, block: usize, cx: &mut Context<Self>) {
@@ -231,6 +234,7 @@ impl MessageTextView {
     pub(crate) fn render_block_at(
         &mut self,
         block_index: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (FocusHandle, AnyElement) {
         let palette = theme::palette_for(cx);
@@ -239,17 +243,48 @@ impl MessageTextView {
         let Some(block) = blocks.get(block_index) else {
             return (self.focus_handle.clone(), div().into_any_element());
         };
-        let state = RenderState {
+        let mut state = RenderState {
             model: &self.model,
             prepared: self.model.prepared(),
             controls: &self.controls,
             tables: &self.table_scrolls,
+            table_columns: &mut self.table_columns,
             palette,
             now,
         };
         let mut next_id = top_level_start_id(blocks, block_index);
-        let element = render_block(block, &mut next_id, &state, cx);
+        let element = render_block(block, &mut next_id, &mut state, cx, window);
         (self.focus_handle.clone(), element)
+    }
+
+    fn view_element(
+        &self,
+        children: Vec<AnyElement>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id("message-text-view")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                this.on_key_down(event, cx);
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, _cx| {
+                this.on_pointer_move(event);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
+                    this.on_pointer_up();
+                }),
+            )
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(theme::MESSAGE_BLOCK_GAP))
+            .text_size(px(theme::TEXT_SIZE_BODY))
+            .text_color(rgb(palette.foreground))
+            .children(children)
     }
 }
 
@@ -278,11 +313,11 @@ impl MessageTextBlockView {
 }
 
 impl Render for MessageTextBlockView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.block_index;
         let (focus, child) = self
             .source
-            .update(cx, |source, cx| source.render_block_at(index, cx));
+            .update(cx, |source, cx| source.render_block_at(index, window, cx));
         let key_source = self.source.clone();
         let move_source = self.source.clone();
         let up_source = self.source.clone();
@@ -309,43 +344,30 @@ impl Render for MessageTextBlockView {
 }
 
 impl Render for MessageTextView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders = self.renders.saturating_add(1);
         let palette = theme::palette_for(cx);
         let now = self.now(cx);
-        let state = RenderState {
+        let mut state = RenderState {
             model: &self.model,
             prepared: self.model.prepared(),
             controls: &self.controls,
             tables: &self.table_scrolls,
+            table_columns: &mut self.table_columns,
             palette,
             now,
         };
         let mut children = Vec::new();
         let mut next_id = 0usize;
-        render_blocks(self.model.blocks(), &mut next_id, &state, cx, &mut children);
-        div()
-            .id("message-text-view")
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                this.on_key_down(event, cx);
-            }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, _cx| {
-                this.on_pointer_move(event);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
-                    this.on_pointer_up();
-                }),
-            )
-            .flex()
-            .flex_col()
-            .w_full()
-            .gap(px(theme::MESSAGE_BLOCK_GAP))
-            .text_size(px(theme::TEXT_SIZE_BODY))
-            .text_color(rgb(palette.foreground))
-            .children(children)
+        render_blocks(
+            self.model.blocks(),
+            &mut next_id,
+            &mut state,
+            cx,
+            window,
+            &mut children,
+        );
+        self.view_element(children, palette, cx)
     }
 }
 
@@ -354,6 +376,7 @@ pub(crate) struct RenderState<'a> {
     pub(crate) prepared: &'a PreparedText,
     pub(crate) controls: &'a BTreeMap<usize, BlockControls>,
     pub(crate) tables: &'a BTreeMap<usize, ScrollHandle>,
+    pub(crate) table_columns: &'a mut BTreeMap<usize, CachedTableWidths>,
     pub(crate) palette: Palette,
     pub(crate) now: Duration,
 }
@@ -404,20 +427,22 @@ fn collect_special_ids(
 fn render_blocks(
     blocks: &[Block],
     next_id: &mut usize,
-    state: &RenderState,
+    state: &mut RenderState,
     cx: &mut Context<MessageTextView>,
+    window: &mut Window,
     out: &mut Vec<AnyElement>,
 ) {
     for block in blocks {
-        out.push(render_block(block, next_id, state, cx));
+        out.push(render_block(block, next_id, state, cx, window));
     }
 }
 
 fn render_block(
     block: &Block,
     next_id: &mut usize,
-    state: &RenderState,
+    state: &mut RenderState,
     cx: &mut Context<MessageTextView>,
+    window: &mut Window,
 ) -> AnyElement {
     let block_id = take_id(next_id);
     match block {
@@ -436,7 +461,7 @@ fn render_block(
         Block::CodeBlock(code) => render_code_block(code, block_id, state, cx),
         Block::Quote(inner) => {
             let mut children = Vec::new();
-            render_blocks(inner, next_id, state, cx, &mut children);
+            render_blocks(inner, next_id, state, cx, window, &mut children);
             div()
                 .id(("message-text-quote", block_id))
                 .role(Role::Blockquote)
@@ -449,8 +474,8 @@ fn render_block(
                 .children(children)
                 .into_any_element()
         }
-        Block::List(list) => render_list(list, block_id, state, cx, next_id),
-        Block::Table(table) => render_table(table, block_id, state, cx, next_id),
+        Block::List(list) => render_list(list, block_id, state, cx, next_id, window),
+        Block::Table(table) => render_table(table, block_id, state, cx, next_id, window),
         Block::Rule => div()
             .id(("message-text-rule", block_id))
             .w_full()
@@ -463,9 +488,10 @@ fn render_block(
 fn render_list(
     list: &ListBlock,
     block_id: usize,
-    state: &RenderState,
+    state: &mut RenderState,
     cx: &mut Context<MessageTextView>,
     next_id: &mut usize,
+    window: &mut Window,
 ) -> AnyElement {
     let mut number = list.start.unwrap_or(1);
     let mut items = Vec::with_capacity(list.items.len());
@@ -477,7 +503,7 @@ fn render_list(
         };
         number = number.saturating_add(1);
         let mut content = Vec::new();
-        render_blocks(&item.blocks, next_id, state, cx, &mut content);
+        render_blocks(&item.blocks, next_id, state, cx, window, &mut content);
         items.push(
             div()
                 .id(format!("message-text-list-item-{block_id}-{index}"))
@@ -584,7 +610,7 @@ pub(crate) fn leaf_highlights(
     runs
 }
 
-fn run_highlight(style: RunStyle, palette: Palette) -> HighlightStyle {
+pub(crate) fn run_highlight(style: RunStyle, palette: Palette) -> HighlightStyle {
     let mut highlight = HighlightStyle::default();
     if let Some(kind) = style.token {
         highlight.color = Some(rgb(theme::code_color(palette, kind)).into());

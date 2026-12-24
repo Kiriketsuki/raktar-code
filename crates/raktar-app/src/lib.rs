@@ -11,6 +11,7 @@
 //! Desktop shell modules for the local server launch and saved local state.
 
 mod add_step;
+mod app_lifecycle;
 pub mod app_log;
 pub mod app_log_writer;
 pub mod appearance;
@@ -38,6 +39,7 @@ pub mod letter_tile;
 pub(crate) mod list_panel;
 pub mod local_connection;
 pub mod local_state;
+pub mod local_time;
 mod main_route;
 pub mod main_window;
 pub mod menu;
@@ -48,6 +50,8 @@ pub mod message_text_parser;
 mod message_text_parser_tests;
 mod message_text_prepared;
 mod message_text_table;
+mod message_text_table_source;
+mod message_text_table_widths;
 pub mod message_text_texts;
 pub mod message_text_view;
 #[cfg(test)]
@@ -78,10 +82,20 @@ pub mod startup_secret;
 pub mod state_writer;
 pub mod storage;
 pub mod stream_controller;
+mod stream_thread_cache;
 pub mod supervision;
+pub mod system_clock;
 pub mod text_field;
 pub mod texts;
 pub mod theme;
+mod thread_data;
+pub mod timeline_follow;
+pub mod timeline_layout;
+pub mod timeline_model;
+mod timeline_row_view;
+pub mod timeline_rows;
+pub mod timeline_view;
+mod timeline_view_parts;
 pub mod top_bar;
 pub mod window_placement;
 pub mod window_title;

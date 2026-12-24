@@ -151,6 +151,7 @@ impl fmt::Debug for SendSave {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveBeforeSendError {
     DraftNotFound,
+    WriterStopped,
     Storage(StorageError),
 }
 
@@ -158,6 +159,7 @@ impl SaveBeforeSendError {
     pub fn tag(self) -> &'static str {
         match self {
             Self::DraftNotFound => "draft-not-found",
+            Self::WriterStopped => "save-writer-stopped",
             Self::Storage(error) => error.kind().as_str(),
         }
     }
@@ -165,6 +167,7 @@ impl SaveBeforeSendError {
     pub fn message(self) -> &'static str {
         match self {
             Self::DraftNotFound => "the draft for the first send was not found",
+            Self::WriterStopped => "the state writer is not running",
             Self::Storage(error) => error.message(),
         }
     }

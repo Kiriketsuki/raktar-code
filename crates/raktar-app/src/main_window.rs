@@ -208,6 +208,7 @@ pub struct MainWindow {
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
     pub(crate) drafts: crate::draft_host::DraftHost,
+    pub(crate) composer: crate::composer_host::ComposerHost,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
@@ -247,6 +248,7 @@ impl MainWindow {
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
+            composer: crate::composer_host::ComposerHost::new(cx),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
@@ -319,6 +321,7 @@ impl MainWindow {
         }
         self.timeline
             .update(cx, |timeline, cx| timeline.refresh_clock(cx));
+        self.on_window_activation_composer(window, cx);
         cx.notify();
     }
 
@@ -336,6 +339,7 @@ impl MainWindow {
         for event in events {
             changed |= self.apply_shell_event(event, now, cx);
         }
+        self.poll_send_saves(cx);
         if self.state.app_ready() && !self.app_shown {
             self.set_app_shown();
             changed = true;
@@ -397,6 +401,10 @@ impl MainWindow {
                 self.add_step.update(cx, |step, cx| {
                     step.apply_project_result(&command_id, result, cx);
                 });
+                true
+            }
+            ShellEvent::SendMessage { command_id, result } => {
+                self.apply_send_result(&command_id, result, cx);
                 true
             }
             ShellEvent::Error(error) => {
@@ -463,6 +471,7 @@ impl Render for MainWindow {
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(top_bar);
         if self.app_shown
+            && !self.route_has_composer()
             && let Some(notice) = self.notice_view.clone()
         {
             root = root.child(notice);

@@ -1,0 +1,52 @@
+//! Timeline scroll keys triggered from the composer of spec 11 B75.
+
+use gpui::{Context, ListOffset, px};
+
+use super::TimelineView;
+use crate::composer_model::ScrollAction;
+
+const PAGE_SCROLL_FRACTION: f32 = 0.9;
+
+impl TimelineView {
+    pub(crate) fn has_text_selection(&self, cx: &gpui::App) -> bool {
+        self.text_sources
+            .values()
+            .any(|source| source.source.read_with(cx, |view, _| view.has_selection()))
+    }
+
+    pub(crate) fn apply_composer_scroll(&mut self, action: ScrollAction, cx: &mut Context<Self>) {
+        match action {
+            ScrollAction::PageUp => self.scroll_page(false),
+            ScrollAction::PageDown => self.scroll_page(true),
+            ScrollAction::Home => self.scroll_home(),
+            ScrollAction::End => self.jump_to_end(cx),
+            ScrollAction::Leave => return,
+        }
+        cx.notify();
+    }
+
+    fn scroll_page(&mut self, down: bool) {
+        let page = self.list.viewport_bounds().size.height.as_f32() * PAGE_SCROLL_FRACTION;
+        self.pending_place = None;
+        if !down {
+            self.model.person_scrolled(f32::INFINITY);
+        }
+        self.list.scroll_by(px(if down { page } else { -page }));
+        if down {
+            let distance =
+                crate::timeline_view_parts::distance_from_end(&self.list, self.entry_count);
+            self.model.person_scrolled(distance);
+        }
+    }
+
+    fn scroll_home(&mut self) {
+        self.pending_place = None;
+        self.model.person_scrolled(f32::INFINITY);
+        if self.entry_count > 0 {
+            self.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.0),
+            });
+        }
+    }
+}

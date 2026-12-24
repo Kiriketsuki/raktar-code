@@ -1,0 +1,500 @@
+//! GPUI wiring for the shared composer, focus rules and saved text recovery.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{
+    ClickEvent, Context, Div, Entity, FocusHandle, Role, Stateful, WeakEntity, Window, div, px, rgb,
+};
+use raktar_client::SendMessageInput;
+
+use crate::app_lifecycle::{local_state, set_drafts, set_thread_texts};
+use crate::composer_model::{
+    ActivationFocus, FocusPlace, KeyModifiers, ScrollAction, SendBlocker, TakeLeave,
+    activation_focus_target, live_data_facts, provider_available, saved_unsent_text,
+    thread_send_blocker, thread_text_key, unfocused_key_decision,
+};
+use crate::composer_texts;
+use crate::composer_view::ComposerView;
+use crate::local_state::ThreadTextKey;
+use crate::main_window::MainWindow;
+use crate::notice_view::StandingNoticeView;
+use crate::notices::{Notice, NoticeKind};
+use crate::route_view::Route;
+use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start, set_thread_text};
+use crate::send_machine::{SendMachine, SendOutcome};
+use crate::shortcuts::Platform;
+use crate::theme::{
+    COMPOSER_ROW_HEIGHT, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme,
+};
+use crate::timeline_layout::column_layout;
+use crate::timeline_rows::EarlyMessage;
+
+const RECOVERED_COPY_PREFIX: &str = "recover-copy-";
+
+pub trait SendMessageCall: Send + Sync + 'static {
+    fn start_send_message(&self, command_id: String, input: SendMessageInput);
+}
+
+pub struct ComposerHost {
+    pub(crate) machine: SendMachine,
+    pub(crate) send_call: Option<Arc<dyn SendMessageCall>>,
+    pub(crate) early: Option<(ThreadTextKey, EarlyMessage)>,
+    pub(crate) bound_thread: Option<ThreadTextKey>,
+    pub(crate) reset_pending: bool,
+    pub(crate) focus_pending: bool,
+    pub(crate) notice_copies: BTreeMap<String, (ThreadTextKey, String)>,
+    pub(crate) deferred: Vec<(String, SendOutcome)>,
+    pub send_focus: FocusHandle,
+    pub area_width: f32,
+}
+
+impl ComposerHost {
+    pub fn new(cx: &mut Context<MainWindow>) -> Self {
+        Self {
+            machine: SendMachine::new(),
+            send_call: None,
+            early: None,
+            bound_thread: None,
+            reset_pending: false,
+            focus_pending: false,
+            notice_copies: BTreeMap::new(),
+            deferred: Vec::new(),
+            send_focus: cx.focus_handle().tab_stop(true),
+            area_width: 0.0,
+        }
+    }
+}
+
+pub struct ThreadComposerInput {
+    pub composer: Entity<ComposerView>,
+    pub composer_width: f32,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub limit_notice: Option<String>,
+    pub banner: Option<Entity<StandingNoticeView>>,
+    pub send_focus: FocusHandle,
+    pub on_area_width: WeakEntity<MainWindow>,
+}
+
+impl MainWindow {
+    pub(crate) fn route_has_composer(&self) -> bool {
+        matches!(
+            self.view.route(),
+            Route::Draft { .. } | Route::Thread { .. }
+        )
+    }
+
+    pub(crate) fn on_thread_text_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.current_thread_key() else {
+            return;
+        };
+        let Some(composer) = self.drafts.composer.clone() else {
+            return;
+        };
+        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        let Some(state) = local_state(cx) else {
+            return;
+        };
+        let next = set_thread_text(state, &key, &text);
+        set_thread_texts(cx, next.thread_texts);
+    }
+
+    pub(crate) fn on_composer_scroll(&mut self, action: ScrollAction, cx: &mut Context<Self>) {
+        let timeline = self.timeline.clone();
+        timeline.update(cx, |timeline, cx| {
+            timeline.apply_composer_scroll(action, cx)
+        });
+    }
+
+    pub(crate) fn sync_thread_composer(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.current_thread_key() else {
+            self.composer.bound_thread = None;
+            self.composer.reset_pending = false;
+            self.composer.focus_pending = false;
+            return;
+        };
+        if self.composer.bound_thread.as_ref() == Some(&key) {
+            return;
+        }
+        self.composer.bound_thread = Some(key.clone());
+        self.composer.reset_pending = true;
+        self.composer.focus_pending = true;
+        let text = local_state(cx)
+            .and_then(|state| saved_unsent_text(&state.thread_texts, &key))
+            .unwrap_or_default();
+        if let Some(composer) = self.drafts.composer.clone() {
+            composer.update(cx, |composer, cx| composer.set_text(&text, cx));
+        }
+    }
+
+    pub(crate) fn apply_thread_composer_requests(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.composer.reset_pending && !self.composer.focus_pending {
+            return;
+        }
+        let Some(composer) = self.drafts.composer.clone() else {
+            return;
+        };
+        let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
+        if self.composer.reset_pending {
+            window.notify_text_input_changed(&handle);
+            window.notify_text_selection_changed(&handle);
+            self.composer.reset_pending = false;
+        }
+        if self.composer.focus_pending
+            && self.open_parts.read(cx).is_empty()
+            && matches!(self.view.route(), Route::Thread { .. })
+        {
+            window.focus(&handle, cx);
+            self.composer.focus_pending = false;
+        }
+    }
+
+    pub(crate) fn on_window_activation_composer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            self.view.route(),
+            Route::Draft { .. } | Route::Thread { .. }
+        ) {
+            return;
+        }
+        let open_parts = self.open_parts.read(cx).len();
+        let has_selection = self
+            .timeline
+            .read_with(cx, |timeline, cx| timeline.has_text_selection(cx));
+        let focus = if has_selection {
+            ActivationFocus::TimelineSelection
+        } else {
+            self.activation_focus_place(window, cx)
+        };
+        if !activation_focus_target(true, focus, open_parts) {
+            return;
+        }
+        let Some(composer) = self.drafts.composer.clone() else {
+            return;
+        };
+        let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
+        if !handle.is_focused(window) {
+            window.focus(&handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn activation_focus_place(&self, window: &Window, cx: &Context<Self>) -> ActivationFocus {
+        let Some(composer) = self.drafts.composer.clone() else {
+            return ActivationFocus::Free;
+        };
+        let composer_handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
+        match window.focused(cx) {
+            None => ActivationFocus::Free,
+            Some(handle) if handle == composer_handle => ActivationFocus::Composer,
+            Some(handle) if handle == self.root_focus => ActivationFocus::Free,
+            Some(_) => ActivationFocus::Control,
+        }
+    }
+
+    pub(crate) fn handle_unfocused_composer_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(
+            self.view.route(),
+            Route::Draft { .. } | Route::Thread { .. }
+        ) {
+            return false;
+        }
+        let Some(composer) = self.drafts.composer.clone() else {
+            return false;
+        };
+        let composer_handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
+        let focus = match window.focused(cx) {
+            None => FocusPlace::Free,
+            Some(handle) if handle == composer_handle => FocusPlace::Composer,
+            Some(handle) if handle == self.root_focus => FocusPlace::Free,
+            Some(_) => FocusPlace::Control,
+        };
+        let modifiers = composer_modifiers(event.keystroke.modifiers);
+        let key = event.keystroke.key.as_str();
+        let has_char = event.keystroke.key_char.is_some();
+        let open_parts = self.open_parts.read(cx).len();
+        let take = unfocused_key_decision(
+            key,
+            modifiers,
+            has_char,
+            Platform::current(),
+            focus,
+            open_parts,
+        );
+        if take != TakeLeave::Take || !key.eq_ignore_ascii_case("v") {
+            return false;
+        }
+        self.paste_into_composer(window, cx);
+        true
+    }
+
+    fn paste_into_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(composer) = self.drafts.composer.clone() else {
+            return;
+        };
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            composer.update(cx, |composer, cx| composer.append_text(&text, window, cx));
+        } else {
+            composer.update(cx, |composer, cx| composer.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_saved_text_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(environment_id) = self.state.connection.identity.clone() else {
+            return;
+        };
+        let facts = live_data_facts(&environment_id, self.view.catalog(), self.view.thread());
+        let Some(state) = local_state(cx) else {
+            return;
+        };
+        let (next, effects) = resolve_saved_text_on_start(state.clone(), &facts);
+        if next.drafts != state.drafts {
+            set_drafts(cx, next.drafts.clone());
+        }
+        if next.thread_texts != state.thread_texts {
+            set_thread_texts(cx, next.thread_texts.clone());
+        }
+        for effect in effects {
+            self.apply_saved_text_effect(effect, cx);
+        }
+    }
+
+    fn apply_saved_text_effect(&mut self, effect: SavedTextEffect, cx: &mut Context<Self>) {
+        match effect {
+            SavedTextEffect::PutInComposer { key, text } => {
+                if self.current_thread_key().as_ref() == Some(&key)
+                    && let Some(composer) = self.drafts.composer.clone()
+                {
+                    composer.update(cx, |composer, cx| composer.set_text(&text, cx));
+                }
+            }
+            SavedTextEffect::OfferInNotice {
+                key,
+                message_id,
+                text,
+            } => {
+                if self.current_thread_key().as_ref() != Some(&key) {
+                    return;
+                }
+                let id = format!("{RECOVERED_COPY_PREFIX}{message_id}");
+                self.composer
+                    .notice_copies
+                    .insert(id.clone(), (key, message_id));
+                let notice = Notice::until_removed(
+                    id,
+                    NoticeKind::Error,
+                    composer_texts::recovered_copy_notice_text(),
+                )
+                .with_copy(text);
+                self.push_notice(notice, cx);
+            }
+        }
+    }
+
+    pub(crate) fn observe_thread_area_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if width <= 0.0 || (width - self.composer.area_width).abs() <= f32::EPSILON {
+            return;
+        }
+        self.composer.area_width = width;
+        cx.notify();
+    }
+
+    pub(crate) fn thread_composer_element(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let input = self.thread_composer_input(window, cx)?;
+        let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
+            this.handle_send_click(window, cx)
+        });
+        Some(render_thread_composer(theme, input, click))
+    }
+
+    fn thread_composer_input(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ThreadComposerInput> {
+        if !matches!(self.view.route(), Route::Thread { .. }) {
+            return None;
+        }
+        let composer = self.drafts.composer.clone()?;
+        let window_width = window.viewport_size().width.as_f32();
+        let area_width = if self.composer.area_width > 0.0 {
+            self.composer.area_width
+        } else {
+            window_width
+        };
+        let composer_width = column_layout(window_width, area_width).width;
+        composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));
+        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        let connected = self.state.connection.state == raktar_client::ConnectionState::Connected;
+        let blocker = thread_send_blocker(
+            &text,
+            connected,
+            provider_available(&self.environment, true, false),
+        );
+        let limit_notice = match blocker {
+            Some(SendBlocker::TooLong { excess }) => Some(composer_texts::too_long_notice(excess)),
+            _ => None,
+        };
+        let disabled_reason = blocker.map(composer_texts::send_disabled_reason);
+        Some(ThreadComposerInput {
+            composer,
+            composer_width,
+            enabled: blocker.is_none(),
+            disabled_reason,
+            limit_notice,
+            banner: self.notice_view.clone(),
+            send_focus: self.composer.send_focus.clone(),
+            on_area_width: cx.weak_entity(),
+        })
+    }
+
+    pub(crate) fn current_thread_key(&self) -> Option<ThreadTextKey> {
+        match self.view.route() {
+            Route::Thread {
+                environment_id,
+                thread_id,
+            } => Some(thread_text_key(environment_id, thread_id)),
+            Route::Home | Route::Draft { .. } | Route::Unknown => None,
+        }
+    }
+}
+
+fn composer_modifiers(modifiers: gpui::Modifiers) -> KeyModifiers {
+    KeyModifiers {
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        control: modifiers.control,
+        platform: modifiers.platform,
+        function: modifiers.function,
+    }
+}
+
+pub(crate) fn render_limit_notice(theme: &Theme, text: String) -> Stateful<Div> {
+    div()
+        .id(composer_texts::COMPOSER_LIMIT_NOTICE_ID)
+        .debug_selector(|| composer_texts::COMPOSER_LIMIT_NOTICE_ID.to_string())
+        .role(Role::Alert)
+        .aria_label(text.clone())
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.danger))
+        .child(text)
+}
+
+fn render_thread_composer(
+    theme: &Theme,
+    input: ThreadComposerInput,
+    click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Div {
+    let mut column = div()
+        .flex()
+        .flex_col()
+        .w(px(input.composer_width))
+        .gap(px(CONTENT_GAP))
+        .flex_none();
+    if let Some(banner) = input.banner {
+        column = column.child(div().w_full().child(banner));
+    }
+    if let Some(text) = input.limit_notice {
+        column = column.child(render_limit_notice(theme, text));
+    }
+    column = column.child(input.composer).child(send_row(
+        theme,
+        input.enabled,
+        input.disabled_reason,
+        &input.send_focus,
+        click,
+    ));
+    let area_target = input.on_area_width;
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .flex_none()
+        .items_center()
+        .child(div().w_full().h(px(0.0)))
+        .child(column)
+        .on_children_prepainted(move |bounds, _window, cx| {
+            let width = bounds
+                .iter()
+                .map(|bounds| bounds.size.width.as_f32())
+                .fold(0.0, f32::max);
+            if width > 0.0 {
+                let _ =
+                    area_target.update(cx, |view, cx| view.observe_thread_area_width(width, cx));
+            }
+        })
+}
+
+fn send_row(
+    theme: &Theme,
+    enabled: bool,
+    disabled_reason: Option<String>,
+    focus: &FocusHandle,
+    click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .w_full()
+        .h(px(COMPOSER_ROW_HEIGHT))
+        .child(send_button(theme, enabled, disabled_reason, focus, click))
+}
+
+fn send_button(
+    theme: &Theme,
+    enabled: bool,
+    disabled_reason: Option<String>,
+    focus: &FocusHandle,
+    click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    let mut button = div()
+        .id("composer-send")
+        .debug_selector(|| "composer-send".to_string())
+        .role(Role::Button)
+        .aria_label(composer_texts::SEND_ARIA_LABEL)
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(CONTROL_PADDING_X))
+        .py(px(CONTROL_PADDING_Y))
+        .border_1()
+        .border_color(rgb(theme.palette.border))
+        .rounded_sm()
+        .text_size(px(TEXT_SIZE_BODY));
+    if enabled {
+        button = button
+            .track_focus(focus)
+            .tab_stop(true)
+            .text_color(rgb(theme.palette.foreground))
+            .on_click(click);
+    } else {
+        if let Some(reason) = disabled_reason {
+            button = button.aria_description(reason);
+        }
+        button = button.text_color(rgb(theme.palette.muted_foreground));
+    }
+    button.child(composer_texts::SEND_LABEL)
+}

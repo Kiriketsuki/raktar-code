@@ -1,15 +1,15 @@
 $TimelinePictureRelativePath = 'target\debug\examples\timeline_picture.exe'
-$TimelinePictureDataRelativePath = 'crates\raktar-app\examples\timeline_picture.json'
 
 function Invoke-PictureRun {
     param(
         [string]$Palette,
         [string]$Tag,
         [string]$WindowName,
+        [string]$DataFile,
         [string]$ArtifactRoot
     )
     $exe = Join-Path $RepoRoot $TimelinePictureRelativePath
-    $data = Join-Path $RepoRoot $TimelinePictureDataRelativePath
+    $data = Join-Path $RepoRoot $DataFile
     if (-not (Test-Path -LiteralPath $exe)) {
         Add-Failure "Timeline picture ($Palette): the example program is missing at $exe."
         return
@@ -52,6 +52,6 @@ function Invoke-TimelinePictures {
     Add-SummaryLine ''
     Add-SummaryLine '## Timeline pictures'
     Add-SummaryLine ''
-    Invoke-PictureRun -Palette 'light' -Tag 'timeline-light' -WindowName 'timeline.png' -ArtifactRoot $ArtifactRoot
-    Invoke-PictureRun -Palette 'dark' -Tag 'timeline-dark' -WindowName 'timeline-dark.png' -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-light' -WindowName 'composer-three-lines-light.png' -DataFile 'crates\raktar-app\examples\timeline_picture.json' -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'timeline-dark' -WindowName 'early-row-banner-dark.png' -DataFile 'crates\raktar-app\examples\timeline_picture_dark.json' -ArtifactRoot $ArtifactRoot
 }

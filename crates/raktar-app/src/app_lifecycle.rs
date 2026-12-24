@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
-use raktar_client::CreateProjectInput;
+use raktar_client::{CreateProjectInput, SendMessageInput};
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
 use crate::local_state::{Draft, LocalState, SavedThreadTexts};
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
+use crate::saved_text::{SaveBeforeSendError, SendSave};
 use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::StateWriteRunner;
 use crate::storage::{FileStateStore, LocalStateStore};
@@ -125,6 +126,48 @@ pub(crate) fn start_project_create(
         return false;
     };
     shell.start_project_create(command_id, input).is_ok()
+}
+
+pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_send_message(command_id, input).is_ok()
+}
+
+pub(crate) fn save_before_send(cx: &mut App, message_id: String, save: SendSave) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .save_before_send_now(message_id, save);
+}
+
+pub(crate) fn take_save_outcomes(cx: &mut App) -> Vec<(String, Result<(), SaveBeforeSendError>)> {
+    if !cx.has_global::<AppRuntime>() {
+        return Vec::new();
+    }
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .take_save_outcomes()
+}
+
+pub(crate) fn record_sent_copy(
+    cx: &mut App,
+    key: &crate::local_state::ThreadTextKey,
+    message_id: &str,
+    text: &str,
+) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .record_sent_copy(key, message_id, text);
 }
 
 pub(crate) fn local_state(cx: &App) -> Option<LocalState> {

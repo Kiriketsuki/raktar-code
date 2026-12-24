@@ -5,13 +5,16 @@ use gpui::{
     Window,
 };
 
+use crate::composer_model::ScrollAction;
 use crate::open_parts_state::OpenPartsState;
-use crate::text_field::{TextConfig, TextEvent, TextFieldProps, TextFieldView, TextModel};
+use crate::text_field::{TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey, TextModel};
 use crate::texts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerEvent {
     Changed,
+    Send,
+    TimelineScroll(ScrollAction),
 }
 
 pub struct ComposerView {
@@ -24,13 +27,16 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<Self>,
         open_parts: Entity<OpenPartsState>,
+        free_focus: FocusHandle,
         initial_text: &str,
     ) -> Self {
-        let props = TextFieldProps::new(texts::COMPOSER_LABEL).enter_inserts_line_break(true);
+        let props = TextFieldProps::new(texts::COMPOSER_LABEL)
+            .composer_mode(true)
+            .free_focus(free_focus);
         let model = TextModel::new(TextConfig::multi_line()).set_value(initial_text, 0);
         let field =
-            cx.new(move |field_cx| TextFieldView::new(window, field_cx, open_parts, model, props));
-        let subscription = cx.subscribe(&field, |this, _field, event, cx| {
+            cx.new(|field_cx| TextFieldView::new(window, field_cx, open_parts, model, props));
+        let subscription = cx.subscribe_in(&field, window, |this, _field, event, _window, cx| {
             this.on_field_event(event, cx);
         });
         Self {
@@ -67,6 +73,21 @@ impl ComposerView {
             .update(cx, |field, cx| field.set_value_quiet(text, cx));
     }
 
+    pub fn restore_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.field
+            .update(cx, |field, cx| field.restore_value(text, window, cx));
+    }
+
+    pub fn append_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.append_unfocused_text(text, window, cx)
+        });
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| field.focus(window, cx));
+    }
+
     pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
         if self.field.read_with(cx, |field, _| field.width()) == width {
             return;
@@ -76,8 +97,15 @@ impl ComposerView {
     }
 
     fn on_field_event(&mut self, event: &TextEvent, cx: &mut Context<Self>) {
-        if matches!(event, TextEvent::Changed) {
-            cx.emit(ComposerEvent::Changed);
+        match event {
+            TextEvent::Changed => cx.emit(ComposerEvent::Changed),
+            TextEvent::Key(key) if key.key == TextKey::Enter && !key.repeat => {
+                cx.emit(ComposerEvent::Send);
+            }
+            TextEvent::Scroll(action) if *action != ScrollAction::Leave => {
+                cx.emit(ComposerEvent::TimelineScroll(*action));
+            }
+            _ => {}
         }
     }
 }

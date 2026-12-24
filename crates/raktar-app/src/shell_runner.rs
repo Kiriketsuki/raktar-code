@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use raktar_client::{ClientError, CreateProjectInput};
+use raktar_client::{ClientError, CreateProjectInput, SendMessageInput, SendMessageReply};
 
 use crate::add_step_model::ProjectCreateOutcome;
 use crate::command_runner::CommandRunner;
@@ -39,6 +39,10 @@ pub enum ShellEvent {
         command_id: String,
         result: ProjectCreateOutcome,
     },
+    SendMessage {
+        command_id: String,
+        result: Result<SendMessageReply, ClientError>,
+    },
     Error(ShellConnectionError),
 }
 
@@ -49,6 +53,10 @@ enum ShellCommand {
     CreateProject {
         command_id: String,
         input: CreateProjectInput,
+    },
+    SendMessage {
+        command_id: String,
+        input: SendMessageInput,
     },
     Quit,
 }
@@ -135,6 +143,14 @@ impl ShellHandle {
         self.send_command(ShellCommand::CreateProject { command_id, input })
     }
 
+    pub fn start_send_message(
+        &self,
+        command_id: String,
+        input: SendMessageInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::SendMessage { command_id, input })
+    }
+
     fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
@@ -172,11 +188,13 @@ fn run_worker(
     let mut last_snapshot = snapshot(&shell);
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
     let mut project_calls: CommandRunner<ProjectCreateOutcome> = CommandRunner::new();
+    let mut send_calls: CommandRunner<Result<SendMessageReply, ClientError>> = CommandRunner::new();
     let mut keep_stepping = true;
     while keep_stepping {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(ShellCommand::Quit) => {
                 project_calls.clear();
+                send_calls.clear();
                 break;
             }
             Ok(ShellCommand::Sync) => {
@@ -208,11 +226,30 @@ fn run_worker(
                     );
                 }
             }
+            Ok(ShellCommand::SendMessage { command_id, input }) => {
+                if let Some(client) = shell.client() {
+                    let call_id = command_id.clone();
+                    send_calls.start(command_id, async move {
+                        client.send_message(&call_id, input).await
+                    });
+                } else {
+                    emit(
+                        &events,
+                        ShellEvent::SendMessage {
+                            command_id,
+                            result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+                        },
+                    );
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
         for (command_id, result) in project_calls.poll_ready() {
             emit(&events, ShellEvent::ProjectCreate { command_id, result });
+        }
+        for (command_id, result) in send_calls.poll_ready() {
+            emit(&events, ShellEvent::SendMessage { command_id, result });
         }
         match shell.step(origin.elapsed()) {
             Ok(effects) => {
@@ -232,6 +269,7 @@ fn run_worker(
         }
     }
     project_calls.clear();
+    send_calls.clear();
     match shell.quit(origin.elapsed()) {
         Ok(effects) if !effects.is_empty() => emit(&events, ShellEvent::Effects(effects)),
         Ok(_) => {}

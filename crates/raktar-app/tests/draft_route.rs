@@ -443,7 +443,7 @@ fn b71_b72_a17_low_window_grows_down_moves_up_and_caps_at_208(cx: &mut TestAppCo
     ));
 
     for _ in 0..12 {
-        support::press(&mut visual, "enter");
+        support::press(&mut visual, "shift-enter");
     }
     support::draw(&mut visual);
     let draft_bounds = visual.debug_bounds(DRAFT_VIEW_ID).expect("draft view long");

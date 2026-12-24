@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
+use raktar_client::CreateProjectInput;
 
 use crate::environment_view::default_sidebar_shortcut_text;
 use crate::local_state::{Draft, LocalState};
@@ -107,6 +108,18 @@ pub(crate) fn set_shell_thread(cx: &App, route: Option<String>) -> Option<String
     let shell = cx.try_global::<AppRuntime>()?.shell.as_ref()?;
     shell
         .set_thread(route)
+        .err()
+        .map(|error| error.message().to_string())
+}
+
+pub(crate) fn start_project_create(
+    cx: &App,
+    command_id: String,
+    input: CreateProjectInput,
+) -> Option<String> {
+    let shell = cx.try_global::<AppRuntime>()?.shell.as_ref()?;
+    shell
+        .start_project_create(command_id, input)
         .err()
         .map(|error| error.message().to_string())
 }

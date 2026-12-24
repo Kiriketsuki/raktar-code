@@ -8,7 +8,8 @@ use crate::add_step_model::{
 };
 use crate::add_step_texts::no_project_notice_text;
 use crate::add_step_view::{AddStepView, EnvironmentStamp};
-use crate::main_window::{AppRuntime, MainWindow};
+use crate::app_lifecycle::{has_shell, start_project_create, with_drafts};
+use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::route_view::Route;
 use raktar_client::{ClientError, ConnectionState, CreateProjectInput};
@@ -85,35 +86,28 @@ impl MainWindow {
 
     fn start_project_create(&mut self, request: ProjectCreateRequest, cx: &mut Context<Self>) {
         let command_id = request.command_id.clone();
-        let shell = cx
-            .try_global::<AppRuntime>()
-            .and_then(|runtime| runtime.shell.as_ref());
-        if let Some(shell) = shell {
+        if has_shell(cx) {
             let input = CreateProjectInput {
                 project_id: request.project_id,
                 title: request.title,
                 workspace_root: request.folder,
                 create_folder: request.create_missing,
             };
-            if shell
-                .start_project_create(command_id.clone(), input)
-                .is_ok()
-            {
-                return;
+            if let Some(message) = start_project_create(cx, command_id.clone(), input) {
+                self.apply_start_failure(&command_id, &message, cx);
             }
-            self.apply_start_failure(&command_id, cx);
             return;
         }
         let stand_in = self.add_step.read_with(cx, |step, _| step.call());
         if let Some(call) = stand_in {
             call.start_project_create(request);
         } else {
-            self.apply_start_failure(&command_id, cx);
+            self.apply_start_failure(&command_id, SHELL_UNAVAILABLE_MESSAGE, cx);
         }
     }
 
-    fn apply_start_failure(&self, command_id: &str, cx: &mut Context<Self>) {
-        let error = ClientError::runtime(SHELL_UNAVAILABLE_MESSAGE);
+    fn apply_start_failure(&self, command_id: &str, message: &str, cx: &mut Context<Self>) {
+        let error = ClientError::runtime(message);
         self.add_step.update(cx, |step, cx| {
             step.apply_project_result(command_id, Err(error), cx);
         });
@@ -207,14 +201,10 @@ fn open_project_root(view: &MainWindow, cx: &Context<MainWindow>) -> Option<Stri
         Route::Thread { thread_id, .. } => catalog
             .thread(thread_id)
             .map(|thread| thread.project_id.clone()),
-        Route::Draft { draft_id } => cx.try_global::<AppRuntime>().and_then(|runtime| {
-            runtime
-                .state_writer
-                .state()
-                .drafts
-                .get(draft_id)
-                .map(|draft| draft.project_id.clone())
-        }),
+        Route::Draft { draft_id } => with_drafts(cx, |drafts| {
+            drafts.get(draft_id).map(|draft| draft.project_id.clone())
+        })
+        .flatten(),
         Route::Home | Route::Unknown => None,
     }?;
     catalog

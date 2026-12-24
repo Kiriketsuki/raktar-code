@@ -79,6 +79,7 @@ fn sample_catalog() -> CatalogData {
         projects: vec![ProjectRow {
             project_id: "p1".to_string(),
             title: "Raktar Code".to_string(),
+            workspace_root: String::new(),
             updated_at: None,
         }]
         .into(),
@@ -86,6 +87,7 @@ fn sample_catalog() -> CatalogData {
             thread_id: "t1".to_string(),
             project_id: "p1".to_string(),
             title: " ".to_string(),
+            retired: false,
             created_at: None,
             last_person_message_at: None,
         }]
@@ -96,11 +98,15 @@ fn sample_catalog() -> CatalogData {
 fn sample_thread() -> ThreadData {
     ThreadData {
         thread_id: "t1".to_string(),
+        revision: 0,
         phase: ThreadPhase::Live,
         has_projection: true,
         failure: None,
         absent: false,
         title: None,
+        note: None,
+        projection: None,
+        item_overrides: None,
     }
 }
 

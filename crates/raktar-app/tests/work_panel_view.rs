@@ -142,6 +142,7 @@ fn catalog() -> CatalogData {
         projects: vec![ProjectRow {
             project_id: "p1".to_string(),
             title: "Work".to_string(),
+            workspace_root: String::new(),
             updated_at: None,
         }]
         .into(),
@@ -150,6 +151,7 @@ fn catalog() -> CatalogData {
                 thread_id: "t1".to_string(),
                 project_id: "p1".to_string(),
                 title: "Alpha".to_string(),
+                retired: false,
                 created_at: None,
                 last_person_message_at: None,
             },
@@ -157,6 +159,7 @@ fn catalog() -> CatalogData {
                 thread_id: "t2".to_string(),
                 project_id: "p1".to_string(),
                 title: "Beta".to_string(),
+                retired: false,
                 created_at: None,
                 last_person_message_at: None,
             },
@@ -266,11 +269,15 @@ fn b5_e15_b1_a1_toggle_disabled_without_project_and_shortcut_ignored(cx: &mut Te
         view.apply_thread_data(
             Some(ThreadData {
                 thread_id: "t1".to_string(),
+                revision: 0,
                 phase: ThreadPhase::Live,
                 has_projection: true,
                 failure: None,
                 absent: false,
                 title: None,
+                note: None,
+                projection: None,
+                item_overrides: None,
             }),
             cx,
         );

@@ -8,8 +8,9 @@ use gpui::{
     MouseDownEvent, ParentElement, Stateful, Styled, Window, div, px, rgb,
 };
 
+use crate::app_lifecycle::fatal_shown;
 use crate::focus_return::FocusReturn;
-use crate::main_window::{AppRuntime, MainWindow};
+use crate::main_window::MainWindow;
 use crate::open_parts_state::CloseHandler;
 use crate::route_view::{Route, RouteContent, RouteResult};
 use crate::shortcuts::{
@@ -192,8 +193,7 @@ impl MainWindow {
         {
             return false;
         }
-        !cx.try_global::<AppRuntime>()
-            .is_some_and(|runtime| runtime.fatal_shown)
+        !fatal_shown(cx)
     }
 
     pub fn work_panel_toggle_focus(&self) -> &FocusHandle {
@@ -618,6 +618,7 @@ fn tab_close_action(cx: &mut Context<MainWindow>) -> WorkPanelTabAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::main_window::AppRuntime;
     use crate::route_view::{CatalogData, ProjectRow, ThreadData, ThreadRow};
     use crate::shell_runner::ShellHandle;
     use crate::storage::FileStateStore;
@@ -676,6 +677,7 @@ mod tests {
             projects: vec![ProjectRow {
                 project_id: "p1".to_string(),
                 title: "Work".to_string(),
+                workspace_root: String::new(),
                 updated_at: None,
             }]
             .into(),
@@ -683,6 +685,7 @@ mod tests {
                 thread_id: "t1".to_string(),
                 project_id: "p1".to_string(),
                 title: "Alpha".to_string(),
+                retired: false,
                 created_at: None,
                 last_person_message_at: None,
             }]
@@ -692,11 +695,15 @@ mod tests {
         view.apply_thread_data(
             Some(ThreadData {
                 thread_id: "t1".to_string(),
+                revision: 0,
                 phase: ThreadPhase::Live,
                 has_projection: true,
                 failure: None,
                 absent: false,
                 title: Some("Alpha".to_string()),
+                note: None,
+                projection: None,
+                item_overrides: None,
             }),
             cx,
         );

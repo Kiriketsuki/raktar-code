@@ -2,6 +2,7 @@ mod options;
 mod permissions;
 mod prompt_error;
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ use options::{ScriptOptions, TurnScript};
 use permissions::{permission_request_for, request_permission_after, request_raw_permission_after};
 
 const SESSION_ID: &str = "scripted-session";
+static SESSION_ID_VALUE: OnceLock<String> = OnceLock::new();
 const TOOL_CALL_ID: &str = "scripted-tool";
 const ALLOW_OPTION_ID: &str = "allow-once";
 const REJECT_OPTION_ID: &str = "reject-once";
@@ -61,6 +63,12 @@ static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
 async fn main() -> Result<()> {
     let options = ScriptOptions::from_args(std::env::args().skip(1))
         .map_err(|message| Error::invalid_params().data(message))?;
+    let _ = SESSION_ID_VALUE.set(
+        options
+            .session_id
+            .clone()
+            .unwrap_or_else(|| SESSION_ID.to_owned()),
+    );
     if let Some(path) = &options.run_counter {
         append_run_counter(path).map_err(|_| Error::invalid_params().data("run counter failed"))?;
     }
@@ -72,6 +80,13 @@ async fn main() -> Result<()> {
 
 fn write_pid_file(path: &str) -> Result<(), std::io::Error> {
     std::fs::write(path, std::process::id().to_string())
+}
+
+fn current_session_id() -> &'static str {
+    SESSION_ID_VALUE
+        .get()
+        .map(String::as_str)
+        .unwrap_or(SESSION_ID)
 }
 
 fn append_run_counter(path: &str) -> Result<(), std::io::Error> {
@@ -258,7 +273,8 @@ async fn handle_new_session(
         send_model_update(&cx, options)?;
     }
     responder.respond(
-        NewSessionResponse::new(SESSION_ID).config_options(options.model_config_options()),
+        NewSessionResponse::new(current_session_id())
+            .config_options(options.model_config_options()),
     )?;
     if options.early_model_update {
         return Ok(());
@@ -279,7 +295,7 @@ fn schedule_model_update(cx: ConnectionTo<Client>, options: &ScriptOptions) -> R
     let session_id = options
         .update_session_id
         .clone()
-        .unwrap_or_else(|| SESSION_ID.to_owned());
+        .unwrap_or_else(|| current_session_id().to_owned());
     let task_cx = cx.clone();
     cx.spawn(async move {
         tokio::time::sleep(delay).await;
@@ -295,18 +311,22 @@ fn send_model_update(cx: &ConnectionTo<Client>, options: &ScriptOptions) -> Resu
     let session_id = options
         .update_session_id
         .clone()
-        .unwrap_or_else(|| SESSION_ID.to_owned());
+        .unwrap_or_else(|| current_session_id().to_owned());
     let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
     cx.send_notification(SessionNotification::new(session_id, update))
 }
 
 async fn handle_load_session(
-    _request: LoadSessionRequest,
+    request: LoadSessionRequest,
     responder: Responder<LoadSessionResponse>,
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/load");
+    log_request(options, &format!("session/load id={}", request.session_id));
+    if options.exit_on_load {
+        std::process::exit(0);
+    }
     if !options.load_session {
         return responder.respond_with_error(Error::method_not_found());
     }
@@ -321,12 +341,19 @@ async fn handle_load_session(
 }
 
 async fn handle_resume_session(
-    _request: ResumeSessionRequest,
+    request: ResumeSessionRequest,
     responder: Responder<ResumeSessionResponse>,
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/resume");
+    log_request(
+        options,
+        &format!("session/resume id={}", request.session_id),
+    );
+    if options.exit_on_load {
+        std::process::exit(0);
+    }
     if !options.resume_session {
         return responder.respond_with_error(Error::method_not_found());
     }
@@ -602,7 +629,10 @@ fn handle_stream_text_prompt(
     }
     let part = "a".repeat(options.stream_part_bytes);
     for _ in 0..options.stream_parts {
-        cx.send_notification(SessionNotification::new(SESSION_ID, message_chunk(&part)))?;
+        cx.send_notification(SessionNotification::new(
+            current_session_id(),
+            message_chunk(&part),
+        ))?;
     }
     responder.respond(PromptResponse::new(StopReason::EndTurn))
 }
@@ -785,7 +815,10 @@ fn log_request(options: &ScriptOptions, method: &str) {
 
 fn send_updates(cx: &ConnectionTo<Client>, updates: &[SessionUpdate]) -> Result<()> {
     for update in updates {
-        cx.send_notification(SessionNotification::new(SESSION_ID, update.clone()))?;
+        cx.send_notification(SessionNotification::new(
+            current_session_id(),
+            update.clone(),
+        ))?;
     }
     Ok(())
 }

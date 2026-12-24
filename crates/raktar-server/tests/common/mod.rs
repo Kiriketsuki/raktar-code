@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use raktar_launch::{
     STARTUP_WINDOW_SECONDS, ServerReport, derive_startup_token, read_server_report,
+    write_stop_request,
 };
 use raktar_server::state_home;
 use serde_json::{Value, json};
@@ -97,6 +98,7 @@ pub struct ProcessOutput {
 
 pub struct ServerProcess {
     child: Child,
+    stdin: Option<ChildStdin>,
     port: u16,
     exit_status: Option<ExitStatus>,
     stdout_rx: Receiver<String>,
@@ -128,13 +130,16 @@ pub fn spawn_server_in_folder(
         command.env(key, value);
     }
     let mut child = command.spawn().expect("spawn server");
-    if let Some(text) = input {
+    let stdin = if let Some(text) = input {
         let mut stdin = child.stdin.take().expect("stdin piped");
         stdin
             .write_all(text.as_bytes())
             .expect("write launch message");
         stdin.flush().expect("flush launch message");
-    }
+        Some(stdin)
+    } else {
+        None
+    };
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
     let (stdout_tx, stdout_rx) = mpsc::channel();
@@ -157,6 +162,7 @@ pub fn spawn_server_in_folder(
     });
     ServerProcess {
         child,
+        stdin,
         port: 0,
         exit_status: None,
         stdout_rx,
@@ -419,6 +425,14 @@ impl ServerProcess {
 
     pub fn hard_kill(&mut self) {
         self.terminate();
+    }
+
+    pub fn stop_in_order(&mut self) {
+        let Some(stdin) = self.stdin.as_mut() else {
+            panic!("the server was started without a launch stream");
+        };
+        write_stop_request(stdin).expect("write stop request");
+        self.stdin = None;
     }
 
     pub fn finish(mut self) -> ProcessOutput {

@@ -33,6 +33,7 @@ enum PanelMode {
 struct Options {
     palette: AppearanceMode,
     mode: PanelMode,
+    eight: bool,
 }
 
 fn main() {
@@ -61,10 +62,19 @@ impl Options {
             Some("overlay") => PanelMode::Overlay,
             Some(other) => return Err(format!("unknown mode: {other}")),
         };
+        let eight = match args.next().as_deref() {
+            None => false,
+            Some("eight") => true,
+            Some(other) => return Err(format!("unexpected argument: {other}")),
+        };
         if let Some(extra) = args.next() {
             return Err(format!("unexpected argument: {extra}"));
         }
-        Ok(Self { palette, mode })
+        Ok(Self {
+            palette,
+            mode,
+            eight,
+        })
     }
 }
 
@@ -159,6 +169,11 @@ fn inject_picture(cx: &mut App, options: Options) -> bool {
             view.open_route(sample_route(), window, cx);
             view.apply_catalog_data(sample_catalog(), cx);
             view.apply_thread_data(Some(sample_thread()), cx);
+            if options.eight {
+                open_eight_files(view, window, cx);
+                window.activate_window();
+                return;
+            }
             view.open_work_panel_preview("src/main.rs", Some(12), window, cx);
             view.open_work_panel_preview("docs/readme.md", None, window, cx);
             if options.mode == PanelMode::Docked {
@@ -169,6 +184,43 @@ fn inject_picture(cx: &mut App, options: Options) -> bool {
             window.activate_window();
         })
         .is_ok()
+}
+
+fn open_eight_files(
+    view: &mut MainWindow,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<MainWindow>,
+) {
+    for index in 1..=8 {
+        let path = format!("src/file_{index}.rs");
+        view.open_work_panel_preview(&path, None, window, cx);
+    }
+    let state = view.current_work_panel_state();
+    for index in 1..=8 {
+        let path = format!("src/file_{index}.rs");
+        let read_number = state.tabs().iter().find_map(|tab| match tab {
+            raktar_app::work_panel_model::WorkPanelTab::Preview {
+                file_path, preview, ..
+            } if *file_path == path => Some(preview.read_number),
+            _ => None,
+        });
+        if let Some(read_number) = read_number {
+            let contents = format!(
+                "//! Sample preview {index}.\n\nfn file_{index}() {{\n    println!(\"file {index}\");\n}}\n"
+            );
+            view.apply_work_panel_preview_result(
+                read_number,
+                Ok(FileContentResult {
+                    file_path: path,
+                    size_in_bytes: contents.len() as u64,
+                    contents,
+                    is_truncated: false,
+                    is_read_only: None,
+                }),
+                cx,
+            );
+        }
+    }
 }
 
 fn apply_sample_previews(view: &mut MainWindow, cx: &mut gpui::Context<MainWindow>) {

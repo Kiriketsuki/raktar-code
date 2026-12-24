@@ -4,10 +4,11 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString,
+    MouseButton, MouseDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Toggled, Window, actions, div, px, rgb, rgba,
 };
 
+use crate::environment_bindings::KeyboardBindings;
 use crate::file_preview_view::{FilePreviewHandlers, render_file_preview};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
@@ -81,10 +82,16 @@ pub fn work_panel_toggle_label(open: bool) -> &'static str {
     work_panel_texts::toggle_label(open)
 }
 
-pub fn work_panel_toggle_tooltip(open: bool, platform: Platform) -> String {
+pub fn work_panel_toggle_tooltip(
+    open: bool,
+    platform: Platform,
+    bindings: Option<&KeyboardBindings>,
+) -> String {
     let label = work_panel_toggle_label(open);
-    let chord = effective_work_panel_toggle_chord();
-    work_panel_texts::tooltip_text(label, &shortcut_label(&chord, platform))
+    match effective_work_panel_toggle_chord(bindings) {
+        Some(chord) => work_panel_texts::tooltip_text(label, &shortcut_label(&chord, platform)),
+        None => label.to_string(),
+    }
 }
 
 pub fn render_work_panel_toggle(
@@ -92,11 +99,12 @@ pub fn render_work_panel_toggle(
     enabled: bool,
     open: bool,
     platform: Platform,
+    bindings: Option<&KeyboardBindings>,
     focus: &FocusHandle,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = work_panel_toggle_label(open);
-    let tooltip = work_panel_toggle_tooltip(open, platform);
+    let tooltip = work_panel_toggle_tooltip(open, platform, bindings);
     let tooltip_for_view = tooltip.clone();
     let (text_color, background, border) = toggle_colors(theme, enabled, open);
     let description = if enabled {
@@ -160,6 +168,7 @@ pub fn render_work_panel_panel(
     view: &WorkPanelFrameView,
     focus: &FocusHandle,
     tab_focuses: &[WorkPanelTabFocus],
+    tab_scroll: &ScrollHandle,
     handlers: WorkPanelTabHandlers,
 ) -> impl IntoElement {
     let panel = div()
@@ -175,7 +184,7 @@ pub fn render_work_panel_panel(
         .border_l_1()
         .border_color(rgb(theme.palette.border))
         .track_focus(focus)
-        .child(tab_strip(theme, state, tab_focuses, &handlers))
+        .child(tab_strip(theme, state, tab_focuses, tab_scroll, &handlers))
         .child(panel_content(theme, state, handlers.preview.as_ref()));
     match view.placement {
         WorkPanelPlacement::Overlay => panel
@@ -195,6 +204,7 @@ pub fn render_work_panel_overlay(
     view: &WorkPanelFrameView,
     focus: &FocusHandle,
     tab_focuses: &[WorkPanelTabFocus],
+    tab_scroll: &ScrollHandle,
     handlers: WorkPanelTabHandlers,
     close_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -204,7 +214,8 @@ pub fn render_work_panel_overlay(
     } else {
         0.0
     };
-    let panel = render_work_panel_panel(theme, state, view, focus, tab_focuses, handlers);
+    let panel =
+        render_work_panel_panel(theme, state, view, focus, tab_focuses, tab_scroll, handlers);
     div()
         .id(WORK_PANEL_OVERLAY_ID)
         .debug_selector(|| WORK_PANEL_OVERLAY_ID.to_string())
@@ -233,6 +244,7 @@ fn tab_strip(
     theme: &Theme,
     state: &WorkPanelThreadState,
     tab_focuses: &[WorkPanelTabFocus],
+    tab_scroll: &ScrollHandle,
     handlers: &WorkPanelTabHandlers,
 ) -> impl IntoElement {
     let mut strip = div()
@@ -245,7 +257,10 @@ fn tab_strip(
         .items_center()
         .flex_none()
         .w_full()
+        .min_w(px(0.0))
         .h(px(WORK_PANEL_HEADER_HEIGHT))
+        .overflow_x_scroll()
+        .track_scroll(tab_scroll)
         .border_b_1()
         .border_color(rgb(theme.palette.border));
     for (index, tab) in state.tabs().iter().enumerate() {

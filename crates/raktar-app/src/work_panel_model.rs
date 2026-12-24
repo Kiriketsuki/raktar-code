@@ -554,10 +554,7 @@ fn apply_preview_to_thread(
         if !preview.apply_reply(read_number, outcome) {
             return None;
         }
-        let line_count = preview
-            .text
-            .as_ref()
-            .map_or(0, crate::file_preview_model::FilePreviewText::line_count);
+        let line_count = preview.text.as_ref().map_or(0, |text| text.line_count());
         let pending_scroll = preview.pending_scroll_to_line && preview.text.is_some();
         if preview.text.is_some() {
             preview.pending_scroll_to_line = false;

@@ -38,6 +38,14 @@ pub struct FilePreviewText {
     pub contents: Arc<str>,
     pub size_in_bytes: u64,
     pub is_truncated: bool,
+    lines: Arc<FilePreviewLines>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct FilePreviewLines {
+    starts: Vec<usize>,
+    ends: Vec<usize>,
+    longest: Option<usize>,
 }
 
 impl fmt::Debug for FilePreviewText {
@@ -53,23 +61,33 @@ impl fmt::Debug for FilePreviewText {
 
 impl FilePreviewText {
     pub fn new(contents: String, size_in_bytes: u64, is_truncated: bool) -> Self {
+        let lines = index_lines(&contents);
         Self {
             contents: Arc::from(contents),
             size_in_bytes,
             is_truncated,
+            lines: Arc::new(lines),
         }
     }
 
     pub fn lines(&self) -> Vec<&str> {
-        if self.contents.is_empty() {
-            Vec::new()
-        } else {
-            self.contents.lines().collect()
-        }
+        (0..self.line_count())
+            .filter_map(|index| self.line(index))
+            .collect()
+    }
+
+    pub fn line(&self, index: usize) -> Option<&str> {
+        let start = *self.lines.starts.get(index)?;
+        let end = *self.lines.ends.get(index)?;
+        self.contents.get(start..end)
+    }
+
+    pub fn longest_line_index(&self) -> Option<usize> {
+        self.lines.longest
     }
 
     pub fn line_count(&self) -> usize {
-        preview_line_count(&self.contents)
+        self.lines.starts.len()
     }
 
     pub fn copy_text(&self) -> Option<&str> {
@@ -78,6 +96,37 @@ impl FilePreviewText {
         } else {
             Some(self.contents.as_ref())
         }
+    }
+}
+
+fn index_lines(contents: &str) -> FilePreviewLines {
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    let mut longest = None;
+    let mut longest_len = 0usize;
+    let mut start = 0usize;
+    for part in contents.split_inclusive('\n') {
+        let end = match part.strip_suffix('\n') {
+            Some(line) => {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                start.saturating_add(line.len())
+            }
+            None => start.saturating_add(part.len()),
+        };
+        let index = starts.len();
+        starts.push(start);
+        ends.push(end);
+        let length = end.saturating_sub(start);
+        if index == 0 || length > longest_len {
+            longest = Some(index);
+            longest_len = length;
+        }
+        start = start.saturating_add(part.len());
+    }
+    FilePreviewLines {
+        starts,
+        ends,
+        longest,
     }
 }
 
@@ -137,7 +186,7 @@ pub enum FilePreviewOutcome {
 pub struct FilePreviewTab {
     pub read_number: u64,
     pub read_folder: Option<String>,
-    pub text: Option<FilePreviewText>,
+    pub text: Option<Box<FilePreviewText>>,
     pub error: Option<FilePreviewError>,
     pub wrap_on: bool,
     pub copied: bool,
@@ -190,7 +239,7 @@ impl FilePreviewTab {
         }
         match outcome {
             FilePreviewOutcome::Text(text) => {
-                self.text = Some(text);
+                self.text = Some(Box::new(text));
                 self.error = None;
             }
             FilePreviewOutcome::Error(error) => {
@@ -216,7 +265,7 @@ impl FilePreviewTab {
     }
 
     pub fn copy_text(&self) -> Option<&str> {
-        self.text.as_ref().and_then(FilePreviewText::copy_text)
+        self.text.as_deref().and_then(FilePreviewText::copy_text)
     }
 
     pub fn take_pending_scroll(&mut self) -> bool {
@@ -328,6 +377,43 @@ pub fn visible_lines(
     lines
 }
 
+pub fn visible_text_lines(
+    language: CodeLanguage,
+    text: &FilePreviewText,
+    first_line: usize,
+    count: usize,
+    marked_line: Option<u32>,
+) -> Vec<PreviewLine> {
+    if text.contents.is_empty() || count == 0 {
+        return Vec::new();
+    }
+    let total = text.line_count();
+    let end = first_line.saturating_add(count).min(total);
+    let mut state = CodeState::default();
+    let mut lines = Vec::new();
+    for index in first_line..end {
+        let Some(line) = text.line(index) else {
+            continue;
+        };
+        let number = u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX);
+        let (tokens, next_state) = tokenize_line(language, line, state);
+        state = next_state;
+        let tokens = tokens
+            .into_iter()
+            .map(|token| PreviewToken {
+                text: token.text.to_string(),
+                kind: token.kind,
+            })
+            .collect();
+        lines.push(PreviewLine {
+            number,
+            tokens,
+            marked: marked_line == Some(number),
+        });
+    }
+    lines
+}
+
 pub fn is_workspace_path(file_path: &str) -> bool {
     if file_path.is_empty()
         || file_path == HOME_MARKER
@@ -420,11 +506,33 @@ mod tests {
             .map(|value| format!("let value_{value} = {value};"))
             .collect::<Vec<_>>()
             .join("\n");
+        let size = contents.len() as u64;
+        let text = FilePreviewText::new(contents, size, false);
         crate::code_tokenizer::reset_tokenize_calls();
-        let lines = visible_lines(CodeLanguage::Rust, &contents, 10, 3, None);
+        let lines = visible_text_lines(CodeLanguage::Rust, &text, 10, 3, None);
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].number, 11);
         assert_eq!(crate::code_tokenizer::tokenize_call_count(), 3);
+    }
+
+    #[test]
+    fn q3_line_index_counts_longest_and_slices_lines() {
+        let contents = "short\n\nlonger\r\nx\n";
+        let text = FilePreviewText::new(contents.to_string(), contents.len() as u64, false);
+        assert_eq!(text.line_count(), 4);
+        assert_eq!(text.line(0), Some("short"));
+        assert_eq!(text.line(1), Some(""));
+        assert_eq!(text.line(2), Some("longer"));
+        assert_eq!(text.line(3), Some("x"));
+        assert_eq!(text.line(4), None);
+        assert_eq!(text.lines(), vec!["short", "", "longer", "x"]);
+        assert_eq!(text.longest_line_index(), Some(2));
+        let empty = FilePreviewText::new(String::new(), 0, false);
+        assert_eq!(empty.line_count(), 0);
+        assert_eq!(empty.longest_line_index(), None);
+        let newline = FilePreviewText::new("\n".to_string(), 1, false);
+        assert_eq!(newline.line_count(), 1);
+        assert_eq!(newline.line(0), Some(""));
     }
 
     #[test]
@@ -456,14 +564,14 @@ mod tests {
     fn b20_e4_limit_notice_follows_server_flag_only() {
         let truncated = FilePreviewText::new("abc".to_string(), 2_000_000, true);
         let tab = FilePreviewTab {
-            text: Some(truncated),
+            text: Some(Box::new(truncated)),
             ..FilePreviewTab::default()
         };
         assert!(tab.is_truncated());
         assert!(!tab.is_copy_visible());
         let large_but_whole = FilePreviewText::new("abc".to_string(), 2_000_000, false);
         let whole = FilePreviewTab {
-            text: Some(large_but_whole),
+            text: Some(Box::new(large_but_whole)),
             ..FilePreviewTab::default()
         };
         assert!(!whole.is_truncated());
@@ -603,7 +711,7 @@ mod tests {
         assert!(!error_debug.contains("secret-folder"));
         assert!(!error_debug.contains("secret-resolved"));
         let tab = FilePreviewTab {
-            text: Some(text),
+            text: Some(Box::new(text)),
             error: Some(error),
             ..FilePreviewTab::default()
         };

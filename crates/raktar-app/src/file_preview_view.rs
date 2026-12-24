@@ -9,11 +9,11 @@ use gpui::{
     ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
     Toggled, UniformListScrollHandle, Window, div, list, px, rgb, uniform_list,
 };
-use std::sync::Arc;
 
+use crate::code_tokenizer::CodeLanguage;
 use crate::file_preview_model::{
     FilePreviewError, FilePreviewTab, FilePreviewText, PreviewLine, effective_marked_line,
-    language_for_path, visible_lines,
+    language_for_path, visible_text_lines,
 };
 use crate::file_preview_texts;
 use crate::theme::{
@@ -349,65 +349,9 @@ fn render_lines(
     let marked = effective_marked_line(line_target, total_lines);
     let language = language_for_path(file_path);
     let body = if preview.wrap_on {
-        let state = handlers.lists.wrapped.clone();
-        let check_state = state.clone();
-        let pending_target = handlers.lists.pending_target.clone();
-        let check_target = pending_target.clone();
-        let contents = Arc::clone(&text.contents);
-        let theme = *theme;
-        let body = list(state, move |index, _window, _cx| {
-            let line = visible_lines(language, &contents, index, 1, marked)
-                .into_iter()
-                .next();
-            match line {
-                Some(line) => render_line_row(&theme, &line, true, total_lines),
-                None => div().into_any_element(),
-            }
-        })
-        .flex_1()
-        .w_full()
-        .into_any_element();
-        let wrapper = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
-        let wrapper = if pending_target.get().is_some() {
-            wrapper.on_children_prepainted(move |_bounds, window, _cx| {
-                let Some(index) = check_target.take() else {
-                    return;
-                };
-                let viewport = check_state.viewport_bounds();
-                let inside = check_state.bounds_for_item(index).is_some_and(|bounds| {
-                    bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
-                });
-                if !inside {
-                    check_state.scroll_to(ListOffset {
-                        item_ix: index,
-                        offset_in_item: px(0.0),
-                    });
-                    window.refresh();
-                }
-            })
-        } else {
-            wrapper
-        };
-        wrapper.child(body).into_any_element()
+        render_wrapped_lines(theme, text, language, marked, total_lines, handlers)
     } else {
-        let handle = handlers.lists.plain.clone();
-        let contents = Arc::clone(&text.contents);
-        let theme = *theme;
-        let longest_line = longest_line_index(&contents);
-        uniform_list(
-            FILE_PREVIEW_LIST_ID,
-            total_lines,
-            move |range, _window, _cx| {
-                let lines = visible_lines(language, &contents, range.start, range.len(), marked);
-                render_line_rows(&theme, &lines, false, total_lines)
-            },
-        )
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .with_width_from_item(longest_line)
-        .track_scroll(&handle)
-        .h_full()
-        .w_full()
-        .into_any_element()
+        render_plain_lines(theme, text, language, marked, total_lines, handlers)
     };
     div()
         .id(FILE_PREVIEW_LINES_ID)
@@ -423,12 +367,86 @@ fn render_lines(
         .into_any_element()
 }
 
-fn longest_line_index(contents: &str) -> Option<usize> {
-    contents
-        .lines()
-        .enumerate()
-        .max_by_key(|(_, line)| line.len())
-        .map(|(index, _)| index)
+fn render_wrapped_lines(
+    theme: &Theme,
+    text: &FilePreviewText,
+    language: CodeLanguage,
+    marked: Option<u32>,
+    total_lines: usize,
+    handlers: &FilePreviewHandlers,
+) -> AnyElement {
+    let state = handlers.lists.wrapped.clone();
+    let check_state = state.clone();
+    let pending_target = handlers.lists.pending_target.clone();
+    let check_target = pending_target.clone();
+    let text_rows = text.clone();
+    let theme = *theme;
+    let body = list(state, move |index, _window, _cx| {
+        let line = visible_text_lines(language, &text_rows, index, 1, marked)
+            .into_iter()
+            .next();
+        match line {
+            Some(line) => render_line_row(&theme, &line, true, total_lines),
+            None => div().into_any_element(),
+        }
+    })
+    .flex_1()
+    .w_full()
+    .into_any_element();
+    let wrapper = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
+    let wrapper = if pending_target.get().is_some() {
+        wrapper.on_children_prepainted(move |_bounds, window, _cx| {
+            let Some(index) = check_target.take() else {
+                return;
+            };
+            ensure_target_visible(&check_state, index, window);
+        })
+    } else {
+        wrapper
+    };
+    wrapper.child(body).into_any_element()
+}
+
+fn ensure_target_visible(state: &ListState, index: usize, window: &mut Window) {
+    let viewport = state.viewport_bounds();
+    let inside = state
+        .bounds_for_item(index)
+        .is_some_and(|bounds| bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom());
+    if !inside {
+        state.scroll_to(ListOffset {
+            item_ix: index,
+            offset_in_item: px(0.0),
+        });
+        window.refresh();
+    }
+}
+
+fn render_plain_lines(
+    theme: &Theme,
+    text: &FilePreviewText,
+    language: CodeLanguage,
+    marked: Option<u32>,
+    total_lines: usize,
+    handlers: &FilePreviewHandlers,
+) -> AnyElement {
+    let handle = handlers.lists.plain.clone();
+    let text_rows = text.clone();
+    let theme = *theme;
+    let longest_line = text.longest_line_index();
+    uniform_list(
+        FILE_PREVIEW_LIST_ID,
+        total_lines,
+        move |range, _window, _cx| {
+            let lines = visible_text_lines(language, &text_rows, range.start, range.len(), marked);
+            render_line_rows(&theme, &lines, false, total_lines)
+        },
+    )
+    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+    .with_width_from_item(longest_line)
+    .track_scroll(&handle)
+    .h_full()
+    .w_full()
+    .into_any_element()
 }
 
 fn render_line_rows(

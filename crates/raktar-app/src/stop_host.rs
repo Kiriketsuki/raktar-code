@@ -286,6 +286,9 @@ impl MainWindow {
         {
             return StopFocusPlace::WorkPanel;
         }
+        if crate::text_field::non_composer_text_field_focused(window, cx) {
+            return StopFocusPlace::TextField;
+        }
         if let Some(composer) = self.drafts.composer.clone() {
             let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
             if handle.is_focused(window) {

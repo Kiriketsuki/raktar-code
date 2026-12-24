@@ -235,6 +235,7 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        crate::text_field::install_text_field_focus(cx);
         let poll_task = shell_poll_task(cx);
         let root_focus = cx.focus_handle();
         let open_parts = cx.new(|_| OpenPartsState::new());

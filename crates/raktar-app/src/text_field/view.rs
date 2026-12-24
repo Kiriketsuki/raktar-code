@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Hsla,
+    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Global, Hsla,
     KeyDownEvent, Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
 };
 
@@ -18,6 +18,39 @@ use crate::open_parts_state::{OpenPartsState, handle_escape_key};
 use crate::theme;
 
 const MAX_CACHED_SHAPES: usize = 256;
+
+#[derive(Default)]
+struct TextFieldFocus {
+    non_composer: Option<FocusHandle>,
+}
+
+impl Global for TextFieldFocus {}
+
+pub(crate) fn install_text_field_focus(cx: &mut App) {
+    cx.set_global(TextFieldFocus::default());
+}
+
+pub(crate) fn non_composer_text_field_focused(window: &Window, cx: &App) -> bool {
+    cx.try_global::<TextFieldFocus>()
+        .and_then(|state| state.non_composer.as_ref())
+        .is_some_and(|handle| handle.is_focused(window))
+}
+
+fn set_non_composer_focus(cx: &mut App, handle: FocusHandle) {
+    if cx.try_global::<TextFieldFocus>().is_some() {
+        cx.update_global::<TextFieldFocus, _>(|state, _| state.non_composer = Some(handle));
+    }
+}
+
+fn clear_non_composer_focus(cx: &mut App, handle: &FocusHandle) {
+    if cx.try_global::<TextFieldFocus>().is_some() {
+        cx.update_global::<TextFieldFocus, _>(|state, _| {
+            if state.non_composer.as_ref() == Some(handle) {
+                state.non_composer = None;
+            }
+        });
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextKey {
@@ -252,10 +285,19 @@ impl TextFieldView {
             let elapsed = cx.background_executor().now().duration_since(start);
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         });
-        let focus_in = cx.on_focus_in(&focus_handle, window, |_view, _window, cx| {
+        let non_composer = !props.composer_mode;
+        let focus_in_handle = focus_handle.clone();
+        let focus_in = cx.on_focus_in(&focus_handle, window, move |_view, _window, cx| {
+            if non_composer {
+                set_non_composer_focus(cx, focus_in_handle.clone());
+            }
             cx.emit(TextEvent::FocusIn);
         });
-        let focus_out = cx.on_blur(&focus_handle, window, |view, window, cx| {
+        let focus_out_handle = focus_handle.clone();
+        let focus_out = cx.on_blur(&focus_handle, window, move |view, window, cx| {
+            if non_composer {
+                clear_non_composer_focus(cx, &focus_out_handle);
+            }
             view.blur_commit(window, cx);
         });
         Self {
@@ -694,6 +736,9 @@ impl TextFieldView {
             primary,
             false,
         )));
+        if !self.props.composer_mode {
+            cx.stop_propagation();
+        }
     }
 
     fn on_command(

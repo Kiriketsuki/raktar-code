@@ -65,6 +65,7 @@ pub(crate) fn mode_control(
 pub(crate) fn mode_header_control(
     theme: &Theme,
     label: &str,
+    focus: &FocusHandle,
     enabled: bool,
     origin: FocusOrigin,
 ) -> Stateful<Div> {
@@ -92,7 +93,7 @@ pub(crate) fn mode_header_control(
     }
     apply_control_look(
         control,
-        None,
+        Some(focus),
         ControlLook::button(theme.palette, origin, enabled),
     )
 }

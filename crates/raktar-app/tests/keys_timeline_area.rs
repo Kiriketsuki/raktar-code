@@ -19,6 +19,7 @@ use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::message_text_view::MessageTextView;
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
+use raktar_app::texts;
 use raktar_app::theme::{DARK_PALETTE, LIGHT_PALETTE, Palette, Theme, palette_for};
 use raktar_app::window_placement::{PlacementTracker, initial_placement};
 use raktar_client::{CatalogPhase, ThreadPhase};
@@ -37,8 +38,29 @@ const APPROVE_SELECTOR: &str = "timeline-approval-approve-req-1";
 const DECLINE_SELECTOR: &str = "timeline-approval-decline-req-1";
 const TOOL_ROW_SELECTOR: &str = "timeline-tool-row-c1";
 const TOOL_DETAIL_SELECTOR: &str = "timeline-tool-detail-c1";
+const TOOL_DETAIL_TEXT_SELECTOR: &str = "timeline-tool-detail-text-c1";
+const SHORT_TOOL_ROW_SELECTOR: &str = "timeline-tool-row-c2";
+const SHORT_TOOL_DETAIL_SELECTOR: &str = "timeline-tool-detail-c2";
+const THOUGHT_ROW_SELECTOR: &str = "timeline-tool-row-th1";
+const THOUGHT_DETAIL_SELECTOR: &str = "timeline-tool-detail-th1";
+const THOUGHT_DETAIL_TEXT_SELECTOR: &str = "timeline-tool-detail-text-th1";
+const SHORT_THOUGHT_ROW_SELECTOR: &str = "timeline-tool-row-th2";
+const SHORT_THOUGHT_DETAIL_SELECTOR: &str = "timeline-tool-detail-th2";
+const USER_ROW_SELECTOR: &str = "timeline-row-u1";
+const USER_COPY_SELECTOR: &str = "timeline-copy-u1";
+const USER_FOLD_SELECTOR: &str = "timeline-fold-u1";
+const USER_TIME_SELECTOR: &str = "timeline-time-u1";
+const ASSISTANT_ROW_SELECTOR: &str = "timeline-row-a1";
+const ASSISTANT_COPY_SELECTOR: &str = "timeline-copy-a1";
 const WRAP_SELECTOR: &str = "message-text-wrap-0";
 const COPY_SELECTOR: &str = "message-text-copy-0";
+const ROLE_BUTTON: &str = "Button";
+const ASSISTANT_REPLY_TEXT: &str = "Assistant reply";
+const SHORT_TOOL_OUTPUT: &str = "ok";
+const SHORT_THOUGHT_TEXT: &str = "brief thought";
+const MESSAGE_TIME_TEXT: &str = "2026-01-15T17:00:00Z";
+const THOUGHT_LINES: usize = 40;
+const SCROLL_END_TOLERANCE: f32 = 2.0;
 
 type Calls = Rc<RefCell<Vec<ApprovalAnswerCall>>>;
 
@@ -448,4 +470,301 @@ fn b60_b61_tool_row_tab_shows_mark_and_enter_expands_and_collapses(cx: &mut Test
     support::press(&mut visual, "enter");
     draw_frames(&mut visual);
     assert!(visual.debug_bounds(TOOL_DETAIL_SELECTOR).is_none());
+}
+
+fn r5_messages_thread(user_text: &str) -> ThreadData {
+    let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})];
+    let items = vec![
+        json!({
+            "item_id": "u1",
+            "thread_id": "t1",
+            "run_id": "r1",
+            "ordinal": 1,
+            "type": "message",
+            "status": "completed",
+            "body": {
+                "role": "user",
+                "maker": "user",
+                "text": user_text,
+                "created_at": MESSAGE_TIME_TEXT
+            },
+            "updated_at": MESSAGE_TIME_TEXT
+        }),
+        json!({
+            "item_id": "a1",
+            "thread_id": "t1",
+            "run_id": "r1",
+            "ordinal": 2,
+            "type": "message",
+            "status": "completed",
+            "body": {
+                "role": "assistant",
+                "maker": "assistant",
+                "text": ASSISTANT_REPLY_TEXT,
+                "created_at": MESSAGE_TIME_TEXT
+            },
+            "updated_at": MESSAGE_TIME_TEXT
+        }),
+    ];
+    thread_data(runs, Vec::new(), items)
+}
+
+fn two_tool_details_thread() -> ThreadData {
+    let output = "line\n".repeat(TOOL_OUTPUT_LINES);
+    let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})];
+    let items = vec![
+        json!({
+            "item_id": "c1",
+            "thread_id": "t1",
+            "run_id": "r1",
+            "ordinal": 1,
+            "type": "command",
+            "status": "completed",
+            "body": {"title": "Long command", "output": output},
+            "updated_at": MESSAGE_TIME_TEXT
+        }),
+        json!({
+            "item_id": "c2",
+            "thread_id": "t1",
+            "run_id": "r1",
+            "ordinal": 2,
+            "type": "command",
+            "status": "completed",
+            "body": {"title": "Short command", "output": SHORT_TOOL_OUTPUT},
+            "updated_at": MESSAGE_TIME_TEXT
+        }),
+    ];
+    thread_data(runs, Vec::new(), items)
+}
+
+fn two_thoughts_thread() -> ThreadData {
+    let long_thought = "thought line\n\n".repeat(THOUGHT_LINES);
+    let runs = vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})];
+    let items = vec![
+        json!({
+            "item_id": "th1",
+            "thread_id": "t1",
+            "run_id": "r1",
+            "ordinal": 1,
+            "type": "reasoning",
+            "status": "completed",
+            "body": {"text": long_thought},
+            "updated_at": MESSAGE_TIME_TEXT
+        }),
+        json!({
+            "item_id": "th2",
+            "thread_id": "t1",
+            "run_id": "r1",
+            "ordinal": 2,
+            "type": "reasoning",
+            "status": "completed",
+            "body": {"text": SHORT_THOUGHT_TEXT},
+            "updated_at": MESSAGE_TIME_TEXT
+        }),
+    ];
+    thread_data(runs, Vec::new(), items)
+}
+
+fn has_copy_button_role(visual: &mut VisualTestContext) -> bool {
+    visual.simulate_accessibility_activation();
+    draw_frames(visual);
+    let raw = support::a11y_tree(visual);
+    let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    root.get("nodes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|nodes| nodes.values())
+        .any(|node| {
+            let Some(aria) = node.get("aria") else {
+                return false;
+            };
+            aria.get("role").and_then(Value::as_str) == Some(ROLE_BUTTON)
+                && aria.get("label").and_then(Value::as_str)
+                    == Some(texts::TIMELINE_COPY_ARIA_LABEL)
+        })
+}
+
+fn assert_non_empty_bounds(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = visual.debug_bounds(selector).expect("bounds");
+    assert!(
+        bounds.size.width.as_f32() > 0.0 && bounds.size.height.as_f32() > 0.0,
+        "{selector} has empty bounds: {bounds:?}",
+    );
+}
+
+fn tab_to_user_copy_skipping_rows(visual: &mut VisualTestContext) -> bool {
+    for _ in 0..MAX_TAB_STEPS {
+        support::press(visual, "tab");
+        draw_frames(visual);
+        assert!(!has_focus_mark_quad(
+            visual,
+            USER_ROW_SELECTOR,
+            LIGHT_PALETTE
+        ));
+        assert!(!has_focus_mark_quad(
+            visual,
+            ASSISTANT_ROW_SELECTOR,
+            LIGHT_PALETTE
+        ));
+        if has_focus_mark_quad(visual, USER_COPY_SELECTOR, LIGHT_PALETTE) {
+            return true;
+        }
+    }
+    false
+}
+
+fn open_row_by_click(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = visual.debug_bounds(selector).expect("row bounds");
+    visual.simulate_click(bounds.center(), Modifiers::none());
+    draw_frames(visual);
+}
+
+fn text_top_after_key(
+    visual: &mut VisualTestContext,
+    key: &'static str,
+    text_selector: &'static str,
+) -> Bounds<Pixels> {
+    support::press(visual, key);
+    draw_frames(visual);
+    visual.debug_bounds(text_selector).expect("detail text")
+}
+
+fn assert_scroll_box_keys(
+    visual: &mut VisualTestContext,
+    box_selector: &'static str,
+    text_selector: &'static str,
+) {
+    let box_bounds = visual.debug_bounds(box_selector).expect("scroll box");
+    let start_y = visual
+        .debug_bounds(text_selector)
+        .expect("start text")
+        .origin
+        .y
+        .as_f32();
+    let down_y = text_top_after_key(visual, "down", text_selector)
+        .origin
+        .y
+        .as_f32();
+    assert!(
+        down_y < start_y,
+        "down did not scroll: {start_y} -> {down_y}"
+    );
+    let page_y = text_top_after_key(visual, "pagedown", text_selector)
+        .origin
+        .y
+        .as_f32();
+    assert!(
+        page_y < down_y,
+        "pagedown did not scroll: {down_y} -> {page_y}"
+    );
+    let end_bounds = text_top_after_key(visual, "end", text_selector);
+    assert!(end_bounds.origin.y.as_f32() <= page_y);
+    assert!(end_bounds.bottom().as_f32() <= box_bounds.bottom().as_f32() + SCROLL_END_TOLERANCE);
+    let home_y = text_top_after_key(visual, "home", text_selector)
+        .origin
+        .y
+        .as_f32();
+    assert!((home_y - start_y).abs() <= PLACE_TOLERANCE);
+    let _ = text_top_after_key(visual, "down", text_selector);
+    let up_y = text_top_after_key(visual, "up", text_selector)
+        .origin
+        .y
+        .as_f32();
+    assert!((up_y - start_y).abs() <= PLACE_TOLERANCE);
+}
+
+fn assert_never_focused_by_tab(visual: &mut VisualTestContext, selector: &'static str) {
+    for _ in 0..MAX_TAB_STEPS {
+        support::press(visual, "tab");
+        draw_frames(visual);
+        assert!(
+            !has_focus_mark_quad(visual, selector, LIGHT_PALETTE),
+            "{selector} should not be a tab stop",
+        );
+    }
+}
+
+#[gpui::test]
+fn r5_b60_b61_b9_message_rows_skip_tab_copy_has_size_and_focus_shows_time(cx: &mut TestAppContext) {
+    let user_text = "line\n".repeat(TOOL_OUTPUT_LINES);
+    let (window, mut visual, _calls) = open_connected_window(cx);
+    open_thread(&mut visual, window, r5_messages_thread(&user_text));
+    assert!(visual.debug_bounds(USER_COPY_SELECTOR).is_none());
+    assert!(visual.debug_bounds(ASSISTANT_COPY_SELECTOR).is_none());
+    assert!(visual.debug_bounds(USER_TIME_SELECTOR).is_none());
+
+    assert!(tab_to_user_copy_skipping_rows(&mut visual));
+    assert_non_empty_bounds(&mut visual, USER_COPY_SELECTOR);
+    assert!(has_copy_button_role(&mut visual));
+    assert!(visual.debug_bounds(USER_TIME_SELECTOR).is_some());
+    support::press(&mut visual, "enter");
+    draw_frames(&mut visual);
+    let copied_user = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied_user.as_deref(), Some(user_text.as_str()));
+
+    support::press(&mut visual, "tab");
+    draw_frames(&mut visual);
+    assert!(has_focus_mark_quad(
+        &mut visual,
+        USER_FOLD_SELECTOR,
+        LIGHT_PALETTE
+    ));
+    assert!(visual.debug_bounds(USER_TIME_SELECTOR).is_some());
+
+    support::press(&mut visual, "tab");
+    draw_frames(&mut visual);
+    assert!(has_focus_mark_quad(
+        &mut visual,
+        ASSISTANT_COPY_SELECTOR,
+        LIGHT_PALETTE
+    ));
+    assert!(visual.debug_bounds(USER_TIME_SELECTOR).is_none());
+    assert_non_empty_bounds(&mut visual, ASSISTANT_COPY_SELECTOR);
+    assert!(has_copy_button_role(&mut visual));
+    support::press(&mut visual, "enter");
+    draw_frames(&mut visual);
+    let copied_agent = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied_agent.as_deref(), Some(ASSISTANT_REPLY_TEXT));
+}
+
+#[gpui::test]
+fn r7_b67_overflowing_tool_detail_is_tab_stop_and_scrolls_with_keys(cx: &mut TestAppContext) {
+    let (window, mut visual, _calls) = open_connected_window(cx);
+    open_thread(&mut visual, window, two_tool_details_thread());
+    open_row_by_click(&mut visual, SHORT_TOOL_ROW_SELECTOR);
+    open_row_by_click(&mut visual, TOOL_ROW_SELECTOR);
+    assert!(visual.debug_bounds(TOOL_DETAIL_SELECTOR).is_some());
+    assert!(visual.debug_bounds(SHORT_TOOL_DETAIL_SELECTOR).is_some());
+
+    assert!(tab_until_mark(
+        &mut visual,
+        TOOL_DETAIL_SELECTOR,
+        LIGHT_PALETTE
+    ));
+    assert_scroll_box_keys(&mut visual, TOOL_DETAIL_SELECTOR, TOOL_DETAIL_TEXT_SELECTOR);
+    assert_never_focused_by_tab(&mut visual, SHORT_TOOL_DETAIL_SELECTOR);
+}
+
+#[gpui::test]
+fn r7_b67_overflowing_thought_detail_is_tab_stop_and_scrolls_with_keys(cx: &mut TestAppContext) {
+    let (window, mut visual, _calls) = open_connected_window(cx);
+    open_thread(&mut visual, window, two_thoughts_thread());
+    open_row_by_click(&mut visual, SHORT_THOUGHT_ROW_SELECTOR);
+    open_row_by_click(&mut visual, THOUGHT_ROW_SELECTOR);
+    assert!(visual.debug_bounds(THOUGHT_DETAIL_SELECTOR).is_some());
+    assert!(visual.debug_bounds(SHORT_THOUGHT_DETAIL_SELECTOR).is_some());
+
+    assert!(tab_until_mark(
+        &mut visual,
+        THOUGHT_DETAIL_SELECTOR,
+        LIGHT_PALETTE
+    ));
+    assert_scroll_box_keys(
+        &mut visual,
+        THOUGHT_DETAIL_SELECTOR,
+        THOUGHT_DETAIL_TEXT_SELECTOR,
+    );
+    assert_never_focused_by_tab(&mut visual, SHORT_THOUGHT_DETAIL_SELECTOR);
 }

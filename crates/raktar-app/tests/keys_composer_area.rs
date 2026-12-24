@@ -3,28 +3,44 @@ mod support;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
     ClickEvent, Context, Entity, FocusHandle, Hsla, Modifiers, Role, TestAppContext,
-    VisualTestContext, Window, div, px, rgb,
+    VisualTestContext, Window, div, px, rgb, size,
 };
 use raktar_app::OpenPartsState;
+use raktar_app::catalog_data::CatalogData;
 use raktar_app::chooser_texts;
+use raktar_app::composer_texts;
 use raktar_app::control_look::{
     ControlLook, apply_control_look, control_focus_handle, current_focus_origin,
     focus_mark_visible, focus_origin_watcher, handle_window_tab, install_focus_origin,
 };
 use raktar_app::control_look_rule::ControlKind;
+use raktar_app::main_window::open_main_window;
+use raktar_app::shared_texts::DISABLED_DESCRIPTION;
+use raktar_app::shell_runner::ShellEvent;
+use raktar_app::stop_texts;
+use raktar_app::storage::FileStateStore;
 use raktar_app::text_field::{FieldMode, TextConfig, TextFieldProps, TextFieldView, TextModel};
 use raktar_app::theme::{Palette, Theme, palette_for};
-use serde_json::json;
+use raktar_app::welcome_gate_texts;
+use raktar_app::welcome_gate_view::WELCOME_START_PRIMARY_ID;
+use raktar_client::CatalogPhase;
+use serde_json::{Value, json};
 use support::agent::{agent_environment, apply_environment};
 use support::composer::{
-    RecordingSendCall, THREAD_ID, composer_focused, open_window, setup_thread, with_main_view,
+    BIG_CHARS, OTHER_THREAD_ID, RecordingSendCall, THREAD_ID, TempDir, composer_focused,
+    connected_snapshot, install_runtime, live_catalog, open_window, reconnecting_snapshot,
+    set_composer_text, setup_thread, thread_route, with_main_view,
 };
+use support::stop::open_running_thread;
 
 const FIELD_WIDTH: f32 = 240.0;
+const NARROW_WINDOW_WIDTH: f32 = 500.0;
+const NARROW_WINDOW_HEIGHT: f32 = 600.0;
 const WRAP_COMPOSER: &str = "wrap-composer";
 const WRAP_NORMAL: &str = "wrap-normal";
 const WRAP_DISABLED: &str = "wrap-disabled";
@@ -33,6 +49,7 @@ const COLOR_TOLERANCE: f32 = 0.01;
 const QUAD_POS_TOLERANCE: f32 = 2.0;
 const MAX_TAB_STEPS: usize = 32;
 const TAB_TRAP_STEPS: usize = 6;
+const LOCKED_MODEL_ARIA_LABEL: &str = "Model 1. A started thread keeps its model.";
 
 struct FieldHarness {
     composer: Entity<TextFieldView>,
@@ -443,4 +460,282 @@ fn b60_b63_disabled_chooser_button_skipped_by_tab_and_click_does_nothing(cx: &mu
         chooser_texts::CHOOSER_CONTROL_ID,
         palette,
     ));
+}
+
+fn aria_description_for_label(tree: &str, label: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(tree).ok()?;
+    root.get("nodes")?.as_object()?.values().find_map(|node| {
+        let aria = node.get("aria")?;
+        if aria.get("label")?.as_str() != Some(label) {
+            return None;
+        }
+        aria.get("description")?.as_str().map(str::to_string)
+    })
+}
+
+fn assert_aria_has_disabled(tree: &str, label: &str) {
+    let desc = aria_description_for_label(tree, label)
+        .unwrap_or_else(|| panic!("missing description for {label:?}"));
+    assert!(
+        desc.contains(DISABLED_DESCRIPTION),
+        "expected Disabled in description for {label:?}, got {desc:?}"
+    );
+}
+
+fn open_chooser_popup(visual: &mut VisualTestContext) {
+    let chooser_bounds = visual
+        .debug_bounds(chooser_texts::CHOOSER_CONTROL_ID)
+        .expect("chooser button");
+    visual.simulate_click(chooser_bounds.center(), Modifiers::none());
+    draw_settled(visual);
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::CHOOSER_MODE_CONTROL_ID)
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn b60_b61_narrow_chooser_tab_reaches_mode_header_and_opens_modes(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(Theme::light());
+        install_focus_origin(app);
+    });
+    let (_dir, window, mut visual) = open_window(cx, "keys-composer-mode-header", |_| {});
+    visual.simulate_resize(size(px(NARROW_WINDOW_WIDTH), px(NARROW_WINDOW_HEIGHT)));
+    let projection = json!({
+        "thread": {
+            "thread_id": THREAD_ID,
+            "provider": "local",
+            "model": "m0",
+            "permission_mode": "unrestricted"
+        },
+        "runs": [],
+        "items": [],
+        "position": 1
+    });
+    setup_thread(&mut visual, window, projection);
+    apply_environment(&mut visual, window, agent_environment("ready", 4));
+    let palette = visual.update(|_, app| palette_for(app));
+
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::MODE_CONTROL_ID)
+            .is_none()
+    );
+    open_chooser_popup(&mut visual);
+    verify_mode_header_tab_cycle(&mut visual, window, palette);
+    choose_accept_edits_from_mode_header(&mut visual);
+}
+
+fn choose_accept_edits_from_mode_header(visual: &mut VisualTestContext) {
+    support::press(visual, "enter");
+    draw_settled(visual);
+    assert!(visual.debug_bounds(chooser_texts::MODE_LIST_ID).is_some());
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+            .is_none()
+    );
+    support::press(visual, "up");
+    draw_settled(visual);
+    support::press(visual, "enter");
+    draw_settled(visual);
+    assert!(visual.debug_bounds(chooser_texts::MODE_LIST_ID).is_none());
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::MODE_CONTROL_ID)
+            .is_some()
+    );
+    let tree = support::a11y_tree(visual);
+    assert!(tree.contains(chooser_texts::PERMISSION_MODE_ACCEPT_EDITS));
+}
+
+fn verify_mode_header_tab_cycle(
+    visual: &mut VisualTestContext,
+    window: gpui::AnyWindowHandle,
+    palette: Palette,
+) {
+    support::press(visual, "tab");
+    draw_settled(visual);
+    assert!(has_focus_mark_quad(
+        visual,
+        chooser_texts::CHOOSER_MODE_CONTROL_ID,
+        palette,
+    ));
+    assert!(!composer_focused(visual, window));
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+            .is_some()
+    );
+
+    support::press(visual, "tab");
+    draw_settled(visual);
+    assert!(!has_focus_mark_quad(
+        visual,
+        chooser_texts::CHOOSER_MODE_CONTROL_ID,
+        palette,
+    ));
+    assert!(!composer_focused(visual, window));
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+            .is_some()
+    );
+
+    support::press(visual, "shift-tab");
+    draw_settled(visual);
+    assert!(has_focus_mark_quad(
+        visual,
+        chooser_texts::CHOOSER_MODE_CONTROL_ID,
+        palette,
+    ));
+    assert!(!composer_focused(visual, window));
+}
+
+#[gpui::test]
+fn b60_chooser_tab_skips_disabled_mode_header_when_mode_unknown(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(Theme::light());
+        install_focus_origin(app);
+    });
+    let (_dir, window, mut visual) = open_window(cx, "keys-composer-mode-disabled", |_| {});
+    visual.simulate_resize(size(px(NARROW_WINDOW_WIDTH), px(NARROW_WINDOW_HEIGHT)));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+        view.apply_catalog_data(live_catalog(&[THREAD_ID, OTHER_THREAD_ID]), cx);
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    draw_settled(&mut visual);
+    apply_environment(&mut visual, window, agent_environment("ready", 4));
+    let palette = visual.update(|_, app| palette_for(app));
+
+    open_chooser_popup(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert_aria_has_disabled(&tree, chooser_texts::PERMISSION_MODE_LABEL);
+    for step in 0..TAB_TRAP_STEPS {
+        let key = if step % 2 == 0 { "tab" } else { "shift-tab" };
+        support::press(&mut visual, key);
+        draw_settled(&mut visual);
+        assert!(
+            visual
+                .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+                .is_some()
+        );
+        assert!(!has_focus_mark_quad(
+            &mut visual,
+            chooser_texts::CHOOSER_MODE_CONTROL_ID,
+            palette,
+        ));
+        assert!(!composer_focused(&mut visual, window));
+    }
+}
+
+#[gpui::test]
+fn b70_disabled_welcome_primary_reports_disabled_description(cx: &mut TestAppContext) {
+    let dir = TempDir::new("keys-composer-r8-welcome");
+    install_runtime(cx, FileStateStore::new(dir.path()));
+    cx.update(|app| {
+        app.set_global(Theme::light());
+        install_focus_origin(app);
+        open_main_window(app);
+    });
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let mut visual = VisualTestContext::from_window(window, cx);
+    support::activate(&mut visual);
+    let empty = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: Vec::new().into(),
+        threads: Vec::new().into(),
+    };
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.apply_catalog_data(empty, cx);
+        view.apply_shell_event(
+            ShellEvent::Environment(agent_environment("warning", 1)),
+            Duration::ZERO,
+            cx,
+        );
+        view.poll_at(Duration::ZERO, cx);
+    });
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds(WELCOME_START_PRIMARY_ID).is_some());
+    let tree = support::a11y_tree(&mut visual);
+    assert_aria_has_disabled(&tree, welcome_gate_texts::START_PRIMARY_ARIA_LABEL);
+}
+
+#[gpui::test]
+fn b70_disabled_composer_stop_reports_disabled_description(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(Theme::light());
+        install_focus_origin(app);
+    });
+    let (_dir, window, mut visual, _calls) = open_running_thread(cx, "keys-composer-r8-stop");
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(reconnecting_snapshot(), Duration::ZERO, cx);
+    });
+    draw_settled(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert_aria_has_disabled(&tree, stop_texts::STOP_ARIA_LABEL);
+    let desc = aria_description_for_label(&tree, stop_texts::STOP_ARIA_LABEL)
+        .expect("stop disabled description");
+    assert!(
+        desc.contains(stop_texts::STOP_DISABLED_CONNECTION),
+        "missing stop reason in {desc:?}"
+    );
+}
+
+#[gpui::test]
+fn b70_disabled_send_and_locked_model_row_report_disabled_description(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(Theme::light());
+        install_focus_origin(app);
+    });
+    let (_dir, window, mut visual) = open_window(cx, "keys-composer-r8-send-model", |_| {});
+    let projection = json!({
+        "thread": {
+            "thread_id": THREAD_ID,
+            "provider": "local",
+            "model": "m0",
+            "permission_mode": "ask_first"
+        },
+        "runs": [],
+        "items": [],
+        "position": 1
+    });
+    setup_thread(&mut visual, window, projection);
+    apply_environment(&mut visual, window, agent_environment("ready", 2));
+    set_composer_text(&mut visual, window, &"a".repeat(BIG_CHARS));
+
+    let send_tree = support::a11y_tree(&mut visual);
+    assert_aria_has_disabled(&send_tree, composer_texts::SEND_ARIA_LABEL);
+    let send_desc = aria_description_for_label(&send_tree, composer_texts::SEND_ARIA_LABEL)
+        .expect("send disabled description");
+    assert!(
+        send_desc.contains("character over"),
+        "missing over-limit reason in {send_desc:?}"
+    );
+
+    let chooser_bounds = visual
+        .debug_bounds(chooser_texts::CHOOSER_CONTROL_ID)
+        .expect("chooser button");
+    visual.simulate_click(chooser_bounds.center(), Modifiers::none());
+    draw_settled(&mut visual);
+
+    let list_tree = support::a11y_tree(&mut visual);
+    assert_aria_has_disabled(&list_tree, LOCKED_MODEL_ARIA_LABEL);
+    let row_desc = aria_description_for_label(&list_tree, LOCKED_MODEL_ARIA_LABEL)
+        .expect("model row disabled description");
+    assert!(
+        row_desc.contains(chooser_texts::MODEL_LOCKED_REASON),
+        "missing locked reason in {row_desc:?}"
+    );
 }

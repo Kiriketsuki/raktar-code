@@ -6,13 +6,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, px, rgb,
+    AnyElement, App, AppContext, ClickEvent, Div, Entity, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, rgb,
 };
 
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::message_text_view::MessageTextView;
+use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::theme::code_font;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_MESSAGE_PADDING_X,
@@ -20,7 +21,9 @@ use crate::theme::{
 };
 use crate::timeline_folds::FoldRow;
 use crate::timeline_model::TimelineModel;
-use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
+use crate::timeline_row_view::{
+    RenderContext, cached_text_height, measured_text_height, measured_text_height_in_font,
+};
 use crate::timeline_view::TimelineView;
 use crate::timeline_view_parts::ensure_focus_in;
 use crate::tool_row_detail::{DetailSection, detail_height};
@@ -36,6 +39,7 @@ pub(crate) struct ReasoningView {
 pub(crate) struct ToolViewState {
     pub(crate) reasoning: HashMap<String, ReasoningView>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
+    pub(crate) scroll_bars: Rc<RefCell<HashMap<String, Entity<ScrollBarView>>>>,
     pub(crate) timer_active: bool,
     pub(crate) timer_generation: u64,
     #[cfg(test)]
@@ -47,6 +51,7 @@ impl ToolViewState {
         Self {
             reasoning: HashMap::new(),
             scroll: Rc::new(RefCell::new(HashMap::new())),
+            scroll_bars: Rc::new(RefCell::new(HashMap::new())),
             timer_active: false,
             timer_generation: 0,
             #[cfg(test)]
@@ -57,6 +62,7 @@ impl ToolViewState {
     pub(crate) fn clear(&mut self) {
         self.reasoning.clear();
         self.scroll.borrow_mut().clear();
+        self.scroll_bars.borrow_mut().clear();
         self.timer_active = false;
         self.timer_generation = self.timer_generation.wrapping_add(1);
     }
@@ -64,6 +70,9 @@ impl ToolViewState {
     pub(crate) fn render_state(&self, model: &TimelineModel) -> ToolRenderState {
         let open_rows = model.open_rows();
         let open_folds = model.open_folds().clone();
+        self.scroll_bars
+            .borrow_mut()
+            .retain(|id, _| open_rows.contains(id));
         let details = open_rows
             .iter()
             .filter_map(|id| model.tool_detail(id).map(|text| (id.clone(), text)))
@@ -80,6 +89,7 @@ impl ToolViewState {
             details: Rc::new(details),
             reasoning,
             scroll: self.scroll.clone(),
+            scroll_bars: self.scroll_bars.clone(),
         }
     }
 }
@@ -91,6 +101,7 @@ pub(crate) struct ToolRenderState {
     pub(crate) details: Rc<HashMap<String, ToolDetail>>,
     pub(crate) reasoning: HashMap<String, Entity<MessageTextView>>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
+    pub(crate) scroll_bars: Rc<RefCell<HashMap<String, Entity<ScrollBarView>>>>,
 }
 
 pub(crate) fn render_tool_row(
@@ -126,7 +137,7 @@ pub(crate) fn render_tool_row(
     }
     if open {
         container = if row.kind == ToolRowKind::Reasoning {
-            container.child(reasoning_detail(row, context))
+            container.child(reasoning_detail(row, context, window, cx))
         } else if let Some(text) = detail.as_ref() {
             container.child(planned_or_plain_detail(row, text, context, window, cx))
         } else {
@@ -403,22 +414,27 @@ fn plain_text_block(selector: &str, text: &Arc<str>, theme: &Theme) -> Div {
         .child(SharedString::from(text.clone()))
 }
 
-fn detail_shell(id: &str, context: &RenderContext) -> Stateful<Div> {
+fn detail_shell(id: &str, aria_label: SharedString, context: &RenderContext) -> Stateful<Div> {
     let selector = id.to_string();
     div()
         .id(format!("timeline-tool-detail-{id}"))
         .debug_selector(move || format!("timeline-tool-detail-{selector}"))
+        .role(Role::Label)
+        .aria_label(aria_label)
+        .relative()
         .w_full()
         .flex()
         .flex_col()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
         .border_1()
         .border_color(rgb(context.theme.palette.border))
         .bg(rgb(context.theme.palette.code_background))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(context.theme.palette.foreground))
+}
+
+fn detail_content_width(context: &RenderContext) -> f32 {
+    (context.column_width - CONTROL_PADDING_X * 2.0 - TIMELINE_MESSAGE_PADDING_X).max(0.0)
 }
 
 fn scroll_handle(context: &RenderContext, id: &str) -> ScrollHandle {
@@ -431,6 +447,113 @@ fn scroll_handle(context: &RenderContext, id: &str) -> ScrollHandle {
         .clone()
 }
 
+fn ensure_tool_bar(
+    context: &RenderContext,
+    id: &str,
+    handle: &ScrollHandle,
+    cx: &mut App,
+) -> Entity<ScrollBarView> {
+    if let Some(bar) = context.tool.scroll_bars.borrow().get(id).cloned() {
+        return bar;
+    }
+    let weak = context.weak.clone();
+    let callback: ScrollBarCallback = Rc::new(move |_, cx| {
+        let _ = weak.update(cx, |_view, cx| cx.notify());
+    });
+    let bar_id = format!("scroll-bar-tool-detail-{id}");
+    let source = ScrollSource::Handle(handle.clone());
+    let bar = cx.new(|_| ScrollBarView::new(source, bar_id, Some(callback)));
+    context
+        .tool
+        .scroll_bars
+        .borrow_mut()
+        .insert(id.to_string(), bar.clone());
+    bar
+}
+
+fn cancel_tool_bar(context: &RenderContext, id: &str, cx: &mut App) {
+    let existing = context.tool.scroll_bars.borrow().get(id).cloned();
+    if let Some(bar) = existing {
+        bar.update(cx, |bar, cx| bar.cancel_drag(cx));
+    }
+}
+
+struct ScrollBoxSpec<'a> {
+    id: &'a str,
+    aria_label: SharedString,
+    focus_key: &'a str,
+    overflows: bool,
+    tab_stop: bool,
+    handle: &'a ScrollHandle,
+}
+
+fn render_scroll_box(
+    spec: ScrollBoxSpec<'_>,
+    body: Div,
+    context: &RenderContext,
+    cx: &mut App,
+) -> AnyElement {
+    let shell = detail_shell(spec.id, spec.aria_label, context);
+    if !spec.overflows {
+        context.focus.borrow_mut().remove(spec.focus_key);
+        cancel_tool_bar(context, spec.id, cx);
+        return shell
+            .child(
+                div()
+                    .w_full()
+                    .px(px(CONTROL_PADDING_X))
+                    .py(px(CONTROL_PADDING_Y))
+                    .child(body),
+            )
+            .into_any_element();
+    }
+    overflowing_scroll_box(shell, spec, body, context, cx)
+}
+
+fn overflowing_scroll_box(
+    shell: Stateful<Div>,
+    spec: ScrollBoxSpec<'_>,
+    body: Div,
+    context: &RenderContext,
+    cx: &mut App,
+) -> AnyElement {
+    let bar = ensure_tool_bar(context, spec.id, spec.handle, cx);
+    let source = ScrollSource::Handle(spec.handle.clone());
+    let key_bar = bar.clone();
+    let element = shell
+        .h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if handle_scroll_key(&source, &key_bar, event, window, cx) {
+                cx.stop_propagation();
+            }
+        })
+        // Stop wheel propagation so an overflowing box does not scroll the timeline list.
+        .on_scroll(|_event, _window, cx| cx.stop_propagation())
+        .child(
+            div()
+                .id(format!("timeline-tool-detail-scroll-{}", spec.id))
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(spec.handle)
+                .px(px(CONTROL_PADDING_X))
+                .py(px(CONTROL_PADDING_Y))
+                .child(body),
+        )
+        .child(bar);
+    if spec.tab_stop {
+        let focus = ensure_focus_in(&context.focus, spec.focus_key, cx);
+        apply_control_look(
+            element,
+            Some(&focus),
+            ControlLook::scroll_box(context.theme.palette, context.focus_origin),
+        )
+        .into_any_element()
+    } else {
+        context.focus.borrow_mut().remove(spec.focus_key);
+        element.into_any_element()
+    }
+}
+
 fn planned_or_plain_detail(
     row: &ToolRow,
     detail: &ToolDetail,
@@ -440,8 +563,7 @@ fn planned_or_plain_detail(
 ) -> AnyElement {
     let id = row.item_id.as_str();
     let handle = scroll_handle(context, id);
-    let width =
-        (context.column_width - CONTROL_PADDING_X * 2.0 - TIMELINE_MESSAGE_PADDING_X).max(0.0);
+    let width = detail_content_width(context);
     let height = cached_detail_height(context, window, id, detail, width);
     let overflows = height > TIMELINE_TOOL_DETAIL_MAX_HEIGHT;
     let text_selector = format!("timeline-tool-detail-text-{id}");
@@ -453,23 +575,16 @@ fn planned_or_plain_detail(
     for section in detail.iter() {
         body = body.child(detail_section(section));
     }
-    let mut box_el = detail_shell(id, context).child(body);
     let focus_key = format!("tool-detail:{id}");
-    box_el = if overflows {
-        let focus = ensure_focus_in(&context.focus, &focus_key, cx);
-        apply_control_look(
-            box_el
-                .h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
-                .overflow_y_scroll()
-                .track_scroll(&handle),
-            Some(&focus),
-            ControlLook::scroll_box(context.theme.palette, context.focus_origin),
-        )
-    } else {
-        context.focus.borrow_mut().remove(&focus_key);
-        box_el.max_h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
+    let spec = ScrollBoxSpec {
+        id,
+        aria_label: SharedString::from(row.label.clone()),
+        focus_key: &focus_key,
+        overflows,
+        tab_stop: overflows,
+        handle: &handle,
     };
-    box_el.into_any_element()
+    render_scroll_box(spec, body, context, cx)
 }
 
 fn detail_section(section: &DetailSection) -> Div {
@@ -513,17 +628,44 @@ fn cached_detail_height(
     )
 }
 
-fn reasoning_detail(row: &ToolRow, context: &RenderContext) -> AnyElement {
+fn reasoning_detail(
+    row: &ToolRow,
+    context: &RenderContext,
+    window: &Window,
+    cx: &mut App,
+) -> AnyElement {
     let id = row.item_id.as_str();
     let handle = scroll_handle(context, id);
-    let mut box_el = detail_shell(id, context)
-        .max_h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
-        .overflow_y_scroll()
-        .track_scroll(&handle);
-    if let Some(view) = context.tool.reasoning.get(id) {
-        box_el = box_el.child(view.clone());
+    let width = detail_content_width(context);
+    let height = context
+        .tool
+        .details
+        .get(id)
+        .and_then(|detail| detail.first())
+        .map_or(0.0, |section| {
+            let key = format!("thought:{id}");
+            cached_text_height(context, window, &key, &section.text, width)
+        });
+    let overflows = height > TIMELINE_TOOL_DETAIL_MAX_HEIGHT;
+    let view = context.tool.reasoning.get(id).cloned();
+    let has_controls = view
+        .as_ref()
+        .is_some_and(|entity| entity.read(cx).has_interactive_controls());
+    let text_selector = format!("timeline-tool-detail-text-{id}");
+    let mut body = div().debug_selector(move || text_selector.clone()).w_full();
+    if let Some(view) = view {
+        body = body.child(view);
     }
-    box_el.into_any_element()
+    let focus_key = format!("thought-detail:{id}");
+    let spec = ScrollBoxSpec {
+        id,
+        aria_label: SharedString::from(texts::KIND_REASONING),
+        focus_key: &focus_key,
+        overflows,
+        tab_stop: overflows && !has_controls,
+        handle: &handle,
+    };
+    render_scroll_box(spec, body, context, cx)
 }
 
 #[cfg(test)]

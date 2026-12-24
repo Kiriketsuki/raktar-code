@@ -94,7 +94,6 @@ fn render_user_row(
     cx: &mut App,
 ) -> AnyElement {
     let id = message.item_id.as_str();
-    let row_focus = ensure_focus_in(&context.focus, &format!("row:{id}"), cx);
     let copy_focus = message
         .copy_source
         .then(|| ensure_focus_in(&context.focus, &format!("copy:{id}"), cx));
@@ -103,27 +102,23 @@ fn render_user_row(
     let height = cached_text_height(context, window, id, &message.text, text_width);
     let foldable = text_is_foldable(height);
     let fold_focus = foldable.then(|| ensure_focus_in(&context.focus, &format!("fold:{id}"), cx));
+    let inner_focused = blocks_for(context, id)
+        .iter()
+        .any(|block| block.read(cx).has_focused_control(window, cx));
     let active = context.hovered.as_deref() == Some(id)
-        || row_focus.is_focused(window)
         || copy_focus
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window))
         || fold_focus
             .as_ref()
-            .is_some_and(|handle| handle.is_focused(window));
+            .is_some_and(|handle| handle.is_focused(window))
+        || inner_focused;
     let content = user_row_content(message, context, foldable, active);
-    row_container(
-        id,
-        id,
-        context,
-        &row_focus,
-        Some(texts::TIMELINE_USER_HEADING),
-        true,
-    )
-    .flex()
-    .justify_end()
-    .child(content)
-    .into_any_element()
+    row_container(id, id, context, Some(texts::TIMELINE_USER_HEADING))
+        .flex()
+        .justify_end()
+        .child(content)
+        .into_any_element()
 }
 
 fn user_row_content(
@@ -249,15 +244,16 @@ fn render_assistant_row(
     cx: &mut App,
 ) -> AnyElement {
     let id = message.item_id.as_str();
-    let row_focus = ensure_focus_in(&context.focus, &format!("row:{id}"), cx);
     let copy_focus = message
         .copy_source
         .then(|| ensure_focus_in(&context.focus, &format!("copy:{id}"), cx));
+    let inner_focused = block_at(context, id, block_index.unwrap_or(0))
+        .is_some_and(|block| block.read(cx).has_focused_control(window, cx));
     let active = context.hovered.as_deref() == Some(id)
-        || row_focus.is_focused(window)
         || copy_focus
             .as_ref()
-            .is_some_and(|handle| handle.is_focused(window));
+            .is_some_and(|handle| handle.is_focused(window))
+        || inner_focused;
     let block_count = block_count(context, id);
     let first = matches!(block_index, None | Some(0));
     let last = match block_index {
@@ -277,7 +273,7 @@ fn render_assistant_row(
         copy_focus.as_ref(),
     );
     let heading = first.then_some(texts::APP_DISPLAY_NAME);
-    row_container(id, &key, context, &row_focus, heading, first)
+    row_container(id, &key, context, heading)
         .flex()
         .flex_col()
         .child(body)
@@ -362,19 +358,16 @@ fn copy_footer_control(
     }
     let handle = copy_focus?;
     let id = message.item_id.as_str();
-    if active {
-        let copied = context.copied.as_deref() == Some(id);
-        Some(copy_button(
-            &context.theme,
-            context.focus_origin,
-            id,
-            copied,
-            handle,
-            &context.weak,
-        ))
-    } else {
-        Some(copy_proxy(id, handle))
-    }
+    let copied = context.copied.as_deref() == Some(id);
+    Some(copy_button(
+        &context.theme,
+        context.focus_origin,
+        id,
+        copied,
+        active,
+        handle,
+        &context.weak,
+    ))
 }
 
 fn footer_bar() -> Div {
@@ -385,22 +378,11 @@ fn footer_bar() -> Div {
         .h(px(TIMELINE_FOOTER_HEIGHT))
 }
 
-fn copy_proxy(id: &str, focus: &FocusHandle) -> AnyElement {
-    div()
-        .id(format!("timeline-copy-focus-{id}"))
-        .track_focus(focus)
-        .w(px(0.0))
-        .h(px(0.0))
-        .into_any_element()
-}
-
 fn row_container(
     id: &str,
     key: &str,
     context: &RenderContext,
-    row_focus: &FocusHandle,
     heading: Option<&'static str>,
-    focusable: bool,
 ) -> gpui::Stateful<Div> {
     let hovered_id = id.to_string();
     let weak = context.weak.clone();
@@ -408,11 +390,7 @@ fn row_container(
     let row_id = key.to_string();
     let mut container = div()
         .id(format!("timeline-row-{row_id}"))
-        .debug_selector(move || format!("timeline-row-{selector}"));
-    if focusable {
-        container = container.track_focus(row_focus);
-    }
-    let mut container = container
+        .debug_selector(move || format!("timeline-row-{selector}"))
         .on_hover(move |hovered: &bool, _window: &mut Window, cx: &mut App| {
             let _ = weak.update(cx, |view, cx| {
                 view.set_hovered(&hovered_id, *hovered, cx);
@@ -592,22 +570,17 @@ fn copy_button(
     focus_origin: FocusOrigin,
     id: &str,
     copied: bool,
+    active: bool,
     focus: &FocusHandle,
     weak: &WeakEntity<TimelineView>,
 ) -> AnyElement {
-    let weak = weak.clone();
-    let item_id = id.to_string();
     let label = if copied {
         texts::TIMELINE_COPIED_LABEL
     } else {
         texts::TIMELINE_COPY_LABEL
     };
-    let selector = id.to_string();
-    let button = div()
+    let mut button = div()
         .id(format!("timeline-copy-{id}"))
-        .debug_selector(move || format!("timeline-copy-{selector}"))
-        .role(Role::Button)
-        .aria_label(texts::TIMELINE_COPY_ARIA_LABEL)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -615,12 +588,24 @@ fn copy_button(
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
-        .on_click(
-            move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
-                let _ = weak.update(cx, |view, cx| view.copy_item(&item_id, cx));
-            },
-        )
         .child(label);
+    if active {
+        let weak = weak.clone();
+        let item_id = id.to_string();
+        let selector = id.to_string();
+        button = button
+            .opacity(1.0)
+            .debug_selector(move || format!("timeline-copy-{selector}"))
+            .role(Role::Button)
+            .aria_label(texts::TIMELINE_COPY_ARIA_LABEL)
+            .on_click(
+                move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                    let _ = weak.update(cx, |view, cx| view.copy_item(&item_id, cx));
+                },
+            );
+    } else {
+        button = button.opacity(0.0);
+    }
     apply_control_look(
         button,
         Some(focus),

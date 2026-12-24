@@ -237,6 +237,16 @@ impl MessageTextView {
                 .any(|controls| &controls.wrap == handle || &controls.copy == handle)
     }
 
+    pub(crate) fn has_focused_control(&self, window: &Window) -> bool {
+        self.controls
+            .values()
+            .any(|controls| controls.wrap.is_focused(window) || controls.copy.is_focused(window))
+    }
+
+    pub(crate) fn has_interactive_controls(&self) -> bool {
+        !self.controls.is_empty()
+    }
+
     fn on_pointer_move(&mut self, event: &MouseMoveEvent) {
         if event.pressed_button != Some(MouseButton::Left) {
             self.model.finish_selection();
@@ -327,6 +337,10 @@ impl MessageTextBlockView {
 
     pub fn block_index(&self) -> usize {
         self.block_index
+    }
+
+    pub(crate) fn has_focused_control(&self, window: &Window, cx: &App) -> bool {
+        self.source.read(cx).has_focused_control(window)
     }
 }
 

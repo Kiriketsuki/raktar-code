@@ -264,6 +264,10 @@ impl TimelineModel {
         self.fold_owners.get(old_id).map(String::as_str)
     }
 
+    pub fn fold_owners(&self) -> &HashMap<String, String> {
+        &self.fold_owners
+    }
+
     pub fn tool_detail(&self, item_id: &str) -> Option<Arc<str>> {
         self.tool_details.detail(item_id).cloned()
     }

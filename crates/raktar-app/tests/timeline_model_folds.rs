@@ -295,6 +295,200 @@ fn b18_b20_short_way_and_full_way_give_the_same_rows() {
     }
 }
 
+fn l8_run(status: &str, completed: Option<&str>) -> Value {
+    let mut run = json!({
+        "run_id": "r1", "ordinal": 1, "status": status, "user_message_id": "u1",
+        "started_at": "2026-01-15T17:00:00Z"
+    });
+    if let Some(completed) = completed {
+        run["completed_at"] = json!(completed);
+    }
+    run
+}
+
+fn l8_items(
+    thought: &str,
+    thought_status: &str,
+    command_status: &str,
+    stream: Option<(&str, &str)>,
+) -> Vec<Value> {
+    let mut items = vec![
+        user_message("u1", "r1", 1, "start"),
+        item(
+            "t1",
+            "r1",
+            2,
+            "reasoning",
+            thought_status,
+            json!({"text": thought}),
+        ),
+        command("c1", "r1", 3, command_status),
+    ];
+    if let Some((status, text)) = stream {
+        items.push(assistant_message("a1", "r1", 4, status, text));
+    }
+    items
+}
+
+fn l8_overridden(data: &ThreadData, revision: u64, id: &str, item: Value) -> ThreadData {
+    let mut overrides = ItemOverrides::new();
+    overrides.insert(Arc::new(ItemOverride {
+        item_id: id.to_string(),
+        item,
+    }));
+    let mut next = data.clone();
+    next.revision = revision;
+    next.item_overrides = Some(Arc::new(overrides));
+    next
+}
+
+fn assert_same(short: &TimelineModel, full: &TimelineModel, label: &str) {
+    assert_eq!(short.rows(), full.rows(), "{label}");
+    assert_eq!(short.fold_owners(), full.fold_owners(), "{label}");
+}
+
+#[test]
+fn l8_sequence_short_and_full_keep_rows_and_owners() {
+    let run = l8_run("running", None);
+    let base = thread_data(
+        1,
+        vec![run.clone()],
+        l8_items("Check.", "completed", "running", None),
+    );
+    let mut short = model_with(base.clone());
+    let mut full = model_with(base.clone());
+    let key = find_fold(short.rows(), FoldKind::Group)
+        .expect("group")
+        .item_id
+        .clone();
+    short.toggle_fold_key(&key);
+    full.toggle_fold_key(&key);
+    let mut entries = l8_fail_and_grow(&mut short, &mut full, &base, &run, &key);
+    l8_run_after_group(&mut short, &mut full, &mut entries, &run);
+    l8_end_and_new_run(&mut short, &mut full);
+}
+
+fn l8_fail_and_grow(
+    short: &mut TimelineModel,
+    full: &mut TimelineModel,
+    base: &ThreadData,
+    run: &Value,
+    key: &str,
+) -> Vec<Arc<ItemOverride>> {
+    let failed = command("c1", "r1", 3, "failed");
+    short.apply_thread_data(Some(&l8_overridden(base, 2, "c1", failed.clone())));
+    full.apply_thread_data(Some(&thread_data(
+        2,
+        vec![run.clone()],
+        l8_items("Check.", "completed", "failed", None),
+    )));
+    assert_same(short, full, "call fails");
+    short.toggle_fold_key(&key);
+    full.toggle_fold_key(&key);
+    let grown = item(
+        "t1",
+        "r1",
+        2,
+        "reasoning",
+        "running",
+        json!({"text": "Check more."}),
+    );
+    let mut entries = vec![
+        Arc::new(ItemOverride {
+            item_id: "c1".to_string(),
+            item: failed,
+        }),
+        Arc::new(ItemOverride {
+            item_id: "t1".to_string(),
+            item: grown.clone(),
+        }),
+    ];
+    short.apply_thread_data(Some(&with_override(base, 3, &entries)));
+    full.apply_thread_data(Some(&thread_data(
+        3,
+        vec![run.clone()],
+        vec![
+            user_message("u1", "r1", 1, "start"),
+            grown,
+            command("c1", "r1", 3, "failed"),
+        ],
+    )));
+    assert_same(short, full, "thought grows");
+    entries
+}
+
+fn l8_run_after_group(
+    short: &mut TimelineModel,
+    full: &mut TimelineModel,
+    entries: &mut Vec<Arc<ItemOverride>>,
+    run: &Value,
+) {
+    let placeholder = thread_data(
+        4,
+        vec![run.clone()],
+        l8_items("Check more.", "running", "failed", Some(("completed", ""))),
+    );
+    let started = assistant_message("a1", "r1", 4, "running", "part");
+    replace_entry(entries, "a1", started.clone());
+    short.apply_thread_data(Some(&with_override(&placeholder, 4, entries)));
+    let full_items = l8_items(
+        "Check more.",
+        "running",
+        "failed",
+        Some(("running", "part")),
+    );
+    full.apply_thread_data(Some(&thread_data(4, vec![run.clone()], full_items)));
+    assert_same(short, full, "text starts to stream");
+}
+
+fn l8_end_and_new_run(short: &mut TimelineModel, full: &mut TimelineModel) {
+    let ended = l8_run("completed", Some("2026-01-15T17:00:12Z"));
+    let done = assistant_message("a1", "r1", 4, "completed", "part done");
+    let placeholder = thread_data(
+        5,
+        vec![ended.clone()],
+        l8_items(
+            "Check more.",
+            "running",
+            "failed",
+            Some(("running", "part")),
+        ),
+    );
+    short.apply_thread_data(Some(&l8_overridden(&placeholder, 5, "a1", done.clone())));
+    let full_items = l8_items(
+        "Check more.",
+        "running",
+        "failed",
+        Some(("completed", "part done")),
+    );
+    full.apply_thread_data(Some(&thread_data(5, vec![ended.clone()], full_items)));
+    assert_same(short, full, "run ends");
+    let next_run = json!({"run_id": "r2", "ordinal": 2, "status": "running",
+        "user_message_id": "u2", "started_at": "2026-01-15T17:00:13Z"});
+    let mut short_items = l8_items(
+        "Check more.",
+        "running",
+        "failed",
+        Some(("completed", "part done")),
+    );
+    short_items.push(user_message("u2", "r2", 5, "next"));
+    let short_data = thread_data(6, vec![ended, next_run.clone()], short_items);
+    short.apply_thread_data(Some(&short_data));
+    let mut full_items = l8_items(
+        "Check more.",
+        "running",
+        "failed",
+        Some(("completed", "part done")),
+    );
+    full_items.push(user_message("u2", "r2", 5, "next"));
+    full.apply_thread_data(Some(&thread_data(
+        6,
+        vec![ended.clone(), next_run],
+        full_items,
+    )));
+    assert_same(short, full, "new run");
+}
+
 #[test]
 fn l1_set_early_keeps_the_run_fold_and_the_closed_group() {
     let data = folded_base();

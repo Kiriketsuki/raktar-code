@@ -1,11 +1,15 @@
 function Initialize-ArtifactPrograms {
     $appExe = $AppProgramPath
     $serverExe = $ServerProgramPath
+    $fakeAgentExe = $FakeAgentProgramPath
     if (-not (Test-Path -LiteralPath $appExe)) {
         throw "The app program is missing at $appExe."
     }
     if (-not (Test-Path -LiteralPath $serverExe)) {
         throw "The server program is missing at $serverExe."
+    }
+    if (-not (Test-Path -LiteralPath $fakeAgentExe)) {
+        throw "The fake agent program is missing at $fakeAgentExe."
     }
     Copy-Item -LiteralPath $appExe -Destination (Join-Path $ProgramDir 'raktar.exe') -Force
     Copy-Item -LiteralPath $serverExe -Destination (Join-Path $ProgramDir 'raktar-server.exe') -Force

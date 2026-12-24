@@ -195,6 +195,7 @@ The server, the agents, Git and `taskkill` start with `CREATE_NO_WINDOW` (spec 0
 The app log of #451 holds the panic text and the server log.
 The package job runs the app window check with the programs of the unpacked zip.
 It sets `APP_WINDOW_RUN_PROGRAMS_DIR` to the unpacked folder.
+The fake agent comes from `target\release\raktar-fake-agent.exe` in that mode.
 In that mode the check skips the pictures from the example programs.
 The check uploads the `app-window-run` artifact.
 
@@ -265,6 +266,7 @@ It does not run on each pull request.
 The package job runs the same steps with the programs of the unpacked package.
 It sets `APP_WINDOW_RUN_PROGRAMS_DIR` to that folder.
 The scripts take `raktar.exe` and `raktar-server.exe` from that folder when `APP_WINDOW_RUN_PROGRAMS_DIR` has a value.
+In that mode the fake agent comes from `target\release\raktar-fake-agent.exe`.
 A missing program stops the run with an error that names its path.
 In this mode the run skips the pictures from the example programs.
 

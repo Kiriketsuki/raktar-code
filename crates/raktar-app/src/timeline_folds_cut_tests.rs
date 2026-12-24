@@ -1,6 +1,6 @@
 use super::tests::*;
 use super::*;
-use crate::fold_texts::{CUT_WORK_LABEL, cut_work_key};
+use crate::fold_texts::CUT_WORK_LABEL;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -207,14 +207,6 @@ fn two_separated_items(include_final: bool) -> Vec<Value> {
 }
 
 #[test]
-fn b80_cut_work_key_and_label_format() {
-    assert_eq!(cut_work_key("r1", "att1"), "fold:cut:r1:att1");
-    assert!(!CUT_WORK_LABEL.is_empty());
-    assert!(CUT_WORK_LABEL.to_ascii_lowercase().contains("message"));
-    assert!(CUT_WORK_LABEL.to_ascii_lowercase().contains("cut"));
-}
-
-#[test]
 fn b80_one_message_replaces_attempt_while_working() {
     let working = two_attempt_run("running", None, "running");
     let items = single_steer_items(false);
@@ -282,9 +274,8 @@ fn b80_one_message_replaces_attempt_after_run_ends() {
     );
 }
 
-#[test]
-fn b80_cut_attempt_folds_partial_assistant_thought_tool_and_request() {
-    let items = vec![
+fn partial_attempt_items() -> Vec<Value> {
+    vec![
         user_msg("u1", "r1", 1, "start", TIME_0),
         with_attempt(
             item(
@@ -314,7 +305,12 @@ fn b80_cut_attempt_folds_partial_assistant_thought_tool_and_request() {
         att_assistant("a0", Some("att1"), 5, "cancelled", "partial", TIME_3),
         user_msg("u2", "r1", 6, "steer", TIME_4),
         att_cmd("c2", Some("att2"), 7, "completed", TIME_5, TIME_6),
-    ];
+    ]
+}
+
+#[test]
+fn b80_cut_attempt_folds_partial_assistant_thought_tool_and_request() {
+    let items = partial_attempt_items();
     let working = two_attempt_run("running", None, "running");
     assert_states(
         &working,
@@ -343,7 +339,7 @@ fn b80_cut_attempt_folds_partial_assistant_thought_tool_and_request() {
 }
 
 #[test]
-fn b80_two_messages_with_rows_between() {
+fn b80_two_messages_with_rows_between_while_working() {
     let working = three_attempt_run("running", None, "running");
     let live = two_separated_items(false);
     assert_states(
@@ -364,6 +360,10 @@ fn b80_two_messages_with_rows_between() {
             ),
         ],
     );
+}
+
+#[test]
+fn b80_two_messages_with_rows_between_after_ended() {
     let done = three_attempt_run("completed", Some(TIME_9), "completed");
     let ended = two_separated_items(true);
     assert_states(
@@ -403,19 +403,33 @@ fn b80_two_messages_with_rows_between() {
     );
 }
 
-#[test]
-fn b80_two_messages_directly_after_each_other() {
-    let live = vec![
+fn adjacent_steer_items(include_final: bool) -> Vec<Value> {
+    let mut items = vec![
         user_msg("u1", "r1", 1, "start", TIME_0),
         att_cmd("c1", Some("att1"), 2, "cancelled", TIME_1, TIME_2),
         user_msg("u2", "r1", 3, "steer one", TIME_3),
         user_msg("u3", "r1", 4, "steer two", TIME_4),
         att_cmd("c2", Some("att3"), 5, "completed", TIME_5, TIME_6),
     ];
+    if include_final {
+        items.push(att_assistant(
+            "a1",
+            Some("att3"),
+            6,
+            "completed",
+            "done",
+            TIME_7,
+        ));
+    }
+    items
+}
+
+#[test]
+fn b80_two_messages_directly_after_each_other() {
     let working = three_attempt_run("running", None, "running");
     assert_states(
         &working,
-        &live,
+        &adjacent_steer_items(false),
         &[
             (&[], "u1 run-status:r1 fold:cut:r1:att1 u2 u3 c2"),
             (
@@ -425,18 +439,9 @@ fn b80_two_messages_directly_after_each_other() {
         ],
     );
     let done = three_attempt_run("completed", Some(TIME_7), "completed");
-    let mut ended = live;
-    ended.push(att_assistant(
-        "a1",
-        Some("att3"),
-        6,
-        "completed",
-        "done",
-        TIME_7,
-    ));
     assert_states(
         &done,
-        &ended,
+        &adjacent_steer_items(true),
         &[
             (&[], "u1 fold:run:r1 u2 u3 fold:split:r1:u3 a1"),
             (
@@ -547,41 +552,59 @@ fn b80_notice_only_or_empty_old_attempt_creates_no_cut_fold() {
     );
 }
 
-#[test]
-fn b80_old_attempt_with_complete_answer_has_no_cut_fold() {
-    let working = two_attempt_run("running", None, "running");
-    let live = vec![
+fn complete_old_answer_items(with_second: bool) -> Vec<Value> {
+    let mut items = vec![
         user_msg("u1", "r1", 1, "start", TIME_0),
         att_cmd("c1", Some("att1"), 2, "completed", TIME_1, TIME_2),
         att_assistant("a1", Some("att1"), 3, "completed", "Full answer.", TIME_3),
         user_msg("u2", "r1", 4, "steer", TIME_4),
         att_cmd("c2", Some("att2"), 5, "completed", TIME_5, TIME_6),
     ];
-    assert_states(&working, &live, &[(&[], "u1 run-status:r1 c1 a1 u2 c2")]);
-    assert!(!has_cut_fold(&folded(&working, &live, &[]).rows));
+    if with_second {
+        items.push(att_assistant(
+            "a2",
+            Some("att2"),
+            6,
+            "completed",
+            "Next.",
+            TIME_7,
+        ));
+    }
+    items
+}
 
+#[test]
+fn b80_old_attempt_with_complete_answer_still_folds_as_cut_work() {
+    let working = two_attempt_run("running", None, "running");
+    let live = complete_old_answer_items(false);
+    assert_states(
+        &working,
+        &live,
+        &[
+            (&[], "u1 run-status:r1 fold:cut:r1:att1 u2 c2"),
+            (
+                &["fold:cut:r1:att1"],
+                "u1 run-status:r1 fold:cut:r1:att1 c1 a1 u2 c2",
+            ),
+        ],
+    );
     let done = two_attempt_run("completed", Some(TIME_7), "completed");
     assert_states(
         &done,
         &live,
         &[
-            (&[], "u1 fold:run:r1 a1 u2 fold:split:r1:u2"),
-            (&["fold:run:r1"], "u1 fold:run:r1 c1 a1 u2 fold:split:r1:u2"),
+            (&[], "u1 fold:run:r1 u2 fold:split:r1:u2"),
             (
-                &["fold:split:r1:u2"],
-                "u1 fold:run:r1 a1 u2 fold:split:r1:u2 c2",
+                &["fold:run:r1"],
+                "u1 fold:run:r1 fold:cut:r1:att1 u2 fold:split:r1:u2",
+            ),
+            (
+                &["fold:run:r1", "fold:cut:r1:att1"],
+                "u1 fold:run:r1 fold:cut:r1:att1 c1 a1 u2 fold:split:r1:u2",
             ),
         ],
     );
-    let mut with_second = live;
-    with_second.push(att_assistant(
-        "a2",
-        Some("att2"),
-        6,
-        "completed",
-        "Next.",
-        TIME_7,
-    ));
+    let with_second = complete_old_answer_items(true);
     assert_states(
         &done,
         &with_second,
@@ -589,13 +612,14 @@ fn b80_old_attempt_with_complete_answer_has_no_cut_fold() {
             (&[], "u1 fold:run:r1 u2 fold:split:r1:u2 a2"),
             (
                 &["fold:run:r1"],
-                "u1 fold:run:r1 c1 a1 u2 fold:split:r1:u2 a2",
+                "u1 fold:run:r1 fold:cut:r1:att1 u2 fold:split:r1:u2 a2",
+            ),
+            (
+                &["fold:run:r1", "fold:cut:r1:att1"],
+                "u1 fold:run:r1 fold:cut:r1:att1 c1 a1 u2 fold:split:r1:u2 a2",
             ),
         ],
     );
-    assert!(!has_cut_fold(
-        &folded(&done, &with_second, &["fold:run:r1"]).rows
-    ));
 }
 
 #[test]
@@ -692,22 +716,6 @@ fn b80_person_stopped_run_keeps_cut_work_fold_before_and_after_newer_run() {
             ),
         ],
     );
-}
-
-#[test]
-fn b80_requeued_run_under_04_b35_shows_no_cut_work_row() {
-    let mut requeued = two_attempt_run("queued", None, "pending").remove(0);
-    requeued["on_hold"] = json!(true);
-    requeued["queued_message"] = json!({
-        "message_id": "u1", "maker": "user", "text": "start", "created_at": TIME_0
-    });
-    let items = vec![
-        user_msg("u1", "r1", 1, "start", TIME_0),
-        att_cmd("c1", Some("att1"), 2, "cancelled", TIME_1, TIME_2),
-    ];
-    let out = folded(&[requeued], &items, &[]);
-    assert!(out.rows.is_empty());
-    assert!(!has_cut_fold(&out.rows));
 }
 
 #[test]

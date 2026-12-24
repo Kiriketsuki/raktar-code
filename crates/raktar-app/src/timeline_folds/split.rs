@@ -43,6 +43,11 @@ impl<'a> ItemTimeLookup<'a> {
         let by_id = self.by_id.get_or_insert_with(|| index_items(self.items));
         by_id.get(id).and_then(|item| item_end_time(item))
     }
+
+    #[cfg(test)]
+    pub(super) fn is_built(&self) -> bool {
+        self.by_id.is_some()
+    }
 }
 
 fn index_items(items: &[Value]) -> HashMap<&str, &Value> {
@@ -73,7 +78,7 @@ pub(super) struct SplitPlanInput<'a> {
     pub(super) open_folds: &'a BTreeSet<String>,
     pub(super) presented_stop: bool,
     pub(super) cut_members: &'a HashSet<String>,
-    pub(super) cut_end_times: &'a HashMap<String, i64>,
+    pub(super) cut_member_times: &'a HashMap<String, Vec<cut::CutMemberTime>>,
 }
 
 pub(super) fn build_run_plans(
@@ -162,7 +167,7 @@ fn plans_from_segments(
             message,
             &segment,
             is_last,
-            input.cut_end_times,
+            input.cut_member_times,
             item_times,
             input.open_folds,
         ));
@@ -192,7 +197,7 @@ fn split_run_plan(
     message: &MessageRow,
     segment: &RunSegment<'_>,
     is_last: bool,
-    cut_end_times: &HashMap<String, i64>,
+    cut_member_times: &HashMap<String, Vec<cut::CutMemberTime>>,
     item_times: &mut ItemTimeLookup<'_>,
     open_folds: &BTreeSet<String>,
 ) -> EndedPlan {
@@ -203,7 +208,7 @@ fn split_run_plan(
         &segment.rows,
         info.completed_at,
         is_last,
-        cut_end_times,
+        cut_member_times,
         item_times,
     );
     let label = split_run_label(duration);
@@ -233,7 +238,7 @@ fn split_duration(
     rows: &[&TimelineRow],
     run_completed_at: Option<i64>,
     is_last: bool,
-    cut_end_times: &HashMap<String, i64>,
+    cut_member_times: &HashMap<String, Vec<cut::CutMemberTime>>,
     item_times: &mut ItemTimeLookup<'_>,
 ) -> Option<u64> {
     let start = message
@@ -246,29 +251,45 @@ fn split_duration(
         if !is_agent_row(row) {
             continue;
         }
-        let row_time = row_end_time(row, item_times, Some(cut_end_times));
+        let row_time = row_end_time(row, item_times, cut_member_times);
         end = max_time(end, row_time);
     }
     duration_between_seconds(start, end)
 }
 
-pub(super) fn row_end_time(
+fn row_end_time(
     row: &TimelineRow,
     item_times: &mut ItemTimeLookup<'_>,
-    cut_end_times: Option<&HashMap<String, i64>>,
+    cut_member_times: &HashMap<String, Vec<cut::CutMemberTime>>,
 ) -> Option<i64> {
+    if let TimelineRow::Fold(fold) = row
+        && fold.kind == FoldKind::CutWork
+    {
+        return cut_fold_end_time(&fold.item_id, cut_member_times, item_times);
+    }
     let from_items = item_times.end_time(row.item_id());
     let from_row = match row {
         TimelineRow::Assistant(message) => {
             message.time.as_deref().and_then(parse_timestamp_seconds)
         }
         TimelineRow::Tool(tool) => tool.time.as_deref().and_then(parse_timestamp_seconds),
-        TimelineRow::Fold(fold) if fold.kind == FoldKind::CutWork => {
-            cut_end_times.and_then(|times| times.get(&fold.item_id).copied())
-        }
         TimelineRow::User(_) | TimelineRow::Approval(_) | TimelineRow::Fold(_) => None,
     };
     max_time(from_items, from_row)
+}
+
+fn cut_fold_end_time(
+    fold_key: &str,
+    cut_member_times: &HashMap<String, Vec<cut::CutMemberTime>>,
+    item_times: &mut ItemTimeLookup<'_>,
+) -> Option<i64> {
+    let members = cut_member_times.get(fold_key)?;
+    let mut end = None;
+    for member in members {
+        let time = max_time(item_times.end_time(&member.item_id), member.row_time);
+        end = max_time(end, time);
+    }
+    end
 }
 
 fn max_time(left: Option<i64>, right: Option<i64>) -> Option<i64> {

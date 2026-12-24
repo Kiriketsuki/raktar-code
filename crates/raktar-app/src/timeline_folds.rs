@@ -139,6 +139,14 @@ pub fn apply_folds(
     apply_folds_with_items(base_rows, runs, &[], None, open_folds)
 }
 
+struct RunScan<'a> {
+    infos: HashMap<String, RunInfo>,
+    order: Vec<String>,
+    cut_runs: HashSet<&'a str>,
+    cut_superseded: HashSet<(&'a str, &'a str)>,
+    superseded_runs: HashSet<&'a str>,
+}
+
 pub fn apply_folds_with_items(
     base_rows: &[TimelineRow],
     runs: &[Value],
@@ -146,26 +154,38 @@ pub fn apply_folds_with_items(
     item_overrides: Option<&ItemOverrides>,
     open_folds: &BTreeSet<String>,
 ) -> FoldOutcome {
-    let (infos, run_order) = run_infos(runs);
+    let scan = scan_runs(runs);
     let mut item_times = split::ItemTimeLookup::new(items, item_overrides);
-    let mut attempts = cut::ItemAttemptLookup::new(items, item_overrides);
-    let cut_outcome =
-        cut::fold_cut_attempts(base_rows, runs, &mut attempts, &mut item_times, open_folds);
+    let mut attempts =
+        cut::ItemAttemptLookup::new(items, item_overrides, scan.superseded_runs.clone());
+    let cut_outcome = cut::fold_cut_attempts(
+        base_rows,
+        &scan.cut_runs,
+        &scan.cut_superseded,
+        &mut attempts,
+        open_folds,
+    );
     let (plans, mut standalone) = ended_plans_with_cut(
         &cut_outcome.rows,
-        &infos,
-        &run_order,
+        &scan.infos,
+        &scan.order,
         &cut_outcome.members,
-        &cut_outcome.end_times,
+        &cut_outcome.member_times,
         &mut item_times,
         open_folds,
     );
     let (run_rows, run_owners) = fold_ended_runs(&cut_outcome.rows, &plans);
     let mut owners = merge_owners(cut_outcome.owners, run_owners);
     standalone.extend(cut_outcome.standalone);
-    let group_attempts = cut::runs_have_multiple_attempts(runs).then_some(&mut attempts);
-    let (rows, group_owners) =
-        fold_tool_groups(&run_rows, &infos, group_attempts, open_folds, &standalone);
+    let group_attempts = (!scan.superseded_runs.is_empty()).then_some(&mut attempts);
+    let (rows, group_owners) = fold_tool_groups(
+        &run_rows,
+        &scan.infos,
+        &scan.superseded_runs,
+        group_attempts,
+        open_folds,
+        &standalone,
+    );
     owners.extend(group_owners);
     FoldOutcome { rows, owners }
 }
@@ -174,6 +194,9 @@ fn merge_owners(
     mut inner: HashMap<String, String>,
     outer: HashMap<String, String>,
 ) -> HashMap<String, String> {
+    if inner.is_empty() {
+        return outer;
+    }
     for owner in inner.values_mut() {
         if let Some(enclosing) = outer.get(owner.as_str()) {
             *owner = enclosing.clone();
@@ -183,31 +206,56 @@ fn merge_owners(
     inner
 }
 
-fn run_infos(runs: &[Value]) -> (HashMap<String, RunInfo>, Vec<String>) {
+fn scan_runs(runs: &[Value]) -> RunScan<'_> {
     let mut infos = HashMap::new();
     let mut order = Vec::new();
+    let mut cut_runs = HashSet::new();
+    let mut cut_superseded = HashSet::new();
+    let mut superseded_runs = HashSet::new();
     for run in runs {
         let Some(run_id) = text_field(run, RUN_ID_FIELD) else {
             continue;
         };
-        let status = text_field(run, STATUS_FIELD).unwrap_or("").to_string();
-        let active = is_work_status(&status);
-        let info = RunInfo {
-            run_id: run_id.to_string(),
-            ordinal: run.get(ORDINAL_FIELD).and_then(Value::as_u64).unwrap_or(0),
-            ended: CLOSED_STATUSES.contains(&status.as_str()),
-            active,
+        let status = text_field(run, STATUS_FIELD).unwrap_or("");
+        cut::collect_run_superseded(
+            run,
+            run_id,
             status,
-            started: run_value_started(run),
-            stopped_by: text_field(run, STOPPED_BY_FIELD).map(str::to_string),
-            duration: run_duration_seconds(run),
-            completed_at: text_field(run, COMPLETED_AT_FIELD).and_then(parse_timestamp_seconds),
-            user_message_id: text_field(run, USER_MESSAGE_ID_FIELD).map(str::to_string),
-        };
+            &mut cut_runs,
+            &mut cut_superseded,
+            &mut superseded_runs,
+        );
         order.push(run_id.to_string());
-        infos.insert(run_id.to_string(), info);
+        infos.insert(run_id.to_string(), build_run_info(run, run_id, status));
     }
-    (infos, order)
+    RunScan {
+        infos,
+        order,
+        cut_runs,
+        cut_superseded,
+        superseded_runs,
+    }
+}
+
+fn build_run_info(run: &Value, run_id: &str, status: &str) -> RunInfo {
+    RunInfo {
+        run_id: run_id.to_string(),
+        ordinal: run.get(ORDINAL_FIELD).and_then(Value::as_u64).unwrap_or(0),
+        ended: CLOSED_STATUSES.contains(&status),
+        active: is_work_status(status),
+        status: status.to_string(),
+        started: run_value_started(run),
+        stopped_by: text_field(run, STOPPED_BY_FIELD).map(str::to_string),
+        duration: run_duration_seconds(run),
+        completed_at: text_field(run, COMPLETED_AT_FIELD).and_then(parse_timestamp_seconds),
+        user_message_id: text_field(run, USER_MESSAGE_ID_FIELD).map(str::to_string),
+    }
+}
+
+#[cfg(test)]
+fn run_infos(runs: &[Value]) -> (HashMap<String, RunInfo>, Vec<String>) {
+    let scan = scan_runs(runs);
+    (scan.infos, scan.order)
 }
 
 pub(crate) fn run_value_started(run: &Value) -> bool {
@@ -238,49 +286,52 @@ fn ended_plans(
     )
 }
 
+fn newest_started_run_id<'a>(
+    infos: &'a HashMap<String, RunInfo>,
+    run_order: &[String],
+) -> Option<&'a str> {
+    run_order
+        .iter()
+        .filter_map(|run_id| infos.get(run_id))
+        .filter(|info| info.started)
+        .max_by_key(|info| info.ordinal)
+        .map(|info| info.run_id.as_str())
+}
+
 fn ended_plans_with_cut(
     base_rows: &[TimelineRow],
     infos: &HashMap<String, RunInfo>,
     run_order: &[String],
     cut_members: &HashSet<String>,
-    cut_end_times: &HashMap<String, i64>,
+    cut_member_times: &HashMap<String, Vec<cut::CutMemberTime>>,
     item_times: &mut split::ItemTimeLookup<'_>,
     open_folds: &BTreeSet<String>,
 ) -> (Vec<EndedPlan>, HashSet<String>) {
     let index = RowIndex::build(base_rows, cut_members);
-    let newest_run = run_order
-        .iter()
-        .filter_map(|run_id| infos.get(run_id))
-        .filter(|info| info.started)
-        .max_by_key(|info| info.ordinal);
+    let newest_run_id = newest_started_run_id(infos, run_order);
     let mut plans = Vec::new();
     let mut standalone = HashSet::new();
     for run_id in run_order {
-        let Some(info) = infos.get(run_id) else {
+        let Some(info) = infos.get(run_id).filter(|info| info.ended) else {
             continue;
         };
-        if !info.ended {
-            continue;
-        }
         let Some(rows) = index.rows_by_run.get(info.run_id.as_str()) else {
             continue;
         };
-        let final_index = index.final_index_by_run.get(info.run_id.as_str()).copied();
-        let first_row = index.first_row_by_run.get(info.run_id.as_str()).copied();
         // A stopped run folds later, while it is the presented run (spec 11 B20).
-        let presented_stop = info.status == STATUS_INTERRUPTED
-            && newest_run.is_some_and(|newest| newest.run_id == info.run_id);
+        let presented_stop =
+            info.status == STATUS_INTERRUPTED && newest_run_id == Some(info.run_id.as_str());
         let (run_plans, run_standalone) = split::build_run_plans(
             &split::SplitPlanInput {
                 info,
                 rows,
-                final_index,
-                first_row,
+                final_index: index.final_index_by_run.get(info.run_id.as_str()).copied(),
+                first_row: index.first_row_by_run.get(info.run_id.as_str()).copied(),
                 row_ids: &index.row_ids,
                 open_folds,
                 presented_stop,
                 cut_members,
-                cut_end_times,
+                cut_member_times,
             },
             item_times,
         );
@@ -310,53 +361,40 @@ struct EndedVisibility {
     standalone: bool,
 }
 
+const KEEP_VISIBILITY: EndedVisibility = EndedVisibility {
+    hidden: false,
+    standalone: false,
+};
+const HIDE_VISIBILITY: EndedVisibility = EndedVisibility {
+    hidden: true,
+    standalone: false,
+};
+const STANDALONE_VISIBILITY: EndedVisibility = EndedVisibility {
+    hidden: false,
+    standalone: true,
+};
+
 fn ended_row_visibility(
     row: &TimelineRow,
     index: usize,
     final_index: Option<usize>,
     cut_members: &HashSet<String>,
 ) -> EndedVisibility {
-    let keep = EndedVisibility {
-        hidden: false,
-        standalone: false,
-    };
-    let hide = EndedVisibility {
-        hidden: true,
-        standalone: false,
-    };
-    let alone = EndedVisibility {
-        hidden: false,
-        standalone: true,
-    };
     if cut_members.contains(row.item_id()) {
-        return hide;
+        return HIDE_VISIBILITY;
     }
     let below_final = final_index.is_some_and(|final_index| index > final_index);
     match row {
-        TimelineRow::User(_) => keep,
-        TimelineRow::Fold(fold) => {
-            if fold.kind == FoldKind::CutWork {
-                hide
-            } else {
-                keep
-            }
+        TimelineRow::User(_) => KEEP_VISIBILITY,
+        TimelineRow::Fold(fold) if fold.kind == FoldKind::CutWork => HIDE_VISIBILITY,
+        TimelineRow::Fold(_) => KEEP_VISIBILITY,
+        TimelineRow::Assistant(_) if final_index == Some(index) => KEEP_VISIBILITY,
+        TimelineRow::Assistant(_) => HIDE_VISIBILITY,
+        TimelineRow::Approval(approval) if approval.shows_card() => KEEP_VISIBILITY,
+        TimelineRow::Approval(approval) if below_final && approval.status == STATUS_FAILED => {
+            STANDALONE_VISIBILITY
         }
-        TimelineRow::Assistant(_) => {
-            if final_index == Some(index) {
-                keep
-            } else {
-                hide
-            }
-        }
-        TimelineRow::Approval(approval) => {
-            if approval.shows_card() {
-                keep
-            } else if below_final && approval.status == STATUS_FAILED {
-                alone
-            } else {
-                hide
-            }
-        }
+        TimelineRow::Approval(_) => HIDE_VISIBILITY,
         TimelineRow::Tool(tool) => ended_tool_visibility(tool, below_final),
     }
 }
@@ -409,13 +447,18 @@ fn ended_anchor(info: &RunInfo, first_row: Option<&str>, row_ids: &HashSet<&str>
         .unwrap_or(FoldAnchor::BeforeRow(info.run_id.clone()))
 }
 
-fn fold_ended_runs(
-    base_rows: &[TimelineRow],
-    plans: &[EndedPlan],
-) -> (Vec<TimelineRow>, HashMap<String, String>) {
-    let mut owners = HashMap::new();
+struct PlanAnchors<'a> {
+    before: HashMap<&'a str, Vec<&'a EndedPlan>>,
+    after: HashMap<&'a str, Vec<&'a EndedPlan>>,
+    hidden_owner: HashMap<&'a str, &'a str>,
+    owners: HashMap<String, String>,
+}
+
+fn index_plan_anchors(plans: &[EndedPlan]) -> PlanAnchors<'_> {
     let mut before: HashMap<&str, Vec<&EndedPlan>> = HashMap::new();
     let mut after: HashMap<&str, Vec<&EndedPlan>> = HashMap::new();
+    let mut hidden_owner: HashMap<&str, &str> = HashMap::new();
+    let mut owners = HashMap::new();
     for plan in plans {
         if plan.row.kind == FoldKind::Run {
             owners.insert(
@@ -427,29 +470,35 @@ fn fold_ended_runs(
             FoldAnchor::AfterRow(id) => after.entry(id.as_str()).or_default().push(plan),
             FoldAnchor::BeforeRow(id) => before.entry(id.as_str()).or_default().push(plan),
         }
+        for hidden in &plan.hidden {
+            hidden_owner.insert(hidden.as_str(), plan.key.as_str());
+            owners.insert(hidden.clone(), plan.key.clone());
+        }
     }
+    PlanAnchors {
+        before,
+        after,
+        hidden_owner,
+        owners,
+    }
+}
+
+fn fold_ended_runs(
+    base_rows: &[TimelineRow],
+    plans: &[EndedPlan],
+) -> (Vec<TimelineRow>, HashMap<String, String>) {
+    let anchors = index_plan_anchors(plans);
     let mut rows = Vec::new();
     let mut inserted = HashSet::new();
-    let hidden_owner: HashMap<&str, &str> = plans
-        .iter()
-        .flat_map(|plan| {
-            plan.hidden
-                .iter()
-                .map(move |hidden| (hidden.as_str(), plan.key.as_str()))
-        })
-        .collect();
-    for (hidden, key) in &hidden_owner {
-        owners.insert((*hidden).to_string(), (*key).to_string());
-    }
     for row in base_rows {
         let id = row.item_id();
-        if let Some(list) = before.get(id) {
+        if let Some(list) = anchors.before.get(id) {
             push_plans(&mut rows, list, &mut inserted);
         }
-        if !hidden_owner.contains_key(id) {
+        if !anchors.hidden_owner.contains_key(id) {
             rows.push(row.clone());
         }
-        if let Some(list) = after.get(id) {
+        if let Some(list) = anchors.after.get(id) {
             push_plans(&mut rows, list, &mut inserted);
         }
     }
@@ -458,7 +507,7 @@ fn fold_ended_runs(
             rows.push(TimelineRow::Fold(plan.row.clone()));
         }
     }
-    (rows, owners)
+    (rows, anchors.owners)
 }
 
 fn push_plans(rows: &mut Vec<TimelineRow>, plans: &[&EndedPlan], inserted: &mut HashSet<String>) {
@@ -473,6 +522,7 @@ mod cut;
 mod group;
 mod split;
 
+pub(crate) use cut::cut_fold_assistant_ids;
 #[cfg(test)]
 use group::build_group_fold;
 use group::fold_tool_groups;

@@ -87,7 +87,7 @@ async fn spec12_a1_b3_file_change_shows_earlier_update_and_request_paths() {
     assert_eq!(record.kind, RequestKind::FileChange);
     assert!(!record.paths_unknown);
     let lines: Vec<&str> = record.prompt.lines().collect();
-    assert_eq!(lines.len(), 2, "card detail: {:?}", record.prompt);
+    assert_eq!(lines.len(), 3, "card detail: {:?}", record.prompt);
     assert!(
         lines.contains(&inside.as_str()),
         "detail: {:?}",
@@ -98,6 +98,7 @@ async fn spec12_a1_b3_file_change_shows_earlier_update_and_request_paths() {
         "detail: {:?}",
         record.prompt
     );
+    assert!(lines.contains(&"echo hello"), "detail: {:?}", record.prompt);
     match &record.changed_paths {
         ChangedPaths::Known(paths) => {
             assert!(paths.contains(&inside));

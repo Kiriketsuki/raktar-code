@@ -1,8 +1,9 @@
 //! Tool call output and input text and their limits (spec 05 B171 to B180).
 
-use agent_client_protocol::v1::schema::{ContentBlock, ToolCallContent};
+use agent_client_protocol::v1::schema::{ContentBlock, ToolCallContent, ToolKind};
 use serde_json::{Map, Value};
 
+use crate::approval::{CommandTextStyle, command_text_for_call, command_text_from_input};
 use crate::content::render_content_block;
 use crate::limits::{trim_white_space, utf16_length};
 
@@ -73,13 +74,50 @@ pub(crate) fn build_tool_output(
     output.map(limit_output_bytes)
 }
 
-/// Build the input text of one tool call, cut at the byte limit (B180).
-pub(crate) fn build_tool_input(raw_input: &Value) -> String {
+/// Build the input text of one tool call, cut at the byte limit (B180, B202).
+pub(crate) fn build_tool_input(
+    command: bool,
+    input_command: Option<&str>,
+    generic_input: Option<&str>,
+    title: Option<&str>,
+    previous_command: Option<&str>,
+) -> Option<String> {
+    if command {
+        command_item_input(input_command, title, previous_command)
+    } else {
+        generic_input.map(str::to_owned)
+    }
+}
+
+/// Spec 05 B202 and B180: the command text of one input for a command item.
+pub(crate) fn command_input_text(raw_input: &Value) -> Option<String> {
+    command_text_from_input(raw_input, CommandTextStyle::Item).map(limit_output_bytes)
+}
+
+/// Spec 05 B180: the input text of a generic tool item.
+pub(crate) fn generic_input_text(raw_input: &Value) -> String {
     let text = match raw_input {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     };
     limit_output_bytes(text)
+}
+
+fn command_item_input(
+    input_command: Option<&str>,
+    title: Option<&str>,
+    previous_command: Option<&str>,
+) -> Option<String> {
+    let resolved = command_text_for_call(
+        ToolKind::Execute,
+        title,
+        input_command.map(str::to_owned),
+        CommandTextStyle::Item,
+    );
+    match resolved {
+        Some(text) => Some(limit_output_bytes(text)),
+        None => previous_command.map(str::to_owned),
+    }
 }
 
 fn bound_raw_output_fields(value: &Value) -> Value {

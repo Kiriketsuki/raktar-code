@@ -453,6 +453,33 @@ fn b193_blank_kind_counts_as_left_out() {
 }
 
 #[test]
+// Spec 05 B202 and A76: the card keeps the command text as the agent sent it.
+fn a76_card_keeps_white_space_as_the_agent_sent_it() {
+    let cases = [
+        (json!({"command": "  npm test  "}), "  npm test  "),
+        (json!({"command": [" cargo ", " test "]}), " cargo   test "),
+        (
+            json!({"executable": "  cargo  ", "args": "  test --all  "}),
+            "cargo   test --all  ",
+        ),
+    ];
+    for (input, expected) in cases {
+        let mut tracker = ToolPathTracker::default();
+        record_permission(
+            &mut tracker,
+            &permission_call(json!({
+                "toolCallId": "c",
+                "title": "Run the tests",
+                "kind": "execute",
+                "rawInput": input,
+            })),
+        );
+        let request = tracker.approval_request("r".to_owned(), "c");
+        assert_eq!(request.prompt, expected);
+    }
+}
+
+#[test]
 // Spec 05 B180 and B202: a long command stays whole.
 fn b202_long_command_stays_whole() {
     let command = "x".repeat(300_000);

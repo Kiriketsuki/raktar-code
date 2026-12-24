@@ -206,7 +206,7 @@ fn run_answer_loopback(name: &str, decision: &str, expected_choice: &str, row_st
     assert_eq!(pending.request["kind"], "command");
     assert_eq!(pending.request["state"], "pending");
     assert_eq!(pending.request["answer_state"], "live");
-    assert_eq!(pending.row["body"]["detail"], "Run scripted tool");
+    assert_eq!(pending.row["body"]["detail"], "echo hello");
     let wrong = command_response(
         port,
         &session,

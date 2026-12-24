@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Role, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, px, rgb,
+    MouseButton, ParentElement, Role, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px, rgb,
 };
 use raktar_client::CatalogPhase;
 

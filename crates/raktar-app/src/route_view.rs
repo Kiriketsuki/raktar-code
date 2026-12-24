@@ -6,7 +6,6 @@ pub use crate::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadFailure
 use crate::home_route::{HomeContent, HomeDraftCompletion, HomeDraftRequest, HomeState};
 pub use crate::route_history::RouteHistory;
 pub use crate::thread_data::{ItemOverride, ItemOverrides};
-use crate::thread_status::ThreadStatus;
 use crate::window_title::window_title;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +68,6 @@ pub enum RouteResult {
 pub struct TopBarContent {
     pub project_title: Option<String>,
     pub thread_title: Option<String>,
-    pub thread_status: Option<ThreadStatus>,
 }
 
 pub fn resolve_route(
@@ -269,15 +267,9 @@ impl RouteView {
             .and_then(|thread| self.catalog.project(&thread.project_id))
             .and_then(|project| non_blank(Some(project.title.as_str())))
             .map(str::to_string);
-        let thread_status = row.and_then(|thread| {
-            ThreadStatus::from_presented_run(
-                thread.presented_run.as_ref().map(|run| run.status.as_str()),
-            )
-        });
         TopBarContent {
             project_title,
             thread_title,
-            thread_status,
         }
     }
 
@@ -620,7 +612,6 @@ mod tests {
             TopBarContent {
                 project_title: Some("Work".to_string()),
                 thread_title: Some("Alpha".to_string()),
-                thread_status: Some(ThreadStatus::Idle),
             }
         );
         assert_eq!(view.window_title(), "Work / Alpha");

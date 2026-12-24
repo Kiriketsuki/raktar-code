@@ -16,7 +16,6 @@ use crate::composer_model::TextCheck;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::route_view::Route;
-use crate::run_failure_notice::{PresentedRunRef, RunFailureNotice, RunFailureNoticeModel};
 use crate::shortcuts::Platform;
 use crate::stop_model::{
     ComposerButton, PresentedRun, StopClock, StopEvent, StopInput, StopLine, StopModel, StopNotice,
@@ -44,8 +43,6 @@ pub struct StopButtonInput {
 
 pub struct StopHost {
     pub(crate) model: StopModel,
-    pub(crate) failure_notices: RunFailureNoticeModel,
-    pub(crate) notice: Option<RunFailureNotice>,
     pub(crate) line: Option<StopLine>,
     pub(crate) timer: Option<Task<()>>,
     pub(crate) timer_generation: u64,
@@ -53,15 +50,12 @@ pub struct StopHost {
     pub(crate) stop_call: Option<Arc<dyn StopCall>>,
     pub(crate) clock_start: Instant,
     pub emergency_focus: FocusHandle,
-    pub failure_close_focus: FocusHandle,
 }
 
 impl StopHost {
     pub fn new(cx: &mut Context<MainWindow>) -> Self {
         Self {
             model: StopModel::new(),
-            failure_notices: RunFailureNoticeModel::new(),
-            notice: None,
             line: None,
             timer: None,
             timer_generation: 0,
@@ -69,7 +63,6 @@ impl StopHost {
             stop_call: None,
             clock_start: cx.background_executor().now(),
             emergency_focus: cx.focus_handle().tab_stop(true),
-            failure_close_focus: cx.focus_handle().tab_stop(true),
         }
     }
 }
@@ -85,10 +78,6 @@ impl MainWindow {
 
     pub fn stop_timer_running(&self) -> bool {
         self.stop.timer_active
-    }
-
-    pub fn stop_failure_notice(&self) -> Option<&RunFailureNotice> {
-        self.stop.notice.as_ref()
     }
 
     pub(crate) fn composer_stop_button(&self) -> Option<StopButtonInput> {
@@ -122,17 +111,39 @@ impl MainWindow {
         let active = self.route_thread_id();
         let had_line = self.stop.line.is_some();
         let mut outputs = Vec::new();
-        let thread_changed = StopInput::ThreadChanged {
-            thread_id: active.clone(),
-        };
-        self.step_stop(thread_changed, clock, &mut outputs);
         if let Some(thread_id) = active.as_deref() {
-            let run = self.presented_run_for(thread_id);
-            let run_changed = StopInput::RunChanged {
-                thread_id: thread_id.to_string(),
-                run,
-            };
-            self.step_stop(run_changed, clock, &mut outputs);
+            if let Some(run) = self.presented_run_for(thread_id) {
+                self.step_stop(
+                    StopInput::RunChanged {
+                        thread_id: thread_id.to_string(),
+                        run: Some(run),
+                    },
+                    clock,
+                    &mut outputs,
+                );
+            }
+        }
+        let session_threads: Vec<String> = self
+            .stop
+            .model
+            .session_threads()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        for thread_id in session_threads {
+            if active.as_deref() == Some(thread_id.as_str()) {
+                continue;
+            }
+            if let Some(run) = self.presented_run_from_catalog(&thread_id) {
+                self.step_stop(
+                    StopInput::RunChanged {
+                        thread_id,
+                        run: Some(run),
+                    },
+                    clock,
+                    &mut outputs,
+                );
+            }
         }
         self.apply_stop_outputs(outputs, cx);
         self.sync_stop_render(cx);
@@ -140,15 +151,6 @@ impl MainWindow {
         if had_line != has_line || self.stop.timer_active != has_line {
             self.reschedule_stop_timer(cx);
         }
-        self.sync_failure_notice();
-    }
-
-    pub(crate) fn close_failure_notice(&mut self, cx: &mut Context<Self>) {
-        if let Some(notice) = self.stop.notice.take() {
-            self.stop.failure_notices.close(&notice.run_id);
-        }
-        self.sync_failure_notice();
-        cx.notify();
     }
 
     pub(crate) fn apply_stop_reply(
@@ -443,40 +445,17 @@ impl MainWindow {
     }
 
     fn sync_stop_render(&mut self, cx: &mut Context<Self>) {
-        let active = self.stop.model.active_thread().map(str::to_string);
-        self.stop.line = active.and_then(|id| self.stop.model.line(&id));
+        let active = self.route_thread_id();
+        self.stop.line = active.as_deref().and_then(|id| self.stop.model.line(id));
         cx.notify();
-    }
-
-    fn sync_failure_notice(&mut self) {
-        let thread_id = self.view.route().thread_id().map(str::to_string);
-        let notice = thread_id.as_deref().and_then(|thread_id| {
-            let row = self.view.catalog().thread(thread_id)?;
-            let presented = row.presented_run.as_ref()?;
-            let projection = self
-                .view
-                .thread()
-                .filter(|thread| thread.thread_id == thread_id)
-                .and_then(|thread| thread.content());
-            self.stop.failure_notices.notice(
-                Some(PresentedRunRef {
-                    run_id: &presented.run_id,
-                    status: &presented.status,
-                }),
-                projection,
-            )
-        });
-        self.stop.notice = notice;
     }
 
     fn reschedule_stop_timer(&mut self, cx: &mut Context<Self>) {
         self.stop.timer_generation = self.stop.timer_generation.wrapping_add(1);
         let generation = self.stop.timer_generation;
         let delay = self
-            .stop
-            .model
-            .active_thread()
-            .and_then(|id| self.stop.model.next_tick_in(id));
+            .route_thread_id()
+            .and_then(|id| self.stop.model.next_tick_in(&id));
         let Some(mut delay) = delay else {
             self.stop.timer = None;
             self.stop.timer_active = false;
@@ -514,10 +493,8 @@ impl MainWindow {
         self.apply_stop_outputs(outputs, cx);
         self.sync_stop_render(cx);
         let next = self
-            .stop
-            .model
-            .active_thread()
-            .and_then(|id| self.stop.model.next_tick_in(id));
+            .route_thread_id()
+            .and_then(|id| self.stop.model.next_tick_in(&id));
         if next.is_none() {
             self.stop.timer_active = false;
         }
@@ -543,6 +520,16 @@ impl MainWindow {
             &presented.run_id,
             &presented.status,
             projection,
+        ))
+    }
+
+    fn presented_run_from_catalog(&self, thread_id: &str) -> Option<PresentedRun> {
+        let row = self.view.catalog().thread(thread_id)?;
+        let presented = row.presented_run.as_ref()?;
+        Some(presented_run_from_projection(
+            &presented.run_id,
+            &presented.status,
+            None,
         ))
     }
 }

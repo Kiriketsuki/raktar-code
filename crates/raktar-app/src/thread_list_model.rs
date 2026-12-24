@@ -11,12 +11,10 @@ use crate::catalog_data::{PresentedRunRow, ServerVisitTime, ThreadRow};
 use crate::texts;
 use crate::thread_status::is_active_status;
 
-pub const STATUS_QUEUED: &str = "queued";
-pub const STATUS_PREPARING: &str = "preparing";
-pub const STATUS_STARTING: &str = "starting";
-pub const STATUS_RUNNING: &str = "running";
-pub const STATUS_COMPLETED: &str = "completed";
-pub const STATUS_FAILED: &str = "failed";
+pub use crate::thread_status::{
+    STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PREPARING,
+    STATUS_QUEUED, STATUS_RUNNING, STATUS_STARTING,
+};
 const MILLIS_PER_SECOND: i64 = 1_000;
 const SECONDS_PER_MINUTE: i64 = 60;
 const SECONDS_PER_HOUR: i64 = 3_600;

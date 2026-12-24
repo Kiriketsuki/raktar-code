@@ -524,20 +524,6 @@ impl Render for MainWindow {
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(top_bar);
         if self.app_shown
-            && let Some(notice) = self.stop_failure_notice().cloned()
-        {
-            let close_focus = self.stop.failure_close_focus.clone();
-            let close_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
-                this.close_failure_notice(cx);
-            });
-            root = root.child(crate::run_failure_notice_view::render_run_failure_notice(
-                &theme,
-                &notice,
-                &close_focus,
-                close_click,
-            ));
-        }
-        if self.app_shown
             && !self.route_has_composer()
             && let Some(notice) = self.notice_view.clone()
         {

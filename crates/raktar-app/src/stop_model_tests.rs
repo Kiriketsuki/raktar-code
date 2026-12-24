@@ -140,7 +140,7 @@ fn a14_b20_b22_b46_press_shows_pending_line_then_unanswered_after_ten_seconds() 
     let line = model.line("t1").expect("line");
     assert_eq!(line.phase, StopLinePhase::Pending);
     assert_eq!(line.seconds, 0);
-    assert!(!line.shows_emergency_stop());
+    assert!(!line.is_unanswered());
     assert_eq!(line.accessible_label, stop_texts::STOP_LINE_PENDING_ARIA);
     let (model, outputs) = step(model, at(9_000, 9), StopInput::Tick);
     assert!(outputs.is_empty());
@@ -154,7 +154,7 @@ fn a14_b20_b22_b46_press_shows_pending_line_then_unanswered_after_ten_seconds() 
         line10.accessible_label,
         stop_texts::STOP_LINE_UNANSWERED_ARIA
     );
-    assert!(line10.emergency_enabled && line10.shows_emergency_stop());
+    assert!(line10.emergency_enabled && line10.is_unanswered());
     assert_eq!(
         outputs,
         vec![StopOutput::AnnounceUnanswered {
@@ -184,7 +184,7 @@ fn a17_b20_second_stop_after_timeout_sends_new_command_and_restarts_line() {
     let line = model.line("t1").expect("line");
     assert_eq!(line.phase, StopLinePhase::Pending);
     assert_eq!(line.seconds, 0);
-    assert!(!line.shows_emergency_stop());
+    assert!(!line.is_unanswered());
     let (model, outputs) = step(model, at(13_000, 13), press("t1", "r1", "c3"));
     assert!(outputs.is_empty());
     assert_eq!(model.line("t1").expect("line").seconds, 1);
@@ -283,13 +283,6 @@ fn b46_line_counts_per_thread_and_late_reply_does_not_change_other_thread() {
         StopInput::RunChanged {
             thread_id: "t2".to_string(),
             run: Some(running_run("r2")),
-        },
-    );
-    let (model, _) = step(
-        model,
-        at(1_000, 1),
-        StopInput::ThreadChanged {
-            thread_id: Some("t2".to_string()),
         },
     );
     let (model, _) = step(model, at(1_000, 1), press("t2", "r2", "c2"));
@@ -636,6 +629,64 @@ fn a6_b27_b46_new_run_clears_old_stop_state_and_late_reply_changes_nothing() {
         },
     );
     assert!(outputs.is_empty());
+}
+
+#[test]
+fn b20_refused_second_stop_ignores_old_stop_time_until_a_new_time_arrives() {
+    let (model, _) = step(
+        ready_in_thread("t1", "r1"),
+        at(0, 0),
+        press("t1", "r1", "c1"),
+    );
+    let (model, _) = step(model, at(10_000, 10), StopInput::Tick);
+    let old_time = PresentedRun::from_raw("r1", "running", Some("1970-01-01T00:00:10Z"), false);
+    let (model, _) = step(
+        model,
+        at(10_000, 10),
+        StopInput::RunChanged {
+            thread_id: "t1".to_string(),
+            run: Some(old_time.clone()),
+        },
+    );
+    let (model, _) = step(model, at(12_000, 12), press("t1", "r1", "c2"));
+    let (model, _) = step(
+        model,
+        at(13_000, 13),
+        StopInput::StopReply {
+            command_id: "c2".to_string(),
+            outcome: StopReplyOutcome::Refused {
+                reason: "no".to_string(),
+            },
+        },
+    );
+    assert!(model.line("t1").is_none());
+    let (model, _) = step(
+        model,
+        at(14_000, 14),
+        StopInput::RunChanged {
+            thread_id: "t1".to_string(),
+            run: Some(old_time),
+        },
+    );
+    assert!(model.line("t1").is_none());
+    assert!(matches!(
+        model.composer_button("t1", false),
+        ComposerButton::Stop { enabled: true, .. }
+    ));
+    let new_time = PresentedRun::from_raw("r1", "running", Some("1970-01-01T00:00:15Z"), false);
+    let (model, _) = step(
+        model,
+        at(15_000, 15),
+        StopInput::RunChanged {
+            thread_id: "t1".to_string(),
+            run: Some(new_time),
+        },
+    );
+    assert!(model.line("t1").is_some());
+    assert!(matches!(
+        model.composer_button("t1", false),
+        ComposerButton::Stop { enabled: false, .. }
+    ));
 }
 
 #[test]

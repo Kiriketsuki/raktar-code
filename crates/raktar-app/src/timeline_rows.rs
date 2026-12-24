@@ -9,14 +9,12 @@ use serde_json::Value;
 use crate::approval_card::{ApprovalRow, PendingApprovalRequest};
 use crate::route_view::{ItemOverride, ItemOverrides};
 
-pub const RUN_STATUS_QUEUED: &str = "queued";
-pub const RUN_STATUS_PREPARING: &str = "preparing";
-pub const RUN_STATUS_STARTING: &str = "starting";
-pub const RUN_STATUS_RUNNING: &str = "running";
-pub const RUN_STATUS_COMPLETED: &str = "completed";
-pub const RUN_STATUS_INTERRUPTED: &str = "interrupted";
-pub const RUN_STATUS_FAILED: &str = "failed";
-pub const RUN_STATUS_CANCELLED: &str = "cancelled";
+pub use crate::thread_status::{
+    STATUS_CANCELLED as RUN_STATUS_CANCELLED, STATUS_COMPLETED as RUN_STATUS_COMPLETED,
+    STATUS_FAILED as RUN_STATUS_FAILED, STATUS_INTERRUPTED as RUN_STATUS_INTERRUPTED,
+    STATUS_PREPARING as RUN_STATUS_PREPARING, STATUS_QUEUED as RUN_STATUS_QUEUED,
+    STATUS_RUNNING as RUN_STATUS_RUNNING, STATUS_STARTING as RUN_STATUS_STARTING,
+};
 
 pub const ITEM_STATUS_RUNNING: &str = "running";
 pub const ITEM_STATUS_COMPLETED: &str = "completed";

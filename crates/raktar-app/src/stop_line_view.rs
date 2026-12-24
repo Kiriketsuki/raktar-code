@@ -6,7 +6,6 @@ use gpui::{
     StatefulInteractiveElement, Window, div, px, rgb,
 };
 
-use crate::shared_texts;
 use crate::stop_host::StopButtonInput;
 use crate::stop_model::StopLine;
 use crate::stop_texts;
@@ -47,7 +46,7 @@ pub fn render_stop_line(
                 .debug_selector(|| "stop-line-text".to_string())
                 .child(line.text.clone()),
         );
-    if line.shows_emergency_stop() {
+    if line.is_unanswered() {
         row = row.child(emergency_button(theme, line, emergency_focus, on_emergency));
     }
     div()
@@ -106,32 +105,6 @@ fn emergency_button(
         button = button.aria_description(reason);
     }
     button
-}
-
-pub(crate) fn failure_close_button(
-    theme: &Theme,
-    focus: &FocusHandle,
-    on_close: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(stop_texts::RUN_FAILURE_CLOSE_ID)
-        .debug_selector(|| stop_texts::RUN_FAILURE_CLOSE_ID.to_string())
-        .role(Role::Button)
-        .aria_label(stop_texts::RUN_FAILURE_CLOSE_LABEL)
-        .track_focus(focus)
-        .tab_stop(true)
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .on_click(on_close)
-        .child(shared_texts::CLOSE_NOTICE_TEXT)
 }
 
 pub fn render_composer_stop_button(

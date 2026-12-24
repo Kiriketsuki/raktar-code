@@ -98,8 +98,6 @@ pub mod providers_texts;
 pub mod refusal_words;
 pub mod route_history;
 pub mod route_view;
-pub mod run_failure_notice;
-pub mod run_failure_notice_view;
 pub mod saved_text;
 pub mod second_start;
 mod second_start_rule;

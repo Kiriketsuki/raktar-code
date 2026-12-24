@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px, size};
-use raktar_app::catalog_data::{
-    CatalogData, PendingRequestRow, PresentedRunRow, ProjectRow, ThreadRow,
-};
+use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadRow};
 use raktar_app::environment_bindings::STOP_WORK_ACTION;
 use raktar_app::environment_data::{
     EnvironmentAction, EnvironmentDataController, EnvironmentEvent, EnvironmentViewData,
@@ -133,31 +131,6 @@ fn thread_data(thread_id: &str, revision: u64, projection: Value) -> ThreadData 
     }
 }
 
-fn error_item(run_id: &str, tag: &str, message: &str) -> Value {
-    json!({
-        "item_id": format!("{run_id}-error"),
-        "thread_id": THREAD_ID,
-        "run_id": run_id,
-        "ordinal": 2,
-        "type": "error",
-        "status": "failed",
-        "body": {"tag": tag, "message": message, "created_at": "t"},
-        "updated_at": "t"
-    })
-}
-
-fn waiting_projection(run_status: &str) -> Value {
-    json!({
-        "thread": {"thread_id": THREAD_ID, "title": "Release plan", "status": run_status},
-        "runs": [
-            {"run_id": "r1", "thread_id": THREAD_ID, "ordinal": 1, "status": "failed"},
-            {"run_id": "r2", "thread_id": THREAD_ID, "ordinal": 2, "status": run_status}
-        ],
-        "pending_requests": [],
-        "items": [error_item("r1", "first", "failure one")]
-    })
-}
-
 fn apply_catalog(visual: &mut VisualTestContext, window: AnyWindowHandle, catalog: CatalogData) {
     with_main_view(visual, window, |view, _window, cx| {
         view.apply_catalog_data(catalog, cx);
@@ -238,6 +211,13 @@ fn focus_composer(visual: &mut VisualTestContext, window: AnyWindowHandle) {
             let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
             window.focus(&handle, cx);
         }
+    });
+    support::draw(visual);
+}
+
+fn open_route_only(visual: &mut VisualTestContext, window: AnyWindowHandle, thread_id: &str) {
+    with_main_view(visual, window, |view, window, cx| {
+        view.open_route(thread_route(thread_id), window, cx);
     });
     support::draw(visual);
 }
@@ -330,9 +310,8 @@ fn a7_b26_b27_composer_stop_yields_to_send_and_send_never_stops(cx: &mut TestApp
     assert!(visual.debug_bounds("composer-stop").is_none());
     click_selector(&mut visual, "composer-send");
     assert!(calls.stops().is_empty());
-    let ready = wait_for(|| !send.requests().is_empty());
-    assert!(ready, "send call arrives");
-    assert_eq!(send.requests()[0].1.delivery, MessageDelivery::Steer);
+    let requests = wait_send_calls(&mut visual, window, &send, 1);
+    assert_eq!(requests[0].1.delivery, MessageDelivery::Steer);
     set_composer_text(&mut visual, window, "");
     assert!(visual.debug_bounds("composer-stop").is_some());
     click_selector(&mut visual, "composer-stop");
@@ -503,171 +482,23 @@ fn a18_b31_work_panel_focus_blocks_stop_shortcut(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a1_a2_a3_b1_b17_top_bar_shows_status_words_and_unknown_is_hidden(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_window(cx, "top-bar-status", |_| {});
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
-        view.poll_at(Duration::ZERO, cx);
-    });
-    support::draw(&mut visual);
-    with_main_view(&mut visual, window, |view, window, cx| {
-        view.open_route(thread_route(THREAD_ID), window, cx);
-    });
+fn s2_stop_session_in_a_survives_b_and_ends_from_catalog_row(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "session-across-thread");
+    click_selector(&mut visual, "composer-stop");
+    assert_eq!(calls.stops().len(), 1);
+    assert!(visual.debug_bounds("stop-line").is_some());
+    open_route_only(&mut visual, window, OTHER_THREAD_ID);
+    assert!(visual.debug_bounds("stop-line").is_none());
     apply_catalog(&mut visual, window, catalog(RUN_ID, "running"));
-    let statuses = [
-        ("queued", "Queued"),
-        ("preparing", "Preparing"),
-        ("starting", "Starting"),
-        ("running", "Running"),
-        ("completed", "Completed"),
-        ("interrupted", "Interrupted"),
-        ("failed", "Failed"),
-        ("cancelled", "Cancelled"),
-    ];
-    for (status, word) in statuses {
-        apply_catalog(&mut visual, window, catalog(RUN_ID, status));
-        let tree = support::a11y_tree(&mut visual);
-        assert!(tree.contains(word), "status {status} shows {word}");
-    }
-    let mut marked = catalog(RUN_ID, "running");
-    if let Some(row) = Arc::make_mut(&mut marked.threads).first_mut() {
-        row.pending_request = Some(PendingRequestRow {
-            request_id: "q1".to_string(),
-            kind: "command".to_string(),
-            created_at: None,
-        });
-    }
-    apply_catalog(&mut visual, window, marked);
-    let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains("Running"));
-    apply_catalog(&mut visual, window, catalog(RUN_ID, "future-state"));
-    assert!(visual.debug_bounds("top-bar-thread-status").is_none());
-    apply_catalog(
+    open_route_only(&mut visual, window, THREAD_ID);
+    assert!(visual.debug_bounds("stop-line").is_some());
+    open_route_only(&mut visual, window, OTHER_THREAD_ID);
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "interrupted"));
+    open_route_only(&mut visual, window, THREAD_ID);
+    assert!(visual.debug_bounds("stop-line").is_none());
+    assert!(!with_main_view(
         &mut visual,
         window,
-        CatalogData {
-            phase: CatalogPhase::Live,
-            projects: vec![ProjectRow {
-                project_id: PROJECT_ID.to_string(),
-                title: "Harbor Notes".to_string(),
-                workspace_root: String::new(),
-                updated_at: None,
-            }]
-            .into(),
-            threads: vec![ThreadRow::plain(THREAD_ID, PROJECT_ID, "Release plan")].into(),
-        },
-    );
-    let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains("Idle"));
-}
-
-#[gpui::test]
-fn b47_a15_failure_notice_reason_close_and_next_run(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_window(cx, "failure-notice", |_| {});
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
-        view.poll_at(Duration::ZERO, cx);
-    });
-    support::draw(&mut visual);
-    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
-    with_main_view(&mut visual, window, |view, window, cx| {
-        view.open_route(thread_route(THREAD_ID), window, cx);
-    });
-    support::draw(&mut visual);
-    let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains(stop_texts::RUN_FAILURE_NO_REASON_TEXT));
-    apply_projection(
-        &mut visual,
-        window,
-        projection(
-            RUN_ID,
-            "failed",
-            vec![error_item(RUN_ID, "agent-error", "model refused")],
-        ),
-    );
-    let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains("agent-error: model refused"));
-    assert!(
-        visual
-            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
-            .is_some()
-    );
-    click_selector(&mut visual, stop_texts::RUN_FAILURE_CLOSE_ID);
-    assert!(
-        visual
-            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
-            .is_none()
-    );
-    open_thread(
-        &mut visual,
-        window,
-        OTHER_THREAD_ID,
-        projection(RUN_ID, "completed", Vec::new()),
-    );
-    open_thread(
-        &mut visual,
-        window,
-        THREAD_ID,
-        projection(
-            RUN_ID,
-            "failed",
-            vec![error_item(RUN_ID, "agent-error", "model refused")],
-        ),
-    );
-    assert!(
-        visual
-            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
-            .is_none()
-    );
-}
-
-#[gpui::test]
-fn b47_a15_new_failure_and_queued_wait_keep_and_clear_notice(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_window(cx, "failure-next", |_| {});
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
-        view.poll_at(Duration::ZERO, cx);
-    });
-    support::draw(&mut visual);
-    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
-    with_main_view(&mut visual, window, |view, window, cx| {
-        view.open_route(thread_route(THREAD_ID), window, cx);
-    });
-    support::draw(&mut visual);
-    apply_projection(
-        &mut visual,
-        window,
-        projection(
-            RUN_ID,
-            "failed",
-            vec![error_item(RUN_ID, "first", "failure one")],
-        ),
-    );
-    assert!(support::a11y_tree(&mut visual).contains("failure one"));
-    apply_catalog(&mut visual, window, catalog("r2", "queued"));
-    apply_projection(&mut visual, window, waiting_projection("queued"));
-    assert!(
-        visual
-            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
-            .is_some()
-    );
-    apply_catalog(&mut visual, window, catalog("r2", "preparing"));
-    apply_projection(&mut visual, window, waiting_projection("preparing"));
-    assert!(
-        visual
-            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
-            .is_none()
-    );
-    apply_catalog(&mut visual, window, catalog("r2", "failed"));
-    apply_projection(
-        &mut visual,
-        window,
-        projection(
-            "r2",
-            "failed",
-            vec![error_item("r2", "second", "failure two")],
-        ),
-    );
-    let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains("second: failure two"));
+        |view, _window, _cx| view.stop_timer_running()
+    ));
 }

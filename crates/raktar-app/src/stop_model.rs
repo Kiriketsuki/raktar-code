@@ -128,9 +128,6 @@ pub enum StopInput {
         thread_id: String,
         run: Option<PresentedRun>,
     },
-    ThreadChanged {
-        thread_id: Option<String>,
-    },
     Connection {
         state: ConnectionState,
     },
@@ -179,7 +176,6 @@ pub struct StopLine {
     pub thread_id: String,
     pub run_id: String,
     pub phase: StopLinePhase,
-    pub elapsed: Duration,
     pub seconds: u64,
     pub text: String,
     pub accessible_label: &'static str,
@@ -191,10 +187,6 @@ pub struct StopLine {
 impl StopLine {
     pub const fn is_unanswered(&self) -> bool {
         matches!(self.phase, StopLinePhase::Unanswered)
-    }
-
-    pub const fn shows_emergency_stop(&self) -> bool {
-        self.is_unanswered()
     }
 }
 
@@ -225,6 +217,12 @@ enum TimerBasis {
 enum EmergencyState {
     Idle,
     Busy { command_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RefusedStop {
+    run_id: String,
+    stop_requested_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,9 +306,9 @@ impl ThreadStop {
 pub struct StopModel {
     connection: ConnectionState,
     now: StopClock,
-    active_thread: Option<String>,
     runs: BTreeMap<String, PresentedRun>,
     sessions: BTreeMap<String, ThreadStop>,
+    refused_stops: BTreeMap<String, RefusedStop>,
 }
 
 impl Default for StopModel {
@@ -327,14 +325,14 @@ impl StopModel {
                 mono: Duration::ZERO,
                 wall: Timestamp::UNIX_EPOCH,
             },
-            active_thread: None,
             runs: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            refused_stops: BTreeMap::new(),
         }
     }
 
-    pub fn active_thread(&self) -> Option<&str> {
-        self.active_thread.as_deref()
+    pub fn session_threads(&self) -> Vec<&str> {
+        self.sessions.keys().map(String::as_str).collect()
     }
 
     pub fn connection(&self) -> ConnectionState {
@@ -400,7 +398,6 @@ impl StopModel {
             StopInput::RunChanged { thread_id, run } => {
                 self.run_changed(thread_id, run, event.at);
             }
-            StopInput::ThreadChanged { thread_id } => self.active_thread = thread_id,
             StopInput::Connection { state } => self.connection_changed(state),
         }
         self.announce_unanswered(&mut outputs);
@@ -443,7 +440,6 @@ impl StopModel {
             thread_id: thread_id.to_string(),
             run_id: session.run_id.clone(),
             phase,
-            elapsed,
             seconds,
             text,
             accessible_label,
@@ -518,6 +514,7 @@ impl StopModel {
             return;
         }
         let session = ThreadStop::press(run_id, now, command_id.clone(), seen);
+        self.refused_stops.remove(&thread_id);
         self.sessions.insert(thread_id.clone(), session);
         outputs.push(StopOutput::SendStop {
             thread_id,
@@ -540,6 +537,27 @@ impl StopModel {
             session.stop_reply_command = None;
         }
         if let StopReplyOutcome::Refused { reason } = outcome {
+            let run_id = self
+                .sessions
+                .get(&thread_id)
+                .map(|session| session.run_id.clone())
+                .unwrap_or_default();
+            let stop_requested_at = self
+                .runs
+                .get(&thread_id)
+                .and_then(|run| run.stop_requested_at)
+                .or_else(|| {
+                    self.sessions
+                        .get(&thread_id)
+                        .and_then(|session| session.seen_stop_requested_at)
+                });
+            self.refused_stops.insert(
+                thread_id.clone(),
+                RefusedStop {
+                    run_id,
+                    stop_requested_at,
+                },
+            );
             self.sessions.remove(&thread_id);
             outputs.push(StopOutput::Notice(StopNotice {
                 id: stop_texts::STOP_FAILED_NOTICE_ID,
@@ -609,6 +627,7 @@ impl StopModel {
         let Some(run) = run else {
             self.runs.remove(&thread_id);
             self.sessions.remove(&thread_id);
+            self.refused_stops.remove(&thread_id);
             return;
         };
         let active = run.is_active();
@@ -617,6 +636,7 @@ impl StopModel {
         self.runs.insert(thread_id.clone(), run);
         if !active {
             self.sessions.remove(&thread_id);
+            self.refused_stops.remove(&thread_id);
             return;
         }
         let same_run = self
@@ -626,8 +646,14 @@ impl StopModel {
         if !same_run {
             self.sessions.remove(&thread_id);
             if let Some(stop_at) = stop_requested_at {
-                self.sessions
-                    .insert(thread_id, ThreadStop::requested(run_id, now, stop_at));
+                let refused = self.refused_stops.get(&thread_id).is_some_and(|refused| {
+                    refused.run_id == run_id && refused.stop_requested_at == Some(stop_at)
+                });
+                if !refused {
+                    self.refused_stops.remove(&thread_id);
+                    self.sessions
+                        .insert(thread_id, ThreadStop::requested(run_id, now, stop_at));
+                }
             }
             return;
         }

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use raktar_client::{ClientError, FileContentResult};
+use raktar_client::{ClientError, FileContentResult, FileDiffResult};
 
 use crate::local_connection::LocalConnectionView;
 
@@ -47,5 +47,15 @@ pub struct FileContentReply(pub Result<FileContentResult, ClientError>);
 impl fmt::Debug for FileContentReply {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("FileContentReply(<redacted>)")
+    }
+}
+
+/// Reply of one File diff read without file text or path in Debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FileDiffReply(pub Result<FileDiffResult, ClientError>);
+
+impl fmt::Debug for FileDiffReply {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("FileDiffReply(<redacted>)")
     }
 }

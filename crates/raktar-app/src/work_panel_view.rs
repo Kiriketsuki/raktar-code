@@ -3,12 +3,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
+    App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Toggled, Window, actions, div, px, rgb, rgba,
 };
 
 use crate::environment_bindings::KeyboardBindings;
+use crate::file_diff_view::{FileDiffHandlers, render_file_diff};
 use crate::file_preview_view::{FilePreviewHandlers, render_file_preview};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
@@ -48,6 +49,7 @@ pub struct WorkPanelTabHandlers {
     pub close: WorkPanelTabAction,
     pub tab_scroll: ScrollHandle,
     pub preview: Option<FilePreviewHandlers>,
+    pub diff: Option<FileDiffHandlers>,
 }
 
 struct WorkPanelTooltip {
@@ -184,7 +186,12 @@ pub fn render_work_panel_panel(
         .border_color(rgb(theme.palette.border))
         .track_focus(focus)
         .child(tab_strip(theme, state, tab_focuses, &handlers))
-        .child(panel_content(theme, state, handlers.preview.as_ref()));
+        .child(panel_content(
+            theme,
+            state,
+            handlers.preview.as_ref(),
+            handlers.diff.as_ref(),
+        ));
     match view.placement {
         WorkPanelPlacement::Overlay => panel
             .absolute()
@@ -350,27 +357,45 @@ fn tab_close_control(
         .child(work_panel_texts::TAB_CLOSE_SYMBOL)
 }
 
+fn empty_panel_content(theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(WORK_PANEL_EMPTY_ID)
+        .debug_selector(|| WORK_PANEL_EMPTY_ID.to_string())
+        .role(Role::Label)
+        .aria_label(work_panel_texts::EMPTY_STATE_TEXT)
+        .flex()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .items_center()
+        .justify_center()
+        .p(px(WORK_PANEL_BODY_PADDING))
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.muted_foreground))
+        .child(work_panel_texts::EMPTY_STATE_TEXT)
+}
+
+fn active_tab_container(child: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(WORK_PANEL_CONTENT_ID)
+        .debug_selector(|| WORK_PANEL_CONTENT_ID.to_string())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .p(px(WORK_PANEL_BODY_PADDING))
+        .child(child)
+}
+
 fn panel_content(
     theme: &Theme,
     state: &WorkPanelThreadState,
     preview_handlers: Option<&FilePreviewHandlers>,
+    diff_handlers: Option<&FileDiffHandlers>,
 ) -> impl IntoElement {
     if state.tabs().is_empty() {
-        return div()
-            .id(WORK_PANEL_EMPTY_ID)
-            .debug_selector(|| WORK_PANEL_EMPTY_ID.to_string())
-            .role(Role::Label)
-            .aria_label(work_panel_texts::EMPTY_STATE_TEXT)
-            .flex()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.0))
-            .items_center()
-            .justify_center()
-            .p(px(WORK_PANEL_BODY_PADDING))
-            .text_size(px(TEXT_SIZE_BODY))
-            .text_color(rgb(theme.palette.muted_foreground))
-            .child(work_panel_texts::EMPTY_STATE_TEXT);
+        return empty_panel_content(theme);
     }
     if let (
         Some(WorkPanelTab::Preview {
@@ -381,22 +406,18 @@ fn panel_content(
         Some(preview_handlers),
     ) = (state.active_tab(), preview_handlers)
     {
-        return div()
-            .id(WORK_PANEL_CONTENT_ID)
-            .debug_selector(|| WORK_PANEL_CONTENT_ID.to_string())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.0))
-            .p(px(WORK_PANEL_BODY_PADDING))
-            .child(render_file_preview(
-                theme,
-                file_path,
-                *line_target,
-                preview,
-                preview_handlers,
-            ));
+        return active_tab_container(render_file_preview(
+            theme,
+            file_path,
+            *line_target,
+            preview,
+            preview_handlers,
+        ));
+    }
+    if let (Some(WorkPanelTab::Diff(diff)), Some(diff_handlers)) =
+        (state.active_tab(), diff_handlers)
+    {
+        return active_tab_container(render_file_diff(theme, diff, diff_handlers));
     }
     div()
         .id(WORK_PANEL_CONTENT_ID)

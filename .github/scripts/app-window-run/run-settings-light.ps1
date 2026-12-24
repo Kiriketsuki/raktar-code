@@ -12,7 +12,7 @@ function Invoke-SettingsLightRun {
     }
     Add-SummaryLine "- Settings light start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds, title: $($run.Title)."
     Start-Sleep -Seconds $SettleSeconds
-    Save-SettingsScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'settings-basic-light' -Clicks @(@(40, ($RestorePlacement.Height - 20)))
+    Save-SettingsScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'settings-basic-light' -Points @(40, ($RestorePlacement.Height - 20))
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'Settings light close'
     [void](Invoke-CloseAndReport -Run $run -Label 'Settings light close')

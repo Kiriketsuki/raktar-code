@@ -119,9 +119,9 @@ function Send-LogicalClick {
 }
 
 function Save-SettingsScreenshots {
-    param([IntPtr]$Handle, [string]$ArtifactRoot, [string]$Stem, [object[]]$Clicks)
-    foreach ($click in $Clicks) {
-        $sent = Send-LogicalClick -Handle $Handle -LogicalX $click[0] -LogicalY $click[1]
+    param([IntPtr]$Handle, [string]$ArtifactRoot, [string]$Stem, [int[]]$Points)
+    for ($index = 0; $index -lt $Points.Count; $index += 2) {
+        $sent = Send-LogicalClick -Handle $Handle -LogicalX $Points[$index] -LogicalY $Points[$index + 1]
         if (-not $sent) {
             Add-SummaryLine "- Settings pictures ${Stem}: skipped because the runner did not send the click."
             return

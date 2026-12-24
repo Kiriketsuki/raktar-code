@@ -38,16 +38,16 @@ impl TimelineView {
 
     pub(crate) fn apply_composer_scroll(&mut self, action: ScrollAction, cx: &mut Context<Self>) {
         match action {
-            ScrollAction::PageUp => self.scroll_page(false),
-            ScrollAction::PageDown => self.scroll_page(true),
-            ScrollAction::Home => self.scroll_home(),
+            ScrollAction::PageUp => self.scroll_page(false, cx),
+            ScrollAction::PageDown => self.scroll_page(true, cx),
+            ScrollAction::Home => self.scroll_home(cx),
             ScrollAction::End => self.jump_to_end(cx),
             ScrollAction::Leave => return,
         }
         cx.notify();
     }
 
-    fn scroll_page(&mut self, down: bool) {
+    fn scroll_page(&mut self, down: bool, cx: &mut Context<Self>) {
         let page = self.list.viewport_bounds().size.height.as_f32() * PAGE_SCROLL_FRACTION;
         self.pending_place = None;
         if !down {
@@ -56,19 +56,22 @@ impl TimelineView {
         self.list.scroll_by(px(if down { page } else { -page }));
         if down {
             let distance =
-                crate::timeline_view_parts::distance_from_end(&self.list, self.entry_count);
+                crate::timeline_view_parts::distance_from_end(&self.list, self.list_item_count());
             self.model.person_scrolled(distance);
+        } else {
+            self.maybe_auto_load_older_current(cx);
         }
     }
 
-    fn scroll_home(&mut self) {
+    fn scroll_home(&mut self, cx: &mut Context<Self>) {
         self.pending_place = None;
         self.model.person_scrolled(f32::INFINITY);
-        if self.entry_count > 0 {
+        if self.list_item_count() > 0 {
             self.list.scroll_to(ListOffset {
                 item_ix: 0,
                 offset_in_item: px(0.0),
             });
+            self.maybe_auto_load_older_current(cx);
         }
     }
 }

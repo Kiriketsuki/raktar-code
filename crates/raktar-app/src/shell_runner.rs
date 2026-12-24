@@ -1,6 +1,6 @@
 //! Background worker that keeps the blocking shell calls off the frame path.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -21,14 +21,17 @@ use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::shell_call_helpers::{
     AnswerCalls, CheckCalls, CreateCalls, DiffCalls, EmergencyCalls, FileCalls,
-    FileDiffReadRequest, ModeCalls, ProjectCalls, SendCalls, SettingsCalls, StopCalls, VisitCalls,
-    fail_pending_file_diff_reads, fail_pending_file_reads, start_answer_call, start_check_request,
-    start_create_thread_call, start_emergency_call, start_file_call, start_file_diff_call,
+    FileDiffReadRequest, HistoryCalls, ModeCalls, ProjectCalls, SendCalls, SettingsCalls,
+    StopCalls, VisitCalls, fail_pending_file_diff_reads, fail_pending_file_reads,
+    fail_pending_history_reads, start_answer_call, start_check_request, start_create_thread_call,
+    start_emergency_call, start_file_call, start_file_diff_call, start_history_page_call,
     start_local_agent_settings_update, start_mode_call, start_project_call, start_send_call,
     start_stop_call, start_visit_call,
 };
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
-pub use crate::shell_types::{FileContentReply, FileDiffReply, ShellSnapshot, ShellWorkerError};
+pub use crate::shell_types::{
+    FileContentReply, FileDiffReply, HistoryPageResult, ShellSnapshot, ShellWorkerError,
+};
 use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -96,6 +99,12 @@ pub enum ShellEvent {
         read_id: u64,
         result: FileDiffReply,
     },
+    HistoryPage {
+        request_id: u64,
+        thread_id: String,
+        token: String,
+        result: HistoryPageResult,
+    },
     SetThreadPermissionMode {
         command_id: String,
         result: Result<SetThreadPermissionModeReply, ClientError>,
@@ -159,6 +168,11 @@ enum ShellCommand {
         file_path: String,
         previous_path: Option<String>,
         ignore_white_space: bool,
+    },
+    ReadHistoryPage {
+        request_id: u64,
+        thread_id: String,
+        token: String,
     },
     SetThreadPermissionMode {
         command_id: String,
@@ -337,6 +351,20 @@ impl ShellHandle {
         })
     }
 
+    /// Start one thread history page read without blocking the worker loop.
+    pub fn start_history_page_read(
+        &self,
+        request_id: u64,
+        thread_id: String,
+        token: String,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::ReadHistoryPage {
+            request_id,
+            thread_id,
+            token,
+        })
+    }
+
     fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
@@ -411,6 +439,7 @@ fn run_worker(
     calls.clear();
     fail_pending_file_reads(&mut calls.pending_file_reads, &events);
     fail_pending_file_diff_reads(&mut calls.pending_file_diff_reads, &events);
+    fail_pending_history_reads(&mut calls.pending_history_reads, &events);
     quit_shell(&mut shell, origin, &events);
 }
 
@@ -434,9 +463,11 @@ struct ShellCalls {
     emergency: EmergencyCalls,
     file: FileCalls,
     diff: DiffCalls,
+    history: HistoryCalls,
     mode: ModeCalls,
     pending_file_reads: BTreeSet<u64>,
     pending_file_diff_reads: BTreeSet<u64>,
+    pending_history_reads: BTreeMap<u64, (String, String)>,
 }
 
 impl ShellCalls {
@@ -453,9 +484,11 @@ impl ShellCalls {
             emergency: CommandRunner::new(),
             file: CommandRunner::new(),
             diff: CommandRunner::new(),
+            history: CommandRunner::new(),
             mode: CommandRunner::new(),
             pending_file_reads: BTreeSet::new(),
             pending_file_diff_reads: BTreeSet::new(),
+            pending_history_reads: BTreeMap::new(),
         }
     }
 
@@ -471,6 +504,7 @@ impl ShellCalls {
         self.emergency.clear();
         self.file.clear();
         self.diff.clear();
+        self.history.clear();
         self.mode.clear();
     }
 }
@@ -569,6 +603,21 @@ fn handle_shell_command(
                 events,
             );
         }
+        ShellCommand::ReadHistoryPage {
+            request_id,
+            thread_id,
+            token,
+        } => {
+            start_history_page_call(
+                shell,
+                request_id,
+                thread_id,
+                token,
+                &mut calls.history,
+                &mut calls.pending_history_reads,
+                events,
+            );
+        }
         ShellCommand::SetThreadPermissionMode { command_id, input } => {
             start_mode_call(&mut calls.mode, shell, events, command_id, input);
         }
@@ -631,6 +680,18 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
             ShellEvent::FileDiff {
                 read_id,
                 result: FileDiffReply(result),
+            },
+        );
+    }
+    for (_command_id, (request_id, thread_id, token, result)) in calls.history.poll_ready() {
+        calls.pending_history_reads.remove(&request_id);
+        emit(
+            events,
+            ShellEvent::HistoryPage {
+                request_id,
+                thread_id,
+                token,
+                result: HistoryPageResult(result),
             },
         );
     }

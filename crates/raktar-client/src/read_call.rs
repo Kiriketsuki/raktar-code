@@ -14,11 +14,21 @@ const READ_STOPPED_MESSAGE: &str = "the connection stopped before the read finis
 const READ_DROPPED_MESSAGE: &str = "the connection dropped before the read finished";
 const BAD_PAYLOAD_MESSAGE: &str = "the read payload must be an object";
 
+pub(crate) enum ReadOperation {
+    Post {
+        path: &'static str,
+        request_id: &'static str,
+        name: &'static str,
+        payload: Value,
+    },
+    GetHistory {
+        thread_id: String,
+        cursor: Option<String>,
+    },
+}
+
 pub(crate) struct ReadRequest {
-    pub(crate) path: &'static str,
-    pub(crate) request_id: &'static str,
-    pub(crate) name: &'static str,
-    pub(crate) payload: Value,
+    pub(crate) operation: ReadOperation,
     pub(crate) reply: oneshot::Sender<Result<Value, ClientError>>,
 }
 
@@ -33,15 +43,28 @@ impl ConnectionClient {
         if !payload.is_object() {
             return Err(ClientError::input(BAD_PAYLOAD_MESSAGE));
         }
+        self.send_read(ReadOperation::Post {
+            path,
+            request_id,
+            name,
+            payload,
+        })
+        .await
+    }
+
+    pub(crate) async fn read_history_route(
+        &self,
+        thread_id: String,
+        cursor: Option<String>,
+    ) -> Result<Value, ClientError> {
+        self.send_read(ReadOperation::GetHistory { thread_id, cursor })
+            .await
+    }
+
+    async fn send_read(&self, operation: ReadOperation) -> Result<Value, ClientError> {
         let (reply, reply_rx) = oneshot::channel();
         self.controls
-            .send(ClientControl::Read(ReadRequest {
-                path,
-                request_id,
-                name,
-                payload,
-                reply,
-            }))
+            .send(ClientControl::Read(ReadRequest { operation, reply }))
             .map_err(|_| ClientError::runtime(READ_STOPPED_MESSAGE))?;
         match reply_rx.await {
             Ok(result) => result,
@@ -55,28 +78,35 @@ pub(crate) async fn run_read(
     request: ReadRequest,
     mut signals: watch::Receiver<ConnectionSignal>,
 ) {
-    let ReadRequest {
-        path,
-        request_id,
-        name,
-        payload,
-        reply,
-    } = request;
-    let result = execute_read(&http, path, request_id, name, payload, &mut signals).await;
+    let ReadRequest { operation, reply } = request;
+    let result = execute_read(&http, operation, &mut signals).await;
     let _ = reply.send(result);
 }
 
 async fn execute_read(
     http: &HttpClient,
-    path: &'static str,
-    request_id: &'static str,
-    name: &'static str,
-    payload: Value,
+    operation: ReadOperation,
     signals: &mut watch::Receiver<ConnectionSignal>,
 ) -> Result<Value, ClientError> {
     let session: SessionToken = wait_ready(signals).await?;
     let generation = signals.borrow().generation;
-    let call = http.call(path, request_id, name, payload, Some(&session));
+    let call = async {
+        match operation {
+            ReadOperation::Post {
+                path,
+                request_id,
+                name,
+                payload,
+            } => {
+                http.call(path, request_id, name, payload, Some(&session))
+                    .await
+            }
+            ReadOperation::GetHistory { thread_id, cursor } => {
+                http.get_history_page_raw(&session, &thread_id, cursor.as_deref())
+                    .await
+            }
+        }
+    };
     tokio::pin!(call);
     let dropped = wait_dropped(signals, generation);
     tokio::pin!(dropped);

@@ -11,6 +11,7 @@ $TimelineFoldsLightDataRelativePath = 'crates\raktar-app\examples\timeline_folds
 $TimelineFoldsDarkDataRelativePath = 'crates\raktar-app\examples\timeline_folds_dark.json'
 $TimelineSplitFoldsLightDataRelativePath = 'crates\raktar-app\examples\timeline_split_folds_light.json'
 $TimelineFailedRunLightDataRelativePath = 'crates\raktar-app\examples\timeline_failed_run_light.json'
+$TimelineHistoryLightDataRelativePath = 'crates\raktar-app\examples\timeline_history_light.json'
 $FirstSendWaitingDataRelativePath = 'crates\raktar-app\examples\first_send_waiting.json'
 
 function Invoke-PictureRun {
@@ -81,5 +82,55 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-folds-dark' -WindowName 'timeline-folds-dark.png' -ScreenName 'timeline-folds-screen-dark.png' -DataRelativePath $TimelineFoldsDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-split-folds-light' -WindowName 'timeline-split-folds-light.png' -ScreenName 'timeline-split-folds-screen-light.png' -DataRelativePath $TimelineSplitFoldsLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'failed-run-light' -WindowName 'failed-run-notice-light.png' -ScreenName 'failed-run-notice-screen-light.png' -DataRelativePath $TimelineFailedRunLightDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-HistoryPictureRun -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
+}
+
+function Invoke-HistoryPictureRun {
+    param([string]$ArtifactRoot)
+    $tag = 'timeline-history-light'
+    $exe = Join-Path $RepoRoot $TimelinePictureRelativePath
+    $data = Join-Path $RepoRoot $TimelineHistoryLightDataRelativePath
+    if (-not (Test-Path -LiteralPath $exe)) {
+        Add-Failure "Timeline picture ($tag): the example program is missing at $exe."
+        return
+    }
+    if (-not (Test-Path -LiteralPath $data)) {
+        Add-Failure "Timeline picture ($tag): the data file is missing at $data."
+        return
+    }
+    $localAppData = Join-Path $RunRoot "timeline-$tag\localappdata"
+    New-Item -ItemType Directory -Force -Path $localAppData | Out-Null
+    $picture = Get-Content -LiteralPath $data -Raw | ConvertFrom-Json
+    $windowTitle = "$($picture.project.title) / $($picture.thread.title)"
+    $run = Start-AppRun -Tag $tag -LocalAppData $localAppData -ExtraEnv @{} -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir -ExecutablePath $exe -Arguments @($data, 'light') -WindowTitle $windowTitle
+    if (-not $run.Visible) {
+        Add-SummaryLine "- Timeline picture ($tag): no visible window within $WindowWaitSeconds seconds."
+        Stop-AppRun -Run $run -Reason "Timeline picture $tag"
+        $output = Complete-AppOutput -Run $run
+        Add-OutputToSummary $output.Combined
+        Add-Failure "Timeline picture ($tag): no visible window with title '$windowTitle' within $WindowWaitSeconds seconds."
+        return
+    }
+    Add-SummaryLine "- Timeline picture ($tag): visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds."
+    Start-Sleep -Seconds $SettleSeconds
+    try {
+        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'timeline-history-before-screen.png' -WindowName 'timeline-history-before.png'
+        Add-SummaryLine "- Timeline picture ($tag): saved timeline-history-before.png."
+    } catch {
+        Add-Failure "Timeline picture ($tag): the before picture failed: $($_.Exception.Message)"
+    }
+    $clicked = Send-LogicalClick -Handle $run.Handle -LogicalX 628 -LogicalY 60
+    if ($clicked) {
+        Start-Sleep -Seconds 2
+        try {
+            Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'timeline-history-after-screen.png' -WindowName 'timeline-history-after.png'
+            Add-SummaryLine "- Timeline picture ($tag): saved timeline-history-after.png."
+        } catch {
+            Add-Failure "Timeline picture ($tag): the after picture failed: $($_.Exception.Message)"
+        }
+    } else {
+        Add-SummaryLine "- Timeline picture ($tag): skipped timeline-history-after.png because the runner did not send the click."
+    }
+    [void](Invoke-CloseAndReport -Run $run -Label "Timeline picture $tag")
 }

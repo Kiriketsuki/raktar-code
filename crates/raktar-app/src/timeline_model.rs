@@ -25,8 +25,11 @@ use crate::tool_rows::{DetailSection, ToolDetailCache, sync_tool_details};
 
 mod approvals;
 mod folds;
+mod history;
 
 use folds::{FoldEvents, fold_events};
+pub use history::HistoryApplyChange;
+use history::TimelineHistoryData;
 
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
@@ -91,6 +94,7 @@ pub struct TimelineModel {
     answers: ApprovalAnswers,
     held_approvals: BTreeSet<String>,
     connection_ready: bool,
+    history_data: TimelineHistoryData,
     #[cfg(test)]
     full_build_count: usize,
 }
@@ -131,6 +135,7 @@ impl TimelineModel {
             answers: ApprovalAnswers::new(),
             held_approvals: BTreeSet::new(),
             connection_ready: true,
+            history_data: TimelineHistoryData::new(),
             #[cfg(test)]
             full_build_count: 0,
         }
@@ -265,12 +270,9 @@ impl TimelineModel {
             .content
             .as_ref()
             .map(|content| Arc::as_ptr(content) as usize)
-            .unwrap_or(0);
-        let items = self
-            .content
-            .as_deref()
-            .map(|content| array_field(content, ITEMS_FIELD))
-            .unwrap_or(&[]);
+            .unwrap_or(0)
+            ^ self.history_data.content_version();
+        let items = self.effective_items();
         let overrides = self.item_overrides.as_deref();
         let content_ready = self.content.is_some();
         let mut open_rows = std::mem::take(&mut self.open_rows);
@@ -364,6 +366,7 @@ impl TimelineModel {
 
     pub fn open_thread(&mut self, thread_id: Option<String>) -> Option<KeptPlace> {
         self.thread_id = thread_id;
+        self.reset_history(self.thread_id.clone());
         self.loaded_revision = None;
         self.content = None;
         self.item_overrides = None;
@@ -417,6 +420,7 @@ impl TimelineModel {
         }
         let first_load = self.loaded_revision.is_none();
         self.loaded_revision = Some(data.revision);
+        let history_reset = self.sync_history_snapshot(data);
         self.observe_pending(data);
         let old_content = self.content.clone();
         let content_same = match (&self.content, &data.projection) {
@@ -424,7 +428,7 @@ impl TimelineModel {
             (None, None) => true,
             _ => false,
         };
-        if first_load || !content_same {
+        if first_load || !content_same || history_reset {
             let events = if first_load {
                 FoldEvents::default()
             } else {
@@ -436,6 +440,7 @@ impl TimelineModel {
             };
             self.content = data.projection.clone();
             self.item_overrides = data.item_overrides.clone();
+            self.rebuild_merged_items();
             return self.replace_all_rows(first_load, events);
         }
         self.apply_same_content_change(data)
@@ -495,11 +500,10 @@ impl TimelineModel {
         let Some(thread_id) = self.thread_id.as_deref() else {
             return;
         };
-        let Some(content) = self.content.as_deref() else {
-            return;
-        };
-        let items = array_field(content, ITEMS_FIELD);
-        crate::timeline_rows::log_unknown_item_types(thread_id, items);
+        let items = self.effective_items();
+        if !items.is_empty() {
+            crate::timeline_rows::log_unknown_item_types(thread_id, items);
+        }
     }
 
     pub fn set_early(&mut self, early: Option<EarlyMessage>) -> bool {
@@ -666,7 +670,7 @@ impl TimelineModel {
         };
         let runs = array_field(content, RUNS_FIELD);
         let pending_requests = array_field(content, PENDING_REQUESTS_FIELD);
-        let items = array_field(content, ITEMS_FIELD);
+        let items = self.effective_items();
         let (mut rows, context) = if self.held_approvals.is_empty() {
             timeline_rows_with_context(
                 runs,

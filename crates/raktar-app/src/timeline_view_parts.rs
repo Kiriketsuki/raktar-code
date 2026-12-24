@@ -240,6 +240,24 @@ pub(crate) fn distance_from_end(list: &ListState, count: usize) -> f32 {
     }
 }
 
+pub(crate) fn distance_from_top(list: &ListState, count: usize) -> f32 {
+    if count == 0 {
+        return f32::INFINITY;
+    }
+    let viewport = list.viewport_bounds();
+    match list.bounds_for_item(0) {
+        Some(bounds) => (viewport.top().as_f32() - bounds.top().as_f32()).max(0.0),
+        None => {
+            let top = list.logical_scroll_top();
+            if top.item_ix == 0 {
+                top.offset_in_item.as_f32().max(0.0)
+            } else {
+                f32::INFINITY
+            }
+        }
+    }
+}
+
 pub(crate) fn entry_identity(
     entries: &[TimelineEntry],
     rows: &[TimelineRow],
@@ -298,18 +316,19 @@ pub(crate) fn restore_place(
     entries: &[TimelineEntry],
     rows: &[TimelineRow],
     entry_count: usize,
+    header_offset: usize,
     place: &KeptPlace,
 ) -> bool {
     if place.first_row.is_empty() {
         list.scroll_to(ListOffset {
-            item_ix: 0,
+            item_ix: header_offset,
             offset_in_item: px(0.0),
         });
         return true;
     }
     if let Some(index) = entry_position_exact(entries, rows, &place.first_row, place.block_index) {
         list.scroll_to(ListOffset {
-            item_ix: index,
+            item_ix: index.saturating_add(header_offset),
             offset_in_item: px(place.offset.max(0) as f32),
         });
         return true;
@@ -328,6 +347,7 @@ pub(crate) fn restore_parsed_place(
     list: &ListState,
     entries: &[TimelineEntry],
     rows: &[TimelineRow],
+    header_offset: usize,
     place: &KeptPlace,
 ) -> bool {
     let target = entry_position_exact(entries, rows, &place.first_row, place.block_index)
@@ -336,7 +356,7 @@ pub(crate) fn restore_parsed_place(
         return false;
     };
     list.scroll_to(ListOffset {
-        item_ix: index,
+        item_ix: index.saturating_add(header_offset),
         offset_in_item: px(place.offset.max(0) as f32),
     });
     true

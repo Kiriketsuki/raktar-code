@@ -114,6 +114,7 @@ pub const CODE_FONT_FAMILY: &str = "monospace";
 /// Linux: `gpui_renderer_wgpu-0.3.0/src/cosmic_text_system.rs:736`.
 pub const CODE_TAB_WIDTH: usize = 4;
 pub const TIMELINE_END_BAND: f32 = 48.0;
+pub const TIMELINE_HISTORY_TOP_BAND: f32 = 96.0;
 pub const TIMELINE_ROW_HEIGHT_HINT: f32 = 48.0;
 pub const TIMELINE_FOOTER_HEIGHT: f32 = 38.0;
 pub const TIMELINE_GAP: f32 = 12.0;

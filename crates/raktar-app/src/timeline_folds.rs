@@ -10,7 +10,7 @@ use crate::fold_texts::{
 };
 use crate::thread_status::{
     STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PREPARING,
-    STATUS_RUNNING, STATUS_STARTING,
+    STATUS_RUNNING, STATUS_STARTING, STATUS_WAITING,
 };
 use crate::timeline_rows::TimelineRow;
 use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
@@ -440,12 +440,12 @@ impl<'a> GroupPass<'a> {
                 index += 1;
                 continue;
             }
-            let Some(tool) = group_tool(row) else {
+            let Some(member) = group_member(row) else {
                 self.push_row(row);
                 index += 1;
                 continue;
             };
-            let Some(run_id) = tool.run_id.as_deref() else {
+            let Some(run_id) = member.run_id() else {
                 self.push_row(row);
                 index += 1;
                 continue;
@@ -465,10 +465,7 @@ impl<'a> GroupPass<'a> {
     fn add_group(&mut self, start: usize, end: usize, run_id: &str) {
         let group = group_rows(self.rows, start, end);
         let summary = group_summary(&group);
-        let first_item = group
-            .first()
-            .map(|row| row.item_id.as_str())
-            .unwrap_or_default();
+        let first_item = group.first().map(GroupMember::item_id).unwrap_or_default();
         let key = fold_key(FOLD_KIND_GROUP, run_id, first_item);
         let open = group_is_open(self.open_folds, &key, run_id, &group);
         let active_end =
@@ -478,8 +475,9 @@ impl<'a> GroupPass<'a> {
         } else {
             None
         };
+        let tools = group_tools(&group);
         let (fold, hides_note) =
-            build_group_fold(&key, run_id, &summary, &group, active_end, note.as_ref());
+            build_group_fold(&key, run_id, &summary, &tools, active_end, note.as_ref());
         if hides_note && let Some((note_id, _)) = &note {
             self.skipped.insert(note_id.clone());
             self.owners.insert(note_id.clone(), key.clone());
@@ -509,17 +507,49 @@ impl<'a> GroupPass<'a> {
     }
 }
 
-fn group_rows(rows: &[TimelineRow], start: usize, end: usize) -> Vec<&ToolRow> {
+enum GroupMember<'a> {
+    Tool(&'a ToolRow),
+    Approval(&'a crate::approval_card::ApprovalRow),
+}
+
+impl GroupMember<'_> {
+    fn run_id(&self) -> Option<&str> {
+        match self {
+            Self::Tool(tool) => tool.run_id.as_deref(),
+            Self::Approval(approval) => approval.run_id.as_deref(),
+        }
+    }
+
+    fn item_id(&self) -> &str {
+        match self {
+            Self::Tool(tool) => tool.item_id.as_str(),
+            Self::Approval(approval) => approval.item_id.as_str(),
+        }
+    }
+
+    fn as_tool(&self) -> Option<&ToolRow> {
+        match self {
+            Self::Tool(tool) => Some(tool),
+            Self::Approval(_) => None,
+        }
+    }
+}
+
+fn group_rows(rows: &[TimelineRow], start: usize, end: usize) -> Vec<GroupMember<'_>> {
     rows.get(start..end)
-        .map(|slice| slice.iter().filter_map(group_tool).collect())
+        .map(|slice| slice.iter().filter_map(group_member).collect())
         .unwrap_or_default()
+}
+
+fn group_tools(group: &[GroupMember<'_>]) -> Vec<&ToolRow> {
+    group.iter().filter_map(GroupMember::as_tool).collect()
 }
 
 fn group_is_open(
     open_folds: &BTreeSet<String>,
     key: &str,
     run_id: &str,
-    group: &[&ToolRow],
+    group: &[GroupMember<'_>],
 ) -> bool {
     if open_folds.contains(key) {
         return true;
@@ -527,7 +557,7 @@ fn group_is_open(
     let prefix = format!("{KEY_PREFIX}:{FOLD_KIND_GROUP}:{run_id}:");
     open_folds.iter().any(|open| {
         open.strip_prefix(&prefix)
-            .is_some_and(|first| group.iter().any(|row| row.item_id == first))
+            .is_some_and(|first| group.iter().any(|member| member.item_id() == first))
     })
 }
 
@@ -567,23 +597,23 @@ fn group_descriptors(base_rows: &[TimelineRow]) -> Vec<(String, Vec<String>)> {
         let Some(row) = base_rows.get(index) else {
             break;
         };
-        let Some(tool) = group_tool(row) else {
+        let Some(member) = group_member(row) else {
             index += 1;
             continue;
         };
-        let Some(run_id) = tool.run_id.as_deref() else {
+        let Some(run_id) = member.run_id() else {
             index += 1;
             continue;
         };
         let end = group_end(base_rows, index, run_id, &HashSet::new());
         if end.saturating_sub(index) >= 2 {
             let group = group_rows(base_rows, index, end);
-            let first = group
-                .first()
-                .map(|row| row.item_id.as_str())
-                .unwrap_or_default();
+            let first = group.first().map(GroupMember::item_id).unwrap_or_default();
             let key = fold_key(FOLD_KIND_GROUP, run_id, first);
-            let members = group.iter().map(|row| row.item_id.clone()).collect();
+            let members = group
+                .iter()
+                .map(|member| member.item_id().to_string())
+                .collect();
             result.push((key, members));
         }
         index = end;
@@ -591,8 +621,12 @@ fn group_descriptors(base_rows: &[TimelineRow]) -> Vec<(String, Vec<String>)> {
     result
 }
 
-fn group_summary(group: &[&ToolRow]) -> String {
-    let types: Vec<&str> = group.iter().map(|row| kind_wire_type(row.kind)).collect();
+fn group_summary(group: &[GroupMember<'_>]) -> String {
+    let types: Vec<&str> = group
+        .iter()
+        .filter_map(GroupMember::as_tool)
+        .map(|row| kind_wire_type(row.kind))
+        .collect();
     fold_counts_label(&types)
 }
 
@@ -606,9 +640,9 @@ fn group_end(
     while let Some(next) = rows
         .get(end)
         .filter(|row| !standalone.contains(row.item_id()))
-        .and_then(group_tool)
+        .and_then(group_member)
     {
-        let same_run = next.run_id.as_deref() == Some(run_id);
+        let same_run = next.run_id() == Some(run_id);
         if same_run {
             end += 1;
         } else {
@@ -768,11 +802,14 @@ fn find_thinking_row(rows: &[TimelineRow], run_id: &str) -> Option<(String, Stri
     })
 }
 
-fn group_tool(row: &TimelineRow) -> Option<&ToolRow> {
+fn group_member(row: &TimelineRow) -> Option<GroupMember<'_>> {
+    if let TimelineRow::Approval(approval) = row {
+        return (approval.status != STATUS_WAITING).then_some(GroupMember::Approval(approval));
+    }
     let TimelineRow::Tool(tool) = row else {
         return None;
     };
-    is_group_member(tool.kind).then_some(tool)
+    is_group_member(tool.kind).then_some(GroupMember::Tool(tool))
 }
 
 fn is_group_member(kind: ToolRowKind) -> bool {

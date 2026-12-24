@@ -896,3 +896,67 @@ fn t1_error_item_between_calls_stands_alone_and_splits_the_group() {
     assert!(has_id(&outcome.rows, "e1"));
     assert!(COUNT_WORDS.iter().all(|row| row.wire != "error"));
 }
+
+fn request(id: &str, ordinal: u64, status: &str) -> Value {
+    item(
+        id,
+        "r1",
+        ordinal,
+        "approval_request",
+        status,
+        json!({"request_id": id, "kind": "command", "detail": "cmd"}),
+    )
+}
+
+#[test]
+fn t2_ask_first_three_calls_and_answered_requests_form_one_group() {
+    let runs = vec![run("r1", 1, "running")];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        request("req1", 2, "completed"),
+        cmd("c1", 3),
+        request("req2", 4, "completed"),
+        cmd("c2", 5),
+        request("req3", 6, "completed"),
+        cmd("c3", 7),
+        message("a1", "r1", 8, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let groups: Vec<_> = fold_rows(&outcome.rows)
+        .into_iter()
+        .filter(|fold| fold.kind == FoldKind::Group)
+        .collect();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].item_id, "fold:group:r1:req1");
+    assert_eq!(groups[0].label, "3 commands");
+    let opened = folded(&runs, &items, &BTreeSet::from([groups[0].item_id.clone()]));
+    for id in ["req1", "c1", "req2", "c2", "req3", "c3"] {
+        assert!(has_id(&opened.rows, id));
+    }
+}
+
+#[test]
+fn t2_a_waiting_request_in_the_middle_splits_the_group() {
+    let runs = vec![run("r1", 1, "running")];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        request("req1", 2, "completed"),
+        cmd("c1", 3),
+        request("req2", 4, "waiting"),
+        cmd("c2", 5),
+        request("req3", 6, "completed"),
+        cmd("c3", 7),
+        message("a1", "r1", 8, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let groups: Vec<_> = fold_rows(&outcome.rows)
+        .into_iter()
+        .filter(|fold| fold.kind == FoldKind::Group)
+        .collect();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].label, "1 command");
+    assert_eq!(groups[1].label, "2 commands");
+    assert!(has_id(&outcome.rows, "req2"));
+    assert!(!has_id(&outcome.rows, "req1"));
+    assert!(!has_id(&outcome.rows, "c2"));
+}

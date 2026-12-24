@@ -12,12 +12,12 @@ use gpui::{
 };
 use jiff::Timestamp;
 
-use crate::app_lifecycle::{local_state, runtime_now};
-use crate::error_notice::ErrorOrigin;
-use crate::main_window::{MainWindow, open_error_window};
+use crate::app_lifecycle::{fatal_shown, local_state, runtime_now, with_drafts};
+use crate::main_window::MainWindow;
+use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
 use crate::route_view::Route;
 use crate::shared_texts::DISABLED_DESCRIPTION;
-use crate::shortcuts::{Platform, effective_new_thread_chord, shortcut_label};
+use crate::shortcuts::{Platform, effective_new_thread_chords, shortcut_label};
 use crate::sidebar_view::{SIDEBAR_LIST_ID, SidebarContent, sidebar_tooltip_entity};
 use crate::texts;
 use crate::theme::{
@@ -207,12 +207,14 @@ impl MainWindow {
     }
 
     fn render_sidebar_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let project_id = active_project_id(self.view.catalog()).map(str::to_string);
-        let chord = effective_new_thread_chord(self.environment.keyboard_bindings());
-        let tooltip = texts::sidebar_tooltip_text(
-            texts::SIDEBAR_NEW_THREAD_LABEL,
-            &shortcut_label(&chord, Platform::current()),
-        );
+        let chords = effective_new_thread_chords(self.environment.keyboard_bindings());
+        let labels: Vec<String> = chords
+            .iter()
+            .map(|chord| shortcut_label(chord, Platform::current()))
+            .collect();
+        let tooltip =
+            texts::sidebar_tooltip_text(texts::SIDEBAR_NEW_THREAD_LABEL, &labels.join(", "));
+        let enabled = self.new_thread_enabled(cx);
         let focus = self.thread_list.new_thread_focus.clone();
         let tooltip_for_view = tooltip.clone();
         let mut button = div()
@@ -234,10 +236,10 @@ impl MainWindow {
             .text_color(rgb(theme.palette.foreground))
             .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
             .child(texts::SIDEBAR_NEW_THREAD_LABEL);
-        if let Some(project_id) = project_id {
+        if enabled {
             button = button.aria_description(tooltip).on_click(cx.listener(
-                move |this, _: &ClickEvent, window, cx| {
-                    this.start_new_thread(&project_id, window, cx);
+                |this: &mut MainWindow, _: &ClickEvent, window, cx| {
+                    this.on_new_thread_action(&NewThread, window, cx);
                 },
             ));
         } else {
@@ -246,6 +248,24 @@ impl MainWindow {
                 .text_color(rgb(theme.palette.muted_foreground));
         }
         button.into_any_element()
+    }
+
+    fn new_thread_enabled(&self, cx: &Context<Self>) -> bool {
+        let modal_open = {
+            let parts = self.open_parts.read(cx);
+            let overlay_only = self.frame.overlay_open() && parts.len() == 1;
+            !parts.is_empty() && !overlay_only
+        };
+        let project_id = with_drafts(cx, |drafts| {
+            new_thread_project_id(self.view.route(), self.view.catalog(), drafts)
+        })
+        .flatten();
+        new_thread_allowed(
+            self.app_shown,
+            fatal_shown(cx),
+            modal_open,
+            project_id.is_some(),
+        )
     }
 
     fn render_sidebar_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -387,13 +407,6 @@ impl MainWindow {
             window,
             cx,
         );
-    }
-
-    fn start_new_thread(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match self.open_project_draft(project_id, cx) {
-            Ok(draft_id) => self.open_route(Route::Draft { draft_id }, window, cx),
-            Err(message) => open_error_window(cx, ErrorOrigin::Running, message),
-        }
     }
 
     fn compute_thread_list(&self, cx: &mut Context<Self>) -> ThreadList {

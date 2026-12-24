@@ -17,7 +17,7 @@ use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
-use raktar_app::shortcuts::{Platform, effective_new_thread_chord, shortcut_label};
+use raktar_app::shortcuts::{Platform, effective_new_thread_chords, shortcut_label};
 use raktar_app::sidebar_view::SIDEBAR_LIST_ID;
 use raktar_app::storage::FileStateStore;
 use raktar_app::texts;
@@ -331,11 +331,12 @@ fn b16_b17_b18_e13_a11_a12_new_thread_action_and_reuse(cx: &mut TestAppContext) 
         window,
         catalog(vec![row("t1", "Alpha", 1_000)]),
     );
-    let chord = effective_new_thread_chord(None);
-    let tooltip = texts::sidebar_tooltip_text(
-        texts::SIDEBAR_NEW_THREAD_LABEL,
-        &shortcut_label(&chord, Platform::current()),
-    );
+    let chords = effective_new_thread_chords(None);
+    let labels: Vec<String> = chords
+        .iter()
+        .map(|chord| shortcut_label(chord, Platform::current()))
+        .collect();
+    let tooltip = texts::sidebar_tooltip_text(texts::SIDEBAR_NEW_THREAD_LABEL, &labels.join(", "));
     assert!(support::a11y_tree(&mut visual).contains(&tooltip));
     click_id(&mut visual, SIDEBAR_NEW_THREAD_ID);
     let first = route(&mut visual, window);

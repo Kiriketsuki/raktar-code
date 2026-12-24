@@ -12,7 +12,6 @@ pub const CONTROL_MODIFIER_LABEL: &str = "Control";
 pub const ALT_MODIFIER_LABEL: &str = "Alt";
 pub const SHIFT_MODIFIER_LABEL: &str = "Shift";
 pub const SIDEBAR_TOGGLE_KEY: &str = "b";
-pub const NEW_THREAD_KEY: &str = "n";
 pub const LABEL_SEPARATOR: &str = "+";
 pub const GPUI_SEPARATOR: &str = "-";
 pub const GPUI_PRIMARY_MACOS: &str = "cmd";
@@ -71,11 +70,7 @@ pub fn effective_sidebar_toggle_chord(bindings: Option<&KeyboardBindings>) -> Ch
 
 /// All effective sidebar shortcuts of the local environment bindings.
 pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> Vec<Chord> {
-    let server: &[KeyboardBindingRule] = match bindings {
-        Some(bindings) => bindings.effective.as_slice(),
-        None => &[],
-    };
-    let chords = effective_chords_for_action(&DEFAULT_BINDINGS, server, SIDEBAR_SHOW_HIDE_ACTION);
+    let chords = action_chords(bindings, SIDEBAR_SHOW_HIDE_ACTION);
     if chords.is_empty() {
         vec![Chord::primary(SIDEBAR_TOGGLE_KEY)]
     } else {
@@ -83,16 +78,17 @@ pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> V
     }
 }
 
-/// The first effective new thread shortcut of the local environment bindings.
-pub fn effective_new_thread_chord(bindings: Option<&KeyboardBindings>) -> Chord {
+/// All effective new thread shortcuts of the local environment bindings.
+pub fn effective_new_thread_chords(bindings: Option<&KeyboardBindings>) -> Vec<Chord> {
+    action_chords(bindings, NEW_THREAD_ACTION)
+}
+
+fn action_chords(bindings: Option<&KeyboardBindings>, action: &str) -> Vec<Chord> {
     let server: &[KeyboardBindingRule] = match bindings {
         Some(bindings) => bindings.effective.as_slice(),
         None => &[],
     };
-    effective_chords_for_action(&DEFAULT_BINDINGS, server, NEW_THREAD_ACTION)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| Chord::primary(NEW_THREAD_KEY))
+    effective_chords_for_action(&DEFAULT_BINDINGS, server, action)
 }
 
 /// Turn one chord and platform into the words that a control label shows.

@@ -1,0 +1,460 @@
+use super::timeline_folds_tests::*;
+use super::*;
+use crate::fold_texts::COUNT_WORDS;
+use crate::timeline_rows::timeline_rows;
+use crate::tool_row_texts as texts;
+use crate::tool_rows::ToolRowKind;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+fn stopped_run(id: &str) -> Value {
+    json!({
+        "run_id": id, "ordinal": 1, "status": "interrupted", "user_message_id": "u1",
+        "stopped_by": "person",
+        "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:05Z"
+    })
+}
+
+fn s2_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a1", "r1", 2, "assistant", "completed", "final"),
+        failed_cmd("c1", 3),
+        cmd("c2", 4),
+        item("c3", "r1", 5, "command", "declined", json!({"title": "c3"})),
+        notice("n1", 6, "one"),
+        item(
+            "c4",
+            "r1",
+            7,
+            "command",
+            "cancelled",
+            json!({"title": "c4"}),
+        ),
+        notice("n2", 8, "two"),
+        item(
+            "c5",
+            "r1",
+            9,
+            "reasoning",
+            "completed",
+            json!({"text": "thought"}),
+        ),
+    ]
+}
+
+fn s3_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        failed_cmd("c1", 2),
+        item(
+            "e1",
+            "r1",
+            3,
+            "error",
+            "failed",
+            json!({"tag": "x", "message": "bad"}),
+        ),
+        cmd("c2", 4),
+        message("a1", "r1", 5, "assistant", "completed", "final"),
+    ]
+}
+
+fn assert_run_case(items: &[Value], closed: &[&str], open: &[&str]) {
+    let runs = vec![ended("r1", 12)];
+    let closed_rows = folded(&runs, items, &BTreeSet::new());
+    let closed_ids: Vec<&str> = closed_rows.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(closed_ids, closed, "closed");
+    let open_out = folded(&runs, items, &BTreeSet::from(["fold:run:r1".to_string()]));
+    let open_ids: Vec<&str> = open_out.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(open_ids, open, "open");
+}
+
+fn s1_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a1", "r1", 2, "assistant", "completed", "final"),
+        cmd("c1", 3),
+    ]
+}
+
+fn s4_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        message("a1", "r1", 3, "assistant", "completed", "final"),
+    ]
+}
+
+fn s5_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        item(
+            "e1",
+            "r1",
+            3,
+            "error",
+            "failed",
+            json!({"tag": "x", "message": "bad"}),
+        ),
+        notice("n1", 4, "note"),
+    ]
+}
+#[test]
+fn l5_run_key_is_the_run_and_an_older_page_keeps_the_group_open() {
+    let ended_r1 = ended("r1", 12);
+    let page = vec![
+        cmd("c1", 2),
+        message("a1", "r1", 3, "assistant", "completed", "done"),
+    ];
+    let first = folded(&[ended_r1.clone()], &page, &BTreeSet::new());
+    let key = fold_row(&first.rows, FoldKind::Run)
+        .expect("run fold")
+        .item_id
+        .clone();
+    assert_eq!(key, "fold:run:r1");
+    let mut older = vec![message("u1", "r1", 1, "user", "completed", "start")];
+    older.extend(page);
+    let opened = folded(&[ended_r1.clone()], &older, &BTreeSet::from([key.clone()]));
+    let fold = fold_row(&opened.rows, FoldKind::Run).expect("run fold");
+    assert_eq!(fold.item_id, key);
+    assert!(has_id(&opened.rows, "c1"));
+    let running = vec![run("r1", 1, "running")];
+    let current = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c2", 3),
+        cmd("c3", 4),
+    ];
+    let old_key = fold_key_of(&base(&running, &current), FoldKind::Group, "r1").expect("group key");
+    let older_items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        cmd("c2", 3),
+        cmd("c3", 4),
+    ];
+    let older_rows = base(&running, &older_items);
+    let group_open = apply_folds(&older_rows, &running, &BTreeSet::from([old_key.clone()]));
+    let fold = fold_row(&group_open.rows, FoldKind::Group).expect("group fold");
+    assert_eq!(fold.item_id, "fold:group:r1:c1");
+    assert!(has_id(&group_open.rows, "c1"));
+}
+
+#[test]
+fn specs_s1_s5_ended_run_fold_table() {
+    assert_run_case(
+        &s1_items(),
+        &["u1", "fold:run:r1", "a1"],
+        &["u1", "fold:run:r1", "a1", "c1"],
+    );
+    let s2_closed = ["u1", "fold:run:r1", "a1", "c1", "c3", "n1", "n2"];
+    let s2_open = [
+        "u1",
+        "fold:run:r1",
+        "a1",
+        "c1",
+        "c2",
+        "c3",
+        "n1",
+        "c4",
+        "n2",
+        "c5",
+    ];
+    assert_run_case(&s2_items(), &s2_closed, &s2_open);
+    let s3_closed = ["u1", "fold:run:r1", "e1", "a1"];
+    let s3_open = ["u1", "fold:run:r1", "c1", "e1", "c2", "a1"];
+    assert_run_case(&s3_items(), &s3_closed, &s3_open);
+    let runs = vec![stopped_run("r1")];
+    let outcome = folded(&runs, &s4_items(), &BTreeSet::new());
+    let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(ids, vec!["u1", "c1", "a1", "run-stop:r1"]);
+    assert_run_case(
+        &s5_items(),
+        &["u1", "fold:run:r1", "e1", "n1"],
+        &["u1", "fold:run:r1", "c1", "e1", "n1"],
+    );
+    let none = vec![message("u1", "r1", 1, "user", "completed", "start")];
+    assert_run_case(&none, &["u1"], &["u1"]);
+}
+
+#[test]
+fn s6_steer_keeps_the_person_message_and_one_fold_row() {
+    let runs = vec![ended("r1", 12)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        message("u2", "r1", 3, "user", "completed", "steer"),
+        cmd("c2", 4),
+        message("a1", "r1", 5, "assistant", "completed", "final"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let folds = fold_rows(&outcome.rows);
+    assert_eq!(
+        folds
+            .iter()
+            .filter(|fold| fold.kind == FoldKind::Run)
+            .count(),
+        1
+    );
+    let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(ids, vec!["u1", "fold:run:r1", "u2", "a1"]);
+    let opened = folded(&runs, &items, &BTreeSet::from(["fold:run:r1".to_string()]));
+    let ids: Vec<&str> = opened.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(ids, vec!["u1", "fold:run:r1", "c1", "u2", "c2", "a1"]);
+}
+
+#[test]
+fn l7_failed_call_without_a_note_shows_the_counts() {
+    let thought = thought_row("t0", "completed", Some("Check the plan."));
+    let failed = tool_row("c1", ToolRowKind::Command, "failed", "bad");
+    assert!(active_group_display(&[&thought, &failed], None).is_none());
+    let (fold, hides_note) = build_group_fold(
+        "fold:group:r1:t0",
+        "r1",
+        "1 command",
+        &[&thought, &failed],
+        true,
+        None,
+    );
+    assert_eq!(fold.label, "1 command");
+    assert!(!fold.activity_note);
+    assert_eq!(fold.state_mark, None);
+    assert!(!hides_note);
+}
+
+#[test]
+fn l7_approval_wait_group_shows_counts_not_the_note() {
+    let runs = vec![active_run("r1", 1)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        item(
+            "req1",
+            "r1",
+            2,
+            "approval_request",
+            "waiting",
+            json!({"request_id": "req1", "kind": "command", "detail": "cmd"}),
+        ),
+        item(
+            "t1",
+            "r1",
+            3,
+            "reasoning",
+            "completed",
+            json!({"text": "Check."}),
+        ),
+        failed_cmd("c1", 4),
+    ];
+    let pending = vec![json!({"request_id": "req1", "kind": "command"})];
+    let rows = timeline_rows(&Value::Null, &runs, &pending, &items, None);
+    assert!(!has_tool_kind(&rows, ToolRowKind::Thinking));
+    let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
+    assert_eq!(fold.label, "1 command");
+    assert!(!fold.activity_note);
+}
+
+#[test]
+fn t3_counts_leave_out_requests_and_thoughts() {
+    let runs = vec![run("r1", 1, "running")];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        request("req1", 3, "completed"),
+        item(
+            "t1",
+            "r1",
+            4,
+            "reasoning",
+            "completed",
+            json!({"text": "a"}),
+        ),
+        cmd("c2", 5),
+        message("a1", "r1", 6, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
+    assert_eq!(fold.label, "2 commands");
+}
+
+#[test]
+fn t3_counts_name_thoughts_and_requests_when_they_are_alone() {
+    let runs = vec![run("r1", 1, "running")];
+    let thoughts = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        item(
+            "t1",
+            "r1",
+            2,
+            "reasoning",
+            "completed",
+            json!({"text": "a"}),
+        ),
+        item(
+            "t2",
+            "r1",
+            3,
+            "reasoning",
+            "completed",
+            json!({"text": "b"}),
+        ),
+        message("a1", "r1", 4, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &thoughts, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("thought group");
+    assert_eq!(fold.label, "2 thoughts");
+    let requests = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        request("req1", 2, "completed"),
+        request("req2", 3, "completed"),
+        message("a1", "r1", 4, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &requests, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("request group");
+    assert_eq!(fold.label, "2 requests");
+}
+
+#[test]
+fn t4_empty_last_message_after_a_text_shows_no_row() {
+    let runs = vec![ended("r1", 12)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        message("a1", "r1", 3, "assistant", "completed", "text"),
+        message("a2", "r1", 4, "assistant", "completed", ""),
+    ];
+    let rows = base(&runs, &items);
+    assert!(!rows.iter().any(|row| row.item_id() == "a2"));
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    assert!(!has_id(&outcome.rows, "a2"));
+    assert!(has_id(&outcome.rows, "a1"));
+    let only = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a2", "r1", 2, "assistant", "completed", ""),
+    ];
+    let rows = base(&runs, &only);
+    assert!(rows.iter().any(|row| matches!(
+        row,
+        TimelineRow::Assistant(message) if message.item_id == "a2" && message.empty_response
+    )));
+}
+
+#[test]
+fn l11_ended_run_plans_follow_the_order_of_the_runs() {
+    let runs = vec![
+        json!({"run_id": "r1", "ordinal": 1, "status": "completed", "user_message_id": "u1",
+            "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:02Z"}),
+        json!({"run_id": "r2", "ordinal": 2, "status": "completed", "user_message_id": "u2",
+            "started_at": "2026-01-15T17:00:03Z", "completed_at": "2026-01-15T17:00:06Z"}),
+    ];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "one"),
+        cmd("c1", 2),
+        message("u2", "r2", 3, "user", "completed", "two"),
+        item(
+            "c2",
+            "r2",
+            4,
+            "command",
+            "completed",
+            json!({"title": "c2"}),
+        ),
+    ];
+    let rows = base(&runs, &items);
+    let (infos, order) = run_infos(&runs);
+    let (plans, _) = ended_plans(&rows, &infos, &order, &BTreeSet::new());
+    let plan_runs: Vec<&str> = plans.iter().map(|plan| plan.row.run_id.as_str()).collect();
+    assert_eq!(plan_runs, vec!["r1", "r2"]);
+}
+
+#[test]
+fn t1_error_item_between_calls_stands_alone_and_splits_the_group() {
+    let runs = vec![run("r1", 1, "running")];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        item(
+            "e1",
+            "r1",
+            3,
+            "error",
+            "failed",
+            json!({"tag": "x", "message": "bad"}),
+        ),
+        cmd("c2", 4),
+        message("a1", "r1", 5, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    assert!(
+        fold_rows(&outcome.rows)
+            .iter()
+            .all(|fold| fold.kind != FoldKind::Group)
+    );
+    assert!(has_id(&outcome.rows, "c1"));
+    assert!(has_id(&outcome.rows, "c2"));
+    assert!(has_id(&outcome.rows, "e1"));
+    assert!(COUNT_WORDS.iter().all(|row| row.wire != "error"));
+}
+
+fn request(id: &str, ordinal: u64, status: &str) -> Value {
+    item(
+        id,
+        "r1",
+        ordinal,
+        "approval_request",
+        status,
+        json!({"request_id": id, "kind": "command", "detail": "cmd"}),
+    )
+}
+
+#[test]
+fn t2_ask_first_three_calls_and_answered_requests_form_one_group() {
+    let runs = vec![run("r1", 1, "running")];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        request("req1", 2, "completed"),
+        cmd("c1", 3),
+        request("req2", 4, "completed"),
+        cmd("c2", 5),
+        request("req3", 6, "completed"),
+        cmd("c3", 7),
+        message("a1", "r1", 8, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let groups: Vec<_> = fold_rows(&outcome.rows)
+        .into_iter()
+        .filter(|fold| fold.kind == FoldKind::Group)
+        .collect();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].item_id, "fold:group:r1:req1");
+    assert_eq!(groups[0].label, "3 commands");
+    let opened = folded(&runs, &items, &BTreeSet::from([groups[0].item_id.clone()]));
+    for id in ["req1", "c1", "req2", "c2", "req3", "c3"] {
+        assert!(has_id(&opened.rows, id));
+    }
+}
+
+#[test]
+fn t2_a_waiting_request_in_the_middle_splits_the_group() {
+    let runs = vec![run("r1", 1, "running")];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        request("req1", 2, "completed"),
+        cmd("c1", 3),
+        request("req2", 4, "waiting"),
+        cmd("c2", 5),
+        request("req3", 6, "completed"),
+        cmd("c3", 7),
+        message("a1", "r1", 8, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let groups: Vec<_> = fold_rows(&outcome.rows)
+        .into_iter()
+        .filter(|fold| fold.kind == FoldKind::Group)
+        .collect();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].label, "1 command");
+    assert_eq!(groups[1].label, "2 commands");
+    assert!(has_id(&outcome.rows, "req2"));
+    assert!(!has_id(&outcome.rows, "req1"));
+    assert!(!has_id(&outcome.rows, "c2"));
+}

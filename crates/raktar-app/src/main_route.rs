@@ -16,6 +16,7 @@ use crate::home_route::{HomeContent, HomeDraftRequest};
 use crate::home_view::{ClickAction, HomeActions, render_home_content};
 use crate::local_state::open_or_create_project_draft;
 use crate::main_window::{MainWindow, body_text, heading_text, open_error_window};
+use crate::model_choice::{ProviderData, new_draft_choice};
 use crate::notice_view::StandingNoticeView;
 use crate::route_view::{
     CatalogData, Route, RouteContent, RouteHistory, RouteResult, RouteView, ThreadData,
@@ -235,7 +236,10 @@ impl MainWindow {
     ) -> Result<String, String> {
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
         let state = local_state(cx).ok_or_else(|| RUNTIME_MISSING_MESSAGE.to_string())?;
-        let (next, draft) = open_or_create_project_draft(
+        let prior_route = self.view.route().clone();
+        let open_choice = self.route_model_choice(&prior_route, &state.drafts);
+        let last_choice = state.last_model_choice.clone();
+        let (next, mut draft) = open_or_create_project_draft(
             state,
             &environment_id,
             project_id,
@@ -243,6 +247,20 @@ impl MainWindow {
             || new_draft_id(random_id_source),
         )
         .map_err(|error| error.message().to_string())?;
+        let same_draft = matches!(
+            &prior_route,
+            Route::Draft { draft_id } if draft_id == &draft.draft_id
+        );
+        if !same_draft {
+            let providers = ProviderData::from_environment(&self.environment);
+            let choice =
+                new_draft_choice(providers.view(), open_choice.as_ref(), last_choice.as_ref());
+            draft.configured_provider = choice.provider_id;
+            draft.model = choice.model;
+            if let Some(slot) = next.drafts.get_mut(&draft.draft_id) {
+                *slot = draft.clone();
+            }
+        }
         set_drafts(cx, next.drafts);
         Ok(draft.draft_id)
     }
@@ -258,6 +276,7 @@ impl MainWindow {
                 .update(cx, |timeline, cx| timeline.set_thread_route(route, cx));
         }
         let data = self.view.thread().cloned();
+        self.sync_thread_mode_state();
         self.timeline
             .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
     }

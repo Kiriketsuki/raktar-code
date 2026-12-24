@@ -7,11 +7,12 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::{
     AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, CreateThreadInput,
-    LocalAgentSettingsUpdate, SendMessageInput, VisitThreadInput,
+    LocalAgentSettingsUpdate, SendMessageInput, SetThreadPermissionModeInput, VisitThreadInput,
 };
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
 use crate::local_state::{Draft, LocalState, SavedThreadTexts};
+use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::saved_text::{SaveBeforeSendError, SendSave};
 use crate::shell_runner::{ShellEvent, ShellHandle};
@@ -217,6 +218,22 @@ pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessag
     shell.start_send_message(command_id, input).is_ok()
 }
 
+pub(crate) fn start_set_thread_permission_mode(
+    cx: &App,
+    command_id: String,
+    input: SetThreadPermissionModeInput,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell
+        .start_set_thread_permission_mode(command_id, input)
+        .is_ok()
+}
+
 pub(crate) fn start_create_thread(cx: &App, command_id: String, input: CreateThreadInput) -> bool {
     let Some(shell) = cx
         .try_global::<AppRuntime>()
@@ -350,6 +367,16 @@ pub(crate) fn set_drafts(cx: &mut App, drafts: BTreeMap<String, Draft>) {
     cx.global_mut::<AppRuntime>()
         .state_writer
         .set_drafts(drafts, now_ms);
+}
+
+pub(crate) fn set_last_model_choice(cx: &mut App, choice: Option<LastModelChoice>) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .set_last_model_choice(choice, now_ms);
 }
 
 pub(crate) fn with_drafts<R>(

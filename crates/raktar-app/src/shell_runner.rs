@@ -1,7 +1,6 @@
 //! Background worker that keeps the blocking shell calls off the frame path.
 
 use std::collections::BTreeSet;
-use std::fmt;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -11,7 +10,8 @@ use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
     ClientError, ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
     FileContentResult, LocalAgentSettingsReply, LocalAgentSettingsUpdate, SendMessageInput,
-    SendMessageReply, VisitThreadInput, VisitThreadReply,
+    SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply, VisitThreadInput,
+    VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -22,6 +22,7 @@ use crate::local_connection::LocalConnectionView;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
+pub use crate::shell_types::{FileContentReply, ShellWorkerError};
 use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -84,16 +85,10 @@ pub enum ShellEvent {
         read_id: u64,
         result: FileContentReply,
     },
-}
-
-/// Reply of one File content read without file text or path in Debug output.
-#[derive(Clone, PartialEq, Eq)]
-pub struct FileContentReply(pub Result<FileContentResult, ClientError>);
-
-impl fmt::Debug for FileContentReply {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("FileContentReply(<redacted>)")
-    }
+    SetThreadPermissionMode {
+        command_id: String,
+        result: Result<SetThreadPermissionModeReply, ClientError>,
+    },
 }
 
 enum ShellCommand {
@@ -138,32 +133,10 @@ enum ShellCommand {
         folder: String,
         file_path: String,
     },
-}
-
-/// Error from the shell worker thread handle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShellWorkerError {
-    ThreadFailed,
-    ShutdownFailed,
-    Closed,
-}
-
-impl ShellWorkerError {
-    pub const fn tag(self) -> &'static str {
-        match self {
-            Self::ThreadFailed => "shell-thread-failed",
-            Self::ShutdownFailed => "shell-shutdown-failed",
-            Self::Closed => "shell-worker-closed",
-        }
-    }
-
-    pub const fn message(self) -> &'static str {
-        match self {
-            Self::ThreadFailed => "could not start the shell worker thread",
-            Self::ShutdownFailed => "the shell worker thread stopped unexpectedly",
-            Self::Closed => "the shell worker is not running",
-        }
-    }
+    SetThreadPermissionMode {
+        command_id: String,
+        input: SetThreadPermissionModeInput,
+    },
 }
 
 /// Handle to the shell worker thread.
@@ -281,6 +254,14 @@ impl ShellHandle {
         self.send_command(ShellCommand::CheckRequest { command_id, input })
     }
 
+    pub fn start_set_thread_permission_mode(
+        &self,
+        command_id: String,
+        input: SetThreadPermissionModeInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::SetThreadPermissionMode { command_id, input })
+    }
+
     /// Start one File content read without blocking the worker loop.
     pub fn start_file_content_read(
         &self,
@@ -382,6 +363,7 @@ type CreateCalls = CommandRunner<Result<CreateThreadReply, ClientError>>;
 type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
 type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 type CheckCalls = CommandRunner<CheckRequestOutcome>;
+type ModeCalls = CommandRunner<Result<SetThreadPermissionModeReply, ClientError>>;
 
 struct ShellCalls {
     project: ProjectCalls,
@@ -392,6 +374,7 @@ struct ShellCalls {
     settings: SettingsCalls,
     check: CheckCalls,
     file: FileCalls,
+    mode: ModeCalls,
     pending_file_reads: BTreeSet<u64>,
 }
 
@@ -406,6 +389,7 @@ impl ShellCalls {
             settings: CommandRunner::new(),
             check: CommandRunner::new(),
             file: CommandRunner::new(),
+            mode: CommandRunner::new(),
             pending_file_reads: BTreeSet::new(),
         }
     }
@@ -419,6 +403,7 @@ impl ShellCalls {
         self.settings.clear();
         self.check.clear();
         self.file.clear();
+        self.mode.clear();
     }
 }
 
@@ -485,6 +470,9 @@ fn handle_shell_command(
                 &mut calls.pending_file_reads,
                 events,
             );
+        }
+        ShellCommand::SetThreadPermissionMode { command_id, input } => {
+            start_mode_call(&mut calls.mode, shell, events, command_id, input);
         }
     }
     true
@@ -599,6 +587,12 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
                 read_id,
                 result: FileContentReply(result),
             },
+        );
+    }
+    for (command_id, result) in calls.mode.poll_ready() {
+        emit(
+            events,
+            ShellEvent::SetThreadPermissionMode { command_id, result },
         );
     }
 }
@@ -778,6 +772,29 @@ fn start_check_request(
         emit(
             events,
             ShellEvent::CheckRequest {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
+}
+
+fn start_mode_call(
+    calls: &mut ModeCalls,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+    input: SetThreadPermissionModeInput,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            client.set_thread_permission_mode(&call_id, input).await
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::SetThreadPermissionMode {
                 command_id,
                 result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
             },

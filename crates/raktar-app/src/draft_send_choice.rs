@@ -8,7 +8,7 @@ use crate::environment_data::EnvironmentViewData;
 use crate::environment_parts::LocalAgentSettings;
 use crate::local_state::Draft;
 use crate::model_choice::{ProviderData, StoredModelChoice, resolve_model_choice};
-use crate::permission_mode_view::stored_mode;
+use crate::permission_mode_view::{effective_mode, stored_mode};
 
 /// The first send fields chosen from the draft and the live data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,10 +37,18 @@ pub fn draft_send_choice(
         false,
     )
     .ok_or(DraftSendBlocker::NoProvider)?;
+    let modes = providers
+        .view()
+        .records
+        .iter()
+        .find(|record| record.provider_id == selection.provider_id)
+        .map(|record| record.permission_modes.as_slice())
+        .unwrap_or(&[]);
+    let permission_mode = effective_mode(stored_mode(draft.permission_mode.as_deref()), modes);
     Ok(DraftSendChoice {
         provider_id: selection.provider_id,
         model: selection.model_id,
-        permission_mode: stored_mode(draft.permission_mode.as_deref()),
+        permission_mode,
         work_style: WorkStyle::NormalWork,
     })
 }

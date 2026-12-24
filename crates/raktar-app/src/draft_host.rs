@@ -2,19 +2,17 @@
 
 use std::sync::Arc;
 
-use gpui::{App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Subscription, Window};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Window};
 
 use crate::app_lifecycle::{
     local_state, saved_unsent_text, set_draft_text, set_drafts, set_thread_text, set_thread_texts,
     with_drafts,
 };
-use crate::composer_host::render_send_controls_row;
-use crate::composer_model::{SendBlocker, TextCheck, send_blocker_from_check, text_check};
+use crate::composer_model::{TextCheck, text_check};
 use crate::composer_texts;
 use crate::composer_view::{ComposerEvent, ComposerView};
 use crate::draft_model::{draft_content, draft_route_missing, draft_top_bar};
 use crate::draft_rows_model::next_open_draft_text;
-use crate::draft_send_choice::draft_send_choice;
 use crate::draft_view::DraftRenderInput;
 use crate::local_state::{Draft, ThreadTextKey};
 use crate::main_window::MainWindow;
@@ -25,7 +23,6 @@ use crate::shell_runner::ShellSnapshot;
 use crate::theme::{COMPOSER_BANNER_HEIGHT, TOP_BAR_HEIGHT, Theme};
 use crate::timeline_layout::column_layout;
 use crate::timeline_view::TimelineView;
-use raktar_client::ConnectionState;
 
 #[derive(Default)]
 pub struct DraftHost {
@@ -261,9 +258,8 @@ impl MainWindow {
             window_width
         };
         let composer_width = column_layout(window_width, area_width).width;
-        let draft = with_drafts(cx, |drafts| drafts.get(draft_id).cloned()).flatten()?;
-        let controls = self.draft_send_controls(draft_id, &draft);
-        let send_row = self.draft_send_row(theme, controls.enabled, controls.disabled_reason, cx);
+        let view = self.chooser_view_model(cx)?;
+        let send_row = self.composer_control_row(theme, &view, composer_width, cx);
         let composer = self.drafts.composer.clone();
         if let Some(composer) = composer.as_ref() {
             composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));
@@ -282,7 +278,7 @@ impl MainWindow {
             composer,
             composer_height,
             composer_width,
-            provider_line: controls.provider_line,
+            provider_line: None,
             send_row,
             timeline,
             limit_notice,
@@ -292,53 +288,6 @@ impl MainWindow {
             area_height,
             on_area_width: cx.weak_entity(),
         })
-    }
-
-    fn draft_send_controls(&self, draft_id: &str, draft: &Draft) -> DraftSendControls {
-        let pending = draft.is_promoting() || self.draft_machine_sending(draft_id);
-        let connected = self.state.connection.state == ConnectionState::Connected;
-        let provider_ok = draft_send_choice(draft, &self.environment).is_ok();
-        let blocker = send_blocker_from_check(self.drafts.text_check, connected, provider_ok);
-        let provider_line = if !pending && matches!(blocker, Some(SendBlocker::NoProvider)) {
-            Some(composer_texts::SEND_DISABLED_PROVIDER.to_string())
-        } else {
-            None
-        };
-        let (enabled, disabled_reason) = if pending {
-            (
-                false,
-                Some(composer_texts::SEND_DISABLED_PENDING.to_string()),
-            )
-        } else {
-            (
-                blocker.is_none(),
-                blocker.map(composer_texts::send_disabled_reason),
-            )
-        };
-        DraftSendControls {
-            enabled,
-            disabled_reason,
-            provider_line,
-        }
-    }
-
-    fn draft_send_row(
-        &self,
-        theme: &Theme,
-        enabled: bool,
-        disabled_reason: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
-            this.handle_send_click(window, cx)
-        });
-        render_send_controls_row(
-            theme,
-            enabled,
-            disabled_reason,
-            &self.composer.send_focus,
-            click,
-        )
     }
 
     fn draft_overlays(
@@ -397,10 +346,4 @@ fn promoting_draft_text(draft: &Draft, cx: &App) -> String {
         return saved_unsent_text(cx, &key).unwrap_or_default();
     }
     draft.text.clone()
-}
-
-pub struct DraftSendControls {
-    pub enabled: bool,
-    pub disabled_reason: Option<String>,
-    pub provider_line: Option<String>,
 }

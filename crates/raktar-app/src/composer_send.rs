@@ -23,6 +23,7 @@ use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
 use crate::model_choice::{ProviderData, provider_available};
 use crate::notices::{Notice, NoticeEnd, NoticeKind};
+use crate::permission_mode_view::ModeSendDecision;
 use crate::route_view::Route;
 use crate::saved_text::{SaveBeforeSendError, SavedTextEffect, SendSave};
 use crate::send_machine::{
@@ -131,7 +132,7 @@ impl MainWindow {
         }
     }
 
-    fn on_thread_composer_send(&mut self, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn on_thread_composer_send(&mut self, cx: &mut gpui::Context<Self>) {
         let Some(key) = self.current_thread_key() else {
             return;
         };
@@ -156,18 +157,27 @@ impl MainWindow {
             self.push_pending_send_notice(cx);
             return;
         }
+        let decision = self.begin_thread_mode_send(&key.thread_id, cx);
+        match decision {
+            ModeSendDecision::SendMessage => self.start_thread_send(&key, &text, cx),
+            ModeSendDecision::StartModeCommand(command) => self.start_mode_command(command, cx),
+            ModeSendDecision::DoNothing => {}
+        }
+    }
+
+    fn start_thread_send(&mut self, key: &ThreadTextKey, text: &str, cx: &mut gpui::Context<Self>) {
         let Some((message_id, command_id)) = self.new_send_ids(cx) else {
             return;
         };
         let request = SendRequest::Thread(ThreadSendRequest {
             key: key.clone(),
-            text: trimmed_send_text(&text),
-            delivery: self.current_delivery(&key),
+            text: trimmed_send_text(text),
+            delivery: self.current_delivery(key),
             message_id,
             command_id,
         });
         let actions = self
-            .machine_mut(&key)
+            .machine_mut(key)
             .on_event(SendEvent::Requested(request));
         self.apply_send_actions(actions, cx);
     }

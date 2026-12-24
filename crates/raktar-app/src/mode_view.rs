@@ -1,0 +1,94 @@
+//! GPUI control and rows for the permission mode of the composer. Spec 10 B12, B79.
+
+use gpui::prelude::*;
+use gpui::{
+    FocusHandle, InteractiveElement, ParentElement, Role, Stateful, StatefulInteractiveElement,
+    Styled, div, px, rgb,
+};
+
+use crate::chooser_texts;
+use crate::home_view::ClickAction;
+use crate::permission_mode_view::ModeRow;
+use crate::shared_texts::DISABLED_DESCRIPTION;
+use crate::theme::{
+    COMPOSER_ROW_HEIGHT, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme,
+};
+
+pub(crate) fn mode_control(
+    theme: &Theme,
+    label: &str,
+    focus: FocusHandle,
+    click: ClickAction,
+    width: f32,
+) -> Stateful<Div> {
+    let aria = format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label);
+    div()
+        .id(chooser_texts::MODE_CONTROL_ID)
+        .debug_selector(|| chooser_texts::MODE_CONTROL_ID.to_string())
+        .role(Role::Button)
+        .aria_label(aria)
+        .track_focus(&focus)
+        .tab_stop(true)
+        .w(px(width))
+        .h(px(COMPOSER_ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(CONTROL_PADDING_X))
+        .py(px(CONTROL_PADDING_Y))
+        .border_1()
+        .border_color(rgb(theme.palette.border))
+        .rounded_sm()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
+        .on_click(click)
+        .child(label.to_string())
+}
+
+pub(crate) fn mode_header_control(theme: &Theme, label: &str) -> Stateful<Div> {
+    let aria = format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label);
+    div()
+        .id(chooser_texts::CHOOSER_MODE_CONTROL_ID)
+        .debug_selector(|| chooser_texts::CHOOSER_MODE_CONTROL_ID.to_string())
+        .role(Role::Button)
+        .aria_label(aria)
+        .px(px(CONTROL_PADDING_X))
+        .py(px(CONTROL_PADDING_Y))
+        .border_1()
+        .border_color(rgb(theme.palette.border))
+        .rounded_sm()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
+        .child(label.to_string())
+}
+
+pub(crate) fn mode_row(theme: &Theme, row: &ModeRow, active: bool) -> Stateful<Div> {
+    let mut element = div()
+        .id(row.element_id.clone())
+        .debug_selector({
+            let id = row.element_id.clone();
+            move || id.clone()
+        })
+        .role(Role::ListBoxOption)
+        .aria_label(row.label)
+        .aria_selected(row.selected)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(COMPOSER_ROW_HEIGHT))
+        .px(px(CONTROL_PADDING_X))
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(if row.enabled {
+            theme.palette.foreground
+        } else {
+            theme.palette.muted_foreground
+        }))
+        .when(active || row.selected, |row| {
+            row.bg(rgb(theme.palette.sidebar))
+        })
+        .child(row.label);
+    if !row.enabled {
+        element = element.aria_description(DISABLED_DESCRIPTION);
+    }
+    element
+}

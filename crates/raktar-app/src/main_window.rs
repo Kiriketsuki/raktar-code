@@ -240,6 +240,10 @@ impl MainWindow {
         let settings_ui = SettingsUi::new(cx, open_parts.clone(), root_focus.clone());
         let add_step = cx.new(|cx| AddStepView::new(cx, open_parts.clone()));
         let welcome_gate = WelcomeGateHost::new(cx);
+        let chooser_popup =
+            cx.new(|cx| crate::chooser_view::ChooserPopupView::new(cx, open_parts.clone()));
+        let mut composer = crate::composer_host::ComposerHost::new(cx);
+        composer.popup = Some(chooser_popup);
         Self {
             state: MainViewState::new(),
             welcome_gate,
@@ -257,7 +261,7 @@ impl MainWindow {
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
-            composer: crate::composer_host::ComposerHost::new(cx),
+            composer,
             work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
@@ -296,6 +300,7 @@ impl MainWindow {
         });
         self._subscriptions.push(focus_lost);
         self.install_drafts(window, cx);
+        self.install_chooser_events(cx);
         self.install_add_step_events(window, cx);
         self.install_providers_events(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
@@ -376,6 +381,7 @@ impl MainWindow {
 
     fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
         self.apply_snapshot_with_draft_cleanup(snapshot, cx);
+        self.fail_mode_commands_on_connection_loss(cx);
         self.apply_saved_text_recovery(cx);
         self.sync_approval_connection(cx);
         self.sync_pending_thread_visits(cx);
@@ -437,6 +443,7 @@ impl MainWindow {
                 true
             }
             ShellEvent::CheckRequest { command_id, result } => {
+                self.observe_notice_check_result(&command_id, &result, cx);
                 self.apply_providers_event(
                     crate::providers_form_model::ProvidersEvent::CheckReply { command_id, result },
                     cx,
@@ -465,6 +472,10 @@ impl MainWindow {
             ShellEvent::VisitThread { command_id, result } => {
                 self.apply_visit_thread_result(&command_id, result);
                 false
+            }
+            ShellEvent::SetThreadPermissionMode { command_id, result } => {
+                self.apply_mode_command_result(command_id, result, cx);
+                true
             }
         }
     }
@@ -537,6 +548,10 @@ impl Render for MainWindow {
             self.render_frame_content(&theme, main_area, cx)
         };
         let root = root.child(content_row).child(self.add_step.clone());
+        let root = match self.agent_notice_layer(&theme, cx) {
+            Some(layer) => root.child(layer),
+            None => root,
+        };
         let root = self.settings_ui.with_screen(root);
         self.notice_layer.with_layer(root, window, cx)
     }

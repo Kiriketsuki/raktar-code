@@ -161,6 +161,10 @@ Main window and startup:
 - B57. A second start of the app for the same state home shows the main window of the running app, also a minimized one. The window comes to the front and gets the focus. The second process then ends with no message. Two starts at the same moment leave one app with one window. An app that ended in any way, also by a crash, blocks no later start. This is baseline behaviour. The way between the two processes is a build choice. It opens no network port, and this limit is a rule of Raktar Code.
 - B58. A second start can come while the first app still closes. The app then opens again as soon as the first one has ended. This is baseline behaviour. A start of the app waits in the same way for a server that still ends under `01-environment-runtime.md` B50. It waits too when the running app gives no answer. These two waits are rules of Raktar Code. After 15 seconds the wait ends, and `01-environment-runtime.md` E1 and B32 hold. This limit is a rule of Raktar Code too.
 
+### Slice 1 clarification: Scale of the display
+
+- B59. On Windows and macOS, the window follows the scale of the display. The scale can change while the app runs, and the person can move the window to a display with another scale. The texts and the controls then change their size at once, and they stay sharp. Each size in logical pixels stays the same. This is baseline behaviour. The way on Linux is a build choice.
+
 ## States and transitions
 
 Main window states:
@@ -273,6 +277,7 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A29. (B17, B55) Open a thread of a second environment. Open the settings and remove this environment. Close the settings. Check that the route is still the one of the thread. Check that the view says that the app has no connection to its environment. Select the control. Check that the Environments page shows. Add the environment again and go back to the thread. Check that the thread shows.
 - A30. (B5, B56) Start the app. Check that the folder `logs` has a new file with the lines of the server. Check that its first line names the version and the system. Close the app and start it again. Check that a second file is there. Send a message with a rare word and run one turn. Check that no file holds this word. Let the server write lines until the files reach their limits. Check that the newest lines are there and that the oldest file is gone. Let a start fail with a fatal error. Check that the error window names the folder. Let a test build of the app fail on its main thread, with a quoted word in the text of the failure. Check that the newest file holds the line of this failure and not the word. Do the same with the server.
 - A31. (B57, B58) Start the app and minimize its window. Start the app again. Check that the window comes to the front with the focus. Check that only one app runs. Close the app and start it again at once. Check that it opens with no error. Close the app and start it two times at the same moment. Check that one window shows. End the app by force and start it again at once. Check that it opens with no error. Let a test build of the app give no answer to a second start. Check that the error of `01-environment-runtime.md` E1 shows after 15 seconds.
+- A32. (B59) Set the scale of the display to 150 % while the app is open. Check that the texts and the controls are larger and sharp. Check that nothing covers another part and that each text stays whole. Set the scale back to 100 %. Check that the window looks as before.
 
 ## Open questions
 

@@ -5,7 +5,10 @@ mod engine_support;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::process::{process_alive, wait_no_processes_with_marker, wait_process_gone};
+use common::process::{
+    kill_process, kill_processes_with_marker, process_alive, wait_no_processes_with_marker,
+    wait_process_gone,
+};
 use common::{ProcessOutput, TempHome, parse_logs};
 use conversation_support::{RunningServer, THREAD_ID, thread_projection};
 use engine_support::{command_response, fake_agent_path, wait_log_line, workspace_folder};
@@ -17,16 +20,55 @@ const AGENT_MODELS: &str = "a=Alpha,b=Beta";
 const SLOW_CLOSE_DELAY_MS: &str = "300000";
 const SLOW_HANDSHAKE_DELAY_MS: &str = "60000";
 const REQUEST_LOG_NAME: &str = "orderly-stop-requests.txt";
+const AGENT_PID_FILE_NAME: &str = "orderly-stop-agent.pid";
 const CHILD_PID_FILE_NAME: &str = "orderly-stop-child.pid";
 const AGENT_GONE_WAIT: Duration = Duration::from_secs(15);
 const WIDE_STOP_MARGIN: Duration = Duration::from_secs(25);
 const CUT_STAGE_PROVIDER_WORKERS: &str = "provider-workers";
 
+struct ProcessCleanupGuard {
+    marker: String,
+    pid_files: Vec<String>,
+    armed: bool,
+}
+
+impl ProcessCleanupGuard {
+    fn new(marker: String, pid_files: Vec<String>) -> Self {
+        Self {
+            marker,
+            pid_files,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ProcessCleanupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for path in &self.pid_files {
+            if let Some(pid) = read_pid_if_present(path)
+                && process_alive(pid)
+            {
+                kill_process(pid);
+            }
+        }
+        kill_processes_with_marker(&self.marker);
+    }
+}
+
 #[test]
 // Spec 01 B34, 05 B103, 05 B214, and 05 A27: orderly stop with a slow session close exits zero.
 fn b214_b103_a27_orderly_stop_with_slow_close_exits_zero() {
     let home = TempHome::new("orderly-stop-slow-close");
-    let log_text = request_log_path(&home);
+    let log_text = home_file_path(&home, REQUEST_LOG_NAME);
+    let agent_pid_path = home_file_path(&home, AGENT_PID_FILE_NAME);
+    let mut cleanup = ProcessCleanupGuard::new(log_text.clone(), vec![agent_pid_path.clone()]);
     let arguments = [
         "--turn-script",
         "end-turn",
@@ -35,6 +77,8 @@ fn b214_b103_a27_orderly_stop_with_slow_close_exits_zero() {
         "--close-session",
         "--close-session-delay-ms",
         SLOW_CLOSE_DELAY_MS,
+        "--pid-file",
+        agent_pid_path.as_str(),
         "--request-log",
         log_text.as_str(),
     ];
@@ -48,15 +92,21 @@ fn b214_b103_a27_orderly_stop_with_slow_close_exits_zero() {
     let started = Instant::now();
     let output = server.stop_in_order();
     assert_cut_stop_finished(&home, &output, started.elapsed(), &log_text);
+    cleanup.disarm();
 }
 
 #[test]
 // Spec 01 B34, 05 B214, and 05 A27: stop request ends an ignoring agent, its child, and restarts cleanly.
 fn b214_a27_orderly_stop_ends_ignoring_agent_and_child_and_restarts_cleanly() {
     let home = TempHome::new("orderly-stop-ignore");
-    let log_text = request_log_path(&home);
-    let child_pid_path = child_pid_file_path(&home);
-    let arguments = ignoring_agent_with_child_args(&log_text, &child_pid_path);
+    let log_text = home_file_path(&home, REQUEST_LOG_NAME);
+    let agent_pid_path = home_file_path(&home, AGENT_PID_FILE_NAME);
+    let child_pid_path = home_file_path(&home, CHILD_PID_FILE_NAME);
+    let mut cleanup = ProcessCleanupGuard::new(
+        log_text.clone(),
+        vec![child_pid_path.clone(), agent_pid_path.clone()],
+    );
+    let arguments = ignoring_agent_with_child_args(&log_text, &agent_pid_path, &child_pid_path);
     let server =
         start_server_with_live_worker(&home, "cmd-agent-ignore", "cmd-send-ignore", &arguments);
     let child_pid = read_live_child_pid(&child_pid_path);
@@ -64,6 +114,7 @@ fn b214_a27_orderly_stop_ends_ignoring_agent_and_child_and_restarts_cleanly() {
     let started = Instant::now();
     let output = server.stop_in_order();
     assert_a27_stop_and_restart(&home, &output, started.elapsed(), &log_text, child_pid);
+    cleanup.disarm();
 }
 
 #[cfg(unix)]
@@ -71,9 +122,14 @@ fn b214_a27_orderly_stop_ends_ignoring_agent_and_child_and_restarts_cleanly() {
 // Spec 01 B34, 05 B214, and 05 A27: termination signal ends an ignoring agent, its child, and restarts cleanly.
 fn b214_a27_termination_signal_ends_ignoring_agent_and_child_and_restarts_cleanly() {
     let home = TempHome::new("orderly-stop-signal");
-    let log_text = request_log_path(&home);
-    let child_pid_path = child_pid_file_path(&home);
-    let arguments = ignoring_agent_with_child_args(&log_text, &child_pid_path);
+    let log_text = home_file_path(&home, REQUEST_LOG_NAME);
+    let agent_pid_path = home_file_path(&home, AGENT_PID_FILE_NAME);
+    let child_pid_path = home_file_path(&home, CHILD_PID_FILE_NAME);
+    let mut cleanup = ProcessCleanupGuard::new(
+        log_text.clone(),
+        vec![child_pid_path.clone(), agent_pid_path.clone()],
+    );
+    let arguments = ignoring_agent_with_child_args(&log_text, &agent_pid_path, &child_pid_path);
     let server =
         start_server_with_live_worker(&home, "cmd-agent-signal", "cmd-send-signal", &arguments);
     let child_pid = read_live_child_pid(&child_pid_path);
@@ -86,13 +142,16 @@ fn b214_a27_termination_signal_ends_ignoring_agent_and_child_and_restarts_cleanl
     assert!(status.success(), "kill -TERM returned {status}");
     let output = server.wait_exit_expect_zero();
     assert_a27_stop_and_restart(&home, &output, started.elapsed(), &log_text, child_pid);
+    cleanup.disarm();
 }
 
 #[test]
 // Spec 05 B215 and 05 A85: stop while a slow ready check runs exits zero at once and ends the agent.
 fn b215_a85_stop_during_slow_ready_check_exits_zero_and_ends_agent() {
     let home = TempHome::new("orderly-stop-ready-check");
-    let log_text = request_log_path(&home);
+    let log_text = home_file_path(&home, REQUEST_LOG_NAME);
+    let agent_pid_path = home_file_path(&home, AGENT_PID_FILE_NAME);
+    let mut cleanup = ProcessCleanupGuard::new(log_text.clone(), vec![agent_pid_path.clone()]);
     let binary = fake_agent_path().to_string_lossy().into_owned();
     let server = RunningServer::start(&home);
     let response = command_response(
@@ -106,6 +165,8 @@ fn b215_a85_stop_during_slow_ready_check_exits_zero_and_ends_agent() {
             "arguments": [
                 "--slow-handshake-ms",
                 SLOW_HANDSHAKE_DELAY_MS,
+                "--pid-file",
+                agent_pid_path.as_str(),
                 "--request-log",
                 log_text.as_str(),
             ],
@@ -133,23 +194,24 @@ fn b215_a85_stop_during_slow_ready_check_exits_zero_and_ends_agent() {
         wait_no_processes_with_marker(&log_text, AGENT_GONE_WAIT),
         "the ready check agent process stayed alive after orderly stop"
     );
+    cleanup.disarm();
 }
 
-fn request_log_path(home: &TempHome) -> String {
-    home.path
-        .join(REQUEST_LOG_NAME)
-        .to_string_lossy()
-        .into_owned()
+fn home_file_path(home: &TempHome, name: &str) -> String {
+    home.path.join(name).to_string_lossy().into_owned()
 }
 
-fn child_pid_file_path(home: &TempHome) -> String {
-    home.path
-        .join(CHILD_PID_FILE_NAME)
-        .to_string_lossy()
-        .into_owned()
+fn read_pid_if_present(path: &str) -> Option<u32> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
 }
 
-fn ignoring_agent_with_child_args<'a>(log_text: &'a str, child_pid_path: &'a str) -> [&'a str; 12] {
+fn ignoring_agent_with_child_args<'a>(
+    log_text: &'a str,
+    agent_pid_path: &'a str,
+    child_pid_path: &'a str,
+) -> [&'a str; 14] {
     [
         "--turn-script",
         "end-turn",
@@ -159,6 +221,8 @@ fn ignoring_agent_with_child_args<'a>(log_text: &'a str, child_pid_path: &'a str
         "--close-session",
         "--close-session-delay-ms",
         SLOW_CLOSE_DELAY_MS,
+        "--pid-file",
+        agent_pid_path,
         "--child-pid-file",
         child_pid_path,
         "--request-log",

@@ -3,6 +3,7 @@ mod child_proc;
 mod options;
 mod permissions;
 mod prompt_error;
+mod updates;
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,10 +11,10 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, CancelNotification, CloseSessionRequest,
-    ConfigOptionUpdate, Content, ContentBlock, ContentChunk, DeleteSessionRequest, Diff,
-    Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, MessageId,
-    NewSessionRequest, NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-    PlanMarkdown, PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
+    ConfigOptionUpdate, Content, ContentBlock, DeleteSessionRequest, Diff, Implementation,
+    InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
+    NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
+    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest, SessionCapabilities,
     SessionCloseCapabilities, SessionDeleteCapabilities, SessionNotification,
     SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
@@ -28,6 +29,8 @@ use agent_client_protocol::{
 
 use options::{ScriptOptions, TurnScript};
 use permissions::{permission_request_for, request_permission_after, request_raw_permission_after};
+pub(crate) use updates::{log_request, message_chunk, send_updates};
+use updates::{message_chunk_with_id, thought_chunk, tool_status_update};
 
 const SESSION_ID: &str = "scripted-session";
 static SESSION_ID_VALUE: OnceLock<String> = OnceLock::new();
@@ -98,7 +101,7 @@ fn run_agent(options: ScriptOptions) -> Result<()> {
                     .map_err(|_| Error::invalid_params().data("signal handler failed"))?;
                 let result = build_agent(options).connect_to(Stdio::new()).await;
                 if ignore_stop {
-                    std::future::pending::<()>().await;
+                    child_proc::hold_ignoring_stop().await;
                 }
                 result
             })
@@ -771,54 +774,4 @@ fn handle_wait_cancel(
         }
         responder.respond(PromptResponse::new(StopReason::Cancelled))
     })
-}
-
-pub(crate) fn log_request(options: &ScriptOptions, method: &str) {
-    let Some(path) = &options.request_log else {
-        return;
-    };
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        use std::io::Write as _;
-        let _ = writeln!(file, "{method}");
-    }
-}
-
-fn send_updates(cx: &ConnectionTo<Client>, updates: &[SessionUpdate]) -> Result<()> {
-    for update in updates {
-        cx.send_notification(SessionNotification::new(
-            current_session_id(),
-            update.clone(),
-        ))?;
-    }
-    Ok(())
-}
-
-fn message_chunk(text: &str) -> SessionUpdate {
-    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
-        text,
-    ))))
-}
-
-fn message_chunk_with_id(text: &str, message_id: &'static str) -> SessionUpdate {
-    let id = MessageId::from(message_id);
-    SessionUpdate::AgentMessageChunk(
-        ContentChunk::new(ContentBlock::Text(TextContent::new(text))).message_id(id),
-    )
-}
-
-fn thought_chunk(text: &str) -> SessionUpdate {
-    SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
-        text,
-    ))))
-}
-
-fn tool_status_update(tool_call_id: &str, status: ToolCallStatus) -> SessionUpdate {
-    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-        ToolCallId::new(tool_call_id),
-        ToolCallUpdateFields::new().status(status),
-    ))
 }

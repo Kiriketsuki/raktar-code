@@ -107,3 +107,31 @@ pub fn wait_no_processes_with_marker(marker: &str, timeout: Duration) -> bool {
         thread::sleep(POLL_INTERVAL);
     }
 }
+
+#[cfg(windows)]
+pub fn kill_process(pid: u32) {
+    // Cleanup in test drop guards is best effort if the process already exited.
+    let _ = Command::new("taskkill.exe")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(windows))]
+pub fn kill_process(pid: u32) {
+    // Cleanup in test drop guards is best effort if the process already exited.
+    let _ = Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+pub fn kill_processes_with_marker(marker: &str) {
+    for pid in processes_with_marker(marker) {
+        kill_process(pid);
+    }
+}

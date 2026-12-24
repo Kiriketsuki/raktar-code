@@ -3,10 +3,13 @@
 pub mod catalog;
 pub mod http;
 pub mod process;
+mod readiness;
 pub mod rig;
 pub mod stop_output;
 pub mod thread_support;
 pub mod ws;
+
+pub use readiness::{assert_ready_line, listener_bind_failed};
 
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};
@@ -32,9 +35,6 @@ pub const MAX_START_ATTEMPTS: usize = 5;
 const FAILURE_EXIT_WAIT: Duration = WAIT_TIMEOUT;
 const FAILURE_STDERR_WAIT: Duration = WAIT_TIMEOUT;
 const FINISH_READER_WAIT: Duration = WAIT_TIMEOUT;
-const MAX_FAILURE_STDERR_LINES: usize = 64;
-const MAX_FAILURE_STDERR_BYTES: usize = 16 * 1024;
-const LISTENER_BIND_FAILED_TAG: &str = "listener-bind-failed";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const SECRET_PADDING: &str = "0123456789abcdef0123456789abcdef";
@@ -258,7 +258,8 @@ pub fn spawn_exit(home: &Path, host: &str, port: u16) -> (Option<i32>, ProcessOu
     let mut port = port;
     for attempt in 1..=MAX_START_ATTEMPTS {
         let (code, output) = spawn_exit_once(home, host, port);
-        let bind_failed = has_error_tag(&output.stderr, LISTENER_BIND_FAILED_TAG);
+        let bind_failed =
+            readiness::has_error_tag(&output.stderr, readiness::LISTENER_BIND_FAILED_TAG);
         if !bind_failed || attempt == MAX_START_ATTEMPTS {
             return (code, output);
         }
@@ -271,24 +272,6 @@ pub fn spawn_exit_once(home: &Path, host: &str, port: u16) -> (Option<i32>, Proc
     let mut process = spawn_with_secret(home, host, port);
     let status = process.wait_exit(WAIT_TIMEOUT).expect("server exits");
     (status.code(), process.finish())
-}
-
-fn has_error_tag(lines: &[String], tag: &str) -> bool {
-    lines.iter().any(|line| {
-        serde_json::from_str::<Value>(line)
-            .ok()
-            .is_some_and(|log| log["error_tag"].as_str() == Some(tag))
-    })
-}
-
-pub fn listener_bind_failed(lines: &[String]) -> bool {
-    has_error_tag(lines, LISTENER_BIND_FAILED_TAG)
-}
-
-pub fn assert_ready_line(line: &str) {
-    let value: Value = serde_json::from_str(line).expect("readiness report is json");
-    assert_eq!(value["protocol_version"], 1);
-    assert_eq!(value["state"], "ready");
 }
 
 impl ServerProcess {
@@ -321,29 +304,29 @@ impl ServerProcess {
     fn wait_reports_result(
         &mut self,
         timeout: Duration,
-    ) -> Result<(Vec<ServerReport>, String), ReadyWaitError> {
+    ) -> Result<(Vec<ServerReport>, String), readiness::ReadyWaitError> {
         let deadline = Instant::now() + timeout;
         let mut reports = Vec::new();
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(ReadyWaitError::Timeout);
+                return Err(readiness::ReadyWaitError::Timeout);
             }
             let line = match self.stdout_rx.recv_timeout(remaining) {
                 Ok(line) => line,
-                Err(RecvTimeoutError::Timeout) => return Err(ReadyWaitError::Timeout),
+                Err(RecvTimeoutError::Timeout) => return Err(readiness::ReadyWaitError::Timeout),
                 Err(RecvTimeoutError::Disconnected) => return Err(self.ended_error()),
             };
             match read_server_report(Cursor::new(line.as_bytes())) {
                 Ok(Some(ServerReport::Readiness(_))) => return Ok((reports, line)),
                 Ok(Some(report)) => reports.push(report),
                 Ok(None) => {
-                    return Err(ReadyWaitError::BadReport(
+                    return Err(readiness::ReadyWaitError::BadReport(
                         "stdout ended before readiness".to_string(),
                     ));
                 }
                 Err(error) => {
-                    return Err(ReadyWaitError::BadReport(format!(
+                    return Err(readiness::ReadyWaitError::BadReport(format!(
                         "bad stdout report: {error:?}"
                     )));
                 }
@@ -351,42 +334,10 @@ impl ServerProcess {
         }
     }
 
-    fn ended_error(&mut self) -> ReadyWaitError {
+    fn ended_error(&mut self) -> readiness::ReadyWaitError {
         let status = self.wait_exit(FAILURE_EXIT_WAIT);
-        let output = self.read_stderr_bounded();
-        ReadyWaitError::Ended { status, output }
-    }
-
-    fn read_stderr_bounded(&self) -> BoundedOutput {
-        let deadline = Instant::now() + FAILURE_STDERR_WAIT;
-        let mut lines = Vec::new();
-        let mut bytes = 0usize;
-        let mut truncated = false;
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                truncated = true;
-                break;
-            }
-            match self.stderr_rx.recv_timeout(remaining) {
-                Ok(line) => {
-                    if lines.len() >= MAX_FAILURE_STDERR_LINES
-                        || bytes + line.len() > MAX_FAILURE_STDERR_BYTES
-                    {
-                        truncated = true;
-                        break;
-                    }
-                    bytes += line.len();
-                    lines.push(line);
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {
-                    truncated = true;
-                    break;
-                }
-            }
-        }
-        BoundedOutput { lines, truncated }
+        let output = readiness::read_stderr_bounded(&self.stderr_rx, FAILURE_STDERR_WAIT);
+        readiness::ReadyWaitError::Ended { status, output }
     }
 
     pub fn wait_for_stderr_line(&self, needle: &str, timeout: Duration) -> String {
@@ -530,57 +481,6 @@ fn join_reader(handle: JoinHandle<()>, stream: &str) {
         thread::sleep(Duration::from_millis(10));
     }
     handle.join().expect("join server output reader");
-}
-
-struct BoundedOutput {
-    lines: Vec<String>,
-    truncated: bool,
-}
-
-enum ReadyWaitError {
-    Timeout,
-    BadReport(String),
-    Ended {
-        status: Option<ExitStatus>,
-        output: BoundedOutput,
-    },
-}
-
-impl ReadyWaitError {
-    fn is_listener_bind_failure(&self) -> bool {
-        match self {
-            Self::Ended { output, .. } => has_error_tag(&output.lines, LISTENER_BIND_FAILED_TAG),
-            Self::Timeout | Self::BadReport(_) => false,
-        }
-    }
-
-    fn message(&self) -> String {
-        match self {
-            Self::Timeout => "timed out waiting for readiness report".to_string(),
-            Self::BadReport(message) => message.clone(),
-            Self::Ended { status, output } => ended_message(status, output),
-        }
-    }
-}
-
-fn ended_message(status: &Option<ExitStatus>, output: &BoundedOutput) -> String {
-    let status_text = match status {
-        Some(status) => match status.code() {
-            Some(code) => format!("exit code {code}"),
-            None => format!("ended without exit code ({status})"),
-        },
-        None => "not reaped".to_string(),
-    };
-    let mut message = format!("no readiness report: server exit status: {status_text}");
-    message.push_str("\nserver stderr:");
-    for line in &output.lines {
-        message.push_str("\n  ");
-        message.push_str(line);
-    }
-    if output.truncated {
-        message.push_str("\n  [stderr output truncated]");
-    }
-    message
 }
 
 impl Drop for ServerProcess {

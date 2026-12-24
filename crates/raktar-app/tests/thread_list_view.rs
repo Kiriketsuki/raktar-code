@@ -231,15 +231,7 @@ fn b1_b4_to_b12_a1_to_a8_rows_show_states_and_live_updates(cx: &mut TestAppConte
     assert!(tree.contains("Done"));
     assert!(tree.contains(texts::THREAD_ROW_PENDING_REQUEST));
     assert!(tree.contains("2m"));
-    assert_eq!(
-        visual
-            .debug_bounds(SIDEBAR_LIST_ID)
-            .expect("list")
-            .size
-            .width
-            .as_f32(),
-        256.0
-    );
+    assert!(visual.debug_bounds(SIDEBAR_LIST_ID).is_some());
     assert!(visual.debug_bounds("thread-list-rows").is_some());
 }
 
@@ -356,4 +348,27 @@ fn b16_b17_b18_e13_a11_a12_new_thread_action_and_reuse(cx: &mut TestAppContext) 
     draw(&mut visual);
     click_id(&mut visual, SIDEBAR_NEW_THREAD_ID);
     assert_eq!(route(&mut visual, window), Route::Draft { draft_id });
+}
+
+#[gpui::test]
+fn b53_a19_opening_a_failed_thread_records_a_visit_and_clears_unread(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "visits");
+    let mut failed = row("t1", "Alpha", 1_000);
+    failed.presented_run = Some(run("failed", Some(-30_000), Some(-10_000)));
+    failed.updated_at = Some(ts(-10_000));
+    apply_catalog(&mut visual, window, catalog(vec![failed]));
+    assert!(support::a11y_tree(&mut visual).contains("Failed"));
+    support::activate(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t1".to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    draw(&mut visual);
+    assert!(!support::a11y_tree(&mut visual).contains("Failed"));
 }

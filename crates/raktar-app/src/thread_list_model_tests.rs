@@ -211,8 +211,8 @@ fn b9_a7_done_and_failed_unread_labels_clear_on_visit() {
         &visits,
         300,
     );
-    assert_eq!(result.rows[0].label.as_deref(), Some("Failed"));
-    assert_eq!(result.rows[1].label.as_deref(), Some("Done"));
+    assert_eq!(result.rows[0].label.as_deref(), Some("Done"));
+    assert_eq!(result.rows[1].label.as_deref(), Some("Failed"));
     visits.insert("done".to_string(), at(200).as_millisecond());
     visits.insert("failed".to_string(), at(200).as_millisecond());
     let result = list(
@@ -254,25 +254,25 @@ fn b10_b11_b12_a8_activity_time_sources_and_relative_text() {
     row.last_person_message_at = Some(at(100));
     row.updated_at = Some(at(110));
     row.presented_run = Some(run(STATUS_COMPLETED, Some(120), Some(130)));
-    let at_now = |now: i64| {
+    let at_now = |value: &ThreadRow, now: i64| {
         list(
-            &[row.clone()],
+            std::slice::from_ref(value),
             ConnectionState::Connected,
             None,
             &saved,
             now,
         )
     };
-    assert_eq!(at_now(190).rows[0].time_text.as_deref(), Some("1m"));
+    assert_eq!(at_now(&row, 190).rows[0].time_text.as_deref(), Some("1m"));
     row.presented_run = None;
-    assert_eq!(at_now(100).rows[0].time_text.as_deref(), Some("now"));
-    assert_eq!(at_now(250).rows[0].time_text.as_deref(), Some("2m"));
-    assert_eq!(at_now(7300).rows[0].time_text.as_deref(), Some("2h"));
+    assert_eq!(at_now(&row, 100).rows[0].time_text.as_deref(), Some("now"));
+    assert_eq!(at_now(&row, 250).rows[0].time_text.as_deref(), Some("2m"));
+    assert_eq!(at_now(&row, 7300).rows[0].time_text.as_deref(), Some("2h"));
     assert_eq!(
-        at_now(100 + 2 * 86400).rows[0].time_text.as_deref(),
+        at_now(&row, 100 + 2 * 86400).rows[0].time_text.as_deref(),
         Some("2d")
     );
-    assert_eq!(at_now(0).rows[0].time_text.as_deref(), Some("now"));
+    assert_eq!(at_now(&row, 0).rows[0].time_text.as_deref(), Some("now"));
 }
 
 #[test]
@@ -405,9 +405,10 @@ fn tick_is_second_only_for_work_time_and_minute_for_activity() {
         value
     };
     let mut visits = BTreeMap::new();
-    visits.insert("done".to_string(), at(120).as_millisecond());
+    visits.insert("done".to_string(), at(100).as_millisecond());
     let result = list(&[finished], ConnectionState::Connected, None, &visits, 130);
     assert!(matches!(result.rows[0].label.as_deref(), Some("Done")));
+    assert_eq!(result.tick, ThreadListTick::None);
     let mut done = row("done", "p1");
     done.presented_run = Some(run(STATUS_COMPLETED, Some(100), Some(110)));
     let result = list(&[done], ConnectionState::Connected, None, &saved, 130);

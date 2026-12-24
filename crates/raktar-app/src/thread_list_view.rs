@@ -280,6 +280,8 @@ impl MainWindow {
             .debug_selector(|| SIDEBAR_LIST_ID.to_string())
             .role(Role::List)
             .aria_label(texts::SIDEBAR_LIST_ARIA_LABEL)
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h(px(0.0))
             .w_full()

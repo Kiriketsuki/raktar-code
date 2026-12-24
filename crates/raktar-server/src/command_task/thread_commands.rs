@@ -6,7 +6,10 @@ use super::super::thread_parts::ThreadProjection;
 use super::types::{
     CommandError, CommandOutcome, CommandReply, Rejection, ThreadCreateOutcome, ThreadCreateReply,
 };
-use super::{CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE};
+use super::{
+    CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE, RETIRE_BLOCKED_DEFAULT_MESSAGE,
+    RETIRE_BLOCKED_TAG,
+};
 
 const INVALID_REQUEST_TAG: &str = "invalid-request";
 const INVALID_REQUEST_MESSAGE: &str = "thread input is outside its limit";
@@ -67,6 +70,10 @@ pub(super) fn rejection_from_tag(tag: &str) -> Option<Rejection> {
         PROVIDER_DISABLED_TAG => Some(Rejection::new(
             PROVIDER_DISABLED_TAG,
             PROVIDER_DISABLED_MESSAGE,
+        )),
+        RETIRE_BLOCKED_TAG => Some(Rejection::new(
+            RETIRE_BLOCKED_TAG,
+            RETIRE_BLOCKED_DEFAULT_MESSAGE,
         )),
         _ => None,
     }

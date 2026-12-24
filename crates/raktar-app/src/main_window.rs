@@ -309,6 +309,14 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
+        let timeline = self.timeline.clone();
+        let timeline_answer = cx.subscribe(
+            &timeline,
+            |view, _timeline, event: &crate::approval_view::ApprovalAnswerStarted, cx| {
+                view.on_other_approval_answer_started(&event.thread_id, &event.request_id, cx);
+            },
+        );
+        self._subscriptions.push(timeline_answer);
         self.install_drafts(window, cx);
         self.install_chooser_events(cx);
         self.install_add_step_events(window, cx);
@@ -335,6 +343,7 @@ impl MainWindow {
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
+            self.sync_composer_focus_for_approvals(window, cx);
             return;
         }
         let next = match cx.try_global::<SystemClockFormat>() {
@@ -351,6 +360,7 @@ impl MainWindow {
         self.timeline
             .update(cx, |timeline, cx| timeline.refresh_clock(cx));
         self.on_window_activation_composer(window, cx);
+        self.sync_composer_focus_for_approvals(window, cx);
         cx.notify();
     }
 
@@ -364,6 +374,7 @@ impl MainWindow {
             changed |= self.apply_shell_event(event, now, cx);
         }
         self.poll_send_saves(cx);
+        self.tick_approval_hold(cx);
         if self.state.app_ready() && !self.app_shown {
             self.set_app_shown();
             changed = true;
@@ -389,6 +400,7 @@ impl MainWindow {
         self.fail_mode_commands_on_connection_loss(cx);
         self.apply_saved_text_recovery(cx);
         self.sync_approval_connection(cx);
+        self.on_connection_changed_for_approvals(cx);
         self.sync_stop_connection(cx);
         self.sync_pending_thread_visits(cx);
         true

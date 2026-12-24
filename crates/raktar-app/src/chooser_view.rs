@@ -611,7 +611,7 @@ pub(crate) fn render_composer_row(
     ));
     let mut mode_dom = div().relative();
     if layout.mode_width > 0.0 {
-        mode_dom = mode_dom.child(mode_slot(
+        mode_dom = mode_dom.child(mode_view::mode_slot(
             theme,
             view,
             layout.mode_width,
@@ -675,26 +675,6 @@ fn primary_control(
     } else {
         chooser_button(theme, view, width, focus, origin, chooser_click)
     }
-}
-
-fn mode_slot(
-    theme: &Theme,
-    view: &ChooserViewModel,
-    width: f32,
-    mode_changing: bool,
-    focus: FocusHandle,
-    origin: FocusOrigin,
-    click: ClickAction,
-) -> Stateful<Div> {
-    let mut label = view
-        .mode_label
-        .unwrap_or(chooser_texts::PERMISSION_MODE_LABEL)
-        .to_string();
-    if mode_changing {
-        label.push_str(chooser_texts::MODE_CHANGING_LABEL);
-    }
-    let enabled = view.mode_known && !view.controls_locked;
-    mode_view::mode_control(theme, &label, focus, click, width, enabled, origin)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -156,6 +156,10 @@ impl ReadyCheckSystem {
     }
 
     pub async fn shutdown(mut self) {
+        self.shutdown_in_place().await;
+    }
+
+    pub(crate) async fn shutdown_in_place(&mut self) {
         if let Some(sender) = self.shutdown.take() {
             // The task may have already stopped before this shutdown.
             let _ = sender.send(());

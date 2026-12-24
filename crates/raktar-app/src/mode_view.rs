@@ -6,6 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, rgb,
 };
 
+use crate::chooser_model::ChooserViewModel;
 use crate::chooser_texts;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
@@ -13,10 +14,53 @@ use crate::home_view::ClickAction;
 use crate::permission_mode_view::ModeRow;
 use crate::settings_texts;
 use crate::shared_texts::DISABLED_DESCRIPTION;
+use crate::sidebar_view::sidebar_tooltip_entity;
 use crate::theme::{
     COMPOSER_ROW_HEIGHT, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme,
 };
 
+pub(crate) fn attach_disabled_tooltip(
+    button: Stateful<Div>,
+    reason: Option<String>,
+) -> Stateful<Div> {
+    match reason {
+        Some(reason) if !reason.is_empty() => {
+            button.tooltip(move |_window, cx| sidebar_tooltip_entity(reason.clone(), cx).into())
+        }
+        _ => button,
+    }
+}
+
+pub(crate) fn mode_slot(
+    theme: &Theme,
+    view: &ChooserViewModel,
+    width: f32,
+    mode_changing: bool,
+    focus: FocusHandle,
+    origin: FocusOrigin,
+    click: ClickAction,
+) -> Stateful<Div> {
+    let mut label = view
+        .mode_label
+        .unwrap_or(chooser_texts::PERMISSION_MODE_LABEL)
+        .to_string();
+    if mode_changing {
+        label.push_str(chooser_texts::MODE_CHANGING_LABEL);
+    }
+    let enabled = view.mode_known && !view.controls_locked;
+    mode_control(
+        theme,
+        &label,
+        focus,
+        click,
+        width,
+        enabled,
+        origin,
+        view.controls_lock_reason,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn mode_control(
     theme: &Theme,
     label: &str,
@@ -25,6 +69,7 @@ pub(crate) fn mode_control(
     width: f32,
     enabled: bool,
     origin: FocusOrigin,
+    disabled_reason: Option<&'static str>,
 ) -> Stateful<Div> {
     let aria = if enabled {
         format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label)
@@ -53,13 +98,11 @@ pub(crate) fn mode_control(
     if enabled {
         button = button.on_click(click);
     } else {
-        button = button.aria_description(DISABLED_DESCRIPTION);
+        button = attach_disabled_tooltip(button, disabled_reason.map(str::to_string));
     }
-    apply_control_look(
-        button,
-        Some(&focus),
-        ControlLook::button(theme.palette, origin, enabled),
-    )
+    let look = ControlLook::button(theme.palette, origin, enabled)
+        .with_disabled_reason((!enabled).then_some(disabled_reason).flatten());
+    apply_control_look(button, Some(&focus), look)
 }
 
 pub(crate) fn mode_header_control(

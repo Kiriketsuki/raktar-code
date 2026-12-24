@@ -322,6 +322,12 @@ impl StateWriteRunner {
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
     }
 
+    /// Ask the background writer to save thread texts right away without blocking.
+    pub fn write_thread_texts_now(&mut self, now_ms: i64) {
+        self.schedule = reschedule_thread_text_now(self.schedule);
+        self.poll(now_ms);
+    }
+
     pub fn thread_text_is_empty(&self, key: &ThreadTextKey) -> bool {
         self.state.thread_texts.unsent_text(key).is_none()
     }
@@ -729,68 +735,5 @@ fn write_task(store: &SharedStore, task: WriteTask) -> DueWrites {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::preferences::DevicePreferences;
-    use crate::storage::StorageError;
-    use crate::window_placement::Placement;
-
-    struct MemoryStore {
-        saved_open: Arc<Mutex<Option<bool>>>,
-    }
-
-    impl LocalStateStore for MemoryStore {
-        fn load_state(&self) -> LocalState {
-            LocalState::default()
-        }
-
-        fn load_preferences(&self) -> DevicePreferences {
-            DevicePreferences::default()
-        }
-
-        fn load_window_placement(&self) -> Option<Placement> {
-            None
-        }
-
-        fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError> {
-            *self.saved_open.lock().expect("saved state") = Some(sidebar.is_sidebar_open());
-            Ok(())
-        }
-
-        fn save_drafts(&self, _drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError> {
-            Ok(())
-        }
-
-        fn save_thread_texts(&self, _thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {
-            Ok(())
-        }
-
-        fn load_last_choice(&self) -> Option<LastModelChoice> {
-            None
-        }
-
-        fn save_last_choice(&self, _choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
-            Ok(())
-        }
-
-        fn save_preferences(&self, _preferences: &DevicePreferences) -> Result<(), StorageError> {
-            Ok(())
-        }
-
-        fn save_window_placement(&self, _placement: &Placement) -> Result<(), StorageError> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn t1_shutdown_writes_a_pending_change_with_an_inline_store() {
-        let saved_open = Arc::new(Mutex::new(None));
-        let store = MemoryStore {
-            saved_open: Arc::clone(&saved_open),
-        };
-        let mut runner = StateWriteRunner::with_inline_store(LocalState::default(), store);
-        runner.set_sidebar_open(false, 0);
-        runner.shutdown(100);
-        assert_eq!(*saved_open.lock().expect("saved state"), Some(false));
-    }
-}
+#[path = "state_writer_tests.rs"]
+mod tests;

@@ -146,6 +146,8 @@ pub const PAYLOAD_FIELD_REQUIRED_SCOPE: &str = "required_scope";
 pub const SETTINGS_FILE_REJECTED: &str = "settings-file-rejected";
 /// Reason for a reset while the server holds no rejected settings file in spec 15.
 pub const SETTINGS_FILE_NOT_REJECTED: &str = "settings-file-not-rejected";
+/// Reason for a blocked thread retirement under spec 04 B29 and E11 to E13 (Owner build choice).
+pub const RETIRE_BLOCKED: &str = "retire-blocked";
 /// Wire operation name for the file content read message in spec 16.
 pub const FILE_CONTENT_READ: &str = "file-content-read";
 /// Wire operation name for the repository state read message in spec 19.

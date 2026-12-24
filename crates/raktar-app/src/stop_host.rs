@@ -362,6 +362,7 @@ impl MainWindow {
                     thread_id,
                     command_id,
                 } => {
+                    self.on_run_stopped_for_approvals(&thread_id, cx);
                     let input = StopThreadInput { thread_id };
                     self.start_stop_command(command_id, input, cx);
                 }
@@ -370,6 +371,7 @@ impl MainWindow {
                     run_id,
                     command_id,
                 } => {
+                    self.on_run_stopped_for_approvals(&thread_id, cx);
                     let input = EmergencyStopInput {
                         thread_id,
                         run_id: Some(run_id),

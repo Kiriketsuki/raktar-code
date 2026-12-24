@@ -162,11 +162,11 @@ fn row_button(
     width: f32,
     focus: &FocusHandle,
     origin: FocusOrigin,
+    enabled: bool,
     click: Option<ClickAction>,
     disabled_reason: Option<String>,
     label: AnyElement,
 ) -> Stateful<Div> {
-    let enabled = click.is_some();
     let mut button = div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -191,6 +191,9 @@ fn row_button(
             move |event: &ClickEvent, window: &mut Window, cx: &mut App| click(event, window, cx),
         );
     }
+    if !enabled {
+        button = crate::mode_view::attach_disabled_tooltip(button, disabled_reason.clone());
+    }
     let look =
         ControlLook::button(theme.palette, origin, enabled).with_disabled_reason(disabled_reason);
     apply_control_look(button, Some(focus), look)
@@ -212,6 +215,10 @@ pub(crate) fn chooser_button(
     } else {
         label.into_any_element()
     };
+    let disabled_reason = (!enabled)
+        .then_some(view.controls_lock_reason)
+        .flatten()
+        .map(str::to_string);
     row_button(
         theme,
         chooser_texts::CHOOSER_CONTROL_ID,
@@ -219,8 +226,9 @@ pub(crate) fn chooser_button(
         width,
         focus,
         origin,
+        enabled,
         enabled.then_some(click),
-        None,
+        disabled_reason,
         body,
     )
     .overflow_hidden()
@@ -245,6 +253,7 @@ pub(crate) fn settings_button(
         width,
         focus,
         origin,
+        true,
         Some(click),
         None,
         body,
@@ -263,6 +272,8 @@ pub(crate) fn send_button(
     let disabled_reason = (!view.send.enabled)
         .then(|| view.send.reason_text.clone())
         .flatten();
+    let sending_press = view.send.reason == Some(crate::composer_model::SendBlocker::Sending);
+    let click = (view.send.enabled || sending_press).then_some(click);
     row_button(
         theme,
         "composer-send",
@@ -270,7 +281,8 @@ pub(crate) fn send_button(
         width,
         focus,
         origin,
-        view.send.enabled.then_some(click),
+        view.send.enabled,
+        click,
         disabled_reason,
         composer_texts::SEND_LABEL.into_any_element(),
     )

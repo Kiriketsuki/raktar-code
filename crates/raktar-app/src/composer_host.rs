@@ -109,12 +109,14 @@ pub struct ComposerHost {
     pub(crate) notice_check_focus: FocusHandle,
     pub(crate) notice_settings_focus: FocusHandle,
     pub(crate) notice_close_focus: FocusHandle,
+    pub(crate) approval_decline: crate::approval_decline_host::ApprovalDeclineHost,
     pub send_focus: FocusHandle,
     pub area_width: f32,
 }
 
 impl ComposerHost {
     pub fn new(cx: &mut Context<MainWindow>) -> Self {
+        let approval_decline = crate::approval_decline_host::ApprovalDeclineHost::new(cx);
         Self {
             machines: BTreeMap::new(),
             pending_saves: BTreeMap::new(),
@@ -143,6 +145,7 @@ impl ComposerHost {
             notice_check_focus: control_focus_handle(cx),
             notice_settings_focus: control_focus_handle(cx),
             notice_close_focus: control_focus_handle(cx),
+            approval_decline,
             send_focus: control_focus_handle(cx),
             area_width: 0.0,
         }
@@ -153,6 +156,7 @@ pub struct ThreadComposerInput {
     pub composer: Entity<ComposerView>,
     pub composer_width: f32,
     pub limit_notice: Option<String>,
+    pub approval_note: Option<String>,
     pub banner: Option<Entity<StandingNoticeView>>,
     pub row: Div,
     pub on_area_width: WeakEntity<MainWindow>,
@@ -178,7 +182,7 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn on_thread_text_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn on_thread_text_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(key) = self.current_thread_key() else {
             return;
         };
@@ -187,6 +191,7 @@ impl MainWindow {
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
         self.composer.text_check = text_check(&text);
+        self.on_thread_text_changed_for_approvals(&key, &text, window, cx);
         set_thread_text(cx, &key, text);
     }
 
@@ -270,6 +275,7 @@ impl MainWindow {
             && matches!(self.view.route(), Route::Thread { .. })
         {
             window.focus(&handle, cx);
+            self.sync_composer_focus_for_approvals(window, cx);
             self.composer.focus_pending = false;
         }
     }
@@ -597,11 +603,13 @@ impl MainWindow {
             TextCheck::TooLong { excess } => Some(composer_texts::too_long_notice(excess)),
             _ => None,
         };
+        let approval_note = self.composer_approval_note(cx);
         let row = self.composer_control_row(theme, &view, composer_width, window, cx);
         Some(ThreadComposerInput {
             composer,
             composer_width,
             limit_notice,
+            approval_note,
             banner: self.notice_view.clone(),
             row,
             on_area_width: cx.weak_entity(),
@@ -652,6 +660,9 @@ fn render_thread_composer(theme: &Theme, input: ThreadComposerInput) -> Div {
     }
     if let Some(text) = input.limit_notice {
         column = column.child(render_limit_notice(theme, text));
+    }
+    if let Some(text) = input.approval_note {
+        column = column.child(crate::approval_note_view::render_approval_note(theme, text));
     }
     column = column.child(input.composer).child(input.row);
     let area_target = input.on_area_width;

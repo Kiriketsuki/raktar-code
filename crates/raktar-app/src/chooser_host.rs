@@ -111,11 +111,68 @@ impl MainWindow {
                 set_drafts(cx, next.drafts);
             }
             Route::Thread { thread_id, .. } => {
+                if self.is_thread_controls_locked(&thread_id) {
+                    return;
+                }
                 self.thread_mode_state_mut(&thread_id).choose_mode(mode);
             }
             Route::Home | Route::Unknown => return,
         }
         cx.notify();
+    }
+
+    pub(crate) fn is_thread_controls_locked(&self, thread_id: &str) -> bool {
+        if self
+            .composer
+            .mode_states
+            .get(thread_id)
+            .is_some_and(|state| state.in_flight.is_some())
+        {
+            return true;
+        }
+        let Some(key) = self
+            .current_thread_key()
+            .filter(|key| key.thread_id == thread_id)
+        else {
+            return false;
+        };
+        self.is_thread_declining(&key)
+            || self
+                .composer
+                .machines
+                .get(&key)
+                .is_some_and(SendMachine::is_sending)
+    }
+
+    pub(crate) fn thread_needs_mode_command(&self, thread_id: &str) -> bool {
+        self.thread_has_data(thread_id)
+            && self
+                .composer
+                .mode_states
+                .get(thread_id)
+                .is_some_and(|state| state.in_flight.is_none() && state.pending_change().is_some())
+    }
+
+    pub(crate) fn thread_has_pending_mode_change(&self, thread_id: &str) -> bool {
+        self.composer
+            .mode_states
+            .get(thread_id)
+            .is_some_and(|state| state.in_flight.is_some() || state.pending_change().is_some())
+    }
+
+    pub(crate) fn on_thread_left_for_mode(&mut self, thread_id: Option<&str>) {
+        let Some(thread_id) = thread_id else {
+            return;
+        };
+        if let Some(state) = self.composer.mode_states.get_mut(thread_id) {
+            state.on_thread_left();
+        }
+    }
+
+    pub(crate) fn cancel_mode_send_for_stop(&mut self, thread_id: &str) {
+        if let Some(state) = self.composer.mode_states.get_mut(thread_id) {
+            state.cancel_send();
+        }
     }
 
     pub(crate) fn thread_has_data(&self, thread_id: &str) -> bool {
@@ -259,50 +316,57 @@ impl MainWindow {
 
     fn chooser_route_facts(&self, cx: &App) -> Option<ChooserRouteFacts> {
         match self.view.route() {
-            Route::Draft { draft_id } => {
-                let draft = with_drafts(cx, |drafts| drafts.get(draft_id).cloned()).flatten()?;
-                let has_project = self.view.catalog().project(&draft.project_id).is_some();
-                let context = ChoiceContext::Draft {
-                    choice: StoredModelChoice::from_draft(&draft),
-                    permission_mode: draft.permission_mode.clone(),
-                };
-                let sending = self.draft_machine_sending(&draft.draft_id);
-                Some(ChooserRouteFacts {
-                    context,
-                    has_project,
-                    sending,
-                    promoting: draft.is_promoting(),
-                    mode_pending: false,
-                })
-            }
-            Route::Thread { thread_id, .. } => {
-                let choice = self.thread_model_choice(thread_id);
-                let (permission_mode, pending_mode, mode_pending) =
-                    self.thread_mode_context(thread_id);
-                let context = ChoiceContext::Thread {
-                    choice,
-                    permission_mode,
-                    pending_mode,
-                    has_data: self.thread_has_data(thread_id),
-                };
-                let key = self.current_thread_key();
-                let sending = key
-                    .and_then(|key| self.composer.machines.get(&key))
-                    .is_some_and(SendMachine::is_sending);
-                let has_project = self
-                    .view
-                    .catalog()
-                    .thread(thread_id)
-                    .is_some_and(|row| self.view.catalog().project(&row.project_id).is_some());
-                Some(ChooserRouteFacts {
-                    context,
-                    has_project,
-                    sending,
-                    promoting: false,
-                    mode_pending,
-                })
-            }
+            Route::Draft { draft_id } => self.draft_chooser_facts(draft_id, cx),
+            Route::Thread { thread_id, .. } => Some(self.thread_chooser_facts(thread_id)),
             Route::Home | Route::Unknown => None,
+        }
+    }
+
+    fn draft_chooser_facts(&self, draft_id: &str, cx: &App) -> Option<ChooserRouteFacts> {
+        let draft = with_drafts(cx, |drafts| drafts.get(draft_id).cloned()).flatten()?;
+        let has_project = self.view.catalog().project(&draft.project_id).is_some();
+        let context = ChoiceContext::Draft {
+            choice: StoredModelChoice::from_draft(&draft),
+            permission_mode: draft.permission_mode.clone(),
+        };
+        let sending = self.draft_machine_sending(&draft.draft_id);
+        Some(ChooserRouteFacts {
+            context,
+            has_project,
+            sending,
+            promoting: draft.is_promoting(),
+            mode_pending: false,
+        })
+    }
+
+    fn thread_chooser_facts(&self, thread_id: &str) -> ChooserRouteFacts {
+        let choice = self.thread_model_choice(thread_id);
+        let (permission_mode, pending_mode, mode_pending) = self.thread_mode_context(thread_id);
+        let context = ChoiceContext::Thread {
+            choice,
+            permission_mode,
+            pending_mode,
+            has_data: self.thread_has_data(thread_id),
+        };
+        let key = self.current_thread_key();
+        let sending = key
+            .as_ref()
+            .and_then(|key| self.composer.machines.get(key))
+            .is_some_and(SendMachine::is_sending)
+            || key
+                .as_ref()
+                .is_some_and(|key| self.is_thread_declining(key));
+        let has_project = self
+            .view
+            .catalog()
+            .thread(thread_id)
+            .is_some_and(|row| self.view.catalog().project(&row.project_id).is_some());
+        ChooserRouteFacts {
+            context,
+            has_project,
+            sending,
+            promoting: false,
+            mode_pending,
         }
     }
 
@@ -483,18 +547,32 @@ impl MainWindow {
             return;
         };
         let outcome = finish_mode_command(state, &command_id, result, current.as_deref());
-        self.dispatch_mode_outcome(outcome, cx);
+        self.dispatch_mode_outcome(&thread_id, outcome, cx);
         self.sync_chooser_popup(cx);
         cx.notify();
     }
 
-    fn dispatch_mode_outcome(&mut self, outcome: ModeCommandOutcome, cx: &mut Context<Self>) {
+    fn dispatch_mode_outcome(
+        &mut self,
+        thread_id: &str,
+        outcome: ModeCommandOutcome,
+        cx: &mut Context<Self>,
+    ) {
         match outcome {
-            ModeCommandOutcome::SendMessage => self.on_thread_composer_send(cx),
+            ModeCommandOutcome::SendMessage => {
+                self.on_mode_command_succeeded_for_send(thread_id, cx)
+            }
             ModeCommandOutcome::StartModeCommand(command) => self.start_mode_command(command, cx),
-            ModeCommandOutcome::Uncertain { reason } => self.push_mode_uncertain(&reason, cx),
-            ModeCommandOutcome::Failed { reason } => self.push_mode_failure(&reason, cx),
+            ModeCommandOutcome::Uncertain { reason } => {
+                self.on_mode_command_aborted_for_send(thread_id, cx);
+                self.push_mode_uncertain(&reason, cx);
+            }
+            ModeCommandOutcome::Failed { reason } => {
+                self.on_mode_command_aborted_for_send(thread_id, cx);
+                self.push_mode_failure(&reason, cx);
+            }
             ModeCommandOutcome::DroppedWrongThread => {
+                self.on_mode_command_aborted_for_send(thread_id, cx);
                 self.push_notice(
                     Notice::timed(
                         MODE_FAILED_NOTICE_ID,
@@ -553,6 +631,7 @@ impl MainWindow {
                 continue;
             };
             let outcome = state.on_command_lost(&command_id, PROGRESS_NOTE.to_string());
+            self.on_mode_command_aborted_for_send(&thread_id, cx);
             if let ModeCommandOutcome::Uncertain { reason } = outcome {
                 self.push_mode_uncertain(&reason, cx);
             }

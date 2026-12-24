@@ -21,6 +21,7 @@ In scope for Slice 2:
 
 - The bind host that the desktop shell sends for each exposure mode.
 - The shell behavior on an exposure mode change, when no usable network address exists and when a network address changes.
+- The close of each connection from the internet.
 - The bind hosts that the server accepts and refuses.
 
 Waiting for later specs and areas:
@@ -67,7 +68,8 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - Exposure mode. Loopback mode or Network mode of a local server.
 - Loopback mode. Exposure mode where the server listens on the loopback address only.
 - Network mode. Exposure mode where the server also listens for other machines.
-- Usable network address. A non-internal IPv4 address outside 127.0.0.0/8, 169.254.0.0/16 and 198.18.0.0/15.
+- Usable network address. A non-internal IPv4 address outside 127.0.0.0/8, 169.254.0.0/16 and 198.18.0.0/15. A public address is no usable network address.
+- Public address. An address of the class public of `14-interface-state-and-sync.md` B172.
 
 ## Behaviour
 
@@ -134,6 +136,12 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 ### Slice 1 clarification: No console window on Windows
 
 - B51. On Windows, the packaged app starts with no console window. It opens none for its local server. The server opens none for an agent and none for another program that it starts, such as Git. A program that an agent starts shows none either, unless it opens a window on its own. This is baseline behaviour.
+
+### Slice 2: Connections from the internet
+
+- B52. The server closes each connection from the internet. It looks at both ends of each new connection. One end is its own address, and the other end is the address of the client. When one of them is a public address, the server closes the connection before it reads a request. The client gets no answer. Both ends count, because a router can forward a port to a private address of the machine. So a forwarded port does not work. This holds in both exposure modes and for each route, also for the environment card. The log gets a warning with both addresses for the first closed connection. After it, the log gets at most one such line in a minute. This line also gives the number of connections that closed without a line since the line before. This is a rule of Raktar Code, not baseline behaviour. The baseline has this rule only for a server that runs as a service. The server of its desktop app serves such a connection.
+- B53. An address is public here when `14-interface-state-and-sync.md` B172 gives it the class public. So a connection over the home network, a tailnet or a VPN works as before. A connection over `169.254.0.0/16` stays open too, for example over a cable between two machines. A machine with a public address only has no usable network address. It needs a private network, such as a tailnet, before another machine can connect. In Slice 2 the server listens on IPv4 only. This is a rule of Raktar Code, not baseline behaviour. The service of the baseline has the same IPv4 ranges, but it closes a connection over `169.254.0.0/16` too. In the desktop app of the baseline, a public address counts as a usable network address.
+- B54. The server sees only the two addresses of a connection, so it cannot know each client from the internet. A router can put its own private address in the place of the address of the client. A proxy or a tunnel on the same machine connects with an address of this machine. The server keeps these connections open. An internet provider can give its customers addresses in `100.64.0.0/10`, and the server takes such a client for one of a private network. A client that comes in one of these ways still needs an access session, as each other client does. A private network can also use public addresses inside. The server then closes its connections. The service of the baseline has these limits too.
 
 ## States and transitions
 
@@ -246,6 +254,7 @@ The server writes this record after it binds its listener and removes it on clea
 - E17. The person selects Network mode while no usable network address exists. The shell returns an error that names the port. The saved mode stays as before and the running server stays.
 - E18. The restarted server does not become ready in the new mode. The startup failure rules of B28 to B32 and E7 apply.
 - E19. The desktop app ends without a stop while its local server starts or runs. The server ends under B50. A start of the app in this time waits under `08-desktop-shell-and-frame.md` B58.
+- E20. A client from the internet connects to the server, for example over a forwarded port. The server closes the connection with no answer under B52. The app of the client shows the message of `18-environments-and-access.md` B96.
 
 ## Acceptance criteria
 
@@ -281,6 +290,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A30. (B16, B17, B28, B29) Use a test build that waits between the scan of the desktop shell and the start of the server. Let another program take the port in this time. Check that the next start of the server uses the next free port. Check that the app connects to it. Quit the app and do the same again, but free the port before the next start. Check that this start uses the same port.
 - A31. (B50, E19) End the process of the desktop app by force while the server starts. Check that the server ends too. Do the same after the server is ready and while an agent works. Check after 6 seconds that the server and the agent process are gone. Start the app again. Check that it opens with no error. Start a server by hand and end the program that started it. Check that the server goes on.
 - A32. (B51) Start the packaged app on Windows from a shortcut. Let an agent run a command, and open the diff of a changed file. Look at the screen the whole time. Check that no console window opens, not even for a moment.
+- A33. (B52, B53, B54, E20) Use a test build that sets both addresses of a connection. Connect from `192.168.7.4`, from `100.64.0.9` and from `169.254.3.3` to a private address of the server. Check that each client gets the environment card. Connect from `198.51.100.20` to a private address of the server, as over a forwarded port. Check that the connection closes with no answer. Connect from `192.168.7.4` to the address `198.51.100.21` of the server. Check that the connection closes with no answer. Connect 50 times from `198.51.100.20` in ten seconds. Check that the log gets at most one line in this time. Wait one minute and connect once more. Check that the log gets one line with the number of closed connections that have no line. Save Network mode, and leave the machine with a public address only. Start the app. Check that the server listens on a loopback address only.
 
 ## Open questions
 

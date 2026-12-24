@@ -1,0 +1,55 @@
+{
+  "project": {"project_id": "harbor", "title": "Harbor"},
+  "thread": {"thread_id": "release-plan", "title": "Release plan"},
+  "open_rows": ["cmd-done"],
+  "runs": [
+    {"run_id": "run-1", "thread_id": "release-plan", "ordinal": 1, "status": "completed"}
+  ],
+  "pending_requests": [],
+  "items": [
+    {
+      "item_id": "cmd-done", "thread_id": "release-plan", "run_id": "run-1",
+      "ordinal": 1, "type": "command", "status": "completed",
+      "body": {
+        "title": "Run the test suite",
+        "input": "cargo test --workspace",
+        "output": "running 128 tests\ntest result: ok. 128 passed",
+        "created_at": "2026-12-24T04:00:00Z"
+      },
+      "updated_at": "2026-12-24T04:00:02Z"
+    },
+    {
+      "item_id": "cmd-failed", "thread_id": "release-plan", "run_id": "run-1",
+      "ordinal": 2, "type": "command", "status": "failed",
+      "body": {
+        "title": "Package the build",
+        "input": "cargo package",
+        "output": "error: missing archive",
+        "created_at": "2026-12-24T04:00:03Z"
+      },
+      "updated_at": "2026-12-24T04:00:04Z"
+    },
+    {
+      "item_id": "plan-1", "thread_id": "release-plan", "run_id": "run-1",
+      "ordinal": 3, "type": "plan", "status": "completed",
+      "body": {
+        "steps": [
+          {"text": "Run the checks", "state": "completed"},
+          {"text": "Tag the release", "state": "running"},
+          {"text": "Package the build", "state": "pending"}
+        ],
+        "created_at": "2026-12-24T04:00:05Z"
+      },
+      "updated_at": "2026-12-24T04:00:06Z"
+    },
+    {
+      "item_id": "notice-1", "thread_id": "release-plan", "run_id": "run-1",
+      "ordinal": 4, "type": "notice", "status": "completed",
+      "body": {
+        "text": "The agent could not open its earlier conversation.",
+        "created_at": "2026-12-24T04:00:07Z"
+      },
+      "updated_at": "2026-12-24T04:00:07Z"
+    }
+  ]
+}

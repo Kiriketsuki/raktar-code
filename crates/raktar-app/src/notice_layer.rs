@@ -1,15 +1,16 @@
 //! Notice layer of the main window of spec 08 B49 and B50.
 
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, Stateful, Window, div, px};
+use gpui::{Context, Div, Entity, Stateful, Subscription, Window, div, px};
 
 use crate::main_window::MainWindow;
-use crate::notice_view::NoticeHost;
+use crate::notice_view::{NoticeDismissed, NoticeHost};
 use crate::notices::Notice;
 
 pub struct NoticeLayer {
     host: Option<Entity<NoticeHost>>,
     pending: Vec<Notice>,
+    _subscription: Option<Subscription>,
 }
 
 impl NoticeLayer {
@@ -17,11 +18,17 @@ impl NoticeLayer {
         Self {
             host: None,
             pending: Vec::new(),
+            _subscription: None,
         }
     }
 
     pub(crate) fn install(&mut self, window: &mut Window, cx: &mut Context<MainWindow>) {
-        self.host = Some(cx.new(|cx| NoticeHost::new(window, cx)));
+        let host = cx.new(|cx| NoticeHost::new(window, cx));
+        let subscription = cx.subscribe(&host, |this, _host, event: &NoticeDismissed, cx| {
+            this.on_notice_dismissed(event, cx);
+        });
+        self.host = Some(host);
+        self._subscription = Some(subscription);
     }
 
     pub(crate) fn push(&mut self, notice: Notice) {

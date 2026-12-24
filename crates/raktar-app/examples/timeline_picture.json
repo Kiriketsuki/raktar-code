@@ -7,6 +7,7 @@
     "thread_id": "release-plan",
     "title": "Release plan"
   },
+  "composer_text": "First line of the draft\nSecond line of the draft\nThird line of the draft",
   "runs": [
     {
       "run_id": "run-1",

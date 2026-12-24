@@ -25,7 +25,7 @@ use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_follow::KeptPlace;
 use crate::timeline_layout::column_layout;
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
-use crate::timeline_row_view::{RenderContext, TimelineEntry};
+use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{EarlyMessage, TimelineRow, TimelineRow::Assistant};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{

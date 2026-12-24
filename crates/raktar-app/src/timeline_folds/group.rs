@@ -2,24 +2,24 @@
 
 use super::*;
 
-use super::cut::ItemAttemptLookup;
+use super::cut::{ItemAttemptLookup, runs_have_multiple_attempts};
 use crate::fold_texts::{FOLD_KIND_GROUP, KEY_PREFIX, fold_counts_label, fold_key};
 use crate::thread_status::STATUS_WAITING;
 use crate::tool_row_texts as texts;
 
-pub(super) fn fold_tool_groups(
-    rows: &[TimelineRow],
-    infos: &HashMap<String, RunInfo>,
-    attempts: &ItemAttemptLookup<'_>,
-    open_folds: &BTreeSet<String>,
-    standalone: &HashSet<String>,
+pub(super) fn fold_tool_groups<'a, 'b>(
+    rows: &'a [TimelineRow],
+    infos: &'a HashMap<String, RunInfo>,
+    attempts: Option<&'a mut ItemAttemptLookup<'b>>,
+    open_folds: &'a BTreeSet<String>,
+    standalone: &'a HashSet<String>,
 ) -> (Vec<TimelineRow>, HashMap<String, String>) {
     GroupPass::new(rows, infos, attempts, open_folds, standalone).run()
 }
 
-struct GroupPass<'a> {
+struct GroupPass<'a, 'b> {
     rows: &'a [TimelineRow],
-    attempts: &'a ItemAttemptLookup<'a>,
+    attempts: Option<&'a mut ItemAttemptLookup<'b>>,
     open_folds: &'a BTreeSet<String>,
     standalone: &'a HashSet<String>,
     active_run: Option<&'a str>,
@@ -28,11 +28,11 @@ struct GroupPass<'a> {
     skipped: HashSet<String>,
 }
 
-impl<'a> GroupPass<'a> {
+impl<'a, 'b> GroupPass<'a, 'b> {
     fn new(
         rows: &'a [TimelineRow],
         infos: &'a HashMap<String, RunInfo>,
-        attempts: &'a ItemAttemptLookup<'a>,
+        attempts: Option<&'a mut ItemAttemptLookup<'b>>,
         open_folds: &'a BTreeSet<String>,
         standalone: &'a HashSet<String>,
     ) -> Self {
@@ -74,12 +74,16 @@ impl<'a> GroupPass<'a> {
                 index += 1;
                 continue;
             };
+            let start_attempt = self
+                .attempts
+                .as_deref_mut()
+                .and_then(|lookup| lookup.attempt_id(member.item_id()));
             let end = group_end(
                 self.rows,
                 index,
                 run_id,
-                self.attempts.attempt_id(member.item_id()),
-                Some(self.attempts),
+                start_attempt,
+                self.attempts.as_deref_mut(),
                 self.standalone,
             );
             if end.saturating_sub(index) < 2 {
@@ -193,9 +197,20 @@ fn group_is_open(
 
 pub(crate) fn migrate_open_group_keys(
     base_rows: &[TimelineRow],
+    runs: &[Value],
+    items: &[Value],
+    item_overrides: Option<&ItemOverrides>,
     open_folds: &mut BTreeSet<String>,
 ) {
-    let descriptors = group_descriptors(base_rows);
+    if !open_folds
+        .iter()
+        .any(|key| group_key_first_item(key).is_some())
+    {
+        return;
+    }
+    let mut attempts = ItemAttemptLookup::new(items, item_overrides);
+    let lookup = runs_have_multiple_attempts(runs).then_some(&mut attempts);
+    let descriptors = group_descriptors(base_rows, lookup);
     let keys: Vec<String> = open_folds.iter().cloned().collect();
     for key in keys {
         let Some(old_first) = group_key_first_item(&key) else {
@@ -220,7 +235,10 @@ pub(crate) fn group_key_first_item(key: &str) -> Option<&str> {
     Some(first)
 }
 
-fn group_descriptors(base_rows: &[TimelineRow]) -> Vec<(String, Vec<String>)> {
+fn group_descriptors(
+    base_rows: &[TimelineRow],
+    mut attempts: Option<&mut ItemAttemptLookup<'_>>,
+) -> Vec<(String, Vec<String>)> {
     let mut result = Vec::new();
     let mut index = 0;
     while index < base_rows.len() {
@@ -235,7 +253,17 @@ fn group_descriptors(base_rows: &[TimelineRow]) -> Vec<(String, Vec<String>)> {
             index += 1;
             continue;
         };
-        let end = group_end(base_rows, index, run_id, None, None, &HashSet::new());
+        let start_attempt = attempts
+            .as_deref_mut()
+            .and_then(|lookup| lookup.attempt_id(member.item_id()));
+        let end = group_end(
+            base_rows,
+            index,
+            run_id,
+            start_attempt,
+            attempts.as_deref_mut(),
+            &HashSet::new(),
+        );
         if end.saturating_sub(index) >= 2 {
             let group = group_rows(base_rows, index, end);
             let first = group.first().map(GroupMember::item_id).unwrap_or_default();
@@ -283,7 +311,7 @@ fn group_end(
     start: usize,
     run_id: &str,
     start_attempt: Option<&str>,
-    attempts: Option<&ItemAttemptLookup<'_>>,
+    mut attempts: Option<&mut ItemAttemptLookup<'_>>,
     standalone: &HashSet<String>,
 ) -> usize {
     let mut end = start + 1;
@@ -293,8 +321,10 @@ fn group_end(
         .and_then(group_member)
     {
         let same_run = next.run_id() == Some(run_id);
-        let same_attempt =
-            attempts.is_none_or(|lookup| lookup.attempt_id(next.item_id()) == start_attempt);
+        let same_attempt = match attempts.as_deref_mut() {
+            Some(lookup) => lookup.attempt_id(next.item_id()) == start_attempt,
+            None => true,
+        };
         if same_run && same_attempt {
             end += 1;
         } else {

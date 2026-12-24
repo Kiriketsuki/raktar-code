@@ -148,10 +148,10 @@ pub fn apply_folds_with_items(
 ) -> FoldOutcome {
     let (infos, run_order) = run_infos(runs);
     let mut item_times = split::ItemTimeLookup::new(items, item_overrides);
-    let attempts = cut::ItemAttemptLookup::new(items, item_overrides);
+    let mut attempts = cut::ItemAttemptLookup::new(items, item_overrides);
     let cut_outcome =
-        cut::fold_cut_attempts(base_rows, runs, &attempts, &mut item_times, open_folds);
-    let (plans, mut standalone) = ended_plans(
+        cut::fold_cut_attempts(base_rows, runs, &mut attempts, &mut item_times, open_folds);
+    let (plans, mut standalone) = ended_plans_with_cut(
         &cut_outcome.rows,
         &infos,
         &run_order,
@@ -163,8 +163,9 @@ pub fn apply_folds_with_items(
     let (run_rows, run_owners) = fold_ended_runs(&cut_outcome.rows, &plans);
     let mut owners = merge_owners(cut_outcome.owners, run_owners);
     standalone.extend(cut_outcome.standalone);
+    let group_attempts = cut::runs_have_multiple_attempts(runs).then_some(&mut attempts);
     let (rows, group_owners) =
-        fold_tool_groups(&run_rows, &infos, &attempts, open_folds, &standalone);
+        fold_tool_groups(&run_rows, &infos, group_attempts, open_folds, &standalone);
     owners.extend(group_owners);
     FoldOutcome { rows, owners }
 }
@@ -218,7 +219,26 @@ fn is_work_status(status: &str) -> bool {
     matches!(status, STATUS_PREPARING | STATUS_STARTING | STATUS_RUNNING)
 }
 
+#[cfg(test)]
 fn ended_plans(
+    base_rows: &[TimelineRow],
+    infos: &HashMap<String, RunInfo>,
+    run_order: &[String],
+    item_times: &mut split::ItemTimeLookup<'_>,
+    open_folds: &BTreeSet<String>,
+) -> (Vec<EndedPlan>, HashSet<String>) {
+    ended_plans_with_cut(
+        base_rows,
+        infos,
+        run_order,
+        &HashSet::new(),
+        &HashMap::new(),
+        item_times,
+        open_folds,
+    )
+}
+
+fn ended_plans_with_cut(
     base_rows: &[TimelineRow],
     infos: &HashMap<String, RunInfo>,
     run_order: &[String],
@@ -495,3 +515,7 @@ mod split_tests;
 #[cfg(test)]
 #[path = "timeline_folds_cut_tests.rs"]
 mod cut_tests;
+
+#[cfg(test)]
+#[path = "timeline_folds_cut_extra_tests.rs"]
+mod cut_extra_tests;

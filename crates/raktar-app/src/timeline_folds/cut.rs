@@ -1,5 +1,6 @@
 //! Cut-work fold planning for superseded attempts of a run. Spec 11 B80.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
@@ -21,35 +22,58 @@ const ITEM_ID_FIELD: &str = "item_id";
 const ATTEMPT_STATUS_SUPERSEDED: &str = "superseded";
 
 pub(super) struct ItemAttemptLookup<'a> {
+    items: &'a [Value],
     overrides: Option<&'a ItemOverrides>,
-    by_id: HashMap<&'a str, Option<&'a str>>,
+    by_id: Option<HashMap<&'a str, Option<&'a str>>>,
 }
 
 impl<'a> ItemAttemptLookup<'a> {
     pub(super) fn new(items: &'a [Value], overrides: Option<&'a ItemOverrides>) -> Self {
-        let mut by_id = HashMap::with_capacity(items.len());
-        for item in items {
-            if let Some(id) = text_field(item, ITEM_ID_FIELD) {
-                by_id.insert(id, item_attempt_id(item));
-            }
+        Self {
+            items,
+            overrides,
+            by_id: None,
         }
-        Self { overrides, by_id }
     }
 
-    pub(super) fn attempt_id(&self, id: &str) -> Option<&str> {
+    pub(super) fn attempt_id(&mut self, id: &str) -> Option<&'a str> {
         if let Some(item) = self.overrides.and_then(|overrides| overrides.get(id)) {
             return item_attempt_id(item);
         }
-        self.by_id.get(id).copied().flatten()
+        let by_id = self.by_id.get_or_insert_with(|| index_attempts(self.items));
+        by_id.get(id).copied().flatten()
     }
+
+    #[cfg(test)]
+    pub(super) fn is_built(&self) -> bool {
+        self.by_id.is_some()
+    }
+}
+
+fn index_attempts(items: &[Value]) -> HashMap<&str, Option<&str>> {
+    let mut by_id = HashMap::with_capacity(items.len());
+    for item in items {
+        if let Some(id) = text_field(item, ITEM_ID_FIELD) {
+            by_id.insert(id, item_attempt_id(item));
+        }
+    }
+    by_id
 }
 
 fn item_attempt_id(item: &Value) -> Option<&str> {
     text_field(item, ATTEMPT_ID_FIELD).filter(|value| !value.is_empty())
 }
 
-pub(super) struct CutOutcome {
-    pub(super) rows: Vec<TimelineRow>,
+pub(super) fn runs_have_multiple_attempts(runs: &[Value]) -> bool {
+    runs.iter().any(|run| {
+        run.get(ATTEMPTS_FIELD)
+            .and_then(Value::as_array)
+            .is_some_and(|attempts| attempts.len() > 1)
+    })
+}
+
+pub(super) struct CutOutcome<'a> {
+    pub(super) rows: Cow<'a, [TimelineRow]>,
     pub(super) owners: HashMap<String, String>,
     pub(super) standalone: HashSet<String>,
     pub(super) members: HashSet<String>,
@@ -65,25 +89,32 @@ struct CutPlan {
     end_time: Option<i64>,
 }
 
-pub(super) fn fold_cut_attempts(
-    base_rows: &[TimelineRow],
+pub(super) fn fold_cut_attempts<'a>(
+    base_rows: &'a [TimelineRow],
     runs: &[Value],
-    attempts: &ItemAttemptLookup<'_>,
+    attempts: &mut ItemAttemptLookup<'_>,
     item_times: &mut ItemTimeLookup<'_>,
     open_folds: &BTreeSet<String>,
-) -> CutOutcome {
+) -> CutOutcome<'a> {
     let superseded = superseded_attempts(runs);
     if superseded.is_empty() {
-        return CutOutcome {
-            rows: base_rows.to_vec(),
-            owners: HashMap::new(),
-            standalone: HashSet::new(),
-            members: HashSet::new(),
-            end_times: HashMap::new(),
-        };
+        return empty_cut_outcome(base_rows);
     }
     let plans = build_cut_plans(base_rows, &superseded, attempts, item_times, open_folds);
+    if plans.is_empty() {
+        return empty_cut_outcome(base_rows);
+    }
     apply_cut_plans(base_rows, plans)
+}
+
+fn empty_cut_outcome(base_rows: &[TimelineRow]) -> CutOutcome<'_> {
+    CutOutcome {
+        rows: Cow::Borrowed(base_rows),
+        owners: HashMap::new(),
+        standalone: HashSet::new(),
+        members: HashSet::new(),
+        end_times: HashMap::new(),
+    }
 }
 
 fn superseded_attempts(runs: &[Value]) -> HashSet<(&str, &str)> {
@@ -116,7 +147,7 @@ fn superseded_attempts(runs: &[Value]) -> HashSet<(&str, &str)> {
 fn build_cut_plans(
     base_rows: &[TimelineRow],
     superseded: &HashSet<(&str, &str)>,
-    attempts: &ItemAttemptLookup<'_>,
+    attempts: &mut ItemAttemptLookup<'_>,
     item_times: &mut ItemTimeLookup<'_>,
     open_folds: &BTreeSet<String>,
 ) -> Vec<CutPlan> {
@@ -216,7 +247,7 @@ fn ended_with_complete_answer(rows: &[&TimelineRow]) -> bool {
     )
 }
 
-fn apply_cut_plans(base_rows: &[TimelineRow], plans: Vec<CutPlan>) -> CutOutcome {
+fn apply_cut_plans<'a>(base_rows: &'a [TimelineRow], plans: Vec<CutPlan>) -> CutOutcome<'a> {
     let mut before: HashMap<String, Vec<FoldRow>> = HashMap::new();
     let mut owners = HashMap::new();
     let mut standalone = HashSet::new();
@@ -251,7 +282,7 @@ fn apply_cut_plans(base_rows: &[TimelineRow], plans: Vec<CutPlan>) -> CutOutcome
         }
     }
     CutOutcome {
-        rows,
+        rows: Cow::Owned(rows),
         owners,
         standalone,
         members,

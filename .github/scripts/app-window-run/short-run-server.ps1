@@ -77,6 +77,9 @@ function Receive-ServerSnapshot {
             }
         }
         throw "snapshot for stream $StreamName did not arrive before timeout."
+    } catch {
+        $safeMsg = Protect-SensitiveText -Text $_.Exception.Message
+        throw "server socket failed on stream ${StreamName}: $safeMsg"
     } finally {
         Close-QuerySocket -Socket $ws
         $cts.Dispose()
@@ -127,11 +130,20 @@ function Start-QueryServerProcess {
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $psi
     if (-not $process.Start()) { throw 'query server could not start.' }
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-    $process.StandardInput.WriteLine($launch)
-    $process.StandardInput.Flush()
-    Wait-QueryServerReady -Process $process
-    return [pscustomobject]@{ Process = $process; StderrTask = $stderrTask; Port = $port; Token = $token }
+    try {
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.WriteLine($launch)
+        $process.StandardInput.Flush()
+        Wait-QueryServerReady -Process $process
+        return [pscustomobject]@{ Process = $process; StderrTask = $stderrTask; Port = $port; Token = $token }
+    } catch {
+        try {
+            if (-not $process.HasExited) { $process.Kill() }
+        } catch {
+            # Ignore kill failure when the server already exited.
+        }
+        throw
+    }
 }
 
 function Open-QuerySessionPass {

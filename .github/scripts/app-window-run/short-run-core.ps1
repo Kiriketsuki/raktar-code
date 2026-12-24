@@ -2,13 +2,19 @@ $ShortRunFolderName = 'short-run'
 $ShortRunProjectFolderName = 'project'
 $ShortRunSessionsFolderName = 'sessions'
 $ShortRunShortcutName = 'RaktarCodeShortRun.lnk'
-$ShortRunProcessWaitSeconds = 15.0
+$ShortRunProcessWaitSeconds = 30.0
 $ShortRunTileOffsetLogicalPx = 16
 $ShortRunTileHalfSizeLogicalPx = 8
 $ShortRunTileMinSpread = 15
+$ShortRunBoxBackgroundOffsetLogicalPx = 60
+$ShortRunBoxInsideOffsetLogicalPx = 4
+$ShortRunBoxBorderScanMaxLogicalPx = 28
+$ShortRunBoxMinFillDelta = 6
+$ShortRunBoxMinBorderDelta = 25
 $ShortRunPeSignatureOffset = 0x3C
 $ShortRunPeSubsystemOffset = 0x5C
 $ShortRunPeGuiSubsystem = 2
+$ShortRunExpectedSteps = @(1, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 21, 22, 23, 28, 29, 30, 31, 32, 33, 34, 35, 54, 56, 57, 58)
 
 function Test-ExecutableIsGuiSubsystem {
     param([string]$ExecutablePath)
@@ -56,6 +62,8 @@ function New-ShortRunContext {
         ShortcutPath = $shortcutPath
         AppIsGuiSubsystem = (Test-ExecutableIsGuiSubsystem -ExecutablePath $AppProgramPath)
         Run = $null
+        Sessions = [System.Collections.Generic.List[object]]::new()
+        OpenDialogs = [System.Collections.Generic.List[IntPtr]]::new()
         TileColor = $null
         MovedMetrics = $null
         DraftComposerTop = $null
@@ -91,6 +99,44 @@ function New-AppDesktopShortcut {
     $shortcut.Save()
 }
 
+function Register-ShortRunDialog {
+    param($Context, [IntPtr]$DialogHandle)
+    if ($DialogHandle -ne [IntPtr]::Zero -and (-not $Context.OpenDialogs.Contains($DialogHandle))) {
+        $Context.OpenDialogs.Add($DialogHandle)
+    }
+}
+
+function Assert-ShortRunAppAlive {
+    param($Context, [string]$BeforeStep)
+    $alive = ($null -ne $Context.Run -and (-not (Test-ProcessEnded -Process $Context.Run.Process)) -and [AppWindowRunNative]::IsWindow($Context.Run.Handle))
+    if (-not $alive) {
+        Add-Failure "Short manual run stopped before ${BeforeStep}: the app window ended unexpectedly."
+    }
+    return $alive
+}
+
+function Assert-ShortRunStepCoverage {
+    param($Context)
+    $counts = @{}
+    foreach ($entry in $Context.Results) {
+        $stepNum = [int]$entry.Step
+        if (-not $counts.ContainsKey($stepNum)) { $counts[$stepNum] = 0 }
+        $counts[$stepNum]++
+    }
+    $missing = @($ShortRunExpectedSteps | Where-Object { -not $counts.ContainsKey($_) })
+    $duplicates = @($counts.Keys | Where-Object { $counts[$_] -gt 1 } | Sort-Object)
+    $unexpected = @($counts.Keys | Where-Object { $ShortRunExpectedSteps -notcontains $_ } | Sort-Object)
+    if ($missing.Count -gt 0) {
+        Add-Failure "Short manual run missing steps: $($missing -join ', ')."
+    }
+    if ($duplicates.Count -gt 0) {
+        Add-Failure "Short manual run duplicate steps: $($duplicates -join ', ')."
+    }
+    if ($unexpected.Count -gt 0) {
+        Add-Failure "Short manual run unexpected steps: $($unexpected -join ', ')."
+    }
+}
+
 function Add-ShortRunStepResult {
     param(
         $Context,
@@ -100,13 +146,14 @@ function Add-ShortRunStepResult {
         [string]$Status,
         [string]$Note = ''
     )
+    $safeNote = Protect-SensitiveText -Text $Note
     $Context.Results.Add([pscustomobject]@{
         Step = $StepNumber
         Status = $Status
-        Note = $Note
+        Note = $safeNote
     })
     if ($Status -eq 'failed') {
-        Add-Failure "Short run step $StepNumber ($ExpectedLine): $Note"
+        Add-Failure "Short run step $StepNumber ($ExpectedLine): $safeNote"
     }
 }
 
@@ -117,7 +164,7 @@ function Save-ShortRunPicture {
             -ScreenName "screen-short-run-$Stem.png" -WindowName "short-run-$Stem.png"
         return "short-run-$Stem.png"
     } catch {
-        Add-Failure "Short run picture $Stem failed: $($_.Exception.Message)"
+        Add-Failure "Short run picture $Stem failed: $(Protect-SensitiveText -Text $_.Exception.Message)"
         return ''
     }
 }
@@ -140,9 +187,23 @@ function New-ShortcutRunRecord {
     }
 }
 
+function Add-DebugStartConsolesToBaseline {
+    param($Context, [long[]]$BeforeHandles)
+    if ($Context.AppIsGuiSubsystem) { return }
+    $after = @([AppWindowRunNative]::ListVisibleConsoleHandles())
+    $added = [System.Collections.Generic.List[long]]::new()
+    foreach ($handle in $after) {
+        if ($BeforeHandles -notcontains $handle) { $added.Add([long]$handle) }
+    }
+    if ($added.Count -gt 0) {
+        [AppWindowRunNative]::AddConsoleHandlesToBaseline($added.ToArray())
+    }
+}
+
 function Start-AppViaShortcut {
     param($Context, [string]$Tag)
     $beforePids = @(Get-Process -Name 'raktar' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+    $preConsoles = @([AppWindowRunNative]::ListVisibleConsoleHandles())
     $savedEnv = @{}
     $savedEnv['LOCALAPPDATA'] = [Environment]::GetEnvironmentVariable('LOCALAPPDATA', 'Process')
     [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $Context.LocalAppData, 'Process')
@@ -172,8 +233,10 @@ function Start-AppViaShortcut {
     }
     try { $null = $process.Handle } catch { }
     $window = Wait-AppWindow -Process $process -WaitSeconds $WindowWaitSeconds
+    Add-DebugStartConsolesToBaseline -Context $Context -BeforeHandles $preConsoles
     $run = New-ShortcutRunRecord -Tag $Tag -Process $process -Window $window
     $script:LiveRuns.Add($run)
+    $Context.Sessions.Add($run)
     $Context.Run = $run
     return $run
 }
@@ -213,6 +276,51 @@ function Sample-TopBarTileColor {
         return [pscustomobject]@{ R = $r; G = $g; B = $b; Spread = [int]$spread }
     } finally {
         $bitmap.Dispose()
+    }
+}
+
+function Test-ShortRunMessageBoxPixels {
+    param([IntPtr]$Handle, [string]$WindowImagePath, $AnswerElement)
+    Add-Type -AssemblyName System.Drawing
+    $bounds = Get-ElementBounds -Element $AnswerElement
+    if ($null -eq $bounds) { return $null }
+    $metrics = Get-WindowMetrics -Handle $Handle
+    $scale = $metrics.Dpi / 96.0
+    $bitmap = [System.Drawing.Bitmap]::new($WindowImagePath)
+    try {
+        $midY = [int][Math]::Min($bitmap.Height - 1, [Math]::Max(0, [Math]::Round((($bounds.Top + $bounds.Bottom) / 2.0) - $metrics.Top)))
+        $leftX = [int][Math]::Round($bounds.Left - $metrics.Left)
+        $bgX = [int][Math]::Max(0, $leftX - [int][Math]::Round($ShortRunBoxBackgroundOffsetLogicalPx * $scale))
+        $inX = [int][Math]::Max(0, $leftX - [int][Math]::Round($ShortRunBoxInsideOffsetLogicalPx * $scale))
+        $bg = $bitmap.GetPixel($bgX, $midY)
+        $inside = $bitmap.GetPixel($inX, $midY)
+        $fillDelta = [Math]::Abs($inside.R - $bg.R) + [Math]::Abs($inside.G - $bg.G) + [Math]::Abs($inside.B - $bg.B)
+        $maxBorderDelta = 0
+        $scanMax = [int][Math]::Round($ShortRunBoxBorderScanMaxLogicalPx * $scale)
+        for ($dx = 2; $dx -le $scanMax; $dx++) {
+            $sx = [int][Math]::Max(0, $leftX - $dx)
+            $c = $bitmap.GetPixel($sx, $midY)
+            $d = [Math]::Abs($c.R - $bg.R) + [Math]::Abs($c.G - $bg.G) + [Math]::Abs($c.B - $bg.B)
+            if ($d -gt $maxBorderDelta) { $maxBorderDelta = $d }
+        }
+        $hasBox = ($fillDelta -ge $ShortRunBoxMinFillDelta -and $maxBorderDelta -ge $ShortRunBoxMinBorderDelta)
+        return [pscustomobject]@{ HasBox = $hasBox; FillDelta = $fillDelta; BorderDelta = $maxBorderDelta }
+    } finally {
+        $bitmap.Dispose()
+    }
+}
+
+function Close-ShortRunAllSessions {
+    param($Context)
+    foreach ($dialogHandle in @($Context.OpenDialogs)) {
+        Close-LingeringFolderDialog -DialogHandle $dialogHandle
+    }
+    foreach ($session in @($Context.Sessions)) {
+        if ($null -eq $session) { continue }
+        if (Test-ProcessEnded -Process $session.Process) { continue }
+        Update-ServerProcesses -Run $session
+        Report-ServerBeforeClose -Run $session -Label "Cleanup $($session.Tag)"
+        [void](Invoke-CloseAndReport -Run $session -Label "Cleanup $($session.Tag)")
     }
 }
 

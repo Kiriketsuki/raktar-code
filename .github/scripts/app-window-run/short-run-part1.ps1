@@ -7,12 +7,15 @@ $ShortRunPart1WelcomeTimeoutSeconds = 30.0
 $ShortRunPart1ControlTimeoutSeconds = 15.0
 $ShortRunPart1ArgumentFieldTimeoutSeconds = 10.0
 $ShortRunPart1FocusTimeoutSeconds = 5.0
-$ShortRunPart1CheckingAppearTimeoutSeconds = 2.0
-$ShortRunPart1AgentReadyTimeoutSeconds = 55.0
+$ShortRunPart1NewCheckTimeoutSeconds = 15.0
+$ShortRunPart1CheckPollMilliseconds = 25
+$ShortRunPart1AgentReadyTimeoutSeconds = 60.0
 $ShortRunPart1AgentReadyLimitSeconds = 60.0
+$ShortRunPart1DialogEditTimeoutSeconds = 10.0
 $ShortRunPart1MessageValueTimeoutSeconds = 5.0
 $ShortRunPart1SentTextTimeoutSeconds = 10.0
 $ShortRunPart1StatusSettleTimeoutSeconds = 5.0
+$ShortRunPart1ExpectedWindowCount = 1
 $ShortRunPart1SessionTag = 'short-run-session-1'
 $ShortRunPart1WelcomeOpenProvidersId = 'welcome-open-providers'
 $ShortRunPart1WelcomeStartPrimaryId = 'welcome-start-primary'
@@ -22,10 +25,17 @@ $ShortRunPart1AddStepPanelId = 'add-step-panel'
 $ShortRunPart1AddStepFolderDialogId = 'add-step-folder-dialog'
 $ShortRunPart1DraftHeadingId = 'draft-heading'
 $ShortRunPart1RecoveryIds = @('welcome-recovery', 'welcome-recovery-reload', 'welcome-recovery-retry')
+$ShortRunPart1NoticeIds = @('standing-notice', 'notice-item-0')
 $ShortRunPart1ErrorHeadings = @('The app could not start', 'The app stopped because of an error')
+$ShortRunPart1ErrorTextPattern = '(?i)\b(could not start|stopped because of an error|connection lost)\b'
+$ShortRunPart1WindowsPathPattern = '^[A-Za-z]:\\'
 $ShortRunPart1StateReadyText = 'State: Ready'
 $ShortRunPart1StateCheckingText = 'State: Checking'
+$ShortRunPart1CheckingButtonLabel = 'Checking'
+$ShortRunPart1CheckedPrefix = 'Checked '
+$ShortRunPart1NotCheckedText = 'Not checked yet'
 $ShortRunPart1StatusReadyText = 'Status: Ready'
+$ShortRunPart1StatusErrorText = 'Status: Error'
 $ShortRunPart1SettingsLabel = 'Settings'
 $ShortRunPart1EnabledLabel = 'Enabled'
 $ShortRunPart1DisplayNameLabel = 'Display name'
@@ -108,16 +118,8 @@ function Find-ShortRunSentAnswerElement {
     return $null
 }
 
-function Test-ShortRunWelcomeContent {
+function Test-ShortRunWelcomeErrors {
     param([IntPtr]$Handle, $Issues)
-    $providersBtn = Wait-ClickableAppNode -Handle $Handle `
-        -AutomationId $ShortRunPart1WelcomeOpenProvidersId `
-        -TimeoutSeconds $ShortRunPart1WelcomeTimeoutSeconds
-    $startBtn = Wait-ClickableAppNode -Handle $Handle `
-        -AutomationId $ShortRunPart1WelcomeStartPrimaryId `
-        -TimeoutSeconds $ShortRunPart1WelcomeTimeoutSeconds
-    if ($null -eq $providersBtn) { $Issues.Add("$ShortRunPart1WelcomeOpenProvidersId did not appear") }
-    if ($null -eq $startBtn) { $Issues.Add("$ShortRunPart1WelcomeStartPrimaryId did not appear") }
     foreach ($heading in $ShortRunPart1ErrorHeadings) {
         if ($null -ne (Find-WindowElementByName -Handle $Handle -Name $heading)) {
             $Issues.Add("error heading shown: $heading")
@@ -128,12 +130,48 @@ function Test-ShortRunWelcomeContent {
             $Issues.Add("recovery element shown: $recoveryId")
         }
     }
+    $statusNode = Find-WindowElementById -Handle $Handle -AutomationId $ShortRunPart1WelcomeAgentStatusId
+    if ($null -ne $statusNode) {
+        try {
+            if ([string]$statusNode.Current.Name -eq $ShortRunPart1StatusErrorText) {
+                $Issues.Add("agent status shown: $ShortRunPart1StatusErrorText")
+            }
+        } catch {
+            # Ignore transient element while reading agent status.
+        }
+    }
+    foreach ($noticeId in $ShortRunPart1NoticeIds) {
+        if ($null -ne (Find-WindowElementById -Handle $Handle -AutomationId $noticeId)) {
+            $Issues.Add("notice element shown: $noticeId")
+        }
+    }
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($el in (Find-WindowElementsMatching -Handle $Handle -NameRegex $ShortRunPart1ErrorTextPattern)) {
+        try {
+            $text = [string]$el.Current.Name
+            if ($text -and $seen.Add($text)) { $Issues.Add("error text shown: $text") }
+        } catch {
+            # Ignore transient element while scanning for error text.
+        }
+    }
+}
+
+function Test-ShortRunWelcomeContent {
+    param([IntPtr]$Handle, $Issues)
+    $providersBtn = Wait-ClickableAppNode -Handle $Handle `
+        -AutomationId $ShortRunPart1WelcomeOpenProvidersId `
+        -TimeoutSeconds $ShortRunPart1WelcomeTimeoutSeconds
+    $startBtn = Wait-ClickableAppNode -Handle $Handle `
+        -AutomationId $ShortRunPart1WelcomeStartPrimaryId `
+        -TimeoutSeconds $ShortRunPart1WelcomeTimeoutSeconds
+    if ($null -eq $providersBtn) { $Issues.Add("$ShortRunPart1WelcomeOpenProvidersId did not appear") }
+    if ($null -eq $startBtn) { $Issues.Add("$ShortRunPart1WelcomeStartPrimaryId did not appear") }
+    Test-ShortRunWelcomeErrors -Handle $Handle -Issues $Issues
 }
 
 function Invoke-ShortRunStep1 {
     param($Context)
     $issues = [System.Collections.Generic.List[string]]::new()
-    [AppWindowRunNative]::StartConsoleWatcher()
     try {
         $run = Start-AppViaShortcut -Context $Context -Tag $ShortRunPart1SessionTag
     } catch {
@@ -148,26 +186,55 @@ function Invoke-ShortRunStep1 {
             -ExpectedLine $ShortRunPart1Step1Expected -Issues $issues
         return $false
     }
+    $earlyPic = Save-ShortRunPicture -Handle $run.Handle -Context $Context -Stem 'step01-early'
     if ($run.Title -ne $ExpectedTitle) { $issues.Add("window title was '$($run.Title)'") }
     $metrics = Get-WindowMetrics -Handle $run.Handle
     if ($metrics.OuterWidth -le 0 -or $metrics.OuterHeight -le 0) {
         $issues.Add("invalid window bounds $($metrics.OuterWidth)x$($metrics.OuterHeight)")
     }
     Test-ShortRunWelcomeContent -Handle $run.Handle -Issues $issues
-    $consoleNote = ''
+    $windowCount = [AppWindowRunNative]::CountVisibleTopWindowsForProcess([uint32]$run.Process.Id)
+    if ($windowCount -ne $ShortRunPart1ExpectedWindowCount) {
+        $issues.Add("expected $ShortRunPart1ExpectedWindowCount visible top window, found $windowCount")
+    }
     if ($Context.AppIsGuiSubsystem) {
         $sightings = @([AppWindowRunNative]::GetConsoleSightings())
         if ($sightings.Count -gt 0) { $issues.Add("console windows seen: $($sightings -join ', ')") }
-    } else {
-        # Debug builds use the console subsystem; re-baseline so child console windows still fail.
-        [AppWindowRunNative]::StartConsoleWatcher()
-        $consoleNote = ' Debug build uses console subsystem, child watcher armed.'
     }
     $pic = Save-ShortRunPicture -Handle $run.Handle -Context $Context -Stem 'step01-welcome'
+    $passNote = if ($Context.AppIsGuiSubsystem) {
+        "1 window, 0 console windows seen. Startup sign and non-empty frames need an eye ($earlyPic, $pic)."
+    } else {
+        "Debug build uses console subsystem, so no-console-at-start is not proven here. Startup sign and non-empty frames need an eye ($earlyPic, $pic)."
+    }
     Complete-ShortRunPart1Step -Context $Context -StepNumber 1 `
         -ExpectedLine $ShortRunPart1Step1Expected -Issues $issues `
-        -PassNote "Welcome window ready.$consoleNote ($pic)." -IncludeTreeDumpOnFail
+        -PassNote $passNote -PassStatus 'picture only' -IncludeTreeDumpOnFail
     return $true
+}
+
+function Test-ShortRunSettingsControls {
+    param([IntPtr]$Handle, $Issues)
+    $required = @(
+        @{ Name = $ShortRunPart1SettingsLabel; Type = 'Window' },
+        @{ Name = $ShortRunPart1CloseSettingsLabel; Type = 'Button' },
+        @{ Name = $ShortRunPart1EnabledLabel; Type = 'Button' },
+        @{ Name = $ShortRunPart1DisplayNameLabel; Type = 'Edit' },
+        @{ Name = $ShortRunPart1ExecutableLabel; Type = 'Edit' },
+        @{ Name = $ShortRunPart1ArgumentsLabel; Type = '' },
+        @{ Name = $ShortRunPart1AddArgumentLabel; Type = 'Button' }
+    )
+    foreach ($item in $required) {
+        $node = Wait-WindowElementByName -Handle $Handle -Name $item.Name `
+            -ControlTypeName $item.Type -TimeoutSeconds $ShortRunPart1ControlTimeoutSeconds
+        if ($null -eq $node) {
+            $Issues.Add("missing control '$($item.Name)'")
+            continue
+        }
+        if ($item.Name -eq $ShortRunPart1EnabledLabel -and (-not (Test-ElementIsSwitch -Element $node))) {
+            $Issues.Add("control '$ShortRunPart1EnabledLabel' is not a switch")
+        }
+    }
 }
 
 function Invoke-ShortRunStep4 {
@@ -180,19 +247,7 @@ function Invoke-ShortRunStep4 {
     if ($null -eq $openBtn -or -not (Send-AppElementClick -Handle $h -Element $openBtn)) {
         $issues.Add("could not click $ShortRunPart1WelcomeOpenProvidersId")
     } else {
-        $required = @(
-            @{ Name = $ShortRunPart1SettingsLabel; Type = '' },
-            @{ Name = $ShortRunPart1EnabledLabel; Type = '' },
-            @{ Name = $ShortRunPart1DisplayNameLabel; Type = 'Edit' },
-            @{ Name = $ShortRunPart1ExecutableLabel; Type = 'Edit' },
-            @{ Name = $ShortRunPart1ArgumentsLabel; Type = '' },
-            @{ Name = $ShortRunPart1AddArgumentLabel; Type = 'Button' }
-        )
-        foreach ($item in $required) {
-            $node = Wait-WindowElementByName -Handle $h -Name $item.Name `
-                -ControlTypeName $item.Type -TimeoutSeconds $ShortRunPart1ControlTimeoutSeconds
-            if ($null -eq $node) { $issues.Add("missing control '$($item.Name)'") }
-        }
+        Test-ShortRunSettingsControls -Handle $h -Issues $issues
     }
     $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step04-settings'
     Complete-ShortRunPart1Step -Context $Context -StepNumber 4 `
@@ -232,16 +287,49 @@ function Invoke-ShortRunStep6 {
         -ExpectedLine $ShortRunPart1Step6Expected -Issues $issues -PassNote $passNote
 }
 
-function Wait-ShortRunArgumentReady {
+function Get-ShortRunCheckedTimeText {
+    param([IntPtr]$Handle)
+    $nodes = Get-WindowElements -Handle $Handle -ControlTypeName 'Text'
+    foreach ($el in $nodes) {
+        try {
+            $name = [string]$el.Current.Name
+            if ($name.StartsWith($ShortRunPart1CheckedPrefix) -or $name -eq $ShortRunPart1NotCheckedText) {
+                return $name
+            }
+        } catch {
+            # Ignore transient elements while reading checked time.
+        }
+    }
+    return $null
+}
+
+function Wait-ShortRunNewCheckSignal {
+    param([IntPtr]$Handle, [string]$BeforeCheckedText)
+    $deadline = [DateTime]::UtcNow.AddSeconds($ShortRunPart1NewCheckTimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($null -ne (Find-WindowElementByName -Handle $Handle -Name $ShortRunPart1StateCheckingText -ControlTypeName 'Text')) {
+            return $true
+        }
+        if ($null -ne (Find-WindowElementByName -Handle $Handle -Name $ShortRunPart1CheckingButtonLabel -ControlTypeName 'Button')) {
+            return $true
+        }
+        $currentChecked = Get-ShortRunCheckedTimeText -Handle $Handle
+        if ($null -ne $currentChecked -and $currentChecked -ne $BeforeCheckedText) {
+            return $true
+        }
+        Start-Sleep -Milliseconds $ShortRunPart1CheckPollMilliseconds
+    }
+    return $false
+}
+
+function Wait-ShortRunArgumentSettled {
     param([IntPtr]$Handle, [string]$ExpectedValue)
-    [void](Wait-WindowCondition -TimeoutSeconds $ShortRunPart1CheckingAppearTimeoutSeconds -Condition {
-        return (Find-WindowElementByName -Handle $Handle -Name $ShortRunPart1StateCheckingText)
-    })
     $settled = Wait-WindowCondition -TimeoutSeconds $ShortRunPart1AgentReadyTimeoutSeconds -Condition {
         $readyNode = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart1StateReadyText
-        $checkingNode = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart1StateCheckingText
+        $checkingText = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart1StateCheckingText -ControlTypeName 'Text'
+        $checkingBtn = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart1CheckingButtonLabel -ControlTypeName 'Button'
         $fieldNode = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart1ArgumentOneLabel -ControlTypeName 'Edit'
-        if ($null -ne $readyNode -and $null -eq $checkingNode -and $null -ne $fieldNode) {
+        if ($null -ne $readyNode -and $null -eq $checkingText -and $null -eq $checkingBtn -and $null -ne $fieldNode) {
             if ((Get-ElementValueText -Element $fieldNode) -eq $ExpectedValue) { return $true }
         }
         return $null
@@ -263,16 +351,25 @@ function Invoke-ShortRunStep7 {
         $argValue = "--by-hand=$($Context.SessionsDir)"
         if ($null -eq $argField) {
             $issues.Add("field '$ShortRunPart1ArgumentOneLabel' did not appear")
-        } elseif (-not (Set-AppFieldText -Handle $h -Element $argField -Text $argValue -PressEnter)) {
-            $issues.Add("could not enter '$ShortRunPart1ArgumentOneLabel' value")
-        } elseif (-not (Wait-ShortRunArgumentReady -Handle $h -ExpectedValue $argValue)) {
-            $issues.Add('argument value or ready state did not settle')
+        } else {
+            $beforeChecked = Get-ShortRunCheckedTimeText -Handle $h
+            if (-not (Set-AppFieldText -Handle $h -Element $argField -Text $argValue -PressEnter)) {
+                $issues.Add("could not enter '$ShortRunPart1ArgumentOneLabel' value")
+            } else {
+                $sawNewCheck = Wait-ShortRunNewCheckSignal -Handle $h -BeforeCheckedText $beforeChecked
+                if (-not $sawNewCheck) {
+                    $issues.Add('no new agent check was observed after saving the argument')
+                }
+                if (-not (Wait-ShortRunArgumentSettled -Handle $h -ExpectedValue $argValue)) {
+                    $issues.Add('argument value or ready state did not settle')
+                }
+            }
         }
     }
     $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step07-argument-ready'
     Complete-ShortRunPart1Step -Context $Context -StepNumber 7 `
         -ExpectedLine $ShortRunPart1Step7Expected -Issues $issues `
-        -PassNote "Argument saved and agent ready ($pic)."
+        -PassNote "Argument saved and agent ready after new check ($pic)."
 }
 
 function Test-ShortRunWelcomeReadyState {
@@ -319,7 +416,7 @@ function Invoke-ShortRunStep8 {
     if ($null -eq $closeBtn -or -not (Send-AppElementClick -Handle $h -Element $closeBtn)) {
         $issues.Add("could not click '$ShortRunPart1CloseSettingsLabel'")
     } elseif (-not (Wait-WindowElementGoneByName -Handle $h -Name $ShortRunPart1SettingsLabel `
-        -TimeoutSeconds $ShortRunPart1ControlTimeoutSeconds)) {
+        -ControlTypeName 'Window' -TimeoutSeconds $ShortRunPart1ControlTimeoutSeconds)) {
         $issues.Add("'$ShortRunPart1SettingsLabel' did not close")
     } else {
         Test-ShortRunWelcomeReadyState -Handle $h -Issues $issues
@@ -372,6 +469,12 @@ function Invoke-ShortRunStep10 {
         if ($null -eq $folderField) {
             $issues.Add("field '$ShortRunPart1ProjectFolderLabel' did not appear")
         } else {
+            $val = Get-ElementValueText -Element $folderField
+            $trimmedVal = if ($null -eq $val) { '' } else { $val.Trim() }
+            $looksLikePath = ($trimmedVal.Length -gt 0 -and ($trimmedVal -eq '~' -or $trimmedVal.StartsWith('~') -or $trimmedVal -match $ShortRunPart1WindowsPathPattern))
+            if (-not $looksLikePath) {
+                $issues.Add("field '$ShortRunPart1ProjectFolderLabel' did not hold a path (got '$trimmedVal')")
+            }
             $focused = Wait-WindowCondition -TimeoutSeconds $ShortRunPart1FocusTimeoutSeconds -Condition {
                 $el = Find-WindowElementByName -Handle $h -Name $ShortRunPart1ProjectFolderLabel -ControlTypeName 'Edit'
                 return (Test-ElementHasFocus -Element $el)
@@ -400,9 +503,15 @@ function Invoke-ShortRunStep11 {
         if ($dialogHandle -eq [IntPtr]::Zero) {
             $issues.Add('folder dialog did not open')
         } else {
+            Register-ShortRunDialog -Context $Context -DialogHandle $dialogHandle
             $front = Test-FolderDialogInFront -AppHandle $h -DialogHandle $dialogHandle
             if (-not $front.InFront) {
                 $issues.Add("folder dialog not in front (owned=$($front.IsOwned), foreground=$($front.IsForeground))")
+            }
+            $editCtrl = Wait-DialogFolderEditControl -DialogHandle $dialogHandle `
+                -TimeoutSeconds $ShortRunPart1DialogEditTimeoutSeconds
+            if ($editCtrl -eq [IntPtr]::Zero) {
+                $issues.Add('folder dialog edit field did not appear')
             }
         }
     }
@@ -528,14 +637,14 @@ function Test-ShortRunStep14State {
     }
     if ($null -eq $msgCleared) {
         $Issues.Add('message field did not clear after Enter')
-        return
+        return $null
     }
     $metrics = Get-WindowMetrics -Handle $Handle
     $scale = $metrics.Dpi / $ShortRunPart1BaseDpi
     $msgBounds = Get-ElementBounds -Element $msgCleared
     if ($null -eq $msgBounds) {
         $Issues.Add('could not read message field bounds')
-        return
+        return $null
     }
     if ($null -eq $Context.DraftComposerTop -or $msgBounds.Top -le $Context.DraftComposerTop) {
         $Issues.Add("composer top $($msgBounds.Top) did not move below draft top $($Context.DraftComposerTop)")
@@ -550,47 +659,72 @@ function Test-ShortRunStep14State {
     }
     if ($null -eq $answerEl) {
         $Issues.Add("sent text '$ShortRunPart1AnswerWord' not found in timeline")
-        return
+        return $null
     }
     $ansBounds = Get-ElementBounds -Element $answerEl
     if ($null -eq $ansBounds) {
         $Issues.Add('could not read sent message bounds')
-        return
+        return $null
     }
     $ansCenter = ($ansBounds.Left + $ansBounds.Right) / 2.0
     $midpoint = ($metrics.PhysicalClientX + $ShortRunPart1SidebarWidthLogicalPx * $scale + $metrics.PhysicalClientX + $metrics.ClientWidth) / 2.0
     if ($ansCenter -le $midpoint) {
         $Issues.Add("sent message center $ansCenter is not right of midpoint $midpoint")
     }
+    return $answerEl
 }
 
 function Invoke-ShortRunStep14 {
     param($Context)
     $h = $Context.Run.Handle
     $issues = [System.Collections.Generic.List[string]]::new()
+    $answerEl = $null
     if (-not (Send-AppVirtualKey -Handle $h -Vk $UiVkReturn)) {
         $issues.Add('could not send Return key')
     } else {
-        Test-ShortRunStep14State -Handle $h -Context $Context -Issues $issues
+        $answerEl = Test-ShortRunStep14State -Handle $h -Context $Context -Issues $issues
     }
     $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step14-sent-answer'
+    $passNote = ''
+    if ($null -ne $answerEl -and $pic) {
+        $boxCheck = Test-ShortRunMessageBoxPixels -Handle $h `
+            -WindowImagePath (Join-Path $Context.ArtifactRoot $pic) -AnswerElement $answerEl
+        if ($null -eq $boxCheck) {
+            $issues.Add('could not read sent message box pixels')
+        } elseif (-not $boxCheck.HasBox) {
+            $issues.Add("sent message is not shown in a box (fill=$($boxCheck.FillDelta) border=$($boxCheck.BorderDelta))")
+        } else {
+            $passNote = "Sent message right-aligned in a box (fill=$($boxCheck.FillDelta) border=$($boxCheck.BorderDelta)) and composer at lower end ($pic)."
+        }
+    } elseif ($null -ne $answerEl) {
+        $issues.Add('could not check sent message box pixels without screenshot')
+    }
     Complete-ShortRunPart1Step -Context $Context -StepNumber 14 `
-        -ExpectedLine $ShortRunPart1Step14Expected -Issues $issues `
-        -PassNote "Sent message right-aligned and composer at lower end ($pic)."
+        -ExpectedLine $ShortRunPart1Step14Expected -Issues $issues -PassNote $passNote
 }
 
 function Invoke-ShortRunPart1 {
     param($Context)
     if (-not (Invoke-ShortRunStep1 -Context $Context)) { return $false }
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 4')) { return $false }
     Invoke-ShortRunStep4 -Context $Context
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 6')) { return $false }
     Invoke-ShortRunStep6 -Context $Context
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 7')) { return $false }
     Invoke-ShortRunStep7 -Context $Context
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 8')) { return $false }
     Invoke-ShortRunStep8 -Context $Context
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 9')) { return $false }
     Invoke-ShortRunStep9 -Context $Context
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 10')) { return $false }
     Invoke-ShortRunStep10 -Context $Context
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 11')) { return $false }
     $dialogHandle = Invoke-ShortRunStep11 -Context $Context
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 12')) { return $false }
     Invoke-ShortRunStep12 -Context $Context -DialogHandle $dialogHandle
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 13')) { return $false }
     Invoke-ShortRunStep13 -Context $Context
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 14')) { return $false }
     Invoke-ShortRunStep14 -Context $Context
     if ($null -eq $Context.Run) { return $false }
     if (Test-ProcessEnded -Process $Context.Run.Process) { return $false }

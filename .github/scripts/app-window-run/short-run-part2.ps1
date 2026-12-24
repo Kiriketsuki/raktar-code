@@ -1,7 +1,11 @@
 $ShortRunPart2BaseDpi = 96.0
 $ShortRunPart2TopBarMaxLogicalY = 45.0
 $ShortRunPart2SidebarWidthLogicalPx = 256.0
-$ShortRunPart2SameRowToleranceLogicalPx = 30.0
+$ShortRunPart2SameRowToleranceLogicalPx = 8.0
+$ShortRunPart2MaxModeSendGapLogicalPx = 48.0
+$ShortRunPart2CardBoundsTolerancePx = 4.0
+$ShortRunPart2CardLeftMarginPx = 32.0
+$ShortRunPart2SidebarBoundsTolerancePx = 2.0
 $ShortRunPart2AnswerStreamTimeoutSeconds = 30.0
 $ShortRunPart2ModeWaitTimeoutSeconds = 15.0
 $ShortRunPart2ControlTimeoutSeconds = 15.0
@@ -13,8 +17,11 @@ $ShortRunPart2ApprovalReplyTimeoutSeconds = 20.0
 $ShortRunPart2ControlButton = 'Button'
 $ShortRunPart2ControlEdit = 'Edit'
 $ShortRunPart2ControlText = 'Text'
+$ShortRunPart2ControlList = 'List'
 $ShortRunPart2ControlListItem = 'ListItem'
 $ShortRunPart2ControlTable = 'Table'
+$ShortRunPart2ThreadsListName = 'Threads'
+$ShortRunPart2AnswerThreadText = 'answer'
 $ShortRunPart2ComposerSendId = 'composer-send'
 $ShortRunPart2ComposerChooserId = 'composer-chooser'
 $ShortRunPart2ChooserModeControlId = 'chooser-mode-control'
@@ -48,13 +55,6 @@ $ShortRunPart2Step16Expected = 'You see bold and slanted words, a list with tick
 $ShortRunPart2Step21Expected = 'The name of this mode now stands beside the button.'
 $ShortRunPart2Step22Expected = 'A card shows the command echo hello, a button to approve and a button to decline. The thread has a mark in the sidebar.'
 $ShortRunPart2Step23Expected = 'The card goes away. The agent writes that you said yes.'
-
-function Test-ShortRunPart2WindowAlive {
-    param($Context)
-    if ($null -eq $Context.Run) { return $false }
-    if (Test-ProcessEnded -Process $Context.Run.Process) { return $false }
-    return [AppWindowRunNative]::IsWindow($Context.Run.Handle)
-}
 
 function Complete-ShortRunPart2Step {
     param(
@@ -236,9 +236,18 @@ function Test-ShortRunComposerRowAlignment {
     $scale = $metrics.Dpi / $ShortRunPart2BaseDpi
     $modeCenterY = ($modeBounds.Top + $modeBounds.Bottom) / 2.0
     $sendCenterY = ($sendBounds.Top + $sendBounds.Bottom) / 2.0
-    $tolerance = $ShortRunPart2SameRowToleranceLogicalPx * $scale
-    if ([Math]::Abs($modeCenterY - $sendCenterY) -gt $tolerance) {
-        $Issues.Add("$ShortRunPart2ComposerModeId center $modeCenterY is not aligned with $ShortRunPart2ComposerSendId center $sendCenterY")
+    $centerDiffPx = [Math]::Abs($modeCenterY - $sendCenterY)
+    $tolerancePx = $ShortRunPart2SameRowToleranceLogicalPx * $scale
+    if ($centerDiffPx -gt $tolerancePx) {
+        $Issues.Add("$ShortRunPart2ComposerModeId centerY $modeCenterY differs from $ShortRunPart2ComposerSendId centerY $sendCenterY by $centerDiffPx px (max $tolerancePx px)")
+    }
+    if ($modeBounds.Right -ge $sendBounds.Left) {
+        $Issues.Add("$ShortRunPart2ComposerModeId right edge $($modeBounds.Right) px is not left of $ShortRunPart2ComposerSendId left edge $($sendBounds.Left) px")
+        return
+    }
+    $gapLogicalPx = ($sendBounds.Left - $modeBounds.Right) / $scale
+    if ($gapLogicalPx -gt $ShortRunPart2MaxModeSendGapLogicalPx) {
+        $Issues.Add("gap between $ShortRunPart2ComposerModeId right $($modeBounds.Right) px and $ShortRunPart2ComposerSendId left $($sendBounds.Left) px is $gapLogicalPx logical px (max $ShortRunPart2MaxModeSendGapLogicalPx logical px)")
     }
 }
 
@@ -309,6 +318,116 @@ function Invoke-ShortRunStep21 {
         -PassNote "Ask first mode shown beside send button ($pic)."
 }
 
+function Test-ShortRunCommandInsideCard {
+    param([IntPtr]$Handle, $HeadingElement, $ApproveElement, $DeclineElement)
+    $cardBounds = Get-ElementBounds -Element $HeadingElement
+    $approveBounds = Get-ElementBounds -Element $ApproveElement
+    $declineBounds = Get-ElementBounds -Element $DeclineElement
+    if ($null -eq $cardBounds -or $null -eq $approveBounds -or $null -eq $declineBounds) {
+        return $false
+    }
+    $tol = $ShortRunPart2CardBoundsTolerancePx
+    $minTop = $cardBounds.Top - $tol
+    $maxBottom = $approveBounds.Top + $tol
+    $minLeft = $cardBounds.Left - $tol
+    $maxRight = $cardBounds.Right + $tol
+    $cmdMatches = @(Find-WindowElementsMatching -Handle $Handle -NameContains $ShortRunPart2AskCommandText)
+    foreach ($el in $cmdMatches) {
+        $b = Get-ElementBounds -Element $el
+        if ($null -eq $b) { continue }
+        $insideY = ($b.Top -ge $minTop -and $b.Bottom -le $maxBottom)
+        $insideX = ($b.Left -ge $minLeft -and $b.Right -le $maxRight)
+        if ($insideY -and $insideX) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Test-ShortRunSidebarPendingAnswer {
+    param([IntPtr]$Handle)
+    $threadsList = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart2ThreadsListName `
+        -ControlTypeName $ShortRunPart2ControlList
+    if ($null -eq $threadsList) { return $false }
+    $listBounds = Get-ElementBounds -Element $threadsList
+    if ($null -eq $listBounds) { return $false }
+    $tol = $ShortRunPart2SidebarBoundsTolerancePx
+    $marks = @(Find-WindowElementsMatching -Handle $Handle `
+        -ControlTypeName $ShortRunPart2ControlButton -NameContains $ShortRunPart2PendingApprovalText)
+    foreach ($mark in $marks) {
+        try {
+            $name = [string]$mark.Current.Name
+            if (-not $name.Contains($ShortRunPart2AnswerThreadText)) { continue }
+            $b = Get-ElementBounds -Element $mark
+            if ($null -eq $b) { continue }
+            $inX = ($b.Left -ge ($listBounds.Left - $tol) -and $b.Right -le ($listBounds.Right + $tol))
+            $inY = ($b.Top -ge ($listBounds.Top - $tol) -and $b.Bottom -le ($listBounds.Bottom + $tol))
+            if ($inX -and $inY) { return $true }
+        } catch {
+            # Ignore transient elements while scanning sidebar buttons.
+        }
+    }
+    return $false
+}
+
+function Add-ShortRunApprovalCardIssues {
+    param([IntPtr]$Handle, $Issues)
+    $heading = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart2ApprovalHeading
+    $approve = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart2ApproveLabel `
+        -ControlTypeName $ShortRunPart2ControlButton
+    $decline = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart2DeclineLabel `
+        -ControlTypeName $ShortRunPart2ControlButton
+    if ($null -eq $heading) {
+        $Issues.Add("missing '$ShortRunPart2ApprovalHeading'")
+    }
+    if ($null -eq $approve) {
+        $Issues.Add("missing button '$ShortRunPart2ApproveLabel'")
+    }
+    if ($null -eq $decline) {
+        $Issues.Add("missing button '$ShortRunPart2DeclineLabel'")
+    }
+    $cmdAfter = @(Find-WindowElementsMatching -Handle $Handle -NameContains $ShortRunPart2AskCommandText)
+    if ($cmdAfter.Count -eq 0) {
+        $Issues.Add("missing element containing '$ShortRunPart2AskCommandText'")
+    } elseif ($null -ne $heading -and $null -ne $approve -and $null -ne $decline) {
+        if (-not (Test-ShortRunCommandInsideCard -Handle $Handle -HeadingElement $heading -ApproveElement $approve -DeclineElement $decline)) {
+            $Issues.Add("'$ShortRunPart2AskCommandText' was not inside approval card bounds between heading and approve button")
+        }
+    }
+}
+
+function Add-ShortRunSidebarPendingIssues {
+    param([IntPtr]$Handle, $Issues)
+    $threadsList = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart2ThreadsListName `
+        -ControlTypeName $ShortRunPart2ControlList
+    if ($null -eq $threadsList) {
+        $Issues.Add("missing '$ShortRunPart2ThreadsListName' list in sidebar")
+        return
+    }
+    $marks = @(Find-WindowElementsMatching -Handle $Handle `
+        -ControlTypeName $ShortRunPart2ControlButton -NameContains $ShortRunPart2PendingApprovalText)
+    if ($marks.Count -eq 0) {
+        $Issues.Add("missing sidebar button containing '$ShortRunPart2PendingApprovalText'")
+        return
+    }
+    $hasAnswerName = $false
+    foreach ($mark in $marks) {
+        try {
+            if (([string]$mark.Current.Name).Contains($ShortRunPart2AnswerThreadText)) {
+                $hasAnswerName = $true
+                break
+            }
+        } catch {
+            # Ignore transient elements while reading names.
+        }
+    }
+    if (-not $hasAnswerName) {
+        $Issues.Add("pending approval button did not match thread '$ShortRunPart2AnswerThreadText'")
+        return
+    }
+    $Issues.Add("pending approval button for '$ShortRunPart2AnswerThreadText' was outside '$ShortRunPart2ThreadsListName' list bounds")
+}
+
 function Test-ShortRunApprovalCardPresent {
     param([IntPtr]$Handle, $Issues)
     $cardReady = Wait-WindowCondition -TimeoutSeconds $ShortRunPart2ApprovalCardTimeoutSeconds -Condition {
@@ -317,35 +436,21 @@ function Test-ShortRunApprovalCardPresent {
             -ControlTypeName $ShortRunPart2ControlButton
         $decline = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart2DeclineLabel `
             -ControlTypeName $ShortRunPart2ControlButton
-        $cmdMatches = @(Find-WindowElementsMatching -Handle $Handle -NameContains $ShortRunPart2AskCommandText)
-        if ($null -ne $heading -and $null -ne $approve -and $null -ne $decline -and $cmdMatches.Count -gt 0) {
+        if ($null -eq $heading -or $null -eq $approve -or $null -eq $decline) { return $null }
+        if (Test-ShortRunCommandInsideCard -Handle $Handle -HeadingElement $heading -ApproveElement $approve -DeclineElement $decline) {
             return $true
         }
         return $null
     }
     if ($true -ne $cardReady) {
-        if ($null -eq (Find-WindowElementByName -Handle $Handle -Name $ShortRunPart2ApprovalHeading)) {
-            $Issues.Add("missing '$ShortRunPart2ApprovalHeading'")
-        }
-        if ($null -eq (Find-WindowElementByName -Handle $Handle -Name $ShortRunPart2ApproveLabel -ControlTypeName $ShortRunPart2ControlButton)) {
-            $Issues.Add("missing button '$ShortRunPart2ApproveLabel'")
-        }
-        if ($null -eq (Find-WindowElementByName -Handle $Handle -Name $ShortRunPart2DeclineLabel -ControlTypeName $ShortRunPart2ControlButton)) {
-            $Issues.Add("missing button '$ShortRunPart2DeclineLabel'")
-        }
-        $cmdAfter = @(Find-WindowElementsMatching -Handle $Handle -NameContains $ShortRunPart2AskCommandText)
-        if ($cmdAfter.Count -eq 0) {
-            $Issues.Add("missing element containing '$ShortRunPart2AskCommandText'")
-        }
+        Add-ShortRunApprovalCardIssues -Handle $Handle -Issues $Issues
     }
     $sidebarMark = Wait-WindowCondition -TimeoutSeconds $ShortRunPart2SidebarMarkTimeoutSeconds -Condition {
-        $marks = @(Find-WindowElementsMatching -Handle $Handle `
-            -ControlTypeName $ShortRunPart2ControlButton -NameContains $ShortRunPart2PendingApprovalText)
-        if ($marks.Count -gt 0) { return $true }
+        if (Test-ShortRunSidebarPendingAnswer -Handle $Handle) { return $true }
         return $null
     }
     if ($true -ne $sidebarMark) {
-        $Issues.Add("missing sidebar button containing '$ShortRunPart2PendingApprovalText'")
+        Add-ShortRunSidebarPendingIssues -Handle $Handle -Issues $Issues
     }
 }
 
@@ -418,13 +523,13 @@ function Invoke-ShortRunStep23 {
 
 function Invoke-ShortRunPart2 {
     param($Context)
-    if (-not (Test-ShortRunPart2WindowAlive -Context $Context)) { return $false }
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 16')) { return $false }
     Invoke-ShortRunStep16 -Context $Context
-    if (-not (Test-ShortRunPart2WindowAlive -Context $Context)) { return $false }
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 21')) { return $false }
     Invoke-ShortRunStep21 -Context $Context
-    if (-not (Test-ShortRunPart2WindowAlive -Context $Context)) { return $false }
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 22')) { return $false }
     Invoke-ShortRunStep22 -Context $Context
-    if (-not (Test-ShortRunPart2WindowAlive -Context $Context)) { return $false }
+    if (-not (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Step 23')) { return $false }
     Invoke-ShortRunStep23 -Context $Context
-    return (Test-ShortRunPart2WindowAlive -Context $Context)
+    return (Assert-ShortRunAppAlive -Context $Context -BeforeStep 'Part 3')
 }

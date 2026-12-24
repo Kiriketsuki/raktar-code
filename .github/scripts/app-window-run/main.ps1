@@ -132,6 +132,7 @@ function Copy-CurrentPlacement {
 function Complete-RunCleanup {
     Invoke-CleanupRuns
     Copy-CurrentPlacement
+    [void](Write-SummaryArtifactFile)
     $secretScan = Protect-LogsFromSecrets
     Add-SummaryLine ''
     Add-SummaryLine '## Checks'
@@ -147,11 +148,11 @@ function Complete-RunCleanup {
         }
         $exitCode = 1
     }
-    Add-SummaryLine "- Secret scan: $($secretScan.Found) 64 hex character values in $($secretScan.LogCount) log files."
+    Add-SummaryLine "- Secret scan: $($secretScan.Found) secret values in $($secretScan.LogCount) files (logs and summary)."
     try {
         Write-RunSummary
     } catch {
-        Write-Host "Could not write the run summary: $($_.Exception.Message)"
+        Write-Host "Could not write the run summary: $(Protect-SensitiveText -Text $_.Exception.Message)"
         $exitCode = 1
     }
     return $exitCode

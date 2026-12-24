@@ -252,10 +252,12 @@ The upload also runs after a failed check.
 The workflow also walks the short run of `docs/manual-checks.md` with the built app, the real server and the test agent.
 Use the `short_run` input to choose `on`, `off` or `only`.
 The default is `on`.
-Run `gh workflow run app-window-run.yml --ref <branch> -f short_run=only` to run only the short run steps.
+Use the `profile` input to choose `debug` or `release`.
+The default is `debug`.
+Run `gh workflow run app-window-run.yml --ref <branch> -f short_run=only -f profile=release` to check the release GUI binary with no console window.
 Steps that need a real agent stand as not possible here.
 Steps that need an eye for colour or glyph checks stand as picture only.
-The script scans the logs for a 64 character hex value, because the startup secret has that form.
+The script scans the logs and summary file for secret values and pass parameters.
 
 When the runner cannot draw a GPUI window, the run fails and the summary holds the error text and the app output.
 The script tries at most two settings.

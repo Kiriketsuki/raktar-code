@@ -1,5 +1,7 @@
 $UiPollMilliseconds = 150
 $UiFocusSettleMilliseconds = 120
+$UiForegroundTimeoutSeconds = 5.0
+$UiFocusTimeoutSeconds = 5.0
 $UiDialogEditCtrlId = 1152
 $UiDialogComboCtrlId = 1148
 $UiDialogAcceptCtrlId = 1
@@ -232,6 +234,24 @@ function Test-ElementHasFocus {
     }
 }
 
+function Test-ElementIsSwitch {
+    param($Element)
+    if ($null -eq $Element) { return $false }
+    try {
+        if ($Element.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) {
+            return $false
+        }
+        $localType = [string]$Element.Current.LocalizedControlType
+        if ($localType -and $localType.Trim().ToLowerInvariant() -eq 'switch') {
+            return $true
+        }
+        $pattern = $null
+        return [bool]$Element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)
+    } catch {
+        return $false
+    }
+}
+
 function Get-WindowTreeDump {
     param([IntPtr]$Handle, [int]$MaxNodes = 60)
     $elements = Get-WindowElements -Handle $Handle
@@ -277,10 +297,27 @@ function Send-AppElementClick {
 function Set-AppForeground {
     param([IntPtr]$Handle)
     [void][AppWindowRunNative]::SetForegroundWindow($Handle)
-    $ready = Wait-WindowCondition -TimeoutSeconds 2.0 -Condition {
+    $ready = Wait-WindowCondition -TimeoutSeconds $UiForegroundTimeoutSeconds -Condition {
         return ([AppWindowRunNative]::GetForegroundWindow().ToInt64() -eq $Handle.ToInt64())
     }
     return ($true -eq $ready)
+}
+
+function Send-AppMouseWheel {
+    param([IntPtr]$Handle, [double]$LogicalX, [double]$LogicalY, [int]$Delta)
+    if (-not (Set-AppForeground -Handle $Handle)) { return $false }
+    try {
+        $metrics = Get-WindowMetrics -Handle $Handle
+        $scale = $metrics.Dpi / 96.0
+        $x = [int][Math]::Round($metrics.PhysicalClientX + ($LogicalX * $scale))
+        $y = [int][Math]::Round($metrics.PhysicalClientY + ($LogicalY * $scale))
+        [void][AppWindowRunNative]::SetCursorPos($x, $y)
+        Start-Sleep -Milliseconds 40
+        [AppWindowRunNative]::SendMouseWheel($Delta)
+        return $true
+    } catch {
+        return $false
+    }
 }
 
 function Send-AppUnicodeText {
@@ -305,6 +342,10 @@ function Set-AppFieldText {
     )
     if (-not $NoClick) {
         if (-not (Send-AppElementClick -Handle $Handle -Element $Element)) { return $false }
+        $focused = Wait-WindowCondition -TimeoutSeconds $UiFocusTimeoutSeconds -Condition {
+            return (Test-ElementHasFocus -Element $Element)
+        }
+        if ($true -ne $focused) { return $false }
         if (-not (Send-AppVirtualKey -Handle $Handle -Vk $UiVkKeyA -Ctrl $true)) { return $false }
         if (-not (Send-AppVirtualKey -Handle $Handle -Vk $UiVkBack)) { return $false }
     }

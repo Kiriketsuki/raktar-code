@@ -16,6 +16,7 @@ public static class AppWindowRunNative {
     public const uint InputKeyboard = 1;
     public const uint KeyEventKeyUp = 0x0002;
     public const uint KeyEventUnicode = 0x0004;
+    public const uint MouseEventWheel = 0x0800;
     public const ushort VkControl = 0x11;
     public const ushort VkShift = 0x10;
     public const string DialogClassName = "#32770";
@@ -114,13 +115,34 @@ public static class AppWindowRunNative {
 
     private static readonly object WatcherLock = new object();
     private static readonly HashSet<long> WatcherBaseline = new HashSet<long>();
-    private static readonly List<string> WatcherSightings = new List<string>();
-    private static readonly HashSet<string> WatcherSeenKeys = new HashSet<string>();
+    private static readonly Dictionary<long, string> WatcherSightingsByHandle = new Dictionary<long, string>();
+    private static readonly List<long> WatcherSightingOrder = new List<long>();
     private static volatile bool WatcherRunning = false;
     private static Thread WatcherThread = null;
 
     public static bool MoveAndResizeWindow(IntPtr handle, int x, int y, int width, int height) {
         return SetWindowPos(handle, IntPtr.Zero, x, y, width, height, SwpNoZOrder | SwpNoActivate);
+    }
+
+    public static void SendMouseWheel(int delta) {
+        mouse_event(MouseEventWheel, 0, 0, unchecked((uint)delta), UIntPtr.Zero);
+    }
+
+    public static int CountVisibleTopWindowsForProcess(uint processId) {
+        int count = 0;
+        EnumWindows((hWnd, lParam) => {
+            if (!IsWindowVisible(hWnd)) { return true; }
+            uint ownerPid = 0;
+            GetWindowThreadProcessId(hWnd, out ownerPid);
+            if (ownerPid != processId) { return true; }
+            if (GetWindow(hWnd, GwOwner) != IntPtr.Zero) { return true; }
+            WindowRect rect;
+            if (!GetWindowRect(hWnd, out rect)) { return true; }
+            if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) { return true; }
+            count++;
+            return true;
+        }, IntPtr.Zero);
+        return count;
     }
 
     public static bool SendUnicodeText(string text) {
@@ -178,12 +200,12 @@ public static class AppWindowRunNative {
         return handles;
     }
 
-    public static void StartConsoleWatcher() {
+    public static void InitializeConsoleWatcher() {
         StopConsoleWatcher();
         lock (WatcherLock) {
             WatcherBaseline.Clear();
-            WatcherSightings.Clear();
-            WatcherSeenKeys.Clear();
+            WatcherSightingsByHandle.Clear();
+            WatcherSightingOrder.Clear();
             foreach (long h in ListVisibleConsoleHandles()) {
                 WatcherBaseline.Add(h);
             }
@@ -192,6 +214,25 @@ public static class AppWindowRunNative {
         WatcherThread = new Thread(RunConsoleWatcher);
         WatcherThread.IsBackground = true;
         WatcherThread.Start();
+    }
+
+    public static void StartConsoleWatcher() {
+        if (WatcherRunning) {
+            return;
+        }
+        InitializeConsoleWatcher();
+    }
+
+    public static void AddConsoleHandlesToBaseline(long[] handles) {
+        if (handles == null || handles.Length == 0) {
+            return;
+        }
+        lock (WatcherLock) {
+            foreach (long h in handles) {
+                WatcherBaseline.Add(h);
+                WatcherSightingsByHandle.Remove(h);
+            }
+        }
     }
 
     public static void StopConsoleWatcher() {
@@ -204,7 +245,14 @@ public static class AppWindowRunNative {
 
     public static string[] GetConsoleSightings() {
         lock (WatcherLock) {
-            return WatcherSightings.ToArray();
+            List<string> results = new List<string>();
+            foreach (long h in WatcherSightingOrder) {
+                string desc;
+                if (WatcherSightingsByHandle.TryGetValue(h, out desc)) {
+                    results.Add(desc);
+                }
+            }
+            return results.ToArray();
         }
     }
 
@@ -217,13 +265,14 @@ public static class AppWindowRunNative {
                 long key = hWnd.ToInt64();
                 lock (WatcherLock) {
                     if (WatcherBaseline.Contains(key)) { return true; }
-                    uint pid = 0;
-                    GetWindowThreadProcessId(hWnd, out pid);
-                    StringBuilder titleBuf = new StringBuilder(128);
-                    GetWindowText(hWnd, titleBuf, titleBuf.Capacity);
-                    string desc = "pid=" + pid + ";class=" + cls + ";title=" + titleBuf.ToString();
-                    if (WatcherSeenKeys.Add(desc)) {
-                        WatcherSightings.Add(desc);
+                    if (!WatcherSightingsByHandle.ContainsKey(key)) {
+                        uint pid = 0;
+                        GetWindowThreadProcessId(hWnd, out pid);
+                        StringBuilder titleBuf = new StringBuilder(128);
+                        GetWindowText(hWnd, titleBuf, titleBuf.Capacity);
+                        string desc = "pid=" + pid + ";class=" + cls + ";title=" + titleBuf.ToString();
+                        WatcherSightingsByHandle[key] = desc;
+                        WatcherSightingOrder.Add(key);
                     }
                 }
                 return true;

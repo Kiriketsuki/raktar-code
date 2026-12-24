@@ -10,6 +10,7 @@ use crate::local_state::Draft;
 const PERMISSION_ASK_FIRST: &str = "ask_first";
 const PERMISSION_ACCEPT_EDITS: &str = "accept_edits";
 const PERMISSION_ROUTINE_ACTIONS: &str = "routine_actions";
+const PERMISSION_UNRESTRICTED: &str = "unrestricted";
 
 /// The first send fields chosen from the draft and the live data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,10 +45,12 @@ pub fn draft_send_choice(
 /// Permission mode of the draft, else Unrestricted. Spec 10 B13.
 pub fn chosen_permission_mode(draft: &Draft) -> PermissionMode {
     match draft.permission_mode.as_deref() {
+        None => PermissionMode::Unrestricted,
         Some(PERMISSION_ASK_FIRST) => PermissionMode::AskFirst,
         Some(PERMISSION_ACCEPT_EDITS) => PermissionMode::AcceptEdits,
         Some(PERMISSION_ROUTINE_ACTIONS) => PermissionMode::RoutineActions,
-        _ => PermissionMode::Unrestricted,
+        Some(PERMISSION_UNRESTRICTED) => PermissionMode::Unrestricted,
+        Some(_) => PermissionMode::AskFirst,
     }
 }
 
@@ -271,10 +274,18 @@ mod tests {
             ("accept_edits", PermissionMode::AcceptEdits),
             ("routine_actions", PermissionMode::RoutineActions),
             ("unrestricted", PermissionMode::Unrestricted),
-            ("unknown", PermissionMode::Unrestricted),
         ] {
             let choice = draft_send_choice(&draft(None, None, Some(stored)), &env).expect("choice");
             assert_eq!(choice.permission_mode, expected);
+        }
+    }
+
+    #[test]
+    fn p1_unknown_saved_permission_mode_is_ask_first() {
+        for stored in ["unknown", "future_mode"] {
+            let env = environment(vec![record("local", "ready", &[("m1", true)])]);
+            let choice = draft_send_choice(&draft(None, None, Some(stored)), &env).expect("choice");
+            assert_eq!(choice.permission_mode, PermissionMode::AskFirst);
         }
     }
 

@@ -1,0 +1,25 @@
+{
+  "project": {
+    "project_id": "picture-project",
+    "title": "Website"
+  },
+  "thread": {
+    "thread_id": "thread-waiting",
+    "title": "First message"
+  },
+  "runs": [],
+  "pending_requests": [],
+  "items": [],
+  "early_message": {
+    "message_id": "message-1",
+    "text": "Write the release notes for this week."
+  },
+  "draft": {
+    "draft_id": "picture-draft",
+    "environment_id": "picture",
+    "project_id": "picture-project",
+    "text": "Write the release notes for this week.",
+    "thread_id": "thread-waiting",
+    "message_id": "message-1"
+  }
+}

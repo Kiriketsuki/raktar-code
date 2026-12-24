@@ -14,24 +14,23 @@ use crate::app_lifecycle::{
     set_thread_texts,
 };
 use crate::composer_model::{
-    ActivationFocus, FocusPlace, KeyModifiers, ScrollAction, SendBlocker, TextCheck,
-    UnfocusedDecision, activation_focus_target, live_data_facts, provider_available,
-    send_blocker_from_check, text_check, thread_text_key, unfocused_key_decision,
+    ActivationFocus, FocusPlace, KeyModifiers, RecoveryFactsKey, ScrollAction, SendBlocker,
+    TextCheck, UnfocusedDecision, activation_focus_target, live_data_facts, provider_available,
+    recovery_facts_key, send_blocker_from_check, text_check, thread_text_key,
+    unfocused_key_decision,
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
-use crate::local_state::ThreadTextKey;
+use crate::local_state::{ThreadTextKey, set_draft_text as set_draft_text_in_state};
 use crate::main_window::MainWindow;
 use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
 use crate::promoting_draft_recovery::{PromotingAnswer, PromotingRecovery};
 use crate::route_view::Route;
 use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start};
-use crate::send_machine::{SendMachine, SendOutcome};
+use crate::send_machine::{NoticeCause, SendMachine, SendOutcome};
 use crate::shortcuts::Platform;
-use crate::theme::{
-    COMPOSER_ROW_HEIGHT, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme,
-};
+use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 use crate::timeline_layout::column_layout;
 use crate::timeline_rows::EarlyMessage;
 
@@ -54,10 +53,12 @@ pub struct ComposerHost {
     pub(crate) accepted_early: BTreeSet<ThreadTextKey>,
     pub(crate) promoting_recovery: PromotingRecovery,
     pub(crate) bound_thread: Option<ThreadTextKey>,
+    pub(crate) preserve_thread_bind: Option<ThreadTextKey>,
     pub(crate) reset_pending: bool,
     pub(crate) focus_pending: bool,
     pub(crate) notice_copies: BTreeMap<String, (ThreadTextKey, String)>,
     pub(crate) deferred: Vec<(ThreadTextKey, String, SendOutcome)>,
+    pub(crate) recovery_facts: Option<RecoveryFactsKey>,
     pub(crate) text_check: TextCheck,
     pub send_focus: FocusHandle,
     pub area_width: f32,
@@ -74,10 +75,12 @@ impl ComposerHost {
             accepted_early: BTreeSet::new(),
             promoting_recovery: PromotingRecovery::new(),
             bound_thread: None,
+            preserve_thread_bind: None,
             reset_pending: false,
             focus_pending: false,
             notice_copies: BTreeMap::new(),
             deferred: Vec::new(),
+            recovery_facts: None,
             text_check: TextCheck::Empty,
             send_focus: cx.focus_handle().tab_stop(true),
             area_width: 0.0,
@@ -136,11 +139,11 @@ impl MainWindow {
     }
 
     pub(crate) fn sync_thread_composer(&mut self, cx: &mut Context<Self>) {
+        let previous = self.composer.bound_thread.clone();
+        let preserve = self.composer.preserve_thread_bind.take();
         let Some(key) = self.current_thread_key() else {
-            if let Some(previous) = self.composer.bound_thread.take()
-                && self.composer.accepted_early.remove(&previous)
-            {
-                self.composer.early.remove(&previous);
+            if let Some(old) = previous {
+                self.drop_accepted_early(&old);
             }
             self.composer.bound_thread = None;
             self.composer.reset_pending = false;
@@ -151,10 +154,17 @@ impl MainWindow {
         if self.composer.bound_thread.as_ref() == Some(&key) {
             return;
         }
-        if let Some(previous) = self.composer.bound_thread.take()
-            && self.composer.accepted_early.remove(&previous)
-        {
-            self.composer.early.remove(&previous);
+        if previous.is_none() && preserve.as_ref() == Some(&key) {
+            self.composer.bound_thread = Some(key.clone());
+            self.composer.reset_pending = false;
+            self.composer.focus_pending = false;
+            let text = saved_unsent_text(cx, &key).unwrap_or_default();
+            self.composer.text_check = text_check(&text);
+            self.sync_early_row_for_thread(&key, cx);
+            return;
+        }
+        if let Some(old) = previous {
+            self.drop_accepted_early(&old);
         }
         self.composer.bound_thread = Some(key.clone());
         self.composer.reset_pending = true;
@@ -165,6 +175,12 @@ impl MainWindow {
             composer.update(cx, |composer, cx| composer.set_text(&text, cx));
         }
         self.sync_early_row_for_thread(&key, cx);
+    }
+
+    fn drop_accepted_early(&mut self, key: &ThreadTextKey) {
+        if self.composer.accepted_early.remove(key) {
+            self.composer.early.remove(key);
+        }
     }
 
     fn sync_early_row_for_thread(&self, key: &ThreadTextKey, cx: &mut Context<Self>) {
@@ -307,6 +323,11 @@ impl MainWindow {
             return;
         };
         self.recover_promoting_drafts(&environment_id, cx);
+        let key = recovery_facts_key(&environment_id, self.view.catalog(), self.view.thread());
+        if self.composer.recovery_facts.as_ref() == Some(&key) {
+            return;
+        }
+        self.composer.recovery_facts = Some(key);
         let facts = live_data_facts(&environment_id, self.view.catalog(), self.view.thread());
         let Some(state) = local_state(cx) else {
             return;
@@ -377,8 +398,47 @@ impl MainWindow {
             return;
         }
         let mut next = state;
-        for action in actions {
-            next = crate::promoting_draft_recovery::apply_promoting_action(next, &action);
+        let mut restored: Option<(String, String, String, String)> = None;
+        for action in &actions {
+            if let crate::promoting_draft_recovery::PromotingRecoveryAction::Restore { draft_id } =
+                action
+                && let Some(draft) = next.drafts.get(draft_id)
+            {
+                let key = ThreadTextKey::new(environment_id.clone(), thread_id.to_string());
+                let original = draft.text.clone();
+                let notice_id = draft
+                    .first_message_id
+                    .clone()
+                    .unwrap_or_else(|| draft_id.clone());
+                let typed = saved_unsent_text(cx, &key).unwrap_or_default();
+                if !typed.is_empty() {
+                    restored = Some((draft_id.clone(), typed, original, notice_id));
+                }
+            }
+            next = crate::promoting_draft_recovery::apply_promoting_action(next, action);
+        }
+        if let Some((draft_id, typed, original, notice_id)) = restored {
+            let key = ThreadTextKey::new(environment_id.clone(), thread_id.to_string());
+            next = set_draft_text_in_state(next, &draft_id, typed.clone());
+            set_thread_text(cx, &key, String::new());
+            if matches!(
+                self.view.route(),
+                Route::Draft { draft_id: current } if current == &draft_id
+            ) {
+                if let Some(composer) = self.drafts.composer.clone() {
+                    self.drafts.text_check = text_check(&typed);
+                    composer.update(cx, |composer, cx| composer.set_text(&typed, cx));
+                }
+            }
+            self.push_first_send_notice(
+                &notice_id,
+                &original,
+                false,
+                NoticeCause::SendRefused {
+                    reason: "the server does not know the thread".to_string(),
+                },
+                cx,
+            );
         }
         set_drafts(cx, next.drafts);
         cx.notify();
@@ -562,6 +622,7 @@ fn render_thread_composer(
         .items_center()
         .child(div().w_full().h(px(0.0)))
         .child(column)
+        .child(div().w_full().h(px(CONTENT_GAP)))
         .on_children_prepainted(move |bounds, _window, cx| {
             let width = bounds
                 .iter()
@@ -587,7 +648,6 @@ fn send_row(
         .items_center()
         .justify_end()
         .w_full()
-        .h(px(COMPOSER_ROW_HEIGHT))
         .child(send_button(theme, enabled, disabled_reason, focus, click))
 }
 

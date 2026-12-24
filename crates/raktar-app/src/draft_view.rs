@@ -179,7 +179,7 @@ fn render_promoting_draft(
     on_area_width: WeakEntity<MainWindow>,
 ) -> Div {
     let timeline = match parts.timeline.clone() {
-        Some(timeline) => div().child(timeline),
+        Some(timeline) => div().flex().flex_col().size_full().child(timeline),
         None => div(),
     };
     let composer_column = draft_composer_column(theme, parts);

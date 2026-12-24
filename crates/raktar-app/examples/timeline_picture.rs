@@ -1,5 +1,6 @@
 //! Opens the real main window on one thread from a local JSON file.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,13 +9,14 @@ use gpui_platform::application;
 use raktar_app::appearance::apply_theme;
 use raktar_app::composer_view::ComposerView;
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::local_state::{Draft, LocalState, ThreadTextKey};
+use raktar_app::local_state::{Draft, LocalState, PromotionTarget, ThreadTextKey};
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::saved_text::set_thread_text;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::state_writer::StateWriteRunner;
+use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::system_clock::SystemClockFormat;
 use raktar_app::text_field::{TextConfig, TextModel};
 use raktar_app::timeline_rows::EarlyMessage;
@@ -59,6 +61,18 @@ struct PictureFile {
     early_message: Option<EarlyFile>,
     #[serde(default)]
     banner: bool,
+    #[serde(default)]
+    draft: Option<DraftFile>,
+}
+
+#[derive(Clone, Deserialize)]
+struct DraftFile {
+    draft_id: String,
+    environment_id: String,
+    project_id: String,
+    text: String,
+    thread_id: String,
+    message_id: String,
 }
 
 #[derive(Clone)]
@@ -69,6 +83,7 @@ struct PictureData {
     composer_text: Option<String>,
     early_message: Option<EarlyMessage>,
     banner: bool,
+    draft: Option<DraftFile>,
 }
 
 struct Options {
@@ -121,11 +136,17 @@ impl PictureData {
     fn from_file(file: PictureFile) -> Self {
         let catalog = picture_catalog(&file);
         let thread = picture_thread(&file);
-        Self {
-            route: Route::Thread {
+        let route = match &file.draft {
+            Some(draft) => Route::Draft {
+                draft_id: draft.draft_id.clone(),
+            },
+            None => Route::Thread {
                 environment_id: "picture".to_string(),
                 thread_id: file.thread.thread_id.clone(),
             },
+        };
+        Self {
+            route,
             catalog,
             thread,
             composer_text: file.composer_text,
@@ -135,6 +156,7 @@ impl PictureData {
                 created_at: None,
             }),
             banner: file.banner,
+            draft: file.draft,
         }
     }
 }
@@ -224,10 +246,11 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
     cx.set_global(preferences);
     cx.set_global(SystemClockFormat::load());
     apply_theme(cx, &preferences);
+    let store = data.draft.as_ref().map(picture_store);
     cx.set_global(AppRuntime::new(
         None,
         PlacementTracker::new(picture_placement()),
-        None,
+        store,
         Instant::now(),
     ));
     open_main_window(cx);
@@ -268,6 +291,37 @@ fn picture_placement() -> Placement {
     }
 }
 
+fn picture_store(draft: &DraftFile) -> FileStateStore {
+    let dir = std::env::temp_dir().join(format!(
+        "raktar-picture-draft-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_nanos())
+    ));
+    let store = FileStateStore::new(&dir);
+    let item = Draft {
+        draft_id: draft.draft_id.clone(),
+        environment_id: draft.environment_id.clone(),
+        project_id: draft.project_id.clone(),
+        created_at_ms: 0,
+        text: draft.text.clone(),
+        configured_provider: Some("local".to_string()),
+        model: Some("model-1".to_string()),
+        permission_mode: None,
+        promotion_target: Some(PromotionTarget {
+            environment_id: draft.environment_id.clone(),
+            thread_id: draft.thread_id.clone(),
+        }),
+        first_message_id: Some(draft.message_id.clone()),
+        promotion_started_this_run: true,
+    };
+    let mut drafts = BTreeMap::new();
+    drafts.insert(item.draft_id.clone(), item);
+    store.save_drafts(&drafts).expect("save picture draft");
+    store
+}
+
 fn inject_picture(
     view: &mut MainWindow,
     window: &mut Window,
@@ -276,7 +330,9 @@ fn inject_picture(
 ) {
     view.open_route(data.route.clone(), window, cx);
     view.apply_catalog_data(data.catalog.clone(), cx);
-    view.apply_thread_data(Some(data.thread.clone()), cx);
+    if !matches!(data.route, Route::Draft { .. }) {
+        view.apply_thread_data(Some(data.thread.clone()), cx);
+    }
     if let Some(early) = data.early_message.clone() {
         view.set_early_message(Some(early), cx);
     }

@@ -3,7 +3,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, FocusHandle, Modifiers, Pixels, TestAppContext,
@@ -125,6 +125,11 @@ fn open_raw(
     cx.run_until_parked();
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
+    support::draw(&mut visual);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
     support::draw(&mut visual);
     (dir, window, visual)
 }
@@ -390,10 +395,12 @@ fn b13_b67_a2_close_shortcut_closes_active_tab_and_moves_focus(cx: &mut TestAppC
     assert!(empty.tabs().is_empty());
     assert!(!empty.is_open());
     assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
-    let conversation = with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.work_panel_conversation_focus().clone()
+    let composer = with_main_view(&mut visual, window, |view, _window, cx| {
+        view.composer_view()
+            .expect("composer")
+            .read_with(cx, |composer, cx| composer.focus_handle(cx))
     });
-    assert!(is_focused(&mut visual, window, &conversation));
+    assert!(is_focused(&mut visual, window, &composer));
 }
 
 #[gpui::test]

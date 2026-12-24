@@ -6,7 +6,6 @@ use raktar_client::{
     ClientError, ClientErrorKind, ConnectionState, FailureReason, MessageDelivery,
     SendMessageInput, SendMessageReply,
 };
-use serde_json::Value;
 
 use crate::app_lifecycle::{
     accept_saved_copy, dismiss_saved_copy, fail_saved_send, has_shell, link_draft_for_save,
@@ -90,6 +89,26 @@ impl MainWindow {
     }
 
     fn prune_machines(&mut self) {
+        let accepted: Vec<ThreadTextKey> = self
+            .composer
+            .machines
+            .iter()
+            .filter(|(_, machine)| {
+                matches!(
+                    machine.state(),
+                    SendState::Ended {
+                        end: SendEnd::Accepted,
+                        ..
+                    }
+                )
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in accepted {
+            if self.composer.early.contains_key(&key) {
+                self.composer.accepted_early.insert(key);
+            }
+        }
         self.composer
             .machines
             .retain(|_, machine| match machine.state() {
@@ -115,6 +134,18 @@ impl MainWindow {
         let Some(key) = self.current_thread_key() else {
             return;
         };
+        let Some(composer) = self.drafts.composer.clone() else {
+            return;
+        };
+        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        let check = text_check(&text);
+        self.composer.text_check = check;
+        if check == TextCheck::Empty {
+            return;
+        }
+        if !self.thread_can_send(check) {
+            return;
+        }
         if self
             .composer
             .machines
@@ -122,15 +153,6 @@ impl MainWindow {
             .is_some_and(SendMachine::is_sending)
         {
             self.push_pending_send_notice(cx);
-            return;
-        }
-        let Some(composer) = self.drafts.composer.clone() else {
-            return;
-        };
-        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
-        let check = text_check(&text);
-        self.composer.text_check = check;
-        if !self.thread_can_send(check) {
             return;
         }
         let Some((message_id, command_id)) = self.new_send_ids(cx) else {
@@ -442,6 +464,7 @@ impl MainWindow {
             created_at: None,
         };
         let matches_route = self.route_bound_to_key(&key, cx);
+        self.composer.accepted_early.remove(&key);
         self.composer.early.insert(key, message.clone());
         if matches_route {
             let timeline = self.timeline.clone();
@@ -522,6 +545,15 @@ impl MainWindow {
         let Some(current_key) = self.current_thread_key() else {
             return;
         };
+        let has_early = self.composer.early.contains_key(&current_key);
+        let waiting = self
+            .composer
+            .machines
+            .get(&current_key)
+            .is_some_and(SendMachine::waits_for_late);
+        if !has_early && !waiting {
+            return;
+        }
         let Some(thread) = self.view.thread() else {
             return;
         };
@@ -529,16 +561,21 @@ impl MainWindow {
             .content()
             .map(projection_message_ids)
             .unwrap_or_default();
-        let has_projection = thread.has_projection
-            && thread
-                .content()
-                .and_then(Value::as_object)
-                .is_some_and(|object| !object.is_empty());
-        let accepted = self.composer.accepted_early.contains(&current_key);
-        self.remove_seen_early_row(&current_key, &ids, accepted, has_projection, cx);
-        if let Some(early) = self.composer.early.get(&current_key).cloned() {
-            let timeline = self.timeline.clone();
-            timeline.update(cx, |timeline, cx| timeline.set_early(Some(early), cx));
+        if has_early {
+            let seen = self
+                .composer
+                .early
+                .get(&current_key)
+                .is_some_and(|early| ids.contains(&early.message_id));
+            if seen {
+                self.composer.early.remove(&current_key);
+                self.composer.accepted_early.remove(&current_key);
+                let timeline = self.timeline.clone();
+                timeline.update(cx, |timeline, cx| timeline.set_early(None, cx));
+            } else if let Some(early) = self.composer.early.get(&current_key).cloned() {
+                let timeline = self.timeline.clone();
+                timeline.update(cx, |timeline, cx| timeline.set_early(Some(early), cx));
+            }
         }
         let actions = self
             .composer
@@ -552,29 +589,6 @@ impl MainWindow {
             self.apply_send_actions(actions, cx);
         }
         self.complete_promoting_drafts_for_current_thread(cx);
-    }
-
-    fn remove_seen_early_row(
-        &mut self,
-        key: &ThreadTextKey,
-        ids: &std::collections::BTreeSet<String>,
-        accepted: bool,
-        has_projection: bool,
-        cx: &mut gpui::Context<Self>,
-    ) -> bool {
-        let Some(early) = self.composer.early.get(key) else {
-            return false;
-        };
-        let seen = ids.contains(&early.message_id);
-        let accepted_snapshot = accepted && has_projection;
-        if !seen && !accepted_snapshot {
-            return false;
-        }
-        self.composer.early.remove(key);
-        self.composer.accepted_early.remove(key);
-        let timeline = self.timeline.clone();
-        timeline.update(cx, |timeline, cx| timeline.set_early(None, cx));
-        true
     }
 }
 

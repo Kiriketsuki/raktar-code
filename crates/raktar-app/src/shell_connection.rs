@@ -16,7 +16,7 @@ use crate::environment_data::EnvironmentViewData;
 use crate::environment_link::EnvironmentLink;
 use crate::launcher::{LauncherError, LocalServerLauncher, MigrationReport};
 use crate::local_connection::LocalConnectionView;
-use crate::promoting_draft_recovery::{PromotingAnswer, projection_answer};
+use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::startup_secret::{StartupSecret, current_window_number};
 use crate::stream_controller::{StreamAction, StreamController};
@@ -215,7 +215,7 @@ impl LocalConnectionShell {
     }
 
     /// Ask the server for one thread while the open route stays unchanged.
-    pub fn lookup_thread(&mut self, thread_id: String, first_message_id: Option<String>) {
+    pub fn lookup_thread(&mut self, thread_id: String, _first_message_id: Option<String>) {
         if self.thread_lookups.contains_key(&thread_id) {
             return;
         }
@@ -224,13 +224,8 @@ impl LocalConnectionShell {
         };
         match client.subscribe_thread(&thread_id, None, false) {
             Ok(subscription) => {
-                self.thread_lookups.insert(
-                    thread_id,
-                    ThreadLookup {
-                        first_message_id,
-                        subscription,
-                    },
-                );
+                self.thread_lookups
+                    .insert(thread_id, ThreadLookup { subscription });
             }
             Err(error) if is_unknown_thread_client(&error) => {
                 self.stream_notices.push(StreamNotice::ThreadLookup {
@@ -238,7 +233,12 @@ impl LocalConnectionShell {
                     answer: PromotingAnswer::UnknownThread,
                 });
             }
-            Err(_) => {}
+            Err(_) => {
+                self.stream_notices.push(StreamNotice::ThreadLookup {
+                    thread_id,
+                    answer: PromotingAnswer::NoAnswerYet,
+                });
+            }
         }
     }
 
@@ -606,7 +606,6 @@ enum Polled<T> {
 }
 
 struct ThreadLookup {
-    first_message_id: Option<String>,
     subscription: Subscription<ThreadStreamEvent>,
 }
 
@@ -620,31 +619,29 @@ fn poll_lookup(lookup: &mut ThreadLookup) -> LookupOutcome {
     loop {
         match poll_subscription(&mut lookup.subscription) {
             Polled::Pending => return LookupOutcome::Keep,
-            Polled::Closed => return LookupOutcome::Drop,
-            Polled::Event(ThreadStreamEvent::Snapshot(snapshot)) => {
-                let answer = projection_answer(
-                    Some(&snapshot.projection),
-                    lookup.first_message_id.as_deref(),
-                );
-                if answer == PromotingAnswer::HasMessageOrRun {
-                    return LookupOutcome::Answer(answer);
-                }
+            Polled::Closed => {
+                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
+            }
+            Polled::Event(ThreadStreamEvent::Snapshot(_)) => {
+                return LookupOutcome::Answer(PromotingAnswer::HasMessageOrRun);
             }
             Polled::Event(ThreadStreamEvent::Error(payload)) => {
                 if is_unknown_thread_payload(&payload) {
                     return LookupOutcome::Answer(PromotingAnswer::UnknownThread);
                 }
-                return LookupOutcome::Drop;
+                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
             }
             Polled::Event(ThreadStreamEvent::Failed(error)) => {
                 if is_unknown_thread_client(&error) {
                     return LookupOutcome::Answer(PromotingAnswer::UnknownThread);
                 }
-                return LookupOutcome::Drop;
+                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
             }
             Polled::Event(ThreadStreamEvent::Update(_))
             | Polled::Event(ThreadStreamEvent::Marker) => {}
-            Polled::Event(ThreadStreamEvent::Closed) => return LookupOutcome::Drop,
+            Polled::Event(ThreadStreamEvent::Closed) => {
+                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
+            }
         }
     }
 }

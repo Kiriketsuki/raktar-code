@@ -3,7 +3,8 @@
 use gpui::{App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Subscription, Window};
 
 use crate::app_lifecycle::{
-    local_state, set_draft_text, set_drafts, set_thread_texts, with_drafts,
+    local_state, saved_unsent_text, set_draft_text, set_drafts, set_thread_text, set_thread_texts,
+    with_drafts,
 };
 use crate::composer_host::render_send_controls_row;
 use crate::composer_model::{SendBlocker, TextCheck, send_blocker_from_check, text_check};
@@ -12,7 +13,7 @@ use crate::composer_view::{ComposerEvent, ComposerView};
 use crate::draft_model::{draft_content, draft_route_missing, draft_top_bar};
 use crate::draft_send_choice::draft_send_choice;
 use crate::draft_view::DraftRenderInput;
-use crate::local_state::Draft;
+use crate::local_state::{Draft, ThreadTextKey};
 use crate::main_window::MainWindow;
 use crate::open_parts_state::OpenPartsState;
 use crate::route_view::{Route, TopBarContent};
@@ -93,11 +94,11 @@ impl MainWindow {
         let Some(draft_id) = route_draft else {
             return;
         };
-        let text = with_drafts(cx, |drafts| {
-            drafts.get(&draft_id).map(|draft| draft.text.clone())
-        })
-        .flatten()
-        .unwrap_or_default();
+        let draft = with_drafts(cx, |drafts| drafts.get(&draft_id).cloned()).flatten();
+        let text = draft
+            .as_ref()
+            .map(|draft| promoting_draft_text(draft, cx))
+            .unwrap_or_default();
         if let Some(composer) = self.drafts.composer.clone() {
             composer.update(cx, |composer, cx| composer.set_text(&text, cx));
         }
@@ -137,6 +138,9 @@ impl MainWindow {
                     self.on_thread_text_changed(cx);
                     return;
                 }
+                if self.save_promoting_draft_text(cx) {
+                    return;
+                }
             }
             ComposerEvent::Send => {
                 self.on_composer_send(cx);
@@ -165,6 +169,32 @@ impl MainWindow {
             return;
         }
         set_draft_text(cx, &draft_id, text);
+    }
+
+    fn save_promoting_draft_text(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(draft_id) = self.view.route().draft_id().map(str::to_string) else {
+            return false;
+        };
+        let target = with_drafts(cx, |drafts| {
+            drafts.get(&draft_id).and_then(|draft| {
+                draft
+                    .is_promoting()
+                    .then(|| draft.promotion_target.clone())
+                    .flatten()
+            })
+        })
+        .flatten();
+        let Some(target) = target else {
+            return false;
+        };
+        let Some(composer) = self.drafts.composer.clone() else {
+            return false;
+        };
+        let text = composer.read_with(cx, |composer, cx| composer.text(cx));
+        self.drafts.text_check = text_check(&text);
+        let key = ThreadTextKey::new(target.environment_id, target.thread_id);
+        set_thread_text(cx, &key, text);
+        true
     }
 
     pub(crate) fn on_environment_identity_changed(
@@ -340,6 +370,16 @@ impl MainWindow {
         self.drafts.area_width = width;
         cx.notify();
     }
+}
+
+fn promoting_draft_text(draft: &Draft, cx: &App) -> String {
+    if draft.is_promoting()
+        && let Some(target) = draft.promotion_target.as_ref()
+    {
+        let key = ThreadTextKey::new(target.environment_id.clone(), target.thread_id.clone());
+        return saved_unsent_text(cx, &key).unwrap_or_default();
+    }
+    draft.text.clone()
 }
 
 pub struct DraftSendControls {

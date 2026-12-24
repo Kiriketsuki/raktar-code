@@ -8,7 +8,7 @@ use raktar_client::{
 use serde_json::Value;
 
 use crate::app_lifecycle::{
-    has_shell, local_state, set_drafts, set_thread_text, start_create_thread,
+    has_shell, local_state, saved_unsent_text, set_drafts, set_thread_text, start_create_thread,
 };
 use crate::client_ids::{new_thread_id, random_id_source};
 use crate::composer_host::CreateThreadCall;
@@ -102,26 +102,6 @@ impl MainWindow {
     }
 
     pub(crate) fn composer_empty_for_key(&self, cx: &gpui::App, key: &ThreadTextKey) -> bool {
-        let draft_id = self
-            .composer
-            .machines
-            .get(key)
-            .and_then(SendMachine::current_request)
-            .and_then(SendRequest::as_draft)
-            .map(|request| request.draft_id.clone());
-        if let Some(draft_id) = draft_id {
-            if matches!(
-                self.view.route(),
-                Route::Draft { draft_id: current } if current.as_str() == draft_id
-            ) {
-                let Some(composer) = self.drafts.composer.as_ref() else {
-                    return true;
-                };
-                let text = composer.read_with(cx, |composer, cx| composer.text(cx));
-                return trim_white_space(&text).is_empty();
-            }
-            return true;
-        }
         crate::app_lifecycle::thread_text_is_empty(cx, key)
     }
 
@@ -250,24 +230,18 @@ impl MainWindow {
             self.view.route(),
             Route::Draft { draft_id: current } if current.as_str() == draft_id
         );
-        let new_text = if on_draft {
-            self.drafts
-                .composer
-                .as_ref()
-                .map_or(String::new(), |composer| {
-                    composer.read_with(cx, |composer, cx| composer.text(cx))
-                })
-        } else {
-            String::new()
-        };
+        let new_text = saved_unsent_text(cx, key).unwrap_or_default();
         if let Some(state) = local_state(cx) {
             let reverted = revert_draft_promotion(state, draft_id);
-            let next = if on_draft && !composer_empty {
+            let next = if !composer_empty {
                 set_draft_text_in_state(reverted, draft_id, new_text.clone())
             } else {
                 reverted
             };
             set_drafts(cx, next.drafts);
+        }
+        if !composer_empty {
+            set_thread_text(cx, key, String::new());
         }
         if on_draft && composer_empty {
             if let Some(composer) = self.drafts.composer.clone() {
@@ -281,7 +255,7 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn push_first_send_notice(
+    pub(crate) fn push_first_send_notice(
         &mut self,
         message_id: &str,
         text: &str,
@@ -325,14 +299,6 @@ impl MainWindow {
             Route::Draft { draft_id } if draft_id.as_str() == request.draft_id
         );
         if on_draft {
-            let new_text = self
-                .drafts
-                .composer
-                .as_ref()
-                .map_or(String::new(), |composer| {
-                    composer.read_with(cx, |composer, cx| composer.text(cx))
-                });
-            set_thread_text(cx, &request.key, new_text);
             self.replace_first_send_route(&request, cx);
             let data = thread_data_from_reply(&request.key, &projection);
             self.apply_thread_data(Some(data), cx);
@@ -357,6 +323,7 @@ impl MainWindow {
     ) {
         let before = self.current_thread_id();
         self.set_app_shown();
+        self.composer.preserve_thread_bind = Some(request.key.clone());
         self.view = self.view.clone().replace(Route::Thread {
             environment_id: request.key.environment_id.clone(),
             thread_id: request.key.thread_id.clone(),

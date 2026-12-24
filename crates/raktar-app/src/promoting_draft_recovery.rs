@@ -100,18 +100,18 @@ impl PromotingRecovery {
         else {
             return Vec::new();
         };
+        let draft_id = promoting.draft_id.clone();
         match answer {
             PromotingAnswer::HasMessageOrRun => {
-                vec![PromotingRecoveryAction::Complete {
-                    draft_id: promoting.draft_id,
-                }]
+                vec![PromotingRecoveryAction::Complete { draft_id }]
             }
             PromotingAnswer::UnknownThread => {
-                vec![PromotingRecoveryAction::Restore {
-                    draft_id: promoting.draft_id,
-                }]
+                vec![PromotingRecoveryAction::Restore { draft_id }]
             }
-            PromotingAnswer::NoAnswerYet => Vec::new(),
+            PromotingAnswer::NoAnswerYet => {
+                self.requested.remove(&draft_id);
+                Vec::new()
+            }
         }
     }
 }
@@ -374,6 +374,24 @@ mod tests {
                 .on_thread_answer(&state, ENV, THREAD, PromotingAnswer::HasMessageOrRun)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn b168_dropped_lookup_asks_again_on_next_live_data() {
+        let state = state_with(promoting(false));
+        let mut recovery = PromotingRecovery::new();
+        assert_eq!(recovery.on_live_data(&state, ENV, true).len(), 1);
+        assert!(
+            recovery
+                .on_thread_answer(&state, ENV, THREAD, PromotingAnswer::NoAnswerYet)
+                .is_empty()
+        );
+        let actions = recovery.on_live_data(&state, ENV, true);
+        assert_eq!(actions.len(), 1);
+        assert!(matches!(
+            actions[0],
+            PromotingRecoveryAction::RequestThread { .. }
+        ));
     }
 
     #[test]

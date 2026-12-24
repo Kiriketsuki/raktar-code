@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, ClientError, CreateProjectInput,
-    SendMessageInput, SendMessageReply, VisitThreadInput, VisitThreadReply,
+    EmergencyStopInput, EmergencyStopReply, SendMessageInput, SendMessageReply, StopThreadInput,
+    StopThreadReply, VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -55,6 +56,15 @@ pub enum ShellEvent {
         command_id: String,
         result: Result<VisitThreadReply, ClientError>,
     },
+    StopThread {
+        command_id: String,
+        result: Result<StopThreadReply, ClientError>,
+    },
+    EmergencyStop {
+        command_id: String,
+        input: EmergencyStopInput,
+        result: Result<EmergencyStopReply, ClientError>,
+    },
 }
 
 enum ShellCommand {
@@ -77,6 +87,14 @@ enum ShellCommand {
     VisitThread {
         command_id: String,
         input: VisitThreadInput,
+    },
+    StopThread {
+        command_id: String,
+        input: StopThreadInput,
+    },
+    EmergencyStop {
+        command_id: String,
+        input: EmergencyStopInput,
     },
 }
 
@@ -186,6 +204,22 @@ impl ShellHandle {
         self.send_command(ShellCommand::VisitThread { command_id, input })
     }
 
+    pub fn start_stop_thread(
+        &self,
+        command_id: String,
+        input: StopThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::StopThread { command_id, input })
+    }
+
+    pub fn start_emergency_stop(
+        &self,
+        command_id: String,
+        input: EmergencyStopInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::EmergencyStop { command_id, input })
+    }
+
     fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
@@ -268,12 +302,16 @@ type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
 type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
 type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
+type StopCalls = CommandRunner<Result<StopThreadReply, ClientError>>;
+type EmergencyCalls = CommandRunner<(EmergencyStopInput, Result<EmergencyStopReply, ClientError>)>;
 
 struct ShellCalls {
     project: ProjectCalls,
     answer: AnswerCalls,
     send: SendCalls,
     visit: VisitCalls,
+    stop: StopCalls,
+    emergency: EmergencyCalls,
 }
 
 impl ShellCalls {
@@ -283,6 +321,8 @@ impl ShellCalls {
             answer: CommandRunner::new(),
             send: CommandRunner::new(),
             visit: CommandRunner::new(),
+            stop: CommandRunner::new(),
+            emergency: CommandRunner::new(),
         }
     }
 
@@ -291,6 +331,8 @@ impl ShellCalls {
         self.answer.clear();
         self.send.clear();
         self.visit.clear();
+        self.stop.clear();
+        self.emergency.clear();
     }
 }
 
@@ -323,6 +365,12 @@ fn handle_shell_command(
         }
         ShellCommand::VisitThread { command_id, input } => {
             start_visit_call(shell, command_id, input, &mut calls.visit, events);
+        }
+        ShellCommand::StopThread { command_id, input } => {
+            start_stop_call(shell, command_id, input, &mut calls.stop, events);
+        }
+        ShellCommand::EmergencyStop { command_id, input } => {
+            start_emergency_call(shell, command_id, input, &mut calls.emergency, events);
         }
     }
     true
@@ -390,6 +438,19 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.visit.poll_ready() {
         emit(events, ShellEvent::VisitThread { command_id, result });
     }
+    for (command_id, result) in calls.stop.poll_ready() {
+        emit(events, ShellEvent::StopThread { command_id, result });
+    }
+    for (command_id, (input, result)) in calls.emergency.poll_ready() {
+        emit(
+            events,
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result,
+            },
+        );
+    }
 }
 
 fn start_send_call(
@@ -435,6 +496,54 @@ fn start_visit_call(
     let call_id = command_id.clone();
     visit_calls.start(command_id, async move {
         client.visit_thread(&call_id, input).await
+    });
+}
+
+fn start_stop_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: StopThreadInput,
+    stop_calls: &mut StopCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::StopThread {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    stop_calls.start(command_id, async move {
+        client.stop_thread(&call_id, input).await
+    });
+}
+
+fn start_emergency_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: EmergencyStopInput,
+    emergency_calls: &mut EmergencyCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    let event_input = input.clone();
+    emergency_calls.start(command_id, async move {
+        (event_input, client.emergency_stop(&call_id, input).await)
     });
 }
 

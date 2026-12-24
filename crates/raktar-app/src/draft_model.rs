@@ -54,6 +54,7 @@ pub fn draft_top_bar(
     TopBarContent {
         project_title: project_title(catalog, &draft.project_id),
         thread_title: Some(texts::DRAFT_NEW_THREAD_TEXT.to_string()),
+        thread_status: None,
     }
 }
 

@@ -126,7 +126,7 @@ fn b47_notice_goes_away_when_next_run_starts_not_when_queued_waits() {
 #[test]
 fn b47_long_reason_is_cut_and_markdown_stays_plain_text() {
     let model = RunFailureNoticeModel::new();
-    let long = format!("{}**boom**", "x".repeat(300));
+    let long = format!("**boom**{}", "x".repeat(300));
     let data = projection(json!([]), json!([error_item("r1", "tag", &long)]));
     let notice = model
         .notice(failed_presented(), Some(&data))

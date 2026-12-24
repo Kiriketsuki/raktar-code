@@ -673,7 +673,6 @@ impl TextFieldView {
             primary,
             false,
         )));
-        cx.stop_propagation();
     }
 
     fn on_command(

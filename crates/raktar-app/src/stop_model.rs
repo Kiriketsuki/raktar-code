@@ -347,6 +347,13 @@ impl StopModel {
             .is_some_and(PresentedRun::is_active)
     }
 
+    pub fn presented_run_id(&self, thread_id: &str) -> Option<&str> {
+        self.runs
+            .get(thread_id)
+            .filter(|run| run.is_active())
+            .map(|run| run.run_id.as_str())
+    }
+
     /// Time to the next one second tick of a shown stop line. None without a line.
     pub fn next_tick_in(&self, thread_id: &str) -> Option<Duration> {
         let session = self.sessions.get(thread_id)?;

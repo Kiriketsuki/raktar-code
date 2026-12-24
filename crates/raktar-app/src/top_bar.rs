@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::letter_tile::{LetterTile, letter_tile};
 use crate::route_view::TopBarContent;
+use crate::stop_texts;
 use crate::texts;
 use crate::theme::{
     LETTER_TILE_FONT_SIZE, LETTER_TILE_FOREGROUND, LETTER_TILE_RADIUS, LETTER_TILE_SIZE,
@@ -75,7 +76,7 @@ pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent) -> Div {
         .items_center()
         .gap(px(TOP_BAR_GAP))
         .h_full();
-    match (
+    let mut titled = match (
         content.project_title.as_deref(),
         content.thread_title.as_deref(),
     ) {
@@ -94,7 +95,19 @@ pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent) -> Div {
             row.child(top_bar_text(thread_title, theme.palette.foreground))
         }
         (None, None) => row,
+    };
+    if let Some(status) = content.thread_status {
+        let word = stop_texts::status_word(status);
+        titled = titled.child(
+            div()
+                .id("top-bar-thread-status")
+                .debug_selector(|| "top-bar-thread-status".to_string())
+                .role(Role::Status)
+                .aria_label(word)
+                .child(top_bar_text(word, theme.palette.muted_foreground)),
+        );
     }
+    titled
 }
 
 // The tile adds no screen reader node. The project title stands beside it. Spec 07 B40.

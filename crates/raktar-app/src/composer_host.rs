@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    ClickEvent, Context, Div, Entity, FocusHandle, Role, Stateful, WeakEntity, Window, div, px, rgb,
+    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Role, Stateful, WeakEntity, Window,
+    div, px, rgb,
 };
 use raktar_client::SendMessageInput;
 
@@ -29,6 +30,7 @@ use crate::route_view::Route;
 use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start};
 use crate::send_machine::{SendMachine, SendOutcome};
 use crate::shortcuts::Platform;
+use crate::stop_host::StopButtonInput;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 use crate::timeline_layout::column_layout;
 use crate::timeline_rows::EarlyMessage;
@@ -84,6 +86,7 @@ pub struct ThreadComposerInput {
     pub disabled_reason: Option<String>,
     pub limit_notice: Option<String>,
     pub banner: Option<Entity<StandingNoticeView>>,
+    pub stop_button: Option<StopButtonInput>,
     pub send_focus: FocusHandle,
     pub on_area_width: WeakEntity<MainWindow>,
 }
@@ -373,10 +376,40 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let input = self.thread_composer_input(window, cx)?;
+        let button = self.composer_action_button(&input, theme, cx);
+        Some(render_thread_composer(theme, input, button))
+    }
+
+    fn composer_action_button(
+        &mut self,
+        input: &ThreadComposerInput,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(stop) = input.stop_button.clone() {
+            let run_id = stop.run_id.clone();
+            let click = cx.listener(move |this: &mut MainWindow, _: &ClickEvent, window, cx| {
+                this.handle_stop_click(run_id.clone(), window, cx);
+            });
+            return crate::stop_line_view::render_composer_stop_button(
+                theme,
+                &stop,
+                &self.composer.send_focus,
+                click,
+            )
+            .into_any_element();
+        }
         let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
             this.handle_send_click(window, cx)
         });
-        Some(render_thread_composer(theme, input, click))
+        send_button(
+            theme,
+            input.enabled,
+            input.disabled_reason.clone(),
+            &self.composer.send_focus,
+            click,
+        )
+        .into_any_element()
     }
 
     fn thread_composer_input(
@@ -404,6 +437,7 @@ impl MainWindow {
             disabled_reason,
             limit_notice,
             banner: self.notice_view.clone(),
+            stop_button: self.composer_stop_button(),
             send_focus: self.composer.send_focus.clone(),
             on_area_width: cx.weak_entity(),
         })
@@ -470,11 +504,7 @@ pub(crate) fn render_limit_notice(theme: &Theme, text: String) -> Stateful<Div> 
         .child(text)
 }
 
-fn render_thread_composer(
-    theme: &Theme,
-    input: ThreadComposerInput,
-    click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> Div {
+fn render_thread_composer(theme: &Theme, input: ThreadComposerInput, button: AnyElement) -> Div {
     let mut column = div()
         .flex()
         .flex_col()
@@ -487,13 +517,7 @@ fn render_thread_composer(
     if let Some(text) = input.limit_notice {
         column = column.child(render_limit_notice(theme, text));
     }
-    column = column.child(input.composer).child(send_row(
-        theme,
-        input.enabled,
-        input.disabled_reason,
-        &input.send_focus,
-        click,
-    ));
+    column = column.child(input.composer).child(send_row(button));
     let area_target = input.on_area_width;
     div()
         .flex()
@@ -516,20 +540,14 @@ fn render_thread_composer(
         })
 }
 
-fn send_row(
-    theme: &Theme,
-    enabled: bool,
-    disabled_reason: Option<String>,
-    focus: &FocusHandle,
-    click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> Div {
+fn send_row(button: AnyElement) -> Div {
     div()
         .flex()
         .flex_row()
         .items_center()
         .justify_end()
         .w_full()
-        .child(send_button(theme, enabled, disabled_reason, focus, click))
+        .child(button)
 }
 
 fn send_button(

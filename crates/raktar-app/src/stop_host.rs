@@ -1,0 +1,553 @@
+//! Main window wiring of the stop state machine, its timer and its notices.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{Context, FocusHandle, KeyDownEvent, Task, Window};
+use jiff::Timestamp;
+use raktar_client::{
+    ClientError, ConnectionState, EmergencyStopInput, EmergencyStopReply, StopThreadInput,
+    StopThreadReply,
+};
+
+use crate::app_lifecycle::{has_shell, start_emergency_stop, start_stop_thread};
+use crate::client_ids::{new_command_id, random_id_source};
+use crate::composer_model::TextCheck;
+use crate::main_window::MainWindow;
+use crate::notices::{Notice, NoticeKind};
+use crate::route_view::Route;
+use crate::run_failure_notice::{PresentedRunRef, RunFailureNotice, RunFailureNoticeModel};
+use crate::shortcuts::Platform;
+use crate::stop_model::{
+    ComposerButton, PresentedRun, StopClock, StopEvent, StopInput, StopLine, StopModel, StopNotice,
+    StopOutput, emergency_reply_outcome, presented_run_from_projection, stop_reply_outcome,
+};
+use crate::stop_shortcut::{
+    StopFocusPlace, StopKeyEvent, StopModifiers, StopShortcutDecision, stop_shortcut_decision,
+    stop_work_chords,
+};
+use crate::stop_texts;
+
+const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
+
+pub trait StopCall: Send + Sync + 'static {
+    fn start_stop(&self, command_id: String, input: StopThreadInput);
+    fn start_emergency_stop(&self, command_id: String, input: EmergencyStopInput);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopButtonInput {
+    pub run_id: String,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
+pub struct StopHost {
+    pub(crate) model: StopModel,
+    pub(crate) failure_notices: RunFailureNoticeModel,
+    pub(crate) notice: Option<RunFailureNotice>,
+    pub(crate) line: Option<StopLine>,
+    pub(crate) timer: Option<Task<()>>,
+    pub(crate) timer_generation: u64,
+    pub(crate) timer_active: bool,
+    pub(crate) stop_call: Option<Arc<dyn StopCall>>,
+    pub emergency_focus: FocusHandle,
+    pub failure_close_focus: FocusHandle,
+}
+
+impl StopHost {
+    pub fn new(cx: &mut Context<MainWindow>) -> Self {
+        Self {
+            model: StopModel::new(),
+            failure_notices: RunFailureNoticeModel::new(),
+            notice: None,
+            line: None,
+            timer: None,
+            timer_generation: 0,
+            timer_active: false,
+            stop_call: None,
+            emergency_focus: cx.focus_handle().tab_stop(true),
+            failure_close_focus: cx.focus_handle().tab_stop(true),
+        }
+    }
+}
+
+impl MainWindow {
+    pub fn set_stop_call(&mut self, call: Arc<dyn StopCall>) {
+        self.stop.stop_call = Some(call);
+    }
+
+    pub fn stop_line(&self) -> Option<&StopLine> {
+        self.stop.line.as_ref()
+    }
+
+    pub fn stop_timer_running(&self) -> bool {
+        self.stop.timer_active
+    }
+
+    pub fn stop_failure_notice(&self) -> Option<&RunFailureNotice> {
+        self.stop.notice.as_ref()
+    }
+
+    pub(crate) fn composer_stop_button(&self) -> Option<StopButtonInput> {
+        let thread_id = match self.view.route() {
+            Route::Thread { thread_id, .. } => thread_id,
+            Route::Home | Route::Draft { .. } | Route::Unknown => return None,
+        };
+        let has_text = self.composer.text_check != TextCheck::Empty;
+        match self.stop.model.composer_button(thread_id, has_text) {
+            ComposerButton::Send => None,
+            ComposerButton::Stop {
+                run_id,
+                enabled,
+                disabled_reason,
+                ..
+            } => Some(StopButtonInput {
+                run_id,
+                enabled,
+                disabled_reason,
+            }),
+        }
+    }
+
+    pub(crate) fn sync_stop_connection(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.connection.state;
+        self.apply_stop_input(StopInput::Connection { state }, cx);
+    }
+
+    pub(crate) fn sync_stop_state(&mut self, cx: &mut Context<Self>) {
+        let clock = stop_clock(cx);
+        let active = self.route_thread_id();
+        let had_line = self.stop.line.is_some();
+        let mut outputs = Vec::new();
+        let thread_changed = StopInput::ThreadChanged {
+            thread_id: active.clone(),
+        };
+        self.step_stop(thread_changed, clock, &mut outputs);
+        if let Some(thread_id) = active.as_deref() {
+            let run = self.presented_run_for(thread_id);
+            let run_changed = StopInput::RunChanged {
+                thread_id: thread_id.to_string(),
+                run,
+            };
+            self.step_stop(run_changed, clock, &mut outputs);
+        }
+        self.apply_stop_outputs(outputs, cx);
+        self.sync_stop_render(cx);
+        let has_line = self.stop.line.is_some();
+        if had_line != has_line || self.stop.timer_active != has_line {
+            self.reschedule_stop_timer(cx);
+        }
+        self.sync_failure_notice();
+    }
+
+    pub(crate) fn close_failure_notice(&mut self, cx: &mut Context<Self>) {
+        if let Some(notice) = self.stop.notice.take() {
+            self.stop.failure_notices.close(&notice.run_id);
+        }
+        self.sync_failure_notice();
+        cx.notify();
+    }
+
+    pub(crate) fn apply_stop_reply(
+        &mut self,
+        command_id: String,
+        result: Result<StopThreadReply, ClientError>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let connected = self.state.connection.state == ConnectionState::Connected;
+        let outcome = stop_reply_outcome(result, connected);
+        self.apply_stop_input(
+            StopInput::StopReply {
+                command_id,
+                outcome,
+            },
+            cx,
+        );
+        true
+    }
+
+    pub(crate) fn apply_emergency_reply(
+        &mut self,
+        command_id: String,
+        input: EmergencyStopInput,
+        result: Result<EmergencyStopReply, ClientError>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let connected = self.state.connection.state == ConnectionState::Connected;
+        let outcome = emergency_reply_outcome(result, connected);
+        self.apply_stop_input(
+            StopInput::EmergencyReply {
+                thread_id: input.thread_id,
+                run_id: input.run_id.unwrap_or_default(),
+                command_id,
+                outcome,
+            },
+            cx,
+        );
+        true
+    }
+
+    pub(crate) fn handle_stop_click(
+        &mut self,
+        run_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread_id) = self.route_thread_id() else {
+            return;
+        };
+        self.press_stop(thread_id, run_id, cx);
+        if let Some(composer) = self.drafts.composer.clone() {
+            let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
+            window.focus(&handle, cx);
+        }
+    }
+
+    pub(crate) fn handle_emergency_stop_click(&mut self, run_id: String, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.route_thread_id() else {
+            return;
+        };
+        let Some(command_id) = self.new_stop_command_id(cx) else {
+            return;
+        };
+        self.apply_stop_input(
+            StopInput::EmergencyPress {
+                thread_id,
+                run_id,
+                command_id,
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn handle_stop_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let bindings = self.environment.keyboard_bindings();
+        let chords = stop_work_chords(bindings);
+        let key_event = self.stop_key_event(event, window, cx);
+        if stop_shortcut_decision(&chords, &key_event, Platform::current())
+            != StopShortcutDecision::Stop
+        {
+            return false;
+        }
+        self.press_stop_current(cx);
+        true
+    }
+
+    fn stop_key_event(
+        &self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> StopKeyEvent {
+        let composing = self.drafts.composer.as_ref().is_some_and(|composer| {
+            composer.read_with(cx, |composer, cx| composer.is_composing(cx))
+        });
+        let modifiers = event.keystroke.modifiers;
+        StopKeyEvent {
+            key: event.keystroke.key.to_string(),
+            modifiers: StopModifiers {
+                control: modifiers.control,
+                alt: modifiers.alt,
+                shift: modifiers.shift,
+                platform: modifiers.platform,
+                function: modifiers.function,
+            },
+            repeat: event.is_held,
+            composition_open: composing,
+            open_parts_free: crate::open_parts_state::escape_is_free(
+                &self.open_parts,
+                event.is_held,
+                cx,
+            ),
+            focus: self.stop_focus_place(window, cx),
+            settings_screen_open: self
+                .settings_screen()
+                .read_with(cx, |screen, _| screen.is_open()),
+            work_can_stop: self
+                .route_thread_id()
+                .is_some_and(|id| self.stop.model.has_stoppable_work(&id)),
+            connected: self.state.connection.state == ConnectionState::Connected,
+        }
+    }
+
+    fn stop_focus_place(&self, window: &Window, cx: &Context<Self>) -> StopFocusPlace {
+        if self.work_panel_has_focus(window)
+            || self.work_panel_conversation_focus().is_focused(window)
+        {
+            return StopFocusPlace::WorkPanel;
+        }
+        if let Some(composer) = self.drafts.composer.clone() {
+            let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
+            if handle.is_focused(window) {
+                return if self.composer.text_check == TextCheck::Empty {
+                    StopFocusPlace::EmptyComposer
+                } else {
+                    StopFocusPlace::ComposerWithText
+                };
+            }
+        }
+        StopFocusPlace::Other
+    }
+
+    fn press_stop_current(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.route_thread_id() else {
+            return;
+        };
+        let Some(run_id) = self
+            .stop
+            .model
+            .presented_run_id(&thread_id)
+            .map(str::to_string)
+        else {
+            return;
+        };
+        self.press_stop(thread_id, run_id, cx);
+    }
+
+    fn press_stop(&mut self, thread_id: String, run_id: String, cx: &mut Context<Self>) {
+        let Some(command_id) = self.new_stop_command_id(cx) else {
+            return;
+        };
+        self.apply_stop_input(
+            StopInput::Press {
+                thread_id,
+                run_id,
+                command_id,
+            },
+            cx,
+        );
+    }
+
+    fn new_stop_command_id(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        match new_command_id(random_id_source) {
+            Ok(id) => Some(id),
+            Err(error) => {
+                self.push_stop_failure_notice(error.message(), cx);
+                None
+            }
+        }
+    }
+
+    fn apply_stop_input(&mut self, input: StopInput, cx: &mut Context<Self>) {
+        let clock = stop_clock(cx);
+        let (model, outputs) = self.stop.model.clone().step(StopEvent { at: clock, input });
+        self.stop.model = model;
+        self.apply_stop_outputs(outputs, cx);
+        self.sync_stop_render(cx);
+        self.reschedule_stop_timer(cx);
+    }
+
+    fn step_stop(&mut self, input: StopInput, clock: StopClock, outputs: &mut Vec<StopOutput>) {
+        let (model, more) = self.stop.model.clone().step(StopEvent { at: clock, input });
+        self.stop.model = model;
+        outputs.extend(more);
+    }
+
+    fn apply_stop_outputs(&mut self, outputs: Vec<StopOutput>, cx: &mut Context<Self>) {
+        for output in outputs {
+            match output {
+                StopOutput::SendStop {
+                    thread_id,
+                    command_id,
+                } => {
+                    let input = StopThreadInput { thread_id };
+                    self.start_stop_command(command_id, input, cx);
+                }
+                StopOutput::SendEmergencyStop {
+                    thread_id,
+                    run_id,
+                    command_id,
+                } => {
+                    let input = EmergencyStopInput {
+                        thread_id,
+                        run_id: Some(run_id),
+                    };
+                    self.start_emergency_command(command_id, input, cx);
+                }
+                StopOutput::Notice(notice) => self.push_stop_notice(notice, cx),
+                StopOutput::AnnounceUnanswered { .. } => {
+                    // The line label changes once on the same state transition.
+                }
+            }
+        }
+    }
+
+    fn start_stop_command(
+        &mut self,
+        command_id: String,
+        input: StopThreadInput,
+        cx: &mut Context<Self>,
+    ) {
+        let started = if has_shell(cx) {
+            start_stop_thread(cx, command_id.clone(), input)
+        } else if let Some(call) = self.stop.stop_call.clone() {
+            call.start_stop(command_id.clone(), input);
+            true
+        } else {
+            false
+        };
+        if !started {
+            self.apply_stop_reply(
+                command_id,
+                Err(ClientError::runtime(SHELL_UNAVAILABLE_MESSAGE)),
+                cx,
+            );
+        }
+    }
+
+    fn start_emergency_command(
+        &mut self,
+        command_id: String,
+        input: EmergencyStopInput,
+        cx: &mut Context<Self>,
+    ) {
+        let started = if has_shell(cx) {
+            start_emergency_stop(cx, command_id.clone(), input.clone())
+        } else if let Some(call) = self.stop.stop_call.clone() {
+            call.start_emergency_stop(command_id.clone(), input.clone());
+            true
+        } else {
+            false
+        };
+        if !started {
+            self.apply_emergency_reply(
+                command_id,
+                input,
+                Err(ClientError::runtime(SHELL_UNAVAILABLE_MESSAGE)),
+                cx,
+            );
+        }
+    }
+
+    fn push_stop_notice(&mut self, notice: StopNotice, cx: &mut Context<Self>) {
+        self.push_notice(Notice::timed(notice.id, notice.kind, notice.text), cx);
+    }
+
+    fn push_stop_failure_notice(&mut self, reason: &str, cx: &mut Context<Self>) {
+        self.push_notice(
+            Notice::timed(
+                stop_texts::STOP_FAILED_NOTICE_ID,
+                NoticeKind::Error,
+                stop_texts::stop_failed_notice_text(reason),
+            ),
+            cx,
+        );
+    }
+
+    fn sync_stop_render(&mut self, cx: &mut Context<Self>) {
+        let active = self.stop.model.active_thread().map(str::to_string);
+        self.stop.line = active.and_then(|id| self.stop.model.line(&id));
+        cx.notify();
+    }
+
+    fn sync_failure_notice(&mut self) {
+        let thread_id = self.view.route().thread_id().map(str::to_string);
+        let notice = thread_id.as_deref().and_then(|thread_id| {
+            let row = self.view.catalog().thread(thread_id)?;
+            let presented = row.presented_run.as_ref()?;
+            let projection = self
+                .view
+                .thread()
+                .filter(|thread| thread.thread_id == thread_id)
+                .and_then(|thread| thread.content());
+            self.stop.failure_notices.notice(
+                Some(PresentedRunRef {
+                    run_id: &presented.run_id,
+                    status: &presented.status,
+                }),
+                projection,
+            )
+        });
+        self.stop.notice = notice;
+    }
+
+    fn reschedule_stop_timer(&mut self, cx: &mut Context<Self>) {
+        self.stop.timer_generation = self.stop.timer_generation.wrapping_add(1);
+        let generation = self.stop.timer_generation;
+        let delay = self
+            .stop
+            .model
+            .active_thread()
+            .and_then(|id| self.stop.model.next_tick_in(id));
+        let Some(mut delay) = delay else {
+            self.stop.timer = None;
+            self.stop.timer_active = false;
+            return;
+        };
+        if delay.is_zero() {
+            delay = Duration::from_millis(1);
+        }
+        self.stop.timer_active = true;
+        self.stop.timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(delay).await;
+                let next = this.update(cx, |view, cx| {
+                    if view.stop.timer_generation != generation {
+                        return None;
+                    }
+                    view.stop_tick(cx)
+                });
+                match next {
+                    Ok(Some(next_delay)) if !next_delay.is_zero() => delay = next_delay,
+                    Ok(Some(_)) => delay = Duration::from_millis(1),
+                    _ => break,
+                }
+            }
+        }));
+    }
+
+    fn stop_tick(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        let clock = stop_clock(cx);
+        let (model, outputs) = self.stop.model.clone().step(StopEvent {
+            at: clock,
+            input: StopInput::Tick,
+        });
+        self.stop.model = model;
+        self.apply_stop_outputs(outputs, cx);
+        self.sync_stop_render(cx);
+        let next = self
+            .stop
+            .model
+            .active_thread()
+            .and_then(|id| self.stop.model.next_tick_in(id));
+        if next.is_none() {
+            self.stop.timer_active = false;
+        }
+        next
+    }
+
+    pub(crate) fn route_thread_id(&self) -> Option<String> {
+        match self.view.route() {
+            Route::Thread { thread_id, .. } => Some(thread_id.clone()),
+            Route::Home | Route::Draft { .. } | Route::Unknown => None,
+        }
+    }
+
+    fn presented_run_for(&self, thread_id: &str) -> Option<PresentedRun> {
+        let row = self.view.catalog().thread(thread_id)?;
+        let presented = row.presented_run.as_ref()?;
+        let projection = self
+            .view
+            .thread()
+            .filter(|thread| thread.thread_id == thread_id)
+            .and_then(|thread| thread.content());
+        Some(presented_run_from_projection(
+            &presented.run_id,
+            &presented.status,
+            projection,
+        ))
+    }
+}
+
+fn stop_clock(cx: &Context<MainWindow>) -> StopClock {
+    StopClock {
+        mono: cx.background_executor().now(),
+        wall: Timestamp::now(),
+    }
+}

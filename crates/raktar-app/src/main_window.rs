@@ -214,6 +214,7 @@ pub struct MainWindow {
     pub(crate) overlay_focus_return: FocusReturn,
     pub(crate) drafts: crate::draft_host::DraftHost,
     pub(crate) composer: crate::composer_host::ComposerHost,
+    pub(crate) stop: crate::stop_host::StopHost,
     pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
@@ -258,6 +259,7 @@ impl MainWindow {
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
             composer: crate::composer_host::ComposerHost::new(cx),
+            stop: crate::stop_host::StopHost::new(cx),
             work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
@@ -375,6 +377,7 @@ impl MainWindow {
     fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
         self.apply_snapshot_with_draft_cleanup(snapshot, cx);
         self.sync_approval_connection(cx);
+        self.sync_stop_connection(cx);
         self.sync_pending_thread_visits(cx);
         true
     }
@@ -437,6 +440,14 @@ impl MainWindow {
                 self.apply_visit_thread_result(&command_id, result);
                 false
             }
+            ShellEvent::StopThread { command_id, result } => {
+                self.apply_stop_reply(command_id, result, cx)
+            }
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result,
+            } => self.apply_emergency_reply(command_id, input, result, cx),
         }
     }
 
@@ -497,6 +508,20 @@ impl Render for MainWindow {
             )
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(top_bar);
+        if self.app_shown
+            && let Some(notice) = self.stop_failure_notice().cloned()
+        {
+            let close_focus = self.stop.failure_close_focus.clone();
+            let close_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
+                this.close_failure_notice(cx);
+            });
+            root = root.child(crate::run_failure_notice_view::render_run_failure_notice(
+                &theme,
+                &notice,
+                &close_focus,
+                close_click,
+            ));
+        }
         if self.app_shown
             && !self.route_has_composer()
             && let Some(notice) = self.notice_view.clone()

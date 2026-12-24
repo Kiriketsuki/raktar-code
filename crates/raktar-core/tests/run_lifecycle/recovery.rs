@@ -377,6 +377,7 @@ fn a2_a9_recovery_rebuild_from_event_text_equals_incremental_state() {
         run_id: RUN_ID.to_string(),
         attempt_id: ATTEMPT_ID.to_string(),
         provider_conversation_id: Some("conversation-1".to_string()),
+        steer_attempt_id: None,
     };
     let decision = decide_turn_started(&state, &started).expect("started");
     state = apply_run_recorded(state, &decision, &mut texts);

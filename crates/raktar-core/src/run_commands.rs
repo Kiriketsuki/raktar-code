@@ -1,17 +1,18 @@
 use crate::run_actions::{
     new_attempt, new_queued_run, new_user_message_item, start_turn_action, stop_turn_action,
-    turn_start_action_id,
+    turn_start_action_id, turn_steer_action_id,
 };
 use crate::run_state::{
     RunBuilder, advance_queue, item_ordinal, latest_in_flight, next_run_ordinal, queued_runs,
     require_ids, require_new_user_message_id,
 };
+use crate::run_steer::{NewSteerRun, SteerMessage, apply_steer_to_in_flight};
 use crate::run_types::*;
 use crate::text::{trim_white_space, utf16_length};
 use crate::thread::{THREAD_VISITED_EVENT, require_thread};
 use crate::thread_visits::last_visit_before;
 use crate::{CoreError, DecisionState};
-use raktar_messages::{ActivityItemChanged, QueuedMessage, ThreadRecord, ToValue};
+use raktar_messages::{ActivityItemChanged, QueuedMessage, RunRecord, ThreadRecord, ToValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendMessage {
@@ -21,10 +22,11 @@ pub struct SendMessage {
     pub thread_id: String,
     pub message_id: String,
     pub text: String,
-    /// The steer delivery joins in issue #456.
     pub delivery: DeliveryChoice,
     pub run_id: String,
     pub attempt_id: String,
+    /// Set by the server when the activity item store already holds `message_id`.
+    pub message_id_exists: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,14 +43,36 @@ pub fn decide_send_message(
 ) -> Result<RunDecision, CoreError> {
     let (thread, ids) = validate_send_message(state, command)?;
     let (mut builder, in_flight) = prepare_send_builder(state, command, &thread, &ids)?;
-    emit_new_message_run(&mut builder, command, &thread, &ids, in_flight)?;
+    let reply_run_id = match in_flight {
+        Some(ref run) if command.delivery == DeliveryChoice::Steer => {
+            let new_run = NewSteerRun {
+                run_id: &ids.run_id,
+                attempt_id: &ids.attempt_id,
+                message: SteerMessage {
+                    message_id: &ids.message_id,
+                    maker: MESSAGE_MAKER_USER,
+                    text: &command.text,
+                    created_at: &command.occurred_at,
+                },
+            };
+            apply_steer_to_in_flight(&mut builder, &thread, &new_run, run)?
+        }
+        Some(_) => {
+            emit_new_message_run(&mut builder, command, &thread, &ids, true)?;
+            ids.run_id.clone()
+        }
+        None => {
+            emit_new_message_run(&mut builder, command, &thread, &ids, false)?;
+            ids.run_id.clone()
+        }
+    };
     if thread.last_visited_at.is_none() {
         emit_first_message_visit(&mut builder, &ids.thread_id, &command.occurred_at)?;
     }
     builder.finish(RunReply::MessageSent {
         thread_id: ids.thread_id,
         message_id: ids.message_id,
-        run_id: ids.run_id,
+        run_id: reply_run_id,
     })
 }
 
@@ -82,7 +106,13 @@ fn validate_send_message(
     let run_id = trim_white_space(&command.run_id).to_string();
     let attempt_id = trim_white_space(&command.attempt_id).to_string();
     let thread = require_thread(state, &thread_id)?.clone();
+    if command.message_id_exists {
+        return Err(CoreError::Run(RunError::MessageIdExists));
+    }
     require_new_user_message_id(state, &message_id)?;
+    if command.delivery == DeliveryChoice::Steer {
+        crate::run_steer::validate_steer_against_in_flight(state, &thread_id)?;
+    }
     let ids = SendMessageIds {
         thread_id,
         message_id,
@@ -97,7 +127,7 @@ fn prepare_send_builder<'a>(
     command: &SendMessage,
     thread: &ThreadRecord,
     ids: &SendMessageIds,
-) -> Result<(RunBuilder<'a>, bool), CoreError> {
+) -> Result<(RunBuilder<'a>, Option<RunRecord>), CoreError> {
     let mut builder = RunBuilder::new(
         state,
         &command.command_id,
@@ -114,7 +144,7 @@ fn prepare_send_builder<'a>(
     if !had_held_queue {
         advance_queue(&mut builder, &ids.thread_id)?;
     }
-    let in_flight = latest_in_flight(&builder.state, &ids.thread_id).is_some();
+    let in_flight = latest_in_flight(&builder.state, &ids.thread_id);
     Ok((builder, in_flight))
 }
 
@@ -418,9 +448,22 @@ fn stop_before_turn(
         attempt.to_value(),
     )?;
     if run.status == THREAD_STATUS_STARTING {
-        builder
-            .cancelled_action_ids
-            .push(turn_start_action_id(&attempt_id, run.ordinal));
+        if attempt.reason == ATTEMPT_REASON_STEER_RESTART {
+            builder
+                .cancelled_action_ids
+                .push(turn_steer_action_id(&attempt_id));
+            builder.queued_actions.push(stop_turn_action(
+                &builder.command_id,
+                &builder.occurred_at,
+                thread_id,
+                &run.run_id,
+                &attempt_id,
+            ));
+        } else {
+            builder
+                .cancelled_action_ids
+                .push(turn_start_action_id(&attempt_id, run.ordinal));
+        }
     }
     Ok(())
 }

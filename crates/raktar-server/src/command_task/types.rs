@@ -326,6 +326,8 @@ fn run_error_text(error: &RunError) -> (&'static str, &'static str) {
     match error {
         RunError::MessageTooLong { .. } => ("invalid-request", "the message input is not valid"),
         RunError::MessageIdExists => ("conflict", "the message id already exists"),
+        RunError::SteerStopReached => ("conflict", "the run is stopping and cannot be steered"),
+        RunError::SteerUnavailable => ("conflict", "the provider cannot steer this run"),
         RunError::RequestNotFound => ("unknown-request", "the approval request was not found"),
         RunError::RequestEnded => ("request-ended", "the approval request has ended"),
         RunError::RequestUnavailable => (

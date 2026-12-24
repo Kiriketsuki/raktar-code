@@ -47,6 +47,7 @@ fn send_first_message(state: DecisionState) -> (DecisionState, String, String) {
         delivery: DeliveryChoice::Automatic,
         run_id: "run-1".to_string(),
         attempt_id: "attempt-1".to_string(),
+        message_id_exists: false,
     };
     let decision = decide_send_message(&state, &command).expect("send message");
     (
@@ -68,6 +69,7 @@ fn completed_state() -> DecisionState {
             run_id: run_id.clone(),
             attempt_id: attempt_id.clone(),
             provider_conversation_id: None,
+            steer_attempt_id: None,
         },
     )
     .expect("turn started");

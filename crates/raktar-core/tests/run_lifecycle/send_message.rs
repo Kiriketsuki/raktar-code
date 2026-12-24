@@ -340,6 +340,7 @@ fn a4_b11_turn_started_moves_pending_attempt_and_run_to_running() {
         run_id: RUN_ID.to_string(),
         attempt_id: ATTEMPT_ID.to_string(),
         provider_conversation_id: Some("conversation-9".to_string()),
+        steer_attempt_id: None,
     };
     let decision = decide_turn_started(&state, &input).expect("turn started");
     let next = apply_run(state, &decision);

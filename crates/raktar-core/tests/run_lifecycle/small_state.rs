@@ -32,6 +32,7 @@ fn test_item(number: u64, text: String) -> ActivityItemRecord {
         item_id: format!("agent-item-{number}"),
         thread_id: THREAD_ID.to_string(),
         run_id: Some(RUN_ID.to_string()),
+        attempt_id: Some(ATTEMPT_ID.to_string()),
         ordinal,
         item_type: ACTIVITY_ITEM_TYPE_MESSAGE.to_string(),
         status: raktar_core::ACTIVITY_ITEM_STATUS_COMPLETED.to_string(),
@@ -82,6 +83,7 @@ fn a2_4_rebuild_with_item_places_equals_full_rebuild() {
         run_id: RUN_ID.to_string(),
         attempt_id: ATTEMPT_ID.to_string(),
         provider_conversation_id: Some("conversation-1".to_string()),
+        steer_attempt_id: None,
     };
     let decision = decide_turn_started(&state, &started).expect("started");
     state = apply_run_recorded(state, &decision, &mut texts);

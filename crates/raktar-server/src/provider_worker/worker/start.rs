@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::super::config::ProviderWorkerConfig;
 use super::super::data::{
     ConversationStatus, ProviderEvent, ProviderInput, ProviderTurnStatus, TurnContext, TurnRecord,
-    WorkerStatus,
+    WorkerStatus, map_capability_report,
 };
 use super::super::policy;
 use super::state::{failure, lock_state, timestamp, upsert_turn};
@@ -269,6 +269,7 @@ impl WorkerActor {
                     connection,
                     loaded_conversation: false,
                 });
+                self.report_capabilities().await;
                 Ok(())
             }
             Err(error) => {
@@ -322,6 +323,7 @@ impl WorkerActor {
             Ok(start) => {
                 let native = start.native_conversation_id.clone();
                 self.apply_session_ready(start, native);
+                self.report_capabilities().await;
                 Ok(())
             }
             Err(failure) => {
@@ -390,7 +392,16 @@ impl WorkerActor {
             ));
         }
         self.apply_session_ready(start, native);
+        self.report_capabilities().await;
         Ok(())
+    }
+
+    async fn report_capabilities(&self) {
+        self.send_provider_input(ProviderInput::CapabilitiesReported {
+            thread_id: self.thread_id.clone(),
+            capability_report: map_capability_report(&self.record.capability_report),
+        })
+        .await;
     }
 
     fn apply_session_ready(&mut self, start: SessionStart, native: String) {

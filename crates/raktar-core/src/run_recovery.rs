@@ -70,6 +70,9 @@ fn recover_thread(
         .collect();
     for run in runs {
         match run.status.as_str() {
+            THREAD_STATUS_STARTING if run.started_at.is_some() => {
+                cancel_in_flight(builder, thread_id, &run, &input.open_items)?;
+            }
             THREAD_STATUS_STARTING if !begun.contains(run.run_id.as_str()) => {
                 requeue_starting(builder, thread_id, &run, input)?;
             }
@@ -237,6 +240,7 @@ fn restart_notice_item(
         item_id: recovery_notice_item_id(run_id),
         thread_id: thread_id.to_string(),
         run_id: Some(run_id.to_string()),
+        attempt_id: None,
         ordinal,
         item_type: ACTIVITY_ITEM_TYPE_NOTICE.to_string(),
         status: ACTIVITY_ITEM_STATUS_COMPLETED.to_string(),

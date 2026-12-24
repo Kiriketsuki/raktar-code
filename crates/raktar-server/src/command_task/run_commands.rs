@@ -1,8 +1,8 @@
 use raktar_core::{
-    AnswerApprovalRequest, CoreError, DecisionState, DeliveryChoice, EmergencyStop,
-    EmergencyStopOutcome, RunDecision, RunError, RunReply, SendMessage, StopThread,
+    ACTIVITY_ITEM_RECORD_KIND, AnswerApprovalRequest, CoreError, DecisionState, DeliveryChoice,
+    EmergencyStop, EmergencyStopOutcome, RunDecision, RunError, RunReply, SendMessage, StopThread,
     decide_answer_approval_request, decide_emergency_stop, decide_send_message, decide_stop_thread,
-    thread_stream,
+    thread_stream, trim_white_space,
 };
 use raktar_messages::{
     ApprovalDecision, ErrorKind, FromValue, MessageError, VALUE_VERSION, Value, read, record_field,
@@ -32,6 +32,8 @@ const INVALID_REQUEST_TAG: &str = "invalid-request";
 const INVALID_REQUEST_MESSAGE: &str = "the message input is not valid";
 const CONFLICT_TAG: &str = "conflict";
 const MESSAGE_ID_CONFLICT_MESSAGE: &str = "the message id already exists";
+const STEER_STOP_REACHED_MESSAGE: &str = "the run is stopping and cannot be steered";
+const STEER_UNAVAILABLE_MESSAGE: &str = "the provider cannot steer this run";
 const NOT_FOUND_TAG: &str = "not-found";
 const RUN_NOT_FOUND_MESSAGE: &str = "the run was not found";
 const UNKNOWN_REQUEST_TAG: &str = "unknown-request";
@@ -78,7 +80,16 @@ pub(super) async fn handle_run_command(
         Ok(time) => time,
         Err(error) => return Ok((state, Err(CommandError::Clock(error)))),
     };
-    let decision = match decide_run_command(&state, &request, &time) {
+    let exists = match &request.action {
+        RunAction::SendMessage { message_id, .. } => {
+            match message_id_exists(context, message_id).await {
+                Ok(exists) => exists,
+                Err(error) => return Ok((state, Err(error))),
+            }
+        }
+        _ => false,
+    };
+    let decision = match decide_run_command(&state, &request, &time, exists) {
         Ok(decision) => decision,
         Err(error) => {
             return submit_run_rejection(state, context, &request, &error, &time).await;
@@ -87,10 +98,27 @@ pub(super) async fn handle_run_command(
     commit_run_command(state, context, &request, decision, &time).await
 }
 
+async fn message_id_exists(
+    context: &CommandContext,
+    message_id: &str,
+) -> Result<bool, CommandError> {
+    let trimmed = trim_white_space(message_id);
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    context
+        .store
+        .read_model_row(ACTIVITY_ITEM_RECORD_KIND, trimmed)
+        .await
+        .map(|row| row.is_some())
+        .map_err(map_store_error)
+}
+
 fn decide_run_command(
     state: &DecisionState,
     request: &RunCommandRequest,
     time: &ServerTime,
+    message_id_exists: bool,
 ) -> Result<RunDecision, CoreError> {
     match &request.action {
         RunAction::SendMessage {
@@ -109,6 +137,7 @@ fn decide_run_command(
                 delivery: *delivery,
                 run_id: uuid::Uuid::new_v4().to_string(),
                 attempt_id: uuid::Uuid::new_v4().to_string(),
+                message_id_exists,
             },
         ),
         RunAction::StopThread => decide_stop_thread(
@@ -322,6 +351,12 @@ pub(super) fn run_rejection(error: &CoreError) -> Rejection {
         }
         CoreError::Run(RunError::MessageIdExists) => {
             Rejection::new(CONFLICT_TAG, MESSAGE_ID_CONFLICT_MESSAGE)
+        }
+        CoreError::Run(RunError::SteerStopReached) => {
+            Rejection::new(CONFLICT_TAG, STEER_STOP_REACHED_MESSAGE)
+        }
+        CoreError::Run(RunError::SteerUnavailable) => {
+            Rejection::new(CONFLICT_TAG, STEER_UNAVAILABLE_MESSAGE)
         }
         CoreError::Run(RunError::RequestNotFound) => {
             Rejection::new(UNKNOWN_REQUEST_TAG, UNKNOWN_REQUEST_MESSAGE)

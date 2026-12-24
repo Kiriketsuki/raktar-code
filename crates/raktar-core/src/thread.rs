@@ -1,14 +1,18 @@
 //! Pure rules for threads and their lifecycle commands.
 
 use crate::local_agent_settings::is_valid_provider_id;
-use crate::run_actions::{release_worker_action, turn_start_action_id};
+use crate::run_actions::{release_worker_action, turn_start_action_id, turn_steer_action_id};
 use crate::run_state::{RunBuilder, is_in_flight_status, retire_blocker};
 use crate::run_types::{
     APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
-    ATTEMPT_UPDATED_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT, THREAD_REACTIVATED_EVENT,
-    THREAD_STATUS_CANCELLED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
+    ATTEMPT_REASON_STEER_RESTART, ATTEMPT_UPDATED_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT,
+    THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED, THREAD_STATUS_PREPARING,
+    THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
 };
 use crate::text::{id_within_limit, trim_white_space, utf16_length};
+use crate::thread_capabilities::{
+    THREAD_CAPABILITIES_RECORD_KIND, THREAD_CAPABILITIES_UPDATED_EVENT,
+};
 use crate::{CoreError, Decision, DecisionState, Reply};
 use raktar_messages::{
     ActivityItemRecord, Event, FromValue, MessageError, ProviderStatus, ReadModelChange, RunRecord,
@@ -26,7 +30,7 @@ pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
 pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation_opened";
 pub const THREAD_CONVERSATION_RECORD_KIND: &str = "thread_conversation";
-pub const THREAD_EVENT_TYPES: [&str; 15] = [
+pub const THREAD_EVENT_TYPES: [&str; 16] = [
     THREAD_CREATED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_PERMISSION_MODE_SET_EVENT,
@@ -34,6 +38,7 @@ pub const THREAD_EVENT_TYPES: [&str; 15] = [
     THREAD_DELETED_EVENT,
     THREAD_REACTIVATED_EVENT,
     THREAD_CONVERSATION_EVENT,
+    THREAD_CAPABILITIES_UPDATED_EVENT,
     RUN_CREATED_EVENT,
     RUN_UPDATED_EVENT,
     ATTEMPT_CREATED_EVENT,
@@ -300,12 +305,22 @@ pub(crate) fn decide_delete_thread(
     decision
         .read_model_changes
         .push(conversation_record_delete(&thread_id));
+    decision
+        .read_model_changes
+        .push(capabilities_record_delete(&thread_id));
     Ok(decision)
 }
 
 fn conversation_record_delete(thread_id: &str) -> ReadModelChange {
     ReadModelChange::Delete {
         kind: THREAD_CONVERSATION_RECORD_KIND.to_string(),
+        key: thread_id.to_string(),
+    }
+}
+
+fn capabilities_record_delete(thread_id: &str) -> ReadModelChange {
+    ReadModelChange::Delete {
+        kind: THREAD_CAPABILITIES_RECORD_KIND.to_string(),
         key: thread_id.to_string(),
     }
 }
@@ -354,6 +369,7 @@ pub(crate) fn cancel_run_and_attempt(
     let mut updated_run = run.clone();
     updated_run.status = THREAD_STATUS_CANCELLED.to_string();
     updated_run.completed_at = Some(builder.occurred_at.clone());
+    updated_run.steer_when_running = false;
     if clear_queued_message {
         updated_run.queued_message = None;
     }
@@ -384,9 +400,12 @@ pub(crate) fn cancel_run_and_attempt(
         run.status.as_str(),
         THREAD_STATUS_PREPARING | THREAD_STATUS_STARTING
     ) {
-        builder
-            .cancelled_action_ids
-            .push(turn_start_action_id(&attempt_id, run.ordinal));
+        let action_id = if attempt.reason == ATTEMPT_REASON_STEER_RESTART {
+            turn_steer_action_id(&attempt_id)
+        } else {
+            turn_start_action_id(&attempt_id, run.ordinal)
+        };
+        builder.cancelled_action_ids.push(action_id);
     }
     Ok(())
 }

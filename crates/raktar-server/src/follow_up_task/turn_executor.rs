@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use raktar_core::{
     ANSWER_REQUEST_ACTION_KIND, CoreError, DecisionState, EMERGENCY_STOP_ACTION_KIND, QueuedAction,
-    RELEASE_WORKER_ACTION_KIND, RunError, START_TURN_ACTION_KIND, STOP_ACTION_KIND,
+    RELEASE_WORKER_ACTION_KIND, RunError, START_TURN_ACTION_KIND, STEER_ACTION_KIND,
+    STOP_ACTION_KIND, SteerActionMode, decode_steer_turn_ids,
 };
 use raktar_messages::{
     ApprovalDecision, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
@@ -15,9 +16,11 @@ use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
 use crate::provider_worker::{ProviderInput, ProviderWorkerHandle, TAG_REQUEST_NOT_FOUND};
 use crate::store_task::StoreHandle;
-use crate::turn_start::{TurnStartError, resolve_turn_start};
+use crate::turn_start::{TurnStartError, resolve_turn_start, resolve_turn_steer_restart};
 
 use super::config::ActionExecutor;
+
+const NO_ACTIVE_TURN_TAG: &str = "no-active-turn";
 
 #[derive(Clone, Default)]
 pub(crate) struct ProviderSlot {
@@ -72,6 +75,7 @@ impl TurnActionExecutor {
     async fn execute_action(&self, action: &QueuedAction) -> Result<(), String> {
         match action.kind.as_str() {
             START_TURN_ACTION_KIND => self.execute_start(action).await,
+            STEER_ACTION_KIND => self.execute_steer(action).await,
             STOP_ACTION_KIND => self.execute_stop(action).await,
             RELEASE_WORKER_ACTION_KIND => self.execute_release(action).await,
             EMERGENCY_STOP_ACTION_KIND => self.execute_emergency_stop(action).await,
@@ -119,6 +123,50 @@ impl TurnActionExecutor {
         let Some(request) = resolve_start_action(&self.store, &state, action).await? else {
             return Ok(());
         };
+        self.start_provider_turn(&provider, request).await
+    }
+
+    async fn execute_steer(&self, action: &QueuedAction) -> Result<(), String> {
+        let ids = decode_steer_turn_ids(&action.request_body).map_err(|error| {
+            let err = TurnStartError::Core(error);
+            format!("{}: {}", err.tag(), err.message())
+        })?;
+        if ids.mode == SteerActionMode::Active {
+            return Err("active steering is not supported by the provider worker".to_string());
+        }
+        let provider = self
+            .provider
+            .handle()
+            .ok_or_else(|| "provider worker is not started".to_string())?;
+        match provider.stop_turn_for_thread(&ids.thread_id).await {
+            TurnStopReply::Stopped => {}
+            TurnStopReply::Failed { error } if error.tag == NO_ACTIVE_TURN_TAG => {}
+            TurnStopReply::Failed { error } => {
+                return Err(format!("{}: {}", error.tag, error.message));
+            }
+        }
+        let state = self
+            .commands
+            .decision_state()
+            .await
+            .map_err(|error| error.message().to_string())?;
+        let request = match resolve_turn_steer_restart(&self.store, &state, action).await {
+            Ok(request) => request,
+            Err(TurnStartError::Core(CoreError::Run(
+                RunError::ThreadDeleted
+                | RunError::InvalidRunState { .. }
+                | RunError::AttemptNotActive,
+            ))) => return Ok(()),
+            Err(error) => return Err(format!("{}: {}", error.tag(), error.message())),
+        };
+        self.start_provider_turn(&provider, request).await
+    }
+
+    async fn start_provider_turn(
+        &self,
+        provider: &ProviderWorkerHandle,
+        request: TurnStartRequest,
+    ) -> Result<(), String> {
         match provider.start_turn(request.clone()).await {
             TurnStartReply::Accepted { .. } => Ok(()),
             TurnStartReply::Failed { error } => self
@@ -146,7 +194,7 @@ impl TurnActionExecutor {
             .ok_or_else(|| "provider worker is not started".to_string())?;
         match provider.stop_turn_for_thread(&thread_id).await {
             TurnStopReply::Stopped => Ok(()),
-            TurnStopReply::Failed { error } if error.tag == "no-active-turn" => Ok(()),
+            TurnStopReply::Failed { error } if error.tag == NO_ACTIVE_TURN_TAG => Ok(()),
             TurnStopReply::Failed { error } => Err(format!("{}: {}", error.tag, error.message)),
         }
     }
@@ -174,7 +222,7 @@ impl TurnActionExecutor {
     }
 
     async fn cancel_action(&self, action: &QueuedAction) {
-        if action.kind != START_TURN_ACTION_KIND {
+        if action.kind != START_TURN_ACTION_KIND && action.kind != STEER_ACTION_KIND {
             return;
         }
         let Ok(thread_id) = action_text(action, "thread_id") else {
@@ -191,6 +239,7 @@ impl ActionExecutor for TurnActionExecutor {
         matches!(
             kind,
             START_TURN_ACTION_KIND
+                | STEER_ACTION_KIND
                 | STOP_ACTION_KIND
                 | RELEASE_WORKER_ACTION_KIND
                 | EMERGENCY_STOP_ACTION_KIND
@@ -393,6 +442,7 @@ mod tests {
                 message_id: MESSAGE_ID.to_string(),
                 text: "Hello".to_string(),
                 delivery: DeliveryChoice::Automatic,
+                message_id_exists: false,
             },
         )
         .expect("send message");

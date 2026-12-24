@@ -265,6 +265,7 @@ async fn start_direct_turn(
         run_id: run.run_id.clone(),
         attempt_id,
         provider_conversation_id: Some("conv-1".to_string()),
+        steer_attempt_id: None,
     };
     let decision = decide_turn_started(&state, &input).expect("turn started");
     let next = apply_all(state, &decision.events);

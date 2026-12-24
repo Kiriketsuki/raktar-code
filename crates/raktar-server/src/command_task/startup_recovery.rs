@@ -2,9 +2,10 @@ use std::collections::BTreeSet;
 
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ActionQueue, DecisionState, PROCESS_ENDED_REASON, QueuedAction,
-    RunDecision, START_TURN_ACTION_KIND, StartupRecovery, THREAD_STATUS_STARTING,
-    THREAD_STREAM_PREFIX, approval_request_row_id, cancel_action, decide_startup_recovery,
-    decode_start_turn_ids, queued_message_from_item, read_activity_item_record, record_request_row,
+    RunDecision, START_TURN_ACTION_KIND, STEER_ACTION_KIND, StartupRecovery,
+    THREAD_STATUS_STARTING, THREAD_STREAM_PREFIX, approval_request_row_id, cancel_action,
+    decide_startup_recovery, decode_start_turn_ids, queued_message_from_item,
+    read_activity_item_record, record_request_row,
 };
 use raktar_messages::{ActionStatus, Event, QueuedMessage, RunRecord};
 use raktar_store::{CommandStatus, CommitRequest, Store, TargetKind};
@@ -206,7 +207,7 @@ fn cancel_startup_starts(
 ) -> Result<ActionQueue, CommandSystemError> {
     let mut ids = decision.cancelled_action_ids.clone();
     for action in queue.actions() {
-        if action.kind == START_TURN_ACTION_KIND
+        if (action.kind == START_TURN_ACTION_KIND || action.kind == STEER_ACTION_KIND)
             && action.status == ActionStatus::Pending
             && !ids.iter().any(|id| id == &action.action_id)
         {

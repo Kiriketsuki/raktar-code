@@ -196,6 +196,7 @@ fn seed_recovery_state(store: &mut Store, identity: &str) {
             delivery: DeliveryChoice::Automatic,
             run_id: "run-1".to_string(),
             attempt_id: "attempt-1".to_string(),
+            message_id_exists: false,
         },
     )
     .expect("send first message");
@@ -220,6 +221,7 @@ fn seed_recovery_state(store: &mut Store, identity: &str) {
             run_id: "run-1".to_string(),
             attempt_id: "attempt-1".to_string(),
             provider_conversation_id: Some("conversation-1".to_string()),
+            steer_attempt_id: None,
         },
     )
     .expect("turn started");
@@ -274,6 +276,7 @@ fn seed_recovery_state(store: &mut Store, identity: &str) {
             delivery: DeliveryChoice::Queue,
             run_id: "run-2".to_string(),
             attempt_id: "attempt-2".to_string(),
+            message_id_exists: false,
         },
     )
     .expect("queued message");
@@ -302,6 +305,7 @@ fn seed_recovery_state(store: &mut Store, identity: &str) {
             delivery: DeliveryChoice::Automatic,
             run_id: "run-3".to_string(),
             attempt_id: "attempt-3".to_string(),
+            message_id_exists: false,
         },
     )
     .expect("starting message");

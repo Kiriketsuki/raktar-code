@@ -23,6 +23,7 @@ pub struct TurnStarted {
     pub run_id: String,
     pub attempt_id: String,
     pub provider_conversation_id: Option<String>,
+    pub steer_attempt_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +108,9 @@ pub fn decide_turn_started(
     );
     let mut updated_run = run;
     updated_run.status = THREAD_STATUS_RUNNING.to_string();
-    updated_run.started_at = Some(input.occurred_at.clone());
+    if updated_run.started_at.is_none() {
+        updated_run.started_at = Some(input.occurred_at.clone());
+    }
     builder.emit(
         RUN_UPDATED_EVENT,
         &thread.thread_id,
@@ -125,6 +128,12 @@ pub fn decide_turn_started(
         &thread.thread_id,
         Some(&updated_run.run_id),
         updated_attempt.to_value(),
+    )?;
+    crate::run_steer::join_waiting_steers(
+        &mut builder,
+        &thread.thread_id,
+        &updated_run,
+        input.steer_attempt_id.as_deref(),
     )?;
     builder.finish(RunReply::TurnStarted { run_id, attempt_id })
 }

@@ -94,6 +94,7 @@ pub enum ShellEvent {
         read_id: u64,
         result: FileContentReply,
     },
+    RetryStarted,
 }
 
 /// Reply of one File content read without file text or path in Debug output.
@@ -480,6 +481,8 @@ fn handle_shell_command(
             if let Err(error) = shell.retry() {
                 emit(events, ShellEvent::Error(error));
             }
+            emit_stream_notices(shell, events);
+            emit(events, ShellEvent::RetryStarted);
         }
         ShellCommand::SetThread(thread_id) => shell.set_thread(thread_id),
         ShellCommand::CreateProject { command_id, input } => {
@@ -818,6 +821,15 @@ fn emit_step_outcome(
     if !effects.is_empty() {
         emit(events, ShellEvent::Effects(effects));
     }
+    emit_stream_notices(shell, events);
+    let next = snapshot(shell);
+    if next != *last_snapshot {
+        emit(events, ShellEvent::Snapshot(next.clone()));
+        *last_snapshot = next;
+    }
+}
+
+fn emit_stream_notices(shell: &mut LocalConnectionShell, events: &Sender<ShellEvent>) {
     for notice in shell.take_stream_notices() {
         match notice {
             StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
@@ -827,11 +839,6 @@ fn emit_step_outcome(
                 emit(events, ShellEvent::ThreadLookup { thread_id, answer })
             }
         }
-    }
-    let next = snapshot(shell);
-    if next != *last_snapshot {
-        emit(events, ShellEvent::Snapshot(next.clone()));
-        *last_snapshot = next;
     }
 }
 

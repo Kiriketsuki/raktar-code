@@ -16,7 +16,7 @@ use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadR
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::sidebar_view::SIDEBAR_PANEL_ID;
 use raktar_app::timeline_rows::EarlyMessage;
-use raktar_app::window_placement::{PlacementTracker, default_placement};
+use raktar_app::window_placement::{PlacementTracker, initial_placement};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
@@ -24,7 +24,7 @@ fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, VisualTestContext) 
     cx.update(|app| {
         app.set_global(AppRuntime::new(
             None::<ShellHandle>,
-            PlacementTracker::new(default_placement(None)),
+            PlacementTracker::new(initial_placement(None, None, None, &[])),
             None,
             Instant::now(),
         ));

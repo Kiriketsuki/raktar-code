@@ -3,6 +3,7 @@ mod child_proc;
 mod options;
 mod permissions;
 mod prompt_error;
+mod real_shape;
 mod updates;
 
 use std::sync::OnceLock;
@@ -144,10 +145,17 @@ macro_rules! on_request {
 }
 
 fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
+    let dispatch_options = options.clone();
     let cancel_options = options.clone();
     let agent = Agent
         .v1()
         .name("raktar-fake-agent")
+        .on_receive_dispatch(
+            async move |dispatch, cx| {
+                real_shape::handle_dispatch(dispatch, cx, &dispatch_options).await
+            },
+            agent_client_protocol::on_receive_dispatch!(),
+        )
         .on_receive_notification(
             async move |_notification: CancelNotification, _cx| {
                 log_request(&cancel_options, "session/cancel");
@@ -431,6 +439,7 @@ async fn handle_prompt(
         TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
+        TurnScript::RealShape => real_shape::unexpected_prompt(responder),
     }
 }
 

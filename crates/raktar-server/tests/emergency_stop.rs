@@ -117,8 +117,7 @@ async fn save_scripted_agent(rig: &WorkerRig, command_id: &str, script_args: &[&
 }
 
 async fn thread_projection(rig: &WorkerRig, thread_id: &str) -> ThreadProjection {
-    let handle = rig.system.handle();
-    let store = handle.store_handle();
+    let store = rig.system.store_handle();
     tokio::time::timeout(
         WAIT_TIMEOUT,
         raktar_server::thread_parts::thread_projection(&store, thread_id),
@@ -294,7 +293,7 @@ async fn a6_a18_b24_b25_b45_b52_stop_then_emergency_stop_releases_and_holds_queu
             .all(|item| item.item_type != ACTIVITY_ITEM_TYPE_ERROR)
     );
     assert_eq!(
-        rig.workers.snapshot().workers[0].status,
+        rig.workers.workers.snapshot().workers[0].status,
         raktar_server::provider_worker::WorkerStatus::Stopped
     );
     wait_process_ended(agent_pid).await;
@@ -365,7 +364,7 @@ async fn a13_b45_b52_emergency_stop_returns_releasing_when_worker_stays_silent()
     let deadline = Instant::now() + PROCESS_EXIT_WAIT;
     loop {
         let stopped =
-            rig.workers.snapshot().workers.iter().all(|worker| {
+            rig.workers.workers.snapshot().workers.iter().all(|worker| {
                 worker.status == raktar_server::provider_worker::WorkerStatus::Stopped
             });
         if stopped {

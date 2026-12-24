@@ -115,7 +115,7 @@ fn send_payload(thread_id: &str, message_id: &str) -> Value {
 }
 
 async fn thread_projection(rig: &WorkerRig, thread_id: &str) -> ThreadProjection {
-    let store = rig.system.handle().store_handle();
+    let store = rig.system.store_handle();
     tokio::time::timeout(
         WAIT_TIMEOUT,
         raktar_server::thread_parts::thread_projection(&store, thread_id),

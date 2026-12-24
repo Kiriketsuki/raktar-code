@@ -19,6 +19,7 @@ use crate::error_notice::ErrorOrigin;
 use crate::main_window::{MainWindow, open_error_window};
 use crate::providers_form_model::DEFAULT_PROVIDER_ID;
 use crate::route_view::{CatalogData, Route};
+use crate::scroll_bar_view::{ScrollBarView, ScrollSource};
 use crate::settings_model::SettingsPageId;
 use crate::text_field::{FieldMode, TextConfig, TextFieldProps, TextFieldView, TextModel};
 use crate::theme::{MAIN_CONTENT_PADDING, Theme};
@@ -47,6 +48,7 @@ pub(crate) struct WelcomeGateHost {
     pub(crate) model: WelcomeGateModel,
     pub(crate) now: Duration,
     pub(crate) scroll: ScrollHandle,
+    pub(crate) scroll_bar: Entity<ScrollBarView>,
     pub(crate) open_providers_focus: FocusHandle,
     pub(crate) start_without_agent_focus: FocusHandle,
     pub(crate) start_primary_focus: FocusHandle,
@@ -70,10 +72,19 @@ impl WelcomeGateHost {
         let model =
             WelcomeGateModel::new().apply(WelcomeEvent::LocalSettings(initial), Duration::ZERO);
         let last_output = model.output(Duration::ZERO);
+        let owner = cx.entity_id();
+        let scroll = ScrollHandle::new();
+        let scroll_bar = ScrollBarView::spawn(
+            ScrollSource::Handle(scroll.clone()),
+            "scroll-bar-welcome",
+            owner,
+            cx,
+        );
         Self {
             model,
             now: Duration::ZERO,
-            scroll: ScrollHandle::new(),
+            scroll,
+            scroll_bar,
             open_providers_focus: cx.focus_handle().tab_stop(true),
             start_without_agent_focus: cx.focus_handle().tab_stop(true),
             start_primary_focus: cx.focus_handle().tab_stop(true),
@@ -226,7 +237,13 @@ impl MainWindow {
         let now = self.welcome_gate.now;
         let output = self.refresh_welcome_state(cx, now, false);
         if matches!(output, WelcomeOutput::Skipped) {
+            let bar = self.welcome_gate.scroll_bar.clone();
+            bar.update(cx, |bar, cx| bar.cancel_drag(cx));
             return self.render_route_area(theme, window, cx);
+        }
+        if !matches!(output, WelcomeOutput::Gate(_)) {
+            let bar = self.welcome_gate.scroll_bar.clone();
+            bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         }
         self.apply_welcome_focus(window, cx);
         self.ensure_welcome_path_field(&output, window, cx);
@@ -238,6 +255,7 @@ impl MainWindow {
             retry_focus: &self.welcome_gate.retry_focus,
             reload_focus: &self.welcome_gate.reload_focus,
             scroll: &self.welcome_gate.scroll,
+            scroll_bar: &self.welcome_gate.scroll_bar,
             settings_path: &self.welcome_gate.settings_path,
             settings_path_field: self.welcome_gate.settings_path_field.clone(),
             open_providers_click: clicks.open_providers,

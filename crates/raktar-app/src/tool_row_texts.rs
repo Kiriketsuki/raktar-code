@@ -34,7 +34,6 @@ pub const STATE_RUNNING: &str = "Running";
 pub const STATE_WAITING: &str = "Waiting";
 pub const STATE_FAILED: &str = "Failed";
 pub const STATE_STOPPED: &str = "Stopped";
-pub const STATE_DECLINED: &str = "Declined";
 pub const ROW_OPEN_STATE: &str = "Open";
 pub const ROW_CLOSED_STATE: &str = "Closed";
 

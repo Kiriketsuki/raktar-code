@@ -194,7 +194,7 @@ fn state_mark_element(row: &ToolRow, theme: &Theme) -> Option<AnyElement> {
     let mark = row.state_mark?;
     let color = match mark {
         ToolStateMark::Running => theme.palette.accent,
-        ToolStateMark::Failed | ToolStateMark::Declined => theme.palette.danger,
+        ToolStateMark::Failed => theme.palette.danger,
         ToolStateMark::Waiting | ToolStateMark::Stopped => theme.palette.muted_foreground,
     };
     Some(

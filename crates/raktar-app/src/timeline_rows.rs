@@ -10,7 +10,7 @@ use crate::route_view::{ItemOverride, ItemOverrides};
 use crate::run_status_row::{append_active_run_rows, interrupted_run_row, interrupted_runs};
 pub use crate::tool_rows::ToolRow;
 pub(crate) use crate::tool_rows::log_unknown_item_types;
-use crate::tool_rows::{KnownItemType, tool_row_from_item, waiting_approval_runs};
+use crate::tool_rows::{KnownItemType, approval_waits, tool_row_from_item};
 
 pub const RUN_STATUS_QUEUED: &str = "queued";
 pub const RUN_STATUS_PREPARING: &str = "preparing";
@@ -123,16 +123,19 @@ pub struct RowContext {
     last_assistant: HashMap<String, String>,
     pending_requests: HashMap<String, PendingApprovalRequest>,
     waiting_approval_runs: HashSet<String>,
+    waiting_tool_rows: HashSet<String>,
 }
 
 impl RowContext {
     fn new(runs: &[Value], items: &[Value], pending_requests: &[Value]) -> Self {
+        let waits = approval_waits(items, pending_requests);
         Self {
             queued_runs: queued_run_ids(runs),
             ended_runs: ended_run_ids(runs),
             last_assistant: HashMap::new(),
             pending_requests: pending_request_map(pending_requests),
-            waiting_approval_runs: waiting_approval_runs(items, pending_requests),
+            waiting_approval_runs: waits.runs,
+            waiting_tool_rows: waits.tool_rows,
         }
     }
 
@@ -143,7 +146,7 @@ impl RowContext {
             &self.ended_runs,
             &self.last_assistant,
             &self.pending_requests,
-            &self.waiting_approval_runs,
+            &self.waiting_tool_rows,
         )
     }
 }
@@ -383,7 +386,7 @@ fn item_row(
     ended_runs: &HashSet<String>,
     last_assistant: &HashMap<String, String>,
     pending_requests: &HashMap<String, PendingApprovalRequest>,
-    waiting_approval_runs: &HashSet<String>,
+    waiting_tool_rows: &HashSet<String>,
 ) -> Option<TimelineRow> {
     let kind = KnownItemType::from_wire(text_field(item, TYPE_FIELD).unwrap_or(""))?;
     match kind {
@@ -399,7 +402,8 @@ fn item_row(
             if run_id.is_some_and(|id| queued_runs.contains(id)) {
                 return None;
             }
-            let waiting = run_id.is_some_and(|id| waiting_approval_runs.contains(id));
+            let waiting = text_field(item, ITEM_ID_FIELD)
+                .is_some_and(|item_id| waiting_tool_rows.contains(item_id));
             return tool_row_from_item(item, kind, waiting).map(TimelineRow::Tool);
         }
     }

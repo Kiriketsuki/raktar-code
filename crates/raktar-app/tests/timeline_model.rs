@@ -619,6 +619,35 @@ fn b16_b21_a6_approval_wait_makes_tool_row_waiting_and_thinking_shows_wait() {
 }
 
 #[test]
+fn b16_g5_two_running_calls_mark_only_the_newest_row_waiting() {
+    let items = vec![
+        item("c1", "r1", 1, "command", "running", json!({"title": "old"})),
+        item("c2", "r1", 2, "command", "running", json!({"title": "new"})),
+        item(
+            "req",
+            "r1",
+            3,
+            "approval_request",
+            "waiting",
+            json!({"request_id": "req-1", "kind": "command", "detail": "new"}),
+        ),
+    ];
+    let pending = vec![json!({"request_id": "req-1", "kind": "command", "answer_state": "live"})];
+    let rows = timeline_rows(
+        &Value::Null,
+        &[run("r1", "running")],
+        &pending,
+        &items,
+        None,
+    );
+    let tools = tool_rows(&rows);
+    let old = tools.iter().find(|tool| tool.item_id == "c1").expect("old");
+    let new = tools.iter().find(|tool| tool.item_id == "c2").expect("new");
+    assert_eq!(old.state_mark, Some(ToolStateMark::Running));
+    assert_eq!(new.state_mark, Some(ToolStateMark::Waiting));
+}
+
+#[test]
 fn b21_a6_elapsed_time_is_a_value_and_one_status_row_shows() {
     let data = thread_data(
         1,

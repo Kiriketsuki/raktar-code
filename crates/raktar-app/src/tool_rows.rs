@@ -177,7 +177,6 @@ pub enum ToolStateMark {
     Waiting,
     Failed,
     Stopped,
-    Declined,
 }
 
 impl ToolStateMark {
@@ -187,7 +186,6 @@ impl ToolStateMark {
             Self::Waiting => texts::STATE_WAITING,
             Self::Failed => texts::STATE_FAILED,
             Self::Stopped => texts::STATE_STOPPED,
-            Self::Declined => texts::STATE_DECLINED,
         }
     }
 }
@@ -230,10 +228,12 @@ pub(crate) fn log_unknown_item_types(thread_id: &str, items: &[Value]) {
     }
 }
 
-pub(crate) fn waiting_approval_runs(
-    items: &[Value],
-    pending_requests: &[Value],
-) -> HashSet<String> {
+pub(crate) struct ApprovalWaits {
+    pub(crate) runs: HashSet<String>,
+    pub(crate) tool_rows: HashSet<String>,
+}
+
+pub(crate) fn approval_waits(items: &[Value], pending_requests: &[Value]) -> ApprovalWaits {
     let pending: HashSet<&str> = pending_requests
         .iter()
         .filter_map(|value| text_field(value, REQUEST_ID_FIELD))
@@ -257,7 +257,35 @@ pub(crate) fn waiting_approval_runs(
             runs.insert(run_id.to_string());
         }
     }
-    runs
+    let mut tool_rows = HashSet::new();
+    for run_id in &runs {
+        let newest = items
+            .iter()
+            .filter(|item| text_field(item, RUN_ID_FIELD) == Some(run_id.as_str()))
+            .filter(|item| text_field(item, STATUS_FIELD) == Some(STATUS_RUNNING))
+            .filter(|item| {
+                text_field(item, TYPE_FIELD)
+                    .and_then(KnownItemType::from_wire)
+                    .is_some_and(|kind| {
+                        matches!(
+                            kind,
+                            KnownItemType::Command
+                                | KnownItemType::FileRead
+                                | KnownItemType::FileChange
+                                | KnownItemType::Search
+                                | KnownItemType::WebSearch
+                                | KnownItemType::OtherTool
+                        )
+                    })
+            })
+            .max_by_key(|item| item.get("ordinal").and_then(Value::as_u64).unwrap_or(0));
+        if let Some(item) = newest
+            && let Some(item_id) = text_field(item, ITEM_ID_FIELD)
+        {
+            tool_rows.insert(item_id.to_string());
+        }
+    }
+    ApprovalWaits { runs, tool_rows }
 }
 
 pub(crate) fn tool_row_from_item(

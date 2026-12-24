@@ -2,21 +2,34 @@
 
 use super::*;
 
+use super::cut::{ItemAttemptLookup, superseded_run_ids};
 use crate::fold_texts::{FOLD_KIND_GROUP, KEY_PREFIX, fold_counts_label, fold_key};
 use crate::thread_status::STATUS_WAITING;
 use crate::tool_row_texts as texts;
 
-pub(super) fn fold_tool_groups(
-    rows: &[TimelineRow],
-    infos: &HashMap<String, RunInfo>,
-    open_folds: &BTreeSet<String>,
-    standalone: &HashSet<String>,
+pub(super) fn fold_tool_groups<'a, 'b>(
+    rows: &'a [TimelineRow],
+    infos: &'a HashMap<String, RunInfo>,
+    superseded_runs: &'a HashSet<&'a str>,
+    attempts: Option<&'a mut ItemAttemptLookup<'b>>,
+    open_folds: &'a BTreeSet<String>,
+    standalone: &'a HashSet<String>,
 ) -> (Vec<TimelineRow>, HashMap<String, String>) {
-    GroupPass::new(rows, infos, open_folds, standalone).run()
+    GroupPass::new(
+        rows,
+        infos,
+        superseded_runs,
+        attempts,
+        open_folds,
+        standalone,
+    )
+    .run()
 }
 
-struct GroupPass<'a> {
+struct GroupPass<'a, 'b> {
     rows: &'a [TimelineRow],
+    superseded_runs: &'a HashSet<&'a str>,
+    attempts: Option<&'a mut ItemAttemptLookup<'b>>,
     open_folds: &'a BTreeSet<String>,
     standalone: &'a HashSet<String>,
     active_run: Option<&'a str>,
@@ -25,10 +38,12 @@ struct GroupPass<'a> {
     skipped: HashSet<String>,
 }
 
-impl<'a> GroupPass<'a> {
+impl<'a, 'b> GroupPass<'a, 'b> {
     fn new(
         rows: &'a [TimelineRow],
         infos: &'a HashMap<String, RunInfo>,
+        superseded_runs: &'a HashSet<&'a str>,
+        attempts: Option<&'a mut ItemAttemptLookup<'b>>,
         open_folds: &'a BTreeSet<String>,
         standalone: &'a HashSet<String>,
     ) -> Self {
@@ -39,6 +54,8 @@ impl<'a> GroupPass<'a> {
             .map(|info| info.run_id.as_str());
         Self {
             rows,
+            superseded_runs,
+            attempts,
             open_folds,
             standalone,
             active_run,
@@ -59,17 +76,11 @@ impl<'a> GroupPass<'a> {
                 index += 1;
                 continue;
             }
-            let Some(member) = group_member(row) else {
+            let Some((run_id, end)) = self.group_span(index, row) else {
                 self.push_row(row);
                 index += 1;
                 continue;
             };
-            let Some(run_id) = member.run_id() else {
-                self.push_row(row);
-                index += 1;
-                continue;
-            };
-            let end = group_end(self.rows, index, run_id, self.standalone);
             if end.saturating_sub(index) < 2 {
                 self.push_row(row);
                 index += 1;
@@ -79,6 +90,28 @@ impl<'a> GroupPass<'a> {
             index = end;
         }
         (self.out, self.owners)
+    }
+
+    fn group_span(&mut self, index: usize, row: &'a TimelineRow) -> Option<(&'a str, usize)> {
+        let member = group_member(row)?;
+        let run_id = member.run_id()?;
+        let mut lookup = if self.superseded_runs.contains(run_id) {
+            self.attempts.as_deref_mut()
+        } else {
+            None
+        };
+        let start_attempt = lookup
+            .as_deref_mut()
+            .and_then(|attempts| attempts.attempt_id(member.item_id()));
+        let end = group_end(
+            self.rows,
+            index,
+            run_id,
+            start_attempt,
+            lookup,
+            self.standalone,
+        );
+        Some((run_id, end))
     }
 
     fn add_group(&mut self, start: usize, end: usize, run_id: &str) {
@@ -130,22 +163,22 @@ pub(crate) enum GroupMember<'a> {
     Approval(&'a crate::approval_card::ApprovalRow),
 }
 
-impl GroupMember<'_> {
-    fn run_id(&self) -> Option<&str> {
+impl<'a> GroupMember<'a> {
+    fn run_id(&self) -> Option<&'a str> {
         match self {
             Self::Tool(tool) => tool.run_id.as_deref(),
             Self::Approval(approval) => approval.run_id.as_deref(),
         }
     }
 
-    fn item_id(&self) -> &str {
+    fn item_id(&self) -> &'a str {
         match self {
             Self::Tool(tool) => tool.item_id.as_str(),
             Self::Approval(approval) => approval.item_id.as_str(),
         }
     }
 
-    fn as_tool(&self) -> Option<&ToolRow> {
+    fn as_tool(&self) -> Option<&'a ToolRow> {
         match self {
             Self::Tool(tool) => Some(tool),
             Self::Approval(_) => None,
@@ -181,9 +214,21 @@ fn group_is_open(
 
 pub(crate) fn migrate_open_group_keys(
     base_rows: &[TimelineRow],
+    runs: &[Value],
+    items: &[Value],
+    item_overrides: Option<&ItemOverrides>,
     open_folds: &mut BTreeSet<String>,
 ) {
-    let descriptors = group_descriptors(base_rows);
+    if !open_folds
+        .iter()
+        .any(|key| group_key_first_item(key).is_some())
+    {
+        return;
+    }
+    let superseded_runs = superseded_run_ids(runs);
+    let mut attempts = ItemAttemptLookup::new(items, item_overrides, superseded_runs.clone());
+    let lookup = (!superseded_runs.is_empty()).then_some(&mut attempts);
+    let descriptors = group_descriptors(base_rows, &superseded_runs, lookup);
     let keys: Vec<String> = open_folds.iter().cloned().collect();
     for key in keys {
         let Some(old_first) = group_key_first_item(&key) else {
@@ -208,35 +253,62 @@ pub(crate) fn group_key_first_item(key: &str) -> Option<&str> {
     Some(first)
 }
 
-fn group_descriptors(base_rows: &[TimelineRow]) -> Vec<(String, Vec<String>)> {
+fn group_descriptors(
+    base_rows: &[TimelineRow],
+    superseded_runs: &HashSet<&str>,
+    mut attempts: Option<&mut ItemAttemptLookup<'_>>,
+) -> Vec<(String, Vec<String>)> {
     let mut result = Vec::new();
     let mut index = 0;
-    while index < base_rows.len() {
-        let Some(row) = base_rows.get(index) else {
-            break;
-        };
-        let Some(member) = group_member(row) else {
+    while let Some(row) = base_rows.get(index) {
+        let Some((run_id, end)) = descriptor_span(
+            base_rows,
+            index,
+            row,
+            superseded_runs,
+            attempts.as_deref_mut(),
+        ) else {
             index += 1;
             continue;
         };
-        let Some(run_id) = member.run_id() else {
-            index += 1;
-            continue;
-        };
-        let end = group_end(base_rows, index, run_id, &HashSet::new());
         if end.saturating_sub(index) >= 2 {
             let group = group_rows(base_rows, index, end);
             let first = group.first().map(GroupMember::item_id).unwrap_or_default();
             let key = fold_key(FOLD_KIND_GROUP, run_id, first);
-            let members = group
-                .iter()
-                .map(|member| member.item_id().to_string())
-                .collect();
+            let members = group.iter().map(|m| m.item_id().to_string()).collect();
             result.push((key, members));
         }
         index = end;
     }
     result
+}
+
+fn descriptor_span<'a>(
+    base_rows: &'a [TimelineRow],
+    index: usize,
+    row: &'a TimelineRow,
+    superseded_runs: &HashSet<&str>,
+    attempts: Option<&mut ItemAttemptLookup<'_>>,
+) -> Option<(&'a str, usize)> {
+    let member = group_member(row)?;
+    let run_id = member.run_id()?;
+    let mut lookup = if superseded_runs.contains(run_id) {
+        attempts
+    } else {
+        None
+    };
+    let start_attempt = lookup
+        .as_deref_mut()
+        .and_then(|items| items.attempt_id(member.item_id()));
+    let end = group_end(
+        base_rows,
+        index,
+        run_id,
+        start_attempt,
+        lookup,
+        &HashSet::new(),
+    );
+    Some((run_id, end))
 }
 
 fn group_summary(group: &[GroupMember<'_>]) -> String {
@@ -270,6 +342,8 @@ fn group_end(
     rows: &[TimelineRow],
     start: usize,
     run_id: &str,
+    start_attempt: Option<&str>,
+    mut attempts: Option<&mut ItemAttemptLookup<'_>>,
     standalone: &HashSet<String>,
 ) -> usize {
     let mut end = start + 1;
@@ -279,7 +353,11 @@ fn group_end(
         .and_then(group_member)
     {
         let same_run = next.run_id() == Some(run_id);
-        if same_run {
+        let same_attempt = match attempts.as_deref_mut() {
+            Some(lookup) => lookup.attempt_id(next.item_id()) == start_attempt,
+            None => true,
+        };
+        if same_run && same_attempt {
             end += 1;
         } else {
             break;

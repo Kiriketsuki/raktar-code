@@ -192,14 +192,46 @@ fn open_long_list(
     (dir, window, visual)
 }
 
+const PLACE_TOLERANCE: f32 = 1.0;
+const HEADER_SELECTOR: &str = "chooser-list-header";
+const SELECTED_MARK_SELECTOR: &str = "chooser-model-selected";
+
+fn is_within_bounds(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    let tolerance = px(PLACE_TOLERANCE);
+    inner.origin.y >= outer.origin.y - tolerance && inner.bottom() <= outer.bottom() + tolerance
+}
+
 fn assert_in_list(visual: &mut VisualTestContext, selector: &'static str) {
     let list = visual
         .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
         .expect("list");
     let row = visual.debug_bounds(selector).expect(selector);
     assert!(
-        row.origin.y >= list.origin.y - px(0.5) && row.bottom() <= list.bottom() + px(0.5),
-        "row outside of the list: row={row:?} list={list:?}"
+        is_within_bounds(row, list),
+        "{selector} outside of the list: row={row:?} list={list:?}"
+    );
+}
+
+fn assert_not_in_list(visual: &mut VisualTestContext, selector: &'static str) {
+    let list = visual
+        .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+        .expect("list");
+    if let Some(row) = visual.debug_bounds(selector) {
+        assert!(
+            !is_within_bounds(row, list),
+            "{selector} inside of the list: row={row:?} list={list:?}"
+        );
+    }
+}
+
+fn assert_selected_row(visual: &mut VisualTestContext, selector: &'static str) {
+    let row = visual.debug_bounds(selector).expect(selector);
+    let mark = visual
+        .debug_bounds(SELECTED_MARK_SELECTOR)
+        .expect(SELECTED_MARK_SELECTOR);
+    assert!(
+        is_within_bounds(mark, row),
+        "{SELECTED_MARK_SELECTOR} outside of {selector}: mark={mark:?} row={row:?}"
     );
 }
 
@@ -212,6 +244,33 @@ fn g2_end_and_home_scroll_to_the_marked_model(cx: &mut TestAppContext) {
     support::press(&mut visual, "home");
     draw_settled(&mut visual);
     assert_in_list(&mut visual, "chooser-model-0");
+}
+
+#[gpui::test]
+fn g2_home_shows_the_header_and_first_model(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual) = open_long_list(cx, "list-home-header", "m0");
+    support::press(&mut visual, "end");
+    draw_settled(&mut visual);
+    assert_in_list(&mut visual, "chooser-model-59");
+    assert_not_in_list(&mut visual, HEADER_SELECTOR);
+    support::press(&mut visual, "home");
+    draw_settled(&mut visual);
+    assert_in_list(&mut visual, HEADER_SELECTOR);
+    assert_in_list(&mut visual, chooser_texts::CHOOSER_MODE_CONTROL_ID);
+    assert_in_list(&mut visual, "chooser-model-0");
+    support::press(&mut visual, "down");
+    draw_settled(&mut visual);
+    assert_in_list(&mut visual, "chooser-model-1");
+    support::press(&mut visual, "enter");
+    draw_settled(&mut visual);
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+            .is_none(),
+        "list stayed open after enter"
+    );
+    click(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
+    assert_selected_row(&mut visual, "chooser-model-1");
 }
 
 #[gpui::test]

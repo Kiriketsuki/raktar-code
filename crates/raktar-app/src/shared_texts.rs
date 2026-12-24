@@ -11,3 +11,4 @@ pub const TEXT_FIELD_INVALID_DESCRIPTION: &str = "Invalid value";
 pub const TEXT_FIELD_READ_ONLY_DESCRIPTION: &str = "Read only";
 pub const TEXT_FIELD_DESCRIPTION_SEPARATOR: &str = ", ";
 pub const HIDDEN_MASK: &str = "•";
+pub const SCROLL_BAR_LABEL: &str = "Scroll bar";

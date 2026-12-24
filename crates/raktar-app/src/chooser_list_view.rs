@@ -12,6 +12,7 @@ use crate::theme::{
     CONTROL_PADDING_X, TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
 };
 
+const LIST_HEADER_ID: &str = "chooser-list-header";
 const LIST_HEADER_PADDING_Y: f32 = 6.0;
 const LIST_ROW_PADDING_Y: f32 = 4.0;
 
@@ -84,8 +85,10 @@ pub(crate) fn model_header(
     theme: &Theme,
     provider_line: &ProviderLine,
     mode_control: impl IntoElement,
-) -> Div {
+) -> Stateful<Div> {
     let mut header = div()
+        .id(LIST_HEADER_ID)
+        .debug_selector(|| LIST_HEADER_ID.to_string())
         .flex()
         .flex_none()
         .items_center()

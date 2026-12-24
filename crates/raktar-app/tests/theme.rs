@@ -169,3 +169,19 @@ fn b49_code_colours_have_enough_contrast_in_both_palettes() {
         DARK_PALETTE.selection_background
     );
 }
+
+#[test]
+fn b66_scroll_thumb_has_enough_contrast_in_both_palettes() {
+    for palette in [LIGHT_PALETTE, DARK_PALETTE] {
+        for ground in [
+            palette.background,
+            palette.panel,
+            palette.sidebar,
+            palette.code_background,
+        ] {
+            let ratio = contrast_ratio(palette.scroll_thumb, ground);
+            assert!(ratio >= 3.0, "thumb {ratio} against {ground:#x}");
+        }
+    }
+    assert_ne!(LIGHT_PALETTE.scroll_thumb, DARK_PALETTE.scroll_thumb);
+}

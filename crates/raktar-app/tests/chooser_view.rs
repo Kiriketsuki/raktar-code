@@ -753,12 +753,9 @@ fn thread_mode_failure_and_thread_switch_keep_text(cx: &mut TestAppContext) {
     support::press(&mut visual, "enter");
     support::draw(&mut visual);
     let command_id = mode_call.calls()[0].0.clone();
-    mode_result(
-        &mut visual,
-        window,
-        command_id,
-        Err(ClientError::runtime("scope denied")),
-    );
+    let err = raktar_wire::ErrorPayload::new(raktar_wire::ErrorTag::ScopeDenied, "scope denied");
+    let denied = Err(ClientError::server(err));
+    mode_result(&mut visual, window, command_id, denied);
     assert!(send_call.requests().is_empty());
     assert_eq!(composer_text(&mut visual, window).as_deref(), Some("stays"));
     let tree = support::a11y_tree(&mut visual);

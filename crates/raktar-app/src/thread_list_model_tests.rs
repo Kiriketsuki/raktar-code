@@ -137,6 +137,31 @@ fn visit_time_is_the_newer_of_saved_and_server() {
 }
 
 #[test]
+fn server_reached_visit_drops_saved_time_and_moves_back_to_unread() {
+    let mut row = row("newest", "p1");
+    row.presented_run = Some(run(STATUS_FAILED, Some(100), Some(160)));
+    row.last_visited_at = ServerVisitTime::Value(Some(at(150)));
+    let mut saved = BTreeMap::new();
+    saved.insert("newest".to_string(), at(200).as_millisecond());
+    let last_visit = effective_last_visit(&row, &saved);
+    assert_eq!(last_visit, Some(at(200)));
+    assert_eq!(
+        unread_state(row.presented_run.as_ref(), last_visit),
+        UnreadState::None
+    );
+    row.last_visited_at = ServerVisitTime::Value(Some(at(200)));
+    assert!(remove_server_covered_visit(&row, &mut saved));
+    assert!(saved.is_empty());
+    row.last_visited_at = ServerVisitTime::Value(Some(at(150)));
+    let last_visit = effective_last_visit(&row, &saved);
+    assert_eq!(last_visit, Some(at(150)));
+    assert_eq!(
+        unread_state(row.presented_run.as_ref(), last_visit),
+        UnreadState::Failure
+    );
+}
+
+#[test]
 fn b3_b36_a2_sort_uses_later_of_creation_and_revival_then_id() {
     let mut old = row("t2", "p1");
     old.created_at = Some(at(100));

@@ -485,3 +485,39 @@ fn o2_o3_open_row_sets_aria_selected_and_keeps_open_for_a_screen_reader(cx: &mut
     assert!(tree.contains("\"selected\": true"));
     assert!(tree.contains("Open"));
 }
+
+#[gpui::test]
+fn v1_server_reached_visit_clears_saved_time_and_allows_unread(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "save-release");
+    let finish = ts(-10_000);
+    let mut failed = row("newest", "Alpha", 1_000);
+    failed.presented_run = Some(PresentedRunRow {
+        run_id: "r1".to_string(),
+        status: "failed".to_string(),
+        requested_at: Some(ts(-30_000)),
+        started_at: Some(ts(-30_000)),
+        completed_at: Some(finish),
+    });
+    apply_catalog(&mut visual, window, catalog(vec![failed.clone()]));
+    assert!(support::a11y_tree(&mut visual).contains("Failed"));
+    support::activate(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "newest".to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    draw(&mut visual);
+    assert!(!support::a11y_tree(&mut visual).contains("Failed"));
+    let mut reached = failed.clone();
+    reached.last_visited_at = raktar_app::catalog_data::ServerVisitTime::Value(Some(finish));
+    apply_catalog(&mut visual, window, catalog(vec![reached]));
+    let mut back = failed;
+    back.last_visited_at = raktar_app::catalog_data::ServerVisitTime::Value(Some(ts(-20_000)));
+    apply_catalog(&mut visual, window, catalog(vec![back]));
+    assert!(support::a11y_tree(&mut visual).contains("Failed"));
+}

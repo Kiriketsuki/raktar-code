@@ -1,6 +1,6 @@
 //! Pure visit state machine of spec 13 B35, B39, B53 and A19.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -295,7 +295,7 @@ pub struct VisitFailure {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VisitOutbox {
     last_delivered: BTreeMap<String, i64>,
-    pending: VecDeque<PendingVisit>,
+    pending: BTreeMap<String, PendingVisit>,
     in_flight: BTreeMap<String, String>,
 }
 
@@ -323,9 +323,10 @@ impl VisitOutbox {
             visit_ms,
         };
         if connected {
+            self.pending.remove(thread_id);
             Some(visit)
         } else {
-            self.pending.push_back(visit);
+            self.pending.insert(thread_id.to_string(), visit);
             None
         }
     }
@@ -334,7 +335,7 @@ impl VisitOutbox {
         if !connected {
             return Vec::new();
         }
-        self.pending.drain(..).collect()
+        std::mem::take(&mut self.pending).into_values().collect()
     }
 
     pub fn started(&mut self, command_id: String, visit: PendingVisit) {

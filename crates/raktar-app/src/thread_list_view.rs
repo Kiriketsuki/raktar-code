@@ -30,7 +30,7 @@ use crate::theme::{
 };
 use crate::thread_list_model::{
     EVERY_SECOND, ThreadList, ThreadListInput, ThreadListKey, ThreadListRow, ThreadListTick,
-    build_thread_list, effective_last_visit,
+    build_thread_list, effective_last_visit, saved_visit_covered,
 };
 use crate::thread_visits::{
     PendingVisit, ThreadVisitMarker, ThreadVisits, VisitOutbox, visit_millis_ceil, visit_time_text,
@@ -258,6 +258,27 @@ impl MainWindow {
         for visit in pending {
             self.start_visit_call(visit, cx);
         }
+    }
+
+    pub(crate) fn reconcile_thread_visits(&mut self, cx: &mut Context<Self>) {
+        let rows = self.view.catalog().threads.clone();
+        let cleared: Vec<String> = with_sidebar_visits(cx, |saved| {
+            rows.iter()
+                .filter_map(|row| {
+                    let saved_ms = *saved.get(&row.thread_id)?;
+                    saved_visit_covered(row, saved_ms).then(|| row.thread_id.clone())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+        if cleared.is_empty() {
+            return;
+        }
+        for thread_id in cleared {
+            crate::app_lifecycle::clear_thread_visit(cx, &thread_id);
+        }
+        self.thread_list.visits_revision = self.thread_list.visits_revision.wrapping_add(1);
+        cx.notify();
     }
 
     pub(crate) fn apply_visit_thread_result(

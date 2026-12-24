@@ -290,3 +290,25 @@ fn visit_time_text_keeps_the_saved_millisecond() {
     let parsed: Timestamp = text.parse().expect("parse visit time");
     assert_eq!(parsed.as_millisecond(), millis);
 }
+
+#[test]
+fn visit_outbox_keeps_only_the_newest_visit_for_each_thread() {
+    let mut outbox = VisitOutbox::new();
+    assert_eq!(outbox.deliver(false, "t1", 100), None);
+    assert_eq!(outbox.deliver(false, "t1", 200), None);
+    assert_eq!(outbox.deliver(false, "t2", 300), None);
+    assert_eq!(
+        outbox.take_pending(true),
+        vec![
+            PendingVisit {
+                thread_id: "t1".to_string(),
+                visit_ms: 200,
+            },
+            PendingVisit {
+                thread_id: "t2".to_string(),
+                visit_ms: 300,
+            },
+        ]
+    );
+    assert!(outbox.take_pending(true).is_empty());
+}

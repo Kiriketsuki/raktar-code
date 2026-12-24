@@ -1,6 +1,7 @@
 mod agent_hosts;
 mod check_request;
 mod emergency_stop;
+mod local_agent_settings;
 mod permission_mode;
 mod queued_messages;
 
@@ -16,6 +17,7 @@ use tokio::task::JoinHandle;
 
 use super::super::logging::COMPONENT;
 use super::super::store_task::StoreHandle;
+use super::provider::LocalAgentSettingsCommit;
 use super::run_commands::RunCommandRequest;
 use super::startup_clear::clear_begun_starts;
 use super::startup_recovery::recover_at_startup;
@@ -23,7 +25,6 @@ use super::task_loop::{rebuild_decision_state, run_command_task};
 use super::types::{
     CatalogRowHintMap, CommandError, CommandReply, CommandRequest, CommandSystemError,
     CommandTaskError, FollowUpResult, LiveEvent, ProviderInputReply, RunCommandReply,
-    SettingsSaveOutcome,
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
 use crate::follow_up_task::{
@@ -71,7 +72,7 @@ pub(super) enum CommandMessage {
         command_id: String,
         provider_id: String,
         settings: LocalAgentSettings,
-        reply: oneshot::Sender<Result<(SettingsSaveOutcome, Option<i64>), CommandError>>,
+        reply: oneshot::Sender<Result<LocalAgentSettingsCommit, CommandError>>,
     },
     RecordProviderCheck {
         input: RecordProviderCheck,
@@ -123,6 +124,7 @@ pub(super) struct CommandContext {
     pub(super) catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) follow_up: FollowUpHandle,
+    pub(super) provider_slot: ProviderSlot,
     pub(super) environment_id: String,
 }
 
@@ -252,6 +254,7 @@ impl CommandSystem {
             catalog_hints,
             clock: context_clock,
             follow_up: follow_up_handle.clone(),
+            provider_slot: provider_slot.clone(),
             environment_id: environment_identity,
         };
         let command_join = tokio::spawn(run_command_task(inbox_rx, context, state, shutdown_rx));

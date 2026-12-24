@@ -1,9 +1,8 @@
 use raktar_core::binding_rules::BindingRule;
 use raktar_core::{
-    DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID, RecordProviderCheck, StartupReportRecord,
-    trim_white_space,
+    DecisionState, DeliveryChoice, RecordProviderCheck, StartupReportRecord, trim_white_space,
 };
-use raktar_messages::{LocalAgentSettings, ProviderRecord};
+use raktar_messages::ProviderRecord;
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, StoredEvent, TargetKind};
@@ -18,7 +17,7 @@ use super::super::thread_commands::{derived_thread_id, thread_create_reply};
 use super::super::types::{
     CommandError, CommandPayload, CommandReply, CommandRequest, CreateThreadInput,
     FirstMessageInput, FollowUpResult, LiveEvent, ProviderInputReply, RunCommandReply,
-    SettingsSaveOutcome, ThreadCreateReply,
+    ThreadCreateReply,
 };
 use super::{CommandHandle, CommandMessage};
 use crate::provider_worker::ProviderInput;
@@ -88,34 +87,6 @@ impl CommandHandle {
             },
         );
         self.submit(request).await
-    }
-
-    pub async fn save_local_agent_settings(
-        &self,
-        command_id: &str,
-        settings: LocalAgentSettings,
-    ) -> Result<SettingsSaveOutcome, CommandError> {
-        self.save_local_agent_settings_with_cursor(command_id, settings)
-            .await
-            .map(|(outcome, _)| outcome)
-    }
-
-    pub(crate) async fn save_local_agent_settings_with_cursor(
-        &self,
-        command_id: &str,
-        settings: LocalAgentSettings,
-    ) -> Result<(SettingsSaveOutcome, Option<i64>), CommandError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.inbox
-            .send(CommandMessage::SaveLocalAgentSettings {
-                command_id: command_id.to_string(),
-                provider_id: LOCAL_PROVIDER_ID.to_string(),
-                settings,
-                reply,
-            })
-            .await
-            .map_err(|_| CommandError::TaskClosed)?;
-        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
     }
 
     pub async fn record_provider_check(

@@ -12,6 +12,7 @@ use gpui::{
     AnyWindowHandle, AppContext, Context, TestAppContext, VisualTestContext, Window, px, size,
 };
 use raktar_app::catalog_data::{CatalogData, ProjectRow};
+use raktar_app::chooser_texts;
 use raktar_app::dialog::{Dialog, DialogView};
 use raktar_app::draft_view::{DRAFT_COMPOSER_ID, DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::local_state::{
@@ -446,14 +447,35 @@ fn b71_b72_a17_low_window_grows_down_moves_up_and_caps_at_208(cx: &mut TestAppCo
         composer_bounds.size.height.as_f32(),
         TEXT_FIELD_MAX_HEIGHT
     ));
-    assert!(approx(
-        bounds_bottom(composer_bounds) + CONTENT_GAP + COMPOSER_ROW_HEIGHT,
+    let mode_bounds = visual
+        .debug_bounds(chooser_texts::MODE_CONTROL_ID)
+        .expect("draft mode control");
+    let rows_below_field = 2.0 * (CONTENT_GAP + COMPOSER_ROW_HEIGHT);
+    assert!(
+        approx(
+            bounds_bottom(composer_bounds) + rows_below_field,
+            bounds_bottom(draft_bounds)
+        ),
+        "composer bottom {} + rows {} != draft bottom {}",
+        bounds_bottom(composer_bounds),
+        rows_below_field,
         bounds_bottom(draft_bounds)
-    ));
-    assert!(approx(
+    );
+    assert!(
+        approx(bounds_bottom(mode_bounds), bounds_bottom(draft_bounds)),
+        "mode bottom {} != draft bottom {}",
+        bounds_bottom(mode_bounds),
+        bounds_bottom(draft_bounds)
+    );
+    assert!(
+        approx(
+            bounds_top(composer_bounds) - bounds_top(draft_bounds),
+            low_area - TEXT_FIELD_MAX_HEIGHT - rows_below_field
+        ),
+        "composer top offset {} != expected {}",
         bounds_top(composer_bounds) - bounds_top(draft_bounds),
-        low_area - TEXT_FIELD_MAX_HEIGHT - CONTENT_GAP - COMPOSER_ROW_HEIGHT
-    ));
+        low_area - TEXT_FIELD_MAX_HEIGHT - rows_below_field
+    );
     let value = composer_text(&mut visual, window).expect("composer text");
     assert_eq!(value.matches('\n').count(), 12);
     let visible_rows = with_main_view(&mut visual, window, |view, _window, cx| {

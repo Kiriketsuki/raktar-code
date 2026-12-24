@@ -1,12 +1,16 @@
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     CloseSessionRequest, CloseSessionResponse, Content, ContentBlock, DeleteSessionRequest,
     DeleteSessionResponse, LoadSessionRequest, LoadSessionResponse, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PlanUpdate, PlanUpdateContent, PromptResponse, ResumeSessionRequest,
-    ResumeSessionResponse, SessionUpdate, TextContent, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    ResumeSessionResponse, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, TextContent,
+    ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
@@ -16,6 +20,15 @@ use crate::{log_request, message_chunk, send_updates};
 
 const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
 const CLOSE_MARKER_POLL: Duration = Duration::from_millis(2);
+const CLOSE_MARKER_CONTENT: &[u8] = b"close";
+const CLOSE_MARKER_LINE: &str = "close\n";
+const CLOSE_MARKER_ERROR: &str = "close marker write failed";
+const SET_CONFIG_ARRIVED_CONTENT: &[u8] = b"arrived";
+const SET_CONFIG_MARKER_ERROR: &str = "set config marker write failed";
+const SET_CONFIG_REFUSED_MESSAGE: &str = "model refused";
+const HANG_FIRST_SET_CONFIG_DELAY: Duration = Duration::from_millis(800);
+const PROMPT_PID_LOG_ERROR: &str = "prompt pid log failed";
+const ENV_LOG_ERROR: &str = "env log failed";
 const OPEN_ITEMS_TEXT: &str = "Growing text.\n\n";
 const OPEN_ITEMS_TOOL_ID: &str = "open-tool";
 const OPEN_ITEMS_TOOL_TITLE: &str = "Open tool call";
@@ -28,6 +41,49 @@ const OPEN_ITEMS_PENDING_TOOL_INPUT: &str = "read open";
 const OPEN_ITEMS_PENDING_PLAN_ID: &str = "pending-plan";
 const OPEN_ITEMS_PENDING_PLAN_STEP_ONE: &str = "Pending plan step one";
 const OPEN_ITEMS_PENDING_PLAN_STEP_TWO: &str = "Pending plan step two";
+
+static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) async fn handle_set_config(
+    _request: SetSessionConfigOptionRequest,
+    responder: Responder<SetSessionConfigOptionResponse>,
+    _cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    log_request(options, "session/set_config_option");
+    let count = SET_CONFIG_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    write_marker(
+        options.set_config_arrived.as_deref(),
+        SET_CONFIG_ARRIVED_CONTENT,
+        SET_CONFIG_MARKER_ERROR,
+    )?;
+    if let Some(path) = &options.set_config_wait_for {
+        wait_for_path(path).await?;
+    }
+    if options.fail_set_config || options.fail_set_config_on == Some(count) {
+        return responder
+            .respond_with_error(Error::invalid_params().data(SET_CONFIG_REFUSED_MESSAGE));
+    }
+    if options.exit_on_set_config == Some(count) {
+        std::process::exit(0);
+    }
+    if options.hang_first_set_config && count == 1 {
+        tokio::time::sleep(HANG_FIRST_SET_CONFIG_DELAY).await;
+    }
+    responder.respond(SetSessionConfigOptionResponse::new(
+        options.model_config_options().unwrap_or_default(),
+    ))
+}
+
+pub(crate) async fn handle_set_mode(
+    _request: SetSessionModeRequest,
+    responder: Responder<SetSessionModeResponse>,
+    _cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    log_request(options, "session/set_mode");
+    responder.respond(SetSessionModeResponse::new())
+}
 
 pub(crate) async fn handle_load_session(
     request: LoadSessionRequest,
@@ -99,11 +155,35 @@ pub(crate) async fn handle_close_session(
     if !options.close_session {
         return responder.respond_with_error(Error::method_not_found());
     }
-    write_close_marker(options.close_arrived_file.as_deref())?;
-    if let Some(path) = &options.close_wait_for {
-        wait_for_path(path).await?;
+    if let Some(count) = options.close_wait_count {
+        append_optional_line(
+            options.close_arrived_file.as_deref(),
+            CLOSE_MARKER_LINE,
+            CLOSE_MARKER_ERROR,
+        )?;
+        if let Some(path) = &options.close_wait_for {
+            wait_for_line_count(path, count).await?;
+        }
+        append_optional_line(
+            options.close_replied_file.as_deref(),
+            CLOSE_MARKER_LINE,
+            CLOSE_MARKER_ERROR,
+        )?;
+    } else {
+        write_marker(
+            options.close_arrived_file.as_deref(),
+            CLOSE_MARKER_CONTENT,
+            CLOSE_MARKER_ERROR,
+        )?;
+        if let Some(path) = &options.close_wait_for {
+            wait_for_path(path).await?;
+        }
+        write_marker(
+            options.close_replied_file.as_deref(),
+            CLOSE_MARKER_CONTENT,
+            CLOSE_MARKER_ERROR,
+        )?;
     }
-    write_close_marker(options.close_replied_file.as_deref())?;
     options.sleep_before_close_session().await;
     responder.respond(CloseSessionResponse::new())
 }
@@ -129,12 +209,39 @@ pub(crate) async fn handle_delete_session(
     responder.respond(DeleteSessionResponse::new())
 }
 
-fn write_close_marker(path: Option<&str>) -> Result<()> {
+fn write_marker(path: Option<&str>, content: &[u8], error_message: &str) -> Result<()> {
     let Some(path) = path else {
         return Ok(());
     };
-    std::fs::write(path, b"close")
-        .map_err(|_| Error::invalid_params().data("close marker write failed"))
+    std::fs::write(path, content).map_err(|_| Error::invalid_params().data(error_message))
+}
+
+fn append_optional_line(path: Option<&str>, line: &str, error_message: &str) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    append_line(path, line).map_err(|_| Error::invalid_params().data(error_message))
+}
+
+pub(crate) fn append_line(path: &str, line: &str) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    file.write_all(line.as_bytes())
+}
+
+pub(crate) fn record_prompt_markers(options: &ScriptOptions) -> Result<()> {
+    if let Some(path) = &options.prompt_pid_log {
+        append_line(path, &format!("{}\n", std::process::id()))
+            .map_err(|_| Error::invalid_params().data(PROMPT_PID_LOG_ERROR))?;
+    }
+    if let (Some(name), Some(path)) = (&options.log_env_name, &options.log_env_file) {
+        let value = std::env::var(name).unwrap_or_default();
+        append_line(path, &format!("{name}={value}\n"))
+            .map_err(|_| Error::invalid_params().data(ENV_LOG_ERROR))?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn wait_for_handshake(options: &ScriptOptions) -> Result<()> {
@@ -159,6 +266,17 @@ pub(crate) async fn wait_for_prompt(options: &ScriptOptions) -> Result<()> {
 
 async fn wait_for_path(path: &str) -> Result<()> {
     while !Path::new(path).is_file() {
+        tokio::time::sleep(CLOSE_MARKER_POLL).await;
+    }
+    Ok(())
+}
+
+async fn wait_for_line_count(path: &str, expected: usize) -> Result<()> {
+    while std::fs::read_to_string(path)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+        < expected
+    {
         tokio::time::sleep(CLOSE_MARKER_POLL).await;
     }
     Ok(())

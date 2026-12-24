@@ -234,6 +234,30 @@ impl MainWindow {
         }
     }
 
+    pub(crate) fn clear_approval_decline_for_environment(
+        &mut self,
+        environment_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer
+            .approval_decline
+            .machines
+            .retain(|key, _| key.environment_id != environment_id);
+        if crate::composer_model::thread_belongs_to_environment(
+            self.current_thread_key().as_ref(),
+            environment_id,
+        ) {
+            self.composer.approval_decline.hold.on_thread_opened();
+            self.composer.approval_decline.hold_timer_gen = self
+                .composer
+                .approval_decline
+                .hold_timer_gen
+                .wrapping_add(1);
+            self.sync_held_approvals_to_timeline(cx);
+        }
+        self.sync_chooser_popup(cx);
+    }
+
     pub(crate) fn tick_approval_hold(&mut self, cx: &mut Context<Self>) {
         let now = self.approval_hold_now(cx);
         if self.composer.approval_decline.hold.on_tick(now) {

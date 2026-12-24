@@ -8,7 +8,7 @@ use crate::app_lifecycle::{
     local_state, saved_unsent_text, set_draft_text, set_drafts, set_thread_text, set_thread_texts,
     with_drafts,
 };
-use crate::composer_model::{TextCheck, text_check};
+use crate::composer_model::{TextCheck, changed_environment_identity, text_check};
 use crate::composer_texts;
 use crate::composer_view::{ComposerEvent, ComposerView};
 use crate::draft_model::{draft_content, draft_route_missing, draft_top_bar};
@@ -33,6 +33,7 @@ pub struct DraftHost {
     pub reset_pending: bool,
     pub area_width: f32,
     pub text_check: TextCheck,
+    pub last_environment_identity: Option<String>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -71,8 +72,15 @@ impl MainWindow {
         snapshot: ShellSnapshot,
         cx: &mut Context<Self>,
     ) {
-        let old_identity = self.state.connection.identity.clone();
+        let old_identity = self
+            .drafts
+            .last_environment_identity
+            .clone()
+            .or_else(|| self.state.connection.identity.clone());
         self.state.apply_snapshot(snapshot);
+        if let Some(current) = self.state.connection.identity.clone() {
+            self.drafts.last_environment_identity = Some(current);
+        }
         self.on_environment_identity_changed(old_identity, cx);
     }
 
@@ -232,24 +240,30 @@ impl MainWindow {
         old_identity: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(old_identity) = old_identity else {
+        let Some(old_identity) = changed_environment_identity(
+            old_identity.as_deref(),
+            self.state.connection.identity.as_deref(),
+        )
+        .map(str::to_string) else {
             return;
         };
-        let Some(new_identity) = self.state.connection.identity.clone() else {
-            return;
-        };
-        if old_identity == new_identity {
-            return;
-        }
+        let had_pending_save = self.clear_composer_work_for_environment(&old_identity, cx);
         let Some(next) =
             local_state(cx).map(|state| delete_environment_saved_data(state, &old_identity))
         else {
+            self.clear_open_thread_composer_for_environment(&old_identity, cx);
             return;
         };
         let draft_gone = draft_route_missing(self.view.route(), &next.drafts);
         self.prune_discard_undo_for_environment(&old_identity, cx);
         set_drafts(cx, next.drafts);
         set_thread_texts(cx, next.thread_texts);
+        self.finish_identity_change_for_environment(
+            &old_identity,
+            had_pending_save,
+            draft_gone,
+            cx,
+        );
         if draft_gone {
             self.view = self.view.clone().replace(Route::Home);
             self.maybe_start_home_draft(cx);
@@ -277,6 +291,7 @@ impl MainWindow {
         let composer_width = column_layout(window_width, area_width).width;
         let view = self.chooser_view_model(cx)?;
         let send_row = self.composer_control_row(theme, &view, composer_width, window, cx);
+        let below_mode_row = self.draft_below_mode_row(theme, &view, composer_width, window, cx);
         let composer = self.drafts.composer.clone();
         if let Some(composer) = composer.as_ref() {
             composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));
@@ -297,6 +312,7 @@ impl MainWindow {
             composer_width,
             provider_line: None,
             send_row,
+            below_mode_row,
             timeline,
             limit_notice,
             banner,

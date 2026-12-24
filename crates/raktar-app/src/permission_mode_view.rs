@@ -42,6 +42,11 @@ pub fn stored_mode(text: Option<&str>) -> PermissionMode {
     }
 }
 
+/// A thread record without a known mode runs as Ask first. Spec 10 B12.
+pub fn thread_record_mode(text: Option<&str>) -> PermissionMode {
+    parse_mode(text).unwrap_or(PermissionMode::AskFirst)
+}
+
 pub fn supported_modes(record_modes: &[PermissionMode]) -> Vec<PermissionMode> {
     if record_modes.is_empty() {
         return MODE_ORDER.to_vec();
@@ -136,23 +141,27 @@ pub enum ModeCommandOutcome {
 pub struct ThreadModeState {
     pub thread_id: String,
     pub confirmed_mode: PermissionMode,
+    pub confirmed_known: bool,
     pub pending_mode: Option<PermissionMode>,
     pub in_flight: Option<PermissionModeCommand>,
     awaiting_send: bool,
+    last_order: u64,
+    last_live_order: u64,
     last_live_mode: PermissionMode,
-    live_changed_during_command: bool,
 }
 
 impl ThreadModeState {
-    pub fn new(thread_id: impl Into<String>, confirmed_mode: PermissionMode) -> Self {
+    pub fn new(thread_id: impl Into<String>, confirmed_mode: PermissionMode, order: u64) -> Self {
         Self {
             thread_id: thread_id.into(),
             confirmed_mode,
+            confirmed_known: true,
             pending_mode: None,
             in_flight: None,
             awaiting_send: false,
+            last_order: order,
+            last_live_order: order,
             last_live_mode: confirmed_mode,
-            live_changed_during_command: false,
         }
     }
 
@@ -166,8 +175,18 @@ impl ThreadModeState {
     }
 
     pub fn pending_change(&self) -> Option<PermissionMode> {
+        if !self.confirmed_known {
+            return Some(self.pending_mode.unwrap_or(self.confirmed_mode));
+        }
         self.pending_mode
             .filter(|mode| *mode != self.confirmed_mode)
+    }
+
+    pub fn can_forget(&self) -> bool {
+        self.pending_mode.is_none()
+            && self.in_flight.is_none()
+            && self.confirmed_known
+            && self.last_live_order >= self.last_order
     }
 
     pub fn begin_send(&mut self, command_id: String) -> ModeSendDecision {
@@ -187,7 +206,6 @@ impl ThreadModeState {
         };
         self.in_flight = Some(command.clone());
         self.awaiting_send = true;
-        self.live_changed_during_command = false;
         ModeSendDecision::StartModeCommand(command)
     }
 
@@ -196,6 +214,7 @@ impl ThreadModeState {
         command_id: &str,
         result: Result<(), String>,
         current_thread_id: Option<&str>,
+        reply_order: u64,
         next_command_id: String,
     ) -> ModeCommandOutcome {
         let Some(command) = self.in_flight.clone() else {
@@ -206,30 +225,49 @@ impl ThreadModeState {
         }
         self.in_flight = None;
         let waiting = std::mem::take(&mut self.awaiting_send);
-        let live_changed = std::mem::take(&mut self.live_changed_during_command);
         match result {
             Ok(()) => self.finish_command_ok(
                 &command,
                 waiting,
-                live_changed,
                 current_thread_id,
+                reply_order,
                 next_command_id,
             ),
             Err(reason) => ModeCommandOutcome::Failed { reason },
         }
     }
 
+    pub fn on_command_lost(&mut self, command_id: &str, reason: String) -> ModeCommandOutcome {
+        let Some(command) = self.in_flight.clone() else {
+            return ModeCommandOutcome::Ignored;
+        };
+        if command.command_id != command_id {
+            return ModeCommandOutcome::Ignored;
+        }
+        self.in_flight = None;
+        self.awaiting_send = false;
+        self.confirmed_known = false;
+        ModeCommandOutcome::Failed { reason }
+    }
+
     fn finish_command_ok(
         &mut self,
         command: &PermissionModeCommand,
         waiting: bool,
-        live_changed: bool,
         current_thread_id: Option<&str>,
+        reply_order: u64,
         next_command_id: String,
     ) -> ModeCommandOutcome {
         let target = command.input.permission_mode;
-        let live_ok = !live_changed || self.last_live_mode == target;
-        self.confirmed_mode = if live_ok { target } else { self.last_live_mode };
+        self.confirmed_known = true;
+        let reply_is_newest = reply_order >= self.last_order;
+        if reply_is_newest {
+            self.last_order = reply_order;
+            self.confirmed_mode = target;
+        } else {
+            self.confirmed_mode = self.last_live_mode;
+        }
+        let live_ok = reply_is_newest || self.last_live_mode == target;
         if !waiting {
             return ModeCommandOutcome::Ignored;
         }
@@ -260,23 +298,21 @@ impl ThreadModeState {
         };
         self.in_flight = Some(command.clone());
         self.awaiting_send = true;
-        self.live_changed_during_command = false;
         ModeCommandOutcome::StartModeCommand(command)
     }
 
-    /// Take the stored mode of the thread data. A pending choice stays unless it matches.
-    pub fn apply_thread_mode(&mut self, mode: PermissionMode) {
-        if mode == self.last_live_mode {
+    /// Take the stored mode and order of the thread data. Old orders change nothing.
+    pub fn apply_thread_mode(&mut self, mode: PermissionMode, order: u64) {
+        if order <= self.last_order {
+            self.last_live_order = self.last_live_order.max(order);
             return;
         }
+        self.last_order = order;
+        self.last_live_order = order;
         self.last_live_mode = mode;
-        if self.in_flight.is_some() {
-            self.live_changed_during_command = true;
-            self.confirmed_mode = mode;
-            return;
-        }
         self.confirmed_mode = mode;
-        if self.pending_mode == Some(mode) {
+        self.confirmed_known = true;
+        if self.in_flight.is_none() && self.pending_mode == Some(mode) {
             self.pending_mode = None;
         }
     }

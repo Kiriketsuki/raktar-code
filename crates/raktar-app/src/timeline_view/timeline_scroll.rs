@@ -18,9 +18,20 @@ impl TimelineView {
         self.model.early().map(|early| early.message_id.clone())
     }
 
-    pub(crate) fn on_stop_line_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn on_viewport_changed(&mut self, cx: &mut Context<Self>) {
         if self.model.follow().is_following() && self.entry_count > 0 {
             self.list.scroll_to_end();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn adjust_for_notice(&mut self, delta: f32, cx: &mut Context<Self>) {
+        if self.model.follow().is_following() {
+            if self.entry_count > 0 {
+                self.list.scroll_to_end();
+            }
+        } else if delta.abs() > f32::EPSILON {
+            self.list.scroll_by(px(delta));
         }
         cx.notify();
     }

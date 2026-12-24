@@ -169,6 +169,24 @@ fn open_highlight_modes(rows: &[ModeRow]) -> Option<String> {
     selected.or_else(|| jump_enabled(&mode_pairs(rows), false))
 }
 
+/// The child of the list that holds the mark. The header of the models is child 0.
+pub(crate) fn highlight_child_index(
+    state: &ChooserOpenState,
+    model_rows: &[ModelRow],
+    mode_rows: &[ModeRow],
+    has_header: bool,
+) -> Option<usize> {
+    let id = state.highlighted_id.as_deref()?;
+    match state.panel {
+        OpenPanel::None => None,
+        OpenPanel::Models => model_rows
+            .iter()
+            .position(|row| row.model_id == id)
+            .map(|index| index + usize::from(has_header)),
+        OpenPanel::Modes => mode_rows.iter().position(|row| row.mode.as_str() == id),
+    }
+}
+
 pub fn chooser_key_action(
     state: &ChooserOpenState,
     model_rows: &[ModelRow],

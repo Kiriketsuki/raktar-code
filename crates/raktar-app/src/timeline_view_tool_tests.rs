@@ -2,7 +2,10 @@ use super::tests::{
     draw, entries_until, message, open_view, press_key, set_thread, thread_data, tool_item,
 };
 use super::*;
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use crate::timeline_folds::FoldKind;
+use gpui::{
+    ListOffset, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+};
 use serde_json::{Value, json};
 
 #[gpui::test]
@@ -22,7 +25,7 @@ fn b16_b17_a6_tool_row_keyboard_toggles_detail_and_box_has_its_limit(cx: &mut Te
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -62,7 +65,7 @@ fn b17_b178_a6_closed_row_copies_no_output_and_open_row_builds_detail(cx: &mut T
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -98,7 +101,7 @@ fn b17_a6_row_opening_above_reading_place_keeps_the_text_place(cx: &mut TestAppC
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             items,
         ),
     );
@@ -137,7 +140,7 @@ fn b17_a6_open_row_height_counts_for_follow(cx: &mut TestAppContext) {
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -196,7 +199,7 @@ fn b14_b17_a6_reasoning_row_opens_its_markdown_detail(cx: &mut TestAppContext) {
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -224,7 +227,7 @@ fn g1_open_detail_height_comes_from_the_cache_on_a_second_drawing(cx: &mut TestA
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -338,7 +341,7 @@ fn g8_long_detail_shows_its_last_line_after_a_scroll(cx: &mut TestAppContext) {
         thread_data(
             "t1",
             1,
-            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
             vec![item],
         ),
     );
@@ -425,4 +428,158 @@ fn h5_status_row_removal_keeps_the_reading_place(cx: &mut TestAppContext) {
     let after = cx.debug_bounds("timeline-row-u6").expect("u6 after");
     let moved = before.origin.y.as_f32() - after.origin.y.as_f32();
     assert!(moved.abs() < 0.5, "u6 moved by {moved}");
+}
+
+fn fold_run(cx: &mut TestAppContext) -> (Entity<TimelineView>, &mut VisualTestContext, String) {
+    let (view, cx) = open_view(cx);
+    let data = thread_data(
+        "t1",
+        1,
+        vec![json!({
+            "run_id": "r1", "ordinal": 1, "status": "completed", "user_message_id": "u1",
+            "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:12Z"
+        })],
+        vec![
+            message("u1", "user", 1, "completed", "start", "t"),
+            tool_item("c1", "command", "completed", json!({"title": "one"})),
+            message("a1", "assistant", 3, "completed", "done", "t"),
+        ],
+    );
+    set_thread(&view, cx, "t1", data);
+    let key = view.read_with(cx, |view, _| {
+        view.model
+            .rows()
+            .iter()
+            .find_map(|row| match row {
+                TimelineRow::Fold(fold) if fold.kind == FoldKind::Run => Some(fold.item_id.clone()),
+                _ => None,
+            })
+            .expect("run fold")
+    });
+    (view, cx, key)
+}
+
+#[gpui::test]
+fn b18_b20_fold_control_has_a_name_keyboard_and_keeps_focus(cx: &mut TestAppContext) {
+    let (view, cx, key) = fold_run(cx);
+    let focus_key = format!("fold:{key}");
+    let handle = view.read_with(cx, |view, _| {
+        view.focus.borrow().get(&focus_key).cloned().expect("focus")
+    });
+    cx.update(|window, cx| window.focus(&handle, cx));
+    draw(cx);
+    cx.simulate_accessibility_activation();
+    draw(cx);
+    let tree = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default();
+    assert!(tree.contains("Run ended after 12s"));
+    press_key(cx, "enter");
+    assert!(view.read_with(cx, |view, _| view.model.is_fold_open(&key)));
+    assert!(view.read_with(cx, |view, _| view.row_positions.contains_key("c1")));
+    assert!(view.read_with(cx, |view, _| view.focus.borrow().get(&focus_key).is_some()));
+    press_key(cx, "space");
+    assert!(!view.read_with(cx, |view, _| view.model.is_fold_open(&key)));
+    assert!(!view.read_with(cx, |view, _| view.row_positions.contains_key("c1")));
+    assert!(view.read_with(cx, |view, _| view.focus.borrow().get(&focus_key).is_some()));
+}
+
+fn long_fold_data() -> ThreadData {
+    let mut items = vec![message("u1", "user", 1, "completed", "start", "t")];
+    for index in 1..=60_u64 {
+        items.push(json!({
+            "item_id": format!("c{index}"), "thread_id": "t1", "run_id": "r1",
+            "ordinal": index + 1, "type": "command", "status": "completed",
+            "body": {"title": format!("command {index}")}, "updated_at": "t"
+        }));
+    }
+    items.push(message("a1", "assistant", 62, "completed", "answer", "t"));
+    for index in 1..=40_u64 {
+        items.push(json!({
+            "item_id": format!("n{index}"), "thread_id": "t1", "run_id": "r1",
+            "ordinal": 62 + index, "type": "notice", "status": "completed",
+            "body": {"text": format!("notice {index}")}, "updated_at": "t"
+        }));
+    }
+    thread_data(
+        "t1",
+        1,
+        vec![json!({
+            "run_id": "r1", "ordinal": 1, "status": "completed", "user_message_id": "u1",
+            "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:12Z"
+        })],
+        items,
+    )
+}
+
+fn first_fold_key(
+    view: &Entity<TimelineView>,
+    cx: &mut VisualTestContext,
+    kind: FoldKind,
+) -> String {
+    view.read_with(cx, |view, _| {
+        view.model
+            .rows()
+            .iter()
+            .find_map(|row| match row {
+                TimelineRow::Fold(fold) if fold.kind == kind => Some(fold.item_id.clone()),
+                _ => None,
+            })
+            .expect("fold row")
+    })
+}
+
+fn toggle_fold_view(view: &Entity<TimelineView>, cx: &mut VisualTestContext, key: &str) {
+    view.update(cx, |view, cx| {
+        view.toggle_fold_key(key, cx);
+    });
+    draw(cx);
+}
+
+fn scroll_top(view: &Entity<TimelineView>, cx: &mut VisualTestContext, row: &str) -> String {
+    assert!(view.update(cx, |view, cx| {
+        view.model.person_scrolled(f32::INFINITY);
+        let moved = view.test_scroll_to_row(row, 0);
+        cx.notify();
+        moved
+    }));
+    draw(cx);
+    view.read_with(cx, |view, _| view.test_top_row())
+        .expect("top row")
+}
+#[gpui::test]
+fn b20_long_group_keeps_the_reading_place_above_inside_and_below(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    set_thread(&view, cx, "t1", long_fold_data());
+    let run_key = first_fold_key(&view, cx, FoldKind::Run);
+    toggle_fold_view(&view, cx, &run_key);
+    let group_key = first_fold_key(&view, cx, FoldKind::Group);
+    assert_eq!(scroll_top(&view, cx, "u1"), "u1");
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(scroll_top(&view, cx, "u1"), "u1");
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(scroll_top(&view, cx, "u1"), "u1");
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(scroll_top(&view, cx, "c30"), "c30");
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.test_top_row()),
+        Some(group_key.clone())
+    );
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.test_top_row()),
+        Some(group_key.clone())
+    );
+    assert_eq!(scroll_top(&view, cx, "n1"), "n1");
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.test_top_row()),
+        Some("n1".to_string())
+    );
+    toggle_fold_view(&view, cx, &group_key);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.test_top_row()),
+        Some("n1".to_string())
+    );
 }

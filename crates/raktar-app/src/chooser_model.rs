@@ -32,6 +32,7 @@ pub enum ChoiceContext {
         choice: StoredModelChoice,
         permission_mode: String,
         pending_mode: Option<PermissionMode>,
+        has_data: bool,
     },
 }
 
@@ -91,10 +92,13 @@ pub struct ChooserViewModel {
     pub model_rows: Vec<ModelRow>,
     pub mode_rows: Vec<ModeRow>,
     pub shown_mode: PermissionMode,
+    pub mode_known: bool,
     pub mode_placement: ModePlacement,
     pub mode_label: Option<&'static str>,
     pub agent_notice: Option<AgentNoticeView>,
     pub send: SendControl,
+    /// A promoting draft has its Create thread command on the way. Spec 10 B86.
+    pub controls_locked: bool,
 }
 
 pub struct ChooserInput<'a> {
@@ -350,17 +354,23 @@ fn provider_line(
     }
 }
 
-fn context_mode(context: &ChoiceContext) -> PermissionMode {
+fn context_mode(context: &ChoiceContext) -> Option<PermissionMode> {
     match context {
         ChoiceContext::Draft {
             permission_mode, ..
-        } => permission_mode_view::stored_mode(permission_mode.as_deref()),
+        } => Some(permission_mode_view::stored_mode(
+            permission_mode.as_deref(),
+        )),
         ChoiceContext::Thread {
             permission_mode,
             pending_mode,
+            has_data,
             ..
-        } => pending_mode
-            .unwrap_or_else(|| permission_mode_view::stored_mode(Some(permission_mode.as_str()))),
+        } => has_data.then(|| {
+            pending_mode.unwrap_or_else(|| {
+                permission_mode_view::thread_record_mode(Some(permission_mode.as_str()))
+            })
+        }),
     }
 }
 
@@ -368,6 +378,7 @@ fn send_off_reason(
     input: &ChooserInput<'_>,
     started: bool,
     provider_is_available: bool,
+    mode_known: bool,
 ) -> Option<SendBlocker> {
     if input.sending {
         return Some(SendBlocker::Sending);
@@ -384,6 +395,9 @@ fn send_off_reason(
             return Some(SendBlocker::TooLong { excess });
         }
         ComposerTextState::Ok => {}
+    }
+    if started && !mode_known {
+        return Some(SendBlocker::ThreadLoading);
     }
     if !input.can_operate {
         return Some(SendBlocker::NoOperateScope);
@@ -469,16 +483,27 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
     let record_modes = record
         .map(|record| record.permission_modes.as_slice())
         .unwrap_or(&[]);
-    let shown_mode =
-        permission_mode_view::effective_mode(context_mode(&input.context), record_modes);
-    let mode_rows = permission_mode_view::mode_rows(record_modes, shown_mode);
-    let mode_placement = permission_mode_view::mode_placement(started, shown_mode);
-    let mode_label = match mode_placement {
-        ModePlacement::ChooserOnly => None,
-        _ => Some(chooser_texts::permission_mode_label(shown_mode)),
+    let context_mode = context_mode(&input.context);
+    let mode_known = context_mode.is_some();
+    let shown_mode = context_mode
+        .map(|mode| permission_mode_view::effective_mode(mode, record_modes))
+        .unwrap_or(PermissionMode::AskFirst);
+    let mode_rows = if mode_known {
+        permission_mode_view::mode_rows(record_modes, shown_mode)
+    } else {
+        Vec::new()
+    };
+    let mode_placement = if mode_known {
+        permission_mode_view::mode_placement(started, shown_mode)
+    } else {
+        ModePlacement::BesideChooser
+    };
+    let mode_label = match (mode_known, mode_placement) {
+        (false, _) | (true, ModePlacement::ChooserOnly) => None,
+        (true, _) => Some(chooser_texts::permission_mode_label(shown_mode)),
     };
     let agent_notice = notice_view(&input, record, resolved.provider_id.as_deref());
-    let reason = send_off_reason(&input, started, provider_ready);
+    let reason = send_off_reason(&input, started, provider_ready, mode_known);
     let send = SendControl {
         enabled: reason.is_none(),
         reason,
@@ -489,10 +514,12 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
         model_rows: resolved.model_rows,
         mode_rows,
         shown_mode,
+        mode_known,
         mode_placement,
         mode_label,
         agent_notice,
         send,
+        controls_locked: input.promoting,
     }
 }
 

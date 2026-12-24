@@ -29,6 +29,7 @@ use crate::timeline_rows::{
 };
 use crate::timeline_view::{FocusMap, TimelineView};
 use crate::timeline_view_parts::{TextBlocks, TextHeights, ensure_focus_in, focus_handle};
+use crate::tool_row_view::render_fold_row;
 use crate::tool_row_view::{ToolRenderState, render_tool_row};
 
 #[derive(Clone)]
@@ -68,6 +69,7 @@ pub(crate) fn render_row(
         Assistant(message) => render_assistant_row(message, entry.block_index, context, window, cx),
         Tool(tool) => render_tool_row(tool, context, window, cx),
         TimelineRow::Approval(approval) => render_approval_row(approval, context, window, cx),
+        TimelineRow::Fold(fold) => render_fold_row(fold, context, cx),
     };
     div()
         .w_full()

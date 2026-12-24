@@ -22,6 +22,7 @@ $modules = @(
     'run-settings-light.ps1',
     'first_send.ps1',
     'run-providers.ps1',
+    'run-chooser.ps1',
     'timeline.ps1',
     'work_panel.ps1',
     'main.ps1'

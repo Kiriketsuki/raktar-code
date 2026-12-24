@@ -118,6 +118,39 @@ fn thread_context(model: &str, mode: &str, pending: Option<PermissionMode>) -> C
         choice: StoredModelChoice::from_thread("local", model),
         permission_mode: mode.to_string(),
         pending_mode: pending,
+        has_data: true,
+    }
+}
+
+#[test]
+fn w3_thread_without_data_has_no_mode() {
+    let fixture = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
+    let notices = AgentNoticeState::new();
+    let context = ChoiceContext::Thread {
+        choice: StoredModelChoice::from_thread("local", "m1"),
+        permission_mode: String::new(),
+        pending_mode: None,
+        has_data: false,
+    };
+    let view = chooser_view_model(fixture.input(context, &notices));
+    assert!(!view.mode_known);
+    assert!(view.mode_rows.is_empty());
+    assert_eq!(view.mode_label, None);
+    assert_eq!(view.mode_placement, ModePlacement::BesideChooser);
+    assert_eq!(view.send.reason, Some(SendBlocker::ThreadLoading));
+    assert!(!view.send.enabled);
+}
+
+#[test]
+fn w3_thread_record_without_or_unknown_mode_is_ask_first() {
+    let fixture = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
+    let notices = AgentNoticeState::new();
+    for mode in ["", "future_mode"] {
+        let view = chooser_view_model(fixture.input(thread_context("m1", mode, None), &notices));
+        assert!(view.mode_known);
+        assert_eq!(view.shown_mode, PermissionMode::AskFirst);
+        assert_eq!(view.mode_label, Some("Ask first"));
+        assert!(view.mode_rows[0].selected);
     }
 }
 
@@ -260,6 +293,23 @@ fn b12_a5_draft_modes_order_and_label_below_composer() {
         chooser_view_model(fixture.input(draft_context(None, None, Some("future_mode")), &notices));
     assert_eq!(unknown.shown_mode, PermissionMode::AskFirst);
     assert!(unknown.mode_rows[0].selected);
+}
+
+#[test]
+fn owner_draft_with_unsupported_mode_shows_ask_first() {
+    let fixture = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
+    let notices = AgentNoticeState::new();
+    let view = chooser_view_model(
+        fixture.input(draft_context(None, None, Some("routine_actions")), &notices),
+    );
+    assert_eq!(view.shown_mode, PermissionMode::AskFirst);
+    assert!(view.mode_rows[0].selected);
+    assert_eq!(view.mode_label, Some("Ask first"));
+    assert!(
+        view.mode_rows
+            .iter()
+            .all(|row| row.mode != PermissionMode::RoutineActions)
+    );
 }
 
 #[test]
@@ -643,4 +693,16 @@ fn b85_p3_rows_have_at_most_one_selected_model_when_the_model_left_the_list() {
         let count = view.model_rows.iter().filter(|row| row.selected).count();
         assert!(count <= 1, "selected rows: {count}");
     }
+}
+
+#[test]
+fn b86_promoting_draft_locks_the_controls() {
+    let fixture = local_fixture(&[("m1", "First", false)], &[PermissionMode::AskFirst]);
+    let state = AgentNoticeState::new();
+    let context = draft_context(Some("local"), Some("m1"), None);
+    let idle = chooser_view_model(fixture.input(context.clone(), &state));
+    assert!(!idle.controls_locked);
+    let mut input = fixture.input(context, &state);
+    input.promoting = true;
+    assert!(chooser_view_model(input).controls_locked);
 }

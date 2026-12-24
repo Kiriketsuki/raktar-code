@@ -14,6 +14,7 @@ pub const SEND_DISABLED_PROVIDER: &str = "Disabled. No agent is available.";
 pub const SEND_DISABLED_SCOPE: &str = "Disabled. This connection cannot change threads.";
 pub const SEND_DISABLED_PROJECT: &str = "The project is not available.";
 pub const SEND_DISABLED_MODE_PENDING: &str = "Disabled. The app changes the permission mode first.";
+pub const SEND_DISABLED_THREAD_LOADING: &str = "Disabled. The thread data is not ready.";
 pub const SEND_DISABLED_PROMOTING: &str = "Disabled. The draft is sending.";
 pub const SEND_PENDING_NOTICE_TEXT: &str = "The app still sends the previous message.";
 pub const SEND_DISABLED_PENDING: &str = "Disabled. The app still sends the previous message.";
@@ -30,6 +31,7 @@ pub fn send_disabled_reason(blocker: SendBlocker) -> String {
         SendBlocker::NoOperateScope => SEND_DISABLED_SCOPE.to_string(),
         SendBlocker::NoProject => SEND_DISABLED_PROJECT.to_string(),
         SendBlocker::ModeChangePending => SEND_DISABLED_MODE_PENDING.to_string(),
+        SendBlocker::ThreadLoading => SEND_DISABLED_THREAD_LOADING.to_string(),
         SendBlocker::Sending => SEND_DISABLED_PENDING.to_string(),
         SendBlocker::Promoting => SEND_DISABLED_PROMOTING.to_string(),
     }

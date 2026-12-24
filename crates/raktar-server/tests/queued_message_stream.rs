@@ -334,9 +334,10 @@ async fn assert_edit_then_remove_stream(
         run_blocking(move || read_updates_until(client, remove_cursor)).await;
     let view = apply_updates_checking_no_item_events(view, remove_updates);
     let after_remove = fresh_snapshot_json(&rig.system).await;
-    assert_eq!(
-        view.projection().expect("projection")["runs"][0]["on_hold"],
-        false
+    assert!(
+        view.projection().expect("projection")["runs"][0]
+            .get("on_hold")
+            .is_none()
     );
     assert_view_matches_snapshot(&view, &after_remove, THREAD_STATUS_CANCELLED);
     after_remove

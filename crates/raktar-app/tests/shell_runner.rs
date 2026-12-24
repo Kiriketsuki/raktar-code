@@ -9,7 +9,7 @@ use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::LocalConnectionShell;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
-use raktar_client::ConnectionState;
+use raktar_client::{ConnectionState, CreateProjectInput};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -182,4 +182,110 @@ fn wait_for_reopen_data(handle: &ShellHandle) -> bool {
         }
     }
     catalog && environment
+}
+
+fn wait_connected(handle: &ShellHandle) {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut connected = false;
+    while Instant::now() < deadline && !connected {
+        for event in handle.drain_events() {
+            if let ShellEvent::Snapshot(snapshot) = event {
+                connected =
+                    snapshot.server_ready && snapshot.view.state == ConnectionState::Connected;
+            }
+        }
+        if !connected {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    assert!(connected, "worker did not reach a ready connection");
+}
+
+fn project_input(project_id: &str, workspace: &std::path::Path) -> CreateProjectInput {
+    CreateProjectInput {
+        project_id: project_id.to_string(),
+        title: project_id.to_string(),
+        workspace_root: workspace.to_string_lossy().into_owned(),
+        create_folder: false,
+    }
+}
+
+#[test]
+fn a1_a18_shell_worker_runs_two_project_create_calls_with_command_ids() {
+    let home = TempHome::new("two-project-calls");
+    let first_workspace = home.path.join("one");
+    let second_workspace = home.path.join("two");
+    fs::create_dir_all(&first_workspace).expect("create first workspace");
+    fs::create_dir_all(&second_workspace).expect("create second workspace");
+    let launcher = LocalServerLauncher::with_binary(
+        LauncherConfig::new(home.path.clone()),
+        find_server_binary().expect("find server binary"),
+    )
+    .expect("create launcher");
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start shell");
+    let origin = Instant::now();
+    let handle = ShellHandle::spawn(shell, origin).expect("spawn worker");
+    wait_connected(&handle);
+    handle
+        .start_project_create(
+            "cmd-one".to_string(),
+            project_input("p-one", &first_workspace),
+        )
+        .expect("start first call");
+    handle
+        .start_project_create(
+            "cmd-two".to_string(),
+            project_input("p-two", &second_workspace),
+        )
+        .expect("start second call");
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut first = None;
+    let mut second = None;
+    while Instant::now() < deadline && (first.is_none() || second.is_none()) {
+        for event in handle.drain_events() {
+            if let ShellEvent::ProjectCreate { command_id, result } = event {
+                match (command_id.as_str(), result) {
+                    ("cmd-one", Ok(project_id)) => first = Some(project_id),
+                    ("cmd-two", Ok(project_id)) => second = Some(project_id),
+                    _ => {}
+                }
+            }
+        }
+        if first.is_none() || second.is_none() {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    assert_eq!(first.as_deref(), Some("p-one"));
+    assert_eq!(second.as_deref(), Some("p-two"));
+    handle.shutdown().expect("shutdown worker");
+}
+
+#[test]
+fn a1_a18_shell_worker_quit_drops_a_pending_project_call() {
+    let home = TempHome::new("pending-project-call");
+    let workspace = home.path.join("workspace");
+    fs::create_dir_all(&workspace).expect("create workspace");
+    let launcher = LocalServerLauncher::with_binary(
+        LauncherConfig::new(home.path.clone()),
+        find_server_binary().expect("find server binary"),
+    )
+    .expect("create launcher");
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start shell");
+    let origin = Instant::now();
+    let handle = ShellHandle::spawn(shell, origin).expect("spawn worker");
+    wait_connected(&handle);
+    handle
+        .start_project_create(
+            "cmd-pending".to_string(),
+            project_input("p-pending", &workspace),
+        )
+        .expect("start pending call");
+    let started = Instant::now();
+    handle.shutdown().expect("shutdown worker");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown waited for the pending call"
+    );
 }

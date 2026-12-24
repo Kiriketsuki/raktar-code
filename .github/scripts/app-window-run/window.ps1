@@ -29,6 +29,10 @@ public static class AppWindowRunNative {
     public static extern bool SetForegroundWindow(IntPtr handle);
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
 }
 "@
     [void][AppWindowRunNative]::SetProcessDpiAwarenessContext([IntPtr](-4))

@@ -10,6 +10,7 @@ const HEX_HIGH_SHIFT: u8 = 4;
 const HEX_LOW_MASK: u8 = 0x0f;
 const MESSAGE_ID_PREFIX: &str = "message-";
 const THREAD_ID_PREFIX: &str = "thread-";
+const PROJECT_ID_PREFIX: &str = "project-";
 const COMMAND_ID_PREFIX: &str = "command-";
 const DRAFT_ID_PREFIX: &str = "draft-";
 
@@ -57,6 +58,10 @@ pub fn new_message_id(source: impl FnMut() -> Result<String, IdError>) -> Result
 
 pub fn new_thread_id(source: impl FnMut() -> Result<String, IdError>) -> Result<String, IdError> {
     build_id(THREAD_ID_PREFIX, source)
+}
+
+pub fn new_project_id(source: impl FnMut() -> Result<String, IdError>) -> Result<String, IdError> {
+    build_id(PROJECT_ID_PREFIX, source)
 }
 
 pub fn new_command_id(source: impl FnMut() -> Result<String, IdError>) -> Result<String, IdError> {

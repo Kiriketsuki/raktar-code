@@ -1,5 +1,7 @@
 //! Pure stop state machine of spec 13 B19 to B27 and B46, spec 10 B26 and B27.
 
+mod run;
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -641,38 +643,11 @@ impl StopModel {
             .sessions
             .get(&thread_id)
             .is_some_and(|session| session.run_id == run_id);
-        if !same_run {
-            self.sessions.remove(&thread_id);
-            if let Some(stop_at) = stop_requested_at {
-                let refused = self.refused_stops.get(&thread_id).is_some_and(|refused| {
-                    refused.run_id == run_id && refused.stop_requested_at == Some(stop_at)
-                });
-                if !refused {
-                    self.refused_stops.remove(&thread_id);
-                    self.sessions
-                        .insert(thread_id, ThreadStop::requested(run_id, now, stop_at));
-                }
-            }
-            return;
+        if same_run {
+            self.apply_stop_update(&thread_id, run_id, stop_requested_at, now);
+        } else {
+            self.start_requested_stop(thread_id, run_id, stop_requested_at, now);
         }
-        let Some(stop_at) = stop_requested_at else {
-            return;
-        };
-        let Some(session) = self.sessions.get(&thread_id) else {
-            return;
-        };
-        if session.seen_stop_requested_at == Some(stop_at) {
-            return;
-        }
-        if session.expects_own_echo && matches!(session.basis, TimerBasis::Press { .. }) {
-            if let Some(session) = self.sessions.get_mut(&thread_id) {
-                session.seen_stop_requested_at = Some(stop_at);
-                session.expects_own_echo = false;
-            }
-            return;
-        }
-        self.sessions
-            .insert(thread_id, ThreadStop::requested(run_id, now, stop_at));
     }
 
     fn connection_changed(&mut self, state: ConnectionState) {

@@ -25,6 +25,7 @@ mod settings;
 mod socket;
 mod streams;
 mod supervisor;
+mod thread_actions;
 mod thread_events;
 mod thread_view;
 mod typed_commands;
@@ -54,6 +55,9 @@ pub use supervisor::{
     AFTER_LIVE_DROP_MAX, AFTER_LIVE_DROP_MIN, ConnectionState, ConnectionUpdate, FIRST_FAILURE_MAX,
     FIRST_FAILURE_MIN, IDLE_CLOSE, KeepAliveTiming, LIVE_DROP_MAX, LIVE_DROP_MIN, MAX_RETRY_DELAY,
     PING_AFTER_SILENCE, PING_CLOSE_GUARD, STABLE_CONNECTION, Supervisor, SupervisorEffect,
+};
+pub use thread_actions::{
+    DeleteThreadInput, DeleteThreadReply, RenameThreadInput, RenameThreadReply,
 };
 pub use thread_view::{
     NOTE_DELAY, NOTE_STAY, THREAD_KEEP_DELAY, THREAD_TEXT_LIMIT, ThreadAction, ThreadEvent,

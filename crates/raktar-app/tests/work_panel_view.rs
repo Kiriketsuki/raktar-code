@@ -229,10 +229,11 @@ fn b1_b2_b3_b4_a1_toggle_control_tooltip_chord_and_pressed_state(cx: &mut TestAp
     let (_dir, _window, mut visual) = open_thread_at(cx, "toggle", 1100, 700);
     assert!(visual.debug_bounds(WORK_PANEL_TOGGLE_ID).is_some());
     assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
-    let tooltip = work_panel_toggle_tooltip(false, Platform::current());
+    let tooltip = work_panel_toggle_tooltip(false, Platform::current(), None);
+    let chord = effective_work_panel_toggle_chord(None).expect("toggle chord");
     let expected = format!(
         "Show work panel ({})",
-        shortcut_label(&effective_work_panel_toggle_chord(), Platform::current())
+        shortcut_label(&chord, Platform::current())
     );
     assert_eq!(tooltip, expected);
     let tree = support::a11y_tree(&mut visual);
@@ -241,7 +242,7 @@ fn b1_b2_b3_b4_a1_toggle_control_tooltip_chord_and_pressed_state(cx: &mut TestAp
     let panel = visual
         .debug_bounds(WORK_PANEL_PANEL_ID)
         .expect("open panel");
-    let hide_tooltip = work_panel_toggle_tooltip(true, Platform::current());
+    let hide_tooltip = work_panel_toggle_tooltip(true, Platform::current(), None);
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(&hide_tooltip));
     assert!(tree.contains("Hide work panel"));

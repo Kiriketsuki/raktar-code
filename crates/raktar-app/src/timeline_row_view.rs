@@ -29,6 +29,7 @@ use crate::timeline_rows::{
 };
 use crate::timeline_view::{FocusMap, TimelineView};
 use crate::timeline_view_parts::{TextBlocks, TextHeights, ensure_focus_in, focus_handle};
+use crate::tool_row_view::{ToolRenderState, render_tool_row};
 
 #[derive(Clone)]
 pub(crate) struct RenderContext {
@@ -43,6 +44,7 @@ pub(crate) struct RenderContext {
     pub text_heights: TextHeights,
     pub weak: WeakEntity<TimelineView>,
     pub approval: ApprovalRenderContext,
+    pub tool: ToolRenderState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,8 +66,7 @@ pub(crate) fn render_row(
     let content = match row {
         User(message) => render_user_row(message, context, window, cx),
         Assistant(message) => render_assistant_row(message, entry.block_index, context, window, cx),
-        // Tool rows arrive in issue #335.
-        Tool(_) => div().into_any_element(),
+        Tool(tool) => render_tool_row(tool, context, window, cx),
         TimelineRow::Approval(approval) => render_approval_row(approval, context, window, cx),
     };
     div()
@@ -461,7 +462,7 @@ fn note_text(theme: &Theme, selector: &str, text: &'static str, muted: bool) -> 
         .child(text)
 }
 
-fn cached_text_height(
+pub(crate) fn cached_text_height(
     context: &RenderContext,
     window: &Window,
     item_id: &str,
@@ -478,7 +479,24 @@ fn cached_text_height(
         })
 }
 
+#[cfg(test)]
+thread_local! {
+    static MEASURE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_measure_count() {
+    MEASURE_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn measure_count() -> usize {
+    MEASURE_COUNT.with(std::cell::Cell::get)
+}
+
 pub(crate) fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
+    #[cfg(test)]
+    MEASURE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     let font = window.text_style().font();
     measured_text_height_in_font(window, text, width, &font)
 }

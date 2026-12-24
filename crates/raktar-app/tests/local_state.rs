@@ -277,6 +277,7 @@ fn spec14_e12_failed_writes_retry_after_the_delay_and_keep_pending_deadlines() {
         sidebar: true,
         drafts: false,
         thread_texts: true,
+        last_choice: false,
     };
     let retried = retry_failed_writes(WriteSchedule::default(), failed, START_MS);
     assert_eq!(

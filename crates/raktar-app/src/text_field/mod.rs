@@ -23,3 +23,4 @@ pub use undo::{TYPING_PAUSE_MS, UNDO_LIMIT_BYTES, UNDO_LIMIT_ENTRIES};
 pub use view::{
     PaintMarks, RenderStats, TextEvent, TextFieldProps, TextFieldView, TextKey, TextKeyEvent,
 };
+pub(crate) use view::{install_text_field_focus, non_composer_text_field_focused};

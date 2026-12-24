@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, AppContext, Bounds, Context, DispatchPhase, Entity, EntityId, KeyDownEvent, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    Role, ScrollHandle, Subscription, UniformListScrollHandle, WeakEntity, Window, canvas, div, px,
-    rgb,
+    App, AppContext, Bounds, Context, DispatchPhase, Entity, EntityId, FocusHandle, KeyDownEvent,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, Role, ScrollHandle, Subscription, UniformListScrollHandle, WeakEntity, Window,
+    canvas, div, px, rgb,
 };
 
 use crate::composer_model::KeyModifiers;
@@ -131,11 +131,42 @@ impl ScrollSource {
 
 pub type ScrollBarCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+#[derive(Default)]
+struct ScrollKeyOwners {
+    entries: RefCell<Vec<(FocusHandle, ScrollFocus)>>,
+}
+
+impl gpui::Global for ScrollKeyOwners {}
+
+pub fn register_scroll_key_owner(handle: FocusHandle, kind: ScrollFocus, cx: &mut App) {
+    if cx.try_global::<ScrollKeyOwners>().is_none() {
+        cx.set_global(ScrollKeyOwners::default());
+    }
+    if let Some(owners) = cx.try_global::<ScrollKeyOwners>() {
+        owners.entries.borrow_mut().push((handle, kind));
+    }
+}
+
+pub fn scroll_focus(window: &Window, cx: &App) -> ScrollFocus {
+    let Some(focused) = window.focused(cx) else {
+        return ScrollFocus::Part;
+    };
+    cx.try_global::<ScrollKeyOwners>()
+        .and_then(|owners| {
+            owners
+                .entries
+                .borrow()
+                .iter()
+                .find(|(handle, _)| *handle == focused)
+                .map(|(_, kind)| *kind)
+        })
+        .unwrap_or(ScrollFocus::Part)
+}
+
 pub fn handle_scroll_key(
     source: &ScrollSource,
     bar: &Entity<ScrollBarView>,
     event: &KeyDownEvent,
-    focus: ScrollFocus,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -143,6 +174,7 @@ pub fn handle_scroll_key(
     if metrics.content_height <= metrics.part_height {
         return false;
     }
+    let focus = scroll_focus(window, cx);
     let modifiers = KeyModifiers {
         shift: event.keystroke.modifiers.shift,
         alt: event.keystroke.modifiers.alt,

@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext, Window};
+use gpui::{
+    AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext, Window, px, size,
+};
 use raktar_app::environment_bindings::KeyboardBindings;
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings, LocalAgentVariable};
@@ -245,6 +247,48 @@ fn b206_b211_a61_providers_page_shows_form_record_and_check_control(cx: &mut Tes
     assert!(tree.contains("The server holds a value"));
     assert!(tree.contains("Check the local agent"));
     assert!(tree.contains("Checked"));
+}
+
+#[gpui::test]
+fn b67_text_field_keeps_keys_and_a_button_scrolls_with_page_down(cx: &mut TestAppContext) {
+    let mut settings = settings();
+    for index in 0..14 {
+        let name = format!("V{index}");
+        let value = format!("value-{index}");
+        settings.environment_variables.push(plain(&name, &value));
+    }
+    let (_dir, window, mut visual) = open_at(cx, "keys");
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        connect_environment(view, environment_with(settings), cx);
+    });
+    support::draw(&mut visual);
+    open_providers(&mut visual, window);
+    visual.simulate_resize(size(px(1100.0), px(360.0)));
+    support::draw(&mut visual);
+    visual.update(|window, _| window.activate_window());
+    let stops = with_main_view(&mut visual, window, |view, _window, cx| {
+        let page = view
+            .settings_screen()
+            .read_with(cx, |screen, _| screen.providers_page().clone());
+        page.read_with(cx, |page, cx| page.tab_stops(cx))
+    });
+    let field = stops.get(2).expect("display name field").clone();
+    visual.update(|window, cx| window.focus(&field, cx));
+    support::draw(&mut visual);
+    let before = visual.debug_bounds("providers-check").expect("check");
+    for key in ["home", "end", "up", "down", "pagedown"] {
+        support::press(&mut visual, key);
+    }
+    support::draw(&mut visual);
+    let after = visual.debug_bounds("providers-check").expect("check");
+    assert_eq!(before.origin.y, after.origin.y);
+    let button = stops.first().expect("check button focus").clone();
+    visual.update(|window, cx| window.focus(&button, cx));
+    support::draw(&mut visual);
+    support::press(&mut visual, "pagedown");
+    support::draw(&mut visual);
+    let scrolled = visual.debug_bounds("providers-check").expect("check");
+    assert!(scrolled.origin.y < before.origin.y);
 }
 
 #[gpui::test]

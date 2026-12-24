@@ -7,7 +7,6 @@ use gpui::{
 };
 
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
-use crate::scroll_keys_model::ScrollFocus;
 use crate::text_field::TextFieldView;
 use crate::texts;
 use crate::theme::{
@@ -180,7 +179,7 @@ fn gate_scroll_handler(
     bar: Entity<ScrollBarView>,
 ) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
     move |event, window, cx| {
-        if handle_scroll_key(&source, &bar, event, ScrollFocus::Part, window, cx) {
+        if handle_scroll_key(&source, &bar, event, window, cx) {
             cx.stop_propagation();
         }
     }

@@ -4,7 +4,6 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, IntoElement, KeyDownEvent, Role, Styled, div, px, rgb};
 
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
-use crate::scroll_keys_model::ScrollFocus;
 use crate::settings_screen::SettingsScreen;
 use crate::settings_texts as texts;
 use crate::theme::Theme;
@@ -54,7 +53,7 @@ pub(crate) fn page_wrapper(
         .min_h(px(0.0))
         .on_key_down(cx.listener(
             move |_this: &mut SettingsScreen, event: &KeyDownEvent, window, cx| {
-                if handle_scroll_key(&source, &key_bar, event, ScrollFocus::Part, window, cx) {
+                if handle_scroll_key(&source, &key_bar, event, window, cx) {
                     cx.stop_propagation();
                 }
             },
@@ -89,7 +88,7 @@ pub(crate) fn nav_wrapper(
         .border_color(rgb(theme.palette.border))
         .on_key_down(cx.listener(
             move |_this: &mut SettingsScreen, event: &KeyDownEvent, window, cx| {
-                if handle_scroll_key(&source, &key_bar, event, ScrollFocus::Part, window, cx) {
+                if handle_scroll_key(&source, &key_bar, event, window, cx) {
                     cx.stop_propagation();
                 }
             },

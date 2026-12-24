@@ -21,7 +21,6 @@ use crate::approval_scroll::box_shell;
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
-use crate::scroll_keys_model::ScrollFocus;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
 use crate::theme::{
@@ -470,8 +469,7 @@ fn text_box(
         .track_focus(&focus)
         .tab_stop(true)
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            let focus = ScrollFocus::Part;
-            if handle_scroll_key(&source, &key_bar, event, focus, window, cx) {
+            if handle_scroll_key(&source, &key_bar, event, window, cx) {
                 cx.stop_propagation();
             }
         })

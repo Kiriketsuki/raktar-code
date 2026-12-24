@@ -30,7 +30,6 @@ use crate::providers_page_fields::{
 use crate::providers_page_layout::{content_width as page_content_width, record_below_form};
 use crate::providers_texts as texts;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
-use crate::scroll_keys_model::ScrollFocus;
 use crate::settings_controls::render_page_heading;
 use crate::settings_texts;
 use crate::text_field::TextFieldView;
@@ -310,13 +309,8 @@ impl Render for ProvidersPage {
             .min_w(px(0.0))
             .min_h(px(0.0))
             .on_key_down(cx.listener(
-                move |this: &mut ProvidersPage, event: &KeyDownEvent, window, cx| {
-                    let focus = if this.text_field_focused(window, &*cx) {
-                        ScrollFocus::TextField
-                    } else {
-                        ScrollFocus::Part
-                    };
-                    if handle_scroll_key(&source, &bar, event, focus, window, cx) {
+                move |_this: &mut ProvidersPage, event: &KeyDownEvent, window, cx| {
+                    if handle_scroll_key(&source, &bar, event, window, cx) {
                         cx.stop_propagation();
                     }
                 },
@@ -410,16 +404,6 @@ impl ProvidersPage {
         body.child(self.render_form(theme, cx, stacked))
             .child(self.render_record(theme, stacked))
             .into_any_element()
-    }
-
-    fn text_field_focused(&self, window: &Window, cx: &App) -> bool {
-        let focused =
-            |slot: &FieldSlot| -> bool { slot.entity.read(cx).focus_handle().is_focused(window) };
-        self.display_name.as_ref().is_some_and(focused)
-            || self.executable.as_ref().is_some_and(focused)
-            || self.arguments.values().any(focused)
-            || self.variable_names.values().any(focused)
-            || self.variable_values.values().any(focused)
     }
 
     fn render_form(&self, theme: &Theme, cx: &mut Context<Self>, stacked: bool) -> AnyElement {

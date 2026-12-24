@@ -538,6 +538,7 @@ fn toggle_fold_view(view: &Entity<TimelineView>, cx: &mut VisualTestContext, key
 
 fn scroll_top(view: &Entity<TimelineView>, cx: &mut VisualTestContext, row: &str) -> String {
     assert!(view.update(cx, |view, cx| {
+        view.model.person_scrolled(f32::INFINITY);
         let moved = view.test_scroll_to_row(row, 0);
         cx.notify();
         moved

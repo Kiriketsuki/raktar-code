@@ -3,13 +3,13 @@ use raktar_wire::{
     DELETE_THREAD, EDIT_QUEUED_MESSAGE, EMERGENCY_STOP, ENVIRONMENT_CARD_REQUEST,
     FILE_CONTENT_READ, FILE_DIFF_READ, HISTORY_PAGE, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE,
     LOCAL_AGENT_SETTINGS_UPDATE, MARK_THREAD_UNREAD, PROJECT_CREATE, PROVIDER_RECORD_READ,
-    REMOVE_QUEUED_MESSAGE, RENAME_THREAD, REPOSITORY_STATE_READ, RETIRE_THREAD, SEND_MESSAGE,
-    SERVER_SETTINGS_READ, SERVER_SETTINGS_SAVE, SESSION_START, SET_THREAD_PERMISSION_MODE,
-    SETTINGS_FILE_REJECTED, SOCKET_LABEL, STARTUP_REPORT_READ, STOP_THREAD, UNKNOWN_LABEL,
+    REMOVE_QUEUED_MESSAGE, RENAME_THREAD, REPOSITORY_STATE_READ, RETIRE_BLOCKED, RETIRE_THREAD,
+    SEND_MESSAGE, SERVER_SETTINGS_READ, SERVER_SETTINGS_SAVE, SESSION_START,
+    SET_THREAD_PERMISSION_MODE, SETTINGS_FILE_REJECTED, SOCKET_LABEL, STOP_THREAD, UNKNOWN_LABEL,
     VISIT_THREAD,
 };
 
-const OPERATIONS: [(&str, &str); 29] = [
+const OPERATIONS: [(&str, &str); 28] = [
     (ENVIRONMENT_CARD_REQUEST, "environment-card-request"),
     (SESSION_START, "session-start"),
     (CONNECTION_PASS, "connection-pass"),
@@ -38,7 +38,6 @@ const OPERATIONS: [(&str, &str); 29] = [
     (FILE_CONTENT_READ, "file-content-read"),
     (REPOSITORY_STATE_READ, "repository-state-read"),
     (FILE_DIFF_READ, "file-diff-read"),
-    (STARTUP_REPORT_READ, "startup-report-read"),
 ];
 
 const ERROR_LABELS: [(&str, &str); 3] = [
@@ -73,6 +72,11 @@ fn error_labels_match_the_spec() {
 #[test]
 fn settings_file_rejected_reason_matches_spec() {
     assert_eq!(SETTINGS_FILE_REJECTED, "settings-file-rejected");
+}
+
+#[test]
+fn retire_blocked_reason_matches_owner_rule() {
+    assert_eq!(RETIRE_BLOCKED, "retire-blocked");
 }
 
 fn is_lower_kebab_case(value: &str) -> bool {

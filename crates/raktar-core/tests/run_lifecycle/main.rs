@@ -28,6 +28,7 @@ const MESSAGE_ID: &str = "message-1";
 mod activity;
 mod catalog_summary;
 mod create_first_message;
+mod delete_open_items;
 mod emergency_stop;
 mod item_order;
 mod pending_request;

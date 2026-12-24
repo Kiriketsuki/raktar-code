@@ -7,12 +7,11 @@ use std::process::Command;
 
 use common::http::{Response, envelope, request};
 use engine_support::{BASE_SECONDS, assert_error, rig_session, seed_provider, spawn_rig};
-use raktar_core::{LOCAL_PROVIDER_ID, StartupReportRecord};
-use raktar_wire::{PROVIDER_RECORD_READ, REPOSITORY_STATE_READ, STARTUP_REPORT_READ};
+use raktar_core::LOCAL_PROVIDER_ID;
+use raktar_wire::{PROVIDER_RECORD_READ, REPOSITORY_STATE_READ};
 use serde_json::{Value, json};
 
 const PROVIDER_RECORDS_PATH: &str = "/v1/providers/records";
-const STARTUP_REPORT_PATH: &str = "/v1/environment/startup-report";
 const REPOSITORY_STATE_PATH: &str = "/v1/git/repository-state";
 const STATE_READ_SCOPE: &str = "state-read";
 const STATE_OPERATE_SCOPE: &str = "state-operate";
@@ -185,97 +184,6 @@ async fn a21_a22_b49_b51_b211_provider_record_read_checks_state_read_scope_and_i
     rig.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b166_b211_startup_report_read_checks_scope_ids_absent_and_present() {
-    let rig = spawn_rig("engine-startup-read").await;
-    rig.state
-        .install_test_session("operate-only", &[STATE_OPERATE_SCOPE], SESSION_EXPIRY)
-        .await;
-    let denied = post_read(
-        rig.port,
-        STARTUP_REPORT_PATH,
-        "operate-only",
-        Some("req-denied"),
-        STARTUP_REPORT_READ,
-        json!({}),
-    );
-    assert_scope_denied(&denied, STATE_READ_SCOPE, STARTUP_REPORT_READ);
-
-    rig.state
-        .install_test_session("read-only", &[STATE_READ_SCOPE], SESSION_EXPIRY)
-        .await;
-    assert_startup_report_lifecycle(&rig, "read-only").await;
-    rig.shutdown().await;
-}
-
-async fn assert_startup_report_lifecycle(rig: &common::rig::Rig, session: &str) {
-    let over_id = "s".repeat(OVER_LIMIT);
-    let too_long = post_read(
-        rig.port,
-        STARTUP_REPORT_PATH,
-        session,
-        Some(&over_id),
-        STARTUP_REPORT_READ,
-        json!({}),
-    );
-    assert_error(&too_long, 400, "invalid-request");
-
-    let absent = post_read(
-        rig.port,
-        STARTUP_REPORT_PATH,
-        session,
-        Some("req-absent"),
-        STARTUP_REPORT_READ,
-        json!({}),
-    );
-    let absent_payload = assert_reply(&absent, Some("req-absent"), STARTUP_REPORT_READ);
-    assert!(absent_payload["startup_report"].is_null());
-
-    let report = sample_startup_report(&rig.home.path);
-    rig.system
-        .handle()
-        .record_startup_report(report.clone())
-        .await
-        .expect("record startup report");
-
-    let present = post_read(
-        rig.port,
-        STARTUP_REPORT_PATH,
-        session,
-        Some("req-present"),
-        STARTUP_REPORT_READ,
-        json!({}),
-    );
-    let present_payload = assert_reply(&present, Some("req-present"), STARTUP_REPORT_READ);
-    assert_eq!(
-        present_payload["startup_report"]["start_folder"],
-        report.start_folder
-    );
-    assert_eq!(
-        present_payload["startup_report"]["start_folder_name"],
-        report.start_folder_name
-    );
-    assert_eq!(
-        present_payload["startup_report"]["startup_project"],
-        "project-start"
-    );
-    assert_eq!(
-        present_payload["startup_report"]["startup_thread"],
-        "thread-start"
-    );
-}
-
-fn sample_startup_report(home_path: &Path) -> StartupReportRecord {
-    StartupReportRecord {
-        start_folder: home_path.to_string_lossy().into_owned(),
-        start_folder_name: "workspace".to_string(),
-        startup_project: Some("project-start".to_string()),
-        startup_project_created: Some(true),
-        startup_thread: Some("thread-start".to_string()),
-        startup_thread_created: Some(true),
-    }
-}
-
 fn assert_branch_and_detached_state(port: u16, session: &str, repo: &GitRepo) {
     let branch_before = repo.git(&["symbolic-ref", "--short", "HEAD"]);
     let head_before = repo.git(&["rev-parse", "HEAD"]);
@@ -351,7 +259,7 @@ fn assert_missing_and_locked_repo_state(port: u16, session: &str, home: &Path, r
         locked_envelope["payload"]["details"]["reason"],
         "index-locked"
     );
-    let _ = fs::remove_file(lock_path);
+    fs::remove_file(lock_path).expect("remove index lock");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

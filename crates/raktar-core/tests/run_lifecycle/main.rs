@@ -33,6 +33,7 @@ mod emergency_stop;
 mod item_order;
 mod pending_request;
 mod queue;
+mod queued_messages;
 mod rebuild;
 mod recovery;
 mod retire;

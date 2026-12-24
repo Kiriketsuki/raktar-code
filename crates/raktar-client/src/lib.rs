@@ -20,6 +20,7 @@ mod file_content;
 mod file_diff;
 mod history_page;
 mod http;
+mod queued_messages;
 mod read_call;
 mod settings;
 mod socket;
@@ -43,6 +44,10 @@ pub use failure::FailureReason;
 pub use file_content::FileContentResult;
 pub use file_diff::{FileChange, FileChangeKind, FileDiffResult};
 pub use http::{ENVIRONMENT_CARD_TIME_LIMIT, HttpClient};
+pub use queued_messages::{
+    EditQueuedMessageInput, EditQueuedMessageReply, RemoveQueuedMessageInput,
+    RemoveQueuedMessageReply,
+};
 pub use raktar_wire::HistoryPageReply;
 pub use settings::{BindingProblem, BindingReply, BindingRule};
 pub use socket::{CatchUp, Socket, SocketMessage};

@@ -3,6 +3,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, FocusHandle, Role, Toggled, Window, div, px, rgb};
 
+use crate::main_window::heading_text;
 use crate::settings_texts as texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 
@@ -58,9 +59,7 @@ pub(crate) fn render_page_heading(theme: &Theme, title: &'static str) -> AnyElem
         .id("settings-page-heading")
         .role(Role::Heading)
         .aria_label(title)
-        .text_size(px(crate::theme::TEXT_SIZE_HEADING))
-        .text_color(rgb(theme.palette.foreground))
-        .child(title)
+        .child(heading_text(theme, title))
         .into_any_element()
 }
 
@@ -78,9 +77,7 @@ pub(crate) fn render_setting_section(
                 .id(format!("settings-label-{label}"))
                 .role(Role::Label)
                 .aria_label(label)
-                .text_size(px(crate::theme::TEXT_SIZE_HEADING))
-                .text_color(rgb(theme.palette.foreground))
-                .child(label),
+                .child(heading_text(theme, label)),
         )
         .child(
             div()

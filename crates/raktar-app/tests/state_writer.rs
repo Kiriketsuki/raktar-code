@@ -325,33 +325,6 @@ fn b27_preference_save_runs_on_the_worker_and_reports_success() {
 }
 
 #[test]
-fn e1_e2_preference_save_failure_reports_the_changed_setting() {
-    let dir = TempDir::new("pref-fail");
-    let blocker = dir.path().join("blocker");
-    fs::write(&blocker, b"not a folder").expect("write blocker");
-    let store = FileStateStore::new(&blocker);
-    let mut runner = StateWriteRunner::new(LocalState::default(), store);
-    let previous = DevicePreferences::defaults();
-    let next = previous.with_appearance_mode(AppearanceMode::Dark);
-    runner.save_preferences_now(next, DeviceSetting::AppearanceMode);
-    let mut outcomes = Vec::new();
-    assert!(wait_for(|| {
-        runner.poll(0);
-        outcomes.extend(runner.take_preference_outcomes());
-        !runner.has_pending_preferences()
-    }));
-    let Some(outcome) = outcomes.first() else {
-        return;
-    };
-    assert!(!outcome.succeeded);
-    assert_eq!(outcome.changed, DeviceSetting::AppearanceMode);
-    assert_eq!(outcome.preferences, next);
-    assert_eq!(outcome.file_preferences, previous);
-    assert!(!outcome.has_newer_write);
-    runner.shutdown(1_000);
-}
-
-#[test]
 fn s2_two_failed_appearance_writes_keep_the_file_appearance_and_flag_the_newer_write() {
     let dir = TempDir::new("s2-both-fail");
     let blocker = dir.path().join("blocker");

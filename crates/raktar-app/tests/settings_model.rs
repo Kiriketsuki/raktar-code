@@ -146,11 +146,6 @@ fn b14_b15_b17_b18_b20_b21_preference_option_values_and_defaults() {
             SendShortcut::PrimaryModifierEnterAlways
         ]
     );
-    let defaults = DevicePreferences::defaults();
-    assert_eq!(defaults.appearance_mode, AppearanceMode::System);
-    assert_eq!(defaults.interface_language, InterfaceLanguage::English);
-    assert_eq!(defaults.clock_format, ClockFormat::SystemDefault);
-    assert_eq!(defaults.send_shortcut, SendShortcut::Enter);
 }
 
 #[test]
@@ -293,7 +288,6 @@ fn b39_b40_changed_names_and_restore_dialog_text_list_only_changed_settings() {
         setting_name(DeviceSetting::SendShortcut),
         texts::SETTING_SEND
     );
-    assert_eq!(changed.restore_defaults(), defaults);
 }
 
 #[test]

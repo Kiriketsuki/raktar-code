@@ -26,6 +26,7 @@ use crate::theme::{
 };
 
 const CHOOSER_PART_ID: &str = "composer-chooser-list";
+const CHOOSER_SCROLL_ID: &str = "composer-chooser-scroll";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChooserEvent {
@@ -451,8 +452,6 @@ impl Render for ChooserPopupView {
             .w(px(PANEL_WIDTH))
             .max_h(px(max_height))
             .occlude()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .bg(rgb(theme.palette.panel))
@@ -461,7 +460,17 @@ impl Render for ChooserPopupView {
             .rounded_md()
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
-            .children(children)
+            // The scroll is inside of the border, so a row at the end shows in full.
+            .child(
+                div()
+                    .id(CHOOSER_SCROLL_ID)
+                    .flex()
+                    .flex_col()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(children),
+            )
             .into_any_element()
     }
 }

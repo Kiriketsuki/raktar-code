@@ -38,6 +38,7 @@ fn item_record(number: u64) -> ActivityItemRecord {
         item_id: format!("item-{number}"),
         thread_id: THREAD_ID.to_string(),
         run_id: Some(RUN_ID.to_string()),
+        attempt_id: None,
         ordinal: FIRST_RUN_ORDINAL * RUN_ORDINAL_STRIDE + number,
         item_type: ACTIVITY_ITEM_TYPE_MESSAGE.to_string(),
         status: ACTIVITY_ITEM_STATUS_COMPLETED.to_string(),
@@ -223,6 +224,7 @@ fn build_turn_events() -> SeededTurn {
             message_text: "Hello world".to_string(),
             run_id: RUN_ID.to_string(),
             attempt_id: ATTEMPT_ID.to_string(),
+            message_id_exists: false,
         },
     )
     .expect("create thread");

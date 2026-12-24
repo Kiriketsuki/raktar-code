@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use gpui::{AppContext, Context, Entity, Window};
 use raktar_client::ProviderRecord;
 
+use crate::control_look::control_focus_handle;
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_parts::{EnvironmentParts, LocalAgentSettings as StoredSettings};
 use crate::open_parts_state::OpenPartsState;
@@ -206,15 +207,15 @@ impl ProvidersPage {
         for (id, _) in arguments {
             self.remove_argument_focus
                 .entry(*id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+                .or_insert_with(|| control_focus_handle(cx));
         }
         for row in variables {
             self.sensitive_focus
                 .entry(row.id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+                .or_insert_with(|| control_focus_handle(cx));
             self.remove_variable_focus
                 .entry(row.id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+                .or_insert_with(|| control_focus_handle(cx));
         }
     }
 

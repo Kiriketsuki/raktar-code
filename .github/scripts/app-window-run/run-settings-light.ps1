@@ -17,6 +17,15 @@ function Invoke-SettingsLightRun {
         Add-Failure 'Settings light start: the runner did not leave the welcome gate.'
     }
     Save-SettingsScreenshots -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Stem 'settings-basic-light' -Points @(40, ($placement.Height - 20))
+    if (Send-Keys -Handle $run.Handle -Keys '{TAB}') {
+        Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+        try {
+            Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-focus-mark-light.png' -WindowName 'window-focus-mark-light.png'
+            Add-SummaryLine '- Focus mark light pictures: screen-focus-mark-light.png and window-focus-mark-light.png.'
+        } catch {
+            Add-Failure "Focus mark light pictures failed: $($_.Exception.Message)"
+        }
+    }
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'Settings light close'
     [void](Invoke-CloseAndReport -Run $run -Label 'Settings light close')

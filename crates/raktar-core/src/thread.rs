@@ -1,14 +1,18 @@
 //! Pure rules for threads and their lifecycle commands.
 
 use crate::local_agent_settings::is_valid_provider_id;
-use crate::run_actions::{release_worker_action, turn_start_action_id};
+use crate::run_actions::{release_worker_action, turn_start_action_id, turn_steer_action_id};
 use crate::run_state::{RunBuilder, is_in_flight_status, retire_blocker};
 use crate::run_types::{
     APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
-    ATTEMPT_UPDATED_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT, THREAD_REACTIVATED_EVENT,
-    THREAD_STATUS_CANCELLED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
+    ATTEMPT_REASON_STEER_RESTART, ATTEMPT_UPDATED_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT,
+    THREAD_REACTIVATED_EVENT, THREAD_STATUS_CANCELLED, THREAD_STATUS_PREPARING,
+    THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
 };
 use crate::text::{id_within_limit, trim_white_space, utf16_length};
+use crate::thread_capabilities::{
+    THREAD_CAPABILITIES_RECORD_KIND, THREAD_CAPABILITIES_UPDATED_EVENT,
+};
 use crate::{CoreError, Decision, DecisionState, Reply};
 use raktar_messages::{
     ActivityItemRecord, Event, FromValue, MessageError, ProviderStatus, ReadModelChange, RunRecord,
@@ -26,7 +30,7 @@ pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
 pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation_opened";
 pub const THREAD_CONVERSATION_RECORD_KIND: &str = "thread_conversation";
-pub const THREAD_EVENT_TYPES: [&str; 15] = [
+pub const THREAD_EVENT_TYPES: [&str; 16] = [
     THREAD_CREATED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_PERMISSION_MODE_SET_EVENT,
@@ -34,6 +38,7 @@ pub const THREAD_EVENT_TYPES: [&str; 15] = [
     THREAD_DELETED_EVENT,
     THREAD_REACTIVATED_EVENT,
     THREAD_CONVERSATION_EVENT,
+    THREAD_CAPABILITIES_UPDATED_EVENT,
     RUN_CREATED_EVENT,
     RUN_UPDATED_EVENT,
     ATTEMPT_CREATED_EVENT,
@@ -257,33 +262,43 @@ pub(crate) fn decide_delete_thread(
         .thread(trim_white_space(&command.thread_id))
         .ok_or(CoreError::Thread(ThreadError::ThreadNotFound))?
         .clone();
-    if current.deleted_at.is_some() {
-        let mut builder = RunBuilder::new(
-            state,
-            &command.command_id,
-            &command.event_id,
-            &command.occurred_at,
-        );
-        let deleted = ThreadRecord {
-            updated_at: command.occurred_at.clone(),
-            ..current
-        };
-        builder.emit(
-            THREAD_DELETED_EVENT,
-            &deleted.thread_id,
-            None,
-            deleted.to_value(),
-        )?;
-        return builder.finish_as_decision(Reply::ThreadDeleted);
-    }
-    let thread_id = current.thread_id.clone();
-    let runs: Vec<RunRecord> = state.thread_runs(&thread_id).into_iter().cloned().collect();
-    let mut builder = RunBuilder::new(
+    let builder = RunBuilder::new(
         state,
         &command.command_id,
         &command.event_id,
         &command.occurred_at,
     );
+    if current.deleted_at.is_some() {
+        return repeat_delete_thread(builder, current);
+    }
+    finish_delete_thread(builder, state, command, &current)
+}
+
+fn repeat_delete_thread(
+    mut builder: RunBuilder<'_>,
+    current: ThreadRecord,
+) -> Result<Decision, CoreError> {
+    let deleted = ThreadRecord {
+        updated_at: builder.occurred_at.clone(),
+        ..current
+    };
+    builder.emit(
+        THREAD_DELETED_EVENT,
+        &deleted.thread_id,
+        None,
+        deleted.to_value(),
+    )?;
+    builder.finish_as_decision(Reply::ThreadDeleted)
+}
+
+fn finish_delete_thread(
+    mut builder: RunBuilder<'_>,
+    state: &DecisionState,
+    command: &DeleteThread,
+    current: &ThreadRecord,
+) -> Result<Decision, CoreError> {
+    let thread_id = current.thread_id.clone();
+    let runs: Vec<RunRecord> = state.thread_runs(&thread_id).into_iter().cloned().collect();
     cancel_runs_for_delete(&mut builder, &thread_id, &runs, &command.open_items)?;
     crate::approval::cancel_pending_requests(
         &mut builder,
@@ -293,19 +308,29 @@ pub(crate) fn decide_delete_thread(
     builder.queued_actions.push(release_worker_action(
         &command.command_id,
         &command.occurred_at,
-        &current,
+        current,
     ));
     emit_thread_deleted(&mut builder, &thread_id, command)?;
     let mut decision = builder.finish_as_decision(Reply::ThreadDeleted)?;
     decision
         .read_model_changes
         .push(conversation_record_delete(&thread_id));
+    decision
+        .read_model_changes
+        .push(capabilities_record_delete(&thread_id));
     Ok(decision)
 }
 
 fn conversation_record_delete(thread_id: &str) -> ReadModelChange {
     ReadModelChange::Delete {
         kind: THREAD_CONVERSATION_RECORD_KIND.to_string(),
+        key: thread_id.to_string(),
+    }
+}
+
+fn capabilities_record_delete(thread_id: &str) -> ReadModelChange {
+    ReadModelChange::Delete {
+        kind: THREAD_CAPABILITIES_RECORD_KIND.to_string(),
         key: thread_id.to_string(),
     }
 }
@@ -351,45 +376,77 @@ pub(crate) fn cancel_run_and_attempt(
     run: &RunRecord,
     clear_queued_message: bool,
 ) -> Result<(), CoreError> {
-    let mut updated_run = run.clone();
-    updated_run.status = THREAD_STATUS_CANCELLED.to_string();
-    updated_run.completed_at = Some(builder.occurred_at.clone());
-    if clear_queued_message {
-        updated_run.queued_message = None;
-        updated_run.on_hold = false;
-    }
+    let updated_run = cancelled_run_record(run, &builder.occurred_at, clear_queued_message);
     builder.emit(
         RUN_UPDATED_EVENT,
         thread_id,
         Some(&run.run_id),
         updated_run.to_value(),
     )?;
-    let attempt_id = run
-        .current_attempt
-        .clone()
-        .ok_or(CoreError::Run(crate::RunError::AttemptNotFound))?;
-    let mut attempt = builder
-        .state
-        .attempt(&attempt_id)
-        .cloned()
-        .ok_or(CoreError::Run(crate::RunError::AttemptNotFound))?;
-    attempt.status = crate::ATTEMPT_STATUS_CANCELLED.to_string();
-    attempt.completed_at = Some(builder.occurred_at.clone());
-    builder.emit(
-        ATTEMPT_UPDATED_EVENT,
-        thread_id,
-        Some(&run.run_id),
-        attempt.to_value(),
-    )?;
+    let (attempt_id, attempt_reason) = cancel_current_attempt(builder, thread_id, run)?;
     if matches!(
         run.status.as_str(),
         THREAD_STATUS_PREPARING | THREAD_STATUS_STARTING
     ) {
-        builder
-            .cancelled_action_ids
-            .push(turn_start_action_id(&attempt_id, run.ordinal));
+        let action_id = if attempt_reason == ATTEMPT_REASON_STEER_RESTART {
+            turn_steer_action_id(&attempt_id)
+        } else {
+            turn_start_action_id(&attempt_id, run.ordinal)
+        };
+        builder.cancelled_action_ids.push(action_id);
     }
     Ok(())
+}
+
+fn cancelled_run_record(
+    run: &RunRecord,
+    occurred_at: &str,
+    clear_queued_message: bool,
+) -> RunRecord {
+    RunRecord {
+        status: THREAD_STATUS_CANCELLED.to_string(),
+        completed_at: Some(occurred_at.to_string()),
+        steer_when_running: false,
+        queued_message: if clear_queued_message {
+            None
+        } else {
+            run.queued_message.clone()
+        },
+        on_hold: if clear_queued_message {
+            false
+        } else {
+            run.on_hold
+        },
+        ..run.clone()
+    }
+}
+
+fn cancel_current_attempt(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    run: &RunRecord,
+) -> Result<(String, String), CoreError> {
+    let attempt_id = run
+        .current_attempt
+        .clone()
+        .ok_or(CoreError::Run(crate::RunError::AttemptNotFound))?;
+    let attempt = builder
+        .state
+        .attempt(&attempt_id)
+        .cloned()
+        .ok_or(CoreError::Run(crate::RunError::AttemptNotFound))?;
+    let updated = raktar_messages::AttemptRecord {
+        status: crate::ATTEMPT_STATUS_CANCELLED.to_string(),
+        completed_at: Some(builder.occurred_at.clone()),
+        ..attempt
+    };
+    builder.emit(
+        ATTEMPT_UPDATED_EVENT,
+        thread_id,
+        Some(&run.run_id),
+        updated.to_value(),
+    )?;
+    Ok((attempt_id, updated.reason))
 }
 
 pub(crate) fn decide_retire_thread(

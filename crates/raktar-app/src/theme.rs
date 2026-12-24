@@ -23,6 +23,8 @@ const LIGHT_CODE_CONSTANT: u32 = 0xA0246B;
 const LIGHT_CODE_OPERATOR: u32 = 0x5A4A00;
 const LIGHT_CODE_PUNCTUATION: u32 = 0x5C6570;
 const LIGHT_SCROLL_THUMB: u32 = 0x767B84;
+const LIGHT_FOCUS_MARK: u32 = 0x1D4ED8;
+const LIGHT_HOVER_BACKGROUND: u32 = 0xE6E9EE;
 const LIGHT_DIFF_ADDED_BACKGROUND: u32 = 0xE6FFEC;
 const LIGHT_DIFF_REMOVED_BACKGROUND: u32 = 0xFFEBE9;
 const LIGHT_DIFF_HUNK_BACKGROUND: u32 = 0xEEF4FF;
@@ -49,6 +51,8 @@ const DARK_CODE_CONSTANT: u32 = 0xFF9E64;
 const DARK_CODE_OPERATOR: u32 = 0xD9C27A;
 const DARK_CODE_PUNCTUATION: u32 = 0xB0B6C0;
 const DARK_SCROLL_THUMB: u32 = 0x8E949E;
+const DARK_FOCUS_MARK: u32 = 0x8AB4FF;
+const DARK_HOVER_BACKGROUND: u32 = 0x2B303B;
 const DARK_DIFF_ADDED_BACKGROUND: u32 = 0x162B1E;
 const DARK_DIFF_REMOVED_BACKGROUND: u32 = 0x321C1E;
 const DARK_DIFF_HUNK_BACKGROUND: u32 = 0x1B263B;
@@ -211,6 +215,9 @@ pub const TABLE_CELL_BORDER_WIDTH: f32 = 1.0;
 pub const LIST_MARKER_GAP: f32 = 6.0;
 pub const STRIKETHROUGH_THICKNESS: f32 = 1.0;
 pub const RULE_THICKNESS: f32 = 1.0;
+pub const DISABLED_CONTROL_OPACITY: f32 = 0.55;
+pub const FOCUS_MARK_RING_SPREAD: f32 = 1.0;
+pub const FOCUS_MARK_BORDERLESS_SPREAD: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemAppearance {
@@ -252,6 +259,8 @@ pub struct Palette {
     pub code_operator: u32,
     pub code_punctuation: u32,
     pub scroll_thumb: u32,
+    pub focus_mark: u32,
+    pub hover_background: u32,
     pub diff_added_background: u32,
     pub diff_removed_background: u32,
     pub diff_hunk_background: u32,
@@ -280,6 +289,8 @@ pub const LIGHT_PALETTE: Palette = Palette {
     code_operator: LIGHT_CODE_OPERATOR,
     code_punctuation: LIGHT_CODE_PUNCTUATION,
     scroll_thumb: LIGHT_SCROLL_THUMB,
+    focus_mark: LIGHT_FOCUS_MARK,
+    hover_background: LIGHT_HOVER_BACKGROUND,
     diff_added_background: LIGHT_DIFF_ADDED_BACKGROUND,
     diff_removed_background: LIGHT_DIFF_REMOVED_BACKGROUND,
     diff_hunk_background: LIGHT_DIFF_HUNK_BACKGROUND,
@@ -308,6 +319,8 @@ pub const DARK_PALETTE: Palette = Palette {
     code_operator: DARK_CODE_OPERATOR,
     code_punctuation: DARK_CODE_PUNCTUATION,
     scroll_thumb: DARK_SCROLL_THUMB,
+    focus_mark: DARK_FOCUS_MARK,
+    hover_background: DARK_HOVER_BACKGROUND,
     diff_added_background: DARK_DIFF_ADDED_BACKGROUND,
     diff_removed_background: DARK_DIFF_REMOVED_BACKGROUND,
     diff_hunk_background: DARK_DIFF_HUNK_BACKGROUND,
@@ -397,6 +410,17 @@ pub fn resolve_appearance(mode: AppearanceMode, system: SystemAppearance) -> Res
         AppearanceMode::Light => ResolvedAppearance::Light,
         AppearanceMode::Dark => ResolvedAppearance::Dark,
     }
+}
+
+pub fn control_backgrounds(palette: Palette) -> [u32; 6] {
+    [
+        palette.background,
+        palette.panel,
+        palette.sidebar,
+        palette.code_background,
+        palette.selection_background,
+        palette.hover_background,
+    ]
 }
 
 fn resolved_from_system(system: SystemAppearance) -> ResolvedAppearance {

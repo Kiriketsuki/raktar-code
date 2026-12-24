@@ -1,13 +1,15 @@
 //! Basic preferences page of spec 15 B14 to B19 and B39 to B40.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, Role, div, px, rgb};
+use gpui::{AnyElement, ClickEvent, Context, Role, Window, div, px, rgb};
 
+use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::preferences::{ClockFormat, DevicePreferences, InterfaceLanguage};
 use crate::settings_controls::{render_page_heading, render_radio_option, render_setting_section};
 use crate::settings_model::{CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice};
 use crate::settings_screen::SettingsScreen;
 use crate::settings_texts as texts;
+use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, SETTINGS_CONTENT_PADDING, TEXT_SIZE_BODY,
     Theme,
@@ -17,8 +19,10 @@ pub(crate) fn render(
     screen: &SettingsScreen,
     theme: &Theme,
     preferences: &DevicePreferences,
+    window: &Window,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
+    let origin = window_focus_origin(window, cx);
     let mut column = div()
         .id("settings-page-basic")
         .debug_selector(|| "settings-page-basic".to_string())
@@ -32,10 +36,16 @@ pub(crate) fn render(
         .gap(px(SETTINGS_CONTENT_PADDING))
         .p(px(SETTINGS_CONTENT_PADDING))
         .child(render_page_heading(theme, texts::PAGE_BASIC_TITLE))
-        .child(render_language_section(screen, theme, preferences, cx))
-        .child(render_clock_section(screen, theme, preferences, cx));
+        .child(render_language_section(
+            screen,
+            theme,
+            preferences,
+            origin,
+            cx,
+        ))
+        .child(render_clock_section(screen, theme, preferences, origin, cx));
     if preferences.can_restore_defaults() {
-        column = column.child(render_restore_control(screen, theme, cx));
+        column = column.child(render_restore_control(screen, theme, true, origin, cx));
     }
     column.into_any_element()
 }
@@ -44,6 +54,7 @@ fn render_language_section(
     screen: &SettingsScreen,
     theme: &Theme,
     preferences: &DevicePreferences,
+    origin: crate::control_look_rule::FocusOrigin,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
     let mut options = Vec::new();
@@ -63,6 +74,7 @@ fn render_language_section(
             texts::language_label(language).to_string(),
             preferences.interface_language == language,
             focus,
+            origin,
             click,
         ));
     }
@@ -73,6 +85,7 @@ fn render_clock_section(
     screen: &SettingsScreen,
     theme: &Theme,
     preferences: &DevicePreferences,
+    origin: crate::control_look_rule::FocusOrigin,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
     let mut options = Vec::new();
@@ -88,6 +101,7 @@ fn render_clock_section(
             texts::clock_format_label(format).to_string(),
             preferences.clock_format == format,
             focus,
+            origin,
             click,
         ));
     }
@@ -97,16 +111,13 @@ fn render_clock_section(
 fn render_restore_control(
     screen: &SettingsScreen,
     theme: &Theme,
+    enabled: bool,
+    origin: crate::control_look_rule::FocusOrigin,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
-    let click = cx.listener(|this: &mut SettingsScreen, _: &ClickEvent, window, cx| {
-        this.request_restore(window, cx);
-    });
-    div()
+    let mut element = div()
         .id("settings-restore-defaults")
         .debug_selector(|| "settings-restore-defaults".to_string())
-        .track_focus(&screen.restore_focus)
-        .tab_stop(true)
         .role(Role::Button)
         .aria_label(texts::RESTORE_BUTTON_LABEL)
         .flex()
@@ -120,9 +131,23 @@ fn render_restore_control(
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
-        .on_click(click)
-        .child(texts::RESTORE_BUTTON_LABEL)
-        .into_any_element()
+        .child(texts::RESTORE_BUTTON_LABEL);
+    let focus = if enabled {
+        let click = cx.listener(|this: &mut SettingsScreen, _: &ClickEvent, window, cx| {
+            this.request_restore(window, cx);
+        });
+        element = element.on_click(click);
+        Some(&screen.restore_focus)
+    } else {
+        element = element.aria_description(DISABLED_DESCRIPTION);
+        None
+    };
+    apply_control_look(
+        element,
+        focus,
+        ControlLook::button(theme.palette, origin, enabled),
+    )
+    .into_any_element()
 }
 
 const fn language_key(language: InterfaceLanguage) -> &'static str {

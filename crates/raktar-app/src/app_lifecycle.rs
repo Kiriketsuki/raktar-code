@@ -683,9 +683,9 @@ pub(crate) fn take_local_state_write_failures(cx: &mut App) -> crate::local_stat
         .take_write_failure_notices()
 }
 
-pub(crate) fn next_state_write_due_ms(cx: &App) -> Option<i64> {
+pub(crate) fn latest_state_write_due_ms(cx: &App) -> Option<i64> {
     cx.try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.state_writer.next_due_ms())
+        .and_then(|runtime| runtime.state_writer.latest_due_ms())
 }
 
 pub(crate) fn preference_writes_pending(cx: &App) -> bool {

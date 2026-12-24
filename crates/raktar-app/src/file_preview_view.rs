@@ -12,6 +12,8 @@ use gpui::{
 };
 
 use crate::code_tokenizer::CodeLanguage;
+use crate::control_look::{ControlLook, apply_control_look, apply_selectable_text_cursor};
+use crate::control_look_rule::FocusOrigin;
 use crate::file_preview_model::{
     FilePreviewError, FilePreviewTab, FilePreviewText, PreviewLine, effective_marked_line,
     language_for_path, visible_text_lines,
@@ -141,6 +143,7 @@ pub struct FilePreviewHandlers {
 
 pub fn render_file_preview(
     theme: &Theme,
+    origin: FocusOrigin,
     file_path: &str,
     line_target: Option<u32>,
     preview: &FilePreviewTab,
@@ -149,7 +152,7 @@ pub fn render_file_preview(
     let content = if let Some(error) = &preview.error {
         render_error(theme, error)
     } else if preview.text.is_some() {
-        render_loaded(theme, file_path, line_target, preview, handlers)
+        render_loaded(theme, origin, file_path, line_target, preview, handlers)
     } else {
         render_loading(theme)
     };
@@ -247,6 +250,7 @@ fn render_error(theme: &Theme, error: &FilePreviewError) -> AnyElement {
 
 fn render_loaded(
     theme: &Theme,
+    origin: FocusOrigin,
     file_path: &str,
     line_target: Option<u32>,
     preview: &FilePreviewTab,
@@ -255,7 +259,7 @@ fn render_loaded(
     let Some(text) = preview.text.as_ref() else {
         return render_loading(theme);
     };
-    let toolbar = render_toolbar(theme, preview, handlers);
+    let toolbar = render_toolbar(theme, origin, preview, handlers);
     let mut body = div()
         .flex()
         .flex_col()
@@ -298,11 +302,17 @@ fn render_loaded(
     body.child(lines).into_any_element()
 }
 
-fn render_toolbar(theme: &Theme, preview: &FilePreviewTab, handlers: &FilePreviewHandlers) -> Div {
+fn render_toolbar(
+    theme: &Theme,
+    origin: FocusOrigin,
+    preview: &FilePreviewTab,
+    handlers: &FilePreviewHandlers,
+) -> Div {
     let mut buttons = div().flex().flex_row().items_center().gap(px(CONTENT_GAP));
+    let look = ControlLook::button(theme.palette, origin, true);
     let wrap_click = handlers.wrap_click.clone();
     buttons = buttons.child(control_button(
-        theme,
+        look.clone(),
         FILE_PREVIEW_WRAP_ID,
         &handlers.wrap_focus,
         file_preview_texts::WRAP_TOGGLE_LABEL,
@@ -313,7 +323,7 @@ fn render_toolbar(theme: &Theme, preview: &FilePreviewTab, handlers: &FilePrevie
     if preview.is_copy_visible() {
         let copy_click = handlers.copy_click.clone();
         buttons = buttons.child(control_button(
-            theme,
+            look,
             FILE_PREVIEW_COPY_ID,
             &handlers.copy_focus,
             file_preview_texts::copy_control_label(preview.copied),
@@ -333,7 +343,7 @@ fn render_toolbar(theme: &Theme, preview: &FilePreviewTab, handlers: &FilePrevie
 }
 
 fn control_button(
-    theme: &Theme,
+    look: ControlLook,
     id: &'static str,
     focus: &FocusHandle,
     aria_label: &'static str,
@@ -346,21 +356,19 @@ fn control_button(
         .debug_selector(move || id.to_string())
         .role(Role::Button)
         .aria_label(aria_label)
-        .track_focus(focus)
-        .tab_stop(true)
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
-        .border_color(rgb(theme.palette.border))
+        .border_color(rgb(look.palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
+        .text_color(rgb(look.palette.foreground))
         .on_click(on_click)
         .child(visible);
     if let Some(value) = toggled {
         button = button.aria_toggled(Toggled::from(value));
     }
-    button
+    apply_control_look(button, Some(focus), look)
 }
 
 fn render_lines(
@@ -578,7 +586,7 @@ fn render_line_row(
     } else {
         text_element.flex_none().whitespace_nowrap()
     };
-    let text_element = text_element
+    let text_element = apply_selectable_text_cursor(text_element)
         .role(Role::Label)
         .aria_label(label)
         .child(styled);

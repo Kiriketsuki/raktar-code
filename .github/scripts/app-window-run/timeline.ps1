@@ -62,6 +62,9 @@ function Invoke-PictureRun {
     } catch {
         Add-Failure "Timeline picture ($Tag): the picture failed: $($_.Exception.Message)"
     }
+    if ($Tag -eq 'timeline-approval-light') {
+        Test-RealWindowTabFocus -Handle $run.Handle -ProcessId $run.Process.Id -Label 'thread-approval-card' -PressCount 20 -MinDistinct 3 -RequiredPatterns @('Approve', 'Decline') -ArtifactRoot $ArtifactRoot -WindowImageName 'timeline-approval-tab-focus.png' -ScreenImageName 'screen-timeline-approval-tab-focus.png'
+    }
     [void](Invoke-CloseAndReport -Run $run -Label "Timeline picture $Tag")
 }
 

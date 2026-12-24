@@ -9,8 +9,6 @@ pub mod stop_output;
 pub mod thread_support;
 pub mod ws;
 
-pub use readiness::{assert_ready_line, listener_bind_failed};
-
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::TcpListener;
@@ -272,6 +270,14 @@ pub fn spawn_exit_once(home: &Path, host: &str, port: u16) -> (Option<i32>, Proc
     let mut process = spawn_with_secret(home, host, port);
     let status = process.wait_exit(WAIT_TIMEOUT).expect("server exits");
     (status.code(), process.finish())
+}
+
+pub fn listener_bind_failed(lines: &[String]) -> bool {
+    readiness::listener_bind_failed(lines)
+}
+
+pub fn assert_ready_line(line: &str) {
+    readiness::assert_ready_line(line);
 }
 
 impl ServerProcess {

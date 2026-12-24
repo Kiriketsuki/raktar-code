@@ -281,7 +281,7 @@ pub fn timeline_rows_with_context(
 
 fn ordered_items<'a>(
     items: &'a [Value],
-    item_overrides: Option<&ItemOverrides>,
+    item_overrides: Option<&'a ItemOverrides>,
 ) -> Vec<(u64, &'a Value)> {
     let mut ordered: Vec<(u64, &Value)> = items
         .iter()

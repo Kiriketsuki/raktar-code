@@ -419,7 +419,7 @@ impl ScrollBarView {
         let owner = self.on_change.clone();
         let bar_id = cx.entity_id();
         canvas(
-            move |bounds, window, cx| {
+            move |bounds, window, _cx| {
                 *bounds_cell.borrow_mut() = Some(bounds);
                 if source.metrics() != rendered {
                     window.on_next_frame(move |window, cx| {

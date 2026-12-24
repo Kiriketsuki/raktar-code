@@ -1,7 +1,8 @@
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::panel_model::PanelModel;
-use crate::scroll_bar_view::{ScrollFocus, register_scroll_key_owner};
+use crate::scroll_bar_view::register_scroll_key_owner;
+use crate::scroll_keys_model::ScrollFocus;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{self, Palette};
 use gpui::prelude::*;

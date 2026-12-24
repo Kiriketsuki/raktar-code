@@ -15,7 +15,8 @@ use super::text::Position;
 use super::undo::EditKind;
 use crate::composer_model::ScrollAction;
 use crate::open_parts_state::{OpenPartsState, handle_escape_key};
-use crate::scroll_bar_view::{ScrollFocus, register_scroll_key_owner};
+use crate::scroll_bar_view::register_scroll_key_owner;
+use crate::scroll_keys_model::ScrollFocus;
 use crate::theme;
 
 const MAX_CACHED_SHAPES: usize = 256;

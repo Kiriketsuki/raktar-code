@@ -1,0 +1,674 @@
+mod support;
+
+use support::composer::*;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px, size};
+use raktar_app::catalog_data::{
+    CatalogData, PendingRequestRow, PresentedRunRow, ProjectRow, ThreadRow,
+};
+use raktar_app::environment_bindings::STOP_WORK_ACTION;
+use raktar_app::environment_data::{
+    EnvironmentAction, EnvironmentDataController, EnvironmentEvent, EnvironmentViewData,
+};
+use raktar_app::main_window::MainWindow;
+use raktar_app::route_view::ThreadData;
+use raktar_app::shell_runner::ShellEvent;
+use raktar_app::stop_host::StopCall;
+use raktar_app::stop_texts;
+use raktar_app::work_panel_view::WORK_PANEL_PANEL_ID;
+use raktar_client::{
+    CatalogPhase, ClientError, EmergencyStopInput, EmergencyStopOutcome, EmergencyStopReply,
+    MessageDelivery, StopThreadInput, ThreadPhase,
+};
+use raktar_wire::EnvironmentSnapshot;
+use serde_json::{Value, json};
+
+const RUN_ID: &str = "r1";
+
+#[derive(Default)]
+struct RecordingStopCall {
+    stops: Mutex<Vec<(String, StopThreadInput)>>,
+    emergencies: Mutex<Vec<(String, EmergencyStopInput)>>,
+}
+
+impl RecordingStopCall {
+    fn stops(&self) -> Vec<(String, StopThreadInput)> {
+        self.stops.lock().expect("stops lock").clone()
+    }
+
+    fn emergencies(&self) -> Vec<(String, EmergencyStopInput)> {
+        self.emergencies.lock().expect("emergencies lock").clone()
+    }
+}
+
+impl StopCall for RecordingStopCall {
+    fn start_stop(&self, command_id: String, input: StopThreadInput) {
+        self.stops
+            .lock()
+            .expect("stops lock")
+            .push((command_id, input));
+    }
+
+    fn start_emergency_stop(&self, command_id: String, input: EmergencyStopInput) {
+        self.emergencies
+            .lock()
+            .expect("emergencies lock")
+            .push((command_id, input));
+    }
+}
+
+fn catalog(run_id: &str, status: &str) -> CatalogData {
+    let mut first = ThreadRow::plain(THREAD_ID, PROJECT_ID, "Release plan");
+    first.presented_run = Some(PresentedRunRow {
+        run_id: run_id.to_string(),
+        status: status.to_string(),
+        ..PresentedRunRow::default()
+    });
+    CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: PROJECT_ID.to_string(),
+            title: "Harbor Notes".to_string(),
+            workspace_root: String::new(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: vec![
+            first,
+            ThreadRow::plain(OTHER_THREAD_ID, PROJECT_ID, "Other"),
+        ]
+        .into(),
+    }
+}
+
+fn projection(run_id: &str, status: &str, items: Vec<Value>) -> Value {
+    run_projection(run_id, status, None, false, items)
+}
+
+fn run_projection(
+    run_id: &str,
+    status: &str,
+    stop_requested_at: Option<&str>,
+    on_hold: bool,
+    items: Vec<Value>,
+) -> Value {
+    let mut run = json!({
+        "run_id": run_id,
+        "thread_id": THREAD_ID,
+        "ordinal": 1,
+        "user_message_id": "u1",
+        "status": status,
+        "provider": "fake",
+        "model": "model",
+        "requested_at": "2026-12-23T18:00:00Z",
+        "started_at": null,
+        "completed_at": null,
+        "on_hold": on_hold
+    });
+    if let Some(stop) = stop_requested_at {
+        run["stop_requested_at"] = json!(stop);
+    }
+    json!({
+        "thread": {"thread_id": THREAD_ID, "title": "Release plan", "status": status},
+        "runs": [run],
+        "pending_requests": [],
+        "items": items
+    })
+}
+
+fn thread_data(thread_id: &str, revision: u64, projection: Value) -> ThreadData {
+    ThreadData {
+        thread_id: thread_id.to_string(),
+        revision,
+        phase: ThreadPhase::Live,
+        has_projection: true,
+        failure: None,
+        absent: false,
+        title: Some("Release plan".to_string()),
+        note: None,
+        projection: Some(Arc::new(projection)),
+        item_overrides: None,
+    }
+}
+
+fn error_item(run_id: &str, tag: &str, message: &str) -> Value {
+    json!({
+        "item_id": format!("{run_id}-error"),
+        "thread_id": THREAD_ID,
+        "run_id": run_id,
+        "ordinal": 2,
+        "type": "error",
+        "status": "failed",
+        "body": {"tag": tag, "message": message, "created_at": "t"},
+        "updated_at": "t"
+    })
+}
+
+fn waiting_projection(run_status: &str) -> Value {
+    json!({
+        "thread": {"thread_id": THREAD_ID, "title": "Release plan", "status": run_status},
+        "runs": [
+            {"run_id": "r1", "thread_id": THREAD_ID, "ordinal": 1, "status": "failed"},
+            {"run_id": "r2", "thread_id": THREAD_ID, "ordinal": 2, "status": run_status}
+        ],
+        "pending_requests": [],
+        "items": [error_item("r1", "first", "failure one")]
+    })
+}
+
+fn apply_catalog(visual: &mut VisualTestContext, window: AnyWindowHandle, catalog: CatalogData) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_catalog_data(catalog, cx);
+    });
+    support::draw(visual);
+}
+
+fn apply_projection(visual: &mut VisualTestContext, window: AnyWindowHandle, projection: Value) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(thread_data(THREAD_ID, 2, projection)), cx);
+    });
+    support::draw(visual);
+}
+
+fn apply_status(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    status: &str,
+    items: Vec<Value>,
+) {
+    apply_catalog(visual, window, catalog(RUN_ID, status));
+    apply_projection(visual, window, projection(RUN_ID, status, items));
+}
+
+fn open_running_thread(
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (
+    TempDir,
+    AnyWindowHandle,
+    VisualTestContext,
+    Arc<RecordingStopCall>,
+) {
+    let (dir, window, mut visual) = open_window(cx, name, |_| {});
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "running"));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    support::draw(&mut visual);
+    apply_projection(
+        &mut visual,
+        window,
+        projection(RUN_ID, "running", Vec::new()),
+    );
+    support::activate(&mut visual);
+    support::draw(&mut visual);
+    let calls = Arc::new(RecordingStopCall::default());
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_stop_call(calls.clone());
+    });
+    (dir, window, visual, calls)
+}
+
+fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = visual.debug_bounds(selector).expect("control bounds");
+    visual.simulate_click(bounds.center(), Modifiers::none());
+    support::draw(visual);
+}
+
+fn advance_stop_clock(visual: &mut VisualTestContext, seconds: u64) {
+    visual
+        .executor()
+        .advance_clock(Duration::from_secs(seconds));
+    visual.run_until_parked();
+    support::draw(visual);
+    visual.run_until_parked();
+    support::draw(visual);
+}
+
+fn focus_composer(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    with_main_view(visual, window, |view, window, cx| {
+        if let Some(composer) = view.composer_view() {
+            let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
+            window.focus(&handle, cx);
+        }
+    });
+    support::draw(visual);
+}
+
+#[gpui::test]
+fn a14_a6_stop_line_emergency_stop_and_run_end(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "stop-line");
+    assert!(visual.debug_bounds("composer-stop").is_some());
+    assert!(visual.debug_bounds("composer-send").is_none());
+    click_selector(&mut visual, "composer-stop");
+    let stops = calls.stops();
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0].1.thread_id, THREAD_ID);
+    assert!(visual.debug_bounds("stop-line").is_some());
+    assert!(visual.debug_bounds("stop-line-emergency-stop").is_none());
+    assert!(with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.stop_timer_running()
+    }));
+    advance_stop_clock(&mut visual, 10);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("The agent did not answer Stop"));
+    assert!(visual.debug_bounds("stop-line-emergency-stop").is_some());
+    click_selector(&mut visual, "stop-line-emergency-stop");
+    let emergencies = calls.emergencies();
+    assert_eq!(emergencies.len(), 1);
+    assert_eq!(emergencies[0].1.thread_id, THREAD_ID);
+    assert_eq!(emergencies[0].1.run_id.as_deref(), Some(RUN_ID));
+    let (command_id, input) = emergencies[0].clone();
+    let reply = EmergencyStopReply {
+        cursor: 1,
+        outcome: EmergencyStopOutcome::Released,
+        shared_thread_ids: Vec::new(),
+    };
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result: Ok(reply),
+            },
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(stop_texts::EMERGENCY_RELEASED_TEXT));
+    apply_status(&mut visual, window, "interrupted", Vec::new());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds("stop-line").is_none());
+    assert!(!with_main_view(
+        &mut visual,
+        window,
+        |view, _window, _cx| { view.stop_timer_running() }
+    ));
+}
+
+#[gpui::test]
+fn a17_b20_second_stop_after_ten_seconds_sends_new_command(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "second-stop");
+    click_selector(&mut visual, "composer-stop");
+    let first = calls.stops();
+    assert_eq!(first.len(), 1);
+    advance_stop_clock(&mut visual, 10);
+    assert!(visual.debug_bounds("stop-line-emergency-stop").is_some());
+    click_selector(&mut visual, "composer-stop");
+    let stops = calls.stops();
+    assert_eq!(stops.len(), 2);
+    assert_ne!(stops[0].0, stops[1].0);
+    assert_eq!(stops[1].1.thread_id, THREAD_ID);
+    assert!(visual.debug_bounds("stop-line-emergency-stop").is_none());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Stopping the run"));
+    advance_stop_clock(&mut visual, 10);
+    assert!(visual.debug_bounds("stop-line-emergency-stop").is_some());
+}
+
+#[gpui::test]
+fn a7_b26_b27_composer_stop_yields_to_send_and_send_never_stops(cx: &mut TestAppContext) {
+    let (dir, window, mut visual, calls) = open_running_thread(cx, "composer-stop");
+    let send = Arc::new(RecordingSendCall::new(dir.path()));
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.set_send_call(send.clone());
+    });
+    assert!(visual.debug_bounds("composer-stop").is_some());
+    focus_composer(&mut visual, window);
+    visual.simulate_input("draft");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds("composer-send").is_some());
+    assert!(visual.debug_bounds("composer-stop").is_none());
+    click_selector(&mut visual, "composer-send");
+    assert!(calls.stops().is_empty());
+    let ready = wait_for(|| !send.requests().is_empty());
+    assert!(ready, "send call arrives");
+    assert_eq!(send.requests()[0].1.delivery, MessageDelivery::Steer);
+    set_composer_text(&mut visual, window, "");
+    assert!(visual.debug_bounds("composer-stop").is_some());
+    click_selector(&mut visual, "composer-stop");
+    assert_eq!(calls.stops().len(), 1);
+    click_selector(&mut visual, "composer-stop");
+    assert_eq!(calls.stops().len(), 1);
+}
+
+#[gpui::test]
+fn b20_failed_stop_shows_notice_and_ends_pending_state(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "failed-stop");
+    click_selector(&mut visual, "composer-stop");
+    let command_id = calls.stops()[0].0.clone();
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::StopThread {
+                command_id,
+                result: Err(ClientError::runtime("the server refused")),
+            },
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds("stop-line").is_none());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Could not stop the run: the server refused"));
+    assert!(visual.debug_bounds("composer-stop").is_some());
+    click_selector(&mut visual, "composer-stop");
+    assert_eq!(calls.stops().len(), 2);
+}
+
+#[gpui::test]
+fn a10_e17_offline_disables_controls_and_sends_no_command(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "stop-offline");
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(reconnecting_snapshot(), Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(stop_texts::STOP_DISABLED_CONNECTION));
+    click_selector(&mut visual, "composer-stop");
+    assert!(calls.stops().is_empty());
+    focus_root(&mut visual, window);
+    support::key_down(&mut visual, "escape", false);
+    support::key_up(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(calls.stops().is_empty());
+}
+
+#[gpui::test]
+fn a18_b31_b33_e11_e12_shortcut_ignores_text_repeat_and_no_work(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "shortcut");
+    focus_composer(&mut visual, window);
+    visual.simulate_input("text");
+    support::draw(&mut visual);
+    support::press(&mut visual, "escape");
+    assert!(calls.stops().is_empty());
+    set_composer_text(&mut visual, window, "");
+    focus_root(&mut visual, window);
+    support::press(&mut visual, "escape");
+    assert_eq!(calls.stops().len(), 1);
+    support::key_down(&mut visual, "escape", true);
+    support::key_up(&mut visual, "escape");
+    assert_eq!(calls.stops().len(), 1);
+    advance_stop_clock(&mut visual, 10);
+    support::press(&mut visual, "escape");
+    assert_eq!(calls.stops().len(), 2);
+    assert_ne!(calls.stops()[0].0, calls.stops()[1].0);
+    apply_status(&mut visual, window, "interrupted", Vec::new());
+    support::press(&mut visual, "escape");
+    assert_eq!(calls.stops().len(), 2);
+}
+
+fn environment_with_stop_chord(chord: &str) -> EnvironmentViewData {
+    let now = Instant::now();
+    let (controller, actions) =
+        EnvironmentDataController::new().apply(EnvironmentEvent::Connected, now);
+    let token = match actions.as_slice() {
+        [EnvironmentAction::Subscribe(token)] => *token,
+        other => panic!("expected subscribe, got {other:?}"),
+    };
+    let snapshot = EnvironmentSnapshot {
+        environment_profile: json!({"environment_identity": "env-1", "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1}),
+        server_settings: json!({"display_name": "Workstation"}),
+        keyboard_bindings: json!({"effective": [{"action": STOP_WORK_ACTION, "chord": chord}], "problems": []}),
+        provider_records: json!([]),
+        local_agent_settings: json!([]),
+        startup_report: None,
+    };
+    let event = EnvironmentEvent::Snapshot(token, Box::new(snapshot));
+    controller.apply(event, now).0.view().clone()
+}
+
+fn custom_stop_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-shift-s"
+    } else {
+        "ctrl-shift-s"
+    }
+}
+
+#[gpui::test]
+fn a18_shortcut_chord_comes_from_stored_bindings(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "custom-chord");
+    let data = environment_with_stop_chord("primary+shift+s");
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_environment_data(data, cx);
+    });
+    focus_root(&mut visual, window);
+    support::press(&mut visual, "escape");
+    assert!(calls.stops().is_empty());
+    support::press(&mut visual, custom_stop_key());
+    assert_eq!(calls.stops().len(), 1);
+}
+
+#[gpui::test]
+fn a25_settings_screen_escape_closes_screen_before_stop(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "settings-escape");
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_settings(None, window, cx);
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds("settings-screen").is_some());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds("settings-screen").is_none());
+    assert!(calls.stops().is_empty());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert_eq!(calls.stops().len(), 1);
+}
+
+#[gpui::test]
+fn a25_b31_work_panel_overlay_closes_and_focus_wins_over_stop(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "panel-escape");
+    visual.simulate_resize(size(px(700.0), px(700.0)));
+    visual.run_until_parked();
+    support::draw(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.toggle_work_panel(window, cx);
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
+    assert!(calls.stops().is_empty());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert_eq!(calls.stops().len(), 1);
+}
+
+#[gpui::test]
+fn a18_b31_work_panel_focus_blocks_stop_shortcut(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, calls) = open_running_thread(cx, "panel-focus");
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.toggle_work_panel(window, cx);
+        let focus = view.work_panel_panel_focus().clone();
+        window.focus(&focus, cx);
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
+    assert!(calls.stops().is_empty());
+}
+
+#[gpui::test]
+fn a1_a2_a3_b1_b17_top_bar_shows_status_words_and_unknown_is_hidden(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "top-bar-status", |_| {});
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "running"));
+    let statuses = [
+        ("queued", "Queued"),
+        ("preparing", "Preparing"),
+        ("starting", "Starting"),
+        ("running", "Running"),
+        ("completed", "Completed"),
+        ("interrupted", "Interrupted"),
+        ("failed", "Failed"),
+        ("cancelled", "Cancelled"),
+    ];
+    for (status, word) in statuses {
+        apply_catalog(&mut visual, window, catalog(RUN_ID, status));
+        let tree = support::a11y_tree(&mut visual);
+        assert!(tree.contains(word), "status {status} shows {word}");
+    }
+    let mut marked = catalog(RUN_ID, "running");
+    if let Some(row) = Arc::make_mut(&mut marked.threads).first_mut() {
+        row.pending_request = Some(PendingRequestRow {
+            request_id: "q1".to_string(),
+            kind: "command".to_string(),
+            created_at: None,
+        });
+    }
+    apply_catalog(&mut visual, window, marked);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Running"));
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "future-state"));
+    assert!(visual.debug_bounds("top-bar-thread-status").is_none());
+    apply_catalog(
+        &mut visual,
+        window,
+        CatalogData {
+            phase: CatalogPhase::Live,
+            projects: vec![ProjectRow {
+                project_id: PROJECT_ID.to_string(),
+                title: "Harbor Notes".to_string(),
+                workspace_root: String::new(),
+                updated_at: None,
+            }]
+            .into(),
+            threads: vec![ThreadRow::plain(THREAD_ID, PROJECT_ID, "Release plan")].into(),
+        },
+    );
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Idle"));
+}
+
+#[gpui::test]
+fn b47_a15_failure_notice_reason_close_and_next_run(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "failure-notice", |_| {});
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(stop_texts::RUN_FAILURE_NO_REASON_TEXT));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(
+            RUN_ID,
+            "failed",
+            vec![error_item(RUN_ID, "agent-error", "model refused")],
+        ),
+    );
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("agent-error: model refused"));
+    assert!(
+        visual
+            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
+            .is_some()
+    );
+    click_selector(&mut visual, stop_texts::RUN_FAILURE_CLOSE_ID);
+    assert!(
+        visual
+            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
+            .is_none()
+    );
+    open_thread(
+        &mut visual,
+        window,
+        OTHER_THREAD_ID,
+        projection(RUN_ID, "completed", Vec::new()),
+    );
+    open_thread(
+        &mut visual,
+        window,
+        THREAD_ID,
+        projection(
+            RUN_ID,
+            "failed",
+            vec![error_item(RUN_ID, "agent-error", "model refused")],
+        ),
+    );
+    assert!(
+        visual
+            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn b47_a15_new_failure_and_queued_wait_keep_and_clear_notice(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "failure-next", |_| {});
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    support::draw(&mut visual);
+    apply_projection(
+        &mut visual,
+        window,
+        projection(
+            RUN_ID,
+            "failed",
+            vec![error_item(RUN_ID, "first", "failure one")],
+        ),
+    );
+    assert!(support::a11y_tree(&mut visual).contains("failure one"));
+    apply_catalog(&mut visual, window, catalog("r2", "queued"));
+    apply_projection(&mut visual, window, waiting_projection("queued"));
+    assert!(
+        visual
+            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
+            .is_some()
+    );
+    apply_catalog(&mut visual, window, catalog("r2", "preparing"));
+    apply_projection(&mut visual, window, waiting_projection("preparing"));
+    assert!(
+        visual
+            .debug_bounds(stop_texts::RUN_FAILURE_NOTICE_ID)
+            .is_none()
+    );
+    apply_catalog(&mut visual, window, catalog("r2", "failed"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(
+            "r2",
+            "failed",
+            vec![error_item("r2", "second", "failure two")],
+        ),
+    );
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("second: failure two"));
+}

@@ -67,7 +67,7 @@ pub struct PromotionTarget {
     pub thread_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub draft_id: String,
     pub environment_id: String,
@@ -88,6 +88,28 @@ pub struct Draft {
     /// It counts in a comparison and is not in the file.
     #[serde(skip)]
     pub promotion_started_this_run: bool,
+}
+
+impl fmt::Debug for Draft {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Draft")
+            .field("draft_id", &self.draft_id)
+            .field("environment_id", &self.environment_id)
+            .field("project_id", &self.project_id)
+            .field("created_at_ms", &self.created_at_ms)
+            .field("text_len", &debug_text_len(&self.text))
+            .field("configured_provider", &self.configured_provider)
+            .field("model", &self.model)
+            .field("permission_mode", &self.permission_mode)
+            .field("promotion_target", &self.promotion_target)
+            .field("first_message_id", &self.first_message_id)
+            .field(
+                "promotion_started_this_run",
+                &self.promotion_started_this_run,
+            )
+            .finish()
+    }
 }
 
 impl Draft {
@@ -236,6 +258,23 @@ pub fn put_draft(state: LocalState, draft: Draft) -> LocalState {
         next.drafts.remove(&draft.draft_id);
     }
     next
+}
+
+/// Change the text of one draft. The draft stays in memory even when it becomes empty.
+pub fn set_draft_text(state: LocalState, draft_id: &str, text: String) -> LocalState {
+    let LocalState {
+        sidebar,
+        mut drafts,
+        thread_texts,
+    } = state;
+    if let Some(draft) = drafts.get_mut(draft_id) {
+        draft.text = text;
+    }
+    LocalState {
+        sidebar,
+        drafts,
+        thread_texts,
+    }
 }
 
 pub fn find_empty_project_draft<'a>(

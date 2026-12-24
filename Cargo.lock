@@ -4403,6 +4403,7 @@ dependencies = [
  "raktar-client",
  "raktar-launch",
  "raktar-store",
+ "raktar-win32",
  "raktar-wire",
  "serde",
  "serde_json",

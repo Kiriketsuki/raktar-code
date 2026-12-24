@@ -1,4 +1,5 @@
 mod agent_hosts;
+mod check_request;
 mod emergency_stop;
 mod permission_mode;
 

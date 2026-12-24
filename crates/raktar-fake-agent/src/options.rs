@@ -15,6 +15,7 @@ const DELETE_SESSION_FLAG: &str = "--delete-session";
 const DELETE_MARKER_FLAG: &str = "--delete-marker";
 const DELETE_DELAY_FLAG: &str = "--delete-delay-ms";
 const SLOW_HANDSHAKE_FLAG: &str = "--slow-handshake-ms";
+const HANDSHAKE_WAIT_FOR_FLAG: &str = "--handshake-wait-for";
 const REQUIRE_SIGN_IN_FLAG: &str = "--require-sign-in";
 const EXIT_ON_SIGN_IN_FLAG: &str = "--exit-on-sign-in";
 const FAIL_SESSION_FLAG: &str = "--fail-session";
@@ -139,6 +140,7 @@ pub struct ScriptOptions {
     pub delete_marker: Option<String>,
     pub delete_delay: Option<Duration>,
     pub slow_handshake: Option<Duration>,
+    pub handshake_wait_for: Option<String>,
     pub sign_in_method: Option<String>,
     pub exit_on_sign_in: Option<i32>,
     pub fail_session: bool,
@@ -223,6 +225,10 @@ impl ScriptOptions {
                 }
                 SLOW_HANDSHAKE_FLAG => {
                     options.slow_handshake = Some(parse_millis_arg(args.next())?);
+                }
+                HANDSHAKE_WAIT_FOR_FLAG => {
+                    options.handshake_wait_for =
+                        Some(parse_text_arg(HANDSHAKE_WAIT_FOR_FLAG, args.next())?);
                 }
                 REQUIRE_SIGN_IN_FLAG => {
                     options.sign_in_method =

@@ -7,12 +7,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{
-    DRAFT_WRITE_DELAY_MS, Draft, LOCAL_STATE_RETRY_DELAY_MS, LocalState, SavedThreadTexts,
-    SidebarState, THREAD_TEXT_WRITE_DELAY_MS, ThreadTextEntry, ThreadTextKey,
+    DRAFT_WRITE_DELAY_MS, Draft, LOCAL_STATE_RETRY_DELAY_MS, LocalState, PromotionTarget,
+    SavedThreadTexts, SidebarState, THREAD_TEXT_WRITE_DELAY_MS, ThreadTextEntry, ThreadTextKey,
 };
 use raktar_app::model_choice::LastModelChoice;
 use raktar_app::preferences::DevicePreferences;
-use raktar_app::saved_text::SavedTextEffect;
+use raktar_app::saved_text::{SavedTextEffect, SendSave};
 use raktar_app::sidebar_discard_model::{
     DISCARD_UNDO_DURATION_MS, DiscardUndoState, apply_undo, discard_draft, discard_thread_text,
 };
@@ -28,6 +28,8 @@ const WAIT_LIMIT: Duration = Duration::from_secs(5);
 const WAIT_STEP: Duration = Duration::from_millis(10);
 const START_MS: i64 = 1_000;
 const EARLY_CLOSE_MS: i64 = 100;
+const DRAFT_SEND_OFFSET_MS: i64 = 100;
+const DRAFT_CLOSE_OFFSET_MS: i64 = 150;
 const UNDO_DELAY_MS: i64 = DISCARD_UNDO_DURATION_MS - 1_000;
 const FAIL_DRAIN_OFFSET_MS: i64 = 100;
 const SAMPLE_CREATED_AT_MS: i64 = 1_700_000_000_000;
@@ -36,10 +38,12 @@ const ENV_ID: &str = "env-1";
 const PROJECT_ID: &str = "project-1";
 const DRAFT_ID: &str = "draft-1";
 const THREAD_ID: &str = "thread-1";
+const PROMOTED_THREAD_ID: &str = "thread-promoted";
 const MSG_ID: &str = "msg-1";
+const DRAFT_MSG_ID: &str = "msg-draft-1";
 const PROVIDER_ID: &str = "provider-alpha";
 const MODEL_ID: &str = "model-beta";
-const PERMISSION_MODE: &str = "plan";
+const PERMISSION_MODE: &str = "accept_edits";
 const DRAFT_TEXT: &str = "saved draft text";
 const UNSENT_TEXT: &str = "unsent thread text";
 const SENT_TEXT: &str = "in flight message";
@@ -253,6 +257,59 @@ fn seed_thread_runner(store: &FileStateStore, entries: Vec<ThreadTextEntry>) -> 
     StateWriteRunner::new(state, store.clone())
 }
 
+fn seed_draft_and_thread_runner(
+    store: &FileStateStore,
+    entries: Vec<ThreadTextEntry>,
+) -> StateWriteRunner {
+    let mut state = state_with_draft(&sample_draft());
+    state.thread_texts.environments.insert(
+        ENV_ID.to_string(),
+        BTreeMap::from([(THREAD_ID.to_string(), entries)]),
+    );
+    store.save_drafts(&state.drafts).expect("seed drafts");
+    store
+        .save_thread_texts(&state.thread_texts)
+        .expect("seed thread texts");
+    StateWriteRunner::new(state, store.clone())
+}
+
+fn send_draft_before_thread_flush(runner: &mut StateWriteRunner) {
+    let target = PromotionTarget {
+        environment_id: ENV_ID.to_string(),
+        thread_id: PROMOTED_THREAD_ID.to_string(),
+    };
+    runner.link_draft_now(DRAFT_ID, target.clone(), DRAFT_MSG_ID);
+    runner.save_before_send_now(
+        DRAFT_MSG_ID.to_string(),
+        SendSave::Draft {
+            draft_id: DRAFT_ID.to_string(),
+            target,
+            message_id: DRAFT_MSG_ID.to_string(),
+        },
+    );
+    let mut saved = false;
+    assert!(wait_for(|| {
+        let outcomes = runner.take_save_outcomes();
+        if let Some((id, result)) = outcomes.into_iter().next() {
+            assert_eq!(id, DRAFT_MSG_ID);
+            assert!(result.is_ok());
+            saved = true;
+        }
+        saved
+    }));
+}
+
+fn apply_restored_thread_texts(
+    runner: &mut StateWriteRunner,
+    restored: Vec<(ThreadTextKey, String)>,
+    now_ms: i64,
+) {
+    assert_eq!(restored.len(), 1);
+    for (key, text) in restored {
+        runner.set_thread_text(&key, text, now_ms);
+    }
+}
+
 fn loaded_unsent(store: &FileStateStore, key: &ThreadTextKey) -> Option<String> {
     store
         .load_state()
@@ -364,7 +421,9 @@ fn spec14_b166_b27_b28_spec09_b72_b71_discard_thread_text_keeps_send_copy() {
         START_MS,
     );
     assert!(outcome.discarded);
-    runner.set_thread_texts(outcome.state.thread_texts, START_MS);
+    assert_eq!(runner.thread_texts_revision(), 0);
+    runner.set_thread_text(&key, String::new(), START_MS);
+    assert_eq!(runner.thread_texts_revision(), 1);
     assert_eq!(runner.state().thread_texts.unsent_text(&key), None);
     assert_eq!(
         runner.state().thread_texts.send_copy(&key, MSG_ID),
@@ -404,7 +463,8 @@ fn spec14_b166_b27_b28_spec09_b72_b71_undo_thread_text_restores_memory_and_disk(
         false,
         START_MS,
     );
-    runner.set_thread_texts(discarded.state.thread_texts, START_MS);
+    runner.set_thread_text(&key, String::new(), START_MS);
+    assert_eq!(runner.thread_texts_revision(), 1);
     runner.poll(START_MS + THREAD_TEXT_WRITE_DELAY_MS);
     assert!(wait_for(|| {
         store.load_state().thread_texts.unsent_text(&key).is_none()
@@ -412,7 +472,8 @@ fn spec14_b166_b27_b28_spec09_b72_b71_undo_thread_text_restores_memory_and_disk(
     let undo_ms = START_MS + UNDO_DELAY_MS;
     let restored = apply_undo(runner.state().clone(), discarded.undo, undo_ms);
     assert!(restored.conflicts.is_empty());
-    runner.set_thread_texts(restored.state.thread_texts, undo_ms);
+    apply_restored_thread_texts(&mut runner, restored.restored_thread_texts, undo_ms);
+    assert_eq!(runner.thread_texts_revision(), 2);
     assert_eq!(
         runner.state().thread_texts.unsent_text(&key),
         Some(UNSENT_TEXT)
@@ -442,7 +503,9 @@ fn spec14_b166_b27_spec09_b72_b71_shutdown_in_undo_window_flushes_thread_removal
         false,
         START_MS,
     );
-    runner.set_thread_texts(discarded.state.thread_texts, START_MS);
+    assert!(discarded.discarded);
+    runner.set_thread_text(&key, String::new(), START_MS);
+    assert_eq!(runner.thread_texts_revision(), 1);
     assert_eq!(
         store.load_state().thread_texts.unsent_text(&key),
         Some(UNSENT_TEXT)
@@ -450,6 +513,44 @@ fn spec14_b166_b27_spec09_b72_b71_shutdown_in_undo_window_flushes_thread_removal
     runner.shutdown(START_MS + EARLY_CLOSE_MS);
     let reloaded = FileStateStore::new(dir.path()).load_state();
     assert_eq!(reloaded.thread_texts.unsent_text(&key), None);
+}
+
+#[test]
+fn z2_thread_discard_before_draft_first_send_persists_after_shutdown() {
+    let dir = TempDir::new("z2-discard-draft-send");
+    let store = FileStateStore::new(dir.path());
+    let key = thread_key();
+    let mut runner = seed_draft_and_thread_runner(&store, vec![unsent_entry(UNSENT_TEXT)]);
+    runner.set_thread_text(&key, String::new(), START_MS);
+    assert_eq!(runner.thread_texts_revision(), 1);
+    runner.poll(START_MS + DRAFT_SEND_OFFSET_MS);
+    assert_eq!(loaded_unsent(&store, &key).as_deref(), Some(UNSENT_TEXT));
+    send_draft_before_thread_flush(&mut runner);
+    assert!(runner.has_pending_writes());
+    runner.shutdown(START_MS + DRAFT_CLOSE_OFFSET_MS);
+    let reloaded = FileStateStore::new(dir.path()).load_state();
+    assert_eq!(reloaded.thread_texts.unsent_text(&key), None);
+}
+
+#[test]
+fn z2_thread_undo_before_draft_first_send_persists_after_shutdown() {
+    let dir = TempDir::new("z2-undo-draft-send");
+    let store = FileStateStore::new(dir.path());
+    let key = thread_key();
+    let mut runner = seed_draft_and_thread_runner(&store, vec![unsent_entry(UNSENT_TEXT)]);
+    runner.set_thread_text(&key, String::new(), START_MS);
+    runner.flush_now(START_MS + 1);
+    assert_eq!(loaded_unsent(&store, &key), None);
+    let undo_ms = START_MS + UNDO_DELAY_MS;
+    runner.set_thread_text(&key, UNSENT_TEXT.to_string(), undo_ms);
+    assert_eq!(runner.thread_texts_revision(), 2);
+    runner.poll(undo_ms + DRAFT_SEND_OFFSET_MS);
+    assert_eq!(loaded_unsent(&store, &key), None);
+    send_draft_before_thread_flush(&mut runner);
+    assert!(runner.has_pending_writes());
+    runner.shutdown(undo_ms + DRAFT_CLOSE_OFFSET_MS);
+    let reloaded = FileStateStore::new(dir.path()).load_state();
+    assert_eq!(reloaded.thread_texts.unsent_text(&key), Some(UNSENT_TEXT));
 }
 
 #[test]
@@ -496,14 +597,11 @@ fn spec14_b166_thread_texts_revision_bumps_on_discard_and_undo() {
         START_MS,
     );
     assert!(discarded.discarded);
-    runner.set_thread_texts(discarded.state.thread_texts, START_MS);
+    runner.set_thread_text(&key, String::new(), START_MS);
     assert_eq!(runner.thread_texts_revision(), 1);
-    let restored = apply_undo(
-        runner.state().clone(),
-        discarded.undo,
-        START_MS + UNDO_DELAY_MS,
-    );
-    runner.set_thread_texts(restored.state.thread_texts, START_MS + UNDO_DELAY_MS);
+    let undo_ms = START_MS + UNDO_DELAY_MS;
+    let restored = apply_undo(runner.state().clone(), discarded.undo, undo_ms);
+    apply_restored_thread_texts(&mut runner, restored.restored_thread_texts, undo_ms);
     assert_eq!(runner.thread_texts_revision(), 2);
 }
 
@@ -625,7 +723,9 @@ fn spec14_e12_failed_thread_discard_retries_after_500ms_and_persists() {
         false,
         START_MS,
     );
-    runner.set_thread_texts(discarded.state.thread_texts, START_MS);
+    assert!(discarded.discarded);
+    runner.set_thread_text(&key, String::new(), START_MS);
+    assert_eq!(runner.thread_texts_revision(), 1);
     let due_ms = START_MS + THREAD_TEXT_WRITE_DELAY_MS;
     let drain_ms = due_ms + FAIL_DRAIN_OFFSET_MS;
     wait_for_retry_schedule(&mut runner, &harness.attempts, due_ms, drain_ms);
@@ -663,14 +763,17 @@ fn spec14_e12_failed_thread_undo_retries_after_500ms_and_persists() {
         false,
         START_MS,
     );
-    runner.set_thread_texts(discarded.state.thread_texts, START_MS);
+    assert!(discarded.discarded);
+    runner.set_thread_text(&key, String::new(), START_MS);
+    assert_eq!(runner.thread_texts_revision(), 1);
     runner.flush_now(START_MS + 1);
     assert_eq!(loaded_unsent(&harness.good, &key), None);
     harness.attempts.store(0, Ordering::SeqCst);
     harness.fail.store(true, Ordering::SeqCst);
     let undo_ms = START_MS + UNDO_DELAY_MS;
     let restored = apply_undo(runner.state().clone(), discarded.undo, undo_ms);
-    runner.set_thread_texts(restored.state.thread_texts, undo_ms);
+    apply_restored_thread_texts(&mut runner, restored.restored_thread_texts, undo_ms);
+    assert_eq!(runner.thread_texts_revision(), 2);
     let due_ms = undo_ms + THREAD_TEXT_WRITE_DELAY_MS;
     let drain_ms = due_ms + FAIL_DRAIN_OFFSET_MS;
     wait_for_retry_schedule(&mut runner, &harness.attempts, due_ms, drain_ms);

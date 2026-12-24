@@ -164,6 +164,10 @@ impl TimelineModel {
         self.follow
     }
 
+    pub(crate) fn note_tail_grew(&mut self) {
+        self.follow = self.follow.apply(FollowEvent::NewContent);
+    }
+
     pub fn kept_places(&self) -> &KeptPlaces {
         &self.kept
     }

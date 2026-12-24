@@ -196,6 +196,7 @@ impl MainWindow {
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
         self.composer.text_check = text_check(&text);
         if self.queue.model.is_editing_thread(&key) {
+            self.refresh_approval_hold_for_typing(window, cx);
             self.on_queue_edit_text_changed(&text, cx);
             return;
         }
@@ -239,12 +240,14 @@ impl MainWindow {
             self.drop_accepted_early(&old);
         }
         self.composer.bound_thread = Some(key.clone());
-        self.composer.reset_pending = true;
-        self.composer.focus_pending = true;
-        let text = saved_unsent_text(cx, &key).unwrap_or_default();
-        self.composer.text_check = text_check(&text);
-        if let Some(composer) = self.drafts.composer.clone() {
-            composer.update(cx, |composer, cx| composer.set_text(&text, cx));
+        if !self.queue.model.is_editing_thread(&key) {
+            self.composer.reset_pending = true;
+            self.composer.focus_pending = true;
+            let text = saved_unsent_text(cx, &key).unwrap_or_default();
+            self.composer.text_check = text_check(&text);
+            if let Some(composer) = self.drafts.composer.clone() {
+                composer.update(cx, |composer, cx| composer.set_text(&text, cx));
+            }
         }
         self.sync_early_row_for_thread(&key, cx);
     }
@@ -541,6 +544,7 @@ impl MainWindow {
         match effect {
             SavedTextEffect::PutInComposer { key, text } => {
                 if self.current_thread_key().as_ref() == Some(&key)
+                    && !self.queue.model.is_editing_thread(&key)
                     && let Some(composer) = self.drafts.composer.clone()
                 {
                     self.composer.text_check = text_check(&text);

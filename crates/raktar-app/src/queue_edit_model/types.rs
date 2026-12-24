@@ -8,7 +8,7 @@ use raktar_wire::{ErrorReason, ErrorTag};
 use crate::composer_model::trim_white_space;
 use crate::local_state::ThreadTextKey;
 use crate::notices::NoticeKind;
-use crate::queue_model::RemoveFocusChoice;
+use crate::queue_model::RemoveFocusPlan;
 
 const RUN_NOT_QUEUED_REASON: &str = "run-not-queued";
 const REDACTED_DEBUG: &str = "[redacted]";
@@ -135,6 +135,13 @@ pub enum QueueEditAction {
         persist_unsent: bool,
         focus: bool,
     },
+    RestoreSavedUnsent {
+        key: ThreadTextKey,
+        focus: bool,
+    },
+    ClearComposer {
+        thread_id: String,
+    },
     SendEdit {
         command_id: String,
         thread_id: String,
@@ -151,7 +158,7 @@ pub enum QueueEditAction {
         kind: NoticeKind,
         text: String,
     },
-    MoveFocusAfterRemove(RemoveFocusChoice),
+    MoveFocusAfterRemove(RemoveFocusPlan),
 }
 
 impl fmt::Debug for QueueEditAction {
@@ -168,6 +175,15 @@ impl fmt::Debug for QueueEditAction {
                 .field("text", &REDACTED_DEBUG)
                 .field("persist_unsent", persist_unsent)
                 .field("focus", focus)
+                .finish(),
+            Self::RestoreSavedUnsent { key, focus } => formatter
+                .debug_struct("RestoreSavedUnsent")
+                .field("key", key)
+                .field("focus", focus)
+                .finish(),
+            Self::ClearComposer { thread_id } => formatter
+                .debug_struct("ClearComposer")
+                .field("thread_id", thread_id)
                 .finish(),
             Self::SendEdit {
                 command_id,
@@ -196,9 +212,9 @@ impl fmt::Debug for QueueEditAction {
                 .field("id", id)
                 .field("kind", kind)
                 .finish(),
-            Self::MoveFocusAfterRemove(choice) => formatter
+            Self::MoveFocusAfterRemove(plan) => formatter
                 .debug_tuple("MoveFocusAfterRemove")
-                .field(choice)
+                .field(plan)
                 .finish(),
         }
     }

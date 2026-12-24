@@ -33,13 +33,6 @@ pub struct QueuedMessageRow {
     pub on_hold: bool,
 }
 
-impl QueuedMessageRow {
-    /// Spec 13 B48: a message on hold shows no mark.
-    pub const fn shows_hold_mark(&self) -> bool {
-        false
-    }
-}
-
 impl fmt::Debug for QueuedMessageRow {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -55,11 +48,12 @@ impl fmt::Debug for QueuedMessageRow {
     }
 }
 
-/// Focus destination after removing a queued message with the keyboard.
+/// Prioritized focus candidates after removing a queued row with the keyboard.
+///
+/// The view picks the first enabled, rendered candidate and falls back to the composer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoveFocusChoice {
-    QueueRow(String),
-    Composer,
+pub struct RemoveFocusPlan {
+    pub candidates: Vec<String>,
 }
 
 /// Extract queued messages from a thread projection in server queue order.
@@ -86,34 +80,35 @@ pub fn queued_messages_from_runs(runs: &[Value]) -> Vec<QueuedMessageRow> {
     indexed.into_iter().map(|(_, row)| row).collect()
 }
 
-/// Choose keyboard focus after removing a queued row: next row, else previous, else composer.
-pub fn focus_after_remove(
+/// Build ordered keyboard focus candidates after removing a queued row:
+/// remaining rows after it in order, then remaining rows before it in reverse order.
+pub fn focus_candidates_after_remove(
     old_run_ids: &[String],
     removed_run_id: &str,
     new_run_ids: &[String],
-) -> RemoveFocusChoice {
+) -> RemoveFocusPlan {
     let remaining: HashSet<&str> = new_run_ids.iter().map(String::as_str).collect();
     let Some(removed_index) = old_run_ids.iter().position(|id| id == removed_run_id) else {
-        return new_run_ids
-            .first()
-            .cloned()
-            .map(RemoveFocusChoice::QueueRow)
-            .unwrap_or(RemoveFocusChoice::Composer);
+        return RemoveFocusPlan {
+            candidates: new_run_ids.to_vec(),
+        };
     };
-    if let Some(after) = old_run_ids.get(removed_index.saturating_add(1)..)
-        && let Some(next_id) = after.iter().find(|id| remaining.contains(id.as_str()))
-    {
-        return RemoveFocusChoice::QueueRow(next_id.clone());
+    let mut candidates = Vec::new();
+    if let Some(after) = old_run_ids.get(removed_index.saturating_add(1)..) {
+        for id in after {
+            if remaining.contains(id.as_str()) {
+                candidates.push(id.clone());
+            }
+        }
     }
-    if let Some(before) = old_run_ids.get(..removed_index)
-        && let Some(prev_id) = before
-            .iter()
-            .rev()
-            .find(|id| remaining.contains(id.as_str()))
-    {
-        return RemoveFocusChoice::QueueRow(prev_id.clone());
+    if let Some(before) = old_run_ids.get(..removed_index) {
+        for id in before.iter().rev() {
+            if remaining.contains(id.as_str()) {
+                candidates.push(id.clone());
+            }
+        }
     }
-    RemoveFocusChoice::Composer
+    RemoveFocusPlan { candidates }
 }
 
 fn row_from_run(run: &Value) -> Option<QueuedMessageRow> {

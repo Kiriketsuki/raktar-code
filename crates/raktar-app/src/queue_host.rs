@@ -9,21 +9,27 @@ use raktar_client::{
 };
 
 use crate::app_lifecycle::{
-    has_shell, set_thread_text, start_edit_queued_message, start_remove_queued_message,
+    has_shell, saved_unsent_text, set_thread_text, start_edit_queued_message,
+    start_remove_queued_message,
 };
 use crate::approval_card::LOCAL_SESSION_CAN_OPERATE;
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::text_check;
-use crate::control_look::{control_focus_handle, record_keyboard_focus_step, window_focus_origin};
+use crate::control_look::{
+    clear_pending_focus_return, control_focus_handle, record_keyboard_focus_step,
+    window_focus_origin,
+};
+use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
 use crate::notices::Notice;
 use crate::queue_edit_model::{
     QueueEditAction, QueueEditButtonState, QueueEditModel, QueueEditNotice, QueueEditOutcome,
     QueueRemoveOutcome, map_edit_reply_error, map_remove_reply_error,
 };
-use crate::queue_model::{QueuedMessageRow, RemoveFocusChoice, queued_messages_from_projection};
+use crate::queue_model::{QueuedMessageRow, RemoveFocusPlan, queued_messages_from_projection};
 use crate::queue_view::{TimelineTailUpdate, render_queue_edit_notice};
 use crate::route_view::ThreadData;
+use crate::send_machine::SendMachine;
 use crate::theme::Theme;
 
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
@@ -39,7 +45,7 @@ pub struct QueueHost {
     pub(crate) rows: Vec<QueuedMessageRow>,
     pub(crate) call: Option<Arc<dyn QueueCall>>,
     pub(crate) can_operate: bool,
-    pub(crate) pending_focus: Option<RemoveFocusChoice>,
+    pub(crate) pending_focus: Option<RemoveFocusPlan>,
     pub(crate) pending_composer_focus: bool,
     pub(crate) notice_close_focus: FocusHandle,
     pub(crate) notice_copy_focus: FocusHandle,
@@ -129,6 +135,31 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn is_thread_send_in_progress(&self, key: &ThreadTextKey) -> bool {
+        self.is_thread_declining(key)
+            || self
+                .composer
+                .mode_states
+                .get(&key.thread_id)
+                .is_some_and(|state| state.in_flight.is_some())
+            || self
+                .composer
+                .machines
+                .get(key)
+                .is_some_and(SendMachine::is_sending)
+    }
+
+    fn live_saved_unsent(&self, key: &ThreadTextKey, cx: &Context<Self>) -> String {
+        saved_unsent_text(cx, key).unwrap_or_default()
+    }
+
+    fn focus_blocked_by_open_part(&self, cx: &Context<Self>) -> bool {
+        !self.open_parts.read(cx).is_empty()
+            || self.settings_ui.screen.read(cx).is_open()
+            || self.add_step.read(cx).is_open()
+            || self.chooser_popup_open(cx)
+    }
+
     pub(crate) fn handle_queue_edit_start(
         &mut self,
         run_id: String,
@@ -138,6 +169,9 @@ impl MainWindow {
         let Some(key) = self.current_thread_key() else {
             return;
         };
+        if self.is_thread_send_in_progress(&key) {
+            return;
+        }
         let Some(row) = self
             .queue
             .rows
@@ -147,13 +181,7 @@ impl MainWindow {
         else {
             return;
         };
-        let current_text = self
-            .drafts
-            .composer
-            .as_ref()
-            .map(|composer| composer.read_with(cx, |composer, cx| composer.text(cx)))
-            .unwrap_or_default();
-        let actions = self.queue.model.start_edit(key, &row, &current_text);
+        let actions = self.queue.model.start_edit(key, &row);
         self.apply_queue_actions(actions, cx);
         self.apply_queue_focus_requests(window, cx);
         self.sync_queue_tail_only(cx);
@@ -201,7 +229,14 @@ impl MainWindow {
             Ok(_) => QueueEditOutcome::Accepted,
             Err(error) => map_edit_reply_error(&error, connected),
         };
-        let actions = self.queue.model.on_edit_reply(&command_id, outcome);
+        let saved_unsent = self
+            .current_thread_key()
+            .map(|key| self.live_saved_unsent(&key, cx))
+            .unwrap_or_default();
+        let actions = self
+            .queue
+            .model
+            .on_edit_reply(&command_id, outcome, &saved_unsent);
         self.apply_queue_actions(actions, cx);
         self.sync_queue_tail_only(cx);
         cx.notify();
@@ -228,7 +263,14 @@ impl MainWindow {
 
     pub(crate) fn sync_queue_connection(&mut self, cx: &mut Context<Self>) {
         let connected = self.state.connection.state == ConnectionState::Connected;
-        let actions = self.queue.model.on_connection_changed(connected);
+        let saved_unsent = self
+            .current_thread_key()
+            .map(|key| self.live_saved_unsent(&key, cx))
+            .unwrap_or_default();
+        let actions = self
+            .queue
+            .model
+            .on_connection_changed(connected, &saved_unsent);
         self.apply_queue_actions(actions, cx);
         self.sync_queue_tail_only(cx);
     }
@@ -238,9 +280,7 @@ impl MainWindow {
         self.queue.model.on_thread_changed(key.as_ref());
         self.queue.pending_focus = None;
         self.queue.pending_composer_focus = false;
-        if key.is_none() {
-            self.queue.rows.clear();
-        }
+        self.queue.rows.clear();
     }
 
     pub(crate) fn on_queue_environment_identity_changed(
@@ -248,12 +288,14 @@ impl MainWindow {
         old_identity: &str,
         cx: &mut Context<Self>,
     ) {
-        self.queue
+        let actions = self
+            .queue
             .model
             .on_environment_identity_changed(old_identity);
         self.queue.rows.clear();
         self.queue.pending_focus = None;
         self.queue.pending_composer_focus = false;
+        self.apply_queue_actions(actions, cx);
         self.sync_queue_tail_only(cx);
     }
 
@@ -265,17 +307,22 @@ impl MainWindow {
         let key = self.current_thread_key();
         let rows = match (&key, data.as_ref()) {
             (Some(key), Some(thread)) if thread.thread_id == key.thread_id => {
-                if thread.phase == ThreadPhase::Deleted {
-                    self.queue.model.on_thread_deleted(key);
+                if thread.phase == ThreadPhase::Deleted || thread.absent {
+                    let actions = self.queue.model.on_thread_deleted(key);
+                    self.apply_queue_actions(actions, cx);
                     Vec::new()
-                } else {
-                    let next = queued_messages_from_projection(thread.content());
-                    let actions = self.queue.model.on_queue_updated(key, &next);
+                } else if let Some(content) = thread.content() {
+                    let next = queued_messages_from_projection(Some(content));
+                    let saved_unsent = self.live_saved_unsent(key, cx);
+                    let actions = self.queue.model.on_queue_updated(key, &next, &saved_unsent);
                     self.apply_queue_actions(actions, cx);
                     next
+                } else {
+                    self.queue.rows.clone()
                 }
             }
-            _ => Vec::new(),
+            (Some(_), _) => self.queue.rows.clone(),
+            (None, _) => Vec::new(),
         };
         self.queue.rows = rows;
         self.sync_stop_state_without_tail(cx);
@@ -296,27 +343,61 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.focus_blocked_by_open_part(cx) {
+            self.queue.pending_composer_focus = false;
+            self.queue.pending_focus = None;
+            return;
+        }
         if self.queue.pending_composer_focus {
             self.queue.pending_composer_focus = false;
             self.focus_composer_handle(window, cx);
         }
-        let Some(choice) = self.queue.pending_focus.take() else {
+        let Some(plan) = self.queue.pending_focus.take() else {
             return;
         };
-        match choice {
-            RemoveFocusChoice::QueueRow(run_id) => {
-                let handle = self.timeline.update(cx, |timeline, cx| {
-                    timeline.queue_row_focus_handle(&run_id, cx)
-                });
-                if let Some(handle) = handle {
-                    window.focus(&handle, cx);
-                    record_keyboard_focus_step(window, cx);
-                } else {
-                    self.focus_composer_handle(window, cx);
-                }
-            }
-            RemoveFocusChoice::Composer => self.focus_composer_handle(window, cx),
+        clear_pending_focus_return(window, cx);
+        if self.focus_first_valid_queue_row(&plan.candidates, window, cx) {
+            return;
         }
+        self.focus_composer_handle(window, cx);
+    }
+
+    fn focus_first_valid_queue_row(
+        &self,
+        candidates: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = self.current_thread_key();
+        let send_in_progress = key
+            .as_ref()
+            .is_some_and(|key| self.is_thread_send_in_progress(key));
+        let editing_id = key
+            .as_ref()
+            .and_then(|key| self.queue.model.editing_run_id(key));
+        for run_id in candidates {
+            let disabled = if editing_id == Some(run_id.as_str()) {
+                self.queue.model.is_updating()
+            } else {
+                self.queue.model.is_removing(run_id)
+                    || self.queue.model.is_updating()
+                    || send_in_progress
+            };
+            if disabled {
+                continue;
+            }
+            let handle = self.timeline.update(cx, |timeline, cx| {
+                timeline.queue_row_focus_handle(run_id, cx)
+            });
+            if let Some(handle) = handle
+                && handle.is_rendered(window)
+            {
+                window.focus(&handle, cx);
+                record_keyboard_focus_step(window, cx);
+                return true;
+            }
+        }
+        false
     }
 
     pub(crate) fn queue_edit_notice_element(
@@ -361,11 +442,15 @@ impl MainWindow {
             .as_ref()
             .and_then(|key| self.queue.model.editing_run_id(key))
             .map(str::to_string);
+        let send_in_progress = key
+            .as_ref()
+            .is_some_and(|key| self.is_thread_send_in_progress(key));
         let connected = self.state.connection.state == ConnectionState::Connected;
         TimelineTailUpdate {
             rows: self.queue.rows.clone(),
             editing_run_id,
             updating: self.queue.model.is_updating(),
+            send_in_progress,
             removing: self.queue.model.removing_ids(),
             connected,
             stop_line: self.stop_line().cloned(),
@@ -387,18 +472,16 @@ impl MainWindow {
                 text,
                 persist_unsent,
                 focus,
-            } => {
-                if persist_unsent {
-                    set_thread_text(cx, &key, text.clone());
-                }
+            } => self.apply_set_composer_text(key, text, persist_unsent, focus, cx),
+            QueueEditAction::RestoreSavedUnsent { key, focus } => {
                 if self.current_thread_key().as_ref() == Some(&key) {
-                    self.composer.text_check = text_check(&text);
-                    if let Some(composer) = self.drafts.composer.clone() {
-                        composer.update(cx, |composer, cx| composer.set_text(&text, cx));
-                    }
-                    if focus {
-                        self.queue.pending_composer_focus = true;
-                    }
+                    let text = self.live_saved_unsent(&key, cx);
+                    self.apply_composer_text_change(&text, focus, cx);
+                }
+            }
+            QueueEditAction::ClearComposer { thread_id } => {
+                if self.current_thread_id().as_deref() == Some(thread_id.as_str()) {
+                    self.apply_composer_text_change("", false, cx);
                 }
             }
             QueueEditAction::SendEdit {
@@ -406,30 +489,55 @@ impl MainWindow {
                 thread_id,
                 run_id,
                 text,
-            } => self.start_queue_edit_command(
-                command_id,
-                EditQueuedMessageInput {
+            } => {
+                let input = EditQueuedMessageInput {
                     thread_id,
                     run_id,
                     text,
-                },
-                cx,
-            ),
+                };
+                self.start_queue_edit_command(command_id, input, cx);
+            }
             QueueEditAction::SendRemove {
                 command_id,
                 thread_id,
                 run_id,
-            } => self.start_queue_remove_command(
-                command_id,
-                RemoveQueuedMessageInput { thread_id, run_id },
-                cx,
-            ),
+            } => {
+                let input = RemoveQueuedMessageInput { thread_id, run_id };
+                self.start_queue_remove_command(command_id, input, cx);
+            }
             QueueEditAction::PushTimedNotice { id, kind, text } => {
                 self.push_notice(Notice::timed(id, kind, text), cx);
             }
-            QueueEditAction::MoveFocusAfterRemove(choice) => {
-                self.queue.pending_focus = Some(choice);
+            QueueEditAction::MoveFocusAfterRemove(plan) => {
+                self.queue.pending_focus = Some(plan);
             }
+        }
+    }
+
+    fn apply_set_composer_text(
+        &mut self,
+        key: ThreadTextKey,
+        text: String,
+        persist_unsent: bool,
+        focus: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if persist_unsent {
+            set_thread_text(cx, &key, text.clone());
+        }
+        if self.current_thread_key().as_ref() == Some(&key) {
+            self.apply_composer_text_change(&text, focus, cx);
+        }
+    }
+
+    fn apply_composer_text_change(&mut self, text: &str, focus: bool, cx: &mut Context<Self>) {
+        self.composer.text_check = text_check(text);
+        self.composer.reset_pending = true;
+        if let Some(composer) = self.drafts.composer.clone() {
+            composer.update(cx, |composer, cx| composer.set_text(text, cx));
+        }
+        if focus {
+            self.queue.pending_composer_focus = true;
         }
     }
 

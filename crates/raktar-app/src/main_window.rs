@@ -528,6 +528,7 @@ impl MainWindow {
             }
             ShellEvent::SetThreadPermissionMode { command_id, result } => {
                 self.apply_mode_command_result(command_id, result, cx);
+                self.sync_queue_tail_only(cx);
                 true
             }
             ShellEvent::EditQueuedMessage { command_id, result } => {

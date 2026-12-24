@@ -23,15 +23,14 @@ use crate::message_text_view::{MessageTextBlockView, MessageTextView};
 use crate::route_view::ThreadData;
 use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_follow::KeptPlace;
-use crate::timeline_layout::column_layout;
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
 use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{EarlyMessage, TimelineRow, TimelineRow::Assistant};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_blocks,
-    build_entries_and_ranges, clock_style, distance_from_end, ensure_focus_in, place_from_top,
-    prune_focus, restore_parsed_place, restore_place, row_entries, row_id, text_message,
+    build_entries_and_ranges, clock_style, distance_from_end, place_from_top, prune_focus,
+    restore_parsed_place, restore_place, row_entries, row_id, text_message,
 };
 
 struct TextSource {
@@ -327,21 +326,33 @@ impl TimelineView {
             self.model.keep_place(place);
             return;
         }
-        let (first_row, block_index, offset) = {
-            let entries = self.entries.borrow();
-            let rows = self.rows.borrow();
-            place_from_top(&entries, &rows, self.list.logical_scroll_top())
+        let (first_row, block_index, offset) = match self.scroll_identity() {
+            Some((id, block, offset)) => (id, block, offset.as_f32().round() as i32),
+            None => {
+                let entries = self.entries.borrow();
+                let rows = self.rows.borrow();
+                place_from_top(&entries, &rows, self.list.logical_scroll_top())
+            }
         };
         self.model.leave_thread(&first_row, block_index, offset);
     }
 
     pub(crate) fn sync_rows_full(&mut self, cx: &mut Context<Self>) {
+        let previous_entry = self.scroll_identity();
+        let previous_visible = self.previous_visible_rows();
+        self.sync_rows_full_with_place(previous_entry, previous_visible, cx);
+    }
+
+    pub(crate) fn sync_rows_full_with_place(
+        &mut self,
+        previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
+        previous_visible: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(test)]
         {
             self.full_sync_count = self.full_sync_count.saturating_add(1);
         }
-        let previous_entry = self.scroll_identity();
-        let previous_visible = self.previous_visible_rows();
         let next_rows = self.model.rows().to_vec();
         self.row_positions.clear();
         for (index, row) in next_rows.iter().enumerate() {
@@ -736,44 +747,6 @@ impl Render for TimelineView {
                     let _ = area_weak.update(cx, |view, cx| view.observe_area_width(width, cx));
                 }
             })
-    }
-}
-
-impl TimelineView {
-    fn sync_column_width(&mut self, window: &Window) -> f32 {
-        let window_width = window.viewport_size().width.as_f32();
-        let area_width = if self.area_width > 0.0 {
-            self.area_width
-        } else {
-            window_width
-        };
-        let column = column_layout(window_width, area_width);
-        if (column.width - self.last_column_width).abs() > f32::EPSILON {
-            self.last_column_width = column.width;
-            if self.entry_count > 0 {
-                self.remeasure_entries(0..self.entry_count);
-            }
-        }
-        column.width
-    }
-
-    fn ensure_controls(
-        &self,
-        focus: &FocusMap,
-        cx: &mut Context<Self>,
-        notice: bool,
-        scroll: bool,
-    ) {
-        if scroll {
-            let _ = ensure_focus_in(focus, "scroll-end", cx);
-        } else {
-            focus.borrow_mut().remove("scroll-end");
-        }
-        if notice {
-            let _ = ensure_focus_in(focus, "notice-close", cx);
-        } else {
-            focus.borrow_mut().remove("notice-close");
-        }
     }
 }
 

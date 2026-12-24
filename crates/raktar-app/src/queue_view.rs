@@ -28,6 +28,9 @@ const QUEUE_STACK_COLUMN_WIDTH: f32 = 480.0;
 const EDIT_FOCUS_PREFIX: &str = "edit:";
 const REMOVE_FOCUS_PREFIX: &str = "remove:";
 const CANCEL_FOCUS_PREFIX: &str = "cancel:";
+const TAIL_STOP_LINE_ID: &str = "tail:stop-line";
+const TAIL_QUEUE_HEADER_ID: &str = "tail:queue-header";
+const TAIL_QUEUE_ROW_PREFIX: &str = "tail:queue:";
 
 /// Plain snapshot passed from MainWindow to TimelineView for the timeline tail.
 #[derive(Clone)]
@@ -35,6 +38,7 @@ pub(crate) struct TimelineTailUpdate {
     pub rows: Vec<QueuedMessageRow>,
     pub editing_run_id: Option<String>,
     pub updating: bool,
+    pub send_in_progress: bool,
     pub removing: BTreeSet<String>,
     pub connected: bool,
     pub stop_line: Option<StopLine>,
@@ -47,6 +51,7 @@ pub(crate) struct TimelineTailData {
     pub rows: Vec<QueuedMessageRow>,
     pub editing_run_id: Option<String>,
     pub updating: bool,
+    pub send_in_progress: bool,
     pub removing: BTreeSet<String>,
     pub connected: bool,
     pub stop_line: Option<StopLine>,
@@ -60,6 +65,41 @@ impl TimelineTailData {
             return 0;
         }
         usize::from(self.stop_line.is_some()) + 1 + self.rows.len()
+    }
+
+    pub(crate) fn entry_id(&self, tail_index: usize) -> Option<String> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let has_stop = self.stop_line.is_some();
+        if has_stop && tail_index == 0 {
+            return Some(TAIL_STOP_LINE_ID.to_string());
+        }
+        let header_index = usize::from(has_stop);
+        if tail_index == header_index {
+            return Some(TAIL_QUEUE_HEADER_ID.to_string());
+        }
+        let row_index = tail_index.checked_sub(header_index + 1)?;
+        self.rows
+            .get(row_index)
+            .map(|row| format!("{TAIL_QUEUE_ROW_PREFIX}{}", row.run_id))
+    }
+
+    pub(crate) fn entry_index(&self, id: &str) -> Option<usize> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let has_stop = self.stop_line.is_some();
+        if id == TAIL_STOP_LINE_ID {
+            return has_stop.then_some(0);
+        }
+        let header_index = usize::from(has_stop);
+        if id == TAIL_QUEUE_HEADER_ID {
+            return Some(header_index);
+        }
+        let run_id = id.strip_prefix(TAIL_QUEUE_ROW_PREFIX)?;
+        let row_index = self.rows.iter().position(|row| row.run_id == run_id)?;
+        Some(header_index + 1 + row_index)
     }
 }
 
@@ -84,6 +124,31 @@ impl TimelineTailState {
         self.data.borrow().entry_count()
     }
 
+    pub(crate) fn row_ids(&self) -> BTreeSet<String> {
+        self.data
+            .borrow()
+            .rows
+            .iter()
+            .map(|row| row.run_id.clone())
+            .collect()
+    }
+
+    pub(crate) fn entry_id(&self, tail_index: usize) -> Option<String> {
+        self.data.borrow().entry_id(tail_index)
+    }
+
+    pub(crate) fn entry_index(&self, id: &str) -> Option<usize> {
+        self.data.borrow().entry_index(id)
+    }
+
+    pub(crate) fn entry_ids_from(&self, start_tail_index: usize) -> Vec<String> {
+        let data = self.data.borrow();
+        let count = data.entry_count();
+        (start_tail_index..count)
+            .filter_map(|index| data.entry_id(index))
+            .collect()
+    }
+
     pub(crate) fn apply_update(&mut self, update: TimelineTailUpdate) -> bool {
         let stop_line = if update.rows.is_empty() {
             None
@@ -97,6 +162,7 @@ impl TimelineTailState {
         let changed = data.rows != update.rows
             || data.editing_run_id != update.editing_run_id
             || data.updating != update.updating
+            || data.send_in_progress != update.send_in_progress
             || data.removing != update.removing
             || data.connected != update.connected
             || data.stop_line != stop_line
@@ -104,6 +170,7 @@ impl TimelineTailState {
         data.rows = update.rows;
         data.editing_run_id = update.editing_run_id;
         data.updating = update.updating;
+        data.send_in_progress = update.send_in_progress;
         data.removing = update.removing;
         data.connected = update.connected;
         data.stop_line = stop_line;
@@ -156,6 +223,7 @@ pub(crate) fn render_tail_entry(
     let state = QueueRowRenderState {
         editing,
         updating: data.updating,
+        send_in_progress: data.send_in_progress,
         removing,
         connected: data.connected,
         column_width: context.column_width,
@@ -219,6 +287,7 @@ fn render_queue_header(theme: &Theme, count: usize, column_width: f32) -> AnyEle
 struct QueueRowRenderState {
     editing: bool,
     updating: bool,
+    send_in_progress: bool,
     removing: bool,
     connected: bool,
     column_width: f32,
@@ -364,11 +433,13 @@ fn edit_button(
     let focus = ensure_queue_focus(focus_map, &format!("{EDIT_FOCUS_PREFIX}{run_id}"), || {
         control_focus_handle(cx)
     });
-    let enabled = !state.removing && !state.updating;
+    let enabled = !state.removing && !state.updating && !state.send_in_progress;
     let disabled_reason = if state.removing {
         Some(queue_texts::REMOVING_DISABLED_REASON.to_string())
     } else if state.updating {
         Some(queue_texts::SAVE_DISABLED_UPDATING.to_string())
+    } else if state.send_in_progress {
+        Some(queue_texts::EDIT_DISABLED_SENDING.to_string())
     } else {
         None
     };
@@ -420,6 +491,7 @@ fn remove_button(
     };
     let target = state.target.clone();
     let run_id_owned = run_id.to_string();
+    let return_focus = focus.clone();
     queue_action_button(
         theme,
         QueueButtonSpec {
@@ -431,7 +503,10 @@ fn remove_button(
             focus,
             origin: state.origin,
         },
-        move |by_key, _window, cx| {
+        move |by_key, window, cx| {
+            if by_key {
+                crate::control_look::record_pending_check_return(return_focus.clone(), window, cx);
+            }
             if let Some(target) = target.as_ref() {
                 let _ = target.update(cx, |view, cx| {
                     view.handle_queue_remove(run_id_owned.clone(), by_key, cx);
@@ -540,11 +615,37 @@ pub fn render_queue_edit_notice(
     on_close: impl Fn(&mut Window, &mut App) + 'static,
     on_copy: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
-    let row = div()
+    let copy = notice_button(
+        theme,
+        queue_texts::EDIT_NOTICE_COPY_ID,
+        queue_texts::EDIT_NOTICE_COPY_LABEL,
+        queue_texts::EDIT_NOTICE_COPY_ARIA_LABEL,
+        copy_focus,
+        origin,
+        on_copy,
+    );
+    let close = notice_button(
+        theme,
+        queue_texts::EDIT_NOTICE_CLOSE_ID,
+        queue_texts::EDIT_NOTICE_CLOSE_LABEL,
+        queue_texts::EDIT_NOTICE_CLOSE_ARIA_LABEL,
+        close_focus,
+        origin,
+        on_close,
+    );
+    let row = notice_row_shell(theme, notice.text.clone())
+        .child(notice_text_element(&notice.display))
+        .child(copy)
+        .child(close);
+    div().w_full().flex_none().child(row)
+}
+
+fn notice_row_shell(theme: &Theme, aria_label: String) -> Stateful<Div> {
+    div()
         .id(queue_texts::EDIT_NOTICE_ID)
         .debug_selector(|| queue_texts::EDIT_NOTICE_ID.to_string())
         .role(Role::Alert)
-        .aria_label(notice.text.clone())
+        .aria_label(aria_label)
         .flex()
         .flex_row()
         .items_center()
@@ -559,35 +660,17 @@ pub fn render_queue_edit_notice(
         .border_color(rgb(theme.palette.border))
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
-        .child(
-            div()
-                .id(queue_texts::EDIT_NOTICE_TEXT_ID)
-                .debug_selector(|| queue_texts::EDIT_NOTICE_TEXT_ID.to_string())
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(notice.display.clone()),
-        )
-        .child(notice_button(
-            theme,
-            queue_texts::EDIT_NOTICE_COPY_ID,
-            queue_texts::EDIT_NOTICE_COPY_LABEL,
-            queue_texts::EDIT_NOTICE_COPY_ARIA_LABEL,
-            copy_focus,
-            origin,
-            on_copy,
-        ))
-        .child(notice_button(
-            theme,
-            queue_texts::EDIT_NOTICE_CLOSE_ID,
-            queue_texts::EDIT_NOTICE_CLOSE_LABEL,
-            queue_texts::EDIT_NOTICE_CLOSE_ARIA_LABEL,
-            close_focus,
-            origin,
-            on_close,
-        ));
-    div().w_full().flex_none().child(row)
+}
+
+fn notice_text_element(display: &str) -> Stateful<Div> {
+    div()
+        .id(queue_texts::EDIT_NOTICE_TEXT_ID)
+        .debug_selector(|| queue_texts::EDIT_NOTICE_TEXT_ID.to_string())
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(display.to_string())
 }
 
 fn notice_button(

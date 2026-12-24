@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    QueuedMessageRow, RemoveFocusChoice, focus_after_remove, queued_messages_from_projection,
+    QueuedMessageRow, RemoveFocusPlan, focus_candidates_after_remove,
+    queued_messages_from_projection,
 };
 use crate::timeline_rows::{EarlyMessage, TimelineRow, timeline_rows};
 
@@ -97,7 +98,34 @@ fn b48_only_queued_runs_appear_and_hold_shows_no_mark() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].run_id, "run-held");
     assert!(rows[0].on_hold);
-    assert!(!rows[0].shows_hold_mark());
+}
+
+#[test]
+fn b117_non_queued_run_with_stale_queued_message_keeps_early_row_visible() {
+    let early = EarlyMessage {
+        message_id: "m-stale".to_string(),
+        text: "Still sending".to_string(),
+        created_at: None,
+    };
+    let mut stale_running = queued_run(
+        "r-stale",
+        1,
+        "m-stale",
+        "Old queued text",
+        "2026-12-24T10:00:00Z",
+        false,
+    );
+    stale_running["status"] = json!("running");
+    let rows = timeline_rows(
+        &json!({}),
+        std::slice::from_ref(&stale_running),
+        &[],
+        &[],
+        Some(&early),
+    );
+    let queue = queued_messages_from_projection(Some(&json!({"runs": [stale_running]})));
+    assert!(queue.is_empty());
+    assert!(rows.iter().any(|row| row.item_id() == "m-stale"));
 }
 
 #[test]
@@ -190,24 +218,32 @@ fn debug_output_never_contains_person_text() {
 }
 
 #[test]
-fn keyboard_remove_focus_goes_next_then_previous_then_composer() {
+fn keyboard_remove_focus_orders_next_then_previous_candidates() {
     let old = vec!["r1".to_string(), "r2".to_string(), "r3".to_string()];
     assert_eq!(
-        focus_after_remove(&old, "r2", &["r1".to_string(), "r3".to_string()]),
-        RemoveFocusChoice::QueueRow("r3".to_string())
+        focus_candidates_after_remove(&old, "r2", &["r1".to_string(), "r3".to_string()]),
+        RemoveFocusPlan {
+            candidates: vec!["r3".to_string(), "r1".to_string()],
+        }
     );
     assert_eq!(
-        focus_after_remove(&old, "r3", &["r1".to_string(), "r2".to_string()]),
-        RemoveFocusChoice::QueueRow("r2".to_string())
+        focus_candidates_after_remove(&old, "r3", &["r1".to_string(), "r2".to_string()]),
+        RemoveFocusPlan {
+            candidates: vec!["r2".to_string(), "r1".to_string()],
+        }
     );
     assert_eq!(
-        focus_after_remove(&["r1".to_string()], "r1", &[]),
-        RemoveFocusChoice::Composer
+        focus_candidates_after_remove(&["r1".to_string()], "r1", &[]),
+        RemoveFocusPlan {
+            candidates: Vec::new(),
+        }
     );
     // When both r2 and r3 vanished together, falls back to r1.
     assert_eq!(
-        focus_after_remove(&old, "r2", &["r1".to_string()]),
-        RemoveFocusChoice::QueueRow("r1".to_string())
+        focus_candidates_after_remove(&old, "r2", &["r1".to_string()]),
+        RemoveFocusPlan {
+            candidates: vec!["r1".to_string()],
+        }
     );
 }
 

@@ -13,6 +13,7 @@ pub const QUEUE_EDITING_LABEL_PREFIX: &str = "queue-editing-label-";
 
 pub const EDIT_LABEL: &str = "Edit";
 pub const EDIT_ARIA_LABEL: &str = "Edit queued message";
+pub const EDIT_DISABLED_SENDING: &str = "Disabled. Sending a message.";
 pub const REMOVE_LABEL: &str = "Remove";
 pub const REMOVE_ARIA_LABEL: &str = "Remove queued message";
 pub const REMOVING_LABEL: &str = "Removing";

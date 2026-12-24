@@ -9,6 +9,13 @@ impl TimelineView {
     pub(super) fn scroll_identity(&self) -> Option<(String, Option<usize>, gpui::Pixels)> {
         let top = self.list.logical_scroll_top();
         let entries = self.entries.borrow();
+        if top.item_ix >= entries.len() {
+            let tail_index = top.item_ix.saturating_sub(entries.len());
+            return self
+                .queue_tail
+                .entry_id(tail_index)
+                .map(|id| (id, None, top.offset_in_item));
+        }
         let rows = self.rows.borrow();
         entry_identity(&entries, &rows, top.item_ix, top.offset_in_item)
     }
@@ -27,6 +34,8 @@ impl TimelineView {
                 ids.push(id);
             }
         }
+        let tail_start = top.item_ix.saturating_sub(entries.len());
+        ids.extend(self.queue_tail.entry_ids_from(tail_start));
         ids
     }
 
@@ -65,7 +74,11 @@ impl TimelineView {
         let index = {
             let entries = self.entries.borrow();
             let rows = self.rows.borrow();
-            entry_position(&entries, &rows, row, block)
+            entry_position(&entries, &rows, row, block).or_else(|| {
+                self.queue_tail
+                    .entry_index(row)
+                    .map(|ix| entries.len() + ix)
+            })
         };
         let Some(index) = index else {
             return false;

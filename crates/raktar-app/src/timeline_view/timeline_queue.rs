@@ -1,12 +1,14 @@
 //! Timeline tail integration for the queued message list and stop line.
 
-use gpui::{Context, FocusHandle, IntoElement, Styled, div, list, px};
+use gpui::{Context, FocusHandle, IntoElement, Styled, Window, div, list, px};
 
 use super::TimelineView;
 use crate::queue_view::TimelineTailUpdate;
 use crate::route_view::ThreadData;
 use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
+use crate::timeline_layout::column_layout;
 use crate::timeline_row_view::{RenderContext, render_row};
+use crate::timeline_view_parts::{FocusMap, ensure_focus_in};
 
 impl TimelineView {
     pub(crate) fn apply_thread_data_and_tail(
@@ -15,7 +17,14 @@ impl TimelineView {
         tail: TimelineTailUpdate,
         cx: &mut Context<Self>,
     ) {
+        let previous_entry = self.scroll_identity();
+        let previous_visible = self.previous_visible_rows();
         let old_tail = self.queue_tail.entry_count();
+        let old_runs = self.queue_tail.row_ids();
+        let tail_grew = tail
+            .rows
+            .iter()
+            .any(|row| !old_runs.contains(row.run_id.as_str()));
         let tail_changed = self.queue_tail.apply_update(tail);
         let new_tail = self.queue_tail.entry_count();
         self.sync_clock(cx);
@@ -23,15 +32,18 @@ impl TimelineView {
         let note_changed = self.note != next_note;
         self.note = next_note;
         let change = self.model.apply_thread_data_change(data.as_ref());
+        if tail_grew && !change.first_load {
+            self.model.note_tail_grew();
+        }
         let live_changed = if change.rows_reset {
-            self.sync_rows_full(cx);
+            self.sync_rows_full_with_place(previous_entry, previous_visible, cx);
             false
         } else {
             if let Some(index) = change.changed_row {
                 self.update_changed_row(index, cx);
             }
             if tail_changed || old_tail != new_tail {
-                self.apply_tail_count_change(old_tail, new_tail);
+                self.apply_tail_count_change(old_tail, new_tail, previous_entry, previous_visible);
             }
             self.sync_live_run_labels()
         };
@@ -42,13 +54,23 @@ impl TimelineView {
     }
 
     pub(crate) fn set_queue_tail(&mut self, tail: TimelineTailUpdate, cx: &mut Context<Self>) {
+        let previous_entry = self.scroll_identity();
+        let previous_visible = self.previous_visible_rows();
         let old_tail = self.queue_tail.entry_count();
+        let old_runs = self.queue_tail.row_ids();
+        let tail_grew = tail
+            .rows
+            .iter()
+            .any(|row| !old_runs.contains(row.run_id.as_str()));
         let changed = self.queue_tail.apply_update(tail);
         let new_tail = self.queue_tail.entry_count();
         if !changed && old_tail == new_tail {
             return;
         }
-        self.apply_tail_count_change(old_tail, new_tail);
+        if tail_grew {
+            self.model.note_tail_grew();
+        }
+        self.apply_tail_count_change(old_tail, new_tail, previous_entry, previous_visible);
         cx.notify();
     }
 
@@ -70,9 +92,13 @@ impl TimelineView {
         })
     }
 
-    fn apply_tail_count_change(&mut self, old_tail: usize, new_tail: usize) {
-        let previous_entry = self.scroll_identity();
-        let previous_visible = self.previous_visible_rows();
+    fn apply_tail_count_change(
+        &mut self,
+        old_tail: usize,
+        new_tail: usize,
+        previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
+        previous_visible: Vec<String>,
+    ) {
         let base_count = self.entries.borrow().len();
         let old_total = base_count.saturating_add(old_tail);
         let new_total = base_count.saturating_add(new_tail);
@@ -119,5 +145,41 @@ impl TimelineView {
         })
         .flex_1()
         .w_full()
+    }
+
+    pub(super) fn sync_column_width(&mut self, window: &Window) -> f32 {
+        let window_width = window.viewport_size().width.as_f32();
+        let area_width = if self.area_width > 0.0 {
+            self.area_width
+        } else {
+            window_width
+        };
+        let column = column_layout(window_width, area_width);
+        if (column.width - self.last_column_width).abs() > f32::EPSILON {
+            self.last_column_width = column.width;
+            if self.entry_count > 0 {
+                self.remeasure_entries(0..self.entry_count);
+            }
+        }
+        column.width
+    }
+
+    pub(super) fn ensure_controls(
+        &self,
+        focus: &FocusMap,
+        cx: &mut Context<Self>,
+        notice: bool,
+        scroll: bool,
+    ) {
+        if scroll {
+            let _ = ensure_focus_in(focus, "scroll-end", cx);
+        } else {
+            focus.borrow_mut().remove("scroll-end");
+        }
+        if notice {
+            let _ = ensure_focus_in(focus, "notice-close", cx);
+        } else {
+            focus.borrow_mut().remove("notice-close");
+        }
     }
 }

@@ -36,7 +36,7 @@ use crate::composer_texts;
 use crate::control_pictures::control_pictures;
 use crate::local_state::ThreadTextKey;
 use crate::notices::NoticeKind;
-use crate::queue_model::{QueuedMessageRow, focus_after_remove};
+use crate::queue_model::{QueuedMessageRow, focus_candidates_after_remove};
 use crate::queue_texts;
 
 pub use types::{
@@ -56,7 +56,6 @@ struct ActiveEdit {
     run_id: String,
     original_text: String,
     draft_text: String,
-    saved_composer_text: String,
     last_lost: Option<LostEditAttempt>,
 }
 
@@ -155,11 +154,6 @@ impl QueueEditModel {
             .filter(|notice| notice.thread_id == thread_id)
     }
 
-    pub fn saved_composer_text(&self) -> Option<&str> {
-        self.active_edit()
-            .map(|edit| edit.saved_composer_text.as_str())
-    }
-
     pub fn composer_button(
         &self,
         key: &ThreadTextKey,
@@ -201,17 +195,10 @@ impl QueueEditModel {
         &mut self,
         key: ThreadTextKey,
         row: &QueuedMessageRow,
-        current_composer_text: &str,
     ) -> Vec<QueueEditAction> {
         if self.is_updating() || self.is_removing(&row.run_id) {
             return Vec::new();
         }
-        let saved_composer_text = match &self.phase {
-            EditPhase::Editing(existing) if existing.key == key => {
-                existing.saved_composer_text.clone()
-            }
-            _ => current_composer_text.to_string(),
-        };
         self.notice = None;
         let next_text = row.text.clone();
         self.phase = EditPhase::Editing(ActiveEdit {
@@ -219,7 +206,6 @@ impl QueueEditModel {
             run_id: row.run_id.clone(),
             original_text: next_text.clone(),
             draft_text: next_text.clone(),
-            saved_composer_text,
             last_lost: None,
         });
         vec![QueueEditAction::SetComposerText {
@@ -231,8 +217,10 @@ impl QueueEditModel {
     }
 
     pub fn on_text_changed(&mut self, text: &str) {
-        if let EditPhase::Editing(edit) = &mut self.phase {
-            edit.draft_text = text.to_string();
+        match &mut self.phase {
+            EditPhase::Editing(edit) => edit.draft_text = text.to_string(),
+            EditPhase::Updating(updating) => updating.edit.draft_text = text.to_string(),
+            EditPhase::Idle => {}
         }
     }
 
@@ -241,10 +229,8 @@ impl QueueEditModel {
             return Vec::new();
         };
         self.notice = None;
-        vec![QueueEditAction::SetComposerText {
+        vec![QueueEditAction::RestoreSavedUnsent {
             key: edit.key,
-            text: edit.saved_composer_text,
-            persist_unsent: false,
             focus: true,
         }]
     }
@@ -300,52 +286,104 @@ impl QueueEditModel {
         &mut self,
         command_id: &str,
         outcome: QueueEditOutcome,
+        saved_unsent: &str,
     ) -> Vec<QueueEditAction> {
-        let matches = matches!(
+        if matches!(
             &self.phase,
             EditPhase::Updating(updating) if updating.command_id == command_id
+        ) {
+            let EditPhase::Updating(updating) = std::mem::replace(&mut self.phase, EditPhase::Idle)
+            else {
+                return Vec::new();
+            };
+            return self.finish_updating_edit(updating, outcome, saved_unsent);
+        }
+        self.finish_late_accepted_edit(command_id, outcome, saved_unsent)
+    }
+
+    fn finish_late_accepted_edit(
+        &mut self,
+        command_id: &str,
+        outcome: QueueEditOutcome,
+        saved_unsent: &str,
+    ) -> Vec<QueueEditAction> {
+        if !matches!(outcome, QueueEditOutcome::Accepted) {
+            return Vec::new();
+        }
+        let matches = matches!(
+            &self.phase,
+            EditPhase::Editing(edit)
+                if edit.last_lost.as_ref().is_some_and(|lost| lost.command_id == command_id)
         );
         if !matches {
             return Vec::new();
         }
-        let EditPhase::Updating(updating) = std::mem::replace(&mut self.phase, EditPhase::Idle)
+        let EditPhase::Editing(mut edit) = std::mem::replace(&mut self.phase, EditPhase::Idle)
         else {
             return Vec::new();
         };
-        self.finish_updating_edit(updating, outcome)
+        let submitted_text = edit
+            .last_lost
+            .take()
+            .map(|lost| lost.submitted_text)
+            .unwrap_or_default();
+        self.notice = None;
+        edit.original_text = submitted_text.clone();
+        if trimmed_send_text(&edit.draft_text) != submitted_text {
+            self.phase = EditPhase::Editing(edit);
+            return Vec::new();
+        }
+        finish_with_b50(edit, true, saved_unsent)
     }
 
     fn finish_updating_edit(
         &mut self,
-        updating: UpdatingEdit,
+        mut updating: UpdatingEdit,
         outcome: QueueEditOutcome,
+        saved_unsent: &str,
     ) -> Vec<QueueEditAction> {
         match outcome {
             QueueEditOutcome::Accepted => {
                 self.notice = None;
-                finish_with_b50(updating.edit, true)
+                let typed_more =
+                    trimmed_send_text(&updating.edit.draft_text) != updating.submitted_text;
+                updating.edit.original_text = updating.submitted_text;
+                updating.edit.last_lost = None;
+                if !typed_more {
+                    return finish_with_b50(updating.edit, true, saved_unsent);
+                }
+                if updating.left_queue {
+                    return finish_with_b50(updating.edit, false, saved_unsent);
+                }
+                self.phase = EditPhase::Editing(updating.edit);
+                Vec::new()
             }
             QueueEditOutcome::Refused { reason, left_queue } => {
                 if updating.left_queue || left_queue {
                     self.notice = None;
-                    return finish_with_b50(updating.edit, false);
+                    return finish_with_b50(updating.edit, false, saved_unsent);
                 }
                 self.notice = Some(build_standing_notice(
                     &updating.edit.key.thread_id,
                     &updating.edit.run_id,
                     &reason,
                 ));
+                updating.edit.last_lost = None;
                 self.phase = EditPhase::Editing(updating.edit);
                 Vec::new()
             }
-            QueueEditOutcome::LostAnswer { .. } => self.handle_lost_edit(updating),
+            QueueEditOutcome::LostAnswer { .. } => self.handle_lost_edit(updating, saved_unsent),
         }
     }
 
-    fn handle_lost_edit(&mut self, updating: UpdatingEdit) -> Vec<QueueEditAction> {
+    fn handle_lost_edit(
+        &mut self,
+        updating: UpdatingEdit,
+        saved_unsent: &str,
+    ) -> Vec<QueueEditAction> {
         if updating.left_queue {
             self.notice = None;
-            return finish_with_b50(updating.edit, false);
+            return finish_with_b50(updating.edit, false, saved_unsent);
         }
         let mut edit = updating.edit;
         edit.last_lost = Some(LostEditAttempt {
@@ -417,13 +455,13 @@ impl QueueEditModel {
             return Vec::new();
         };
         match outcome {
-            QueueRemoveOutcome::Accepted => {
+            QueueRemoveOutcome::Accepted | QueueRemoveOutcome::LeftQueue => {
                 if let Some(entry) = self.removing.get_mut(&run_id) {
                     entry.accepted = true;
                 }
                 Vec::new()
             }
-            QueueRemoveOutcome::ScopeDenied | QueueRemoveOutcome::LeftQueue => {
+            QueueRemoveOutcome::ScopeDenied => {
                 self.removing.remove(&run_id);
                 Vec::new()
             }
@@ -442,33 +480,52 @@ impl QueueEditModel {
         &mut self,
         key: &ThreadTextKey,
         queue: &[QueuedMessageRow],
+        saved_unsent: &str,
     ) -> Vec<QueueEditAction> {
         let mut actions = Vec::new();
         let new_run_ids: Vec<String> = queue.iter().map(|row| row.run_id.clone()).collect();
         let present: BTreeSet<&str> = new_run_ids.iter().map(String::as_str).collect();
         actions.extend(self.reconcile_removing(key, &new_run_ids, &present));
-        actions.extend(self.reconcile_edit_with_queue(key, &present));
+        actions.extend(self.reconcile_edit_with_queue(key, &present, saved_unsent));
         actions
     }
 
-    pub fn on_connection_changed(&mut self, connected: bool) -> Vec<QueueEditAction> {
+    pub fn on_connection_changed(
+        &mut self,
+        connected: bool,
+        saved_unsent: &str,
+    ) -> Vec<QueueEditAction> {
         if connected {
             return Vec::new();
         }
+        let lost_removes = self
+            .removing
+            .values()
+            .filter(|entry| !entry.accepted)
+            .count();
         self.removing.retain(|_, entry| entry.accepted);
+        let mut actions = Vec::new();
+        if lost_removes > 0 {
+            actions.push(QueueEditAction::PushTimedNotice {
+                id: queue_texts::REMOVE_FAILED_NOTICE_ID.to_string(),
+                kind: NoticeKind::Error,
+                text: queue_texts::remove_failed_text(composer_texts::SEND_DISABLED_CONNECTION),
+            });
+        }
         let command_id = match &self.phase {
             EditPhase::Updating(updating) => Some(updating.command_id.clone()),
             _ => None,
         };
-        match command_id {
-            Some(command_id) => self.on_edit_reply(
+        if let Some(command_id) = command_id {
+            actions.extend(self.on_edit_reply(
                 &command_id,
                 QueueEditOutcome::LostAnswer {
                     reason: composer_texts::SEND_DISABLED_CONNECTION.to_string(),
                 },
-            ),
-            None => Vec::new(),
+                saved_unsent,
+            ));
         }
+        actions
     }
 
     pub fn close_standing_notice(&mut self) {
@@ -485,24 +542,36 @@ impl QueueEditModel {
         }
     }
 
-    pub fn on_thread_deleted(&mut self, key: &ThreadTextKey) {
+    pub fn on_thread_deleted(&mut self, key: &ThreadTextKey) -> Vec<QueueEditAction> {
+        let mut actions = Vec::new();
         if self.active_edit().is_some_and(|edit| edit.key == *key) {
             self.phase = EditPhase::Idle;
             self.notice = None;
+            actions.push(QueueEditAction::ClearComposer {
+                thread_id: key.thread_id.clone(),
+            });
         }
         self.removing.retain(|_, entry| entry.key != *key);
+        actions
     }
 
-    pub fn on_environment_identity_changed(&mut self, old_environment_id: &str) {
-        if self
+    pub fn on_environment_identity_changed(
+        &mut self,
+        old_environment_id: &str,
+    ) -> Vec<QueueEditAction> {
+        let mut actions = Vec::new();
+        if let Some(thread_id) = self
             .active_edit()
-            .is_some_and(|edit| edit.key.environment_id == old_environment_id)
+            .filter(|edit| edit.key.environment_id == old_environment_id)
+            .map(|edit| edit.key.thread_id.clone())
         {
             self.phase = EditPhase::Idle;
             self.notice = None;
+            actions.push(QueueEditAction::ClearComposer { thread_id });
         }
         self.removing
             .retain(|_, entry| entry.key.environment_id != old_environment_id);
+        actions
     }
 
     fn active_edit(&self) -> Option<&ActiveEdit> {
@@ -530,8 +599,8 @@ impl QueueEditModel {
             if let Some(entry) = self.removing.remove(&run_id)
                 && entry.by_keyboard
             {
-                let target = focus_after_remove(&entry.old_run_ids, &run_id, new_run_ids);
-                actions.push(QueueEditAction::MoveFocusAfterRemove(target));
+                let plan = focus_candidates_after_remove(&entry.old_run_ids, &run_id, new_run_ids);
+                actions.push(QueueEditAction::MoveFocusAfterRemove(plan));
             }
         }
         actions
@@ -541,6 +610,7 @@ impl QueueEditModel {
         &mut self,
         key: &ThreadTextKey,
         present: &BTreeSet<&str>,
+        saved_unsent: &str,
     ) -> Vec<QueueEditAction> {
         match &mut self.phase {
             EditPhase::Idle => Vec::new(),
@@ -559,25 +629,27 @@ impl QueueEditModel {
                     return Vec::new();
                 };
                 self.notice = None;
-                finish_with_b50(edit, false)
+                finish_with_b50(edit, false, saved_unsent)
             }
         }
     }
 }
 
-fn finish_with_b50(edit: ActiveEdit, update_succeeded: bool) -> Vec<QueueEditAction> {
+fn finish_with_b50(
+    edit: ActiveEdit,
+    update_succeeded: bool,
+    saved_unsent: &str,
+) -> Vec<QueueEditAction> {
     let outcome = resolve_b50(
         update_succeeded,
         &edit.original_text,
         &edit.draft_text,
-        &edit.saved_composer_text,
+        saved_unsent,
     );
     match outcome {
         B50Outcome::UpdateSucceeded | B50Outcome::TextUnchanged => {
-            vec![QueueEditAction::SetComposerText {
+            vec![QueueEditAction::RestoreSavedUnsent {
                 key: edit.key,
-                text: edit.saved_composer_text,
-                persist_unsent: false,
                 focus: true,
             }]
         }
@@ -595,10 +667,8 @@ fn finish_with_b50(edit: ActiveEdit, update_succeeded: bool) -> Vec<QueueEditAct
             },
         ],
         B50Outcome::Dropped => vec![
-            QueueEditAction::SetComposerText {
+            QueueEditAction::RestoreSavedUnsent {
                 key: edit.key,
-                text: edit.saved_composer_text,
-                persist_unsent: false,
                 focus: true,
             },
             QueueEditAction::PushTimedNotice {

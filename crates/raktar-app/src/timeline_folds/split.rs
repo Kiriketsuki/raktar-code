@@ -72,13 +72,16 @@ pub(super) struct SplitPlanInput<'a> {
     pub(super) row_ids: &'a HashSet<&'a str>,
     pub(super) open_folds: &'a BTreeSet<String>,
     pub(super) presented_stop: bool,
+    pub(super) cut_members: &'a HashSet<String>,
+    pub(super) cut_end_times: &'a HashMap<String, i64>,
 }
 
 pub(super) fn build_run_plans(
     input: &SplitPlanInput<'_>,
     item_times: &mut ItemTimeLookup<'_>,
 ) -> (Vec<EndedPlan>, HashSet<String>) {
-    let (segments, standalone) = partition_segments(input.info, input.rows, input.final_index);
+    let (segments, standalone) =
+        partition_segments(input.info, input.rows, input.final_index, input.cut_members);
     let any_hidden = segments.iter().any(|segment| !segment.hidden.is_empty());
     if input.presented_stop || !any_hidden {
         return (Vec::new(), standalone);
@@ -91,6 +94,7 @@ fn partition_segments<'a>(
     info: &RunInfo,
     rows: &[(usize, &'a TimelineRow)],
     final_index: Option<usize>,
+    cut_members: &HashSet<String>,
 ) -> (Vec<RunSegment<'a>>, HashSet<String>) {
     let mut segments = vec![empty_segment(None)];
     let mut standalone = HashSet::new();
@@ -106,7 +110,7 @@ fn partition_segments<'a>(
         if is_agent_row(row) {
             seen_agent = true;
         }
-        let visibility = ended_row_visibility(row, *index, final_index);
+        let visibility = ended_row_visibility(row, *index, final_index, cut_members);
         if visibility.standalone {
             standalone.insert(row.item_id().to_string());
         }
@@ -158,6 +162,7 @@ fn plans_from_segments(
             message,
             &segment,
             is_last,
+            input.cut_end_times,
             item_times,
             input.open_folds,
         ));
@@ -187,6 +192,7 @@ fn split_run_plan(
     message: &MessageRow,
     segment: &RunSegment<'_>,
     is_last: bool,
+    cut_end_times: &HashMap<String, i64>,
     item_times: &mut ItemTimeLookup<'_>,
     open_folds: &BTreeSet<String>,
 ) -> EndedPlan {
@@ -197,6 +203,7 @@ fn split_run_plan(
         &segment.rows,
         info.completed_at,
         is_last,
+        cut_end_times,
         item_times,
     );
     let label = split_run_label(duration);
@@ -226,6 +233,7 @@ fn split_duration(
     rows: &[&TimelineRow],
     run_completed_at: Option<i64>,
     is_last: bool,
+    cut_end_times: &HashMap<String, i64>,
     item_times: &mut ItemTimeLookup<'_>,
 ) -> Option<u64> {
     let start = message
@@ -238,19 +246,26 @@ fn split_duration(
         if !is_agent_row(row) {
             continue;
         }
-        let row_time = row_end_time(row, item_times);
+        let row_time = row_end_time(row, item_times, Some(cut_end_times));
         end = max_time(end, row_time);
     }
     duration_between_seconds(start, end)
 }
 
-fn row_end_time(row: &TimelineRow, item_times: &mut ItemTimeLookup<'_>) -> Option<i64> {
+pub(super) fn row_end_time(
+    row: &TimelineRow,
+    item_times: &mut ItemTimeLookup<'_>,
+    cut_end_times: Option<&HashMap<String, i64>>,
+) -> Option<i64> {
     let from_items = item_times.end_time(row.item_id());
     let from_row = match row {
         TimelineRow::Assistant(message) => {
             message.time.as_deref().and_then(parse_timestamp_seconds)
         }
         TimelineRow::Tool(tool) => tool.time.as_deref().and_then(parse_timestamp_seconds),
+        TimelineRow::Fold(fold) if fold.kind == FoldKind::CutWork => {
+            cut_end_times.and_then(|times| times.get(&fold.item_id).copied())
+        }
         TimelineRow::User(_) | TimelineRow::Approval(_) | TimelineRow::Fold(_) => None,
     };
     max_time(from_items, from_row)
@@ -275,6 +290,7 @@ fn is_agent_row(row: &TimelineRow) -> bool {
                 | ToolRowKind::Thinking
                 | ToolRowKind::InterruptedRun
         ),
-        TimelineRow::User(_) | TimelineRow::Fold(_) => false,
+        TimelineRow::Fold(fold) => fold.kind == FoldKind::CutWork,
+        TimelineRow::User(_) => false,
     }
 }

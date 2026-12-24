@@ -1,4 +1,4 @@
-//! Pure second fold pass over finished timeline rows of spec 11 B18 to B20, B63, B64, B67, B78 and B79.
+//! Pure second fold pass over finished timeline rows of spec 11 B18 to B20, B63, B64, B67 and B78 to B80.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -35,6 +35,7 @@ pub enum FoldKind {
     Group,
     Run,
     RunSplit,
+    CutWork,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +99,7 @@ struct RowIndex<'a> {
 }
 
 impl<'a> RowIndex<'a> {
-    fn build(base_rows: &'a [TimelineRow]) -> Self {
+    fn build(base_rows: &'a [TimelineRow], cut_members: &HashSet<String>) -> Self {
         let mut index = Self {
             first_row_by_run: HashMap::new(),
             rows_by_run: HashMap::new(),
@@ -121,6 +122,7 @@ impl<'a> RowIndex<'a> {
                 .push((position, row));
             if let TimelineRow::Assistant(message) = row
                 && message.run_id.as_deref() == Some(run_id)
+                && !cut_members.contains(message.item_id.as_str())
             {
                 index.final_index_by_run.insert(run_id, position);
             }
@@ -146,12 +148,38 @@ pub fn apply_folds_with_items(
 ) -> FoldOutcome {
     let (infos, run_order) = run_infos(runs);
     let mut item_times = split::ItemTimeLookup::new(items, item_overrides);
-    let (plans, standalone) =
-        ended_plans(base_rows, &infos, &run_order, &mut item_times, open_folds);
-    let (run_rows, mut owners) = fold_ended_runs(base_rows, &plans);
-    let (rows, group_owners) = fold_tool_groups(&run_rows, &infos, open_folds, &standalone);
+    let attempts = cut::ItemAttemptLookup::new(items, item_overrides);
+    let cut_outcome =
+        cut::fold_cut_attempts(base_rows, runs, &attempts, &mut item_times, open_folds);
+    let (plans, mut standalone) = ended_plans(
+        &cut_outcome.rows,
+        &infos,
+        &run_order,
+        &cut_outcome.members,
+        &cut_outcome.end_times,
+        &mut item_times,
+        open_folds,
+    );
+    let (run_rows, run_owners) = fold_ended_runs(&cut_outcome.rows, &plans);
+    let mut owners = merge_owners(cut_outcome.owners, run_owners);
+    standalone.extend(cut_outcome.standalone);
+    let (rows, group_owners) =
+        fold_tool_groups(&run_rows, &infos, &attempts, open_folds, &standalone);
     owners.extend(group_owners);
     FoldOutcome { rows, owners }
+}
+
+fn merge_owners(
+    mut inner: HashMap<String, String>,
+    outer: HashMap<String, String>,
+) -> HashMap<String, String> {
+    for owner in inner.values_mut() {
+        if let Some(enclosing) = outer.get(owner.as_str()) {
+            *owner = enclosing.clone();
+        }
+    }
+    inner.extend(outer);
+    inner
 }
 
 fn run_infos(runs: &[Value]) -> (HashMap<String, RunInfo>, Vec<String>) {
@@ -194,10 +222,12 @@ fn ended_plans(
     base_rows: &[TimelineRow],
     infos: &HashMap<String, RunInfo>,
     run_order: &[String],
+    cut_members: &HashSet<String>,
+    cut_end_times: &HashMap<String, i64>,
     item_times: &mut split::ItemTimeLookup<'_>,
     open_folds: &BTreeSet<String>,
 ) -> (Vec<EndedPlan>, HashSet<String>) {
-    let index = RowIndex::build(base_rows);
+    let index = RowIndex::build(base_rows, cut_members);
     let newest_run = run_order
         .iter()
         .filter_map(|run_id| infos.get(run_id))
@@ -229,6 +259,8 @@ fn ended_plans(
                 row_ids: &index.row_ids,
                 open_folds,
                 presented_stop,
+                cut_members,
+                cut_end_times,
             },
             item_times,
         );
@@ -262,6 +294,7 @@ fn ended_row_visibility(
     row: &TimelineRow,
     index: usize,
     final_index: Option<usize>,
+    cut_members: &HashSet<String>,
 ) -> EndedVisibility {
     let keep = EndedVisibility {
         hidden: false,
@@ -275,9 +308,19 @@ fn ended_row_visibility(
         hidden: false,
         standalone: true,
     };
+    if cut_members.contains(row.item_id()) {
+        return hide;
+    }
     let below_final = final_index.is_some_and(|final_index| index > final_index);
     match row {
-        TimelineRow::User(_) | TimelineRow::Fold(_) => keep,
+        TimelineRow::User(_) => keep,
+        TimelineRow::Fold(fold) => {
+            if fold.kind == FoldKind::CutWork {
+                hide
+            } else {
+                keep
+            }
+        }
         TimelineRow::Assistant(_) => {
             if final_index == Some(index) {
                 keep
@@ -406,6 +449,7 @@ fn push_plans(rows: &mut Vec<TimelineRow>, plans: &[&EndedPlan], inserted: &mut 
     }
 }
 
+mod cut;
 mod group;
 mod split;
 
@@ -447,3 +491,7 @@ mod rule_tests;
 #[cfg(test)]
 #[path = "timeline_folds_split_tests.rs"]
 mod split_tests;
+
+#[cfg(test)]
+#[path = "timeline_folds_cut_tests.rs"]
+mod cut_tests;

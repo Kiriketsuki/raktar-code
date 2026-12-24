@@ -2,6 +2,7 @@
 
 use super::*;
 
+use super::cut::ItemAttemptLookup;
 use crate::fold_texts::{FOLD_KIND_GROUP, KEY_PREFIX, fold_counts_label, fold_key};
 use crate::thread_status::STATUS_WAITING;
 use crate::tool_row_texts as texts;
@@ -9,14 +10,16 @@ use crate::tool_row_texts as texts;
 pub(super) fn fold_tool_groups(
     rows: &[TimelineRow],
     infos: &HashMap<String, RunInfo>,
+    attempts: &ItemAttemptLookup<'_>,
     open_folds: &BTreeSet<String>,
     standalone: &HashSet<String>,
 ) -> (Vec<TimelineRow>, HashMap<String, String>) {
-    GroupPass::new(rows, infos, open_folds, standalone).run()
+    GroupPass::new(rows, infos, attempts, open_folds, standalone).run()
 }
 
 struct GroupPass<'a> {
     rows: &'a [TimelineRow],
+    attempts: &'a ItemAttemptLookup<'a>,
     open_folds: &'a BTreeSet<String>,
     standalone: &'a HashSet<String>,
     active_run: Option<&'a str>,
@@ -29,6 +32,7 @@ impl<'a> GroupPass<'a> {
     fn new(
         rows: &'a [TimelineRow],
         infos: &'a HashMap<String, RunInfo>,
+        attempts: &'a ItemAttemptLookup<'a>,
         open_folds: &'a BTreeSet<String>,
         standalone: &'a HashSet<String>,
     ) -> Self {
@@ -39,6 +43,7 @@ impl<'a> GroupPass<'a> {
             .map(|info| info.run_id.as_str());
         Self {
             rows,
+            attempts,
             open_folds,
             standalone,
             active_run,
@@ -69,7 +74,14 @@ impl<'a> GroupPass<'a> {
                 index += 1;
                 continue;
             };
-            let end = group_end(self.rows, index, run_id, self.standalone);
+            let end = group_end(
+                self.rows,
+                index,
+                run_id,
+                self.attempts.attempt_id(member.item_id()),
+                Some(self.attempts),
+                self.standalone,
+            );
             if end.saturating_sub(index) < 2 {
                 self.push_row(row);
                 index += 1;
@@ -223,7 +235,7 @@ fn group_descriptors(base_rows: &[TimelineRow]) -> Vec<(String, Vec<String>)> {
             index += 1;
             continue;
         };
-        let end = group_end(base_rows, index, run_id, &HashSet::new());
+        let end = group_end(base_rows, index, run_id, None, None, &HashSet::new());
         if end.saturating_sub(index) >= 2 {
             let group = group_rows(base_rows, index, end);
             let first = group.first().map(GroupMember::item_id).unwrap_or_default();
@@ -270,6 +282,8 @@ fn group_end(
     rows: &[TimelineRow],
     start: usize,
     run_id: &str,
+    start_attempt: Option<&str>,
+    attempts: Option<&ItemAttemptLookup<'_>>,
     standalone: &HashSet<String>,
 ) -> usize {
     let mut end = start + 1;
@@ -279,7 +293,9 @@ fn group_end(
         .and_then(group_member)
     {
         let same_run = next.run_id() == Some(run_id);
-        if same_run {
+        let same_attempt =
+            attempts.is_none_or(|lookup| lookup.attempt_id(next.item_id()) == start_attempt);
+        if same_run && same_attempt {
             end += 1;
         } else {
             break;

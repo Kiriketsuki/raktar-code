@@ -131,6 +131,7 @@ pub enum ProviderInput {
         thread_id: String,
         run_id: String,
         native_conversation_id: String,
+        capability_report: Option<raktar_messages::CapabilityReport>,
     },
     CapabilitiesReported {
         thread_id: String,

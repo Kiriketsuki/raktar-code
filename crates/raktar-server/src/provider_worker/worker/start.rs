@@ -269,7 +269,6 @@ impl WorkerActor {
                     connection,
                     loaded_conversation: false,
                 });
-                self.report_capabilities().await;
                 Ok(())
             }
             Err(error) => {
@@ -376,11 +375,13 @@ impl WorkerActor {
         run_id: &str,
     ) -> Result<(), FailureItem> {
         let native = start.native_conversation_id.clone();
+        let capability_report = Some(map_capability_report(&start.capabilities));
         let reply = self
             .send_provider_input(ProviderInput::ConversationOpened {
                 thread_id: self.thread_id.clone(),
                 run_id: run_id.to_string(),
                 native_conversation_id: native.clone(),
+                capability_report,
             })
             .await;
         if reply == ProviderInputReply::Refused {
@@ -392,7 +393,6 @@ impl WorkerActor {
             ));
         }
         self.apply_session_ready(start, native);
-        self.report_capabilities().await;
         Ok(())
     }
 

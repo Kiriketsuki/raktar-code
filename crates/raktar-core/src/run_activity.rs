@@ -36,7 +36,7 @@ pub fn decide_activity_item_changed(
     validate_content(input)?;
     let thread_id = trim_white_space(&input.thread_id).to_string();
     let run_id = trim_white_space(&input.run_id).to_string();
-    validate_run_thread(state, &thread_id, &run_id)?;
+    validate_run_thread(state, &thread_id, &run_id, input.attempt_id.as_deref())?;
     let item_id = stored_activity_item_id(&input.item_id);
     let (ordinal, record_run_id) = match &input.previous {
         Some(previous) => previous_place(previous, &thread_id, &run_id, &item_id)?,
@@ -67,6 +67,7 @@ fn validate_run_thread(
     state: &DecisionState,
     thread_id: &str,
     run_id: &str,
+    attempt_id: Option<&str>,
 ) -> Result<(), CoreError> {
     let thread = state
         .thread(thread_id)
@@ -79,6 +80,11 @@ fn validate_run_thread(
         .ok_or(CoreError::Run(RunError::RunNotFound))?;
     if run.thread_id != thread_id {
         return Err(malformed());
+    }
+    if let Some(attempt_id) = attempt_id
+        && run.current_attempt.as_deref() != Some(attempt_id)
+    {
+        return Err(CoreError::Run(RunError::AttemptNotActive));
     }
     Ok(())
 }

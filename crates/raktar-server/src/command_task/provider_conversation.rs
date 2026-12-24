@@ -1,15 +1,16 @@
 //! Command task commit of the native conversation id. Issue #503.
 
 use raktar_core::{
-    DecisionState, RecordThreadConversation, THREAD_CONVERSATION_EVENT,
-    THREAD_CONVERSATION_RECORD_KIND, ThreadConversationDecision, decide_record_thread_conversation,
-    thread_stream,
+    DecisionState, RecordThreadCapabilities, RecordThreadConversation, THREAD_CONVERSATION_EVENT,
+    THREAD_CONVERSATION_RECORD_KIND, ThreadConversationDecision, decide_record_thread_capabilities,
+    decide_record_thread_conversation, thread_stream,
 };
+use raktar_messages::CapabilityReport;
 use raktar_store::{CommandStatus as StoreCommandStatus, CommitRequest, TargetKind};
 
 use super::commit::{apply_events, broadcast_live_events, convert_read_model_change, encode_event};
 use super::provider_inputs::{
-    log_provider_commit_error, log_provider_skipped, log_provider_store_error,
+    ProviderStamp, log_provider_commit_error, log_provider_skipped, log_provider_store_error,
     log_provider_thread_mismatch, run_thread, stamp_provider_input,
 };
 use super::system::CommandContext;
@@ -22,6 +23,7 @@ pub(super) async fn handle_conversation_opened(
     thread_id: String,
     run_id: String,
     native_conversation_id: String,
+    capability_report: Option<CapabilityReport>,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
         return Ok((state, ProviderInputReply::Refused));
@@ -54,13 +56,14 @@ pub(super) async fn handle_conversation_opened(
         native_conversation_id,
         replace_existing: existing.is_some(),
     };
-    let decision = match decide_record_thread_conversation(&state, &input) {
+    let mut decision = match decide_record_thread_conversation(&state, &input) {
         Ok(decision) => decision,
         Err(_) => {
             log_provider_skipped(THREAD_CONVERSATION_EVENT);
             return Ok((state, ProviderInputReply::Refused));
         }
     };
+    append_capabilities(&state, &mut decision, &stamp, &thread_id, capability_report);
     commit_thread_conversation(
         state,
         context,
@@ -70,6 +73,34 @@ pub(super) async fn handle_conversation_opened(
         &stamp.time,
     )
     .await
+}
+
+fn append_capabilities(
+    state: &DecisionState,
+    decision: &mut ThreadConversationDecision,
+    stamp: &ProviderStamp,
+    thread_id: &str,
+    capability_report: Option<CapabilityReport>,
+) {
+    let Some(capability_report) = capability_report else {
+        return;
+    };
+    let Ok(after_conversation) = apply_events(state.clone(), &decision.events) else {
+        return;
+    };
+    let cap_input = RecordThreadCapabilities {
+        command_id: stamp.command_id.clone(),
+        event_id: format!("{}:capabilities", stamp.event_id),
+        occurred_at: stamp.time.timestamp.clone(),
+        thread_id: thread_id.to_string(),
+        capability_report,
+    };
+    if let Ok(cap_decision) = decide_record_thread_capabilities(&after_conversation, &cap_input) {
+        decision.events.extend(cap_decision.events);
+        decision
+            .read_model_changes
+            .extend(cap_decision.read_model_changes);
+    }
 }
 
 async fn commit_thread_conversation(

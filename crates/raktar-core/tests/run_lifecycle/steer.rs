@@ -409,6 +409,23 @@ fn a6_b20_b119_b40_steer_restart_supersedes_attempt_starts_new_attempt_and_cance
     assert_eq!(next.pending_request_count(THREAD_ID), 0);
 
     let (next, _) = turn_started(next, "cmd-start-2", RUN_ID, ATTEMPT_2);
+    let late_update = ActivityItemUpdate {
+        command_id: "cmd-late-1".to_string(),
+        event_id: "evt-late-1".to_string(),
+        occurred_at: TIME_3.to_string(),
+        thread_id: THREAD_ID.to_string(),
+        run_id: RUN_ID.to_string(),
+        attempt_id: Some(ATTEMPT_ID.to_string()),
+        item_id: "late-item".to_string(),
+        item_type: ACTIVITY_ITEM_TYPE_MESSAGE.to_string(),
+        status: ACTIVITY_ITEM_STATUS_COMPLETED.to_string(),
+        body: agent_body("Late chunk"),
+        previous: None,
+    };
+    assert_eq!(
+        decide_activity_item_changed(&next, &late_update),
+        Err(CoreError::Run(RunError::AttemptNotActive))
+    );
     let (_next, new_agent_item) =
         add_agent_item(next, "cmd-agent-2", ATTEMPT_2, AGENT_ITEM_2, "Second try");
     assert_eq!(new_agent_item.attempt_id.as_deref(), Some(ATTEMPT_2));

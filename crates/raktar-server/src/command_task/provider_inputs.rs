@@ -34,6 +34,7 @@ pub(super) async fn handle_provider_input(
             thread_id,
             run_id,
             native_conversation_id,
+            capability_report,
         } => {
             super::provider_conversation::handle_conversation_opened(
                 state,
@@ -41,6 +42,7 @@ pub(super) async fn handle_provider_input(
                 thread_id,
                 run_id,
                 native_conversation_id,
+                capability_report,
             )
             .await
         }

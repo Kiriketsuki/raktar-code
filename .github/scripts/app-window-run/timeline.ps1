@@ -1,5 +1,6 @@
 $TimelinePictureRelativePath = 'target\debug\examples\timeline_picture.exe'
-$TimelinePictureDataRelativePath = 'crates\raktar-app\examples\timeline_picture.json'
+$TimelinePictureDataRelativePath = 'crates\raktar-app\examples\timeline_approval_light.json'
+$TimelinePictureDarkDataRelativePath = 'crates\raktar-app\examples\timeline_approval_dark.json'
 
 function Invoke-PictureRun {
     param(
@@ -9,7 +10,8 @@ function Invoke-PictureRun {
         [string]$ArtifactRoot
     )
     $exe = Join-Path $RepoRoot $TimelinePictureRelativePath
-    $data = Join-Path $RepoRoot $TimelinePictureDataRelativePath
+    $dataRelative = if ($Palette -eq 'dark') { $TimelinePictureDarkDataRelativePath } else { $TimelinePictureDataRelativePath }
+    $data = Join-Path $RepoRoot $dataRelative
     if (-not (Test-Path -LiteralPath $exe)) {
         Add-Failure "Timeline picture ($Palette): the example program is missing at $exe."
         return

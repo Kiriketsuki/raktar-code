@@ -71,7 +71,7 @@ fn messages(rows: &[TimelineRow]) -> Vec<&raktar_app::timeline_rows::MessageRow>
     rows.iter()
         .filter_map(|row| match row {
             TimelineRow::User(message) | TimelineRow::Assistant(message) => Some(message),
-            TimelineRow::Tool(_) => None,
+            TimelineRow::Tool(_) | TimelineRow::Approval(_) => None,
         })
         .collect()
 }

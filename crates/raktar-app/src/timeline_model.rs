@@ -6,6 +6,12 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use raktar_client::ApprovalDecision;
+
+use crate::approval_card::{
+    ApprovalAnswerPort, ApprovalAnswers, ApprovalCard, ApprovalCardInputs, ApprovalPressOutcome,
+    ApprovalPressRequest,
+};
 use crate::local_time::{
     ClockConfig, ClockStyle, LocalZone, PresentTime, ServerTimeText, TimeDisplay,
     format_server_time,
@@ -20,6 +26,8 @@ pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
 const RUNS_FIELD: &str = "runs";
 const ITEMS_FIELD: &str = "items";
+const PENDING_REQUESTS_FIELD: &str = "pending_requests";
+const REQUEST_ID_FIELD: &str = "request_id";
 
 pub trait ClipboardPort {
     fn write(&mut self, text: &str) -> Result<(), String>;
@@ -69,6 +77,9 @@ pub struct TimelineModel {
     zone: LocalZone,
     present: PresentTime,
     time_text: ServerTimeText,
+    answers: ApprovalAnswers,
+    has_state_operate: bool,
+    connection_ready: bool,
 }
 
 impl Default for TimelineModel {
@@ -99,6 +110,9 @@ impl TimelineModel {
             zone: LocalZone::system(),
             present: PresentTime::now().unwrap_or(PresentTime::from_unix_seconds(0)),
             time_text: format_server_time,
+            answers: ApprovalAnswers::new(),
+            has_state_operate: true,
+            connection_ready: true,
         }
     }
 
@@ -140,6 +154,26 @@ impl TimelineModel {
 
     pub fn notice(&self) -> Option<&TimelineNotice> {
         self.notice.as_ref()
+    }
+
+    pub fn approval_answers(&self) -> &ApprovalAnswers {
+        &self.answers
+    }
+
+    pub fn has_state_operate(&self) -> bool {
+        self.has_state_operate
+    }
+
+    pub fn connection_ready(&self) -> bool {
+        self.connection_ready
+    }
+
+    pub fn set_state_operate(&mut self, value: bool) {
+        self.has_state_operate = value;
+    }
+
+    pub fn set_connection_ready(&mut self, value: bool) {
+        self.connection_ready = value;
     }
 
     pub fn clock_style(&self) -> ClockStyle {
@@ -263,6 +297,7 @@ impl TimelineModel {
         }
         let first_load = self.loaded_revision.is_none();
         self.loaded_revision = Some(data.revision);
+        self.observe_pending(data);
         let content_same = match (&self.content, &data.projection) {
             (Some(left), Some(right)) => Arc::ptr_eq(left, right),
             (None, None) => true,
@@ -274,6 +309,14 @@ impl TimelineModel {
             return self.replace_all_rows(first_load);
         }
         self.apply_same_content_change(data)
+    }
+
+    fn observe_pending(&mut self, data: &ThreadData) {
+        let Some(projection) = data.projection.as_deref() else {
+            return;
+        };
+        let ids = pending_request_ids(array_field(projection, PENDING_REQUESTS_FIELD));
+        self.answers.observe_pending(&data.thread_id, &ids);
     }
 
     fn apply_same_content_change(&mut self, data: &ThreadData) -> TimelineChange {
@@ -440,6 +483,58 @@ impl TimelineModel {
         self.notice = None;
     }
 
+    pub fn press_approval(
+        &mut self,
+        request_id: &str,
+        decision: ApprovalDecision,
+        click_count: usize,
+        make_command_id: impl FnMut() -> Result<String, String>,
+        port: &mut impl ApprovalAnswerPort,
+    ) -> ApprovalPressOutcome {
+        let Some(thread_id) = self.thread_id.clone() else {
+            return ApprovalPressOutcome::Ignored;
+        };
+        let Some(approval) = approval_row_for(&self.rows, request_id) else {
+            return ApprovalPressOutcome::Ignored;
+        };
+        let Some(record) = approval.pending.clone() else {
+            return ApprovalPressOutcome::Ignored;
+        };
+        let card = ApprovalCard::build(ApprovalCardInputs {
+            row: &approval,
+            record: &record,
+            has_state_operate: self.has_state_operate,
+            connection_ready: self.connection_ready,
+            running_answer: self.answers.running(request_id),
+            failed_answer: self.answers.failed_reason(request_id),
+        });
+        let allowed = card.actions_visible
+            && match decision {
+                ApprovalDecision::Approve => card.approve_enabled,
+                ApprovalDecision::Decline => card.decline_enabled,
+            };
+        if !allowed {
+            return ApprovalPressOutcome::Ignored;
+        }
+        let request = ApprovalPressRequest {
+            thread_id,
+            request_id: request_id.to_string(),
+            decision,
+            click_count,
+            has_state_operate: self.has_state_operate,
+            live_answer: record.is_live(),
+            connection_ready: self.connection_ready,
+        };
+        self.answers.press(&request, make_command_id, port)
+    }
+
+    pub fn answer_finished(&mut self, command_id: &str, result: Result<(), String>) -> bool {
+        !matches!(
+            self.answers.finish(command_id, result),
+            crate::approval_card::ApprovalFinishOutcome::Ignored
+        )
+    }
+
     fn copy_source(&self, item_id: &str) -> Option<&str> {
         self.rows.iter().find_map(|row| match row {
             TimelineRow::User(message) | TimelineRow::Assistant(message)
@@ -455,16 +550,18 @@ impl TimelineModel {
         let Some(content) = self.content.as_deref() else {
             return match &self.early {
                 Some(early) => (
-                    timeline_rows_with_context(&[], &[], Some(early), None).0,
+                    timeline_rows_with_context(&[], &[], &[], Some(early), None).0,
                     RowContext::default(),
                 ),
                 None => (Vec::new(), RowContext::default()),
             };
         };
         let runs = array_field(content, RUNS_FIELD);
+        let pending_requests = array_field(content, PENDING_REQUESTS_FIELD);
         let items = array_field(content, ITEMS_FIELD);
         timeline_rows_with_context(
             runs,
+            pending_requests,
             items,
             self.early.as_ref(),
             self.item_overrides.as_deref(),
@@ -488,6 +585,32 @@ fn array_field<'a>(content: &'a Value, field: &str) -> &'a [Value] {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[])
+}
+
+fn pending_request_ids(values: &[Value]) -> Vec<String> {
+    values
+        .iter()
+        .filter_map(|value| {
+            value
+                .get(REQUEST_ID_FIELD)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn approval_row_for(
+    rows: &[TimelineRow],
+    request_id: &str,
+) -> Option<crate::approval_card::ApprovalRow> {
+    rows.iter().find_map(|row| match row {
+        TimelineRow::Approval(approval)
+            if approval.request_id == request_id && approval.shows_card() =>
+        {
+            Some(approval.clone())
+        }
+        _ => None,
+    })
 }
 
 fn changed_override_ids(old: Option<&ItemOverrides>, new: Option<&ItemOverrides>) -> Vec<String> {
@@ -519,5 +642,6 @@ fn same_row_kind(left: Option<&TimelineRow>, right: &TimelineRow) -> bool {
         (Some(TimelineRow::User(_)), TimelineRow::User(_))
             | (Some(TimelineRow::Assistant(_)), TimelineRow::Assistant(_))
             | (Some(TimelineRow::Tool(_)), TimelineRow::Tool(_))
+            | (Some(TimelineRow::Approval(_)), TimelineRow::Approval(_))
     )
 }

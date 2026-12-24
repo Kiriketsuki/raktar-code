@@ -10,6 +10,8 @@ use gpui::{
     WeakEntity, Window, div, px, rgb,
 };
 
+use crate::approval_card_view::render_approval_row;
+use crate::approval_view::ApprovalRenderContext;
 use crate::local_time::{ClockConfig, TimeDisplay};
 use crate::main_window::current_theme;
 use crate::message_text_view::MessageTextBlockView;
@@ -40,6 +42,7 @@ pub(crate) struct RenderContext {
     pub text_blocks: TextBlocks,
     pub text_heights: TextHeights,
     pub weak: WeakEntity<TimelineView>,
+    pub approval: ApprovalRenderContext,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +66,7 @@ pub(crate) fn render_row(
         Assistant(message) => render_assistant_row(message, entry.block_index, context, window, cx),
         // Tool rows arrive in issue #335.
         Tool(_) => div().into_any_element(),
+        TimelineRow::Approval(approval) => render_approval_row(approval, context, window, cx),
     };
     div()
         .w_full()
@@ -466,7 +470,7 @@ fn cached_text_height(
         })
 }
 
-fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
+pub(crate) fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
     if text.is_empty() || width <= 0.0 {
         return 0.0;
     }

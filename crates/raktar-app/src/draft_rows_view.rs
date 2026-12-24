@@ -61,6 +61,12 @@ pub(crate) struct DraftRowsView {
     revision: u64,
 }
 
+pub(crate) struct ListScrollAnchor {
+    keys: Vec<String>,
+    within: f32,
+    x: f32,
+}
+
 impl DraftRowsView {
     pub(crate) fn new() -> Self {
         Self {
@@ -273,32 +279,48 @@ impl MainWindow {
         self.open_route(Route::Draft { draft_id }, window, cx);
     }
 
-    pub(crate) fn thread_list_scroll_anchor(&self) -> Option<(String, f32, f32)> {
-        let offset = self
-            .thread_list
-            .scroll_handle
-            .0
-            .borrow()
-            .base_handle
-            .offset();
-        let scroll_top = -offset.y.as_f32();
+    pub(crate) fn thread_list_scroll_anchor(&self) -> Option<ListScrollAnchor> {
+        let (offset_y, offset_x, viewport_height) = {
+            let state = self.thread_list.scroll_handle.0.borrow();
+            let offset = state.base_handle.offset();
+            let viewport_height = state
+                .last_item_size
+                .map_or(SIDEBAR_ROW_HEIGHT, |size| size.item.height.as_f32());
+            (offset.y.as_f32(), offset.x.as_f32(), viewport_height)
+        };
+        let scroll_top = -offset_y;
         if scroll_top <= 0.0 {
             return None;
         }
         let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
         let within = scroll_top - index as f32 * SIDEBAR_ROW_HEIGHT;
-        let key = self.sidebar_list_row_key(index)?;
-        Some((key, within, offset.x.as_f32()))
+        let visible_rows =
+            (((viewport_height + within) / SIDEBAR_ROW_HEIGHT).ceil() as usize).max(1);
+        let keys: Vec<String> = (index..index.saturating_add(visible_rows))
+            .filter_map(|row_index| self.sidebar_list_row_key(row_index))
+            .collect();
+        if keys.is_empty() {
+            return None;
+        }
+        Some(ListScrollAnchor {
+            keys,
+            within,
+            x: offset_x,
+        })
     }
 
-    pub(crate) fn restore_thread_list_scroll(&self, anchor: Option<(String, f32, f32)>) {
-        let Some((key, within, x)) = anchor else {
+    pub(crate) fn restore_thread_list_scroll(&self, anchor: Option<ListScrollAnchor>) {
+        let Some(anchor) = anchor else {
             return;
         };
-        let Some(index) = self.sidebar_list_index_of_key(&key) else {
+        let Some((position, index)) = anchor.keys.iter().enumerate().find_map(|(position, key)| {
+            self.sidebar_list_index_of_key(key)
+                .map(|index| (position, index))
+        }) else {
             return;
         };
-        let scroll_top = index as f32 * SIDEBAR_ROW_HEIGHT + within;
+        let scroll_top =
+            ((index as f32 - position as f32) * SIDEBAR_ROW_HEIGHT + anchor.within).max(0.0);
         let base = self
             .thread_list
             .scroll_handle
@@ -306,7 +328,7 @@ impl MainWindow {
             .borrow()
             .base_handle
             .clone();
-        base.set_offset(point(px(x), px(-scroll_top)));
+        base.set_offset(point(px(anchor.x), px(-scroll_top)));
     }
 
     fn sidebar_list_row_key(&self, index: usize) -> Option<String> {

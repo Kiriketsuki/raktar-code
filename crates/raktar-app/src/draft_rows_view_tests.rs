@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use raktar_client::{CatalogPhase, ConnectionState};
 
 use super::*;
+use crate::app_lifecycle::set_drafts;
 use crate::catalog_data::{CatalogData, ProjectRow, ThreadRow};
 use crate::local_connection::LocalConnectionView;
 use crate::local_state::Draft;
@@ -233,4 +234,46 @@ fn d3_a35_many_drafts_and_threads_scroll_to_last_rows(cx: &mut TestAppContext) {
     let tree = a11y_tree(&mut visual);
     assert!(tree.contains("Thread 59"));
     assert!(scroll_y(&mut visual, window) <= 0.0);
+}
+
+#[gpui::test]
+fn f2_a35_removed_top_draft_keeps_scroll_with_next_row(cx: &mut TestAppContext) {
+    let drafts = vec![
+        draft("draft-a", 4_000, "Draft A"),
+        draft("draft-b", 3_000, "Draft B"),
+        draft("draft-c", 2_000, "Draft C"),
+        draft("draft-d", 1_000, "Draft D"),
+    ];
+    let next_map: BTreeMap<String, Draft> = drafts
+        .iter()
+        .filter(|item| item.draft_id != "draft-b")
+        .map(|item| (item.draft_id.clone(), item.clone()))
+        .collect();
+    let threads = vec![
+        thread_row("t0", "Thread 0", 4_000),
+        thread_row("t1", "Thread 1", 3_000),
+    ];
+    let (_dir, window, mut visual) = open_sidebar(cx, "f2", drafts, threads);
+    with_main_view(&mut visual, window, |view, _window, _cx| {
+        let base = view
+            .thread_list
+            .scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .clone();
+        base.set_offset(point(px(0.0), px(-48.0)));
+    });
+    draw(&mut visual);
+    let before = scroll_y(&mut visual, window);
+    assert!(before <= 0.0);
+    with_main_view(&mut visual, window, move |_view, _window, cx| {
+        set_drafts(cx, next_map);
+        cx.notify();
+    });
+    draw(&mut visual);
+    let after = scroll_y(&mut visual, window);
+    assert!(after > before);
+    assert!((after + 16.0).abs() < 0.5);
+    assert!(!a11y_tree(&mut visual).contains("Draft, Draft B, Harbor Notes"));
 }

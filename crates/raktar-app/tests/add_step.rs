@@ -592,6 +592,7 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
         ErrorReason::Other("project-wsl-share".to_string()),
         ErrorReason::Other("project-worktree-metadata".to_string()),
     ];
+    let refused_count = refused.len();
     for (index, reason) in refused.into_iter().enumerate() {
         let path = format!("/home/person/refused-{index}");
         set_path(&mut visual, window, &path);
@@ -604,7 +605,7 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
         assert!(model.is_open());
         assert_eq!(model.path(), path.as_str());
     }
-    assert_eq!(call.requests().len(), refused.len());
+    assert_eq!(call.requests().len(), refused_count);
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(snapshot(ConnectionState::Reconnecting), Duration::ZERO, cx);
     });
@@ -622,7 +623,7 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
     let model = step_model(&mut visual, window);
     assert!(model.is_open());
     assert_eq!(model.path(), "/home/person/new");
-    assert_eq!(call.requests().len(), refused.len());
+    assert_eq!(call.requests().len(), refused_count);
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(snapshot(ConnectionState::Connected), Duration::ZERO, cx);
     });
@@ -642,7 +643,7 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
     let model = step_model(&mut visual, window);
     assert!(model.is_open());
     assert_eq!(model.path(), "/home/person/scope");
-    assert_eq!(call.requests().len(), refused.len());
+    assert_eq!(call.requests().len(), refused_count);
 }
 
 #[gpui::test]

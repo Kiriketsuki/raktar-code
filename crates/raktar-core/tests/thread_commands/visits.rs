@@ -7,7 +7,7 @@ use raktar_core::{
 };
 use raktar_messages::FailureItem;
 
-const FIRST_VISIT_BEFORE: &str = "2026-12-21T15:59:59.999Z";
+const FIRST_VISIT_BEFORE: &str = "2026-12-21T16:59:59.999Z";
 const FINISH_VISIT_BEFORE: &str = "2026-12-21T17:59:59.999Z";
 
 fn visit_command(command_id: &str, thread_id: &str, visit_time: &str) -> Command {

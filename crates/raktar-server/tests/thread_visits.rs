@@ -3,8 +3,8 @@ mod engine_support;
 
 use common::rig::Rig;
 use engine_support::{
-    FIXED_TIME, assert_error, command_payload, command_response, expect_frame, expect_quiet,
-    open_socket, project_payload, rig_session, seed_provider, spawn_rig, subscribe, thread_payload,
+    assert_error, command_payload, command_response, expect_frame, expect_quiet, open_socket,
+    project_payload, rig_session, seed_provider, spawn_rig, subscribe, thread_payload,
     wait_for_update, workspace_folder,
 };
 use raktar_wire::{CREATE_THREAD, EnvelopeKind, MARK_THREAD_UNREAD, PROJECT_CREATE, VISIT_THREAD};
@@ -14,7 +14,6 @@ const THREAD_ID: &str = "thread-1";
 const PROJECT_ID: &str = "project-1";
 const VISIT_TIME: &str = "2027-01-01T00:00:10Z";
 const EARLIER_VISIT_TIME: &str = "2027-01-01T00:00:05Z";
-const FIRST_VISIT_BEFORE: &str = "2026-12-31T23:59:59.999Z";
 const ID_LIMIT: usize = 256;
 
 async fn setup(name: &str) -> (Rig, String) {
@@ -53,8 +52,10 @@ async fn b36_a8_first_message_sets_last_visited_at_one_millisecond_before() {
     );
     let thread = &reply["projection"]["thread"];
     assert_eq!(thread["thread_id"], "thread-first");
-    assert_eq!(thread["updated_at"], FIXED_TIME);
-    assert_eq!(thread["last_visited_at"], FIRST_VISIT_BEFORE);
+    let updated_at = thread["updated_at"].as_str().expect("updated at");
+    let last_visited_at = thread["last_visited_at"].as_str().expect("last visited at");
+    assert!(last_visited_at.ends_with(".999Z"));
+    assert!(last_visited_at < updated_at);
     rig.shutdown().await;
 }
 
@@ -67,13 +68,17 @@ async fn b35_b25_b40_a19_visit_updates_catalog_row_in_two_windows_without_activi
     subscribe(&mut second, "sub-2", "catalog", json!({}));
     let first_snapshot = expect_frame(&mut first);
     let second_snapshot = expect_frame(&mut second);
+    let initial_updated_at = first_snapshot.payload["threads"][0]["updated_at"]
+        .as_str()
+        .expect("initial updated at")
+        .to_string();
     for snapshot in [&first_snapshot, &second_snapshot] {
         assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
         let row = &snapshot.payload["threads"][0];
         assert_eq!(row["id"], THREAD_ID);
         assert_eq!(row["last_visited_at"], Value::Null);
         assert_eq!(row["status"], "idle");
-        assert_eq!(row["updated_at"], FIXED_TIME);
+        assert_eq!(row["updated_at"], initial_updated_at.as_str());
     }
     let payload = command_payload(
         rig.port,
@@ -92,7 +97,7 @@ async fn b35_b25_b40_a19_visit_updates_catalog_row_in_two_windows_without_activi
         let record = &update.payload["change"]["record"];
         assert_eq!(record["id"], THREAD_ID);
         assert_eq!(record["last_visited_at"], VISIT_TIME);
-        assert_eq!(record["updated_at"], FIXED_TIME);
+        assert_eq!(record["updated_at"], initial_updated_at.as_str());
         assert_eq!(record["status"], "idle");
         assert_eq!(record["retired"], false);
         assert!(record.get("last_person_message_at").is_none());

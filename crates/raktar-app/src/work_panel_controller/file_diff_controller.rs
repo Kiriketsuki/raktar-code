@@ -8,6 +8,7 @@ use gpui::{App, ClickEvent, ClipboardItem, Context, FocusHandle, Window};
 
 use raktar_client::{ClientError, FileDiffResult};
 
+use crate::control_look::{control_focus_handle, window_focus_origin};
 use crate::file_diff_model::{
     DiffLayout, FileDiffError, FileDiffOutcome, REASON_DIFF_READ_FAILED,
     file_diff_error_from_client_error,
@@ -52,11 +53,11 @@ impl FileDiffRuntime {
         self.controls
             .entry(key.clone())
             .or_insert_with(|| FileDiffControls {
-                layout: cx.focus_handle().tab_stop(true),
-                wrap: cx.focus_handle().tab_stop(true),
-                whitespace: cx.focus_handle().tab_stop(true),
-                body: cx.focus_handle().tab_stop(true),
-                copy_path: cx.focus_handle().tab_stop(true),
+                layout: control_focus_handle(cx),
+                wrap: control_focus_handle(cx),
+                whitespace: control_focus_handle(cx),
+                body: control_focus_handle(cx),
+                copy_path: control_focus_handle(cx),
             });
         self.lists.entry(key.clone()).or_default();
     }
@@ -82,6 +83,7 @@ impl FileDiffRuntime {
     pub(super) fn handlers_for(
         &self,
         key: &WorkPanelThreadKey,
+        window: &Window,
         cx: &mut Context<MainWindow>,
     ) -> Option<FileDiffHandlers> {
         let controls = self.controls.get(key)?;
@@ -97,8 +99,20 @@ impl FileDiffRuntime {
             whitespace_focus: controls.whitespace.clone(),
             body_focus: controls.body.clone(),
             copy_path_focus: controls.copy_path.clone(),
+            focus_origin: window_focus_origin(window, cx),
             lists,
         })
+    }
+
+    pub(super) fn focus_handles_for(&self, key: &WorkPanelThreadKey) -> Option<[FocusHandle; 5]> {
+        let c = self.controls.get(key)?;
+        Some([
+            c.body.clone(),
+            c.copy_path.clone(),
+            c.layout.clone(),
+            c.wrap.clone(),
+            c.whitespace.clone(),
+        ])
     }
 
     pub(super) fn has_focus(&self, key: &WorkPanelThreadKey, window: &Window) -> bool {

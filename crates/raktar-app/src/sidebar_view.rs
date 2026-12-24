@@ -6,6 +6,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, actions, div, px, rgb, rgba,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::shortcuts::{Chord, Platform, shortcut_label};
 use crate::sidebar_frame::{SidebarFrameView, SidebarMode};
 use crate::texts;
@@ -75,29 +77,32 @@ pub fn render_sidebar_control(
     platform: Platform,
     chord: &Chord,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = sidebar_control_label(view);
     let tooltip = sidebar_control_tooltip(view, platform, chord);
     let tooltip_for_view = tooltip.clone();
-    let mut control = div()
-        .id(SIDEBAR_TOGGLE_ID)
-        .debug_selector(|| SIDEBAR_TOGGLE_ID.to_string())
-        .flex()
-        .items_center()
-        .justify_center()
-        .h_full()
-        .w(px(WINDOW_CONTROL_WIDTH))
-        .track_focus(focus)
-        .tab_stop(true)
-        .role(Role::Button)
-        .aria_label(label)
-        .aria_description(tooltip)
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .on_click(click)
-        .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
-        .child(texts::SIDEBAR_TOGGLE_SYMBOL);
+    let mut control = apply_control_look(
+        div()
+            .id(SIDEBAR_TOGGLE_ID)
+            .debug_selector(|| SIDEBAR_TOGGLE_ID.to_string())
+            .flex()
+            .items_center()
+            .justify_center()
+            .h_full()
+            .w(px(WINDOW_CONTROL_WIDTH))
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_description(tooltip)
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.foreground))
+            .on_click(click)
+            .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
+            .child(texts::SIDEBAR_TOGGLE_SYMBOL),
+        Some(focus),
+        ControlLook::borderless_button(theme.palette, origin, true),
+    );
     if cfg!(target_os = "macos") {
         control = control.ml(px(MACOS_TRAFFIC_LIGHTS_WIDTH));
     }
@@ -112,28 +117,31 @@ pub struct SidebarContent {
 pub fn render_sidebar_settings_control(
     theme: &Theme,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .id(SIDEBAR_SETTINGS_ID)
-        .debug_selector(|| SIDEBAR_SETTINGS_ID.to_string())
-        .track_focus(focus)
-        .tab_stop(true)
-        .role(Role::Button)
-        .aria_label(texts::SIDEBAR_SETTINGS_LABEL)
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(CONTENT_GAP))
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .on_click(click)
-        .child(texts::SIDEBAR_SETTINGS_LABEL)
+    apply_control_look(
+        div()
+            .id(SIDEBAR_SETTINGS_ID)
+            .debug_selector(|| SIDEBAR_SETTINGS_ID.to_string())
+            .role(Role::Button)
+            .aria_label(texts::SIDEBAR_SETTINGS_LABEL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(CONTENT_GAP))
+            .px(px(CONTROL_PADDING_X))
+            .py(px(CONTROL_PADDING_Y))
+            .border_1()
+            .border_color(rgb(theme.palette.border))
+            .rounded_sm()
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.foreground))
+            .on_click(click)
+            .child(texts::SIDEBAR_SETTINGS_LABEL),
+        Some(focus),
+        ControlLook::button(theme.palette, origin, true),
+    )
 }
 
 pub fn render_sidebar_panel(

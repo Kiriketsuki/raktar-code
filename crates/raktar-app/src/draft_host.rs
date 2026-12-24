@@ -268,7 +268,7 @@ impl MainWindow {
         };
         let composer_width = column_layout(window_width, area_width).width;
         let view = self.chooser_view_model(cx)?;
-        let send_row = self.composer_control_row(theme, &view, composer_width, cx);
+        let send_row = self.composer_control_row(theme, &view, composer_width, window, cx);
         let composer = self.drafts.composer.clone();
         if let Some(composer) = composer.as_ref() {
             composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));

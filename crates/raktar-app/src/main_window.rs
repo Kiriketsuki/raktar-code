@@ -19,12 +19,10 @@ use crate::app_lifecycle::{
     save_placement_on_close, saved_sidebar_open, snapshot_error, window_bounds_of,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
-use crate::boot_view::{
-    BootContent, ConnectionContent, MainContent, MainViewState, fatal_effect_message,
-};
+use crate::boot_view::{BootContent, ConnectionContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::environment_data::EnvironmentViewData;
-use crate::environment_view::initial_sidebar_shortcuts;
+use crate::environment_view::{AppliedShortcuts, initial_shortcuts};
 use crate::error_notice::ErrorOrigin;
 use crate::focus_return::FocusReturn;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
@@ -207,11 +205,12 @@ pub struct MainWindow {
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
+    pub(crate) drafts: crate::draft_host::DraftHost,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
     pub(crate) environment: EnvironmentViewData,
-    pub(crate) applied_sidebar_shortcuts: Vec<String>,
+    pub(crate) applied_shortcuts: AppliedShortcuts,
     applied_title: Option<String>,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
@@ -245,11 +244,12 @@ impl MainWindow {
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
+            drafts: crate::draft_host::DraftHost::new(),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
             environment: EnvironmentViewData::NotReadYet,
-            applied_sidebar_shortcuts: initial_sidebar_shortcuts(cx),
+            applied_shortcuts: initial_shortcuts(cx),
             applied_title: None,
             minimize_focus: cx.focus_handle(),
             maximize_focus: cx.focus_handle(),
@@ -280,6 +280,7 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
+        self.install_drafts(window, cx);
         self.install_add_step_events(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);
@@ -369,13 +370,13 @@ impl MainWindow {
             }
             ShellEvent::Effects(effects) => {
                 self.state.apply_effects(&effects);
-                if let Some(message) = fatal_effect_message(&effects) {
-                    open_error_window(cx, ErrorOrigin::Startup, message.to_string());
+                if let Some(message) = crate::second_start::fatal_effect_message(&effects) {
+                    open_error_window(cx, ErrorOrigin::Startup, message);
                 }
                 true
             }
             ShellEvent::Snapshot(snapshot) => {
-                self.state.apply_snapshot(snapshot);
+                self.apply_snapshot_with_draft_cleanup(snapshot, cx);
                 true
             }
             ShellEvent::Catalog(data) => {
@@ -435,7 +436,7 @@ impl Render for MainWindow {
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
         let thread_ready = self.thread_ready();
         let main_area = if self.app_shown {
-            self.render_route_area(&theme, cx)
+            self.render_route_area(&theme, window, cx)
         } else {
             render_main_content(&theme, content, &self.retry_focus, retry_click)
         };
@@ -450,6 +451,7 @@ impl Render for MainWindow {
             .track_focus(&self.root_focus)
             .bg(rgb(theme.palette.background))
             .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+            .on_action(cx.listener(MainWindow::on_new_thread_action))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {

@@ -236,6 +236,9 @@ impl LocalConnectionShell {
         for update in pending {
             self.view = self.view.clone().apply_update(update);
         }
+        if let Some(controller) = self.streams.as_mut() {
+            controller.set_identity(self.view.identity.as_deref());
+        }
     }
 
     fn sync_readiness(&mut self) -> Result<(), ShellConnectionError> {

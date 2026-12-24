@@ -17,14 +17,14 @@ pub struct VisitRunMarker {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadVisitMarker {
-    pub updated_at: Option<Timestamp>,
+    pub change_time: Option<Timestamp>,
     pub run: Option<VisitRunMarker>,
 }
 
 impl ThreadVisitMarker {
     pub fn from_row(row: &ThreadRow) -> Self {
         Self {
-            updated_at: row.updated_at,
+            change_time: visit_change_time(row),
             run: row.presented_run.as_ref().map(|run| VisitRunMarker {
                 run_id: run.run_id.clone(),
                 status: run.status.clone(),
@@ -79,7 +79,7 @@ impl ThreadVisits {
         mut self,
         at: Duration,
         change_time: Option<Timestamp>,
-        _last_visit: Option<Timestamp>,
+        last_visit: Option<Timestamp>,
         focused: bool,
     ) -> (Self, Option<Timestamp>) {
         self.open = true;
@@ -90,6 +90,11 @@ impl ThreadVisits {
         let Some(change_time) = change_time else {
             return (self, None);
         };
+        if is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            self.pending = None;
+            return (self, None);
+        }
         if focused {
             (self.emit(at, change_time), Some(change_time))
         } else {
@@ -115,6 +120,44 @@ impl ThreadVisits {
             return (self, None);
         }
         (self.emit(at, change_time), Some(change_time))
+    }
+
+    pub fn pending_deadline(&self) -> Option<Duration> {
+        if !self.open || !self.focused {
+            return None;
+        }
+        let pending = self.pending?;
+        if self.is_reported(pending) {
+            return None;
+        }
+        self.last_sent_at?.checked_add(VISIT_MIN_INTERVAL)
+    }
+
+    pub fn tick(
+        mut self,
+        at: Duration,
+        last_visit: Option<Timestamp>,
+    ) -> (Self, Option<Timestamp>) {
+        if !self.open || !self.focused {
+            return (self, None);
+        }
+        let Some(change_time) = self.pending else {
+            return (self, None);
+        };
+        if self.is_reported(change_time) {
+            self.pending = None;
+            return (self, None);
+        }
+        if is_covered(last_visit, change_time) {
+            self.reported_change = Some(change_time);
+            self.pending = None;
+            return (self, None);
+        }
+        if self.is_due(at) {
+            (self.emit(at, change_time), Some(change_time))
+        } else {
+            (self, None)
+        }
     }
 
     pub fn focus_lost(mut self) -> Self {
@@ -210,6 +253,30 @@ fn is_terminal_status(status: &str) -> bool {
 
 fn is_covered(last_visit: Option<Timestamp>, change_time: Timestamp) -> bool {
     last_visit.is_some_and(|visit| change_time <= visit)
+}
+
+pub fn visit_change_time(row: &ThreadRow) -> Option<Timestamp> {
+    let run = row.presented_run.as_ref();
+    [
+        row.updated_at,
+        row.revived_at,
+        row.last_person_message_at,
+        run.and_then(|run| run.requested_at),
+        run.and_then(|run| run.started_at),
+        run.and_then(|run| run.completed_at),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+}
+
+pub fn visit_millis_ceil(time: Timestamp) -> i64 {
+    let millis = time.as_millisecond();
+    if time.subsec_nanosecond().rem_euclid(1_000_000) == 0 {
+        millis
+    } else {
+        millis.saturating_add(1)
+    }
 }
 
 #[cfg(test)]

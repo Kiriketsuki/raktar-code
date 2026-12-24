@@ -1,12 +1,13 @@
 //! Pure thread list model of spec 09 B1 to B18, E13 to E15, A1 to A12.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use raktar_client::ConnectionState;
 
-use crate::catalog_data::{CatalogData, PresentedRunRow, ServerVisitTime, ThreadRow};
+use crate::catalog_data::{PresentedRunRow, ServerVisitTime, ThreadRow};
 use crate::texts;
 
 pub const STATUS_QUEUED: &str = "queued";
@@ -62,31 +63,35 @@ pub struct ThreadList {
 
 pub struct ThreadListInput<'a> {
     pub rows: &'a [ThreadRow],
-    pub project_id: Option<&'a str>,
     pub connection: ConnectionState,
     pub open_thread: Option<&'a str>,
     pub saved_visits: &'a BTreeMap<String, i64>,
     pub now: Timestamp,
 }
 
-pub fn active_project_id(catalog: &CatalogData) -> Option<&str> {
-    catalog
-        .projects
-        .first()
-        .map(|project| project.project_id.as_str())
+#[derive(Debug, Clone)]
+pub struct ThreadListKey {
+    pub rows: Arc<Vec<ThreadRow>>,
+    pub connection: ConnectionState,
+    pub open_thread: Option<String>,
+    pub visits_revision: u64,
+    pub tick_revision: u64,
 }
 
+impl PartialEq for ThreadListKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.rows, &other.rows)
+            && self.connection == other.connection
+            && self.open_thread == other.open_thread
+            && self.visits_revision == other.visits_revision
+            && self.tick_revision == other.tick_revision
+    }
+}
+
+impl Eq for ThreadListKey {}
+
 pub fn build_thread_list(input: ThreadListInput<'_>) -> ThreadList {
-    let mut rows: Vec<&ThreadRow> = input
-        .rows
-        .iter()
-        .filter(|row| !row.retired)
-        .filter(|row| {
-            input
-                .project_id
-                .is_some_and(|project_id| row.project_id == project_id)
-        })
-        .collect();
+    let mut rows: Vec<&ThreadRow> = input.rows.iter().filter(|row| !row.retired).collect();
     rows.sort_by(|left, right| {
         order_time(right)
             .cmp(&order_time(left))

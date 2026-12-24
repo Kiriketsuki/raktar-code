@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window, div, px, rgb, uniform_list,
+    ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Task,
+    UniformListScrollHandle, Window, div, point, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
 
-use crate::app_lifecycle::{fatal_shown, local_state, runtime_now, with_drafts};
+use crate::app_lifecycle::{fatal_shown, runtime_now, with_drafts, with_sidebar_visits};
+use crate::catalog_data::ThreadRow;
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
 use crate::route_view::Route;
@@ -26,25 +27,45 @@ use crate::theme::{
     TEXT_SIZE_BODY, Theme,
 };
 use crate::thread_list_model::{
-    EVERY_SECOND, ThreadList, ThreadListInput, ThreadListRow, ThreadListTick, active_project_id,
+    EVERY_SECOND, ThreadList, ThreadListInput, ThreadListKey, ThreadListRow, ThreadListTick,
     build_thread_list, effective_last_visit,
 };
-use crate::thread_visits::{ThreadVisitMarker, ThreadVisits};
+use crate::thread_visits::{ThreadVisitMarker, ThreadVisits, visit_millis_ceil};
 
 pub const SIDEBAR_NEW_THREAD_ID: &str = "sidebar-new-thread";
 const THREAD_ROWS_LIST_ID: &str = "thread-list-rows";
 const EMPTY_NOTE_ID: &str = "sidebar-empty-note";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ThreadListTimer {
+enum ListTimer {
     None,
     EverySecond,
     Minute { due_ms: i64 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ThreadListTimer {
+    list: ListTimer,
+    visit_due: Option<Duration>,
+}
+
+impl ThreadListTimer {
+    const NONE: Self = Self {
+        list: ListTimer::None,
+        visit_due: None,
+    };
+
+    fn is_none(self) -> bool {
+        self.list == ListTimer::None && self.visit_due.is_none()
+    }
+}
+
 pub(crate) struct ThreadListView {
     rows: Arc<Vec<ThreadListRow>>,
     tick: ThreadListTick,
+    list_key: Option<ThreadListKey>,
+    visits_revision: u64,
+    tick_revision: u64,
     focus_handles: BTreeMap<String, FocusHandle>,
     new_thread_focus: FocusHandle,
     scroll_handle: UniformListScrollHandle,
@@ -62,11 +83,14 @@ impl ThreadListView {
         Self {
             rows: Arc::new(Vec::new()),
             tick: ThreadListTick::None,
+            list_key: None,
+            visits_revision: 0,
+            tick_revision: 0,
             focus_handles: BTreeMap::new(),
             new_thread_focus: cx.focus_handle().tab_stop(true),
             scroll_handle: UniformListScrollHandle::new(),
             timer: None,
-            timer_kind: ThreadListTimer::None,
+            timer_kind: ThreadListTimer::NONE,
             timer_generation: 0,
             visit_thread_id: None,
             visit_machine: ThreadVisits::new(),
@@ -89,9 +113,20 @@ impl MainWindow {
         &self.thread_list.new_thread_focus
     }
 
+    pub fn thread_list_first_visible_thread(&self) -> Option<String> {
+        let offset = self.thread_list.scroll_handle.base_handle.offset();
+        let scroll_top = (-offset.y.as_f32()).max(0.0);
+        let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
+        self.thread_list
+            .rows
+            .get(index)
+            .map(|row| row.thread_id.clone())
+    }
+
     pub(crate) fn sync_thread_visit_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = window.is_window_active();
         self.apply_visit_focus(focused, cx);
+        cx.notify();
     }
 
     pub(crate) fn sync_thread_visit(&mut self, focused: Option<bool>, cx: &mut Context<Self>) {
@@ -141,13 +176,14 @@ impl MainWindow {
         let Some(row) = self.view.catalog().thread(&thread_id).cloned() else {
             return;
         };
-        let saved = saved_visits(cx);
-        let last_visit = effective_last_visit(&row, &saved);
+        let last_visit = visit_last_visit(cx, &row);
         let at = runtime_now(&*cx);
         let focused = self.thread_list.visit_focused;
-        let (machine, visit) = ThreadVisits::new().opened(at, row.updated_at, last_visit, focused);
+        let marker = ThreadVisitMarker::from_row(&row);
+        let (machine, visit) =
+            ThreadVisits::new().opened(at, marker.change_time, last_visit, focused);
         self.thread_list.visit_machine = machine;
-        self.thread_list.visit_seen = Some(ThreadVisitMarker::from_row(&row));
+        self.thread_list.visit_seen = Some(marker);
         if let Some(visit) = visit {
             self.deliver_thread_visit(&thread_id, visit, cx);
         }
@@ -165,15 +201,14 @@ impl MainWindow {
             return;
         }
         let previous = self.thread_list.visit_seen.replace(marker.clone());
-        let saved = saved_visits(cx);
-        let last_visit = effective_last_visit(&row, &saved);
+        let last_visit = visit_last_visit(cx, &row);
         let at = runtime_now(&*cx);
         let finish_time = marker.run.as_ref().and_then(|run| run.finish_time);
         let current = self.thread_list.visit_machine.clone();
         let (machine, visit) = if ThreadVisitMarker::run_ended(previous.as_ref(), &marker) {
-            current.run_ended(at, marker.updated_at, finish_time, last_visit)
+            current.run_ended(at, marker.change_time, finish_time, last_visit)
         } else {
-            current.record_changed(at, marker.updated_at, last_visit)
+            current.record_changed(at, marker.change_time, last_visit)
         };
         self.thread_list.visit_machine = machine;
         if let Some(visit) = visit {
@@ -184,14 +219,28 @@ impl MainWindow {
     fn open_row_last_visit(&self, cx: &App) -> Option<Timestamp> {
         let thread_id = self.thread_list.visit_thread_id.as_deref()?;
         let row = self.view.catalog().thread(thread_id)?;
-        let saved = saved_visits(cx);
-        effective_last_visit(row, &saved)
+        visit_last_visit(cx, row)
     }
 
     fn deliver_thread_visit(&mut self, thread_id: &str, visit: Timestamp, cx: &mut Context<Self>) {
         // Issue #367 sends the typed Visit thread command here before the saved time.
-        crate::app_lifecycle::record_thread_visit(cx, thread_id, visit.as_millisecond());
+        crate::app_lifecycle::record_thread_visit(cx, thread_id, visit_millis_ceil(visit));
+        self.thread_list.visits_revision = self.thread_list.visits_revision.wrapping_add(1);
         cx.notify();
+    }
+
+    fn advance_visit_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_list.visit_thread_id.clone() else {
+            return;
+        };
+        let last_visit = self.open_row_last_visit(cx);
+        let at = runtime_now(&*cx);
+        let current = self.thread_list.visit_machine.clone();
+        let (machine, visit) = current.tick(at, last_visit);
+        self.thread_list.visit_machine = machine;
+        if let Some(visit) = visit {
+            self.deliver_thread_visit(&thread_id, visit, cx);
+        }
     }
 
     pub(crate) fn render_sidebar_content(
@@ -351,7 +400,6 @@ impl MainWindow {
         let row_id = thread_row_id(&row.thread_id);
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
-        let key_thread = row.thread_id.clone();
         let mut element = div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())
@@ -369,11 +417,6 @@ impl MainWindow {
             .text_color(rgb(theme.palette.foreground))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if is_row_activate_key(event) {
-                    this.open_sidebar_thread(key_thread.clone(), window, cx);
-                }
             }));
         if row.mark.open {
             element = element.bg(rgb(theme.palette.selection_background));
@@ -409,37 +452,117 @@ impl MainWindow {
         );
     }
 
-    fn compute_thread_list(&self, cx: &mut Context<Self>) -> ThreadList {
-        let saved_visits = saved_visits(cx);
-        let catalog = self.view.catalog();
-        let project_id = active_project_id(catalog).map(str::to_string);
-        let open_thread = self.view.route().thread_id().map(str::to_string);
-        build_thread_list(ThreadListInput {
-            rows: &catalog.threads,
-            project_id: project_id.as_deref(),
-            connection: self.state.connection.state,
-            open_thread: open_thread.as_deref(),
-            saved_visits: &saved_visits,
-            now: Timestamp::now(),
-        })
+    fn build_list_for(
+        &self,
+        cx: &Context<Self>,
+        rows: &[ThreadRow],
+        connection: raktar_client::ConnectionState,
+        open_thread: Option<&str>,
+        now: Timestamp,
+    ) -> ThreadList {
+        let result = with_sidebar_visits(cx, |saved_visits| {
+            build_thread_list(ThreadListInput {
+                rows,
+                connection,
+                open_thread,
+                saved_visits,
+                now,
+            })
+        });
+        match result {
+            Some(list) => list,
+            None => {
+                let empty = BTreeMap::new();
+                build_thread_list(ThreadListInput {
+                    rows,
+                    connection,
+                    open_thread,
+                    saved_visits: &empty,
+                    now,
+                })
+            }
+        }
     }
 
     fn update_thread_list(&mut self, cx: &mut Context<Self>) -> ThreadListTick {
-        let list = self.compute_thread_list(cx);
+        let rows = self.view.catalog().threads.clone();
+        let connection = self.state.connection.state;
+        let open_thread = self.view.route().thread_id();
+        let key = ThreadListKey {
+            rows: Arc::clone(&rows),
+            connection,
+            open_thread: open_thread.map(str::to_string),
+            visits_revision: self.thread_list.visits_revision,
+            tick_revision: self.thread_list.tick_revision,
+        };
+        if self.thread_list.list_key.as_ref() == Some(&key) {
+            return self.thread_list.tick;
+        }
+        let list = self.build_list_for(cx, &rows, connection, open_thread, Timestamp::now());
+        let anchor = self.thread_list_scroll_anchor();
         let ids: BTreeSet<String> = list.rows.iter().map(|row| row.thread_id.clone()).collect();
         self.thread_list
             .focus_handles
             .retain(|id, _| ids.contains(id));
-        self.thread_list.rows = Arc::new(list.rows);
-        self.thread_list.tick = list.tick;
-        list.tick
+        let ThreadList {
+            rows: model_rows,
+            tick,
+        } = list;
+        self.thread_list.rows = Arc::new(model_rows);
+        self.thread_list.tick = tick;
+        self.thread_list.list_key = Some(key);
+        self.restore_thread_list_scroll(anchor);
+        tick
+    }
+
+    fn thread_list_scroll_anchor(&self) -> Option<(String, f32, f32)> {
+        let offset = self.thread_list.scroll_handle.base_handle.offset();
+        let scroll_top = -offset.y.as_f32();
+        if scroll_top <= 0.0 {
+            return None;
+        }
+        let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
+        let within = scroll_top - index as f32 * SIDEBAR_ROW_HEIGHT;
+        self.thread_list
+            .rows
+            .get(index)
+            .map(|row| (row.thread_id.clone(), within, offset.x.as_f32()))
+    }
+
+    fn restore_thread_list_scroll(&self, anchor: Option<(String, f32, f32)>) {
+        let Some((thread_id, within, x)) = anchor else {
+            return;
+        };
+        let Some(index) = self
+            .thread_list
+            .rows
+            .iter()
+            .position(|row| row.thread_id == thread_id)
+        else {
+            return;
+        };
+        let scroll_top = index as f32 * SIDEBAR_ROW_HEIGHT + within;
+        self.thread_list
+            .scroll_handle
+            .base_handle
+            .set_offset(point(px(x), px(-scroll_top)));
+    }
+
+    fn desired_timer(&self) -> ThreadListTimer {
+        let list = list_timer_kind(self.thread_list.tick);
+        let visit_due = if self.thread_list.visit_thread_id.is_some() {
+            self.thread_list.visit_machine.pending_deadline()
+        } else {
+            None
+        };
+        ThreadListTimer { list, visit_due }
     }
 
     fn sync_thread_list_timer(&mut self, cx: &mut Context<Self>) {
-        let desired = timer_kind(self.thread_list.tick);
-        if desired == ThreadListTimer::None {
+        let desired = self.desired_timer();
+        if desired.is_none() {
             self.thread_list.timer = None;
-            self.thread_list.timer_kind = ThreadListTimer::None;
+            self.thread_list.timer_kind = ThreadListTimer::NONE;
             self.thread_list.timer_generation = self.thread_list.timer_generation.wrapping_add(1);
             return;
         }
@@ -453,7 +576,7 @@ impl MainWindow {
         self.thread_list.timer_kind = kind;
         self.thread_list.timer_generation = self.thread_list.timer_generation.wrapping_add(1);
         let generation = self.thread_list.timer_generation;
-        let mut delay = timer_delay(kind);
+        let mut delay = timer_delay(kind, runtime_now(&*cx));
         self.thread_list.timer = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(delay).await;
@@ -461,14 +584,16 @@ impl MainWindow {
                     if view.thread_list.timer_generation != generation {
                         return None;
                     }
-                    let tick = view.update_thread_list(cx);
-                    let next_kind = timer_kind(tick);
+                    view.thread_list.tick_revision = view.thread_list.tick_revision.wrapping_add(1);
+                    view.advance_visit_tick(cx);
+                    view.update_thread_list(cx);
+                    let next_kind = view.desired_timer();
                     view.thread_list.timer_kind = next_kind;
                     cx.notify();
-                    if next_kind == ThreadListTimer::None {
+                    if next_kind.is_none() {
                         None
                     } else {
-                        Some(timer_delay(next_kind))
+                        Some(timer_delay(next_kind, runtime_now(&*cx)))
                     }
                 });
                 match next {
@@ -505,6 +630,10 @@ fn attach_title_and_open(
     element
 }
 
+fn visit_last_visit(cx: &App, row: &ThreadRow) -> Option<Timestamp> {
+    with_sidebar_visits(cx, |saved| effective_last_visit(row, saved)).flatten()
+}
+
 fn attach_status_slot(element: Stateful<Div>, row: &ThreadListRow, theme: &Theme) -> Stateful<Div> {
     let mut pieces = Vec::new();
     if row.mark.pending_request {
@@ -535,35 +664,29 @@ fn attach_status_slot(element: Stateful<Div>, row: &ThreadListRow, theme: &Theme
     )
 }
 
-fn is_row_activate_key(event: &KeyDownEvent) -> bool {
-    if event.keystroke.modifiers.modified() {
-        return false;
-    }
-    matches!(event.keystroke.key.as_str(), "enter" | "space")
-}
-
-fn timer_kind(tick: ThreadListTick) -> ThreadListTimer {
+fn list_timer_kind(tick: ThreadListTick) -> ListTimer {
     match tick {
-        ThreadListTick::None => ThreadListTimer::None,
-        ThreadListTick::EverySecond => ThreadListTimer::EverySecond,
-        ThreadListTick::Minute { due_ms } => ThreadListTimer::Minute { due_ms },
+        ThreadListTick::None => ListTimer::None,
+        ThreadListTick::EverySecond => ListTimer::EverySecond,
+        ThreadListTick::Minute { due_ms } => ListTimer::Minute { due_ms },
     }
 }
 
-fn timer_delay(kind: ThreadListTimer) -> Duration {
-    match kind {
-        ThreadListTimer::None => Duration::ZERO,
-        ThreadListTimer::EverySecond => EVERY_SECOND,
-        ThreadListTimer::Minute { due_ms } => {
+fn timer_delay(kind: ThreadListTimer, now: Duration) -> Duration {
+    let list = match kind.list {
+        ListTimer::None => None,
+        ListTimer::EverySecond => Some(EVERY_SECOND),
+        ListTimer::Minute { due_ms } => {
             let now_ms = Timestamp::now().as_millisecond();
             let delay_ms = due_ms.saturating_sub(now_ms).max(0);
-            Duration::from_millis(u64::try_from(delay_ms).unwrap_or(0))
+            Some(Duration::from_millis(u64::try_from(delay_ms).unwrap_or(0)))
         }
+    };
+    let visit = kind.visit_due.map(|due| due.saturating_sub(now));
+    match (list, visit) {
+        (Some(list), Some(visit)) => list.min(visit),
+        (Some(list), None) => list,
+        (None, Some(visit)) => visit,
+        (None, None) => Duration::ZERO,
     }
-}
-
-fn saved_visits(cx: &App) -> BTreeMap<String, i64> {
-    local_state(cx)
-        .map(|state| state.sidebar.last_visit_times)
-        .unwrap_or_default()
 }

@@ -496,3 +496,31 @@ fn b18_a8_reopen_after_four_minutes_keeps_content_and_after_six_loads_new() {
     let data = controller.thread_data().expect("fresh thread data");
     assert!(!data.has_projection);
 }
+
+#[test]
+fn v9_identity_change_drops_closed_thread_views() {
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    let _ = controller.start(now);
+    controller.set_identity(Some("env-a"));
+    let _ = controller.route_changed(Some("t1".to_string()), now);
+    let snapshot = ThreadSnapshot {
+        cursor: 4,
+        projection: json!({"thread": {"thread_id": "t1", "title": "Alpha"}}),
+        older_page_token: None,
+        has_older_items: None,
+    };
+    let _ = controller.thread_event(ThreadStreamEvent::Snapshot(snapshot), now);
+    let _ = controller.thread_event(ThreadStreamEvent::Marker, now);
+    let _ = controller.route_changed(Some("t2".to_string()), now);
+    controller.set_identity(Some("env-b"));
+    let actions = controller.route_changed(Some("t1".to_string()), now + Duration::from_secs(1));
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        StreamAction::SubscribeThread {
+            thread_id,
+            cursor: None,
+            ..
+        } if thread_id == "t1"
+    )));
+}

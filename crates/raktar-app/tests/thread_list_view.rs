@@ -172,6 +172,12 @@ fn route(visual: &mut VisualTestContext, window: AnyWindowHandle) -> Route {
     with_main_view(visual, window, |view, _window, _cx| view.route().clone())
 }
 
+fn first_visible_thread(visual: &mut VisualTestContext, window: AnyWindowHandle) -> Option<String> {
+    with_main_view(visual, window, |view, _window, _cx| {
+        view.thread_list_first_visible_thread()
+    })
+}
+
 fn click_id(visual: &mut VisualTestContext, id: &'static str) {
     let bounds: Bounds<Pixels> = visual.debug_bounds(id).expect("control bounds");
     visual.simulate_click(bounds.center(), gpui::Modifiers::none());
@@ -372,4 +378,79 @@ fn b53_a19_opening_a_failed_thread_records_a_visit_and_clears_unread(cx: &mut Te
     });
     draw(&mut visual);
     assert!(!support::a11y_tree(&mut visual).contains("Failed"));
+}
+
+#[gpui::test]
+fn v1_open_thread_clears_unread_when_a_run_ends_with_the_same_updated_at(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "v1-run-end");
+    let updated_at = ts(-60_000);
+    let mut running = row("t1", "Alpha", 1_000);
+    running.updated_at = Some(updated_at);
+    running.presented_run = Some(PresentedRunRow {
+        run_id: "r1".to_string(),
+        status: "running".to_string(),
+        requested_at: Some(ts(-30_000)),
+        started_at: Some(ts(-20_000)),
+        completed_at: None,
+    });
+    apply_catalog(&mut visual, window, catalog(vec![running.clone()]));
+    support::activate(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t1".to_string(),
+            },
+            window,
+            cx,
+        );
+    });
+    draw(&mut visual);
+    let mut completed = running;
+    completed.updated_at = Some(updated_at);
+    completed.presented_run = Some(PresentedRunRow {
+        run_id: "r1".to_string(),
+        status: "completed".to_string(),
+        requested_at: Some(ts(-30_000)),
+        started_at: Some(ts(-20_000)),
+        completed_at: Some(ts(-5_000)),
+    });
+    apply_catalog(&mut visual, window, catalog(vec![completed]));
+    assert!(!support::a11y_tree(&mut visual).contains("Done"));
+}
+
+#[gpui::test]
+fn v5_new_row_above_keeps_the_scrolled_first_visible_thread(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "scroll-anchor");
+    let rows: Vec<ThreadRow> = (0..100)
+        .map(|index| {
+            row(
+                &format!("t{index:03}"),
+                &format!("Thread {index}"),
+                index as i64 * 1_000,
+            )
+        })
+        .collect();
+    apply_catalog(&mut visual, window, catalog(rows.clone()));
+    draw(&mut visual);
+    assert_eq!(
+        first_visible_thread(&mut visual, window).as_deref(),
+        Some("t099")
+    );
+    let position = point(
+        px(SIDEBAR_WIDTH / 2.0),
+        px(TOP_BAR_HEIGHT + SIDEBAR_PART_HEIGHT + 40.0),
+    );
+    visual.simulate_scroll(position, point(px(0.0), px(-64.0)));
+    draw(&mut visual);
+    let scrolled = first_visible_thread(&mut visual, window).expect("scrolled row");
+    assert_ne!(scrolled, "t099");
+    let mut with_new = rows;
+    with_new.push(row("t-new", "New top", 200_000));
+    apply_catalog(&mut visual, window, catalog(with_new));
+    draw(&mut visual);
+    assert_eq!(
+        first_visible_thread(&mut visual, window).as_deref(),
+        Some(scrolled.as_str())
+    );
 }

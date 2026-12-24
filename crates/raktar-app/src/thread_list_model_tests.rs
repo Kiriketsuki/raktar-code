@@ -43,7 +43,6 @@ fn list(
 ) -> ThreadList {
     build_thread_list(ThreadListInput {
         rows,
-        project_id: Some("p1"),
         connection,
         open_thread: open,
         saved_visits: saved,
@@ -52,16 +51,14 @@ fn list(
 }
 
 #[test]
-fn b1_active_project_and_a1_active_rows_only() {
-    let mut hidden = row("other", "p2");
-    hidden.created_at = Some(at(900));
+fn v3_b1_a1_active_threads_of_every_project_and_no_retired() {
     let mut retired = row("retired", "p1");
     retired.retired = true;
     retired.created_at = Some(at(800));
     let active = row("active", "p1");
     let saved = BTreeMap::new();
     let result = list(
-        &[active, hidden, retired],
+        &[active.clone(), retired],
         ConnectionState::Connected,
         None,
         &saved,
@@ -69,15 +66,53 @@ fn b1_active_project_and_a1_active_rows_only() {
     );
     assert_eq!(result.rows.len(), 1);
     assert_eq!(result.rows[0].thread_id, "active");
+    let other = row("other", "p2");
+    let result = list(
+        &[active, other],
+        ConnectionState::Connected,
+        None,
+        &saved,
+        100,
+    );
+    assert_eq!(result.rows.len(), 2);
     let empty = build_thread_list(ThreadListInput {
         rows: &[],
-        project_id: None,
         connection: ConnectionState::Connected,
         open_thread: None,
         saved_visits: &saved,
         now: at(100),
     });
     assert!(empty.rows.is_empty());
+}
+
+#[test]
+fn v4_thread_list_key_changes_for_each_input() {
+    let rows = Arc::new(vec![row("t1", "p1")]);
+    let base = ThreadListKey {
+        rows: Arc::clone(&rows),
+        connection: ConnectionState::Connected,
+        open_thread: Some("t1".to_string()),
+        visits_revision: 1,
+        tick_revision: 1,
+    };
+    assert_eq!(base, base.clone());
+    let mut changed = base.clone();
+    changed.rows = Arc::new(rows.as_ref().clone());
+    assert_ne!(base, changed);
+    let mut changed = base.clone();
+    changed.connection = ConnectionState::Reconnecting;
+    assert_ne!(base, changed);
+    let mut changed = base.clone();
+    changed.open_thread = Some("t2".to_string());
+    assert_ne!(base, changed);
+    let mut changed = base.clone();
+    changed.visits_revision = 2;
+    assert_ne!(base, changed);
+    let changed = ThreadListKey {
+        tick_revision: 2,
+        ..base.clone()
+    };
+    assert_ne!(base, changed);
 }
 
 #[test]

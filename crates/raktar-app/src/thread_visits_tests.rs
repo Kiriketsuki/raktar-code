@@ -52,7 +52,7 @@ fn b53_a19_opening_without_focus_waits_for_focus() {
 #[test]
 fn b53_a19_covered_change_sends_none_and_mark_unread_stays_until_next_change() {
     let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(10)), true);
-    assert_eq!(visit, Some(at(10)));
+    assert_eq!(visit, None);
     let (machine, visit) = machine.record_changed(secs(5), Some(at(10)), Some(at(5)));
     assert_eq!(visit, None);
     let machine = machine.focus_lost();
@@ -89,4 +89,84 @@ fn b53_marker_detects_a_new_terminal_presented_run() {
     let next = ThreadVisitMarker::from_row(&next_row);
     assert!(ThreadVisitMarker::run_ended(Some(&previous), &next));
     assert!(!ThreadVisitMarker::run_ended(Some(&next), &next));
+}
+
+#[test]
+fn v1_newest_row_time_carries_a_run_end_with_the_same_updated_at() {
+    let mut row = ThreadRow {
+        thread_id: "t1".to_string(),
+        updated_at: Some(at(10)),
+        ..Default::default()
+    };
+    row.presented_run = Some(crate::catalog_data::PresentedRunRow {
+        run_id: "r1".to_string(),
+        status: "running".to_string(),
+        requested_at: Some(at(11)),
+        started_at: Some(at(12)),
+        completed_at: None,
+    });
+    let running = ThreadVisitMarker::from_row(&row);
+    assert_eq!(running.change_time, Some(at(12)));
+    let (machine, visit) =
+        ThreadVisits::new().opened(Duration::ZERO, running.change_time, None, true);
+    assert_eq!(visit, Some(at(12)));
+    let run = row.presented_run.as_mut().expect("run");
+    run.status = "completed".to_string();
+    run.completed_at = Some(at(20));
+    let completed = ThreadVisitMarker::from_row(&row);
+    assert_eq!(completed.change_time, Some(at(20)));
+    assert!(ThreadVisitMarker::run_ended(Some(&running), &completed));
+    let (_machine, visit) =
+        machine.run_ended(secs(5), completed.change_time, Some(at(20)), Some(at(12)));
+    assert_eq!(visit, Some(at(20)));
+}
+
+#[test]
+fn v2_saved_visit_rounds_a_sub_millisecond_finish_up() {
+    let finish: Timestamp = "2026-12-24T12:00:00.1234567Z".parse().expect("time");
+    let saved = visit_millis_ceil(finish);
+    let saved_time = Timestamp::from_millisecond(saved).expect("saved time");
+    assert_eq!(
+        saved_time,
+        "2026-12-24T12:00:00.124Z"
+            .parse::<Timestamp>()
+            .expect("expected")
+    );
+    assert!(saved_time >= finish);
+    let completed = crate::catalog_data::PresentedRunRow {
+        status: "completed".to_string(),
+        completed_at: Some(finish),
+        ..Default::default()
+    };
+    assert_eq!(
+        crate::thread_list_model::unread_state(Some(&completed), Some(saved_time)),
+        crate::thread_list_model::UnreadState::None
+    );
+}
+
+#[test]
+fn v6_pending_visit_goes_out_when_the_minute_ends() {
+    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), None, true);
+    assert_eq!(visit, Some(at(10)));
+    let (machine, visit) = machine.record_changed(secs(30), Some(at(11)), Some(at(10)));
+    assert_eq!(visit, None);
+    assert_eq!(machine.pending_deadline(), Some(secs(60)));
+    let (machine, visit) = machine.clone().tick(secs(59), Some(at(10)));
+    assert_eq!(visit, None);
+    let (machine, visit) = machine.tick(secs(60), Some(at(10)));
+    assert_eq!(visit, Some(at(11)));
+    let (_machine, visit) = machine.tick(secs(61), Some(at(11)));
+    assert_eq!(visit, None);
+}
+
+#[test]
+fn v8_opened_sends_none_when_last_visit_covers_change() {
+    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(10)), true);
+    assert_eq!(visit, None);
+    let (_, visit) = machine.record_changed(secs(5), Some(at(10)), Some(at(10)));
+    assert_eq!(visit, None);
+    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(15)), false);
+    assert_eq!(visit, None);
+    let (_, visit) = machine.focus_gained(secs(5), Some(at(15)));
+    assert_eq!(visit, None);
 }

@@ -127,6 +127,7 @@ pub struct StreamController {
     thread_copies: u64,
     logged_unknown_events: BTreeSet<(String, String)>,
     closed_threads: ClosedThreadViews,
+    identity: Option<String>,
 }
 
 impl Default for StreamController {
@@ -148,7 +149,17 @@ impl StreamController {
             thread_copies: 0,
             logged_unknown_events: BTreeSet::new(),
             closed_threads: ClosedThreadViews::new(),
+            identity: None,
         }
+    }
+
+    /// Drop closed views of an earlier server identity.
+    pub fn set_identity(&mut self, identity: Option<&str>) {
+        let next = identity.map(str::to_string);
+        if self.identity.is_some() && next.is_some() && self.identity != next {
+            self.closed_threads = ClosedThreadViews::new();
+        }
+        self.identity = next;
     }
 
     /// Open the catalog view once for the main window. Spec 14 B11.

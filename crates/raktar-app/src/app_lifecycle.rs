@@ -150,6 +150,14 @@ pub(crate) fn with_drafts<R>(
     Some(read(&runtime.state_writer.state().drafts))
 }
 
+pub(crate) fn with_sidebar_visits<R>(
+    cx: &App,
+    read: impl FnOnce(&BTreeMap<String, i64>) -> R,
+) -> Option<R> {
+    let runtime = cx.try_global::<AppRuntime>()?;
+    Some(read(&runtime.state_writer.state().sidebar.last_visit_times))
+}
+
 pub(crate) fn set_draft_text(cx: &mut App, draft_id: &str, text: String) {
     if !cx.has_global::<AppRuntime>() {
         return;

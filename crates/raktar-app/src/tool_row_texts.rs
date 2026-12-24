@@ -16,7 +16,7 @@ pub const KIND_STATUS: &str = "Working";
 pub const KIND_THINKING: &str = "Thinking";
 pub const KIND_INTERRUPTED_RUN: &str = "Run stopped";
 
-pub const ICON_COMMAND: &str = "›";
+pub const ICON_COMMAND: &str = "$";
 pub const ICON_FILE_READ: &str = "▤";
 pub const ICON_FILE_CHANGE: &str = "✎";
 pub const ICON_SEARCH: &str = "⌕";
@@ -166,5 +166,13 @@ mod tests {
         assert_eq!(disclosure_mark(false), MARK_CLOSED);
         assert_eq!(disclosure_mark(true), MARK_OPEN);
         assert_ne!(disclosure_mark(true), disclosure_mark(false));
+    }
+
+    #[test]
+    fn l12_command_sign_is_not_an_arrow() {
+        assert_eq!(ICON_COMMAND, "$");
+        assert!(!ICON_COMMAND.contains(['▸', '▾', '›']));
+        assert_ne!(ICON_COMMAND, MARK_CLOSED);
+        assert_ne!(ICON_COMMAND, MARK_OPEN);
     }
 }

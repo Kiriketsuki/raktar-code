@@ -67,6 +67,7 @@ impl MainWindow {
         self.sync_thread_visit(Some(window.is_window_active()), cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
+        self.sync_run_failure_notice(cx);
         self.sync_composer_for_route(cx);
         if popup_open {
             self.focus_after_popup_route_change(window, cx);
@@ -88,6 +89,7 @@ impl MainWindow {
         self.sync_thread_visit(Some(window.is_window_active()), cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
+        self.sync_run_failure_notice(cx);
         self.sync_composer_for_route(cx);
         if popup_open {
             self.focus_after_popup_route_change(window, cx);
@@ -104,6 +106,7 @@ impl MainWindow {
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
+        self.sync_run_failure_notice(cx);
         self.apply_saved_text_recovery(cx);
         cx.notify();
     }
@@ -177,13 +180,21 @@ impl MainWindow {
         self.apply_draft_composer_requests(window, cx);
         self.apply_thread_composer_requests(window, cx);
         let thread_composer = self.thread_composer_element(theme, window, cx);
+        let window_width = window.viewport_size().width.as_f32();
+        let area_width = if self.composer.area_width > 0.0 {
+            self.composer.area_width
+        } else {
+            window_width
+        };
+        let column_width = crate::timeline_layout::column_layout(window_width, area_width).width;
         let stop_line = self.stop_line().cloned().map(|line| {
             let run_id = line.run_id.clone();
             let focus = self.stop.emergency_focus.clone();
             let click = cx.listener(move |this: &mut MainWindow, _: &ClickEvent, _window, cx| {
                 this.handle_emergency_stop_click(run_id.clone(), cx);
             });
-            crate::stop_line_view::render_stop_line(theme, &line, &focus, click).into_any_element()
+            crate::stop_line_view::render_stop_line(theme, &line, column_width, &focus, click)
+                .into_any_element()
         });
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
@@ -193,6 +204,7 @@ impl MainWindow {
         let retry_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
             this.retry_home_draft_open(cx);
         });
+        let top_notices = self.render_top_notices(theme, cx);
         let input = RouteRenderInput {
             home_focus: &self.home_focus,
             home_click: Box::new(home_click),
@@ -201,6 +213,7 @@ impl MainWindow {
             draft: self.draft_render_input(theme, window, cx),
             thread_composer,
             stop_line,
+            top_notices,
             home_note: self.home_note,
             timeline: &self.timeline,
         };
@@ -300,6 +313,7 @@ impl MainWindow {
         self.timeline
             .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
         self.sync_stop_state(cx);
+        self.sync_run_failure_notice(cx);
     }
 }
 
@@ -325,6 +339,7 @@ pub(crate) struct RouteRenderInput<'a> {
     pub draft: Option<DraftRenderInput>,
     pub thread_composer: Option<Div>,
     pub stop_line: Option<AnyElement>,
+    pub top_notices: Option<Div>,
     pub home_note: Option<&'static str>,
     pub timeline: &'a Entity<TimelineView>,
 }
@@ -356,13 +371,11 @@ pub(crate) fn render_route_content(
                 .w_full()
                 .min_h(px(0.0))
                 .child(input.timeline.clone());
-            let mut column = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .w_full()
-                .min_h(px(0.0))
-                .child(timeline);
+            let mut column = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
+            if let Some(notices) = input.top_notices {
+                column = column.child(notices);
+            }
+            column = column.child(timeline);
             if let Some(stop_line) = input.stop_line {
                 column = column.child(stop_line);
             }

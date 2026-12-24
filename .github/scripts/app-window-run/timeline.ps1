@@ -7,6 +7,7 @@ $TimelineStopLightDataRelativePath = 'crates\raktar-app\examples\timeline_stop_l
 $TimelineStopDarkDataRelativePath = 'crates\raktar-app\examples\timeline_stop_dark.json'
 $TimelineToolsLightDataRelativePath = 'crates\raktar-app\examples\timeline_tools_light.json'
 $TimelineToolsDarkDataRelativePath = 'crates\raktar-app\examples\timeline_tools_dark.json'
+$TimelineFailedRunLightDataRelativePath = 'crates\raktar-app\examples\timeline_failed_run_light.json'
 $FirstSendWaitingDataRelativePath = 'crates\raktar-app\examples\first_send_waiting.json'
 
 function Invoke-PictureRun {
@@ -73,5 +74,6 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'dark' -Tag 'stop-composer-dark' -WindowName 'stop-composer-dark.png' -ScreenName 'stop-composer-screen-dark.png' -DataRelativePath $TimelineStopDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-tools-light' -WindowName 'timeline-tools-light.png' -ScreenName 'timeline-tools-screen-light.png' -DataRelativePath $TimelineToolsLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-tools-dark' -WindowName 'timeline-tools-dark.png' -ScreenName 'timeline-tools-screen-dark.png' -DataRelativePath $TimelineToolsDarkDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'failed-run-light' -WindowName 'failed-run-notice-light.png' -ScreenName 'failed-run-notice-screen-light.png' -DataRelativePath $TimelineFailedRunLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
 }

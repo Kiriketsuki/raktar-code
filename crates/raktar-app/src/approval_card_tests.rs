@@ -3,13 +3,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    Entity, KeyUpEvent, Keystroke, ListOffset, Modifiers, TestAppContext, VisualTestContext, px,
+    Entity, KeyUpEvent, Keystroke, ListOffset, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, point, px,
 };
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
 use crate::approval_card::{ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort};
 use crate::route_view::ThreadData;
+use crate::scroll_bar_view::ScrollBarView;
 use crate::timeline_view::TimelineView;
 
 type Calls = Rc<RefCell<Vec<ApprovalAnswerCall>>>;
@@ -120,6 +122,23 @@ fn command_card(revision: u64, detail: &str, reason: Option<&str>) -> ThreadData
         vec![pending_request("req-1", "command")],
         vec![approval_item(
             "req-1", "command", detail, reason, false, "waiting", 1,
+        )],
+    )
+}
+
+fn answered_command_card(detail: &str) -> ThreadData {
+    build_thread(
+        "t1",
+        2,
+        Vec::new(),
+        vec![approval_item(
+            "req-1",
+            "command",
+            detail,
+            None,
+            false,
+            "completed",
+            1,
         )],
     )
 }
@@ -593,4 +612,51 @@ fn a16_tab_focus_reaches_both_actions(cx: &mut TestAppContext) {
     assert!(first.0 || first.1);
     assert!(second.0 || second.1);
     assert_ne!(first, second);
+}
+
+#[gpui::test]
+fn b66_card_answer_during_a_drag_ends_the_bar_drag(cx: &mut TestAppContext) {
+    let (view, visual) = open_view(cx);
+    set_thread(&view, visual, "t1", command_card(1, &long_command(), None));
+    let weak = view.read_with(visual, |view, _| {
+        let map = view.approval.scroll.borrow();
+        let handles = map.get("request:req-1").expect("handles");
+        handles.detail_bar.as_ref().expect("detail bar").downgrade()
+    });
+    let thumb = visual
+        .debug_bounds("scroll-bar-approval-detail-request:req-1-thumb")
+        .expect("thumb");
+    visual.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    draw(visual);
+    let dragging = view.read_with(visual, |view, cx| {
+        view.approval
+            .scroll
+            .borrow()
+            .get("request:req-1")
+            .and_then(|handles| handles.detail_bar.clone())
+            .is_some_and(|bar| bar.read(cx).is_dragging())
+    });
+    assert!(dragging);
+    set_thread(&view, visual, "t1", answered_command_card(&long_command()));
+    assert!(weak.upgrade().is_none());
+    assert!(
+        visual
+            .debug_bounds("scroll-bar-approval-detail-request:req-1")
+            .is_none()
+    );
+    let done_bar: Entity<ScrollBarView> = view
+        .read_with(visual, |view, _| {
+            view.approval
+                .scroll
+                .borrow()
+                .get("request:req-1")
+                .and_then(|handles| handles.done_bar.clone())
+        })
+        .expect("done bar");
+    assert!(!done_bar.read_with(visual, |bar, _| bar.is_dragging()));
+    let target = point(thumb.center().x, thumb.center().y + px(60.0));
+    visual.simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::none());
+    visual.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    draw(visual);
+    assert!(!done_bar.read_with(visual, |bar, _| bar.is_dragging()));
 }

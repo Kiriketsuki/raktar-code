@@ -17,7 +17,8 @@ use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
 use crate::approval_scroll::{
-    TextBoxSlot, box_focus, box_shell, ensure_box_bar, existing_bar, remove_box_stop,
+    TextBoxSlot, box_focus, box_shell, clear_card_bars, ensure_box_bar, existing_bar,
+    remove_box_stop,
 };
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
@@ -591,6 +592,7 @@ fn render_plain_row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    clear_card_bars(context, &approval.item_id);
     let text_width = text_content_width(context.column_width);
     let detail = cached_detail(
         context,
@@ -618,7 +620,7 @@ fn render_plain_row(
             context,
             true,
             &approval.item_id,
-            TextBoxSlot::Detail,
+            TextBoxSlot::DoneDetail,
             cx,
         ));
     if detail.overflows {

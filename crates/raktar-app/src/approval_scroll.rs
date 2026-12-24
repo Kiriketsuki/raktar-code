@@ -18,6 +18,7 @@ use crate::timeline_view_parts::ensure_focus_in;
 pub(crate) enum TextBoxSlot {
     Detail,
     Reason,
+    DoneDetail,
 }
 
 impl TextBoxSlot {
@@ -25,6 +26,7 @@ impl TextBoxSlot {
         match self {
             Self::Detail => "detail",
             Self::Reason => "reason",
+            Self::DoneDetail => "done-detail",
         }
     }
 }
@@ -70,6 +72,14 @@ pub(crate) fn remove_box_stop(context: &RenderContext, item_id: &str, slot: Text
     context.focus.borrow_mut().remove(&key);
 }
 
+pub(crate) fn clear_card_bars(context: &RenderContext, item_id: &str) {
+    let mut map = context.approval.scroll.borrow_mut();
+    if let Some(handles) = map.get_mut(item_id) {
+        handles.detail_bar = None;
+        handles.reason_bar = None;
+    }
+}
+
 pub(crate) fn existing_bar(
     context: &RenderContext,
     item_id: &str,
@@ -80,6 +90,7 @@ pub(crate) fn existing_bar(
     match slot {
         TextBoxSlot::Detail => handles.detail_bar.clone(),
         TextBoxSlot::Reason => handles.reason_bar.clone(),
+        TextBoxSlot::DoneDetail => handles.done_bar.clone(),
     }
 }
 
@@ -93,6 +104,9 @@ pub(crate) fn ensure_box_bar(
     if let Some(bar) = existing_bar(context, item_id, slot) {
         return bar;
     }
+    if matches!(slot, TextBoxSlot::DoneDetail) {
+        clear_card_bars(context, item_id);
+    }
     let weak = context.weak.clone();
     let callback: ScrollBarCallback = Rc::new(move |_, cx| {
         let _ = weak.update(cx, |_view, cx| cx.notify());
@@ -105,6 +119,7 @@ pub(crate) fn ensure_box_bar(
     match slot {
         TextBoxSlot::Detail => handles.detail_bar = Some(bar.clone()),
         TextBoxSlot::Reason => handles.reason_bar = Some(bar.clone()),
+        TextBoxSlot::DoneDetail => handles.done_bar = Some(bar.clone()),
     }
     bar
 }

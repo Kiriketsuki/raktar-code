@@ -27,6 +27,7 @@ pub(crate) struct ItemScrollHandles {
     pub reason: Option<ScrollHandle>,
     pub detail_bar: Option<Entity<ScrollBarView>>,
     pub reason_bar: Option<Entity<ScrollBarView>>,
+    pub done_bar: Option<Entity<ScrollBarView>>,
 }
 
 #[derive(Clone)]

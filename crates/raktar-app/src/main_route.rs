@@ -435,8 +435,20 @@ fn render_thread_failure(theme: &Theme, failure: crate::route_view::ThreadFailur
         .flex_col()
         .items_center()
         .gap(px(CONTENT_GAP))
-        .child(heading_text(theme, texts::THREAD_LOAD_FAILED_HEADING))
-        .child(body_text(theme, failure.cause))
+        .child(
+            div()
+                .id("thread-load-failed-heading")
+                .role(Role::Label)
+                .aria_label(texts::THREAD_LOAD_FAILED_HEADING)
+                .child(heading_text(theme, texts::THREAD_LOAD_FAILED_HEADING)),
+        )
+        .child(
+            div()
+                .id("thread-load-failed-cause")
+                .role(Role::Label)
+                .aria_label(failure.cause.clone())
+                .child(body_text(theme, failure.cause)),
+        )
 }
 
 fn render_not_found(theme: &Theme, home_focus: &FocusHandle, home_click: ClickAction) -> Div {
@@ -451,11 +463,13 @@ fn render_not_found(theme: &Theme, home_focus: &FocusHandle, home_click: ClickAc
 }
 
 fn plain_route_view(theme: &Theme, text: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(body_text(theme, text))
+    div().flex().flex_col().items_center().child(
+        div()
+            .id("route-loading-label")
+            .role(Role::Label)
+            .aria_label(text)
+            .child(body_text(theme, text)),
+    )
 }
 
 fn home_button(theme: &Theme, focus: &FocusHandle, home_click: ClickAction) -> impl IntoElement {

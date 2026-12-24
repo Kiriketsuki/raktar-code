@@ -222,6 +222,7 @@ fn visit_call_refusal_logs_and_does_not_repeat() {
     assert!(outbox.in_flight.is_empty());
     assert!(outbox.take_pending(true).is_empty());
     assert_eq!(outbox.deliver(true, "t1", 100), None);
+    assert_eq!(outbox.deliver(true, "t1", 200), None);
     let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(5)), true);
     assert_eq!(visit, Some(at(10)));
     let (machine, visit) = machine.record_changed(secs(1), Some(at(10)), Some(at(5)));
@@ -229,11 +230,12 @@ fn visit_call_refusal_logs_and_does_not_repeat() {
     outbox.forget_thread("t1");
     assert_eq!(
         outbox
-            .deliver(true, "t1", 100)
+            .deliver(true, "t1", 200)
             .expect("reopened thread call")
             .visit_ms,
-        100
+        200
     );
+    assert_eq!(outbox.deliver(true, "t1", 200), None);
     let (_machine, visit) = machine.run_ended(secs(2), Some(at(10)), Some(at(10)), Some(at(5)));
     assert_eq!(visit, None);
 }
@@ -305,6 +307,56 @@ fn visit_call_lost_with_connection_goes_out_once_after_reconnect() {
     assert_eq!(visit, Some(at(10)));
     let (_, visit) = machine.run_ended(secs(3), Some(at(10)), Some(at(10)), Some(at(5)));
     assert_eq!(visit, None);
+}
+
+#[test]
+fn visit_call_reconnect_unblocks_and_sends_newest_change() {
+    let mut outbox = VisitOutbox::new();
+    let first = outbox.deliver(true, "t1", 100).expect("first call");
+    outbox.started("c1".to_string(), first);
+    let _ = outbox.finished("c1", Some("refused")).expect("failure log");
+    assert_eq!(outbox.deliver(true, "t1", 200), None);
+    outbox.clear_last_delivered();
+    let newest = outbox
+        .deliver(true, "t1", 200)
+        .expect("one call after reconnect");
+    assert_eq!(newest.visit_ms, 200);
+    outbox.started("c2".to_string(), newest);
+    assert_eq!(outbox.deliver(true, "t1", 200), None);
+    let (machine, visit) = ThreadVisits::new().opened(secs(0), Some(at(10)), Some(at(5)), true);
+    assert_eq!(visit, Some(at(10)));
+    let (machine, newer) = machine.record_changed(secs(70), Some(at(20)), Some(at(5)));
+    assert_eq!(newer, Some(at(20)));
+    let (machine, visit) = machine.record_changed(secs(71), Some(at(20)), Some(at(5)));
+    assert_eq!(visit, None);
+    let (machine, visit) =
+        machine
+            .clear_reported_change()
+            .record_changed(secs(72), Some(at(20)), Some(at(5)));
+    assert_eq!(visit, Some(at(20)));
+    let (_, visit) = machine.record_changed(secs(73), Some(at(20)), Some(at(5)));
+    assert_eq!(visit, None);
+}
+
+#[test]
+fn visit_call_late_error_after_newer_good_call_does_not_block() {
+    let mut outbox = VisitOutbox::new();
+    let first = outbox.deliver(true, "t1", 100).expect("first call");
+    outbox.started("c1".to_string(), first);
+    let second = outbox.deliver(true, "t1", 200).expect("second call");
+    outbox.started("c2".to_string(), second);
+    assert_eq!(outbox.finished("c2", None), None);
+    let failure = outbox
+        .finished("c1", Some("transport"))
+        .expect("late error log");
+    assert_eq!(failure.thread_id, "t1");
+    assert_eq!(
+        outbox
+            .deliver(true, "t1", 300)
+            .expect("not blocked")
+            .visit_ms,
+        300
+    );
 }
 
 #[test]

@@ -313,8 +313,13 @@ fn draft_listed_rows(
         .collect()
 }
 
-fn listed_thread_model_row(index: usize, record: &ProviderRecord, model_id: &str) -> ModelRow {
-    let selected = record.models.iter().any(|model| model.id == model_id);
+fn listed_thread_model_row(
+    index: usize,
+    record: &ProviderRecord,
+    row_model_id: &str,
+    shown_model_id: &str,
+) -> ModelRow {
+    let selected = row_model_id == shown_model_id;
     let (state, reason) = if selected {
         (ModelRowState::Current, None)
     } else {
@@ -323,12 +328,14 @@ fn listed_thread_model_row(index: usize, record: &ProviderRecord, model_id: &str
             Some(chooser_texts::MODEL_LOCKED_REASON.to_string()),
         )
     };
-    let model = record.models.iter().find(|model| model.id == model_id);
-    let name = model.map(|model| model.name.as_str()).unwrap_or(model_id);
+    let model = record.models.iter().find(|model| model.id == row_model_id);
+    let name = model
+        .map(|model| model.name.as_str())
+        .unwrap_or(row_model_id);
     model_row(
         index,
         &record.provider_id,
-        model_id,
+        row_model_id,
         name,
         state,
         selected,
@@ -368,11 +375,9 @@ fn thread_model_rows(
         return rows;
     };
     let offset = rows.len();
-    let provider_rows = record
-        .models
-        .iter()
-        .enumerate()
-        .map(|(position, model)| listed_thread_model_row(offset + position, record, &model.id));
+    let provider_rows = record.models.iter().enumerate().map(|(position, model)| {
+        listed_thread_model_row(offset + position, record, &model.id, &model_id)
+    });
     rows.extend(provider_rows);
     rows
 }

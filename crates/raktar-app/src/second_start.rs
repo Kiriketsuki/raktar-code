@@ -337,7 +337,7 @@ fn try_acquire_existing_app_lock(state_home: &Path) -> io::Result<Option<File>> 
     }
 }
 
-/// Pass the foreground right before the request lock, one time for each second start.
+/// Pass the foreground right before the request lock, and retry the pass until it works.
 fn request_show(state_home: &Path, show: &mut ShowRequestState) {
     with_foreground_first(
         &mut show.foreground_passed,
@@ -354,15 +354,18 @@ fn with_foreground_first<T>(
     pass_foreground: impl FnOnce() -> Result<(), String>,
     lock_request: impl FnOnce() -> Option<T>,
 ) {
+    if request_guard.is_some() {
+        return;
+    }
     if !*foreground_passed {
-        // A failed pass does not stop the show request. The first app still raises
-        // its window, and the second start must give the signal.
-        let _foreground_error = pass_foreground();
-        *foreground_passed = true;
+        match pass_foreground() {
+            Ok(()) => *foreground_passed = true,
+            // A failed pass does not stop the show request. The first app still raises
+            // its window, and the second start must give the signal.
+            Err(_foreground_error) => {}
+        }
     }
-    if request_guard.is_none() {
-        *request_guard = lock_request();
-    }
+    *request_guard = lock_request();
 }
 
 fn pass_foreground_for_first(state_home: &Path) -> Result<(), String> {
@@ -533,15 +536,72 @@ mod tests {
 
     #[test]
     fn b57_failed_foreground_pass_does_not_stop_the_show_request() {
+        let calls = RefCell::new(Vec::new());
         let mut foreground_passed = false;
         let mut request_guard: Option<u8> = None;
         with_foreground_first(
             &mut foreground_passed,
             &mut request_guard,
-            || Err(String::from("no right")),
-            || Some(3),
+            || {
+                calls.borrow_mut().push("pass");
+                Err(String::from("no right"))
+            },
+            || {
+                calls.borrow_mut().push("lock");
+                Some(3)
+            },
+        );
+        assert!(!foreground_passed);
+        assert_eq!(request_guard, Some(3));
+        with_foreground_first(
+            &mut foreground_passed,
+            &mut request_guard,
+            || {
+                calls.borrow_mut().push("pass-again");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("lock-again");
+                Some(4)
+            },
+        );
+        assert_eq!(*calls.borrow(), vec!["pass", "lock"]);
+        assert_eq!(request_guard, Some(3));
+    }
+
+    #[test]
+    fn b57_retries_the_foreground_pass_until_it_succeeds_before_the_lock() {
+        let calls = RefCell::new(Vec::new());
+        let mut foreground_passed = false;
+        let mut request_guard: Option<u8> = None;
+        with_foreground_first(
+            &mut foreground_passed,
+            &mut request_guard,
+            || {
+                calls.borrow_mut().push("pass");
+                Err(String::from("no pid"))
+            },
+            || {
+                calls.borrow_mut().push("lock");
+                None
+            },
+        );
+        assert!(!foreground_passed);
+        assert_eq!(request_guard, None);
+        with_foreground_first(
+            &mut foreground_passed,
+            &mut request_guard,
+            || {
+                calls.borrow_mut().push("pass");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("lock");
+                Some(5)
+            },
         );
         assert!(foreground_passed);
-        assert_eq!(request_guard, Some(3));
+        assert_eq!(request_guard, Some(5));
+        assert_eq!(*calls.borrow(), vec!["pass", "lock", "pass", "lock"]);
     }
 }

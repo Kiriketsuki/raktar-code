@@ -191,7 +191,7 @@ impl MainWindow {
             cfg!(not(target_os = "macos")),
             &focus,
             leading,
-            render_top_bar_content(theme, &self.top_bar_content(cx)),
+            render_top_bar_content(theme, &self.top_bar_content(cx), overlay_open),
             actions,
         )
     }

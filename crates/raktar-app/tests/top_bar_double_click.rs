@@ -2,22 +2,26 @@ mod support;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
     Context, FocusHandle, Modifiers, MouseButton, MouseDownEvent, Pixels, PlatformInput, Point,
-    TestAppContext, VisualTestContext, Window, div, point, px,
+    TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
+use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
 use raktar_app::control_look_rule::FocusOrigin;
 use raktar_app::route_view::TopBarContent;
 use raktar_app::theme::Theme;
 use raktar_app::top_bar::{
-    TOP_BAR_THREAD_TITLE_ID, TopBarActions, TopBarFocus, render_top_bar_content,
-    render_top_bar_for_platform,
+    TOP_BAR_THREAD_TITLE_ID, TopBarActions, TopBarFocus, apply_top_bar_double_click,
+    render_top_bar_content, render_top_bar_for_platform,
 };
 use raktar_app::top_bar_rule::{
     TOP_BAR_DOUBLE_CLICK_COUNT, TopBarDoubleClickAction, TopBarPlatform,
 };
+use raktar_client::CatalogPhase;
+use support::composer::*;
 
 const TOP_BAR_DRAG_ID: &str = "top-bar-drag";
 const SIDEBAR_TOGGLE_ID: &str = "sidebar-toggle";
@@ -58,6 +62,7 @@ impl Render for Harness {
                 project_title: Some("Alpha".to_string()),
                 thread_title: Some("Fix header".to_string()),
             },
+            self.overlay_open,
         );
         let drag_count = Rc::clone(&self.drag_count);
         let double_clicks = Rc::clone(&self.double_clicks);
@@ -239,4 +244,110 @@ fn b71_double_click_with_overlay_open_does_not_dispatch_or_block(cx: &mut TestAp
         assert_eq!(fixture.drag_count.get(), 0, "{platform:?}");
         assert!(fixture.double_clicks.borrow().is_empty(), "{platform:?}");
     }
+}
+
+struct OccludeProbe {
+    overlay_open: bool,
+    drag_hovered: Rc<Cell<bool>>,
+}
+
+impl Render for OccludeProbe {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::light();
+        let hovered = Rc::clone(&self.drag_hovered);
+        let content = render_top_bar_content(
+            &theme,
+            &TopBarContent {
+                project_title: Some("Alpha".to_string()),
+                thread_title: Some("Fix header".to_string()),
+            },
+            self.overlay_open,
+        );
+        div()
+            .id("drag-probe")
+            .debug_selector(|| "drag-probe".to_string())
+            .w_full()
+            .h(px(36.0))
+            .on_hover(move |is_hovered, _, _| hovered.set(*is_hovered))
+            .child(content)
+    }
+}
+
+#[gpui::test]
+fn g8_thread_title_occludes_drag_area_only_when_overlay_is_closed(cx: &mut TestAppContext) {
+    let drag_hovered = Rc::new(Cell::new(false));
+    let probe_hovered = Rc::clone(&drag_hovered);
+    let (_view, visual) = cx.add_window_view(move |_w, _cx| OccludeProbe {
+        overlay_open: false,
+        drag_hovered: probe_hovered,
+    });
+    support::activate(visual);
+    support::draw(visual);
+    let title = visual
+        .debug_bounds(TOP_BAR_THREAD_TITLE_ID)
+        .expect("thread title bounds");
+    let drag = visual.debug_bounds("drag-probe").expect("drag probe");
+    let free = point(drag.right() - px(FREE_SPACE_INSET), drag.center().y);
+    visual.simulate_mouse_move(free, None::<MouseButton>, Modifiers::none());
+    support::draw(visual);
+    assert!(drag_hovered.get(), "free space must hover drag area");
+    visual.simulate_mouse_move(title.center(), None::<MouseButton>, Modifiers::none());
+    support::draw(visual);
+    assert!(
+        !drag_hovered.get(),
+        "thread title must occlude drag area when overlay is closed"
+    );
+}
+
+#[gpui::test]
+fn g4_press_on_thread_title_closes_open_sidebar_overlay(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "top-bar-overlay-title", |_| {});
+    let catalog = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: PROJECT_ID.to_string(),
+            title: "Harbor".to_string(),
+            workspace_root: String::new(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: vec![ThreadRow::plain(THREAD_ID, PROJECT_ID, "Release plan")].into(),
+    };
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+        view.apply_catalog_data(catalog, cx);
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    visual.simulate_resize(size(px(500.0), px(640.0)));
+    support::draw(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.toggle_sidebar(window, cx);
+    });
+    support::draw(&mut visual);
+    assert!(with_main_view(&mut visual, window, |view, _, _| {
+        view.sidebar_frame().overlay_open()
+    }));
+    let title = visual
+        .debug_bounds(TOP_BAR_THREAD_TITLE_ID)
+        .expect("thread title");
+    visual.simulate_click(title.center(), Modifiers::none());
+    support::draw(&mut visual);
+    assert!(!with_main_view(&mut visual, window, |view, _, _| {
+        view.sidebar_frame().overlay_open()
+    }));
+    // With overlay closed, double-clicking the title must stop propagation and never zoom.
+    let propagate = mouse_down(&mut visual, title.center(), TOP_BAR_DOUBLE_CLICK_COUNT);
+    assert!(!propagate);
+}
+
+#[gpui::test]
+#[should_panic(expected = "not implemented")]
+fn g8_apply_top_bar_double_click_invokes_zoom_on_linux_action(cx: &mut TestAppContext) {
+    let (_fixture, visual) = setup(cx, TopBarPlatform::Linux, false);
+    visual.update(|window, _| {
+        apply_top_bar_double_click(TopBarDoubleClickAction::SystemHandled, window);
+        apply_top_bar_double_click(TopBarDoubleClickAction::MacOsTitlebarAction, window);
+        apply_top_bar_double_click(TopBarDoubleClickAction::ZoomWindow, window);
+    });
 }

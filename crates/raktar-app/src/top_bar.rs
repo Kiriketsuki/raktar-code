@@ -155,7 +155,7 @@ fn handle_top_bar_mouse_down<D, C>(
 }
 
 /// Render the project icon, display title, separator and thread title of B20.
-pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent) -> Div {
+pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent, overlay_open: bool) -> Div {
     let row = div()
         .flex()
         .flex_row()
@@ -173,13 +173,19 @@ pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent) -> Div {
                 texts::TOP_BAR_SEPARATOR,
                 theme.palette.muted_foreground,
             ))
-            .child(thread_title_control(thread_title, theme.palette.foreground)),
+            .child(thread_title_control(
+                thread_title,
+                theme.palette.foreground,
+                overlay_open,
+            )),
         (Some(project_title), None) => row
             .child(letter_tile_view(&letter_tile(project_title)))
             .child(project_name_text(project_title, theme.palette.foreground)),
-        (None, Some(thread_title)) => {
-            row.child(thread_title_control(thread_title, theme.palette.foreground))
-        }
+        (None, Some(thread_title)) => row.child(thread_title_control(
+            thread_title,
+            theme.palette.foreground,
+            overlay_open,
+        )),
         (None, None) => row,
     }
 }
@@ -213,19 +219,23 @@ fn project_name_text(text: &str, color: u32) -> impl IntoElement {
         .child(label)
 }
 
-fn thread_title_control(text: &str, color: u32) -> impl IntoElement {
+fn thread_title_control(text: &str, color: u32, overlay_open: bool) -> impl IntoElement {
     let label = text.to_string();
-    div()
+    let mut title = div()
         .id(TOP_BAR_THREAD_TITLE_ID)
         .debug_selector(|| TOP_BAR_THREAD_TITLE_ID.to_string())
-        .occlude()
         .flex()
         .items_center()
         .h_full()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .text_size(px(TOP_BAR_TEXT_SIZE))
         .text_color(rgb(color))
-        .child(label)
+        .child(label);
+    if !overlay_open {
+        title = title
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    }
+    title
 }
 
 fn top_bar_text(text: &str, color: u32) -> Div {

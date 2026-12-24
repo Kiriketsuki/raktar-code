@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod composer;
+pub mod file_preview;
 pub mod stop;
 pub mod timeline_model;
 

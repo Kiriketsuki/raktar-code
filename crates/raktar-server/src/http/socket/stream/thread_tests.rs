@@ -46,6 +46,7 @@ fn thread_projection(position: u64, has_older: bool, token: Option<u64>) -> Thre
             retired_at: None,
             created_at: "2027-01-01T00:00:00Z".to_string(),
             updated_at: "2027-01-01T00:00:00Z".to_string(),
+            last_visited_at: None,
             deleted_at: None,
         },
         runs: Vec::new(),

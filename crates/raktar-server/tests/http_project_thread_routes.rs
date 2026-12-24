@@ -7,7 +7,10 @@ use engine_support::{
     subscribe, thread_payload, wait_for_update, workspace_folder,
 };
 use raktar_core::{LOCAL_PROVIDER_ID, ProviderCheckResult, THREAD_STATUS_IDLE};
-use raktar_wire::{CREATE_THREAD, EnvelopeKind, PROJECT_CREATE, SEND_MESSAGE, STOP_THREAD};
+use raktar_wire::{
+    CREATE_THREAD, EnvelopeKind, MARK_THREAD_UNREAD, PROJECT_CREATE, SEND_MESSAGE, STOP_THREAD,
+    VISIT_THREAD,
+};
 use serde_json::json;
 
 const STATE_OPERATE_SCOPE: &str = "state-operate";
@@ -54,6 +57,16 @@ async fn b24_b25_scopes_are_checked_before_project_thread_message_and_stop_comma
         (
             "cmd-stop-denied",
             STOP_THREAD,
+            json!({"thread_id": "thread-1"}),
+        ),
+        (
+            "cmd-visit-denied",
+            VISIT_THREAD,
+            json!({"thread_id": "thread-1", "visit_time": "2027-01-01T00:00:10Z"}),
+        ),
+        (
+            "cmd-unread-denied",
+            MARK_THREAD_UNREAD,
             json!({"thread_id": "thread-1"}),
         ),
     ];

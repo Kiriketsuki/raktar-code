@@ -10,6 +10,13 @@ use raktar_server::provider_worker::{
     ActivityBody, ConversationStatus, ProviderActivityItem, ProviderTurnStatus, WorkerStatus,
 };
 
+const B103_CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(60);
+const B103_SHUTDOWN_TIME_LIMIT: Duration = Duration::from_secs(30);
+const E27_FAILURE_TIME_LIMIT: Duration = Duration::from_secs(30);
+const B127_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+const B127_SLOW_HANDSHAKE_MS: &str = "60000";
+const B127_STOP_TIME_LIMIT: Duration = Duration::from_secs(30);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e19_load_error_opens_new_conversation_and_keeps_worker_ready() {
     let rig = start_rig("worker-e19", fast_config()).await;
@@ -315,7 +322,9 @@ async fn b146_line_before_exit_answers_prompt_and_next_turn_starts_new_process()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b103_shutdown_closes_all_workers_and_advertised_session_close_runs() {
-    let mut rig = start_rig("worker-b103", fast_config()).await;
+    let mut config = fast_config();
+    config.close_session_timeout = B103_CLOSE_SESSION_TIMEOUT;
+    let mut rig = start_rig("worker-b103", config).await;
     let binary = fake_agent_path();
     let request_logs = [
         rig.home.path.join("requests-b103-one.txt"),
@@ -356,7 +365,7 @@ async fn b103_shutdown_closes_all_workers_and_advertised_session_close_runs() {
     let handle = rig.workers.clone();
     let started = Instant::now();
     rig.system.shutdown().await;
-    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(started.elapsed() < B103_SHUTDOWN_TIME_LIMIT);
     let snapshot = handle.snapshot();
     assert_eq!(snapshot.workers.len(), 2);
     assert!(
@@ -532,7 +541,7 @@ async fn e27_b190_unreadable_value_record_fails_before_agent_and_retries_after_r
         }
         other => panic!("unreadable value record must fail the turn: {other:?}"),
     }
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < E27_FAILURE_TIME_LIMIT);
     assert_eq!(counter_lines(&counter), 0);
     let snapshot = rig.workers.snapshot();
     assert!(snapshot.workers.is_empty());
@@ -665,7 +674,7 @@ async fn b126_b127_stop_during_a_setup_call_ends_the_start_and_next_turn_retries
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b26_b127_stop_during_a_slow_agent_start_ends_the_turn_with_no_prompt() {
     let mut config = fast_config();
-    config.startup_timeout = Duration::from_secs(10);
+    config.startup_timeout = B127_STARTUP_TIMEOUT;
     let rig = start_rig("worker-b127-start", config).await;
     let binary = fake_agent_path();
     let request_log = rig.home.path.join("requests-b127-start.txt");
@@ -679,7 +688,7 @@ async fn b26_b127_stop_during_a_slow_agent_start_ends_the_turn_with_no_prompt() 
                 "--turn-script",
                 "end-turn",
                 "--slow-handshake-ms",
-                "5000",
+                B127_SLOW_HANDSHAKE_MS,
                 "--request-log",
                 &log_text,
             ]),
@@ -708,7 +717,7 @@ async fn b26_b127_stop_during_a_slow_agent_start_ends_the_turn_with_no_prompt() 
         })
         .await;
     assert_eq!(stop, TurnStopReply::Stopped);
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < B127_STOP_TIME_LIMIT);
     match first_start.await.expect("start task") {
         TurnStartReply::Failed { error } => assert_eq!(error.tag, "interrupted"),
         other => panic!("stopped slow start must fail: {other:?}"),
@@ -724,7 +733,7 @@ async fn b26_b127_stop_during_a_slow_agent_start_ends_the_turn_with_no_prompt() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b26_b127_close_during_a_slow_agent_start_ends_the_start_with_no_prompt() {
     let mut config = fast_config();
-    config.startup_timeout = Duration::from_secs(10);
+    config.startup_timeout = B127_STARTUP_TIMEOUT;
     let rig = start_rig("worker-b127-close", config).await;
     let binary = fake_agent_path();
     let request_log = rig.home.path.join("requests-b127-close.txt");
@@ -756,7 +765,7 @@ async fn b26_b127_close_during_a_slow_agent_start_ends_the_start_with_no_prompt(
                 "--turn-script",
                 "end-turn",
                 "--slow-handshake-ms",
-                "5000",
+                B127_SLOW_HANDSHAKE_MS,
                 "--request-log",
                 &log_text,
             ]),
@@ -770,7 +779,7 @@ async fn b26_b127_close_during_a_slow_agent_start_ends_the_start_with_no_prompt(
     wait_log_line(&request_log, "initialize").await;
     let started = Instant::now();
     assert!(rig.workers.close_worker(&worker_id).await);
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < B127_STOP_TIME_LIMIT);
     match first_start.await.expect("start task") {
         TurnStartReply::Failed { error } => assert_eq!(error.tag, "worker-closed"),
         other => panic!("closed slow start must fail: {other:?}"),

@@ -19,6 +19,7 @@ fn sample_record(retired_at: Option<&str>, deleted_at: Option<&str>) -> ThreadRe
         retired_at: retired_at.map(str::to_string),
         created_at: TIME.to_string(),
         updated_at: TIME.to_string(),
+        last_visited_at: None,
         deleted_at: deleted_at.map(str::to_string),
     }
 }
@@ -45,7 +46,7 @@ fn thread_record_round_trips_active_retired_and_deleted_values() {
 
 #[test]
 fn thread_record_decode_accepts_missing_optional_fields() {
-    for field in ["retired_at", "deleted_at"] {
+    for field in ["retired_at", "last_visited_at", "deleted_at"] {
         let mut encoded = sample_record(None, None).to_value();
         let Value::Record(fields) = &mut encoded else {
             panic!("thread record must be a record");

@@ -188,17 +188,17 @@ function Invoke-PreparedHomeRun {
 
 function Invoke-PreparedDraftDarkRun {
     param($Successful, [string]$ArtifactRoot)
-    $prepareExe = Join-Path $RepoRoot $PrepareHomeRelativePath
     $base = Join-Path $RunRoot 'prepared-draft-dark'
     $localAppData = Join-Path $base 'localappdata'
     $stateHome = Join-Path $localAppData 'raktar-code'
     $workspace = Join-Path $base 'workspace'
-    New-Item -ItemType Directory -Force -Path $localAppData, $workspace | Out-Null
-    & $prepareExe $stateHome $workspace
-    if ($LASTEXITCODE -ne 0) {
-        Add-Failure "Prepared dark state home: the helper failed with exit code $LASTEXITCODE."
+    try {
+        Invoke-SeedProjectServer -StateHome $stateHome -LocalAppData $localAppData -WorkspaceRoot $workspace
+    } catch {
+        Add-Failure "Seeded dark state home: $($_.Exception.Message)"
         return
     }
+    Add-SummaryLine "- Seeded dark state home: one project created through the server at $stateHome."
     [void](Write-DarkPreferences -StateHome $stateHome)
     $run = Start-AppRun -Tag 'run-draft-dark' -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
     if (-not $run.Visible) {

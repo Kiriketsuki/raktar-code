@@ -111,17 +111,17 @@ impl MainWindow {
         let active = self.route_thread_id();
         let had_line = self.stop.line.is_some();
         let mut outputs = Vec::new();
-        if let Some(thread_id) = active.as_deref() {
-            if let Some(run) = self.presented_run_for(thread_id) {
-                self.step_stop(
-                    StopInput::RunChanged {
-                        thread_id: thread_id.to_string(),
-                        run: Some(run),
-                    },
-                    clock,
-                    &mut outputs,
-                );
-            }
+        if let Some(thread_id) = active.as_deref()
+            && let Some(run) = self.presented_run_for(thread_id)
+        {
+            self.step_stop(
+                StopInput::RunChanged {
+                    thread_id: thread_id.to_string(),
+                    run: Some(run),
+                },
+                clock,
+                &mut outputs,
+            );
         }
         let session_threads: Vec<String> = self
             .stop

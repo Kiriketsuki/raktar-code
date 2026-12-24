@@ -25,7 +25,7 @@ pub(super) async fn handle_create_thread_with_first_message(
     first_message: &FirstMessageInput,
     time: &ServerTime,
 ) -> Result<(DecisionState, Result<CommandReply, CommandError>), CommandTaskError> {
-    let command = match build_command(&request, first_message, time) {
+    let mut command = match build_command(&request, first_message, time) {
         Ok(command) => command,
         Err(rejection) => {
             let result =
@@ -33,6 +33,11 @@ pub(super) async fn handle_create_thread_with_first_message(
             return finish_with_workspace_ready(result, context, &request, time).await;
         }
     };
+    let exists = match super::run_commands::message_id_exists(context, &command.message_id).await {
+        Ok(exists) => exists,
+        Err(error) => return Ok((state, Err(error))),
+    };
+    command.message_id_exists = exists;
     let outcome = match decide_create_thread_with_first_message(&state, &command) {
         Ok(run_decision) => {
             commit_first_message(state, context, &request, run_decision, time).await?
@@ -180,5 +185,6 @@ fn build_command(
         message_text: first_message.text.clone(),
         run_id: Uuid::new_v4().to_string(),
         attempt_id: Uuid::new_v4().to_string(),
+        message_id_exists: false,
     })
 }

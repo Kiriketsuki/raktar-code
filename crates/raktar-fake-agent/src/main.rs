@@ -205,7 +205,7 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
 mod session_calls;
 use session_calls::{
     handle_close_session, handle_delete_session, handle_load_session, handle_open_items_prompt,
-    handle_resume_session, wait_for_handshake,
+    handle_resume_session, wait_for_handshake, wait_for_prompt,
 };
 
 async fn handle_set_config(
@@ -379,9 +379,7 @@ async fn handle_prompt(
     }
     let count = next_prompt_count(options);
     CANCEL_RECEIVED.store(false, Ordering::SeqCst);
-    if let Some(delay) = options.prompt_delay {
-        tokio::time::sleep(delay).await;
-    }
+    wait_for_prompt(options).await?;
     if options.exit_on_prompt == Some(count) {
         if options.turn_script == TurnScript::ExitPermission {
             return handle_exit_permission_prompt(responder, cx, options);

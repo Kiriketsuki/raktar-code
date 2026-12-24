@@ -32,6 +32,7 @@ pub enum ApprovalRequestEndReason {
     Approved,
     Declined,
     Stop,
+    SteerRestart,
     AgentExit,
     OrderlyClose,
     FailedConnection,
@@ -42,7 +43,9 @@ impl ApprovalRequestEndReason {
     pub fn outcome(self) -> ApprovalRequestOutcome {
         match self {
             Self::Approved | Self::Declined => ApprovalRequestOutcome::Resolved,
-            Self::Stop | Self::AgentExit | Self::OrderlyClose => ApprovalRequestOutcome::Cancelled,
+            Self::Stop | Self::SteerRestart | Self::AgentExit | Self::OrderlyClose => {
+                ApprovalRequestOutcome::Cancelled
+            }
             Self::FailedConnection | Self::StartAfterCrash => ApprovalRequestOutcome::Expired,
         }
     }
@@ -58,9 +61,11 @@ impl ApprovalRequestEndReason {
     fn row_status(self) -> &'static str {
         match self {
             Self::Approved => ACTIVITY_ITEM_STATUS_COMPLETED,
-            Self::Declined | Self::AgentExit | Self::OrderlyClose | Self::StartAfterCrash => {
-                ACTIVITY_ITEM_STATUS_CANCELLED
-            }
+            Self::Declined
+            | Self::SteerRestart
+            | Self::AgentExit
+            | Self::OrderlyClose
+            | Self::StartAfterCrash => ACTIVITY_ITEM_STATUS_CANCELLED,
             Self::Stop => ACTIVITY_ITEM_STATUS_INTERRUPTED,
             Self::FailedConnection => ACTIVITY_ITEM_STATUS_FAILED,
         }
@@ -223,7 +228,7 @@ pub fn decide_approval_request_pending(
         record.to_value(),
     )?;
     let ordinal = builder.state.next_item_ordinal(&run_id)?;
-    let item = request_row_item(input, &request_id, &run.thread_id, &run.run_id, ordinal);
+    let item = request_row_item(input, &request_id, &run, ordinal);
     emit_request_row(&mut builder, &run.thread_id, &run.run_id, item)?;
     builder.finish(RunReply::ApprovalRequestPending { request_id })
 }
@@ -231,8 +236,7 @@ pub fn decide_approval_request_pending(
 fn request_row_item(
     input: &ApprovalRequestPending,
     request_id: &str,
-    thread_id: &str,
-    run_id: &str,
+    run: &raktar_messages::RunRecord,
     ordinal: u64,
 ) -> ActivityItemRecord {
     let mut fields = vec![
@@ -255,8 +259,9 @@ fn request_row_item(
     }
     ActivityItemRecord {
         item_id: approval_request_row_id(request_id),
-        thread_id: thread_id.to_string(),
-        run_id: Some(run_id.to_string()),
+        thread_id: run.thread_id.clone(),
+        run_id: Some(run.run_id.clone()),
+        attempt_id: run.current_attempt.clone(),
         ordinal,
         item_type: ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST.to_string(),
         status: ACTIVITY_ITEM_STATUS_WAITING.to_string(),

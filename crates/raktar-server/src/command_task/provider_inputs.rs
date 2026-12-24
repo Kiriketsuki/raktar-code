@@ -1,11 +1,12 @@
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ApprovalRequestEnded as CoreApprovalRequestEnded,
-    ApprovalRequestPending as CoreApprovalRequestPending, CoreError, DecisionState, RunDecision,
-    TurnEndState, TurnEnded, TurnStartFailed, TurnStarted, decide_activity_item_changed,
-    decide_approval_request_ended, decide_approval_request_pending, decide_turn_ended,
-    decide_turn_start_failed, decide_turn_started, read_activity_item_record,
+    ApprovalRequestPending as CoreApprovalRequestPending, CoreError, DecisionState,
+    RecordThreadCapabilities, RunDecision, TurnEndState, TurnEnded, TurnStartFailed, TurnStarted,
+    decide_activity_item_changed, decide_approval_request_ended, decide_approval_request_pending,
+    decide_record_thread_capabilities, decide_turn_ended, decide_turn_start_failed,
+    decide_turn_started, read_activity_item_record,
 };
-use raktar_messages::ActivityItemRecord;
+use raktar_messages::{ActivityItemRecord, CapabilityReport};
 
 use super::super::provider_worker::{ProviderInput, ProviderTurnStatus};
 use super::super::store_task::StoreTaskError;
@@ -16,6 +17,7 @@ use super::system::CommandContext;
 use super::types::{CommandTaskError, ProviderInputReply};
 
 const TURN_STARTED_COMMAND_NAME: &str = "turn.started";
+const THREAD_CAPABILITIES_COMMAND_NAME: &str = "thread.capabilities.reported";
 const ACTIVITY_ITEM_COMMAND_NAME: &str = "activity.item.changed";
 const TURN_ENDED_COMMAND_NAME: &str = "turn.ended";
 const TURN_START_FAILED_COMMAND_NAME: &str = "turn.start.failed";
@@ -28,10 +30,32 @@ pub(super) async fn handle_provider_input(
     input: ProviderInput,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     match input {
+        ProviderInput::ConversationOpened { .. } | ProviderInput::CapabilitiesReported { .. } => {
+            handle_session_provider_input(state, context, input).await
+        }
+        ProviderInput::TurnStarted { .. } | ProviderInput::Activity { .. } => {
+            handle_turn_progress_input(state, context, input).await
+        }
+        ProviderInput::TurnEnded { .. } | ProviderInput::TurnStartFailed { .. } => {
+            handle_turn_end_input(state, context, input).await
+        }
+        ProviderInput::ApprovalRequested { .. } | ProviderInput::ApprovalEnded { .. } => {
+            handle_approval_provider_input(state, context, input).await
+        }
+    }
+}
+
+async fn handle_session_provider_input(
+    state: DecisionState,
+    context: &CommandContext,
+    input: ProviderInput,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    match input {
         ProviderInput::ConversationOpened {
             thread_id,
             run_id,
             native_conversation_id,
+            capability_report,
         } => {
             super::provider_conversation::handle_conversation_opened(
                 state,
@@ -39,9 +63,24 @@ pub(super) async fn handle_provider_input(
                 thread_id,
                 run_id,
                 native_conversation_id,
+                capability_report,
             )
             .await
         }
+        ProviderInput::CapabilitiesReported {
+            thread_id,
+            capability_report,
+        } => handle_capabilities_reported(state, context, thread_id, capability_report).await,
+        _ => Ok((state, ProviderInputReply::Refused)),
+    }
+}
+
+async fn handle_turn_progress_input(
+    state: DecisionState,
+    context: &CommandContext,
+    input: ProviderInput,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    match input {
         ProviderInput::TurnStarted {
             thread_id,
             run_id,
@@ -61,10 +100,20 @@ pub(super) async fn handle_provider_input(
         ProviderInput::Activity {
             thread_id,
             run_id,
-            attempt_id: _,
+            attempt_id,
             turn_id,
             item,
-        } => handle_activity(state, context, thread_id, run_id, turn_id, item).await,
+        } => handle_activity(state, context, thread_id, run_id, attempt_id, turn_id, item).await,
+        _ => Ok((state, ProviderInputReply::Refused)),
+    }
+}
+
+async fn handle_turn_end_input(
+    state: DecisionState,
+    context: &CommandContext,
+    input: ProviderInput,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    match input {
         ProviderInput::TurnEnded {
             thread_id,
             run_id,
@@ -76,6 +125,16 @@ pub(super) async fn handle_provider_input(
             attempt_id,
             error,
         } => handle_turn_start_failed(state, context, run_id, attempt_id, error).await,
+        _ => Ok((state, ProviderInputReply::Refused)),
+    }
+}
+
+async fn handle_approval_provider_input(
+    state: DecisionState,
+    context: &CommandContext,
+    input: ProviderInput,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    match input {
         ProviderInput::ApprovalRequested {
             thread_id,
             run_id,
@@ -103,6 +162,7 @@ pub(super) async fn handle_provider_input(
             request_id,
             reason,
         } => handle_approval_ended(state, context, thread_id, request_id, reason).await,
+        _ => Ok((state, ProviderInputReply::Refused)),
     }
 }
 
@@ -126,6 +186,40 @@ pub(super) fn stamp_provider_input(context: &CommandContext) -> Option<ProviderS
     }
 }
 
+async fn handle_capabilities_reported(
+    state: DecisionState,
+    context: &CommandContext,
+    thread_id: String,
+    capability_report: CapabilityReport,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    let Some(stamp) = stamp_provider_input(context) else {
+        return Ok((state, ProviderInputReply::Refused));
+    };
+    let result = decide_record_thread_capabilities(
+        &state,
+        &RecordThreadCapabilities {
+            command_id: stamp.command_id.clone(),
+            event_id: stamp.event_id.clone(),
+            occurred_at: stamp.time.timestamp.clone(),
+            thread_id: thread_id.clone(),
+            capability_report,
+        },
+    );
+    if matches!(&result, Ok(decision) if decision.events.is_empty()) {
+        return Ok((state, ProviderInputReply::Accepted));
+    }
+    commit_provider_decision(
+        state,
+        context,
+        &stamp.command_id,
+        THREAD_CAPABILITIES_COMMAND_NAME,
+        &thread_id,
+        result,
+        &stamp.time,
+    )
+    .await
+}
+
 async fn handle_turn_started(
     state: DecisionState,
     context: &CommandContext,
@@ -145,6 +239,10 @@ async fn handle_turn_started(
         log_provider_thread_mismatch(TURN_STARTED_COMMAND_NAME);
         return Ok((state, ProviderInputReply::Refused));
     }
+    let Some(open_items) = load_turn_started_open_items(&state, context, &run_thread_id).await
+    else {
+        return Ok((state, ProviderInputReply::Refused));
+    };
     let result = decide_turn_started(
         &state,
         &TurnStarted {
@@ -154,6 +252,8 @@ async fn handle_turn_started(
             run_id,
             attempt_id,
             provider_conversation_id: Some(provider_conversation_id),
+            steer_attempt_id: Some(uuid::Uuid::new_v4().to_string()),
+            open_items,
         },
     );
     commit_provider_decision(
@@ -168,11 +268,32 @@ async fn handle_turn_started(
     .await
 }
 
+async fn load_turn_started_open_items(
+    state: &DecisionState,
+    context: &CommandContext,
+    thread_id: &str,
+) -> Option<Vec<ActivityItemRecord>> {
+    let has_queued_steer = state.thread_runs(thread_id).iter().any(|run| {
+        run.status == raktar_core::THREAD_STATUS_QUEUED && run.steer_when_running && !run.on_hold
+    });
+    if !has_queued_steer {
+        return Some(Vec::new());
+    }
+    match super::open_items::load_thread_open_items(&context.store, thread_id).await {
+        Ok(items) => Some(items),
+        Err(error) => {
+            log_provider_store_error(TURN_STARTED_COMMAND_NAME, error.tag());
+            None
+        }
+    }
+}
+
 async fn handle_activity(
     state: DecisionState,
     context: &CommandContext,
     thread_id: String,
     run_id: String,
+    attempt_id: String,
     turn_id: String,
     item: crate::provider_worker::ProviderActivityItem,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
@@ -193,6 +314,7 @@ async fn handle_activity(
         occurred_at: &stamp.time.timestamp,
         thread_id: &thread_id,
         run_id: &run_id,
+        attempt_id: &attempt_id,
         turn_id: &turn_id,
         previous: previous.as_ref(),
         change: &item,

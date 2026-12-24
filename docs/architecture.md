@@ -178,6 +178,7 @@ Each thread event payload is the whole record after the change. A record has the
 | `activity_item.changed` | `item` and optional `continues_from` | The item with this id in `items`, in the order of `ordinal` |
 | `approval_request.pending` | The approval request record of spec 12 | The request with this id in `pending_requests` |
 | `approval_request.ended` | The request id and the outcome | The request leaves `pending_requests` |
+| `thread.capabilities_updated` | The thread capabilities record of spec 05 | `capability_report` |
 
 `activity_item.changed` carries the whole activity item record of spec 03.
 The body of a message item holds role, maker, text and created_at.

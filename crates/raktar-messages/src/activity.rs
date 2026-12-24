@@ -6,6 +6,7 @@ pub struct ActivityItemRecord {
     pub item_id: String,
     pub thread_id: String,
     pub run_id: Option<String>,
+    pub attempt_id: Option<String>,
     pub ordinal: u64,
     pub item_type: String,
     pub status: String,
@@ -19,6 +20,7 @@ impl ToValue for ActivityItemRecord {
         push_text(&mut fields, "item_id", &self.item_id);
         push_text(&mut fields, "thread_id", &self.thread_id);
         push_optional_text(&mut fields, "run_id", &self.run_id);
+        push_optional_text(&mut fields, "attempt_id", &self.attempt_id);
         fields.push(("ordinal".to_string(), Value::U64(self.ordinal)));
         push_text(&mut fields, "type", &self.item_type);
         push_text(&mut fields, "status", &self.status);
@@ -38,6 +40,7 @@ impl FromValue for ActivityItemRecord {
             item_id: required(&value, "item_id")?,
             thread_id: required(&value, "thread_id")?,
             run_id: optional(&value, "run_id")?,
+            attempt_id: optional(&value, "attempt_id")?,
             ordinal: required(&value, "ordinal")?,
             item_type: required(&value, "type")?,
             status: required(&value, "status")?,

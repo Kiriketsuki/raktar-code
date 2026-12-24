@@ -1,15 +1,16 @@
 //! Command task commit of the native conversation id. Issue #503.
 
 use raktar_core::{
-    DecisionState, RecordThreadConversation, THREAD_CONVERSATION_EVENT,
-    THREAD_CONVERSATION_RECORD_KIND, ThreadConversationDecision, decide_record_thread_conversation,
-    thread_stream,
+    DecisionState, RecordThreadCapabilities, RecordThreadConversation, THREAD_CONVERSATION_EVENT,
+    THREAD_CONVERSATION_RECORD_KIND, ThreadConversationDecision, decide_record_thread_capabilities,
+    decide_record_thread_conversation, thread_stream,
 };
+use raktar_messages::CapabilityReport;
 use raktar_store::{CommandStatus as StoreCommandStatus, CommitRequest, TargetKind};
 
 use super::commit::{apply_events, broadcast_live_events, convert_read_model_change, encode_event};
 use super::provider_inputs::{
-    log_provider_commit_error, log_provider_skipped, log_provider_store_error,
+    ProviderStamp, log_provider_commit_error, log_provider_skipped, log_provider_store_error,
     log_provider_thread_mismatch, run_thread, stamp_provider_input,
 };
 use super::system::CommandContext;
@@ -22,45 +23,24 @@ pub(super) async fn handle_conversation_opened(
     thread_id: String,
     run_id: String,
     native_conversation_id: String,
+    capability_report: Option<CapabilityReport>,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
         return Ok((state, ProviderInputReply::Refused));
     };
-    let Some(run_thread_id) = run_thread(&state, &run_id) else {
-        log_provider_skipped(THREAD_CONVERSATION_EVENT);
-        return Ok((state, ProviderInputReply::Refused));
-    };
-    if run_thread_id != thread_id {
-        log_provider_thread_mismatch(THREAD_CONVERSATION_EVENT);
-        return Ok((state, ProviderInputReply::Refused));
-    }
-    let existing = match context
-        .store
-        .read_model_row(THREAD_CONVERSATION_RECORD_KIND, &thread_id)
-        .await
-    {
-        Ok(row) => row,
-        Err(error) => {
-            log_provider_store_error(THREAD_CONVERSATION_EVENT, error.tag());
-            return Ok((state, ProviderInputReply::Refused));
-        }
-    };
-    let input = RecordThreadConversation {
-        command_id: stamp.command_id.clone(),
-        event_id: stamp.event_id.clone(),
-        occurred_at: stamp.time.timestamp.clone(),
-        thread_id: thread_id.clone(),
+    let Some(mut decision) = build_conversation_decision(
+        &state,
+        context,
+        &stamp,
+        &thread_id,
         run_id,
         native_conversation_id,
-        replace_existing: existing.is_some(),
+    )
+    .await
+    else {
+        return Ok((state, ProviderInputReply::Refused));
     };
-    let decision = match decide_record_thread_conversation(&state, &input) {
-        Ok(decision) => decision,
-        Err(_) => {
-            log_provider_skipped(THREAD_CONVERSATION_EVENT);
-            return Ok((state, ProviderInputReply::Refused));
-        }
-    };
+    append_capabilities(&state, &mut decision, &stamp, &thread_id, capability_report);
     commit_thread_conversation(
         state,
         context,
@@ -70,6 +50,96 @@ pub(super) async fn handle_conversation_opened(
         &stamp.time,
     )
     .await
+}
+
+async fn build_conversation_decision(
+    state: &DecisionState,
+    context: &CommandContext,
+    stamp: &ProviderStamp,
+    thread_id: &str,
+    run_id: String,
+    native_conversation_id: String,
+) -> Option<ThreadConversationDecision> {
+    let Some(run_thread_id) = run_thread(state, &run_id) else {
+        log_provider_skipped(THREAD_CONVERSATION_EVENT);
+        return None;
+    };
+    if run_thread_id != thread_id {
+        log_provider_thread_mismatch(THREAD_CONVERSATION_EVENT);
+        return None;
+    }
+    let replace_existing = match context
+        .store
+        .read_model_row(THREAD_CONVERSATION_RECORD_KIND, thread_id)
+        .await
+    {
+        Ok(row) => row.is_some(),
+        Err(error) => {
+            log_provider_store_error(THREAD_CONVERSATION_EVENT, error.tag());
+            return None;
+        }
+    };
+    let input = RecordThreadConversation {
+        command_id: stamp.command_id.clone(),
+        event_id: stamp.event_id.clone(),
+        occurred_at: stamp.time.timestamp.clone(),
+        thread_id: thread_id.to_string(),
+        run_id,
+        native_conversation_id,
+        replace_existing,
+    };
+    match decide_record_thread_conversation(state, &input) {
+        Ok(decision) => Some(decision),
+        Err(_) => {
+            log_provider_skipped(THREAD_CONVERSATION_EVENT);
+            None
+        }
+    }
+}
+
+fn append_capabilities(
+    state: &DecisionState,
+    decision: &mut ThreadConversationDecision,
+    stamp: &ProviderStamp,
+    thread_id: &str,
+    capability_report: Option<CapabilityReport>,
+) {
+    let Some(capability_report) = capability_report else {
+        return;
+    };
+    let after_conversation = match apply_events(state.clone(), &decision.events) {
+        Ok(after) => after,
+        Err(_) => {
+            tracing::warn!(
+                component = super::super::logging::COMPONENT,
+                event = "conversation_capabilities_apply_failed",
+                message = "conversation events could not be applied before capability check"
+            );
+            return;
+        }
+    };
+    let cap_input = RecordThreadCapabilities {
+        command_id: stamp.command_id.clone(),
+        event_id: format!("{}:capabilities", stamp.event_id),
+        occurred_at: stamp.time.timestamp.clone(),
+        thread_id: thread_id.to_string(),
+        capability_report,
+    };
+    match decide_record_thread_capabilities(&after_conversation, &cap_input) {
+        Ok(cap_decision) => {
+            decision.events.extend(cap_decision.events);
+            decision
+                .read_model_changes
+                .extend(cap_decision.read_model_changes);
+        }
+        Err(_) => {
+            tracing::warn!(
+                component = super::super::logging::COMPONENT,
+                event = "conversation_capabilities_decision_failed",
+                message = "thread capabilities could not be appended to conversation open"
+            );
+        }
+    }
 }
 
 async fn commit_thread_conversation(

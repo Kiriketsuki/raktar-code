@@ -217,6 +217,7 @@ fn lost_notice_item(
         item_id,
         thread_id: thread_id.to_string(),
         run_id: Some(run_id.to_string()),
+        attempt_id: None,
         ordinal,
         item_type: ACTIVITY_ITEM_TYPE_NOTICE.to_string(),
         status: ACTIVITY_ITEM_STATUS_COMPLETED.to_string(),

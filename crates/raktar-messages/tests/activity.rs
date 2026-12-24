@@ -20,6 +20,7 @@ fn sample_item(with_optional: bool) -> ActivityItemRecord {
         item_id: "message-1".to_string(),
         thread_id: "thread-1".to_string(),
         run_id: with_optional.then(|| "run-1".to_string()),
+        attempt_id: with_optional.then(|| "attempt-1".to_string()),
         ordinal: 4,
         item_type: "message".to_string(),
         status: "completed".to_string(),
@@ -71,6 +72,7 @@ fn b120_restart_notice_activity_item_round_trips_with_warning_mark() {
         item_id: "run-1:restart-notice".to_string(),
         thread_id: "thread-1".to_string(),
         run_id: Some("run-1".to_string()),
+        attempt_id: None,
         ordinal: 9,
         item_type: "notice".to_string(),
         status: "completed".to_string(),
@@ -112,4 +114,28 @@ fn activity_item_body_must_be_a_record() {
         panic!("bad body must be a value error");
     };
     assert_eq!(value_error.kind, ErrorKind::WrongKind);
+}
+
+#[test]
+fn b80_activity_item_record_round_trips_optional_attempt_id() {
+    let with_attempt = sample_item(true);
+    round_trip(&with_attempt);
+    let value = with_attempt.to_value();
+    assert_eq!(
+        record_field(&value, "attempt_id"),
+        Ok(&Value::Text("attempt-1".to_string()))
+    );
+
+    let without_attempt = sample_item(false);
+    round_trip(&without_attempt);
+    assert!(record_field(&without_attempt.to_value(), "attempt_id").is_err());
+
+    let mut legacy = with_attempt.to_value();
+    let Value::Record(fields) = &mut legacy else {
+        panic!("item must be a record");
+    };
+    fields.retain(|(name, _)| name != "attempt_id");
+    let text = write(&legacy, VALUE_VERSION).expect("write");
+    let decoded: ActivityItemRecord = from_text(&text).expect("decode without attempt_id");
+    assert_eq!(decoded.attempt_id, None);
 }

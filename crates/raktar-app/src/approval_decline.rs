@@ -297,36 +297,39 @@ impl DeclineMachine {
             self.state = DeclineState::WaitingMode(run);
             return vec![end_hold, flush];
         }
-        self.start_immediate(input, &targets, run, end_hold, make_command_id)
+        let blocker = start_blocker(&input, &targets);
+        self.start_without_mode(run, input.connection_ready, blocker, make_command_id)
     }
 
-    fn start_immediate(
+    fn start_without_mode(
         &mut self,
-        input: DeclineStartInput,
-        targets: &[&PendingRequestSnapshot],
         run: DeclineRun,
-        end_hold: DeclineAction,
+        connection_ready: bool,
+        blocker: Option<DeclineNotice>,
         make_command_id: &mut impl FnMut() -> Result<String, String>,
     ) -> Vec<DeclineAction> {
-        if targets.is_empty() {
+        let end_hold = DeclineAction::EndHold {
+            thread_id: run.key.thread_id.clone(),
+        };
+        if run.remaining.is_empty() {
             return vec![
                 end_hold,
                 DeclineAction::SendMessage {
-                    key: input.key,
-                    text: input.raw_text,
+                    key: run.key,
+                    text: run.raw_text,
                 },
             ];
         }
-        if let Some(notice) = start_blocker(&input, targets) {
+        if let Some(notice) = blocker {
             return vec![end_hold, DeclineAction::PushNotice(notice)];
         }
-        let mut actions = vec![end_hold, DeclineAction::FlushDraft { key: input.key }];
-        actions.extend(self.advance_run(
-            run,
-            &BTreeSet::new(),
-            input.connection_ready,
-            make_command_id,
-        ));
+        let mut actions = vec![
+            end_hold,
+            DeclineAction::FlushDraft {
+                key: run.key.clone(),
+            },
+        ];
+        actions.extend(self.advance_run(run, &BTreeSet::new(), connection_ready, make_command_id));
         actions
     }
 

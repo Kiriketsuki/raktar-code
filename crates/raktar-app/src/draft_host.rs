@@ -48,9 +48,8 @@ impl DraftHost {
         open_parts: Entity<OpenPartsState>,
         free_focus: FocusHandle,
     ) {
-        let composer = cx.new(move |composer_cx| {
-            ComposerView::new(window, composer_cx, open_parts, free_focus, "")
-        });
+        let composer = cx
+            .new(|composer_cx| ComposerView::new(window, composer_cx, open_parts, free_focus, ""));
         self.composer = Some(composer.clone());
         let composer_subscription =
             cx.subscribe_in(&composer, window, |this, _composer, event, window, cx| {

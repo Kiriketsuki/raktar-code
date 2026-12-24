@@ -488,7 +488,7 @@ pub(crate) fn decline_outcome_from_client_error(error: &ClientError) -> DeclineO
     if error.reason() == Some(FailureReason::TimeLimit) {
         return DeclineOutcome::TimeLimit;
     }
-    if error.kind() == ClientErrorKind::Transport {
+    if matches!(error.kind(), ClientErrorKind::Transport) {
         return DeclineOutcome::ConnectionLost {
             reason: error.message().to_string(),
         };

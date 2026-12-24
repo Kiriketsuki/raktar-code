@@ -7,7 +7,7 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
-    Render, Role, ScrollHandle, Stateful, Subscription, Window, div, px,
+    Render, Role, ScrollHandle, Subscription, Window, div, px,
 };
 use raktar_client::ConnectionState;
 
@@ -536,7 +536,7 @@ impl ProvidersPage {
         editable: bool,
         locked: bool,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let id = row.id;
         let remove_click = cx.listener(
             move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
@@ -577,7 +577,7 @@ impl ProvidersPage {
         editable: bool,
         locked: bool,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let id = row.id;
         let click = cx.listener(
             move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {

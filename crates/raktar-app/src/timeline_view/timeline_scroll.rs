@@ -18,6 +18,13 @@ impl TimelineView {
         self.model.early().map(|early| early.message_id.clone())
     }
 
+    pub(crate) fn on_stop_line_changed(&mut self, cx: &mut Context<Self>) {
+        if self.model.follow().is_following() && self.entry_count > 0 {
+            self.list.scroll_to_end();
+        }
+        cx.notify();
+    }
+
     pub(crate) fn apply_composer_scroll(&mut self, action: ScrollAction, cx: &mut Context<Self>) {
         match action {
             ScrollAction::PageUp => self.scroll_page(false),

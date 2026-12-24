@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
     ClientError, ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
-    FileContentResult, LocalAgentSettingsReply, LocalAgentSettingsUpdate, SendMessageInput,
-    SendMessageReply, VisitThreadInput, VisitThreadReply,
+    EmergencyStopInput, EmergencyStopReply, FileContentResult, LocalAgentSettingsReply,
+    LocalAgentSettingsUpdate, SendMessageInput, SendMessageReply, StopThreadInput, StopThreadReply,
+    VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -80,6 +81,15 @@ pub enum ShellEvent {
         command_id: String,
         result: CheckRequestOutcome,
     },
+    StopThread {
+        command_id: String,
+        result: Result<StopThreadReply, ClientError>,
+    },
+    EmergencyStop {
+        command_id: String,
+        input: EmergencyStopInput,
+        result: Result<EmergencyStopReply, ClientError>,
+    },
     FileContent {
         read_id: u64,
         result: FileContentReply,
@@ -132,6 +142,14 @@ enum ShellCommand {
     CheckRequest {
         command_id: String,
         input: CheckRequestInput,
+    },
+    StopThread {
+        command_id: String,
+        input: StopThreadInput,
+    },
+    EmergencyStop {
+        command_id: String,
+        input: EmergencyStopInput,
     },
     ReadFile {
         read_id: u64,
@@ -281,6 +299,22 @@ impl ShellHandle {
         self.send_command(ShellCommand::CheckRequest { command_id, input })
     }
 
+    pub fn start_stop_thread(
+        &self,
+        command_id: String,
+        input: StopThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::StopThread { command_id, input })
+    }
+
+    pub fn start_emergency_stop(
+        &self,
+        command_id: String,
+        input: EmergencyStopInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::EmergencyStop { command_id, input })
+    }
+
     /// Start one File content read without blocking the worker loop.
     pub fn start_file_content_read(
         &self,
@@ -382,6 +416,8 @@ type CreateCalls = CommandRunner<Result<CreateThreadReply, ClientError>>;
 type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
 type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 type CheckCalls = CommandRunner<CheckRequestOutcome>;
+type StopCalls = CommandRunner<Result<StopThreadReply, ClientError>>;
+type EmergencyCalls = CommandRunner<(EmergencyStopInput, Result<EmergencyStopReply, ClientError>)>;
 
 struct ShellCalls {
     project: ProjectCalls,
@@ -391,6 +427,8 @@ struct ShellCalls {
     visit: VisitCalls,
     settings: SettingsCalls,
     check: CheckCalls,
+    stop: StopCalls,
+    emergency: EmergencyCalls,
     file: FileCalls,
     pending_file_reads: BTreeSet<u64>,
 }
@@ -405,6 +443,8 @@ impl ShellCalls {
             visit: CommandRunner::new(),
             settings: CommandRunner::new(),
             check: CommandRunner::new(),
+            stop: CommandRunner::new(),
+            emergency: CommandRunner::new(),
             file: CommandRunner::new(),
             pending_file_reads: BTreeSet::new(),
         }
@@ -418,6 +458,8 @@ impl ShellCalls {
         self.visit.clear();
         self.settings.clear();
         self.check.clear();
+        self.stop.clear();
+        self.emergency.clear();
         self.file.clear();
     }
 }
@@ -470,6 +512,12 @@ fn handle_shell_command(
         }
         ShellCommand::CheckRequest { command_id, input } => {
             start_check_request(&mut calls.check, shell, events, command_id, input);
+        }
+        ShellCommand::StopThread { command_id, input } => {
+            start_stop_call(shell, command_id, input, &mut calls.stop, events);
+        }
+        ShellCommand::EmergencyStop { command_id, input } => {
+            start_emergency_call(shell, command_id, input, &mut calls.emergency, events);
         }
         ShellCommand::ReadFile {
             read_id,
@@ -591,6 +639,19 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.check.poll_ready() {
         emit(events, ShellEvent::CheckRequest { command_id, result });
     }
+    for (command_id, result) in calls.stop.poll_ready() {
+        emit(events, ShellEvent::StopThread { command_id, result });
+    }
+    for (command_id, (input, result)) in calls.emergency.poll_ready() {
+        emit(
+            events,
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result,
+            },
+        );
+    }
     for (_command_id, (read_id, result)) in calls.file.poll_ready() {
         calls.pending_file_reads.remove(&read_id);
         emit(
@@ -690,6 +751,54 @@ fn start_visit_call(
     let call_id = command_id.clone();
     visit_calls.start(command_id, async move {
         client.visit_thread(&call_id, input).await
+    });
+}
+
+fn start_stop_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: StopThreadInput,
+    stop_calls: &mut StopCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::StopThread {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    stop_calls.start(command_id, async move {
+        client.stop_thread(&call_id, input).await
+    });
+}
+
+fn start_emergency_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: EmergencyStopInput,
+    emergency_calls: &mut EmergencyCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    let event_input = input.clone();
+    emergency_calls.start(command_id, async move {
+        (event_input, client.emergency_stop(&call_id, input).await)
     });
 }
 

@@ -94,6 +94,10 @@ impl MainWindow {
             cx.stop_propagation();
             return;
         }
+        if self.handle_stop_shortcut(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_unfocused_composer_key(event, window, cx) {
             cx.stop_propagation();
         }

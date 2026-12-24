@@ -378,7 +378,7 @@ fn b237_a77_runs_in_flight_note_counts_only_local_agent_active_runs() {
     let threads = vec![
         thread("t1", "local-acp", Some("preparing")),
         thread("t2", "local-acp", Some("starting")),
-        thread("t3", "local-acp", Some("running")),
+        thread("thread-3", "local-acp", Some("running")),
         thread("t4", "local-acp", Some("queued")),
         thread("t5", "local-acp", Some("completed")),
         thread("t6", "other", Some("running")),

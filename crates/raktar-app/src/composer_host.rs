@@ -21,11 +21,13 @@ use crate::composer_model::{
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
-use crate::local_state::{ThreadTextKey, set_draft_text as set_draft_text_in_state};
+use crate::local_state::{LocalState, ThreadTextKey, set_draft_text as set_draft_text_in_state};
 use crate::main_window::MainWindow;
 use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
-use crate::promoting_draft_recovery::{PromotingAnswer, PromotingRecovery};
+use crate::promoting_draft_recovery::{
+    PromotingAnswer, PromotingRecovery, PromotingRecoveryAction,
+};
 use crate::route_view::Route;
 use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start};
 use crate::send_machine::{NoticeCause, SendMachine, SendOutcome};
@@ -35,6 +37,40 @@ use crate::timeline_layout::column_layout;
 use crate::timeline_rows::EarlyMessage;
 
 const RECOVERED_COPY_PREFIX: &str = "recover-copy-";
+
+struct LookupRestore {
+    draft_id: String,
+    typed: String,
+    original: String,
+    notice_id: String,
+}
+
+fn read_lookup_restores(
+    state: &LocalState,
+    environment_id: &str,
+    thread_id: &str,
+    actions: &[PromotingRecoveryAction],
+    cx: &gpui::App,
+) -> Vec<LookupRestore> {
+    let key = ThreadTextKey::new(environment_id.to_string(), thread_id.to_string());
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            PromotingRecoveryAction::Restore { draft_id } => {
+                state.drafts.get(draft_id).map(|draft| LookupRestore {
+                    draft_id: draft_id.clone(),
+                    typed: saved_unsent_text(cx, &key).unwrap_or_default(),
+                    original: draft.text.clone(),
+                    notice_id: draft
+                        .first_message_id
+                        .clone()
+                        .unwrap_or_else(|| draft_id.clone()),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
 
 pub trait SendMessageCall: Send + Sync + 'static {
     fn start_send_message(&self, command_id: String, input: SendMessageInput);
@@ -409,37 +445,36 @@ impl MainWindow {
         if actions.is_empty() {
             return;
         }
+        let restored = read_lookup_restores(&state, &environment_id, thread_id, &actions, cx);
+        self.apply_lookup_restores(state, &environment_id, thread_id, &actions, restored, cx);
+    }
+
+    fn apply_lookup_restores(
+        &mut self,
+        state: LocalState,
+        environment_id: &str,
+        thread_id: &str,
+        actions: &[PromotingRecoveryAction],
+        restored: Vec<LookupRestore>,
+        cx: &mut Context<Self>,
+    ) {
         let mut next = state;
-        let mut restored: Vec<(String, String, String, String)> = Vec::new();
-        for action in &actions {
-            if let crate::promoting_draft_recovery::PromotingRecoveryAction::Restore { draft_id } =
-                action
-                && let Some(draft) = next.drafts.get(draft_id)
-            {
-                let key = ThreadTextKey::new(environment_id.clone(), thread_id.to_string());
-                let original = draft.text.clone();
-                let notice_id = draft
-                    .first_message_id
-                    .clone()
-                    .unwrap_or_else(|| draft_id.clone());
-                let typed = saved_unsent_text(cx, &key).unwrap_or_default();
-                restored.push((draft_id.clone(), typed, original, notice_id));
-            }
+        for action in actions {
             next = crate::promoting_draft_recovery::apply_promoting_action(next, action);
         }
-        for (draft_id, typed, original, notice_id) in restored {
+        for restore in restored {
             let key = ThreadTextKey::new(environment_id.clone(), thread_id.to_string());
-            let typed_empty = typed.is_empty();
+            let typed_empty = restore.typed.is_empty();
             let final_text = if typed_empty {
-                original.clone()
+                restore.original.clone()
             } else {
-                next = set_draft_text_in_state(next, &draft_id, typed.clone());
+                next = set_draft_text_in_state(next, &restore.draft_id, restore.typed.clone());
                 set_thread_text(cx, &key, String::new());
-                typed.clone()
+                restore.typed.clone()
             };
             if matches!(
                 self.view.route(),
-                Route::Draft { draft_id: current } if current == &draft_id
+                Route::Draft { draft_id: current } if current == &restore.draft_id
             ) && let Some(composer) = self.drafts.composer.clone()
             {
                 self.drafts.text_check = text_check(&final_text);
@@ -447,8 +482,8 @@ impl MainWindow {
             }
             if !typed_empty {
                 self.push_first_send_notice(
-                    &notice_id,
-                    &original,
+                    &restore.notice_id,
+                    &restore.original,
                     false,
                     NoticeCause::SendRefused {
                         reason: crate::first_send_texts::FIRST_SEND_UNKNOWN_THREAD_REASON

@@ -386,6 +386,10 @@ fn a18_b41_b42_b48_add_step_opens_with_focus_and_closes_with_no_change(cx: &mut 
     let field = visual.debug_bounds("text-field").expect("text field");
     let add = visual.debug_bounds(ADD_STEP_ADD_ID).expect("add button");
     assert!(add.origin.x >= field.right());
+    assert!(
+        field.size.width > gpui::px(300.0),
+        "path field fills the row"
+    );
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     assert!(visual.debug_bounds(ADD_STEP_ROOT_ID).is_none());
@@ -474,89 +478,184 @@ fn a18_b44_folder_dialog_starts_at_folder_part_and_chooses_or_cancels(cx: &mut T
     assert_eq!(call.requests().len(), 1);
 }
 
+fn assert_relative_path_controls(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    call: &Arc<RecordingCall>,
+) {
+    set_path(visual, window, "");
+    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_none());
+    support::press(visual, "enter");
+    set_path(visual, window, "plain words");
+    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_none());
+    set_path(visual, window, "./child");
+    let model = step_model(visual, window);
+    assert!(model.add_visible() && !model.add_enabled());
+    assert!(model.notes().contains(&RELATIVE_PATH_NOTE));
+    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_some());
+    set_path(visual, window, "..");
+    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_none());
+    assert!(
+        step_model(visual, window)
+            .notes()
+            .contains(&RELATIVE_PATH_NOTE)
+    );
+    support::press(visual, "enter");
+    assert!(call.requests().is_empty());
+}
+
+fn assert_missing_note_flow(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    dir: &TempDir,
+) {
+    other_platform(visual, window);
+    set_path(visual, window, "C:\\work");
+    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_none());
+    set_environment(visual, window, |env| {
+        env.platform = PathPlatform::current();
+    });
+    let missing = dir.path.join("not-there-yet");
+    set_path(visual, window, &missing.to_string_lossy());
+    visual.executor().advance_clock(Duration::from_millis(400));
+    visual.run_until_parked();
+    assert!(wait_for(visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| step.model().missing_folder_note_visible())
+    }));
+    let model = step_model(visual, window);
+    assert_eq!(model.add_label(), ADD_PROJECT_CREATE_LABEL);
+    assert!(model.notes().contains(&MISSING_FOLDER_NOTE));
+    support::draw(visual);
+    assert!(support::a11y_tree(visual).contains(MISSING_FOLDER_NOTE));
+    let existing = dir.path.join("exists");
+    fs::create_dir_all(&existing).expect("create folder");
+    set_path(visual, window, &existing.to_string_lossy());
+    visual.executor().advance_clock(Duration::from_millis(400));
+    visual.run_until_parked();
+    assert!(wait_for(visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| !step.model().missing_folder_note_visible())
+    }));
+    assert_eq!(step_model(visual, window).add_label(), ADD_PROJECT_LABEL);
+    support::draw(visual);
+    assert!(!support::a11y_tree(visual).contains(MISSING_FOLDER_NOTE));
+}
+
+fn assert_scope_note_flow(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_shell_event(snapshot(ConnectionState::Reconnecting), Duration::ZERO, cx);
+    });
+    assert!(wait_for(visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| !step.model().add_enabled())
+    }));
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_shell_event(snapshot(ConnectionState::Connected), Duration::ZERO, cx);
+    });
+    assert!(wait_for(visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| step.model().environment().connected)
+    }));
+    set_environment(visual, window, |env| env.can_operate = false);
+    let model = step_model(visual, window);
+    assert!(!model.add_enabled() && model.notes().contains(&SCOPE_NOTE));
+    support::draw(visual);
+    assert!(support::a11y_tree(visual).contains(SCOPE_NOTE));
+}
+
 #[gpui::test]
 fn b43_b47_b49_a19_visibility_disabled_reasons_and_missing_note(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = open_empty_home(cx, "a19-controls");
     let call = RecordingCall::new(false);
     set_call(&mut visual, window, call.clone());
     open_step_from_home(&mut visual);
-    set_path(&mut visual, window, "");
-    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_none());
-    support::press(&mut visual, "enter");
-    set_path(&mut visual, window, "plain words");
-    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_none());
-    set_path(&mut visual, window, "./child");
-    let model = step_model(&mut visual, window);
-    assert!(model.add_visible() && !model.add_enabled());
-    assert!(model.notes().contains(&RELATIVE_PATH_NOTE));
-    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_some());
-    set_path(&mut visual, window, "..");
-    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_none());
-    assert!(
-        step_model(&mut visual, window)
-            .notes()
-            .contains(&RELATIVE_PATH_NOTE)
-    );
-    support::press(&mut visual, "enter");
-    assert!(call.requests().is_empty());
-    other_platform(&mut visual, window);
-    set_path(&mut visual, window, "C:\\work");
-    assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_none());
-    set_environment(&mut visual, window, |env| {
-        env.platform = PathPlatform::current();
+    assert_relative_path_controls(&mut visual, window, &call);
+    assert_missing_note_flow(&mut visual, window, &dir);
+    assert_scope_note_flow(&mut visual, window);
+}
+
+fn choose_dialog_and_assert_path(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    call: &Arc<RecordingCall>,
+    chosen: &str,
+    request_count: usize,
+) {
+    let dialog = StandInDialog::new(FolderDialogOutcome::Chosen(chosen.to_string()));
+    with_main_view(visual, window, |view, _window, cx| {
+        let step = view.add_step();
+        step.update(cx, |step, _| step.set_dialog(dialog));
     });
-    let missing = dir.path.join("not-there-yet");
-    set_path(&mut visual, window, &missing.to_string_lossy());
-    visual.executor().advance_clock(Duration::from_millis(400));
-    visual.run_until_parked();
-    let missing_seen = wait_for(&mut visual, window, |view, cx| {
+    click_id(visual, ADD_STEP_FOLDER_ID);
+    assert!(wait_for(visual, window, |view, cx| {
         view.add_step()
-            .read_with(cx, |step, _| step.model().missing_folder_note_visible())
-    });
-    assert!(missing_seen);
-    let model = step_model(&mut visual, window);
-    assert_eq!(model.add_label(), ADD_PROJECT_CREATE_LABEL);
-    assert!(model.notes().contains(&MISSING_FOLDER_NOTE));
-    support::draw(&mut visual);
-    assert!(support::a11y_tree(&mut visual).contains(MISSING_FOLDER_NOTE));
-    let existing = dir.path.join("exists");
-    fs::create_dir_all(&existing).expect("create folder");
-    set_path(&mut visual, window, &existing.to_string_lossy());
-    visual.executor().advance_clock(Duration::from_millis(400));
-    visual.run_until_parked();
-    let cleared = wait_for(&mut visual, window, |view, cx| {
-        view.add_step()
-            .read_with(cx, |step, _| !step.model().missing_folder_note_visible())
-    });
-    assert!(cleared);
-    assert_eq!(
-        step_model(&mut visual, window).add_label(),
-        ADD_PROJECT_LABEL
-    );
-    support::draw(&mut visual);
-    let tree = support::a11y_tree(&mut visual);
-    assert!(!tree.contains(MISSING_FOLDER_NOTE));
-    with_main_view(&mut visual, window, |view, _window, cx| {
+            .read_with(cx, |step, _| step.model().path() == chosen)
+    }));
+    let model = step_model(visual, window);
+    assert!(model.is_open() && model.path() == chosen);
+    assert_eq!(call.requests().len(), request_count);
+}
+
+fn assert_refusals_keep_open(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    call: &Arc<RecordingCall>,
+) -> usize {
+    let refused = [
+        ErrorReason::Other("project-folder-not-directory".to_string()),
+        ErrorReason::Other("project-folder-create-failed".to_string()),
+        ErrorReason::ProjectWorkspaceRootTaken,
+        ErrorReason::Other("project-wsl-share".to_string()),
+        ErrorReason::Other("project-worktree-metadata".to_string()),
+    ];
+    let count = refused.len();
+    for (index, reason) in refused.into_iter().enumerate() {
+        let path = format!("/home/person/refused-{index}");
+        set_path(visual, window, &path);
+        click_id(visual, ADD_STEP_ADD_ID);
+        let requests = wait_requests(visual, window, call, index + 1);
+        let command_id = requests[index].command_id.clone();
+        let error = server_refusal(ErrorTag::Conflict, Some(reason), None, "");
+        complete_create(visual, window, &command_id, Err(error));
+        let model = step_model(visual, window);
+        assert!(model.is_open() && model.path() == path.as_str());
+    }
+    assert_eq!(call.requests().len(), count);
+    count
+}
+
+fn assert_disconnected_refusal(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    call: &Arc<RecordingCall>,
+    request_count: usize,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
         view.apply_shell_event(snapshot(ConnectionState::Reconnecting), Duration::ZERO, cx);
     });
-    let disconnected = wait_for(&mut visual, window, |view, cx| {
+    assert!(wait_for(visual, window, |view, cx| {
         view.add_step()
             .read_with(cx, |step, _| !step.model().add_enabled())
-    });
-    assert!(disconnected);
-    with_main_view(&mut visual, window, |view, _window, cx| {
+    }));
+    choose_dialog_and_assert_path(visual, window, call, "/home/person/new", request_count);
+}
+
+fn assert_scope_refusal(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    call: &Arc<RecordingCall>,
+    request_count: usize,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
         view.apply_shell_event(snapshot(ConnectionState::Connected), Duration::ZERO, cx);
     });
-    wait_for(&mut visual, window, |view, cx| {
+    assert!(wait_for(visual, window, |view, cx| {
         view.add_step()
             .read_with(cx, |step, _| step.model().environment().connected)
-    });
-    set_environment(&mut visual, window, |env| env.can_operate = false);
-    let model = step_model(&mut visual, window);
-    assert!(!model.add_enabled());
-    assert!(model.notes().contains(&SCOPE_NOTE));
-    support::draw(&mut visual);
-    assert!(support::a11y_tree(&mut visual).contains(SCOPE_NOTE));
+    }));
+    set_environment(visual, window, |env| env.can_operate = false);
+    choose_dialog_and_assert_path(visual, window, call, "/home/person/scope", request_count);
 }
 
 #[gpui::test]
@@ -566,101 +665,11 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
     set_call(&mut visual, window, call.clone());
     other_platform(&mut visual, window);
     open_step_from_home(&mut visual);
-    let dialog = StandInDialog::new(FolderDialogOutcome::Chosen("/home/name ".to_string()));
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_dialog(dialog.clone()));
-    });
-    click_id(&mut visual, ADD_STEP_FOLDER_ID);
-    assert!(wait_for(&mut visual, window, |view, cx| {
-        view.add_step()
-            .read_with(cx, |step, _| step.model().path() == "/home/name ")
-    }));
-    let model = step_model(&mut visual, window);
-    assert!(model.is_open());
-    assert_eq!(model.path(), "/home/name ");
-    assert!(call.requests().is_empty());
-    let windows_dialog =
-        StandInDialog::new(FolderDialogOutcome::Chosen("C:\\work\\folder".to_string()));
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_dialog(windows_dialog.clone()));
-    });
-    click_id(&mut visual, ADD_STEP_FOLDER_ID);
-    assert!(wait_for(&mut visual, window, |view, cx| {
-        view.add_step()
-            .read_with(cx, |step, _| step.model().path() == "C:\\work\\folder")
-    }));
-    let model = step_model(&mut visual, window);
-    assert!(model.is_open() && model.path() == "C:\\work\\folder");
-    assert!(call.requests().is_empty());
-    let refused = [
-        ErrorReason::Other("project-folder-not-directory".to_string()),
-        ErrorReason::Other("project-folder-create-failed".to_string()),
-        ErrorReason::ProjectWorkspaceRootTaken,
-        ErrorReason::Other("project-wsl-share".to_string()),
-        ErrorReason::Other("project-worktree-metadata".to_string()),
-    ];
-    let refused_count = refused.len();
-    for (index, reason) in refused.into_iter().enumerate() {
-        let path = format!("/home/person/refused-{index}");
-        set_path(&mut visual, window, &path);
-        click_id(&mut visual, ADD_STEP_ADD_ID);
-        let requests = wait_requests(&mut visual, window, &call, index + 1);
-        let command_id = requests[index].command_id.clone();
-        let error = server_refusal(ErrorTag::Conflict, Some(reason), None, "");
-        complete_create(&mut visual, window, &command_id, Err(error));
-        let model = step_model(&mut visual, window);
-        assert!(model.is_open());
-        assert_eq!(model.path(), path.as_str());
-    }
-    assert_eq!(call.requests().len(), refused_count);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(snapshot(ConnectionState::Reconnecting), Duration::ZERO, cx);
-    });
-    let disconnected_dialog =
-        StandInDialog::new(FolderDialogOutcome::Chosen("/home/person/new".to_string()));
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_dialog(disconnected_dialog.clone()));
-    });
-    wait_for(&mut visual, window, |view, cx| {
-        view.add_step()
-            .read_with(cx, |step, _| !step.model().add_enabled())
-    });
-    click_id(&mut visual, ADD_STEP_FOLDER_ID);
-    assert!(wait_for(&mut visual, window, |view, cx| {
-        view.add_step()
-            .read_with(cx, |step, _| step.model().path() == "/home/person/new")
-    }));
-    let model = step_model(&mut visual, window);
-    assert!(model.is_open());
-    assert_eq!(model.path(), "/home/person/new");
-    assert_eq!(call.requests().len(), refused_count);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(snapshot(ConnectionState::Connected), Duration::ZERO, cx);
-    });
-    wait_for(&mut visual, window, |view, cx| {
-        view.add_step()
-            .read_with(cx, |step, _| step.model().environment().connected)
-    });
-    set_environment(&mut visual, window, |env| env.can_operate = false);
-    let scope_dialog = StandInDialog::new(FolderDialogOutcome::Chosen(
-        "/home/person/scope".to_string(),
-    ));
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        let step = view.add_step();
-        step.update(cx, |step, _| step.set_dialog(scope_dialog.clone()));
-    });
-    click_id(&mut visual, ADD_STEP_FOLDER_ID);
-    assert!(wait_for(&mut visual, window, |view, cx| {
-        view.add_step()
-            .read_with(cx, |step, _| step.model().path() == "/home/person/scope")
-    }));
-    let model = step_model(&mut visual, window);
-    assert!(model.is_open());
-    assert_eq!(model.path(), "/home/person/scope");
-    assert_eq!(call.requests().len(), refused_count);
+    choose_dialog_and_assert_path(&mut visual, window, &call, "/home/name ", 0);
+    choose_dialog_and_assert_path(&mut visual, window, &call, "C:\\work\\folder", 0);
+    let count = assert_refusals_keep_open(&mut visual, window, &call);
+    assert_disconnected_refusal(&mut visual, window, &call, count);
+    assert_scope_refusal(&mut visual, window, &call, count);
 }
 
 #[gpui::test]

@@ -170,7 +170,7 @@ impl MainWindow {
 fn environment_stamp(view: &MainWindow) -> EnvironmentStamp {
     let catalog = view.view.catalog();
     EnvironmentStamp {
-        catalog_pointer: std::sync::Arc::as_ptr(&catalog.projects) as usize,
+        catalog_projects: std::sync::Arc::clone(&catalog.projects),
         route: view.view.route().clone(),
         connection_state: view.state.connection.state,
         identity: view.state.connection.identity.clone(),

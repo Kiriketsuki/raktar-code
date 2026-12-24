@@ -19,6 +19,7 @@ use crate::add_step_texts::{
     ADD_STEP_HEADING,
 };
 use crate::add_step_worker::{AddStepWorker, AddStepWorkerEvent};
+use crate::catalog_data::ProjectRow;
 use crate::client_ids::random_id_source;
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
@@ -27,9 +28,8 @@ use crate::route_view::Route;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::text_field::{TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey, TextModel};
 use crate::theme::{
-    ADD_STEP_FIELD_WIDTH, ADD_STEP_PANEL_WIDTH, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y,
-    MAIN_CONTENT_PADDING, OVERLAY_DIM_RGBA, Palette, TEXT_SIZE_BODY, TEXT_SIZE_HEADING,
-    palette_for,
+    ADD_STEP_PANEL_WIDTH, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MAIN_CONTENT_PADDING,
+    OVERLAY_DIM_RGBA, Palette, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, palette_for,
 };
 use raktar_client::ConnectionState;
 
@@ -39,14 +39,27 @@ pub const ADD_STEP_BACK_ID: &str = "add-step-back";
 pub const ADD_STEP_FOLDER_ID: &str = "add-step-folder-dialog";
 pub const ADD_STEP_ADD_ID: &str = "add-step-add";
 pub const ADD_STEP_CHECK_DELAY: Duration = Duration::from_millis(300);
+const ADD_STEP_BORDER_WIDTH: f32 = 1.0;
+const ADD_STEP_FIELD_MIN_WIDTH: f32 = 120.0;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct EnvironmentStamp {
-    pub catalog_pointer: usize,
+    pub catalog_projects: Arc<Vec<ProjectRow>>,
     pub route: Route,
     pub connection_state: ConnectionState,
     pub identity: Option<String>,
 }
+
+impl PartialEq for EnvironmentStamp {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.catalog_projects, &other.catalog_projects)
+            && self.route == other.route
+            && self.connection_state == other.connection_state
+            && self.identity == other.identity
+    }
+}
+
+impl Eq for EnvironmentStamp {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderDialogOutcome {
@@ -117,6 +130,7 @@ pub struct AddStepView {
     probe: Arc<dyn FolderProbe>,
     dialog: Arc<dyn FolderDialogPort>,
     environment_stamp: Option<EnvironmentStamp>,
+    field_width: f32,
     _release: Subscription,
 }
 
@@ -146,6 +160,7 @@ impl AddStepView {
             probe: Arc::new(LocalFolderProbe),
             dialog: Arc::new(GpuiFolderDialog),
             environment_stamp: None,
+            field_width: 0.0,
             _release: release,
         }
     }
@@ -230,7 +245,8 @@ impl AddStepView {
             None => {
                 let parts = self.open_parts.clone();
                 let model = TextModel::new(TextConfig::single_line());
-                let props = TextFieldProps::new(ADD_STEP_FIELD_LABEL).width(ADD_STEP_FIELD_WIDTH);
+                let props =
+                    TextFieldProps::new(ADD_STEP_FIELD_LABEL).width(ADD_STEP_FIELD_MIN_WIDTH);
                 let field = cx.new(|cx| TextFieldView::new(window, cx, parts, model, props));
                 let subscription = cx.subscribe_in(
                     &field,
@@ -247,6 +263,8 @@ impl AddStepView {
         field.update(cx, |field, cx| field.set_value("~", window, cx));
         let env = self.model.environment().clone();
         self.model = self.model.clone().open(env);
+        let palette = palette_for(cx);
+        self.sync_field_width(window, cx, palette);
         self.install_part(cx);
         field.update(cx, |field, cx| field.focus(window, cx));
         self.schedule_check(cx);
@@ -446,6 +464,23 @@ impl AddStepView {
             .read_with(cx, |state, _| state.top() == Some(part_id.as_str()))
     }
 
+    fn sync_field_width(&mut self, window: &mut Window, cx: &mut Context<Self>, palette: Palette) {
+        let Some(field) = self.field.clone() else {
+            return;
+        };
+        let width = add_step_field_width(
+            window,
+            self.model.add_visible(),
+            self.model.add_label(),
+            palette,
+        );
+        if (self.field_width - width).abs() < 0.5 {
+            return;
+        }
+        self.field_width = width;
+        field.update(cx, |field, cx| field.set_width(width, window, cx));
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key.as_str() == "escape"
             && handle_escape_key(&self.open_parts, event, window, cx)
@@ -456,11 +491,12 @@ impl AddStepView {
 }
 
 impl Render for AddStepView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.model.is_open() {
             return div().into_any_element();
         }
         let palette = palette_for(cx);
+        self.sync_field_width(window, cx, palette);
         let outside_click =
             cx.listener(|this: &mut AddStepView, _: &MouseDownEvent, window, cx| {
                 this.close(window, cx);
@@ -603,6 +639,33 @@ fn add_description(view: &AddStepView) -> Option<String> {
         Some(reason) => Some(format!("{DISABLED_DESCRIPTION}, {reason}")),
         None => Some(DISABLED_DESCRIPTION.to_string()),
     }
+}
+
+fn add_step_field_width(
+    window: &Window,
+    add_visible: bool,
+    add_label: &str,
+    palette: Palette,
+) -> f32 {
+    let panel_inner =
+        ADD_STEP_PANEL_WIDTH - 2.0 * MAIN_CONTENT_PADDING - 2.0 * ADD_STEP_BORDER_WIDTH;
+    if !add_visible {
+        return panel_inner;
+    }
+    let runs = [gpui::TextRun {
+        len: add_label.len(),
+        font: gpui::Font::default(),
+        color: gpui::Hsla::from(rgb(palette.foreground)),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }];
+    let layout = window
+        .text_system()
+        .layout_line(add_label, px(TEXT_SIZE_BODY), &runs, None);
+    let button_width =
+        layout.width.as_f32() + 2.0 * CONTROL_PADDING_X + 2.0 * ADD_STEP_BORDER_WIDTH;
+    (panel_inner - CONTENT_GAP - button_width).max(ADD_STEP_FIELD_MIN_WIDTH)
 }
 
 #[allow(clippy::too_many_arguments)]

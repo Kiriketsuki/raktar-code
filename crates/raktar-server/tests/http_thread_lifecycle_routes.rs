@@ -372,9 +372,8 @@ async fn assert_retire_blocked_by_queued(rig: &Rig, session: &str) {
     assert!(!state.thread("thread-1").expect("thread").retired);
     assert!(
         state
-            .runs_for_thread("thread-1")
-            .iter()
-            .any(|run| run.status == THREAD_STATUS_QUEUED)
+            .runs()
+            .any(|run| run.thread_id == "thread-1" && run.status == THREAD_STATUS_QUEUED)
     );
 }
 
@@ -561,53 +560,58 @@ fn assert_deleted_thread_hidden_and_repeat_safe(
     assert_eq!(err.payload["details"]["reason"], "unknown-thread");
 }
 
-#[test]
-fn a19_b26_b123_delete_thread_with_run_in_flight_cancels_work_hides_thread_and_repeats() {
-    let home = common::TempHome::new("engine-delete-in-flight");
-    let workspace = workspace_folder(&home);
-    let request_log = home.path.join("delete-requests.txt");
-    let request_log_text = request_log.to_string_lossy().into_owned();
+fn configure_wait_cancel_agent(port: u16, session: &str, request_log_text: &str) {
     let binary = fake_agent_path().to_string_lossy().into_owned();
-    let (process, port, startup_token) = spawn_process(&home);
-    let session = process_session(port, &startup_token);
-
-    let mut env_ws = open_socket(port, &session);
+    let mut env_ws = open_socket(port, session);
     subscribe(&mut env_ws, "env-sub", "environment", json!({}));
     wait_snapshot(&mut env_ws, "env-sub");
     let configured = command_response(
         port,
-        &session,
+        session,
         "cmd-agent",
         LOCAL_AGENT_SETTINGS_UPDATE,
         json!({
             "enabled": true,
             "executable": binary,
-            "arguments": ["--turn-script", "wait-cancel", "--models", "default=Default", "--request-log", &request_log_text],
+            "arguments": [
+                "--turn-script",
+                "wait-cancel",
+                "--models",
+                "default=Default",
+                "--request-log",
+                request_log_text,
+            ],
             "environment_variables": [],
         }),
     );
     assert_eq!(configured.status, 200);
     wait_provider_ready(&mut env_ws);
+}
 
+fn start_live_run_and_queued_message(
+    port: u16,
+    session: &str,
+    workspace: &str,
+    request_log: &std::path::Path,
+) -> (common::ws::WebSocketClient, common::ws::WebSocketClient) {
     command_payload(
         port,
-        &session,
+        session,
         "cmd-project",
         PROJECT_CREATE,
-        project_payload("project-1", "Live", &workspace),
+        project_payload("project-1", "Live", workspace),
     );
     command_payload(
         port,
-        &session,
+        session,
         "cmd-thread",
         CREATE_THREAD,
         thread_payload("project-1", "thread-live", "Live thread"),
     );
-
-    let mut catalog = open_socket(port, &session);
+    let mut catalog = open_socket(port, session);
     subscribe(&mut catalog, "cat-sub", CATALOG_STREAM, json!({}));
     wait_snapshot(&mut catalog, "cat-sub");
-    let mut thread_ws = open_socket(port, &session);
+    let mut thread_ws = open_socket(port, session);
     subscribe(
         &mut thread_ws,
         "thr-sub",
@@ -615,17 +619,16 @@ fn a19_b26_b123_delete_thread_with_run_in_flight_cancels_work_hides_thread_and_r
         json!({"thread_id": "thread-live", "stream_text": false}),
     );
     wait_snapshot(&mut thread_ws, "thr-sub");
-
     command_payload(
         port,
-        &session,
+        session,
         "cmd-send-1",
         SEND_MESSAGE,
         send_payload("thread-live", "msg-1", "Run now", "automatic"),
     );
     wait_until(
         || {
-            std::fs::read_to_string(&request_log)
+            std::fs::read_to_string(request_log)
                 .map(|t| t.lines().any(|l| l == "session/prompt"))
                 .unwrap_or(false)
         },
@@ -634,11 +637,26 @@ fn a19_b26_b123_delete_thread_with_run_in_flight_cancels_work_hides_thread_and_r
     wait_run_status(&mut thread_ws, "running");
     command_payload(
         port,
-        &session,
+        session,
         "cmd-send-2",
         SEND_MESSAGE,
         send_payload("thread-live", "msg-2", "Queued", "queue"),
     );
+    (catalog, thread_ws)
+}
+
+#[test]
+fn a19_b26_b123_delete_thread_with_run_in_flight_cancels_work_hides_thread_and_repeats() {
+    let home = common::TempHome::new("engine-delete-in-flight");
+    let workspace = workspace_folder(&home);
+    let request_log = home.path.join("delete-requests.txt");
+    let request_log_text = request_log.to_string_lossy().into_owned();
+    let (process, port, startup_token) = spawn_process(&home);
+    let session = process_session(port, &startup_token);
+
+    configure_wait_cancel_agent(port, &session, &request_log_text);
+    let (mut catalog, mut thread_ws) =
+        start_live_run_and_queued_message(port, &session, &workspace, &request_log);
 
     let deleted = command_payload(
         port,

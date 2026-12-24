@@ -3,9 +3,9 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Div, FocusHandle, FontStyle, FontWeight,
-    HighlightStyle, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Div, FocusHandle, FontStyle, FontWeight, HighlightStyle,
+    InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Window, div, px, rgb,
 };
 
 use raktar_client::ApprovalDecision;

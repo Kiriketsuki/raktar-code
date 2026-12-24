@@ -170,7 +170,7 @@ fn command_calls(calls: &Calls) -> Vec<ApprovalAnswerCall> {
 }
 
 #[gpui::test]
-fn b2_b3_b4_b29_b30_b31_b34_a1_a16_command_card_shows_box_hint_names() {
+fn b2_b3_b4_b29_b30_b31_b34_a1_a16_command_card_shows_box_hint_names(cx: &mut TestAppContext) {
     let (view, visual) = open_view(cx);
     let _ = install_port(&view, visual);
     set_thread(
@@ -217,7 +217,7 @@ fn b2_b3_b4_b29_b30_b31_b34_a1_a16_command_card_shows_box_hint_names() {
 }
 
 #[gpui::test]
-fn b3_a1_file_change_card_shows_three_paths_and_unknown_paths_note() {
+fn b3_a1_file_change_card_shows_three_paths_and_unknown_paths_note(cx: &mut TestAppContext) {
     let (view, visual) = open_view(cx);
     set_thread(
         &view,
@@ -244,7 +244,9 @@ fn b3_a1_file_change_card_shows_three_paths_and_unknown_paths_note() {
 }
 
 #[gpui::test]
-fn b6_b8_b12_b35_a2_a19_click_answers_once_disables_and_failure_gives_actions_back() {
+fn b6_b8_b12_b35_a2_a19_click_answers_once_disables_and_failure_gives_actions_back(
+    cx: &mut TestAppContext,
+) {
     let (view, visual) = open_view(cx);
     let calls = install_port(&view, visual);
     set_thread(&view, visual, "t1", command_card(1, "cargo test", None));
@@ -276,7 +278,7 @@ fn b6_b8_b12_b35_a2_a19_click_answers_once_disables_and_failure_gives_actions_ba
 }
 
 #[gpui::test]
-fn b11_b18_a6_card_leaves_on_end_and_late_reply_error_shows_no_notice() {
+fn b11_b18_a6_card_leaves_on_end_and_late_reply_error_shows_no_notice(cx: &mut TestAppContext) {
     let (view, visual) = open_view(cx);
     let calls = install_port(&view, visual);
     set_thread(&view, visual, "t1", command_card(1, "cargo test", None));
@@ -322,7 +324,7 @@ fn b11_b18_a6_card_leaves_on_end_and_late_reply_error_shows_no_notice() {
 }
 
 #[gpui::test]
-fn b32_a16_card_does_not_take_focus_and_no_key_from_root_answers() {
+fn b32_a16_card_does_not_take_focus_and_no_key_from_root_answers(cx: &mut TestAppContext) {
     let (view, visual) = open_view(cx);
     let before = visual.update(|window, cx| window.focused(cx).map(|handle| format!("{handle:?}")));
     let calls = install_port(&view, visual);
@@ -335,7 +337,7 @@ fn b32_a16_card_does_not_take_focus_and_no_key_from_root_answers() {
 }
 
 #[gpui::test]
-fn b32_a16_enter_and_space_on_focused_button_answer() {
+fn b32_a16_enter_and_space_on_focused_button_answer(cx: &mut TestAppContext) {
     let (view, visual) = open_view(cx);
     let calls = install_port(&view, visual);
     set_thread(&view, visual, "t1", command_card(1, "cargo test", None));

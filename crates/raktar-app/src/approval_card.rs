@@ -246,7 +246,7 @@ impl ApprovalAnswers {
         &mut self,
         request: &ApprovalPressRequest,
         mut make_command_id: impl FnMut() -> Result<String, String>,
-        port: &mut impl ApprovalAnswerPort,
+        port: &mut (impl ApprovalAnswerPort + ?Sized),
     ) -> ApprovalPressOutcome {
         if self.is_blocked(request) {
             return ApprovalPressOutcome::Ignored;
@@ -406,7 +406,10 @@ mod tests {
         }
     }
 
-    fn inputs(row: &ApprovalRow, record: &PendingApprovalRequest) -> ApprovalCardInputs<'_> {
+    fn inputs<'a>(
+        row: &'a ApprovalRow,
+        record: &'a PendingApprovalRequest,
+    ) -> ApprovalCardInputs<'a> {
         ApprovalCardInputs {
             row,
             record,

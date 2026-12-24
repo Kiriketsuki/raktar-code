@@ -489,7 +489,7 @@ impl TimelineModel {
         decision: ApprovalDecision,
         click_count: usize,
         make_command_id: impl FnMut() -> Result<String, String>,
-        port: &mut impl ApprovalAnswerPort,
+        port: &mut (impl ApprovalAnswerPort + ?Sized),
     ) -> ApprovalPressOutcome {
         let Some(thread_id) = self.thread_id.clone() else {
             return ApprovalPressOutcome::Ignored;

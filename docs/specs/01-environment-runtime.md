@@ -131,6 +131,10 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 
 - B50. The desktop app can end without a stop, for example after a crash. The local server that it started then ends too, so it does not keep the state home. This is baseline behaviour. The server closes in order, and its agent processes end with it. After 5 seconds the server ends by force. On Windows, the orderly close is a rule of Raktar Code. The way in which the server notices the end of the app is a build choice. A server that a person starts by hand goes on.
 
+### Slice 1 clarification: No console window on Windows
+
+- B51. On Windows, the packaged app starts with no console window. It opens none for its local server. The server opens none for an agent and none for another program that it starts, such as Git. A program that an agent starts shows none either, unless it opens a window on its own. This is baseline behaviour.
+
 ## States and transitions
 
 The server has these states.
@@ -276,6 +280,7 @@ The server writes this record after it binds its listener and removes it on clea
 - A29. (B49, E1) Start a server with no display name. Check that the environment card holds the name of the machine. Set a display name. Check that the card holds this name. Start the desktop app while another server owns the state home. Check that its error names the process and the port of the owner. Take the owner runtime record away while this server still runs. Start the desktop app again. Check that its error names no owner.
 - A30. (B16, B17, B28, B29) Use a test build that waits between the scan of the desktop shell and the start of the server. Let another program take the port in this time. Check that the next start of the server uses the next free port. Check that the app connects to it. Quit the app and do the same again, but free the port before the next start. Check that this start uses the same port.
 - A31. (B50, E19) End the process of the desktop app by force while the server starts. Check that the server ends too. Do the same after the server is ready and while an agent works. Check after 6 seconds that the server and the agent process are gone. Start the app again. Check that it opens with no error. Start a server by hand and end the program that started it. Check that the server goes on.
+- A32. (B51) Start the packaged app on Windows from a shortcut. Let an agent run a command, and open the diff of a changed file. Look at the screen the whole time. Check that no console window opens, not even for a moment.
 
 ## Open questions
 

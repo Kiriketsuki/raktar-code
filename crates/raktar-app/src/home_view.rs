@@ -111,6 +111,7 @@ fn control_button(
     div()
         .id(id)
         .debug_selector(move || id.to_string())
+        .accessibility_id(id)
         .track_focus(focus)
         .tab_stop(true)
         .role(Role::Button)

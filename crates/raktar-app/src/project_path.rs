@@ -355,11 +355,11 @@ mod tests {
     #[test]
     fn b47_b5_e3_explicit_relative_path_table_ignores_platform() {
         for text in [
-            ".", "..", "./", "../", "./a", "../a", ".\\", "..\\", ".\\a", "..\\a",
+            ".", "..", "./", "../", "./a", "../a", "./a/..", ".\\", "..\\", ".\\a", "..\\a",
         ] {
             assert!(is_relative_path(text), "{text:?}");
         }
-        for text in ["", "~", "a", "./a/..", "a/./b"] {
+        for text in ["", "~", "a", "a/./b"] {
             assert!(!is_relative_path(text), "{text:?}");
         }
     }

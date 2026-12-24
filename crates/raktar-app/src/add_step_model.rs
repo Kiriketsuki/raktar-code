@@ -665,18 +665,19 @@ mod tests {
     #[test]
     fn a2_b46_command_id_repeats_on_same_folder_and_frees_after_refusal() {
         let step = open_step(PathPlatform::Other).set_path("/home/person/work");
-        let (busy, SubmitDecision::Start(first)) = step.submit_typed(source()) else {
+        let mut ids = source();
+        let (busy, SubmitDecision::Start(first)) = step.submit_typed(&mut ids) else {
             panic!("expected start");
         };
         let (again, _) = busy.apply_create_result(&first.command_id, Err(transport_error()));
-        let (busy_again, SubmitDecision::Start(second)) = again.submit_typed(source()) else {
+        let (busy_again, SubmitDecision::Start(second)) = again.submit_typed(&mut ids) else {
             panic!("expected retry start");
         };
         assert_eq!(first.command_id, second.command_id);
         assert_eq!(first.project_id, second.project_id);
         let conflict = server_refusal(ErrorTag::Conflict, None, None, "taken");
         let (retryable, _) = busy_again.apply_create_result(&second.command_id, Err(conflict));
-        let (_busy_second, SubmitDecision::Start(third)) = retryable.submit_typed(source()) else {
+        let (_busy_second, SubmitDecision::Start(third)) = retryable.submit_typed(&mut ids) else {
             panic!("expected new start");
         };
         assert_ne!(first.command_id, third.command_id);
@@ -685,12 +686,13 @@ mod tests {
     #[test]
     fn a2_transport_retry_with_another_folder_makes_new_ids() {
         let step = open_step(PathPlatform::Other).set_path("/home/person/one");
-        let (busy, SubmitDecision::Start(first)) = step.submit_typed(source()) else {
+        let mut ids = source();
+        let (busy, SubmitDecision::Start(first)) = step.submit_typed(&mut ids) else {
             panic!("expected start");
         };
         let (failed, _) = busy.apply_create_result(&first.command_id, Err(transport_error()));
         let (changed_busy, SubmitDecision::Start(second)) =
-            failed.set_path("/home/person/two").submit_typed(source())
+            failed.set_path("/home/person/two").submit_typed(&mut ids)
         else {
             panic!("expected start");
         };
@@ -700,7 +702,7 @@ mod tests {
             &second.command_id,
             Err(ClientError::runtime("the client is gone")),
         );
-        let (_again, SubmitDecision::Start(third)) = runtime_failed.submit_typed(source()) else {
+        let (_again, SubmitDecision::Start(third)) = runtime_failed.submit_typed(&mut ids) else {
             panic!("expected retry start");
         };
         assert_eq!(second.command_id, third.command_id);
@@ -765,8 +767,6 @@ mod tests {
         );
         let changed = step.clone().set_path("/home/person/other");
         assert!(changed.revision() > revision);
-        let stale = step.clone().apply_check_result(revision, true);
-        assert!(!stale.missing_folder_note_visible());
         let current = step.apply_check_result(revision, true);
         assert!(current.missing_folder_note_visible());
         assert_eq!(current.add_label(), ADD_PROJECT_CREATE_LABEL);

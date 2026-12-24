@@ -121,9 +121,10 @@ impl FolderDialogPort for StandInDialog {
             .expect("next")
             .take()
             .unwrap_or(FolderDialogOutcome::Cancelled);
-        cx.defer_in(window, move |_view, window, cx| {
-            on_result(outcome, window, cx);
-        });
+        cx.spawn_in(window, async move |_this, cx| {
+            let _ = cx.update(|window, cx| on_result(outcome, window, cx));
+        })
+        .detach();
     }
 }
 
@@ -571,6 +572,10 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
         step.update(cx, |step, _| step.set_dialog(dialog.clone()));
     });
     click_id(&mut visual, ADD_STEP_FOLDER_ID);
+    assert!(wait_for(&mut visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| step.model().path() == "/home/name ")
+    }));
     let model = step_model(&mut visual, window);
     assert!(model.is_open());
     assert_eq!(model.path(), "/home/name ");
@@ -582,6 +587,10 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
         step.update(cx, |step, _| step.set_dialog(windows_dialog.clone()));
     });
     click_id(&mut visual, ADD_STEP_FOLDER_ID);
+    assert!(wait_for(&mut visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| step.model().path() == "C:\\work\\folder")
+    }));
     let model = step_model(&mut visual, window);
     assert!(model.is_open() && model.path() == "C:\\work\\folder");
     assert!(call.requests().is_empty());
@@ -620,6 +629,10 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
             .read_with(cx, |step, _| !step.model().add_enabled())
     });
     click_id(&mut visual, ADD_STEP_FOLDER_ID);
+    assert!(wait_for(&mut visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| step.model().path() == "/home/person/new")
+    }));
     let model = step_model(&mut visual, window);
     assert!(model.is_open());
     assert_eq!(model.path(), "/home/person/new");
@@ -640,6 +653,10 @@ fn b46_e2_e4_e16_a20_refusals_keep_step_open_and_path(cx: &mut TestAppContext) {
         step.update(cx, |step, _| step.set_dialog(scope_dialog.clone()));
     });
     click_id(&mut visual, ADD_STEP_FOLDER_ID);
+    assert!(wait_for(&mut visual, window, |view, cx| {
+        view.add_step()
+            .read_with(cx, |step, _| step.model().path() == "/home/person/scope")
+    }));
     let model = step_model(&mut visual, window);
     assert!(model.is_open());
     assert_eq!(model.path(), "/home/person/scope");

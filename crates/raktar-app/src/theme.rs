@@ -22,6 +22,7 @@ const LIGHT_CODE_FUNCTION: u32 = 0x1F5FBF;
 const LIGHT_CODE_CONSTANT: u32 = 0xA0246B;
 const LIGHT_CODE_OPERATOR: u32 = 0x5A4A00;
 const LIGHT_CODE_PUNCTUATION: u32 = 0x5C6570;
+const LIGHT_SCROLL_THUMB: u32 = 0x767B84;
 
 const DARK_BACKGROUND: u32 = 0x16181D;
 const DARK_PANEL: u32 = 0x1F2229;
@@ -42,6 +43,7 @@ const DARK_CODE_FUNCTION: u32 = 0x82AAFF;
 const DARK_CODE_CONSTANT: u32 = 0xFF9E64;
 const DARK_CODE_OPERATOR: u32 = 0xD9C27A;
 const DARK_CODE_PUNCTUATION: u32 = 0xB0B6C0;
+const DARK_SCROLL_THUMB: u32 = 0x8E949E;
 
 pub const WINDOW_DEFAULT_WIDTH: i32 = 1100;
 pub const WINDOW_DEFAULT_HEIGHT: i32 = 780;
@@ -110,6 +112,10 @@ pub const TIMELINE_TEXT_LINE_HEIGHT: f32 = 20.0;
 pub const TIMELINE_MESSAGE_PADDING_X: f32 = 12.0;
 pub const TIMELINE_MESSAGE_PADDING_Y: f32 = 8.0;
 pub const TIMELINE_SCROLL_INSET: f32 = 12.0;
+pub const SCROLL_BAR_WIDTH: f32 = 6.0;
+pub const SCROLL_BAR_HIT_WIDTH: f32 = 16.0;
+pub const SCROLL_THUMB_MIN_HEIGHT: f32 = 24.0;
+pub const SCROLL_KEY_LINE_HEIGHT: f32 = 20.0;
 pub const TEXT_FIELD_LINE_HEIGHT: f32 = 20.0;
 pub const TEXT_FIELD_PADDING_X: f32 = 8.0;
 pub const TEXT_FIELD_PADDING_Y: f32 = 6.0;
@@ -229,6 +235,7 @@ pub struct Palette {
     pub code_constant: u32,
     pub code_operator: u32,
     pub code_punctuation: u32,
+    pub scroll_thumb: u32,
 }
 
 pub const LIGHT_PALETTE: Palette = Palette {
@@ -251,6 +258,7 @@ pub const LIGHT_PALETTE: Palette = Palette {
     code_constant: LIGHT_CODE_CONSTANT,
     code_operator: LIGHT_CODE_OPERATOR,
     code_punctuation: LIGHT_CODE_PUNCTUATION,
+    scroll_thumb: LIGHT_SCROLL_THUMB,
 };
 
 pub const DARK_PALETTE: Palette = Palette {
@@ -273,6 +281,7 @@ pub const DARK_PALETTE: Palette = Palette {
     code_constant: DARK_CODE_CONSTANT,
     code_operator: DARK_CODE_OPERATOR,
     code_punctuation: DARK_CODE_PUNCTUATION,
+    scroll_thumb: DARK_SCROLL_THUMB,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

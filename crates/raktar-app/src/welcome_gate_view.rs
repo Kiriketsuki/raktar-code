@@ -2,10 +2,11 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, px, rgb,
+    KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::text_field::TextFieldView;
 use crate::texts;
 use crate::theme::{
@@ -46,6 +47,7 @@ pub struct WelcomeViewInputs<'a> {
     pub retry_focus: &'a FocusHandle,
     pub reload_focus: &'a FocusHandle,
     pub scroll: &'a ScrollHandle,
+    pub scroll_bar: &'a Entity<ScrollBarView>,
     pub settings_path: &'a str,
     pub settings_path_field: Option<Entity<TextFieldView>>,
     pub open_providers_click: WelcomeClickAction,
@@ -105,7 +107,40 @@ fn render_gate(
     parts: &WelcomeGateParts,
     input: WelcomeViewInputs<'_>,
 ) -> AnyElement {
-    let column = div()
+    let scroll_bar = input.scroll_bar.clone();
+    let column = gate_column(theme, parts, input);
+    div()
+        .id(WELCOME_GATE_ID)
+        .debug_selector(|| WELCOME_GATE_ID.to_string())
+        .flex()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .min_h(px(0.0))
+        .items_center()
+        .child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .max_w(px(WELCOME_COLUMN_MAX_WIDTH))
+                .child(column)
+                .child(scroll_bar),
+        )
+        .into_any_element()
+}
+
+fn gate_column(
+    theme: &Theme,
+    parts: &WelcomeGateParts,
+    input: WelcomeViewInputs<'_>,
+) -> AnyElement {
+    let source = ScrollSource::Handle(input.scroll.clone());
+    let on_key = gate_scroll_handler(source, input.scroll_bar.clone());
+    div()
         .id(WELCOME_COLUMN_ID)
         .debug_selector(|| WELCOME_COLUMN_ID.to_string())
         .flex()
@@ -113,10 +148,11 @@ fn render_gate(
         .flex_1()
         .min_h(px(0.0))
         .w_full()
-        .max_w(px(WELCOME_COLUMN_MAX_WIDTH))
+        .pr(px(CONTENT_GAP))
         .gap(px(CONTENT_GAP))
         .overflow_y_scroll()
         .track_scroll(input.scroll)
+        .on_key_down(on_key)
         .child(heading_text(
             theme,
             WELCOME_HEADLINE_ID,
@@ -135,18 +171,19 @@ fn render_gate(
             input.start_primary_focus,
             input.start_without_agent_click,
             input.start_primary_click,
-        ));
-    div()
-        .id(WELCOME_GATE_ID)
-        .debug_selector(|| WELCOME_GATE_ID.to_string())
-        .flex()
-        .flex_col()
-        .w_full()
-        .h_full()
-        .min_h(px(0.0))
-        .items_center()
-        .child(column)
+        ))
         .into_any_element()
+}
+
+fn gate_scroll_handler(
+    source: ScrollSource,
+    bar: Entity<ScrollBarView>,
+) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        if handle_scroll_key(&source, &bar, event, window, cx) {
+            cx.stop_propagation();
+        }
+    }
 }
 
 fn render_agent_row(

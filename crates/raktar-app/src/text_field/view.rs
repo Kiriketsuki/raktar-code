@@ -274,8 +274,7 @@ impl TextFieldView {
         props: TextFieldProps,
     ) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
-        let palette = theme::palette_for(cx);
-        let metrics = ViewMetrics::new(Rc::clone(window.text_system()), palette);
+        let metrics = ViewMetrics::new(Rc::clone(window.text_system()), theme::palette_for(cx));
         let config = layout_config(&model, &props);
         let mut layout = FieldLayout::new(config);
         layout.update(&model, config, &metrics);

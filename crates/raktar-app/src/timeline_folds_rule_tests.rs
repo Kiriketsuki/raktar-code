@@ -674,3 +674,29 @@ fn r3_run_cancelled_at_a_restart_folds_at_once() {
     let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
     assert_eq!(ids, vec!["u1", "fold:run:r1", "a1"]);
 }
+
+#[test]
+fn r4_requests_count_and_thoughts_do_not_with_no_tool_call() {
+    let runs = vec![run("r1", 1, "running")];
+    let thought = |id: &str, ordinal| {
+        item(
+            id,
+            "r1",
+            ordinal,
+            "reasoning",
+            "completed",
+            json!({"text": "a"}),
+        )
+    };
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        thought("t1", 2),
+        request("req1", 3, "completed"),
+        thought("t2", 4),
+        request("req2", 5, "completed"),
+        message("a1", "r1", 6, "assistant", "running", "answer"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
+    assert_eq!(fold.label, "2 requests");
+}

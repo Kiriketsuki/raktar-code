@@ -248,15 +248,21 @@ fn group_summary(group: &[GroupMember<'_>]) -> String {
     if !calls.is_empty() {
         return fold_counts_label(&calls);
     }
-    let others: Vec<&str> = group
+    let requests: Vec<&str> = group
         .iter()
-        .filter_map(|member| match member {
-            GroupMember::Tool(row) if row.kind == ToolRowKind::Reasoning => Some("reasoning"),
-            GroupMember::Approval(_) => Some("request"),
-            _ => None,
-        })
+        .filter(|member| matches!(member, GroupMember::Approval(_)))
+        .map(|_| "request")
         .collect();
-    fold_counts_label(&others)
+    if !requests.is_empty() {
+        return fold_counts_label(&requests);
+    }
+    let thoughts: Vec<&str> = group
+        .iter()
+        .filter_map(GroupMember::as_tool)
+        .filter(|row| row.kind == ToolRowKind::Reasoning)
+        .map(|_| "reasoning")
+        .collect();
+    fold_counts_label(&thoughts)
 }
 
 fn group_end(

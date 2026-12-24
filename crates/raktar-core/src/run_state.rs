@@ -372,7 +372,7 @@ fn start_or_fail_queued_run(
     Ok(Some(run.run_id))
 }
 
-fn fail_overlong_queued_run(
+pub(crate) fn fail_overlong_queued_run(
     builder: &mut RunBuilder<'_>,
     thread_id: &str,
     mut run: RunRecord,

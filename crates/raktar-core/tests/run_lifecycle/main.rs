@@ -42,6 +42,7 @@ mod send_message;
 mod small_state;
 mod steer;
 mod steer_cases;
+mod steer_edits;
 mod stop;
 mod thread_status;
 mod turn_start;

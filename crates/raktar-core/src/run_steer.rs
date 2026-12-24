@@ -367,18 +367,25 @@ fn join_waiting_active(
     run: &RunRecord,
     waiting: Vec<RunRecord>,
 ) -> Result<(), CoreError> {
-    for (index, queued) in waiting.iter().enumerate() {
+    let mut joined = 0usize;
+    for queued in &waiting {
         let message = queued
             .queued_message
             .clone()
             .ok_or(CoreError::Run(RunError::MessageNotFound))?;
+        if fail_if_overlong_waiting_steer(builder, thread_id, queued, &message)? {
+            continue;
+        }
         let steer_message = SteerMessage {
             message_id: &message.message_id,
             maker: &message.maker,
             text: &message.text,
             created_at: &message.created_at,
         };
-        send_active_steer(builder, run, &steer_message, Some(index))?;
+        send_active_steer(builder, run, &steer_message, Some(joined))?;
+        joined = joined
+            .checked_add(1)
+            .ok_or(CoreError::Run(RunError::OrdinalOverflow))?;
         cancel_run_and_attempt(builder, thread_id, queued, true)?;
     }
     Ok(())
@@ -392,28 +399,59 @@ fn join_waiting_restart(
     steer_attempt_id: Option<&str>,
     open_items: &[ActivityItemRecord],
 ) -> Result<(), CoreError> {
-    let Some(first) = waiting.into_iter().next() else {
-        return Ok(());
-    };
-    let message = first
-        .queued_message
-        .clone()
-        .ok_or(CoreError::Run(RunError::MessageNotFound))?;
-    let new_attempt_id = match steer_attempt_id {
-        Some(id) => {
-            require_ids(&[id])?;
-            trim_white_space(id).to_string()
+    for queued in waiting {
+        let message = queued
+            .queued_message
+            .clone()
+            .ok_or(CoreError::Run(RunError::MessageNotFound))?;
+        if fail_if_overlong_waiting_steer(builder, thread_id, &queued, &message)? {
+            continue;
         }
-        None => stored_activity_item_id(&format!("{STEER_ATTEMPT_PREFIX}{}", first.run_id)),
-    };
-    let steer_message = SteerMessage {
-        message_id: &message.message_id,
-        maker: &message.maker,
-        text: &message.text,
-        created_at: &message.created_at,
-    };
-    steer_restart_running_run(builder, run, &new_attempt_id, &steer_message, open_items)?;
-    cancel_run_and_attempt(builder, thread_id, &first, true)
+        let new_attempt_id = match steer_attempt_id {
+            Some(id) => {
+                require_ids(&[id])?;
+                trim_white_space(id).to_string()
+            }
+            None => stored_activity_item_id(&format!("{STEER_ATTEMPT_PREFIX}{}", queued.run_id)),
+        };
+        let steer_message = SteerMessage {
+            message_id: &message.message_id,
+            maker: &message.maker,
+            text: &message.text,
+            created_at: &message.created_at,
+        };
+        steer_restart_running_run(builder, run, &new_attempt_id, &steer_message, open_items)?;
+        return cancel_run_and_attempt(builder, thread_id, &queued, true);
+    }
+    Ok(())
+}
+
+fn fail_if_overlong_waiting_steer(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    queued: &RunRecord,
+    message: &QueuedMessage,
+) -> Result<bool, CoreError> {
+    if crate::text::utf16_length(&message.text) <= MESSAGE_TEXT_MAX_UTF16 {
+        return Ok(false);
+    }
+    let attempt_id = queued
+        .current_attempt
+        .clone()
+        .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
+    let attempt = builder
+        .state
+        .attempt(&attempt_id)
+        .cloned()
+        .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
+    crate::run_state::fail_overlong_queued_run(
+        builder,
+        thread_id,
+        queued.clone(),
+        attempt,
+        message,
+    )?;
+    Ok(true)
 }
 
 fn release_or_cancel_waiting(

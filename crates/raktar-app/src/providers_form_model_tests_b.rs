@@ -276,7 +276,7 @@ fn b210_b211_a61_scopes_disable_form_or_only_check_control() {
     let (model, actions) = run(model, ProvidersEvent::SwitchToggled(false), &mut ids);
     assert!(actions.is_empty());
     assert!(model.draft().enabled);
-    let (model, actions) = run(model, ProvidersEvent::CheckPressed, &mut ids);
+    let (_, actions) = run(model, ProvidersEvent::CheckPressed, &mut ids);
     match actions.first() {
         Some(ProviderAction::Check(request)) => assert_eq!(request.provider_id, "local-acp"),
         other => panic!("expected check action, got {other:?}"),

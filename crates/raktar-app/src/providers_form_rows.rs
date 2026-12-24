@@ -79,11 +79,10 @@ pub fn count_runs_in_flight(threads: &[ThreadRow], provider_id: &str) -> usize {
         .iter()
         .filter(|thread| thread.provider == provider_id)
         .filter(|thread| {
-            thread.presented_run.as_ref().is_some_and(|run| {
-                IN_FLIGHT_RUN_STATUSES
-                    .iter()
-                    .any(|status| *status == run.status.as_str())
-            })
+            thread
+                .presented_run
+                .as_ref()
+                .is_some_and(|run| IN_FLIGHT_RUN_STATUSES.contains(&run.status.as_str()))
         })
         .count()
 }

@@ -109,35 +109,12 @@ pub fn effective_last_visit(
     row: &ThreadRow,
     saved_visits: &BTreeMap<String, i64>,
 ) -> Option<Timestamp> {
-    let server = match row.last_visited_at {
+    match row.last_visited_at {
         ServerVisitTime::Value(value) => value,
-        ServerVisitTime::Absent => None,
-    };
-    let saved = saved_visits
-        .get(&row.thread_id)
-        .and_then(|millis| Timestamp::from_millisecond(*millis).ok());
-    server.max(saved)
-}
-
-pub fn saved_visit_covered(row: &ThreadRow, saved_ms: i64) -> bool {
-    let ServerVisitTime::Value(Some(server)) = row.last_visited_at else {
-        return false;
-    };
-    Timestamp::from_millisecond(saved_ms).is_ok_and(|saved| server >= saved)
-}
-
-pub fn remove_server_covered_visit(
-    row: &ThreadRow,
-    saved_visits: &mut BTreeMap<String, i64>,
-) -> bool {
-    let Some(saved_ms) = saved_visits.get(&row.thread_id).copied() else {
-        return false;
-    };
-    if !saved_visit_covered(row, saved_ms) {
-        return false;
+        ServerVisitTime::Absent => saved_visits
+            .get(&row.thread_id)
+            .and_then(|millis| Timestamp::from_millisecond(*millis).ok()),
     }
-    saved_visits.remove(&row.thread_id);
-    true
 }
 
 pub fn unread_state(

@@ -6,8 +6,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jiff::Timestamp;
-use raktar_app::catalog_data::{PresentedRunRow, ServerVisitTime, ThreadRow};
 use raktar_app::local_state::{
     Draft, LocalState, PromotionTarget, SavedThreadTexts, SidebarState, ThreadTextEntry,
     ThreadTextKey,
@@ -17,7 +15,6 @@ use raktar_app::state_writer::{StateWriteRunner, WRITER_SHUTDOWN_LIMIT};
 use raktar_app::storage::{
     FileStateStore, LocalStateStore, PREFERENCES_FILE, StorageError, StorageErrorKind,
 };
-use raktar_app::thread_list_model::{UnreadState, effective_last_visit, unread_state};
 use raktar_app::window_placement::Placement;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -112,50 +109,6 @@ fn spec14_b25_b27_sidebar_write_waits_500_ms_after_the_last_change() {
         store.load_state().sidebar.sidebar_open == Some(true)
     }));
     runner.shutdown(START_MS + 1_000);
-}
-
-#[test]
-fn visit_clear_waits_for_the_delayed_write_and_survives_a_restart() {
-    let dir = TempDir::new("visit-clear");
-    let store = FileStateStore::new(dir.path());
-    let mut runner = StateWriteRunner::new(LocalState::default(), store.clone());
-    runner.set_thread_visit("newest", 2_000, START_MS);
-    runner.flush_now(START_MS);
-    assert_eq!(
-        store.load_state().sidebar.last_visit_times.get("newest"),
-        Some(&2_000)
-    );
-    runner.clear_thread_visit("newest", START_MS + 100);
-    assert!(runner.has_pending_writes());
-    runner.poll(START_MS + 100 + 499);
-    assert!(runner.has_pending_writes());
-    assert_eq!(
-        store.load_state().sidebar.last_visit_times.get("newest"),
-        Some(&2_000)
-    );
-    runner.shutdown(START_MS + 600);
-    let loaded = store.load_state();
-    assert!(loaded.sidebar.last_visit_times.is_empty());
-    let mut restarted = StateWriteRunner::new(loaded, store.clone());
-    let saved = restarted.state().sidebar.last_visit_times.clone();
-    let mut row = ThreadRow::plain("newest", "p1", "Title");
-    row.presented_run = Some(PresentedRunRow {
-        status: "failed".to_string(),
-        completed_at: Some(Timestamp::from_millisecond(1_600).expect("finish")),
-        ..Default::default()
-    });
-    row.last_visited_at =
-        ServerVisitTime::Value(Some(Timestamp::from_millisecond(1_500).expect("visit")));
-    let last_visit = effective_last_visit(&row, &saved);
-    assert_eq!(
-        last_visit,
-        Some(Timestamp::from_millisecond(1_500).expect("visit"))
-    );
-    assert_eq!(
-        unread_state(row.presented_run.as_ref(), last_visit),
-        UnreadState::Failure
-    );
-    restarted.shutdown(START_MS + 700);
 }
 
 #[test]

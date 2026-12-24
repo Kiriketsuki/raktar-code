@@ -1,6 +1,6 @@
 //! Pure visit state machine of spec 13 B35, B39, B53 and A19.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -166,6 +166,12 @@ impl ThreadVisits {
         self
     }
 
+    pub fn clear_reported_change(mut self) -> Self {
+        self.reported_change = None;
+        self.last_sent_at = None;
+        self
+    }
+
     pub fn record_changed(
         mut self,
         at: Duration,
@@ -296,7 +302,16 @@ pub struct VisitFailure {
 pub struct VisitOutbox {
     last_delivered: BTreeMap<String, i64>,
     pending: BTreeMap<String, PendingVisit>,
-    in_flight: BTreeMap<String, String>,
+    in_flight: BTreeMap<String, InFlightVisit>,
+    blocked: BTreeSet<String>,
+    latest_call: BTreeMap<String, u64>,
+    next_call: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InFlightVisit {
+    thread_id: String,
+    sequence: u64,
 }
 
 impl VisitOutbox {
@@ -310,6 +325,9 @@ impl VisitOutbox {
         thread_id: &str,
         visit_ms: i64,
     ) -> Option<PendingVisit> {
+        if self.blocked.contains(thread_id) {
+            return None;
+        }
         if self
             .last_delivered
             .get(thread_id)
@@ -335,11 +353,38 @@ impl VisitOutbox {
         if !connected {
             return Vec::new();
         }
-        std::mem::take(&mut self.pending).into_values().collect()
+        let pending = std::mem::take(&mut self.pending);
+        for visit in pending.values() {
+            self.last_delivered
+                .insert(visit.thread_id.clone(), visit.visit_ms);
+        }
+        pending.into_values().collect()
+    }
+
+    pub fn clear_last_delivered(&mut self) {
+        self.last_delivered.clear();
+        self.blocked.clear();
+        self.latest_call.clear();
+    }
+
+    pub fn forget_thread(&mut self, thread_id: &str) {
+        self.last_delivered.remove(thread_id);
+        self.pending.remove(thread_id);
+        self.blocked.remove(thread_id);
+        self.latest_call.remove(thread_id);
     }
 
     pub fn started(&mut self, command_id: String, visit: PendingVisit) {
-        self.in_flight.insert(command_id, visit.thread_id);
+        self.next_call = self.next_call.wrapping_add(1);
+        let sequence = self.next_call;
+        self.latest_call.insert(visit.thread_id.clone(), sequence);
+        self.in_flight.insert(
+            command_id,
+            InFlightVisit {
+                thread_id: visit.thread_id,
+                sequence,
+            },
+        );
     }
 
     pub fn finished(
@@ -347,8 +392,15 @@ impl VisitOutbox {
         command_id: &str,
         error: Option<&'static str>,
     ) -> Option<VisitFailure> {
-        let thread_id = self.in_flight.remove(command_id)?;
-        error.map(|error| VisitFailure { thread_id, error })
+        let call = self.in_flight.remove(command_id)?;
+        let error = error?;
+        if self.latest_call.get(&call.thread_id) == Some(&call.sequence) {
+            self.blocked.insert(call.thread_id.clone());
+        }
+        Some(VisitFailure {
+            thread_id: call.thread_id,
+            error,
+        })
     }
 }
 

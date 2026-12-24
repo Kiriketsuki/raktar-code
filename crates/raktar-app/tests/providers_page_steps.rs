@@ -252,10 +252,19 @@ fn wait_for_model(
     loop {
         poll_window(visual, window, origin);
         support::draw(visual);
-        let matched = with_main_view(visual, window, |view, _window, cx| {
+        let (matched, summary) = with_main_view(visual, window, |view, _window, cx| {
             let page = view.settings_screen().read(cx).providers_page().clone();
             page.read_with(cx, |page, _| {
-                done(page.model().stored(), page.model().record())
+                let stored = page.model().stored();
+                let record = page.model().record();
+                let state = format!(
+                    "enabled={} args={:?} vars={} record={:?}",
+                    stored.enabled,
+                    stored.arguments,
+                    stored.environment_variables.len(),
+                    record.map(|r| (r.status, r.found, r.message.as_deref()))
+                );
+                (done(stored, record), state)
             })
         });
         if matched {
@@ -263,7 +272,7 @@ fn wait_for_model(
         }
         assert!(
             Instant::now() < deadline,
-            "the server state did not match the expected values"
+            "the server state did not match the expected values: {summary}"
         );
         thread::sleep(POLL_STEP);
     }
@@ -273,20 +282,6 @@ fn click(visual: &mut VisualTestContext, selector: &str) {
     let bounds = support::bounds_of(visual, selector).expect("control bounds");
     visual.simulate_click(bounds.center(), Modifiers::none());
     support::draw(visual);
-}
-
-fn node_matching(tree: &str, label: &str) -> Option<Value> {
-    let root = serde_json::from_str::<Value>(tree).ok()?;
-    let nodes = root.get("nodes")?.as_object()?;
-    nodes
-        .values()
-        .find(|node| {
-            node.get("aria")
-                .and_then(|aria| aria.get("label"))
-                .and_then(Value::as_str)
-                == Some(label)
-        })
-        .cloned()
 }
 
 fn has_aria(tree: &str, key: &str, expected: &str) -> bool {
@@ -305,11 +300,14 @@ fn has_aria(tree: &str, key: &str, expected: &str) -> bool {
 }
 
 fn node_toggled(tree: &str, label: &str) -> Option<String> {
-    node_matching(tree, label)?
-        .get("aria")?
-        .get("toggled")?
-        .as_str()
-        .map(str::to_string)
+    let root = serde_json::from_str::<Value>(tree).ok()?;
+    root.get("nodes")?.as_object()?.values().find_map(|node| {
+        let aria = node.get("aria")?;
+        if aria.get("label")?.as_str() != Some(label) {
+            return None;
+        }
+        aria.get("toggled")?.as_str().map(str::to_string)
+    })
 }
 
 fn focused_label(tree: &str) -> Option<String> {
@@ -587,21 +585,35 @@ fn a60_b206_b208_b209_real_server_remove_arg_add_var_and_toggle_switch(cx: &mut 
     toggle_enabled_off_and_back_on(&mut visual, window, origin);
 }
 
+fn is_failed_check(record: Option<&ProviderRecord>) -> bool {
+    record.is_some_and(|record| {
+        record.status == ProviderStatus::Warning && record.found && record.message.is_some()
+    })
+}
+
 fn remove_first_argument_and_check_error(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
     origin: Instant,
 ) {
+    wait_for_model(visual, window, origin, |stored, record| {
+        stored.arguments == vec![BOGUS_ARG, REQUIRE_ENV_FLAG, STEP_ENV_PAIR]
+            && is_failed_check(record)
+    });
     let remove_id = format!(
         "providers-remove-argument-{}",
         first_argument_id(visual, window)
     );
     click(visual, &remove_id);
     wait_for_model(visual, window, origin, |stored, record| {
-        stored.arguments == vec![REQUIRE_ENV_FLAG, STEP_ENV_PAIR]
-            && record.is_some_and(|record| record.status == ProviderStatus::Error)
+        stored.arguments == vec![REQUIRE_ENV_FLAG, STEP_ENV_PAIR] && is_failed_check(record)
     });
+    let warning = state_line(ProviderStatus::Warning, true);
     let tree = support::a11y_tree(visual);
+    assert!(
+        has_aria(&tree, "label", &warning),
+        "missing warning state: {tree}"
+    );
     assert!(
         !has_aria(&tree, "value", BOGUS_ARG),
         "removed argument stayed: {tree}"

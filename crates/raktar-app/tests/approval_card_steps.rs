@@ -256,10 +256,9 @@ fn assert_order_in_text(text: &str, parts: &[&str]) {
 
 fn build_long_detail() -> (String, String) {
     let start_len = MAX_UTF16_UNITS - END_UTF16_UNITS;
-    let middle_at = MAX_UTF16_UNITS / 2;
     let mut text = String::with_capacity(LONG_DETAIL_UNITS);
     text.push_str(LONG_PREFIX);
-    while text.len() < middle_at {
+    while text.len() < start_len {
         text.push('a');
     }
     text.push_str(LONG_MIDDLE);

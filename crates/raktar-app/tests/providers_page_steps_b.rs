@@ -307,13 +307,13 @@ fn deliver_all_refusals(
 
 fn aria_str(tree: &str, label: &str, key: &str) -> Option<String> {
     let root = serde_json::from_str::<Value>(tree).ok()?;
-    let node = root.get("nodes")?.as_object()?.values().find(|node| {
-        node.get("aria")
-            .and_then(|aria| aria.get("label"))
-            .and_then(Value::as_str)
-            == Some(label)
-    })?;
-    node.get("aria")?.get(key)?.as_str().map(str::to_string)
+    root.get("nodes")?.as_object()?.values().find_map(|node| {
+        let aria = node.get("aria")?;
+        if aria.get("label")?.as_str() != Some(label) {
+            return None;
+        }
+        aria.get(key)?.as_str().map(str::to_string)
+    })
 }
 
 fn desc_has(tree: &str, label: &str, word: &str) -> bool {
@@ -683,19 +683,19 @@ fn a77_b237_runs_in_flight_note_tracks_active_local_runs(cx: &mut TestAppContext
     open_providers(&mut visual, window);
     assert_threads_note(&mut visual, window, Vec::new(), None);
     let one = vec![
-        run_row("t1", DEFAULT_PROVIDER_ID, "running"),
-        run_row("t2", DEFAULT_PROVIDER_ID, "completed"),
-        run_row("t3", OTHER_PROVIDER_ID, "running"),
+        run_row("thread-1", DEFAULT_PROVIDER_ID, "running"),
+        run_row("thread-2", DEFAULT_PROVIDER_ID, "completed"),
+        run_row("thread-other", OTHER_PROVIDER_ID, "running"),
     ];
     assert_threads_note(&mut visual, window, one, Some(1));
     let two = vec![
-        run_row("t1", DEFAULT_PROVIDER_ID, "running"),
-        run_row("t2", DEFAULT_PROVIDER_ID, "preparing"),
+        run_row("thread-1", DEFAULT_PROVIDER_ID, "running"),
+        run_row("thread-2", DEFAULT_PROVIDER_ID, "preparing"),
     ];
     assert_threads_note(&mut visual, window, two, Some(2));
     let done = vec![
-        run_row("t1", DEFAULT_PROVIDER_ID, "failed"),
-        run_row("t2", DEFAULT_PROVIDER_ID, "completed"),
+        run_row("thread-1", DEFAULT_PROVIDER_ID, "failed"),
+        run_row("thread-2", DEFAULT_PROVIDER_ID, "completed"),
     ];
     assert_threads_note(&mut visual, window, done, None);
 }

@@ -36,42 +36,52 @@ const PROJECT_TITLE_VARIANT: &str = "  harbor notes  ";
 const PROJECT_SIGNS: &str = "HN";
 const THREAD_TITLE: &str = "Release plan";
 const TIMESTAMP: &str = "2026-12-23T18:00:00Z";
-const GROUP_FOLD_SELECTOR: &str = "timeline-fold-row-fold:group:r1:t1";
+const GROUP_FOLD_SELECTOR: &str = "timeline-fold-row-fold:group:r1:tool-1";
 const INTERRUPTED_ROW_SELECTOR: &str = "timeline-tool-row-run-stop:r1";
 const SIX_TOOL_COUNT: usize = 6;
 const OVERFLOW_TOOL_COUNT: usize = 30;
 
 const SIX_TOOLS: [(&str, &str, &str, &str); SIX_TOOL_COUNT] = [
-    ("t1", "command", "Run check command", "timeline-tool-row-t1"),
     (
-        "t2",
+        "tool-1",
+        "command",
+        "Run check command",
+        "timeline-tool-row-tool-1",
+    ),
+    (
+        "tool-2",
         "file_read",
         "Read harbor notes",
-        "timeline-tool-row-t2",
+        "timeline-tool-row-tool-2",
     ),
     (
-        "t3",
+        "tool-3",
         "file_change",
         "Edit harbor notes",
-        "timeline-tool-row-t3",
+        "timeline-tool-row-tool-3",
     ),
-    ("t4", "search", "Find harbor token", "timeline-tool-row-t4"),
     (
-        "t5",
+        "tool-4",
+        "search",
+        "Find harbor token",
+        "timeline-tool-row-tool-4",
+    ),
+    (
+        "tool-5",
         "web_search",
         "Query harbor docs",
-        "timeline-tool-row-t5",
+        "timeline-tool-row-tool-5",
     ),
     (
-        "t6",
+        "tool-6",
         "other_tool",
         "Sync harbor index",
-        "timeline-tool-row-t6",
+        "timeline-tool-row-tool-6",
     ),
 ];
 
-const FIRST_OVERFLOW_SELECTOR: &str = "timeline-tool-row-t1";
-const LAST_OVERFLOW_SELECTOR: &str = "timeline-tool-row-t30";
+const FIRST_OVERFLOW_SELECTOR: &str = "timeline-tool-row-tool-1";
+const LAST_OVERFLOW_SELECTOR: &str = "timeline-tool-row-tool-30";
 
 #[derive(Default)]
 struct RecordingStopCall {
@@ -306,14 +316,23 @@ fn find_tile_quad(
         .filter(|(quad, _)| quad.background == expected_bg)
         .copied()
         .collect();
-    assert_eq!(
-        matching.len(),
-        1,
-        "expected one tile quad matching {expected_bg:?}, found {} among {} candidates in top bar {drag:?}",
-        matching.len(),
+    assert!(
+        !matching.is_empty(),
+        "expected a tile quad matching {expected_bg:?} in top bar {drag:?}, found none among {} candidates",
         candidates.len()
     );
-    let (quad, scale_factor) = matching[0];
+    // GPUI splits a rounded background into one interior quad and four border strips with identical bounds.
+    let tile_bounds = matching[0].0.bounds;
+    assert!(
+        matching.iter().all(|(quad, _)| quad.bounds == tile_bounds),
+        "expected one tile location in top bar {drag:?}, found multiple bounds among {} matching quads",
+        matching.len()
+    );
+    let (quad, scale_factor) = matching
+        .iter()
+        .copied()
+        .find(|(quad, _)| quad.corner_radii.top_left.as_f32() > 0.0)
+        .expect("rounded corner strip quad for letter tile");
     (drag, quad, scale_factor)
 }
 
@@ -363,7 +382,7 @@ fn overflow_tool_items() -> Vec<Value> {
     let mut items = vec![user_item("u1", "Run many tools")];
     for index in 0..OVERFLOW_TOOL_COUNT {
         let (_, wire_type, _, _) = SIX_TOOLS[index % SIX_TOOL_COUNT];
-        let id = format!("t{}", index + 1);
+        let id = format!("tool-{}", index + 1);
         let title = format!("Tool row {}", index + 1);
         items.push(tool_item(&id, (index + 2) as u64, wire_type, &title));
     }

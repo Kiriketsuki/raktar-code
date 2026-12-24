@@ -3,16 +3,16 @@ mod support;
 use support::composer::*;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+use gpui::{AnyWindowHandle, EntityInputHandler, TestAppContext, VisualTestContext};
 use raktar_app::composer_host::CreateThreadCall;
 use raktar_app::draft_view::{DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::local_state::{
     Draft, LocalState, PromotionTarget, SavedThreadTexts, ThreadTextKey,
 };
+use raktar_app::main_window::MainWindow;
 use raktar_app::promoting_draft_recovery::PromotingAnswer;
 use raktar_app::saved_text::set_thread_text;
 use raktar_app::shell_runner::ShellEvent;
@@ -218,13 +218,25 @@ fn composer_field_cursor(visual: &mut VisualTestContext, window: AnyWindowHandle
 }
 
 fn composer_field_key(visual: &mut VisualTestContext, window: AnyWindowHandle, text: &str) {
-    with_main_view(visual, window, |view, _window, cx| {
-        let composer = view.composer_view().expect("composer");
-        let field = composer.read_with(cx, |composer, _| composer.field().clone());
-        field.update_in(cx, |field, window, cx| {
-            field.replace_and_mark_text_in_range(None, text, None, window, cx);
-        });
-    });
+    visual
+        .update_window(window, |root, _window, cx| {
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main view");
+            let field = view
+                .read_with(cx, |view, cx| {
+                    view.composer_view().map(|composer| {
+                        composer.read_with(cx, |composer, _| composer.field().clone())
+                    })
+                })
+                .flatten()
+                .expect("composer field");
+            field.update_in(cx, |field, window, cx| {
+                field.replace_and_mark_text_in_range(None, text, None, window, cx);
+            });
+        })
+        .expect("update main window");
 }
 
 fn composer_composing(
@@ -418,7 +430,7 @@ fn o5_promoting_draft_shows_the_early_row_with_height(cx: &mut TestAppContext) {
         .and_then(|message| message.message_id.clone())
         .expect("message id");
     let row = visual
-        .debug_bounds(format!("timeline-user-box-{message_id}"))
+        .debug_bounds(&format!("timeline-user-box-{message_id}"))
         .expect("early row box");
     assert!(row.size.height.as_f32() > 1.0, "early row has height");
     assert!(row.origin.y.as_f32() >= area.origin.y.as_f32());
@@ -476,7 +488,7 @@ fn o7_early_row_waits_for_the_message_id(cx: &mut TestAppContext) {
     assert_eq!(early, None);
     assert!(
         visual
-            .debug_bounds(format!("timeline-user-text-{message_id}"))
+            .debug_bounds(&format!("timeline-user-text-{message_id}"))
             .is_some()
     );
 }

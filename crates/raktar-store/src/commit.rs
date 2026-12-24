@@ -56,7 +56,10 @@ fn repeat_or_conflict(
     existing: CommandRecord,
     request: &CommitRequest,
 ) -> Result<CommitResult, StoreError> {
-    if existing.target_kind != request.target_kind || existing.target != request.target {
+    if existing.target_kind != request.target_kind
+        || existing.target != request.target
+        || existing.command_name != request.command_name
+    {
         let error = StoreError::new(ErrorKind::Conflict, "command id belongs to another target");
         transaction.rollback().map_err(StoreError::from_rusqlite)?;
         return Err(error);

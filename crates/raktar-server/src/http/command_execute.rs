@@ -121,7 +121,7 @@ pub(super) async fn execute_command(
             update_local_agent_settings(state, &commands, id, name, command_id, settings).await
         }
         CommandOperation::CheckRequest { provider_id } => {
-            check_request(state, &commands, id, name, provider_id).await
+            check_request(state, &commands, id, name, command_id, provider_id).await
         }
     }
 }
@@ -256,6 +256,33 @@ async fn check_request(
     commands: &CommandHandle,
     id: Option<String>,
     name: &str,
+    command_id: &str,
+    provider_id: Option<String>,
+) -> Response {
+    match commands.stored_check_request(command_id).await {
+        Ok(Some((reply_text, outcome_sequence))) => {
+            return check_request_stored_response(
+                state,
+                id,
+                name,
+                command_id,
+                outcome_sequence,
+                &reply_text,
+            );
+        }
+        Ok(None) => {}
+        Err(CommandError::Conflict) => return commands::conflict_response(id, name),
+        Err(error) => return state.command_failed(error.tag(), command_id, id, name),
+    }
+    run_check_request(state, commands, id, name, command_id, provider_id).await
+}
+
+async fn run_check_request(
+    state: &HttpState,
+    commands: &CommandHandle,
+    id: Option<String>,
+    name: &str,
+    command_id: &str,
     provider_id: Option<String>,
 ) -> Response {
     let Some(ready_check) = state.ready_check_handle() else {
@@ -273,13 +300,38 @@ async fn check_request(
         Ok(records) => records,
         Err(error) => return state.failed(error.tag(), id, name),
     };
-    let records_json = match serde_json::to_value(records) {
-        Ok(value) => value,
+    let reply_text = match serde_json::to_string(&records) {
+        Ok(text) => text,
         Err(_) => return state.failed("provider-records-encode-failed", id, name),
     };
-    let cursor = match commands.latest_sequence().await {
-        Ok(cursor) => cursor,
-        Err(error) => return state.failed(error.tag(), id, name),
+    let accepted_at = match state.clock.now() {
+        Ok(time) => time.unix_seconds,
+        Err(error) => return state.command_failed(error.tag(), command_id, id, name),
     };
-    commands::check_request_records_response(id, name, cursor, records_json)
+    let stored = match commands
+        .record_check_request(command_id, accepted_at, reply_text)
+        .await
+    {
+        Ok(stored) => stored,
+        Err(CommandError::Conflict) => return commands::conflict_response(id, name),
+        Err(error) => return state.command_failed(error.tag(), command_id, id, name),
+    };
+    check_request_stored_response(state, id, name, command_id, stored.1, &stored.0)
+}
+
+fn check_request_stored_response(
+    state: &HttpState,
+    id: Option<String>,
+    name: &str,
+    command_id: &str,
+    outcome_sequence: i64,
+    reply_text: &str,
+) -> Response {
+    let records = match serde_json::from_str(reply_text) {
+        Ok(records) => records,
+        Err(_) => {
+            return state.command_failed("provider-records-decode-failed", command_id, id, name);
+        }
+    };
+    commands::check_request_records_response(id, name, outcome_sequence, records)
 }

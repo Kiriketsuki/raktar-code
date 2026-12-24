@@ -146,6 +146,16 @@ impl MainWindow {
         self.timeline.read(cx).run_status_timer_active()
     }
 
+    pub fn timeline_row_ids(&self, cx: &App) -> Vec<String> {
+        self.timeline
+            .read(cx)
+            .model
+            .rows()
+            .iter()
+            .map(|row| row.item_id().to_string())
+            .collect()
+    }
+
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_route(Route::Home, window, cx);
     }

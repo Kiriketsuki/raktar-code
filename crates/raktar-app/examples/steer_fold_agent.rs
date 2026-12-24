@@ -149,14 +149,13 @@ fn handle_message(
         return Ok(());
     };
     let id = message.get("id").cloned();
-    let params = message.get("params");
     match method {
         "initialize" => send_initialize_reply(id, writer),
         "session/new" => send_new_session_reply(id, writer),
         "session/set_config_option" => send_config_option_reply(id, writer),
         "session/set_mode" => send_empty_reply(id, writer),
         "session/cancel" => handle_cancel(state, writer),
-        "session/prompt" => handle_prompt(state, id, params, writer),
+        "session/prompt" => handle_prompt(state, id, writer),
         _ => send_method_not_found(id, writer),
     }
 }
@@ -260,12 +259,10 @@ fn handle_cancel(state: &mut AgentState, writer: &mut impl Write) -> io::Result<
 fn handle_prompt(
     state: &mut AgentState,
     id: Option<Value>,
-    params: Option<&Value>,
     writer: &mut impl Write,
 ) -> io::Result<()> {
-    let text = extract_prompt_text(params);
-    state.log_line(&format!("prompt:{text}"))?;
     state.prompt_count = state.prompt_count.saturating_add(1);
+    state.log_line(&format!("prompt:{}", state.prompt_count))?;
     let Some(prompt_id) = id else {
         return Ok(());
     };
@@ -297,7 +294,7 @@ fn finish_second_prompt(
     writer: &mut impl Write,
 ) -> io::Result<()> {
     if let Some(path) = state.options.finish_path.as_deref() {
-        wait_for_finish_file(path);
+        wait_for_finish_file(path)?;
     }
     send_tool_call(writer, THIRD_TOOL_ID, THIRD_TOOL_TITLE, THIRD_TOOL_COMMAND)?;
     send_tool_complete(writer, THIRD_TOOL_ID, THIRD_TOOL_OUTPUT)?;
@@ -306,30 +303,18 @@ fn finish_second_prompt(
 }
 
 // Prompt two does not need cancel handling, so polling inline is safe.
-fn wait_for_finish_file(path: &Path) {
+fn wait_for_finish_file(path: &Path) -> io::Result<()> {
     let deadline = Instant::now() + FINISH_WAIT_LIMIT;
-    while !path.is_file() && Instant::now() < deadline {
+    while !path.is_file() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "finish marker file did not appear",
+            ));
+        }
         thread::sleep(FINISH_POLL_STEP);
     }
-}
-
-fn extract_prompt_text(params: Option<&Value>) -> String {
-    let Some(blocks) = params
-        .and_then(|value| value.get("prompt"))
-        .and_then(Value::as_array)
-    else {
-        return String::new();
-    };
-    let mut text = String::new();
-    for block in blocks {
-        if block.get("type").and_then(Value::as_str) != Some("text") {
-            continue;
-        }
-        if let Some(chunk) = block.get("text").and_then(Value::as_str) {
-            text.push_str(chunk);
-        }
-    }
-    text
+    Ok(())
 }
 
 fn send_tool_call(

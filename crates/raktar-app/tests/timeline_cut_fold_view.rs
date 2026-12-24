@@ -6,9 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, Bounds, Context, Hsla, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    Window, point, px, rgb, size,
+    AnyWindowHandle, AppContext, Bounds, Context, Hsla, Modifiers, MouseButton, Pixels, Point,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, point, px, rgb, size,
 };
 use raktar_app::fold_texts::CUT_WORK_LABEL;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
@@ -395,14 +394,8 @@ fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
 }
 
 fn press_key(visual: &mut VisualTestContext, key: &'static str) {
-    let keystroke = Keystroke::parse(key).expect("keystroke");
-    visual.simulate_keystrokes(key);
-    visual.simulate_event(KeyUpEvent { keystroke });
+    support::press(visual, key);
     draw(visual);
-}
-
-fn a11y_tree(visual: &mut VisualTestContext) -> String {
-    support::a11y_tree(visual)
 }
 
 fn node_by_label(tree: &str, label: &str) -> Option<Value> {
@@ -474,7 +467,7 @@ fn has_focus_mark_quad(
 
 fn tab_to_control(visual: &mut VisualTestContext, label: &str) {
     for _ in 0..FOCUS_TAB_LIMIT {
-        let tree = a11y_tree(visual);
+        let tree = support::a11y_tree(visual);
         if focused_label(&tree).as_deref() == Some(label) {
             return;
         }
@@ -528,6 +521,30 @@ fn scroll_down_until_top(
     panic!("could not scroll {target_selector} to top above {above_selector}");
 }
 
+fn scroll_up_until_visible(
+    visual: &mut VisualTestContext,
+    target_selector: &'static str,
+) -> Bounds<Pixels> {
+    let at = point(px(VIEW_WIDTH * 0.5), px(VIEW_HEIGHT * 0.5));
+    visual.simulate_mouse_move(at, None::<MouseButton>, Modifiers::default());
+    draw(visual);
+    for _ in 0..SCROLL_LIMIT {
+        if let Some(bounds) = visual.debug_bounds(target_selector) {
+            return bounds;
+        }
+        scroll_step(visual, at, SCROLL_STEP_PX);
+    }
+    panic!("could not scroll up to {target_selector}");
+}
+
+fn model_row_ids(visual: &mut VisualTestContext, window: AnyWindowHandle) -> Vec<String> {
+    let mut ids = Vec::new();
+    with_main(visual, window, |view, _window, cx| {
+        ids = view.timeline_row_ids(cx);
+    });
+    ids
+}
+
 fn assert_cut_commands_hidden(visual: &mut VisualTestContext) {
     assert!(visual.debug_bounds("timeline-tool-row-c1").is_none());
     assert!(visual.debug_bounds("timeline-tool-row-c2").is_none());
@@ -571,7 +588,7 @@ fn b79_b80_a26_cut_work_row_while_working_then_ended_flow(cx: &mut TestAppContex
     open_thread(&mut visual, window, working);
     assert_working_order(&mut visual);
     assert_cut_commands_hidden(&mut visual);
-    let live_tree = a11y_tree(&mut visual);
+    let live_tree = support::a11y_tree(&mut visual);
     assert_fold_node(&live_tree, CUT_WORK_LABEL, STATE_CLOSED, STATE_OPEN);
     let ended = thread_data(
         THREAD_ONE,
@@ -584,13 +601,13 @@ fn b79_b80_a26_cut_work_row_while_working_then_ended_flow(cx: &mut TestAppContex
     assert!(visual.debug_bounds(CUT_FOLD_SELECTOR).is_none());
     assert_cut_commands_hidden(&mut visual);
     assert!(visual.debug_bounds("timeline-tool-row-c3").is_none());
-    let ended_tree = a11y_tree(&mut visual);
+    let ended_tree = support::a11y_tree(&mut visual);
     assert_fold_node(&ended_tree, RUN_ENDED_LABEL, STATE_CLOSED, STATE_OPEN);
     assert_fold_node(&ended_tree, SPLIT_WORKED_LABEL, STATE_CLOSED, STATE_OPEN);
     click_selector(&mut visual, SPLIT_U2_SELECTOR);
     assert!(visual.debug_bounds("timeline-tool-row-c3").is_some());
     assert!(visual.debug_bounds(CUT_FOLD_SELECTOR).is_none());
-    let split_tree = a11y_tree(&mut visual);
+    let split_tree = support::a11y_tree(&mut visual);
     assert_fold_node(&split_tree, RUN_ENDED_LABEL, STATE_CLOSED, STATE_OPEN);
     assert_fold_node(&split_tree, SPLIT_WORKED_LABEL, STATE_OPEN, STATE_CLOSED);
     click_selector(&mut visual, RUN_FOLD_SELECTOR);
@@ -643,12 +660,12 @@ fn check_failed_run_in_window(visual: &mut VisualTestContext, window: AnyWindowH
     );
     open_thread(visual, window, data);
     assert!(visual.debug_bounds(CUT_FOLD_SELECTOR).is_none());
-    let closed_tree = a11y_tree(visual);
+    let closed_tree = support::a11y_tree(visual);
     assert!(!closed_tree.contains(CUT_WORK_LABEL));
     click_selector(visual, RUN_FOLD_SELECTOR);
     assert!(visual.debug_bounds(CUT_FOLD_SELECTOR).is_none());
     assert!(visual.debug_bounds(FIRST_GROUP_SELECTOR).is_some());
-    let open_tree = a11y_tree(visual);
+    let open_tree = support::a11y_tree(visual);
     assert!(!open_tree.contains(CUT_WORK_LABEL));
 }
 
@@ -675,17 +692,17 @@ fn b80_cut_work_fold_a11y_tab_order_and_keyboard_toggle(cx: &mut TestAppContext)
         CUT_FOLD_SELECTOR,
         LIGHT_PALETTE
     ));
-    let before_enter = a11y_tree(&mut visual);
+    let before_enter = support::a11y_tree(&mut visual);
     assert_fold_node(&before_enter, CUT_WORK_LABEL, STATE_CLOSED, STATE_OPEN);
     press_key(&mut visual, "enter");
     assert!(visual.debug_bounds("timeline-tool-row-c1").is_some());
     assert!(visual.debug_bounds("timeline-tool-row-c2").is_some());
-    let after_enter = a11y_tree(&mut visual);
+    let after_enter = support::a11y_tree(&mut visual);
     assert_fold_node(&after_enter, CUT_WORK_LABEL, STATE_OPEN, STATE_CLOSED);
     assert_eq!(focused_label(&after_enter).as_deref(), Some(CUT_WORK_LABEL));
     press_key(&mut visual, "space");
     assert_cut_commands_hidden(&mut visual);
-    let after_space = a11y_tree(&mut visual);
+    let after_space = support::a11y_tree(&mut visual);
     assert_fold_node(&after_space, CUT_WORK_LABEL, STATE_CLOSED, STATE_OPEN);
     assert_eq!(focused_label(&after_space).as_deref(), Some(CUT_WORK_LABEL));
 }
@@ -714,8 +731,22 @@ fn b25_b80_return_to_thread_keeps_cut_work_fold_open(cx: &mut TestAppContext) {
     open_thread(&mut visual, window, returned);
     assert!(visual.debug_bounds("timeline-tool-row-c1").is_some());
     assert!(visual.debug_bounds("timeline-tool-row-c2").is_some());
-    let tree = a11y_tree(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
     assert_fold_node(&tree, CUT_WORK_LABEL, STATE_OPEN, STATE_CLOSED);
+}
+
+fn assert_cut_fold_replaced_commands(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    let ids = model_row_ids(visual, window);
+    assert!(ids.iter().any(|id| id == "fold:cut:r1:att1"));
+    for hidden_id in ["c1", "c2", "c3", "c4", "c5"] {
+        assert!(!ids.iter().any(|id| id == hidden_id));
+    }
+    let _ = scroll_up_until_visible(visual, CUT_FOLD_SELECTOR);
+    let tree = support::a11y_tree(visual);
+    assert_fold_node(&tree, CUT_WORK_LABEL, STATE_CLOSED, STATE_OPEN);
+    for id in 1..=CUT_CMD_COUNT {
+        assert!(support::bounds_of(visual, &format!("timeline-tool-row-c{id}")).is_none());
+    }
 }
 
 #[gpui::test]
@@ -750,18 +781,10 @@ fn b27_b80_cut_work_fold_in_middle_of_work_keeps_reading_place(cx: &mut TestAppC
     let moved = (before.origin.y.as_f32() - after.origin.y.as_f32()).abs();
     assert!(
         moved <= PLACE_TOLERANCE,
-        "row timeline-tool-row-n1 moved: before.origin.y={} after.origin.y={}",
+        "row timeline-tool-row-n1 moved: before={} after={}",
         before.origin.y.as_f32(),
         after.origin.y.as_f32()
     );
-    for hidden in [
-        "timeline-tool-row-c1",
-        "timeline-tool-row-c2",
-        "timeline-tool-row-c3",
-        "timeline-tool-row-c4",
-        "timeline-tool-row-c5",
-    ] {
-        assert!(visual.debug_bounds(hidden).is_none());
-    }
     assert!(visual.debug_bounds(SCROLL_TO_END_SELECTOR).is_some());
+    assert_cut_fold_replaced_commands(&mut visual, window);
 }

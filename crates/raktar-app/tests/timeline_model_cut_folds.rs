@@ -87,6 +87,20 @@ fn assistant(id: &str, attempt_id: &str, ordinal: u64, text: &str, time: &str) -
     })
 }
 
+fn error_item(id: &str, attempt_id: &str, ordinal: u64, time: &str) -> Value {
+    json!({
+        "item_id": id,
+        "thread_id": "t1",
+        "run_id": "r1",
+        "attempt_id": attempt_id,
+        "ordinal": ordinal,
+        "type": "error",
+        "status": "failed",
+        "body": {"tag": "turn-failed", "message": "failed", "created_at": time},
+        "updated_at": time
+    })
+}
+
 fn steered_run(status: &str, completed_at: Option<&str>, second_status: &str) -> Vec<Value> {
     vec![run_value(
         status,
@@ -94,6 +108,18 @@ fn steered_run(status: &str, completed_at: Option<&str>, second_status: &str) ->
         vec![
             attempt("att1", 1, "superseded", "initial"),
             attempt("att2", 2, second_status, "steer_restart"),
+        ],
+    )]
+}
+
+fn double_steered_run() -> Vec<Value> {
+    vec![run_value(
+        "completed",
+        Some(TIME_7),
+        vec![
+            attempt("att1", 1, "superseded", "initial"),
+            attempt("att2", 2, "superseded", "steer_restart"),
+            attempt("att3", 3, "completed", "steer_restart"),
         ],
     )]
 }
@@ -115,8 +141,10 @@ fn steered_items(with_c3: bool, with_final: bool) -> Vec<Value> {
     items
 }
 
-fn row_ids(rows: &[TimelineRow]) -> Vec<&str> {
-    rows.iter().map(TimelineRow::item_id).collect()
+fn assert_row_ids(rows: &[TimelineRow], expected: &str) {
+    let actual: Vec<&str> = rows.iter().map(TimelineRow::item_id).collect();
+    let want: Vec<&str> = expected.split_whitespace().collect();
+    assert_eq!(actual, want);
 }
 
 fn fold_by_id<'a>(rows: &'a [TimelineRow], id: &str) -> &'a FoldRow {
@@ -136,15 +164,9 @@ fn b80_b25_cut_work_fold_keeps_open_state_across_threads_and_live_rows() {
         steered_items(false, false),
     );
     let mut model = model_with(first);
-    assert_eq!(
-        row_ids(model.rows()),
-        vec![
-            "u1",
-            "run-status:r1",
-            "fold:cut:r1:att1",
-            "u2",
-            "run-thinking:r1"
-        ]
+    assert_row_ids(
+        model.rows(),
+        "u1 run-status:r1 fold:cut:r1:att1 u2 run-thinking:r1",
     );
     assert!(model.toggle_fold_key("fold:cut:r1:att1"));
     assert!(model.is_fold_open("fold:cut:r1:att1"));
@@ -156,17 +178,9 @@ fn b80_b25_cut_work_fold_keeps_open_state_across_threads_and_live_rows() {
     );
     model.apply_thread_data(Some(&grown));
     assert!(model.is_fold_open("fold:cut:r1:att1"));
-    assert_eq!(
-        row_ids(model.rows()),
-        vec![
-            "u1",
-            "run-status:r1",
-            "fold:cut:r1:att1",
-            "c1",
-            "c2",
-            "u2",
-            "c3"
-        ]
+    assert_row_ids(
+        model.rows(),
+        "u1 run-status:r1 fold:cut:r1:att1 c1 c2 u2 c3",
     );
 
     model.leave_thread("u2", None, 0);
@@ -174,17 +188,9 @@ fn b80_b25_cut_work_fold_keeps_open_state_across_threads_and_live_rows() {
     model.open_thread(Some("t1".to_string()));
     assert!(model.is_fold_open("fold:cut:r1:att1"));
     model.apply_thread_data(Some(&grown));
-    assert_eq!(
-        row_ids(model.rows()),
-        vec![
-            "u1",
-            "run-status:r1",
-            "fold:cut:r1:att1",
-            "c1",
-            "c2",
-            "u2",
-            "c3"
-        ]
+    assert_row_ids(
+        model.rows(),
+        "u1 run-status:r1 fold:cut:r1:att1 c1 c2 u2 c3",
     );
 }
 
@@ -204,10 +210,7 @@ fn b80_fold_anchor_maps_rows_and_group_key_to_cut_fold_then_run_fold() {
         ],
     );
     let mut model = model_with(before);
-    assert_eq!(
-        row_ids(model.rows()),
-        vec!["u1", "run-status:r1", "fold:group:r1:c1"]
-    );
+    assert_row_ids(model.rows(), "u1 run-status:r1 fold:group:r1:c1");
 
     let steered = thread_data(
         2,
@@ -235,7 +238,7 @@ fn b80_fold_anchor_maps_rows_and_group_key_to_cut_fold_then_run_fold() {
 }
 
 #[test]
-fn b79_b80_a26_model_checks_every_sentence_of_a26() {
+fn b79_b80_a26_model_checks_single_steer_while_working_and_after_completion() {
     let steered = thread_data(
         1,
         steered_run("running", None, "running"),
@@ -252,10 +255,7 @@ fn b79_b80_a26_model_checks_every_sentence_of_a26() {
         steered_items(true, true),
     );
     model.apply_thread_data(Some(&done));
-    assert_eq!(
-        row_ids(model.rows()),
-        vec!["u1", "fold:run:r1", "u2", "fold:split:r1:u2", "a1"]
-    );
+    assert_row_ids(model.rows(), "u1 fold:run:r1 u2 fold:split:r1:u2 a1");
     assert_eq!(
         fold_by_id(model.rows(), "fold:run:r1").label,
         "Run ended after 20s"
@@ -266,38 +266,58 @@ fn b79_b80_a26_model_checks_every_sentence_of_a26() {
     );
 
     assert!(model.toggle_fold_key("fold:split:r1:u2"));
-    assert_eq!(
-        row_ids(model.rows()),
-        vec!["u1", "fold:run:r1", "u2", "fold:split:r1:u2", "c3", "a1"]
-    );
-
+    assert_row_ids(model.rows(), "u1 fold:run:r1 u2 fold:split:r1:u2 c3 a1");
     assert!(model.toggle_fold_key("fold:run:r1"));
-    assert_eq!(
-        row_ids(model.rows()),
+    assert_row_ids(
+        model.rows(),
+        "u1 fold:run:r1 fold:cut:r1:att1 u2 fold:split:r1:u2 c3 a1",
+    );
+    assert!(model.toggle_fold_key("fold:cut:r1:att1"));
+    assert_row_ids(
+        model.rows(),
+        "u1 fold:run:r1 fold:cut:r1:att1 c1 c2 u2 fold:split:r1:u2 c3 a1",
+    );
+}
+
+#[test]
+fn b80_a26_model_checks_adjacent_messages_and_failed_run() {
+    let adjacent = thread_data(
+        1,
+        double_steered_run(),
         vec![
-            "u1",
-            "fold:run:r1",
-            "fold:cut:r1:att1",
-            "u2",
-            "fold:split:r1:u2",
-            "c3",
-            "a1"
-        ]
+            user_msg("u1", 1, "start", TIME_0),
+            cmd("c1", "att1", 2, "cancelled", TIME_1, TIME_2),
+            user_msg("u2", 3, "steer one", TIME_3),
+            user_msg("u3", 4, "steer two", TIME_4),
+            cmd("c2", "att3", 5, "completed", TIME_5, TIME_6),
+            assistant("a1", "att3", 6, "done", TIME_7),
+        ],
+    );
+    let mut model = model_with(adjacent);
+    assert_row_ids(model.rows(), "u1 fold:run:r1 u2 u3 fold:split:r1:u3 a1");
+    assert!(model.toggle_fold_key("fold:run:r1"));
+    assert_row_ids(
+        model.rows(),
+        "u1 fold:run:r1 fold:cut:r1:att1 u2 u3 fold:split:r1:u3 a1",
     );
 
-    assert!(model.toggle_fold_key("fold:cut:r1:att1"));
-    assert_eq!(
-        row_ids(model.rows()),
+    let failed = thread_data(
+        2,
+        steered_run("failed", Some(TIME_7), "failed"),
         vec![
-            "u1",
-            "fold:run:r1",
-            "fold:cut:r1:att1",
-            "c1",
-            "c2",
-            "u2",
-            "fold:split:r1:u2",
-            "c3",
-            "a1"
-        ]
+            user_msg("u1", 1, "start", TIME_0),
+            cmd("c1", "att1", 2, "completed", TIME_1, TIME_2),
+            cmd("c2", "att1", 3, "cancelled", TIME_2, TIME_3),
+            user_msg("u2", 4, "steer", TIME_4),
+            cmd("c3", "att2", 5, "completed", TIME_5, TIME_6),
+            error_item("e1", "att2", 6, TIME_7),
+        ],
+    );
+    let mut failed_model = model_with(failed);
+    assert_row_ids(failed_model.rows(), "u1 fold:run:r1 u2 fold:split:r1:u2 e1");
+    assert!(failed_model.toggle_fold_key("fold:run:r1"));
+    assert_row_ids(
+        failed_model.rows(),
+        "u1 fold:run:r1 fold:group:r1:c1 u2 fold:split:r1:u2 e1",
     );
 }

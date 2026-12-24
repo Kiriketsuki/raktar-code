@@ -253,6 +253,8 @@ impl MainWindow {
         let content: AnyElement = if row_count == 0 {
             div()
                 .id(EMPTY_NOTE_ID)
+                .role(Role::Label)
+                .aria_label(texts::SIDEBAR_LIST_PLACEHOLDER)
                 .px(px(SIDEBAR_PART_PADDING_X))
                 .py(px(SIDEBAR_PART_PADDING_Y))
                 .text_size(px(TEXT_SIZE_BODY))

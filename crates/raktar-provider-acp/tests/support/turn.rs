@@ -68,10 +68,11 @@ pub(super) fn script_prompt(
     log: &SharedLog,
 ) -> Result<()> {
     let session_id = request.session_id.clone();
-    log.lock()
-        .expect("script log lock")
-        .prompt_requests
-        .push(request);
+    {
+        let mut log = log.lock().expect("script log lock");
+        log.prompt_requests.push(request);
+        log.request_order.push("prompt");
+    }
     match &options.turn {
         TurnScript::Updates {
             updates,
@@ -193,6 +194,7 @@ pub(super) fn script_set_config(
 ) -> Result<()> {
     let config_options = {
         let mut log = log.lock().expect("script log lock");
+        log.request_order.push("set_config");
         log.set_config_requests.push(request.clone());
         update_script_config(&mut log, &request);
         options
@@ -235,7 +237,11 @@ pub(super) fn script_set_mode(
     log: &SharedLog,
 ) -> Result<()> {
     send_script_events(&cx, &options.pre_set_mode_events)?;
+    if options.fail_set_mode {
+        return responder.respond_with_error(Error::invalid_params().data("scripted mode failure"));
+    }
     let mut log = log.lock().expect("script log lock");
+    log.request_order.push("set_mode");
     log.set_mode_requests.push(request.clone());
     if let Some(modes) = log.agent_modes.as_mut() {
         modes.current_mode_id = request.mode_id;

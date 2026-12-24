@@ -5,7 +5,8 @@ use gpui::{
     MouseDownEvent, ParentElement, Styled, Window, div, px,
 };
 
-use crate::main_window::{AppRuntime, MainWindow, duration_ms, main_content_area, runtime_now};
+use crate::app_lifecycle::set_sidebar_open;
+use crate::main_window::{MainWindow, main_content_area};
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::shortcuts::Platform;
 use crate::sidebar_frame::{ControlPlace, SidebarFrame, SidebarMode};
@@ -16,11 +17,6 @@ use crate::theme::Theme;
 use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
 
 const OVERLAY_PART_ID: &str = "sidebar-overlay";
-
-pub(crate) fn saved_sidebar_open(cx: &Context<MainWindow>) -> bool {
-    cx.try_global::<AppRuntime>()
-        .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open())
-}
 
 pub(crate) fn bind_sidebar_shortcut(cx: &mut App) -> Result<(), String> {
     crate::environment_view::bind_default_shortcuts(cx)
@@ -160,6 +156,33 @@ impl MainWindow {
         main_area: Div,
         cx: &mut Context<Self>,
     ) -> Div {
+        let content = main_content_area(main_area);
+        self.render_frame_content_with(theme, content, cx)
+    }
+
+    pub(crate) fn render_frame_content_flush(
+        &self,
+        theme: &Theme,
+        main_area: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let content = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .h_full()
+            .min_w(px(0.0))
+            .child(main_area);
+        self.render_frame_content_with(theme, content, cx)
+    }
+
+    fn render_frame_content_with(
+        &self,
+        theme: &Theme,
+        content: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let view = self.frame.view();
         let row = div()
             .relative()
@@ -168,11 +191,6 @@ impl MainWindow {
             .flex_1()
             .w_full()
             .min_h(px(0.0));
-        let content = if self.view.route().draft_id().is_some() {
-            main_area
-        } else {
-            main_content_area(main_area)
-        };
         match view.sidebar {
             SidebarMode::Docked => row.child(render_sidebar_panel(theme)).child(content),
             SidebarMode::Overlay => {
@@ -237,11 +255,5 @@ impl MainWindow {
 }
 
 fn persist_sidebar_open(open: bool, cx: &mut Context<MainWindow>) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let now_ms = duration_ms(runtime_now(&*cx));
-    cx.global_mut::<AppRuntime>()
-        .state_writer
-        .set_sidebar_open(open, now_ms);
+    set_sidebar_open(cx, open);
 }

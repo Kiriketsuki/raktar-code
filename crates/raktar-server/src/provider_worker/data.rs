@@ -1,4 +1,4 @@
-use raktar_core::{ChangedPaths, RequestKind, ToolKind};
+use raktar_core::{ApprovalRequestEndReason, ChangedPaths, RequestKind, ToolKind};
 use raktar_messages::{FailureItem, TurnStartRequest};
 use raktar_provider_acp::CapabilityReport;
 
@@ -127,6 +127,11 @@ pub enum ProviderEvent {
 /// Provider results that enter the command task through the bounded inbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderInput {
+    ConversationOpened {
+        thread_id: String,
+        run_id: String,
+        native_conversation_id: String,
+    },
     TurnStarted {
         thread_id: String,
         run_id: String,
@@ -139,6 +144,20 @@ pub enum ProviderInput {
         attempt_id: String,
         turn_id: String,
         item: ProviderActivityItem,
+    },
+    ApprovalRequested {
+        thread_id: String,
+        run_id: String,
+        request_id: String,
+        kind: String,
+        detail: String,
+        paths_unknown: bool,
+        reason: Option<String>,
+    },
+    ApprovalEnded {
+        thread_id: String,
+        request_id: String,
+        reason: ApprovalRequestEndReason,
     },
     TurnEnded {
         thread_id: String,

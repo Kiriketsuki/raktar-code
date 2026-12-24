@@ -47,7 +47,9 @@
 //! The nesting limit is 64 lists, records and variants.
 
 mod activity;
+mod catalog;
 mod codec;
+mod conversation;
 mod local_agent;
 mod messages;
 mod project;
@@ -59,7 +61,9 @@ mod thread;
 mod value;
 
 pub use activity::{ActivityItemChanged, ActivityItemRecord};
+pub use catalog::{PresentedRunSummary, ThreadCatalogSummary};
 pub use codec::{Decoded, FORMAT_VERSION, MAX_DEPTH, read, read_bytes, write};
+pub use conversation::ThreadConversationRecord;
 pub use local_agent::{LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved};
 pub use messages::{
     ActionRequest, ActionStatus, ActionTimes, CommandRecordResult, CommandStatus, CommitBatch,
@@ -75,8 +79,12 @@ pub use provider_engine::{
     WorkStyle,
 };
 pub use run::{
-    ApprovalRequestEnd, ApprovalRequestOutcome, AttemptRecord, PendingRequestSummary,
-    QueuedMessage, RunRecord,
+    APPROVAL_ANSWER_STATE_LIVE, APPROVAL_ANSWER_STATE_UNAVAILABLE, APPROVAL_DECISION_APPROVE,
+    APPROVAL_DECISION_DECLINE, APPROVAL_REQUEST_STATE_CANCELLED, APPROVAL_REQUEST_STATE_EXPIRED,
+    APPROVAL_REQUEST_STATE_PENDING, APPROVAL_REQUEST_STATE_RESOLVED, ApprovalRequestEnd,
+    ApprovalRequestOutcome, ApprovalRequestRecord, AttemptRecord, PendingRequestSummary,
+    QueuedMessage, REQUEST_KIND_COMMAND, REQUEST_KIND_FILE_CHANGE, REQUEST_KIND_FILE_READ,
+    RunRecord,
 };
 pub use startup_report::StartupReportRecord;
 pub use thread::ThreadRecord;

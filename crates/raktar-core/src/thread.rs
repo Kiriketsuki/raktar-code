@@ -11,8 +11,8 @@ use crate::run_types::{
 use crate::text::{id_within_limit, trim_white_space, utf16_length};
 use crate::{CoreError, Decision, DecisionState, Reply};
 use raktar_messages::{
-    ApprovalRequestEnd, ApprovalRequestOutcome, Event, FromValue, MessageError, ProviderStatus,
-    ReadModelChange, RunRecord, ThreadRecord, ToValue, from_text, to_text,
+    Event, FromValue, MessageError, ProviderStatus, ReadModelChange, RunRecord, ThreadRecord,
+    ToValue, from_text, to_text,
 };
 
 pub use crate::run_types::THREAD_STATUS_IDLE;
@@ -22,12 +22,15 @@ pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
-pub const THREAD_EVENT_TYPES: [&str; 12] = [
+pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation_opened";
+pub const THREAD_CONVERSATION_RECORD_KIND: &str = "thread_conversation";
+pub const THREAD_EVENT_TYPES: [&str; 13] = [
     THREAD_CREATED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,
     THREAD_DELETED_EVENT,
     THREAD_REACTIVATED_EVENT,
+    THREAD_CONVERSATION_EVENT,
     RUN_CREATED_EVENT,
     RUN_UPDATED_EVENT,
     ATTEMPT_CREATED_EVENT,
@@ -61,8 +64,6 @@ pub const PERMISSION_MODES: [&str; 4] = [
 pub const WORK_STYLE_PLAN_ONLY: &str = "plan_only";
 pub const WORK_STYLE_NORMAL: &str = "normal_work";
 pub const WORK_STYLES: [&str; 2] = [WORK_STYLE_PLAN_ONLY, WORK_STYLE_NORMAL];
-const FIRST_THREAD_STREAM_POSITION: u64 = 1;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateThread {
     pub command_id: String,
@@ -147,25 +148,19 @@ pub(crate) fn decide_create_thread(
     }
     let provider = validate_provider_available(state, &command.provider)?;
     let record = new_thread_record(command, thread_id, project_id, title, provider);
-    let event = thread_event(
-        &EventInput {
-            command_id: &command.command_id,
-            event_id: &command.event_id,
-            occurred_at: &command.occurred_at,
-            event_type: THREAD_CREATED_EVENT,
-        },
-        &record,
-        FIRST_THREAD_STREAM_POSITION,
+    let mut builder = RunBuilder::new(
+        state,
+        &command.command_id,
+        &command.event_id,
+        &command.occurred_at,
     );
-    let change = thread_read_model_change(&record)?;
-    Ok(Decision {
-        events: vec![event],
-        read_model_changes: vec![change],
-        queued_actions: Vec::new(),
-        cancelled_action_ids: Vec::new(),
-        reply: Reply::ThreadCreated { thread: record },
-        dropped_rule_count: 0,
-    })
+    builder.emit(
+        THREAD_CREATED_EVENT,
+        &record.thread_id,
+        None,
+        record.to_value(),
+    )?;
+    builder.finish_as_decision(Reply::ThreadCreated { thread: record })
 }
 
 pub(crate) fn decide_rename_thread(
@@ -232,7 +227,6 @@ pub(crate) fn decide_delete_thread(
     }
     let thread_id = current.thread_id.clone();
     let runs: Vec<RunRecord> = state.thread_runs(&thread_id).into_iter().cloned().collect();
-    let pending = state.pending_requests_for(&thread_id);
     let mut builder = RunBuilder::new(
         state,
         &command.command_id,
@@ -240,14 +234,29 @@ pub(crate) fn decide_delete_thread(
         &command.occurred_at,
     );
     cancel_runs_for_delete(&mut builder, &thread_id, &runs)?;
-    cancel_pending_requests_for_delete(&mut builder, &thread_id, pending)?;
+    crate::approval::cancel_pending_requests(
+        &mut builder,
+        &thread_id,
+        crate::ApprovalRequestEndReason::OrderlyClose,
+    )?;
     builder.queued_actions.push(release_worker_action(
         &command.command_id,
         &command.occurred_at,
         &current,
     ));
     emit_thread_deleted(&mut builder, &thread_id, command)?;
-    builder.finish_as_decision(Reply::ThreadDeleted)
+    let mut decision = builder.finish_as_decision(Reply::ThreadDeleted)?;
+    decision
+        .read_model_changes
+        .push(conversation_record_delete(&thread_id));
+    Ok(decision)
+}
+
+fn conversation_record_delete(thread_id: &str) -> ReadModelChange {
+    ReadModelChange::Delete {
+        kind: THREAD_CONVERSATION_RECORD_KIND.to_string(),
+        key: thread_id.to_string(),
+    }
 }
 
 fn cancel_runs_for_delete(
@@ -261,27 +270,6 @@ fn cancel_runs_for_delete(
         } else if run.status == THREAD_STATUS_QUEUED {
             cancel_run_and_attempt(builder, thread_id, run, true)?;
         }
-    }
-    Ok(())
-}
-
-fn cancel_pending_requests_for_delete(
-    builder: &mut RunBuilder<'_>,
-    thread_id: &str,
-    pending: Vec<(String, String)>,
-) -> Result<(), CoreError> {
-    for (request_id, run_id) in pending {
-        let run_ref = (!run_id.is_empty()).then_some(run_id.as_str());
-        let payload = ApprovalRequestEnd {
-            request_id,
-            outcome: ApprovalRequestOutcome::Cancelled,
-        };
-        builder.emit(
-            APPROVAL_REQUEST_ENDED_EVENT,
-            thread_id,
-            run_ref,
-            payload.to_value(),
-        )?;
     }
     Ok(())
 }
@@ -401,7 +389,13 @@ pub(crate) fn apply_thread_event(
     if event.stream != thread_stream(&record.thread_id) {
         return Err(CoreError::Thread(ThreadError::MalformedEventPayload));
     }
-    Ok(state.replace_thread(record, event.stream_position))
+    let thread_id = record.thread_id.clone();
+    let next = state.replace_thread(record, event.stream_position);
+    if event.event_type == THREAD_REACTIVATED_EVENT {
+        Ok(next.record_revived_at(&thread_id, &event.occurred_at))
+    } else {
+        Ok(next)
+    }
 }
 
 struct EventInput<'a> {

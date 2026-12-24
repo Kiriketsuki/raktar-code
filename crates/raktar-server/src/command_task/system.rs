@@ -1,3 +1,5 @@
+mod agent_hosts;
+
 use std::sync::Arc;
 
 use raktar_core::binding_rules::BindingRule;
@@ -24,9 +26,9 @@ use super::startup_recovery::recover_at_startup;
 use super::task_loop::{rebuild_decision_state, run_command_task};
 use super::thread_commands::{derived_thread_id, thread_create_reply};
 use super::types::{
-    CommandError, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpResult, LiveEvent,
-    ProviderInputReply, RunCommandReply, SettingsSaveOutcome, ThreadCreateReply,
+    CatalogRowHintMap, CommandError, CommandPayload, CommandReply, CommandRequest,
+    CommandSystemError, CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpResult,
+    LiveEvent, ProviderInputReply, RunCommandReply, SettingsSaveOutcome, ThreadCreateReply,
 };
 use super::{COMMAND_INBOX_CAPACITY, ENVIRONMENT_TARGET_KIND, LIVE_SUBSCRIBER_CAPACITY};
 use crate::follow_up_task::{
@@ -50,6 +52,7 @@ struct EnvironmentTarget {
 pub struct CommandHandle {
     inbox: mpsc::Sender<CommandMessage>,
     live: broadcast::Sender<LiveEvent>,
+    pub(super) catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     environment_target: EnvironmentTarget,
     store: StoreHandle,
 }
@@ -94,6 +97,12 @@ pub(super) enum CommandMessage {
         attempt_id: String,
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
+    #[cfg(feature = "test-support")]
+    FinishTestTurn {
+        run_id: String,
+        attempt_id: String,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
     SubmitRun {
         request: RunCommandRequest,
         reply: oneshot::Sender<Result<RunCommandReply, CommandError>>,
@@ -107,6 +116,7 @@ pub(super) enum CommandMessage {
 pub(super) struct CommandContext {
     pub(super) store: StoreHandle,
     pub(super) live: broadcast::Sender<LiveEvent>,
+    pub(super) catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) follow_up: FollowUpHandle,
     pub(super) environment_id: String,
@@ -164,6 +174,8 @@ impl CommandSystem {
         crate::sensitive_migration::migrate_sensitive_values(&mut store, &environment_identity)
             .map_err(CommandSystemError::Store)?;
         let state = rebuild_decision_state(&store)?;
+        crate::catalog_migration::migrate_thread_catalog(&mut store, &state)
+            .map_err(CommandSystemError::Store)?;
         let (state, settings_file_rejected) =
             prepare_start_state(&store, state, &environment_identity)?;
         super::value_lifecycle::start_value_records(&mut store, settings_file_rejected)?;
@@ -184,6 +196,7 @@ impl CommandSystem {
         )?;
         let (store_handle, store_join) = StoreHandle::spawn(store, settings_file_rejected);
         let (live, _) = broadcast::channel(LIVE_SUBSCRIBER_CAPACITY);
+        let catalog_hints = Arc::new(std::sync::Mutex::new(CatalogRowHintMap::new()));
         let (inbox_tx, inbox_rx) = mpsc::channel(COMMAND_INBOX_CAPACITY);
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let environment_target = EnvironmentTarget {
@@ -193,6 +206,7 @@ impl CommandSystem {
         let commands = CommandHandle {
             inbox: inbox_tx,
             live: live.clone(),
+            catalog_hints: catalog_hints.clone(),
             environment_target,
             store: store_handle.clone(),
         };
@@ -230,6 +244,7 @@ impl CommandSystem {
         let context = CommandContext {
             store: store_handle.clone(),
             live: live.clone(),
+            catalog_hints,
             clock: context_clock,
             follow_up: follow_up_handle.clone(),
             environment_id: environment_identity,
@@ -626,7 +641,7 @@ impl CommandHandle {
         self.submit_run(request).await
     }
 
-    async fn submit_run(
+    pub(super) async fn submit_run(
         &self,
         request: RunCommandRequest,
     ) -> Result<RunCommandReply, CommandError> {
@@ -714,6 +729,25 @@ impl CommandHandle {
         self.inbox
             .send(CommandMessage::SeedTestTurn {
                 thread_id: thread_id.to_string(),
+                run_id: run_id.to_string(),
+                attempt_id: attempt_id.to_string(),
+                reply,
+            })
+            .await
+            .map_err(|_| CommandError::TaskClosed)?;
+        reply_rx.await.map_err(|_| CommandError::TaskClosed)?
+    }
+
+    #[cfg(feature = "test-support")]
+    /// End a seeded turn in the decision state for a refused worker input test.
+    pub async fn finish_test_turn(
+        &self,
+        run_id: &str,
+        attempt_id: &str,
+    ) -> Result<(), CommandError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.inbox
+            .send(CommandMessage::FinishTestTurn {
                 run_id: run_id.to_string(),
                 attempt_id: attempt_id.to_string(),
                 reply,

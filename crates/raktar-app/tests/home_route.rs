@@ -10,10 +10,11 @@ use gpui::{
     AnyWindowHandle, AppContext, Context, Modifiers, TestAppContext, VisualTestContext, Window,
 };
 use jiff::Timestamp;
+use raktar_app::add_step_view::ADD_STEP_ROOT_ID;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
 use raktar_app::draft_view::{DRAFT_COMPOSER_ID, DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::home_route::HomeContent;
-use raktar_app::home_view::{HOME_ADD_CONTROL_ID, HOME_NOTE_ID, HOME_RETRY_CONTROL_ID};
+use raktar_app::home_view::{HOME_ADD_CONTROL_ID, HOME_RETRY_CONTROL_ID};
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::Draft;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
@@ -54,6 +55,7 @@ fn project(id: &str, title: &str, updated_at: &str) -> ProjectRow {
     ProjectRow {
         project_id: id.to_string(),
         title: title.to_string(),
+        workspace_root: String::new(),
         updated_at: Some(time(updated_at)),
     }
 }
@@ -73,6 +75,7 @@ fn thread(
         thread_id: id.to_string(),
         project_id: project_id.to_string(),
         title: title.to_string(),
+        retired: false,
         created_at: Some(time(created_at)),
         last_person_message_at: last_person_message_at.map(time),
     }
@@ -220,11 +223,15 @@ fn apply_absent_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, 
         view.apply_thread_data(
             Some(ThreadData {
                 thread_id: thread_id.to_string(),
+                revision: 0,
                 phase: ThreadPhase::Synchronizing,
                 has_projection: false,
                 failure: None,
                 absent: true,
                 title: None,
+                note: None,
+                projection: None,
+                item_overrides: None,
             }),
             cx,
         );
@@ -342,7 +349,10 @@ fn b44_b45_a23_empty_home_shows_one_control_and_opens_first_project_draft(cx: &m
         .expect("add control");
     visual.simulate_click(control.center(), Modifiers::none());
     support::draw(&mut visual);
-    assert!(visual.debug_bounds(HOME_NOTE_ID).is_some());
+    assert!(visual.debug_bounds(ADD_STEP_ROOT_ID).is_some());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(ADD_STEP_ROOT_ID).is_none());
     apply_catalog(
         &mut visual,
         window,

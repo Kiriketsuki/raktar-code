@@ -5,15 +5,9 @@ use crate::text::id_within_limit;
 use crate::thread::THREAD_STREAM_PREFIX;
 use crate::{CoreError, Decision, DecisionState, Reply, apply, thread_stream};
 use raktar_messages::{
-    ActivityItemChanged, ActivityItemRecord, ApprovalRequestEnd, AttemptRecord, FromValue,
-    MessageError, PendingRequestSummary, RunRecord, ThreadRecord, ToValue, Value,
+    ActivityItemChanged, ActivityItemRecord, AttemptRecord, FromValue, MessageError, RunRecord,
+    ThreadRecord, ToValue, Value,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingApprovalRequest {
-    pub(crate) summary: PendingRequestSummary,
-    pub(crate) run_id: String,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunBuilder<'a> {
@@ -187,45 +181,6 @@ impl DecisionState {
         let item_number = self.next_item_number(run_id)?;
         item_ordinal(run.ordinal, item_number)
     }
-
-    pub fn pending_request_mark(&self, thread_id: &str) -> Option<&PendingRequestSummary> {
-        self.pending_approval_requests
-            .get(thread_id)
-            .and_then(|requests| newest_summary(requests))
-    }
-
-    pub fn pending_request_count(&self, thread_id: &str) -> usize {
-        self.pending_approval_requests
-            .get(thread_id)
-            .map_or(0, Vec::len)
-    }
-
-    pub(crate) fn pending_requests_for(&self, thread_id: &str) -> Vec<(String, String)> {
-        self.pending_approval_requests
-            .get(thread_id)
-            .map(|requests| {
-                requests
-                    .iter()
-                    .map(|request| (request.summary.request_id.clone(), request.run_id.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn pending_request_run_id(
-        &self,
-        thread_id: &str,
-        request_id: &str,
-    ) -> Option<String> {
-        self.pending_approval_requests
-            .get(thread_id)
-            .and_then(|requests| {
-                requests
-                    .iter()
-                    .find(|request| request.summary.request_id == request_id)
-            })
-            .map(|request| request.run_id.clone())
-    }
 }
 
 pub(crate) fn require_ids(ids: &[&str]) -> Result<(), CoreError> {
@@ -243,17 +198,6 @@ pub(crate) fn require_new_user_message_id(
         return Err(CoreError::Run(RunError::MessageIdExists));
     }
     Ok(())
-}
-
-fn newest_summary(requests: &[PendingApprovalRequest]) -> Option<&PendingRequestSummary> {
-    requests
-        .iter()
-        .map(|request| &request.summary)
-        .max_by(|left, right| {
-            left.created_at
-                .cmp(&right.created_at)
-                .then_with(|| left.request_id.cmp(&right.request_id))
-        })
 }
 
 pub fn presented_run(runs: &[RunRecord]) -> Option<&RunRecord> {
@@ -488,14 +432,18 @@ pub(crate) fn apply_run_event(
         crate::thread::ACTIVITY_ITEM_CHANGED_EVENT => apply_activity_item_changed(state, event)?,
         RUN_CREATED_EVENT | RUN_UPDATED_EVENT => apply_run_changed(state, event)?,
         ATTEMPT_CREATED_EVENT | ATTEMPT_UPDATED_EVENT => apply_attempt_changed(state, event)?,
-        APPROVAL_REQUEST_PENDING_EVENT => apply_request_pending(state, event)?,
-        APPROVAL_REQUEST_ENDED_EVENT => apply_request_ended(state, event)?,
+        APPROVAL_REQUEST_PENDING_EVENT => {
+            crate::approval::apply_approval_request_pending(state, event)?
+        }
+        APPROVAL_REQUEST_ENDED_EVENT => {
+            crate::approval::apply_approval_request_ended(state, event)?
+        }
         _ => return Err(CoreError::UnknownEventType(event.event_type.clone())),
     };
     record_stream_position(next, event)
 }
 
-fn record_stream_position(
+pub(crate) fn record_stream_position(
     mut state: DecisionState,
     event: &raktar_messages::Event,
 ) -> Result<DecisionState, CoreError> {
@@ -552,6 +500,7 @@ fn apply_activity_item_changed(
         return Err(malformed_event());
     }
     record_item_number(&mut state, &payload.item)?;
+    crate::approval::record_request_row(&mut state, &payload.item);
     Ok(state)
 }
 
@@ -607,47 +556,6 @@ fn apply_attempt_changed(
         return Err(malformed_event());
     }
     state.attempts.insert(record.attempt_id.clone(), record);
-    Ok(state)
-}
-
-fn apply_request_pending(
-    mut state: DecisionState,
-    event: &raktar_messages::Event,
-) -> Result<DecisionState, CoreError> {
-    let summary: PendingRequestSummary = decode_payload(event.payload.clone())?;
-    let thread_id = thread_id_from_stream(&event.stream)?.to_string();
-    if state.thread(&thread_id).is_none() {
-        return Err(malformed_event());
-    }
-    let request = PendingApprovalRequest {
-        summary,
-        run_id: event.run_id.clone().unwrap_or_default(),
-    };
-    let list = state
-        .pending_approval_requests
-        .entry(thread_id)
-        .or_default();
-    list.retain(|existing| existing.summary.request_id != request.summary.request_id);
-    list.push(request);
-    Ok(state)
-}
-
-fn apply_request_ended(
-    mut state: DecisionState,
-    event: &raktar_messages::Event,
-) -> Result<DecisionState, CoreError> {
-    let record: ApprovalRequestEnd = decode_payload(event.payload.clone())?;
-    let thread_id = thread_id_from_stream(&event.stream)?.to_string();
-    if let Some(list) = state.pending_approval_requests.get_mut(&thread_id) {
-        list.retain(|existing| existing.summary.request_id != record.request_id);
-    }
-    let empty = state
-        .pending_approval_requests
-        .get(&thread_id)
-        .is_some_and(|list| list.is_empty());
-    if empty {
-        state.pending_approval_requests.remove(&thread_id);
-    }
     Ok(state)
 }
 

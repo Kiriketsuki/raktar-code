@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod http;
+pub mod process;
 pub mod rig;
 pub mod thread_support;
 pub mod ws;
@@ -10,7 +11,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use raktar_launch::{
     STARTUP_WINDOW_SECONDS, ServerReport, derive_startup_token, read_server_report,
+    write_stop_request,
 };
 use raktar_server::state_home;
 use serde_json::{Value, json};
@@ -27,6 +29,7 @@ pub const QUIET_WAIT: Duration = Duration::from_millis(200);
 const MAX_START_ATTEMPTS: usize = 5;
 const FAILURE_EXIT_WAIT: Duration = Duration::from_secs(2);
 const FAILURE_STDERR_WAIT: Duration = Duration::from_secs(2);
+const FINISH_READER_WAIT: Duration = Duration::from_secs(10);
 const MAX_FAILURE_STDERR_LINES: usize = 64;
 const MAX_FAILURE_STDERR_BYTES: usize = 16 * 1024;
 const LISTENER_BIND_FAILED_TAG: &str = "listener-bind-failed";
@@ -96,6 +99,7 @@ pub struct ProcessOutput {
 
 pub struct ServerProcess {
     child: Child,
+    stdin: Option<ChildStdin>,
     port: u16,
     exit_status: Option<ExitStatus>,
     stdout_rx: Receiver<String>,
@@ -127,13 +131,14 @@ pub fn spawn_server_in_folder(
         command.env(key, value);
     }
     let mut child = command.spawn().expect("spawn server");
-    if let Some(text) = input {
+    let stdin = input.map(|text| {
         let mut stdin = child.stdin.take().expect("stdin piped");
         stdin
             .write_all(text.as_bytes())
             .expect("write launch message");
         stdin.flush().expect("flush launch message");
-    }
+        stdin
+    });
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
     let (stdout_tx, stdout_rx) = mpsc::channel();
@@ -156,6 +161,7 @@ pub fn spawn_server_in_folder(
     });
     ServerProcess {
         child,
+        stdin,
         port: 0,
         exit_status: None,
         stdout_rx,
@@ -420,13 +426,21 @@ impl ServerProcess {
         self.terminate();
     }
 
+    pub fn stop_in_order(&mut self) {
+        let Some(stdin) = self.stdin.as_mut() else {
+            panic!("the server was started without a launch stream");
+        };
+        write_stop_request(stdin).expect("write stop request");
+        self.stdin = None;
+    }
+
     pub fn finish(mut self) -> ProcessOutput {
         self.terminate();
         if let Some(handle) = self.stdout_thread.take() {
-            handle.join().expect("join stdout reader");
+            join_reader(handle, "stdout");
         }
         if let Some(handle) = self.stderr_thread.take() {
-            handle.join().expect("join stderr reader");
+            join_reader(handle, "stderr");
         }
         ProcessOutput {
             exit_code: self.exit_status.and_then(|status| status.code()),
@@ -434,6 +448,19 @@ impl ServerProcess {
             stderr: drain(&self.stderr_rx),
         }
     }
+}
+
+fn join_reader(handle: JoinHandle<()>, stream: &str) {
+    let deadline = Instant::now() + FINISH_READER_WAIT;
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            panic!(
+                "the server {stream} reader did not finish within {FINISH_READER_WAIT:?}, so a child process may hold the pipe"
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    handle.join().expect("join server output reader");
 }
 
 struct BoundedOutput {

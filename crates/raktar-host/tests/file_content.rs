@@ -121,6 +121,8 @@ async fn b55_b56_r1_3_unix_open_does_not_follow_last_link() {
     let link = folder.path.join("link.txt");
     std::os::unix::fs::symlink(&target, &link).expect("create symlink");
     let host = spawn_host(HostConfig::default());
+    let direct = content_of(read_file(&host.handle, &target, 100).await);
+    assert_eq!(direct.bytes, b"secret".to_vec());
     let reply = read_file(&host.handle, &link, 100).await;
     assert_eq!(error_tag(reply), HostErrorTag::FileReadFailed);
 }

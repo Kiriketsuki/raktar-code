@@ -1,7 +1,9 @@
 //! Provider worker tasks: one task per provider worker (spec 05).
 
 mod config;
+mod conversation;
 mod data;
+mod error_text;
 mod paths;
 mod policy;
 mod worker;
@@ -13,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, decode_local_agent_settings};
+use raktar_host::HostForceHandle;
 use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, LocalAgentSettings, RequestAnswer, RequestAnswerReply,
     TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest,
@@ -59,7 +62,7 @@ const TAG_PROVIDER_UNAVAILABLE: &str = "provider-unavailable";
 const TAG_PROVIDER_DISABLED: &str = "provider-disabled";
 const TAG_WORKER_CLOSED: &str = "worker-closed";
 const TAG_NO_ACTIVE_TURN: &str = "no-active-turn";
-const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
+pub(crate) const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
 const MSG_UNKNOWN_PROVIDER: &str = "the configured provider is unknown";
 const MSG_PROVIDER_UNAVAILABLE: &str = "the configured provider is unavailable";
 const MSG_PROVIDER_DISABLED: &str = "The provider is disabled.";
@@ -135,6 +138,12 @@ impl ProviderWorkerSystem {
         self.handle.clone()
     }
 
+    pub(crate) fn force_handle(&self) -> Option<HostForceHandle> {
+        self.host_tasks
+            .as_ref()
+            .map(|tasks| tasks.links.force_handle())
+    }
+
     pub async fn shutdown(mut self) {
         self.handle.close_all_workers().await;
         if let Ok(mut links) = self.handle.links.lock() {
@@ -163,7 +172,13 @@ impl ProviderWorkerHandle {
         thread_id: &str,
         configured_provider: &str,
     ) -> ProviderConversationRecord {
-        ensure_conversation_record(&self.state, &self.events, thread_id, configured_provider)
+        conversation::ensure_conversation_record(
+            &self.state,
+            &self.events,
+            thread_id,
+            configured_provider,
+            None,
+        )
     }
 
     pub async fn start_turn(&self, request: TurnStartRequest) -> TurnStartReply {
@@ -194,12 +209,23 @@ impl ProviderWorkerHandle {
                 };
             }
         } else {
-            let conversation = ensure_conversation_record(
+            let stored_native = match conversation::read_stored_native_conversation(
+                &self.store,
+                &request.thread_id,
+            )
+            .await
+            {
+                Ok(native) => native,
+                Err(error) => return TurnStartReply::Failed { error },
+            };
+            let conversation = conversation::ensure_conversation_record(
                 &self.state,
                 &self.events,
                 &request.thread_id,
                 &request.configured_provider,
+                stored_native,
             );
+            let native_conversation_id = conversation.native_conversation_id.clone();
             let worker_id = uuid::Uuid::new_v4().to_string();
             let Some(worker_link) = lock_links(&self.links) else {
                 return TurnStartReply::Failed {
@@ -213,6 +239,7 @@ impl ProviderWorkerHandle {
                     worker_id: worker_id.clone(),
                     conversation_id: conversation.id,
                     thread_id: request.thread_id.clone(),
+                    native_conversation_id,
                     folder: request.folder.clone(),
                     provider,
                     config: self.config.clone(),
@@ -509,43 +536,6 @@ fn live_worker_commands(
     } else {
         None
     }
-}
-
-fn ensure_conversation_record(
-    state: &SharedState,
-    events: &broadcast::Sender<ProviderEvent>,
-    thread_id: &str,
-    configured_provider: &str,
-) -> ProviderConversationRecord {
-    let existing = {
-        let state = lock_state(state);
-        state
-            .conversations
-            .iter()
-            .find(|conversation| conversation.thread_id == thread_id)
-            .cloned()
-    };
-    if let Some(conversation) = existing {
-        return conversation;
-    }
-    let record = ProviderConversationRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        thread_id: thread_id.to_string(),
-        configured_provider: configured_provider.to_string(),
-        worker_id: None,
-        native_conversation_id: None,
-        status: ConversationStatus::Reserved,
-    };
-    let mut state = lock_state(state);
-    state.conversations.push(record.clone());
-    drop(state);
-    if events
-        .send(ProviderEvent::ConversationChanged(record.clone()))
-        .is_err()
-    {
-        // No live subscriber needs this event.
-    }
-    record
 }
 
 async fn load_provider(

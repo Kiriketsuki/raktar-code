@@ -3,13 +3,13 @@ use raktar_core::{
     DeleteThread, LOCAL_PROVIDER_ID, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST,
     PERMISSION_MODE_ROUTINE_ACTIONS, PERMISSION_MODE_UNRESTRICTED, PERMISSION_MODES,
     PROJECT_CREATED_EVENT, ProviderCheckResult, RecordProviderCheck, RenameThread, Reply,
-    RetireThread, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES,
-    THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
-    THREAD_STATUS_IDLE, THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError, ThreadRecord,
-    WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES, apply, decide, read_thread_record,
-    rebuild, record_provider_check, thread_stream,
+    RetireThread, THREAD_CATALOG_RECORD_KIND, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT,
+    THREAD_EVENT_TYPES, THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT,
+    THREAD_RETIRED_EVENT, THREAD_STATUS_IDLE, THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS,
+    ThreadError, ThreadRecord, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES, apply, decide,
+    read_thread_record, rebuild, record_provider_check, thread_stream,
 };
-use raktar_messages::{Event, FromValue, ProjectRecord, ToValue, to_text};
+use raktar_messages::{Event, FromValue, ProjectRecord, ThreadCatalogSummary, ToValue, to_text};
 
 const TIME: &str = "2026-12-21T16:00:00Z";
 const TIME_2: &str = "2026-12-21T17:00:00Z";

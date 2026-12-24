@@ -1,13 +1,16 @@
 mod action_records;
+mod answer_approval;
 mod commit;
 mod live;
 mod project_create;
 mod provider;
 mod provider_activity;
+mod provider_conversation;
 mod provider_inputs;
 mod reset;
 mod run_commands;
 mod sensitive_edits;
+mod shutdown_approvals;
 mod startup_clear;
 mod startup_recovery;
 mod startup_report;
@@ -22,9 +25,9 @@ mod value_lifecycle;
 
 pub use system::{CommandHandle, CommandSystem};
 pub use types::{
-    CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpOutcome, FollowUpResult,
-    LiveEvent, ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply,
+    CatalogRowRef, CommandError, CommandOutcome, CommandPayload, CommandReply, CommandRequest,
+    CommandSystemError, CommandTaskError, CreateThreadInput, FirstMessageInput, FollowUpOutcome,
+    FollowUpResult, LiveEvent, ProviderInputReply, Rejection, RunCommandOutcome, RunCommandReply,
     SettingsSaveOutcome, ThreadCreateOutcome, ThreadCreateReply,
 };
 

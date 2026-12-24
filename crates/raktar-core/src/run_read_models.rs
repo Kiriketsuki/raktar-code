@@ -4,10 +4,12 @@ use crate::thread::{
     THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,
 };
+use crate::thread_catalog::{summary_change, thread_catalog_summary};
 use crate::{CoreError, DecisionState};
 use raktar_messages::{
-    ActivityItemChanged, ActivityItemRecord, AttemptRecord, MessageError, PendingRequestSummary,
-    ReadModelChange, RunRecord, ThreadRecord, ToValue, from_text, to_text,
+    ActivityItemChanged, ActivityItemRecord, ApprovalRequestEnd, ApprovalRequestRecord,
+    AttemptRecord, MessageError, PendingRequestSummary, ReadModelChange, RunRecord,
+    ThreadCatalogSummary, ThreadRecord, ToValue, from_text, to_text,
 };
 use std::collections::BTreeSet;
 
@@ -19,6 +21,7 @@ struct Touched {
     items: Vec<ActivityItemRecord>,
     runs: BTreeSet<String>,
     attempts: BTreeSet<String>,
+    requests: BTreeSet<String>,
     marks: BTreeSet<String>,
 }
 
@@ -30,8 +33,10 @@ pub(crate) fn read_model_changes(
     let touched = collect_touched(events)?;
     let mut changes = Vec::new();
     collect_thread_changes(before, after, &touched, &mut changes)?;
+    collect_catalog_summary_changes(before, after, &touched, &mut changes)?;
     collect_item_changes(&touched.items, &mut changes)?;
     collect_record_changes(before, after, &touched, &mut changes)?;
+    collect_request_record_changes(before, after, &touched, &mut changes)?;
     collect_mark_changes(before, after, &touched, &mut changes)?;
     Ok(changes)
 }
@@ -61,8 +66,16 @@ fn collect_touched(events: &[raktar_messages::Event]) -> Result<Touched, CoreErr
                 let record: AttemptRecord = decode_payload(event.payload.clone())?;
                 touched.attempts.insert(record.attempt_id);
             }
-            APPROVAL_REQUEST_PENDING_EVENT | APPROVAL_REQUEST_ENDED_EVENT => {
+            APPROVAL_REQUEST_PENDING_EVENT => {
+                let record: ApprovalRequestRecord = decode_payload(event.payload.clone())?;
                 let thread_id = thread_id_from_stream(&event.stream)?;
+                touched.requests.insert(record.request_id);
+                touched.marks.insert(thread_id.to_string());
+            }
+            APPROVAL_REQUEST_ENDED_EVENT => {
+                let record: ApprovalRequestEnd = decode_payload(event.payload.clone())?;
+                let thread_id = thread_id_from_stream(&event.stream)?;
+                touched.requests.insert(record.request_id);
                 touched.marks.insert(thread_id.to_string());
             }
             other => return Err(CoreError::UnknownEventType(other.to_string())),
@@ -101,6 +114,29 @@ fn collect_item_changes(
             Some(&record.thread_id),
             Some(record.ordinal),
         ));
+    }
+    Ok(())
+}
+
+fn collect_catalog_summary_changes(
+    before: &DecisionState,
+    after: &DecisionState,
+    touched: &Touched,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    for thread_id in &touched.threads {
+        let old = before
+            .thread(thread_id)
+            .map(|_| thread_catalog_summary(before, thread_id));
+        let new = after
+            .thread(thread_id)
+            .map(|_| thread_catalog_summary(after, thread_id));
+        if old == new {
+            continue;
+        }
+        if let Some(summary) = new {
+            changes.push(summary_change(thread_id, &summary)?);
+        }
     }
     Ok(())
 }
@@ -164,6 +200,35 @@ fn collect_record_changes(
     Ok(())
 }
 
+fn collect_request_record_changes(
+    before: &DecisionState,
+    after: &DecisionState,
+    touched: &Touched,
+    changes: &mut Vec<ReadModelChange>,
+) -> Result<(), CoreError> {
+    for request_id in &touched.requests {
+        let old = before
+            .approval_request(request_id)
+            .map(|request| &request.record);
+        let new = after.approval_request(request_id);
+        if old == new.map(|request| &request.record) {
+            continue;
+        }
+        if let Some(request) = new {
+            changes.push(put_change(
+                APPROVAL_REQUEST_RECORD_KIND,
+                request_id,
+                encode_record(&request.record)?,
+                Some(&request.thread_id),
+                request
+                    .place
+                    .or_else(|| request.row.as_ref().map(|row| row.ordinal)),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn collect_mark_changes(
     before: &DecisionState,
     after: &DecisionState,
@@ -178,7 +243,7 @@ fn collect_mark_changes(
         }
         match new {
             Some(summary) => {
-                let text = encode_record(summary)?;
+                let text = encode_record(&summary)?;
                 changes.push(put_change(
                     PENDING_REQUEST_MARK_RECORD_KIND,
                     thread_id,
@@ -229,5 +294,13 @@ pub fn read_activity_item_record(record_text: &str) -> Result<ActivityItemRecord
 }
 
 pub fn read_pending_request_mark(record_text: &str) -> Result<PendingRequestSummary, CoreError> {
+    from_text(record_text).map_err(CoreError::Message)
+}
+
+pub fn read_approval_request_record(record_text: &str) -> Result<ApprovalRequestRecord, CoreError> {
+    from_text(record_text).map_err(CoreError::Message)
+}
+
+pub fn read_thread_catalog_summary(record_text: &str) -> Result<ThreadCatalogSummary, CoreError> {
     from_text(record_text).map_err(CoreError::Message)
 }

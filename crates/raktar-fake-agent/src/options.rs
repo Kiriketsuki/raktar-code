@@ -67,6 +67,8 @@ const STREAM_PARTS_FLAG: &str = "--stream-parts";
 const STREAM_PART_BYTES_FLAG: &str = "--stream-part-bytes";
 const STREAM_FIRST_BLOCK_FLAG: &str = "--stream-first-block";
 const PERMISSION_OUTCOME_FILE_FLAG: &str = "--permission-outcome-file";
+const BY_HAND_FLAG_PREFIX: &str = "--by-hand=";
+const BY_HAND_GROWTH_FLAG: &str = "--by-hand-growth-ms";
 const MODEL_CONFIG_ID: &str = "model";
 const MODEL_CONFIG_NAME: &str = "Model";
 
@@ -189,6 +191,8 @@ pub struct ScriptOptions {
     pub stream_part_bytes: usize,
     pub stream_first_block: bool,
     pub permission_outcome_file: Option<String>,
+    pub by_hand: Option<String>,
+    pub by_hand_growth: Option<Duration>,
 }
 
 impl ScriptOptions {
@@ -379,6 +383,13 @@ impl ScriptOptions {
                     options.permission_outcome_file =
                         Some(parse_text_arg(PERMISSION_OUTCOME_FILE_FLAG, args.next())?);
                 }
+                BY_HAND_GROWTH_FLAG => {
+                    options.by_hand_growth =
+                        Some(parse_millis_for_flag(BY_HAND_GROWTH_FLAG, args.next())?);
+                }
+                _ if arg.starts_with(BY_HAND_FLAG_PREFIX) => {
+                    options.by_hand = Some(parse_by_hand_arg(&arg)?);
+                }
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -530,4 +541,22 @@ fn parse_text_arg(flag: &str, value: Option<String>) -> Result<String, String> {
         return Err(format!("empty value for {flag}"));
     }
     Ok(value)
+}
+
+fn parse_by_hand_arg(arg: &str) -> Result<String, String> {
+    let Some(folder) = arg.strip_prefix(BY_HAND_FLAG_PREFIX) else {
+        return Err(format!("unknown argument: {arg}"));
+    };
+    if folder.trim().is_empty() {
+        return Err(format!("empty value for {BY_HAND_FLAG_PREFIX}"));
+    }
+    Ok(folder.to_owned())
+}
+
+fn parse_millis_for_flag(flag: &str, value: Option<String>) -> Result<Duration, String> {
+    let value = parse_text_arg(flag, value)?;
+    let millis = value
+        .parse::<u64>()
+        .map_err(|_| format!("invalid millisecond value: {value}"))?;
+    Ok(Duration::from_millis(millis))
 }

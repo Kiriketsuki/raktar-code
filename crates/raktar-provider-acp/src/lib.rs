@@ -36,7 +36,7 @@ pub use capabilities::{
     SubagentCapabilities, ToolCapabilities, TurnCapabilities,
 };
 pub use connection::{AcpConnection, AcpOptions, AgentIdentity, InitializeOutcome};
-pub use error::AcpError;
+pub use error::{AcpError, AcpErrorDetail};
 pub use limits::{
     MAX_ADDRESS_CODE_UNITS, MAX_LINK_DESCRIPTION_CODE_UNITS, MAX_MEDIA_TYPE_CODE_UNITS,
     MAX_MESSAGE_CHUNK_CODE_UNITS, MAX_RESOURCE_TEXT_CODE_UNITS, MAX_TITLE_OR_NAME_CODE_UNITS,

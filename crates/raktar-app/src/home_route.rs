@@ -205,6 +205,7 @@ mod tests {
         ProjectRow {
             project_id: id.to_string(),
             title: title.to_string(),
+            workspace_root: String::new(),
             updated_at: Some(time(updated_at)),
         }
     }
@@ -219,6 +220,7 @@ mod tests {
             thread_id: id.to_string(),
             project_id: project_id.to_string(),
             title: id.to_string(),
+            retired: false,
             created_at: Some(time(created_at)),
             last_person_message_at: last_person_message_at.map(time),
         }

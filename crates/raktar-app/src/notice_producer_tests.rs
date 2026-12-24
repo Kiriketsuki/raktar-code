@@ -12,8 +12,8 @@ use crate::composer_send::{composer_notice_from_spec, send_id_failed_notice};
 use crate::first_send_host::first_send_error_notice;
 use crate::local_state::ThreadTextKey;
 use crate::new_thread::new_thread_failed_notice;
-use crate::notices::{Notice, NoticeKind};
-use crate::send_machine::{ComposerNoticeSpec, CopyOffer, NoticeCause, NoticeEnd};
+use crate::notices::{Notice, NoticeEnd, NoticeKind};
+use crate::send_machine::{ComposerNoticeSpec, CopyOffer, NoticeCause};
 use crate::stop_host::{stop_failure_notice, stop_notice_to_notice};
 use crate::stop_model::StopNotice;
 
@@ -25,7 +25,7 @@ fn assert_reason_table(cases: &[(&str, Notice, Option<&str>)]) {
 
 #[test]
 fn b72_dialog_approval_chooser_and_new_thread_producers_attach_reason() {
-    let refusal = local_refusal_notice(&AddStepRefusal::NotFound);
+    let refusal = local_refusal_notice(&AddStepRefusal::DialogFailed);
     assert!(refusal.copy_reason().is_some());
     assert_reason_table(&[
         (

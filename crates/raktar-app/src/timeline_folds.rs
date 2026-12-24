@@ -8,7 +8,6 @@ use crate::fold_texts::{
     FOLD_KIND_GROUP, ended_run_label, fold_counts_label, fold_key, run_duration_seconds, run_key,
 };
 use crate::timeline_rows::TimelineRow;
-use crate::tool_row_texts as texts;
 use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
 
 const RUN_ID_FIELD: &str = "run_id";
@@ -663,8 +662,9 @@ pub fn active_group_display(
     }
     let last = group.last().copied()?;
     if last.kind != ToolRowKind::Error && tool_failed(last) {
+        let note_label = note_label?;
         return Some(ActiveGroupDisplay {
-            label: note_label.unwrap_or(texts::THINKING_WORKING).to_string(),
+            label: note_label.to_string(),
             above: None,
             state_mark: None,
             note_control: true,

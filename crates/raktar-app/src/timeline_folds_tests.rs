@@ -787,3 +787,54 @@ fn s6_steer_keeps_the_person_message_and_one_fold_row() {
     let ids: Vec<&str> = opened.rows.iter().map(|row| row.item_id()).collect();
     assert_eq!(ids, vec!["u1", "fold:run:r1", "c1", "u2", "c2", "a1"]);
 }
+
+#[test]
+fn l7_failed_call_without_a_note_shows_the_counts() {
+    let thought = thought_row("t0", "completed", Some("Check the plan."));
+    let failed = tool_row("c1", ToolRowKind::Command, "failed", "bad");
+    assert!(active_group_display(&[&thought, &failed], None).is_none());
+    let (fold, hides_note) = build_group_fold(
+        "fold:group:r1:t0",
+        "r1",
+        "1 command, 1 thought",
+        &[&thought, &failed],
+        true,
+        None,
+    );
+    assert_eq!(fold.label, "1 command, 1 thought");
+    assert!(!fold.activity_note);
+    assert_eq!(fold.state_mark, None);
+    assert!(!hides_note);
+}
+
+#[test]
+fn l7_approval_wait_group_shows_counts_not_the_note() {
+    let runs = vec![active_run("r1", 1)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        item(
+            "req1",
+            "r1",
+            2,
+            "approval_request",
+            "waiting",
+            json!({"request_id": "req1", "kind": "command", "detail": "cmd"}),
+        ),
+        item(
+            "t1",
+            "r1",
+            3,
+            "reasoning",
+            "completed",
+            json!({"text": "Check."}),
+        ),
+        failed_cmd("c1", 4),
+    ];
+    let pending = vec![json!({"request_id": "req1", "kind": "command"})];
+    let rows = timeline_rows(&Value::Null, &runs, &pending, &items, None);
+    assert!(!has_tool_kind(&rows, ToolRowKind::Thinking));
+    let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
+    assert_eq!(fold.label, "1 command, 1 thought");
+    assert!(!fold.activity_note);
+}

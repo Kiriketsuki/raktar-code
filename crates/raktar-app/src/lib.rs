@@ -138,6 +138,7 @@ pub mod system_clock;
 pub mod text_field;
 pub mod texts;
 pub mod theme;
+mod thought_label;
 mod thread_data;
 pub mod thread_list_model;
 pub mod thread_list_view;

@@ -139,6 +139,7 @@ fn row_header(
     let focus = row
         .has_detail
         .then(|| ensure_focus_in(&context.focus, &format!("tool:{id}"), || cx.focus_handle()));
+    let label = display_label(row, open);
     let mut header = div()
         .id(format!("timeline-tool-header-{id}"))
         .flex()
@@ -148,13 +149,13 @@ fn row_header(
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(context.theme.palette.foreground))
         .child(icon_element(row, &context.theme))
-        .child(label_element(row, &context.theme))
+        .child(label_element(&label, row.kind, &context.theme))
         .children(state_mark_element(row, &context.theme))
         .children(time_element(row, context));
     if let Some(handle) = focus {
         header = header
             .role(Role::Button)
-            .aria_label(row_aria_label(row))
+            .aria_label(row_aria_label_for(row, &label))
             .aria_expanded(open)
             .aria_description(if open {
                 texts::ROW_OPEN_STATE
@@ -165,7 +166,9 @@ fn row_header(
             .tab_stop(true)
             .on_click(click_listener(id, &context.weak));
     } else {
-        header = header.role(Role::Group).aria_label(row_aria_label(row));
+        header = header
+            .role(Role::Group)
+            .aria_label(row_aria_label_for(row, &label));
     }
     header
 }
@@ -178,16 +181,24 @@ fn icon_element(row: &ToolRow, theme: &Theme) -> Div {
         .child(row.icon)
 }
 
-fn label_element(row: &ToolRow, theme: &Theme) -> Div {
+fn label_element(text: &str, kind: ToolRowKind, theme: &Theme) -> Div {
     let mut label = div()
         .flex_1()
         .min_w(px(0.0))
         .truncate()
-        .child(row.label.clone());
-    if row.kind == ToolRowKind::Notice {
+        .child(text.to_string());
+    if kind == ToolRowKind::Notice {
         label = label.text_color(rgb(theme.palette.muted_foreground));
     }
     label
+}
+
+fn display_label(row: &ToolRow, open: bool) -> String {
+    if row.kind == ToolRowKind::Reasoning && open {
+        texts::KIND_REASONING.to_string()
+    } else {
+        row.label.clone()
+    }
 }
 
 fn state_mark_element(row: &ToolRow, theme: &Theme) -> Option<AnyElement> {
@@ -232,7 +243,11 @@ fn click_listener(
 }
 
 pub(crate) fn row_aria_label(row: &ToolRow) -> String {
-    let mut label = row.label.clone();
+    row_aria_label_for(row, &row.label)
+}
+
+fn row_aria_label_for(row: &ToolRow, text: &str) -> String {
+    let mut label = text.to_string();
     if row.kind == ToolRowKind::Notice {
         label = format!("{}, {}", texts::WARNING_WORD, label);
     }
@@ -341,5 +356,23 @@ mod tests {
             text: None,
         };
         assert!(row_aria_label(&row).contains(texts::STATE_RUNNING));
+    }
+
+    #[test]
+    fn b76_h9_open_thought_row_keeps_the_kind_label() {
+        let row = ToolRow {
+            item_id: "r1".to_string(),
+            run_id: Some("r1".to_string()),
+            kind: ToolRowKind::Reasoning,
+            icon: texts::ICON_REASONING,
+            label: "First sentence.".to_string(),
+            state_mark: Some(ToolStateMark::Running),
+            has_detail: true,
+            time: None,
+            text: None,
+        };
+        assert_eq!(display_label(&row, false), "First sentence.");
+        assert_eq!(display_label(&row, true), texts::KIND_REASONING);
+        assert!(row_aria_label(&row).contains("First sentence."));
     }
 }

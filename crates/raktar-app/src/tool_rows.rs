@@ -381,7 +381,7 @@ fn label_from_title(title: Option<&str>, fallback: &str, kind: ToolRowKind) -> S
     }
 }
 
-fn cut_label(label: String) -> String {
+pub(crate) fn cut_label(label: String) -> String {
     if label.chars().count() <= LABEL_MAX_CHARS {
         return label;
     }

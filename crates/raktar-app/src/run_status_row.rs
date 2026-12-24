@@ -6,6 +6,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde_json::Value;
 
+use crate::thought_label::thought_label;
 use crate::timeline_rows::TimelineRow::Tool;
 use crate::timeline_rows::{
     RUN_STATUS_PREPARING, RUN_STATUS_RUNNING, RUN_STATUS_STARTING, TimelineRow,
@@ -170,6 +171,12 @@ pub fn mark_active_row(rows: &mut [TimelineRow], runs: &[Value], ordered_items: 
         if tool.state_mark.is_none() {
             tool.state_mark = Some(ToolStateMark::Running);
         }
+        if tool.kind == ToolRowKind::Reasoning
+            && let Some(text) = reasoning_text(last_item)
+            && !text.is_empty()
+        {
+            tool.label = thought_label(text);
+        }
         return;
     }
 }
@@ -213,9 +220,12 @@ fn thinking_allowed_after(item: &Value) -> bool {
 }
 
 fn reasoning_has_text(item: &Value) -> bool {
+    reasoning_text(item).is_some_and(|text| !text.is_empty())
+}
+
+fn reasoning_text(item: &Value) -> Option<&str> {
     item.get(ITEM_BODY_FIELD)
         .and_then(|body| field(body, ITEM_TEXT_FIELD))
-        .is_some_and(|text| !text.is_empty())
 }
 
 fn is_tool_type(item_type: &str) -> bool {

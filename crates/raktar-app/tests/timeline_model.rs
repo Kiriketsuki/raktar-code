@@ -867,6 +867,49 @@ fn b76_h8_short_way_gives_the_same_rows_as_a_full_build() {
 }
 
 #[test]
+fn b76_h9_active_thought_row_shows_first_sentence_label() {
+    let items = vec![
+        message("u1", "user", 1, "completed", "start", "t", "t"),
+        item(
+            "r1",
+            "r1",
+            2,
+            "reasoning",
+            "completed",
+            json!({"text": "# Heading\nBody text. More."}),
+        ),
+    ];
+    let running = [json!({"run_id": "r1", "ordinal": 1, "status": "running"})];
+    let rows = timeline_rows(&Value::Null, &running, &[], &items, None);
+    let tools = tool_rows(&rows);
+    let thought = tools
+        .iter()
+        .find(|tool| tool.item_id == "r1")
+        .expect("thought");
+    assert_eq!(thought.label, "Heading");
+    assert_eq!(thought.state_mark, Some(ToolStateMark::Running));
+    let mut next_items = items.clone();
+    next_items.push(message("u2", "user", 3, "completed", "next", "t", "t"));
+    let rows = timeline_rows(&Value::Null, &running, &[], &next_items, None);
+    let tools = tool_rows(&rows);
+    let thought = tools
+        .iter()
+        .find(|tool| tool.item_id == "r1")
+        .expect("thought");
+    assert_eq!(thought.label, "Reasoning");
+    assert_eq!(thought.state_mark, None);
+    let ended = [json!({"run_id": "r1", "ordinal": 1, "status": "completed"})];
+    let rows = timeline_rows(&Value::Null, &ended, &[], &items, None);
+    let tools = tool_rows(&rows);
+    let thought = tools
+        .iter()
+        .find(|tool| tool.item_id == "r1")
+        .expect("thought");
+    assert_eq!(thought.label, "Reasoning");
+    assert_eq!(thought.state_mark, None);
+}
+
+#[test]
 fn b64_a18_interrupted_run_row_stands_at_run_end_and_stays_later() {
     let runs = vec![
         json!({"run_id": "r1", "ordinal": 1, "status": "interrupted", "stopped_by": "person"}),

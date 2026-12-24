@@ -222,6 +222,31 @@ impl ChooserPopupView {
             }
         }
     }
+
+    fn panel_children(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut children = Vec::new();
+        if self.open.panel == OpenPanel::Models {
+            if let Some(line) = self.provider_line.clone() {
+                let mut mode_text = self
+                    .mode_label
+                    .clone()
+                    .unwrap_or_else(|| chooser_texts::PERMISSION_MODE_LABEL.to_string());
+                if self.mode_changing {
+                    mode_text.push_str(chooser_texts::MODE_CHANGING_LABEL);
+                }
+                let mode_control = mode_view::mode_header_control(theme, &mode_text).on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.show_modes(window, cx);
+                    }),
+                );
+                children.push(model_header(theme, &line, mode_control).into_any_element());
+            }
+            render_model_rows(theme, self, cx, &mut children);
+        } else {
+            render_mode_rows(theme, self, cx, &mut children);
+        }
+        children
+    }
 }
 
 fn key_from_text(key: &str) -> Option<ChooserKey> {
@@ -369,10 +394,17 @@ fn model_header(
         .border_b_1()
         .border_color(rgb(theme.palette.border));
     if provider_line.provider_id.is_some() {
+        let label = match provider_line.status_words {
+            Some(status) => format!("{}: {status}", provider_line.name),
+            None => provider_line.name.clone(),
+        };
         let mut name = div()
+            .id("chooser-provider-line")
+            .role(Role::Label)
             .flex()
             .flex_col()
             .min_w(px(0.0))
+            .aria_label(label)
             .child(provider_line.name.clone());
         if let Some(status) = provider_line.status_words {
             name = name.child(
@@ -394,27 +426,7 @@ impl Render for ChooserPopupView {
         }
         let theme = crate::main_window::current_theme(cx);
         let (id, label) = panel_ids(self.open.panel);
-        let mut children: Vec<AnyElement> = Vec::new();
-        if self.open.panel == OpenPanel::Models {
-            if let Some(line) = self.provider_line.clone() {
-                let mut mode_text = self
-                    .mode_label
-                    .clone()
-                    .unwrap_or_else(|| chooser_texts::PERMISSION_MODE_LABEL.to_string());
-                if self.mode_changing {
-                    mode_text.push_str(chooser_texts::MODE_CHANGING_LABEL);
-                }
-                let mode_control = mode_view::mode_header_control(&theme, &mode_text).on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.show_modes(window, cx);
-                    }),
-                );
-                children.push(model_header(&theme, &line, mode_control).into_any_element());
-            }
-            render_model_rows(&theme, self, cx, &mut children);
-        } else {
-            render_mode_rows(&theme, self, cx, &mut children);
-        }
+        let children = self.panel_children(&theme, cx);
         div()
             .id(id)
             .debug_selector(|| id.to_string())
@@ -613,7 +625,50 @@ pub(crate) fn render_composer_row(
     popup: Entity<ChooserPopupView>,
     targets: ComposerRowTargets,
 ) -> Div {
-    let mut row = div()
+    let ComposerRowTargets {
+        chooser_focus,
+        mode_focus,
+        send_focus,
+        chooser_click,
+        mode_click,
+        settings_click,
+        send_click,
+        stop,
+        stop_click,
+    } = targets;
+    let mut row = composer_row_base();
+    row = row.child(primary_control(
+        theme,
+        view,
+        layout.chooser_width,
+        &chooser_focus,
+        settings_click,
+        chooser_click,
+    ));
+    if layout.mode_width > 0.0 {
+        row = row.child(mode_slot(
+            theme,
+            view,
+            layout.mode_width,
+            mode_changing,
+            mode_focus,
+            mode_click,
+        ));
+    }
+    row = row.child(action_slot(
+        theme,
+        view,
+        layout,
+        &send_focus,
+        stop,
+        stop_click,
+        send_click,
+    ));
+    row.child(popup)
+}
+
+fn composer_row_base() -> Div {
+    div()
         .relative()
         .flex()
         .flex_row()
@@ -622,164 +677,69 @@ pub(crate) fn render_composer_row(
         .w_full()
         .h(px(COMPOSER_ROW_HEIGHT))
         .gap(px(COMPOSER_ROW_GAP))
-        .px(px(COMPOSER_ROW_PADDING_X));
+        .px(px(COMPOSER_ROW_PADDING_X))
+}
+
+fn primary_control(
+    theme: &Theme,
+    view: &ChooserViewModel,
+    width: f32,
+    focus: &FocusHandle,
+    settings_click: ClickAction,
+    chooser_click: ClickAction,
+) -> Stateful<Div> {
     if view.provider_line.show_settings_control {
-        row = row.child(settings_button(
-            theme,
-            layout.chooser_width,
-            &targets.chooser_focus,
-            targets.settings_click,
-        ));
+        settings_button(theme, width, focus, settings_click)
     } else {
-        row = row.child(chooser_button(
-            theme,
-            view,
-            layout.chooser_width,
-            &targets.chooser_focus,
-            targets.chooser_click,
-        ));
+        chooser_button(theme, view, width, focus, chooser_click)
     }
-    if layout.mode_width > 0.0 {
-        let mut label = view
-            .mode_label
-            .unwrap_or(chooser_texts::PERMISSION_MODE_LABEL)
-            .to_string();
-        if mode_changing {
-            label.push_str(chooser_texts::MODE_CHANGING_LABEL);
-        }
-        row = row.child(mode_view::mode_control(
-            theme,
-            &label,
-            targets.mode_focus,
-            targets.mode_click,
-            layout.mode_width,
-        ));
+}
+
+fn mode_slot(
+    theme: &Theme,
+    view: &ChooserViewModel,
+    width: f32,
+    mode_changing: bool,
+    focus: FocusHandle,
+    click: ClickAction,
+) -> Stateful<Div> {
+    let mut label = view
+        .mode_label
+        .unwrap_or(chooser_texts::PERMISSION_MODE_LABEL)
+        .to_string();
+    if mode_changing {
+        label.push_str(chooser_texts::MODE_CHANGING_LABEL);
     }
-    match (targets.stop, targets.stop_click) {
+    mode_view::mode_control(theme, &label, focus, click, width)
+}
+
+fn action_slot(
+    theme: &Theme,
+    view: &ChooserViewModel,
+    layout: ComposerRowLayout,
+    focus: &FocusHandle,
+    stop: Option<StopButtonInput>,
+    stop_click: Option<ClickAction>,
+    send_click: ClickAction,
+) -> Div {
+    match (stop, stop_click) {
         (Some(stop), Some(click)) => {
             let button = crate::stop_line_view::render_composer_stop_button(
                 theme,
                 &stop,
-                &targets.send_focus,
+                focus,
                 move |event, window, cx| click(event, window, cx),
             );
-            row = row.child(
-                div()
-                    .w(px(layout.send_width))
-                    .flex()
-                    .justify_end()
-                    .child(button),
-            );
+            div()
+                .w(px(layout.send_width))
+                .flex()
+                .justify_end()
+                .child(button)
         }
-        _ => {
-            row = row.child(send_button(
-                theme,
-                view,
-                layout.send_width,
-                &targets.send_focus,
-                targets.send_click,
-            ));
-        }
+        _ => send_button(theme, view, layout.send_width, focus, send_click),
     }
-    row.child(popup)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{
-        Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size,
-    };
-
-    use crate::chooser_model::{ModelRowState, ProviderLine};
-
-    const WINDOW_WIDTH: f32 = 400.0;
-    const WINDOW_HEIGHT: f32 = 600.0;
-    const MODEL_COUNT: usize = 60;
-
-    fn draw(cx: &mut VisualTestContext) {
-        for _ in 0..3 {
-            cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-            });
-            cx.run_until_parked();
-        }
-    }
-
-    fn model_rows() -> Vec<ModelRow> {
-        (0..MODEL_COUNT)
-            .map(|index| {
-                let name = format!("Model {index}");
-                ModelRow {
-                    element_id: format!("chooser-model-{index}"),
-                    provider_id: "local".to_string(),
-                    model_id: format!("m{index}"),
-                    name: name.clone(),
-                    state: if index == 0 {
-                        ModelRowState::Current
-                    } else {
-                        ModelRowState::Available
-                    },
-                    selected: index == 0,
-                    enabled: true,
-                    reason: None,
-                    aria_label: name,
-                }
-            })
-            .collect()
-    }
-
-    fn wheel(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
-        cx.simulate_mouse_move(position, None::<gpui::MouseButton>, Modifiers::none());
-        cx.simulate_event(ScrollEvent {
-            position,
-            delta: ScrollDelta::Pixels(point(px(0.0), px(-8_000.0))),
-            ..Default::default()
-        });
-        draw(cx);
-    }
-
-    #[gpui::test]
-    fn chooser_popup_scrolls_sixty_models_at_window_height_600(cx: &mut TestAppContext) {
-        let open_parts = cx.update(|cx| cx.new(|_| OpenPartsState::new()));
-        let parts = open_parts.clone();
-        let return_focus = cx.update(|cx| cx.focus_handle());
-        let (view, cx) = cx.add_window_view(move |_window, cx| ChooserPopupView::new(cx, parts));
-        cx.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
-        let content = PopupContent {
-            models: model_rows(),
-            modes: Vec::new(),
-            provider_line: Some(ProviderLine {
-                provider_id: Some("local".to_string()),
-                name: "Local agent".to_string(),
-                status_words: Some("Ready"),
-                available: true,
-                show_settings_control: false,
-            }),
-            mode_label: "Unrestricted".to_string(),
-            mode_changing: false,
-            return_focus,
-        };
-        view.update_in(cx, |view, window, cx| view.open_models(content, window, cx));
-        draw(cx);
-        let list = cx
-            .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
-            .expect("list");
-        assert!(list.left().as_f32() >= 0.0);
-        assert!(list.right().as_f32() <= WINDOW_WIDTH + 0.5);
-        assert!(list.top().as_f32() >= 0.0);
-        assert!(list.bottom().as_f32() <= WINDOW_HEIGHT + 0.5);
-        let offset = view.read_with(cx, |view, _| view.scroll.offset());
-        assert!(offset.y <= px(0.0));
-        let center = list.center();
-        for _ in 0..8 {
-            wheel(cx, center);
-        }
-        let offset = view.read_with(cx, |view, _| view.scroll.offset());
-        assert!(offset.y <= px(0.0));
-        assert!(offset.y < px(0.0));
-        let last = cx.debug_bounds("chooser-model-59").expect("last model");
-        assert!(last.bottom().as_f32() <= list.bottom().as_f32() + 1.0);
-        assert!(last.top().as_f32() >= list.top().as_f32() - 1.0);
-    }
-}
+#[path = "chooser_view_tests.rs"]
+mod tests;

@@ -91,6 +91,9 @@ function Invoke-AppWindowRun {
     Invoke-ProvidersLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersDarkEmptyNameRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersNarrowRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-ChooserDraftLightRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-ChooserModesDarkRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-ChooserNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
 }
 

@@ -68,7 +68,8 @@ pub fn render_agent_notice(
     view: &AgentNoticeView,
     actions: AgentNoticeActions<'_>,
 ) -> Stateful<Div> {
-    let check_click = view.check_enabled.then_some(actions.check_click);
+    let body = notice_body(theme, view);
+    let action_row = notice_actions(theme, view, actions);
     div()
         .id(view.notice_id)
         .debug_selector(|| chooser_texts::AGENT_NOTICE_ID.to_string())
@@ -85,56 +86,61 @@ pub fn render_agent_notice(
         .border_b_1()
         .border_color(rgb(theme.palette.border))
         .text_color(rgb(theme.palette.foreground))
+        .child(body)
+        .child(action_row)
+}
+
+fn notice_body(theme: &Theme, view: &AgentNoticeView) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w(px(0.0))
+        .flex_1()
         .child(
             div()
-                .flex()
-                .flex_col()
-                .min_w(px(0.0))
-                .flex_1()
-                .child(
-                    div()
-                        .id(view.name_id)
-                        .debug_selector(|| chooser_texts::AGENT_NOTICE_NAME_ID.to_string())
-                        .text_size(px(TEXT_SIZE_HEADING))
-                        .child(view.agent_name.clone()),
-                )
-                .child(
-                    div()
-                        .id(view.message_id)
-                        .debug_selector(|| chooser_texts::AGENT_NOTICE_MESSAGE_ID.to_string())
-                        .text_size(px(TEXT_SIZE_BODY))
-                        .text_color(rgb(theme.palette.muted_foreground))
-                        .child(view.message.clone()),
-                ),
+                .id(view.name_id)
+                .debug_selector(|| chooser_texts::AGENT_NOTICE_NAME_ID.to_string())
+                .text_size(px(TEXT_SIZE_HEADING))
+                .child(view.agent_name.clone()),
         )
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(CONTROL_PADDING_X))
-                .child(notice_action(
-                    theme,
-                    view.check_id,
-                    view.check_label,
-                    view.check_label.to_string(),
-                    actions.check_focus,
-                    check_click,
-                ))
-                .child(notice_action(
-                    theme,
-                    view.settings_id,
-                    chooser_texts::AGENT_NOTICE_SETTINGS_LABEL,
-                    chooser_texts::AGENT_NOTICE_SETTINGS_LABEL.to_string(),
-                    actions.settings_focus,
-                    Some(actions.settings_click),
-                ))
-                .child(notice_action(
-                    theme,
-                    view.close_id,
-                    CLOSE_NOTICE_TEXT,
-                    CLOSE_NOTICE_LABEL.to_string(),
-                    actions.close_focus,
-                    Some(actions.close_click),
-                )),
+                .id(view.message_id)
+                .debug_selector(|| chooser_texts::AGENT_NOTICE_MESSAGE_ID.to_string())
+                .text_size(px(TEXT_SIZE_BODY))
+                .text_color(rgb(theme.palette.muted_foreground))
+                .child(view.message.clone()),
         )
+}
+
+fn notice_actions(theme: &Theme, view: &AgentNoticeView, actions: AgentNoticeActions<'_>) -> Div {
+    let check_click = view.check_enabled.then_some(actions.check_click);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(CONTROL_PADDING_X))
+        .child(notice_action(
+            theme,
+            view.check_id,
+            view.check_label,
+            view.check_label.to_string(),
+            actions.check_focus,
+            check_click,
+        ))
+        .child(notice_action(
+            theme,
+            view.settings_id,
+            chooser_texts::AGENT_NOTICE_SETTINGS_LABEL,
+            chooser_texts::AGENT_NOTICE_SETTINGS_LABEL.to_string(),
+            actions.settings_focus,
+            Some(actions.settings_click),
+        ))
+        .child(notice_action(
+            theme,
+            view.close_id,
+            CLOSE_NOTICE_TEXT,
+            CLOSE_NOTICE_LABEL.to_string(),
+            actions.close_focus,
+            Some(actions.close_click),
+        ))
 }

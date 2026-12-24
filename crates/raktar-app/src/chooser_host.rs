@@ -46,6 +46,14 @@ const MODE_FAILED_NOTICE_ID: &str = "mode-command-failed";
 const AGENT_CHECK_FAILED_NOTICE_ID: &str = "agent-check-failed";
 const PROGRESS_NOTE: &str = "The local connection is not ready.";
 
+struct ChooserRouteFacts {
+    context: ChoiceContext,
+    has_project: bool,
+    sending: bool,
+    promoting: bool,
+    mode_pending: bool,
+}
+
 impl MainWindow {
     pub fn set_set_permission_mode_call(&mut self, call: Arc<dyn SetPermissionModeCall>) {
         self.composer.mode_call = Some(call);
@@ -219,15 +227,8 @@ impl MainWindow {
         (mode.as_str().to_string(), None, false)
     }
 
-    pub(crate) fn chooser_view_model(&self, cx: &App) -> Option<ChooserViewModel> {
-        let providers = ProviderData::from_environment(&self.environment);
-        let text = match self.drafts.text_check {
-            TextCheck::Empty => ComposerTextState::Blank,
-            TextCheck::Ok => ComposerTextState::Ok,
-            TextCheck::TooLong { excess } => ComposerTextState::TooLong { excess },
-        };
-        let connected = self.state.connection.state == raktar_client::ConnectionState::Connected;
-        let (context, has_project, sending, promoting, mode_pending) = match self.view.route() {
+    fn chooser_route_facts(&self, cx: &App) -> Option<ChooserRouteFacts> {
+        match self.view.route() {
             Route::Draft { draft_id } => {
                 let draft = with_drafts(cx, |drafts| drafts.get(draft_id).cloned()).flatten()?;
                 let has_project = self.view.catalog().project(&draft.project_id).is_some();
@@ -236,7 +237,13 @@ impl MainWindow {
                     permission_mode: draft.permission_mode.clone(),
                 };
                 let sending = self.draft_machine_sending(&draft.draft_id);
-                (context, has_project, sending, draft.is_promoting(), false)
+                Some(ChooserRouteFacts {
+                    context,
+                    has_project,
+                    sending,
+                    promoting: draft.is_promoting(),
+                    mode_pending: false,
+                })
             }
             Route::Thread { thread_id, .. } => {
                 let choice = self.thread_model_choice(thread_id);
@@ -256,21 +263,38 @@ impl MainWindow {
                     .catalog()
                     .thread(thread_id)
                     .is_some_and(|row| self.view.catalog().project(&row.project_id).is_some());
-                (context, has_project, sending, false, mode_pending)
+                Some(ChooserRouteFacts {
+                    context,
+                    has_project,
+                    sending,
+                    promoting: false,
+                    mode_pending,
+                })
             }
-            Route::Home | Route::Unknown => return None,
+            Route::Home | Route::Unknown => None,
+        }
+    }
+
+    pub(crate) fn chooser_view_model(&self, cx: &App) -> Option<ChooserViewModel> {
+        let providers = ProviderData::from_environment(&self.environment);
+        let text = match self.drafts.text_check {
+            TextCheck::Empty => ComposerTextState::Blank,
+            TextCheck::Ok => ComposerTextState::Ok,
+            TextCheck::TooLong { excess } => ComposerTextState::TooLong { excess },
         };
+        let connected = self.state.connection.state == raktar_client::ConnectionState::Connected;
+        let facts = self.chooser_route_facts(cx)?;
         let input = ChooserInput {
             providers: providers.view(),
-            context,
+            context: facts.context,
             connected,
             can_operate: true,
             check_running: self.composer.notice_check.is_some(),
             text,
-            has_project,
-            sending,
-            promoting,
-            mode_command_pending: mode_pending,
+            has_project: facts.has_project,
+            sending: facts.sending,
+            promoting: facts.promoting,
+            mode_command_pending: facts.mode_pending,
             notice_state: &self.composer.notice_state,
         };
         Some(chooser_view_model(input))
@@ -357,18 +381,7 @@ impl MainWindow {
         };
         let layout = composer_row_layout(width, view.mode_placement != ModePlacement::ChooserOnly);
         let changing = self.composer_mode_changing();
-        let stop = self.composer_stop_button();
-        let stop_click = stop.as_ref().map(|stop| {
-            let run_id = stop.run_id.clone();
-            Box::new(cx.listener(
-                move |this: &mut MainWindow, event: &ClickEvent, window, cx| {
-                    if event.click_count() > 1 {
-                        return;
-                    }
-                    this.handle_stop_click(run_id.clone(), window, cx);
-                },
-            )) as crate::home_view::ClickAction
-        });
+        let (stop, stop_click) = self.stop_action(cx);
         let targets = ComposerRowTargets {
             chooser_focus: self.composer.chooser_focus.clone(),
             mode_focus: self.composer.mode_focus.clone(),
@@ -397,6 +410,27 @@ impl MainWindow {
             stop_click,
         };
         render_composer_row(theme, view, layout, changing, popup, targets)
+    }
+
+    fn stop_action(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> (
+        Option<crate::stop_host::StopButtonInput>,
+        Option<crate::home_view::ClickAction>,
+    ) {
+        let stop = self.composer_stop_button();
+        let click = stop.as_ref().map(|stop| {
+            let run_id = stop.run_id.clone();
+            Box::new(cx.listener(
+                move |this: &mut MainWindow, event: &ClickEvent, window, cx| {
+                    if event.click_count() <= 1 {
+                        this.handle_stop_click(run_id.clone(), window, cx);
+                    }
+                },
+            )) as crate::home_view::ClickAction
+        });
+        (stop, click)
     }
 
     pub(crate) fn begin_thread_mode_send(

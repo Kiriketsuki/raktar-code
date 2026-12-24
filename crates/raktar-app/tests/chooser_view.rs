@@ -134,14 +134,14 @@ fn draft_chooser_modes_last_choice_and_narrow_row(cx: &mut TestAppContext) {
     let (dir, window, mut visual) = setup_draft(
         cx,
         "draft-chooser",
-        draft(None, None, None, ""),
+        draft(None, None, None, "hello"),
         Some(local_environment("ready", None, true)),
     );
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("Local agent"));
     click(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
     let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains("Ready"));
+    assert!(tree.contains("Ready"), "{tree}");
     assert!(tree.contains("First") && tree.contains("Second"));
     click(&mut visual, "chooser-model-1");
     let tree = support::a11y_tree(&mut visual);

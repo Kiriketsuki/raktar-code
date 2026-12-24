@@ -27,7 +27,7 @@ use raktar_app::theme::{
     CONTENT_GAP, TEXT_FIELD_BORDER_WIDTH, TEXT_FIELD_LINE_HEIGHT, TEXT_FIELD_MAX_HEIGHT,
     TEXT_FIELD_MIN_LINES, TEXT_FIELD_PADDING_Y, TOP_BAR_HEIGHT,
 };
-use raktar_app::window_placement::{Placement, PlacementTracker, default_placement};
+use raktar_app::window_placement::{Placement, PlacementTracker, initial_placement};
 use raktar_client::CatalogPhase;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -147,7 +147,7 @@ fn open_window(
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     prepare(&dir);
-    let placement = placement.unwrap_or_else(|| default_placement(None));
+    let placement = placement.unwrap_or_else(|| initial_placement(None, None, None, &[]));
     install_runtime(
         cx,
         placement,

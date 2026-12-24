@@ -15,7 +15,7 @@ use raktar_app::main_window::{
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadRow};
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::{FileStateStore, LocalStateStore};
-use raktar_app::window_placement::{Placement, PlacementTracker, default_placement};
+use raktar_app::window_placement::{Placement, PlacementTracker, initial_placement};
 use raktar_client::{ClientError, ConnectionState, ConnectionUpdate, FailureReason};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -112,7 +112,7 @@ fn open_main_window_visual(
     let dir = TempDir::new(name);
     install_runtime(
         cx,
-        default_placement(None),
+        initial_placement(None, None, None, &[]),
         Some(FileStateStore::new(dir.path())),
         false,
     );
@@ -207,7 +207,7 @@ fn b7_close_saves_the_current_placement_immediately(cx: &mut TestAppContext) {
     let dir = TempDir::new("close");
     install_runtime(
         cx,
-        default_placement(None),
+        initial_placement(None, None, None, &[]),
         Some(FileStateStore::new(dir.path())),
         false,
     );
@@ -228,7 +228,7 @@ fn b7_e15_a20_quit_flushes_a_pending_placement_save(cx: &mut TestAppContext) {
     let dir = TempDir::new("quit");
     install_runtime(
         cx,
-        default_placement(None),
+        initial_placement(None, None, None, &[]),
         Some(FileStateStore::new(dir.path())),
         true,
     );
@@ -265,7 +265,7 @@ fn b14_b20_r1_5_window_title_follows_catalog_titles_and_renames(cx: &mut TestApp
     let dir = TempDir::new("title");
     install_runtime(
         cx,
-        default_placement(None),
+        initial_placement(None, None, None, &[]),
         Some(FileStateStore::new(dir.path())),
         false,
     );
@@ -301,7 +301,7 @@ fn b19_e7_a10_r1_4_not_found_home_control_works_by_keyboard(cx: &mut TestAppCont
     let dir = TempDir::new("not-found");
     install_runtime(
         cx,
-        default_placement(None),
+        initial_placement(None, None, None, &[]),
         Some(FileStateStore::new(dir.path())),
         false,
     );
@@ -347,7 +347,7 @@ fn b34_b40_a17_r1_6_letter_tile_adds_no_screen_reader_text(cx: &mut TestAppConte
     let dir = TempDir::new("tile-a11y");
     install_runtime(
         cx,
-        default_placement(None),
+        initial_placement(None, None, None, &[]),
         Some(FileStateStore::new(dir.path())),
         false,
     );

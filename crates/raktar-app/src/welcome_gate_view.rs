@@ -378,9 +378,11 @@ fn heading_text(theme: &Theme, id: &'static str, text: &'static str) -> AnyEleme
         .into_any_element()
 }
 
-fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
+fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Stateful<Div> {
     let text: SharedString = text.into();
+    let id = format!("welcome-body-{text}");
     div()
+        .id(id)
         .role(Role::Label)
         .aria_label(text.clone())
         .text_size(px(TEXT_SIZE_BODY))

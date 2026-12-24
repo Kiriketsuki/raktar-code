@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, ParentElement, ScrollHandle, Styled,
-    Window, div, px,
+    App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, ParentElement, ScrollHandle,
+    Styled, Window, div, px,
 };
 use raktar_client::ProviderRecord;
 

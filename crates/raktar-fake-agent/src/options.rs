@@ -22,6 +22,7 @@ const FAIL_SESSION_FLAG: &str = "--fail-session";
 const TURN_SCRIPT_FLAG: &str = "--turn-script";
 const RUN_COUNTER_FLAG: &str = "--run-counter";
 const PID_FILE_FLAG: &str = "--pid-file";
+const CHILD_PID_FILE_FLAG: &str = "--child-pid-file";
 const STRICT_READY_CHECK_FLAG: &str = "--strict-ready-check";
 const RESUME_SESSION_FLAG: &str = "--resume-session";
 const CLOSE_SESSION_FLAG: &str = "--close-session";
@@ -32,6 +33,7 @@ const LOAD_ERROR_MESSAGE_FLAG: &str = "--load-error-message";
 const EXIT_ON_LOAD_FLAG: &str = "--exit-on-load";
 const SESSION_ID_FLAG: &str = "--session-id";
 const IGNORE_CANCEL_FLAG: &str = "--ignore-cancel";
+const IGNORE_STOP_FLAG: &str = "--ignore-stop";
 const PERMISSION_KIND_FLAG: &str = "--permission-kind";
 const PERMISSION_OPTIONS_FLAG: &str = "--permission-options";
 const PERMISSION_LOCATIONS_FLAG: &str = "--permission-locations";
@@ -147,6 +149,7 @@ pub struct ScriptOptions {
     pub turn_script: TurnScript,
     pub run_counter: Option<String>,
     pub pid_file: Option<String>,
+    pub child_pid_file: Option<String>,
     pub strict_ready_check: bool,
     pub resume_session: bool,
     pub close_session: bool,
@@ -157,6 +160,7 @@ pub struct ScriptOptions {
     pub exit_on_load: bool,
     pub session_id: Option<String>,
     pub ignore_cancel: bool,
+    pub ignore_stop: bool,
     pub permission_kind: Option<ToolKind>,
     pub permission_options: Option<Vec<PermissionOptionKind>>,
     pub permission_locations: Vec<String>,
@@ -249,6 +253,10 @@ impl ScriptOptions {
                 PID_FILE_FLAG => {
                     options.pid_file = Some(parse_text_arg(PID_FILE_FLAG, args.next())?);
                 }
+                CHILD_PID_FILE_FLAG => {
+                    options.child_pid_file =
+                        Some(parse_text_arg(CHILD_PID_FILE_FLAG, args.next())?);
+                }
                 STRICT_READY_CHECK_FLAG => options.strict_ready_check = true,
                 RESUME_SESSION_FLAG => options.resume_session = true,
                 CLOSE_SESSION_FLAG => options.close_session = true,
@@ -268,6 +276,7 @@ impl ScriptOptions {
                     options.session_id = Some(parse_text_arg(SESSION_ID_FLAG, args.next())?);
                 }
                 IGNORE_CANCEL_FLAG => options.ignore_cancel = true,
+                IGNORE_STOP_FLAG => options.ignore_stop = true,
                 PERMISSION_KIND_FLAG => {
                     let value = parse_text_arg(PERMISSION_KIND_FLAG, args.next())?;
                     options.permission_kind = Some(parse_tool_kind(&value)?);
@@ -437,6 +446,16 @@ impl ScriptOptions {
         if let Some(delay) = self.close_session_delay {
             tokio::time::sleep(delay).await;
         }
+    }
+
+    #[cfg(unix)]
+    pub fn install_ignore_stop_handler(
+        &self,
+    ) -> Result<Option<tokio::signal::unix::Signal>, std::io::Error> {
+        if !self.ignore_stop {
+            return Ok(None);
+        }
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map(Some)
     }
 }
 

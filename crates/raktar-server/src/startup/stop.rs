@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use raktar_host::{HostForceHandle, HostReply};
@@ -17,10 +18,17 @@ use super::listener::cleanup_owner_record;
 
 const LOCK_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const STOP_LINE_THREAD_NAME: &str = "stop-line";
+/// Spec 01 B34 and 05 B214: limit before an orderly stop cuts agent waits.
+const ORDERLY_STOP_LIMIT: Duration = Duration::from_millis(4_500);
 /// Spec 01 B50: limit for the orderly stop after the desktop app ends without a stop.
 const STOP_FORCE_AFTER: Duration = Duration::from_secs(5);
 /// Build choice of Raktar Code: wait for the forced agent end before the server exits.
 const FORCE_END_WAIT: Duration = Duration::from_millis(500);
+const STAGE_HTTP_SERVER: u8 = 0;
+const STAGE_READY_CHECK: u8 = 1;
+const STAGE_FOLLOW_UP: u8 = 2;
+const STAGE_COMMAND_TASK: u8 = 3;
+const STAGE_PROVIDER_WORKERS: u8 = 4;
 
 pub(super) async fn wait_for_stop(
     home_path: PathBuf,
@@ -31,7 +39,7 @@ pub(super) async fn wait_for_stop(
     launch: StartKind,
 ) -> ExitCode {
     let mut interval = tokio::time::interval(LOCK_CHECK_INTERVAL);
-    let mut shutdown = Box::pin(tokio::signal::ctrl_c());
+    let mut shutdown = Box::pin(wait_for_termination_signal());
     let mut stop_watch = StopLineWatch::new(&identity);
     let mut stop_watch_open = stop_watch.is_open();
     let mut lock_warned = false;
@@ -42,7 +50,6 @@ pub(super) async fn wait_for_stop(
                     signal,
                     home_path.as_path(),
                     &identity,
-                    launch,
                     &mut command_system,
                     &mut http_server,
                 )
@@ -55,7 +62,6 @@ pub(super) async fn wait_for_stop(
                     return stop_after_trigger(
                         home_path,
                         identity,
-                        launch,
                         trigger,
                         command_system,
                         http_server,
@@ -68,6 +74,20 @@ pub(super) async fn wait_for_stop(
             }
         }
     }
+}
+
+#[cfg(unix)]
+async fn wait_for_termination_signal() -> std::io::Result<()> {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_termination_signal() -> std::io::Result<()> {
+    tokio::signal::ctrl_c().await
 }
 
 fn check_lock_file(state_lock: &StateHomeLock, identity: &str, lock_warned: bool) -> bool {
@@ -189,73 +209,132 @@ fn stream_event_trigger(launch: StartKind, event: StopLineEvent) -> StopTrigger 
 async fn stop_after_trigger(
     home_path: PathBuf,
     identity: String,
-    launch: StartKind,
     trigger: StopTrigger,
     mut command_system: CommandSystem,
     mut http_server: HttpServer,
 ) -> ExitCode {
     if trigger == StopTrigger::AppEnded {
-        tracing::info!(
-            component = COMPONENT,
-            event = "app_stream_ended",
-            environment_identity = identity.as_str(),
-            message = "the desktop app stream ended; stopping the server"
-        );
+        return stop_after_app_end(
+            home_path.as_path(),
+            &identity,
+            &mut command_system,
+            &mut http_server,
+        )
+        .await;
     }
-    let force_hosts = capture_force_hosts(launch, &command_system);
-    let finished = stop_for_launch(launch, &mut http_server, &mut command_system).await;
-    if finished {
-        return finish_clean(home_path.as_path(), &identity);
-    }
-    force_end_agents(force_hosts, &identity).await;
-    finish_forced(home_path.as_path(), &identity)
+    stop_orderly(
+        home_path.as_path(),
+        &identity,
+        &mut command_system,
+        &mut http_server,
+    )
+    .await
 }
 
 async fn stop_after_signal(
     signal: std::io::Result<()>,
     home_path: &Path,
     identity: &str,
-    launch: StartKind,
     command_system: &mut CommandSystem,
     http_server: &mut HttpServer,
 ) -> ExitCode {
-    let force_hosts = capture_force_hosts(launch, command_system);
-    let finished = stop_for_launch(launch, http_server, command_system).await;
-    if !finished {
-        force_end_agents(force_hosts, identity).await;
-        finish_forced(home_path, identity);
+    if signal.is_err() {
+        stop_orderly_work(identity, command_system, http_server).await;
+        return finish_signal_error(home_path, identity);
     }
-    finish_after_signal(signal, home_path, identity)
+    stop_orderly(home_path, identity, command_system, http_server).await
 }
 
-fn capture_force_hosts(launch: StartKind, command_system: &CommandSystem) -> Vec<HostForceHandle> {
-    if launch == StartKind::AppLaunched {
-        command_system.agent_hosts()
-    } else {
-        Vec::new()
+async fn stop_after_app_end(
+    home_path: &Path,
+    identity: &str,
+    command_system: &mut CommandSystem,
+    http_server: &mut HttpServer,
+) -> ExitCode {
+    tracing::info!(
+        component = COMPONENT,
+        event = "app_stream_ended",
+        environment_identity = identity,
+        message = "the desktop app stream ended; stopping the server"
+    );
+    let finished =
+        tokio::time::timeout(STOP_FORCE_AFTER, stop_in_order(http_server, command_system))
+            .await
+            .is_ok();
+    if finished {
+        return finish_clean(home_path, identity);
     }
+    force_end_agents(command_system.agent_hosts(), identity).await;
+    command_system.release_agent_hosts();
+    finish_forced(home_path, identity)
 }
 
-async fn stop_for_launch(
-    launch: StartKind,
+async fn stop_orderly(
+    home_path: &Path,
+    identity: &str,
+    command_system: &mut CommandSystem,
+    http_server: &mut HttpServer,
+) -> ExitCode {
+    stop_orderly_work(identity, command_system, http_server).await;
+    finish_clean(home_path, identity)
+}
+
+async fn stop_orderly_work(
+    identity: &str,
+    command_system: &mut CommandSystem,
+    http_server: &mut HttpServer,
+) {
+    let stage = AtomicU8::new(STAGE_HTTP_SERVER);
+    let cut = tokio::time::timeout(
+        ORDERLY_STOP_LIMIT,
+        stop_work_before_store(http_server, command_system, &stage),
+    )
+    .await
+    .is_err();
+    if cut {
+        let cut_stage = stage_label(stage.load(Ordering::Acquire));
+        force_end_agents(command_system.agent_hosts(), identity).await;
+        command_system.release_agent_hosts();
+        command_system.shutdown_command_task().await;
+        command_system.shutdown_store().await;
+        tracing::warn!(
+            component = COMPONENT,
+            event = "server_stop_cut",
+            environment_identity = identity,
+            cut = cut_stage,
+            message = "orderly stop cut waiting work at the limit and closed the database"
+        );
+        return;
+    }
+    command_system.shutdown_store().await;
+}
+
+async fn stop_work_before_store(
     http_server: &mut HttpServer,
     command_system: &mut CommandSystem,
-) -> bool {
-    if launch == StartKind::AppLaunched {
-        stop_before_limit(http_server, command_system).await
-    } else {
-        stop_in_order(http_server, command_system).await;
-        true
-    }
+    stage: &AtomicU8,
+) {
+    stage.store(STAGE_HTTP_SERVER, Ordering::Release);
+    http_server.shutdown().await;
+    stage.store(STAGE_READY_CHECK, Ordering::Release);
+    command_system.shutdown_ready_check().await;
+    stage.store(STAGE_FOLLOW_UP, Ordering::Release);
+    command_system.shutdown_follow_up().await;
+    stage.store(STAGE_COMMAND_TASK, Ordering::Release);
+    command_system.shutdown_command_task().await;
+    stage.store(STAGE_PROVIDER_WORKERS, Ordering::Release);
+    command_system.shutdown_provider_workers().await;
 }
 
-async fn stop_before_limit(
-    http_server: &mut HttpServer,
-    command_system: &mut CommandSystem,
-) -> bool {
-    tokio::time::timeout(STOP_FORCE_AFTER, stop_in_order(http_server, command_system))
-        .await
-        .is_ok()
+fn stage_label(stage: u8) -> &'static str {
+    match stage {
+        STAGE_HTTP_SERVER => "http-server",
+        STAGE_READY_CHECK => "ready-check",
+        STAGE_FOLLOW_UP => "follow-up",
+        STAGE_COMMAND_TASK => "command-task",
+        STAGE_PROVIDER_WORKERS => "provider-workers",
+        _ => "unknown",
+    }
 }
 
 async fn stop_in_order(http_server: &mut HttpServer, command_system: &mut CommandSystem) {
@@ -310,20 +389,15 @@ fn finish_forced(home_path: &Path, identity: &str) -> ! {
     std::process::exit(i32::from(EXIT_FORCED_STOP));
 }
 
-fn finish_after_signal(signal: std::io::Result<()>, home_path: &Path, identity: &str) -> ExitCode {
-    match signal {
-        Ok(()) => finish_clean(home_path, identity),
-        Err(_) => {
-            logging::error_event(
-                identity,
-                "shutdown_signal_failed",
-                "signal-listener-failed",
-                "could not listen for a stop signal",
-            );
-            cleanup_owner_record(home_path, identity);
-            ExitCode::from(EXIT_STARTUP_FAILURE)
-        }
-    }
+fn finish_signal_error(home_path: &Path, identity: &str) -> ExitCode {
+    logging::error_event(
+        identity,
+        "shutdown_signal_failed",
+        "signal-listener-failed",
+        "could not listen for a stop signal",
+    );
+    cleanup_owner_record(home_path, identity);
+    ExitCode::from(EXIT_STARTUP_FAILURE)
 }
 
 fn finish_clean(home_path: &Path, identity: &str) -> ExitCode {

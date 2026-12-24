@@ -149,6 +149,10 @@ impl ProviderWorkerSystem {
     }
 
     pub async fn shutdown(mut self) {
+        self.shutdown_in_place().await;
+    }
+
+    pub(crate) async fn shutdown_in_place(&mut self) {
         self.handle.close_all_workers().await;
         if let Ok(mut links) = self.handle.links.lock() {
             *links = None;

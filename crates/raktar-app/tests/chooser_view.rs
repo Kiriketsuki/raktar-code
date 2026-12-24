@@ -49,7 +49,16 @@ fn save_drafts(dir: &TempDir, drafts: &[Draft]) {
         .expect("save drafts");
 }
 
-fn local_environment(status: &str, message: Option<&str>, enabled: bool) -> EnvironmentViewData {
+fn local_environment_with_models(
+    status: &str,
+    message: Option<&str>,
+    enabled: bool,
+    models: &[(&str, &str, bool)],
+) -> EnvironmentViewData {
+    let models: Vec<Value> = models
+        .iter()
+        .map(|(id, name, default)| json!({"id": id, "name": name, "default_flag": default}))
+        .collect();
     let record = json!({
         "provider_id": "local",
         "status": status,
@@ -58,10 +67,7 @@ fn local_environment(status: &str, message: Option<&str>, enabled: bool) -> Envi
         "sign_in_status": "unknown",
         "message": message,
         "checked_at": "2027-01-01T00:00:00Z",
-        "models": [
-            {"id": "m1", "name": "First", "default_flag": false},
-            {"id": "m2", "name": "Second", "default_flag": false}
-        ],
+        "models": models,
         "permission_modes": LOCAL_MODES
     });
     let settings = LocalAgentSettings {
@@ -81,6 +87,15 @@ fn local_environment(status: &str, message: Option<&str>, enabled: bool) -> Envi
         startup_report: Arc::new(None),
     };
     EnvironmentViewData::Live(Arc::new(parts))
+}
+
+fn local_environment(status: &str, message: Option<&str>, enabled: bool) -> EnvironmentViewData {
+    local_environment_with_models(
+        status,
+        message,
+        enabled,
+        &[("m1", "First", false), ("m2", "Second", false)],
+    )
 }
 
 fn send_event(visual: &mut VisualTestContext, window: AnyWindowHandle, event: ShellEvent) {
@@ -173,6 +188,89 @@ fn draft_chooser_modes_last_choice_and_narrow_row(cx: &mut TestAppContext) {
     let send = visual.debug_bounds("composer-send").expect("send control");
     assert!(send.right().as_f32() <= 400.0 + 0.5);
     assert!(send.left().as_f32() >= 0.0);
+}
+
+#[gpui::test]
+fn w1_open_list_updates_when_marked_model_leaves(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = setup_draft(
+        cx,
+        "list-marked-leaves",
+        draft(None, None, None, "hello"),
+        Some(local_environment("ready", None, true)),
+    );
+    click(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
+    support::press(&mut visual, "down");
+    send_event(
+        &mut visual,
+        window,
+        ShellEvent::Environment(local_environment_with_models(
+            "ready",
+            None,
+            true,
+            &[("m1", "First", false)],
+        )),
+    );
+    let tree = support::a11y_tree(&mut visual);
+    assert!(!tree.contains("Second"));
+    assert!(tree.contains("First"));
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Local agent: First"));
+}
+
+#[gpui::test]
+fn w1_open_list_updates_when_another_model_leaves(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = setup_draft(
+        cx,
+        "list-other-leaves",
+        draft(None, None, None, "hello"),
+        Some(local_environment("ready", None, true)),
+    );
+    click(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
+    support::press(&mut visual, "down");
+    send_event(
+        &mut visual,
+        window,
+        ShellEvent::Environment(local_environment_with_models(
+            "ready",
+            None,
+            true,
+            &[("m2", "Second", false)],
+        )),
+    );
+    let tree = support::a11y_tree(&mut visual);
+    assert!(!tree.contains("First"));
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Local agent: Second"));
+}
+
+#[gpui::test]
+fn w1_open_list_closes_when_the_route_changes(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = setup_draft(
+        cx,
+        "list-route-change",
+        draft(None, None, None, "hello"),
+        Some(local_environment("ready", None, true)),
+    );
+    click(&mut visual, chooser_texts::CHOOSER_CONTROL_ID);
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+            .is_some()
+    );
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(Route::Home, window, cx);
+    });
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    assert!(
+        visual
+            .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
+            .is_none()
+    );
 }
 
 #[gpui::test]

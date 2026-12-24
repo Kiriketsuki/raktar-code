@@ -57,17 +57,19 @@ fn chooser_popup_scrolls_sixty_models_at_window_height_600(cx: &mut TestAppConte
     let (view, cx) = cx.add_window_view(move |_window, cx| ChooserPopupView::new(cx, parts));
     cx.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
     let content = PopupContent {
-        models: model_rows(),
-        modes: Vec::new(),
-        provider_line: Some(ProviderLine {
-            provider_id: Some("local".to_string()),
-            name: "Local agent".to_string(),
-            status_words: Some("Ready"),
-            available: true,
-            show_settings_control: false,
-        }),
-        mode_label: "Unrestricted".to_string(),
-        mode_changing: false,
+        data: PopupData {
+            models: model_rows(),
+            modes: Vec::new(),
+            provider_line: Some(ProviderLine {
+                provider_id: Some("local".to_string()),
+                name: "Local agent".to_string(),
+                status_words: Some("Ready"),
+                available: true,
+                show_settings_control: false,
+            }),
+            mode_label: "Unrestricted".to_string(),
+            mode_changing: false,
+        },
         return_focus,
     };
     view.update_in(cx, |view, window, cx| view.open_models(content, window, cx));

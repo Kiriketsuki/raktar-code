@@ -286,6 +286,7 @@ impl MainWindow {
         }
         let data = self.view.thread().cloned();
         self.sync_thread_mode_state();
+        self.sync_chooser_popup(cx);
         self.timeline
             .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
         self.sync_stop_state(cx);

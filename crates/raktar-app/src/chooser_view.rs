@@ -38,12 +38,16 @@ pub enum ChooserEvent {
     ModeChosen(raktar_client::PermissionMode),
 }
 
-pub(crate) struct PopupContent {
+pub(crate) struct PopupData {
     pub models: Vec<ModelRow>,
     pub modes: Vec<ModeRow>,
     pub provider_line: Option<ProviderLine>,
     pub mode_label: String,
     pub mode_changing: bool,
+}
+
+pub(crate) struct PopupContent {
+    pub data: PopupData,
     pub return_focus: FocusHandle,
 }
 
@@ -88,11 +92,11 @@ impl ChooserPopupView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model_rows = content.models;
-        self.mode_rows = content.modes;
-        self.provider_line = content.provider_line;
-        self.mode_label = Some(content.mode_label);
-        self.mode_changing = content.mode_changing;
+        self.model_rows = content.data.models;
+        self.mode_rows = content.data.modes;
+        self.provider_line = content.data.provider_line;
+        self.mode_label = Some(content.data.mode_label);
+        self.mode_changing = content.data.mode_changing;
         self.return_focus = Some(content.return_focus);
         self.open = ChooserOpenState::open_models(&self.model_rows);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -107,16 +111,39 @@ impl ChooserPopupView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model_rows = content.models;
-        self.mode_rows = content.modes;
-        self.provider_line = content.provider_line;
-        self.mode_label = Some(content.mode_label);
-        self.mode_changing = content.mode_changing;
+        self.model_rows = content.data.models;
+        self.mode_rows = content.data.modes;
+        self.provider_line = content.data.provider_line;
+        self.mode_label = Some(content.data.mode_label);
+        self.mode_changing = content.data.mode_changing;
         self.return_focus = Some(content.return_focus);
         self.open = ChooserOpenState::open_modes(&self.mode_rows);
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.register_part(cx);
         window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn refresh(&mut self, data: PopupData, cx: &mut Context<Self>) {
+        self.model_rows = data.models;
+        self.mode_rows = data.modes;
+        self.provider_line = data.provider_line;
+        self.mode_label = Some(data.mode_label);
+        self.mode_changing = data.mode_changing;
+        self.open = self
+            .open
+            .clone()
+            .reconcile(&self.model_rows, &self.mode_rows);
+        cx.notify();
+    }
+
+    pub(crate) fn close_on_route_change(&mut self, cx: &mut Context<Self>) {
+        if !self.is_open() {
+            return;
+        }
+        self.open_parts
+            .update(cx, |state, _| state.close(CHOOSER_PART_ID));
+        self.open = ChooserOpenState::closed();
         cx.notify();
     }
 

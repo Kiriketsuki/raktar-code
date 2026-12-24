@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use gpui::{Context, Window, actions};
 
+use crate::app_lifecycle::{fatal_shown, with_drafts};
 use crate::catalog_data::CatalogData;
 use crate::home_route::pick_project;
 use crate::local_state::Draft;
-use crate::main_window::{AppRuntime, MainWindow};
+use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::route_view::Route;
 use crate::texts;
@@ -65,27 +66,17 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fatal_shown = cx
-            .try_global::<AppRuntime>()
-            .is_some_and(|runtime| runtime.fatal_shown);
+        let fatal = fatal_shown(cx);
         let modal_open = {
             let parts = self.open_parts.read(cx);
             let overlay_only = self.frame.overlay_open() && parts.len() == 1;
             !parts.is_empty() && !overlay_only
         };
-        let project_id = cx.try_global::<AppRuntime>().and_then(|runtime| {
-            new_thread_project_id(
-                self.view.route(),
-                self.view.catalog(),
-                &runtime.state_writer.state().drafts,
-            )
-        });
-        if !new_thread_allowed(
-            self.app_shown,
-            fatal_shown,
-            modal_open,
-            project_id.is_some(),
-        ) {
+        let project_id = with_drafts(cx, |drafts| {
+            new_thread_project_id(self.view.route(), self.view.catalog(), drafts)
+        })
+        .flatten();
+        if !new_thread_allowed(self.app_shown, fatal, modal_open, project_id.is_some()) {
             return;
         }
         let Some(project_id) = project_id else {
@@ -95,7 +86,7 @@ impl MainWindow {
             Ok(draft_id) => draft_id,
             Err(reason) => {
                 let notice = new_thread_failed_notice(&reason);
-                self.drafts.push_notice(notice);
+                self.push_notice(notice, cx);
                 return;
             }
         };

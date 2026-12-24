@@ -76,16 +76,6 @@ pub fn draft_composer_top(area_height: f32, window_height: f32, composer_height:
     base.min(lower_edge_limit).max(0.0)
 }
 
-/// Width of the centred composer column. Spec 11 B46.
-pub fn draft_composer_width(window_width: f32, area_width: f32) -> f32 {
-    let margin = if window_width < theme::COMPOSER_COLUMN_NARROW_WINDOW_WIDTH {
-        theme::COMPOSER_COLUMN_NARROW_MARGIN
-    } else {
-        theme::COMPOSER_COLUMN_MARGIN
-    };
-    (area_width - 2.0 * margin).clamp(0.0, theme::COMPOSER_COLUMN_MAX_WIDTH)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,12 +204,5 @@ mod tests {
         let mut drafts = BTreeMap::new();
         drafts.insert(DRAFT_ID.to_string(), draft(DRAFT_ID, PROJECT_ID, ""));
         assert!(!draft_route_missing(&route, &drafts));
-    }
-
-    #[test]
-    fn b46_composer_width_caps_at_736_and_uses_narrow_margin() {
-        assert_eq!(draft_composer_width(1600.0, 1344.0), 736.0);
-        assert_eq!(draft_composer_width(639.0, 639.0), 615.0);
-        assert_eq!(draft_composer_width(700.0, 700.0), 604.0);
     }
 }

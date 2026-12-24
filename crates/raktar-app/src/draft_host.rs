@@ -2,17 +2,19 @@
 
 use gpui::{App, AppContext, Context, Entity, Subscription, Window};
 
+use crate::app_lifecycle::{
+    local_state, set_draft_text, set_drafts, set_thread_texts, with_drafts,
+};
 use crate::composer_view::{ComposerEvent, ComposerView};
-use crate::draft_model::{draft_composer_width, draft_content, draft_route_missing, draft_top_bar};
+use crate::draft_model::{draft_content, draft_route_missing, draft_top_bar};
 use crate::draft_view::DraftRenderInput;
-use crate::main_window::{AppRuntime, MainWindow, duration_ms, runtime_now};
-use crate::notices::Notice;
+use crate::main_window::MainWindow;
 use crate::open_parts_state::OpenPartsState;
 use crate::route_view::{Route, TopBarContent};
 use crate::saved_text::delete_environment_saved_data;
 use crate::shell_runner::ShellSnapshot;
-use crate::sidebar_frame::SidebarMode;
-use crate::theme::{SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
+use crate::theme::TOP_BAR_HEIGHT;
+use crate::timeline_layout::column_layout;
 
 #[derive(Default)]
 pub struct DraftHost {
@@ -20,7 +22,7 @@ pub struct DraftHost {
     pub bound_draft_id: Option<String>,
     pub focus_pending: bool,
     pub reset_pending: bool,
-    pub notices: Vec<Notice>,
+    pub area_width: f32,
     subscriptions: Vec<Subscription>,
 }
 
@@ -45,14 +47,6 @@ impl DraftHost {
         self.subscriptions.push(focus_lost);
         self.subscriptions.push(composer_subscription);
     }
-
-    pub fn push_notice(&mut self, notice: Notice) {
-        self.notices.push(notice);
-    }
-
-    pub fn pending_notices(&self) -> &[Notice] {
-        &self.notices
-    }
 }
 
 impl MainWindow {
@@ -64,10 +58,6 @@ impl MainWindow {
     ) {
         let open_parts = self.open_parts.clone();
         self.drafts.install(window, cx, open_parts, focus_lost);
-    }
-
-    pub fn pending_notices(&self) -> &[Notice] {
-        self.drafts.pending_notices()
     }
 
     pub(crate) fn apply_snapshot_with_draft_cleanup(
@@ -95,11 +85,11 @@ impl MainWindow {
         let Some(draft_id) = route_draft else {
             return;
         };
-        let text = cx
-            .try_global::<AppRuntime>()
-            .and_then(|runtime| runtime.state_writer.state().drafts.get(&draft_id))
-            .map(|draft| draft.text.clone())
-            .unwrap_or_default();
+        let text = with_drafts(cx, |drafts| {
+            drafts.get(&draft_id).map(|draft| draft.text.clone())
+        })
+        .flatten()
+        .unwrap_or_default();
         if let Some(composer) = self.drafts.composer.clone() {
             composer.update(cx, |composer, cx| composer.set_text(&text, cx));
         }
@@ -142,13 +132,7 @@ impl MainWindow {
             return;
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
-        let now_ms = duration_ms(runtime_now(&*cx));
-        if !cx.has_global::<AppRuntime>() {
-            return;
-        }
-        cx.global_mut::<AppRuntime>()
-            .state_writer
-            .set_draft_text(&draft_id, text, now_ms);
+        set_draft_text(cx, &draft_id, text);
     }
 
     pub(crate) fn on_environment_identity_changed(
@@ -165,18 +149,14 @@ impl MainWindow {
         if old_identity == new_identity {
             return;
         }
-        let Some((drafts, thread_texts)) = cx.try_global::<AppRuntime>().map(|runtime| {
-            let state = runtime.state_writer.state().clone();
-            let next = delete_environment_saved_data(state, &old_identity);
-            (next.drafts, next.thread_texts)
-        }) else {
+        let Some(next) =
+            local_state(cx).map(|state| delete_environment_saved_data(state, &old_identity))
+        else {
             return;
         };
-        let draft_gone = draft_route_missing(self.view.route(), &drafts);
-        let now_ms = duration_ms(runtime_now(&*cx));
-        let runtime = cx.global_mut::<AppRuntime>();
-        runtime.state_writer.set_drafts(drafts, now_ms);
-        runtime.state_writer.set_thread_texts(thread_texts, now_ms);
+        let draft_gone = draft_route_missing(self.view.route(), &next.drafts);
+        set_drafts(cx, next.drafts);
+        set_thread_texts(cx, next.thread_texts);
         if draft_gone {
             self.view = self.view.clone().replace(Route::Home);
             self.maybe_start_home_draft(cx);
@@ -190,17 +170,17 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Option<DraftRenderInput> {
         let draft_id = self.view.route().draft_id()?;
-        let content = {
-            let runtime = cx.try_global::<AppRuntime>()?;
-            draft_content(
-                draft_id,
-                self.view.catalog(),
-                &runtime.state_writer.state().drafts,
-            )?
-        };
+        let content = with_drafts(cx, |drafts| {
+            draft_content(draft_id, self.view.catalog(), drafts)
+        })
+        .flatten()?;
         let window_width = window.viewport_size().width.as_f32();
-        let area_width = self.main_area_width(window_width);
-        let composer_width = draft_composer_width(window_width, area_width);
+        let area_width = if self.drafts.area_width > 0.0 {
+            self.drafts.area_width
+        } else {
+            window_width
+        };
+        let composer_width = column_layout(window_width, area_width).width;
         let composer = self.drafts.composer.clone();
         if let Some(composer) = composer.as_ref() {
             composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));
@@ -211,38 +191,40 @@ impl MainWindow {
             .unwrap_or(0.0);
         let window_height = window.viewport_size().height.as_f32();
         let area_height = (window_height - TOP_BAR_HEIGHT).max(0.0);
+        let weak = cx.weak_entity();
+        let on_area_width = Box::new(move |width: f32, cx: &mut App| {
+            let _ = weak.update(cx, |view, cx| view.observe_draft_area_width(width, cx));
+        });
         Some(DraftRenderInput {
             content,
             composer,
             composer_height,
             window_height,
             area_height,
+            on_area_width,
         })
     }
 
     pub fn top_bar_content(&self, cx: &App) -> TopBarContent {
-        if let Route::Draft { draft_id } = self.view.route()
-            && let Some(runtime) = cx.try_global::<AppRuntime>()
-        {
-            return draft_top_bar(
-                self.view.catalog(),
-                &runtime.state_writer.state().drafts,
-                draft_id,
-            );
+        if let Route::Draft { draft_id } = self.view.route() {
+            if let Some(content) = with_drafts(cx, |drafts| {
+                draft_top_bar(self.view.catalog(), drafts, draft_id)
+            }) {
+                return content;
+            }
         }
         self.view.top_bar()
     }
 
     pub(crate) fn route_is_missing_draft(&self, cx: &App) -> bool {
-        cx.try_global::<AppRuntime>().is_some_and(|runtime| {
-            draft_route_missing(self.view.route(), &runtime.state_writer.state().drafts)
-        })
+        with_drafts(cx, |drafts| draft_route_missing(self.view.route(), drafts)).unwrap_or(false)
     }
 
-    fn main_area_width(&self, window_width: f32) -> f32 {
-        match self.frame.view().sidebar {
-            SidebarMode::Docked => (window_width - SIDEBAR_WIDTH).max(0.0),
-            SidebarMode::Overlay | SidebarMode::Nothing => window_width,
+    pub(crate) fn observe_draft_area_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if width <= 0.0 || (width - self.drafts.area_width).abs() <= f32::EPSILON {
+            return;
         }
+        self.drafts.area_width = width;
+        cx.notify();
     }
 }

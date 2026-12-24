@@ -1,6 +1,6 @@
 //! GPUI view for the draft route of spec 10 B1 to B5, B34, B67 and B70 to B72.
 
-use gpui::{Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, div, px, rgb};
+use gpui::{App, Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, div, px, rgb};
 
 use crate::composer_view::ComposerView;
 use crate::draft_model::{DraftHeading, DraftViewContent, draft_composer_top};
@@ -17,22 +17,27 @@ pub struct DraftRenderInput {
     pub composer_height: f32,
     pub window_height: f32,
     pub area_height: f32,
+    pub on_area_width: Box<dyn Fn(f32, &mut App)>,
 }
 
 pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
-    let heading_text = match input.content.heading {
+    let DraftRenderInput {
+        content,
+        composer,
+        composer_height,
+        window_height,
+        area_height,
+        on_area_width,
+    } = input;
+    let heading_text = match content.heading {
         DraftHeading::Project(title) => title,
         DraftHeading::Unavailable => texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
     };
-    let top = draft_composer_top(
-        input.area_height,
-        input.window_height,
-        input.composer_height,
-    );
-    let heading_bottom = (input.area_height - top + CONTENT_GAP).max(0.0);
+    let top = draft_composer_top(area_height, window_height, composer_height);
+    let heading_bottom = (area_height - top + CONTENT_GAP).max(0.0);
     let frame = draft_frame(theme, heading_text, heading_bottom);
-    let frame = match input.composer {
-        Some(composer) => frame.child(draft_composer(composer, top, input.composer_height)),
+    let frame = match composer {
+        Some(composer) => frame.child(draft_composer(composer, top, composer_height)),
         None => frame,
     };
     div()
@@ -42,6 +47,15 @@ pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
         .h_full()
         .min_w(px(0.0))
         .child(frame)
+        .on_children_prepainted(move |bounds, _window, cx| {
+            let width = bounds
+                .iter()
+                .map(|bounds| bounds.size.width.as_f32())
+                .fold(0.0, f32::max);
+            if width > 0.0 {
+                on_area_width(width, cx);
+            }
+        })
 }
 
 fn draft_frame(theme: &Theme, heading_text: String, heading_bottom: f32) -> Stateful<Div> {

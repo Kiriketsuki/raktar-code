@@ -156,6 +156,9 @@ impl MainWindow {
         main_area: Div,
         cx: &mut Context<Self>,
     ) -> Div {
+        if self.view.route().draft_id().is_some() {
+            return self.render_frame_content_flush(theme, main_area, cx);
+        }
         let content = main_content_area(main_area);
         self.render_frame_content_with(theme, content, cx)
     }

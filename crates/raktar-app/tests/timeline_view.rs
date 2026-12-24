@@ -336,6 +336,33 @@ fn z3_column_width_uses_the_area_beside_the_sidebar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn z3_draft_and_thread_share_one_column_in_one_window(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    visual.simulate_resize(size(px(1024.), px(700.)));
+    draw(&mut visual);
+    with_main(&mut visual, window, |view, _window, cx| {
+        view.apply_catalog_data(catalog(), cx);
+    });
+    draw(&mut visual);
+    assert!(visual.debug_bounds("draft-view").is_some());
+    let draft_column = visual
+        .debug_bounds("text-field")
+        .expect("draft composer field")
+        .size
+        .width
+        .as_f32();
+    assert!(draft_column > 0.0);
+    open_thread(&mut visual, window, a13_data());
+    let thread_column = visual
+        .debug_bounds("timeline-row-u1")
+        .expect("thread row")
+        .size
+        .width
+        .as_f32();
+    assert!((draft_column - thread_column).abs() < 1.0);
+}
+
+#[gpui::test]
 fn z9_user_footer_sits_below_the_box_and_holds_its_height(cx: &mut TestAppContext) {
     let (window, mut visual) = open_window(cx);
     open_thread(&mut visual, window, hover_fixture());

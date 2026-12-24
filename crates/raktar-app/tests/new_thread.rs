@@ -21,7 +21,6 @@ use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::Draft;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_error_window, open_main_window};
 use raktar_app::new_thread::{new_thread_allowed, new_thread_project_id};
-use raktar_app::notices::NoticeKind;
 use raktar_app::route_view::{Route, TopBarContent};
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::shortcuts::{Chord, Platform, effective_new_thread_chords, shortcut_label};
@@ -523,7 +522,7 @@ fn b30_a16_new_thread_shortcut_closes_overlay_and_opens_draft(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn d1_new_thread_failure_keeps_a_notice_with_the_reason(cx: &mut TestAppContext) {
+fn d1_new_thread_failure_shows_a_notice_with_the_reason(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window(cx, "shortcut-failure-notice");
     send_event(
         &mut visual,
@@ -536,16 +535,11 @@ fn d1_new_thread_failure_keeps_a_notice_with_the_reason(cx: &mut TestAppContext)
     focus_root(&mut visual, window);
     press_shortcut(&mut visual, primary_key("n"));
     assert_eq!(route_of(&mut visual, window), thread_route());
-    let notice = with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.pending_notices().last().cloned()
-    })
-    .expect("notice");
-    assert_eq!(notice.kind, NoticeKind::Error);
-    assert!(
-        notice
-            .text
-            .contains("environment of the draft is not known")
-    );
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("The new thread could not open"));
+    assert!(tree.contains("the environment of the draft is not known"));
 }
 
 fn open_overlay(visual: &mut VisualTestContext, window: AnyWindowHandle) {

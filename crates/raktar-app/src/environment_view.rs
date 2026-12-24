@@ -2,9 +2,10 @@
 
 use gpui::{Action, App, Context, KeyBinding, SharedString, Unbind};
 
+use crate::app_lifecycle::{set_shortcut_bindings, shortcut_bindings};
 use crate::environment_bindings::KeyboardBindings;
 use crate::environment_data::EnvironmentViewData;
-use crate::main_window::{AppRuntime, MainWindow};
+use crate::main_window::MainWindow;
 use crate::new_thread::NewThread;
 use crate::shortcuts::{
     Chord, Platform, chord_keybinding_text, effective_new_thread_chords,
@@ -26,9 +27,7 @@ pub(crate) fn default_shortcuts() -> AppliedShortcuts {
 }
 
 pub(crate) fn initial_shortcuts(cx: &Context<MainWindow>) -> AppliedShortcuts {
-    cx.try_global::<AppRuntime>()
-        .map(|runtime| runtime.shortcut_bindings.clone())
-        .unwrap_or_else(default_shortcuts)
+    shortcut_bindings(cx).unwrap_or_else(default_shortcuts)
 }
 
 pub(crate) fn bind_default_shortcuts(cx: &mut App) -> Result<(), String> {
@@ -70,9 +69,7 @@ impl MainWindow {
             .or_else(|| rebind_shortcuts(cx, &previous, &default_shortcuts()));
         if let Some(applied) = applied {
             self.applied_shortcuts = applied.clone();
-            if cx.has_global::<AppRuntime>() {
-                cx.global_mut::<AppRuntime>().shortcut_bindings = applied;
-            }
+            set_shortcut_bindings(cx, applied);
         }
     }
 }

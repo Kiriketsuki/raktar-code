@@ -14,7 +14,7 @@ const HOST: &str = "127.0.0.1";
 const ID_LIMIT: usize = 256;
 const OVER_LIMIT: usize = 257;
 const CARD_PATH: &str = "/v1/environment/card";
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = common::WAIT_TIMEOUT;
 
 fn spawn_test_server(home: &TempHome) -> (common::ServerProcess, u16, String) {
     let port = free_loopback_port(HOST);

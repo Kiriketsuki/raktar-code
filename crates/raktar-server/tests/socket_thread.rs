@@ -20,7 +20,7 @@ use raktar_wire::{Envelope, EnvelopeKind};
 use serde_json::{Value as JsonValue, json};
 
 const BASE_SECONDS: i64 = 1_798_761_600;
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = common::WAIT_TIMEOUT;
 const THREAD_ID: &str = "thread-1";
 const LAG_EVENTS: usize = 513;
 const OVERFLOW_EVENTS: usize = 1_001;

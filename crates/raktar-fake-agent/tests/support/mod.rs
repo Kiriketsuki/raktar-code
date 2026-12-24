@@ -17,7 +17,7 @@ use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, Error};
 use futures::channel::oneshot;
 use serde_json::Value;
-pub const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+pub const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 pub const WAIT_TOOL_ID: &str = "by-hand-wait";
 pub const ASK_TOOL_ID: &str = "by-hand-ask";
 

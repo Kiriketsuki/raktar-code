@@ -5,7 +5,9 @@ use std::time::Duration;
 use raktar_wire::{CONNECTION_PASS, SESSION_START};
 use serde_json::{Value, json};
 
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+use super::WAIT_TIMEOUT;
+
+const HTTP_TIMEOUT: Duration = WAIT_TIMEOUT;
 const HEADER_END: &[u8] = b"\r\n\r\n";
 const READ_CHUNK_BYTES: usize = 8 * 1024;
 

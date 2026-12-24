@@ -3,14 +3,19 @@
 pub mod composer;
 
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
 };
 use raktar_app::OpenPartsState;
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
+use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_client::{ConnectionState, ConnectionUpdate};
+
+const FIRST_SNAPSHOT_LIMIT: Duration = Duration::from_secs(5);
+const FIRST_SNAPSHOT_STEP: Duration = Duration::from_millis(10);
 
 pub fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
@@ -63,6 +68,21 @@ pub fn connected_snapshot_optional(identity: Option<&str>) -> ShellEvent {
         server_ready: true,
         readiness_seen: true,
     })
+}
+
+pub fn wait_for_first_worker_snapshot(handle: &ShellHandle) {
+    let deadline = Instant::now() + FIRST_SNAPSHOT_LIMIT;
+    while Instant::now() < deadline {
+        if handle
+            .drain_events()
+            .into_iter()
+            .any(|event| matches!(event, ShellEvent::Snapshot(_)))
+        {
+            return;
+        }
+        thread::sleep(FIRST_SNAPSHOT_STEP);
+    }
+    panic!("the shell worker did not send its first snapshot");
 }
 
 pub fn a11y_tree(cx: &mut VisualTestContext) -> String {

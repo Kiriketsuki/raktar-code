@@ -108,6 +108,7 @@ fn open_window_with_shell(
     .expect("create launcher");
     let shell = raktar_app::shell_connection::LocalConnectionShell::new(launcher);
     let handle = ShellHandle::spawn(shell, Instant::now()).expect("spawn shell worker");
+    support::wait_for_first_worker_snapshot(&handle);
     open_window_in(cx, dir, width, height, Some(handle))
 }
 fn open_window_in(
@@ -166,7 +167,6 @@ fn connected_snapshot() -> ShellEvent {
         readiness_seen: true,
     })
 }
-
 fn connect(visual: &mut VisualTestContext, window: AnyWindowHandle) {
     with_main_view(visual, window, |view, _window, cx| {
         view.apply_shell_event(connected_snapshot(), ZERO, cx);

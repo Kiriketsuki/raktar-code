@@ -309,6 +309,21 @@ impl TextFieldView {
         self.model.borrow().hidden()
     }
 
+    pub fn invalid(&self) -> bool {
+        self.props.invalid
+    }
+
+    pub fn label(&self) -> &str {
+        self.props.label.as_str()
+    }
+
+    pub fn set_label(&mut self, label: String, cx: &mut Context<Self>) {
+        if self.props.label != label {
+            self.props.label = label;
+            cx.notify();
+        }
+    }
+
     pub fn undo_depth(&self) -> usize {
         self.model.borrow().undo_depth()
     }
@@ -440,6 +455,12 @@ impl TextFieldView {
     pub fn set_mode(&mut self, mode: FieldMode, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.take_model();
         let next = current.with_mode(mode);
+        self.store_model(next, false, window, cx);
+    }
+
+    pub fn set_hidden(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.take_model();
+        let next = current.with_hidden(hidden);
         self.store_model(next, false, window, cx);
     }
 

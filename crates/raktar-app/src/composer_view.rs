@@ -56,8 +56,10 @@ impl ComposerView {
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.field
-            .read_with(cx, |field, _| field.focus_handle().clone())
+        let handle = self
+            .field
+            .read_with(cx, |field, _| field.focus_handle().clone());
+        handle.tab_stop(true)
     }
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {

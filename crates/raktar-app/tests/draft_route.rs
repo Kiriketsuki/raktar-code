@@ -552,6 +552,18 @@ fn b76_dialog_keeps_focus_until_close_then_composer_takes_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn b76_composer_focus_handle_is_a_tab_stop(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "b76-tab-stop", None, false, |_| {});
+    open_draft(&mut visual, window, DRAFT_ID);
+    let is_tab_stop = with_main_view(&mut visual, window, |view, _window, cx| {
+        view.composer_view().is_some_and(|composer| {
+            composer.read_with(cx, |composer, cx| composer.focus_handle(cx).tab_stop)
+        })
+    });
+    assert!(is_tab_stop);
+}
+
+#[gpui::test]
 fn b27_close_flushes_pending_draft_text_at_once(cx: &mut TestAppContext) {
     let saved = draft(DRAFT_ID, ENVIRONMENT_ID, PROJECT_ID, "old");
     let (dir, window, mut visual) = open_window(cx, "b27-close", None, false, move |dir| {

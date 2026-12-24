@@ -206,6 +206,7 @@ fn is_open(visual: &mut VisualTestContext, window: AnyWindowHandle) -> bool {
 }
 
 fn press_key(visual: &mut VisualTestContext, key: &str) {
+    let key = Box::leak(key.to_string().into_boxed_str());
     let keystroke = Keystroke::parse(key).expect("keystroke");
     visual.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
@@ -217,6 +218,7 @@ fn press_key(visual: &mut VisualTestContext, key: &str) {
 }
 
 fn hold_key(visual: &mut VisualTestContext, key: &str) {
+    let key = Box::leak(key.to_string().into_boxed_str());
     let keystroke = Keystroke::parse(key).expect("keystroke");
     visual.simulate_event(KeyDownEvent {
         keystroke,
@@ -429,15 +431,21 @@ fn b2_b236_a2_eight_tabs_scroll_and_the_active_tab_comes_into_view(cx: &mut Test
         .debug_bounds(WORK_PANEL_PANEL_ID)
         .expect("open panel");
     let strip = visual.debug_bounds(WORK_PANEL_TABS_ID).expect("tab strip");
-    assert!(strip.size.width <= panel.size.width + 0.5);
+    assert!(strip.size.width.as_f32() <= panel.size.width.as_f32() + 0.5);
     let last = visual.debug_bounds("work-panel-tab-7").expect("last tab");
-    assert!(last.origin.x >= panel.origin.x - 0.5);
-    assert!(last.origin.x + last.size.width <= panel.origin.x + panel.size.width + 0.5);
+    assert!(last.origin.x.as_f32() >= panel.origin.x.as_f32() - 0.5);
+    assert!(
+        last.origin.x.as_f32() + last.size.width.as_f32()
+            <= panel.origin.x.as_f32() + panel.size.width.as_f32() + 0.5
+    );
     with_main_view(&mut visual, window, |view, window, cx| {
         view.activate_work_panel_tab(0, window, cx);
     });
     support::draw(&mut visual);
     let first = visual.debug_bounds("work-panel-tab-0").expect("first tab");
-    assert!(first.origin.x >= panel.origin.x - 0.5);
-    assert!(first.origin.x + first.size.width <= panel.origin.x + panel.size.width + 0.5);
+    assert!(first.origin.x.as_f32() >= panel.origin.x.as_f32() - 0.5);
+    assert!(
+        first.origin.x.as_f32() + first.size.width.as_f32()
+            <= panel.origin.x.as_f32() + panel.size.width.as_f32() + 0.5
+    );
 }

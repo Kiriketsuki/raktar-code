@@ -113,6 +113,7 @@ async fn commit_thread_conversation(
         result.outcome_sequence,
         &result,
         &decision.events,
+        &decision.read_model_changes,
     ) {
         log_provider_commit_error(THREAD_CONVERSATION_EVENT, error.tag());
     }

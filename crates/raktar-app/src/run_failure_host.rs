@@ -6,6 +6,7 @@ use gpui::{ClipboardItem, Context, Div, FocusHandle, div};
 use crate::main_window::MainWindow;
 use crate::run_failure_notice::{PresentedRunRef, RunFailureNotice, RunFailureNoticeModel};
 use crate::theme::Theme;
+use crate::top_notice_height::TopNoticeHeight;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopNoticeSlot {
@@ -27,9 +28,7 @@ pub fn top_notice_order(run_failure: bool, agent: bool) -> Vec<TopNoticeSlot> {
 pub struct RunFailureHost {
     pub(crate) model: RunFailureNoticeModel,
     pub(crate) notice: Option<RunFailureNotice>,
-    pub(crate) notice_height: f32,
-    pub(crate) open_thread: Option<String>,
-    pub(crate) scroll_on_measure: bool,
+    pub(crate) column: TopNoticeHeight,
     pub(crate) close_focus: FocusHandle,
     pub(crate) copy_focus: FocusHandle,
 }
@@ -39,9 +38,7 @@ impl RunFailureHost {
         Self {
             model: RunFailureNoticeModel::new(),
             notice: None,
-            notice_height: 0.0,
-            open_thread: None,
-            scroll_on_measure: false,
+            column: TopNoticeHeight::default(),
             close_focus: cx.focus_handle().tab_stop(true),
             copy_focus: cx.focus_handle().tab_stop(true),
         }
@@ -70,51 +67,33 @@ impl MainWindow {
             });
             model.notice(thread_id, revision, presented, projection)
         });
-        let was_visible = self.run_failure.notice.is_some();
-        let next_visible = next.is_some();
-        let changed = self.run_failure.notice != next;
-        let same_thread_open = thread_id.is_some() && self.run_failure.open_thread == thread_id;
-        if self.run_failure.open_thread != thread_id {
-            self.run_failure.scroll_on_measure = false;
-        }
-        let scroll_delta = if was_visible && !next_visible && same_thread_open {
-            let height = self.run_failure.notice_height;
-            self.run_failure.notice_height = 0.0;
-            self.run_failure.scroll_on_measure = false;
-            -height
-        } else {
-            if was_visible && !next_visible {
-                self.run_failure.notice_height = 0.0;
-            }
-            0.0
-        };
-        if was_visible && !next_visible {
-            self.run_failure.scroll_on_measure = false;
-        } else if !was_visible && next_visible {
-            self.run_failure.scroll_on_measure = same_thread_open;
-        }
-        self.run_failure.notice = next;
-        if was_visible != next_visible {
-            self.timeline.update(cx, |timeline, cx| {
-                timeline.adjust_for_notice(scroll_delta, cx)
-            });
-        }
-        self.run_failure.open_thread = thread_id;
-        if changed {
+        if self.run_failure.notice != next {
+            self.run_failure.notice = next;
             cx.notify();
         }
     }
 
-    pub(crate) fn observe_notice_height(&mut self, height: f32, cx: &mut Context<Self>) {
-        if (height - self.run_failure.notice_height).abs() < 0.5 {
-            return;
-        }
-        let delta = height - self.run_failure.notice_height;
-        self.run_failure.notice_height = height;
-        if self.run_failure.scroll_on_measure {
-            self.run_failure.scroll_on_measure = false;
+    pub(crate) fn top_notice_height(&self) -> f32 {
+        self.run_failure.column.height()
+    }
+
+    fn observe_notice_height(
+        &mut self,
+        thread_id: Option<&str>,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.run_failure.column.height();
+        if let Some(delta) = self.run_failure.column.observe(thread_id, height) {
             self.timeline
                 .update(cx, |timeline, cx| timeline.adjust_for_notice(delta, cx));
+        }
+        if self.run_failure.column.height() != before {
+            // A draft places its composer from this height, so it needs one more draw.
+            let weak = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
         }
     }
 
@@ -136,44 +115,47 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn render_top_notices(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let slots = top_notice_order(self.run_failure.notice.is_some(), false);
-        if slots.is_empty() {
-            return None;
-        }
-        let weak = cx.weak_entity();
+    /// The column under the top bar. It is in the tree without a notice too, so
+    /// that each change of its height is measured.
+    pub(crate) fn render_top_notices(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut agent = self.agent_notice_element(theme, cx);
+        let slots = top_notice_order(self.run_failure.notice.is_some(), agent.is_some());
         let mut column = div().flex().flex_col().flex_none().w_full();
         for slot in slots {
-            if slot != TopNoticeSlot::RunFailure {
-                continue;
-            }
-            let Some(notice) = self.run_failure.notice.as_ref() else {
-                continue;
+            column = match slot {
+                TopNoticeSlot::RunFailure => column.children(self.run_failure_element(theme, cx)),
+                TopNoticeSlot::Agent => column.children(agent.take()),
             };
-            let close = cx.listener(|this: &mut MainWindow, _: &gpui::ClickEvent, _window, cx| {
-                this.close_run_failure_notice(cx);
-            });
-            let copy = cx.listener(|this: &mut MainWindow, _: &gpui::ClickEvent, _window, cx| {
-                this.copy_run_failure_notice(cx);
-            });
-            column = column.child(crate::run_failure_notice_view::render_run_failure_notice(
-                theme,
-                notice,
-                &self.run_failure.close_focus,
-                &self.run_failure.copy_focus,
-                close,
-                copy,
-            ));
         }
-        Some(column.on_children_prepainted(move |bounds, _window, cx| {
+        let weak = cx.weak_entity();
+        let thread_id = self.current_thread_id();
+        column.on_children_prepainted(move |bounds, _window, cx| {
             let height = bounds
                 .iter()
                 .map(|bounds| bounds.size.height.as_f32())
                 .sum();
-            if height > 0.0 {
-                let _ = weak.update(cx, |view, cx| view.observe_notice_height(height, cx));
-            }
-        }))
+            let _ = weak.update(cx, |view, cx| {
+                view.observe_notice_height(thread_id.as_deref(), height, cx)
+            });
+        })
+    }
+
+    fn run_failure_element(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let notice = self.run_failure.notice.as_ref()?;
+        let close = cx.listener(|this: &mut MainWindow, _: &gpui::ClickEvent, _window, cx| {
+            this.close_run_failure_notice(cx);
+        });
+        let copy = cx.listener(|this: &mut MainWindow, _: &gpui::ClickEvent, _window, cx| {
+            this.copy_run_failure_notice(cx);
+        });
+        Some(crate::run_failure_notice_view::render_run_failure_notice(
+            theme,
+            notice,
+            &self.run_failure.close_focus,
+            &self.run_failure.copy_focus,
+            close,
+            copy,
+        ))
     }
 }
 

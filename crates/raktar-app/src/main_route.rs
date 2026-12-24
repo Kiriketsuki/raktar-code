@@ -16,6 +16,7 @@ use crate::home_route::{HomeContent, HomeDraftRequest};
 use crate::home_view::{ClickAction, HomeActions, render_home_content};
 use crate::local_state::open_or_create_project_draft;
 use crate::main_window::{MainWindow, body_text, heading_text, open_error_window};
+use crate::model_choice::{ProviderData, new_draft_choice};
 use crate::notice_view::StandingNoticeView;
 use crate::route_view::{
     CatalogData, Route, RouteContent, RouteHistory, RouteResult, RouteView, ThreadData,
@@ -55,6 +56,7 @@ impl MainWindow {
     pub fn open_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
         self.close_overlay_for_navigation(window, cx);
+        let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
         if self.route_is_missing_draft(cx) {
@@ -67,12 +69,16 @@ impl MainWindow {
         self.sync_thread(before, cx);
         self.sync_run_failure_notice(cx);
         self.sync_composer_for_route(cx);
+        if popup_open {
+            self.focus_after_popup_route_change(window, cx);
+        }
         cx.notify();
     }
 
     pub fn replace_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
         self.close_overlay_for_navigation(window, cx);
+        let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
         if self.route_is_missing_draft(cx) {
@@ -85,6 +91,9 @@ impl MainWindow {
         self.sync_thread(before, cx);
         self.sync_run_failure_notice(cx);
         self.sync_composer_for_route(cx);
+        if popup_open {
+            self.focus_after_popup_route_change(window, cx);
+        }
         cx.notify();
     }
 
@@ -263,7 +272,10 @@ impl MainWindow {
     ) -> Result<String, String> {
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
         let state = local_state(cx).ok_or_else(|| RUNTIME_MISSING_MESSAGE.to_string())?;
-        let (next, draft) = open_or_create_project_draft(
+        let prior_route = self.view.route().clone();
+        let open_choice = self.route_model_choice(&prior_route, &state.drafts);
+        let last_choice = state.last_model_choice.clone();
+        let (mut next, mut draft) = open_or_create_project_draft(
             state,
             &environment_id,
             project_id,
@@ -271,6 +283,20 @@ impl MainWindow {
             || new_draft_id(random_id_source),
         )
         .map_err(|error| error.message().to_string())?;
+        let same_draft = matches!(
+            &prior_route,
+            Route::Draft { draft_id } if draft_id == &draft.draft_id
+        );
+        if !same_draft {
+            let providers = ProviderData::from_environment(&self.environment);
+            let choice =
+                new_draft_choice(providers.view(), open_choice.as_ref(), last_choice.as_ref());
+            draft.configured_provider = choice.provider_id;
+            draft.model = choice.model;
+            if let Some(slot) = next.drafts.get_mut(&draft.draft_id) {
+                *slot = draft.clone();
+            }
+        }
         set_drafts(cx, next.drafts);
         Ok(draft.draft_id)
     }
@@ -278,6 +304,8 @@ impl MainWindow {
     pub(crate) fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
         if before != after {
+            self.run_failure.column.forget_thread();
+            self.prune_thread_mode_state(before.as_deref());
             if let Some(message) = set_shell_thread(cx, after.clone()) {
                 open_error_window(cx, ErrorOrigin::Running, message);
             }
@@ -286,6 +314,8 @@ impl MainWindow {
                 .update(cx, |timeline, cx| timeline.set_thread_route(route, cx));
         }
         let data = self.view.thread().cloned();
+        self.sync_thread_mode_state();
+        self.sync_chooser_popup(cx);
         self.timeline
             .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
         self.sync_stop_state(cx);
@@ -315,7 +345,7 @@ pub(crate) struct RouteRenderInput<'a> {
     pub draft: Option<DraftRenderInput>,
     pub thread_composer: Option<Div>,
     pub stop_line: Option<AnyElement>,
-    pub top_notices: Option<Div>,
+    pub top_notices: Div,
     pub home_note: Option<&'static str>,
     pub timeline: &'a Entity<TimelineView>,
 }
@@ -338,7 +368,23 @@ pub(crate) fn render_route_content(
             },
         ),
         RouteResult::Ready(RouteContent::Draft { .. }) => match input.draft {
-            Some(draft) => render_draft_view(theme, draft),
+            Some(draft) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .w_full()
+                .h_full()
+                .min_h(px(0.0))
+                .child(input.top_notices)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .w_full()
+                        .min_h(px(0.0))
+                        .child(render_draft_view(theme, draft)),
+                ),
             None => div(),
         },
         RouteResult::Ready(RouteContent::Thread { .. }) => {
@@ -348,10 +394,7 @@ pub(crate) fn render_route_content(
                 .min_h(px(0.0))
                 .child(input.timeline.clone());
             let mut column = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
-            if let Some(notices) = input.top_notices {
-                column = column.child(notices);
-            }
-            column = column.child(timeline);
+            column = column.child(input.top_notices).child(timeline);
             if let Some(stop_line) = input.stop_line {
                 column = column.child(stop_line);
             }

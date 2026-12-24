@@ -95,6 +95,7 @@ pub enum SendBlocker {
     NoOperateScope,
     NoProject,
     ModeChangePending,
+    ThreadLoading,
     Sending,
     Promoting,
 }

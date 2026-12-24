@@ -4,28 +4,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Role, Stateful, WeakEntity, Window,
-    div, px, rgb,
-};
+use gpui::{Context, Div, Entity, FocusHandle, Role, Stateful, WeakEntity, Window, div, px, rgb};
 use raktar_client::{CreateThreadInput, SendMessageInput};
 
+use crate::agent_notice::AgentNoticeState;
 use crate::app_lifecycle::{
     local_state, saved_text_recovery_needed, saved_unsent_text, set_drafts, set_thread_text,
     set_thread_texts,
 };
+use crate::chooser_view::{ChooserPopupView, PopupAnchor};
 use crate::composer_model::{
-    ActivationFocus, FocusPlace, KeyModifiers, RecoveryFactsKey, ScrollAction, SendBlocker,
-    TextCheck, UnfocusedDecision, activation_focus_target, live_data_facts, recovery_facts_key,
-    send_blocker_from_check, text_check, thread_provider, thread_text_key, unfocused_key_decision,
+    ActivationFocus, FocusPlace, KeyModifiers, RecoveryFactsKey, ScrollAction, TextCheck,
+    UnfocusedDecision, activation_focus_target, live_data_facts, recovery_facts_key, text_check,
+    thread_text_key, unfocused_key_decision,
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
 use crate::local_state::{LocalState, ThreadTextKey, set_draft_text as set_draft_text_in_state};
 use crate::main_window::MainWindow;
-use crate::model_choice::{ProviderData, provider_available};
 use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
+use crate::permission_mode_view::{SetPermissionModeCall, ThreadModeState};
 use crate::promoting_draft_recovery::{
     PromotingAnswer, PromotingRecovery, PromotingRecoveryAction,
 };
@@ -33,8 +32,7 @@ use crate::route_view::Route;
 use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start};
 use crate::send_machine::{NoticeCause, SendMachine, SendOutcome};
 use crate::shortcuts::Platform;
-use crate::stop_host::StopButtonInput;
-use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
+use crate::theme::{CONTENT_GAP, TEXT_SIZE_BODY, Theme};
 use crate::timeline_layout::column_layout;
 use crate::timeline_rows::EarlyMessage;
 
@@ -98,6 +96,18 @@ pub struct ComposerHost {
     pub(crate) deferred: Vec<(ThreadTextKey, String, SendOutcome)>,
     pub(crate) recovery_facts: Option<RecoveryFactsKey>,
     pub(crate) text_check: TextCheck,
+    pub(crate) popup: Option<Entity<ChooserPopupView>>,
+    pub(crate) chooser_route: Option<String>,
+    pub(crate) chooser_anchor: PopupAnchor,
+    pub(crate) mode_states: BTreeMap<String, ThreadModeState>,
+    pub(crate) mode_call: Option<Arc<dyn SetPermissionModeCall>>,
+    pub(crate) notice_state: AgentNoticeState,
+    pub(crate) notice_check: Option<String>,
+    pub(crate) chooser_focus: FocusHandle,
+    pub(crate) mode_focus: FocusHandle,
+    pub(crate) notice_check_focus: FocusHandle,
+    pub(crate) notice_settings_focus: FocusHandle,
+    pub(crate) notice_close_focus: FocusHandle,
     pub send_focus: FocusHandle,
     pub area_width: f32,
 }
@@ -120,6 +130,18 @@ impl ComposerHost {
             deferred: Vec::new(),
             recovery_facts: None,
             text_check: TextCheck::Empty,
+            popup: None,
+            chooser_route: None,
+            chooser_anchor: PopupAnchor::Chooser,
+            mode_states: BTreeMap::new(),
+            mode_call: None,
+            notice_state: AgentNoticeState::new(),
+            notice_check: None,
+            chooser_focus: cx.focus_handle().tab_stop(true),
+            mode_focus: cx.focus_handle().tab_stop(true),
+            notice_check_focus: cx.focus_handle().tab_stop(true),
+            notice_settings_focus: cx.focus_handle().tab_stop(true),
+            notice_close_focus: cx.focus_handle().tab_stop(true),
             send_focus: cx.focus_handle().tab_stop(true),
             area_width: 0.0,
         }
@@ -129,12 +151,9 @@ impl ComposerHost {
 pub struct ThreadComposerInput {
     pub composer: Entity<ComposerView>,
     pub composer_width: f32,
-    pub enabled: bool,
-    pub disabled_reason: Option<String>,
     pub limit_notice: Option<String>,
     pub banner: Option<Entity<StandingNoticeView>>,
-    pub stop_button: Option<StopButtonInput>,
-    pub send_focus: FocusHandle,
+    pub row: Div,
     pub on_area_width: WeakEntity<MainWindow>,
 }
 
@@ -550,50 +569,13 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let input = self.thread_composer_input(window, cx)?;
-        let button = self.composer_action_button(&input, theme, cx);
-        Some(render_thread_composer(theme, input, button))
-    }
-
-    fn composer_action_button(
-        &mut self,
-        input: &ThreadComposerInput,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if let Some(stop) = input.stop_button.clone() {
-            let run_id = stop.run_id.clone();
-            let click = cx.listener(
-                move |this: &mut MainWindow, event: &ClickEvent, window, cx| {
-                    if event.click_count() > 1 {
-                        return;
-                    }
-                    this.handle_stop_click(run_id.clone(), window, cx);
-                },
-            );
-            return crate::stop_line_view::render_composer_stop_button(
-                theme,
-                &stop,
-                &self.composer.send_focus,
-                click,
-            )
-            .into_any_element();
-        }
-        let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
-            this.handle_send_click(window, cx)
-        });
-        send_button(
-            theme,
-            input.enabled,
-            input.disabled_reason.clone(),
-            &self.composer.send_focus,
-            click,
-        )
-        .into_any_element()
+        let input = self.thread_composer_input(theme, window, cx)?;
+        Some(render_thread_composer(theme, input))
     }
 
     fn thread_composer_input(
         &mut self,
+        theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<ThreadComposerInput> {
@@ -609,53 +591,20 @@ impl MainWindow {
         };
         let composer_width = column_layout(window_width, area_width).width;
         composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));
-        let (enabled, disabled_reason, limit_notice) = self.thread_send_controls();
+        let view = self.chooser_view_model(cx)?;
+        let limit_notice = match self.composer.text_check {
+            TextCheck::TooLong { excess } => Some(composer_texts::too_long_notice(excess)),
+            _ => None,
+        };
+        let row = self.composer_control_row(theme, &view, composer_width, cx);
         Some(ThreadComposerInput {
             composer,
             composer_width,
-            enabled,
-            disabled_reason,
             limit_notice,
             banner: self.notice_view.clone(),
-            stop_button: self.composer_stop_button(),
-            send_focus: self.composer.send_focus.clone(),
+            row,
             on_area_width: cx.weak_entity(),
         })
-    }
-
-    fn thread_send_controls(&self) -> (bool, Option<String>, Option<String>) {
-        let pending = self
-            .current_thread_key()
-            .and_then(|key| self.composer.machines.get(&key))
-            .is_some_and(SendMachine::is_sending);
-        let connected = self.state.connection.state == raktar_client::ConnectionState::Connected;
-        let chosen_provider = self
-            .view
-            .route()
-            .thread_id()
-            .and_then(|thread_id| thread_provider(self.view.catalog(), thread_id));
-        let providers = ProviderData::from_environment(&self.environment);
-        let blocker = send_blocker_from_check(
-            self.composer.text_check,
-            connected,
-            provider_available(providers.view(), true, false, chosen_provider),
-        );
-        let limit_notice = match blocker {
-            Some(SendBlocker::TooLong { excess }) => Some(composer_texts::too_long_notice(excess)),
-            _ => None,
-        };
-        let (enabled, disabled_reason) = if pending {
-            (
-                false,
-                Some(composer_texts::SEND_DISABLED_PENDING.to_string()),
-            )
-        } else {
-            (
-                blocker.is_none(),
-                blocker.map(composer_texts::send_disabled_reason),
-            )
-        };
-        (enabled, disabled_reason, limit_notice)
     }
 
     pub(crate) fn current_thread_key(&self) -> Option<ThreadTextKey> {
@@ -690,7 +639,7 @@ pub(crate) fn render_limit_notice(theme: &Theme, text: String) -> Stateful<Div> 
         .child(text)
 }
 
-fn render_thread_composer(theme: &Theme, input: ThreadComposerInput, button: AnyElement) -> Div {
+fn render_thread_composer(theme: &Theme, input: ThreadComposerInput) -> Div {
     let mut column = div()
         .flex()
         .flex_col()
@@ -703,7 +652,7 @@ fn render_thread_composer(theme: &Theme, input: ThreadComposerInput, button: Any
     if let Some(text) = input.limit_notice {
         column = column.child(render_limit_notice(theme, text));
     }
-    column = column.child(input.composer).child(send_row(button));
+    column = column.child(input.composer).child(input.row);
     let area_target = input.on_area_width;
     div()
         .flex()
@@ -724,60 +673,4 @@ fn render_thread_composer(theme: &Theme, input: ThreadComposerInput, button: Any
                     area_target.update(cx, |view, cx| view.observe_thread_area_width(width, cx));
             }
         })
-}
-
-fn send_row(button: AnyElement) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .w_full()
-        .child(button)
-}
-
-pub(crate) fn render_send_controls_row(
-    theme: &Theme,
-    enabled: bool,
-    disabled_reason: Option<String>,
-    focus: &FocusHandle,
-    click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> Div {
-    send_row(send_button(theme, enabled, disabled_reason, focus, click).into_any_element())
-}
-
-fn send_button(
-    theme: &Theme,
-    enabled: bool,
-    disabled_reason: Option<String>,
-    focus: &FocusHandle,
-    click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> Stateful<Div> {
-    let mut button = div()
-        .id("composer-send")
-        .debug_selector(|| "composer-send".to_string())
-        .role(Role::Button)
-        .aria_label(composer_texts::SEND_ARIA_LABEL)
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY));
-    if enabled {
-        button = button
-            .track_focus(focus)
-            .tab_stop(true)
-            .text_color(rgb(theme.palette.foreground))
-            .on_click(click);
-    } else {
-        if let Some(reason) = disabled_reason {
-            button = button.aria_description(reason);
-        }
-        button = button.text_color(rgb(theme.palette.muted_foreground));
-    }
-    button.child(composer_texts::SEND_LABEL)
 }

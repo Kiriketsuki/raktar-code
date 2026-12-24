@@ -870,8 +870,51 @@ fn b47_notice_at_live_end_keeps_last_row_above_composer(cx: &mut TestAppContext)
     assert!(last.origin.y.as_f32() + last.size.height.as_f32() <= field.origin.y.as_f32() + 0.5);
 }
 
+/// The height of the notice has a half pixel and the kept offset is a whole
+/// pixel, so the first return can move a row by half a pixel.
+const PLACE_TOLERANCE: f32 = 1.0;
+/// Returns after the first one keep the same whole offset, so nothing adds up.
+const DRIFT_TOLERANCE: f32 = 0.1;
+const VISIT_ROUNDS: usize = 10;
+const SWITCH_ROUNDS: usize = 3;
+
+/// Checks one return against the first place and against the first return.
+fn assert_kept_place(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+    before: Bounds<Pixels>,
+    first_return: &mut Option<f32>,
+    values: &str,
+) {
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    let now = place_values(visual, selector);
+    let after = visual.debug_bounds(selector).expect("row after return");
+    let after = after.origin.y.as_f32();
+    assert!(
+        (after - before.origin.y.as_f32()).abs() <= PLACE_TOLERANCE,
+        "the row left its place: {selector} {values}, after: {now}"
+    );
+    let first = *first_return.get_or_insert(after);
+    assert!(
+        (after - first).abs() < DRIFT_TOLERANCE,
+        "the row drifts: {selector} first return: {first}, {values}, after: {now}"
+    );
+}
+
+/// The values of one kept place check, so that a red run tells more.
+fn place_values(visual: &mut VisualTestContext, selector: &'static str) -> String {
+    let notice = visual
+        .debug_bounds("run-failure-notice")
+        .map(|bounds| (bounds.origin.y, bounds.size.height));
+    let field = visual
+        .debug_bounds("text-field")
+        .map(|bounds| bounds.origin.y);
+    let row = visual.debug_bounds(selector).map(|bounds| bounds.origin.y);
+    format!("row={row:?} notice={notice:?} field={field:?}")
+}
+
 #[gpui::test]
-fn y2_failed_notice_keeps_place_after_three_visits(cx: &mut TestAppContext) {
+fn y2_failed_notice_keeps_place_after_ten_visits(cx: &mut TestAppContext) {
     let (_dir, window, mut visual, _calls) =
         open_running_thread_with_items(cx, "notice-visit-place", long_items());
     apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
@@ -883,22 +926,21 @@ fn y2_failed_notice_keeps_place_after_three_visits(cx: &mut TestAppContext) {
     draw_settled(&mut visual);
     scroll_to_middle(&mut visual);
     let (selector, before) = first_visible_row(&mut visual);
-    for _ in 0..3 {
+    let values_before = place_values(&mut visual, selector);
+    let mut first_return = None;
+    for round in 0..VISIT_ROUNDS {
         open_route_only(&mut visual, window, OTHER_THREAD_ID);
         draw_settled(&mut visual);
         open_route_only(&mut visual, window, THREAD_ID);
+        let values_no_data = place_values(&mut visual, selector);
         apply_projection(
             &mut visual,
             window,
             projection(RUN_ID, "failed", long_items()),
         );
         draw_settled(&mut visual);
-        assert!(visual.debug_bounds("run-failure-notice").is_some());
-        let after = visual.debug_bounds(selector).expect("row after visit");
-        assert!(
-            (after.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5,
-            "visit keeps the first row in place"
-        );
+        let values = format!("round={round} before: {values_before}, no data: {values_no_data}");
+        assert_kept_place(&mut visual, selector, before, &mut first_return, &values);
     }
 }
 
@@ -915,21 +957,25 @@ fn y2_failed_thread_to_failed_thread_and_back_keeps_place(cx: &mut TestAppContex
     draw_settled(&mut visual);
     scroll_to_middle(&mut visual);
     let (selector, before) = first_visible_row(&mut visual);
+    let values_before = place_values(&mut visual, selector);
     apply_catalog(&mut visual, window, failed_threads_catalog());
     draw_settled(&mut visual);
-    open_route_only(&mut visual, window, OTHER_THREAD_ID);
-    draw_settled(&mut visual);
-    assert!(visual.debug_bounds("run-failure-notice").is_some());
-    open_route_only(&mut visual, window, THREAD_ID);
-    apply_projection(
-        &mut visual,
-        window,
-        projection(RUN_ID, "failed", long_items()),
-    );
-    draw_settled(&mut visual);
-    assert!(visual.debug_bounds("run-failure-notice").is_some());
-    let after = visual.debug_bounds(selector).expect("row after switch");
-    assert!((after.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
+    let mut first_return = None;
+    for round in 0..SWITCH_ROUNDS {
+        open_route_only(&mut visual, window, OTHER_THREAD_ID);
+        draw_settled(&mut visual);
+        assert!(visual.debug_bounds("run-failure-notice").is_some());
+        open_route_only(&mut visual, window, THREAD_ID);
+        let values_no_data = place_values(&mut visual, selector);
+        apply_projection(
+            &mut visual,
+            window,
+            projection(RUN_ID, "failed", long_items()),
+        );
+        draw_settled(&mut visual);
+        let values = format!("round={round} before: {values_before}, no data: {values_no_data}");
+        assert_kept_place(&mut visual, selector, before, &mut first_return, &values);
+    }
 }
 
 #[gpui::test]

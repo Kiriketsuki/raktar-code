@@ -304,7 +304,7 @@ impl WorkerActor {
         };
         let result = agent
             .connection
-            .reactivate_session(native, Path::new(folder), opens_new_worker)
+            .reactivate_session_detailed(native, Path::new(folder), opens_new_worker)
             .await;
         match result {
             Ok(start) => {
@@ -312,9 +312,10 @@ impl WorkerActor {
                 self.apply_session_ready(start, native);
                 Ok(())
             }
-            Err(error) => {
-                let cleaned = policy::clean_error_message(&error.message());
-                self.log_conversation_load_failed(error.tag(), &cleaned);
+            Err(failure) => {
+                let log_text = load_error_log_text(&failure.error, failure.agent_text.as_deref());
+                let error = failure.error;
+                self.log_conversation_load_failed(error.tag(), &log_text);
                 if can_open_new_after_load_error(&error) {
                     self.open_new_conversation(folder, run_id).await
                 } else {
@@ -566,6 +567,18 @@ fn can_open_new_after_load_error(error: &AcpError) -> bool {
             | AcpError::RejectedRequest
             | AcpError::SignInRequired { .. }
     )
+}
+
+fn load_error_log_text(error: &AcpError, agent_text: Option<&str>) -> String {
+    match agent_text {
+        Some(text) => {
+            let home = home_folder_from_env(|name| std::env::var_os(name)).ok();
+            let home_text = home.as_deref().and_then(|path| path.to_str());
+            // Slice 1 has no session tool credential value to remove yet.
+            policy::clean_load_error_log(text, home_text, &[])
+        }
+        None => policy::clean_error_message(&error.message()),
+    }
 }
 
 pub(super) fn acp_failure(error: &AcpError) -> FailureItem {

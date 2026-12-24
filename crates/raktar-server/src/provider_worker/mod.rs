@@ -3,6 +3,7 @@
 mod config;
 mod conversation;
 mod data;
+mod error_text;
 mod paths;
 mod policy;
 mod worker;

@@ -1,6 +1,7 @@
 mod options;
 mod permissions;
 mod prompt_error;
+mod session_reactivate;
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,11 +11,10 @@ use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, CancelNotification, CloseSessionRequest,
     CloseSessionResponse, ConfigOptionUpdate, Content, ContentBlock, ContentChunk,
     DeleteSessionRequest, DeleteSessionResponse, Diff, Implementation, InitializeRequest,
-    InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest,
-    NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
-    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
-    ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
+    InitializeResponse, LoadSessionRequest, MessageId, NewSessionRequest, NewSessionResponse, Plan,
+    PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown, PlanRemoved, PlanUpdate,
+    PlanUpdateContent, PromptRequest, PromptResponse, RequestPermissionOutcome,
+    RequestPermissionRequest, ResumeSessionRequest, SessionCapabilities, SessionCloseCapabilities,
     SessionDeleteCapabilities, SessionNotification, SessionResumeCapabilities, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
     SetSessionModeResponse, StopReason, Terminal, TextContent, ToolCall, ToolCallContent,
@@ -27,6 +27,7 @@ use agent_client_protocol::{
 
 use options::{ScriptOptions, TurnScript};
 use permissions::{permission_request_for, request_permission_after, request_raw_permission_after};
+use session_reactivate::{handle_load_session, handle_resume_session};
 
 const SESSION_ID: &str = "scripted-session";
 static SESSION_ID_VALUE: OnceLock<String> = OnceLock::new();
@@ -46,7 +47,6 @@ const FULL_FINAL_CHUNK: &str = "Done.";
 const PERMISSION_MESSAGE_ID: &str = "permission-choice";
 const FINAL_MESSAGE_ID: &str = "final";
 const EXIT_DELAY: Duration = Duration::from_millis(50);
-const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
 const ENV_MISMATCH_MESSAGE: &str = "scripted environment mismatch";
 const WAIT_CANCEL_CHUNK: &str = "Working.";
 const EXIT_PERMISSION_CHUNK: &str = "Working before exit.";
@@ -314,57 +314,6 @@ fn send_model_update(cx: &ConnectionTo<Client>, options: &ScriptOptions) -> Resu
         .unwrap_or_else(|| current_session_id().to_owned());
     let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
     cx.send_notification(SessionNotification::new(session_id, update))
-}
-
-async fn handle_load_session(
-    request: LoadSessionRequest,
-    responder: Responder<LoadSessionResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/load");
-    log_request(options, &format!("session/load id={}", request.session_id));
-    if options.exit_on_load {
-        std::process::exit(0);
-    }
-    if !options.load_session {
-        return responder.respond_with_error(Error::method_not_found());
-    }
-    if options.fail_load {
-        return responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
-    }
-    if options.sign_in_method.is_some() {
-        return responder.respond_with_error(Error::auth_required());
-    }
-    responder.respond(LoadSessionResponse::new().config_options(options.model_config_options()))
-}
-
-async fn handle_resume_session(
-    request: ResumeSessionRequest,
-    responder: Responder<ResumeSessionResponse>,
-    _cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    log_request(options, "session/resume");
-    log_request(
-        options,
-        &format!("session/resume id={}", request.session_id),
-    );
-    if options.exit_on_load {
-        std::process::exit(0);
-    }
-    if !options.resume_session {
-        return responder.respond_with_error(Error::method_not_found());
-    }
-    if options.fail_load {
-        return responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
-    }
-    if options.sign_in_method.is_some() {
-        return responder.respond_with_error(Error::auth_required());
-    }
-    responder.respond(ResumeSessionResponse::new().config_options(options.model_config_options()))
 }
 
 async fn handle_close_session(
@@ -800,7 +749,7 @@ fn handle_wait_cancel(
     })
 }
 
-fn log_request(options: &ScriptOptions, method: &str) {
+pub(super) fn log_request(options: &ScriptOptions, method: &str) {
     let Some(path) = &options.request_log else {
         return;
     };

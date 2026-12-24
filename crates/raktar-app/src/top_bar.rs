@@ -81,7 +81,7 @@ pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent) -> Div {
     ) {
         (Some(project_title), Some(thread_title)) => row
             .child(letter_tile_view(&letter_tile(project_title)))
-            .child(top_bar_text(project_title, theme.palette.foreground))
+            .child(project_name_text(project_title, theme.palette.foreground))
             .child(top_bar_text(
                 texts::TOP_BAR_SEPARATOR,
                 theme.palette.muted_foreground,
@@ -89,7 +89,7 @@ pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent) -> Div {
             .child(top_bar_text(thread_title, theme.palette.foreground)),
         (Some(project_title), None) => row
             .child(letter_tile_view(&letter_tile(project_title)))
-            .child(top_bar_text(project_title, theme.palette.foreground)),
+            .child(project_name_text(project_title, theme.palette.foreground)),
         (None, Some(thread_title)) => {
             row.child(top_bar_text(thread_title, theme.palette.foreground))
         }
@@ -100,7 +100,9 @@ pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent) -> Div {
 // The tile adds no screen reader node. The project title stands beside it. Spec 07 B40.
 fn letter_tile_view(tile: &LetterTile) -> Div {
     let color = letter_tile_color(tile.color_index);
+    let signs = tile.signs.clone();
     div()
+        .debug_selector(move || format!("top-bar-letter-tile-{signs}"))
         .flex()
         .items_center()
         .justify_center()
@@ -110,6 +112,18 @@ fn letter_tile_view(tile: &LetterTile) -> Div {
         .text_size(px(LETTER_TILE_FONT_SIZE))
         .text_color(rgb(LETTER_TILE_FOREGROUND))
         .child(tile.signs.clone())
+}
+
+fn project_name_text(text: &str, color: u32) -> impl IntoElement {
+    let label = text.to_string();
+    div()
+        .id("top-bar-project-name")
+        .debug_selector(|| "top-bar-project-name".to_string())
+        .role(Role::Label)
+        .aria_label(label.clone())
+        .text_size(px(TOP_BAR_TEXT_SIZE))
+        .text_color(rgb(color))
+        .child(label)
 }
 
 fn top_bar_text(text: &str, color: u32) -> Div {

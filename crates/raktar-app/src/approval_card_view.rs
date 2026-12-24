@@ -652,13 +652,19 @@ fn render_plain_row(
 fn plain_row_header(approval: &ApprovalRow, context: &RenderContext) -> Div {
     let kind = ApprovalKind::from_wire(&approval.kind);
     let status = status_text(&approval.status);
+    let request_id = approval.request_id.clone();
     div()
         .flex()
         .items_center()
         .gap(px(CONTENT_GAP))
         .child(kind.kind_word())
         .children(status.map(|text| {
+            let selector = request_id.clone();
             div()
+                .id(format!("timeline-approval-done-status-{request_id}"))
+                .debug_selector(move || format!("timeline-approval-done-status-{selector}"))
+                .role(Role::Label)
+                .aria_label(text)
                 .text_color(rgb(context.theme.palette.muted_foreground))
                 .child(text)
         }))

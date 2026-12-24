@@ -276,6 +276,9 @@ fn draft_heading(theme: &Theme, heading_text: String, heading_bottom: f32) -> Di
             div()
                 .id(DRAFT_HEADING_ID)
                 .debug_selector(|| DRAFT_HEADING_ID.to_string())
+                .accessibility_id(DRAFT_HEADING_ID)
+                .role(gpui::Role::Heading)
+                .aria_label(heading_text.clone())
                 .text_size(px(TEXT_SIZE_HEADING))
                 .text_color(rgb(theme.palette.foreground))
                 .child(heading_text),

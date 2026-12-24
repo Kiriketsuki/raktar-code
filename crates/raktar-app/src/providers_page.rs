@@ -577,7 +577,7 @@ impl ProvidersPage {
         editable: bool,
         locked: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
         let id = row.id;
         let click = cx.listener(
             move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
@@ -595,6 +595,7 @@ impl ProvidersPage {
             self.sensitive_focus.get(&id).unwrap_or(&self.switch_focus),
             click,
         )
+        .into_any_element()
     }
 
     fn render_record(&self, theme: &Theme) -> AnyElement {

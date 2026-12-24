@@ -1,10 +1,11 @@
-//! Pure second fold pass over finished timeline rows of spec 11 B18 to B20, B63, B64, B67 and B78.
+//! Pure second fold pass over finished timeline rows of spec 11 B18 to B20, B63, B64, B67, B78 and B79.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::fold_texts::{ended_run_label, run_duration_seconds, run_key};
+use crate::fold_texts::{ended_run_label, parse_timestamp_seconds, run_duration_seconds, run_key};
+use crate::route_view::ItemOverrides;
 use crate::thread_status::{
     STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PREPARING,
     STATUS_RUNNING, STATUS_STARTING, run_has_started,
@@ -18,6 +19,7 @@ const ORDINAL_FIELD: &str = "ordinal";
 const USER_MESSAGE_ID_FIELD: &str = "user_message_id";
 const STOPPED_BY_FIELD: &str = "stopped_by";
 const STARTED_AT_FIELD: &str = "started_at";
+const COMPLETED_AT_FIELD: &str = "completed_at";
 const STATUS_DECLINED: &str = "declined";
 const STATUS_STOPPED: &str = "stopped";
 const STATUS_ID_PREFIX: &str = "run-status:";
@@ -32,6 +34,7 @@ const CLOSED_STATUSES: [&str; 4] = [
 pub enum FoldKind {
     Group,
     Run,
+    RunSplit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +73,7 @@ struct RunInfo {
     ended: bool,
     stopped_by: Option<String>,
     duration: Option<u64>,
+    completed_at: Option<i64>,
     user_message_id: Option<String>,
 }
 
@@ -130,8 +134,19 @@ pub fn apply_folds(
     runs: &[Value],
     open_folds: &BTreeSet<String>,
 ) -> FoldOutcome {
+    apply_folds_with_items(base_rows, runs, &[], None, open_folds)
+}
+
+pub fn apply_folds_with_items(
+    base_rows: &[TimelineRow],
+    runs: &[Value],
+    items: &[Value],
+    item_overrides: Option<&ItemOverrides>,
+    open_folds: &BTreeSet<String>,
+) -> FoldOutcome {
     let (infos, run_order) = run_infos(runs);
-    let (plans, standalone) = ended_plans(base_rows, &infos, &run_order, open_folds);
+    let item_times = split::item_end_times(items, item_overrides);
+    let (plans, standalone) = ended_plans(base_rows, &infos, &run_order, &item_times, open_folds);
     let (run_rows, mut owners) = fold_ended_runs(base_rows, &plans);
     let (rows, group_owners) = fold_tool_groups(&run_rows, &infos, open_folds, &standalone);
     owners.extend(group_owners);
@@ -156,6 +171,7 @@ fn run_infos(runs: &[Value]) -> (HashMap<String, RunInfo>, Vec<String>) {
             started: run_value_started(run),
             stopped_by: text_field(run, STOPPED_BY_FIELD).map(str::to_string),
             duration: run_duration_seconds(run),
+            completed_at: text_field(run, COMPLETED_AT_FIELD).and_then(parse_timestamp_seconds),
             user_message_id: text_field(run, USER_MESSAGE_ID_FIELD).map(str::to_string),
         };
         order.push(run_id.to_string());
@@ -177,6 +193,7 @@ fn ended_plans(
     base_rows: &[TimelineRow],
     infos: &HashMap<String, RunInfo>,
     run_order: &[String],
+    item_times: &HashMap<&str, i64>,
     open_folds: &BTreeSet<String>,
 ) -> (Vec<EndedPlan>, HashSet<String>) {
     let index = RowIndex::build(base_rows);
@@ -198,42 +215,24 @@ fn ended_plans(
             continue;
         };
         let final_index = index.final_index_by_run.get(info.run_id.as_str()).copied();
-        let (hidden, run_standalone) = ended_run_sets(rows, final_index);
-        standalone.extend(run_standalone);
+        let first_row = index.first_row_by_run.get(info.run_id.as_str()).copied();
         // A stopped run folds later, while it is the presented run (spec 11 B20).
         let presented_stop = info.status == STATUS_INTERRUPTED
             && newest_run.is_some_and(|newest| newest.run_id == info.run_id);
-        if presented_stop || hidden.is_empty() {
-            continue;
-        }
-        let key = run_key(&info.run_id);
-        let first_row = index.first_row_by_run.get(info.run_id.as_str()).copied();
-        let open = open_folds.contains(&key);
-        plans.push(EndedPlan {
-            key: key.clone(),
-            anchor: ended_anchor(info, first_row, &index.row_ids),
-            hidden: if open { HashSet::new() } else { hidden },
-            row: ended_fold_row(info, key),
+        let (run_plans, run_standalone) = split::build_run_plans(&split::SplitPlanInput {
+            info,
+            rows,
+            final_index,
+            first_row,
+            row_ids: &index.row_ids,
+            item_times,
+            open_folds,
+            presented_stop,
         });
+        standalone.extend(run_standalone);
+        plans.extend(run_plans);
     }
     (plans, standalone)
-}
-
-fn ended_run_sets(
-    rows: &[(usize, &TimelineRow)],
-    final_index: Option<usize>,
-) -> (HashSet<String>, HashSet<String>) {
-    let mut hidden = HashSet::new();
-    let mut standalone = HashSet::new();
-    for (index, row) in rows {
-        let visibility = ended_row_visibility(row, *index, final_index);
-        if visibility.hidden {
-            hidden.insert(row.item_id().to_string());
-        } else if visibility.standalone {
-            standalone.insert(row.item_id().to_string());
-        }
-    }
-    (hidden, standalone)
 }
 
 fn ended_fold_row(info: &RunInfo, key: String) -> FoldRow {
@@ -352,10 +351,12 @@ fn fold_ended_runs(
     let mut before: HashMap<&str, Vec<&EndedPlan>> = HashMap::new();
     let mut after: HashMap<&str, Vec<&EndedPlan>> = HashMap::new();
     for plan in plans {
-        owners.insert(
-            format!("{STATUS_ID_PREFIX}{}", plan.row.run_id),
-            plan.key.clone(),
-        );
+        if plan.row.kind == FoldKind::Run {
+            owners.insert(
+                format!("{STATUS_ID_PREFIX}{}", plan.row.run_id),
+                plan.key.clone(),
+            );
+        }
         match &plan.anchor {
             FoldAnchor::AfterRow(id) => after.entry(id.as_str()).or_default().push(plan),
             FoldAnchor::BeforeRow(id) => before.entry(id.as_str()).or_default().push(plan),
@@ -403,11 +404,12 @@ fn push_plans(rows: &mut Vec<TimelineRow>, plans: &[&EndedPlan], inserted: &mut 
 }
 
 mod group;
+mod split;
 
 #[cfg(test)]
 use group::build_group_fold;
 use group::fold_tool_groups;
-pub(crate) use group::migrate_open_group_keys;
+pub(crate) use group::{group_key_first_item, migrate_open_group_keys};
 
 fn tool_failed(tool: &ToolRow) -> bool {
     tool.item_status.as_deref() == Some(STATUS_FAILED)
@@ -438,3 +440,7 @@ mod tests;
 #[cfg(test)]
 #[path = "timeline_folds_rule_tests.rs"]
 mod rule_tests;
+
+#[cfg(test)]
+#[path = "timeline_folds_split_tests.rs"]
+mod split_tests;

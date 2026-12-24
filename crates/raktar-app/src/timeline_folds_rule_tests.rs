@@ -183,7 +183,7 @@ fn specs_s1_s5_ended_run_fold_table() {
 }
 
 #[test]
-fn s6_steer_keeps_the_person_message_and_one_fold_row() {
+fn s6_steer_keeps_the_person_message_and_splits_the_fold() {
     let runs = vec![ended("r1", 12)];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
@@ -197,15 +197,33 @@ fn s6_steer_keeps_the_person_message_and_one_fold_row() {
     assert_eq!(
         folds
             .iter()
-            .filter(|fold| fold.kind == FoldKind::Run)
+            .filter(|fold| matches!(fold.kind, FoldKind::Run | FoldKind::RunSplit))
             .count(),
-        1
+        2
     );
     let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
-    assert_eq!(ids, vec!["u1", "fold:run:r1", "u2", "a1"]);
-    let opened = folded(&runs, &items, &BTreeSet::from(["fold:run:r1".to_string()]));
+    assert_eq!(
+        ids,
+        vec!["u1", "fold:run:r1", "u2", "fold:split:r1:u2", "a1"]
+    );
+    let opened = folded(
+        &runs,
+        &items,
+        &BTreeSet::from(["fold:run:r1".to_string(), "fold:split:r1:u2".to_string()]),
+    );
     let ids: Vec<&str> = opened.rows.iter().map(|row| row.item_id()).collect();
-    assert_eq!(ids, vec!["u1", "fold:run:r1", "c1", "u2", "c2", "a1"]);
+    assert_eq!(
+        ids,
+        vec![
+            "u1",
+            "fold:run:r1",
+            "c1",
+            "u2",
+            "fold:split:r1:u2",
+            "c2",
+            "a1"
+        ]
+    );
 }
 
 #[test]
@@ -367,7 +385,7 @@ fn l11_ended_run_plans_follow_the_order_of_the_runs() {
     ];
     let rows = base(&runs, &items);
     let (infos, order) = run_infos(&runs);
-    let (plans, _) = ended_plans(&rows, &infos, &order, &BTreeSet::new());
+    let (plans, _) = ended_plans(&rows, &infos, &order, &HashMap::new(), &BTreeSet::new());
     let plan_runs: Vec<&str> = plans.iter().map(|plan| plan.row.run_id.as_str()).collect();
     assert_eq!(plan_runs, vec!["r1", "r2"]);
 }

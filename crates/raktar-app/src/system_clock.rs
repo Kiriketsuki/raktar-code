@@ -1,9 +1,28 @@
 //! Read the operating system clock preference. Spec 15 B19, B220 and A8.
 
-use gpui::Global;
+use gpui::{App, Global};
+use jiff::Timestamp;
 
-use crate::local_time::{ClockStyle, resolve_style};
+use crate::local_time::{ClockStyle, PresentTime, resolve_style};
 use crate::preferences::ClockFormat;
+
+/// Optional fixed wall clock for deterministic window tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppClock(pub PresentTime);
+
+impl Global for AppClock {}
+
+pub fn current_present_time(cx: &App) -> Option<PresentTime> {
+    cx.try_global::<AppClock>()
+        .map(|clock| clock.0)
+        .or_else(PresentTime::now)
+}
+
+pub fn current_timestamp(cx: &App) -> Timestamp {
+    cx.try_global::<AppClock>()
+        .and_then(|clock| Timestamp::from_second(clock.0.unix_seconds()).ok())
+        .unwrap_or_else(Timestamp::now)
+}
 
 pub const SHORT_TIME_KEY: &str = "Control Panel\\International";
 pub const SHORT_TIME_VALUE: &str = "sShortTime";

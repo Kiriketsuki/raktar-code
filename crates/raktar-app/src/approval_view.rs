@@ -172,8 +172,10 @@ impl TimelineView {
     }
 
     pub fn set_held_approvals(&mut self, held: BTreeSet<String>, cx: &mut Context<Self>) {
+        self.sync_clock(cx);
         if self.model.set_held_approvals(held) {
             self.sync_rows_full(cx);
+            self.ensure_run_status_timer(cx);
             cx.notify();
         }
     }

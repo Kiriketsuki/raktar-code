@@ -204,6 +204,7 @@ pub struct MainWindow {
     pub(crate) app_shown: bool,
     pub(crate) home_note: Option<&'static str>,
     pub(crate) frame: SidebarFrame,
+    pub(crate) thread_list: crate::thread_list_view::ThreadListView,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) settings_ui: SettingsUi,
     pub(crate) add_step: Entity<AddStepView>,
@@ -247,6 +248,7 @@ impl MainWindow {
             app_shown: false,
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
+            thread_list: crate::thread_list_view::ThreadListView::new(cx),
             open_parts,
             settings_ui,
             add_step,
@@ -314,6 +316,7 @@ impl MainWindow {
     }
 
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
             return;
         }
@@ -372,6 +375,7 @@ impl MainWindow {
     fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
         self.apply_snapshot_with_draft_cleanup(snapshot, cx);
         self.sync_approval_connection(cx);
+        self.sync_pending_thread_visits(cx);
         true
     }
 
@@ -428,6 +432,10 @@ impl MainWindow {
             }
             ShellEvent::ApprovalAnswer { command_id, result } => {
                 self.apply_approval_answer(command_id, result, cx)
+            }
+            ShellEvent::VisitThread { command_id, result } => {
+                self.apply_visit_thread_result(&command_id, result);
+                false
             }
         }
     }

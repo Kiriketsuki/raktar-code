@@ -71,9 +71,30 @@ fn b31_b38_stale_reply_drop_and_no_change() {
         is_truncated: false,
     };
     assert!(tab.apply_reply(2, FileDiffOutcome::Result(no_change)));
-    assert_eq!(tab.state, DiffViewState::NoChange);
+    assert_eq!(
+        tab.state,
+        DiffViewState::NoChange {
+            is_truncated: false
+        }
+    );
     assert_eq!(tab.row_count(), 0);
     assert_eq!(tab.longest_row_index(), None);
+}
+
+#[test]
+fn f6_no_change_keeps_is_truncated_flag() {
+    let mut tab = FileDiffTab::new(
+        1,
+        "src/untracked.bin".into(),
+        "/repo/src/untracked.bin".into(),
+    );
+    let reply = FileDiffResult {
+        file_change: None,
+        patch: String::new(),
+        is_truncated: true,
+    };
+    assert!(tab.apply_reply(1, FileDiffOutcome::Result(reply)));
+    assert_eq!(tab.state, DiffViewState::NoChange { is_truncated: true });
 }
 
 #[test]

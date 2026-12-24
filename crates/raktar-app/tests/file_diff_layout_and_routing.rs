@@ -13,7 +13,7 @@ use raktar_app::file_diff_model::{DiffLayout, FileDiffTab};
 use raktar_app::file_diff_texts;
 use raktar_app::file_diff_view::{
     FILE_DIFF_COPY_PATH_ID, FILE_DIFF_LAST_LINE_ID, FILE_DIFF_LAYOUT_ID, FILE_DIFF_LINES_ID,
-    FILE_DIFF_LOADING_ID, FILE_DIFF_WRAP_ID,
+    FILE_DIFF_LOADING_ID, FILE_DIFF_NO_CHANGE_ID, FILE_DIFF_TRUNCATED_ID, FILE_DIFF_WRAP_ID,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
@@ -417,4 +417,26 @@ fn f9_copy_feedback_expires_on_origin_thread_after_switch(cx: &mut TestAppContex
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(file_diff_texts::COPY_PATH_LABEL));
     assert!(!tree.contains(file_diff_texts::COPIED_PATH_LABEL));
+}
+
+#[gpui::test]
+fn f6_truncated_no_change_shows_truncation_notice(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) =
+        open_two_thread_panel(cx, "f6-truncated-no-change", WORK_FOLDER);
+    let read = open_diff_file(&mut visual, window, "src/huge_untracked.bin");
+    apply_diff_result(
+        &mut visual,
+        window,
+        read,
+        Ok(FileDiffResult {
+            file_change: None,
+            patch: String::new(),
+            is_truncated: true,
+        }),
+    );
+    assert!(visual.debug_bounds(FILE_DIFF_TRUNCATED_ID).is_some());
+    assert!(visual.debug_bounds(FILE_DIFF_NO_CHANGE_ID).is_some());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(file_diff_texts::TRUNCATED_NOTICE_TEXT));
+    assert!(tree.contains(file_diff_texts::NO_CHANGE_IGNORING_WHITESPACE_TEXT));
 }

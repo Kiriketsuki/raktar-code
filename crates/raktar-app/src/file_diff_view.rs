@@ -165,25 +165,26 @@ pub fn render_file_diff(
     let content = match &diff.state {
         DiffViewState::Loading => centered_note(theme, FILE_DIFF_LOADING_ID, texts::LOADING_TEXT),
         DiffViewState::Failed(error) => render_error(theme, error),
-        DiffViewState::NoChange => {
+        DiffViewState::NoChange { is_truncated } => {
             let body = diff.body_open.then(|| {
-                centered_note(
+                let note = centered_note(
                     theme,
                     FILE_DIFF_NO_CHANGE_ID,
                     texts::no_change_text(diff.ignore_white_space),
-                )
+                );
+                with_truncated_notice(theme, *is_truncated, note)
             });
             with_header(theme, diff, handlers, body)
         }
         DiffViewState::Rendered(rendered) => render_rendered(theme, diff, rendered, handlers),
     };
-    col_fill(
-        div()
-            .id(FILE_DIFF_ID)
-            .debug_selector(|| FILE_DIFF_ID.into()),
-    )
-    .child(content)
-    .into_any_element()
+    col_fill(selected(FILE_DIFF_ID))
+        .child(content)
+        .into_any_element()
+}
+
+fn selected(id: &'static str) -> Stateful<Div> {
+    div().id(id).debug_selector(move || id.into())
 }
 
 fn col_fill<E: Styled>(el: E) -> E {
@@ -191,11 +192,7 @@ fn col_fill<E: Styled>(el: E) -> E {
 }
 
 fn labeled(id: &'static str, aria: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .role(Role::Label)
-        .aria_label(aria.into())
+    selected(id).role(Role::Label).aria_label(aria.into())
 }
 
 fn centered_note(theme: &Theme, id: &'static str, text: &'static str) -> AnyElement {
@@ -220,6 +217,20 @@ fn render_error(theme: &Theme, error: &FileDiffError) -> AnyElement {
         .into_any_element()
 }
 
+fn with_truncated_notice(theme: &Theme, is_truncated: bool, content: AnyElement) -> AnyElement {
+    if !is_truncated {
+        return content;
+    }
+    col_fill(div())
+        .child(notice_bar(
+            theme,
+            FILE_DIFF_TRUNCATED_ID,
+            texts::TRUNCATED_NOTICE_TEXT,
+        ))
+        .child(content)
+        .into_any_element()
+}
+
 fn render_rendered(
     theme: &Theme,
     diff: &FileDiffTab,
@@ -227,14 +238,6 @@ fn render_rendered(
     h: &FileDiffHandlers,
 ) -> AnyElement {
     let body = diff.body_open.then(|| {
-        let mut inner = col_fill(div());
-        if rendered.is_truncated {
-            inner = inner.child(notice_bar(
-                theme,
-                FILE_DIFF_TRUNCATED_ID,
-                texts::TRUNCATED_NOTICE_TEXT,
-            ));
-        }
         let content = match &rendered.content {
             ParsedDiffContent::Hunks(hunks) => {
                 render_hunks(theme, diff, hunks, rendered.language, h)
@@ -242,7 +245,7 @@ fn render_rendered(
             ParsedDiffContent::Binary(notice) => render_binary_notice(theme, notice),
             ParsedDiffContent::Raw(raw) => render_raw(theme, diff, raw, rendered.language, h),
         };
-        inner.child(content).into_any_element()
+        with_truncated_notice(theme, rendered.is_truncated, content)
     });
     with_header(theme, diff, h, body)
 }
@@ -282,14 +285,7 @@ fn with_header(
 ) -> AnyElement {
     let mut column = col_fill(div()).child(render_header(theme, diff, h));
     if let Some(content) = body {
-        column = column.child(
-            col_fill(
-                div()
-                    .id(FILE_DIFF_BODY_ID)
-                    .debug_selector(|| FILE_DIFF_BODY_ID.into()),
-            )
-            .child(content),
-        );
+        column = column.child(col_fill(selected(FILE_DIFF_BODY_ID)).child(content));
     }
     column.into_any_element()
 }
@@ -317,7 +313,6 @@ fn render_header(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) -> Sta
 
 fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) -> Div {
     let copy = texts::copy_path_label(diff.copied_path);
-    let split = diff.layout == DiffLayout::Split;
     let c = button_base(
         theme,
         FILE_DIFF_COPY_PATH_ID,
@@ -333,19 +328,8 @@ fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandler
         texts::LAYOUT_ARIA_LABEL,
         &h.layout_click,
     )
-    .aria_toggled(Toggled::from(split))
+    .aria_toggled(Toggled::from(diff.layout == DiffLayout::Split))
     .child(texts::layout_label(diff.layout));
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .gap(px(CONTROL_PADDING_Y))
-        .child(row_pair(c, l))
-        .child(render_toggle_row(theme, diff, h))
-}
-
-fn render_toggle_row(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) -> Div {
-    let ws_on = diff.ignore_white_space;
     let w = button_base(
         theme,
         FILE_DIFF_WRAP_ID,
@@ -362,9 +346,15 @@ fn render_toggle_row(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) ->
         texts::WHITESPACE_ARIA_LABEL,
         &h.whitespace_click,
     )
-    .aria_toggled(Toggled::from(ws_on))
-    .child(texts::whitespace_label(ws_on));
-    row_pair(w, s)
+    .aria_toggled(Toggled::from(diff.ignore_white_space))
+    .child(texts::whitespace_label(diff.ignore_white_space));
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(px(CONTROL_PADDING_Y))
+        .child(row_pair(c, l))
+        .child(row_pair(w, s))
 }
 
 fn row_pair(first: Stateful<Div>, second: Stateful<Div>) -> Div {
@@ -505,9 +495,7 @@ fn render_binary_notice(theme: &Theme, notice: &str) -> AnyElement {
 
 fn lines_box(path: &str, body: AnyElement) -> AnyElement {
     col_fill(
-        div()
-            .id(FILE_DIFF_LINES_ID)
-            .debug_selector(|| FILE_DIFF_LINES_ID.into())
+        selected(FILE_DIFF_LINES_ID)
             .role(Role::Code)
             .aria_label(path.to_string()),
     )

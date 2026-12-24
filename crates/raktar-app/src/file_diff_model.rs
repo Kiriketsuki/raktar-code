@@ -107,7 +107,7 @@ impl fmt::Debug for RenderedDiff {
 pub enum DiffViewState {
     Loading,
     Rendered(Box<RenderedDiff>),
-    NoChange,
+    NoChange { is_truncated: bool },
     Failed(FileDiffError),
 }
 
@@ -300,14 +300,18 @@ impl FileDiffTab {
     fn active_file_change(&self) -> Option<&FileChange> {
         match &self.state {
             DiffViewState::Rendered(rendered) => rendered.file_change.as_ref(),
-            DiffViewState::Loading | DiffViewState::NoChange | DiffViewState::Failed(_) => None,
+            DiffViewState::Loading | DiffViewState::NoChange { .. } | DiffViewState::Failed(_) => {
+                None
+            }
         }
     }
 }
 
 fn build_view_state(diff: FileDiffResult, requested_path: &str) -> DiffViewState {
     if diff.file_change.is_none() && diff.patch.is_empty() {
-        return DiffViewState::NoChange;
+        return DiffViewState::NoChange {
+            is_truncated: diff.is_truncated,
+        };
     }
     let language_path = diff
         .file_change

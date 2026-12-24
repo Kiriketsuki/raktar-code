@@ -62,7 +62,7 @@ pub(super) async fn commit_decision(
     finish_new_commit(state, context, request, decision, result)
 }
 
-fn map_store_error(error: StoreTaskError) -> CommandError {
+pub(super) fn map_store_error(error: StoreTaskError) -> CommandError {
     match error {
         StoreTaskError::Store(store_error) if store_error.kind() == StoreErrorKind::Conflict => {
             CommandError::Conflict

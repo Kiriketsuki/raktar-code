@@ -1,6 +1,8 @@
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, CoreError, DecisionState, RunDecision, TurnEndState, TurnEnded,
-    TurnStartFailed, TurnStarted, decide_activity_item_changed, decide_turn_ended,
+    ACTIVITY_ITEM_RECORD_KIND, ApprovalRequestEnded as CoreApprovalRequestEnded,
+    ApprovalRequestPending as CoreApprovalRequestPending, CoreError, DecisionState, RunDecision,
+    TurnEndState, TurnEnded, TurnStartFailed, TurnStarted, decide_activity_item_changed,
+    decide_approval_request_ended, decide_approval_request_pending, decide_turn_ended,
     decide_turn_start_failed, decide_turn_started, read_activity_item_record,
 };
 use raktar_messages::ActivityItemRecord;
@@ -17,6 +19,8 @@ const TURN_STARTED_COMMAND_NAME: &str = "turn.started";
 const ACTIVITY_ITEM_COMMAND_NAME: &str = "activity.item.changed";
 const TURN_ENDED_COMMAND_NAME: &str = "turn.ended";
 const TURN_START_FAILED_COMMAND_NAME: &str = "turn.start.failed";
+const APPROVAL_REQUESTED_COMMAND_NAME: &str = "approval.requested";
+const APPROVAL_ENDED_COMMAND_NAME: &str = "approval.ended";
 
 pub(super) async fn handle_provider_input(
     state: DecisionState,
@@ -58,6 +62,33 @@ pub(super) async fn handle_provider_input(
             attempt_id,
             error,
         } => handle_turn_start_failed(state, context, run_id, attempt_id, error).await,
+        ProviderInput::ApprovalRequested {
+            thread_id,
+            run_id,
+            request_id,
+            kind,
+            detail,
+            paths_unknown,
+            reason,
+        } => {
+            handle_approval_requested(
+                state,
+                context,
+                thread_id,
+                run_id,
+                request_id,
+                kind,
+                detail,
+                paths_unknown,
+                reason,
+            )
+            .await
+        }
+        ProviderInput::ApprovalEnded {
+            thread_id,
+            request_id,
+            reason,
+        } => handle_approval_ended(state, context, thread_id, request_id, reason).await,
     }
 }
 
@@ -241,6 +272,86 @@ async fn handle_turn_start_failed(
         context,
         &stamp.command_id,
         TURN_START_FAILED_COMMAND_NAME,
+        &thread_id,
+        result,
+        &stamp.time,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_approval_requested(
+    state: DecisionState,
+    context: &CommandContext,
+    thread_id: String,
+    run_id: String,
+    request_id: String,
+    kind: String,
+    detail: String,
+    paths_unknown: bool,
+    reason: Option<String>,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    let Some(stamp) = stamp_provider_input(context) else {
+        return Ok((state, ProviderInputReply::Refused));
+    };
+    let Some(run_thread_id) = run_thread(&state, &run_id) else {
+        log_provider_skipped(APPROVAL_REQUESTED_COMMAND_NAME);
+        return Ok((state, ProviderInputReply::Refused));
+    };
+    if run_thread_id != thread_id {
+        log_provider_thread_mismatch(APPROVAL_REQUESTED_COMMAND_NAME);
+        return Ok((state, ProviderInputReply::Refused));
+    }
+    let input = CoreApprovalRequestPending {
+        command_id: stamp.command_id.clone(),
+        event_id: stamp.event_id.clone(),
+        occurred_at: stamp.time.timestamp.clone(),
+        run_id,
+        request_id,
+        kind,
+        detail,
+        paths_unknown,
+        reason,
+    };
+    let result = decide_approval_request_pending(&state, &input);
+    commit_provider_decision(
+        state,
+        context,
+        &stamp.command_id,
+        APPROVAL_REQUESTED_COMMAND_NAME,
+        &run_thread_id,
+        result,
+        &stamp.time,
+    )
+    .await
+}
+
+async fn handle_approval_ended(
+    state: DecisionState,
+    context: &CommandContext,
+    thread_id: String,
+    request_id: String,
+    reason: raktar_core::ApprovalRequestEndReason,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    let Some(stamp) = stamp_provider_input(context) else {
+        return Ok((state, ProviderInputReply::Refused));
+    };
+    let input = CoreApprovalRequestEnded {
+        command_id: stamp.command_id.clone(),
+        event_id: stamp.event_id.clone(),
+        occurred_at: stamp.time.timestamp.clone(),
+        thread_id: thread_id.clone(),
+        request_id,
+        outcome: reason.outcome(),
+        reason: Some(reason),
+        previous_row: None,
+    };
+    let result = decide_approval_request_ended(&state, &input);
+    commit_provider_decision(
+        state,
+        context,
+        &stamp.command_id,
+        APPROVAL_ENDED_COMMAND_NAME,
         &thread_id,
         result,
         &stamp.time,

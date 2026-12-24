@@ -3,7 +3,8 @@
 use raktar_core::{
     ATTEMPT_CREATED_EVENT, ATTEMPT_REASON_INITIAL, ATTEMPT_STATUS_PENDING, DecisionState,
     LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, RUN_CREATED_EVENT, THREAD_CREATED_EVENT,
-    THREAD_STATUS_IDLE, THREAD_STATUS_STARTING, WORK_STYLE_NORMAL, apply, thread_stream,
+    THREAD_STATUS_IDLE, THREAD_STATUS_STARTING, TurnEndState, TurnEnded, WORK_STYLE_NORMAL, apply,
+    decide_turn_ended, thread_stream,
 };
 use raktar_messages::{AttemptRecord, Event, RunRecord, ThreadRecord, ToValue};
 
@@ -91,6 +92,27 @@ pub(super) fn seed_test_turn(
     ];
     let mut next = state;
     for event in &events {
+        next = apply(next, event)?;
+    }
+    Ok(next)
+}
+
+pub(super) fn finish_test_turn(
+    state: DecisionState,
+    run_id: &str,
+    attempt_id: &str,
+) -> Result<DecisionState, raktar_core::CoreError> {
+    let input = TurnEnded {
+        command_id: "test-end-turn".to_string(),
+        event_id: "evt-test-end-turn".to_string(),
+        occurred_at: TEST_TIME.to_string(),
+        run_id: run_id.to_string(),
+        attempt_id: attempt_id.to_string(),
+        state: TurnEndState::Completed,
+    };
+    let decision = decide_turn_ended(&state, &input)?;
+    let mut next = state;
+    for event in &decision.events {
         next = apply(next, event)?;
     }
     Ok(next)

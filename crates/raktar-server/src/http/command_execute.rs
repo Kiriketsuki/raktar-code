@@ -79,6 +79,16 @@ pub(super) async fn execute_command(
         CommandOperation::StopThread { thread_id } => {
             stop_thread(state, &commands, id, name, command_id, &thread_id).await
         }
+        CommandOperation::AnswerApprovalRequest {
+            thread_id,
+            request_id,
+            decision,
+        } => {
+            let result = commands
+                .answer_approval_request(command_id, &thread_id, &request_id, decision)
+                .await;
+            run_command_result(state, id, name, command_id, result)
+        }
         CommandOperation::UpdateLocalAgentSettings(settings) => {
             update_local_agent_settings(state, &commands, id, name, command_id, settings).await
         }

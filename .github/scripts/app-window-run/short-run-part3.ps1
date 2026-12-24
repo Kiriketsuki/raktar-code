@@ -665,7 +665,8 @@ function Add-ShortRunStep54ModelArgs {
         if ($null -eq $field) { $Issues.Add("could not find $($pair.Label)"); return }
         $priorChecked = if ($pair.Last) { Wait-ShortRunPart3CheckedOlder -Handle $Handle } else { '' }
         if ($pair.Last -and (-not $priorChecked)) { $Issues.Add('checked time did not age beyond Checked just now before Enter'); return }
-        if (-not (Set-AppFieldText -Handle $Handle -Element $field -Text $pair.Value -PressEnter)) { $Issues.Add("could not enter $($pair.Label)"); return }
+        $typedOk = if ($pair.Last) { Set-AppFieldText -Handle $Handle -Element $field -Text $pair.Value } else { Set-AppFieldText -Handle $Handle -Element $field -Text $pair.Value -PressEnter }
+        if (-not $typedOk) { $Issues.Add("could not enter $($pair.Label)"); return }
         if ($pair.Last -and -not (Wait-ShortRunPart3NewCheck -Handle $Handle -PriorCheckedText $priorChecked)) {
             $Issues.Add('no new agent check started after entering Argument 2')
         }

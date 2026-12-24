@@ -167,7 +167,7 @@ fn read_thread_open_items(
     items: &mut Vec<ActivityItemRecord>,
 ) -> Result<(), CommandSystemError> {
     let batch = THREAD_ROW_READ_BATCH;
-    let batch_len = usize::try_from(batch).unwrap_or(usize::MAX);
+    let batch_len = batch as usize;
     let mut below_place: Option<i64> = None;
     loop {
         let snapshot = store

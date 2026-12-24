@@ -395,6 +395,9 @@ fn seed(store: &mut Store, identity: &str) {
             run_id: HEALTHY_RUN.to_string(),
             request_id: "request-healthy".to_string(),
             kind: "command".to_string(),
+            detail: String::new(),
+            paths_unknown: false,
+            reason: None,
         },
     )
     .expect("healthy pending request");

@@ -26,14 +26,20 @@ const TIME: &str = "2027-01-01T00:00:00Z";
 const WORKSPACE_FOLDER: &str = "workspace";
 const TEXT_MARKER: &str = "Growing text.";
 const TOOL_MARKER: &str = "partial output";
+const PENDING_TOOL_MARKER: &str = "Pending tool call";
+const PENDING_PLAN_MARKER: &str = "Pending plan step";
 const NOTICE_TYPE: &str = ACTIVITY_ITEM_TYPE_NOTICE;
 const STATUS_CANCELLED: &str = "cancelled";
+const STATUS_PENDING: &str = "pending";
 const STATUS_RUNNING: &str = "running";
+const STATUS_WAITING: &str = "waiting";
 
 struct OpenItems {
     text: ActivityItemRecord,
     tool: ActivityItemRecord,
     plan: ActivityItemRecord,
+    pending_tool: ActivityItemRecord,
+    pending_plan: ActivityItemRecord,
 }
 
 struct ServerCase {
@@ -138,13 +144,14 @@ fn open_item<'a>(
     projection: &'a ThreadProjection,
     run_id: &str,
     item_type: &str,
+    status: &str,
     field: &str,
     needle: &str,
 ) -> Option<&'a ActivityItemRecord> {
     projection.items.iter().find(|item| {
         item.run_id.as_deref() == Some(run_id)
             && item.item_type == item_type
-            && item.status == STATUS_RUNNING
+            && item.status == status
             && body_contains(item, field, needle)
     })
 }
@@ -153,12 +160,51 @@ fn has_plan_steps(item: &ActivityItemRecord) -> bool {
     matches!(record_field(&item.body, "steps"), Ok(Value::List(steps)) if steps.len() == 3)
 }
 
+fn plan_has_step_marker(item: &ActivityItemRecord, marker: &str) -> bool {
+    let Ok(Value::List(steps)) = record_field(&item.body, "steps") else {
+        return false;
+    };
+    steps.iter().any(
+        |step| matches!(record_field(step, "text"), Ok(Value::Text(text)) if text.contains(marker)),
+    )
+}
+
+fn plan_steps_all_pending(item: &ActivityItemRecord) -> bool {
+    let Ok(Value::List(steps)) = record_field(&item.body, "steps") else {
+        return false;
+    };
+    !steps.is_empty()
+        && steps.iter().all(|step| {
+            matches!(record_field(step, "state"), Ok(Value::Text(state)) if state.as_str() == STATUS_PENDING)
+        })
+}
+
+fn is_open_status(status: &str) -> bool {
+    matches!(status, STATUS_PENDING | STATUS_RUNNING | STATUS_WAITING)
+}
+
 async fn wait_open_items(server: &RunningServer, thread_id: &str, run_id: &str) -> OpenItems {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
         let projection = projection_of(server, thread_id).await;
-        let text = open_item(&projection, run_id, "message", "text", TEXT_MARKER).cloned();
-        let tool = open_item(&projection, run_id, "command", "output", TOOL_MARKER).cloned();
+        let text = open_item(
+            &projection,
+            run_id,
+            "message",
+            STATUS_RUNNING,
+            "text",
+            TEXT_MARKER,
+        )
+        .cloned();
+        let tool = open_item(
+            &projection,
+            run_id,
+            "command",
+            STATUS_RUNNING,
+            "output",
+            TOOL_MARKER,
+        )
+        .cloned();
         let plan = projection
             .items
             .iter()
@@ -169,8 +215,36 @@ async fn wait_open_items(server: &RunningServer, thread_id: &str, run_id: &str) 
                     && has_plan_steps(item)
             })
             .cloned();
-        if let (Some(text), Some(tool), Some(plan)) = (text, tool, plan) {
-            return OpenItems { text, tool, plan };
+        let pending_tool = open_item(
+            &projection,
+            run_id,
+            "file_read",
+            STATUS_PENDING,
+            "title",
+            PENDING_TOOL_MARKER,
+        )
+        .cloned();
+        let pending_plan = projection
+            .items
+            .iter()
+            .find(|item| {
+                item.run_id.as_deref() == Some(run_id)
+                    && item.item_type == "plan"
+                    && item.status == STATUS_RUNNING
+                    && plan_has_step_marker(item, PENDING_PLAN_MARKER)
+                    && plan_steps_all_pending(item)
+            })
+            .cloned();
+        if let (Some(text), Some(tool), Some(plan), Some(pending_tool), Some(pending_plan)) =
+            (text, tool, plan, pending_tool, pending_plan)
+        {
+            return OpenItems {
+                text,
+                tool,
+                plan,
+                pending_tool,
+                pending_plan,
+            };
         }
         assert!(
             Instant::now() < deadline,
@@ -224,7 +298,13 @@ async fn assert_cancelled_items(server: &RunningServer, run_id: &str, expected: 
         .find(|attempt| attempt.run_id == run_id)
         .expect("attempt row");
     assert_eq!(attempt.status, ATTEMPT_STATUS_CANCELLED);
-    for expected_item in [&expected.text, &expected.tool, &expected.plan] {
+    for expected_item in [
+        &expected.text,
+        &expected.tool,
+        &expected.plan,
+        &expected.pending_tool,
+        &expected.pending_plan,
+    ] {
         let item = projection
             .items
             .iter()
@@ -238,7 +318,7 @@ async fn assert_cancelled_items(server: &RunningServer, run_id: &str, expected: 
     }
     assert!(
         projection.items.iter().all(|item| {
-            item.run_id.as_deref() != Some(run_id) || item.status != STATUS_RUNNING
+            item.run_id.as_deref() != Some(run_id) || !is_open_status(&item.status)
         })
     );
     let notices: Vec<&ActivityItemRecord> = projection

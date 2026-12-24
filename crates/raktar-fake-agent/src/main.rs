@@ -58,6 +58,12 @@ const OPEN_ITEMS_TOOL_TITLE: &str = "Open tool call";
 const OPEN_ITEMS_TOOL_INPUT: &str = "echo open";
 const OPEN_ITEMS_TOOL_OUTPUT: &str = "partial output";
 const OPEN_ITEMS_PLAN_ID: &str = "open-plan";
+const OPEN_ITEMS_PENDING_TOOL_ID: &str = "pending-tool";
+const OPEN_ITEMS_PENDING_TOOL_TITLE: &str = "Pending tool call";
+const OPEN_ITEMS_PENDING_TOOL_INPUT: &str = "read open";
+const OPEN_ITEMS_PENDING_PLAN_ID: &str = "pending-plan";
+const OPEN_ITEMS_PENDING_PLAN_STEP_ONE: &str = "Pending plan step one";
+const OPEN_ITEMS_PENDING_PLAN_STEP_TWO: &str = "Pending plan step two";
 
 static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -672,6 +678,12 @@ fn handle_open_items_prompt(
                 ContentBlock::Text(TextContent::new(OPEN_ITEMS_TOOL_OUTPUT)),
             ))]),
         )),
+        SessionUpdate::ToolCall(
+            ToolCall::new(OPEN_ITEMS_PENDING_TOOL_ID, OPEN_ITEMS_PENDING_TOOL_TITLE)
+                .kind(ToolKind::Read)
+                .status(ToolCallStatus::Pending)
+                .raw_input(OPEN_ITEMS_PENDING_TOOL_INPUT),
+        ),
         SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
             OPEN_ITEMS_PLAN_ID,
             vec![
@@ -689,6 +701,21 @@ fn handle_open_items_prompt(
                     "Done step",
                     PlanEntryPriority::Low,
                     PlanEntryStatus::Completed,
+                ),
+            ],
+        ))),
+        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
+            OPEN_ITEMS_PENDING_PLAN_ID,
+            vec![
+                PlanEntry::new(
+                    OPEN_ITEMS_PENDING_PLAN_STEP_ONE,
+                    PlanEntryPriority::High,
+                    PlanEntryStatus::Pending,
+                ),
+                PlanEntry::new(
+                    OPEN_ITEMS_PENDING_PLAN_STEP_TWO,
+                    PlanEntryPriority::Low,
+                    PlanEntryStatus::Pending,
                 ),
             ],
         ))),

@@ -1,19 +1,17 @@
 //! Main window wiring for the settings screen, its control and its notice.
 
-use std::time::Duration;
-
 use gpui::prelude::*;
-use gpui::{App, AppContext, Context, Div, Entity, FocusHandle, Stateful, Task, Window};
+use gpui::{AppContext, Context, Div, Entity, FocusHandle, Stateful, Window};
 
+use crate::app_lifecycle::preference_writes_pending;
 use crate::appearance::apply_theme;
-use crate::main_window::{AppRuntime, MainWindow, runtime_now};
+use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::PreferenceWriteOutcome;
 use crate::settings_model::{SettingsPageId, resolve_preference_write};
 use crate::settings_screen::{SettingsScreen, current_preferences};
 use crate::settings_texts as texts;
-use crate::shell_runner::SHELL_POLL_INTERVAL;
 
 pub struct SettingsUi {
     pub(crate) screen: Entity<SettingsScreen>,
@@ -29,7 +27,7 @@ impl SettingsUi {
         let screen = cx.new(|cx| SettingsScreen::new(cx, open_parts, fallback_focus));
         Self {
             screen,
-            sidebar_focus: cx.focus_handle(),
+            sidebar_focus: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -101,39 +99,6 @@ impl MainWindow {
     }
 
     pub fn preference_writes_pending(&self, cx: &mut Context<Self>) -> bool {
-        cx.read_global(|runtime: &AppRuntime, _| runtime.state_writer.has_pending_preferences())
+        preference_writes_pending(cx)
     }
-}
-
-pub(crate) fn poll_state_writer(now: Duration, cx: &mut App) -> Vec<PreferenceWriteOutcome> {
-    if !cx.has_global::<AppRuntime>() {
-        return Vec::new();
-    }
-    let now_ms = crate::main_window::duration_ms(now);
-    let runtime = cx.global_mut::<AppRuntime>();
-    runtime.state_writer.poll(now_ms);
-    runtime.state_writer.take_preference_outcomes()
-}
-
-pub(crate) fn spawn_poll_task(cx: &mut Context<MainWindow>) -> Task<()> {
-    let should_poll = cx
-        .try_global::<AppRuntime>()
-        .is_some_and(|runtime| runtime.shell.is_some());
-    if !should_poll {
-        return Task::ready(());
-    }
-    cx.spawn(async move |this, cx| {
-        loop {
-            cx.background_executor().timer(SHELL_POLL_INTERVAL).await;
-            let alive = this
-                .update(&mut *cx, |view, cx| {
-                    let now = runtime_now(&*cx);
-                    view.poll_at(now, cx);
-                })
-                .is_ok();
-            if !alive {
-                break;
-            }
-        }
-    })
 }

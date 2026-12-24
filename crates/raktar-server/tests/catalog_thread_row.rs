@@ -14,14 +14,11 @@ use common::thread_support::{MutableClock, accepted_cursor, rename_thread};
 use common::ws::{WebSocketClient, WsRead};
 use common::{TempHome, WAIT_TIMEOUT};
 use raktar_core::{
-    ApprovalRequestEnded, ApprovalRequestPending, DecisionState, DeliveryChoice,
-    THREAD_CATALOG_RECORD_KIND, TurnStarted, apply, decide_approval_request_ended,
+    ApprovalRequestEndReason, ApprovalRequestEnded, ApprovalRequestPending, DecisionState,
+    DeliveryChoice, THREAD_CATALOG_RECORD_KIND, TurnStarted, apply, decide_approval_request_ended,
     decide_approval_request_pending, decide_turn_started, thread_stream,
 };
-use raktar_messages::{
-    ApprovalRequestOutcome, Event, ReadModelChange as MessageReadModelChange, VALUE_VERSION,
-    to_text,
-};
+use raktar_messages::{Event, ReadModelChange as MessageReadModelChange, VALUE_VERSION, to_text};
 use raktar_server::command_task::{CommandHandle, CommandSystem, LiveEvent, RunCommandOutcome};
 use raktar_server::follow_up_task::FollowUpConfig;
 use raktar_server::http::{HttpServer, HttpState};
@@ -328,8 +325,7 @@ async fn end_pending_request(
         occurred_at: "2027-01-01T00:00:30Z".to_string(),
         thread_id: THREAD_ID.to_string(),
         request_id: request_id.to_string(),
-        outcome: ApprovalRequestOutcome::Resolved,
-        reason: None,
+        reason: ApprovalRequestEndReason::Approved,
         previous_row: None,
     };
     let decision = decide_approval_request_ended(&state, &input).expect("end request");

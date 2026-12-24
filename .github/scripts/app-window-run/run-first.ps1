@@ -19,6 +19,13 @@ function Invoke-FirstRun {
         Add-SummaryLine '- Pictures: screen.png and window.png.'
         Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-home-empty.png' -WindowName 'home-empty.png'
         Add-SummaryLine '- Empty home pictures: home-empty.png and screen-home-empty.png.'
+        if (Send-HomeAddClick -Handle $run.Handle) {
+            Start-Sleep -Milliseconds 500
+            Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-add-step-empty.png' -WindowName 'add-step-empty.png'
+            Add-SummaryLine '- Add step pictures: add-step-empty.png and screen-add-step-empty.png.'
+        } else {
+            Add-Failure 'Add step picture: the runner did not click the home add control.'
+        }
     } catch {
         Add-Failure "Pictures failed: $($_.Exception.Message)"
         Add-SummaryLine "- Pictures: not saved. $($_.Exception.Message)"
@@ -35,5 +42,20 @@ function Invoke-FirstRun {
         Placement = $placement
         DefaultWidth = $defaultMetrics.LogicalWidth
         DefaultHeight = $defaultMetrics.LogicalHeight
+    }
+}
+
+function Send-HomeAddClick {
+    param([IntPtr]$Handle)
+    try {
+        $metrics = Get-WindowMetrics -Handle $Handle
+        $sidebarWidth = 256.0
+        $topBarHeight = 36.0
+        $controlOffsetY = 27.0
+        $logicalX = $sidebarWidth + (($metrics.LogicalWidth - $sidebarWidth) / 2.0)
+        $logicalY = $topBarHeight + (($metrics.LogicalHeight - $topBarHeight) / 2.0) + $controlOffsetY
+        return Send-LogicalClick -Handle $Handle -LogicalX $logicalX -LogicalY $logicalY
+    } catch {
+        return $false
     }
 }

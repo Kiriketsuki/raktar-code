@@ -32,7 +32,7 @@ public static class AppWindowRunNative {
     [DllImport("user32.dll")]
     public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")]
-    public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
 }
 "@
     [void][AppWindowRunNative]::SetProcessDpiAwarenessContext([IntPtr](-4))

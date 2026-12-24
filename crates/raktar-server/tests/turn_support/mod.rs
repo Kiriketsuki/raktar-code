@@ -27,13 +27,46 @@ pub fn fast_config() -> ProviderWorkerConfig {
 }
 
 pub async fn seed_ready(rig: &WorkerRig, project_id: &str, thread_id: &str) {
-    seed_ready_with_mode(rig, project_id, thread_id, PERMISSION_MODE_UNRESTRICTED).await;
+    seed_ready_with_model_and_mode(
+        rig,
+        project_id,
+        thread_id,
+        MODEL,
+        PERMISSION_MODE_UNRESTRICTED,
+    )
+    .await;
+}
+
+pub async fn seed_ready_with_model(
+    rig: &WorkerRig,
+    project_id: &str,
+    thread_id: &str,
+    model: &str,
+) {
+    seed_ready_with_model_and_mode(
+        rig,
+        project_id,
+        thread_id,
+        model,
+        PERMISSION_MODE_UNRESTRICTED,
+    )
+    .await;
 }
 
 pub async fn seed_ready_with_mode(
     rig: &WorkerRig,
     project_id: &str,
     thread_id: &str,
+    permission_mode: &str,
+) {
+    seed_ready_with_model_and_mode(rig, project_id, thread_id, MODEL, permission_mode).await;
+}
+
+async fn seed_ready_with_model_and_mode(
+    rig: &WorkerRig,
+    project_id: &str,
+    thread_id: &str,
+    model: &str,
     permission_mode: &str,
 ) {
     let handle = rig.system.handle();
@@ -76,7 +109,7 @@ pub async fn seed_ready_with_mode(
             project_id,
             title: "Thread",
             provider: LOCAL_PROVIDER_ID,
-            model: MODEL,
+            model,
             permission_mode,
             work_style: WORK_STYLE_NORMAL,
         }),

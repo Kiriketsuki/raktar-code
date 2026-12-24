@@ -24,12 +24,17 @@ const LONG_ANSWER_BYTES: usize = 100_008;
 const WRITE_TEST_PARTS: usize = 20_000;
 const WRITE_TEST_PART_BYTES: usize = 5;
 const WRITE_TEST_TEXT_BYTES: usize = 100_000;
-// Fixed clock stops the 400 ms step and the 800 ms quiet release, so one step and three turn writes remain.
-const STORE_WRITE_BOUND_100KB: usize = 4;
+// Fixed clock stops the 400 ms step and the 800 ms quiet release.
+// The first turn also commits the conversation record.
+const STORE_WRITE_BOUND_100KB: usize = 5;
+const STORE_LATER_WRITE_BOUND_100KB: usize = 4;
 const STORE_ACTIVITY_WRITE_BOUND_100KB: usize = 1;
 // B140 stores the full text in the event payload and the row, so one step writes two copies of the text.
 const STORE_BYTE_BOUND_100KB: usize = 2 * STORE_ACTIVITY_WRITE_BOUND_100KB * WRITE_TEST_TEXT_BYTES
     + STORE_WRITE_BOUND_100KB * STORE_WRITE_OVERHEAD_BOUND_BYTES;
+const STORE_LATER_BYTE_BOUND_100KB: usize =
+    2 * STORE_ACTIVITY_WRITE_BOUND_100KB * WRITE_TEST_TEXT_BYTES
+        + STORE_LATER_WRITE_BOUND_100KB * STORE_WRITE_OVERHEAD_BOUND_BYTES;
 // Each commit adds under 4 KiB for ids, command records, replies and record fields.
 const STORE_WRITE_OVERHEAD_BOUND_BYTES: usize = 4_096;
 const FIXED_SECONDS: i64 = 1_798_761_600;
@@ -78,12 +83,20 @@ async fn stream_rig(name: &str, parts: usize, part_bytes: usize, first_block: bo
 }
 
 async fn run_turn(rig: &WorkerRig) -> ThreadProjection {
+    run_turn_for(rig, "cmd-send-1", USER_MESSAGE_ID).await.1
+}
+
+async fn run_turn_for(
+    rig: &WorkerRig,
+    command_id: &str,
+    message_id: &str,
+) -> (String, ThreadProjection) {
     let handle = rig.system.handle();
     let reply = turn_support::send_message(
         &handle,
-        "cmd-send-1",
+        command_id,
         THREAD_ID,
-        USER_MESSAGE_ID,
+        message_id,
         "Stream the answer",
         DeliveryChoice::Automatic,
     )
@@ -91,21 +104,40 @@ async fn run_turn(rig: &WorkerRig) -> ThreadProjection {
     let raktar_core::RunReply::MessageSent { run_id, .. } = reply else {
         panic!("expected MessageSent reply, got {reply:?}");
     };
-    turn_support::wait_run_status(
+    let projection = turn_support::wait_run_status(
         rig,
         THREAD_ID,
         &run_id,
         raktar_core::THREAD_STATUS_COMPLETED,
     )
-    .await
+    .await;
+    (run_id, projection)
 }
 
 fn assistant_text(projection: &ThreadProjection) -> (String, String) {
+    assistant_text_for_turn(projection, "", USER_MESSAGE_ID, false)
+}
+
+fn assistant_text_for_run(
+    projection: &ThreadProjection,
+    run_id: &str,
+    user_message_id: &str,
+) -> (String, String) {
+    assistant_text_for_turn(projection, run_id, user_message_id, true)
+}
+
+fn assistant_text_for_turn(
+    projection: &ThreadProjection,
+    run_id: &str,
+    user_message_id: &str,
+    match_run: bool,
+) -> (String, String) {
     let assistant: Vec<_> = projection
         .items
         .iter()
         .filter(|item| {
-            item.item_id != USER_MESSAGE_ID
+            item.item_id != user_message_id
+                && (!match_run || item.run_id.as_deref() == Some(run_id))
                 && item.item_type == raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE
         })
         .collect();
@@ -174,8 +206,8 @@ async fn b140_100kb_in_20000_parts_store_writes_and_bytes() {
     .await;
     let store = rig.system.store_handle();
     store.reset_commit_write_stats();
-    let projection = run_turn(&rig).await;
-    let (item_id, text) = assistant_text(&projection);
+    let (first_run, projection) = run_turn_for(&rig, "cmd-send-1", USER_MESSAGE_ID).await;
+    let (item_id, text) = assistant_text_for_run(&projection, &first_run, USER_MESSAGE_ID);
     assert_eq!(text.len(), WRITE_TEST_TEXT_BYTES);
     assert_eq!(text, "a".repeat(WRITE_TEST_TEXT_BYTES));
     let events = assistant_event_count(&rig, &item_id).await;
@@ -187,11 +219,33 @@ async fn b140_100kb_in_20000_parts_store_writes_and_bytes() {
     let bytes = store.commit_write_bytes();
     assert!(
         writes <= STORE_WRITE_BOUND_100KB,
-        "100 KB answer in 20,000 parts made {writes} store writes"
+        "the first turn made {writes} store writes"
     );
     assert!(
         bytes <= STORE_BYTE_BOUND_100KB,
-        "100 KB answer in 20,000 parts made {writes} store writes and {bytes} bytes"
+        "the first turn made {writes} store writes and {bytes} bytes"
+    );
+
+    store.reset_commit_write_stats();
+    let second_message = "message-2";
+    let (second_run, projection) = run_turn_for(&rig, "cmd-send-2", second_message).await;
+    let (second_item_id, second_text) =
+        assistant_text_for_run(&projection, &second_run, second_message);
+    assert_eq!(second_text, "a".repeat(WRITE_TEST_TEXT_BYTES));
+    let second_events = assistant_event_count(&rig, &second_item_id).await;
+    assert!(
+        second_events <= STORE_ACTIVITY_WRITE_BOUND_100KB,
+        "the later answer made {second_events} item events"
+    );
+    let later_writes = store.commit_write_count();
+    let later_bytes = store.commit_write_bytes();
+    assert!(
+        later_writes <= STORE_LATER_WRITE_BOUND_100KB,
+        "a later turn made {later_writes} store writes"
+    );
+    assert!(
+        later_bytes <= STORE_LATER_BYTE_BOUND_100KB,
+        "a later turn made {later_writes} store writes and {later_bytes} bytes"
     );
     stop_rig(rig).await;
 }

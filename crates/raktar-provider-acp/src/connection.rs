@@ -21,7 +21,7 @@ use futures::future::Either;
 use futures::io::{AsyncRead, AsyncWrite};
 
 use crate::capabilities::{AgentSupport, CapabilityReport};
-use crate::error::{AcpError, from_protocol_error};
+use crate::error::{AcpError, AcpErrorDetail, from_protocol_error};
 use crate::read_path::{ReadFailure, ReadPath};
 use crate::session::ReactivateResponse;
 use crate::state::{ReactivationKind, SessionCallId, SharedState};
@@ -209,7 +209,8 @@ impl AcpConnection {
                     Ok(native_id)
                 },
             )
-            .await?;
+            .await
+            .map_err(|failure| failure.error)?;
         self.session_id = Some(SessionId::new(native_id.clone()));
         self.had_conversation = true;
         self.turn_setup.reset_turn_setup();
@@ -224,11 +225,27 @@ impl AcpConnection {
         folder: &Path,
         opens_new_worker: bool,
     ) -> Result<crate::SessionStart, AcpError> {
-        let support = self.support.ok_or(AcpError::NotInitialized)?;
-        validate_folder(folder)?;
-        validate_native_id(native_id)?;
+        self.reactivate_session_detailed(native_id, folder, opens_new_worker)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// Reactivate a conversation and keep the raw agent error text on failure.
+    pub async fn reactivate_session_detailed(
+        &mut self,
+        native_id: &str,
+        folder: &Path,
+        opens_new_worker: bool,
+    ) -> Result<crate::SessionStart, AcpErrorDetail> {
+        let support = self
+            .support
+            .ok_or_else(|| AcpErrorDetail::without_text(AcpError::NotInitialized))?;
+        validate_folder(folder).map_err(AcpErrorDetail::without_text)?;
+        validate_native_id(native_id).map_err(AcpErrorDetail::without_text)?;
         if !support.load_session && !support.resume {
-            return Err(AcpError::ReactivationUnsupported);
+            return Err(AcpErrorDetail::without_text(
+                AcpError::ReactivationUnsupported,
+            ));
         }
         let kind = if support.load_session {
             ReactivationKind::Load
@@ -348,7 +365,7 @@ impl AcpConnection {
         native_id: &str,
         folder: &Path,
         support: AgentSupport,
-    ) -> Result<(), AcpError> {
+    ) -> Result<(), AcpErrorDetail> {
         if support.load_session {
             let request = LoadSessionRequest::new(native_id.to_owned(), folder);
             return self
@@ -373,7 +390,9 @@ impl AcpConnection {
                 )
                 .await;
         }
-        Err(AcpError::ReactivationUnsupported)
+        Err(AcpErrorDetail::without_text(
+            AcpError::ReactivationUnsupported,
+        ))
     }
 
     async fn restore_request<Req>(
@@ -383,7 +402,7 @@ impl AcpConnection {
         timeout: AcpError,
         call_id: SessionCallId,
         native_id: &str,
-    ) -> Result<(), AcpError>
+    ) -> Result<(), AcpErrorDetail>
     where
         Req: JsonRpcRequest,
         Req::Response: ReactivateResponse + Send + 'static,
@@ -408,7 +427,7 @@ impl AcpConnection {
         timeout: AcpError,
         call_id: SessionCallId,
         apply: F,
-    ) -> Result<T, AcpError>
+    ) -> Result<T, AcpErrorDetail>
     where
         Req: JsonRpcRequest,
         Req::Response: Send + 'static,
@@ -423,10 +442,24 @@ impl AcpConnection {
         let prepared = self.cx.prepare_request(request);
         let registered = prepared.on_receiving_result(async move |result| {
             let outcome = match result {
-                Ok(response) => apply(&callback_shared, &response),
-                Err(error) => Err(read_failure
-                    .error()
-                    .unwrap_or_else(|| from_protocol_error(&error, &auth_methods))),
+                Ok(response) => {
+                    apply(&callback_shared, &response).map_err(AcpErrorDetail::without_text)
+                }
+                Err(error) => {
+                    let read_error = read_failure.error();
+                    let mapped = read_error
+                        .clone()
+                        .unwrap_or_else(|| from_protocol_error(&error, &auth_methods));
+                    let agent_text = if read_error.is_some() {
+                        None
+                    } else {
+                        Some(error.message)
+                    };
+                    Err(AcpErrorDetail {
+                        error: mapped,
+                        agent_text,
+                    })
+                }
             };
             if outcome.is_err() {
                 callback_shared.clear_session_call(call_id);
@@ -435,16 +468,19 @@ impl AcpConnection {
             Ok(())
         });
         if let Err(error) = registered {
-            return Err(self.map_error(&error));
+            return Err(AcpErrorDetail::without_text(self.map_error(&error)));
         }
         match run_with_timeout(limit, reply_rx).await {
             Ok(Ok(outcome)) => outcome,
-            Ok(Err(_)) => Err(self
-                .read_failure
-                .error()
-                .unwrap_or(AcpError::TransportClosed)),
-            Err(WaitError::Elapsed) => Err(timeout),
-            Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
+            Ok(Err(_)) => Err(AcpErrorDetail::without_text(
+                self.read_failure
+                    .error()
+                    .unwrap_or(AcpError::TransportClosed),
+            )),
+            Err(WaitError::Elapsed) => Err(AcpErrorDetail::without_text(timeout)),
+            Err(WaitError::TimerSpawnFailed) => {
+                Err(AcpErrorDetail::without_text(AcpError::Internal))
+            }
         }
     }
 

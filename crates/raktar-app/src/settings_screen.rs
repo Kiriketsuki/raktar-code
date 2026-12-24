@@ -7,10 +7,11 @@ use gpui::{
     div, px, rgb, rgba,
 };
 
+use crate::app_lifecycle::save_preferences_now;
 use crate::appearance::apply_theme;
 use crate::dialog::{Dialog, DialogEvent, DialogView};
 use crate::focus_return::FocusReturn;
-use crate::main_window::{AppRuntime, current_theme, heading_text};
+use crate::main_window::{current_theme, heading_text};
 use crate::open_parts_state::{CloseHandler, OpenPartsState};
 use crate::preferences::{DevicePreferences, DeviceSetting};
 use crate::settings_basic_page;
@@ -115,19 +116,28 @@ impl SettingsScreen {
             model: SettingsModel::new(),
             dialog,
             focus_handle: cx.focus_handle().tab_stop(true),
-            close_focus: cx.focus_handle(),
+            close_focus: cx.focus_handle().tab_stop(true),
             nav_focus: available_pages()
                 .iter()
-                .map(|_| cx.focus_handle())
+                .map(|_| cx.focus_handle().tab_stop(true))
                 .collect(),
-            look_focus: APPEARANCE_MODES.iter().map(|_| cx.focus_handle()).collect(),
+            look_focus: APPEARANCE_MODES
+                .iter()
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
             language_focus: INTERFACE_LANGUAGES
                 .iter()
-                .map(|_| cx.focus_handle())
+                .map(|_| cx.focus_handle().tab_stop(true))
                 .collect(),
-            clock_focus: CLOCK_FORMATS.iter().map(|_| cx.focus_handle()).collect(),
-            send_focus: SEND_SHORTCUTS.iter().map(|_| cx.focus_handle()).collect(),
-            restore_focus: cx.focus_handle(),
+            clock_focus: CLOCK_FORMATS
+                .iter()
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
+            send_focus: SEND_SHORTCUTS
+                .iter()
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
+            restore_focus: cx.focus_handle().tab_stop(true),
             page_scroll: ScrollHandle::new(),
             nav_scroll: ScrollHandle::new(),
             fallback_focus,
@@ -686,9 +696,5 @@ fn apply_preferences(
 ) {
     cx.set_global(next);
     apply_theme(cx, &next);
-    if cx.has_global::<AppRuntime>() {
-        cx.global_mut::<AppRuntime>()
-            .state_writer
-            .save_preferences_now(next, changed);
-    }
+    save_preferences_now(cx, next, changed);
 }

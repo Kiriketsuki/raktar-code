@@ -16,6 +16,7 @@ $modules = @(
     'run-fourth.ps1',
     'run-home-project.ps1',
     'run-settings-light.ps1',
+    'timeline.ps1',
     'main.ps1'
 )
 foreach ($module in $modules) {

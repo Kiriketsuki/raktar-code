@@ -22,12 +22,15 @@ pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
-pub const THREAD_EVENT_TYPES: [&str; 12] = [
+pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation_opened";
+pub const THREAD_CONVERSATION_RECORD_KIND: &str = "thread_conversation";
+pub const THREAD_EVENT_TYPES: [&str; 13] = [
     THREAD_CREATED_EVENT,
     THREAD_RENAMED_EVENT,
     THREAD_RETIRED_EVENT,
     THREAD_DELETED_EVENT,
     THREAD_REACTIVATED_EVENT,
+    THREAD_CONVERSATION_EVENT,
     RUN_CREATED_EVENT,
     RUN_UPDATED_EVENT,
     ATTEMPT_CREATED_EVENT,
@@ -242,7 +245,18 @@ pub(crate) fn decide_delete_thread(
         &current,
     ));
     emit_thread_deleted(&mut builder, &thread_id, command)?;
-    builder.finish_as_decision(Reply::ThreadDeleted)
+    let mut decision = builder.finish_as_decision(Reply::ThreadDeleted)?;
+    decision
+        .read_model_changes
+        .push(conversation_record_delete(&thread_id));
+    Ok(decision)
+}
+
+fn conversation_record_delete(thread_id: &str) -> ReadModelChange {
+    ReadModelChange::Delete {
+        kind: THREAD_CONVERSATION_RECORD_KIND.to_string(),
+        key: thread_id.to_string(),
+    }
 }
 
 fn cancel_runs_for_delete(

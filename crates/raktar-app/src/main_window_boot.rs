@@ -6,6 +6,8 @@ use gpui::{
 };
 
 use crate::boot_view::{BootContent, ConnectionContent, MainContent};
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::main_window::{body_text, heading_text};
 use crate::texts;
 use crate::theme::{
@@ -17,12 +19,13 @@ pub(crate) fn render_main_content(
     theme: &Theme,
     content: MainContent,
     retry_focus: &FocusHandle,
+    origin: FocusOrigin,
     retry_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     match content {
         MainContent::Boot(content) => render_boot(theme, content),
         MainContent::Connection(content) => {
-            render_connection(theme, content, retry_focus, retry_click)
+            render_connection(theme, content, retry_focus, origin, retry_click)
         }
     }
 }
@@ -63,6 +66,7 @@ fn render_connection(
     theme: &Theme,
     content: ConnectionContent,
     retry_focus: &FocusHandle,
+    origin: FocusOrigin,
     retry_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let mut panel = div()
@@ -85,7 +89,7 @@ fn render_connection(
         panel = panel.child(body_text(theme, notice.message()));
     }
     if content.retry_visible {
-        panel = panel.child(retry_button(theme, retry_focus, retry_click));
+        panel = panel.child(retry_button(theme, retry_focus, origin, retry_click));
     }
     panel
 }
@@ -93,26 +97,30 @@ fn render_connection(
 fn retry_button(
     theme: &Theme,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     retry_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .id("retry-local-connection")
-        .track_focus(focus)
-        .tab_stop(true)
-        .role(Role::Button)
-        .aria_label(texts::RETRY_ARIA_LABEL)
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .on_click(retry_click)
-        .child(texts::RETRY_LABEL)
+    apply_control_look(
+        div()
+            .id("retry-local-connection")
+            .debug_selector(|| "retry-local-connection".to_string())
+            .role(Role::Button)
+            .aria_label(texts::RETRY_ARIA_LABEL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(CONTROL_PADDING_X))
+            .py(px(CONTROL_PADDING_Y))
+            .border_1()
+            .border_color(rgb(theme.palette.border))
+            .rounded_sm()
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.foreground))
+            .on_click(retry_click)
+            .child(texts::RETRY_LABEL),
+        Some(focus),
+        ControlLook::button(theme.palette, origin, true),
+    )
 }
 
 fn app_icon(theme: &Theme) -> impl IntoElement {

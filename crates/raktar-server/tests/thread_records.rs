@@ -1,7 +1,7 @@
 use raktar_core::ThreadRecord;
 use raktar_messages::{
-    ActivityItemChanged, ActivityItemRecord, ApprovalRequestRecord, AttemptRecord, RunRecord,
-    ToValue, Value,
+    ActivityItemChanged, ActivityItemRecord, ApprovalRequestRecord, AttemptRecord,
+    CapabilityReport, RunRecord, ToValue, Value,
 };
 use raktar_server::thread_parts::{ThreadProjection, activity_item_json, core_value_json};
 use serde_json::json;
@@ -13,6 +13,7 @@ fn item() -> ActivityItemRecord {
         item_id: "item-1".to_string(),
         thread_id: "thread-1".to_string(),
         run_id: Some("run-1".to_string()),
+        attempt_id: None,
         ordinal: 2,
         item_type: "message".to_string(),
         status: "completed".to_string(),
@@ -95,6 +96,7 @@ fn snapshot_projection_items_use_the_same_item_json() {
         has_older_items: false,
         older_page_token: None,
         position: 7,
+        capability_report: None,
     };
     let projection_json = serde_json::to_value(&projection).expect("projection json");
     assert_eq!(projection_json["items"][0], expected_item_json());
@@ -114,6 +116,7 @@ fn run_record() -> RunRecord {
         started_at: None,
         completed_at: None,
         on_hold: false,
+        steer_when_running: false,
         stop_requested_at: None,
         queued_message: None,
     }
@@ -158,6 +161,7 @@ fn snapshot_run_attempt_and_request_json_match_their_event_payload_json() {
         has_older_items: false,
         older_page_token: None,
         position: 7,
+        capability_report: None,
     };
     let projection_json = serde_json::to_value(&projection).expect("projection json");
     let run_json = core_value_json(&run.to_value()).expect("run json");
@@ -167,4 +171,55 @@ fn snapshot_run_attempt_and_request_json_match_their_event_payload_json() {
     expected_run["attempts"] = json!([attempt_json]);
     assert_eq!(projection_json["runs"][0], expected_run);
     assert_eq!(projection_json["pending_requests"][0], request_json);
+}
+
+#[test]
+fn b80_activity_item_json_includes_attempt_id_when_set_and_omits_when_none() {
+    let mut with_attempt = item();
+    with_attempt.attempt_id = Some("attempt-1".to_string());
+    let payload_with = ActivityItemChanged {
+        item: with_attempt.clone(),
+        continues_from: None,
+    };
+    let payload_with_json = core_value_json(&payload_with.to_value()).expect("payload json");
+    let snapshot_with_json = activity_item_json(&with_attempt).expect("snapshot json");
+    assert_eq!(snapshot_with_json["attempt_id"], "attempt-1");
+    assert_eq!(payload_with_json["item"]["attempt_id"], "attempt-1");
+
+    let without_attempt = item();
+    let payload_without = ActivityItemChanged {
+        item: without_attempt.clone(),
+        continues_from: None,
+    };
+    let payload_without_json = core_value_json(&payload_without.to_value()).expect("payload json");
+    let snapshot_without_json = activity_item_json(&without_attempt).expect("snapshot json");
+    assert!(snapshot_without_json.get("attempt_id").is_none());
+    assert!(payload_without_json["item"].get("attempt_id").is_none());
+}
+
+#[test]
+fn b3_b5_thread_projection_json_includes_capability_report_when_set() {
+    let with_caps = ThreadProjection {
+        thread: thread_record(),
+        runs: Vec::new(),
+        attempts: Vec::new(),
+        pending_requests: Vec::new(),
+        items: Vec::new(),
+        has_older_items: false,
+        older_page_token: None,
+        position: 7,
+        capability_report: Some(CapabilityReport::acp_base()),
+    };
+    let with_caps_json = serde_json::to_value(&with_caps).expect("projection json");
+    let report = &with_caps_json["capability_report"];
+    assert_eq!(report["turns"]["steer_by_interrupt_and_restart"], true);
+    assert_eq!(report["turns"]["active_steering"], false);
+    assert_eq!(report["turns"]["queued_messages"], true);
+
+    let without_caps = ThreadProjection {
+        capability_report: None,
+        ..with_caps
+    };
+    let without_caps_json = serde_json::to_value(&without_caps).expect("projection json");
+    assert!(without_caps_json.get("capability_report").is_none());
 }

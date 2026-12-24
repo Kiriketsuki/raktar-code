@@ -62,9 +62,7 @@ pub(crate) fn box_focus(
     cx: &mut App,
 ) -> FocusHandle {
     let key = format!("scroll-{}:{item_id}", slot.key());
-    let handle = ensure_focus_in(&context.focus, &key, || cx.focus_handle()).tab_stop(true);
-    context.focus.borrow_mut().insert(key, handle.clone());
-    handle
+    ensure_focus_in(&context.focus, &key, cx)
 }
 
 pub(crate) fn remove_box_stop(context: &RenderContext, item_id: &str, slot: TextBoxSlot) {

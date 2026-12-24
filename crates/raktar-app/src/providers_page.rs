@@ -13,6 +13,11 @@ use raktar_client::ConnectionState;
 
 use crate::catalog_data::ThreadRow;
 use crate::client_ids::random_id_source;
+use crate::control_look::{
+    control_focus_handle, record_pending_check_return, restore_pending_focus_if_returned,
+    sync_focus_origin, window_focus_origin,
+};
+use crate::control_look_rule::FocusOrigin;
 use crate::environment_data::EnvironmentViewData;
 use crate::main_window::current_theme;
 use crate::open_parts_state::OpenPartsState;
@@ -32,7 +37,7 @@ use crate::providers_texts as texts;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::settings_controls::render_page_heading;
 use crate::settings_texts;
-use crate::text_field::TextFieldView;
+use crate::text_field::{FieldMode, TextFieldView};
 use crate::theme::{CONTENT_GAP, PROVIDERS_RECORD_WIDTH, SETTINGS_CONTENT_PADDING, Theme};
 
 const PAGE_ID: &str = "settings-page-providers";
@@ -83,6 +88,10 @@ pub struct ProvidersPage {
 impl EventEmitter<ProviderAction> for ProvidersPage {}
 
 impl ProvidersPage {
+    pub fn executable_field(&self) -> Option<Entity<TextFieldView>> {
+        self.executable.as_ref().map(|slot| slot.entity.clone())
+    }
+
     pub fn new(cx: &mut Context<Self>, open_parts: Entity<OpenPartsState>) -> Self {
         let model = ProvidersFormModel::new(
             default_stored_settings(),
@@ -109,10 +118,10 @@ impl ProvidersPage {
             arguments: HashMap::new(),
             variable_names: HashMap::new(),
             variable_values: HashMap::new(),
-            switch_focus: cx.focus_handle().tab_stop(true),
-            check_focus: cx.focus_handle().tab_stop(true),
-            add_argument_focus: cx.focus_handle().tab_stop(true),
-            add_variable_focus: cx.focus_handle().tab_stop(true),
+            switch_focus: control_focus_handle(cx),
+            check_focus: control_focus_handle(cx),
+            add_argument_focus: control_focus_handle(cx),
+            add_variable_focus: control_focus_handle(cx),
             remove_argument_focus: HashMap::new(),
             remove_variable_focus: HashMap::new(),
             sensitive_focus: HashMap::new(),
@@ -258,44 +267,57 @@ impl ProvidersPage {
         if !self.model.form_visible() {
             return stops;
         }
-        stops.push(self.check_focus.clone());
-        stops.push(self.switch_focus.clone());
-        if let Some(slot) = self.display_name.as_ref() {
-            stops.push(slot.entity.read(cx).focus_handle().clone());
+        let editable = self.model.editable();
+        if self.model.check_enabled() {
+            stops.push(self.check_focus.clone());
         }
-        if let Some(slot) = self.executable.as_ref() {
-            stops.push(slot.entity.read(cx).focus_handle().clone());
+        if editable {
+            stops.push(self.switch_focus.clone());
         }
+        push_enabled_field(&mut stops, self.display_name.as_ref(), cx);
+        push_enabled_field(&mut stops, self.executable.as_ref(), cx);
         for row in self.model.arguments() {
-            if let Some(slot) = self.arguments.get(&row.id) {
-                stops.push(slot.entity.read(cx).focus_handle().clone());
-            }
-            if let Some(handle) = self.remove_argument_focus.get(&row.id) {
+            push_enabled_field(&mut stops, self.arguments.get(&row.id), cx);
+            if editable && let Some(handle) = self.remove_argument_focus.get(&row.id) {
                 stops.push(handle.clone());
             }
         }
-        stops.push(self.add_argument_focus.clone());
-        for row in self.model.variables() {
-            if let Some(slot) = self.variable_names.get(&row.id) {
-                stops.push(slot.entity.read(cx).focus_handle().clone());
-            }
-            if let Some(slot) = self.variable_values.get(&row.id) {
-                stops.push(slot.entity.read(cx).focus_handle().clone());
-            }
-            if let Some(handle) = self.sensitive_focus.get(&row.id) {
-                stops.push(handle.clone());
-            }
-            if let Some(handle) = self.remove_variable_focus.get(&row.id) {
-                stops.push(handle.clone());
-            }
+        if editable {
+            stops.push(self.add_argument_focus.clone());
         }
-        stops.push(self.add_variable_focus.clone());
+        self.push_variable_tab_stops(&mut stops, editable, cx);
+        if editable {
+            stops.push(self.add_variable_focus.clone());
+        }
         stops
+    }
+
+    fn push_variable_tab_stops(&self, stops: &mut Vec<FocusHandle>, editable: bool, cx: &App) {
+        for row in self.model.variables() {
+            push_enabled_field(stops, self.variable_names.get(&row.id), cx);
+            push_enabled_field(stops, self.variable_values.get(&row.id), cx);
+            if editable
+                && !variable_identity_locked(row)
+                && let Some(handle) = self.sensitive_focus.get(&row.id)
+            {
+                stops.push(handle.clone());
+            }
+            if editable && let Some(handle) = self.remove_variable_focus.get(&row.id) {
+                stops.push(handle.clone());
+            }
+        }
     }
 }
 
 impl Render for ProvidersPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.check_focus.is_focused(window) && !self.model.check_enabled() {
+            record_pending_check_return(self.check_focus.clone(), window, cx);
+        }
+        sync_focus_origin(window, cx);
+        window.defer(cx, |window, cx| {
+            let _ = restore_pending_focus_if_returned(window, cx);
+        });
         let content = self.render_content(window, cx);
         let source = ScrollSource::Handle(self.page_scroll.clone());
         let bar = self.page_bar.clone();
@@ -327,6 +349,7 @@ impl ProvidersPage {
         let content_width = page_content_width(viewport.width.as_f32(), viewport.height.as_f32());
         self.sync_fields(window, cx, content_width);
         let theme = current_theme(cx);
+        let origin = window_focus_origin(window, cx);
         let mut content = div()
             .id("providers-scroll-content")
             .flex()
@@ -346,7 +369,7 @@ impl ProvidersPage {
         if let Some(note) = self.model.connection_note() {
             content = content.child(note_element(theme.palette, CONNECTION_NOTE_ID, note, false));
         } else {
-            content = content.child(self.render_header(&theme, cx));
+            content = content.child(self.render_header(&theme, origin, cx));
             if let Some(note) = self.model.runs_note() {
                 content = content.child(note_element(theme.palette, RUNS_NOTE_ID, note, false));
             }
@@ -358,11 +381,16 @@ impl ProvidersPage {
                     false,
                 ));
             }
-            content = content.child(self.render_body(&theme, cx, content_width));
+            content = content.child(self.render_body(&theme, origin, cx, content_width));
         }
         content.into_any_element()
     }
-    fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(
+        &self,
+        theme: &Theme,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let enabled = self.model.check_enabled();
         let label = self.model.check_label().to_string();
         let aria_label = if self.model.check_running() {
@@ -370,8 +398,12 @@ impl ProvidersPage {
         } else {
             texts::CHECK_ARIA_LABEL.to_string()
         };
-        let click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+        let click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, window, cx| {
+            let had_focus = this.check_focus.is_focused(window);
             this.dispatch(ProvidersEvent::CheckPressed, cx);
+            if had_focus && !this.model.check_enabled() {
+                record_pending_check_return(this.check_focus.clone(), window, cx);
+            }
         });
         let button = plain_control(
             theme.palette,
@@ -380,6 +412,7 @@ impl ProvidersPage {
             aria_label,
             enabled,
             &self.check_focus,
+            origin,
             click,
         );
         let time = note_element(
@@ -398,7 +431,13 @@ impl ProvidersPage {
             .into_any_element()
     }
 
-    fn render_body(&self, theme: &Theme, cx: &mut Context<Self>, content_width: f32) -> AnyElement {
+    fn render_body(
+        &self,
+        theme: &Theme,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+        content_width: f32,
+    ) -> AnyElement {
         let stacked = record_below_form(content_width);
         let mut body = div().flex().gap(px(CONTENT_GAP));
         body = if stacked {
@@ -406,18 +445,24 @@ impl ProvidersPage {
         } else {
             body.flex_row().items_start()
         };
-        body.child(self.render_form(theme, cx, stacked))
+        body.child(self.render_form(theme, origin, cx, stacked))
             .child(self.render_record(theme, stacked))
             .into_any_element()
     }
 
-    fn render_form(&self, theme: &Theme, cx: &mut Context<Self>, stacked: bool) -> AnyElement {
+    fn render_form(
+        &self,
+        theme: &Theme,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+        stacked: bool,
+    ) -> AnyElement {
         let mut form = div()
             .flex()
             .flex_col()
             .min_w(px(0.0))
             .gap(px(CONTENT_GAP))
-            .child(self.render_switch_row(theme, cx));
+            .child(self.render_switch_row(theme, origin, cx));
         form = if stacked {
             form.w_full()
         } else {
@@ -441,13 +486,18 @@ impl ProvidersPage {
         form = form
             .child(name_row)
             .child(section_heading(theme, texts::ARGUMENTS_LABEL))
-            .child(self.render_arguments(theme, cx))
+            .child(self.render_arguments(theme, origin, cx))
             .child(section_heading(theme, texts::VARIABLES_LABEL))
-            .child(self.render_variables(theme, cx));
+            .child(self.render_variables(theme, origin, cx));
         form.into_any_element()
     }
 
-    fn render_switch_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_switch_row(
+        &self,
+        theme: &Theme,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let on = self.model.draft().enabled;
         let label = if on {
             texts::ENABLED_ON
@@ -467,6 +517,7 @@ impl ProvidersPage {
             Role::Switch,
             self.model.editable(),
             &self.switch_focus,
+            origin,
             click,
         );
         div()
@@ -479,12 +530,17 @@ impl ProvidersPage {
             .into_any_element()
     }
 
-    fn render_arguments(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_arguments(
+        &self,
+        theme: &Theme,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut column = div().flex().flex_col().gap(px(CONTENT_GAP));
         for row in self.model.arguments() {
-            column = column.child(self.render_argument_row(theme, row.id, cx));
+            column = column.child(self.render_argument_row(theme, row.id, origin, cx));
         }
-        column = column.child(self.render_add_argument(theme, cx));
+        column = column.child(self.render_add_argument(theme, origin, cx));
         if let Some(note) = self.model.argument_note() {
             column = column.child(note_element(
                 theme.palette,
@@ -496,7 +552,13 @@ impl ProvidersPage {
         column.into_any_element()
     }
 
-    fn render_argument_row(&self, theme: &Theme, id: RowId, cx: &mut Context<Self>) -> AnyElement {
+    fn render_argument_row(
+        &self,
+        theme: &Theme,
+        id: RowId,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let field = self
             .arguments
             .get(&id)
@@ -516,6 +578,7 @@ impl ProvidersPage {
             self.remove_argument_focus
                 .get(&id)
                 .unwrap_or(&self.switch_focus),
+            origin,
             remove_click,
         );
         div()
@@ -528,7 +591,12 @@ impl ProvidersPage {
             .into_any_element()
     }
 
-    fn render_add_argument(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_add_argument(
+        &self,
+        theme: &Theme,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let add_click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
             this.dispatch(ProvidersEvent::ArgumentAdded, cx);
         });
@@ -539,15 +607,21 @@ impl ProvidersPage {
             texts::ADD_ARGUMENT_LABEL.to_string(),
             self.model.editable(),
             &self.add_argument_focus,
+            origin,
             add_click,
         )
         .into_any_element()
     }
 
-    fn render_variables(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_variables(
+        &self,
+        theme: &Theme,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut column = div().flex().flex_col().gap(px(CONTENT_GAP));
         for row in self.model.variables() {
-            column = column.child(self.render_variable_row(theme, row, cx));
+            column = column.child(self.render_variable_row(theme, row, origin, cx));
         }
         let add_click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
             this.dispatch(ProvidersEvent::VariableAdded, cx);
@@ -559,6 +633,7 @@ impl ProvidersPage {
             texts::ADD_VARIABLE_LABEL.to_string(),
             self.model.editable(),
             &self.add_variable_focus,
+            origin,
             add_click,
         ));
         if let Some(note) = self.model.variable_note() {
@@ -576,6 +651,7 @@ impl ProvidersPage {
         &self,
         theme: &Theme,
         row: &VariableRow,
+        origin: FocusOrigin,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editable = self.model.editable();
@@ -584,7 +660,7 @@ impl ProvidersPage {
             .flex()
             .flex_col()
             .gap(px(CONTENT_GAP))
-            .child(self.render_variable_controls(theme, row, editable, locked, cx));
+            .child(self.render_variable_controls(theme, row, editable, locked, origin, cx));
         if row.redacted && row.value.is_empty() {
             column = column.child(note_element(
                 theme.palette,
@@ -610,6 +686,7 @@ impl ProvidersPage {
         row: &VariableRow,
         editable: bool,
         locked: bool,
+        origin: FocusOrigin,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = row.id;
@@ -618,7 +695,7 @@ impl ProvidersPage {
                 this.dispatch(ProvidersEvent::VariableRemoved(id), cx);
             },
         );
-        let sensitive = self.render_variable_sensitive(theme, row, editable, locked, cx);
+        let sensitive = self.render_variable_sensitive(theme, row, editable, locked, origin, cx);
         let remove = plain_control(
             theme.palette,
             format!("providers-remove-variable-{id}"),
@@ -628,20 +705,13 @@ impl ProvidersPage {
             self.remove_variable_focus
                 .get(&id)
                 .unwrap_or(&self.switch_focus),
+            origin,
             remove_click,
         );
-        let name = self.variable_names.get(&id).map(|slot| slot.entity.clone());
-        let value = self
-            .variable_values
-            .get(&id)
-            .map(|slot| slot.entity.clone());
         let mut line = div().flex().flex_row().items_center().gap(px(CONTENT_GAP));
-        if let Some(name) = name {
-            line = line.child(name);
-        }
-        if let Some(value) = value {
-            line = line.child(value);
-        }
+        line = line
+            .children(self.variable_names.get(&id).map(|s| s.entity.clone()))
+            .children(self.variable_values.get(&id).map(|s| s.entity.clone()));
         line.child(sensitive).child(remove)
     }
 
@@ -651,6 +721,7 @@ impl ProvidersPage {
         row: &VariableRow,
         editable: bool,
         locked: bool,
+        origin: FocusOrigin,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = row.id;
@@ -668,13 +739,13 @@ impl ProvidersPage {
             Role::CheckBox,
             editable && !locked,
             self.sensitive_focus.get(&id).unwrap_or(&self.switch_focus),
+            origin,
             click,
         )
         .into_any_element()
     }
 
     fn render_record(&self, theme: &Theme, stacked: bool) -> AnyElement {
-        let palette = theme.palette;
         let mut column = div()
             .flex()
             .flex_col()
@@ -686,36 +757,39 @@ impl ProvidersPage {
         } else {
             column.w(px(PROVIDERS_RECORD_WIDTH)).flex_none()
         };
-        match self.model.record() {
-            Some(record) => {
-                column = column.child(record_field(
-                    theme,
-                    texts::RECORD_STATE_LABEL,
-                    texts::record_state_text(record),
-                ));
-                if let Some(message) = record.message.as_deref().filter(|text| !text.is_empty()) {
-                    column =
-                        column.child(record_field(theme, texts::RECORD_MESSAGE_LABEL, message));
-                }
-                if let Some(version) = record.version.as_deref() {
-                    column =
-                        column.child(record_field(theme, texts::RECORD_VERSION_LABEL, version));
-                }
-                column = column.child(record_field(
-                    theme,
-                    texts::RECORD_SIGN_IN_LABEL,
-                    texts::sign_in_text(record.sign_in_status),
-                ));
+        if let Some(record) = self.model.record() {
+            column = column.child(record_field(
+                theme,
+                texts::RECORD_STATE_LABEL,
+                texts::record_state_text(record),
+            ));
+            if let Some(msg) = record.message.as_deref().filter(|text| !text.is_empty()) {
+                column = column.child(record_field(theme, texts::RECORD_MESSAGE_LABEL, msg));
             }
-            None => {
-                column = column.child(note_element(
-                    palette,
-                    "providers-note-record-empty".to_string(),
-                    texts::RECORD_EMPTY.to_string(),
-                    false,
-                ));
+            if let Some(ver) = record.version.as_deref() {
+                column = column.child(record_field(theme, texts::RECORD_VERSION_LABEL, ver));
             }
+            column = column.child(record_field(
+                theme,
+                texts::RECORD_SIGN_IN_LABEL,
+                texts::sign_in_text(record.sign_in_status),
+            ));
+        } else {
+            column = column.child(note_element(
+                theme.palette,
+                "providers-note-record-empty".to_string(),
+                texts::RECORD_EMPTY.to_string(),
+                false,
+            ));
         }
         column.into_any_element()
+    }
+}
+
+fn push_enabled_field(stops: &mut Vec<FocusHandle>, slot: Option<&FieldSlot>, cx: &App) {
+    if let Some(field) = slot.map(|s| s.entity.read(cx))
+        && field.mode() != FieldMode::Disabled
+    {
+        stops.push(field.focus_handle().clone());
     }
 }

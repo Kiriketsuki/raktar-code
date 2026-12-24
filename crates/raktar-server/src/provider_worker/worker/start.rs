@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::super::config::ProviderWorkerConfig;
 use super::super::data::{
     ConversationStatus, ProviderEvent, ProviderInput, ProviderTurnStatus, TurnContext, TurnRecord,
-    WorkerStatus,
+    WorkerStatus, map_capability_report,
 };
 use super::super::policy;
 use super::state::{failure, lock_state, timestamp, upsert_turn};
@@ -322,6 +322,7 @@ impl WorkerActor {
             Ok(start) => {
                 let native = start.native_conversation_id.clone();
                 self.apply_session_ready(start, native);
+                self.report_capabilities().await;
                 Ok(())
             }
             Err(failure) => {
@@ -374,11 +375,13 @@ impl WorkerActor {
         run_id: &str,
     ) -> Result<(), FailureItem> {
         let native = start.native_conversation_id.clone();
+        let capability_report = Some(map_capability_report(&start.capabilities));
         let reply = self
             .send_provider_input(ProviderInput::ConversationOpened {
                 thread_id: self.thread_id.clone(),
                 run_id: run_id.to_string(),
                 native_conversation_id: native.clone(),
+                capability_report,
             })
             .await;
         if reply == ProviderInputReply::Refused {
@@ -391,6 +394,14 @@ impl WorkerActor {
         }
         self.apply_session_ready(start, native);
         Ok(())
+    }
+
+    async fn report_capabilities(&self) {
+        self.send_provider_input(ProviderInput::CapabilitiesReported {
+            thread_id: self.thread_id.clone(),
+            capability_report: map_capability_report(&self.record.capability_report),
+        })
+        .await;
     }
 
     fn apply_session_ready(&mut self, start: SessionStart, native: String) {

@@ -5,6 +5,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgb,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::letter_tile::{LetterTile, letter_tile};
 use crate::route_view::TopBarContent;
 use crate::texts;
@@ -26,6 +28,7 @@ pub struct TopBarFocus<'a> {
     pub minimize: &'a FocusHandle,
     pub maximize: &'a FocusHandle,
     pub close: &'a FocusHandle,
+    pub origin: FocusOrigin,
 }
 
 /// Render the top bar. The leading slot and drag content hold the parts of later issues.
@@ -141,6 +144,7 @@ fn window_buttons(bar: Div, theme: &Theme, focus: &TopBarFocus<'_>) -> Div {
         texts::WINDOW_MINIMIZE_LABEL,
         WindowControlArea::Min,
         focus.minimize,
+        focus.origin,
         WindowControlAction::Minimize,
     ))
     .child(control_button(
@@ -150,6 +154,7 @@ fn window_buttons(bar: Div, theme: &Theme, focus: &TopBarFocus<'_>) -> Div {
         texts::WINDOW_MAXIMIZE_LABEL,
         WindowControlArea::Max,
         focus.maximize,
+        focus.origin,
         WindowControlAction::Maximize,
     ))
     .child(control_button(
@@ -159,10 +164,12 @@ fn window_buttons(bar: Div, theme: &Theme, focus: &TopBarFocus<'_>) -> Div {
         texts::WINDOW_CLOSE_LABEL,
         WindowControlArea::Close,
         focus.close,
+        focus.origin,
         WindowControlAction::Close,
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn control_button(
     theme: &Theme,
     id: &'static str,
@@ -170,29 +177,32 @@ fn control_button(
     label: &'static str,
     area: WindowControlArea,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     action: WindowControlAction,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(WINDOW_CONTROL_WIDTH))
-        .h_full()
-        .window_control_area(area)
-        .track_focus(focus)
-        .tab_stop(true)
-        .role(Role::Button)
-        .aria_label(label)
-        .text_size(px(WINDOW_CONTROL_FONT_SIZE))
-        .text_color(rgb(theme.palette.foreground))
-        .on_click(move |event, window, _| {
-            if applies_control_click(cfg!(target_os = "windows"), event.is_keyboard()) {
-                apply_control_action(action, window);
-            }
-        })
-        .child(symbol)
+    apply_control_look(
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(WINDOW_CONTROL_WIDTH))
+            .h_full()
+            .window_control_area(area)
+            .role(Role::Button)
+            .aria_label(label)
+            .text_size(px(WINDOW_CONTROL_FONT_SIZE))
+            .text_color(rgb(theme.palette.foreground))
+            .on_click(move |event, window, _| {
+                if applies_control_click(cfg!(target_os = "windows"), event.is_keyboard()) {
+                    apply_control_action(action, window);
+                }
+            })
+            .child(symbol),
+        Some(focus),
+        ControlLook::borderless_button(theme.palette, origin, true),
+    )
 }
 
 fn applies_control_click(platform_windows: bool, click_is_keyboard: bool) -> bool {

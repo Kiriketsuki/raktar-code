@@ -5,13 +5,14 @@ use std::collections::{HashMap, HashSet};
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_NOTICE, APPROVAL_REQUEST_RECORD_KIND,
     ATTEMPT_RECORD_KIND, MESSAGE_MAKER_USER, PENDING_REQUEST_MARK_RECORD_KIND, RUN_RECORD_KIND,
-    THREAD_RECORD_KIND, THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED, ThreadRecord,
-    read_activity_item_record, read_approval_request_record, read_attempt_record, read_run_record,
-    read_thread_record, recovery_notice_item_id,
+    THREAD_CAPABILITIES_RECORD_KIND, THREAD_RECORD_KIND, THREAD_STATUS_CANCELLED,
+    THREAD_STATUS_QUEUED, ThreadRecord, read_activity_item_record, read_approval_request_record,
+    read_attempt_record, read_run_record, read_thread_capabilities_record, read_thread_record,
+    recovery_notice_item_id,
 };
 use raktar_messages::{
     APPROVAL_REQUEST_STATE_PENDING, ActivityItemRecord, ApprovalRequestRecord, AttemptRecord,
-    RunRecord, ToValue, Value as CoreValue, record_field,
+    CapabilityReport, RunRecord, ToValue, Value as CoreValue, record_field,
 };
 use raktar_store::ReadModelRow;
 use serde::ser::{Error as SerdeError, SerializeStruct};
@@ -91,6 +92,7 @@ pub struct ThreadProjection {
     pub has_older_items: bool,
     pub older_page_token: Option<PageToken>,
     pub position: u64,
+    pub capability_report: Option<CapabilityReport>,
 }
 
 impl Serialize for ThreadProjection {
@@ -106,7 +108,12 @@ impl Serialize for ThreadProjection {
             .map_err(|_| <S::Error as SerdeError>::custom("pending requests encode failed"))?;
         let items = items_json(&self.items)
             .map_err(|_| <S::Error as SerdeError>::custom("thread items encode failed"))?;
-        let mut state = serializer.serialize_struct("ThreadProjection", 7)?;
+        let field_count = if self.capability_report.is_some() {
+            8
+        } else {
+            7
+        };
+        let mut state = serializer.serialize_struct("ThreadProjection", field_count)?;
         state.serialize_field("thread", &thread)?;
         state.serialize_field("runs", &runs)?;
         state.serialize_field("pending_requests", &pending_requests)?;
@@ -114,6 +121,11 @@ impl Serialize for ThreadProjection {
         state.serialize_field("has_older_items", &self.has_older_items)?;
         state.serialize_field("older_page_token", &self.older_page_token)?;
         state.serialize_field("position", &self.position)?;
+        if let Some(report) = &self.capability_report {
+            let report_json = record_json(report)
+                .map_err(|_| <S::Error as SerdeError>::custom("capability report encode failed"))?;
+            state.serialize_field("capability_report", &report_json)?;
+        }
         state.end()
     }
 }
@@ -240,11 +252,12 @@ pub(crate) const HISTORY_PAGE_MAX_BYTES_B200: usize = 2 * 1024 * 1024;
 pub(crate) const HISTORY_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE_B202: usize = 150;
 pub const THREAD_ROW_READ_BATCH: u32 = 1_000;
 const MAKER_FIELD: &str = "maker";
-const PART_QUERIES: [(&str, Option<u32>); 4] = [
+const PART_QUERIES: [(&str, Option<u32>); 5] = [
     (RUN_RECORD_KIND, None),
     (ATTEMPT_RECORD_KIND, None),
     (APPROVAL_REQUEST_RECORD_KIND, None),
     (ACTIVITY_ITEM_RECORD_KIND, Some(FIRST_PAGE_ROW_READ_LIMIT)),
+    (THREAD_CAPABILITIES_RECORD_KIND, Some(1)),
 ];
 
 /// Fill the first page of a thread snapshot. Spec 02 B191 and B204 to B208.
@@ -430,8 +443,12 @@ pub async fn thread_projection(
         has_older_items: false,
         older_page_token: None,
         position,
+        capability_report: None,
     };
     fill_projection_parts(&mut projection, snapshot.parts)?;
+    if projection.capability_report.is_none() {
+        projection.capability_report = Some(CapabilityReport::acp_base());
+    }
     fill_first_page(projection).map(Some)
 }
 
@@ -440,34 +457,54 @@ fn fill_projection_parts(
     parts: Vec<ReadModelRow>,
 ) -> Result<(), ThreadPartsError> {
     for row in parts {
-        match row.kind.as_str() {
-            RUN_RECORD_KIND => {
-                projection
-                    .runs
-                    .push(read_run_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?);
-            }
-            ATTEMPT_RECORD_KIND => {
-                projection.attempts.push(
-                    read_attempt_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?,
-                );
-            }
-            ACTIVITY_ITEM_RECORD_KIND => {
-                projection.items.push(
-                    read_activity_item_record(&row.record_text)
-                        .map_err(|_| ThreadPartsError::Decode)?,
-                );
-            }
-            APPROVAL_REQUEST_RECORD_KIND => {
-                let record = read_approval_request_record(&row.record_text)
-                    .map_err(|_| ThreadPartsError::Decode)?;
-                if record.state == APPROVAL_REQUEST_STATE_PENDING {
-                    projection.pending_requests.push(record);
-                }
-            }
-            PENDING_REQUEST_MARK_RECORD_KIND => {}
-            _ => return Err(ThreadPartsError::Decode),
-        }
+        apply_projection_row(projection, row)?;
     }
+    sort_projection_parts(projection);
+    let items = std::mem::take(&mut projection.items);
+    projection.items = visible_items(items, &projection.runs);
+    Ok(())
+}
+
+fn apply_projection_row(
+    projection: &mut ThreadProjection,
+    row: ReadModelRow,
+) -> Result<(), ThreadPartsError> {
+    match row.kind.as_str() {
+        RUN_RECORD_KIND => {
+            projection
+                .runs
+                .push(read_run_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?);
+        }
+        ATTEMPT_RECORD_KIND => {
+            projection
+                .attempts
+                .push(read_attempt_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?);
+        }
+        ACTIVITY_ITEM_RECORD_KIND => {
+            projection.items.push(
+                read_activity_item_record(&row.record_text)
+                    .map_err(|_| ThreadPartsError::Decode)?,
+            );
+        }
+        APPROVAL_REQUEST_RECORD_KIND => {
+            let record = read_approval_request_record(&row.record_text)
+                .map_err(|_| ThreadPartsError::Decode)?;
+            if record.state == APPROVAL_REQUEST_STATE_PENDING {
+                projection.pending_requests.push(record);
+            }
+        }
+        PENDING_REQUEST_MARK_RECORD_KIND => {}
+        THREAD_CAPABILITIES_RECORD_KIND => {
+            let record = read_thread_capabilities_record(&row.record_text)
+                .map_err(|_| ThreadPartsError::Decode)?;
+            projection.capability_report = Some(record.capability_report);
+        }
+        _ => return Err(ThreadPartsError::Decode),
+    }
+    Ok(())
+}
+
+fn sort_projection_parts(projection: &mut ThreadProjection) {
     projection.runs.sort_by_key(|run| run.ordinal);
     projection.attempts.sort_by_key(|attempt| attempt.ordinal);
     projection.items.sort_by_key(|item| item.ordinal);
@@ -476,9 +513,6 @@ fn fill_projection_parts(
             .cmp(&right.created_at)
             .then_with(|| left.request_id.cmp(&right.request_id))
     });
-    let items = std::mem::take(&mut projection.items);
-    projection.items = visible_items(items, &projection.runs);
-    Ok(())
 }
 
 fn visible_items(items: Vec<ActivityItemRecord>, runs: &[RunRecord]) -> Vec<ActivityItemRecord> {

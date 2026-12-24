@@ -41,6 +41,7 @@ fn item(item_id: &str, ordinal: u64, maker: &str, text_bytes: usize) -> Activity
         item_id: item_id.to_string(),
         thread_id: "thread-1".to_string(),
         run_id: None,
+        attempt_id: None,
         ordinal,
         item_type: "message".to_string(),
         status: "completed".to_string(),
@@ -64,6 +65,7 @@ fn run_record(index: usize, start_id: &str) -> RunRecord {
         started_at: None,
         completed_at: None,
         on_hold: false,
+        steer_when_running: false,
         stop_requested_at: None,
         queued_message: None,
     }
@@ -104,6 +106,7 @@ fn first_page(
         has_older_items: false,
         older_page_token: None,
         position: 1,
+        capability_report: None,
     })
 }
 

@@ -168,6 +168,8 @@ fn a8_b33_e15_send_reactivates_retired_thread_before_run_starts() {
         delivery: DeliveryChoice::Automatic,
         run_id: "run-2".to_string(),
         attempt_id: "attempt-run-2".to_string(),
+        message_id_exists: false,
+        open_items: Vec::new(),
     };
     let decision = decide_send_message(&retired, &command).expect("reactivate send");
     assert_eq!(decision.events[0].event_type, THREAD_REACTIVATED_EVENT);

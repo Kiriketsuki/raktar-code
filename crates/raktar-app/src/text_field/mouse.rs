@@ -13,6 +13,9 @@ impl TextFieldView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.model.borrow().mode() == super::model::FieldMode::Disabled {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let Some(position) = self.position_for_point(event.position) else {
             return;

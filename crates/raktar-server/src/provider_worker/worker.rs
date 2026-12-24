@@ -11,14 +11,14 @@ use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
     TurnStartRequest, TurnStopReply, TurnStopRequest,
 };
-use raktar_provider_acp::{AcpConnection, AcpError, CapabilityReport, TurnEvent};
+use raktar_provider_acp::{AcpConnection, AcpError, ActivityStatus, CapabilityReport, TurnEvent};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::config::ProviderWorkerConfig;
 use super::data::{
     ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderConversationRecord,
-    ProviderEvent, ProviderInput, ProviderSnapshot, ProviderWorkerRecord, TurnContext,
-    WorkerStatus,
+    ProviderEvent, ProviderInput, ProviderSnapshot, ProviderTurnStatus, ProviderWorkerRecord,
+    TurnContext, WorkerStatus,
 };
 use crate::command_task::{CommandHandle, ProviderInputReply};
 use crate::host_link::{HostLink, HostProcess};
@@ -97,7 +97,30 @@ pub(super) enum WorkerCommand {
     },
     Close {
         reply: oneshot::Sender<()>,
+        reason: CloseReason,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CloseReason {
+    Orderly,
+    EmergencyStop,
+}
+
+impl CloseReason {
+    pub(super) const fn activity_status(self) -> ActivityStatus {
+        match self {
+            Self::Orderly => ActivityStatus::Cancelled,
+            Self::EmergencyStop => ActivityStatus::Interrupted,
+        }
+    }
+
+    pub(super) const fn turn_status(self) -> ProviderTurnStatus {
+        match self {
+            Self::Orderly => ProviderTurnStatus::Cancelled,
+            Self::EmergencyStop => ProviderTurnStatus::Interrupted,
+        }
+    }
 }
 
 struct AgentRuntime {
@@ -134,7 +157,10 @@ enum StartPrepared {
     Started(Box<(AgentRuntime, TurnContext)>),
     Refused(Box<(AgentRuntime, TurnContext)>),
     Failed(FailureItem),
-    Closed(oneshot::Sender<()>),
+    Closed {
+        reply: oneshot::Sender<()>,
+        reason: CloseReason,
+    },
 }
 
 enum TurnStep {
@@ -152,7 +178,10 @@ enum DriverStartOutcome {
     Started,
     Failed(FailureItem),
     Interrupted,
-    CloseRequested(oneshot::Sender<()>),
+    CloseRequested {
+        reply: oneshot::Sender<()>,
+        reason: CloseReason,
+    },
 }
 
 struct FinishedTurn {
@@ -174,7 +203,7 @@ pub(super) async fn run_worker(
         }
     }
     if actor.record.status == WorkerStatus::Ready {
-        actor.close_worker().await;
+        actor.close_worker(CloseReason::Orderly).await;
     } else if actor.record.status == WorkerStatus::Error {
         actor.release_conversation_worker().await;
     }
@@ -299,8 +328,8 @@ impl WorkerActor {
                 });
                 false
             }
-            WorkerCommand::Close { reply } => {
-                self.close_worker().await;
+            WorkerCommand::Close { reply, reason } => {
+                self.close_worker(reason).await;
                 let _ = reply.send(());
                 true
             }

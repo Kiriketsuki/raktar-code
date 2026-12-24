@@ -30,7 +30,7 @@ use crate::host_link::{HostLink, HostLinkTasks, spawn_host_link};
 use crate::store_task::StoreHandle;
 use crate::value_records::read_value_record;
 
-use worker::{SharedState, WorkerCommand, WorkerInit, run_worker};
+use worker::{CloseReason, SharedState, WorkerCommand, WorkerInit, run_worker};
 
 pub use config::{
     CONNECTION_CLOSE_TIMEOUT, EMERGENCY_STOP_WAIT, EXECUTABLE_RESOLVE_TIMEOUT,
@@ -336,7 +336,10 @@ impl ProviderWorkerHandle {
     }
 
     pub async fn close_worker_for_thread(&self, thread_id: &str) -> bool {
-        let Some(mut receiver) = self.start_thread_worker_close(thread_id).await else {
+        let Some(mut receiver) = self
+            .start_thread_worker_close(thread_id, CloseReason::Orderly)
+            .await
+        else {
             return false;
         };
         matches!(
@@ -346,14 +349,20 @@ impl ProviderWorkerHandle {
     }
 
     pub async fn release_thread_worker(&self, thread_id: &str) -> bool {
-        let Some(mut receiver) = self.start_thread_worker_close(thread_id).await else {
+        let Some(mut receiver) = self
+            .start_thread_worker_close(thread_id, CloseReason::EmergencyStop)
+            .await
+        else {
             return true;
         };
         receiver.wait_for(|done| *done).await.is_ok()
     }
 
     pub async fn emergency_stop_thread(&self, thread_id: &str) -> EmergencyStopOutcome {
-        let Some(mut receiver) = self.start_thread_worker_close(thread_id).await else {
+        let Some(mut receiver) = self
+            .start_thread_worker_close(thread_id, CloseReason::EmergencyStop)
+            .await
+        else {
             return EmergencyStopOutcome::Released;
         };
         match timeout(
@@ -367,7 +376,11 @@ impl ProviderWorkerHandle {
         }
     }
 
-    async fn start_thread_worker_close(&self, thread_id: &str) -> Option<watch::Receiver<bool>> {
+    async fn start_thread_worker_close(
+        &self,
+        thread_id: &str,
+        reason: CloseReason,
+    ) -> Option<watch::Receiver<bool>> {
         let mut router = self.router.lock().await;
         if let Some(worker_id) = router.thread_slot.get(thread_id).cloned() {
             let alive = router
@@ -396,6 +409,7 @@ impl ProviderWorkerHandle {
                     thread_id.to_string(),
                     Arc::clone(&self.router),
                     close_id,
+                    reason,
                 );
                 return Some(receiver);
             }
@@ -464,7 +478,14 @@ impl ProviderWorkerHandle {
             return false;
         };
         let (reply, reply_rx) = oneshot::channel();
-        if commands.send(WorkerCommand::Close { reply }).await.is_err() {
+        if commands
+            .send(WorkerCommand::Close {
+                reply,
+                reason: CloseReason::Orderly,
+            })
+            .await
+            .is_err()
+        {
             return false;
         }
         matches!(timeout(SHUTDOWN_WAIT, reply_rx).await, Ok(Ok(())))
@@ -482,7 +503,10 @@ impl ProviderWorkerHandle {
             let (reply, reply_rx) = oneshot::channel();
             if slot
                 .commands
-                .send(WorkerCommand::Close { reply })
+                .send(WorkerCommand::Close {
+                    reply,
+                    reason: CloseReason::Orderly,
+                })
                 .await
                 .is_ok()
             {
@@ -592,10 +616,15 @@ fn spawn_thread_worker_close(
     thread_id: String,
     router: Arc<tokio::sync::Mutex<RouterState>>,
     close_id: u64,
+    reason: CloseReason,
 ) {
     tokio::spawn(async move {
         let (reply, reply_rx) = oneshot::channel();
-        if commands.send(WorkerCommand::Close { reply }).await.is_ok() {
+        if commands
+            .send(WorkerCommand::Close { reply, reason })
+            .await
+            .is_ok()
+        {
             let _ = reply_rx.await;
         }
         sender.send_replace(true);

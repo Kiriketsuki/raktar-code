@@ -280,7 +280,14 @@ async fn handle_new_session(
 ) -> Result<()> {
     log_request(options, "session/new");
     if options.sign_in_method.is_some() {
-        return responder.respond_with_error(Error::auth_required());
+        let result = responder.respond_with_error(Error::auth_required());
+        if let Some(code) = options.exit_on_sign_in {
+            cx.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                std::process::exit(code);
+            })?;
+        }
+        return result;
     }
     if options.fail_session {
         return responder.respond_with_error(Error::new(

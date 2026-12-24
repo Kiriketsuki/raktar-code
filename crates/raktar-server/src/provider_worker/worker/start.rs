@@ -20,12 +20,13 @@ use super::super::data::{
 use super::super::policy;
 use super::state::{failure, lock_state, timestamp, upsert_turn};
 use super::{
-    AgentRuntime, DriverStartOutcome, MSG_CONVERSATION_RECORD_FAILED, MSG_EXECUTABLE_EMPTY,
-    MSG_FOLDER_MISSING, MSG_INTERRUPTED, MSG_REQUEST_NOT_FOUND, MSG_RESOLVE_FAILED,
-    MSG_RESOLVE_TIMEOUT, MSG_TURN_ALREADY_ACTIVE, MSG_WORKER_CLOSED, StartPrepared, StartStep,
-    TAG_AGENT_START_FAILED, TAG_CONVERSATION_OPEN_FAILED, TAG_CONVERSATION_RECORD_FAILED,
-    TAG_CONVERSATION_RESUME_FAILED, TAG_INTERRUPTED, TAG_INVALID_FOLDER, TAG_REQUEST_NOT_FOUND,
-    TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE, TAG_WORKER_CLOSED, WorkerActor, WorkerCommand,
+    AgentRuntime, CloseReason, DriverStartOutcome, MSG_CONVERSATION_RECORD_FAILED,
+    MSG_EXECUTABLE_EMPTY, MSG_FOLDER_MISSING, MSG_INTERRUPTED, MSG_REQUEST_NOT_FOUND,
+    MSG_RESOLVE_FAILED, MSG_RESOLVE_TIMEOUT, MSG_TURN_ALREADY_ACTIVE, MSG_WORKER_CLOSED,
+    StartPrepared, StartStep, TAG_AGENT_START_FAILED, TAG_CONVERSATION_OPEN_FAILED,
+    TAG_CONVERSATION_RECORD_FAILED, TAG_CONVERSATION_RESUME_FAILED, TAG_INTERRUPTED,
+    TAG_INVALID_FOLDER, TAG_REQUEST_NOT_FOUND, TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE,
+    TAG_WORKER_CLOSED, WorkerActor, WorkerCommand,
 };
 use crate::command_task::ProviderInputReply;
 use crate::host_link::{HostProcess, environment_variables};
@@ -64,11 +65,14 @@ impl WorkerActor {
                 self.cancel_refused_turn(runtime, &turn).await;
                 false
             }
-            StartPrepared::Closed(close_reply) => {
+            StartPrepared::Closed {
+                reply: close_reply,
+                reason,
+            } => {
                 let _ = reply.send(TurnStartReply::Failed {
                     error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
                 });
-                self.close_worker().await;
+                self.close_worker(reason).await;
                 let _ = close_reply.send(());
                 true
             }
@@ -109,7 +113,9 @@ impl WorkerActor {
             DriverStartOutcome::Interrupted => {
                 StartPrepared::Failed(failure(TAG_INTERRUPTED, MSG_INTERRUPTED))
             }
-            DriverStartOutcome::CloseRequested(close_reply) => StartPrepared::Closed(close_reply),
+            DriverStartOutcome::CloseRequested { reply, reason } => {
+                StartPrepared::Closed { reply, reason }
+            }
         }
     }
 
@@ -127,7 +133,7 @@ impl WorkerActor {
                 TAG_INTERRUPTED,
                 MSG_INTERRUPTED,
             ))),
-            StartCall::Close(close_reply) => Err(StartPrepared::Closed(close_reply)),
+            StartCall::Close { reply, reason } => Err(StartPrepared::Closed { reply, reason }),
         }
     }
 
@@ -446,8 +452,8 @@ impl WorkerActor {
                     StartCommandOutcome::Interrupted => {
                         return DriverStartOutcome::Interrupted;
                     }
-                    StartCommandOutcome::Close(reply) => {
-                        return DriverStartOutcome::CloseRequested(reply);
+                    StartCommandOutcome::Close { reply, reason } => {
+                        return DriverStartOutcome::CloseRequested { reply, reason };
                     }
                 },
             }
@@ -488,6 +494,14 @@ fn failed_start(step: StartStepKind, error: &AcpError, exit: Option<Option<i32>>
         ),
         None => (None, "The agent process ended by a signal.".to_string()),
     };
+    if !uses_exit_code(error) {
+        let base = acp_failure(error);
+        return FailureItem {
+            tag: base.tag,
+            code,
+            message: format!("{} {}", base.message, ending),
+        };
+    }
     FailureItem {
         tag: step.tag().to_string(),
         code,
@@ -499,16 +513,26 @@ fn failed_start(step: StartStepKind, error: &AcpError, exit: Option<Option<i32>>
     }
 }
 
+fn uses_exit_code(error: &AcpError) -> bool {
+    is_fatal_connection_error(error) || matches!(error, AcpError::TransportClosed)
+}
+
 enum StartCall<T> {
     Done(T),
     Interrupted,
-    Close(oneshot::Sender<()>),
+    Close {
+        reply: oneshot::Sender<()>,
+        reason: CloseReason,
+    },
 }
 
 enum StartCommandOutcome {
     Continue,
     Interrupted,
-    Close(oneshot::Sender<()>),
+    Close {
+        reply: oneshot::Sender<()>,
+        reason: CloseReason,
+    },
 }
 
 async fn wait_start_call<T>(
@@ -522,7 +546,9 @@ async fn wait_start_call<T>(
             command = inbox.recv() => match start_command_outcome(command) {
                 StartCommandOutcome::Continue => {}
                 StartCommandOutcome::Interrupted => return StartCall::Interrupted,
-                StartCommandOutcome::Close(reply) => return StartCall::Close(reply),
+                StartCommandOutcome::Close { reply, reason } => {
+                    return StartCall::Close { reply, reason };
+                }
             },
             output = &mut call => return StartCall::Done(output),
         }
@@ -535,7 +561,9 @@ fn start_command_outcome(command: Option<WorkerCommand>) -> StartCommandOutcome 
             let _ = reply.send(TurnStopReply::Stopped);
             StartCommandOutcome::Interrupted
         }
-        Some(WorkerCommand::Close { reply }) => StartCommandOutcome::Close(reply),
+        Some(WorkerCommand::Close { reply, reason }) => {
+            StartCommandOutcome::Close { reply, reason }
+        }
         Some(WorkerCommand::Answer { reply, .. }) => {
             let _ = reply.send(RequestAnswerReply::Failed {
                 error: failure(TAG_REQUEST_NOT_FOUND, MSG_REQUEST_NOT_FOUND),
@@ -686,5 +714,33 @@ fn map_work_style(style: raktar_messages::WorkStyle) -> raktar_provider_acp::Wor
     match style {
         raktar_messages::WorkStyle::Normal => raktar_provider_acp::WorkStyle::Normal,
         raktar_messages::WorkStyle::PlanOnly => raktar_provider_acp::WorkStyle::PlanOnly,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_start_keeps_acp_words_when_exit_code_is_present() {
+        let error = AcpError::SignInRequired {
+            methods: vec!["device".to_string()],
+        };
+        let item = failed_start(StartStepKind::OpenConversation, &error, Some(Some(1)));
+        assert_eq!(item.tag, "sign-in-required");
+        assert!(item.message.contains("sign-in"));
+        assert_eq!(item.code.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn failed_start_uses_step_words_for_a_broken_connection() {
+        let item = failed_start(
+            StartStepKind::OpenConversation,
+            &AcpError::TransportClosed,
+            Some(Some(7)),
+        );
+        assert_eq!(item.tag, "conversation-open-failed");
+        assert!(item.message.contains("open a conversation"));
+        assert_eq!(item.code.as_deref(), Some("7"));
     }
 }

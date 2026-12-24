@@ -2,7 +2,11 @@
 
 use super::*;
 
-use crate::timeline_folds::{FoldKind, apply_folds, migrate_open_group_keys, run_value_started};
+use crate::fold_texts::run_key;
+use crate::timeline_folds::{
+    FoldKind, apply_folds_with_items, group_key_first_item, migrate_open_group_keys,
+    run_value_started,
+};
 
 const RUN_ID_FIELD: &str = "run_id";
 const RUN_ORDINAL_FIELD: &str = "ordinal";
@@ -22,7 +26,10 @@ impl TimelineModel {
     }
 
     pub fn fold_anchor(&self, old_id: &str) -> Option<&str> {
-        self.fold_owners.get(old_id).map(String::as_str)
+        self.fold_owners
+            .get(old_id)
+            .or_else(|| group_key_first_item(old_id).and_then(|first| self.fold_owners.get(first)))
+            .map(String::as_str)
     }
 
     pub fn fold_owners(&self) -> &HashMap<String, String> {
@@ -103,6 +110,9 @@ impl TimelineModel {
             return None;
         }
         if streaming_flag_changed(self.rows.get(row_index), &next_row) {
+            return None;
+        }
+        if message_time_changed(self.rows.get(row_index), &next_row) {
             return None;
         }
         if !same_row_kind(self.rows.get(row_index), &next_row) {
@@ -281,13 +291,27 @@ impl TimelineModel {
 
     fn fold_outcome(&self) -> crate::timeline_folds::FoldOutcome {
         let runs = self.content_runs();
-        apply_folds(&self.base_rows, runs, &self.open_folds)
+        let items = self.content_items();
+        apply_folds_with_items(
+            &self.base_rows,
+            runs,
+            items,
+            self.item_overrides.as_deref(),
+            &self.open_folds,
+        )
     }
 
     fn content_runs(&self) -> &[Value] {
         self.content
             .as_deref()
             .map(|content| array_field(content, RUNS_FIELD))
+            .unwrap_or(&[])
+    }
+
+    fn content_items(&self) -> &[Value] {
+        self.content
+            .as_deref()
+            .map(|content| array_field(content, ITEMS_FIELD))
             .unwrap_or(&[])
     }
 
@@ -348,8 +372,11 @@ fn close_fold_key(
 }
 
 fn run_fold_key(rows: &[TimelineRow], run_id: &str) -> Option<String> {
+    let first_key = run_key(run_id);
     rows.iter().find_map(|row| match row {
-        TimelineRow::Fold(fold) if fold.kind == FoldKind::Run && fold.run_id == run_id => {
+        TimelineRow::Fold(fold)
+            if fold.kind == FoldKind::Run && fold.run_id == run_id && fold.item_id == first_key =>
+        {
             Some(fold.item_id.clone())
         }
         _ => None,
@@ -389,6 +416,14 @@ fn streaming_flag_changed(left: Option<&TimelineRow>, right: &TimelineRow) -> bo
         (Some(TimelineRow::Assistant(old)), TimelineRow::Assistant(new)) => {
             old.streaming != new.streaming
         }
+        _ => false,
+    }
+}
+
+fn message_time_changed(left: Option<&TimelineRow>, right: &TimelineRow) -> bool {
+    match (left, right) {
+        (Some(TimelineRow::Assistant(old)), TimelineRow::Assistant(new)) => old.time != new.time,
+        (Some(TimelineRow::User(old)), TimelineRow::User(new)) => old.time != new.time,
         _ => false,
     }
 }

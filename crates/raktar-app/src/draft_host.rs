@@ -169,15 +169,6 @@ impl MainWindow {
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
         self.drafts.text_check = text_check(&text);
-        let promoting = with_drafts(cx, |drafts| {
-            drafts
-                .get(&draft_id)
-                .is_some_and(crate::local_state::Draft::is_promoting)
-        })
-        .unwrap_or(false);
-        if promoting {
-            return;
-        }
         set_draft_text(cx, &draft_id, text);
     }
 

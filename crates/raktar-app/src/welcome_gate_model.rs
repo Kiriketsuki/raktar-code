@@ -6,6 +6,7 @@ use raktar_client::{CatalogPhase, ProviderRecord, ProviderStatus, SignInStatus};
 use serde_json::Value;
 
 use crate::project_path::{PathPlatform, normalize_for_compare};
+use crate::providers_form_rows::record_is_checking;
 use crate::welcome_gate_texts;
 
 pub const CONNECTION_RECOVERY_DELAY: Duration = Duration::from_secs(4);
@@ -452,10 +453,6 @@ impl WelcomeGateModel {
             None
         }
     }
-}
-
-fn record_is_checking(record: &ProviderRecord) -> bool {
-    record.status == ProviderStatus::Warning && !record.found && record.message.is_none()
 }
 
 fn roots_match(left: &str, right: &str) -> bool {

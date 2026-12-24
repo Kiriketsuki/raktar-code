@@ -279,6 +279,7 @@ fn r1_10_catalog_rows_share_one_allocation_between_readers() {
         projects: vec![ProjectRow {
             project_id: "p1".to_string(),
             title: "Work".to_string(),
+            workspace_root: String::new(),
             updated_at: "2027-01-01T00:00:00Z".parse().ok(),
         }]
         .into(),
@@ -286,6 +287,7 @@ fn r1_10_catalog_rows_share_one_allocation_between_readers() {
             thread_id: "t1".to_string(),
             project_id: "p1".to_string(),
             title: "Alpha".to_string(),
+            retired: false,
             created_at: "2027-01-01T00:00:00Z".parse().ok(),
             last_person_message_at: None,
         }]

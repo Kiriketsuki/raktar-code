@@ -49,6 +49,7 @@
 mod activity;
 mod catalog;
 mod codec;
+mod conversation;
 mod local_agent;
 mod messages;
 mod project;
@@ -62,6 +63,7 @@ mod value;
 pub use activity::{ActivityItemChanged, ActivityItemRecord};
 pub use catalog::{PresentedRunSummary, ThreadCatalogSummary};
 pub use codec::{Decoded, FORMAT_VERSION, MAX_DEPTH, read, read_bytes, write};
+pub use conversation::ThreadConversationRecord;
 pub use local_agent::{LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved};
 pub use messages::{
     ActionRequest, ActionStatus, ActionTimes, CommandRecordResult, CommandStatus, CommitBatch,

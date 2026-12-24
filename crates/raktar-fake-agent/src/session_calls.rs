@@ -15,18 +15,25 @@ const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
 const CLOSE_MARKER_POLL: Duration = Duration::from_millis(2);
 
 pub(crate) async fn handle_load_session(
-    _request: LoadSessionRequest,
+    request: LoadSessionRequest,
     responder: Responder<LoadSessionResponse>,
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/load");
+    log_request(options, &format!("session/load id={}", request.session_id));
+    if options.exit_on_load {
+        std::process::exit(0);
+    }
     if !options.load_session {
         return responder.respond_with_error(Error::method_not_found());
     }
     if options.fail_load {
-        return responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
+        let message = options
+            .load_error_message
+            .as_deref()
+            .unwrap_or(LOAD_ERROR_MESSAGE);
+        return responder.respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, message));
     }
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
@@ -35,18 +42,28 @@ pub(crate) async fn handle_load_session(
 }
 
 pub(crate) async fn handle_resume_session(
-    _request: ResumeSessionRequest,
+    request: ResumeSessionRequest,
     responder: Responder<ResumeSessionResponse>,
     _cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/resume");
+    log_request(
+        options,
+        &format!("session/resume id={}", request.session_id),
+    );
+    if options.exit_on_load {
+        std::process::exit(0);
+    }
     if !options.resume_session {
         return responder.respond_with_error(Error::method_not_found());
     }
     if options.fail_load {
-        return responder
-            .respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, LOAD_ERROR_MESSAGE));
+        let message = options
+            .load_error_message
+            .as_deref()
+            .unwrap_or(LOAD_ERROR_MESSAGE);
+        return responder.respond_with_error(Error::new(ErrorCode::INTERNAL_ERROR, message));
     }
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());

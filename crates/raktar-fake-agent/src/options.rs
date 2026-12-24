@@ -26,6 +26,9 @@ const CLOSE_SESSION_FLAG: &str = "--close-session";
 const CLOSE_SESSION_DELAY_FLAG: &str = "--close-session-delay-ms";
 const REQUEST_LOG_FLAG: &str = "--request-log";
 const FAIL_LOAD_FLAG: &str = "--fail-load";
+const LOAD_ERROR_MESSAGE_FLAG: &str = "--load-error-message";
+const EXIT_ON_LOAD_FLAG: &str = "--exit-on-load";
+const SESSION_ID_FLAG: &str = "--session-id";
 const IGNORE_CANCEL_FLAG: &str = "--ignore-cancel";
 const PERMISSION_KIND_FLAG: &str = "--permission-kind";
 const PERMISSION_OPTIONS_FLAG: &str = "--permission-options";
@@ -142,6 +145,9 @@ pub struct ScriptOptions {
     pub close_session_delay: Option<Duration>,
     pub request_log: Option<String>,
     pub fail_load: bool,
+    pub load_error_message: Option<String>,
+    pub exit_on_load: bool,
+    pub session_id: Option<String>,
     pub ignore_cancel: bool,
     pub permission_kind: Option<ToolKind>,
     pub permission_options: Option<Vec<PermissionOptionKind>>,
@@ -235,6 +241,14 @@ impl ScriptOptions {
                     options.request_log = Some(parse_text_arg(REQUEST_LOG_FLAG, args.next())?);
                 }
                 FAIL_LOAD_FLAG => options.fail_load = true,
+                LOAD_ERROR_MESSAGE_FLAG => {
+                    options.load_error_message =
+                        Some(parse_text_arg(LOAD_ERROR_MESSAGE_FLAG, args.next())?);
+                }
+                EXIT_ON_LOAD_FLAG => options.exit_on_load = true,
+                SESSION_ID_FLAG => {
+                    options.session_id = Some(parse_text_arg(SESSION_ID_FLAG, args.next())?);
+                }
                 IGNORE_CANCEL_FLAG => options.ignore_cancel = true,
                 PERMISSION_KIND_FLAG => {
                     let value = parse_text_arg(PERMISSION_KIND_FLAG, args.next())?;

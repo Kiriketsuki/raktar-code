@@ -1,7 +1,7 @@
 //! Wiring from the desktop shell server process to the client connection.
 
-use std::future::Future;
 use std::pin::pin;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
@@ -23,6 +23,7 @@ use crate::supervision::SupervisionEffect;
 
 const TOKEN_CLOCK_MESSAGE: &str = "the startup token clock is not valid";
 const TOKEN_DERIVE_MESSAGE: &str = "the startup token could not be derived";
+const CLIENT_STILL_BUSY_MESSAGE: &str = "the connection client still has a running call";
 
 /// One plain update of the catalog or thread stream for the main window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +71,7 @@ impl From<ClientError> for ShellConnectionError {
 /// Desktop shell side of the local connection. The process report drives readiness.
 pub struct LocalConnectionShell {
     launcher: LocalServerLauncher,
-    client: Option<ConnectionClient>,
+    client: Option<Arc<ConnectionClient>>,
     updates: Option<Receiver<ConnectionUpdate>>,
     view: LocalConnectionView,
     forwarded_ready: bool,
@@ -114,6 +115,10 @@ impl LocalConnectionShell {
     /// State for the GPUI view.
     pub fn view(&self) -> &LocalConnectionView {
         &self.view
+    }
+
+    pub(crate) fn client(&self) -> Option<Arc<ConnectionClient>> {
+        self.client.clone()
     }
 
     /// Launcher of the local server process.
@@ -170,6 +175,9 @@ impl LocalConnectionShell {
         self.desired_thread_id = None;
         self.stream_notices.clear();
         if let Some(client) = self.client.take() {
+            let client = Arc::try_unwrap(client).map_err(|_| {
+                ShellConnectionError::Client(ClientError::runtime(CLIENT_STILL_BUSY_MESSAGE))
+            })?;
             client.shutdown()?;
         }
         self.updates = None;
@@ -277,7 +285,7 @@ impl LocalConnectionShell {
             expected_environment_identity: None,
         };
         let (client, updates) = ConnectionClient::start(config)?;
-        self.client = Some(client);
+        self.client = Some(Arc::new(client));
         self.updates = Some(updates);
         let now = Instant::now();
         let mut controller = StreamController::new();
@@ -316,7 +324,7 @@ impl LocalConnectionShell {
         let Some(link) = self.environment.as_mut() else {
             return;
         };
-        link.poll(self.client.as_ref(), now);
+        link.poll(self.client.as_deref(), now);
         self.push_environment_notice();
     }
 
@@ -329,7 +337,7 @@ impl LocalConnectionShell {
         let Some(link) = self.environment.as_mut() else {
             return;
         };
-        link.connection_changed(previous, state, self.client.as_ref(), now);
+        link.connection_changed(previous, state, self.client.as_deref(), now);
         self.push_environment_notice();
     }
 
@@ -337,7 +345,7 @@ impl LocalConnectionShell {
         let Some(link) = self.environment.as_mut() else {
             return;
         };
-        link.tick(self.client.as_ref(), now);
+        link.tick(self.client.as_deref(), now);
         self.push_environment_notice();
     }
 

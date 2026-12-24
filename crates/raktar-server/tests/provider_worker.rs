@@ -402,7 +402,7 @@ async fn a5_b13_b14_b15_b16_b17_conversation_reuse_reactivation_and_states() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b16_reactivation_without_load_or_resume_fails_and_moves_conversation_to_error() {
+async fn b16_b208_reactivation_without_load_or_resume_opens_new_conversation() {
     let rig = start_rig("worker-b16", fast_config()).await;
     let binary = fake_agent_path();
     let request_log = rig.home.path.join("requests-b16.txt");
@@ -422,42 +422,70 @@ async fn b16_reactivation_without_load_or_resume_fails_and_moves_conversation_to
         PermissionMode::AskFirst,
         WorkStyle::Normal,
     );
-    let (status, _, _) = simple_turn(&rig, request.clone()).await;
+    let (status, error, _) = simple_turn(&rig, request.clone()).await;
     assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
     let snapshot = rig.workers.snapshot();
     let conversation_id = snapshot.conversations[0].id.clone();
     let worker_id = snapshot.workers[0].id.clone();
     assert!(rig.workers.close_worker(&worker_id).await);
 
-    match rig.workers.start_turn(request.clone()).await {
-        TurnStartReply::Failed { error } => {
-            assert_eq!(error.tag, "reactivation-unsupported")
-        }
-        other => panic!("reactivation must fail: {other:?}"),
-    }
+    let (status, error, _) = simple_turn(&rig, request.clone()).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
     let snapshot = rig.workers.snapshot();
     let conversation = snapshot
         .conversations
         .iter()
         .find(|conversation| conversation.id == conversation_id)
         .expect("conversation");
-    assert_eq!(conversation.status, ConversationStatus::Error);
+    assert_eq!(conversation.status, ConversationStatus::Idle);
+    assert_eq!(
+        conversation.native_conversation_id.as_deref(),
+        Some("scripted-session")
+    );
     assert_eq!(snapshot.workers[1].status, WorkerStatus::Ready);
     let lines = log_lines(&request_log);
     assert_eq!(lines.iter().filter(|line| *line == "initialize").count(), 2);
+    assert_eq!(
+        lines.iter().filter(|line| *line == "session/new").count(),
+        2
+    );
+    assert_eq!(
+        lines.iter().filter(|line| *line == "session/load").count(),
+        0
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| *line == "session/prompt")
+            .count(),
+        2
+    );
 
-    // The next turn tries the reactivation again on the live worker.
-    match rig.workers.start_turn(request).await {
-        TurnStartReply::Failed { error } => {
-            assert_eq!(error.tag, "reactivation-unsupported")
-        }
-        other => panic!("second reactivation must fail: {other:?}"),
-    }
+    let (status, error, _) = simple_turn(&rig, request).await;
+    assert_eq!(status, ProviderTurnStatus::Completed);
+    assert!(error.is_none());
     let snapshot = rig.workers.snapshot();
     assert_eq!(snapshot.workers.len(), 2);
     assert_eq!(snapshot.workers[1].status, WorkerStatus::Ready);
     let lines = log_lines(&request_log);
     assert_eq!(lines.iter().filter(|line| *line == "initialize").count(), 2);
+    assert_eq!(
+        lines.iter().filter(|line| *line == "session/new").count(),
+        2
+    );
+    assert_eq!(
+        lines.iter().filter(|line| *line == "session/load").count(),
+        0
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| *line == "session/prompt")
+            .count(),
+        3
+    );
     stop_rig(rig).await;
 }
 

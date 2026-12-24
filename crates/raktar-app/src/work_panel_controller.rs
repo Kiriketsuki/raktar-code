@@ -619,8 +619,12 @@ fn tab_close_action(cx: &mut Context<MainWindow>) -> WorkPanelTabAction {
 mod tests {
     use super::*;
     use crate::route_view::{CatalogData, ProjectRow, ThreadData, ThreadRow};
+    use crate::shell_runner::ShellHandle;
+    use crate::storage::FileStateStore;
+    use crate::window_placement::{Placement, PlacementTracker};
     use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
     use raktar_client::{CatalogPhase, ThreadPhase};
+    use std::time::Instant;
 
     fn toggle_key() -> &'static str {
         if cfg!(target_os = "macos") {
@@ -705,6 +709,20 @@ mod tests {
 
     #[gpui::test]
     fn b222_boot_shortcuts_do_nothing_with_a_ready_thread(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            app.set_global(AppRuntime::new(
+                None::<ShellHandle>,
+                PlacementTracker::new(Placement {
+                    x: 0,
+                    y: 0,
+                    width: 1400,
+                    height: 800,
+                    maximized: false,
+                }),
+                None::<FileStateStore>,
+                Instant::now(),
+            ));
+        });
         let (view, visual) = cx.add_window_view(|_, cx| MainWindow::new(cx));
         view.update_in(visual, |view, window, cx| {
             open_ready_panel(view, window, cx);

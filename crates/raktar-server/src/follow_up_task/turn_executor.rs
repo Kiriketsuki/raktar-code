@@ -164,12 +164,10 @@ impl TurnActionExecutor {
     }
 
     async fn execute_emergency_stop(&self, action: &QueuedAction) -> Result<(), String> {
-        // The full release rule is issue #427 and the emergency stop command is issue #368.
         let thread_id = action_text(action, "thread_id")?;
-        let Some(provider) = self.provider.handle() else {
-            return Ok(());
-        };
-        if !provider.close_worker_for_thread(&thread_id).await {
+        if let Some(provider) = self.provider.handle()
+            && !provider.release_thread_worker(&thread_id).await
+        {
             log_worker_close_unconfirmed(EMERGENCY_STOP_ACTION_KIND);
         }
         Ok(())

@@ -39,6 +39,7 @@ pub fn fast_config() -> ProviderWorkerConfig {
         close_session_timeout: Duration::from_millis(500),
         stop_grace_ms: 500,
         resolve_timeout: Duration::from_secs(2),
+        emergency_stop_wait: Duration::from_secs(2),
         deny_all_operations: false,
     }
 }

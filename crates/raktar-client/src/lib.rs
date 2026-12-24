@@ -56,9 +56,10 @@ pub use thread_view::{
 pub use typed_commands::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, ApprovalDecision, CheckRequestInput,
     CheckRequestReply, CreateProjectInput, CreateProjectReply, CreateThreadInput,
-    CreateThreadMessage, CreateThreadReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
-    LocalAgentSettingsView, LocalAgentVariable, LocalAgentVariableView, MarkThreadUnreadInput,
-    MarkThreadUnreadReply, MessageDelivery, PermissionMode, ProjectRecord, ProviderModel,
-    ProviderRecord, ProviderStatus, SendMessageInput, SendMessageReply, SignInStatus,
-    StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply, WorkStyle,
+    CreateThreadMessage, CreateThreadReply, EmergencyStopInput, EmergencyStopOutcome,
+    EmergencyStopReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate, LocalAgentSettingsView,
+    LocalAgentVariable, LocalAgentVariableView, MarkThreadUnreadInput, MarkThreadUnreadReply,
+    MessageDelivery, PermissionMode, ProjectRecord, ProviderModel, ProviderRecord, ProviderStatus,
+    SendMessageInput, SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
+    SignInStatus, StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply, WorkStyle,
 };

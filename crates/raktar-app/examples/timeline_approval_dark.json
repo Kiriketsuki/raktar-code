@@ -1,0 +1,38 @@
+{
+  "project": {"project_id": "harbor", "title": "Harbor"},
+  "thread": {"thread_id": "release-plan", "title": "Release plan"},
+  "runs": [
+    {"run_id": "run-1", "thread_id": "release-plan", "ordinal": 1, "status": "running"}
+  ],
+  "pending_requests": [
+    {"request_id": "req-dark", "kind": "file change", "state": "pending", "answer_state": "live", "created_at": "2026-12-23T18:03:10Z"}
+  ],
+  "items": [
+    {
+      "item_id": "item-1",
+      "thread_id": "release-plan",
+      "run_id": "run-1",
+      "ordinal": 1,
+      "type": "message",
+      "status": "completed",
+      "body": {"role": "user", "maker": "user", "text": "Update the release notes and archive list.", "created_at": "2026-12-23T18:00:00Z"},
+      "updated_at": "2026-12-23T18:00:00Z"
+    },
+    {
+      "item_id": "request:req-dark",
+      "thread_id": "release-plan",
+      "run_id": "run-1",
+      "ordinal": 2,
+      "type": "approval_request",
+      "status": "waiting",
+      "body": {
+        "request_id": "req-dark",
+        "kind": "file change",
+        "detail": "src/release.rs\nsrc/archive.rs\n../shared-notes.txt",
+        "paths_unknown": true,
+        "started_at": "2026-12-23T18:03:10Z"
+      },
+      "updated_at": "2026-12-23T18:03:10Z"
+    }
+  ]
+}

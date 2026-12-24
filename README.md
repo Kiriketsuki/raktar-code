@@ -23,7 +23,7 @@ A path in the log can hold the name of a person.
 |:---|:---|:---|
 | Desktop app | Rust with GPUI | In progress |
 | Logic | Rust now, Rattle later | Rattle waits for a toolchain that is reliable on our hosts |
-| Process and system parts | Rust now, Blood later | A Blood trial runs now. Product code stays Rust until the user decides on the trial result |
+| Process and system parts | Rust now, Blood later | All app code stays in Rust. The small Blood parts stay in `blood/` with their tests. The next trial starts when a Blood release has a Windows download. |
 
 ## How the work runs
 

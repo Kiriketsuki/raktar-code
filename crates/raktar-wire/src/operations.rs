@@ -12,6 +12,8 @@ pub const CREATE_THREAD: &str = "create-thread";
 pub const SEND_MESSAGE: &str = "send-message";
 /// Wire operation name for the stop thread message in spec 04.
 pub const STOP_THREAD: &str = "stop-thread";
+/// Wire operation name for the set thread permission mode command in spec 04.
+pub const SET_THREAD_PERMISSION_MODE: &str = "set-thread-permission-mode";
 /// Wire operation name for the retire thread message in spec 04.
 pub const RETIRE_THREAD: &str = "retire-thread";
 /// Wire operation name for the provider record read message in spec 06.
@@ -78,6 +80,8 @@ pub const PAYLOAD_FIELD_WORKSPACE_ROOT: &str = "workspace_root";
 pub const PAYLOAD_FIELD_CREATE_FOLDER: &str = "create_folder";
 /// Payload field name for a thread id in spec 04.
 pub const PAYLOAD_FIELD_THREAD_ID: &str = "thread_id";
+/// Payload field name for a run id in spec 13.
+pub const PAYLOAD_FIELD_RUN_ID: &str = "run_id";
 /// Payload field name for a title in spec 04.
 pub const PAYLOAD_FIELD_TITLE: &str = "title";
 /// Payload field name for a configured provider id in spec 04 and spec 06.
@@ -86,6 +90,10 @@ pub const PAYLOAD_FIELD_PROVIDER_ID: &str = "provider_id";
 pub const PAYLOAD_FIELD_MODEL: &str = "model";
 /// Payload field name for a permission mode in spec 04.
 pub const PAYLOAD_FIELD_PERMISSION_MODE: &str = "permission_mode";
+/// Payload field name for the emergency stop outcome in spec 13.
+pub const PAYLOAD_FIELD_OUTCOME: &str = "outcome";
+/// Payload field name for the shared thread ids of an emergency stop in spec 13.
+pub const PAYLOAD_FIELD_SHARED_THREAD_IDS: &str = "shared_thread_ids";
 /// Payload field name for a work style in spec 04.
 pub const PAYLOAD_FIELD_WORK_STYLE: &str = "work_style";
 /// Payload field name for a first message in spec 04.

@@ -19,7 +19,8 @@ use super::{
     SERVER_SETTINGS_SAVED_REPLY_TAG, SETTINGS_FILE_NOT_REJECTED_MESSAGE,
     SETTINGS_FILE_NOT_REJECTED_TAG, SETTINGS_FILE_REJECTED_MESSAGE, SETTINGS_FILE_REJECTED_TAG,
     THREAD_CREATED_REPLY_TAG, THREAD_DELETED_REPLY_TAG, THREAD_MARKED_UNREAD_REPLY_TAG,
-    THREAD_RENAMED_REPLY_TAG, THREAD_RETIRED_REPLY_TAG, THREAD_VISITED_REPLY_TAG,
+    THREAD_PERMISSION_MODE_SET_REPLY_TAG, THREAD_RENAMED_REPLY_TAG, THREAD_RETIRED_REPLY_TAG,
+    THREAD_VISITED_REPLY_TAG,
 };
 use raktar_core::binding_rules::{BindingProblem, BindingRule, BindingRuleError};
 use raktar_core::{CoreError, Decision, DecisionState, Reply, apply, thread_stream};
@@ -397,6 +398,7 @@ fn encode_reply(reply: &Reply) -> Result<String, CommandError> {
             value: Box::new(thread.to_value()),
         },
         Reply::ThreadRenamed => empty_thread_reply(THREAD_RENAMED_REPLY_TAG),
+        Reply::ThreadPermissionModeSet => empty_thread_reply(THREAD_PERMISSION_MODE_SET_REPLY_TAG),
         Reply::ThreadVisited => empty_thread_reply(THREAD_VISITED_REPLY_TAG),
         Reply::ThreadMarkedUnread => empty_thread_reply(THREAD_MARKED_UNREAD_REPLY_TAG),
         Reply::ThreadDeleted => empty_thread_reply(THREAD_DELETED_REPLY_TAG),
@@ -477,6 +479,7 @@ fn decode_reply(text: &str) -> Result<Reply, CommandError> {
             PROJECT_CREATED_REPLY_TAG => decode_project_reply(value),
             THREAD_CREATED_REPLY_TAG => decode_thread_created_reply(value),
             THREAD_RENAMED_REPLY_TAG => Ok(Reply::ThreadRenamed),
+            THREAD_PERMISSION_MODE_SET_REPLY_TAG => Ok(Reply::ThreadPermissionModeSet),
             THREAD_VISITED_REPLY_TAG => Ok(Reply::ThreadVisited),
             THREAD_MARKED_UNREAD_REPLY_TAG => Ok(Reply::ThreadMarkedUnread),
             THREAD_DELETED_REPLY_TAG => Ok(Reply::ThreadDeleted),
@@ -610,6 +613,7 @@ fn log_decision_warnings(decision: &Decision) {
         | Reply::ProjectCreated { .. }
         | Reply::ThreadCreated { .. }
         | Reply::ThreadRenamed
+        | Reply::ThreadPermissionModeSet
         | Reply::ThreadVisited
         | Reply::ThreadMarkedUnread
         | Reply::ThreadDeleted
@@ -665,11 +669,12 @@ pub(super) fn rejection_from_stored(
         raktar_wire::PROJECT_CREATE => super::project_create::rejection_from_tag(tag),
         raktar_wire::CREATE_THREAD
         | raktar_wire::RENAME_THREAD
+        | raktar_wire::SET_THREAD_PERMISSION_MODE
         | raktar_wire::DELETE_THREAD
         | raktar_wire::RETIRE_THREAD
         | raktar_wire::VISIT_THREAD
         | raktar_wire::MARK_THREAD_UNREAD => super::thread_commands::rejection_from_tag(tag),
-        raktar_wire::SEND_MESSAGE | raktar_wire::STOP_THREAD => {
+        raktar_wire::SEND_MESSAGE | raktar_wire::STOP_THREAD | raktar_wire::EMERGENCY_STOP => {
             super::run_commands::rejection_from_tag(tag)
                 .or_else(|| super::thread_commands::rejection_from_tag(tag))
         }

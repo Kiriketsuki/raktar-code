@@ -11,7 +11,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use futures::future::Either;
 
-use crate::activity::{ActivityMapper, ActivityStatus};
+use crate::activity::{ActivityItemChange, ActivityMapper, ActivityStatus};
 use crate::approval::{ApprovalDecision, AutomaticAnswer};
 use crate::connection::AcpConnection;
 use crate::error::{AcpError, from_protocol_error};
@@ -136,6 +136,28 @@ impl AcpConnection {
             Err(WaitError::Elapsed) => Err(AcpError::StopTimeout),
             Err(WaitError::TimerSpawnFailed) => Err(AcpError::Internal),
         }
+    }
+
+    /// End the active turn and answer pending requests cancelled before a worker close.
+    /// Spec 05 B197 and B29.
+    pub fn close_active_turn(
+        &mut self,
+        status: ActivityStatus,
+    ) -> (Vec<ActivityItemChange>, Option<AcpError>) {
+        let cancel_error = self.shared.cancel_pending().err();
+        self.shared.end_turn();
+        let (changes, next_item) = match self.turn.as_mut() {
+            Some(turn) => {
+                let changes = turn.mapper.finish_open_items(status);
+                (changes, Some(turn.mapper.next_item))
+            }
+            None => (Vec::new(), None),
+        };
+        if let Some(next_item) = next_item {
+            self.next_item = next_item;
+        }
+        self.turn = None;
+        (changes, cancel_error)
     }
 
     async fn apply_turn_setup(

@@ -23,6 +23,7 @@ const MANY_THREADS: usize = 64;
 mod create;
 mod interface;
 mod lifecycle;
+mod permission_mode;
 mod rebuild;
 mod visits;
 

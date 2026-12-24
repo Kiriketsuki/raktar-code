@@ -115,6 +115,13 @@ impl MainWindow {
         self.drafts.focus_pending = route_draft.is_some();
         self.drafts.reset_pending = route_draft.is_some();
         let Some(draft_id) = route_draft else {
+            if self.current_thread_key().is_none() {
+                if let Some(composer) = self.drafts.composer.clone() {
+                    composer.update(cx, |composer, cx| composer.set_text("", cx));
+                }
+                self.drafts.text_check = TextCheck::Empty;
+                self.drafts.reset_pending = true;
+            }
             return;
         };
         let draft = with_drafts(cx, |drafts| drafts.get(&draft_id).cloned()).flatten();
@@ -240,6 +247,7 @@ impl MainWindow {
             return;
         };
         let draft_gone = draft_route_missing(self.view.route(), &next.drafts);
+        self.prune_discard_undo_for_environment(&old_identity, cx);
         set_drafts(cx, next.drafts);
         set_thread_texts(cx, next.thread_texts);
         if draft_gone {

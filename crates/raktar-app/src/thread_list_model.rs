@@ -1,6 +1,6 @@
 //! Pure thread list model of spec 09 B1 to B18, E13 to E15, A1 to A12.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use raktar_client::ConnectionState;
 
 use crate::catalog_data::{PresentedRunRow, ServerVisitTime, ThreadRow};
+use crate::sidebar_discard_texts;
 use crate::texts;
 use crate::thread_status::is_active_status;
 
@@ -33,6 +34,7 @@ pub enum UnreadState {
 pub struct ThreadRowMark {
     pub pending_request: bool,
     pub open: bool,
+    pub has_draft: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +67,7 @@ pub struct ThreadListInput<'a> {
     pub connection: ConnectionState,
     pub open_thread: Option<&'a str>,
     pub saved_visits: &'a BTreeMap<String, i64>,
+    pub draft_threads: &'a BTreeSet<String>,
     pub now: Timestamp,
 }
 
@@ -76,6 +79,7 @@ pub struct ThreadListKey {
     pub visits_revision: u64,
     pub tick_revision: u64,
     pub drafts_revision: u64,
+    pub thread_texts_revision: u64,
 }
 
 impl PartialEq for ThreadListKey {
@@ -86,6 +90,7 @@ impl PartialEq for ThreadListKey {
             && self.visits_revision == other.visits_revision
             && self.tick_revision == other.tick_revision
             && self.drafts_revision == other.drafts_revision
+            && self.thread_texts_revision == other.thread_texts_revision
     }
 }
 
@@ -203,10 +208,12 @@ struct RowContent {
 fn build_row(input: &ThreadListInput<'_>, row: &ThreadRow) -> ThreadListRow {
     let last_visit = effective_last_visit(row, input.saved_visits);
     let content = row_content(row, input.connection, input.now, last_visit);
+    let open = input.open_thread == Some(row.thread_id.as_str());
     let mark = ThreadRowMark {
         pending_request: row.pending_request.is_some()
             && input.connection == ConnectionState::Connected,
-        open: input.open_thread == Some(row.thread_id.as_str()),
+        open,
+        has_draft: !open && input.draft_threads.contains(&row.thread_id),
     };
     let screen_reader_name = screen_reader_name(
         &row.title,
@@ -334,6 +341,9 @@ fn screen_reader_name(
     }
     if mark.pending_request {
         parts.push(texts::THREAD_ROW_PENDING_REQUEST.to_string());
+    }
+    if mark.has_draft {
+        parts.push(sidebar_discard_texts::THREAD_DRAFT_MARK.to_string());
     }
     if mark.open {
         parts.push(texts::THREAD_ROW_OPEN_MARK.to_string());

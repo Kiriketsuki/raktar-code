@@ -505,7 +505,6 @@ impl MainWindow {
         open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let platform = Platform::current();
         let toggle_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
             this.toggle_work_panel(window, cx);
         });
@@ -513,7 +512,6 @@ impl MainWindow {
             theme,
             has_project,
             open,
-            platform,
             self.environment.keyboard_bindings(),
             self.work_panel_toggle_focus(),
             toggle_click,

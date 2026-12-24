@@ -98,13 +98,12 @@ pub fn render_work_panel_toggle(
     theme: &Theme,
     enabled: bool,
     open: bool,
-    platform: Platform,
     bindings: Option<&KeyboardBindings>,
     focus: &FocusHandle,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = work_panel_toggle_label(open);
-    let tooltip = work_panel_toggle_tooltip(open, platform, bindings);
+    let tooltip = work_panel_toggle_tooltip(open, Platform::current(), bindings);
     let tooltip_for_view = tooltip.clone();
     let (text_color, background, border) = toggle_colors(theme, enabled, open);
     let description = if enabled {

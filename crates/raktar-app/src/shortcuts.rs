@@ -1,9 +1,8 @@
 //! Shortcut chords and platform labels of spec 08 B22, B34 and A19.
 
 use crate::environment_bindings::{
-    CLOSE_PANEL_TAB_ACTION, DEFAULT_BINDINGS, KeyboardBindingRule, KeyboardBindings,
-    NEW_THREAD_ACTION, SIDEBAR_SHOW_HIDE_ACTION, WORK_PANEL_SHOW_HIDE_ACTION,
-    effective_chords_for_action,
+    CLOSE_PANEL_TAB_ACTION, DEFAULT_BINDINGS, KeyboardBindings, NEW_THREAD_ACTION,
+    SIDEBAR_SHOW_HIDE_ACTION, WORK_PANEL_SHOW_HIDE_ACTION, effective_chords_for_action,
 };
 
 pub const PRIMARY_MODIFIER_MACOS_LABEL: &str = "Command";

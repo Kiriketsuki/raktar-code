@@ -18,7 +18,7 @@ use super::listener::cleanup_owner_record;
 
 const LOCK_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const STOP_LINE_THREAD_NAME: &str = "stop-line";
-/// Owner rule of 24 December, 01 B34 and 05 B103: limit before a stop cuts agent waits.
+/// Spec 01 B34 and 05 B214: limit before an orderly stop cuts agent waits.
 const ORDERLY_STOP_LIMIT: Duration = Duration::from_millis(4_500);
 /// Spec 01 B50: limit for the orderly stop after the desktop app ends without a stop.
 const STOP_FORCE_AFTER: Duration = Duration::from_secs(5);

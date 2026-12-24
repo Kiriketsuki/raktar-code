@@ -5,9 +5,9 @@ mod engine_support;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::process::wait_no_processes_with_marker;
+use common::process::{process_alive, wait_no_processes_with_marker, wait_process_gone};
 use common::{ProcessOutput, TempHome, parse_logs};
-use conversation_support::RunningServer;
+use conversation_support::{RunningServer, THREAD_ID, thread_projection};
 use engine_support::{command_response, fake_agent_path, wait_log_line, workspace_folder};
 use raktar_server::state_home;
 use raktar_wire::LOCAL_AGENT_SETTINGS_UPDATE;
@@ -17,14 +17,15 @@ const AGENT_MODELS: &str = "a=Alpha,b=Beta";
 const SLOW_CLOSE_DELAY_MS: &str = "300000";
 const SLOW_HANDSHAKE_DELAY_MS: &str = "60000";
 const REQUEST_LOG_NAME: &str = "orderly-stop-requests.txt";
+const CHILD_PID_FILE_NAME: &str = "orderly-stop-child.pid";
 const AGENT_GONE_WAIT: Duration = Duration::from_secs(15);
 const WIDE_STOP_MARGIN: Duration = Duration::from_secs(25);
 const CUT_STAGE_PROVIDER_WORKERS: &str = "provider-workers";
 
 #[test]
-// Owner rule of 24 December, 01 B34 and 05 B103: orderly stop with a slow agent close exits zero.
-fn owner_rule_24_dec_b34_b103_t1_orderly_stop_with_slow_close_exits_zero() {
-    let home = TempHome::new("orderly-stop-t1");
+// Spec 01 B34, 05 B103, 05 B214, and 05 A27: orderly stop with a slow session close exits zero.
+fn b214_b103_a27_orderly_stop_with_slow_close_exits_zero() {
+    let home = TempHome::new("orderly-stop-slow-close");
     let log_text = request_log_path(&home);
     let arguments = [
         "--turn-script",
@@ -37,7 +38,12 @@ fn owner_rule_24_dec_b34_b103_t1_orderly_stop_with_slow_close_exits_zero() {
         "--request-log",
         log_text.as_str(),
     ];
-    let server = start_server_with_live_worker(&home, "cmd-agent-t1", "cmd-send-t1", &arguments);
+    let server = start_server_with_live_worker(
+        &home,
+        "cmd-agent-slow-close",
+        "cmd-send-slow-close",
+        &arguments,
+    );
 
     let started = Instant::now();
     let output = server.stop_in_order();
@@ -45,42 +51,32 @@ fn owner_rule_24_dec_b34_b103_t1_orderly_stop_with_slow_close_exits_zero() {
 }
 
 #[test]
-// Owner rule of 24 December, 01 B34 and 05 B103: orderly stop with an agent ignoring stop exits zero.
-fn owner_rule_24_dec_b34_b103_t2_orderly_stop_with_agent_ignoring_stop_exits_zero() {
-    let home = TempHome::new("orderly-stop-t2");
+// Spec 01 B34, 05 B214, and 05 A27: stop request ends an ignoring agent, its child, and restarts cleanly.
+fn b214_a27_orderly_stop_ends_ignoring_agent_and_child_and_restarts_cleanly() {
+    let home = TempHome::new("orderly-stop-ignore");
     let log_text = request_log_path(&home);
-    let arguments = [
-        "--turn-script",
-        "end-turn",
-        "--models",
-        AGENT_MODELS,
-        "--ignore-stop",
-        "--request-log",
-        log_text.as_str(),
-    ];
-    let server = start_server_with_live_worker(&home, "cmd-agent-t2", "cmd-send-t2", &arguments);
+    let child_pid_path = child_pid_file_path(&home);
+    let arguments = ignoring_agent_with_child_args(&log_text, &child_pid_path);
+    let server =
+        start_server_with_live_worker(&home, "cmd-agent-ignore", "cmd-send-ignore", &arguments);
+    let child_pid = read_live_child_pid(&child_pid_path);
 
     let started = Instant::now();
     let output = server.stop_in_order();
-    assert_orderly_stop_finished(&home, &output, started.elapsed(), &log_text, cfg!(unix));
+    assert_a27_stop_and_restart(&home, &output, started.elapsed(), &log_text, child_pid);
 }
 
 #[cfg(unix)]
 #[test]
-// Owner rule of 24 December, 01 B34 and 05 B103: termination signal with an agent ignoring stop exits zero.
-fn owner_rule_24_dec_b34_b103_t3_termination_signal_with_agent_ignoring_stop_exits_zero() {
-    let home = TempHome::new("orderly-stop-t3");
+// Spec 01 B34, 05 B214, and 05 A27: termination signal ends an ignoring agent, its child, and restarts cleanly.
+fn b214_a27_termination_signal_ends_ignoring_agent_and_child_and_restarts_cleanly() {
+    let home = TempHome::new("orderly-stop-signal");
     let log_text = request_log_path(&home);
-    let arguments = [
-        "--turn-script",
-        "end-turn",
-        "--models",
-        AGENT_MODELS,
-        "--ignore-stop",
-        "--request-log",
-        log_text.as_str(),
-    ];
-    let server = start_server_with_live_worker(&home, "cmd-agent-t3", "cmd-send-t3", &arguments);
+    let child_pid_path = child_pid_file_path(&home);
+    let arguments = ignoring_agent_with_child_args(&log_text, &child_pid_path);
+    let server =
+        start_server_with_live_worker(&home, "cmd-agent-signal", "cmd-send-signal", &arguments);
+    let child_pid = read_live_child_pid(&child_pid_path);
 
     let started = Instant::now();
     let status = std::process::Command::new("kill")
@@ -89,12 +85,12 @@ fn owner_rule_24_dec_b34_b103_t3_termination_signal_with_agent_ignoring_stop_exi
         .expect("send termination signal to server");
     assert!(status.success(), "kill -TERM returned {status}");
     let output = server.wait_exit_expect_zero();
-    assert_cut_stop_finished(&home, &output, started.elapsed(), &log_text);
+    assert_a27_stop_and_restart(&home, &output, started.elapsed(), &log_text, child_pid);
 }
 
 #[test]
-// Owner rule of 24 December, 01 B34 and 05 B103: stop while a slow ready check runs exits zero at once.
-fn owner_rule_24_dec_b34_b103_stop_during_slow_ready_check_exits_zero() {
+// Spec 05 B215 and 05 A85: stop while a slow ready check runs exits zero at once and ends the agent.
+fn b215_a85_stop_during_slow_ready_check_exits_zero_and_ends_agent() {
     let home = TempHome::new("orderly-stop-ready-check");
     let log_text = request_log_path(&home);
     let binary = fake_agent_path().to_string_lossy().into_owned();
@@ -146,6 +142,40 @@ fn request_log_path(home: &TempHome) -> String {
         .into_owned()
 }
 
+fn child_pid_file_path(home: &TempHome) -> String {
+    home.path
+        .join(CHILD_PID_FILE_NAME)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn ignoring_agent_with_child_args<'a>(log_text: &'a str, child_pid_path: &'a str) -> [&'a str; 12] {
+    [
+        "--turn-script",
+        "end-turn",
+        "--models",
+        AGENT_MODELS,
+        "--ignore-stop",
+        "--close-session",
+        "--close-session-delay-ms",
+        SLOW_CLOSE_DELAY_MS,
+        "--child-pid-file",
+        child_pid_path,
+        "--request-log",
+        log_text,
+    ]
+}
+
+fn read_live_child_pid(path: &str) -> u32 {
+    let text = std::fs::read_to_string(path).expect("read child pid file");
+    let pid = text.trim().parse::<u32>().expect("parse child pid");
+    assert!(
+        process_alive(pid),
+        "expected the child process {pid} to be alive before server stop"
+    );
+    pid
+}
+
 fn start_server_with_live_worker(
     home: &TempHome,
     agent_command_id: &str,
@@ -163,21 +193,47 @@ fn start_server_with_live_worker(
     server
 }
 
+fn assert_a27_stop_and_restart(
+    home: &TempHome,
+    output: &ProcessOutput,
+    elapsed: Duration,
+    marker: &str,
+    child_pid: u32,
+) {
+    assert_cut_stop_finished(home, output, elapsed, marker);
+    assert!(
+        wait_process_gone(child_pid, AGENT_GONE_WAIT),
+        "the child process {child_pid} stayed alive after orderly stop"
+    );
+    assert_restart_opens_storage_cleanly(home);
+}
+
+fn assert_restart_opens_storage_cleanly(home: &TempHome) {
+    let restarted = RunningServer::start(home);
+    let projection = thread_projection(restarted.port, &restarted.session, THREAD_ID);
+    assert_eq!(projection["thread"]["thread_id"], THREAD_ID);
+    assert!(
+        projection["runs"]
+            .as_array()
+            .is_some_and(|runs| !runs.is_empty()),
+        "restarted server storage did not keep the completed run"
+    );
+    let restart_output = restarted.stop_in_order();
+    let logs = parse_logs(&restart_output.stderr);
+    assert!(logs.iter().any(|log| log["event"] == "server_stopped"));
+    assert!(
+        !logs
+            .iter()
+            .any(|log| log["event"] == "store_shutdown_checkpoint_failed"),
+        "storage checkpoint failed after restart"
+    );
+}
+
 fn assert_cut_stop_finished(
     home: &TempHome,
     output: &ProcessOutput,
     elapsed: Duration,
     marker: &str,
-) {
-    assert_orderly_stop_finished(home, output, elapsed, marker, true);
-}
-
-fn assert_orderly_stop_finished(
-    home: &TempHome,
-    output: &ProcessOutput,
-    elapsed: Duration,
-    marker: &str,
-    expect_cut: bool,
 ) {
     assert!(
         elapsed < WIDE_STOP_MARGIN,
@@ -185,10 +241,14 @@ fn assert_orderly_stop_finished(
     );
     assert!(!home.path.join(state_home::OWNER_RUNTIME_FILE_NAME).exists());
     let logs = parse_logs(&output.stderr);
-    if expect_cut {
-        assert_cut_log(&logs, CUT_STAGE_PROVIDER_WORKERS, &home.path);
-    }
+    assert_cut_log(&logs, CUT_STAGE_PROVIDER_WORKERS, &home.path);
     assert!(logs.iter().any(|log| log["event"] == "server_stopped"));
+    assert!(
+        !logs
+            .iter()
+            .any(|log| log["event"] == "store_shutdown_checkpoint_failed"),
+        "storage checkpoint failed during cut stop"
+    );
     assert!(
         wait_no_processes_with_marker(marker, AGENT_GONE_WAIT),
         "the agent process stayed alive after orderly stop"

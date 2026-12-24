@@ -1,4 +1,5 @@
 mod by_hand;
+mod child_proc;
 mod options;
 mod permissions;
 mod prompt_error;
@@ -60,8 +61,12 @@ static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn main() -> Result<()> {
-    let options = ScriptOptions::from_args(std::env::args().skip(1))
-        .map_err(|message| Error::invalid_params().data(message))?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if child_proc::is_sleep_child_mode(&args) {
+        return child_proc::run_sleep_child();
+    }
+    let options =
+        ScriptOptions::from_args(args).map_err(|message| Error::invalid_params().data(message))?;
     let _ = SESSION_ID_VALUE.set(
         options
             .session_id
@@ -366,6 +371,9 @@ async fn handle_prompt(
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/prompt");
+    if let Some(pid_file) = &options.child_pid_file {
+        child_proc::ensure_child_spawned(pid_file)?;
+    }
     let count = next_prompt_count(options);
     CANCEL_RECEIVED.store(false, Ordering::SeqCst);
     if let Some(delay) = options.prompt_delay {

@@ -22,6 +22,7 @@ const FAIL_SESSION_FLAG: &str = "--fail-session";
 const TURN_SCRIPT_FLAG: &str = "--turn-script";
 const RUN_COUNTER_FLAG: &str = "--run-counter";
 const PID_FILE_FLAG: &str = "--pid-file";
+const CHILD_PID_FILE_FLAG: &str = "--child-pid-file";
 const STRICT_READY_CHECK_FLAG: &str = "--strict-ready-check";
 const RESUME_SESSION_FLAG: &str = "--resume-session";
 const CLOSE_SESSION_FLAG: &str = "--close-session";
@@ -148,6 +149,7 @@ pub struct ScriptOptions {
     pub turn_script: TurnScript,
     pub run_counter: Option<String>,
     pub pid_file: Option<String>,
+    pub child_pid_file: Option<String>,
     pub strict_ready_check: bool,
     pub resume_session: bool,
     pub close_session: bool,
@@ -250,6 +252,10 @@ impl ScriptOptions {
                 }
                 PID_FILE_FLAG => {
                     options.pid_file = Some(parse_text_arg(PID_FILE_FLAG, args.next())?);
+                }
+                CHILD_PID_FILE_FLAG => {
+                    options.child_pid_file =
+                        Some(parse_text_arg(CHILD_PID_FILE_FLAG, args.next())?);
                 }
                 STRICT_READY_CHECK_FLAG => options.strict_ready_check = true,
                 RESUME_SESSION_FLAG => options.resume_session = true,

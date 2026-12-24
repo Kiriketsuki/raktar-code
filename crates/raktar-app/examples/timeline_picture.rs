@@ -403,11 +403,12 @@ fn inject_queue_picture(
     }
     if let Some(reason) = data.edit_queue_refusal.as_deref() {
         view.submit_queue_edit_for_picture(cx);
-        if let Some(command_id) = call.last_edit_command_id() {
+        if let Some((command_id, attempt_id)) = call.last_edit_command() {
             let error = ClientError::server(ErrorPayload::new(ErrorTag::Conflict, reason));
             view.apply_shell_event(
                 ShellEvent::EditQueuedMessage {
                     command_id,
+                    attempt_id,
                     result: Err(error),
                 },
                 Duration::ZERO,
@@ -419,19 +420,24 @@ fn inject_queue_picture(
 
 #[derive(Default)]
 struct PictureQueueCall {
-    last_edit: Mutex<Option<String>>,
+    last_edit: Mutex<Option<(String, u64)>>,
 }
 
 impl PictureQueueCall {
-    fn last_edit_command_id(&self) -> Option<String> {
+    fn last_edit_command(&self) -> Option<(String, u64)> {
         self.last_edit.lock().ok().and_then(|guard| guard.clone())
     }
 }
 
 impl QueueCall for PictureQueueCall {
-    fn start_edit_queued_message(&self, command_id: String, _input: EditQueuedMessageInput) {
+    fn start_edit_queued_message(
+        &self,
+        command_id: String,
+        attempt_id: u64,
+        _input: EditQueuedMessageInput,
+    ) {
         if let Ok(mut guard) = self.last_edit.lock() {
-            *guard = Some(command_id);
+            *guard = Some((command_id, attempt_id));
         }
     }
 

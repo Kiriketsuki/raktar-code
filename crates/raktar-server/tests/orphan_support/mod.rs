@@ -78,7 +78,12 @@ fn spawn_desktop_parent_once(
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn desktop parent");
-    let (mut child, receiver, stderr_lines, stderr_thread) = spawn_parent_readers(child);
+    let DesktopParentReaders {
+        mut child,
+        receiver,
+        stderr_lines,
+        stderr_thread,
+    } = spawn_parent_readers(child);
     let ready = receiver.recv_timeout(WAIT_TIMEOUT);
     if matches!(&ready, Ok(Ok(line)) if line.trim() == "ready") {
         return Ok(ready_desktop_parent(child, home));
@@ -96,14 +101,14 @@ fn spawn_desktop_parent_once(
     Err(DesktopParentFailure { lines, timed_out })
 }
 
-fn spawn_parent_readers(
-    mut child: Child,
-) -> (
-    Child,
-    mpsc::Receiver<std::io::Result<String>>,
-    Arc<Mutex<Vec<String>>>,
-    thread::JoinHandle<()>,
-) {
+struct DesktopParentReaders {
+    child: Child,
+    receiver: mpsc::Receiver<std::io::Result<String>>,
+    stderr_lines: Arc<Mutex<Vec<String>>>,
+    stderr_thread: thread::JoinHandle<()>,
+}
+
+fn spawn_parent_readers(mut child: Child) -> DesktopParentReaders {
     let stdout = child.stdout.take().expect("parent stdout piped");
     let stderr = child.stderr.take().expect("parent stderr piped");
     let (sender, receiver) = mpsc::channel();
@@ -122,7 +127,12 @@ fn spawn_parent_readers(
             }
         }
     });
-    (child, receiver, stderr_lines, stderr_thread)
+    DesktopParentReaders {
+        child,
+        receiver,
+        stderr_lines,
+        stderr_thread,
+    }
 }
 
 fn ready_desktop_parent(child: Child, home: &TempHome) -> (Child, u32, u16) {

@@ -1,12 +1,26 @@
 function New-AppProcess {
-    param([string]$Tag, [string]$LocalAppData, [hashtable]$ExtraEnv, [string]$RepoRootPath)
+    param(
+        [string]$Tag,
+        [string]$LocalAppData,
+        [hashtable]$ExtraEnv,
+        [string]$RepoRootPath,
+        [string]$ExecutablePath = '',
+        [string[]]$Arguments = @()
+    )
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = Join-Path $RepoRootPath $AppRelativePath
+    if ($ExecutablePath) {
+        $psi.FileName = $ExecutablePath
+    } else {
+        $psi.FileName = Join-Path $RepoRootPath $AppRelativePath
+    }
     $psi.WorkingDirectory = $RepoRootPath
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.Environment['LOCALAPPDATA'] = $LocalAppData
+    foreach ($argument in $Arguments) {
+        [void]$psi.ArgumentList.Add($argument)
+    }
     foreach ($key in $ExtraEnv.Keys) {
         $psi.Environment[$key] = [string]$ExtraEnv[$key]
     }
@@ -19,7 +33,10 @@ function New-AppProcess {
 }
 
 function Wait-AppWindow {
-    param($Process, [int]$WaitSeconds)
+    param($Process, [int]$WaitSeconds, [string]$WindowTitle = '')
+    if (-not $WindowTitle) {
+        $WindowTitle = $ExpectedTitle
+    }
     $started = [System.Diagnostics.Stopwatch]::StartNew()
     $limit = [double]$WaitSeconds
     $seenTitle = ''
@@ -38,7 +55,7 @@ function Wait-AppWindow {
         if ($handle -ne [IntPtr]::Zero) {
             $seenTitle = $title
         }
-        if ($handle -ne [IntPtr]::Zero -and $title -eq $ExpectedTitle) {
+        if ($handle -ne [IntPtr]::Zero -and $title -eq $WindowTitle) {
             return [pscustomobject]@{
                 Visible = $true
                 Handle = $handle
@@ -66,9 +83,12 @@ function Start-AppRun {
         [hashtable]$ExtraEnv,
         [int]$WaitSeconds,
         [string]$RepoRootPath,
-        [string]$LogPath
+        [string]$LogPath,
+        [string]$ExecutablePath = '',
+        [string[]]$Arguments = @(),
+        [string]$WindowTitle = ''
     )
-    $process = New-AppProcess -Tag $Tag -LocalAppData $LocalAppData -ExtraEnv $ExtraEnv -RepoRootPath $RepoRootPath
+    $process = New-AppProcess -Tag $Tag -LocalAppData $LocalAppData -ExtraEnv $ExtraEnv -RepoRootPath $RepoRootPath -ExecutablePath $ExecutablePath -Arguments $Arguments
     $run = @{
         Tag = $Tag
         Process = $process
@@ -84,7 +104,7 @@ function Start-AppRun {
         ServerInfo = [System.Collections.Generic.List[object]]::new()
     }
     $script:LiveRuns.Add($run)
-    $window = Wait-AppWindow -Process $process -WaitSeconds $WaitSeconds
+    $window = Wait-AppWindow -Process $process -WaitSeconds $WaitSeconds -WindowTitle $WindowTitle
     $run.Visible = $window.Visible
     $run.Handle = $window.Handle
     $run.Title = $window.Title

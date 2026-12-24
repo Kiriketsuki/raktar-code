@@ -23,7 +23,7 @@ mod host_link;
 pub mod http;
 pub mod identity;
 mod lock;
-mod logging;
+pub mod logging;
 pub mod owner;
 pub mod profile;
 mod project_folder;

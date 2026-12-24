@@ -3,24 +3,38 @@ use raktar_provider_acp::AcpConnection;
 
 use super::super::config::CONNECTION_CLOSE_TIMEOUT;
 use super::super::data::{ConversationStatus, ProviderEvent, WorkerStatus};
-use super::state::{timestamp, upsert_worker};
+use super::state::{failure, timestamp, upsert_worker};
 use super::{
     AgentRuntime, CloseReason, EVENT_CLOSE_FAILED, EVENT_CLOSE_SESSION_FAILED,
-    EVENT_CLOSE_TASK_FAILED, EVENT_CLOSE_TIMEOUT, TAG_CLOSE_TASK_FAILED, TAG_CLOSE_TIMEOUT,
-    WorkerActor,
+    EVENT_CLOSE_TASK_FAILED, EVENT_CLOSE_TIMEOUT, MSG_SETTINGS_CHANGED, TAG_CLOSE_TASK_FAILED,
+    TAG_CLOSE_TIMEOUT, TAG_SETTINGS_CHANGED, WorkerActor,
 };
 
 impl WorkerActor {
     pub(super) async fn close_worker(&mut self, reason: CloseReason) {
+        let had_pending = !self.pending.is_empty();
         self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
             .await;
-        if let Some(turn) = self.active_turn.take() {
-            self.finish_closed_turn(&turn, reason).await;
-        }
         if let Some(runtime) = self.agent.take() {
-            self.close_runtime_idle(runtime).await;
+            if had_pending {
+                self.close_runtime(runtime).await;
+            } else {
+                self.close_runtime_idle(runtime).await;
+            }
         }
         self.finish_worker_close().await;
+        if let Some(turn) = self.active_turn.take() {
+            self.flush_held_text(&turn, reason.activity_status()).await;
+            let failure_item = if reason == CloseReason::SettingsChanged {
+                let item = failure(TAG_SETTINGS_CHANGED, MSG_SETTINGS_CHANGED);
+                self.emit_settings_changed_error(&turn, &item).await;
+                Some(item)
+            } else {
+                None
+            };
+            self.complete_closed_turn(&turn, reason.turn_status(), failure_item)
+                .await;
+        }
     }
 
     pub(super) async fn finish_worker_close(&mut self) {
@@ -48,9 +62,11 @@ impl WorkerActor {
         let AgentRuntime {
             process,
             connection,
+            initialized,
             loaded_conversation,
         } = runtime;
-        let can_close_session = loaded_conversation
+        let can_close_session = initialized
+            && loaded_conversation
             && connection.supports_close()
             && !connection.is_transport_closed()
             && self.pending.is_empty();
@@ -65,6 +81,7 @@ impl WorkerActor {
         let AgentRuntime {
             process,
             connection,
+            initialized: _,
             loaded_conversation: _,
         } = runtime;
         self.close_connection(connection).await;

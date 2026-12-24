@@ -68,6 +68,12 @@ function Invoke-AppWindowRun {
         Add-Failure "The runner did not draw a GPUI window in $($Attempts.Count) attempts. This is a valid runner limit. See the app output above."
         return
     }
+    if ((Get-ShortRunMode) -eq 'only') {
+        Update-ServerProcesses -Run $successful.Run
+        [void](Invoke-CloseAndReport -Run $successful.Run -Label 'Attempt probe close')
+        Invoke-ShortRun -Successful $successful -ArtifactRoot $ArtifactDir
+        return
+    }
     $first = Invoke-FirstRun -Successful $successful -ArtifactRoot $ArtifactDir
     if (-not $first.Passed) {
         Add-SummaryLine '- Second start: skipped because the first run did not pass every check.'
@@ -86,6 +92,7 @@ function Invoke-AppWindowRun {
     Invoke-WelcomeGateSettingsNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-DraftRowsRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-SidebarDiscardPicturesRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FirstSendRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersLightRun -Successful $successful -ArtifactRoot $ArtifactDir
@@ -96,6 +103,7 @@ function Invoke-AppWindowRun {
     Invoke-ChooserNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FolderDialogChooseRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FolderDialogCancelRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-ShortRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
 }
 
@@ -125,6 +133,7 @@ function Copy-CurrentPlacement {
 function Complete-RunCleanup {
     Invoke-CleanupRuns
     Copy-CurrentPlacement
+    [void](Write-SummaryArtifactFile)
     $secretScan = Protect-LogsFromSecrets
     Add-SummaryLine ''
     Add-SummaryLine '## Checks'
@@ -140,11 +149,11 @@ function Complete-RunCleanup {
         }
         $exitCode = 1
     }
-    Add-SummaryLine "- Secret scan: $($secretScan.Found) 64 hex character values in $($secretScan.LogCount) log files."
+    Add-SummaryLine "- Secret scan: $($secretScan.Found) secret values in $($secretScan.LogCount) files (logs and summary)."
     try {
         Write-RunSummary
     } catch {
-        Write-Host "Could not write the run summary: $($_.Exception.Message)"
+        Write-Host "Could not write the run summary: $(Protect-SensitiveText -Text $_.Exception.Message)"
         $exitCode = 1
     }
     return $exitCode

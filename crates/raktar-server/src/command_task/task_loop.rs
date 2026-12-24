@@ -246,7 +246,7 @@ async fn handle_local_agent_settings_save(
     command_id: String,
     provider_id: String,
     settings: raktar_messages::LocalAgentSettings,
-    reply: oneshot::Sender<Result<(super::types::SettingsSaveOutcome, Option<i64>), CommandError>>,
+    reply: oneshot::Sender<Result<super::provider::LocalAgentSettingsCommit, CommandError>>,
 ) -> Result<DecisionState, CommandTaskError> {
     let (next_state, result) = super::provider::save_local_agent_settings(
         state,

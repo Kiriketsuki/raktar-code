@@ -21,6 +21,7 @@ use crate::turn_start::{TurnStartError, resolve_turn_start, resolve_turn_steer_r
 use super::config::ActionExecutor;
 
 const NO_ACTIVE_TURN_TAG: &str = "no-active-turn";
+const EVENT_ANSWER_REQUEST_NOT_FOUND: &str = "approval_answer_request_not_found";
 
 #[derive(Clone, Default)]
 pub(crate) struct ProviderSlot {
@@ -97,13 +98,16 @@ impl TurnActionExecutor {
             .ok_or_else(|| "provider worker is not started".to_string())?;
         match provider
             .answer_request(RequestAnswer {
-                request_id,
+                request_id: request_id.clone(),
                 decision,
             })
             .await
         {
             RequestAnswerReply::Answered => Ok(()),
-            RequestAnswerReply::Failed { error } if error.tag == TAG_REQUEST_NOT_FOUND => Ok(()),
+            RequestAnswerReply::Failed { error } if error.tag == TAG_REQUEST_NOT_FOUND => {
+                log_answer_request_not_found(&request_id);
+                Ok(())
+            }
             RequestAnswerReply::Failed { error } => {
                 Err(format!("{}: {}", error.tag, error.message))
             }
@@ -329,6 +333,15 @@ fn log_worker_close_unconfirmed(action_kind: &str) {
         event = "worker_close_unconfirmed",
         action_kind = action_kind,
         message = "the provider worker did not close for the action"
+    );
+}
+
+fn log_answer_request_not_found(request_id: &str) {
+    tracing::warn!(
+        component = COMPONENT,
+        event = EVENT_ANSWER_REQUEST_NOT_FOUND,
+        request_id = request_id,
+        message = "approval request was no longer pending when the answer ran"
     );
 }
 

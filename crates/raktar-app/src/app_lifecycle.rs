@@ -477,6 +477,19 @@ pub(crate) fn drafts_revision(cx: &App) -> u64 {
         .map_or(0, |runtime| runtime.state_writer.drafts_revision())
 }
 
+pub(crate) fn thread_texts_revision(cx: &App) -> u64 {
+    cx.try_global::<AppRuntime>()
+        .map_or(0, |runtime| runtime.state_writer.thread_texts_revision())
+}
+
+pub(crate) fn with_thread_texts<R>(
+    cx: &App,
+    read: impl FnOnce(&SavedThreadTexts) -> R,
+) -> Option<R> {
+    let runtime = cx.try_global::<AppRuntime>()?;
+    Some(read(&runtime.state_writer.state().thread_texts))
+}
+
 pub(crate) fn set_thread_texts(cx: &mut App, thread_texts: SavedThreadTexts) {
     if !cx.has_global::<AppRuntime>() {
         return;

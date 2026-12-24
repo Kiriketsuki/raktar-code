@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use raktar_core::{PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST};
 use real_agent_support::{
-    MODEL_THREAD_ID, RealAgentConfig, RealServer, TranscriptLog, read_conversation_record,
-    thread_projection, thread_projection_for,
+    MODEL_THREAD_ID, RealAgentConfig, RealServer, RunObservation, ThreadSession, TranscriptLog,
+    read_conversation_record, thread_projection, thread_projection_for,
 };
 use serde_json::{Value, json};
 
@@ -32,6 +32,10 @@ const ACP_NEW_SESSION_ID: u64 = 2;
 const ACP_SET_MODEL_ID: u64 = 3;
 const ACP_PROMPT_ID: u64 = 4;
 const ACP_CLOSE_ID: u64 = 5;
+const STATUS_COMPLETED: &str = "completed";
+const STATUS_INTERRUPTED: &str = "interrupted";
+const EXPECTED_APPROVAL_COUNT: usize = 1;
+const EXPECTED_EXIT_CODE: i32 = 0;
 
 #[test]
 #[ignore = "runs only by hand against the real agent"]
@@ -52,12 +56,12 @@ fn real_agent_first_slice_walkthrough() {
     run_stop_and_second_message_step(&server, &mut thread, &log);
     let before_restart = read_conversation_record(&config.data_dir);
     log.record("conversation_before_restart", json!(before_restart));
-    let (exit_code, _) = server.stop_in_order(&log);
-    log.note(
-        "server_stop_before_restart",
-        "observed",
-        &format!("exit_code={exit_code:?}"),
+    assert!(
+        before_restart.is_some(),
+        "conversation record was not saved before restart"
     );
+    let (exit_code, _) = server.stop_in_order(&log);
+    assert_server_exit("server_stop_before_restart", exit_code, &log);
     run_restart_step(&config, &log, before_restart.as_deref());
 }
 
@@ -79,10 +83,29 @@ fn check_ready_record(record: &Value, log: &TranscriptLog) {
         status, "ready",
         "the real agent did not become ready: {record}"
     );
+    assert!(
+        models.as_array().is_some_and(|list| !list.is_empty()),
+        "ready agent did not advertise any model: {record}"
+    );
 }
 
 fn check_permission_modes(server: &RealServer, record: &Value, log: &TranscriptLog) {
     let offered = &record["permission_modes"];
+    let offered_list = offered
+        .as_array()
+        .expect("permission_modes must be a JSON array");
+    assert!(
+        offered_list
+            .iter()
+            .any(|mode| mode.as_str() == Some(PERMISSION_MODE_ASK_FIRST)),
+        "permission_modes missing {PERMISSION_MODE_ASK_FIRST}: {offered}"
+    );
+    assert!(
+        offered_list
+            .iter()
+            .any(|mode| mode.as_str() == Some(PERMISSION_MODE_ACCEPT_EDITS)),
+        "permission_modes missing {PERMISSION_MODE_ACCEPT_EDITS}: {offered}"
+    );
     server.set_permission_mode("cmd-mode-accept-edits", PERMISSION_MODE_ACCEPT_EDITS);
     let after_accept = thread_projection(server, log);
     assert_eq!(
@@ -98,31 +121,82 @@ fn check_permission_modes(server: &RealServer, record: &Value, log: &TranscriptL
     log.note("permission_modes", "works", &format!("offered={offered}"));
 }
 
-fn run_simple_message_step(
-    server: &RealServer,
-    thread: &mut real_agent_support::ThreadSession,
-    log: &TranscriptLog,
-) {
-    let obs = thread.send_and_observe(
+fn assert_completed_without_errors(step: &str, obs: &RunObservation) {
+    assert_eq!(
+        obs.status, STATUS_COMPLETED,
+        "{step} did not complete: status={}",
+        obs.status
+    );
+    assert!(
+        obs.error_items.is_empty(),
+        "{step} reported errors: {:?}",
+        obs.error_items
+    );
+}
+
+fn assert_completed_with_text(step: &str, obs: &RunObservation) {
+    assert_completed_without_errors(step, obs);
+    assert!(!obs.agent_texts.is_empty(), "{step} returned no agent text");
+}
+
+fn assert_server_exit(step: &str, exit_code: Option<i32>, log: &TranscriptLog) {
+    log.note(step, "observed", &format!("exit_code={exit_code:?}"));
+    assert_eq!(
+        exit_code,
+        Some(EXPECTED_EXIT_CODE),
+        "{step} returned unexpected exit code: {exit_code:?}"
+    );
+}
+
+fn assert_approval_count(step: &str, obs: &RunObservation) {
+    let actual = obs.approval_requests.len();
+    assert_eq!(
+        actual, EXPECTED_APPROVAL_COUNT,
+        "{step} received {actual} approval requests instead of {EXPECTED_APPROVAL_COUNT}"
+    );
+}
+
+fn log_approval_step(step: &str, obs: &RunObservation, log: &TranscriptLog) {
+    let detail = format!(
+        "requests={}, texts={:?}, errors={:?}",
+        obs.approval_requests.len(),
+        obs.agent_texts,
+        obs.error_items
+    );
+    log.note(step, &obs.status, &detail);
+}
+
+fn run_simple_message_step(server: &RealServer, thread: &mut ThreadSession, log: &TranscriptLog) {
+    run_text_step(
         server,
+        thread,
+        log,
+        "simple_message",
         "cmd-send-simple",
         "msg-simple",
         SIMPLE_PROMPT,
-        Some("decline"),
-        log,
     );
+}
+
+fn run_text_step(
+    server: &RealServer,
+    thread: &mut ThreadSession,
+    log: &TranscriptLog,
+    step: &str,
+    command_id: &str,
+    message_id: &str,
+    prompt: &str,
+) {
+    let obs = thread.send_and_observe(server, command_id, message_id, prompt, Some("decline"), log);
     let detail = format!(
         "status={}, texts={:?}, errors={:?}",
         obs.status, obs.agent_texts, obs.error_items
     );
-    log.note("simple_message", &obs.status, &detail);
+    log.note(step, &obs.status, &detail);
+    assert_completed_with_text(step, &obs);
 }
 
-fn run_approval_steps(
-    server: &RealServer,
-    thread: &mut real_agent_support::ThreadSession,
-    log: &TranscriptLog,
-) {
+fn run_approval_steps(server: &RealServer, thread: &mut ThreadSession, log: &TranscriptLog) {
     let allow = thread.send_and_observe(
         server,
         "cmd-send-allow",
@@ -131,16 +205,9 @@ fn run_approval_steps(
         Some("approve"),
         log,
     );
-    log.note(
-        "approval_allow",
-        &allow.status,
-        &format!(
-            "requests={}, texts={:?}, errors={:?}",
-            allow.approval_requests.len(),
-            allow.agent_texts,
-            allow.error_items
-        ),
-    );
+    log_approval_step("approval_allow", &allow, log);
+    assert_completed_with_text("approval_allow", &allow);
+    assert_approval_count("approval_allow", &allow);
     let reject = thread.send_and_observe(
         server,
         "cmd-send-reject",
@@ -149,49 +216,42 @@ fn run_approval_steps(
         Some("decline"),
         log,
     );
-    log.note(
-        "approval_reject",
-        &reject.status,
-        &format!(
-            "requests={}, texts={:?}, errors={:?}",
-            reject.approval_requests.len(),
-            reject.agent_texts,
-            reject.error_items
-        ),
-    );
+    log_approval_step("approval_reject", &reject, log);
+    assert_completed_without_errors("approval_reject", &reject);
+    assert_approval_count("approval_reject", &reject);
 }
 
 fn run_stop_and_second_message_step(
     server: &RealServer,
-    thread: &mut real_agent_support::ThreadSession,
+    thread: &mut ThreadSession,
     log: &TranscriptLog,
 ) {
     let stopped =
         thread.send_and_stop_during_run(server, "cmd-send-long", "msg-long", LONG_RUN_PROMPT, log);
-    log.note(
-        "stop_during_run",
-        &stopped.status,
-        &format!(
-            "texts={}, errors={:?}",
-            stopped.agent_texts.len(),
-            stopped.error_items
-        ),
+    let stop_detail = format!(
+        "texts={}, errors={:?}",
+        stopped.agent_texts.len(),
+        stopped.error_items
     );
-    let second = thread.send_and_observe(
+    log.note("stop_during_run", &stopped.status, &stop_detail);
+    assert_eq!(
+        stopped.status, STATUS_INTERRUPTED,
+        "stop_during_run did not stop cleanly: status={}",
+        stopped.status
+    );
+    assert!(
+        stopped.error_items.is_empty(),
+        "stop_during_run reported errors: {:?}",
+        stopped.error_items
+    );
+    run_text_step(
         server,
+        thread,
+        log,
+        "message_after_stop",
         "cmd-send-after-stop",
         "msg-after-stop",
         AFTER_STOP_PROMPT,
-        Some("decline"),
-        log,
-    );
-    log.note(
-        "message_after_stop",
-        &second.status,
-        &format!(
-            "texts={:?}, errors={:?}",
-            second.agent_texts, second.error_items
-        ),
     );
 }
 
@@ -220,13 +280,15 @@ fn run_restart_step(config: &RealAgentConfig, log: &TranscriptLog, before_restar
         resumed.error_items
     );
     log.note("restart_same_conversation", &resumed.status, &detail);
+    assert_eq!(
+        after_restart.as_deref(),
+        before_restart,
+        "conversation record changed across restart"
+    );
+    assert_completed_with_text("restart_same_conversation", &resumed);
     run_optional_model_step(&server, &record, config, log);
     let (exit_code, _) = server.stop_in_order(log);
-    log.note(
-        "server_stop_final",
-        "observed",
-        &format!("exit_code={exit_code:?}"),
-    );
+    assert_server_exit("server_stop_final", exit_code, log);
 }
 
 fn run_optional_model_step(
@@ -252,14 +314,22 @@ fn run_optional_model_step(
     );
     log.record(
         "model_choice_server_request",
-        json!({
-            "create_thread_payload": request,
-            "create_thread_reply": reply,
-            "advertised_model_check": summary,
-        }),
+        json!({ "create_thread_payload": request, "create_thread_reply": reply, "advertised_model_check": summary }),
     );
     let projection = thread_projection_for(server, MODEL_THREAD_ID, log);
     assert_eq!(projection["thread"]["model"], model);
+    let obs = observe_model_choice(server, model, &summary, log);
+    if summary["listed"].as_bool() == Some(true) {
+        assert_completed_with_text("model_choice", &obs);
+    }
+}
+
+fn observe_model_choice(
+    server: &RealServer,
+    model: &str,
+    summary: &Value,
+    log: &TranscriptLog,
+) -> RunObservation {
     let mut thread = server.open_thread_id(MODEL_THREAD_ID, log);
     let obs = thread.send_and_observe(
         server,
@@ -279,6 +349,7 @@ fn run_optional_model_step(
         obs.error_items
     );
     log.note("model_choice", &obs.status, &detail);
+    obs
 }
 
 fn model_choice_summary(record: &Value, model: &str) -> Value {
@@ -368,24 +439,17 @@ fn run_acp_probe(
     log: &TranscriptLog,
 ) {
     let init = json!({
-        "jsonrpc": "2.0",
-        "id": ACP_INIT_ID,
-        "method": "initialize",
+        "jsonrpc": "2.0", "id": ACP_INIT_ID, "method": "initialize",
         "params": {
             "protocolVersion": 1,
-            "clientCapabilities": {
-                "fs": { "readTextFile": false, "writeTextFile": false },
-                "terminal": false
-            },
+            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
             "clientInfo": { "name": "raktar-code", "version": "0.1.0" }
         }
     });
     send_rpc(stdin, &init, log);
     let init_reply = wait_rpc_reply(out_rx, ACP_INIT_ID, log);
     let new_session = json!({
-        "jsonrpc": "2.0",
-        "id": ACP_NEW_SESSION_ID,
-        "method": "session/new",
+        "jsonrpc": "2.0", "id": ACP_NEW_SESSION_ID, "method": "session/new",
         "params": { "cwd": config.work_dir.to_string_lossy(), "mcpServers": [] }
     });
     send_rpc(stdin, &new_session, log);
@@ -400,13 +464,8 @@ fn run_acp_probe(
     };
     maybe_set_wire_model(stdin, out_rx, session_id, &session_reply, config, log);
     let prompt = json!({
-        "jsonrpc": "2.0",
-        "id": ACP_PROMPT_ID,
-        "method": "session/prompt",
-        "params": {
-            "sessionId": session_id,
-            "prompt": [{ "type": "text", "text": SIMPLE_PROMPT }]
-        }
+        "jsonrpc": "2.0", "id": ACP_PROMPT_ID, "method": "session/prompt",
+        "params": { "sessionId": session_id, "prompt": [{ "type": "text", "text": SIMPLE_PROMPT }] }
     });
     send_rpc(stdin, &prompt, log);
     let _ = wait_rpc_reply(out_rx, ACP_PROMPT_ID, log);

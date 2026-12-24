@@ -78,6 +78,26 @@ pub fn draft_composer_top(area_height: f32, window_height: f32, composer_height:
     base.min(lower_edge_limit).max(0.0)
 }
 
+/// Height of the draft composer block including its row and below-composer mode control.
+pub fn draft_composer_block_height(
+    composer_height: f32,
+    has_provider_line: bool,
+    has_send_row: bool,
+    has_below_mode: bool,
+) -> f32 {
+    let mut height = composer_height;
+    if has_provider_line {
+        height += theme::CONTENT_GAP + theme::COMPOSER_STATUS_HEIGHT;
+    }
+    if has_send_row {
+        height += theme::CONTENT_GAP + theme::COMPOSER_ROW_HEIGHT;
+    }
+    if has_below_mode {
+        height += theme::CONTENT_GAP + theme::COMPOSER_ROW_HEIGHT;
+    }
+    height
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +213,17 @@ mod tests {
         assert_eq!(
             top.thread_title.as_deref(),
             Some(texts::DRAFT_NEW_THREAD_TEXT)
+        );
+    }
+
+    #[test]
+    fn b79_draft_composer_block_height_adds_below_mode_row() {
+        let base = draft_composer_block_height(54.0, false, true, false);
+        let with_mode = draft_composer_block_height(54.0, false, true, true);
+        assert_eq!(base, 54.0 + theme::CONTENT_GAP + theme::COMPOSER_ROW_HEIGHT);
+        assert_eq!(
+            with_mode,
+            base + theme::CONTENT_GAP + theme::COMPOSER_ROW_HEIGHT
         );
     }
 

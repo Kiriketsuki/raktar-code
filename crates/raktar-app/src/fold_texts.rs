@@ -11,7 +11,9 @@ use crate::tool_row_texts as texts;
 pub const FOLD_KIND_GROUP: &str = "group";
 pub const FOLD_KIND_RUN: &str = "run";
 pub const FOLD_KIND_SPLIT: &str = "split";
+pub const FOLD_KIND_CUT: &str = "cut";
 pub const KEY_PREFIX: &str = "fold";
+pub const CUT_WORK_LABEL: &str = "Work cut by a message";
 const KEY_SEPARATOR: &str = ":";
 const COUNT_SEPARATOR: &str = ", ";
 const STARTED_AT_FIELD: &str = "started_at";
@@ -83,6 +85,10 @@ pub fn run_key(run_id: &str) -> String {
 
 pub fn split_run_key(run_id: &str, message_id: &str) -> String {
     fold_key(FOLD_KIND_SPLIT, run_id, message_id)
+}
+
+pub fn cut_work_key(run_id: &str, attempt_id: &str) -> String {
+    fold_key(FOLD_KIND_CUT, run_id, attempt_id)
 }
 
 pub fn count_words(wire: &str, count: usize) -> &'static str {

@@ -272,7 +272,23 @@ impl TimelineModel {
             self.base_rows = base_rows;
             self.row_context = context;
             self.rebuild_base_positions();
-            migrate_open_group_keys(&self.base_rows, &mut self.open_folds);
+            let runs = self
+                .content
+                .as_deref()
+                .map(|content| array_field(content, RUNS_FIELD))
+                .unwrap_or(&[]);
+            let items = self
+                .content
+                .as_deref()
+                .map(|content| array_field(content, ITEMS_FIELD))
+                .unwrap_or(&[]);
+            migrate_open_group_keys(
+                &self.base_rows,
+                runs,
+                items,
+                self.item_overrides.as_deref(),
+                &mut self.open_folds,
+            );
             #[cfg(test)]
             {
                 self.full_build_count = self.full_build_count.saturating_add(1);

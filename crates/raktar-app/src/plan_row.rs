@@ -2,14 +2,13 @@
 
 use serde_json::Value;
 
+use crate::thread_status::{STATUS_COMPLETED, STATUS_RUNNING};
 use crate::tool_row_texts as texts;
 
 const FIELD_BODY: &str = "body";
 const FIELD_STEPS: &str = "steps";
 const FIELD_TEXT: &str = "text";
 const FIELD_STATE: &str = "state";
-const STEP_RUNNING: &str = "running";
-const STEP_COMPLETED: &str = "completed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanStepState {
@@ -21,8 +20,8 @@ pub enum PlanStepState {
 impl PlanStepState {
     pub fn from_wire(value: &str) -> Self {
         match value {
-            STEP_RUNNING => Self::Running,
-            STEP_COMPLETED => Self::Completed,
+            STATUS_RUNNING => Self::Running,
+            STATUS_COMPLETED => Self::Completed,
             _ => Self::Pending,
         }
     }

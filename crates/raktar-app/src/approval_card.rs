@@ -13,7 +13,7 @@ use crate::approval_texts::{
     answer_error_text,
 };
 
-pub const APPROVAL_ROW_STATUS_WAITING: &str = "waiting";
+pub const APPROVAL_ROW_STATUS_WAITING: &str = crate::thread_status::STATUS_WAITING;
 pub const APPROVAL_ANSWER_LIVE: &str = "live";
 /// The slice-1 local server grants every scope to the local desktop session.
 /// The add step uses the same value for its operate checks until scopes arrive here.

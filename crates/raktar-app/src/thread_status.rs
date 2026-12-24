@@ -8,6 +8,8 @@ pub const STATUS_COMPLETED: &str = "completed";
 pub const STATUS_INTERRUPTED: &str = "interrupted";
 pub const STATUS_FAILED: &str = "failed";
 pub const STATUS_CANCELLED: &str = "cancelled";
+pub const STATUS_PENDING: &str = "pending";
+pub const STATUS_WAITING: &str = "waiting";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThreadStatus {

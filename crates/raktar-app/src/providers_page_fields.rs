@@ -18,6 +18,25 @@ use crate::text_field::{
 };
 
 const ENVIRONMENT_FALLBACK_NAME: &str = "The environment";
+const PROVIDER_RECORD_UNREADABLE_LOG_EVENT: &str = "provider_record_unreadable";
+
+#[derive(Clone, Copy)]
+struct FieldWidths {
+    single: f32,
+    argument: f32,
+    variable_name: f32,
+    variable_value: f32,
+}
+
+fn field_widths(content_width: f32) -> FieldWidths {
+    let (variable_name, variable_value) = variable_field_widths(content_width);
+    FieldWidths {
+        single: half_field_width(content_width),
+        argument: argument_field_width(content_width),
+        variable_name,
+        variable_value,
+    }
+}
 
 fn numbered_label(label: &str, index: usize) -> String {
     format!("{label} {}", index.saturating_add(1))
@@ -39,25 +58,20 @@ impl ProvidersPage {
             .map(|row| (row.id, row.text.clone()))
             .collect();
         let variables: Vec<VariableRow> = self.model.variables().to_vec();
-        let half_width = half_field_width(content_width);
-        let argument_width = argument_field_width(content_width);
-        let (name_width, value_width) = variable_field_widths(content_width);
-        self.ensure_single_fields(&display_value, &executable_value, half_width, window, cx);
-        self.ensure_argument_fields(&arguments, argument_width, window, cx);
-        self.ensure_variable_fields(&variables, name_width, value_width, window, cx);
+        let widths = field_widths(content_width);
+        self.ensure_single_fields(&display_value, &executable_value, widths, window, cx);
+        self.ensure_argument_fields(&arguments, widths, window, cx);
+        self.ensure_variable_fields(&variables, widths, window, cx);
         self.prune_fields(&arguments, &variables);
-        self.sync_text_fields(
-            &display_value,
-            &executable_value,
-            half_width,
-            &arguments,
-            argument_width,
-            &variables,
-            name_width,
-            value_width,
-            window,
-            cx,
-        );
+        let editable = self.model.editable();
+        let mode = if editable {
+            FieldMode::Editable
+        } else {
+            FieldMode::Disabled
+        };
+        self.sync_single_fields(&display_value, &executable_value, widths, mode, window, cx);
+        self.sync_argument_fields(&arguments, widths, mode, window, cx);
+        self.sync_variable_fields(&variables, widths, editable, mode, window, cx);
         self.ensure_row_focus(&arguments, &variables, cx);
     }
 
@@ -65,7 +79,7 @@ impl ProvidersPage {
         &mut self,
         display_value: &str,
         executable_value: &str,
-        width: f32,
+        widths: FieldWidths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -76,7 +90,7 @@ impl ProvidersPage {
                 self.open_parts.clone(),
                 FieldKind::DisplayName,
                 texts::DISPLAY_NAME_LABEL,
-                width,
+                widths.single,
                 TextConfig::single_line(),
                 display_value,
             );
@@ -89,7 +103,7 @@ impl ProvidersPage {
                 self.open_parts.clone(),
                 FieldKind::Executable,
                 texts::EXECUTABLE_LABEL,
-                width,
+                widths.single,
                 TextConfig::single_line(),
                 executable_value,
             );
@@ -100,7 +114,7 @@ impl ProvidersPage {
     fn ensure_argument_fields(
         &mut self,
         arguments: &[(RowId, String)],
-        width: f32,
+        widths: FieldWidths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -115,7 +129,7 @@ impl ProvidersPage {
                 self.open_parts.clone(),
                 FieldKind::Argument(*id),
                 &label,
-                width,
+                widths.argument,
                 TextConfig::single_line(),
                 text,
             );
@@ -126,8 +140,7 @@ impl ProvidersPage {
     fn ensure_variable_fields(
         &mut self,
         variables: &[VariableRow],
-        name_width: f32,
-        value_width: f32,
+        widths: FieldWidths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -140,7 +153,7 @@ impl ProvidersPage {
                     self.open_parts.clone(),
                     FieldKind::VariableName(row.id),
                     &label,
-                    name_width,
+                    widths.variable_name,
                     TextConfig::single_line(),
                     &row.name,
                 );
@@ -159,7 +172,7 @@ impl ProvidersPage {
                     self.open_parts.clone(),
                     FieldKind::VariableValue(row.id),
                     &label,
-                    value_width,
+                    widths.variable_value,
                     config,
                     &row.value,
                 );
@@ -205,50 +218,11 @@ impl ProvidersPage {
         }
     }
 
-    fn sync_text_fields(
-        &self,
-        display_value: &str,
-        executable_value: &str,
-        single_width: f32,
-        arguments: &[(RowId, String)],
-        argument_width: f32,
-        variables: &[VariableRow],
-        name_width: f32,
-        value_width: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let editable = self.model.editable();
-        let mode = if editable {
-            FieldMode::Editable
-        } else {
-            FieldMode::Disabled
-        };
-        self.sync_single_fields(
-            display_value,
-            executable_value,
-            single_width,
-            mode,
-            window,
-            cx,
-        );
-        self.sync_argument_fields(arguments, argument_width, mode, window, cx);
-        self.sync_variable_fields(
-            variables,
-            name_width,
-            value_width,
-            editable,
-            mode,
-            window,
-            cx,
-        );
-    }
-
     fn sync_single_fields(
         &self,
         display_value: &str,
         executable_value: &str,
-        width: f32,
+        widths: FieldWidths,
         mode: FieldMode,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -258,7 +232,7 @@ impl ProvidersPage {
                 &slot.entity,
                 display_value,
                 false,
-                width,
+                widths.single,
                 mode,
                 false,
                 false,
@@ -272,7 +246,7 @@ impl ProvidersPage {
                 &slot.entity,
                 executable_value,
                 false,
-                width,
+                widths.single,
                 mode,
                 false,
                 false,
@@ -286,7 +260,7 @@ impl ProvidersPage {
     fn sync_argument_fields(
         &self,
         arguments: &[(RowId, String)],
-        width: f32,
+        widths: FieldWidths,
         mode: FieldMode,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -298,7 +272,7 @@ impl ProvidersPage {
                     &slot.entity,
                     text,
                     false,
-                    width,
+                    widths.argument,
                     mode,
                     false,
                     false,
@@ -313,8 +287,7 @@ impl ProvidersPage {
     fn sync_variable_fields(
         &self,
         variables: &[VariableRow],
-        name_width: f32,
-        value_width: f32,
+        widths: FieldWidths,
         editable: bool,
         mode: FieldMode,
         window: &mut Window,
@@ -333,7 +306,7 @@ impl ProvidersPage {
                     &slot.entity,
                     &row.name,
                     false,
-                    name_width,
+                    widths.variable_name,
                     name_mode,
                     false,
                     row.name_mark.is_some(),
@@ -347,7 +320,7 @@ impl ProvidersPage {
                     &slot.entity,
                     &row.value,
                     row.sensitive,
-                    value_width,
+                    widths.variable_value,
                     mode,
                     row.sensitive,
                     false,
@@ -512,7 +485,20 @@ pub(crate) fn stored_and_record(
 }
 
 fn local_record(value: &serde_json::Value) -> Option<ProviderRecord> {
-    serde_json::from_value(value.clone()).ok()
+    match serde_json::from_value(value.clone()) {
+        Ok(record) => Some(record),
+        Err(_) => {
+            let provider_id = value
+                .get("provider_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            crate::app_log_writer::log_event(
+                PROVIDER_RECORD_UNREADABLE_LOG_EVENT,
+                &[("provider_id", provider_id)],
+            );
+            None
+        }
+    }
 }
 
 pub(crate) fn environment_name(environment: &EnvironmentViewData) -> String {

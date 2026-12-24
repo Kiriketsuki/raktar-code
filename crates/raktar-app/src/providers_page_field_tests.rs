@@ -51,12 +51,12 @@ fn draw(cx: &mut VisualTestContext) {
 fn open_page(
     cx: &mut TestAppContext,
     settings: LocalAgentSettings,
-) -> (Entity<ProvidersPage>, VisualTestContext) {
+) -> (Entity<ProvidersPage>, &mut VisualTestContext) {
     let open_parts = cx.update(|cx| cx.new(|_| OpenPartsState::new()));
-    let (page, mut visual) = cx.add_window_view(move |_, cx| ProvidersPage::new(cx, open_parts));
+    let (page, visual) = cx.add_window_view(move |_, cx| ProvidersPage::new(cx, open_parts));
     visual.update(|window, _| window.activate_window());
     visual.run_until_parked();
-    page.update(&mut visual, |page, cx| {
+    page.update(visual, |page, cx| {
         page.apply_from_main(
             ProvidersEvent::Environment(local_session_environment(true, "Work".to_string())),
             cx,
@@ -64,7 +64,7 @@ fn open_page(
         page.apply_from_main(ProvidersEvent::StoredSettings(settings), cx);
         page.open_page(cx);
     });
-    draw(&mut visual);
+    draw(visual);
     (page, visual)
 }
 
@@ -214,39 +214,35 @@ fn press_history_key(
 #[gpui::test]
 fn o1_b200_saved_secret_stays_empty_and_locked_after_undo_and_redo(cx: &mut TestAppContext) {
     let settings = stored(vec![variable("API_TOKEN", None, true, true)]);
-    let (page, mut visual) = open_page(cx, settings);
-    let id = page.read_with(&mut visual, |page, _| page.model.variables()[0].id);
-    let field = value_field(&page, &mut visual, id);
-    focus_and_type(&mut visual, &field, "secret");
-    let request = submit(
-        &page,
-        &mut visual,
-        ProvidersEvent::VariableValueSubmitted(id),
-    );
-    accept(&page, &mut visual, &request);
-    assert_empty_and_locked(&page, &mut visual, &field, id);
-    press_history_key(&page, &mut visual, &field, id, "z");
-    press_history_key(&page, &mut visual, &field, id, "shift-z");
+    let (page, visual) = open_page(cx, settings);
+    let id = page.read_with(visual, |page, _| page.model.variables()[0].id);
+    let field = value_field(&page, visual, id);
+    focus_and_type(visual, &field, "secret");
+    let request = submit(&page, visual, ProvidersEvent::VariableValueSubmitted(id));
+    accept(&page, visual, &request);
+    assert_empty_and_locked(&page, visual, &field, id);
+    press_history_key(&page, visual, &field, id, "z");
+    press_history_key(&page, visual, &field, id, "shift-z");
 }
 
 #[gpui::test]
 fn o1_b200_plain_to_sensitive_save_clears_secret_history(cx: &mut TestAppContext) {
     let settings = stored(vec![variable("API", Some("v1"), false, false)]);
-    let (page, mut visual) = open_page(cx, settings);
-    let id = page.read_with(&mut visual, |page, _| page.model.variables()[0].id);
-    let field = value_field(&page, &mut visual, id);
-    field.update_in(&mut visual, |field, window, cx| {
+    let (page, visual) = open_page(cx, settings);
+    let id = page.read_with(visual, |page, _| page.model.variables()[0].id);
+    let field = value_field(&page, visual, id);
+    field.update_in(visual, |field, window, cx| {
         field.set_value("", window, cx);
     });
-    draw(&mut visual);
-    focus_and_type(&mut visual, &field, "secret");
+    draw(visual);
+    focus_and_type(visual, &field, "secret");
     let request = submit(
         &page,
-        &mut visual,
+        visual,
         ProvidersEvent::VariableSensitiveToggled(id, true),
     );
-    accept(&page, &mut visual, &request);
-    assert_empty_and_locked(&page, &mut visual, &field, id);
-    press_history_key(&page, &mut visual, &field, id, "z");
-    press_history_key(&page, &mut visual, &field, id, "shift-z");
+    accept(&page, visual, &request);
+    assert_empty_and_locked(&page, visual, &field, id);
+    press_history_key(&page, visual, &field, id, "z");
+    press_history_key(&page, visual, &field, id, "shift-z");
 }

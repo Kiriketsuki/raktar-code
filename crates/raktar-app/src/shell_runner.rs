@@ -225,22 +225,11 @@ fn run_worker(
 ) {
     let mut last_snapshot = snapshot(&shell);
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
-    let mut project_calls: ProjectCalls = CommandRunner::new();
-    let mut answer_calls: AnswerCalls = CommandRunner::new();
-    let mut settings_calls: SettingsCalls = CommandRunner::new();
-    let mut check_calls: CheckCalls = CommandRunner::new();
+    let mut calls = ShellCalls::new();
     loop {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(command) => {
-                let keep = handle_shell_command(
-                    &mut shell,
-                    command,
-                    &mut project_calls,
-                    &mut answer_calls,
-                    &mut settings_calls,
-                    &mut check_calls,
-                    &events,
-                );
+                let keep = handle_shell_command(&mut shell, command, &mut calls, &events);
                 if !keep {
                     break;
                 }
@@ -248,13 +237,7 @@ fn run_worker(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        poll_calls(
-            &mut project_calls,
-            &mut answer_calls,
-            &mut settings_calls,
-            &mut check_calls,
-            &events,
-        );
+        poll_calls(&mut calls, &events);
         match shell.step(origin.elapsed()) {
             Ok(effects) => {
                 let process_ended = shell.take_process_ended();
@@ -272,10 +255,7 @@ fn run_worker(
             }
         }
     }
-    project_calls.clear();
-    answer_calls.clear();
-    settings_calls.clear();
-    check_calls.clear();
+    calls.clear();
     quit_shell(&mut shell, origin, &events);
 }
 
@@ -292,13 +272,35 @@ type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>
 type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 type CheckCalls = CommandRunner<CheckRequestOutcome>;
 
+struct ShellCalls {
+    project: ProjectCalls,
+    answer: AnswerCalls,
+    settings: SettingsCalls,
+    check: CheckCalls,
+}
+
+impl ShellCalls {
+    fn new() -> Self {
+        Self {
+            project: CommandRunner::new(),
+            answer: CommandRunner::new(),
+            settings: CommandRunner::new(),
+            check: CommandRunner::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.project.clear();
+        self.answer.clear();
+        self.settings.clear();
+        self.check.clear();
+    }
+}
+
 fn handle_shell_command(
     shell: &mut LocalConnectionShell,
     command: ShellCommand,
-    project_calls: &mut ProjectCalls,
-    answer_calls: &mut AnswerCalls,
-    settings_calls: &mut SettingsCalls,
-    check_calls: &mut CheckCalls,
+    calls: &mut ShellCalls,
     events: &Sender<ShellEvent>,
 ) -> bool {
     match command {
@@ -314,16 +316,22 @@ fn handle_shell_command(
         }
         ShellCommand::SetThread(thread_id) => shell.set_thread(thread_id),
         ShellCommand::CreateProject { command_id, input } => {
-            start_project_call(shell, command_id, input, project_calls, events);
+            start_project_call(shell, command_id, input, &mut calls.project, events);
         }
         ShellCommand::AnswerApproval { command_id, input } => {
-            start_answer_call(shell, command_id, input, answer_calls, events);
+            start_answer_call(shell, command_id, input, &mut calls.answer, events);
         }
         ShellCommand::UpdateLocalAgentSettings { command_id, input } => {
-            start_local_agent_settings_update(settings_calls, shell, events, command_id, input);
+            start_local_agent_settings_update(
+                &mut calls.settings,
+                shell,
+                events,
+                command_id,
+                input,
+            );
         }
         ShellCommand::CheckRequest { command_id, input } => {
-            start_check_request(check_calls, shell, events, command_id, input);
+            start_check_request(&mut calls.check, shell, events, command_id, input);
         }
     }
     true
@@ -378,26 +386,20 @@ fn start_answer_call(
     });
 }
 
-fn poll_calls(
-    project_calls: &mut ProjectCalls,
-    answer_calls: &mut AnswerCalls,
-    settings_calls: &mut SettingsCalls,
-    check_calls: &mut CheckCalls,
-    events: &Sender<ShellEvent>,
-) {
-    for (command_id, result) in project_calls.poll_ready() {
+fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
+    for (command_id, result) in calls.project.poll_ready() {
         emit(events, ShellEvent::ProjectCreate { command_id, result });
     }
-    for (command_id, result) in answer_calls.poll_ready() {
+    for (command_id, result) in calls.answer.poll_ready() {
         emit(events, ShellEvent::ApprovalAnswer { command_id, result });
     }
-    for (command_id, result) in settings_calls.poll_ready() {
+    for (command_id, result) in calls.settings.poll_ready() {
         emit(
             events,
             ShellEvent::LocalAgentSettingsUpdate { command_id, result },
         );
     }
-    for (command_id, result) in check_calls.poll_ready() {
+    for (command_id, result) in calls.check.poll_ready() {
         emit(events, ShellEvent::CheckRequest { command_id, result });
     }
 }

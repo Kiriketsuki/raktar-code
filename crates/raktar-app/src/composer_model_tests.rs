@@ -124,6 +124,33 @@ fn b20_b25_a9_three_settings_follow_the_line_count_and_platform_primary() {
 }
 
 #[test]
+fn q1_other_primary_enter_does_nothing_on_both_platforms() {
+    let none = KeyModifiers::default();
+    let control = KeyModifiers {
+        control: true,
+        ..none
+    };
+    let platform = KeyModifiers {
+        platform: true,
+        ..none
+    };
+    for setting in [
+        SendShortcut::Enter,
+        SendShortcut::PrimaryModifierEnterMultiline,
+        SendShortcut::PrimaryModifierEnterAlways,
+    ] {
+        assert_eq!(
+            send_key_action("enter", control, false, false, setting, 2, Platform::MacOs),
+            ComposerKeyAction::Nothing
+        );
+        assert_eq!(
+            send_key_action("enter", platform, false, false, setting, 2, Platform::Other),
+            ComposerKeyAction::Nothing
+        );
+    }
+}
+
+#[test]
 fn b75_scroll_keys_follow_direction_modifiers_composition_and_empty_text() {
     let none = KeyModifiers::default();
     assert_eq!(

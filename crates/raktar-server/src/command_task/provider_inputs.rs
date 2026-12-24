@@ -28,6 +28,20 @@ pub(super) async fn handle_provider_input(
     input: ProviderInput,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     match input {
+        ProviderInput::ConversationOpened {
+            thread_id,
+            run_id,
+            native_conversation_id,
+        } => {
+            super::provider_conversation::handle_conversation_opened(
+                state,
+                context,
+                thread_id,
+                run_id,
+                native_conversation_id,
+            )
+            .await
+        }
         ProviderInput::TurnStarted {
             thread_id,
             run_id,
@@ -92,13 +106,13 @@ pub(super) async fn handle_provider_input(
     }
 }
 
-struct ProviderStamp {
-    command_id: String,
-    event_id: String,
-    time: ServerTime,
+pub(super) struct ProviderStamp {
+    pub(super) command_id: String,
+    pub(super) event_id: String,
+    pub(super) time: ServerTime,
 }
 
-fn stamp_provider_input(context: &CommandContext) -> Option<ProviderStamp> {
+pub(super) fn stamp_provider_input(context: &CommandContext) -> Option<ProviderStamp> {
     match context.clock.now() {
         Ok(time) => Some(ProviderStamp {
             command_id: uuid::Uuid::new_v4().to_string(),
@@ -432,11 +446,11 @@ fn turn_end_state(status: ProviderTurnStatus) -> Option<TurnEndState> {
     }
 }
 
-fn run_thread(state: &DecisionState, run_id: &str) -> Option<String> {
+pub(super) fn run_thread(state: &DecisionState, run_id: &str) -> Option<String> {
     state.run(run_id).map(|run| run.thread_id.clone())
 }
 
-fn log_provider_skipped(command_name: &str) {
+pub(super) fn log_provider_skipped(command_name: &str) {
     tracing::debug!(
         component = super::super::logging::COMPONENT,
         event = "provider_input_skipped",
@@ -445,7 +459,7 @@ fn log_provider_skipped(command_name: &str) {
     );
 }
 
-fn log_provider_thread_mismatch(command_name: &str) {
+pub(super) fn log_provider_thread_mismatch(command_name: &str) {
     tracing::warn!(
         component = super::super::logging::COMPONENT,
         event = "provider_input_thread_mismatch",
@@ -463,7 +477,7 @@ fn log_provider_clock_error(error_tag: &str) {
     );
 }
 
-fn log_provider_store_error(command_name: &str, error_tag: &str) {
+pub(super) fn log_provider_store_error(command_name: &str, error_tag: &str) {
     tracing::warn!(
         component = super::super::logging::COMPONENT,
         event = "provider_input_store_failed",
@@ -473,7 +487,7 @@ fn log_provider_store_error(command_name: &str, error_tag: &str) {
     );
 }
 
-fn log_provider_commit_error(command_name: &str, error_tag: &str) {
+pub(super) fn log_provider_commit_error(command_name: &str, error_tag: &str) {
     tracing::warn!(
         component = super::super::logging::COMPONENT,
         event = "provider_input_commit_failed",

@@ -69,6 +69,7 @@ pub(crate) async fn handle_close_session(
         wait_for_path(path).await?;
     }
     write_close_marker(options.close_replied_file.as_deref())?;
+    options.sleep_before_close_session().await;
     responder.respond(CloseSessionResponse::new())
 }
 

@@ -110,11 +110,61 @@ impl MainWindow {
                 set_drafts(cx, next.drafts);
             }
             Route::Thread { thread_id, .. } => {
+                if self.is_thread_controls_locked(&thread_id) {
+                    return;
+                }
                 self.thread_mode_state_mut(&thread_id).choose_mode(mode);
             }
             Route::Home | Route::Unknown => return,
         }
         cx.notify();
+    }
+
+    pub(crate) fn is_thread_controls_locked(&self, thread_id: &str) -> bool {
+        if self
+            .composer
+            .mode_states
+            .get(thread_id)
+            .is_some_and(|state| state.in_flight.is_some())
+        {
+            return true;
+        }
+        let Some(key) = self
+            .current_thread_key()
+            .filter(|key| key.thread_id == thread_id)
+        else {
+            return false;
+        };
+        self.is_thread_declining(&key)
+            || self
+                .composer
+                .machines
+                .get(&key)
+                .is_some_and(SendMachine::is_sending)
+    }
+
+    pub(crate) fn thread_needs_mode_command(&self, thread_id: &str) -> bool {
+        self.thread_has_data(thread_id)
+            && self
+                .composer
+                .mode_states
+                .get(thread_id)
+                .is_some_and(|state| state.in_flight.is_none() && state.pending_change().is_some())
+    }
+
+    pub(crate) fn on_thread_left_for_mode(&mut self, thread_id: Option<&str>) {
+        let Some(thread_id) = thread_id else {
+            return;
+        };
+        if let Some(state) = self.composer.mode_states.get_mut(thread_id) {
+            state.on_thread_left();
+        }
+    }
+
+    pub(crate) fn cancel_mode_send_for_stop(&mut self, thread_id: &str) {
+        if let Some(state) = self.composer.mode_states.get_mut(thread_id) {
+            state.cancel_send();
+        }
     }
 
     pub(crate) fn thread_has_data(&self, thread_id: &str) -> bool {

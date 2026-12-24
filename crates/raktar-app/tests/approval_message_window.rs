@@ -319,7 +319,7 @@ fn b24_b26_e12_a13_second_answer_refused_stops_message_and_keeps_text(cx: &mut T
         Some("Keep this text")
     );
     let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains(approval_decline_texts::DECLINE_ANOTHER_CLIENT_TEXT));
+    assert!(tree.contains(approval_decline_texts::DECLINE_REQUEST_ENDED_TEXT));
 }
 
 #[gpui::test]
@@ -449,10 +449,18 @@ fn b166_restart_in_middle_of_declines_finds_text_in_saved_draft(cx: &mut TestApp
     support::draw(&mut visual);
     assert_eq!(answers.borrow().len(), 1);
 
-    let saved = FileStateStore::new(dir.path()).load_state();
     let key = raktar_app::local_state::ThreadTextKey::new(ENVIRONMENT_ID, THREAD_ID);
+    let mut saved_text = None;
+    for _ in 0..40 {
+        let saved = FileStateStore::new(dir.path()).load_state();
+        saved_text = saved.thread_texts.unsent_text(&key).map(str::to_string);
+        if saved_text.as_deref() == Some("Survive restart during decline") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
     assert_eq!(
-        saved.thread_texts.unsent_text(&key),
+        saved_text.as_deref(),
         Some("Survive restart during decline")
     );
 }

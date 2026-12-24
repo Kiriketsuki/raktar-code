@@ -162,16 +162,23 @@ impl MainWindow {
         if !view.send.enabled {
             return;
         }
-        let decision = self.begin_thread_mode_send(&key.thread_id, cx);
-        match decision {
-            ModeSendDecision::SendMessage => {
-                self.begin_thread_decline_send(&key, &text, false, cx);
-            }
+        let needs_mode = self.thread_needs_mode_command(&key.thread_id);
+        self.begin_thread_decline_send(&key, &text, needs_mode, cx);
+        self.sync_chooser_popup(cx);
+        if !needs_mode || !self.is_thread_waiting_mode(&key) {
+            return;
+        }
+        match self.begin_thread_mode_send(&key.thread_id, cx) {
             ModeSendDecision::StartModeCommand(command) => {
-                self.begin_thread_decline_send(&key, &text, true, cx);
                 self.start_mode_command(command, cx);
+                self.sync_chooser_popup(cx);
             }
-            ModeSendDecision::DoNothing => {}
+            ModeSendDecision::SendMessage => {
+                self.on_mode_command_succeeded_for_send(&key.thread_id, cx);
+            }
+            ModeSendDecision::DoNothing => {
+                self.on_mode_command_aborted_for_send(&key.thread_id, cx);
+            }
         }
     }
 
@@ -195,6 +202,7 @@ impl MainWindow {
             .machine_mut(key)
             .on_event(SendEvent::Requested(request));
         self.apply_send_actions(actions, cx);
+        self.sync_chooser_popup(cx);
     }
 
     pub(crate) fn push_pending_send_notice(&mut self, cx: &mut gpui::Context<Self>) {

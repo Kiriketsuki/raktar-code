@@ -7,7 +7,7 @@ use gpui::{App, Context, Window};
 use raktar_client::{ClientError, ClientErrorKind, ConnectionState, FailureReason};
 use serde_json::Value;
 
-use crate::app_lifecycle::flush_state_on_close;
+use crate::app_lifecycle::write_thread_texts_now;
 use crate::approval_card::{ApprovalAnswerError, LOCAL_SESSION_CAN_OPERATE};
 use crate::approval_decline::{
     DeclineAction, DeclineEvent, DeclineMachine, DeclineNotice, DeclineOutcome, DeclineStartInput,
@@ -20,9 +20,16 @@ use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::route_view::ThreadData;
+use crate::thread_status::{
+    STATUS_CANCELLED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PREPARING, STATUS_QUEUED,
+    STATUS_RUNNING, STATUS_STARTING,
+};
 
 const PENDING_REQUESTS_FIELD: &str = "pending_requests";
 const REQUEST_ID_FIELD: &str = "request_id";
+const RUNS_FIELD: &str = "runs";
+const ORDINAL_FIELD: &str = "ordinal";
+const STATUS_FIELD: &str = "status";
 
 pub(crate) struct ApprovalDeclineHost {
     machines: BTreeMap<ThreadTextKey, DeclineMachine>,
@@ -51,6 +58,14 @@ impl MainWindow {
             .is_some_and(DeclineMachine::is_active)
     }
 
+    pub(crate) fn is_thread_waiting_mode(&self, key: &ThreadTextKey) -> bool {
+        self.composer
+            .approval_decline
+            .machines
+            .get(key)
+            .is_some_and(DeclineMachine::is_waiting_mode)
+    }
+
     pub(crate) fn composer_approval_note(&self, cx: &App) -> Option<String> {
         let count = self
             .timeline
@@ -58,7 +73,19 @@ impl MainWindow {
         approval_decline_texts::composer_approval_note(count).map(str::to_string)
     }
 
-    pub(crate) fn on_composer_focus_changed(&mut self, focused: bool, cx: &mut Context<Self>) {
+    pub(crate) fn composer_has_active_focus(&self, window: &Window, cx: &App) -> bool {
+        window.is_window_active()
+            && self
+                .composer_focus_handle(cx)
+                .is_some_and(|handle| handle.is_focused(window))
+    }
+
+    pub(crate) fn sync_composer_focus_for_approvals(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.composer_has_active_focus(window, cx);
         let now = self.approval_hold_now(cx);
         let changed = self
             .composer
@@ -72,35 +99,15 @@ impl MainWindow {
         self.schedule_approval_hold_timer(cx);
     }
 
-    pub(crate) fn sync_composer_focus_for_approvals(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let focused = window.is_window_active()
-            && self
-                .composer_focus_handle(cx)
-                .is_some_and(|handle| handle.is_focused(window));
-        self.on_composer_focus_changed(focused, cx);
-    }
-
     pub(crate) fn on_thread_text_changed_for_approvals(
         &mut self,
         key: &ThreadTextKey,
         raw_text: &str,
-        composer_focused: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.sync_composer_focus_for_approvals(window, cx);
         let now = self.approval_hold_now(cx);
-        let changed = self
-            .composer
-            .approval_decline
-            .hold
-            .on_composer_focus_changed(composer_focused, now);
-        if changed {
-            self.sync_held_approvals_to_timeline(cx);
-            cx.notify();
-        }
         self.composer.approval_decline.hold.on_text_changed(now);
         self.schedule_approval_hold_timer(cx);
         self.dispatch_decline_event(
@@ -119,14 +126,7 @@ impl MainWindow {
         request_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let keys: Vec<ThreadTextKey> = self
-            .composer
-            .approval_decline
-            .machines
-            .keys()
-            .filter(|key| key.thread_id == thread_id)
-            .cloned()
-            .collect();
+        let keys = self.decline_keys_for_thread(thread_id);
         for key in keys {
             self.dispatch_decline_event(
                 &key,
@@ -137,6 +137,15 @@ impl MainWindow {
                 cx,
             );
         }
+    }
+
+    pub(crate) fn on_run_stopped_for_approvals(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        self.cancel_mode_send_for_stop(thread_id);
+        let keys = self.decline_keys_for_thread(thread_id);
+        for key in keys {
+            self.dispatch_decline_event(&key, DeclineEvent::RunStopped { key: key.clone() }, cx);
+        }
+        self.sync_chooser_popup(cx);
     }
 
     pub(crate) fn on_active_thread_changed_for_approvals(
@@ -180,7 +189,10 @@ impl MainWindow {
         if self.current_thread_id().as_deref() != Some(data.thread_id.as_str()) {
             return;
         }
-        let ids = projection_pending_ids(data.content());
+        let Some(content) = data.content() else {
+            return;
+        };
+        let ids = projection_pending_ids(Some(content));
         let now = self.approval_hold_now(cx);
         self.composer
             .approval_decline
@@ -200,13 +212,18 @@ impl MainWindow {
         if data.thread_id != key.thread_id {
             return;
         }
+        let Some(content) = data.content() else {
+            return;
+        };
         let pending_ids: BTreeSet<String> =
-            projection_pending_ids(data.content()).into_iter().collect();
+            projection_pending_ids(Some(content)).into_iter().collect();
+        let run_ended = thread_run_ended_without_active(content);
         self.dispatch_decline_event(
             &key,
             DeclineEvent::PendingUpdated {
                 key: key.clone(),
                 pending_ids,
+                run_ended,
             },
             cx,
         );
@@ -287,6 +304,7 @@ impl MainWindow {
             .timeline
             .read_with(cx, |timeline, _| timeline.running_approval_ids(thread_id));
         let connection_ready = self.state.connection.state == ConnectionState::Connected;
+        let mode_change_pending = self.thread_needs_mode_command(thread_id);
         self.dispatch_decline_event(
             &key,
             DeclineEvent::ModeSucceeded {
@@ -294,6 +312,7 @@ impl MainWindow {
                 current_pending,
                 other_running,
                 connection_ready,
+                mode_change_pending,
             },
             cx,
         );
@@ -323,6 +342,7 @@ impl MainWindow {
             timeline.running_approval_ids(&key.thread_id)
         });
         let connection_ready = self.state.connection.state == ConnectionState::Connected;
+        let mode_change_pending = self.thread_needs_mode_command(&key.thread_id);
         self.dispatch_decline_event(
             &key,
             DeclineEvent::AnswerFinished {
@@ -330,9 +350,20 @@ impl MainWindow {
                 outcome,
                 other_running,
                 connection_ready,
+                mode_change_pending,
             },
             cx,
         );
+    }
+
+    fn decline_keys_for_thread(&self, thread_id: &str) -> Vec<ThreadTextKey> {
+        self.composer
+            .approval_decline
+            .machines
+            .keys()
+            .filter(|key| key.thread_id == thread_id)
+            .cloned()
+            .collect()
     }
 
     fn waiting_mode_key(&self, thread_id: &str) -> Option<ThreadTextKey> {
@@ -359,6 +390,7 @@ impl MainWindow {
         event: DeclineEvent,
         cx: &mut Context<Self>,
     ) {
+        let was_active = self.is_thread_declining(key);
         let mut make_id =
             || new_command_id(random_id_source).map_err(|error| error.message().to_string());
         let actions = self
@@ -372,18 +404,29 @@ impl MainWindow {
         for action in actions {
             self.apply_decline_action(action, cx);
         }
+        let is_active = self.is_thread_declining(key);
+        if was_active != is_active {
+            self.sync_chooser_popup(cx);
+            cx.notify();
+        }
     }
 
     fn apply_decline_action(&mut self, action: DeclineAction, cx: &mut Context<Self>) {
         match action {
             DeclineAction::EndHold { thread_id } => self.end_hold_for_send(&thread_id, cx),
-            DeclineAction::FlushDraft { .. } => flush_state_on_close(cx),
+            DeclineAction::FlushDraft { .. } => write_thread_texts_now(cx),
             DeclineAction::SendDecline {
                 command_id,
                 thread_id,
                 request_id,
             } => self.start_decline_command(command_id, thread_id, request_id, cx),
-            DeclineAction::SendMessage { key, text } => self.start_thread_send(&key, &text, cx),
+            DeclineAction::SendMessage { key, text } => {
+                if self.thread_needs_mode_command(&key.thread_id) {
+                    self.push_decline_notice(DeclineNotice::ModeChanged, cx);
+                    return;
+                }
+                self.start_thread_send(&key, &text, cx);
+            }
             DeclineAction::PushNotice(notice) => self.push_decline_notice(notice, cx),
         }
     }
@@ -472,15 +515,29 @@ impl MainWindow {
                 cx.background_executor().timer(wait).await;
             }
             let updated = this.update(cx, |view, cx| {
-                if view.composer.approval_decline.hold_timer_gen == generation {
-                    view.tick_approval_hold(cx);
-                }
+                view.on_approval_hold_timer_fired(generation, cx);
             });
             if updated.is_err() {
                 // The main window closed before the hold timer fired.
             }
         })
         .detach();
+    }
+
+    fn on_approval_hold_timer_fired(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.composer.approval_decline.hold_timer_gen != generation {
+            return;
+        }
+        self.tick_approval_hold(cx);
+        if self
+            .composer
+            .approval_decline
+            .hold
+            .next_deadline()
+            .is_some()
+        {
+            self.schedule_approval_hold_timer(cx);
+        }
     }
 }
 
@@ -510,9 +567,11 @@ fn decline_notice_text(notice: DeclineNotice) -> String {
         DeclineNotice::AnswerFailed { reason } => {
             approval_decline_texts::decline_failed_notice(&reason)
         }
-        DeclineNotice::AnotherClientAnswered => {
-            approval_decline_texts::DECLINE_ANOTHER_CLIENT_TEXT.to_string()
+        DeclineNotice::RequestEnded => {
+            approval_decline_texts::DECLINE_REQUEST_ENDED_TEXT.to_string()
         }
+        DeclineNotice::RunStopped => approval_decline_texts::DECLINE_RUN_STOPPED_TEXT.to_string(),
+        DeclineNotice::ModeChanged => approval_decline_texts::DECLINE_MODE_CHANGED_TEXT.to_string(),
         DeclineNotice::RequestUnavailable => {
             approval_decline_texts::DECLINE_UNAVAILABLE_TEXT.to_string()
         }
@@ -553,3 +612,34 @@ fn projection_pending_ids(projection: Option<&Value>) -> Vec<String> {
         })
         .collect()
 }
+
+fn thread_run_ended_without_active(projection: &Value) -> bool {
+    let Some(runs) = projection.get(RUNS_FIELD).and_then(Value::as_array) else {
+        return false;
+    };
+    if runs.is_empty() {
+        return false;
+    }
+    let has_active = runs.iter().any(|run| {
+        matches!(
+            run.get(STATUS_FIELD).and_then(Value::as_str),
+            Some(STATUS_QUEUED | STATUS_PREPARING | STATUS_STARTING | STATUS_RUNNING)
+        )
+    });
+    if has_active {
+        return false;
+    }
+    runs.iter()
+        .max_by_key(|run| run.get(ORDINAL_FIELD).and_then(Value::as_u64).unwrap_or(0))
+        .and_then(|run| run.get(STATUS_FIELD).and_then(Value::as_str))
+        .is_some_and(|status| {
+            matches!(
+                status,
+                STATUS_FAILED | STATUS_INTERRUPTED | STATUS_CANCELLED
+            )
+        })
+}
+
+#[cfg(test)]
+#[path = "approval_decline_host_tests.rs"]
+mod tests;

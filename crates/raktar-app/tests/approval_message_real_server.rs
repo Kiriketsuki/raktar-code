@@ -701,6 +701,7 @@ fn a13_real_server_second_answer_refused_stops_message_and_keeps_text(cx: &mut T
         })
     });
 
+    harness.wait_log_contains(&format!("answer:{FIRST_REQUEST_JSON_ID}:reject-once"));
     assert_a13_log_state(&harness.log_lines());
     assert_eq!(
         composer::composer_text(&mut harness.visual, harness.window).as_deref(),
@@ -712,6 +713,6 @@ fn a13_real_server_second_answer_refused_stops_message_and_keeps_text(cx: &mut T
         .expect("latest projection");
     assert!(!projection_has_user_text(projection, A13_SECOND_TEXT));
     let tree = support::a11y_tree(&mut harness.visual);
-    assert!(tree.contains(approval_decline_texts::DECLINE_ANOTHER_CLIENT_TEXT));
+    assert!(tree.contains(approval_decline_texts::DECLINE_REQUEST_ENDED_TEXT));
     harness.shutdown();
 }

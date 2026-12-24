@@ -667,22 +667,28 @@ impl TimelineModel {
         let runs = array_field(content, RUNS_FIELD);
         let pending_requests = array_field(content, PENDING_REQUESTS_FIELD);
         let items = array_field(content, ITEMS_FIELD);
-        let (mut rows, context) = timeline_rows_with_context(
-            runs,
+        if self.held_approvals.is_empty() {
+            return timeline_rows_with_context(
+                runs,
+                pending_requests,
+                items,
+                self.early.as_ref(),
+                self.item_overrides.as_deref(),
+            );
+        }
+        let (filtered_pending, filtered_items) = approvals::filter_held_requests(
             pending_requests,
             items,
-            self.early.as_ref(),
+            &self.held_approvals,
             self.item_overrides.as_deref(),
         );
-        if !self.held_approvals.is_empty() {
-            rows.retain(|row| match row {
-                TimelineRow::Approval(approval) => {
-                    !(approval.shows_card() && self.held_approvals.contains(&approval.request_id))
-                }
-                _ => true,
-            });
-        }
-        (rows, context)
+        timeline_rows_with_context(
+            runs,
+            &filtered_pending,
+            &filtered_items,
+            self.early.as_ref(),
+            self.item_overrides.as_deref(),
+        )
     }
 
     pub(super) fn rebuild_rows_for_approval_hold(&mut self) {

@@ -455,6 +455,16 @@ pub(crate) fn set_thread_text(cx: &mut App, key: &crate::local_state::ThreadText
         .set_thread_text(key, text, now_ms);
 }
 
+pub(crate) fn write_thread_texts_now(cx: &mut App) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .write_thread_texts_now(now_ms);
+}
+
 pub(crate) fn saved_text_recovery_needed(cx: &App) -> bool {
     cx.try_global::<AppRuntime>()
         .is_some_and(|runtime| runtime.state_writer.saved_recovery_needed())

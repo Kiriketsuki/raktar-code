@@ -7,7 +7,9 @@ const MAX_SENTENCE_WORDS: usize = 25;
 const ALL_TEXT_CONSTANTS: &[&str] = &[
     COMPOSER_APPROVAL_NOTE_ONE,
     COMPOSER_APPROVAL_NOTE_MANY,
-    DECLINE_ANOTHER_CLIENT_TEXT,
+    DECLINE_REQUEST_ENDED_TEXT,
+    DECLINE_RUN_STOPPED_TEXT,
+    DECLINE_MODE_CHANGED_TEXT,
     DECLINE_UNAVAILABLE_TEXT,
     DECLINE_UNKNOWN_REQUEST_TEXT,
     DECLINE_TIME_LIMIT_TEXT,
@@ -78,6 +80,14 @@ fn decline_connection_lost_notice_handles_empty_whitespace_and_reason() {
 
 #[test]
 fn all_text_constants_follow_plain_style() {
+    assert_eq!(
+        DECLINE_REQUEST_ENDED_TEXT,
+        "The message was not sent because a waiting request already ended."
+    );
+    assert_eq!(
+        DECLINE_RUN_STOPPED_TEXT,
+        "The message was not sent because the run was stopped."
+    );
     for text in ALL_TEXT_CONSTANTS {
         assert!(!text.trim().is_empty(), "empty constant text");
         assert_plain_style(text);

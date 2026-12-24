@@ -189,11 +189,8 @@ impl MainWindow {
             return;
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
-        let focused = composer
-            .read_with(cx, |composer, cx| composer.focus_handle(cx))
-            .is_focused(window);
         self.composer.text_check = text_check(&text);
-        self.on_thread_text_changed_for_approvals(&key, &text, focused, cx);
+        self.on_thread_text_changed_for_approvals(&key, &text, window, cx);
         set_thread_text(cx, &key, text);
     }
 
@@ -277,7 +274,7 @@ impl MainWindow {
             && matches!(self.view.route(), Route::Thread { .. })
         {
             window.focus(&handle, cx);
-            self.on_composer_focus_changed(true, cx);
+            self.sync_composer_focus_for_approvals(window, cx);
             self.composer.focus_pending = false;
         }
     }

@@ -86,6 +86,7 @@ fn b24_b25_a12_two_requests_both_accepted_then_message_sent_in_order() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -104,6 +105,7 @@ fn b24_b25_a12_two_requests_both_accepted_then_message_sent_in_order() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -135,6 +137,7 @@ fn b24_b26_e12_a13_second_answer_refused_stops_message_and_shows_reason() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -155,6 +158,7 @@ fn b24_b26_e12_a13_second_answer_refused_stops_message_and_shows_reason() {
             },
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -186,6 +190,7 @@ fn b26_no_reply_until_limit_stops_message_and_shows_notice() {
             outcome: DeclineOutcome::TimeLimit,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -214,6 +219,7 @@ fn b26_e12_another_client_answered_first_stops_message_and_shows_reason() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -224,14 +230,13 @@ fn b26_e12_another_client_answered_first_stops_message_and_shows_reason() {
             outcome: DeclineOutcome::RequestEnded,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
     assert_eq!(
         actions,
-        vec![DeclineAction::PushNotice(
-            DeclineNotice::AnotherClientAnswered
-        )]
+        vec![DeclineAction::PushNotice(DeclineNotice::RequestEnded)]
     );
     assert!(!machine.is_active());
 }
@@ -289,6 +294,7 @@ fn b26_d3_answer_of_person_on_its_way_before_or_during_declines_stops_message() 
             outcome: DeclineOutcome::Accepted,
             other_running: set(&["req-2"]),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -318,6 +324,7 @@ fn b26_a13_new_request_during_declines_stops_message_and_shows_notice() {
         DeclineEvent::PendingUpdated {
             key: key(THREAD_ONE),
             pending_ids: set(&["req-1", "req-2", "req-3"]),
+            run_ended: false,
         },
         &mut make_id,
     );
@@ -329,6 +336,7 @@ fn b26_a13_new_request_during_declines_stops_message_and_shows_notice() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -367,6 +375,7 @@ fn b26_text_changed_during_declines_stops_message_and_shows_notice() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -419,6 +428,7 @@ fn b26_a13_another_thread_opened_during_declines_stops_silently_with_no_notice()
         &mut make_id,
     );
     assert!(switched.is_empty());
+    assert!(!machine.is_active());
 
     let finished = machine.on_event(
         DeclineEvent::AnswerFinished {
@@ -426,6 +436,7 @@ fn b26_a13_another_thread_opened_during_declines_stops_silently_with_no_notice()
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -452,6 +463,7 @@ fn b26_connection_lost_between_two_declines_stops_second_decline_and_message() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: false,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -559,6 +571,7 @@ fn b24_request_with_no_live_answer_path_is_left_out() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -631,6 +644,7 @@ fn b24_b27_b28_b33_a15_request_held_back_by_b28_gets_no_decline_and_message_goes
         DeclineEvent::PendingUpdated {
             key: key(THREAD_ONE),
             pending_ids: set(&["req-shown", "req-held"]),
+            run_ended: false,
         },
         &mut make_id,
     );
@@ -641,6 +655,7 @@ fn b24_b27_b28_b33_a15_request_held_back_by_b28_gets_no_decline_and_message_goes
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -663,6 +678,7 @@ fn late_reply_for_gone_request_or_stopped_run_changes_nothing() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -692,6 +708,7 @@ fn late_reply_for_gone_request_or_stopped_run_changes_nothing() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: false,
+            mode_change_pending: false,
         },
         &mut make_id,
     );

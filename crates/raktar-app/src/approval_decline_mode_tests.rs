@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
+use raktar_client::PermissionMode;
+
 use super::*;
+use crate::permission_mode_view::{ModeCommandOutcome, ModeSendDecision, ThreadModeState};
 
 const ENV_ID: &str = "env-1";
 const THREAD_ONE: &str = "t1";
@@ -70,6 +73,7 @@ fn d1_mode_command_with_new_request_during_command_declines_nothing_and_stops() 
         DeclineEvent::PendingUpdated {
             key: key(THREAD_ONE),
             pending_ids: set(&["req-1", "req-2"]),
+            run_ended: false,
         },
         &mut make_id,
     );
@@ -79,6 +83,7 @@ fn d1_mode_command_with_new_request_during_command_declines_nothing_and_stops() 
             current_pending: set(&["req-1", "req-2"]),
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -108,6 +113,7 @@ fn d1_mode_command_with_held_card_at_press_does_not_decline_held_card() {
             current_pending: set(&["req-1", "req-held"]),
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -125,6 +131,7 @@ fn d1_mode_command_with_held_card_at_press_does_not_decline_held_card() {
             outcome: DeclineOutcome::Accepted,
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -144,6 +151,7 @@ fn d1_mode_command_with_held_card_at_press_does_not_decline_held_card() {
             current_pending: set(&["req-held"]),
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -168,6 +176,7 @@ fn d1_mode_command_request_ended_during_command_gets_no_decline_and_message_goes
             current_pending: BTreeSet::new(),
             other_running: BTreeSet::new(),
             connection_ready: true,
+            mode_change_pending: false,
         },
         &mut make_id,
     );
@@ -225,4 +234,178 @@ fn d1_mode_command_failed_or_thread_changed_clears_list_for_next_send() {
             },
         ]
     );
+}
+
+#[test]
+fn s1_other_answer_in_flight_at_press_blocks_before_waiting_mode() {
+    let mut machine = DeclineMachine::new();
+    let mut make_id = id_maker();
+    let busy = PendingRequestSnapshot {
+        request_id: "req-1".to_string(),
+        live: true,
+        visible: true,
+        other_answer_in_flight: true,
+    };
+    let input = start_input(vec![busy], true);
+    let actions = machine.on_event(DeclineEvent::Start(input), &mut make_id);
+    assert_eq!(
+        actions,
+        vec![
+            DeclineAction::EndHold {
+                thread_id: THREAD_ONE.to_string(),
+            },
+            DeclineAction::PushNotice(DeclineNotice::OtherAnswerInFlight),
+        ]
+    );
+    assert!(!machine.is_active());
+    assert!(!machine.is_waiting_mode());
+}
+
+#[test]
+fn s1_missing_right_or_disconnected_blocks_before_waiting_mode() {
+    let mut machine = DeclineMachine::new();
+    let mut make_id = id_maker();
+    let mut no_right = start_input(vec![live_visible("req-1")], true);
+    no_right.has_state_operate = false;
+    let first = machine.on_event(DeclineEvent::Start(no_right), &mut make_id);
+    assert_eq!(
+        first,
+        vec![
+            DeclineAction::EndHold {
+                thread_id: THREAD_ONE.to_string(),
+            },
+            DeclineAction::PushNotice(DeclineNotice::AnswerFailed {
+                reason: APPROVAL_MISSING_RIGHT_REASON.to_string(),
+            }),
+        ]
+    );
+    assert!(!machine.is_waiting_mode());
+
+    let mut offline = start_input(vec![live_visible("req-1")], true);
+    offline.connection_ready = false;
+    let second = machine.on_event(DeclineEvent::Start(offline), &mut make_id);
+    assert_eq!(
+        second,
+        vec![
+            DeclineAction::EndHold {
+                thread_id: THREAD_ONE.to_string(),
+            },
+            DeclineAction::PushNotice(DeclineNotice::ConnectionLost {
+                reason: APPROVAL_CONNECTION_NOT_READY_REASON.to_string(),
+            }),
+        ]
+    );
+    assert!(!machine.is_waiting_mode());
+}
+
+#[test]
+fn s2_mode_change_pending_before_send_stops_message_and_shows_notice() {
+    let mut machine = DeclineMachine::new();
+    let mut make_id = id_maker();
+    let input = start_input(vec![live_visible("req-1")], false);
+    let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
+    let done = machine.on_event(
+        DeclineEvent::AnswerFinished {
+            command_id: "cmd-1".to_string(),
+            outcome: DeclineOutcome::Accepted,
+            other_running: BTreeSet::new(),
+            connection_ready: true,
+            mode_change_pending: true,
+        },
+        &mut make_id,
+    );
+    assert_eq!(
+        done,
+        vec![DeclineAction::PushNotice(DeclineNotice::ModeChanged)]
+    );
+    assert!(!machine.is_active());
+}
+
+#[test]
+fn s3_leave_a_to_b_and_return_to_a_drops_send_without_second_mode_command() {
+    let mut state = ThreadModeState::new(THREAD_ONE, PermissionMode::Unrestricted, 1);
+    state.choose_mode(PermissionMode::AskFirst);
+    assert!(matches!(
+        state.begin_send("c1".to_string()),
+        ModeSendDecision::StartModeCommand(_)
+    ));
+    state.on_thread_left();
+    // Another client changed the server mode to AcceptEdits at a newer order.
+    state.apply_thread_mode(PermissionMode::AcceptEdits, 5);
+    let outcome = state.on_command_finished("c1", Ok(()), Some(THREAD_ONE), 3, "c2".to_string());
+    assert_eq!(outcome, ModeCommandOutcome::DroppedWrongThread);
+    assert!(state.in_flight.is_none());
+    assert!(matches!(
+        state.begin_send("c3".to_string()),
+        ModeSendDecision::StartModeCommand(_)
+    ));
+}
+
+#[test]
+fn s4_run_stopped_during_declines_or_waiting_mode_ends_immediately() {
+    let mut machine = DeclineMachine::new();
+    let mut make_id = id_maker();
+    let input = start_input(vec![live_visible("req-1"), live_visible("req-2")], false);
+    let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
+
+    let stopped = machine.on_event(
+        DeclineEvent::RunStopped {
+            key: key(THREAD_ONE),
+        },
+        &mut make_id,
+    );
+    assert_eq!(
+        stopped,
+        vec![DeclineAction::PushNotice(DeclineNotice::RunStopped)]
+    );
+    assert!(!machine.is_active());
+
+    let late = machine.on_event(
+        DeclineEvent::AnswerFinished {
+            command_id: "cmd-1".to_string(),
+            outcome: DeclineOutcome::RequestEnded,
+            other_running: BTreeSet::new(),
+            connection_ready: true,
+            mode_change_pending: false,
+        },
+        &mut make_id,
+    );
+    assert!(late.is_empty());
+
+    let mode_input = start_input(vec![live_visible("req-3")], true);
+    let _ = machine.on_event(DeclineEvent::Start(mode_input), &mut make_id);
+    assert!(machine.is_waiting_mode());
+    let mode_stopped = machine.on_event(
+        DeclineEvent::RunStopped {
+            key: key(THREAD_ONE),
+        },
+        &mut make_id,
+    );
+    assert_eq!(
+        mode_stopped,
+        vec![DeclineAction::PushNotice(DeclineNotice::RunStopped)]
+    );
+    assert!(!machine.is_active());
+}
+
+#[test]
+fn s4_run_ended_during_declines_ends_immediately_with_request_ended() {
+    let mut machine = DeclineMachine::new();
+    let mut make_id = id_maker();
+    let input = start_input(vec![live_visible("req-1"), live_visible("req-2")], false);
+    let _ = machine.on_event(DeclineEvent::Start(input), &mut make_id);
+
+    let ended = machine.on_event(
+        DeclineEvent::PendingUpdated {
+            key: key(THREAD_ONE),
+            pending_ids: BTreeSet::new(),
+            run_ended: true,
+        },
+        &mut make_id,
+    );
+    assert_eq!(
+        ended,
+        vec![DeclineAction::PushNotice(DeclineNotice::RequestEnded)]
+    );
+    assert!(!machine.is_active());
 }

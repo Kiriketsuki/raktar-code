@@ -702,7 +702,41 @@ fn b86_promoting_draft_locks_the_controls() {
     let context = draft_context(Some("local"), Some("m1"), None);
     let idle = chooser_view_model(fixture.input(context.clone(), &state));
     assert!(!idle.controls_locked);
+    assert_eq!(idle.controls_lock_reason, None);
     let mut input = fixture.input(context, &state);
     input.promoting = true;
-    assert!(chooser_view_model(input).controls_locked);
+    let locked = chooser_view_model(input);
+    assert!(locked.controls_locked);
+    assert_eq!(
+        locked.controls_lock_reason,
+        Some(composer_texts::SEND_DISABLED_PROMOTING)
+    );
+}
+
+#[test]
+fn s2_sending_and_mode_command_lock_controls_with_reason() {
+    let fixture = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
+    let state = AgentNoticeState::new();
+    let context = thread_context("m1", "ask_first", None);
+    let idle = chooser_view_model(fixture.input(context.clone(), &state));
+    assert!(!idle.controls_locked);
+    assert_eq!(idle.controls_lock_reason, None);
+
+    let mut sending = fixture.input(context.clone(), &state);
+    sending.sending = true;
+    let view = chooser_view_model(sending);
+    assert!(view.controls_locked);
+    assert_eq!(
+        view.controls_lock_reason,
+        Some(composer_texts::SEND_DISABLED_PENDING)
+    );
+
+    let mut mode_pending = fixture.input(context, &state);
+    mode_pending.mode_command_pending = true;
+    let view = chooser_view_model(mode_pending);
+    assert!(view.controls_locked);
+    assert_eq!(
+        view.controls_lock_reason,
+        Some(composer_texts::SEND_DISABLED_MODE_PENDING)
+    );
 }

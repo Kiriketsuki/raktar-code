@@ -6,8 +6,11 @@ pub const COMPOSER_APPROVAL_NOTE_ONE: &str =
 pub const COMPOSER_APPROVAL_NOTE_MANY: &str =
     "Sending a message declines the waiting requests and gives the agent a new direction.";
 pub const DECLINE_STOPPED_NOTICE_ID: &str = "approval-decline-stopped";
-pub const DECLINE_ANOTHER_CLIENT_TEXT: &str =
-    "The message was not sent because another client already answered a waiting request.";
+pub const DECLINE_REQUEST_ENDED_TEXT: &str =
+    "The message was not sent because a waiting request already ended.";
+pub const DECLINE_RUN_STOPPED_TEXT: &str = "The message was not sent because the run was stopped.";
+pub const DECLINE_MODE_CHANGED_TEXT: &str =
+    "The message was not sent because the permission mode changed.";
 pub const DECLINE_UNAVAILABLE_TEXT: &str =
     "The message was not sent because a waiting request has no live answer path.";
 pub const DECLINE_UNKNOWN_REQUEST_TEXT: &str =

@@ -178,12 +178,8 @@ impl MainWindow {
                 self.on_composer_scroll(*action, cx);
                 return;
             }
-            ComposerEvent::FocusIn => {
-                self.on_composer_focus_changed(true, cx);
-                return;
-            }
-            ComposerEvent::FocusOut => {
-                self.on_composer_focus_changed(false, cx);
+            ComposerEvent::FocusIn | ComposerEvent::FocusOut => {
+                self.sync_composer_focus_for_approvals(window, cx);
                 return;
             }
         }

@@ -3,15 +3,24 @@
 use std::collections::BTreeSet;
 
 use raktar_client::ApprovalDecision;
+use serde_json::Value;
 
-use crate::approval_card::{ApprovalAnswerPort, PendingApprovalRequest};
+use crate::approval_card::{
+    APPROVAL_ROW_STATUS_WAITING, ApprovalAnswerPort, PendingApprovalRequest,
+};
 use crate::approval_decline::PendingRequestSnapshot;
+use crate::route_view::ItemOverrides;
 use crate::timeline_model::TimelineModel;
 use crate::timeline_rows::TimelineRow;
 
 const PENDING_REQUESTS_FIELD: &str = "pending_requests";
 const REQUEST_ID_FIELD: &str = "request_id";
 const ANSWER_STATE_FIELD: &str = "answer_state";
+const ITEM_ID_FIELD: &str = "item_id";
+const TYPE_FIELD: &str = "type";
+const STATUS_FIELD: &str = "status";
+const BODY_FIELD: &str = "body";
+const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
 
 impl TimelineModel {
     pub fn held_approvals(&self) -> &BTreeSet<String> {
@@ -133,4 +142,50 @@ impl TimelineModel {
             });
         }
     }
+}
+
+pub(super) fn filter_held_requests(
+    pending_requests: &[Value],
+    items: &[Value],
+    held: &BTreeSet<String>,
+    overrides: Option<&ItemOverrides>,
+) -> (Vec<Value>, Vec<Value>) {
+    let filtered_pending = pending_requests
+        .iter()
+        .filter(|value| {
+            value
+                .get(REQUEST_ID_FIELD)
+                .and_then(Value::as_str)
+                .is_none_or(|id| !held.contains(id))
+        })
+        .cloned()
+        .collect();
+    let filtered_items = items
+        .iter()
+        .filter(|item| !is_held_waiting_approval_item(item, held, overrides))
+        .cloned()
+        .collect();
+    (filtered_pending, filtered_items)
+}
+
+fn is_held_waiting_approval_item(
+    item: &Value,
+    held: &BTreeSet<String>,
+    overrides: Option<&ItemOverrides>,
+) -> bool {
+    let effective = item
+        .get(ITEM_ID_FIELD)
+        .and_then(Value::as_str)
+        .and_then(|id| overrides.and_then(|map| map.get(id)))
+        .unwrap_or(item);
+    if effective.get(TYPE_FIELD).and_then(Value::as_str) != Some(ITEM_TYPE_APPROVAL_REQUEST)
+        || effective.get(STATUS_FIELD).and_then(Value::as_str) != Some(APPROVAL_ROW_STATUS_WAITING)
+    {
+        return false;
+    }
+    effective
+        .get(BODY_FIELD)
+        .and_then(|body| body.get(REQUEST_ID_FIELD))
+        .and_then(Value::as_str)
+        .is_some_and(|id| held.contains(id))
 }

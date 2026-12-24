@@ -307,6 +307,7 @@ impl MainWindow {
         let after = self.current_thread_id();
         if before != after {
             self.run_failure.column.forget_thread();
+            self.on_thread_left_for_mode(before.as_deref());
             self.prune_thread_mode_state(before.as_deref());
             self.on_active_thread_changed_for_approvals(after.clone(), cx);
             if let Some(message) = set_shell_thread(cx, after.clone()) {

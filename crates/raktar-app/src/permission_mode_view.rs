@@ -146,6 +146,7 @@ pub struct ThreadModeState {
     pub pending_mode: Option<PermissionMode>,
     pub in_flight: Option<PermissionModeCommand>,
     awaiting_send: bool,
+    left_thread_while_waiting: bool,
     last_order: u64,
     last_live_order: u64,
     last_live_mode: PermissionMode,
@@ -160,6 +161,7 @@ impl ThreadModeState {
             pending_mode: None,
             in_flight: None,
             awaiting_send: false,
+            left_thread_while_waiting: false,
             last_order: order,
             last_live_order: order,
             last_live_mode: confirmed_mode,
@@ -207,7 +209,19 @@ impl ThreadModeState {
         };
         self.in_flight = Some(command.clone());
         self.awaiting_send = true;
+        self.left_thread_while_waiting = false;
         ModeSendDecision::StartModeCommand(command)
+    }
+
+    pub fn on_thread_left(&mut self) {
+        if self.in_flight.is_some() && self.awaiting_send {
+            self.left_thread_while_waiting = true;
+        }
+    }
+
+    pub fn cancel_send(&mut self) {
+        self.awaiting_send = false;
+        self.left_thread_while_waiting = false;
     }
 
     pub fn on_command_finished(
@@ -226,10 +240,12 @@ impl ThreadModeState {
         }
         self.in_flight = None;
         let waiting = std::mem::take(&mut self.awaiting_send);
+        let left_thread = std::mem::take(&mut self.left_thread_while_waiting);
         match result {
             Ok(()) => self.finish_command_ok(
                 &command,
                 waiting,
+                left_thread,
                 current_thread_id,
                 reply_order,
                 next_command_id,
@@ -247,14 +263,17 @@ impl ThreadModeState {
         }
         self.in_flight = None;
         self.awaiting_send = false;
+        self.left_thread_while_waiting = false;
         self.confirmed_known = false;
         ModeCommandOutcome::Uncertain { reason }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_command_ok(
         &mut self,
         command: &PermissionModeCommand,
         waiting: bool,
+        left_thread: bool,
         current_thread_id: Option<&str>,
         reply_order: u64,
         next_command_id: String,
@@ -272,7 +291,10 @@ impl ThreadModeState {
         if !waiting {
             return ModeCommandOutcome::Ignored;
         }
-        if current_thread_id != Some(command.input.thread_id.as_str()) {
+        if left_thread || current_thread_id != Some(command.input.thread_id.as_str()) {
+            if self.pending_mode == Some(self.confirmed_mode) {
+                self.pending_mode = None;
+            }
             return ModeCommandOutcome::DroppedWrongThread;
         }
         let screen = self.pending_mode.unwrap_or(self.confirmed_mode);

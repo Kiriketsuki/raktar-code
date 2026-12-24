@@ -331,7 +331,7 @@ impl MainWindow {
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
-            self.on_composer_focus_changed(false, cx);
+            self.sync_composer_focus_for_approvals(window, cx);
             return;
         }
         let next = match cx.try_global::<SystemClockFormat>() {

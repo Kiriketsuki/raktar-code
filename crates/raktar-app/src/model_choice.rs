@@ -1,7 +1,7 @@
 //! One pure rule for the provider and model of a draft, a thread and a new draft.
 //! Spec 10 B6, B7, B8, B51, B84, B85, B88, E10 and E11. Spec 06 B39.
 
-use raktar_client::{PermissionMode, ProviderModel, ProviderRecord, ProviderStatus};
+use raktar_client::{ProviderModel, ProviderRecord, ProviderStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::environment_parts::LocalAgentSettings;
@@ -236,22 +236,6 @@ pub fn resolve_model_choice(
     resolve_with_parts(view, stored, started_thread)
 }
 
-/// Provider and model shown for a started thread. Spec 10 B9, B80.
-pub fn resolve_thread_choice(
-    view: ProviderView<'_>,
-    provider_id: &str,
-    model: &str,
-) -> Option<ModelSelection> {
-    let stored = StoredModelChoice::from_thread(provider_id, model);
-    if !view.loaded {
-        return Some(ModelSelection {
-            provider_id: provider_id.to_string(),
-            model_id: model.to_string(),
-        });
-    }
-    resolve_with_parts(view, &stored, true)
-}
-
 /// Provider and model that a new draft takes. Spec 10 B88.
 pub fn new_draft_choice(
     view: ProviderView<'_>,
@@ -266,16 +250,36 @@ pub fn new_draft_choice(
         StoredModelChoice::default()
     };
     match resolve_model_choice(view, &source, false) {
-        Some(selection) => NewDraftChoice {
-            provider_id: Some(selection.provider_id),
-            model: normalize_model(Some(&selection.model_id)),
-        },
+        Some(selection) => {
+            let keeps_model = source_keeps_model(&source, &selection);
+            NewDraftChoice {
+                provider_id: Some(selection.provider_id),
+                model: if keeps_model {
+                    normalize_model(Some(&selection.model_id))
+                } else {
+                    None
+                },
+            }
+        }
         None if !view.loaded => NewDraftChoice {
             provider_id: source.provider_id,
             model: normalize_model(source.model.as_deref()),
         },
         None => NewDraftChoice::default(),
     }
+}
+
+fn source_keeps_model(source: &StoredModelChoice, selection: &ModelSelection) -> bool {
+    let Some(fixed) = source.fixed_model() else {
+        return false;
+    };
+    if fixed != selection.model_id.as_str() {
+        return false;
+    }
+    source
+        .provider_id
+        .as_deref()
+        .is_none_or(|provider_id| provider_id == selection.provider_id)
 }
 
 /// Store a chosen model in a draft. Spec 10 B8 and B15.
@@ -303,6 +307,7 @@ pub fn provider_available(
     view: ProviderView<'_>,
     started_thread: bool,
     draft_has_model_choice: bool,
+    chosen_provider: Option<&str>,
 ) -> bool {
     if !view.loaded {
         return true;
@@ -318,37 +323,27 @@ pub fn provider_available(
         return false;
     }
     let allow_error = started_thread || draft_has_model_choice;
+    if let Some(provider_id) = chosen_provider {
+        if let Some(record) = view
+            .records
+            .iter()
+            .find(|record| record.provider_id == provider_id)
+        {
+            return record_usable(record, &enabled_ids, allow_error);
+        }
+        if started_thread {
+            return false;
+        }
+    }
     view.records
         .iter()
         .any(|record| record_usable(record, &enabled_ids, allow_error))
 }
 
-pub fn provider_record_for(
-    records: &[ProviderRecord],
-    provider_id: &str,
-) -> Option<ProviderRecord> {
-    records
-        .iter()
-        .find(|record| record.provider_id == provider_id)
-        .cloned()
-}
-
-pub fn permission_modes_of(
-    records: &[ProviderRecord],
-    provider_id: Option<&str>,
-) -> Vec<PermissionMode> {
-    let record = provider_id
-        .and_then(|id| records.iter().find(|record| record.provider_id == id))
-        .or_else(|| records.first());
-    record
-        .map(|record| record.permission_modes.clone())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use raktar_client::SignInStatus;
+    use raktar_client::{PermissionMode, SignInStatus};
 
     fn model_item(id: &str, default: bool) -> ProviderModel {
         ProviderModel {
@@ -521,12 +516,12 @@ mod tests {
             let choice = resolve_model_choice(env, &stored(None, None), false);
             if status == ProviderStatus::Error {
                 assert!(choice.is_none());
-                assert!(!provider_available(env, false, false));
-                assert!(provider_available(env, false, true));
-                assert!(provider_available(env, true, false));
+                assert!(!provider_available(env, false, false, None));
+                assert!(provider_available(env, false, true, None));
+                assert!(provider_available(env, true, false, None));
             } else {
                 assert_eq!(choice.expect("choice").provider_id, "local");
-                assert!(provider_available(env, false, false));
+                assert!(provider_available(env, false, false, None));
             }
         }
         let failing = vec![record(
@@ -538,8 +533,43 @@ mod tests {
         let fixed =
             resolve_model_choice(env, &stored(Some("local"), Some("m1")), false).expect("c");
         assert_eq!(fixed.model_id, "m1");
-        let thread = resolve_thread_choice(env, "local", "m1").expect("thread");
+        let thread =
+            resolve_model_choice(env, &StoredModelChoice::from_thread("local", "m1"), true)
+                .expect("thread");
         assert_eq!(thread.model_id, "m1");
+    }
+
+    #[test]
+    fn b84_p5_availability_asks_for_the_chosen_agent() {
+        let records = vec![
+            ready("other", &[("o1", true)]),
+            record("local", ProviderStatus::Error, vec![model_item("m1", true)]),
+        ];
+        let settings = vec![setting("other", true), setting("local", true)];
+        let env = view(&records, &settings);
+        assert!(provider_available(env, false, false, Some("other")));
+        assert!(!provider_available(env, false, false, Some("local")));
+        assert!(provider_available(env, false, true, Some("local")));
+        assert!(provider_available(env, true, false, Some("local")));
+        assert!(provider_available(env, false, false, Some("gone")));
+        assert!(!provider_available(env, true, false, Some("gone")));
+    }
+
+    #[test]
+    fn b84_p5_disabled_chosen_agent_is_not_available_through_another_agent() {
+        let records = vec![
+            ready("other", &[("o1", true)]),
+            record(
+                "local",
+                ProviderStatus::Disabled,
+                vec![model_item("m1", true)],
+            ),
+        ];
+        let settings = vec![setting("other", true), setting("local", true)];
+        let env = view(&records, &settings);
+        assert!(!provider_available(env, true, false, Some("local")));
+        assert!(!provider_available(env, false, true, Some("local")));
+        assert!(provider_available(env, true, false, Some("other")));
     }
 
     #[test]
@@ -551,11 +581,21 @@ mod tests {
         )];
         let on = vec![setting("local", true)];
         assert!(resolve_model_choice(view(&disabled, &on), &stored(None, None), false).is_none());
-        assert!(!provider_available(view(&disabled, &on), true, true));
+        assert!(!provider_available(
+            view(&disabled, &on),
+            true,
+            true,
+            Some("local")
+        ));
         let ready = vec![ready("local", &[("m1", true)])];
         let off = vec![setting("local", false)];
         assert!(resolve_model_choice(view(&ready, &off), &stored(None, None), false).is_none());
-        assert!(!provider_available(view(&ready, &off), false, false));
+        assert!(!provider_available(
+            view(&ready, &off),
+            false,
+            false,
+            Some("local")
+        ));
         let empty: Vec<ProviderRecord> = Vec::new();
         let env = view(&empty, &on);
         assert!(resolve_model_choice(env, &stored(None, None), false).is_none());
@@ -589,6 +629,32 @@ mod tests {
         let thread = StoredModelChoice::from_thread("local", "m1");
         let from_thread = new_draft_choice(env, Some(&thread), Some(&saved_last));
         assert_eq!(from_thread.model.as_deref(), Some("m1"));
+        let open_no_choice = new_draft_choice(env, Some(&StoredModelChoice::default()), None);
+        assert_eq!(open_no_choice.provider_id.as_deref(), Some("local"));
+        assert_eq!(open_no_choice.model, None);
+    }
+
+    #[test]
+    fn b84_a22_p1_new_draft_with_no_choice_keeps_send_off_on_error_agent() {
+        let ready_records = vec![ready("local", &[("m1", true)])];
+        let settings = vec![setting("local", true)];
+        let choice = new_draft_choice(view(&ready_records, &settings), None, None);
+        assert_eq!(choice.provider_id.as_deref(), Some("local"));
+        assert_eq!(choice.model, None);
+        let draft = draft(choice.provider_id.as_deref(), choice.model.as_deref(), None);
+        assert!(!draft_has_model_choice(&draft));
+        let error_records = vec![record(
+            "local",
+            ProviderStatus::Error,
+            vec![model_item("m1", true)],
+        )];
+        let env = view(&error_records, &settings);
+        assert!(!provider_available(
+            env,
+            false,
+            draft_has_model_choice(&draft),
+            draft.configured_provider.as_deref()
+        ));
     }
 
     #[test]
@@ -602,7 +668,7 @@ mod tests {
         let missing = StoredModelChoice::from_last(&last("gone", Some("x")));
         let choice = new_draft_choice(env, Some(&missing), None);
         assert_eq!(choice.provider_id.as_deref(), Some("other"));
-        assert_eq!(choice.model.as_deref(), Some("o1"));
+        assert_eq!(choice.model, None);
         let default_records = vec![ready("local", &[("default", true)])];
         let default_settings = vec![setting("local", true)];
         let default_env = view(&default_records, &default_settings);
@@ -628,17 +694,9 @@ mod tests {
 
     #[test]
     fn b84_provider_functions_read_the_record_fields() {
-        let mut one = ready("local", &[("m1", true)]);
-        one.permission_modes = vec![PermissionMode::AskFirst, PermissionMode::Unrestricted];
-        let records = vec![one];
-        assert_eq!(
-            provider_record_for(&records, "local").map(|r| r.provider_id),
-            Some("local".to_string())
-        );
-        assert_eq!(
-            permission_modes_of(&records, Some("local")),
-            vec![PermissionMode::AskFirst, PermissionMode::Unrestricted]
-        );
+        let records = vec![ready("local", &[("m1", true)])];
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].permission_modes, Vec::<PermissionMode>::new());
         let settings = vec![LocalAgentSettings {
             display_name: Some(" My Agent ".to_string()),
             ..setting("local", true)

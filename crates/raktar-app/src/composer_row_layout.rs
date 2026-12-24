@@ -8,7 +8,6 @@ pub struct ComposerRowLayout {
     pub send_width: f32,
     pub mode_width: f32,
     pub chooser_width: f32,
-    pub shows_mode_beside_chooser: bool,
 }
 
 impl ComposerRowLayout {
@@ -42,14 +41,15 @@ pub fn composer_row_layout(width: f32, shows_mode_beside_chooser: bool) -> Compo
         send_width,
         mode_width,
         chooser_width,
-        shows_mode_beside_chooser,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{COMPOSER_ROW_WIDTH_NARROW, COMPOSER_ROW_WIDTH_WIDE};
+
+    const COMPOSER_ROW_WIDTH_NARROW: f32 = 400.0;
+    const COMPOSER_ROW_WIDTH_WIDE: f32 = 1100.0;
 
     #[test]
     fn b78_narrow_400_and_wide_1100_keep_send_in_view_and_cut_names() {

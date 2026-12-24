@@ -22,7 +22,6 @@ pub struct ModeRow {
     pub label: &'static str,
     pub selected: bool,
     pub enabled: bool,
-    pub aria_label: String,
 }
 
 pub fn parse_mode(text: Option<&str>) -> Option<PermissionMode> {
@@ -83,7 +82,6 @@ pub fn mode_rows(record_modes: &[PermissionMode], shown: PermissionMode) -> Vec<
             label: chooser_texts::permission_mode_label(mode),
             selected: mode == shown,
             enabled: true,
-            aria_label: chooser_texts::permission_mode_aria(mode),
         })
         .collect()
 }
@@ -172,10 +170,6 @@ impl ThreadModeState {
             .filter(|mode| *mode != self.confirmed_mode)
     }
 
-    pub fn send_blocked_by_mode_command(&self) -> bool {
-        self.in_flight.is_some()
-    }
-
     pub fn begin_send(&mut self, command_id: String) -> ModeSendDecision {
         if self.in_flight.is_some() {
             return ModeSendDecision::DoNothing;
@@ -224,6 +218,14 @@ impl ThreadModeState {
                 }
             }
             Err(reason) => ModeCommandOutcome::Failed { reason },
+        }
+    }
+
+    /// Take the stored mode of the thread data. A pending choice stays unless it matches.
+    pub fn apply_thread_mode(&mut self, mode: PermissionMode) {
+        self.confirmed_mode = mode;
+        if self.pending_mode == Some(mode) {
+            self.pending_mode = None;
         }
     }
 }
@@ -379,6 +381,60 @@ mod tests {
         };
         stand_in.start_set_permission_mode(command.clone());
         assert_eq!(stand_in.calls(), vec![command]);
+    }
+
+    #[test]
+    fn p4_apply_thread_mode_without_pending_choice_updates_confirmed_mode() {
+        let mut state = ThreadModeState::new("t1", Unrestricted);
+        state.apply_thread_mode(AskFirst);
+        assert_eq!(state.confirmed_mode, AskFirst);
+        assert_eq!(state.pending_mode, None);
+        assert_eq!(state.shown_mode(&LOCAL_MODES), AskFirst);
+        assert_eq!(
+            state.begin_send("c1".to_string()),
+            ModeSendDecision::SendMessage
+        );
+    }
+
+    #[test]
+    fn p4_apply_thread_mode_keeps_a_different_pending_choice_and_clears_an_equal_one() {
+        let mut state = ThreadModeState::new("t1", Unrestricted);
+        state.choose_mode(AcceptEdits);
+        state.apply_thread_mode(AskFirst);
+        assert_eq!(state.confirmed_mode, AskFirst);
+        assert_eq!(state.pending_mode, Some(AcceptEdits));
+        state.apply_thread_mode(AcceptEdits);
+        assert_eq!(state.confirmed_mode, AcceptEdits);
+        assert_eq!(state.pending_mode, None);
+    }
+
+    #[test]
+    fn p4_apply_thread_mode_during_command_in_flight_keeps_the_command_guard() {
+        let mut state = ThreadModeState::new("t1", Unrestricted);
+        state.choose_mode(AskFirst);
+        let decision = state.begin_send("c1".to_string());
+        let ModeSendDecision::StartModeCommand(command) = decision else {
+            return;
+        };
+        state.apply_thread_mode(AskFirst);
+        assert_eq!(state.confirmed_mode, AskFirst);
+        assert_eq!(state.pending_mode, None);
+        assert_eq!(state.in_flight.as_ref(), Some(&command));
+        assert_eq!(
+            state.begin_send("c2".to_string()),
+            ModeSendDecision::DoNothing
+        );
+        assert_eq!(
+            state.on_command_finished("c1", Ok(()), Some("t1")),
+            ModeCommandOutcome::SendMessage
+        );
+        let mut changed = ThreadModeState::new("t2", Unrestricted);
+        changed.choose_mode(AskFirst);
+        let _ = changed.begin_send("c3".to_string());
+        changed.apply_thread_mode(AcceptEdits);
+        assert_eq!(changed.confirmed_mode, AcceptEdits);
+        assert_eq!(changed.pending_mode, Some(AskFirst));
+        assert!(changed.in_flight.is_some());
     }
 
     #[derive(Default)]

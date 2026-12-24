@@ -6,17 +6,9 @@ use raktar_client::{PermissionMode, ProviderRecord, ProviderStatus};
 use crate::agent_notice::{self, AgentNoticeState, AgentNoticeView};
 use crate::chooser_texts;
 use crate::environment_parts::LocalAgentSettings;
-use crate::model_choice::{
-    self, LastModelChoice, ModelSelection, ProviderView, StoredModelChoice, fixed_model,
-    normalize_model,
-};
+use crate::model_choice::{self, ModelSelection, ProviderView, StoredModelChoice, fixed_model};
 use crate::permission_mode_view::{self, ModePlacement, ModeRow};
 
-pub const PROVIDER_LINE_ID: &str = "composer-provider-line";
-pub const CHOOSER_CONTROL_ID: &str = "composer-chooser-control";
-pub const PROVIDER_SETTINGS_CONTROL_ID: &str = "composer-provider-settings";
-pub const BELOW_MODE_LABEL_ID: &str = "composer-mode-label-below";
-pub const BESIDE_MODE_LABEL_ID: &str = "composer-mode-label-beside";
 const MODEL_ROW_ID_PREFIX: &str = "chooser-model-";
 const MODEL_ROW_ARIA_SEPARATOR: &str = ". ";
 
@@ -76,25 +68,11 @@ pub struct ModelRow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderLine {
-    pub element_id: &'static str,
     pub provider_id: Option<String>,
     pub name: String,
-    pub status: Option<ProviderStatus>,
     pub status_words: Option<&'static str>,
-    pub checking: bool,
-    pub loading: bool,
     pub available: bool,
-    pub chooser_enabled: bool,
     pub show_settings_control: bool,
-    pub aria_label: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModeLabel {
-    pub element_id: &'static str,
-    pub placement: ModePlacement,
-    pub label: &'static str,
-    pub aria_label: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +118,7 @@ pub struct ChooserViewModel {
     pub mode_rows: Vec<ModeRow>,
     pub shown_mode: PermissionMode,
     pub mode_placement: ModePlacement,
-    pub mode_label: Option<ModeLabel>,
+    pub mode_label: Option<&'static str>,
     pub agent_notice: Option<AgentNoticeView>,
     pub send: SendControl,
 }
@@ -148,7 +126,6 @@ pub struct ChooserViewModel {
 pub struct ChooserInput<'a> {
     pub providers: ProviderView<'a>,
     pub context: ChoiceContext,
-    pub last_choice: Option<&'a LastModelChoice>,
     pub connected: bool,
     pub can_operate: bool,
     pub check_running: bool,
@@ -158,21 +135,6 @@ pub struct ChooserInput<'a> {
     pub promoting: bool,
     pub mode_command_pending: bool,
     pub notice_state: &'a AgentNoticeState,
-}
-
-fn effective_stored(
-    context: &ChoiceContext,
-    last_choice: Option<&LastModelChoice>,
-) -> StoredModelChoice {
-    let stored = context.stored_choice();
-    if !context.started_thread()
-        && stored.provider_id.is_none()
-        && fixed_model(stored.model.as_deref()).is_none()
-        && let Some(last) = last_choice
-    {
-        return StoredModelChoice::from_last(last);
-    }
-    stored.clone()
 }
 
 fn resolve_context(input: &ChooserInput<'_>, stored: &StoredModelChoice) -> Option<ModelSelection> {
@@ -257,9 +219,16 @@ fn draft_model_rows(
         return Vec::new();
     };
     let provider_on = provider_is_enabled(record, settings);
-    let fixed_left = stored
-        .fixed_model()
-        .filter(|model_id| !record.models.iter().any(|model| model.id == *model_id));
+    let same_agent = stored
+        .provider_id
+        .as_deref()
+        .is_none_or(|provider_id| provider_id == record.provider_id);
+    let fixed_left = if same_agent {
+        stored.fixed_model()
+    } else {
+        None
+    }
+    .filter(|model_id| !record.models.iter().any(|model| model.id == *model_id));
     let mut rows = Vec::new();
     if let Some(model_id) = fixed_left {
         rows.push(model_row(
@@ -389,7 +358,6 @@ fn provider_line(
     available: bool,
     loading: bool,
     check_running: bool,
-    chooser_enabled: bool,
 ) -> ProviderLine {
     let provider_id = record
         .map(|record| record.provider_id.clone())
@@ -397,24 +365,14 @@ fn provider_line(
     let name = model_choice::agent_display_name(settings, provider_id.as_deref())
         .unwrap_or_else(|| chooser_texts::DEFAULT_AGENT_NAME.to_string());
     let checking = check_running || record.is_some_and(agent_notice::record_is_checking);
-    let status = record.map(|record| record.status);
-    let status_words = status.map(|status| chooser_texts::provider_status_text(status, checking));
-    let aria_label = match status_words {
-        Some(words) => chooser_texts::agent_notice_aria(&name, words),
-        None => name.clone(),
-    };
+    let status_words =
+        record.map(|record| chooser_texts::provider_status_text(record.status, checking));
     ProviderLine {
-        element_id: PROVIDER_LINE_ID,
         provider_id,
         name,
-        status,
         status_words,
-        checking,
-        loading,
         available,
-        chooser_enabled,
         show_settings_control: !loading && !available,
-        aria_label,
     }
 }
 
@@ -430,20 +388,6 @@ fn stored_mode(context: &ChoiceContext) -> PermissionMode {
         } => pending_mode
             .unwrap_or_else(|| permission_mode_view::stored_mode(Some(permission_mode.as_str()))),
     }
-}
-
-fn mode_label_for(placement: ModePlacement, shown: PermissionMode) -> Option<ModeLabel> {
-    let element_id = match placement {
-        ModePlacement::BelowComposer => BELOW_MODE_LABEL_ID,
-        ModePlacement::BesideChooser => BESIDE_MODE_LABEL_ID,
-        ModePlacement::ChooserOnly => return None,
-    };
-    Some(ModeLabel {
-        element_id,
-        placement,
-        label: chooser_texts::permission_mode_label(shown),
-        aria_label: chooser_texts::permission_mode_aria(shown),
-    })
 }
 
 fn send_off_reason(
@@ -492,28 +436,20 @@ struct ResolvedRows {
 fn resolved_rows(
     input: &ChooserInput<'_>,
     stored: &StoredModelChoice,
+    selection: Option<&ModelSelection>,
     available: bool,
 ) -> ResolvedRows {
     let started = input.context.started_thread();
     let loading = !input.providers.loaded;
-    let selection = resolve_context(input, stored);
-    let record = display_record(input.providers.records, selection.as_ref(), stored).cloned();
+    let record = display_record(input.providers.records, selection, stored).cloned();
     let model_rows = if loading {
         Vec::new()
     } else if started {
-        thread_model_rows(record.as_ref(), stored, selection.as_ref())
+        thread_model_rows(record.as_ref(), stored, selection)
     } else {
-        draft_model_rows(
-            record.as_ref(),
-            input.providers.settings,
-            stored,
-            selection.as_ref(),
-        )
+        draft_model_rows(record.as_ref(), input.providers.settings, stored, selection)
     };
-    let chooser_enabled = !loading && !model_rows.is_empty();
-    let selected_provider = selection
-        .as_ref()
-        .map(|selection| selection.provider_id.as_str());
+    let selected_provider = selection.map(|selection| selection.provider_id.as_str());
     let line = provider_line(
         input.providers.settings,
         record.as_ref(),
@@ -521,7 +457,6 @@ fn resolved_rows(
         available,
         loading,
         input.check_running,
-        chooser_enabled,
     );
     ResolvedRows {
         provider_id: line.provider_id.clone(),
@@ -545,11 +480,17 @@ fn notice_view(
 
 pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
     let started = input.context.started_thread();
-    let stored = effective_stored(&input.context, input.last_choice);
+    let stored = input.context.stored_choice().clone();
     let draft_has_fixed = !started && stored.fixed_model().is_some();
-    let available = model_choice::provider_available(input.providers, started, draft_has_fixed);
-    let resolved = resolved_rows(&input, &stored, available);
-    let provider_ready = available && (started || resolve_context(&input, &stored).is_some());
+    let available = model_choice::provider_available(
+        input.providers,
+        started,
+        draft_has_fixed,
+        stored.provider_id.as_deref(),
+    );
+    let selection = resolve_context(&input, &stored);
+    let resolved = resolved_rows(&input, &stored, selection.as_ref(), available);
+    let provider_ready = available && (started || selection.is_some());
     let record = resolved.record.as_ref();
     let record_modes = record
         .map(|record| record.permission_modes.as_slice())
@@ -558,7 +499,10 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
         permission_mode_view::effective_mode(stored_mode(&input.context), record_modes);
     let mode_rows = permission_mode_view::mode_rows(record_modes, shown_mode);
     let mode_placement = permission_mode_view::mode_placement(started, shown_mode);
-    let mode_label = mode_label_for(mode_placement, shown_mode);
+    let mode_label = match mode_placement {
+        ModePlacement::ChooserOnly => None,
+        _ => Some(chooser_texts::permission_mode_label(shown_mode)),
+    };
     let agent_notice = notice_view(&input, record, resolved.provider_id.as_deref());
     let reason = send_off_reason(&input, started, provider_ready);
     let send = SendControl {
@@ -576,14 +520,6 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
         agent_notice,
         send,
     }
-}
-
-pub fn suggested_last_choice(selection: &ModelSelection) -> LastModelChoice {
-    model_choice::last_choice_for(&selection.provider_id, &selection.model_id)
-}
-
-pub fn normalized_model_input(model: Option<&str>) -> Option<String> {
-    normalize_model(model)
 }
 
 #[cfg(test)]

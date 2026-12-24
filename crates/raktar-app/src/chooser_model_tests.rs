@@ -2,6 +2,8 @@ use super::*;
 use crate::chooser_keys::{
     ChooserAction, ChooserKey, ChooserOpenState, OpenPanel, chooser_key_action,
 };
+use crate::local_state::Draft;
+use crate::model_choice::LastModelChoice;
 use raktar_client::{PermissionMode, ProviderModel, SignInStatus};
 
 const LOCAL_MODES: [PermissionMode; 3] = [
@@ -60,15 +62,18 @@ impl Fixture {
         Self { records, settings }
     }
 
+    fn provider_view(&self) -> ProviderView<'_> {
+        ProviderView::new(true, &self.records, &self.settings)
+    }
+
     fn input<'a>(
         &'a self,
         context: ChoiceContext,
         notice_state: &'a AgentNoticeState,
     ) -> ChooserInput<'a> {
         ChooserInput {
-            providers: ProviderView::new(true, &self.records, &self.settings),
+            providers: self.provider_view(),
             context,
-            last_choice: None,
             connected: true,
             can_operate: true,
             check_running: false,
@@ -244,17 +249,11 @@ fn b12_a5_draft_modes_order_and_label_below_composer() {
     assert_eq!(view.mode_rows[1].label, "Accept edits");
     assert_eq!(view.mode_rows[2].label, "Unrestricted");
     assert_eq!(view.mode_placement, ModePlacement::BelowComposer);
-    assert_eq!(
-        view.mode_label.as_ref().map(|label| label.label),
-        Some("Unrestricted")
-    );
+    assert_eq!(view.mode_label, Some("Unrestricted"));
     let asked =
         chooser_view_model(fixture.input(draft_context(None, None, Some("ask_first")), &notices));
     assert!(asked.mode_rows[0].selected);
-    assert_eq!(
-        asked.mode_label.as_ref().map(|l| l.label),
-        Some("Ask first")
-    );
+    assert_eq!(asked.mode_label, Some("Ask first"));
     let unknown =
         chooser_view_model(fixture.input(draft_context(None, None, Some("future_mode")), &notices));
     assert_eq!(unknown.shown_mode, PermissionMode::AskFirst);
@@ -280,10 +279,7 @@ fn b12_a5_thread_mode_label_and_unsupported_mode_shows_ask_first() {
             .all(|row| row.mode != PermissionMode::RoutineActions)
     );
     assert_eq!(unsupported.mode_placement, ModePlacement::BesideChooser);
-    assert_eq!(
-        unsupported.mode_label.as_ref().map(|l| l.label),
-        Some("Ask first")
-    );
+    assert_eq!(unsupported.mode_label, Some("Ask first"));
 }
 
 fn assert_send_case(
@@ -442,7 +438,7 @@ fn b91_arrows_home_end_and_space_choose_models() {
 }
 
 #[test]
-fn b91_mode_rows_keys_and_escape_close() {
+fn b91_mode_rows_keys_choose_a_mode() {
     let fixture = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
     let notices = AgentNoticeState::new();
     let view =
@@ -451,14 +447,10 @@ fn b91_mode_rows_keys_and_escape_close() {
     assert_eq!(modes.highlighted_id.as_deref(), Some("unrestricted"));
     let (modes, _) = chooser_key_action(&modes, &view.model_rows, &view.mode_rows, ChooserKey::Up);
     assert_eq!(modes.highlighted_id.as_deref(), Some("accept_edits"));
-    let (closed, action) = chooser_key_action(
-        &modes,
-        &view.model_rows,
-        &view.mode_rows,
-        ChooserKey::Escape,
-    );
-    assert_eq!(closed.panel, OpenPanel::None);
-    assert_eq!(action, ChooserAction::Close);
+    let (same, action) =
+        chooser_key_action(&modes, &view.model_rows, &view.mode_rows, ChooserKey::Other);
+    assert_eq!(same.panel, OpenPanel::Modes);
+    assert_eq!(action, ChooserAction::None);
     let (_, action) =
         chooser_key_action(&modes, &view.model_rows, &view.mode_rows, ChooserKey::Enter);
     assert_eq!(
@@ -490,4 +482,163 @@ fn b11_live_update_keeps_the_mark_on_the_model_id_not_the_place() {
     let moved = state.reconcile(&view.model_rows, &view.mode_rows);
     assert_eq!(moved.highlighted_id.as_deref(), Some("m2"));
     assert!(view.model_rows[2].selected);
+}
+
+fn draft_from_choice(provider: Option<&str>, model: Option<&str>) -> Draft {
+    Draft {
+        draft_id: "draft-1".to_string(),
+        environment_id: "env-1".to_string(),
+        project_id: "project-1".to_string(),
+        created_at_ms: 1,
+        text: "hello".to_string(),
+        configured_provider: provider.map(str::to_string),
+        model: model.map(str::to_string),
+        permission_mode: None,
+        promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
+    }
+}
+
+fn assert_chooser_matches_send(
+    fixture: &Fixture,
+    open: Option<StoredModelChoice>,
+    last: Option<LastModelChoice>,
+) {
+    let view = fixture.provider_view();
+    let choice = model_choice::new_draft_choice(view, open.as_ref(), last.as_ref());
+    let draft = draft_from_choice(choice.provider_id.as_deref(), choice.model.as_deref());
+    let notices = AgentNoticeState::new();
+    let shown = chooser_view_model(fixture.input(
+        draft_context(
+            draft.configured_provider.as_deref(),
+            draft.model.as_deref(),
+            None,
+        ),
+        &notices,
+    ));
+    let selected: Vec<&ModelRow> = shown.model_rows.iter().filter(|row| row.selected).collect();
+    assert_eq!(selected.len(), 1);
+    let sent =
+        model_choice::resolve_model_choice(view, &StoredModelChoice::from_draft(&draft), false)
+            .expect("send choice");
+    assert_eq!(
+        shown.provider_line.provider_id.as_deref(),
+        Some(sent.provider_id.as_str())
+    );
+    assert_eq!(selected[0].model_id, sent.model_id);
+}
+
+#[test]
+fn b51_p2_chooser_shows_the_choice_that_the_send_takes_over_the_b88_table() {
+    let ready = local_fixture(
+        &[("m1", "First", true), ("m2", "Second", false)],
+        &LOCAL_MODES,
+    );
+    let last = LastModelChoice {
+        provider_id: "local".to_string(),
+        model: Some("m2".to_string()),
+    };
+    let open = StoredModelChoice {
+        provider_id: Some("local".to_string()),
+        model: Some("m1".to_string()),
+    };
+    assert_chooser_matches_send(&ready, Some(open.clone()), Some(last.clone()));
+    assert_chooser_matches_send(&ready, None, Some(last.clone()));
+    assert_chooser_matches_send(&ready, None, None);
+    assert_chooser_matches_send(&ready, Some(StoredModelChoice::default()), Some(last));
+}
+
+#[test]
+fn b51_p2_chooser_and_send_agree_when_the_agent_or_model_is_missing() {
+    let left = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
+    let open_left = StoredModelChoice {
+        provider_id: Some("local".to_string()),
+        model: Some("gone".to_string()),
+    };
+    assert_chooser_matches_send(&left, Some(open_left), None);
+    let other = Fixture::new(
+        vec![record(
+            "other",
+            ProviderStatus::Ready,
+            true,
+            None,
+            &LOCAL_MODES,
+            &[("o1", "O1", true)],
+        )],
+        vec![setting("other", true, Some("Other agent"))],
+    );
+    let last = LastModelChoice {
+        provider_id: "gone".to_string(),
+        model: Some("x".to_string()),
+    };
+    assert_chooser_matches_send(&other, None, Some(last));
+}
+
+#[test]
+fn b84_a22_p1_new_draft_without_choice_stays_off_on_error_agent() {
+    let ready = local_fixture(&[("m1", "First", true)], &LOCAL_MODES);
+    let choice = model_choice::new_draft_choice(ready.provider_view(), None, None);
+    assert_eq!(choice.provider_id.as_deref(), Some("local"));
+    assert_eq!(choice.model, None);
+    let error = Fixture::new(
+        vec![record(
+            "local",
+            ProviderStatus::Error,
+            false,
+            Some("bad path"),
+            &LOCAL_MODES,
+            &[("m1", "First", true)],
+        )],
+        vec![setting("local", true, Some("Local agent"))],
+    );
+    let notices = AgentNoticeState::new();
+    let view = chooser_view_model(error.input(
+        draft_context(choice.provider_id.as_deref(), choice.model.as_deref(), None),
+        &notices,
+    ));
+    assert_eq!(view.send.reason, Some(SendOffReason::NoProvider));
+    assert!(!view.send.enabled);
+}
+
+#[test]
+fn b51_p3_rows_have_at_most_one_selected_model_when_the_agent_is_missing() {
+    let fixture = Fixture::new(
+        vec![record(
+            "other",
+            ProviderStatus::Ready,
+            true,
+            None,
+            &LOCAL_MODES,
+            &[("o1", "O1", true)],
+        )],
+        vec![setting("other", true, Some("Other agent"))],
+    );
+    let notices = AgentNoticeState::new();
+    let view =
+        chooser_view_model(fixture.input(draft_context(Some("gone"), Some("x"), None), &notices));
+    let selected: Vec<&ModelRow> = view.model_rows.iter().filter(|row| row.selected).collect();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].model_id, "o1");
+    assert!(view.model_rows.iter().all(|row| row.model_id != "x"));
+}
+
+#[test]
+fn b85_p3_rows_have_at_most_one_selected_model_when_the_model_left_the_list() {
+    let fixture = local_fixture(
+        &[("m1", "First", true), ("m2", "Second", false)],
+        &LOCAL_MODES,
+    );
+    let notices = AgentNoticeState::new();
+    let cases = [
+        draft_context(None, None, None),
+        draft_context(Some("local"), Some("m2"), None),
+        draft_context(Some("local"), Some("gone"), None),
+        thread_context("m2", "unrestricted", None),
+    ];
+    for context in cases {
+        let view = chooser_view_model(fixture.input(context, &notices));
+        let count = view.model_rows.iter().filter(|row| row.selected).count();
+        assert!(count <= 1, "selected rows: {count}");
+    }
 }

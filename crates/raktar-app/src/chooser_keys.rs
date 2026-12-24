@@ -79,14 +79,12 @@ pub enum ChooserKey {
     End,
     Enter,
     Space,
-    Escape,
     Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChooserAction {
     None,
-    Close,
     Highlighted(String),
     ChooseModel {
         provider_id: String,
@@ -209,7 +207,6 @@ fn models_key_action(
     key: ChooserKey,
 ) -> (ChooserOpenState, ChooserAction) {
     match key {
-        ChooserKey::Escape => (ChooserOpenState::closed(), ChooserAction::Close),
         ChooserKey::Enter | ChooserKey::Space => {
             let picked = state.highlighted_id.as_deref().and_then(|id| {
                 rows.iter()
@@ -243,7 +240,6 @@ fn modes_key_action(
     key: ChooserKey,
 ) -> (ChooserOpenState, ChooserAction) {
     match key {
-        ChooserKey::Escape => (ChooserOpenState::closed(), ChooserAction::Close),
         ChooserKey::Enter | ChooserKey::Space => {
             let picked = state.highlighted_id.as_deref().and_then(|id| {
                 rows.iter()

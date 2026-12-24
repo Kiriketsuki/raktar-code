@@ -604,6 +604,14 @@ mod tests {
             Ok(())
         }
 
+        fn load_last_choice(&self) -> Option<LastModelChoice> {
+            None
+        }
+
+        fn save_last_choice(&self, _choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
+            Ok(())
+        }
+
         fn save_preferences(&self, _preferences: &DevicePreferences) -> Result<(), StorageError> {
             Ok(())
         }

@@ -105,12 +105,8 @@ pub trait LocalStateStore {
     fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError>;
     fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError>;
     fn save_thread_texts(&self, thread_texts: &SavedThreadTexts) -> Result<(), StorageError>;
-    fn load_last_choice(&self) -> Option<LastModelChoice> {
-        None
-    }
-    fn save_last_choice(&self, _choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
-        Ok(())
-    }
+    fn load_last_choice(&self) -> Option<LastModelChoice>;
+    fn save_last_choice(&self, choice: Option<&LastModelChoice>) -> Result<(), StorageError>;
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError>;
     fn save_window_placement(&self, placement: &Placement) -> Result<(), StorageError>;
 }

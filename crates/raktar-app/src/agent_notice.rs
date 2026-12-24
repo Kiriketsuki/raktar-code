@@ -12,6 +12,7 @@ const ELLIPSIS_GRAPHEMES: usize = 1;
 /// The fields that bring a closed notice back. Spec 10 B82.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentNoticeKey {
+    pub provider_id: String,
     pub status: ProviderStatus,
     pub sign_in_status: SignInStatus,
     pub message: String,
@@ -116,6 +117,7 @@ pub fn raw_message(record: &ProviderRecord) -> String {
 
 pub fn key_for(record: &ProviderRecord) -> AgentNoticeKey {
     AgentNoticeKey {
+        provider_id: record.provider_id.clone(),
         status: record.status,
         sign_in_status: record.sign_in_status,
         message: raw_message(record),
@@ -318,6 +320,28 @@ mod tests {
         assert_eq!(view.check_id, "agent-notice-check");
         assert_eq!(view.settings_id, "agent-notice-settings");
         assert_eq!(view.close_id, "agent-notice-close");
+    }
+
+    #[test]
+    fn p6_closed_notice_key_includes_the_provider_id() {
+        let mut state = AgentNoticeState::new();
+        let first = record(ProviderStatus::Error, false, Some("bad path"));
+        let view = state
+            .view(Some(&first), "First agent", false, true)
+            .expect("view");
+        state.dismiss(view.key);
+        assert!(
+            state
+                .view(Some(&first), "First agent", false, true)
+                .is_none()
+        );
+        let mut second = record(ProviderStatus::Error, false, Some("bad path"));
+        second.provider_id = "other".to_string();
+        assert!(
+            state
+                .view(Some(&second), "Other agent", false, true)
+                .is_some()
+        );
     }
 
     #[test]

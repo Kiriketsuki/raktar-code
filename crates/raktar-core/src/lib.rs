@@ -41,6 +41,7 @@ mod startup_report;
 pub mod text;
 mod thread;
 mod thread_catalog;
+mod thread_conversation;
 
 use binding_rules::{
     BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT, BindingCommand, BindingProblem,
@@ -151,12 +152,17 @@ pub use thread::{
     ACTIVITY_ITEM_CHANGED_EVENT, CreateThread, DEFAULT_THREAD_PAGE_SIZE, DeleteThread,
     PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_ROUTINE_ACTIONS,
     PERMISSION_MODE_UNRESTRICTED, PERMISSION_MODES, RenameThread, RetireThread,
-    THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_ID_NAMESPACE,
-    THREAD_MODEL_MAX_CHARS, THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT,
-    THREAD_STREAM_PREFIX, THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL,
-    WORK_STYLE_PLAN_ONLY, WORK_STYLES, read_thread_record, thread_stream,
+    THREAD_CONVERSATION_EVENT, THREAD_CONVERSATION_RECORD_KIND, THREAD_CREATED_EVENT,
+    THREAD_DELETED_EVENT, THREAD_EVENT_TYPES, THREAD_ID_NAMESPACE, THREAD_MODEL_MAX_CHARS,
+    THREAD_RECORD_KIND, THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_STREAM_PREFIX,
+    THREAD_TITLE_MAX_CHARS, ThreadError, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES,
+    read_thread_record, thread_stream,
 };
 pub use thread_catalog::{thread_catalog_changes, thread_catalog_summary};
+pub use thread_conversation::{
+    CONVERSATION_LOST_NOTICE_TEXT, RecordThreadConversation, ThreadConversationDecision,
+    decide_record_thread_conversation,
+};
 
 use raktar_messages::{
     ActionRequest, AttemptRecord, Event, LocalAgentSettings, MessageError, ProviderRecord,
@@ -490,6 +496,9 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
         | THREAD_RETIRED_EVENT
         | THREAD_DELETED_EVENT
         | THREAD_REACTIVATED_EVENT => thread::apply_thread_event(state, event),
+        THREAD_CONVERSATION_EVENT => {
+            thread_conversation::apply_thread_conversation_event(state, event)
+        }
         crate::thread::ACTIVITY_ITEM_CHANGED_EVENT
         | RUN_CREATED_EVENT
         | RUN_UPDATED_EVENT

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use raktar_launch::{
     STARTUP_WINDOW_SECONDS, ServerReport, derive_startup_token, read_server_report,
+    write_stop_request,
 };
 use raktar_server::state_home;
 use serde_json::{Value, json};
@@ -98,7 +99,7 @@ pub struct ProcessOutput {
 
 pub struct ServerProcess {
     child: Child,
-    _stdin: Option<ChildStdin>,
+    stdin: Option<ChildStdin>,
     port: u16,
     exit_status: Option<ExitStatus>,
     stdout_rx: Receiver<String>,
@@ -160,7 +161,7 @@ pub fn spawn_server_in_folder(
     });
     ServerProcess {
         child,
-        _stdin: stdin,
+        stdin,
         port: 0,
         exit_status: None,
         stdout_rx,
@@ -423,6 +424,14 @@ impl ServerProcess {
 
     pub fn hard_kill(&mut self) {
         self.terminate();
+    }
+
+    pub fn stop_in_order(&mut self) {
+        let Some(stdin) = self.stdin.as_mut() else {
+            panic!("the server was started without a launch stream");
+        };
+        write_stop_request(stdin).expect("write stop request");
+        self.stdin = None;
     }
 
     pub fn finish(mut self) -> ProcessOutput {

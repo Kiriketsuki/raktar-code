@@ -170,13 +170,21 @@ impl MainWindow {
         self.apply_draft_composer_requests(window, cx);
         self.apply_thread_composer_requests(window, cx);
         let thread_composer = self.thread_composer_element(theme, window, cx);
+        let window_width = window.viewport_size().width.as_f32();
+        let area_width = if self.composer.area_width > 0.0 {
+            self.composer.area_width
+        } else {
+            window_width
+        };
+        let column_width = crate::timeline_layout::column_layout(window_width, area_width).width;
         let stop_line = self.stop_line().cloned().map(|line| {
             let run_id = line.run_id.clone();
             let focus = self.stop.emergency_focus.clone();
             let click = cx.listener(move |this: &mut MainWindow, _: &ClickEvent, _window, cx| {
                 this.handle_emergency_stop_click(run_id.clone(), cx);
             });
-            crate::stop_line_view::render_stop_line(theme, &line, &focus, click).into_any_element()
+            crate::stop_line_view::render_stop_line(theme, &line, column_width, &focus, click)
+                .into_any_element()
         });
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));

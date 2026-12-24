@@ -121,7 +121,7 @@ pub(super) fn write_migration_repeat(
 }
 
 pub(super) fn send_readiness(config: &ServerConfig, identity: &str) -> Result<(), ExitCode> {
-    if !config.emit_readiness {
+    if !config.launch.emits_readiness() {
         return Ok(());
     }
     let report = ReadinessReport::ready(crate::PROTOCOL_VERSION);

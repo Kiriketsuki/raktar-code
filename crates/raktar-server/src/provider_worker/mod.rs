@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, decode_local_agent_settings};
+use raktar_host::HostForceHandle;
 use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, LocalAgentSettings, RequestAnswer, RequestAnswerReply,
     TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest,
@@ -133,6 +134,12 @@ impl ProviderWorkerSystem {
 
     pub fn handle(&self) -> ProviderWorkerHandle {
         self.handle.clone()
+    }
+
+    pub(crate) fn force_handle(&self) -> Option<HostForceHandle> {
+        self.host_tasks
+            .as_ref()
+            .map(|tasks| tasks.links.force_handle())
     }
 
     pub async fn shutdown(mut self) {

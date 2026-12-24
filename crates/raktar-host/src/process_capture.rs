@@ -60,6 +60,7 @@ pub(crate) async fn capture_process(
     let ProcessEntry {
         input,
         control,
+        force: _force,
         exit: _exit,
         tasks,
     } = entry;

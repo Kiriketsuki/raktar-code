@@ -9,6 +9,11 @@ function Initialize-ArtifactPrograms {
     }
     Copy-Item -LiteralPath $appExe -Destination (Join-Path $ProgramDir 'raktar.exe') -Force
     Copy-Item -LiteralPath $serverExe -Destination (Join-Path $ProgramDir 'raktar-server.exe') -Force
+    $fakeAgentExe = Join-Path $RepoRoot $FakeAgentRelativePath
+    if (-not (Test-Path -LiteralPath $fakeAgentExe)) {
+        throw "The test agent program is missing at $fakeAgentExe."
+    }
+    Copy-Item -LiteralPath $fakeAgentExe -Destination (Join-Path $ProgramDir 'raktar-fake-agent.exe') -Force
 }
 
 function Find-VisibleAttempt {
@@ -70,6 +75,7 @@ function Invoke-AppWindowRun {
     Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-FourthRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-FirstSendRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-TimelinePictures -ArtifactRoot $ArtifactDir
     Invoke-WorkPanelPictures -ArtifactRoot $ArtifactDir

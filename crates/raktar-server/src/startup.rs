@@ -39,6 +39,7 @@ pub fn run() -> ExitCode {
     if logging::init().is_err() {
         return ExitCode::from(EXIT_STARTUP_FAILURE);
     }
+    logging::install_panic_hook();
     let (config, runtime_state) = match load_config() {
         Ok(pair) => pair,
         Err(code) => return code,

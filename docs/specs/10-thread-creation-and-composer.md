@@ -163,7 +163,7 @@ It adds these local terms.
 
 ### Slice 1 clarification: Typed text and focus of the composer
 
-- B89. A person can type while no text field and no control has the keyboard focus, for example after a press on the timeline. The typed sign then goes to the end of the text in the composer, and the composer gets the focus. A paste does the same. A key with a modifier does not go there, except the shortcut of the paste. Nothing goes there while a dialog, a menu, a list or the settings screen is open. This is baseline behaviour.
+- B89. A person can type while no text field and no control has the keyboard focus, for example after a press on the timeline. The typed sign then goes to the end of the text in the composer, and the composer gets the focus. A paste does the same. A key with the primary modifier, Control or Alt held does not go there, except the shortcut of the paste. Nothing goes there while a dialog, a menu, a list or the settings screen is open. This is baseline behaviour.
 - B90. When the window becomes the active one again, the composer of the open thread or draft gets the keyboard focus. This does not hold while a text is selected. It does not hold either while another text field, a dialog, a menu or a list has the focus. A row of the sidebar that got the focus from a key keeps it too. This is baseline behaviour.
 - B91. After the choice of a model or of a permission mode, the composer gets the keyboard focus. This is baseline behaviour.
 

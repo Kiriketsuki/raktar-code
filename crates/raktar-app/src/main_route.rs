@@ -194,6 +194,7 @@ impl MainWindow {
         let retry_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| {
             this.retry_home_draft_open(cx);
         });
+        let top_notices = self.render_top_notices(theme, cx);
         let input = RouteRenderInput {
             home_focus: &self.home_focus,
             home_click: Box::new(home_click),
@@ -202,6 +203,7 @@ impl MainWindow {
             draft: self.draft_render_input(theme, window, cx),
             thread_composer,
             stop_line,
+            top_notices,
             home_note: self.home_note,
             timeline: &self.timeline,
         };
@@ -307,6 +309,7 @@ pub(crate) struct RouteRenderInput<'a> {
     pub draft: Option<DraftRenderInput>,
     pub thread_composer: Option<Div>,
     pub stop_line: Option<AnyElement>,
+    pub top_notices: Option<Div>,
     pub home_note: Option<&'static str>,
     pub timeline: &'a Entity<TimelineView>,
 }
@@ -338,13 +341,11 @@ pub(crate) fn render_route_content(
                 .w_full()
                 .min_h(px(0.0))
                 .child(input.timeline.clone());
-            let mut column = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .w_full()
-                .min_h(px(0.0))
-                .child(timeline);
+            let mut column = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
+            if let Some(notices) = input.top_notices {
+                column = column.child(notices);
+            }
+            column = column.child(timeline);
             if let Some(stop_line) = input.stop_line {
                 column = column.child(stop_line);
             }

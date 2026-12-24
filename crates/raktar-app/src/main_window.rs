@@ -540,11 +540,6 @@ impl Render for MainWindow {
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(top_bar);
         if self.app_shown
-            && let Some(notices) = self.render_top_notices(&theme, cx)
-        {
-            root = root.child(notices);
-        }
-        if self.app_shown
             && !self.route_has_composer()
             && let Some(notice) = self.notice_view.clone()
         {

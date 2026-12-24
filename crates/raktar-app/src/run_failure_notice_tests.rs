@@ -25,7 +25,7 @@ fn error_item(run_id: &str, tag: &str, message: &str) -> Value {
 
 #[test]
 fn b47_a15_failed_run_shows_reason_from_tag_and_message_of_error_item() {
-    let model = RunFailureNoticeModel::new();
+    let mut model = RunFailureNoticeModel::new();
     let items = json!([
         error_item("r0", "old-error", "old message"),
         error_item("r1", "agent-error", "model refused")
@@ -45,7 +45,7 @@ fn b47_a15_failed_run_shows_reason_from_tag_and_message_of_error_item() {
 
 #[test]
 fn b47_no_error_item_shows_plain_text_then_reason_arrives() {
-    let model = RunFailureNoticeModel::new();
+    let mut model = RunFailureNoticeModel::new();
     let runs = json!([{"run_id": "r1", "ordinal": 1, "status": "failed"}]);
     let empty = projection(runs.clone(), json!([]));
     let notice = model
@@ -89,7 +89,7 @@ fn b47_a15_close_key_is_thread_and_run_and_stays_until_quit() {
 
 #[test]
 fn b47_queued_wait_keeps_notice_and_next_start_clears_it() {
-    let model = RunFailureNoticeModel::new();
+    let mut model = RunFailureNoticeModel::new();
     let items = json!([error_item("r1", "tag", "reason")]);
     let queued = projection(
         json!([
@@ -127,7 +127,7 @@ fn b47_queued_wait_keeps_notice_and_next_start_clears_it() {
 
 #[test]
 fn b47_plain_text_control_pictures_and_full_copy_text() {
-    let model = RunFailureNoticeModel::new();
+    let mut model = RunFailureNoticeModel::new();
     let long = format!("first\u{0000}line\nsecond {}", "x".repeat(300));
     let data = projection(json!([]), json!([error_item("r1", "tag", &long)]));
     let notice = model
@@ -143,7 +143,7 @@ fn b47_plain_text_control_pictures_and_full_copy_text() {
 
 #[test]
 fn b47_debug_hides_reason_and_long_reason_stays_bounded() {
-    let model = RunFailureNoticeModel::new();
+    let mut model = RunFailureNoticeModel::new();
     let secret = "secret-reason-value";
     let long = format!("{secret}{}", "z".repeat(100_000));
     let data = projection(json!([]), json!([error_item("r1", "agent-error", &long)]));
@@ -158,7 +158,7 @@ fn b47_debug_hides_reason_and_long_reason_stays_bounded() {
 
 #[test]
 fn b47_no_presented_run_queued_first_or_unknown_status_gives_no_notice() {
-    let model = RunFailureNoticeModel::new();
+    let mut model = RunFailureNoticeModel::new();
     let data = projection(json!([]), json!([]));
     assert!(model.notice("t1", None, Some(&data)).is_none());
     let queued = Some(PresentedRunRef {
@@ -175,7 +175,7 @@ fn b47_no_presented_run_queued_first_or_unknown_status_gives_no_notice() {
 
 #[test]
 fn b47_last_error_item_of_the_run_gives_the_reason() {
-    let model = RunFailureNoticeModel::new();
+    let mut model = RunFailureNoticeModel::new();
     let data = projection(
         json!([{"run_id": "r1", "ordinal": 1, "status": "failed"}]),
         json!([
@@ -187,4 +187,31 @@ fn b47_last_error_item_of_the_run_gives_the_reason() {
         .notice("t1", failed_presented(), Some(&data))
         .expect("notice");
     assert_eq!(notice.text, "The run failed: last: final");
+}
+
+#[test]
+fn b47_model_keeps_the_same_notice_when_nothing_changed() {
+    let mut model = RunFailureNoticeModel::new();
+    let data = projection(
+        json!([{"run_id": "r1", "ordinal": 1, "status": "failed"}]),
+        json!([error_item("r1", "agent-error", "model refused")]),
+    );
+    let first = model
+        .notice("t1", failed_presented(), Some(&data))
+        .expect("first");
+    assert_eq!(model.builds(), 1);
+    let second = model
+        .notice("t1", failed_presented(), Some(&data))
+        .expect("second");
+    assert_eq!(second, first);
+    assert_eq!(model.builds(), 1);
+    let changed = projection(
+        json!([{"run_id": "r1", "ordinal": 1, "status": "failed"}]),
+        json!([error_item("r1", "agent-error", "another reason")]),
+    );
+    let third = model
+        .notice("t1", failed_presented(), Some(&changed))
+        .expect("third");
+    assert_eq!(third.text, "The run failed: agent-error: another reason");
+    assert_eq!(model.builds(), 2);
 }

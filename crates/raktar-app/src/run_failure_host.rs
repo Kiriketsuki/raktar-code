@@ -27,6 +27,7 @@ pub fn top_notice_order(run_failure: bool, agent: bool) -> Vec<TopNoticeSlot> {
 pub struct RunFailureHost {
     pub(crate) model: RunFailureNoticeModel,
     pub(crate) notice: Option<RunFailureNotice>,
+    pub(crate) notice_height: f32,
     pub(crate) close_focus: FocusHandle,
     pub(crate) copy_focus: FocusHandle,
 }
@@ -36,6 +37,7 @@ impl RunFailureHost {
         Self {
             model: RunFailureNoticeModel::new(),
             notice: None,
+            notice_height: 0.0,
             close_focus: cx.focus_handle().tab_stop(true),
             copy_focus: cx.focus_handle().tab_stop(true),
         }
@@ -48,39 +50,68 @@ impl MainWindow {
     }
 
     pub(crate) fn sync_run_failure_notice(&mut self, cx: &mut Context<Self>) {
-        let thread_id = self.view.route().thread_id().map(str::to_string);
-        let projection = self
-            .view
+        let view = &self.view;
+        let model = &mut self.run_failure.model;
+        let thread_id = view.route().thread_id().map(str::to_string);
+        let projection = view
             .thread()
             .filter(|thread| thread_id.as_deref() == Some(thread.thread_id.as_str()))
             .and_then(|thread| thread.content());
         let next = thread_id.as_deref().and_then(|thread_id| {
-            let row = self.view.catalog().thread(thread_id)?;
+            let row = view.catalog().thread(thread_id)?;
             let presented = row.presented_run.as_ref().map(|run| PresentedRunRef {
                 run_id: &run.run_id,
                 status: &run.status,
             });
-            self.run_failure
-                .model
-                .notice(thread_id, presented, projection)
+            model.notice(thread_id, presented, projection)
         });
+        let was_visible = self.run_failure.notice.is_some();
+        let next_visible = next.is_some();
         let changed = self.run_failure.notice != next;
-        let visibility = self.run_failure.notice.is_some() != next.is_some();
+        let same_thread = self
+            .run_failure
+            .notice
+            .as_ref()
+            .is_some_and(|notice| thread_id.as_deref() == Some(notice.thread_id.as_str()));
+        let scroll_delta = if was_visible && !next_visible && same_thread {
+            let height = self.run_failure.notice_height;
+            self.run_failure.notice_height = 0.0;
+            -height
+        } else {
+            if was_visible && !next_visible {
+                self.run_failure.notice_height = 0.0;
+            }
+            0.0
+        };
         self.run_failure.notice = next;
-        if visibility {
-            self.timeline
-                .update(cx, |timeline, cx| timeline.on_viewport_changed(cx));
+        if was_visible != next_visible {
+            self.timeline.update(cx, |timeline, cx| {
+                timeline.adjust_for_notice(scroll_delta, cx)
+            });
         }
         if changed {
             cx.notify();
         }
     }
 
+    pub(crate) fn observe_notice_height(&mut self, height: f32, cx: &mut Context<Self>) {
+        if (height - self.run_failure.notice_height).abs() < 0.5 {
+            return;
+        }
+        let delta = height - self.run_failure.notice_height;
+        self.run_failure.notice_height = height;
+        self.timeline
+            .update(cx, |timeline, cx| timeline.adjust_for_notice(delta, cx));
+    }
+
     pub(crate) fn close_run_failure_notice(&mut self, cx: &mut Context<Self>) {
-        if let Some(notice) = self.run_failure.notice.take() {
-            self.run_failure
-                .model
-                .close(&notice.thread_id, &notice.run_id);
+        let key = self
+            .run_failure
+            .notice
+            .as_ref()
+            .map(|notice| (notice.thread_id.clone(), notice.run_id.clone()));
+        if let Some((thread_id, run_id)) = key {
+            self.run_failure.model.close(&thread_id, &run_id);
         }
         self.sync_run_failure_notice(cx);
     }
@@ -92,13 +123,19 @@ impl MainWindow {
     }
 
     pub(crate) fn render_top_notices(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let notice = self.run_failure.notice.as_ref()?;
-        let slots = top_notice_order(true, false);
+        let slots = top_notice_order(self.run_failure.notice.is_some(), false);
+        if slots.is_empty() {
+            return None;
+        }
+        let weak = cx.weak_entity();
         let mut column = div().flex().flex_col().flex_none().w_full();
         for slot in slots {
             if slot != TopNoticeSlot::RunFailure {
                 continue;
             }
+            let Some(notice) = self.run_failure.notice.as_ref() else {
+                continue;
+            };
             let close = cx.listener(|this: &mut MainWindow, _: &gpui::ClickEvent, _window, cx| {
                 this.close_run_failure_notice(cx);
             });
@@ -114,7 +151,15 @@ impl MainWindow {
                 copy,
             ));
         }
-        Some(column)
+        Some(column.on_children_prepainted(move |bounds, _window, cx| {
+            let height = bounds
+                .iter()
+                .map(|bounds| bounds.size.height.as_f32())
+                .sum();
+            if height > 0.0 {
+                let _ = weak.update(cx, |view, cx| view.observe_notice_height(height, cx));
+            }
+        }))
     }
 }
 

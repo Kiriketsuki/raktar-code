@@ -207,6 +207,12 @@ fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
     support::draw(visual);
 }
 
+fn draw_settled(visual: &mut VisualTestContext) {
+    for _ in 0..3 {
+        support::draw(visual);
+    }
+}
+
 fn click_selector_with_count(visual: &mut VisualTestContext, selector: &'static str, count: usize) {
     let position = visual
         .debug_bounds(selector)
@@ -679,7 +685,9 @@ fn u2_stop_line_above_live_end_keeps_first_visible_row(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn b47_failed_notice_keeps_first_visible_row_when_it_comes_and_goes(cx: &mut TestAppContext) {
+fn b47_failed_notice_keeps_first_visible_row_when_closed_by_person_and_next_run(
+    cx: &mut TestAppContext,
+) {
     let (_dir, window, mut visual, _calls) =
         open_running_thread_with_items(cx, "notice-keeps-place", long_items());
     let scroll_at = point(px(600.0), px(300.0));
@@ -699,11 +707,96 @@ fn b47_failed_notice_keeps_first_visible_row_when_it_comes_and_goes(cx: &mut Tes
         window,
         projection(RUN_ID, "failed", long_items()),
     );
+    draw_settled(&mut visual);
     assert!(visual.debug_bounds("run-failure-notice").is_some());
     let with_notice = visual.debug_bounds(selector).expect("row with notice");
     assert!((with_notice.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
     click_selector(&mut visual, "run-failure-notice-close");
+    draw_settled(&mut visual);
     assert!(visual.debug_bounds("run-failure-notice").is_none());
     let without_notice = visual.debug_bounds(selector).expect("row after notice");
     assert!((without_notice.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
+    apply_catalog(&mut visual, window, catalog("r2", "failed"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection("r2", "failed", long_items()),
+    );
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    let second_notice = visual
+        .debug_bounds(selector)
+        .expect("row with second notice");
+    assert!((second_notice.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
+    apply_catalog(&mut visual, window, catalog("r3", "preparing"));
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_none());
+    let after_new_run = visual.debug_bounds(selector).expect("row after next run");
+    assert!((after_new_run.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5);
+}
+
+#[gpui::test]
+fn b47_notice_at_upper_end_close_cannot_scroll_back_and_rows_move(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "notice-upper-end", long_items());
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(RUN_ID, "failed", long_items()),
+    );
+    draw_settled(&mut visual);
+    let notice = visual
+        .debug_bounds("run-failure-notice")
+        .expect("notice at live end");
+    let scroll_at = point(px(600.0), px(300.0));
+    visual.simulate_mouse_move(scroll_at, None::<MouseButton>, Modifiers::default());
+    support::draw(&mut visual);
+    visual.simulate_event(ScrollEvent {
+        position: scroll_at,
+        delta: ScrollDelta::Lines(point(0.0, 300.0)),
+        ..Default::default()
+    });
+    draw_settled(&mut visual);
+    let (selector, before) = first_visible_row(&mut visual);
+    click_selector(&mut visual, "run-failure-notice-close");
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_none());
+    let after = visual
+        .debug_bounds(selector)
+        .expect("row at upper end after close");
+    let moved = before.origin.y.as_f32() - after.origin.y.as_f32();
+    // At the upper end the list cannot scroll back, so the rows move up.
+    assert!(
+        (moved - notice.size.height.as_f32()).abs() < 1.0,
+        "rows move by the notice height at the upper end: moved={moved} notice={:?}",
+        notice.size.height
+    );
+}
+
+#[gpui::test]
+fn b47_notice_at_live_end_keeps_last_row_above_composer(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, _calls) =
+        open_running_thread_with_items(cx, "notice-live-end", long_items());
+    assert!(visual.debug_bounds("timeline-row-m20").is_some());
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
+    apply_projection(
+        &mut visual,
+        window,
+        projection(RUN_ID, "failed", long_items()),
+    );
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_some());
+    let field = visual.debug_bounds("text-field").expect("composer field");
+    let last = visual
+        .debug_bounds("timeline-row-m20")
+        .expect("last row with notice");
+    assert!(last.origin.y.as_f32() + last.size.height.as_f32() <= field.origin.y.as_f32() + 0.5);
+    click_selector(&mut visual, "run-failure-notice-close");
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds("run-failure-notice").is_none());
+    let last = visual
+        .debug_bounds("timeline-row-m20")
+        .expect("last row after notice");
+    assert!(last.origin.y.as_f32() + last.size.height.as_f32() <= field.origin.y.as_f32() + 0.5);
 }

@@ -54,9 +54,21 @@ impl fmt::Debug for RunFailureNotice {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+struct CachedFailureNotice {
+    thread_id: String,
+    presented_run_id: String,
+    presented_status: String,
+    projection: Option<usize>,
+    notice: RunFailureNotice,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct RunFailureNoticeModel {
     closed: BTreeSet<RunFailureKey>,
+    cache: Option<CachedFailureNotice>,
+    #[cfg(test)]
+    builds: usize,
 }
 
 impl RunFailureNoticeModel {
@@ -65,12 +77,28 @@ impl RunFailureNoticeModel {
     }
 
     pub fn notice(
-        &self,
+        &mut self,
         thread_id: &str,
         presented: Option<PresentedRunRef<'_>>,
         projection: Option<&Value>,
     ) -> Option<RunFailureNotice> {
         let presented = presented?;
+        let projection_ptr = projection.map(|value| value as *const Value as usize);
+        if let Some(cached) = self.cache.as_ref()
+            && cached.thread_id == thread_id
+            && cached.presented_run_id == presented.run_id
+            && cached.presented_status == presented.status
+            && cached.projection == projection_ptr
+        {
+            let key = RunFailureKey {
+                thread_id: cached.notice.thread_id.clone(),
+                run_id: cached.notice.run_id.clone(),
+            };
+            if self.closed.contains(&key) {
+                return None;
+            }
+            return Some(cached.notice.clone());
+        }
         let status = ThreadStatus::from_run_status(presented.status)?;
         let runs = projection_array(projection, RUNS_FIELD);
         let items = projection_array(projection, ITEMS_FIELD);
@@ -85,13 +113,25 @@ impl RunFailureNoticeModel {
         let reason = error_reason(items, &failed_run_id);
         let text = texts::notice_text(reason.as_deref());
         let display = texts::display_text(&text);
-        Some(RunFailureNotice {
+        let notice = RunFailureNotice {
             id: texts::NOTICE_ID,
             thread_id: thread_id.to_string(),
             run_id: failed_run_id,
             text,
             display,
-        })
+        };
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+        self.cache = Some(CachedFailureNotice {
+            thread_id: thread_id.to_string(),
+            presented_run_id: presented.run_id.to_string(),
+            presented_status: presented.status.to_string(),
+            projection: projection_ptr,
+            notice: notice.clone(),
+        });
+        Some(notice)
     }
 
     pub fn close(&mut self, thread_id: &str, run_id: &str) {
@@ -106,6 +146,11 @@ impl RunFailureNoticeModel {
             thread_id: thread_id.to_string(),
             run_id: run_id.to_string(),
         })
+    }
+
+    #[cfg(test)]
+    pub fn builds(&self) -> usize {
+        self.builds
     }
 }
 

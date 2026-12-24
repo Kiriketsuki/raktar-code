@@ -25,6 +25,17 @@ impl TimelineView {
         cx.notify();
     }
 
+    pub(crate) fn adjust_for_notice(&mut self, delta: f32, cx: &mut Context<Self>) {
+        if self.model.follow().is_following() {
+            if self.entry_count > 0 {
+                self.list.scroll_to_end();
+            }
+        } else if delta.abs() > f32::EPSILON {
+            self.list.scroll_by(px(delta));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn apply_composer_scroll(&mut self, action: ScrollAction, cx: &mut Context<Self>) {
         match action {
             ScrollAction::PageUp => self.scroll_page(false),

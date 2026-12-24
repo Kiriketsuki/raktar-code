@@ -3,7 +3,7 @@ mod support;
 use support::composer::*;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext};
 use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadRow};
@@ -193,7 +193,7 @@ fn b47_notice_follows_catalog_after_thread_data(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn b47_plain_copy_control_pictures_and_large_reason_fast(cx: &mut TestAppContext) {
+fn b47_plain_copy_control_pictures_and_bounded_display(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_failed_window(cx, "failure-large");
     let reason = format!("first\u{0000}line\n{}", "x".repeat(100_000));
     apply_projection(
@@ -201,9 +201,13 @@ fn b47_plain_copy_control_pictures_and_large_reason_fast(cx: &mut TestAppContext
         window,
         failed_projection(RUN_ID, "agent-error", &reason),
     );
-    let started = Instant::now();
     support::draw(&mut visual);
-    assert!(started.elapsed() < Duration::from_secs(2));
+    let notice = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.run_failure_notice().cloned()
+    })
+    .expect("notice");
+    assert!(notice.display.chars().count() <= texts::DISPLAY_MAX_CHARS);
+    assert!(notice.text.chars().count() > 100_000);
     let text_bounds = visual.debug_bounds(texts::TEXT_ID).expect("notice text");
     assert!(text_bounds.size.height.as_f32() <= 28.0);
     let tree = support::a11y_tree(&mut visual);
@@ -217,4 +221,31 @@ fn b47_plain_copy_control_pictures_and_large_reason_fast(cx: &mut TestAppContext
         .expect("copy");
     assert!(copied.starts_with("The run failed: agent-error: first\u{2400}line "));
     assert!(copied.len() > 100_000);
+}
+
+#[gpui::test]
+fn b47_notice_stays_in_thread_area_and_sidebar_does_not_jump(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "notice-thread-area", |_| {});
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "running"));
+    open_thread(&mut visual, window, THREAD_ID);
+    let sidebar_before = visual.debug_bounds("sidebar-panel").expect("sidebar panel");
+    let row_before = visual.debug_bounds("thread-row:t1").expect("thread row");
+    apply_catalog(&mut visual, window, catalog(RUN_ID, "failed"));
+    support::draw(&mut visual);
+    let sidebar_after = visual.debug_bounds("sidebar-panel").expect("sidebar panel");
+    let row_after = visual.debug_bounds("thread-row:t1").expect("thread row");
+    assert!((sidebar_after.origin.y.as_f32() - sidebar_before.origin.y.as_f32()).abs() < 0.5);
+    assert!((row_after.origin.y.as_f32() - row_before.origin.y.as_f32()).abs() < 0.5);
+    let notice = visual
+        .debug_bounds(texts::NOTICE_ID)
+        .expect("notice in thread area");
+    assert!(
+        notice.origin.x.as_f32()
+            >= sidebar_after.origin.x.as_f32() + sidebar_after.size.width.as_f32() - 0.5
+    );
 }

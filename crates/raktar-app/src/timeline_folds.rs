@@ -409,7 +409,6 @@ fn push_plans(rows: &mut Vec<TimelineRow>, plans: &[&EndedPlan], inserted: &mut 
 
 mod group;
 
-pub(crate) use group::active_group_display;
 #[cfg(test)]
 use group::build_group_fold;
 use group::fold_tool_groups;

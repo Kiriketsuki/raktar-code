@@ -1,4 +1,4 @@
-use super::group::GroupMember;
+use super::group::{GroupMember, active_group_display};
 use super::*;
 use crate::fold_texts::{
     COUNT_WORDS, count_words, ended_run_label, fold_counts_label, run_duration_seconds,

@@ -409,6 +409,10 @@ impl MainWindow {
                 });
                 true
             }
+            ShellEvent::FileContent { read_id, result } => {
+                self.apply_file_content_event(read_id, result, cx);
+                true
+            }
             ShellEvent::Error(error) => {
                 open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
                 false

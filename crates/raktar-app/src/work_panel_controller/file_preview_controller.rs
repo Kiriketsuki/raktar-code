@@ -14,6 +14,7 @@ use crate::file_preview_model::{
 };
 use crate::file_preview_view::{FilePreviewHandlers, preview_visible_rows, scroll_offset_for_line};
 use crate::main_window::MainWindow;
+use crate::shell_runner::FileContentReply;
 use crate::work_panel_model::{WorkPanelTabKey, WorkPanelThreadKey};
 
 const PREVIEW_COPY_FEEDBACK: Duration = Duration::from_secs(2);
@@ -23,9 +24,16 @@ struct FilePreviewControls {
     copy: FocusHandle,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct PreviewFront {
+    thread_key: WorkPanelThreadKey,
+    folder: Option<String>,
+}
+
 pub(super) struct FilePreviewRuntime {
     scrolls: BTreeMap<WorkPanelTabKey, ScrollHandle>,
     controls: BTreeMap<WorkPanelTabKey, FilePreviewControls>,
+    front: Option<PreviewFront>,
 }
 
 impl FilePreviewRuntime {
@@ -33,7 +41,22 @@ impl FilePreviewRuntime {
         Self {
             scrolls: BTreeMap::new(),
             controls: BTreeMap::new(),
+            front: None,
         }
+    }
+
+    fn note_front(
+        &mut self,
+        thread_key: Option<&WorkPanelThreadKey>,
+        folder: Option<&str>,
+    ) -> bool {
+        let next = thread_key.map(|thread_key| PreviewFront {
+            thread_key: thread_key.clone(),
+            folder: folder.map(str::to_string),
+        });
+        let changed = self.front != next;
+        self.front = next;
+        changed
     }
 
     pub(super) fn ensure_for_keys(
@@ -99,6 +122,42 @@ impl FilePreviewRuntime {
 }
 
 impl MainWindow {
+    pub(super) fn mark_work_panel_front_context(&mut self) {
+        let key = self.current_work_panel_thread_key();
+        let folder = self.current_work_panel_folder();
+        self.work_panel
+            .preview
+            .note_front(key.as_ref(), folder.as_deref());
+    }
+
+    pub(super) fn refresh_work_panel_preview_on_front_change(&mut self, cx: &mut Context<Self>) {
+        let key = self.current_work_panel_thread_key();
+        let folder = self.current_work_panel_folder();
+        if !self
+            .work_panel
+            .preview
+            .note_front(key.as_ref(), folder.as_deref())
+        {
+            return;
+        }
+        if key.is_none() {
+            return;
+        }
+        if !self.work_panel_has_project() {
+            return;
+        }
+        let state = self.current_work_panel_state();
+        if !state.is_open()
+            || state
+                .active_tab()
+                .and_then(|tab| tab.file_preview())
+                .is_none()
+        {
+            return;
+        }
+        self.refresh_work_panel_preview_read(cx);
+    }
+
     pub(super) fn start_work_panel_preview_read(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.current_work_panel_thread_key() else {
             return;
@@ -106,7 +165,10 @@ impl MainWindow {
         let Some(request) = self.work_panel.model.active_preview_read(&key) else {
             return;
         };
-        let folder = self.work_panel_project_folder().unwrap_or_default();
+        let folder = self.current_work_panel_folder().unwrap_or_default();
+        self.work_panel
+            .model
+            .set_preview_read_folder(&key, request.read_number, &folder);
         let started = crate::app_lifecycle::start_file_content_read(
             cx,
             request.read_number,
@@ -175,10 +237,10 @@ impl MainWindow {
     pub(crate) fn apply_file_content_event(
         &mut self,
         read_id: u64,
-        result: Result<FileContentResult, ClientError>,
+        result: FileContentReply,
         cx: &mut Context<Self>,
     ) {
-        self.apply_work_panel_preview_result(read_id, result, cx);
+        self.apply_work_panel_preview_result(read_id, result.0, cx);
     }
 
     pub fn apply_work_panel_preview_result(
@@ -187,10 +249,21 @@ impl MainWindow {
         result: Result<FileContentResult, ClientError>,
         cx: &mut Context<Self>,
     ) {
-        let Some(file_path) = self.work_panel.model.preview_read_path(read_id) else {
+        let Some(target) = self.work_panel.model.preview_read_target(read_id) else {
             return;
         };
-        let folder = self.work_panel_project_folder().unwrap_or_default();
+        let Some(current_key) = self.current_work_panel_thread_key() else {
+            return;
+        };
+        if target.thread_key != current_key {
+            return;
+        }
+        let folder = self
+            .work_panel_folder_for_thread(&target.thread_key.thread_id)
+            .unwrap_or_default();
+        if target.folder.as_deref() != Some(folder.as_str()) {
+            return;
+        }
         let outcome = match result {
             Ok(reply) => FilePreviewOutcome::Text(FilePreviewText::new(
                 reply.contents,
@@ -198,7 +271,9 @@ impl MainWindow {
                 reply.is_truncated,
             )),
             Err(error) => FilePreviewOutcome::Error(file_preview_error_from_client_error(
-                &error, &file_path, &folder,
+                &error,
+                &target.file_path,
+                &folder,
             )),
         };
         self.apply_work_panel_preview_outcome(read_id, outcome, cx);
@@ -231,10 +306,14 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn work_panel_project_folder(&self) -> Option<String> {
+    fn current_work_panel_folder(&self) -> Option<String> {
         let key: WorkPanelThreadKey = self.current_work_panel_thread_key()?;
+        self.work_panel_folder_for_thread(&key.thread_id)
+    }
+
+    fn work_panel_folder_for_thread(&self, thread_id: &str) -> Option<String> {
         let catalog = self.route_view().catalog();
-        let thread = catalog.thread(&key.thread_id)?;
+        let thread = catalog.thread(thread_id)?;
         let project = catalog.project(&thread.project_id)?;
         Some(project.workspace_root.clone())
     }

@@ -1,5 +1,6 @@
 //! Pure file preview view model of spec 16 B14 to B23, B72, E1 to E9 and E18.
 
+use std::fmt;
 use std::sync::Arc;
 
 use raktar_client::{ClientError, ClientErrorKind};
@@ -35,11 +36,22 @@ const ONE_ROW: usize = 1;
 const ROW_CENTER_DIVISOR: usize = 2;
 
 /// Text returned by one successful File content read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FilePreviewText {
     pub contents: Arc<str>,
     pub size_in_bytes: u64,
     pub is_truncated: bool,
+}
+
+impl fmt::Debug for FilePreviewText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FilePreviewText")
+            .field("contents", &"<redacted>")
+            .field("size_in_bytes", &self.size_in_bytes)
+            .field("is_truncated", &self.is_truncated)
+            .finish()
+    }
 }
 
 impl FilePreviewText {
@@ -73,12 +85,24 @@ impl FilePreviewText {
 }
 
 /// Error view content for a failed read. Spec 16 B23 and E1 to E8.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FilePreviewError {
     pub reason: String,
     pub attempted_path: String,
     pub folder_path: Option<String>,
     pub resolved_path: Option<String>,
+}
+
+impl fmt::Debug for FilePreviewError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FilePreviewError")
+            .field("reason", &self.reason)
+            .field("has_attempted_path", &!self.attempted_path.is_empty())
+            .field("has_folder_path", &self.folder_path.is_some())
+            .field("has_resolved_path", &self.resolved_path.is_some())
+            .finish()
+    }
 }
 
 impl FilePreviewError {
@@ -112,14 +136,30 @@ pub enum FilePreviewOutcome {
 }
 
 /// Per-tab preview state. Spec 16 B17 to B23 and B72.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FilePreviewTab {
     pub read_number: u64,
+    pub read_folder: Option<String>,
     pub text: Option<FilePreviewText>,
     pub error: Option<FilePreviewError>,
     pub wrap_on: bool,
     pub copied: bool,
     pub pending_scroll_to_line: bool,
+}
+
+impl fmt::Debug for FilePreviewTab {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FilePreviewTab")
+            .field("read_number", &self.read_number)
+            .field("has_read_folder", &self.read_folder.is_some())
+            .field("has_text", &self.text.is_some())
+            .field("error", &self.error)
+            .field("wrap_on", &self.wrap_on)
+            .field("copied", &self.copied)
+            .field("pending_scroll_to_line", &self.pending_scroll_to_line)
+            .finish()
+    }
 }
 
 impl Default for FilePreviewTab {
@@ -132,6 +172,7 @@ impl FilePreviewTab {
     pub fn new(read_number: u64, pending_scroll_to_line: bool) -> Self {
         Self {
             read_number,
+            read_folder: None,
             text: None,
             error: None,
             wrap_on: true,
@@ -142,6 +183,7 @@ impl FilePreviewTab {
 
     pub fn begin_read(&mut self, read_number: u64) {
         self.read_number = read_number;
+        self.read_folder = None;
         self.copied = false;
     }
 
@@ -581,5 +623,91 @@ mod tests {
         first.toggle_wrap();
         assert!(!first.wrap_on);
         assert!(second.wrap_on);
+    }
+
+    #[test]
+    fn b23_a5_debug_output_hides_file_contents_and_paths() {
+        let text = FilePreviewText::new("secret-contents".into(), 15, false);
+        assert!(!format!("{text:?}").contains("secret-contents"));
+        let error = FilePreviewError::new(
+            "not-a-file",
+            "secret-path.txt",
+            "/secret-folder",
+            Some("/secret-resolved.txt".to_string()),
+        );
+        let error_debug = format!("{error:?}");
+        assert!(!error_debug.contains("secret-path"));
+        assert!(!error_debug.contains("secret-folder"));
+        assert!(!error_debug.contains("secret-resolved"));
+        let tab = FilePreviewTab {
+            text: Some(text),
+            error: Some(error),
+            ..FilePreviewTab::default()
+        };
+        let tab_debug = format!("{tab:?}");
+        assert!(!tab_debug.contains("secret"));
+        let result = raktar_client::FileContentResult {
+            file_path: "secret-path.txt".to_string(),
+            contents: "secret-contents".to_string(),
+            size_in_bytes: 15,
+            is_truncated: false,
+            is_read_only: None,
+        };
+        let reply = crate::shell_runner::FileContentReply(Ok(result));
+        let reply_debug = format!("{reply:?}");
+        assert!(!reply_debug.contains("secret"));
+    }
+
+    #[test]
+    fn b16_work_panel_debug_hides_preview_paths() {
+        let key = crate::work_panel_model::WorkPanelThreadKey::new("env", "thread");
+        let model = crate::work_panel_model::WorkPanelModel::new().open_preview(
+            &key,
+            "secret/path.rs",
+            None,
+        );
+        let debug = format!("{model:?}");
+        assert!(!debug.contains("secret"));
+        assert!(!debug.contains("path.rs"));
+    }
+
+    #[test]
+    fn b16_b72_a29_read_numbers_rise_and_latest_reply_wins() {
+        use crate::work_panel_model::{WorkPanelModel, WorkPanelTab, WorkPanelThreadKey};
+        let key = WorkPanelThreadKey::new("env", "t1");
+        let model = WorkPanelModel::new()
+            .open_preview(&key, "a.txt", Some(2))
+            .open_preview(&key, "b.txt", None)
+            .open_preview(&key, "a.txt", None);
+        let state = model.thread(&key);
+        let first = state.tabs()[0].file_preview().expect("preview").read_number;
+        let second = state.tabs()[1].file_preview().expect("preview").read_number;
+        assert!(second > first);
+        assert_eq!(state.tabs()[0].preview_line_target(), Some(2));
+        let active = state.active_tab().and_then(WorkPanelTab::file_preview);
+        assert_eq!(active.map(|preview| preview.read_number), Some(second + 1));
+        let (model, applied) = model.apply_preview_reply(
+            first,
+            FilePreviewOutcome::Text(FilePreviewText::new("stale".into(), 5, false)),
+        );
+        assert!(applied.is_none());
+        let (model, applied) = model.apply_preview_reply(
+            second + 1,
+            FilePreviewOutcome::Text(FilePreviewText::new("fresh".into(), 5, false)),
+        );
+        assert!(applied.is_some());
+        assert_eq!(
+            model.thread(&key).tabs()[0]
+                .file_preview()
+                .and_then(|preview| preview.text.as_ref())
+                .map(|text| text.contents.as_ref()),
+            Some("fresh")
+        );
+        let activated = model.activate(&key, 1);
+        let next = activated.thread(&key).tabs()[1]
+            .file_preview()
+            .expect("preview")
+            .read_number;
+        assert!(next > second + 1);
     }
 }

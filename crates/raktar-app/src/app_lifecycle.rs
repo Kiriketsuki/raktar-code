@@ -126,6 +126,23 @@ pub(crate) fn start_project_create(
     shell.start_project_create(command_id, input).is_ok()
 }
 
+pub(crate) fn start_file_content_read(
+    cx: &App,
+    read_id: u64,
+    folder: String,
+    file_path: String,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell
+        .start_file_content_read(read_id, folder, file_path)
+        .is_ok()
+}
+
 pub(crate) fn local_state(cx: &App) -> Option<LocalState> {
     cx.try_global::<AppRuntime>()
         .map(|runtime| runtime.state_writer.state().clone())

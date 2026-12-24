@@ -85,16 +85,58 @@ fn catalog(root: &str) -> CatalogData {
             updated_at: None,
         }]
         .into(),
-        threads: vec![ThreadRow {
-            thread_id: "t1".to_string(),
-            project_id: "p1".to_string(),
-            title: "Alpha".to_string(),
-            retired: false,
-            created_at: None,
-            last_person_message_at: None,
-        }]
+        threads: vec![
+            ThreadRow {
+                thread_id: "t1".to_string(),
+                project_id: "p1".to_string(),
+                title: "Alpha".to_string(),
+                retired: false,
+                created_at: None,
+                last_person_message_at: None,
+            },
+            ThreadRow {
+                thread_id: "t2".to_string(),
+                project_id: "p1".to_string(),
+                title: "Beta".to_string(),
+                retired: false,
+                created_at: None,
+                last_person_message_at: None,
+            },
+        ]
         .into(),
     }
+}
+
+fn thread_data(thread_id: &str) -> ThreadData {
+    ThreadData {
+        thread_id: thread_id.to_string(),
+        phase: ThreadPhase::Live,
+        has_projection: true,
+        failure: None,
+        absent: false,
+        title: None,
+    }
+}
+
+fn switch_thread(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    thread_id: &str,
+    root: &str,
+) {
+    with_main_view(visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: thread_id.to_string(),
+            },
+            window,
+            cx,
+        );
+        view.apply_catalog_data(catalog(root), cx);
+        view.apply_thread_data(Some(thread_data(thread_id)), cx);
+    });
+    support::draw(visual);
 }
 
 fn open_panel(
@@ -135,17 +177,7 @@ fn open_panel(
             cx,
         );
         view.apply_catalog_data(catalog(root), cx);
-        view.apply_thread_data(
-            Some(ThreadData {
-                thread_id: "t1".to_string(),
-                phase: ThreadPhase::Live,
-                has_projection: true,
-                failure: None,
-                absent: false,
-                title: Some("Alpha".to_string()),
-            }),
-            cx,
-        );
+        view.apply_thread_data(Some(thread_data("t1")), cx);
     });
     support::draw(&mut visual);
     support::press(&mut visual, toggle_key());
@@ -322,13 +354,9 @@ fn b14_b15_b16_b19_b72_a29_repeat_reference_updates_target_and_drops_late_reply(
     let state = with_main_view(&mut visual, window, |view, _window, _cx| {
         view.current_work_panel_state()
     });
-    assert_eq!(
-        state.tabs()[0]
-            .file_preview()
-            .and_then(|preview| preview.text.as_ref())
-            .map(|text| text.contents.as_ref()),
-        Some("one\ntwo\nthree\n")
-    );
+    let preview = state.tabs()[0].file_preview().expect("preview");
+    assert!(preview.text.is_none());
+    assert!(preview.error.is_some());
     apply_result(
         &mut visual,
         window,
@@ -397,4 +425,127 @@ fn b23_e1_e2_e3_e6_e7_error_view_shows_reason_paths_and_no_old_text(cx: &mut Tes
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(file_preview_texts::REASON_PATH_OUTSIDE_FOLDER_TEXT));
     assert!(!tree.contains(file_preview_texts::attempted_path_text("outside.txt")));
+}
+
+#[gpui::test]
+fn b72_a29_late_reply_is_dropped_after_close_thread_and_folder_change(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "stale", "/work");
+    let read = open_preview(&mut visual, window, "src/close.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("src/close.txt", "closed-first", false)),
+    );
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.close_work_panel_tab(0, window, cx);
+    });
+    support::draw(&mut visual);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("src/close.txt", "closed-late", false)),
+    );
+    assert_eq!(
+        with_main_view(&mut visual, window, |view, _window, _cx| {
+            view.current_work_panel_state().tabs().len()
+        }),
+        0
+    );
+    let read = open_preview(&mut visual, window, "src/thread.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("src/thread.txt", "thread-old", false)),
+    );
+    let pending = open_preview(&mut visual, window, "src/thread.txt", None);
+    switch_thread(&mut visual, window, "t2", "/work");
+    apply_result(
+        &mut visual,
+        window,
+        pending,
+        Ok(text_result("src/thread.txt", "thread-inactive", false)),
+    );
+    switch_thread(&mut visual, window, "t1", "/work");
+    let state = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    let refreshed = state.tabs()[0].file_preview().expect("preview").read_number;
+    assert!(refreshed > pending);
+    assert!(
+        state.tabs()[0]
+            .file_preview()
+            .expect("preview")
+            .text
+            .is_none()
+    );
+    apply_result(
+        &mut visual,
+        window,
+        pending,
+        Ok(text_result("src/thread.txt", "thread-stale", false)),
+    );
+    apply_result(
+        &mut visual,
+        window,
+        refreshed,
+        Ok(text_result("src/thread.txt", "thread-new", false)),
+    );
+    let state = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    assert_eq!(
+        state.tabs()[0]
+            .file_preview()
+            .and_then(|preview| preview.text.as_ref())
+            .map(|text| text.contents.as_ref()),
+        Some("thread-new")
+    );
+    let before_folder = state.tabs()[0].file_preview().expect("preview").read_number;
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_catalog_data(catalog("/other"), cx);
+    });
+    support::draw(&mut visual);
+    let state = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    let after_folder = state.tabs()[0].file_preview().expect("preview").read_number;
+    assert!(after_folder > before_folder);
+    apply_result(
+        &mut visual,
+        window,
+        before_folder,
+        Ok(text_result("src/thread.txt", "folder-stale", false)),
+    );
+    apply_result(
+        &mut visual,
+        window,
+        after_folder,
+        Ok(text_result("src/thread.txt", "folder-new", false)),
+    );
+    let state = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    assert_eq!(
+        state.tabs()[0]
+            .file_preview()
+            .and_then(|preview| preview.text.as_ref())
+            .map(|text| text.contents.as_ref()),
+        Some("folder-new")
+    );
+}
+
+#[gpui::test]
+fn b17_b23_e1_no_shell_preview_shows_the_error_state(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "no-shell", "/work");
+    let _read = open_preview(&mut visual, window, "src/a.txt", None);
+    assert!(visual.debug_bounds(FILE_PREVIEW_ERROR_ID).is_some());
+    assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_none());
+    assert!(visual.debug_bounds(FILE_PREVIEW_COPY_ID).is_none());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(file_preview_texts::REASON_FILE_ACCESS_FAILED_TEXT));
+    assert!(tree.contains("src/a.txt"));
+    assert!(tree.contains("/work"));
 }

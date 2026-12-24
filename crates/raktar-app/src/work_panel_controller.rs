@@ -237,6 +237,7 @@ impl MainWindow {
         let next = self.work_panel.model.clone().toggle(&key, true);
         let opened = next.thread(&key).is_open();
         self.work_panel.model = next;
+        self.mark_work_panel_front_context();
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         if opened {
             self.refresh_work_panel_preview_read(cx);
@@ -263,6 +264,7 @@ impl MainWindow {
             .clone()
             .open_preview(&key, file_path, line_target);
         self.work_panel.model = next;
+        self.mark_work_panel_front_context();
         self.work_panel.ensure_tab_focuses(cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.focus_work_panel_active_tab(window, cx);
@@ -296,6 +298,7 @@ impl MainWindow {
         };
         let next = self.work_panel.model.clone().activate(&key, index);
         self.work_panel.model = next;
+        self.mark_work_panel_front_context();
         let state = self.current_work_panel_state();
         if state.is_open() {
             self.focus_work_panel_active_tab(window, cx);
@@ -343,6 +346,7 @@ impl MainWindow {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.refresh_work_panel_preview_on_front_change(cx);
         self.work_panel.ensure_tab_focuses(cx);
         let view = self.work_panel_frame_view();
         let should_register = view.placement == WorkPanelPlacement::Overlay;

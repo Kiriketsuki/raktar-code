@@ -1,10 +1,14 @@
 //! Background worker that keeps the blocking shell calls off the frame path.
 
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use raktar_client::{ClientError, CreateProjectInput};
+use raktar_client::{ClientError, ConnectionClient, CreateProjectInput, FileContentResult};
+use raktar_wire::FILE_CONTENT_READ;
 
 use crate::add_step_model::ProjectCreateOutcome;
 use crate::command_runner::CommandRunner;
@@ -18,6 +22,7 @@ use crate::supervision::SupervisionEffect;
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const WORKER_THREAD_NAME: &str = "shell-worker";
 const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
+const FILE_CONTENT_BAD_REPLY_MESSAGE: &str = "the file content reply is not valid";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSnapshot {
@@ -40,6 +45,20 @@ pub enum ShellEvent {
         result: ProjectCreateOutcome,
     },
     Error(ShellConnectionError),
+    FileContent {
+        read_id: u64,
+        result: FileContentReply,
+    },
+}
+
+/// Reply of one File content read without file text or path in Debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FileContentReply(pub Result<FileContentResult, ClientError>);
+
+impl fmt::Debug for FileContentReply {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("FileContentReply(<redacted>)")
+    }
 }
 
 enum ShellCommand {
@@ -51,6 +70,11 @@ enum ShellCommand {
         input: CreateProjectInput,
     },
     Quit,
+    ReadFile {
+        read_id: u64,
+        folder: String,
+        file_path: String,
+    },
 }
 
 /// Error from the shell worker thread handle.
@@ -135,6 +159,20 @@ impl ShellHandle {
         self.send_command(ShellCommand::CreateProject { command_id, input })
     }
 
+    /// Start one File content read without blocking the worker loop.
+    pub fn start_file_content_read(
+        &self,
+        read_id: u64,
+        folder: String,
+        file_path: String,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::ReadFile {
+            read_id,
+            folder,
+            file_path,
+        })
+    }
+
     fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
@@ -172,11 +210,16 @@ fn run_worker(
     let mut last_snapshot = snapshot(&shell);
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
     let mut project_calls: CommandRunner<ProjectCreateOutcome> = CommandRunner::new();
+    let mut file_calls: CommandRunner<(u64, Result<FileContentResult, ClientError>)> =
+        CommandRunner::new();
+    let mut pending_file_reads = BTreeSet::new();
     let mut keep_stepping = true;
     while keep_stepping {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(ShellCommand::Quit) => {
                 project_calls.clear();
+                file_calls.clear();
+                fail_pending_file_reads(&mut pending_file_reads, &events);
                 break;
             }
             Ok(ShellCommand::Sync) => {
@@ -208,11 +251,48 @@ fn run_worker(
                     );
                 }
             }
+            Ok(ShellCommand::ReadFile {
+                read_id,
+                folder,
+                file_path,
+            }) => {
+                if let Some(client) = shell.client() {
+                    pending_file_reads.insert(read_id);
+                    let call_id = read_id.to_string();
+                    file_calls.start(call_id.clone(), async move {
+                        let result = read_file_content(client, &call_id, folder, file_path).await;
+                        (read_id, result)
+                    });
+                } else {
+                    emit(
+                        &events,
+                        ShellEvent::FileContent {
+                            read_id,
+                            result: FileContentReply(Err(ClientError::runtime(
+                                CLIENT_UNAVAILABLE_MESSAGE,
+                            ))),
+                        },
+                    );
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => {
+                fail_pending_file_reads(&mut pending_file_reads, &events);
+                break;
+            }
         }
         for (command_id, result) in project_calls.poll_ready() {
             emit(&events, ShellEvent::ProjectCreate { command_id, result });
+        }
+        for (_command_id, (read_id, result)) in file_calls.poll_ready() {
+            pending_file_reads.remove(&read_id);
+            emit(
+                &events,
+                ShellEvent::FileContent {
+                    read_id,
+                    result: FileContentReply(result),
+                },
+            );
         }
         match shell.step(origin.elapsed()) {
             Ok(effects) => {
@@ -227,15 +307,46 @@ fn run_worker(
             }
             Err(error) => {
                 emit(&events, ShellEvent::Error(error));
+                fail_pending_file_reads(&mut pending_file_reads, &events);
                 keep_stepping = false;
             }
         }
     }
     project_calls.clear();
+    file_calls.clear();
+    fail_pending_file_reads(&mut pending_file_reads, &events);
     match shell.quit(origin.elapsed()) {
         Ok(effects) if !effects.is_empty() => emit(&events, ShellEvent::Effects(effects)),
         Ok(_) => {}
         Err(error) => emit(&events, ShellEvent::Error(error)),
+    }
+}
+
+async fn read_file_content(
+    client: Arc<ConnectionClient>,
+    call_id: &str,
+    folder: String,
+    file_path: String,
+) -> Result<FileContentResult, ClientError> {
+    let payload = serde_json::json!({
+        "folder": folder,
+        "file_path": file_path,
+    });
+    let reply = client.command(call_id, FILE_CONTENT_READ, payload).await?;
+    serde_json::from_value(reply).map_err(|_| ClientError::protocol(FILE_CONTENT_BAD_REPLY_MESSAGE))
+}
+
+fn fail_pending_file_reads(pending: &mut BTreeSet<u64>, events: &Sender<ShellEvent>) {
+    let read_ids: Vec<u64> = pending.iter().copied().collect();
+    pending.clear();
+    for read_id in read_ids {
+        emit(
+            events,
+            ShellEvent::FileContent {
+                read_id,
+                result: FileContentReply(Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE))),
+            },
+        );
     }
 }
 

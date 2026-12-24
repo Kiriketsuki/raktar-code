@@ -15,7 +15,7 @@ pub use crate::app_lifecycle::AppRuntime;
 pub use crate::app_lifecycle::install_quit_observer;
 use crate::app_lifecycle::{
     bounds_changed, current_placement, drain_shell_events, duration_ms, fatal_shown,
-    flush_state_on_close, has_shell, next_state_write_due_ms, poll_placement, poll_state_writer,
+    flush_state_on_close, has_shell, latest_state_write_due_ms, poll_placement, poll_state_writer,
     retry_shell, runtime_now, save_placement_on_close, saved_sidebar_open, snapshot_error,
     take_local_state_write_failures, window_bounds_of,
 };
@@ -375,7 +375,7 @@ impl MainWindow {
     /// Deadlines use the real clock, so a fixed one second poll can run too early on a slow host.
     pub fn poll_state_writes_due(&mut self, cx: &mut Context<Self>) {
         let floor = duration_ms(runtime_now(&*cx)).saturating_add(SETTLE_POLL_MARGIN_MS);
-        let due_ms = next_state_write_due_ms(cx).unwrap_or(floor).max(floor);
+        let due_ms = latest_state_write_due_ms(cx).unwrap_or(floor).max(floor);
         self.poll_at(
             Duration::from_millis(u64::try_from(due_ms).unwrap_or(0)),
             cx,

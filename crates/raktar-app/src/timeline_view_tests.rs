@@ -126,6 +126,42 @@ fn tall_thread(thread_id: &str, count: usize) -> ThreadData {
     thread_data(thread_id, 1, vec![], items)
 }
 
+fn short_answer() -> String {
+    (0..2)
+        .map(|index| format!("answer block {index} ").repeat(400))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn set_thread_without_draw(
+    view: &Entity<TimelineView>,
+    cx: &mut VisualTestContext,
+    thread_id: &str,
+    data: ThreadData,
+) {
+    view.update(cx, |view, cx| {
+        view.set_thread_route(Some(thread_id.to_string()), cx);
+        view.apply_thread_data(Some(data), cx);
+    });
+}
+
+fn scroll_to_block(
+    view: &Entity<TimelineView>,
+    cx: &mut VisualTestContext,
+    item_ix: usize,
+    offset: f32,
+) {
+    view.update(cx, |view, cx| {
+        view.model.person_scrolled(200.0);
+        view.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        });
+        cx.notify();
+    });
+    draw(cx);
+}
+
 fn stream_thread(count: usize) -> ThreadData {
     let mut items: Vec<Value> = (1..count)
         .map(|index| {
@@ -290,6 +326,82 @@ fn z2_open_thread_keeps_the_folded_row_open(cx: &mut TestAppContext) {
         view.model.is_expanded("u1") && view.expanded.contains("u1")
     });
     assert!(expanded);
+}
+
+#[gpui::test]
+fn r1_person_scroll_drops_the_waiting_place(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let data = answer_thread(1, long_answer());
+    set_thread(&view, cx, "t1", data.clone());
+    entries_until(&view, cx, 40);
+    scroll_to_block(&view, cx, 30, 12.0);
+    set_thread(&view, cx, "t2", simple_thread("t2", 1));
+    set_thread_without_draw(&view, cx, "t1", data);
+    assert!(view.read_with(cx, |view, _| view.pending_place.is_some()));
+    view.update(cx, |view, cx| {
+        let list = view.list.clone();
+        view.on_list_scrolled(&list, cx);
+    });
+    assert!(view.read_with(cx, |view, _| view.pending_place.is_none()));
+    draw(cx);
+    let top = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+    assert!(top.item_ix != 30 || (top.offset_in_item.as_f32() - 12.0).abs() > 0.1);
+}
+
+#[gpui::test]
+fn r1_jump_to_end_drops_the_waiting_place(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let data = answer_thread(1, long_answer());
+    set_thread(&view, cx, "t1", data.clone());
+    entries_until(&view, cx, 40);
+    scroll_to_block(&view, cx, 30, 12.0);
+    set_thread(&view, cx, "t2", simple_thread("t2", 1));
+    set_thread_without_draw(&view, cx, "t1", data);
+    view.update(cx, |view, cx| view.jump_to_end(cx));
+    assert!(view.read_with(cx, |view, _| view.pending_place.is_none()));
+    draw(cx);
+    let following = view.read_with(cx, |view, _| view.model.follow().is_following());
+    assert!(following);
+}
+
+#[gpui::test]
+fn r1_second_leave_keeps_the_waiting_place(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let data = answer_thread(1, long_answer());
+    set_thread(&view, cx, "t1", data.clone());
+    entries_until(&view, cx, 40);
+    scroll_to_block(&view, cx, 30, 12.0);
+    set_thread(&view, cx, "t2", simple_thread("t2", 1));
+    set_thread_without_draw(&view, cx, "t1", data.clone());
+    assert!(view.read_with(cx, |view, _| view.pending_place.is_some()));
+    view.update(cx, |view, cx| {
+        view.set_thread_route(Some("t2".to_string()), cx);
+    });
+    set_thread_without_draw(&view, cx, "t1", data);
+    entries_until(&view, cx, 40);
+    draw(cx);
+    let top = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+    assert_eq!(top.item_ix, 30);
+    assert!((top.offset_in_item.as_f32() - 12.0).abs() < 0.1);
+}
+
+#[gpui::test]
+fn r1_missing_block_goes_to_last_block_and_ends_wait(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let data = answer_thread(1, long_answer());
+    set_thread(&view, cx, "t1", data);
+    entries_until(&view, cx, 40);
+    scroll_to_block(&view, cx, 30, 12.0);
+    set_thread(&view, cx, "t2", simple_thread("t2", 1));
+    set_thread_without_draw(&view, cx, "t1", answer_thread(2, short_answer()));
+    assert!(view.read_with(cx, |view, _| view.pending_place.is_some()));
+    entries_until(&view, cx, 2);
+    draw(cx);
+    let (pending, top) = view.read_with(cx, |view, _| {
+        (view.pending_place.is_some(), view.list.logical_scroll_top())
+    });
+    assert!(!pending);
+    assert_eq!(top.item_ix, 1);
 }
 
 #[gpui::test]

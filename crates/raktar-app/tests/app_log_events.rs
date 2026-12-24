@@ -16,6 +16,22 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
 const EVENT_SECRET: &str = "secret-event-content";
 const ITEM_SECRET: &str = "secret-item-content";
+const KNOWN_TYPES: [&str; 14] = [
+    "reasoning",
+    "error",
+    "notice",
+    "command",
+    "file_read",
+    "file_change",
+    "search",
+    "web_search",
+    "other_tool",
+    "plan",
+    "proposed_plan",
+    "request",
+    "tool",
+    "approval_request",
+];
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 fn temp_home() -> PathBuf {
@@ -105,17 +121,27 @@ fn log_unknown_thread_events(controller: &mut StreamController, now: Instant) {
 fn log_unknown_timeline_items() {
     let mut model = TimelineModel::new();
     model.open_thread(Some("t1".to_string()));
+    let mut items = vec![
+        json!({"item_id": "i1", "ordinal": 1, "type": "mystery_item", "status": "running",
+             "body": {"role": "assistant", "text": ITEM_SECRET}}),
+        json!({"item_id": "i2", "ordinal": 2, "type": "mystery_item", "status": "running",
+             "body": {"role": "assistant", "text": ITEM_SECRET}}),
+        json!({"item_id": "i3", "ordinal": 3, "type": "other_item", "status": "running", "body": {}}),
+    ];
+    for (index, item_type) in KNOWN_TYPES.iter().enumerate() {
+        items.push(json!({
+            "item_id": format!("k{index}"),
+            "ordinal": 10 + index,
+            "type": item_type,
+            "status": "running",
+            "body": {}
+        }));
+    }
     let projection = json!({
         "thread": {"thread_id": "t1"},
         "runs": [],
         "pending_requests": [],
-        "items": [
-            {"item_id": "i1", "ordinal": 1, "type": "mystery_item", "status": "running",
-             "body": {"role": "assistant", "text": ITEM_SECRET}},
-            {"item_id": "i2", "ordinal": 2, "type": "mystery_item", "status": "running",
-             "body": {"role": "assistant", "text": ITEM_SECRET}},
-            {"item_id": "i3", "ordinal": 3, "type": "other_item", "status": "running", "body": {}}
-        ]
+        "items": items
     });
     let data = ThreadData {
         thread_id: "t1".to_string(),
@@ -154,5 +180,8 @@ fn unknown_events_log_type_and_thread_once_without_content() {
     assert_eq!(count_lines(&text, "type=other_item thread_id=t1"), 1);
     assert!(!text.contains(EVENT_SECRET));
     assert!(!text.contains(ITEM_SECRET));
+    for item_type in KNOWN_TYPES {
+        assert!(!text.contains(&format!("event=unknown_timeline_item type={item_type} ")));
+    }
     let _ = fs::remove_dir_all(home);
 }

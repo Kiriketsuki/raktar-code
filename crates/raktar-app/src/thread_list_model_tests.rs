@@ -169,7 +169,7 @@ fn b7_a5_work_time_formats_seconds_minutes_hours_and_clock_ahead() {
 }
 
 #[test]
-fn b8_b9_a6_a7_pending_done_failed_and_unread_rules() {
+fn b8_a6_pending_request_mark_takes_the_place_of_label_and_time() {
     let mut pending_row = row("t1", "p1");
     pending_row.presented_run = Some(run(STATUS_RUNNING, Some(100), None));
     pending_row.pending_request = Some(pending());
@@ -193,12 +193,15 @@ fn b8_b9_a6_a7_pending_done_failed_and_unread_rules() {
         120,
     );
     assert_eq!(result.rows[0].label.as_deref(), Some("Working"));
+}
 
+#[test]
+fn b9_a7_done_and_failed_unread_labels_clear_on_visit() {
+    let mut visits = BTreeMap::new();
     let mut done = row("done", "p1");
     done.presented_run = Some(run(STATUS_COMPLETED, Some(100), Some(200)));
     let mut failed = row("failed", "p1");
     failed.presented_run = Some(run(STATUS_FAILED, Some(100), Some(200)));
-    let mut visits = BTreeMap::new();
     visits.insert("done".to_string(), at(150).as_millisecond());
     visits.insert("failed".to_string(), at(150).as_millisecond());
     let result = list(
@@ -245,55 +248,39 @@ fn b37_b38_a8_unread_function_covers_completion_failure_and_missing_visit() {
 }
 
 #[test]
-fn b10_b11_b12_a8_activity_time_sources_relative_text_and_unknown_status() {
+fn b10_b11_b12_a8_activity_time_sources_and_relative_text() {
     let saved = BTreeMap::new();
     let mut row = row("t1", "p1");
     row.last_person_message_at = Some(at(100));
     row.updated_at = Some(at(110));
     row.presented_run = Some(run(STATUS_COMPLETED, Some(120), Some(130)));
-    let result = list(
-        &[row.clone()],
-        ConnectionState::Connected,
-        None,
-        &saved,
-        190,
-    );
-    assert_eq!(result.rows[0].time_text.as_deref(), Some("1m"));
+    let at_now = |now: i64| {
+        list(
+            &[row.clone()],
+            ConnectionState::Connected,
+            None,
+            &saved,
+            now,
+        )
+    };
+    assert_eq!(at_now(190).rows[0].time_text.as_deref(), Some("1m"));
     row.presented_run = None;
-    let fallback = list(
-        &[row.clone()],
-        ConnectionState::Connected,
-        None,
-        &saved,
-        100,
+    assert_eq!(at_now(100).rows[0].time_text.as_deref(), Some("now"));
+    assert_eq!(at_now(250).rows[0].time_text.as_deref(), Some("2m"));
+    assert_eq!(at_now(7300).rows[0].time_text.as_deref(), Some("2h"));
+    assert_eq!(
+        at_now(100 + 2 * 86400).rows[0].time_text.as_deref(),
+        Some("2d")
     );
-    assert_eq!(fallback.rows[0].time_text.as_deref(), Some("now"));
-    let minutes = list(
-        &[row.clone()],
-        ConnectionState::Connected,
-        None,
-        &saved,
-        250,
-    );
-    assert_eq!(minutes.rows[0].time_text.as_deref(), Some("2m"));
-    let hours = list(
-        &[row.clone()],
-        ConnectionState::Connected,
-        None,
-        &saved,
-        7300,
-    );
-    assert_eq!(hours.rows[0].time_text.as_deref(), Some("2h"));
-    let days = list(
-        &[row.clone()],
-        ConnectionState::Connected,
-        None,
-        &saved,
-        100 + 2 * 86400,
-    );
-    assert_eq!(days.rows[0].time_text.as_deref(), Some("2d"));
-    let future = list(&[row.clone()], ConnectionState::Connected, None, &saved, 0);
-    assert_eq!(future.rows[0].time_text.as_deref(), Some("now"));
+    assert_eq!(at_now(0).rows[0].time_text.as_deref(), Some("now"));
+}
+
+#[test]
+fn b10_b12_a8_unknown_status_and_clock_ahead_show_activity_time() {
+    let saved = BTreeMap::new();
+    let mut row = row("t1", "p1");
+    row.last_person_message_at = Some(at(100));
+    row.updated_at = Some(at(110));
     let mut unknown = row;
     unknown.presented_run = Some(PresentedRunRow {
         status: "from-a-newer-server".to_string(),
@@ -345,7 +332,35 @@ fn b13_a9_open_thread_has_mark_and_screen_reader_state() {
 
 #[test]
 fn label_order_table_follows_connection_pending_active_unread_activity() {
-    let saved = BTreeMap::new();
+    let rows = label_order_rows();
+    let mut visits = BTreeMap::new();
+    visits.insert("failed".to_string(), at(150).as_millisecond());
+    visits.insert("done".to_string(), at(150).as_millisecond());
+    let result = list(&rows, ConnectionState::Reconnecting, None, &visits, 112);
+    let check = |id: &str, expected: (Option<&str>, Option<&str>)| {
+        let found = result
+            .rows
+            .iter()
+            .find(|row| row.thread_id == id)
+            .expect("row");
+        assert_eq!(
+            (found.label.as_deref(), found.time_text.as_deref()),
+            expected
+        );
+        found
+    };
+    let away = check("away", (Some("Reconnecting"), None));
+    assert!(away.mark.pending_request);
+    let pending = check("pending", (None, None));
+    assert!(pending.mark.pending_request);
+    check("preparing", (Some("Setting up"), None));
+    check("running", (Some("Working"), Some("12s")));
+    check("failed", (Some("Failed"), None));
+    check("done", (Some("Done"), None));
+    check("activity", (None, Some("now")));
+}
+
+fn label_order_rows() -> Vec<ThreadRow> {
     let mut active_away = row("away", "p1");
     active_away.presented_run = Some(run(STATUS_RUNNING, Some(100), None));
     active_away.pending_request = Some(pending());
@@ -361,10 +376,7 @@ fn label_order_table_follows_connection_pending_active_unread_activity() {
     done.presented_run = Some(run(STATUS_COMPLETED, Some(100), Some(200)));
     done.presented_run.as_mut().expect("run").requested_at = Some(at(200));
     let activity = row("activity", "p1");
-    let mut visits = BTreeMap::new();
-    visits.insert("failed".to_string(), at(150).as_millisecond());
-    visits.insert("done".to_string(), at(150).as_millisecond());
-    let rows = [
+    vec![
         active_away,
         pending_row,
         preparing,
@@ -372,42 +384,7 @@ fn label_order_table_follows_connection_pending_active_unread_activity() {
         failed,
         done,
         activity,
-    ];
-    let result = list(&rows, ConnectionState::Reconnecting, None, &visits, 112);
-    let by_id = |id: &str| {
-        result
-            .rows
-            .iter()
-            .find(|row| row.thread_id == id)
-            .expect("row")
-    };
-    let away = by_id("away");
-    assert_eq!(away.label.as_deref(), Some("Reconnecting"));
-    assert_eq!(away.time_text, None);
-    assert!(away.mark.pending_request);
-    let pending = by_id("pending");
-    assert_eq!(
-        (pending.label.as_deref(), pending.time_text.as_deref()),
-        (None, None)
-    );
-    assert!(pending.mark.pending_request);
-    let prep = by_id("preparing");
-    assert_eq!(
-        (prep.label.as_deref(), prep.time_text.as_deref()),
-        (Some("Setting up"), None)
-    );
-    let work = by_id("running");
-    assert_eq!(
-        (work.label.as_deref(), work.time_text.as_deref()),
-        (Some("Working"), Some("12s"))
-    );
-    assert_eq!(by_id("failed").label.as_deref(), Some("Failed"));
-    assert_eq!(by_id("done").label.as_deref(), Some("Done"));
-    let time = by_id("activity");
-    assert_eq!(
-        (time.label.as_deref(), time.time_text.as_deref()),
-        (None, Some("now"))
-    );
+    ]
 }
 
 #[test]

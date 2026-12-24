@@ -1,7 +1,7 @@
 //! GPUI views for the sidebar frame, overlay and control of spec 08 B21 to B25, B51 to B53.
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, actions, div, px, rgb, rgba,
 };
@@ -11,8 +11,8 @@ use crate::sidebar_frame::{SidebarFrameView, SidebarMode};
 use crate::texts;
 use crate::theme::{
     CONTROL_PADDING_X, CONTROL_PADDING_Y, MACOS_TRAFFIC_LIGHTS_WIDTH, OVERLAY_DIM_RGBA,
-    SIDEBAR_OVERLAY_RIGHT_GAP, SIDEBAR_PART_HEIGHT, SIDEBAR_PART_PADDING_X, SIDEBAR_PART_PADDING_Y,
-    SIDEBAR_WIDTH, TEXT_SIZE_BODY, Theme, WINDOW_CONTROL_WIDTH, palette_for,
+    SIDEBAR_OVERLAY_RIGHT_GAP, SIDEBAR_PART_HEIGHT, SIDEBAR_PART_PADDING_X, SIDEBAR_WIDTH,
+    TEXT_SIZE_BODY, Theme, WINDOW_CONTROL_WIDTH, palette_for,
 };
 
 actions!(sidebar, [ToggleSidebar]);
@@ -25,8 +25,13 @@ pub const SIDEBAR_FOOTER_ID: &str = "sidebar-footer";
 pub const SIDEBAR_OVERLAY_DIM_ID: &str = "sidebar-overlay-dim";
 const SIDEBAR_TOOLTIP_ID: &str = "sidebar-tooltip";
 
-struct SidebarTooltip {
+pub(crate) struct SidebarTooltip {
     text: SharedString,
+}
+
+pub(crate) fn sidebar_tooltip_entity(text: String, cx: &mut App) -> gpui::Entity<SidebarTooltip> {
+    let text: SharedString = text.into();
+    cx.new(|_| SidebarTooltip { text })
 }
 
 impl Render for SidebarTooltip {
@@ -90,10 +95,7 @@ pub fn render_sidebar_control(
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
         .on_click(click)
-        .tooltip(move |_window, cx| {
-            let text: SharedString = tooltip_for_view.clone().into();
-            cx.new(|_| SidebarTooltip { text }).into()
-        })
+        .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
         .child(texts::SIDEBAR_TOGGLE_SYMBOL);
     if cfg!(target_os = "macos") {
         control = control.ml(px(MACOS_TRAFFIC_LIGHTS_WIDTH));
@@ -101,19 +103,25 @@ pub fn render_sidebar_control(
     control
 }
 
-pub fn render_sidebar_panel(theme: &Theme) -> impl IntoElement {
+pub struct SidebarContent {
+    pub header: AnyElement,
+    pub list: AnyElement,
+}
+
+pub fn render_sidebar_panel(theme: &Theme, content: SidebarContent) -> impl IntoElement {
     div()
         .id(SIDEBAR_PANEL_ID)
         .debug_selector(|| SIDEBAR_PANEL_ID.to_string())
         .flex_none()
         .w(px(SIDEBAR_WIDTH))
         .h_full()
-        .child(sidebar_body(theme))
+        .child(sidebar_body(theme, content))
 }
 
 pub fn render_sidebar_overlay(
     theme: &Theme,
     focus: &FocusHandle,
+    content: SidebarContent,
     close_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
@@ -146,11 +154,11 @@ pub fn render_sidebar_overlay(
                 .right(px(SIDEBAR_OVERLAY_RIGHT_GAP))
                 .track_focus(focus)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(sidebar_body(theme)),
+                .child(sidebar_body(theme, content)),
         )
 }
 
-fn sidebar_body(theme: &Theme) -> impl IntoElement {
+fn sidebar_body(theme: &Theme, content: SidebarContent) -> impl IntoElement {
     div()
         .id("sidebar-body")
         .role(Role::Complementary)
@@ -161,34 +169,21 @@ fn sidebar_body(theme: &Theme) -> impl IntoElement {
         .bg(rgb(theme.palette.sidebar))
         .border_r_1()
         .border_color(rgb(theme.palette.border))
-        .child(header_part())
-        .child(list_placeholder(theme))
+        .child(header_part(content.header))
+        .child(content.list)
         .child(footer_part())
 }
 
-fn header_part() -> impl IntoElement {
+fn header_part(child: AnyElement) -> impl IntoElement {
     div()
         .id("sidebar-header-part")
         .debug_selector(|| SIDEBAR_HEADER_ID.to_string())
         .flex_none()
+        .flex()
+        .items_center()
         .px(px(SIDEBAR_PART_PADDING_X))
         .h(px(SIDEBAR_PART_HEIGHT))
-}
-
-fn list_placeholder(theme: &Theme) -> impl IntoElement {
-    div()
-        .id(SIDEBAR_LIST_ID)
-        .debug_selector(|| SIDEBAR_LIST_ID.to_string())
-        .role(Role::List)
-        .aria_label(texts::SIDEBAR_LIST_ARIA_LABEL)
-        .flex_1()
-        .min_h(px(0.0))
-        .overflow_y_scroll()
-        .px(px(SIDEBAR_PART_PADDING_X))
-        .py(px(SIDEBAR_PART_PADDING_Y))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(texts::SIDEBAR_LIST_PLACEHOLDER)
+        .child(child)
 }
 
 fn footer_part() -> impl IntoElement {

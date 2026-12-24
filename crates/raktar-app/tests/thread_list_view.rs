@@ -1,0 +1,350 @@
+mod support;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyWindowHandle, AppContext, Bounds, FocusHandle, Pixels, TestAppContext, VisualTestContext,
+    Window,
+};
+use jiff::Timestamp;
+use raktar_app::catalog_data::{
+    CatalogData, PendingRequestRow, PresentedRunRow, ProjectRow, ThreadRow,
+};
+use raktar_app::local_connection::LocalConnectionView;
+use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
+use raktar_app::route_view::Route;
+use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
+use raktar_app::shortcuts::{Platform, effective_new_thread_chord, shortcut_label};
+use raktar_app::sidebar_view::SIDEBAR_LIST_ID;
+use raktar_app::storage::FileStateStore;
+use raktar_app::texts;
+use raktar_app::texts::SIDEBAR_LIST_PLACEHOLDER;
+use raktar_app::thread_list_view::{SIDEBAR_NEW_THREAD_ID, thread_row_id};
+use raktar_app::window_placement::{Placement, PlacementTracker};
+use raktar_client::ConnectionState;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "raktar-app-thread-list-{name}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn with_main_view<R>(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    change: impl FnOnce(&mut MainWindow, &mut Window, &mut gpui::Context<MainWindow>) -> R,
+) -> R {
+    visual
+        .update_window(window, |root, window, cx| {
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main view");
+            view.update(cx, |view, cx| change(view, window, cx))
+        })
+        .expect("update main window")
+}
+
+fn open_at(cx: &mut TestAppContext, name: &str) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let dir = TempDir::new(name);
+    let store = FileStateStore::new(dir.path.clone());
+    let placement = Placement {
+        x: 0,
+        y: 0,
+        width: 1100,
+        height: 700,
+        maximized: false,
+    };
+    cx.update(|app| {
+        app.set_global(AppRuntime::new(
+            None::<ShellHandle>,
+            PlacementTracker::new(placement),
+            Some(store),
+            Instant::now(),
+        ));
+        install_quit_observer(app);
+    });
+    cx.update(open_main_window);
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let mut visual = VisualTestContext::from_window(window, cx);
+    set_connected(&mut visual, window);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_catalog_data(CatalogData::default(), cx);
+    });
+    draw(&mut visual);
+    (dir, window, visual)
+}
+
+fn draw(visual: &mut VisualTestContext) {
+    support::draw(visual);
+}
+
+fn set_connected(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    with_main_view(visual, window, |view, _window, cx| {
+        let snapshot = ShellSnapshot {
+            view: LocalConnectionView {
+                state: ConnectionState::Connected,
+                identity: Some("env-1".to_string()),
+                ..LocalConnectionView::initial()
+            },
+            server_ready: true,
+            readiness_seen: true,
+        };
+        view.apply_shell_event(ShellEvent::Snapshot(snapshot), Duration::ZERO, cx);
+    });
+    draw(visual);
+}
+
+fn apply_catalog(visual: &mut VisualTestContext, window: AnyWindowHandle, data: CatalogData) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_catalog_data(data, cx);
+    });
+    draw(visual);
+}
+
+fn ts(offset_ms: i64) -> Timestamp {
+    let now = Timestamp::now().as_millisecond();
+    Timestamp::from_millisecond(now + offset_ms).expect("timestamp")
+}
+
+fn project(id: &str) -> ProjectRow {
+    ProjectRow {
+        project_id: id.to_string(),
+        title: "Harbor Notes".to_string(),
+        workspace_root: String::new(),
+        updated_at: Some(ts(-10_000)),
+    }
+}
+
+fn row(id: &str, title: &str, created_offset_ms: i64) -> ThreadRow {
+    ThreadRow {
+        thread_id: id.to_string(),
+        project_id: "p1".to_string(),
+        title: title.to_string(),
+        created_at: Some(ts(created_offset_ms)),
+        updated_at: Some(ts(-120_000)),
+        ..Default::default()
+    }
+}
+
+fn run(status: &str, started: Option<i64>, completed: Option<i64>) -> PresentedRunRow {
+    PresentedRunRow {
+        run_id: format!("run-{status}"),
+        status: status.to_string(),
+        requested_at: Some(ts(-300_000)),
+        started_at: started.map(ts),
+        completed_at: completed.map(ts),
+    }
+}
+
+fn catalog(threads: Vec<ThreadRow>) -> CatalogData {
+    CatalogData {
+        phase: raktar_client::CatalogPhase::Live,
+        projects: vec![project("p1")].into(),
+        threads: threads.into(),
+    }
+}
+
+fn route(visual: &mut VisualTestContext, window: AnyWindowHandle) -> Route {
+    with_main_view(visual, window, |view, _window, _cx| view.route().clone())
+}
+
+fn click_id(visual: &mut VisualTestContext, id: &str) {
+    let bounds: Bounds<Pixels> = visual.debug_bounds(id).expect("control bounds");
+    visual.simulate_click(bounds.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    draw(visual);
+}
+
+fn focus_at(visual: &mut VisualTestContext, window: AnyWindowHandle, handle: &FocusHandle) {
+    with_main_view(visual, window, |_view, window, cx| {
+        window.focus(handle, cx);
+    });
+    draw(visual);
+}
+
+fn state_rows() -> Vec<ThreadRow> {
+    let mut retired = row("retired", "Retired thread", -10_000);
+    retired.retired = true;
+    let mut working = row("working", "Working thread", 1_000);
+    working.presented_run = Some(run("running", Some(-5_000), None));
+    let mut failed = row("failed", "Failed thread", 2_000);
+    failed.presented_run = Some(run("failed", Some(-30_000), Some(-10_000)));
+    failed.last_visited_at = raktar_app::catalog_data::ServerVisitTime::Value(Some(ts(-60_000)));
+    let mut done = row("done", "Done thread", 3_000);
+    done.presented_run = Some(run("completed", Some(-30_000), Some(-10_000)));
+    done.last_visited_at = raktar_app::catalog_data::ServerVisitTime::Value(Some(ts(-60_000)));
+    let mut pending = row("pending", "Pending thread", 4_000);
+    pending.presented_run = Some(run("running", Some(-5_000), None));
+    pending.pending_request = Some(PendingRequestRow {
+        request_id: "q1".to_string(),
+        kind: "command".to_string(),
+        created_at: Some(ts(-4_000)),
+    });
+    let idle = row("idle", "Idle thread", 5_000);
+    vec![retired, working, failed, done, pending, idle]
+}
+
+#[gpui::test]
+fn b1_b4_to_b12_a1_to_a8_rows_show_states_and_live_updates(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "states");
+    apply_catalog(&mut visual, window, catalog(state_rows()));
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Working thread"));
+    assert!(tree.contains("Failed thread"));
+    assert!(tree.contains("Done thread"));
+    assert!(tree.contains("Pending thread"));
+    assert!(!tree.contains("Retired thread"));
+    assert!(tree.contains("Working"));
+    assert!(tree.contains("Failed"));
+    assert!(tree.contains("Done"));
+    assert!(tree.contains(texts::THREAD_ROW_PENDING_REQUEST));
+    assert!(tree.contains("2m"));
+    assert_eq!(
+        visual
+            .debug_bounds(SIDEBAR_LIST_ID)
+            .expect("list")
+            .size
+            .width
+            .as_f32(),
+        256.0
+    );
+    assert!(visual.debug_bounds(thread_row_id("working")).is_some());
+}
+
+#[gpui::test]
+fn a3_a10_live_update_and_connection_state_change_the_row(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "live-update");
+    let mut working = row("working", "Working thread", 1_000);
+    working.presented_run = Some(run("running", Some(-5_000), None));
+    apply_catalog(&mut visual, window, catalog(vec![working.clone()]));
+    assert!(support::a11y_tree(&mut visual).contains("Working thread"));
+    let reordered = catalog(vec![
+        row("idle", "Idle thread renamed", 5_000),
+        working.clone(),
+    ]);
+    apply_catalog(&mut visual, window, reordered);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Idle thread renamed"));
+    let snapshot = ShellSnapshot {
+        view: LocalConnectionView {
+            state: ConnectionState::Reconnecting,
+            identity: Some("env-1".to_string()),
+            ..LocalConnectionView::initial()
+        },
+        server_ready: true,
+        readiness_seen: true,
+    };
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(ShellEvent::Snapshot(snapshot), Duration::ZERO, cx);
+    });
+    draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("Reconnecting"));
+    assert!(tree.contains("Idle thread renamed"));
+}
+
+#[gpui::test]
+fn a1_e15_empty_project_shows_the_empty_note(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "empty");
+    apply_catalog(&mut visual, window, catalog(Vec::new()));
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(SIDEBAR_LIST_PLACEHOLDER));
+    assert!(tree.contains("Threads"));
+}
+
+#[gpui::test]
+fn a9_click_enter_and_space_open_the_thread_route(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "open");
+    apply_catalog(
+        &mut visual,
+        window,
+        catalog(vec![row("t1", "Alpha", 1_000)]),
+    );
+    click_id(&mut visual, &thread_row_id("t1"));
+    assert_eq!(
+        route(&mut visual, window),
+        Route::Thread {
+            environment_id: "env-1".to_string(),
+            thread_id: "t1".to_string(),
+        }
+    );
+    for key in ["enter", "space"] {
+        with_main_view(&mut visual, window, |view, window, cx| {
+            view.open_route(Route::Unknown, window, cx);
+        });
+        draw(&mut visual);
+        let handle = with_main_view(&mut visual, window, |view, _window, _cx| {
+            view.thread_row_focus_handle("t1").expect("row focus")
+        });
+        focus_at(&mut visual, window, &handle);
+        support::press(&mut visual, key);
+        draw(&mut visual);
+        assert_eq!(
+            route(&mut visual, window),
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t1".to_string(),
+            },
+            "{key}"
+        );
+    }
+}
+
+#[gpui::test]
+fn b16_b17_b18_e13_a11_a12_new_thread_action_and_reuse(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_at(cx, "new-thread");
+    let empty_tree = support::a11y_tree(&mut visual);
+    assert!(empty_tree.contains(texts::SIDEBAR_NEW_THREAD_LABEL));
+    assert!(empty_tree.contains("Disabled"));
+    click_id(&mut visual, SIDEBAR_NEW_THREAD_ID);
+    assert_eq!(route(&mut visual, window), Route::Home);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(Route::Unknown, window, cx);
+    });
+    draw(&mut visual);
+    apply_catalog(
+        &mut visual,
+        window,
+        catalog(vec![row("t1", "Alpha", 1_000)]),
+    );
+    let chord = effective_new_thread_chord(None);
+    let tooltip = texts::sidebar_tooltip_text(
+        texts::SIDEBAR_NEW_THREAD_LABEL,
+        &shortcut_label(&chord, Platform::current()),
+    );
+    assert!(support::a11y_tree(&mut visual).contains(&tooltip));
+    click_id(&mut visual, SIDEBAR_NEW_THREAD_ID);
+    let first = route(&mut visual, window);
+    let Route::Draft { draft_id } = first else {
+        panic!("expected a draft route");
+    };
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(Route::Unknown, window, cx);
+    });
+    draw(&mut visual);
+    click_id(&mut visual, SIDEBAR_NEW_THREAD_ID);
+    assert_eq!(route(&mut visual, window), Route::Draft { draft_id });
+}

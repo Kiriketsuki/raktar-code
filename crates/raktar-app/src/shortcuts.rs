@@ -1,8 +1,8 @@
 //! Shortcut chords and platform labels of spec 08 B22, B34 and A19.
 
 use crate::environment_bindings::{
-    DEFAULT_BINDINGS, KeyboardBindingRule, KeyboardBindings, SIDEBAR_SHOW_HIDE_ACTION,
-    effective_chords_for_action,
+    DEFAULT_BINDINGS, KeyboardBindingRule, KeyboardBindings, NEW_THREAD_ACTION,
+    SIDEBAR_SHOW_HIDE_ACTION, effective_chords_for_action,
 };
 
 pub const PRIMARY_MODIFIER_MACOS_LABEL: &str = "Command";
@@ -12,6 +12,7 @@ pub const CONTROL_MODIFIER_LABEL: &str = "Control";
 pub const ALT_MODIFIER_LABEL: &str = "Alt";
 pub const SHIFT_MODIFIER_LABEL: &str = "Shift";
 pub const SIDEBAR_TOGGLE_KEY: &str = "b";
+pub const NEW_THREAD_KEY: &str = "n";
 pub const LABEL_SEPARATOR: &str = "+";
 pub const GPUI_SEPARATOR: &str = "-";
 pub const GPUI_PRIMARY_MACOS: &str = "cmd";
@@ -80,6 +81,18 @@ pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> V
     } else {
         chords
     }
+}
+
+/// The first effective new thread shortcut of the local environment bindings.
+pub fn effective_new_thread_chord(bindings: Option<&KeyboardBindings>) -> Chord {
+    let server: &[KeyboardBindingRule] = match bindings {
+        Some(bindings) => bindings.effective.as_slice(),
+        None => &[],
+    };
+    effective_chords_for_action(&DEFAULT_BINDINGS, server, NEW_THREAD_ACTION)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| Chord::primary(NEW_THREAD_KEY))
 }
 
 /// Turn one chord and platform into the words that a control label shows.

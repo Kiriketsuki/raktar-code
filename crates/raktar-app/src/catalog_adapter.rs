@@ -247,6 +247,10 @@ mod tests {
             row.last_visited_at,
             ServerVisitTime::Value(parse_time("2027-01-01T00:07:00Z"))
         );
+    }
+
+    #[test]
+    fn b7_b8_absent_null_and_wrong_extended_values_give_no_value() {
         let absent = thread_row(&json!({"id": "t8"})).expect("row");
         assert_eq!(absent.last_visited_at, ServerVisitTime::Absent);
         let null_visit = thread_row(&json!({"id": "t8", "last_visited_at": null})).expect("row");

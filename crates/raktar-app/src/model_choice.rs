@@ -193,7 +193,7 @@ fn resolve_with_parts(
             }
             return selection_for_record(record, stored.fixed_model().map(str::to_string));
         }
-        let record = first_usable_record(view.records, &enabled_ids, allow_error)?;
+        let record = first_usable_record(view.records, &enabled_ids, false)?;
         return selection_for_record(record, None);
     }
     let record = first_usable_record(view.records, &enabled_ids, allow_error)?;
@@ -334,6 +334,10 @@ pub fn provider_available(
         if started_thread {
             return false;
         }
+        return view
+            .records
+            .iter()
+            .any(|record| record_usable(record, &enabled_ids, false));
     }
     view.records
         .iter()
@@ -623,7 +627,7 @@ mod tests {
             }
         );
         let no_choice = new_draft_choice(env, None, None);
-        assert_eq!(no_choice.model.as_deref(), Some("m1"));
+        assert_eq!(no_choice.model, None);
         let reopened = new_draft_choice(env, None, Some(&saved_last));
         assert_eq!(reopened.model.as_deref(), Some("m2"));
         let thread = StoredModelChoice::from_thread("local", "m1");
@@ -655,6 +659,31 @@ mod tests {
             draft_has_model_choice(&draft),
             draft.configured_provider.as_deref()
         ));
+    }
+
+    #[test]
+    fn b51_b84_low_missing_agent_with_error_agent_counts_no_model_choice() {
+        let records = vec![record(
+            "error-agent",
+            ProviderStatus::Error,
+            vec![model_item("m1", true)],
+        )];
+        let settings = vec![setting("error-agent", true)];
+        let env = view(&records, &settings);
+        let choice = new_draft_choice(env, None, Some(&last("gone", Some("m1"))));
+        assert_eq!(choice, NewDraftChoice::default());
+        assert!(!provider_available(env, false, true, Some("gone")));
+        assert!(
+            resolve_model_choice(
+                env,
+                &StoredModelChoice {
+                    provider_id: choice.provider_id,
+                    model: choice.model,
+                },
+                false
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -694,9 +723,8 @@ mod tests {
 
     #[test]
     fn b84_provider_functions_read_the_record_fields() {
-        let records = [ready("local", &[("m1", true)])];
-        assert_eq!(records.len(), 1);
-        assert!(records[0].permission_modes.is_empty());
+        let record = ready("local", &[("m1", true)]);
+        assert!(record.permission_modes.is_empty());
         let settings = vec![LocalAgentSettings {
             display_name: Some(" My Agent ".to_string()),
             ..setting("local", true)

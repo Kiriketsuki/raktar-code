@@ -21,6 +21,7 @@ const TITLE_FIELD: &str = "title";
 const INPUT_FIELD: &str = "input";
 const OUTPUT_FIELD: &str = "output";
 const TEXT_FIELD: &str = "text";
+const CHANGED_FILES_FIELD: &str = "changed_files";
 const CREATED_AT_FIELD: &str = "created_at";
 const TAG_FIELD: &str = "tag";
 const MESSAGE_FIELD: &str = "message";
@@ -131,6 +132,7 @@ pub struct ToolRow {
     pub has_detail: bool,
     pub time: Option<String>,
     pub text: Option<Arc<str>>,
+    pub changed_files: Vec<String>,
 }
 
 pub(crate) struct ApprovalWaits {
@@ -255,6 +257,7 @@ fn reasoning_row(
         has_detail: has_text,
         time,
         text: None,
+        changed_files: Vec::new(),
     }
 }
 
@@ -277,6 +280,7 @@ fn error_row(
         has_detail: false,
         time,
         text: (!message.is_empty()).then(|| Arc::from(message)),
+        changed_files: Vec::new(),
     }
 }
 
@@ -297,6 +301,7 @@ fn notice_row(
         has_detail: false,
         time,
         text: (!text.is_empty()).then(|| Arc::from(text)),
+        changed_files: Vec::new(),
     }
 }
 
@@ -321,6 +326,7 @@ fn plan_row_item(
         has_detail: true,
         time,
         text: None,
+        changed_files: Vec::new(),
     })
 }
 
@@ -335,6 +341,11 @@ fn tool_activity_row(
     time: Option<String>,
 ) -> ToolRow {
     let label = label_from_title(text_field(body, TITLE_FIELD), kind.fallback_label(), kind);
+    let changed_files = if kind == ToolRowKind::FileChange {
+        changed_file_values(body)
+    } else {
+        Vec::new()
+    };
     ToolRow {
         item_id: item_id.to_string(),
         run_id,
@@ -345,7 +356,21 @@ fn tool_activity_row(
         has_detail: has_tool_detail(body),
         time,
         text: None,
+        changed_files,
     }
+}
+
+fn changed_file_values(body: &Value) -> Vec<String> {
+    body.get(CHANGED_FILES_FIELD)
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn tool_state_mark(status: &str, waiting_for_approval: bool) -> Option<ToolStateMark> {
@@ -365,6 +390,10 @@ fn tool_state_mark(status: &str, waiting_for_approval: bool) -> Option<ToolState
 fn has_tool_detail(body: &Value) -> bool {
     text_field(body, INPUT_FIELD).is_some_and(|text| !text.is_empty())
         || text_field(body, OUTPUT_FIELD).is_some_and(|text| !text.is_empty())
+        || body
+            .get(CHANGED_FILES_FIELD)
+            .and_then(Value::as_array)
+            .is_some_and(|files| files.iter().any(Value::is_string))
 }
 
 fn label_from_title(title: Option<&str>, fallback: &str, kind: ToolRowKind) -> String {

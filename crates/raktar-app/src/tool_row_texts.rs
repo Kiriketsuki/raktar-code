@@ -41,6 +41,7 @@ pub const ROW_CLOSED_STATE: &str = "Closed";
 
 pub const DETAIL_INPUT_LABEL: &str = "Input";
 pub const DETAIL_OUTPUT_LABEL: &str = "Output";
+pub const DETAIL_CHANGED_FILES_LABEL: &str = "Changed files";
 pub const CUT_MARKER: &str = "\n[cut]";
 
 pub const THINKING_START: &str = "Starting the agent";

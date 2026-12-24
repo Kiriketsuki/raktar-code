@@ -18,6 +18,7 @@ const INPUT_FIELD: &str = "input";
 const OUTPUT_FIELD: &str = "output";
 const TEXT_FIELD: &str = "text";
 const ITEM_ID_FIELD: &str = "item_id";
+const CHANGED_FILES_FIELD: &str = "changed_files";
 
 pub(crate) fn build_detail(item: &Value, kind: ToolRowKind) -> Option<Arc<str>> {
     let body = item.get(BODY_FIELD)?;
@@ -54,6 +55,19 @@ fn tool_detail_text(body: &Value, kind: ToolRowKind) -> Option<String> {
     if let Some(output) = output {
         let limited = limit_utf8(output, MAX_DETAIL_BYTES);
         parts.push(format!("{}:\n{}", texts::DETAIL_OUTPUT_LABEL, limited));
+    }
+    if kind == ToolRowKind::FileChange
+        && let Some(files) = body.get(CHANGED_FILES_FIELD).and_then(Value::as_array)
+    {
+        let paths: Vec<String> = files
+            .iter()
+            .filter_map(Value::as_str)
+            .map(control_pictures)
+            .collect();
+        if !paths.is_empty() {
+            let shown = limit_utf8(&paths.join("\n"), MAX_DETAIL_BYTES);
+            parts.push(format!("{}:\n{}", texts::DETAIL_CHANGED_FILES_LABEL, shown));
+        }
     }
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }

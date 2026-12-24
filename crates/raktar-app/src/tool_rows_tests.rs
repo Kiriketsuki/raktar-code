@@ -191,3 +191,73 @@ fn b17_open_row_detail_is_lazy_and_a_live_update_keeps_it_open() {
     assert!(!open.contains("c1"));
     assert!(cache.detail("c1").is_none());
 }
+
+#[test]
+fn b17_changed_files_stay_separate_and_open_detail_lists_them() {
+    let item = tool_item(
+        "f1",
+        "file_change",
+        "completed",
+        json!({"title": "Edit", "changed_files": ["src/a.rs", "src/\u{1b}b.rs"]}),
+    );
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    assert_eq!(row.changed_files, vec!["src/a.rs", "src/\u{1b}b.rs"]);
+    assert!(row.has_detail);
+    let detail = build_detail(&item, ToolRowKind::FileChange).expect("detail");
+    let lines: Vec<&str> = detail.lines().collect();
+    assert_eq!(
+        lines,
+        vec!["Changed files:", "src/a.rs", "src/\u{241b}b.rs"]
+    );
+}
+
+#[test]
+fn b17_older_file_change_without_list_has_no_paths_or_detail() {
+    let item = tool_item("f1", "file_change", "completed", json!({"title": "Edit"}));
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    assert!(row.changed_files.is_empty());
+    assert!(!row.has_detail);
+    assert!(build_detail(&item, ToolRowKind::FileChange).is_none());
+}
+
+#[test]
+fn b17_long_changed_files_detail_stays_lazy_and_cuts() {
+    let paths: Vec<String> = (0..4_000)
+        .map(|index| format!("src/file-{index:04}.rs"))
+        .collect();
+    let item = tool_item(
+        "f1",
+        "file_change",
+        "completed",
+        json!({"title": "Edit", "changed_files": paths}),
+    );
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    assert_eq!(row.changed_files.len(), 4_000);
+    let rows = vec![TimelineRow::Tool(row)];
+    crate::timeline_rows::reset_copied_text_bytes();
+    let mut open = BTreeSet::new();
+    let mut cache = ToolDetailCache::new();
+    sync_tool_details(
+        &mut open,
+        &mut cache,
+        &rows,
+        std::slice::from_ref(&item),
+        None,
+        1,
+        true,
+    );
+    assert_eq!(crate::timeline_rows::copied_text_bytes(), 0);
+    assert!(cache.detail("f1").is_none());
+    open.insert("f1".to_string());
+    sync_tool_details(
+        &mut open,
+        &mut cache,
+        &rows,
+        std::slice::from_ref(&item),
+        None,
+        1,
+        true,
+    );
+    let detail = cache.detail("f1").expect("detail");
+    assert!(detail.ends_with(texts::CUT_MARKER));
+}

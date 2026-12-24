@@ -366,6 +366,7 @@ mod tests {
             has_detail: true,
             time: None,
             text: None,
+            changed_files: Vec::new(),
         };
         assert!(row_aria_label_for(&row, &row.label).contains(texts::STATE_RUNNING));
     }
@@ -382,6 +383,7 @@ mod tests {
             has_detail: true,
             time: None,
             text: None,
+            changed_files: Vec::new(),
         };
         assert_eq!(display_label(&row, false), "First sentence.");
         assert_eq!(display_label(&row, true), texts::KIND_REASONING);

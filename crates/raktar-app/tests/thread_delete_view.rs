@@ -627,10 +627,12 @@ fn spec_14_b166_saved_unsent_text_cleared_on_live_or_deleted_only(cx: &mut TestA
         projects: vec![project()].into(),
         threads: held_rows.into(),
     };
-    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+    with_main(&mut fix.visual, fix.window, |view, window, cx| {
         view.apply_catalog_data(held, cx);
+        view.open_route(thread_route(T_MIDDLE), window, cx);
         let absent = thread_data(T_MIDDLE, ThreadPhase::Synchronizing, true);
         view.apply_thread_data(Some(absent), cx);
+        view.open_route(thread_route(T_NEWEST), window, cx);
         let deleted = thread_data(T_NEWEST, ThreadPhase::Deleted, false);
         view.apply_thread_data(Some(deleted), cx);
         view.apply_catalog_data(live_catalog(three_threads()), cx);

@@ -192,6 +192,7 @@ impl Drop for SecondClient {
 
 #[derive(Default)]
 struct ObservedEvents {
+    connection_state: Option<ConnectionState>,
     rename_cursor: Option<i64>,
     delete_cursor: Option<i64>,
     saw_next_catalog_removal: bool,
@@ -201,6 +202,9 @@ struct ObservedEvents {
 impl ObservedEvents {
     fn record(&mut self, event: &ShellEvent) {
         match event {
+            ShellEvent::Snapshot(snapshot) => {
+                self.connection_state = Some(snapshot.view.state);
+            }
             ShellEvent::RenameThread {
                 result: Ok(reply), ..
             } => {
@@ -274,6 +278,34 @@ impl Harness {
         support::draw(&mut self.visual);
     }
 
+    fn diagnostic_state(&mut self) -> String {
+        let (catalog_phase, next_in_catalog, third_in_catalog, thread_phase, thread_absent, route) =
+            composer::with_main_view(&mut self.visual, self.window, |view, _window, _cx| {
+                let catalog = view.route_view().catalog();
+                let thread = view.route_view().thread();
+                (
+                    catalog.phase,
+                    catalog.thread(THREAD_NEXT).is_some(),
+                    catalog.thread(THREAD_THIRD).is_some(),
+                    thread.map(|data| data.phase),
+                    thread.map(|data| data.absent),
+                    view.route().thread_id().map(str::to_string),
+                )
+            });
+        format!(
+            "conn={:?} catalog={:?} next_in_catalog={} third_in_catalog={} thread_phase={:?} thread_absent={:?} route_thread={:?} saw_catalog_removal={} saw_thread_gone={}",
+            self.observed.connection_state,
+            catalog_phase,
+            next_in_catalog,
+            third_in_catalog,
+            thread_phase,
+            thread_absent,
+            route,
+            self.observed.saw_next_catalog_removal,
+            self.observed.saw_next_thread_gone,
+        )
+    }
+
     fn wait_pumped(&mut self, label: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let deadline = Instant::now() + WAIT_LIMIT;
         loop {
@@ -281,7 +313,10 @@ impl Harness {
             if done(self) {
                 return;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            if Instant::now() >= deadline {
+                let state = self.diagnostic_state();
+                panic!("timed out waiting for {label}: {state}");
+            }
             thread::sleep(POLL_STEP);
         }
     }
@@ -636,12 +671,22 @@ fn verify_second_client_delete_flow(harness: &mut Harness) {
     let cursor = second.delete_thread(CMD_SECOND_DELETE, THREAD_NEXT);
     assert!(cursor > 0);
     second.shutdown();
+    let mut retried_after_failed = false;
     harness.wait_pumped("second client delete returns home", |harness| {
+        if harness.observed.connection_state == Some(ConnectionState::Failed)
+            && !retried_after_failed
+        {
+            harness
+                .shell
+                .with(|handle| handle.request_retry().expect("retry shell"));
+            retried_after_failed = true;
+        }
         if !harness.observed.saw_next_catalog_removal || !harness.observed.saw_next_thread_gone {
             return false;
         }
         composer::with_main_view(&mut harness.visual, harness.window, |view, _window, _cx| {
-            matches!(view.route(), Route::Home | Route::Draft { .. })
+            view.route_view().catalog().thread(THREAD_THIRD).is_some()
+                && matches!(view.route(), Route::Home | Route::Draft { .. })
                 && view.route().thread_id().is_none()
         })
     });

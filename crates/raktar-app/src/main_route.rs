@@ -107,6 +107,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         let delete_route = self.handle_delete_catalog_update(&data, cx);
         self.view = self.view.clone().apply_catalog(data);
+        self.prune_discard_undo_for_catalog(cx);
         self.sync_rename_for_catalog(cx);
         self.sync_row_menu_for_catalog(cx);
         if let Some(route) = delete_route {
@@ -126,9 +127,16 @@ impl MainWindow {
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.set_app_shown();
         let before = self.current_thread_id();
+        let deleted_thread_id = data
+            .as_ref()
+            .filter(|thread| thread.phase == raktar_client::ThreadPhase::Deleted)
+            .map(|thread| thread.thread_id.clone());
         let delete_route = self.handle_delete_thread_update(data.as_ref(), cx);
         self.sync_rename_for_thread(data.as_ref(), cx);
         self.view = self.view.clone().apply_thread(data);
+        if let Some(thread_id) = deleted_thread_id {
+            self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
+        }
         if let Some(route) = delete_route {
             self.apply_delete_replacement_route(route, cx);
             self.apply_saved_text_recovery(cx);

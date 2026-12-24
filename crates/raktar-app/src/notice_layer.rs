@@ -59,6 +59,15 @@ impl NoticeLayer {
         })
     }
 
+    pub(crate) fn kinds(&self, cx: &App) -> Vec<crate::notices::NoticeKind> {
+        let Some(host) = &self.host else {
+            return Vec::new();
+        };
+        host.read_with(cx, |host, _| {
+            host.notices().iter().map(|notice| notice.kind).collect()
+        })
+    }
+
     pub(crate) fn tab_stops(&self, cx: &App) -> Vec<gpui::FocusHandle> {
         let Some(host) = &self.host else {
             return Vec::new();
@@ -102,5 +111,9 @@ impl MainWindow {
 
     pub fn notice_texts(&self, cx: &App) -> Vec<String> {
         self.notice_layer.texts(cx)
+    }
+
+    pub fn notice_kinds(&self, cx: &App) -> Vec<crate::notices::NoticeKind> {
+        self.notice_layer.kinds(cx)
     }
 }

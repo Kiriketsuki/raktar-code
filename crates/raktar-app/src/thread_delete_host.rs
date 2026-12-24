@@ -23,6 +23,7 @@ use crate::route_view::Route;
 use crate::thread_actions_texts::thread_action_error_reason;
 use crate::thread_data::ThreadData;
 use crate::thread_delete_model::{DeleteEffect, ThreadDeleteModel};
+use crate::thread_list_view::thread_row_id;
 
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
 
@@ -37,6 +38,8 @@ pub(crate) struct ThreadDeleteHost {
     delete_call: Option<Arc<dyn DeleteThreadCall>>,
     confirm_before_delete: bool,
     pending_dialog_close: bool,
+    pending_focus_snapshot: Option<(Vec<String>, String)>,
+    pending_focus_apply: Option<(Vec<String>, String)>,
     navigation_error: Option<String>,
     state_operate_override: Option<bool>,
 }
@@ -51,6 +54,8 @@ impl ThreadDeleteHost {
             delete_call: None,
             confirm_before_delete: true,
             pending_dialog_close: false,
+            pending_focus_snapshot: None,
+            pending_focus_apply: None,
             navigation_error: None,
             state_operate_override: None,
         }
@@ -122,6 +127,8 @@ impl MainWindow {
         let Some(row) = self.view.catalog().thread(thread_id).cloned() else {
             return;
         };
+        let rows_before = self.ordered_sidebar_row_keys();
+        let row_key = thread_row_id(&row.thread_id);
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
         let can_operate = self.can_operate_threads();
         let connected = self.state.connection.state == ConnectionState::Connected;
@@ -138,6 +145,11 @@ impl MainWindow {
             || new_command_id(random_id_source).map_err(|error| error.message().to_string()),
         );
         self.thread_delete.model = next;
+        if self.thread_delete.model.is_confirming()
+            || self.thread_delete.model.is_own_delete(thread_id)
+        {
+            self.thread_delete.pending_focus_snapshot = Some((rows_before, row_key));
+        }
         let _ = self.apply_delete_effects(effects, Some(window), cx);
         cx.notify();
     }
@@ -145,6 +157,7 @@ impl MainWindow {
     fn on_delete_dialog_event(&mut self, event: DialogEvent, cx: &mut Context<Self>) {
         match event {
             DialogEvent::Cancelled => {
+                self.thread_delete.pending_focus_snapshot = None;
                 let model = std::mem::take(&mut self.thread_delete.model);
                 let (next, effects) = model.cancel_dialog();
                 self.thread_delete.model = next;
@@ -170,7 +183,7 @@ impl MainWindow {
         command_id: &str,
         result: Result<DeleteThreadReply, ClientError>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let outcome = result
             .map(|reply| reply.cursor)
             .map_err(|error| thread_action_error_reason(&error, false));
@@ -179,10 +192,17 @@ impl MainWindow {
         let model = std::mem::take(&mut self.thread_delete.model);
         let (next, effects) = model.on_command_finished(command_id, outcome, &route, &catalog);
         self.thread_delete.model = next;
+        if let Some((_, row_key)) = self.thread_delete.pending_focus_snapshot.as_ref()
+            && let Some(thread_id) = row_key.strip_prefix("thread-row:")
+            && !self.thread_delete.model.is_own_delete(thread_id)
+        {
+            self.thread_delete.pending_focus_snapshot = None;
+        }
         if let Some(replacement) = self.apply_delete_effects(effects, None, cx) {
             self.apply_delete_replacement_route(replacement, cx);
         }
         cx.notify();
+        true
     }
 
     /// Process a live catalog update before RouteView settles, returning any own-delete route.
@@ -196,6 +216,14 @@ impl MainWindow {
         let model = std::mem::take(&mut self.thread_delete.model);
         let (next, effects) = model.on_catalog_changed(catalog, &route, &environment_id);
         self.thread_delete.model = next;
+        if catalog.phase == raktar_client::CatalogPhase::Live
+            && let Some((rows_before, row_key)) = self.thread_delete.pending_focus_snapshot.as_ref()
+            && let Some(thread_id) = row_key.strip_prefix("thread-row:")
+            && catalog.thread(thread_id).is_none()
+        {
+            self.thread_delete.pending_focus_apply = Some((rows_before.clone(), row_key.clone()));
+            self.thread_delete.pending_focus_snapshot = None;
+        }
         self.apply_delete_effects(effects, None, cx)
     }
 
@@ -242,13 +270,19 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.thread_delete.pending_dialog_close {
-            return;
+        if self.thread_delete.pending_dialog_close {
+            self.thread_delete.pending_dialog_close = false;
+            let dialog = self.thread_delete.dialog();
+            if dialog.read(cx).is_open() {
+                dialog.update(cx, |dialog, cx| dialog.close(window, cx));
+            }
         }
-        self.thread_delete.pending_dialog_close = false;
-        let dialog = self.thread_delete.dialog();
-        if dialog.read(cx).is_open() {
-            dialog.update(cx, |dialog, cx| dialog.close(window, cx));
+        if let Some((rows_before, row_key)) = self.thread_delete.pending_focus_apply.take()
+            && !self.is_delete_dialog_open(cx)
+            && !self.is_thread_rename_open()
+        {
+            self.drafts.focus_pending = false;
+            self.focus_after_keyboard_discard(&rows_before, &row_key, true, window, cx);
         }
     }
 
@@ -360,7 +394,13 @@ impl MainWindow {
             DeleteEffect::ClearSavedText {
                 environment_id,
                 thread_id,
-            } => delete_thread_saved_texts(cx, &ThreadTextKey::new(environment_id, thread_id)),
+            } => {
+                delete_thread_saved_texts(
+                    cx,
+                    &ThreadTextKey::new(environment_id, thread_id.clone()),
+                );
+                self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
+            }
             DeleteEffect::ShowError { id, text, reason } => {
                 self.push_notice(
                     Notice::timed(id, NoticeKind::Error, text).with_copy(reason),

@@ -212,7 +212,7 @@ impl MainWindow {
         command_id: &str,
         result: Result<RenameThreadReply, ClientError>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let outcome = result
             .map(|reply| reply.cursor)
             .map_err(|error| thread_action_error_reason(&error, true));
@@ -221,6 +221,7 @@ impl MainWindow {
         self.thread_rename.model = next;
         self.apply_rename_effects(effects, None, cx);
         cx.notify();
+        true
     }
 
     pub(crate) fn sync_rename_for_catalog(&mut self, cx: &mut Context<Self>) {
@@ -472,6 +473,7 @@ impl MainWindow {
             &self.close_focus,
             self.new_thread_button_focus(),
             &self.settings_ui.sidebar_focus,
+            &self.sidebar_discard.undo_focus,
             &self.work_panel.toggle_focus,
             &self.composer.chooser_focus,
             &self.composer.mode_focus,
@@ -486,6 +488,14 @@ impl MainWindow {
             &self.notice_focus,
         ];
         if known_buttons.iter().any(|handle| *handle == &focused) {
+            return true;
+        }
+        if self
+            .sidebar_discard
+            .discard_focus_handles
+            .values()
+            .any(|handle| handle == &focused)
+        {
             return true;
         }
         self.notice_layer.tab_stops(cx).contains(&focused)

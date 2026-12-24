@@ -22,6 +22,7 @@ use raktar_app::preferences::DevicePreferences;
 use raktar_app::route_view::Route;
 use raktar_app::row_menu_model::{ROW_MENU_DELETE_INDEX, row_menu_entries};
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
+use raktar_app::sidebar_discard_host::{SIDEBAR_DISCARD_UNDO_ID, thread_discard_id};
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::theme::Theme;
 use raktar_app::thread_actions_texts::{
@@ -30,6 +31,8 @@ use raktar_app::thread_actions_texts::{
 };
 use raktar_app::thread_delete_host::DeleteThreadCall;
 use raktar_app::thread_list_view::thread_row_id;
+use raktar_app::thread_rename_host::SIDEBAR_RENAME_FIELD_ID;
+use raktar_app::thread_rename_model::RenameTarget;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{
     CatalogPhase, ClientError, ConnectionState, DeleteThreadInput, DeleteThreadReply, ThreadPhase,
@@ -660,4 +663,55 @@ fn spec_14_b166_saved_unsent_text_cleared_on_live_or_deleted_only(cx: &mut TestA
     );
     assert_eq!(saved_unsent(&fix, T_NEWEST), None);
     assert_eq!(saved_unsent(&fix, T_FOURTH), None);
+}
+
+#[gpui::test]
+fn pr622_discard_control_right_click_rename_hiding_undo_prune_and_focus(cx: &mut TestAppContext) {
+    let seeded = seed_unsent_texts(&[T_MIDDLE]);
+    let mut fix = open_fixture_with(cx, "delete-pr622", three_threads(), move |store| {
+        store.save_thread_texts(&seeded).expect("seed thread texts");
+    });
+    with_main(&mut fix.visual, fix.window, |v, w, cx| {
+        let handle = v.thread_row_focus_handle(T_MIDDLE).expect("row handle");
+        w.focus(&handle, cx);
+    });
+    draw_frames(&mut fix.visual);
+    let discard_id = thread_discard_id(T_MIDDLE);
+    let discard_pos = support::bounds_of(&mut fix.visual, &discard_id)
+        .expect("discard button visible on focused draft row")
+        .center();
+    click_at(&mut fix.visual, discard_pos, MouseButton::Right, 1);
+    assert!(with_main(&mut fix.visual, fix.window, |v, _, _| {
+        v.is_row_menu_open()
+    }));
+    press_key(&mut fix, "escape");
+
+    with_main(&mut fix.visual, fix.window, |v, w, cx| {
+        v.start_thread_rename(T_MIDDLE, RenameTarget::SidebarRow, w, cx);
+    });
+    draw_frames(&mut fix.visual);
+    assert!(support::bounds_of(&mut fix.visual, SIDEBAR_RENAME_FIELD_ID).is_some());
+    assert!(support::bounds_of(&mut fix.visual, &discard_id).is_none());
+    press_key(&mut fix, "escape");
+
+    let discard_pos = support::bounds_of(&mut fix.visual, &discard_id)
+        .expect("discard button returns after rename closes")
+        .center();
+    click_at(&mut fix.visual, discard_pos, MouseButton::Left, 1);
+    assert!(support::bounds_of(&mut fix.visual, SIDEBAR_DISCARD_UNDO_ID).is_some());
+
+    with_main(&mut fix.visual, fix.window, |v, w, cx| {
+        v.set_confirm_before_delete(false);
+        v.request_thread_delete(T_MIDDLE, w, cx);
+    });
+    draw_frames(&mut fix.visual);
+    let cmd_id = fix.delete_call.snapshot()[0].0.clone();
+    let remaining = vec![three_threads()[0].clone(), three_threads()[2].clone()];
+    apply_catalog(&mut fix, live_catalog(remaining));
+    send_delete_reply(&mut fix, cmd_id, Ok(DeleteThreadReply { cursor: 9 }));
+    assert!(support::bounds_of(&mut fix.visual, SIDEBAR_DISCARD_UNDO_ID).is_none());
+    assert_eq!(
+        focused_id(&mut fix.visual).as_deref(),
+        Some(thread_row_id(T_OLDEST).as_str())
+    );
 }

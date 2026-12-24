@@ -212,6 +212,7 @@ pub struct MainWindow {
     pub(crate) row_menu: crate::row_menu_host::RowMenuHost,
     pub(crate) thread_rename: crate::thread_rename_host::ThreadRenameHost,
     pub(crate) thread_delete: crate::thread_delete_host::ThreadDeleteHost,
+    pub(crate) sidebar_discard: crate::sidebar_discard_host::SidebarDiscardHost,
     pub(crate) visits: crate::thread_visit_host::VisitHost,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) settings_ui: SettingsUi,
@@ -274,6 +275,7 @@ impl MainWindow {
             row_menu,
             thread_rename: crate::thread_rename_host::ThreadRenameHost::new(),
             thread_delete,
+            sidebar_discard: crate::sidebar_discard_host::SidebarDiscardHost::new(cx),
             visits: crate::thread_visit_host::VisitHost::new(cx),
             open_parts,
             settings_ui,
@@ -546,12 +548,10 @@ impl MainWindow {
                 self.apply_stop_reply(command_id, result, cx)
             }
             ShellEvent::RenameThread { command_id, result } => {
-                self.apply_rename_result(&command_id, result, cx);
-                true
+                self.apply_rename_result(&command_id, result, cx)
             }
             ShellEvent::DeleteThread { command_id, result } => {
-                self.apply_delete_result(&command_id, result, cx);
-                true
+                self.apply_delete_result(&command_id, result, cx)
             }
             ShellEvent::EmergencyStop {
                 command_id,

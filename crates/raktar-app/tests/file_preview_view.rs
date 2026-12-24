@@ -676,3 +676,44 @@ fn p4_b22_wrap_off_long_line_scrolls_sideways(cx: &mut TestAppContext) {
         .expect("line text after scroll");
     assert!(after.origin.x.as_f32() < before.origin.x.as_f32());
 }
+
+#[gpui::test]
+fn q1_b22_wrap_off_long_line_after_short_first_line(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "q1-long-line", "/work");
+    let mut lines: Vec<String> = (1..=49).map(|index| format!("line {index}")).collect();
+    lines.push(format!("line 50 {}", "c".repeat(2_000)));
+    let contents = lines.join("\n");
+    let read = open_preview(&mut visual, window, "docs/lines.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/lines.txt", &contents, false)),
+    );
+    click_selector(&mut visual, FILE_PREVIEW_WRAP_ID);
+    for _ in 0..10 {
+        if visual.debug_bounds(FILE_PREVIEW_LAST_LINE_ID).is_some() {
+            break;
+        }
+        wheel_preview(&mut visual, 0.0, -1_000.0);
+    }
+    let view = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines");
+    let before = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("line 50");
+    assert!(
+        before.origin.x.as_f32() + before.size.width.as_f32()
+            > view.origin.x.as_f32() + view.size.width.as_f32()
+    );
+    wheel_preview(&mut visual, -100_000.0, 0.0);
+    let after = visual
+        .debug_bounds(FILE_PREVIEW_LAST_LINE_ID)
+        .expect("line 50 after scroll");
+    assert!(
+        after.origin.x.as_f32() + after.size.width.as_f32()
+            <= view.origin.x.as_f32() + view.size.width.as_f32() + 0.5
+    );
+    assert!(after.origin.x.as_f32() + after.size.width.as_f32() > view.origin.x.as_f32());
+}

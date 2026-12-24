@@ -363,6 +363,7 @@ fn render_lines(
         let handle = handlers.lists.plain.clone();
         let contents = Arc::clone(&text.contents);
         let theme = *theme;
+        let longest_line = longest_line_index(&contents);
         uniform_list(
             FILE_PREVIEW_LIST_ID,
             total_lines,
@@ -372,6 +373,7 @@ fn render_lines(
             },
         )
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .with_width_from_item(longest_line)
         .track_scroll(&handle)
         .h_full()
         .w_full()
@@ -389,6 +391,14 @@ fn render_lines(
         .min_h(px(0.0))
         .child(body)
         .into_any_element()
+}
+
+fn longest_line_index(contents: &str) -> Option<usize> {
+    contents
+        .lines()
+        .enumerate()
+        .max_by_key(|(_, line)| line.len())
+        .map(|(index, _)| index)
 }
 
 fn render_line_rows(

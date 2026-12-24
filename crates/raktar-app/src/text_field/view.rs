@@ -38,17 +38,16 @@ pub(crate) fn non_composer_text_field_focused(window: &Window, cx: &App) -> bool
 
 fn set_non_composer_focus(cx: &mut App, handle: FocusHandle) {
     if cx.try_global::<TextFieldFocus>().is_some() {
-        cx.update_global::<TextFieldFocus, _>(|state, _| state.non_composer = Some(handle));
+        cx.global_mut::<TextFieldFocus>().non_composer = Some(handle);
     }
 }
 
 fn clear_non_composer_focus(cx: &mut App, handle: &FocusHandle) {
     if cx.try_global::<TextFieldFocus>().is_some() {
-        cx.update_global::<TextFieldFocus, _>(|state, _| {
-            if state.non_composer.as_ref() == Some(handle) {
-                state.non_composer = None;
-            }
-        });
+        let state = cx.global_mut::<TextFieldFocus>();
+        if state.non_composer.as_ref() == Some(handle) {
+            state.non_composer = None;
+        }
     }
 }
 

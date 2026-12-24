@@ -21,6 +21,7 @@ use crate::timeline_follow::{FollowEvent, FollowMode, FollowState, KeptPlace, Ke
 use crate::timeline_rows::{
     EarlyMessage, RowContext, TimelineRow, shows_empty_note, timeline_rows_with_context,
 };
+use crate::tool_rows::{ToolDetailCache, sync_tool_details};
 
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
@@ -69,6 +70,7 @@ pub struct TimelineModel {
     follow: FollowState,
     kept: KeptPlaces,
     open_rows: BTreeSet<String>,
+    tool_details: ToolDetailCache,
     expanded_rows: BTreeSet<String>,
     early: Option<EarlyMessage>,
     notice: Option<TimelineNotice>,
@@ -101,6 +103,7 @@ impl TimelineModel {
             follow: FollowState::new(),
             kept: KeptPlaces::new(),
             open_rows: BTreeSet::new(),
+            tool_details: ToolDetailCache::new(),
             expanded_rows: BTreeSet::new(),
             early: None,
             notice: None,
@@ -191,6 +194,17 @@ impl TimelineModel {
         self.present = present;
     }
 
+    pub fn present(&self) -> PresentTime {
+        self.present
+    }
+
+    pub fn has_active_run_status(&self) -> bool {
+        self.rows.iter().any(|row| match row {
+            TimelineRow::Tool(tool) => tool.kind == crate::tool_rows::ToolRowKind::Status,
+            _ => false,
+        })
+    }
+
     pub fn time_display(&self, server_time: &str) -> Option<TimeDisplay> {
         (self.time_text)(server_time, &self.zone, self.present, self.clock_style)
     }
@@ -213,10 +227,48 @@ impl TimelineModel {
         self.open_rows.contains(row_id)
     }
 
+    pub fn open_rows(&self) -> &BTreeSet<String> {
+        &self.open_rows
+    }
+
+    pub fn tool_detail(&self, item_id: &str) -> Option<Arc<str>> {
+        self.tool_details.detail(item_id).cloned()
+    }
+
     pub fn toggle_open_row(&mut self, row_id: &str) {
         if !self.open_rows.remove(row_id) {
             self.open_rows.insert(row_id.to_string());
         }
+    }
+
+    pub(crate) fn refresh_tool_details(&mut self) {
+        let content_tag = self
+            .content
+            .as_ref()
+            .map(|content| Arc::as_ptr(content) as usize)
+            .unwrap_or(0);
+        let items = self
+            .content
+            .as_deref()
+            .map(|content| array_field(content, ITEMS_FIELD))
+            .unwrap_or(&[]);
+        let overrides = self.item_overrides.as_deref();
+        let mut open_rows = std::mem::take(&mut self.open_rows);
+        sync_tool_details(
+            &mut open_rows,
+            &mut self.tool_details,
+            &self.rows,
+            items,
+            overrides,
+            content_tag,
+        );
+        self.open_rows = open_rows;
+    }
+
+    pub(crate) fn refresh_status_labels_at(&mut self, now: PresentTime) -> Option<usize> {
+        let content = self.content.as_deref()?;
+        let runs = array_field(content, RUNS_FIELD);
+        crate::run_status_row::refresh_status_labels(&mut self.rows, runs, now.unix_seconds())
     }
 
     pub fn leave_thread(&mut self, first_row: &str, block_index: Option<usize>, offset: i32) {
@@ -252,6 +304,7 @@ impl TimelineModel {
         self.item_overrides = None;
         self.rows.clear();
         self.row_positions.clear();
+        self.tool_details.clear();
         self.row_context = RowContext::default();
         self.empty_note = false;
         self.notice = None;
@@ -336,6 +389,9 @@ impl TimelineModel {
         let entry = data.item_overrides.as_ref()?.get_entry(id)?;
         let row_index = *self.row_positions.get(id)?;
         let next_row = self.row_context.row_for_item(&entry.item)?;
+        if !matches!(next_row, TimelineRow::User(_) | TimelineRow::Assistant(_)) {
+            return None;
+        }
         if !same_row_kind(self.rows.get(row_index), &next_row) {
             return None;
         }
@@ -347,6 +403,7 @@ impl TimelineModel {
         if !row_changed {
             return Some(TimelineChange::default());
         }
+        self.refresh_tool_details();
         self.follow = self.follow.apply(FollowEvent::NewContent);
         Some(TimelineChange {
             rows_reset: false,
@@ -362,6 +419,8 @@ impl TimelineModel {
         self.rows = rows;
         self.row_context = context;
         self.rebuild_row_positions();
+        self.refresh_tool_details();
+        let _ = self.refresh_status_labels_at(self.present);
         self.empty_note = self.compute_empty_note();
         if rows_changed && !first_load {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -401,6 +460,8 @@ impl TimelineModel {
         self.rows = rows;
         self.row_context = context;
         self.rebuild_row_positions();
+        self.refresh_tool_details();
+        let _ = self.refresh_status_labels_at(self.present);
         self.empty_note = self.compute_empty_note();
         if rows_changed && !self.rows.is_empty() {
             self.follow = self.follow.apply(FollowEvent::NewContent);

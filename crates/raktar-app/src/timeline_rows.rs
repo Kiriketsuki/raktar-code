@@ -1,13 +1,16 @@
 //! Pure timeline rows of spec 11 B7 to B13, B36 and B60.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::Mutex;
 
 use serde_json::Value;
 
 use crate::approval_card::{ApprovalRow, PendingApprovalRequest};
 use crate::route_view::{ItemOverride, ItemOverrides};
+use crate::run_status_row::{append_active_run_rows, interrupted_run_row, interrupted_runs};
+pub use crate::tool_rows::ToolRow;
+pub(crate) use crate::tool_rows::log_unknown_item_types;
+use crate::tool_rows::{KnownItemType, tool_row_from_item, waiting_approval_runs};
 
 pub const RUN_STATUS_QUEUED: &str = "queued";
 pub const RUN_STATUS_PREPARING: &str = "preparing";
@@ -26,26 +29,7 @@ pub const ITEM_STATUS_CANCELLED: &str = "cancelled";
 pub const EARLY_STATUS: &str = "pending";
 
 const ITEM_TYPE_MESSAGE: &str = "message";
-const UNKNOWN_ITEM_TYPE: &str = "unknown";
-const UNKNOWN_TIMELINE_ITEM_LOG_EVENT: &str = "unknown_timeline_item";
 const THREAD_ID_FIELD: &str = "thread_id";
-const KNOWN_ITEM_TYPES: [&str; 15] = [
-    "message",
-    "reasoning",
-    "error",
-    "notice",
-    "command",
-    "file_read",
-    "file_change",
-    "search",
-    "web_search",
-    "other_tool",
-    "plan",
-    "proposed_plan",
-    "request",
-    "tool",
-    "approval_request",
-];
 const ROLE_USER: &str = "user";
 const ROLE_ASSISTANT: &str = "assistant";
 
@@ -62,7 +46,6 @@ const ROLE_FIELD: &str = "role";
 const TEXT_FIELD: &str = "text";
 const CREATED_AT_FIELD: &str = "created_at";
 const UPDATED_AT_FIELD: &str = "updated_at";
-const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
 const REQUEST_ID_FIELD: &str = "request_id";
 const KIND_FIELD: &str = "kind";
 const DETAIL_FIELD: &str = "detail";
@@ -83,8 +66,6 @@ const ENDED_RUN_STATUSES: [&str; 4] = [
     RUN_STATUS_FAILED,
     RUN_STATUS_CANCELLED,
 ];
-
-static UNKNOWN_ITEMS_LOGGED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
 #[cfg(test)]
 thread_local! {
@@ -141,15 +122,17 @@ pub struct RowContext {
     ended_runs: HashSet<String>,
     last_assistant: HashMap<String, String>,
     pending_requests: HashMap<String, PendingApprovalRequest>,
+    waiting_approval_runs: HashSet<String>,
 }
 
 impl RowContext {
-    fn new(runs: &[Value], _items: &[Value], pending_requests: &[Value]) -> Self {
+    fn new(runs: &[Value], items: &[Value], pending_requests: &[Value]) -> Self {
         Self {
             queued_runs: queued_run_ids(runs),
             ended_runs: ended_run_ids(runs),
             last_assistant: HashMap::new(),
             pending_requests: pending_request_map(pending_requests),
+            waiting_approval_runs: waiting_approval_runs(items, pending_requests),
         }
     }
 
@@ -160,14 +143,9 @@ impl RowContext {
             &self.ended_runs,
             &self.last_assistant,
             &self.pending_requests,
+            &self.waiting_approval_runs,
         )
     }
-}
-
-/// Row place for the tool rows of issue #335.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolRow {
-    pub item_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,31 +239,6 @@ fn thread_id_of(thread: &Value) -> Option<&str> {
         })
 }
 
-pub(crate) fn log_unknown_item_types(thread_id: &str, items: &[Value]) {
-    for item in items {
-        let item_type = item
-            .get(TYPE_FIELD)
-            .and_then(Value::as_str)
-            .unwrap_or(UNKNOWN_ITEM_TYPE);
-        if KNOWN_ITEM_TYPES.contains(&item_type) {
-            continue;
-        }
-        let key = (thread_id.to_string(), item_type.to_string());
-        let should_log = {
-            let Ok(mut logged) = UNKNOWN_ITEMS_LOGGED.lock() else {
-                return;
-            };
-            logged.insert(key)
-        };
-        if should_log {
-            crate::app_log_writer::log_event(
-                UNKNOWN_TIMELINE_ITEM_LOG_EVENT,
-                &[("type", item_type), ("thread_id", thread_id)],
-            );
-        }
-    }
-}
-
 /// Build rows and the context needed for one streamed item change.
 pub fn timeline_rows_with_context(
     runs: &[Value],
@@ -306,10 +259,41 @@ pub fn timeline_rows_with_context(
         .collect();
     ordered.sort_by_key(|(ordinal, _)| *ordinal);
     context.last_assistant = last_assistant_messages(&ordered, &context.queued_runs);
+    let mut last_ordinal_by_run: HashMap<&str, u64> = HashMap::new();
+    for (ordinal, item) in &ordered {
+        if let Some(run_id) = text_field(item, RUN_ID_FIELD) {
+            last_ordinal_by_run.insert(run_id, *ordinal);
+        }
+    }
+    let interrupted = interrupted_runs(runs);
+    let mut emitted_stops: HashSet<String> = HashSet::new();
     let mut rows = Vec::new();
-    for (_, item) in &ordered {
+    for (ordinal, item) in &ordered {
         if let Some(row) = context.row_for_item(item) {
             rows.push(row);
+        }
+        let Some(run_id) = text_field(item, RUN_ID_FIELD) else {
+            continue;
+        };
+        if last_ordinal_by_run.get(run_id) != Some(ordinal)
+            || !emitted_stops.insert(run_id.to_string())
+        {
+            continue;
+        }
+        if let Some(run) = interrupted
+            .iter()
+            .find(|run| text_field(run, RUN_ID_FIELD) == Some(run_id))
+            && let Some(row) = interrupted_run_row(run)
+        {
+            rows.push(TimelineRow::Tool(row));
+        }
+    }
+    for run in &interrupted {
+        if let Some(run_id) = text_field(run, RUN_ID_FIELD)
+            && emitted_stops.insert(run_id.to_string())
+            && let Some(row) = interrupted_run_row(run)
+        {
+            rows.push(TimelineRow::Tool(row));
         }
     }
     if let Some(early) = early
@@ -317,6 +301,13 @@ pub fn timeline_rows_with_context(
     {
         rows.push(TimelineRow::User(early_message_row(early)));
     }
+    let ordered_refs: Vec<&Value> = ordered.iter().map(|(_, item)| *item).collect();
+    append_active_run_rows(
+        &mut rows,
+        runs,
+        &ordered_refs,
+        &context.waiting_approval_runs,
+    );
     (rows, context)
 }
 
@@ -392,12 +383,25 @@ fn item_row(
     ended_runs: &HashSet<String>,
     last_assistant: &HashMap<String, String>,
     pending_requests: &HashMap<String, PendingApprovalRequest>,
+    waiting_approval_runs: &HashSet<String>,
 ) -> Option<TimelineRow> {
-    if text_field(item, TYPE_FIELD) == Some(ITEM_TYPE_APPROVAL_REQUEST) {
-        return approval_row(item, pending_requests).map(TimelineRow::Approval);
-    }
-    if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE) {
-        return None;
+    let kind = KnownItemType::from_wire(text_field(item, TYPE_FIELD).unwrap_or(""))?;
+    match kind {
+        KnownItemType::ApprovalRequest => {
+            return approval_row(item, pending_requests).map(TimelineRow::Approval);
+        }
+        KnownItemType::Message => {}
+        KnownItemType::ProposedPlan | KnownItemType::Request | KnownItemType::Tool => {
+            return None;
+        }
+        _ => {
+            let run_id = text_field(item, RUN_ID_FIELD);
+            if run_id.is_some_and(|id| queued_runs.contains(id)) {
+                return None;
+            }
+            let waiting = run_id.is_some_and(|id| waiting_approval_runs.contains(id));
+            return tool_row_from_item(item, kind, waiting).map(TimelineRow::Tool);
+        }
     }
     let run_id = text_field(item, RUN_ID_FIELD);
     if run_id.is_some_and(|id| queued_runs.contains(id)) {

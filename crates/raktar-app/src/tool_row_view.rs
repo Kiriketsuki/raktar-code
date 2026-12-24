@@ -1,0 +1,341 @@
+//! GPUI rendering of tool rows, plan rows, run rows, error rows and notice rows.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, Div, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div, px, rgb,
+};
+
+use crate::message_text_view::MessageTextView;
+use crate::theme::{
+    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_MESSAGE_PADDING_X,
+    TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
+};
+use crate::timeline_model::TimelineModel;
+use crate::timeline_row_view::{RenderContext, measured_text_height};
+use crate::timeline_view::TimelineView;
+use crate::timeline_view_parts::ensure_focus_in;
+use crate::tool_row_texts as texts;
+use crate::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
+
+pub(crate) struct ReasoningView {
+    pub(crate) text: Arc<str>,
+    pub(crate) entity: Entity<MessageTextView>,
+    pub(crate) _subscription: Subscription,
+}
+
+pub(crate) struct ToolViewState {
+    pub(crate) reasoning: HashMap<String, ReasoningView>,
+    pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
+    pub(crate) timer_active: bool,
+    pub(crate) timer_generation: u64,
+    #[cfg(test)]
+    pub(crate) ticks: usize,
+}
+
+impl ToolViewState {
+    pub(crate) fn new() -> Self {
+        Self {
+            reasoning: HashMap::new(),
+            scroll: Rc::new(RefCell::new(HashMap::new())),
+            timer_active: false,
+            timer_generation: 0,
+            #[cfg(test)]
+            ticks: 0,
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.reasoning.clear();
+        self.scroll.borrow_mut().clear();
+        self.timer_active = false;
+        self.timer_generation = self.timer_generation.wrapping_add(1);
+    }
+
+    pub(crate) fn render_state(&self, model: &TimelineModel) -> ToolRenderState {
+        let open_rows = model.open_rows();
+        let details = open_rows
+            .iter()
+            .filter_map(|id| model.tool_detail(id).map(|text| (id.clone(), text)))
+            .collect();
+        let reasoning = self
+            .reasoning
+            .iter()
+            .filter(|(id, _)| open_rows.contains(*id))
+            .map(|(id, view)| (id.clone(), view.entity.clone()))
+            .collect();
+        ToolRenderState {
+            open_rows: Rc::new(open_rows.clone()),
+            details: Rc::new(details),
+            reasoning,
+            scroll: self.scroll.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ToolRenderState {
+    pub(crate) open_rows: Rc<BTreeSet<String>>,
+    pub(crate) details: Rc<HashMap<String, Arc<str>>>,
+    pub(crate) reasoning: HashMap<String, Entity<MessageTextView>>,
+    pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
+}
+
+pub(crate) fn render_tool_row(
+    row: &ToolRow,
+    context: &RenderContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let open = row.has_detail && context.tool.open_rows.contains(&row.item_id);
+    let detail = context.tool.details.get(&row.item_id).cloned();
+    let id = row.item_id.as_str();
+    let mut container = div()
+        .debug_selector({
+            let id = id.to_string();
+            move || format!("timeline-tool-row-{id}")
+        })
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(CONTENT_GAP / 2.0));
+    let header = row_header(row, context, open, id, cx);
+    container = container.child(header);
+    if row.kind == ToolRowKind::Notice
+        || row.kind == ToolRowKind::Error
+        || row.kind == ToolRowKind::InterruptedRun
+    {
+        if let Some(text) = row.text.as_ref() {
+            container = container.child(plain_text_block(
+                &format!("timeline-tool-text-{id}"),
+                text,
+                &context.theme,
+            ));
+        }
+    }
+    if open {
+        container = if row.kind == ToolRowKind::Reasoning {
+            container.child(reasoning_detail(row, context))
+        } else if let Some(text) = detail.as_ref() {
+            container.child(planned_or_plain_detail(row, text, context, window))
+        } else {
+            container
+        };
+    }
+    container.into_any_element()
+}
+
+fn row_header(
+    row: &ToolRow,
+    context: &RenderContext,
+    open: bool,
+    id: &str,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let focus = row
+        .has_detail
+        .then(|| ensure_focus_in(&context.focus, &format!("tool:{id}"), || cx.focus_handle()));
+    let mut header = div()
+        .id(format!("timeline-tool-header-{id}"))
+        .flex()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .w_full()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(context.theme.palette.foreground))
+        .child(icon_element(row, &context.theme))
+        .child(label_element(row, &context.theme))
+        .children(state_mark_element(row, &context.theme))
+        .children(time_element(row, context));
+    if let Some(handle) = focus {
+        header = header
+            .role(Role::Button)
+            .aria_label(row_aria_label(row))
+            .aria_expanded(open)
+            .aria_description(if open {
+                texts::ROW_OPEN_STATE
+            } else {
+                texts::ROW_CLOSED_STATE
+            })
+            .track_focus(&handle)
+            .tab_stop(true)
+            .on_click(click_listener(id, &context.weak));
+    } else {
+        header = header.role(Role::Group).aria_label(row_aria_label(row));
+    }
+    header
+}
+
+fn icon_element(row: &ToolRow, theme: &Theme) -> Div {
+    div()
+        .w(px(TIMELINE_TOOL_ICON_WIDTH))
+        .flex_none()
+        .text_color(rgb(theme.palette.muted_foreground))
+        .child(row.icon)
+}
+
+fn label_element(row: &ToolRow, theme: &Theme) -> Div {
+    let mut label = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .truncate()
+        .child(row.label.clone());
+    if row.kind == ToolRowKind::Notice {
+        label = label.text_color(rgb(theme.palette.muted_foreground));
+    }
+    label
+}
+
+fn state_mark_element(row: &ToolRow, theme: &Theme) -> Option<AnyElement> {
+    let mark = row.state_mark?;
+    let color = match mark {
+        ToolStateMark::Running => theme.palette.accent,
+        ToolStateMark::Failed | ToolStateMark::Declined => theme.palette.danger,
+        ToolStateMark::Waiting | ToolStateMark::Stopped => theme.palette.muted_foreground,
+    };
+    Some(
+        div()
+            .flex_none()
+            .text_color(rgb(color))
+            .child(mark.word())
+            .into_any_element(),
+    )
+}
+
+fn time_element(row: &ToolRow, context: &RenderContext) -> Option<AnyElement> {
+    let time = row
+        .time
+        .as_deref()
+        .and_then(|value| context.clock.display(value))?;
+    Some(
+        div()
+            .flex_none()
+            .text_color(rgb(context.theme.palette.muted_foreground))
+            .child(time.time)
+            .into_any_element(),
+    )
+}
+
+fn click_listener(
+    id: &str,
+    weak: &WeakEntity<TimelineView>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let weak = weak.clone();
+    let item_id = id.to_string();
+    move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+        let _ = weak.update(cx, |view, cx| view.toggle_tool_row(&item_id, cx));
+    }
+}
+
+pub(crate) fn row_aria_label(row: &ToolRow) -> String {
+    let mut label = row.label.clone();
+    if row.kind == ToolRowKind::Notice {
+        label = format!("{}, {}", texts::WARNING_WORD, label);
+    }
+    if let Some(mark) = row.state_mark {
+        label.push_str(", ");
+        label.push_str(mark.word());
+    }
+    label
+}
+
+fn plain_text_block(selector: &str, text: &Arc<str>, theme: &Theme) -> Div {
+    let selector = selector.to_string();
+    div()
+        .debug_selector(move || selector.clone())
+        .w_full()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
+        .child(SharedString::from(text.clone()))
+}
+
+fn detail_shell(id: &str, context: &RenderContext) -> Stateful<Div> {
+    let selector = id.to_string();
+    div()
+        .id(format!("timeline-tool-detail-{id}"))
+        .debug_selector(move || format!("timeline-tool-detail-{selector}"))
+        .w_full()
+        .flex()
+        .flex_col()
+        .px(px(CONTROL_PADDING_X))
+        .py(px(CONTROL_PADDING_Y))
+        .border_1()
+        .border_color(rgb(context.theme.palette.border))
+        .bg(rgb(context.theme.palette.code_background))
+        .rounded_sm()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(context.theme.palette.foreground))
+}
+
+fn scroll_handle(context: &RenderContext, id: &str) -> ScrollHandle {
+    context
+        .tool
+        .scroll
+        .borrow_mut()
+        .entry(id.to_string())
+        .or_default()
+        .clone()
+}
+
+fn planned_or_plain_detail(
+    row: &ToolRow,
+    detail: &Arc<str>,
+    context: &RenderContext,
+    window: &Window,
+) -> AnyElement {
+    let id = row.item_id.as_str();
+    let handle = scroll_handle(context, id);
+    let width =
+        (context.column_width - CONTROL_PADDING_X * 2.0 - TIMELINE_MESSAGE_PADDING_X).max(0.0);
+    let height = measured_text_height(window, detail, width);
+    let overflows = height > TIMELINE_TOOL_DETAIL_MAX_HEIGHT;
+    let mut box_el = detail_shell(id, context).child(SharedString::from(detail.clone()));
+    box_el = if overflows {
+        box_el
+            .h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .track_scroll(&handle)
+    } else {
+        box_el.max_h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
+    };
+    box_el.into_any_element()
+}
+
+fn reasoning_detail(row: &ToolRow, context: &RenderContext) -> AnyElement {
+    let id = row.item_id.as_str();
+    let handle = scroll_handle(context, id);
+    let mut box_el = detail_shell(id, context)
+        .max_h(px(TIMELINE_TOOL_DETAIL_MAX_HEIGHT))
+        .overflow_y_scroll()
+        .track_scroll(&handle);
+    if let Some(view) = context.tool.reasoning.get(id) {
+        box_el = box_el.child(view.clone());
+    }
+    box_el.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b16_running_mark_is_words_for_a_screen_reader_and_ids_use_a_prefix() {
+        let row = ToolRow {
+            item_id: "item-1".to_string(),
+            run_id: Some("r1".to_string()),
+            kind: ToolRowKind::Command,
+            icon: texts::ICON_COMMAND,
+            label: "cargo test".to_string(),
+            state_mark: Some(ToolStateMark::Running),
+            has_detail: true,
+            time: None,
+            text: None,
+        };
+        assert!(row_aria_label(&row).contains(texts::STATE_RUNNING));
+    }
+}

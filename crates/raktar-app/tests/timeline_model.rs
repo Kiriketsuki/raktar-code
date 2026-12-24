@@ -14,6 +14,7 @@ use raktar_app::timeline_model::{COPY_FEEDBACK, ClipboardPort, TimelineModel};
 use raktar_app::timeline_rows::{
     EarlyMessage, MessageRole, StatusMark, TimelineRow, shows_empty_note, timeline_rows,
 };
+use raktar_app::tool_rows::{ToolRow, ToolRowKind, ToolStateMark};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
@@ -74,6 +75,28 @@ fn messages(rows: &[TimelineRow]) -> Vec<&raktar_app::timeline_rows::MessageRow>
             TimelineRow::Tool(_) | TimelineRow::Approval(_) => None,
         })
         .collect()
+}
+
+fn tool_rows(rows: &[TimelineRow]) -> Vec<&ToolRow> {
+    rows.iter()
+        .filter_map(|row| match row {
+            TimelineRow::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .collect()
+}
+
+fn item(id: &str, run_id: &str, ordinal: u64, kind: &str, status: &str, body: Value) -> Value {
+    json!({
+        "item_id": id,
+        "thread_id": "t1",
+        "run_id": run_id,
+        "ordinal": ordinal,
+        "type": kind,
+        "status": status,
+        "body": body,
+        "updated_at": "t"
+    })
 }
 
 fn stand_in_time(
@@ -484,6 +507,236 @@ fn b23_b24_a7_streaming_growth_keeps_row_and_completion_adds_time() {
     assert_eq!(row.text.as_ref(), "part two");
     assert!(!row.streaming);
     assert_eq!(row.time.as_deref(), Some("t2"));
+}
+
+#[test]
+fn b14_b15_b16_b17_b22_b63_b67_a6_a18_tool_plan_error_and_notice_rows() {
+    let items = vec![
+        item(
+            "r1",
+            "r1",
+            1,
+            "reasoning",
+            "completed",
+            json!({"text": "**think**"}),
+        ),
+        item(
+            "c1",
+            "r1",
+            2,
+            "command",
+            "completed",
+            json!({"title": "Run tests", "input": "cargo\u{1B}test", "output": "ok"}),
+        ),
+        item("c2", "r1", 3, "command", "failed", json!({"title": ""})),
+        item(
+            "p1",
+            "r1",
+            4,
+            "plan",
+            "running",
+            json!({"steps": [
+                {"text": "one", "state": "completed"},
+                {"text": "two", "state": "running"},
+                {"text": "three", "state": "pending"},
+                {"text": "four", "state": "pending"}
+            ]}),
+        ),
+        item(
+            "e1",
+            "r1",
+            5,
+            "error",
+            "failed",
+            json!({"tag": "mystery", "message": "gone"}),
+        ),
+        item(
+            "n1",
+            "r1",
+            6,
+            "notice",
+            "completed",
+            json!({"text": "Server restarted"}),
+        ),
+    ];
+    let rows = timeline_rows(&Value::Null, &[run("r1", "completed")], &[], &items, None);
+    let tools = tool_rows(&rows);
+    assert_eq!(tools.len(), 6);
+    assert_eq!(tools[0].kind, ToolRowKind::Reasoning);
+    assert!(tools[0].has_detail);
+    assert_eq!(tools[1].label, "Run tests");
+    assert_eq!(tools[1].state_mark, None);
+    assert!(tools[1].has_detail);
+    assert_eq!(tools[2].label, "Command");
+    assert_eq!(tools[2].state_mark, Some(ToolStateMark::Failed));
+    assert_eq!(tools[3].kind, ToolRowKind::Plan);
+    assert!(tools[3].label.contains('1') && tools[3].label.contains('4'));
+    assert!(tools[3].label.contains("two"));
+    assert_eq!(tools[4].label, "Agent error");
+    assert_eq!(tools[4].text.as_deref(), Some("gone"));
+    assert_eq!(tools[5].kind, ToolRowKind::Notice);
+    assert_eq!(tools[5].text.as_deref(), Some("Server restarted"));
+    assert!(!tools[5].has_detail);
+}
+
+#[test]
+fn b16_b21_a6_approval_wait_makes_tool_row_waiting_and_thinking_shows_wait() {
+    let items = vec![
+        item(
+            "c1",
+            "r1",
+            1,
+            "command",
+            "running",
+            json!({"title": "echo hello"}),
+        ),
+        item(
+            "req",
+            "r1",
+            2,
+            "approval_request",
+            "waiting",
+            json!({"request_id": "req-1", "kind": "command", "detail": "echo hello"}),
+        ),
+    ];
+    let pending = vec![json!({"request_id": "req-1", "kind": "command", "answer_state": "live"})];
+    let rows = timeline_rows(
+        &Value::Null,
+        &[run("r1", "running")],
+        &pending,
+        &items,
+        None,
+    );
+    let tools = tool_rows(&rows);
+    assert_eq!(tools[0].kind, ToolRowKind::Command);
+    assert_eq!(tools[0].state_mark, Some(ToolStateMark::Waiting));
+    let thinking = tools
+        .iter()
+        .find(|tool| tool.kind == ToolRowKind::Thinking)
+        .expect("thinking row");
+    assert_eq!(thinking.label, "Waiting for your approval");
+    assert!(tools.iter().any(|tool| tool.kind == ToolRowKind::Status));
+}
+
+#[test]
+fn b21_a6_elapsed_time_is_a_value_and_one_status_row_shows() {
+    let data = thread_data(
+        1,
+        vec![json!({"run_id": "r1", "ordinal": 1, "status": "running",
+            "started_at": "2026-01-15T17:00:00Z"})],
+        vec![item(
+            "m1",
+            "r1",
+            1,
+            "message",
+            "completed",
+            json!({"role": "assistant", "maker": "agent", "text": "one\ntwo", "created_at": "t"}),
+        )],
+    );
+    let mut model = TimelineModel::new().with_clock_source(
+        LocalZone::named("UTC").expect("zone"),
+        PresentTime::from_unix_seconds(1_768_496_412),
+        stand_in_time,
+    );
+    let _ = model.open_thread(Some("t1".to_string()));
+    let _ = model.apply_thread_data(Some(&data));
+    let tools = tool_rows(model.rows());
+    assert_eq!(
+        tools
+            .iter()
+            .filter(|tool| tool.kind == ToolRowKind::Status)
+            .count(),
+        1
+    );
+    let status = tools
+        .iter()
+        .find(|tool| tool.kind == ToolRowKind::Status)
+        .expect("status row");
+    assert_eq!(status.label, "Working for 12s");
+    let thinking = tools
+        .iter()
+        .find(|tool| tool.kind == ToolRowKind::Thinking)
+        .expect("thinking row");
+    assert_eq!(thinking.label, "two");
+}
+
+#[test]
+fn b64_a18_interrupted_run_row_stands_at_run_end_and_stays_later() {
+    let runs = vec![
+        json!({"run_id": "r1", "ordinal": 1, "status": "interrupted", "stopped_by": "person"}),
+        run("r2", "completed"),
+    ];
+    let items = vec![
+        item(
+            "m1",
+            "r1",
+            1,
+            "message",
+            "completed",
+            json!({"role": "assistant", "maker": "agent", "text": "cut", "created_at": "t"}),
+        ),
+        item(
+            "m2",
+            "r2",
+            2,
+            "message",
+            "completed",
+            json!({"role": "assistant", "maker": "agent", "text": "next", "created_at": "t"}),
+        ),
+    ];
+    let rows = timeline_rows(&Value::Null, &runs, &[], &items, None);
+    assert_eq!(rows.len(), 3);
+    assert!(matches!(&rows[0], TimelineRow::Assistant(_)));
+    assert!(matches!(
+        &rows[1],
+        TimelineRow::Tool(tool) if tool.kind == ToolRowKind::InterruptedRun
+    ));
+    assert!(matches!(&rows[2], TimelineRow::Assistant(_)));
+}
+
+#[test]
+fn b17_a6_open_row_detail_keeps_open_on_update_and_closes_when_detail_goes() {
+    let data = thread_data(
+        1,
+        vec![run("r1", "completed")],
+        vec![item(
+            "c1",
+            "r1",
+            1,
+            "command",
+            "completed",
+            json!({"title": "cmd", "output": "first"}),
+        )],
+    );
+    let mut model = model_with(data.clone());
+    model.toggle_open_row("c1");
+    let mut changed = data.clone();
+    changed.revision = 2;
+    changed.projection = Some(Arc::new(json!({
+        "thread": {"thread_id": "t1"},
+        "runs": [run("r1", "completed")],
+        "pending_requests": [],
+        "items": [item("c1", "r1", 1, "command", "completed",
+            json!({"title": "cmd", "output": "second"}))]
+    })));
+    let _ = model.apply_thread_data(Some(&changed));
+    assert!(model.is_row_open("c1"));
+    assert!(
+        model
+            .tool_detail("c1")
+            .is_some_and(|text| text.contains("second"))
+    );
+    let mut gone = changed;
+    gone.revision = 3;
+    gone.projection = Some(Arc::new(json!({
+        "thread": {"thread_id": "t1"},
+        "runs": [run("r1", "completed")],
+        "pending_requests": [],
+        "items": [item("c1", "r1", 1, "command", "completed", json!({"title": "cmd"}))]
+    })));
+    let _ = model.apply_thread_data(Some(&gone));
+    assert!(!model.is_row_open("c1"));
+    assert!(model.tool_detail("c1").is_none());
 }
 
 #[test]

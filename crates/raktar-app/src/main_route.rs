@@ -112,6 +112,11 @@ impl MainWindow {
         timeline.update(cx, |timeline, cx| timeline.set_early(early, cx));
     }
 
+    pub fn open_timeline_rows(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        let timeline = self.timeline.clone();
+        timeline.update(cx, |timeline, cx| timeline.open_tool_rows(ids, cx));
+    }
+
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_route(Route::Home, window, cx);
     }

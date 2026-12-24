@@ -47,6 +47,7 @@ struct TextSource {
 pub struct TimelineView {
     pub(crate) model: TimelineModel,
     pub(crate) approval: ApprovalViewState,
+    pub(crate) tool_views: crate::tool_row_view::ToolViewState,
     pub(crate) list: ListState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
@@ -94,6 +95,7 @@ impl TimelineView {
         Self {
             model: TimelineModel::new(),
             approval: ApprovalViewState::new(),
+            tool_views: crate::tool_row_view::ToolViewState::new(),
             list,
             rows: Rc::new(RefCell::new(Vec::new())),
             entries: Rc::new(RefCell::new(Vec::new())),
@@ -159,6 +161,7 @@ impl TimelineView {
         self.dirty_sources.clear();
         self.focus.borrow_mut().clear();
         self.approval.clear();
+        self.tool_views.clear();
         self.hovered = None;
         self.note = None;
         self.list.reset(0);
@@ -633,6 +636,7 @@ impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current_theme(cx);
         self.sync_clock(cx);
+        self.prepare_tool_rows(cx);
         self.flush_dirty_sources(cx);
         let column_width = self.sync_column_width(window);
         let focus = self.focus.clone();
@@ -694,30 +698,6 @@ impl TimelineView {
             let _ = ensure_focus_in(focus, "notice-close", || cx.focus_handle());
         } else {
             focus.borrow_mut().remove("notice-close");
-        }
-    }
-
-    fn render_context(
-        &self,
-        theme: &Theme,
-        column_width: f32,
-        focus: &FocusMap,
-        weak: &gpui::WeakEntity<Self>,
-        cx: &Context<Self>,
-    ) -> RenderContext {
-        let now = self.now(cx);
-        RenderContext {
-            theme: *theme,
-            column_width,
-            clock: Rc::new(self.model.clock_config()),
-            expanded: self.expanded.clone(),
-            focus: focus.clone(),
-            hovered: self.hovered.clone(),
-            copied: self.model.copied_item(now).map(str::to_string),
-            text_blocks: self.text_blocks.clone(),
-            text_heights: self.text_heights.clone(),
-            weak: weak.clone(),
-            approval: self.approval.render_context(&self.model),
         }
     }
 
@@ -798,3 +778,7 @@ impl TimelineView {
 mod tests;
 
 mod timeline_scroll;
+
+mod timeline_render;
+
+mod tool_row_host;

@@ -29,6 +29,7 @@ use crate::timeline_rows::{
 };
 use crate::timeline_view::{FocusMap, TimelineView};
 use crate::timeline_view_parts::{TextBlocks, TextHeights, ensure_focus_in, focus_handle};
+use crate::tool_row_view::{ToolRenderState, render_tool_row};
 
 #[derive(Clone)]
 pub(crate) struct RenderContext {
@@ -43,6 +44,7 @@ pub(crate) struct RenderContext {
     pub text_heights: TextHeights,
     pub weak: WeakEntity<TimelineView>,
     pub approval: ApprovalRenderContext,
+    pub tool: ToolRenderState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,8 +66,7 @@ pub(crate) fn render_row(
     let content = match row {
         User(message) => render_user_row(message, context, window, cx),
         Assistant(message) => render_assistant_row(message, entry.block_index, context, window, cx),
-        // Tool rows arrive in issue #335.
-        Tool(_) => div().into_any_element(),
+        Tool(tool) => render_tool_row(tool, context, window, cx),
         TimelineRow::Approval(approval) => render_approval_row(approval, context, window, cx),
     };
     div()

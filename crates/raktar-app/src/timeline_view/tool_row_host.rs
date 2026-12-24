@@ -1,0 +1,147 @@
+//! Timeline view host state for open tool rows and the run status timer.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use gpui::Context;
+
+use super::TimelineView;
+use crate::local_time::PresentTime;
+use crate::message_text_view::MessageTextView;
+use crate::run_status_row::RUN_STATUS_TICK;
+use crate::timeline_rows::TimelineRow;
+use crate::tool_row_view::ReasoningView;
+use crate::tool_rows::ToolRowKind;
+
+impl TimelineView {
+    pub(crate) fn prepare_tool_rows(&mut self, cx: &mut Context<Self>) {
+        self.sync_reasoning_views(cx);
+        self.ensure_run_status_timer(cx);
+    }
+
+    pub(crate) fn toggle_tool_row(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        self.model.toggle_open_row(item_id);
+        self.model.refresh_tool_details();
+        if let Some(&index) = self.row_positions.get(item_id) {
+            self.remeasure_row(index);
+        }
+        if self.model.follow().is_following() && self.entry_count > 0 {
+            self.list.scroll_to_end();
+        }
+        cx.notify();
+    }
+
+    pub fn open_tool_rows(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        for id in ids {
+            if !self.model.is_row_open(id) {
+                self.model.toggle_open_row(id);
+            }
+        }
+        self.model.refresh_tool_details();
+        for id in ids {
+            if let Some(&index) = self.row_positions.get(id) {
+                self.remeasure_row(index);
+            }
+        }
+        cx.notify();
+    }
+
+    fn sync_reasoning_views(&mut self, cx: &mut Context<Self>) {
+        let open = self.model.open_rows().clone();
+        let mut wanted: Vec<(String, Arc<str>)> = Vec::new();
+        for row in self.model.rows() {
+            let TimelineRow::Tool(tool) = row else {
+                continue;
+            };
+            if tool.kind != ToolRowKind::Reasoning || !open.contains(&tool.item_id) {
+                continue;
+            }
+            if let Some(text) = self.model.tool_detail(&tool.item_id) {
+                wanted.push((tool.item_id.clone(), text));
+            }
+        }
+        let wanted_ids: HashSet<String> = wanted.iter().map(|(id, _)| id.clone()).collect();
+        for (id, text) in wanted {
+            if let Some(view) = self.tool_views.reasoning.get_mut(&id) {
+                if view.text.as_ref() != text.as_ref() {
+                    view.entity
+                        .update(cx, |editor, cx| editor.set_text(text.to_string(), cx));
+                    view.text = text;
+                }
+                continue;
+            }
+            let entity = cx.new(|cx| MessageTextView::new(text.to_string(), false, cx));
+            let observe_id = id.clone();
+            let subscription = cx.observe(&entity, move |view: &mut TimelineView, _entity, cx| {
+                if let Some(&index) = view.row_positions.get(&observe_id) {
+                    view.remeasure_row(index);
+                }
+                cx.notify();
+            });
+            self.tool_views.reasoning.insert(
+                id,
+                ReasoningView {
+                    text,
+                    entity,
+                    _subscription: subscription,
+                },
+            );
+        }
+        self.tool_views
+            .reasoning
+            .retain(|id, _| wanted_ids.contains(id));
+        let keep_scroll: HashSet<String> = self.model.open_rows().clone();
+        self.tool_views
+            .scroll
+            .borrow_mut()
+            .retain(|id, _| keep_scroll.contains(id));
+    }
+
+    fn ensure_run_status_timer(&mut self, cx: &mut Context<Self>) {
+        if !self.model.has_active_run_status() {
+            self.tool_views.timer_active = false;
+            return;
+        }
+        if self.tool_views.timer_active {
+            return;
+        }
+        self.tool_views.timer_active = true;
+        self.tool_views.timer_generation = self.tool_views.timer_generation.wrapping_add(1);
+        let generation = self.tool_views.timer_generation;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RUN_STATUS_TICK).await;
+                let keep = this.update(cx, |view, cx| {
+                    if view.tool_views.timer_generation != generation {
+                        return false;
+                    }
+                    if !view.model.has_active_run_status() {
+                        view.tool_views.timer_active = false;
+                        return false;
+                    }
+                    #[cfg(test)]
+                    {
+                        view.tool_views.ticks = view.tool_views.ticks.saturating_add(1);
+                    }
+                    let next = PresentTime::from_unix_seconds(
+                        view.model
+                            .present()
+                            .unix_seconds()
+                            .saturating_add(RUN_STATUS_TICK.as_secs() as i64),
+                    );
+                    view.model.set_present(next);
+                    if let Some(index) = view.model.refresh_status_labels_at(next) {
+                        view.remeasure_row(index);
+                    }
+                    cx.notify();
+                    true
+                });
+                match keep {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+}

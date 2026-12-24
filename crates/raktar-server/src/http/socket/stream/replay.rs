@@ -77,6 +77,7 @@ pub(super) async fn read_events_for_replay(
         .map_err(|_| ReplayError::Internal)
 }
 
+#[cfg(test)]
 pub(super) fn build_replay(
     kind: SubscriptionKind,
     id: &str,

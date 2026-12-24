@@ -14,7 +14,7 @@ use agent_client_protocol::v1::schema::{
     ToolCall, ToolCallContent,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{AcpAgent, AcpAgentConfig, Client, Error};
+use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, Error};
 use futures::channel::oneshot;
 use serde_json::Value;
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -135,7 +135,7 @@ pub async fn run_scenario(
 }
 
 pub async fn run_steps(
-    cx: ConnectionTo<Client>,
+    cx: ConnectionTo<Agent>,
     log: &Arc<Mutex<Log>>,
     cwd: &Path,
     start: Start,
@@ -151,7 +151,7 @@ pub async fn run_steps(
 }
 
 pub async fn open_session(
-    cx: ConnectionTo<Client>,
+    cx: ConnectionTo<Agent>,
     log: &Arc<Mutex<Log>>,
     cwd: &Path,
     start: Start,
@@ -188,7 +188,7 @@ pub async fn open_session(
 }
 
 pub async fn prompt_once(
-    cx: &ConnectionTo<Client>,
+    cx: &ConnectionTo<Agent>,
     log: &Arc<Mutex<Log>>,
     session_id: &SessionId,
     text: &str,
@@ -322,7 +322,7 @@ pub fn handle_wait_update(
 }
 
 pub async fn run_wait_session(
-    cx: ConnectionTo<Client>,
+    cx: ConnectionTo<Agent>,
     log: &Arc<Mutex<Log>>,
     cwd: PathBuf,
     seen_rx: oneshot::Receiver<()>,

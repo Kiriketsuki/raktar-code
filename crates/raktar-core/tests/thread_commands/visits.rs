@@ -180,6 +180,60 @@ fn b35_e13_a8_visit_thread_moves_last_visit_time_forward_only() {
 }
 
 #[test]
+fn b35_a8_visit_time_newer_than_updated_at_moves_forward_only() {
+    let (state, record) = created_state("cmd-create");
+    let newer = TIME_3;
+    assert!(newer > record.updated_at.as_str());
+    let command = visit_command("cmd-visit-newer", THREAD_ID, newer);
+    let decision = decide(&state, &command).expect("visit newer than updated_at");
+    let visited = apply_events(state, &decision.events);
+    let thread = visited.thread(THREAD_ID).expect("thread");
+    assert_eq!(thread.last_visited_at.as_deref(), Some(newer));
+    assert_eq!(thread.updated_at, record.updated_at);
+    let earlier = visit_command("cmd-visit-older", THREAD_ID, TIME_2);
+    let decision = decide(&visited, &earlier).expect("visit earlier");
+    assert_eq!(decision.reply, Reply::ThreadVisited);
+    assert!(decision.events.is_empty());
+    assert_eq!(
+        visited
+            .thread(THREAD_ID)
+            .expect("thread")
+            .last_visited_at
+            .as_deref(),
+        Some(newer)
+    );
+}
+
+#[test]
+fn b37_b39_a8_visit_at_completed_at_clears_unread() {
+    let completed = completed_state();
+    let finish = completed
+        .thread_runs(THREAD_ID)
+        .into_iter()
+        .find_map(|run| run.completed_at.clone())
+        .expect("presented run finish time");
+    assert_eq!(finish, TIME_3);
+    let before = completed
+        .thread(THREAD_ID)
+        .expect("thread")
+        .last_visited_at
+        .clone()
+        .expect("last visit before finish");
+    assert!(finish.as_str() > before.as_str());
+    let command = visit_command("cmd-visit-at-finish", THREAD_ID, &finish);
+    let decision = decide(&completed, &command).expect("visit at finish time");
+    let after = apply_events(completed, &decision.events);
+    let last_visited_at = after
+        .thread(THREAD_ID)
+        .expect("thread")
+        .last_visited_at
+        .clone()
+        .expect("last visit at finish");
+    assert_eq!(last_visited_at, finish);
+    assert!(finish <= last_visited_at);
+}
+
+#[test]
 fn b40_b35_a8_mark_unread_sets_one_millisecond_before_finish_and_keeps_updated_time() {
     for (state, status) in [
         (completed_state(), THREAD_STATUS_COMPLETED),

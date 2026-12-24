@@ -72,6 +72,8 @@ async fn b35_b25_b40_a19_visit_updates_catalog_row_in_two_windows_without_activi
         .as_str()
         .expect("initial updated at")
         .to_string();
+    assert!(VISIT_TIME > initial_updated_at.as_str());
+    assert!(EARLIER_VISIT_TIME > initial_updated_at.as_str());
     for snapshot in [&first_snapshot, &second_snapshot] {
         assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
         let row = &snapshot.payload["threads"][0];

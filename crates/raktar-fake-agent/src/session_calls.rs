@@ -150,6 +150,16 @@ pub(crate) async fn wait_for_handshake(options: &ScriptOptions) -> Result<()> {
     Ok(())
 }
 
+pub(crate) async fn wait_for_prompt(options: &ScriptOptions) -> Result<()> {
+    if let Some(path) = &options.prompt_wait_for {
+        wait_for_path(path).await?;
+    }
+    if let Some(delay) = options.prompt_delay {
+        tokio::time::sleep(delay).await;
+    }
+    Ok(())
+}
+
 async fn wait_for_path(path: &str) -> Result<()> {
     while !Path::new(path).is_file() {
         tokio::time::sleep(CLOSE_MARKER_POLL).await;

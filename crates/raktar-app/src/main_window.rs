@@ -15,13 +15,18 @@ pub use crate::app_lifecycle::AppRuntime;
 pub use crate::app_lifecycle::install_quit_observer;
 use crate::app_lifecycle::{
     bounds_changed, current_placement, drain_shell_events, duration_ms, fatal_shown,
-    flush_state_on_close, has_shell, next_state_write_due_ms, poll_placement, poll_state_writer,
+    flush_state_on_close, has_shell, latest_state_write_due_ms, poll_placement, poll_state_writer,
     retry_shell, runtime_now, save_placement_on_close, saved_sidebar_open, snapshot_error,
     take_local_state_write_failures, window_bounds_of,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
+use crate::control_look::{
+    control_focus_handle, install_focus_origin, remove_window_focus_state, sync_focus_origin,
+    update_window_composer_focus, window_focus_origin, with_window_focus_watcher,
+};
+use crate::control_look_rule::FocusArea;
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_view::{AppliedShortcuts, initial_shortcuts};
 use crate::error_notice::ErrorOrigin;
@@ -230,6 +235,8 @@ pub struct MainWindow {
     pub(crate) home_focus: FocusHandle,
     pub(crate) notice_focus: FocusHandle,
     pub(crate) root_focus: FocusHandle,
+    pub(crate) last_focus_area: FocusArea,
+    pub(crate) last_focused_handle: Option<FocusHandle>,
     _poll_task: Task<()>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
@@ -237,6 +244,7 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
         crate::text_field::install_text_field_focus(cx);
+        install_focus_origin(cx);
         let poll_task = shell_poll_task(cx);
         let root_focus = cx.focus_handle();
         let open_parts = cx.new(|_| OpenPartsState::new());
@@ -247,11 +255,12 @@ impl MainWindow {
             cx.new(|cx| crate::chooser_view::ChooserPopupView::new(cx, open_parts.clone()));
         let mut composer = crate::composer_host::ComposerHost::new(cx);
         composer.popup = Some(chooser_popup);
+        let timeline_free = root_focus.clone();
         Self {
             state: MainViewState::new(),
             welcome_gate,
             view: RouteView::new(),
-            timeline: cx.new(TimelineView::new),
+            timeline: cx.new(move |cx| TimelineView::new_with_free_focus(timeline_free, cx)),
             app_shown: false,
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
@@ -261,7 +270,7 @@ impl MainWindow {
             settings_ui,
             add_step,
             notice_layer: NoticeLayer::new(),
-            sidebar_toggle_focus: cx.focus_handle(),
+            sidebar_toggle_focus: control_focus_handle(cx),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
@@ -275,13 +284,15 @@ impl MainWindow {
             environment: EnvironmentViewData::NotReadYet,
             applied_shortcuts: initial_shortcuts(cx),
             applied_title: None,
-            minimize_focus: cx.focus_handle(),
-            maximize_focus: cx.focus_handle(),
-            close_focus: cx.focus_handle(),
-            retry_focus: cx.focus_handle(),
-            home_focus: cx.focus_handle(),
-            notice_focus: cx.focus_handle(),
+            minimize_focus: control_focus_handle(cx),
+            maximize_focus: control_focus_handle(cx),
+            close_focus: control_focus_handle(cx),
+            retry_focus: control_focus_handle(cx),
+            home_focus: control_focus_handle(cx),
+            notice_focus: control_focus_handle(cx),
             root_focus,
+            last_focus_area: FocusArea::Other,
+            last_focused_handle: None,
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         }
@@ -332,6 +343,7 @@ impl MainWindow {
         });
         self._subscriptions.push(activation);
         window.on_window_should_close(cx, |window, cx| {
+            remove_window_focus_state(window.window_handle(), cx);
             save_placement_on_close(window, cx);
             flush_state_on_close(cx);
             true
@@ -369,23 +381,16 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.root_focus.is_rendered(window) {
-            window.focus(&self.root_focus, cx);
-        }
-    }
-
     /// Advance past scheduled state write delays in tests.
     /// Deadlines use the real clock, so a fixed one second poll can run too early on a slow host.
     pub fn poll_state_writes_due(&mut self, cx: &mut Context<Self>) {
         let floor = duration_ms(runtime_now(&*cx)).saturating_add(SETTLE_POLL_MARGIN_MS);
-        let due_ms = next_state_write_due_ms(cx).unwrap_or(floor).max(floor);
+        let due_ms = latest_state_write_due_ms(cx).unwrap_or(floor).max(floor);
         self.poll_at(
             Duration::from_millis(u64::try_from(due_ms).unwrap_or(0)),
             cx,
         );
     }
-
     pub fn poll_at(&mut self, now: Duration, cx: &mut Context<Self>) {
         let events = drain_shell_events(cx);
         let mut changed = false;
@@ -549,7 +554,7 @@ impl MainWindow {
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resize_sidebar_frame(viewport_width(window), window, cx);
-        self.sync_work_panel_overlay(Some(&mut *window), cx);
+        self.sync_work_panel_overlay_on_resize(window, cx);
         let (bounds, maximized) = window_bounds_of(window);
         let now = runtime_now(&*cx);
         bounds_changed(cx, bounds, maximized, now);
@@ -572,6 +577,9 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_focus_origin(window, cx);
+        update_window_composer_focus(window, self.active_composer_focus(cx), cx);
+        self.record_current_focus(window, cx);
         let theme = current_theme(cx);
         self.apply_window_title(window);
         let now = runtime_now(&*cx);
@@ -582,27 +590,36 @@ impl Render for MainWindow {
         let main_area = if self.app_shown {
             self.render_app_area(&theme, window, cx)
         } else {
-            render_main_content(&theme, content, &self.retry_focus, retry_click)
-        };
-        let top_bar = self.render_top_bar_with_control(&theme, cx);
-        let mut root = div()
-            .id("main-window-root")
-            .relative()
-            .flex()
-            .flex_col()
-            .size_full()
-            .track_focus(&self.root_focus)
-            .bg(rgb(theme.palette.background))
-            .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
-            .on_action(cx.listener(MainWindow::on_new_thread_action))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
-                    this.on_overlay_outside_press(window, cx)
-                }),
+            render_main_content(
+                &theme,
+                content,
+                &self.retry_focus,
+                window_focus_origin(window, cx),
+                retry_click,
             )
-            .on_key_down(cx.listener(MainWindow::on_root_key_down))
-            .child(top_bar);
+        };
+        let top_bar = self.render_top_bar_with_control(&theme, window, cx);
+        let mut root = with_window_focus_watcher(
+            div()
+                .id("main-window-root")
+                .relative()
+                .flex()
+                .flex_col()
+                .size_full()
+                .track_focus(&self.root_focus)
+                .bg(rgb(theme.palette.background)),
+        )
+        .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+        .on_action(cx.listener(MainWindow::on_new_thread_action))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
+                this.on_overlay_outside_press(window, cx)
+            }),
+        )
+        .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
+        .on_key_down(cx.listener(MainWindow::on_root_key_down))
+        .child(top_bar);
         if self.app_shown
             && !self.route_has_composer()
             && let Some(notice) = self.notice_view.clone()
@@ -610,9 +627,9 @@ impl Render for MainWindow {
             root = root.child(notice);
         }
         let content_row = if thread_frame_flush {
-            self.render_frame_content_flush(&theme, main_area, cx)
+            self.render_frame_content_flush(&theme, main_area, window, cx)
         } else {
-            self.render_frame_content(&theme, main_area, cx)
+            self.render_frame_content(&theme, main_area, window, cx)
         };
         let root = root.child(content_row).child(self.add_step.clone());
         let root = self.settings_ui.with_screen(root);

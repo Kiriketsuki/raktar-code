@@ -339,9 +339,13 @@ fn assert_aria_desc(tree: &str, pred: impl Fn(&str) -> bool, expected: &str) {
                 .is_some_and(&pred)
         })
         .expect("matching control");
-    assert_eq!(
-        found.pointer("/aria/description").and_then(Value::as_str),
-        Some(expected)
+    let desc = found
+        .pointer("/aria/description")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert!(
+        desc.contains(raktar_app::shared_texts::DISABLED_DESCRIPTION) && desc.contains(expected),
+        "expected disabled description containing {expected:?}, got {desc:?}"
     );
 }
 

@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod composer;
+pub mod file_preview;
 pub mod stop;
 pub mod timeline_model;
 
@@ -149,6 +150,13 @@ pub fn a11y_tree(cx: &mut VisualTestContext) -> String {
     draw(cx);
     cx.update(|window, _| window.debug_a11y_tree_json())
         .unwrap_or_default()
+}
+
+/// Strip GPUI's Rust Debug wrapper `Name("...")` from `debug_a11y_tree_json()` `element_id` values.
+pub fn normalize_element_id(raw: &str) -> &str {
+    raw.strip_prefix("Name(\"")
+        .and_then(|rest| rest.strip_suffix("\")"))
+        .unwrap_or(raw)
 }
 
 pub fn bounds_of(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {

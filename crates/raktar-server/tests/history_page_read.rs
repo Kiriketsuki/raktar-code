@@ -38,6 +38,7 @@ fn item(
         item_id: item_id.to_string(),
         thread_id: THREAD_ID.to_string(),
         run_id: run_id.map(str::to_string),
+        attempt_id: None,
         ordinal,
         item_type: item_type.to_string(),
         status: "completed".to_string(),

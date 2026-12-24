@@ -12,6 +12,7 @@ use gpui::{
 };
 use raktar_client::ThreadNote;
 
+use crate::control_look::control_focus_handle;
 use crate::local_time::ClockStyle;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
 use crate::preferences::DevicePreferences;
@@ -188,15 +189,11 @@ impl TextHeightCache {
     }
 }
 
-pub(crate) fn ensure_focus_in(
-    focus: &FocusMap,
-    key: &str,
-    make: impl FnOnce() -> FocusHandle,
-) -> FocusHandle {
+pub(crate) fn ensure_focus_in(focus: &FocusMap, key: &str, cx: &mut App) -> FocusHandle {
     if let Some(handle) = focus.borrow().get(key) {
         return handle.clone();
     }
-    let handle = make().tab_stop(true);
+    let handle = control_focus_handle(cx);
     focus.borrow_mut().insert(key.to_string(), handle.clone());
     handle
 }

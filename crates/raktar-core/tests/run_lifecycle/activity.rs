@@ -47,6 +47,7 @@ fn update(
         occurred_at: occurred_at.to_string(),
         thread_id: THREAD_ID.to_string(),
         run_id: RUN_ID.to_string(),
+        attempt_id: Some(ATTEMPT_ID.to_string()),
         item_id: item_id.to_string(),
         item_type: ACTIVITY_ITEM_TYPE_MESSAGE.to_string(),
         status: status.to_string(),

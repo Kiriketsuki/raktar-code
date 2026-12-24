@@ -1,7 +1,7 @@
 //! Emergency stop decision rules of spec 13 B23 to B27 and B51.
 
 use crate::approval::cancel_pending_requests;
-use crate::run_actions::{emergency_stop_action, turn_start_action_id};
+use crate::run_actions::{emergency_stop_action, turn_start_action_id, turn_steer_action_id};
 use crate::run_state::{RunBuilder, is_in_flight_status, latest_in_flight, require_ids};
 use crate::run_types::*;
 use crate::text::trim_white_space;
@@ -117,9 +117,12 @@ fn interrupt_run(
         attempt.to_value(),
     )?;
     if run.status == THREAD_STATUS_STARTING {
-        builder
-            .cancelled_action_ids
-            .push(turn_start_action_id(&attempt_id, run.ordinal));
+        let action_id = if attempt.reason == ATTEMPT_REASON_STEER_RESTART {
+            turn_steer_action_id(&attempt_id)
+        } else {
+            turn_start_action_id(&attempt_id, run.ordinal)
+        };
+        builder.cancelled_action_ids.push(action_id);
     }
     Ok(())
 }

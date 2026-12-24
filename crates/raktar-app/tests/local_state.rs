@@ -4,8 +4,8 @@ use raktar_app::local_state::{
     LOCAL_STATE_SLOW_RETRY_DELAY_MS, LocalState, PromotionTarget, SidebarState,
     THREAD_TEXT_WRITE_DELAY_MS, WriteSchedule, complete_draft_promotion, flush_writes,
     link_draft_for_send, open_or_create_project_draft, put_draft, record_write_outcomes,
-    remove_draft, retry_failed_writes, revert_draft_promotion, schedule_draft_write,
-    schedule_sidebar_write, schedule_thread_text_write, set_sidebar, take_due_writes,
+    remove_draft, revert_draft_promotion, schedule_draft_write, schedule_sidebar_write,
+    schedule_thread_text_write, set_sidebar, take_due_writes,
 };
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 
@@ -280,7 +280,13 @@ fn spec14_e12_failed_writes_retry_after_the_delay_and_keep_pending_deadlines() {
         thread_texts: true,
         last_choice: false,
     };
-    let retried = retry_failed_writes(WriteSchedule::default(), failed, START_MS);
+    let (retried, notify) = record_write_outcomes(
+        WriteSchedule::default(),
+        DueWrites::default(),
+        failed,
+        START_MS,
+    );
+    assert!(!notify.any());
     assert_eq!(
         retried.sidebar_due_at_ms(),
         Some(START_MS + LOCAL_STATE_RETRY_DELAY_MS)
@@ -291,12 +297,20 @@ fn spec14_e12_failed_writes_retry_after_the_delay_and_keep_pending_deadlines() {
         Some(START_MS + LOCAL_STATE_RETRY_DELAY_MS)
     );
     let pending = schedule_sidebar_write(WriteSchedule::default(), START_MS + 100);
-    let kept = retry_failed_writes(pending, failed, START_MS + 200);
+    let (kept, notify) =
+        record_write_outcomes(pending, DueWrites::default(), failed, START_MS + 200);
+    assert!(!notify.any());
     assert_eq!(
         kept.sidebar_due_at_ms(),
         Some(START_MS + 100 + SIDEBAR_DELAY_MS)
     );
-    let clean = retry_failed_writes(WriteSchedule::default(), DueWrites::default(), START_MS);
+    let (clean, notify) = record_write_outcomes(
+        WriteSchedule::default(),
+        DueWrites::default(),
+        DueWrites::default(),
+        START_MS,
+    );
+    assert!(!notify.any());
     assert!(!clean.has_pending());
 }
 

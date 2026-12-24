@@ -637,12 +637,6 @@ pub fn record_write_outcomes(
     (next, notify)
 }
 
-/// Retry failed writes after the retry delay. A pending deadline stays in place.
-pub fn retry_failed_writes(state: WriteSchedule, failed: DueWrites, now_ms: i64) -> WriteSchedule {
-    let (next, _notify) = record_write_outcomes(state, DueWrites::default(), failed, now_ms);
-    next
-}
-
 fn update_part(
     part: PartSchedule,
     written: bool,

@@ -14,6 +14,9 @@ use jiff::Timestamp;
 
 use crate::app_lifecycle::{fatal_shown, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, window_focus_origin,
+};
 use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
@@ -76,7 +79,7 @@ impl ThreadListView {
             focus_handles: BTreeMap::new(),
             row_focus_subscriptions: BTreeMap::new(),
             row_focus_from_pointer: None,
-            new_thread_focus: cx.focus_handle().tab_stop(true),
+            new_thread_focus: control_focus_handle(cx),
             scroll_handle: UniformListScrollHandle::new(),
             timer: None,
             timer_kind: ListTimer::None,
@@ -114,16 +117,22 @@ impl MainWindow {
     pub(crate) fn render_sidebar_content(
         &mut self,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> SidebarContent {
         self.update_thread_list(cx);
         self.sync_thread_list_timer(cx);
-        let header = self.render_sidebar_header(theme, cx);
+        let header = self.render_sidebar_header(theme, window, cx);
         let list = self.render_sidebar_list(theme, cx);
         SidebarContent { header, list }
     }
 
-    fn render_sidebar_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar_header(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let chords = effective_new_thread_chords(self.environment.keyboard_bindings());
         let labels: Vec<String> = chords
             .iter()
@@ -133,12 +142,11 @@ impl MainWindow {
             texts::sidebar_tooltip_text(texts::SIDEBAR_NEW_THREAD_LABEL, &labels.join(", "));
         let enabled = self.new_thread_enabled(cx);
         let focus = self.thread_list.new_thread_focus.clone();
+        let origin = window_focus_origin(window, cx);
         let tooltip_for_view = tooltip.clone();
         let mut button = div()
             .id(SIDEBAR_NEW_THREAD_ID)
             .debug_selector(|| SIDEBAR_NEW_THREAD_ID.to_string())
-            .track_focus(&focus)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(texts::SIDEBAR_NEW_THREAD_LABEL)
             .flex()
@@ -153,21 +161,20 @@ impl MainWindow {
             .text_color(rgb(theme.palette.foreground))
             .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
             .child(texts::SIDEBAR_NEW_THREAD_LABEL);
+        let disabled_reason = (!enabled).then(|| format!("{tooltip}, {DISABLED_DESCRIPTION}"));
         if enabled {
             button = button.aria_description(tooltip).on_click(cx.listener(
                 |this: &mut MainWindow, _: &ClickEvent, window, cx| {
                     this.on_new_thread_action(&NewThread, window, cx);
                 },
             ));
-        } else {
-            button = button
-                .aria_description(format!("{tooltip}, {DISABLED_DESCRIPTION}"))
-                .text_color(rgb(theme.palette.muted_foreground));
         }
-        button.into_any_element()
+        let look = ControlLook::button(theme.palette, origin, enabled)
+            .with_disabled_reason(disabled_reason);
+        apply_control_look(button, Some(&focus), look).into_any_element()
     }
 
-    fn new_thread_enabled(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn new_thread_enabled(&self, cx: &Context<Self>) -> bool {
         let modal_open = {
             let parts = self.open_parts.read(cx);
             let overlay_only = self.frame.overlay_open() && parts.len() == 1;
@@ -247,7 +254,7 @@ impl MainWindow {
     ) -> AnyElement {
         let theme = crate::main_window::current_theme(cx);
         let handle = self.sidebar_row_focus(thread_row_id(&row.thread_id), window, cx);
-        let element = self.thread_row_element(row, &handle, &theme, cx);
+        let element = self.thread_row_element(row, &handle, &theme, window, cx);
         let element = attach_title(element, row);
         attach_status_slot(element, row, &theme).into_any_element()
     }
@@ -257,17 +264,17 @@ impl MainWindow {
         row: &ThreadListRow,
         handle: &FocusHandle,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let row_id = thread_row_id(&row.thread_id);
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
         let press_row = row_id.clone();
-        let mut element = div()
+        let origin = window_focus_origin(window, cx);
+        let element = div()
             .id(row_id)
             .debug_selector(move || debug_id.clone())
-            .track_focus(handle)
-            .tab_stop(true)
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())
             .aria_selected(row.mark.open)
@@ -289,6 +296,11 @@ impl MainWindow {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
             }));
+        let mut element = apply_control_look(
+            element,
+            Some(handle),
+            ControlLook::row(theme.palette, origin, true),
+        );
         if row.mark.open {
             element = element
                 .bg(rgb(theme.palette.selection_background))
@@ -315,7 +327,7 @@ impl MainWindow {
         if let Some(handle) = self.thread_list.focus_handles.get(&row_key) {
             return handle.clone();
         }
-        let handle = cx.focus_handle().tab_stop(true);
+        let handle = control_focus_handle(cx);
         let leave_id = row_key.clone();
         let blur = cx.on_blur(&handle, window, move |this, window, cx| {
             if !window.is_window_active() {

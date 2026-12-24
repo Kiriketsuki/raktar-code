@@ -260,6 +260,7 @@ function Invoke-PreparedHomeRun {
     } else {
         Add-SummaryLine '- Draft three lines light picture: skipped because the runner did not send the key presses.'
     }
+    Test-RealWindowTabFocus -Handle $run.Handle -ProcessId $run.Process.Id -Label 'home-view' -PressCount 14 -MinDistinct 3 -RequiredPatterns @('New thread', 'Settings') -ArtifactRoot $ArtifactRoot -WindowImageName 'home-tab-focus.png' -ScreenImageName 'screen-home-tab-focus.png'
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'Prepared project close'
     [void](Invoke-CloseAndReport -Run $run -Label 'Prepared project close')

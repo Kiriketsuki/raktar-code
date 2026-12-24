@@ -5,6 +5,7 @@ use gpui::{AppContext, Context, Div, Entity, FocusHandle, Stateful, Window};
 
 use crate::app_lifecycle::preference_writes_pending;
 use crate::appearance::apply_theme;
+use crate::control_look::control_focus_handle;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::open_parts_state::OpenPartsState;
@@ -27,7 +28,7 @@ impl SettingsUi {
         let screen = cx.new(|cx| SettingsScreen::new(cx, open_parts, fallback_focus));
         Self {
             screen,
-            sidebar_focus: cx.focus_handle().tab_stop(true),
+            sidebar_focus: control_focus_handle(cx),
         }
     }
 

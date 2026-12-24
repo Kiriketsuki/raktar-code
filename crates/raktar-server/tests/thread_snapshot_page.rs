@@ -28,6 +28,7 @@ fn item(ordinal: u64, run_id: &str, item_id: String, maker: &str) -> ActivityIte
         item_id,
         thread_id: THREAD_ID.to_string(),
         run_id: Some(run_id.to_string()),
+        attempt_id: None,
         ordinal,
         item_type: "message".to_string(),
         status: "completed".to_string(),
@@ -59,6 +60,7 @@ fn run_record(index: usize, start_id: String) -> RunRecord {
         started_at: None,
         completed_at: None,
         on_hold: false,
+        steer_when_running: false,
         stop_requested_at: None,
         queued_message: None,
     }

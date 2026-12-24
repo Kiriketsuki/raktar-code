@@ -21,12 +21,18 @@ use crate::add_step_texts::{
 use crate::add_step_worker::{AddStepWorker, AddStepWorkerEvent};
 use crate::catalog_data::ProjectRow;
 use crate::client_ids::random_id_source;
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, cycle_focus_handles, is_plain_tab_key,
+    sync_focus_origin, window_focus_origin,
+};
+use crate::control_look_rule::FocusOrigin;
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::project_path::PathPlatform;
 use crate::route_view::Route;
-use crate::shared_texts::DISABLED_DESCRIPTION;
-use crate::text_field::{TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey, TextModel};
+use crate::text_field::{
+    FieldMode, TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey, TextModel,
+};
 use crate::theme::{
     ADD_STEP_PANEL_WIDTH, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MAIN_CONTENT_PADDING,
     OVERLAY_DIM_RGBA, Palette, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, palette_for,
@@ -150,10 +156,10 @@ impl AddStepView {
             part_id,
             field: None,
             field_subscription: None,
-            panel_focus: cx.focus_handle().tab_stop(true),
-            back_focus: cx.focus_handle().tab_stop(true),
-            folder_focus: cx.focus_handle().tab_stop(true),
-            add_focus: cx.focus_handle().tab_stop(true),
+            panel_focus: cx.focus_handle(),
+            back_focus: control_focus_handle(cx),
+            folder_focus: control_focus_handle(cx),
+            add_focus: control_focus_handle(cx),
             focus_return: FocusReturn::new(),
             worker: AddStepWorker::new(),
             call: None,
@@ -224,6 +230,10 @@ impl AddStepView {
             .as_ref()
             .map(|field| field.read(cx).value())
             .unwrap_or_default()
+    }
+
+    pub fn folder_field(&self) -> Option<Entity<TextFieldView>> {
+        self.field.clone()
     }
 
     pub fn field_focus_handle(&self, cx: &App) -> Option<FocusHandle> {
@@ -481,6 +491,68 @@ impl AddStepView {
         field.update(cx, |field, cx| field.set_width(width, window, cx));
     }
 
+    pub(crate) fn focus_fallback(&self, window: &mut Window, cx: &mut App) -> bool {
+        if !self.model.is_open() {
+            return false;
+        }
+        for handle in self.tab_focus_handles(cx) {
+            if handle.is_rendered(window) {
+                window.focus(&handle, cx);
+                return true;
+            }
+        }
+        if self.panel_focus.is_rendered(window) {
+            window.focus(&self.panel_focus, cx);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn tab_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut handles = Vec::new();
+        if let Some(field) = self.field.as_ref() {
+            let field = field.read(cx);
+            if field.mode() != FieldMode::Disabled {
+                handles.push(field.focus_handle().clone());
+            }
+        }
+        if self.model.add_visible() && self.model.add_enabled() {
+            handles.push(self.add_focus.clone());
+        }
+        if !self.model.is_busy() {
+            handles.push(self.folder_focus.clone());
+        }
+        handles.push(self.back_focus.clone());
+        handles
+    }
+
+    pub(crate) fn cycle_tab(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.model.is_open() {
+            return false;
+        }
+        cycle_focus_handles(&self.tab_focus_handles(cx), backwards, window, cx);
+        true
+    }
+
+    fn on_capture_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if crate::text_field::text_field_composition_open(window, cx) {
+            return;
+        }
+        if is_plain_tab_key(event) && self.cycle_tab(event.keystroke.modifiers.shift, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key.as_str() == "escape"
             && handle_escape_key(&self.open_parts, event, window, cx)
@@ -495,16 +567,22 @@ impl Render for AddStepView {
         if !self.model.is_open() {
             return div().into_any_element();
         }
+        sync_focus_origin(window, cx);
         let palette = palette_for(cx);
+        let origin = window_focus_origin(window, cx);
         self.sync_field_width(window, cx, palette);
         let outside_click =
             cx.listener(|this: &mut AddStepView, _: &MouseDownEvent, window, cx| {
                 this.close(window, cx);
             });
+        let tab_capture =
+            cx.listener(|this: &mut AddStepView, event: &KeyDownEvent, window, cx| {
+                this.on_capture_key(event, window, cx);
+            });
         let panel_key = cx.listener(|this: &mut AddStepView, event: &KeyDownEvent, window, cx| {
             this.on_key(event, window, cx);
         });
-        let panel = render_panel(self, palette, cx);
+        let panel = render_panel(self, palette, origin, cx);
         div()
             .id(ADD_STEP_ROOT_ID)
             .debug_selector(|| ADD_STEP_ROOT_ID.to_string())
@@ -525,6 +603,7 @@ impl Render for AddStepView {
                     .aria_label(ADD_STEP_HEADING)
                     .occlude()
                     .track_focus(&self.panel_focus)
+                    .capture_key_down(tab_capture)
                     .on_key_down(panel_key)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(panel),
@@ -533,48 +612,14 @@ impl Render for AddStepView {
     }
 }
 
-fn render_panel(view: &AddStepView, palette: Palette, cx: &mut Context<AddStepView>) -> Div {
-    let add_visible = view.model.add_visible();
-    let add_enabled = view.model.add_enabled();
-    let add_label = view.model.add_label();
-    let add_description = add_description(view);
-    let notes = view.model.notes();
-    let folder_enabled = !view.model.is_busy();
-    let folder_description = if view.model.is_busy() {
-        Some(ADD_PROJECT_BUSY_LABEL.to_string())
-    } else {
-        None
-    };
-    let back_click = cx.listener(|this: &mut AddStepView, _: &ClickEvent, window, cx| {
-        this.close(window, cx);
-    });
-    let folder_click = cx.listener(|this: &mut AddStepView, _: &ClickEvent, window, cx| {
-        this.open_folder_dialog(window, cx);
-    });
-    let add_click = cx.listener(|this: &mut AddStepView, _: &ClickEvent, window, cx| {
-        this.submit_typed(window, cx);
-    });
-    let mut field_row = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(CONTENT_GAP))
-        .w_full();
-    if let Some(field) = view.field.clone() {
-        field_row = field_row.child(field);
-    }
-    if add_visible {
-        field_row = field_row.child(control_button(
-            palette,
-            ADD_STEP_ADD_ID,
-            add_label,
-            add_label,
-            add_description,
-            add_enabled,
-            &view.add_focus,
-            add_click,
-        ));
-    }
+fn render_panel(
+    view: &AddStepView,
+    palette: Palette,
+    origin: FocusOrigin,
+    cx: &mut Context<AddStepView>,
+) -> Div {
+    let field_row = render_field_row(view, palette, origin, cx);
+    let button_row = render_button_row(view, palette, origin, cx);
     let mut panel = div()
         .flex()
         .flex_col()
@@ -592,33 +637,8 @@ fn render_panel(view: &AddStepView, palette: Palette, cx: &mut Context<AddStepVi
                 .child(ADD_STEP_HEADING),
         )
         .child(field_row)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(CONTENT_GAP))
-                .child(control_button(
-                    palette,
-                    ADD_STEP_FOLDER_ID,
-                    ADD_STEP_FOLDER_LABEL,
-                    ADD_STEP_FOLDER_LABEL,
-                    folder_description,
-                    folder_enabled,
-                    &view.folder_focus,
-                    folder_click,
-                ))
-                .child(control_button(
-                    palette,
-                    ADD_STEP_BACK_ID,
-                    ADD_STEP_BACK_LABEL,
-                    ADD_STEP_BACK_LABEL,
-                    None,
-                    true,
-                    &view.back_focus,
-                    back_click,
-                )),
-        );
-    for note in notes {
+        .child(button_row);
+    for note in view.model.notes() {
         panel = panel.child(
             div()
                 .id(note)
@@ -632,14 +652,86 @@ fn render_panel(view: &AddStepView, palette: Palette, cx: &mut Context<AddStepVi
     panel
 }
 
+fn render_field_row(
+    view: &AddStepView,
+    palette: Palette,
+    origin: FocusOrigin,
+    cx: &mut Context<AddStepView>,
+) -> Div {
+    let mut field_row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .w_full();
+    if let Some(field) = view.field.clone() {
+        field_row = field_row.child(field);
+    }
+    if view.model.add_visible() {
+        let add_label = view.model.add_label();
+        let add_click = cx.listener(|this: &mut AddStepView, _: &ClickEvent, window, cx| {
+            this.submit_typed(window, cx);
+        });
+        field_row = field_row.child(control_button(
+            palette,
+            origin,
+            ADD_STEP_ADD_ID,
+            add_label,
+            add_description(view),
+            view.model.add_enabled(),
+            &view.add_focus,
+            add_click,
+        ));
+    }
+    field_row
+}
+
+fn render_button_row(
+    view: &AddStepView,
+    palette: Palette,
+    origin: FocusOrigin,
+    cx: &mut Context<AddStepView>,
+) -> Div {
+    let folder_description = view
+        .model
+        .is_busy()
+        .then(|| ADD_PROJECT_BUSY_LABEL.to_string());
+    let back_click = cx.listener(|this: &mut AddStepView, _: &ClickEvent, window, cx| {
+        this.close(window, cx);
+    });
+    let folder_click = cx.listener(|this: &mut AddStepView, _: &ClickEvent, window, cx| {
+        this.open_folder_dialog(window, cx);
+    });
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(CONTENT_GAP))
+        .child(control_button(
+            palette,
+            origin,
+            ADD_STEP_FOLDER_ID,
+            ADD_STEP_FOLDER_LABEL,
+            folder_description,
+            !view.model.is_busy(),
+            &view.folder_focus,
+            folder_click,
+        ))
+        .child(control_button(
+            palette,
+            origin,
+            ADD_STEP_BACK_ID,
+            ADD_STEP_BACK_LABEL,
+            None,
+            true,
+            &view.back_focus,
+            back_click,
+        ))
+}
+
 fn add_description(view: &AddStepView) -> Option<String> {
-    if view.model.add_enabled() {
-        return None;
-    }
-    match view.model.disabled_reason() {
-        Some(reason) => Some(format!("{DISABLED_DESCRIPTION}, {reason}")),
-        None => Some(DISABLED_DESCRIPTION.to_string()),
-    }
+    (!view.model.add_enabled())
+        .then(|| view.model.disabled_reason().map(str::to_string))
+        .flatten()
 }
 
 fn add_step_field_width(
@@ -672,9 +764,9 @@ fn add_step_field_width(
 #[allow(clippy::too_many_arguments)]
 fn control_button(
     palette: Palette,
+    origin: FocusOrigin,
     id: &'static str,
     label: &str,
-    aria_label: &str,
     description: Option<String>,
     enabled: bool,
     focus: &FocusHandle,
@@ -684,10 +776,8 @@ fn control_button(
         .id(id)
         .debug_selector(move || id.to_string())
         .accessibility_id(id)
-        .track_focus(focus)
-        .tab_stop(true)
         .role(Role::Button)
-        .aria_label(aria_label.to_string())
+        .aria_label(label.to_string())
         .flex()
         .items_center()
         .justify_center()
@@ -696,14 +786,14 @@ fn control_button(
         .border_1()
         .border_color(rgb(palette.border))
         .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY));
-    if let Some(description) = description {
-        button = button.aria_description(description);
-    }
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(palette.foreground));
     if enabled {
-        button = button.text_color(rgb(palette.foreground)).on_click(click);
-    } else {
-        button = button.text_color(rgb(palette.muted_foreground));
+        if let Some(description) = description.as_ref() {
+            button = button.aria_description(description.clone());
+        }
+        button = button.on_click(click);
     }
-    button.child(label.to_string())
+    let look = ControlLook::button(palette, origin, enabled).with_disabled_reason(description);
+    apply_control_look(button, enabled.then_some(focus), look).child(label.to_string())
 }

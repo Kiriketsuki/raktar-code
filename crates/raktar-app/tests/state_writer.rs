@@ -318,9 +318,9 @@ fn drive_failure_row_to_notice(
             if runner.take_write_failure_notices().sidebar {
                 notices += 1;
             }
-            runner.next_due_ms().is_some()
+            runner.latest_due_ms().is_some()
         }));
-        now = runner.next_due_ms().expect("next retry deadline");
+        now = runner.latest_due_ms().expect("next retry deadline");
     }
     (now, notices)
 }
@@ -364,17 +364,17 @@ fn spec14_e12_two_edits_in_one_failure_row_give_one_notice_and_success_resets() 
     let edit_at = slow_due - LOCAL_STATE_SLOW_RETRY_DELAY_MS + 10;
     runner.set_sidebar_open(true, edit_at);
     let short_due = edit_at + 500;
-    assert_eq!(runner.next_due_ms(), Some(short_due));
+    assert_eq!(runner.latest_due_ms(), Some(short_due));
     let before = attempts.load(Ordering::SeqCst);
     runner.poll(short_due);
     assert!(wait_for(|| attempts.load(Ordering::SeqCst) > before));
     assert!(wait_for(|| {
         runner.poll(short_due);
-        runner.next_due_ms().is_some()
+        runner.latest_due_ms().is_some()
     }));
     assert!(!runner.take_write_failure_notices().any());
     fail.store(false, Ordering::SeqCst);
-    let retry_due = runner.next_due_ms().expect("slow retry due");
+    let retry_due = runner.latest_due_ms().expect("slow retry due");
     runner.poll(retry_due);
     assert!(wait_for(|| {
         runner.poll(retry_due);

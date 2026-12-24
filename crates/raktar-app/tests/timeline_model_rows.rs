@@ -134,12 +134,13 @@ fn b7_e9_queued_run_items_stay_hidden() {
 #[test]
 fn b10_b12_b13_e6_e7_a5_status_marks_empty_note_and_streaming() {
     let streaming = message("m1", "assistant", 1, "running", "part", "x", "y");
-    let empty = message("m2", "assistant", 2, "completed", "", "x", "y");
+    let mut empty = message("m2", "assistant", 2, "completed", "", "x", "y");
+    empty["run_id"] = json!("r2");
     let failed = message("m3", "assistant", 3, "failed", "bad", "x", "y");
     let user = message("m4", "user", 4, "interrupted", "cut", "x", "y");
     let rows = timeline_rows(
         &Value::Null,
-        &[run("r1", "failed")],
+        &[run("r1", "failed"), run("r2", "completed")],
         &[],
         &[streaming, empty, failed, user],
         None,
@@ -189,7 +190,9 @@ fn b11_b60_a17_copy_control_rules() {
         &[last, empty_last],
         None,
     );
-    assert!(!messages(&rows)[1].copy_source);
+    let items = messages(&rows);
+    assert_eq!(items.len(), 1);
+    assert!(items[0].copy_source);
 }
 
 #[test]

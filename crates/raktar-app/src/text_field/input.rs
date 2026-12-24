@@ -69,6 +69,12 @@ impl EntityInputHandler for TextFieldView {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.accepts_input_now(window, cx) {
+            return;
+        }
+        if self.takes_unfocused_input(window, cx) {
+            return;
+        }
         let now = self.now_ms(cx);
         self.edit_model(window, cx, |model| model.commit_composition(None, now));
     }
@@ -80,6 +86,13 @@ impl EntityInputHandler for TextFieldView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.accepts_input_now(window, cx) {
+            return;
+        }
+        if self.takes_unfocused_input(window, cx) {
+            self.append_unfocused_text(text, window, cx);
+            return;
+        }
         let now = self.now_ms(cx);
         let text_owned = text.to_string();
         if self.model.borrow().is_composing() {
@@ -113,6 +126,18 @@ impl EntityInputHandler for TextFieldView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.accepts_input_now(window, cx) {
+            return;
+        }
+        if self.takes_unfocused_input(window, cx) {
+            self.compose_unfocused_text(
+                new_text,
+                new_selected_range.map(|range| range.end),
+                window,
+                cx,
+            );
+            return;
+        }
         let now = self.now_ms(cx);
         let composing = self.model.borrow().is_composing();
         let mapped = if composing {
@@ -134,9 +159,16 @@ impl EntityInputHandler for TextFieldView {
     }
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.accepts_input_now(window, cx) {
+            return;
+        }
         let Some(text) = item.text() else {
             return;
         };
+        if self.takes_unfocused_input(window, cx) {
+            self.append_unfocused_text(&text, window, cx);
+            return;
+        }
         let now = self.now_ms(cx);
         self.edit_model(window, cx, |model| model.paste(&text, now));
     }

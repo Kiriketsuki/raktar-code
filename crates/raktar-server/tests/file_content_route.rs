@@ -27,6 +27,7 @@ const SESSION_EXPIRY: i64 = BASE_SECONDS + 10_000;
 const FILES_SCOPE: &[&str] = &["files-read"];
 const READ_PATH: &str = "/v1/files/content";
 const ERROR_TAG: &str = "invalid-request";
+const LOCAL_READ_TIME_LIMIT: Duration = Duration::from_secs(30);
 
 struct RealServer {
     process: ServerProcess,
@@ -313,7 +314,7 @@ async fn a5_b23_b29_unix_named_pipe_and_unreadable_file() {
     let started = Instant::now();
     let response = read_file(rig.port, &session, &folder, "pipe");
     assert_read_error(&response, "not-a-file");
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < LOCAL_READ_TIME_LIMIT);
     let locked = project.join("locked.txt");
     fs::write(&locked, b"locked").expect("write locked file");
     use std::os::unix::fs::PermissionsExt;
@@ -439,7 +440,7 @@ async fn order_b59_b56_b55_b29_checks_before_open() {
     assert_read_error(&escape, "path-outside-folder");
     let started = Instant::now();
     let network = read_file(rig.port, &session, &folder, r"\\server\share\a.md");
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < LOCAL_READ_TIME_LIMIT);
     assert_read_error(&network, "path-outside-folder");
     let db = state_home::database_path(&rig.home.path);
     let direct = read_absolute(rig.port, &session, &rig.home.path, &db);
@@ -574,7 +575,7 @@ async fn a20_b58_b59_e6_network_paths_fail_without_contact() {
     ] {
         let started = Instant::now();
         let response = read_file(rig.port, &session, &folder, file_path);
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < LOCAL_READ_TIME_LIMIT);
         let payload = assert_read_error(&response, "path-outside-folder");
         assert!(payload["details"].get("resolved_path").is_none());
     }

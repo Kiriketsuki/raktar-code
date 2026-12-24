@@ -19,6 +19,7 @@ fn thread_record() -> ThreadRecord {
         retired_at: None,
         created_at: "2027-01-01T00:00:00Z".to_string(),
         updated_at: "2027-01-01T00:00:00Z".to_string(),
+        last_visited_at: None,
         deleted_at: None,
     }
 }

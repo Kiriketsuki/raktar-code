@@ -16,6 +16,9 @@ use super::{
 };
 use crate::host_link::environment_variables;
 
+const TAG_MODEL_NOT_ADVERTISED: &str = "model-not-advertised";
+const TAG_STARTUP_TIMEOUT: &str = "startup-timeout";
+
 #[derive(Clone, Copy)]
 pub(super) enum StartStepKind {
     OpenConversation,
@@ -140,11 +143,25 @@ pub(super) fn acp_options(config: &ProviderWorkerConfig, program: String) -> Acp
     }
 }
 
-pub(super) fn start_result_outcome(result: Result<(), AcpError>) -> DriverStartOutcome {
+pub(super) fn model_not_advertised_failure(model: &str, thread_started: bool) -> FailureItem {
+    let cleaned_model = policy::clean_agent_text(model);
+    let raw = if thread_started {
+        AcpError::started_thread_model_message(&cleaned_model)
+    } else {
+        AcpError::unstarted_thread_model_message(&cleaned_model)
+    };
+    let message = policy::clean_error_message(&raw);
+    failure(TAG_MODEL_NOT_ADVERTISED, &message)
+}
+
+pub(super) fn start_result_outcome(
+    result: Result<(), AcpError>,
+    thread_started: bool,
+) -> DriverStartOutcome {
     match result {
         Ok(()) => DriverStartOutcome::Started,
-        Err(error @ AcpError::ModelNotAdvertised { .. }) => {
-            DriverStartOutcome::Failed(failure("model-not-advertised", &error.message()))
+        Err(AcpError::ModelNotAdvertised { model }) => {
+            DriverStartOutcome::Failed(model_not_advertised_failure(&model, thread_started))
         }
         Err(error) => DriverStartOutcome::Failed(acp_failure(&error)),
     }
@@ -173,15 +190,14 @@ pub(super) fn load_error_log_text(error: &AcpError, agent_text: Option<&str>) ->
 }
 
 pub(super) fn acp_failure(error: &AcpError) -> FailureItem {
-    let tag = match error {
+    match error {
+        AcpError::ModelNotAdvertised { model } => model_not_advertised_failure(model, false),
         AcpError::InitializeTimeout
         | AcpError::SessionNewTimeout
         | AcpError::SessionLoadTimeout
-        | AcpError::SessionResumeTimeout => "startup-timeout",
-        AcpError::ModelNotAdvertised { .. } => "model-not-advertised",
-        other => other.tag(),
-    };
-    failure(tag, &error.message())
+        | AcpError::SessionResumeTimeout => failure(TAG_STARTUP_TIMEOUT, &error.message()),
+        other => failure(other.tag(), &error.message()),
+    }
 }
 
 pub(super) fn is_fatal_connection_error(error: &AcpError) -> bool {
@@ -238,5 +254,32 @@ mod tests {
         assert_eq!(item.tag, "conversation-open-failed");
         assert!(item.message.contains("open a conversation"));
         assert_eq!(item.code.as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn e20_b130_b131_model_not_advertised_failure_formats_and_cleans() {
+        let unstarted = model_not_advertised_failure("alpha", false);
+        assert_eq!(unstarted.tag, TAG_MODEL_NOT_ADVERTISED);
+        assert_eq!(
+            unstarted.message,
+            "The agent does not offer model alpha. Choose another model."
+        );
+
+        let started = model_not_advertised_failure("alpha", true);
+        assert_eq!(started.tag, TAG_MODEL_NOT_ADVERTISED);
+        assert_eq!(
+            started.message,
+            "The agent does not offer model alpha. Start a new thread with another model, or set the agent that offers this model."
+        );
+
+        let dirty = model_not_advertised_failure(
+            "m\u{0001}x sk-secret-1 Bearer tok-1 https://u:p@host.test/p?q=1#f",
+            true,
+        );
+        assert!(dirty.message.contains("m x"));
+        assert!(dirty.message.contains("https://host.test/p"));
+        for secret in ["\u{0001}", "sk-secret-1", "tok-1", "u:p", "q=1", "#f"] {
+            assert!(!dirty.message.contains(secret), "leaked {secret}");
+        }
     }
 }

@@ -98,6 +98,7 @@ impl WorkerActor {
         if let Err(message) = check_folder(&request.folder) {
             return StartPrepared::Failed(failure(TAG_INVALID_FOLDER, &message));
         }
+        let had_conversation = self.conversation.native_conversation_id.is_some();
         let agent_call = wait_start_call(self.ensure_agent(&request.folder), inbox).await;
         if let Err(prepared) = self.finish_start_call(agent_call).await {
             return prepared;
@@ -110,7 +111,10 @@ impl WorkerActor {
         if let Err(prepared) = self.finish_start_call(conversation_call).await {
             return prepared;
         }
-        match self.driver_start_turn(request, inbox).await {
+        match self
+            .driver_start_turn(request, had_conversation, inbox)
+            .await
+        {
             DriverStartOutcome::Started => self.accept_started_turn(request).await,
             DriverStartOutcome::Failed(failure_item) => {
                 if failure_item.tag == TAG_TRANSPORT_CLOSED
@@ -470,10 +474,34 @@ impl WorkerActor {
     async fn driver_start_turn(
         &mut self,
         request: &TurnStartRequest,
+        had_conversation: bool,
         inbox: &mut mpsc::Receiver<WorkerCommand>,
     ) -> DriverStartOutcome {
+        match self.await_driver_start(request, inbox).await {
+            DriverStartWait::Done(result) => {
+                let started = if matches!(&result, Err(AcpError::ModelNotAdvertised { .. })) {
+                    self.is_started_thread(&request.thread_id, had_conversation)
+                        .await
+                } else {
+                    false
+                };
+                start_result_outcome(result, started)
+            }
+            DriverStartWait::Failed(item) => DriverStartOutcome::Failed(item),
+            DriverStartWait::Interrupted => DriverStartOutcome::Interrupted,
+            DriverStartWait::CloseRequested { reply, reason } => {
+                DriverStartOutcome::CloseRequested { reply, reason }
+            }
+        }
+    }
+
+    async fn await_driver_start(
+        &mut self,
+        request: &TurnStartRequest,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> DriverStartWait {
         let Some(agent) = self.agent.as_mut() else {
-            return DriverStartOutcome::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
+            return DriverStartWait::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
         };
         let turn_request = TurnRequest {
             message: request.user_message.clone(),
@@ -492,19 +520,41 @@ impl WorkerActor {
                 }
             };
             match step {
-                StartStep::Done(result) => return start_result_outcome(result),
+                StartStep::Done(result) => return DriverStartWait::Done(result),
                 StartStep::Command(command) => match start_command_outcome(command) {
                     StartCommandOutcome::Continue => {}
-                    StartCommandOutcome::Interrupted => {
-                        return DriverStartOutcome::Interrupted;
-                    }
+                    StartCommandOutcome::Interrupted => return DriverStartWait::Interrupted,
                     StartCommandOutcome::Close { reply, reason } => {
-                        return DriverStartOutcome::CloseRequested { reply, reason };
+                        return DriverStartWait::CloseRequested { reply, reason };
                     }
                 },
             }
         }
     }
+
+    async fn is_started_thread(&self, thread_id: &str, had_conversation: bool) -> bool {
+        if let Some(commands) = &self.commands
+            && let Ok(state) = commands.decision_state().await
+        {
+            let runs = state.thread_runs(thread_id);
+            if !runs.is_empty() {
+                return runs
+                    .iter()
+                    .any(|run| run.started_at.is_some() || run.completed_at.is_some());
+            }
+        }
+        had_conversation
+    }
+}
+
+enum DriverStartWait {
+    Done(Result<(), AcpError>),
+    Failed(FailureItem),
+    Interrupted,
+    CloseRequested {
+        reply: oneshot::Sender<()>,
+        reason: CloseReason,
+    },
 }
 
 enum StartCall<T> {

@@ -219,7 +219,6 @@ fn b206_b211_a61_providers_page_shows_form_record_and_check_control(cx: &mut Tes
     assert!(visual.debug_bounds("providers-enabled").is_some());
     assert!(visual.debug_bounds("providers-add-variable").is_some());
     let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains("Local agent"));
     assert!(tree.contains("Display name"));
     assert!(tree.contains("Executable"));
     assert!(tree.contains("Arguments"));

@@ -37,9 +37,10 @@ fn draw_settled(visual: &mut VisualTestContext) {
 }
 
 fn snapshot_event(state: ConnectionState, identity: Option<&str>) -> ShellEvent {
-    let view = LocalConnectionView::new().apply_update(ConnectionUpdate {
+    let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
         state,
         failure: None,
+        retry_delay: None,
         identity: identity.map(str::to_string),
     });
     ShellEvent::Snapshot(ShellSnapshot {

@@ -43,7 +43,7 @@ pub(crate) fn box_shell(
         .id(selector)
         .debug_selector(move || debug.clone())
         .role(Role::Label)
-        .aria_label(aria)
+        .aria_value(aria)
         .relative()
         .w_full()
         .border_1()

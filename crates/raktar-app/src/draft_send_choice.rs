@@ -197,6 +197,19 @@ mod tests {
     }
 
     #[test]
+    fn owner_draft_with_unsupported_mode_sends_ask_first() {
+        let mut rec = record("local", "ready", &[("m1", true)]);
+        rec["permission_modes"] = json!(["ask_first", "accept_edits", "unrestricted"]);
+        let env = environment(vec![rec]);
+        let choice = draft_send_choice(
+            &draft(Some("local"), Some("m1"), Some("routine_actions")),
+            &env,
+        )
+        .expect("choice");
+        assert_eq!(choice.permission_mode, PermissionMode::AskFirst);
+    }
+
+    #[test]
     fn b10_e4_no_enabled_provider_is_a_blocker() {
         let disabled = environment(vec![record("local", "disabled", &[("m1", true)])]);
         assert_eq!(

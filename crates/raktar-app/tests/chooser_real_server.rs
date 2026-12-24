@@ -22,7 +22,7 @@ use serde_json::Value;
 
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 const POLL_STEP: Duration = Duration::from_millis(25);
-const PROVIDER_ID: &str = "local";
+const PROVIDER_ID: &str = "local-acp";
 const PROJECT_ID: &str = "project-real";
 const THREAD_ID: &str = "thread-real";
 const MESSAGE_ID: &str = "message-real";

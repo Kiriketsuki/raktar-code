@@ -17,6 +17,7 @@ $ShortRunPart3TenSeconds = 10.0
 $ShortRunPart3TwentySeconds = 20.0
 $ShortRunPart3ReopenTimeoutSeconds = 30.0
 $ShortRunPart3AgentReadyTimeoutSeconds = 60.0
+$ShortRunPart3CheckAgeTimeoutSeconds = 12.0
 $ShortRunPart3NewCheckWaitSeconds = 15.0
 $ShortRunPart3CheckPollMilliseconds = 25
 $ShortRunPart3StopLimitSeconds = 10.0
@@ -193,6 +194,14 @@ function Get-ShortRunPart3CheckedTimeText {
     foreach ($el in @(Find-WindowElementsMatching -Handle $Handle -NameRegex $ShortRunPart3CheckedRegex)) { try { return [string]$el.Current.Name } catch { } }
     if ($null -ne (Find-WindowElementByName -Handle $Handle -Name $ShortRunPart3NotCheckedText)) { return $ShortRunPart3NotCheckedText }
     return ''
+}
+function Wait-ShortRunPart3CheckedOlder {
+    param([IntPtr]$Handle)
+    return Wait-WindowCondition -TimeoutSeconds $ShortRunPart3CheckAgeTimeoutSeconds -Condition {
+        $text = Get-ShortRunPart3CheckedTimeText -Handle $Handle
+        if ($text -and $text -ne $ShortRunPart3CheckedJustNowText) { return $text }
+        return $null
+    }
 }
 function Wait-ShortRunPart3NewCheck {
     param([IntPtr]$Handle, [string]$PriorCheckedText)
@@ -654,7 +663,8 @@ function Add-ShortRunStep54ModelArgs {
         if ($null -eq $addBtn -or -not (Send-AppElementClick -Handle $Handle -Element $addBtn)) { $Issues.Add("could not click Add argument for $($pair.Label)"); return }
         $field = Wait-WindowElementByName -Handle $Handle -Name $pair.Label -ControlTypeName 'Edit' -TimeoutSeconds $ShortRunPart3TenSeconds
         if ($null -eq $field) { $Issues.Add("could not find $($pair.Label)"); return }
-        $priorChecked = if ($pair.Last) { Get-ShortRunPart3CheckedTimeText -Handle $Handle } else { '' }
+        $priorChecked = if ($pair.Last) { Wait-ShortRunPart3CheckedOlder -Handle $Handle } else { '' }
+        if ($pair.Last -and (-not $priorChecked)) { $Issues.Add('checked time did not age beyond Checked just now before Enter'); return }
         if (-not (Set-AppFieldText -Handle $Handle -Element $field -Text $pair.Value -PressEnter)) { $Issues.Add("could not enter $($pair.Label)"); return }
         if ($pair.Last -and -not (Wait-ShortRunPart3NewCheck -Handle $Handle -PriorCheckedText $priorChecked)) {
             $Issues.Add('no new agent check started after entering Argument 2')

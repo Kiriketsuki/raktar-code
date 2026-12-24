@@ -7,6 +7,7 @@ $ShortRunPart1WelcomeTimeoutSeconds = 30.0
 $ShortRunPart1ControlTimeoutSeconds = 15.0
 $ShortRunPart1ArgumentFieldTimeoutSeconds = 10.0
 $ShortRunPart1FocusTimeoutSeconds = 5.0
+$ShortRunPart1CheckAgeTimeoutSeconds = 12.0
 $ShortRunPart1NewCheckTimeoutSeconds = 15.0
 $ShortRunPart1CheckPollMilliseconds = 25
 $ShortRunPart1AgentReadyTimeoutSeconds = 60.0
@@ -304,6 +305,15 @@ function Get-ShortRunCheckedTimeText {
     return $null
 }
 
+function Wait-ShortRunCheckedOlderThanNow {
+    param([IntPtr]$Handle)
+    return Wait-WindowCondition -TimeoutSeconds $ShortRunPart1CheckAgeTimeoutSeconds -Condition {
+        $text = Get-ShortRunCheckedTimeText -Handle $Handle
+        if ($text -and $text -ne $ShortRunPart1CheckedJustNowText) { return $text }
+        return $null
+    }
+}
+
 function Test-ShortRunCheckedResetToNow {
     param([string]$BeforeCheckedText, [string]$CurrentCheckedText)
     if (-not $CurrentCheckedText) { return $false }
@@ -359,8 +369,10 @@ function Invoke-ShortRunStep7 {
         if ($null -eq $argField) {
             $issues.Add("field '$ShortRunPart1ArgumentOneLabel' did not appear")
         } else {
-            $beforeChecked = Get-ShortRunCheckedTimeText -Handle $h
-            if (-not (Set-AppFieldText -Handle $h -Element $argField -Text $argValue -PressEnter)) {
+            $beforeChecked = Wait-ShortRunCheckedOlderThanNow -Handle $h
+            if (-not $beforeChecked) {
+                $issues.Add('checked time did not age beyond Checked just now before Enter')
+            } elseif (-not (Set-AppFieldText -Handle $h -Element $argField -Text $argValue -PressEnter)) {
                 $issues.Add("could not enter '$ShortRunPart1ArgumentOneLabel' value")
             } else {
                 $sawNewCheck = Wait-ShortRunNewCheckSignal -Handle $h -BeforeCheckedText $beforeChecked

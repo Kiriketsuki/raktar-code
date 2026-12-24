@@ -252,6 +252,15 @@ function Invoke-ProvidersDarkEmptyNameRun {
         } catch {
             Add-Failure "Providers dark picture failed: $($_.Exception.Message)"
         }
+        if (Send-Keys -Handle $run.Handle -Keys '{TAB}') {
+            Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+            try {
+                Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-focus-mark-dark.png' -WindowName 'window-focus-mark-dark.png'
+                Add-SummaryLine '- Focus mark dark pictures: screen-focus-mark-dark.png and window-focus-mark-dark.png.'
+            } catch {
+                Add-Failure "Focus mark dark pictures failed: $($_.Exception.Message)"
+            }
+        }
     }
     Update-ServerProcesses -Run $run
     Report-ServerBeforeClose -Run $run -Label 'Providers dark close'

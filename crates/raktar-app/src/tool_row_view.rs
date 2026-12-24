@@ -17,7 +17,7 @@ use crate::theme::{
     TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
 };
 use crate::timeline_model::TimelineModel;
-use crate::timeline_row_view::{RenderContext, measured_text_height};
+use crate::timeline_row_view::{RenderContext, cached_text_height};
 use crate::timeline_view::TimelineView;
 use crate::timeline_view_parts::ensure_focus_in;
 use crate::tool_row_texts as texts;
@@ -291,7 +291,7 @@ fn planned_or_plain_detail(
     let handle = scroll_handle(context, id);
     let width =
         (context.column_width - CONTROL_PADDING_X * 2.0 - TIMELINE_MESSAGE_PADDING_X).max(0.0);
-    let height = measured_text_height(window, detail, width);
+    let height = cached_text_height(context, window, id, detail, width);
     let overflows = height > TIMELINE_TOOL_DETAIL_MAX_HEIGHT;
     let mut box_el = detail_shell(id, context).child(SharedString::from(detail.clone()));
     box_el = if overflows {

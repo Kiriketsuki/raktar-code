@@ -752,3 +752,30 @@ fn b14_b17_a6_reasoning_row_opens_its_markdown_detail(cx: &mut TestAppContext) {
     }));
     assert!(cx.debug_bounds("timeline-tool-detail-r1").is_some());
 }
+
+#[gpui::test]
+fn g1_open_detail_height_comes_from_the_cache_on_a_second_drawing(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx);
+    let item = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "cmd", "output": "line\n".repeat(40)}),
+    );
+    set_thread(
+        &view,
+        cx,
+        "t1",
+        thread_data(
+            "t1",
+            1,
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "completed"})],
+            vec![item],
+        ),
+    );
+    view.update(cx, |view, cx| view.toggle_tool_row("c1", cx));
+    draw(cx);
+    crate::timeline_row_view::reset_measure_count();
+    draw(cx);
+    assert_eq!(crate::timeline_row_view::measure_count(), 0);
+}

@@ -454,7 +454,7 @@ fn note_text(theme: &Theme, selector: &str, text: &'static str, muted: bool) -> 
         .child(text)
 }
 
-fn cached_text_height(
+pub(crate) fn cached_text_height(
     context: &RenderContext,
     window: &Window,
     item_id: &str,
@@ -471,7 +471,24 @@ fn cached_text_height(
         })
 }
 
+#[cfg(test)]
+thread_local! {
+    static MEASURE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_measure_count() {
+    MEASURE_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn measure_count() -> usize {
+    MEASURE_COUNT.with(std::cell::Cell::get)
+}
+
 pub(crate) fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
+    #[cfg(test)]
+    MEASURE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     let font = window.text_style().font();
     measured_text_height_in_font(window, text, width, &font)
 }

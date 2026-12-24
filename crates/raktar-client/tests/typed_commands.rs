@@ -18,6 +18,9 @@ use raktar_wire::{ErrorReason, ErrorTag};
 const LOCAL_PROVIDER_ID: &str = "local-acp";
 const MODEL: &str = "default";
 const THREAD_INPUT_LIMIT_MESSAGE: &str = "thread input is outside its limit";
+const MESSAGE_ID_CONFLICT_MESSAGE: &str = "the message id already exists";
+const UNKNOWN_REQUEST_MESSAGE: &str = "the approval request was not found";
+const REQUEST_ENDED_MESSAGE: &str = "the approval request has ended";
 const APPROVAL_WAIT: Duration = Duration::from_secs(15);
 
 fn workspace_folder(server: &common::RunningServer, name: &str) -> String {
@@ -304,6 +307,39 @@ fn b27_b45_e8_emergency_stop_call_returns_released_and_refuses_superseded() {
 }
 
 #[test]
+fn send_message_with_existing_id_maps_conflict_reason() {
+    let (server, client) = start_real_client("typed-message-conflict");
+    let root = workspace_folder(&server, "workspace");
+    create_project(&client, &root);
+    create_thread(&client, "thread-1");
+    block_on(client.send_message(
+        "cmd-send-first",
+        SendMessageInput {
+            thread_id: "thread-1".to_string(),
+            message_id: "message-1".to_string(),
+            text: "Hello".to_string(),
+            delivery: MessageDelivery::Automatic,
+        },
+    ))
+    .expect("first message");
+    let error = block_on(client.send_message(
+        "cmd-send-duplicate",
+        SendMessageInput {
+            thread_id: "thread-1".to_string(),
+            message_id: "message-1".to_string(),
+            text: "Again".to_string(),
+            delivery: MessageDelivery::Queue,
+        },
+    ))
+    .expect_err("duplicate message id must be refused");
+    let refusal = error.refusal().expect("server refusal");
+    assert_eq!(refusal.tag, ErrorTag::Conflict);
+    assert_eq!(refusal.reason, Some(ErrorReason::Conflict));
+    assert_eq!(error.message(), MESSAGE_ID_CONFLICT_MESSAGE);
+    client.shutdown().expect("shutdown");
+}
+
+#[test]
 fn b125_b122_set_thread_permission_mode_call_sets_and_refuses_unknown_thread() {
     let (server, client) = start_real_client("typed-permission-mode");
     let root = workspace_folder(&server, "workspace");
@@ -330,6 +366,28 @@ fn b125_b122_set_thread_permission_mode_call_sets_and_refuses_unknown_thread() {
     let refusal = error.refusal().expect("server refusal");
     assert_eq!(refusal.tag, ErrorTag::NotFound);
     assert_eq!(refusal.reason, Some(ErrorReason::UnknownThread));
+    client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn answer_approval_request_maps_unknown_request_reason() {
+    let (server, client) = start_real_client("typed-answer-unknown");
+    let root = workspace_folder(&server, "workspace");
+    create_project(&client, &root);
+    create_thread(&client, "thread-1");
+    let error = block_on(client.answer_approval_request(
+        "cmd-answer-unknown",
+        AnswerApprovalRequestInput {
+            thread_id: "thread-1".to_string(),
+            request_id: "missing-request".to_string(),
+            decision: ApprovalDecision::Approve,
+        },
+    ))
+    .expect_err("unknown request must be refused");
+    let refusal = error.refusal().expect("server refusal");
+    assert_eq!(refusal.tag, ErrorTag::NotFound);
+    assert_eq!(refusal.reason, Some(ErrorReason::UnknownRequest));
+    assert_eq!(error.message(), UNKNOWN_REQUEST_MESSAGE);
     client.shutdown().expect("shutdown");
 }
 
@@ -590,11 +648,10 @@ fn answer_approval_request_call_answers_and_maps_refusals() {
         },
     ))
     .expect_err("ended approval request must be refused");
+    assert_eq!(error.message(), REQUEST_ENDED_MESSAGE);
     let refusal = error.refusal().expect("server refusal");
     assert_eq!(refusal.tag, ErrorTag::Conflict);
-    assert_eq!(
-        refusal.reason,
-        Some(ErrorReason::Other("request-ended".to_string()))
-    );
+    assert_eq!(refusal.reason, Some(ErrorReason::RequestEnded));
+    assert_eq!(refusal.required_scope, None);
     client.shutdown().expect("shutdown");
 }

@@ -136,6 +136,24 @@ async fn process_message(
             }
         }
         #[cfg(feature = "test-support")]
+        CommandMessage::SeedTestUnavailableRequest {
+            thread_id,
+            request_id,
+            reply,
+        } => {
+            let previous = state.clone();
+            match super::test_turn::seed_test_unavailable_request(state, &thread_id, &request_id) {
+                Ok(next) => {
+                    let _ = reply.send(Ok(()));
+                    Ok(next)
+                }
+                Err(_) => {
+                    let _ = reply.send(Err(CommandError::TaskClosed));
+                    Ok(previous)
+                }
+            }
+        }
+        #[cfg(feature = "test-support")]
         CommandMessage::FinishTestTurn {
             run_id,
             attempt_id,

@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use raktar_app::composer_host::CreateThreadCall;
-use raktar_app::composer_texts;
 use raktar_app::draft_view::{DRAFT_HEADING_ID, DRAFT_VIEW_ID};
 use raktar_app::local_state::{
     Draft, LocalState, PromotionTarget, SavedThreadTexts, ThreadTextKey,
@@ -19,9 +18,7 @@ use raktar_app::saved_text::set_thread_text;
 use raktar_app::shell_runner::ShellEvent;
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::text_field::Position;
-use raktar_client::{
-    ClientError, CreateThreadInput, CreateThreadReply, PermissionMode, SendMessageReply, WorkStyle,
-};
+use raktar_client::{ClientError, CreateThreadInput, CreateThreadReply, SendMessageReply};
 use serde_json::{Value, json};
 
 const DRAFT_ID: &str = "draft-1";

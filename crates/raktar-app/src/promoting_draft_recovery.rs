@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn b168_dropped_lookup_asks_again_on_next_live_data() {
-        let state = state_with(promoting(false));
+        let state = put_draft(LocalState::default(), promoting(false));
         let mut recovery = PromotingRecovery::new();
         assert_eq!(recovery.on_live_data(&state, ENV, true).len(), 1);
         assert!(

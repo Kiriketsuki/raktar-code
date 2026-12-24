@@ -12,7 +12,7 @@ use crate::app_lifecycle::{
 };
 use crate::client_ids::{new_thread_id, random_id_source};
 use crate::composer_host::CreateThreadCall;
-use crate::composer_model::{TextCheck, text_check, trim_white_space, trimmed_send_text};
+use crate::composer_model::{TextCheck, text_check, trimmed_send_text};
 use crate::composer_send::map_send_error;
 use crate::composer_texts;
 use crate::draft_send_choice::{DraftSendChoice, draft_send_choice};

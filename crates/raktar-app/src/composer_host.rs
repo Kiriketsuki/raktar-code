@@ -424,11 +424,10 @@ impl MainWindow {
             if matches!(
                 self.view.route(),
                 Route::Draft { draft_id: current } if current == &draft_id
-            ) {
-                if let Some(composer) = self.drafts.composer.clone() {
-                    self.drafts.text_check = text_check(&typed);
-                    composer.update(cx, |composer, cx| composer.set_text(&typed, cx));
-                }
+            ) && let Some(composer) = self.drafts.composer.clone()
+            {
+                self.drafts.text_check = text_check(&typed);
+                composer.update(cx, |composer, cx| composer.set_text(&typed, cx));
             }
             self.push_first_send_notice(
                 &notice_id,

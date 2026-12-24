@@ -3,15 +3,17 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, AppContext, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, Window, point, px,
 };
 use raktar_app::file_diff_model::{DiffLayout, FileDiffTab};
+use raktar_app::file_diff_texts;
 use raktar_app::file_diff_view::{
-    FILE_DIFF_LAST_LINE_ID, FILE_DIFF_LAYOUT_ID, FILE_DIFF_LINES_ID, FILE_DIFF_WRAP_ID,
+    FILE_DIFF_COPY_PATH_ID, FILE_DIFF_LAST_LINE_ID, FILE_DIFF_LAYOUT_ID, FILE_DIFF_LINES_ID,
+    FILE_DIFF_LOADING_ID, FILE_DIFF_WRAP_ID,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
@@ -29,6 +31,7 @@ const PANEL_WINDOW_WIDTH: i32 = 1100;
 const PANEL_WINDOW_HEIGHT: i32 = 700;
 const HORIZONTAL_WHEEL_END: f32 = -100_000.0;
 const BOUNDS_TOLERANCE: f32 = 0.5;
+const COPY_EXPIRY_WAIT: Duration = Duration::from_secs(3);
 const WORK_FOLDER: &str = "/work";
 const MEDIUM_PAIR_COLUMNS: usize = 45;
 const WIDE_SINGLE_SIDE_COLUMNS: usize = 80;
@@ -117,6 +120,21 @@ fn thread_data(thread_id: &str) -> ThreadData {
         projection: None,
         item_overrides: None,
     }
+}
+
+fn switch_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, thread_id: &str) {
+    with_main_view(visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: thread_id.to_string(),
+            },
+            window,
+            cx,
+        );
+        view.apply_thread_data(Some(thread_data(thread_id)), cx);
+    });
+    support::draw(visual);
 }
 
 fn open_two_thread_panel(
@@ -332,4 +350,71 @@ fn f4_split_wrap_off_one_sided_row_beats_longer_hunk_header(cx: &mut TestAppCont
         DiffLayout::Split
     );
     assert_last_line_scrolls_unclipped(&mut visual);
+}
+
+#[gpui::test]
+fn f5_reply_while_on_another_thread_applies_to_origin_thread_and_drops_stale(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual) = open_two_thread_panel(cx, "f5-thread-reply", WORK_FOLDER);
+    let stale_read = open_diff_file(&mut visual, window, "src/first.rs");
+    let fresh_read = open_diff_file(&mut visual, window, "src/second.rs");
+    assert!(fresh_read > stale_read);
+    switch_thread(&mut visual, window, "t2");
+    apply_diff_result(
+        &mut visual,
+        window,
+        stale_read,
+        Ok(changed_result(
+            "src/first.rs",
+            1,
+            0,
+            "@@ -0,0 +1 @@\n+stale-from-t1\n",
+        )),
+    );
+    apply_diff_result(
+        &mut visual,
+        window,
+        fresh_read,
+        Ok(changed_result(
+            "src/second.rs",
+            1,
+            0,
+            "@@ -0,0 +1 @@\n+fresh-from-t1\n",
+        )),
+    );
+    switch_thread(&mut visual, window, "t1");
+    assert!(visual.debug_bounds(FILE_DIFF_LOADING_ID).is_none());
+    assert!(visual.debug_bounds(FILE_DIFF_LINES_ID).is_some());
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("src/second.rs"));
+    assert!(tree.contains("fresh-from-t1"));
+    assert!(!tree.contains("stale-from-t1"));
+}
+
+#[gpui::test]
+fn f9_copy_feedback_expires_on_origin_thread_after_switch(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_two_thread_panel(cx, "f9-copy-expiry", WORK_FOLDER);
+    let read = open_diff_file(&mut visual, window, "src/copy.rs");
+    apply_diff_result(
+        &mut visual,
+        window,
+        read,
+        Ok(changed_result(
+            "src/copy.rs",
+            1,
+            0,
+            "@@ -0,0 +1 @@\n+copy-line\n",
+        )),
+    );
+    click_selector(&mut visual, FILE_DIFF_COPY_PATH_ID);
+    assert!(current_diff_tab(&mut visual, window).copied_path);
+    switch_thread(&mut visual, window, "t2");
+    cx.executor().advance_clock(COPY_EXPIRY_WAIT);
+    cx.run_until_parked();
+    switch_thread(&mut visual, window, "t1");
+    assert!(!current_diff_tab(&mut visual, window).copied_path);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(file_diff_texts::COPY_PATH_LABEL));
+    assert!(!tree.contains(file_diff_texts::COPIED_PATH_LABEL));
 }

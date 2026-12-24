@@ -193,7 +193,13 @@ impl WorkPanelModel {
     }
 
     pub fn expire_active_diff_copied(&mut self, key: &WorkPanelThreadKey) -> bool {
-        self.active_diff_mut(key)
+        let Some(state) = self.threads.get_mut(key) else {
+            return false;
+        };
+        state
+            .tabs
+            .iter_mut()
+            .find_map(WorkPanelTab::file_diff_mut)
             .is_some_and(FileDiffTab::expire_copied)
     }
 

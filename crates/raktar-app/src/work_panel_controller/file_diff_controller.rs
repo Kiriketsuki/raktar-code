@@ -202,13 +202,10 @@ impl MainWindow {
         let Some(target) = self.work_panel.model.diff_read_target(read_id) else {
             return;
         };
-        let Some(current_key) = self.current_work_panel_thread_key() else {
+        let Some(folder) = self.diff_folder_for_thread(&target.thread_key.thread_id) else {
             return;
         };
-        let folder = self
-            .diff_folder_for_thread(&target.thread_key.thread_id)
-            .unwrap_or_default();
-        if target.thread_key != current_key || target.folder.as_deref() != Some(folder.as_str()) {
+        if target.folder.as_deref() != Some(folder.as_str()) {
             return;
         }
         let outcome = match result {
@@ -307,17 +304,15 @@ impl MainWindow {
         };
         cx.write_to_clipboard(ClipboardItem::new_string(path));
         self.work_panel.model.mark_active_diff_copied(&key);
-        self.schedule_diff_copy_expiry(cx);
+        self.schedule_diff_copy_expiry(key, cx);
         cx.notify();
     }
 
-    fn schedule_diff_copy_expiry(&self, cx: &mut Context<Self>) {
+    fn schedule_diff_copy_expiry(&self, key: WorkPanelThreadKey, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DIFF_COPY_FEEDBACK).await;
             let updated = this.update(cx, |view, cx| {
-                if let Some(key) = view.current_work_panel_thread_key()
-                    && view.work_panel.model.expire_active_diff_copied(&key)
-                {
+                if view.work_panel.model.expire_active_diff_copied(&key) {
                     cx.notify();
                 }
             });

@@ -53,6 +53,7 @@ const PLAIN_WIDER_LENGTH: usize = 210;
 const LONG_TAIL_LENGTH: usize = 2_000;
 const VERTICAL_WHEEL_STEPS: usize = 500;
 const VERTICAL_WHEEL_STEP: f32 = -8_000.0;
+const VERTICAL_WHEEL_UP_STEP: f32 = 8_000.0;
 const HORIZONTAL_WHEEL_END: f32 = -100_000.0;
 const HORIZONTAL_WHEEL_START: f32 = 100_000.0;
 const COPY_EXPIRY_WAIT: Duration = Duration::from_secs(3);
@@ -270,6 +271,29 @@ fn wheel_diff(visual: &mut VisualTestContext, x: f32, y: f32) {
     support::draw(visual);
 }
 
+fn first_line_in_view(visual: &mut VisualTestContext) -> bool {
+    let Some(view) = visual.debug_bounds(FILE_DIFF_LINES_ID) else {
+        return false;
+    };
+    let Some(first) = visual.debug_bounds(FILE_DIFF_FIRST_LINE_ID) else {
+        return false;
+    };
+    first.origin.y.as_f32() >= view.origin.y.as_f32() - BOUNDS_TOLERANCE
+}
+
+fn wheel_diff_to_top(visual: &mut VisualTestContext) {
+    for _ in 0..VERTICAL_WHEEL_STEPS {
+        if first_line_in_view(visual) {
+            return;
+        }
+        wheel_diff(visual, 0.0, VERTICAL_WHEEL_UP_STEP);
+    }
+    assert!(
+        first_line_in_view(visual),
+        "the first diff line must return to view"
+    );
+}
+
 fn last_line_in_view(visual: &mut VisualTestContext) -> bool {
     let Some(view) = visual.debug_bounds(FILE_DIFF_LINES_ID) else {
         return false;
@@ -396,6 +420,10 @@ fn assert_layout_wrap_reaches_last_line(
     let diff = current_diff_tab(visual, window);
     assert_eq!(diff.layout, layout);
     assert_eq!(diff.wrap_on, wrap_on);
+    assert!(
+        !last_line_in_view(visual),
+        "the last diff line must start below the viewport before scrolling"
+    );
     wheel_diff_to_end(visual);
     let view = visual
         .debug_bounds(FILE_DIFF_LINES_ID)
@@ -626,6 +654,7 @@ fn b33_b34_b35_a7_four_hundred_lines_scroll_in_both_layouts_wrap_on_and_off(
     click_selector(&mut visual, FILE_DIFF_WRAP_ID);
     assert_layout_wrap_reaches_last_line(&mut visual, window, DiffLayout::OneColumn, false);
     click_selector(&mut visual, FILE_DIFF_LAYOUT_ID);
+    wheel_diff_to_top(&mut visual);
     assert_layout_wrap_reaches_last_line(&mut visual, window, DiffLayout::Split, false);
     click_selector(&mut visual, FILE_DIFF_WRAP_ID);
     assert_layout_wrap_reaches_last_line(&mut visual, window, DiffLayout::Split, true);

@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use raktar_host::{
-    EnvironmentVariable, HostCall, HostConfig, HostHandle, HostReply, HostTask, ProcessId,
-    StartProcess,
+    EnvironmentVariable, HostCall, HostConfig, HostForceHandle, HostHandle, HostReply, HostTask,
+    ProcessId, StartProcess,
 };
 use raktar_messages::LocalAgentEnvironmentVariable;
 use tokio::sync::{mpsc, oneshot};
@@ -22,7 +22,14 @@ const PROCESS_START_FAILED_MESSAGE: &str = "process start failed";
 #[derive(Clone)]
 pub(crate) struct HostLink {
     handle: HostHandle,
+    force: HostForceHandle,
     routes: Routes,
+}
+
+impl HostLink {
+    pub(crate) fn force_handle(&self) -> HostForceHandle {
+        self.force.clone()
+    }
 }
 
 pub(crate) struct HostLinkTasks {
@@ -34,6 +41,7 @@ pub(crate) struct HostLinkTasks {
 pub(crate) fn spawn_host_link() -> HostLinkTasks {
     let HostTask {
         handle,
+        force,
         events,
         join: host_join,
     } = raktar_host::spawn_host(HostConfig::default());
@@ -46,7 +54,11 @@ pub(crate) fn spawn_host_link() -> HostLinkTasks {
         }
     });
     HostLinkTasks {
-        links: HostLink { handle, routes },
+        links: HostLink {
+            handle,
+            force,
+            routes,
+        },
         router_join,
         host_join,
     }

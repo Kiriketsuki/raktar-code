@@ -397,12 +397,22 @@ pub(crate) struct ChildExit {
 pub(crate) async fn wait_for_child(
     tree: &mut ChildTree,
     control: &mut mpsc::Receiver<ControlMessage>,
+    force: &watch::Receiver<bool>,
     input_close: &watch::Sender<bool>,
     exit_read_timeout_ms: u64,
 ) -> Result<ChildExit, IoError> {
     let mut state = WaitState::new();
     loop {
-        match run_step(tree, control, input_close, exit_read_timeout_ms, &mut state).await {
+        match run_step(
+            tree,
+            control,
+            force,
+            input_close,
+            exit_read_timeout_ms,
+            &mut state,
+        )
+        .await
+        {
             Ok(Some(status)) => {
                 answer_stops(&mut state.replies, HostReply::ProcessStopped);
                 let output_deadline = state.exit_deadline.unwrap_or_else(Instant::now);
@@ -424,6 +434,7 @@ pub(crate) async fn wait_for_child(
 async fn run_step(
     tree: &mut ChildTree,
     control: &mut mpsc::Receiver<ControlMessage>,
+    force: &watch::Receiver<bool>,
     input_close: &watch::Sender<bool>,
     exit_read_timeout_ms: u64,
     state: &mut WaitState,
@@ -438,6 +449,7 @@ async fn run_step(
     if state.leader_exited.is_some() && !state.end_requested {
         begin_natural_end(tree, state).await?;
     }
+    apply_forced_end(tree, state, force, exit_read_timeout_ms).await?;
     check_force_deadline(tree, state, now, exit_read_timeout_ms).await?;
     if let Some(status) = state.leader_exited {
         if state.group_ended || tree.tree_exited()? {
@@ -456,6 +468,24 @@ async fn run_step(
         }
     }
     Ok(None)
+}
+
+async fn apply_forced_end(
+    tree: &mut ChildTree,
+    state: &mut WaitState,
+    force: &watch::Receiver<bool>,
+    exit_read_timeout_ms: u64,
+) -> Result<(), IoError> {
+    if !*force.borrow() || state.force_sent {
+        return Ok(());
+    }
+    state.force_sent = true;
+    state.end_requested = true;
+    if state.leader_exited.is_some() {
+        force_end_after_exit(tree).await
+    } else {
+        force_end_before_exit(tree, state, exit_read_timeout_ms).await
+    }
 }
 
 fn record_exit_deadline(state: &mut WaitState, exit_read_timeout_ms: u64, now: Instant) {

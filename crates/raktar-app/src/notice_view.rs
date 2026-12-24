@@ -203,6 +203,7 @@ impl NoticeHost {
         let id = item.id.clone();
         div()
             .id(format!("notice-close-{}", item.id))
+            .flex_none()
             .role(Role::Button)
             .aria_label(CLOSE_NOTICE_LABEL)
             .debug_selector(move || format!("notice-close-{index}"))
@@ -232,15 +233,18 @@ impl NoticeHost {
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .flex()
             .justify_between()
+            .items_center()
+            .gap(px(theme::CONTENT_GAP))
             .bg(rgb(palette.panel))
             .text_color(rgb(palette.foreground))
-            .child(notice.text.clone());
+            .child(div().flex_1().min_w(px(0.0)).child(notice.text.clone()));
         if let (Some(copy_text), Some(copy_focus)) =
             (notice.copy_text.clone(), item.copy_focus.as_ref())
         {
             row = row.child(
                 div()
                     .id(format!("notice-copy-{}", notice.id))
+                    .flex_none()
                     .role(Role::Button)
                     .aria_label(crate::composer_texts::COPY_MESSAGE_ARIA_LABEL)
                     .debug_selector(move || format!("notice-copy-{index}"))

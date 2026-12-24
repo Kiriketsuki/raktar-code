@@ -674,10 +674,12 @@ pub(super) fn rejection_from_stored(
         | raktar_wire::RETIRE_THREAD
         | raktar_wire::VISIT_THREAD
         | raktar_wire::MARK_THREAD_UNREAD => super::thread_commands::rejection_from_tag(tag),
-        raktar_wire::SEND_MESSAGE | raktar_wire::STOP_THREAD | raktar_wire::EMERGENCY_STOP => {
-            super::run_commands::rejection_from_tag(tag)
-                .or_else(|| super::thread_commands::rejection_from_tag(tag))
-        }
+        raktar_wire::SEND_MESSAGE
+        | raktar_wire::EDIT_QUEUED_MESSAGE
+        | raktar_wire::REMOVE_QUEUED_MESSAGE
+        | raktar_wire::STOP_THREAD
+        | raktar_wire::EMERGENCY_STOP => super::run_commands::rejection_from_tag(tag)
+            .or_else(|| super::thread_commands::rejection_from_tag(tag)),
         _ => None,
     };
     command_rejection.unwrap_or_else(|| generic_rejection_from_tag(tag))

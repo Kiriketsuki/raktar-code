@@ -3,7 +3,7 @@
 use axum::response::Response;
 use raktar_wire::ErrorTag;
 
-use super::commands::{self, CommandOperation, SendMessageOperation};
+use super::commands::{self, CommandOperation, EditQueuedMessageOperation, SendMessageOperation};
 use super::respond;
 use super::state::HttpState;
 use crate::command_task::{
@@ -75,6 +75,12 @@ pub(super) async fn execute_command(
         }
         CommandOperation::SendMessage(operation) => {
             send_message(state, &commands, id, name, command_id, operation).await
+        }
+        CommandOperation::EditQueuedMessage(operation) => {
+            edit_queued_message(state, &commands, id, name, command_id, operation).await
+        }
+        CommandOperation::RemoveQueuedMessage { thread_id, run_id } => {
+            remove_queued_message(state, &commands, id, name, command_id, &thread_id, &run_id).await
         }
         CommandOperation::StopThread { thread_id } => {
             stop_thread(state, &commands, id, name, command_id, &thread_id).await
@@ -203,6 +209,40 @@ async fn send_message(
             &operation.text,
             operation.delivery,
         )
+        .await;
+    run_command_result(state, id, name, command_id, result)
+}
+
+async fn edit_queued_message(
+    state: &HttpState,
+    commands: &CommandHandle,
+    id: Option<String>,
+    name: &str,
+    command_id: &str,
+    operation: EditQueuedMessageOperation,
+) -> Response {
+    let result = commands
+        .edit_queued_message(
+            command_id,
+            &operation.thread_id,
+            &operation.run_id,
+            &operation.text,
+        )
+        .await;
+    run_command_result(state, id, name, command_id, result)
+}
+
+async fn remove_queued_message(
+    state: &HttpState,
+    commands: &CommandHandle,
+    id: Option<String>,
+    name: &str,
+    command_id: &str,
+    thread_id: &str,
+    run_id: &str,
+) -> Response {
+    let result = commands
+        .remove_queued_message(command_id, thread_id, run_id)
         .await;
     run_command_result(state, id, name, command_id, result)
 }

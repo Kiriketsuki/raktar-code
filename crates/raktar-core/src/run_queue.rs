@@ -6,7 +6,9 @@ use crate::thread::{cancel_run_and_attempt, require_thread};
 use crate::{CoreError, DecisionState};
 use raktar_messages::{ActivityItemChanged, RunRecord, ToValue};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+const REDACTED_DEBUG: &str = "[redacted]";
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct EditQueuedMessage {
     pub command_id: String,
     pub event_id: String,
@@ -14,6 +16,20 @@ pub struct EditQueuedMessage {
     pub thread_id: String,
     pub run_id: String,
     pub text: String,
+}
+
+impl std::fmt::Debug for EditQueuedMessage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EditQueuedMessage")
+            .field("command_id", &self.command_id)
+            .field("event_id", &self.event_id)
+            .field("occurred_at", &self.occurred_at)
+            .field("thread_id", &self.thread_id)
+            .field("run_id", &self.run_id)
+            .field("text", &REDACTED_DEBUG)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

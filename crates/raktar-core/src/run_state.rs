@@ -5,9 +5,12 @@ use crate::text::id_within_limit;
 use crate::thread::THREAD_STREAM_PREFIX;
 use crate::{CoreError, Decision, DecisionState, Reply, apply, thread_stream};
 use raktar_messages::{
-    ActivityItemChanged, ActivityItemRecord, AttemptRecord, FromValue, MessageError, RunRecord,
-    ThreadRecord, ToValue, Value,
+    ActivityItemChanged, ActivityItemRecord, AttemptRecord, FailureItem, FromValue, MessageError,
+    RunRecord, ThreadRecord, ToValue, Value,
 };
+
+const OVERLONG_MESSAGE_ERROR_TAG: &str = "message-too-long";
+const OVERLONG_MESSAGE_ERROR_MESSAGE: &str = "The message exceeds the 120,000 character limit.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunBuilder<'a> {
@@ -332,9 +335,20 @@ pub(crate) fn advance_queue(
     if queued.is_empty() || queued.iter().any(|run| run.on_hold) {
         return Ok(None);
     }
-    let Some(mut run) = queued.into_iter().next() else {
-        return Ok(None);
-    };
+    for run in queued {
+        let started = start_or_fail_queued_run(builder, thread_id, run)?;
+        if started.is_some() {
+            return Ok(started);
+        }
+    }
+    Ok(None)
+}
+
+fn start_or_fail_queued_run(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    mut run: RunRecord,
+) -> Result<Option<String>, CoreError> {
     let attempt_id = run
         .current_attempt
         .clone()
@@ -344,7 +358,15 @@ pub(crate) fn advance_queue(
         .attempt(&attempt_id)
         .cloned()
         .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
-    emit_queued_run_start(builder, thread_id, &mut run)?;
+    let queued_message = run
+        .queued_message
+        .clone()
+        .ok_or(CoreError::Run(RunError::MessageNotFound))?;
+    if crate::text::utf16_length(&queued_message.text) > MESSAGE_TEXT_MAX_UTF16 {
+        fail_overlong_queued_run(builder, thread_id, run, attempt, &queued_message)?;
+        return Ok(None);
+    }
+    emit_queued_run_start(builder, thread_id, &mut run, &queued_message)?;
     builder.emit(
         RUN_UPDATED_EVENT,
         thread_id,
@@ -356,24 +378,88 @@ pub(crate) fn advance_queue(
     Ok(Some(run.run_id))
 }
 
+fn fail_overlong_queued_run(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    mut run: RunRecord,
+    mut attempt: AttemptRecord,
+    queued_message: &raktar_messages::QueuedMessage,
+) -> Result<(), CoreError> {
+    let run_ordinal = queued_start_ordinal(&builder.state, thread_id, &run)?;
+    run.ordinal = run_ordinal;
+    emit_queued_message_item(builder, thread_id, &run.run_id, run_ordinal, queued_message)?;
+    emit_overlong_error_item(
+        builder,
+        thread_id,
+        &run.run_id,
+        &attempt.attempt_id,
+        run_ordinal,
+    )?;
+    run.status = THREAD_STATUS_FAILED.to_string();
+    run.completed_at = Some(builder.occurred_at.clone());
+    run.queued_message = None;
+    builder.emit(
+        RUN_UPDATED_EVENT,
+        thread_id,
+        Some(&run.run_id),
+        run.to_value(),
+    )?;
+    attempt.status = ATTEMPT_STATUS_FAILED.to_string();
+    attempt.completed_at = Some(builder.occurred_at.clone());
+    builder.emit(
+        ATTEMPT_UPDATED_EVENT,
+        thread_id,
+        Some(&run.run_id),
+        attempt.to_value(),
+    )
+}
+
+fn emit_overlong_error_item(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    run_id: &str,
+    attempt_id: &str,
+    run_ordinal: u64,
+) -> Result<(), CoreError> {
+    let error_item_number = builder.state.next_item_number(run_id)?;
+    let error_ordinal = item_ordinal(run_ordinal, error_item_number)?;
+    let item = crate::run_activity::failed_start_item(
+        attempt_id,
+        thread_id,
+        run_id,
+        error_ordinal,
+        &builder.occurred_at,
+        &overlong_failure_item(),
+    );
+    builder.emit(
+        crate::thread::ACTIVITY_ITEM_CHANGED_EVENT,
+        thread_id,
+        Some(run_id),
+        ActivityItemChanged {
+            item,
+            continues_from: None,
+        }
+        .to_value(),
+    )
+}
+
+fn overlong_failure_item() -> FailureItem {
+    FailureItem {
+        tag: OVERLONG_MESSAGE_ERROR_TAG.to_string(),
+        code: None,
+        message: OVERLONG_MESSAGE_ERROR_MESSAGE.to_string(),
+    }
+}
+
 fn emit_queued_run_start(
     builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &mut RunRecord,
+    queued_message: &raktar_messages::QueuedMessage,
 ) -> Result<(), CoreError> {
-    let queued_message = run
-        .queued_message
-        .clone()
-        .ok_or(CoreError::Run(RunError::MessageNotFound))?;
     let run_ordinal = queued_start_ordinal(&builder.state, thread_id, run)?;
     run.ordinal = run_ordinal;
-    emit_queued_message_item(
-        builder,
-        thread_id,
-        &run.run_id,
-        run_ordinal,
-        &queued_message,
-    )?;
+    emit_queued_message_item(builder, thread_id, &run.run_id, run_ordinal, queued_message)?;
     run.status = THREAD_STATUS_STARTING.to_string();
     run.queued_message = None;
     Ok(())

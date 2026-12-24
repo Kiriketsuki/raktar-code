@@ -345,10 +345,10 @@ fn b19_ended_run_fold_keeps_final_message_failed_call_and_own_rows() {
         ids.windows(2)
             .any(|pair| pair == ["u1", fold.item_id.as_str()])
     );
-    for hidden in ["a0", "p1", "c1"] {
+    for hidden in ["a0", "p1", "c1", "c2"] {
         assert!(!ids.contains(&hidden));
     }
-    for shown in ["c2", "n1", "a1"] {
+    for shown in ["n1", "a1"] {
         assert!(ids.contains(&shown));
     }
     let opened = folded(&runs, &items, &BTreeSet::from([fold.item_id.clone()]));
@@ -358,11 +358,14 @@ fn b19_ended_run_fold_keeps_final_message_failed_call_and_own_rows() {
 
 #[test]
 fn b19_interrupted_row_and_unanswered_approval_never_fold() {
-    let runs = vec![json!({
-        "run_id": "r1", "ordinal": 1, "status": "interrupted", "user_message_id": "u1",
-        "stopped_by": "person",
-        "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:05Z"
-    })];
+    let runs = vec![
+        json!({
+            "run_id": "r1", "ordinal": 1, "status": "interrupted", "user_message_id": "u1",
+            "stopped_by": "person",
+            "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:05Z"
+        }),
+        json!({"run_id": "r2", "ordinal": 2, "status": "completed", "user_message_id": "u2"}),
+    ];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
         item(
@@ -382,18 +385,12 @@ fn b19_interrupted_row_and_unanswered_approval_never_fold() {
             json!({"request_id": "r1", "kind": "command", "detail": "cmd"}),
         ),
         message("a1", "r1", 4, "assistant", "completed", "final"),
+        message("u2", "r2", 5, "user", "completed", "next"),
     ];
     let pending = vec![json!({"request_id": "r1", "kind": "command"})];
     let base = timeline_rows(&Value::Null, &runs, &pending, &items, None);
     let outcome = apply_folds(&base, &runs, &BTreeSet::new());
-    let fold = outcome
-        .rows
-        .iter()
-        .find_map(|row| match row {
-            TimelineRow::Fold(fold) if fold.kind == FoldKind::Run => Some(fold),
-            _ => None,
-        })
-        .expect("run fold");
+    let fold = fold_row(&outcome.rows, FoldKind::Run).expect("run fold");
     assert_eq!(fold.label, "Stopped by a person after 5s");
     assert!(
         outcome
@@ -408,41 +405,18 @@ fn b19_interrupted_row_and_unanswered_approval_never_fold() {
 }
 
 #[test]
-fn b19_run_without_final_message_does_not_make_a_run_fold() {
+fn b19_run_without_a_message_of_the_agent_folds_its_tool_rows() {
     let runs = vec![run("r1", 1, "completed")];
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
-        item(
-            "c1",
-            "r1",
-            2,
-            "command",
-            "completed",
-            json!({"title": "ok"}),
-        ),
-        item(
-            "c2",
-            "r1",
-            3,
-            "command",
-            "completed",
-            json!({"title": "two"}),
-        ),
+        cmd("c1", 2),
+        cmd("c2", 3),
     ];
-    let rows = base(&runs, &items);
-    let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
-    assert!(
-        !outcome
-            .rows
-            .iter()
-            .any(|row| matches!(row, TimelineRow::Fold(fold) if fold.kind == FoldKind::Run))
-    );
-    assert!(
-        outcome
-            .rows
-            .iter()
-            .any(|row| matches!(row, TimelineRow::Fold(fold) if fold.kind == FoldKind::Group))
-    );
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let fold = fold_row(&outcome.rows, FoldKind::Run).expect("run fold");
+    assert_eq!(fold.label, "Run ended");
+    assert!(!has_id(&outcome.rows, "c1"));
+    assert!(!has_id(&outcome.rows, "c2"));
 }
 
 #[test]
@@ -581,25 +555,6 @@ fn b78_lone_failed_call_keeps_a_plain_note_without_control() {
 }
 
 #[test]
-fn l2_failed_calls_left_by_a_closed_run_fold_stay_alone() {
-    let runs = vec![ended("r1", 12)];
-    let items = vec![
-        message("u1", "r1", 1, "user", "completed", "start"),
-        failed_cmd("c1", 2),
-        cmd("c2", 3),
-        failed_cmd("c3", 4),
-        message("a1", "r1", 5, "assistant", "completed", "final"),
-    ];
-    let outcome = folded(&runs, &items, &BTreeSet::new());
-    let fold = fold_row(&outcome.rows, FoldKind::Run).expect("run fold");
-    assert_eq!(fold.label, "Run ended after 12s");
-    assert!(has_id(&outcome.rows, "c1"));
-    assert!(has_id(&outcome.rows, "c3"));
-    assert!(!has_id(&outcome.rows, "c2"));
-    assert!(fold_row(&outcome.rows, FoldKind::Group).is_none());
-}
-
-#[test]
 fn l4_keys_ignore_the_run_attempt_because_items_have_none() {
     let items = vec![
         message("u1", "r1", 1, "user", "completed", "start"),
@@ -637,6 +592,100 @@ fn l4_keys_ignore_the_run_attempt_because_items_have_none() {
     assert!(!group.contains("attempt-a"));
 }
 
+fn stopped_run(id: &str) -> Value {
+    json!({
+        "run_id": id, "ordinal": 1, "status": "interrupted", "user_message_id": "u1",
+        "stopped_by": "person",
+        "started_at": "2026-01-15T17:00:00Z", "completed_at": "2026-01-15T17:00:05Z"
+    })
+}
+
+fn s2_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a1", "r1", 2, "assistant", "completed", "final"),
+        failed_cmd("c1", 3),
+        cmd("c2", 4),
+        item("c3", "r1", 5, "command", "declined", json!({"title": "c3"})),
+        notice("n1", 6, "one"),
+        item(
+            "c4",
+            "r1",
+            7,
+            "command",
+            "cancelled",
+            json!({"title": "c4"}),
+        ),
+        notice("n2", 8, "two"),
+        item(
+            "c5",
+            "r1",
+            9,
+            "reasoning",
+            "completed",
+            json!({"text": "thought"}),
+        ),
+    ]
+}
+
+fn s3_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        failed_cmd("c1", 2),
+        item(
+            "e1",
+            "r1",
+            3,
+            "error",
+            "failed",
+            json!({"tag": "x", "message": "bad"}),
+        ),
+        cmd("c2", 4),
+        message("a1", "r1", 5, "assistant", "completed", "final"),
+    ]
+}
+
+fn assert_run_case(items: &[Value], closed: &[&str], open: &[&str]) {
+    let runs = vec![ended("r1", 12)];
+    let closed_rows = folded(&runs, items, &BTreeSet::new());
+    let closed_ids: Vec<&str> = closed_rows.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(closed_ids, closed, "closed");
+    let open_out = folded(&runs, items, &BTreeSet::from(["fold:run:r1".to_string()]));
+    let open_ids: Vec<&str> = open_out.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(open_ids, open, "open");
+}
+
+fn s1_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a1", "r1", 2, "assistant", "completed", "final"),
+        cmd("c1", 3),
+    ]
+}
+
+fn s4_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        message("a1", "r1", 3, "assistant", "completed", "final"),
+    ]
+}
+
+fn s5_items() -> Vec<Value> {
+    vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        item(
+            "e1",
+            "r1",
+            3,
+            "error",
+            "failed",
+            json!({"tag": "x", "message": "bad"}),
+        ),
+        notice("n1", 4, "note"),
+    ]
+}
 #[test]
 fn l5_run_key_is_the_run_and_an_older_page_keeps_the_group_open() {
     let run = ended("r1", 12);
@@ -674,4 +723,67 @@ fn l5_run_key_is_the_run_and_an_older_page_keeps_the_group_open() {
     let fold = fold_row(&group_open.rows, FoldKind::Group).expect("group fold");
     assert_eq!(fold.item_id, "fold:group:r1:c1");
     assert!(has_id(&group_open.rows, "c1"));
+}
+
+#[test]
+fn specs_s1_s5_ended_run_fold_table() {
+    assert_run_case(
+        &s1_items(),
+        &["u1", "fold:run:r1", "a1"],
+        &["u1", "fold:run:r1", "a1", "c1"],
+    );
+    let s2_closed = ["u1", "fold:run:r1", "a1", "c1", "c3", "n1", "n2"];
+    let s2_open = [
+        "u1",
+        "fold:run:r1",
+        "a1",
+        "c1",
+        "c2",
+        "c3",
+        "n1",
+        "c4",
+        "n2",
+        "c5",
+    ];
+    assert_run_case(&s2_items(), &s2_closed, &s2_open);
+    let s3_closed = ["u1", "fold:run:r1", "e1", "a1"];
+    let s3_open = ["u1", "fold:run:r1", "c1", "e1", "c2", "a1"];
+    assert_run_case(&s3_items(), &s3_closed, &s3_open);
+    let runs = vec![stopped_run("r1")];
+    let outcome = folded(&runs, &s4_items(), &BTreeSet::new());
+    let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(ids, vec!["u1", "c1", "a1", "run-stop:r1"]);
+    assert_run_case(
+        &s5_items(),
+        &["u1", "fold:run:r1", "e1", "n1"],
+        &["u1", "fold:run:r1", "c1", "e1", "n1"],
+    );
+    let none = vec![message("u1", "r1", 1, "user", "completed", "start")];
+    assert_run_case(&none, &["u1"], &["u1"]);
+}
+
+#[test]
+fn s6_steer_keeps_the_person_message_and_one_fold_row() {
+    let runs = vec![ended("r1", 12)];
+    let items = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        cmd("c1", 2),
+        message("u2", "r1", 3, "user", "completed", "steer"),
+        cmd("c2", 4),
+        message("a1", "r1", 5, "assistant", "completed", "final"),
+    ];
+    let outcome = folded(&runs, &items, &BTreeSet::new());
+    let folds = fold_rows(&outcome.rows);
+    assert_eq!(
+        folds
+            .iter()
+            .filter(|fold| fold.kind == FoldKind::Run)
+            .count(),
+        1
+    );
+    let ids: Vec<&str> = outcome.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(ids, vec!["u1", "fold:run:r1", "u2", "a1"]);
+    let opened = folded(&runs, &items, &BTreeSet::from(["fold:run:r1".to_string()]));
+    let ids: Vec<&str> = opened.rows.iter().map(|row| row.item_id()).collect();
+    assert_eq!(ids, vec!["u1", "fold:run:r1", "c1", "u2", "c2", "a1"]);
 }

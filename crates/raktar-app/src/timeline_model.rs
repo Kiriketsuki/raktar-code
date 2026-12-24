@@ -33,18 +33,6 @@ const REQUEST_ID_FIELD: &str = "request_id";
 const RUN_ID_FIELD: &str = "run_id";
 const RUN_STATUS_FIELD: &str = "status";
 const RUN_ORDINAL_FIELD: &str = "ordinal";
-const RUN_INTERRUPTED: &str = "interrupted";
-const RUN_WORK_STATUSES: [&str; 3] = ["preparing", "starting", "running"];
-const ITEM_RUN_ID_FIELD: &str = "run_id";
-const ITEM_TYPE_FIELD: &str = "type";
-const ITEM_STATUS_FIELD: &str = "status";
-const ITEM_BODY_FIELD: &str = "body";
-const ITEM_ROLE_FIELD: &str = "role";
-const ITEM_ORDINAL_FIELD: &str = "ordinal";
-const ITEM_TYPE_MESSAGE: &str = "message";
-const ITEM_ROLE_ASSISTANT: &str = "assistant";
-const ITEM_STATUS_RUNNING: &str = "running";
-const ITEM_STATUS_INTERRUPTED: &str = "interrupted";
 
 pub trait ClipboardPort {
     fn write(&mut self, text: &str) -> Result<(), String>;
@@ -77,7 +65,6 @@ struct CopiedMark {
 #[derive(Default)]
 struct FoldEvents {
     close_fold_key: Option<String>,
-    open_run: Option<String>,
 }
 
 pub struct TimelineModel {
@@ -567,13 +554,7 @@ impl TimelineModel {
         if let Some(key) = events.close_fold_key {
             self.open_folds.remove(&key);
         }
-        let mut outcome = self.fold_outcome();
-        if let Some(run_id) = events.open_run
-            && let Some(key) = run_fold_key(&outcome.rows, &run_id)
-            && self.open_folds.insert(key)
-        {
-            outcome = self.fold_outcome();
-        }
+        let outcome = self.fold_outcome();
         let rows_changed = outcome.rows != self.rows;
         self.rows = outcome.rows;
         self.fold_owners = outcome.owners;
@@ -900,7 +881,6 @@ fn fold_events(
     let new_runs = array_field(new_content, RUNS_FIELD);
     FoldEvents {
         close_fold_key: close_fold_key(old_runs, new_runs, old_rows),
-        open_run: interrupted_streaming_run(old_runs, new_runs, new_content),
     }
 }
 
@@ -919,47 +899,6 @@ fn close_fold_key(
         .find(|run| run_ordinal(run) == Some(old_max))?;
     let previous_id = field(previous, RUN_ID_FIELD)?;
     run_fold_key(old_rows, previous_id)
-}
-
-fn interrupted_streaming_run(
-    old_runs: &[Value],
-    new_runs: &[Value],
-    new_content: &Value,
-) -> Option<String> {
-    new_runs.iter().find_map(|run| {
-        let run_id = field(run, RUN_ID_FIELD)?;
-        if field(run, RUN_STATUS_FIELD) != Some(RUN_INTERRUPTED) {
-            return None;
-        }
-        let old = old_runs
-            .iter()
-            .find(|old| field(old, RUN_ID_FIELD) == Some(run_id))?;
-        let old_status = field(old, RUN_STATUS_FIELD).unwrap_or("");
-        if !RUN_WORK_STATUSES.contains(&old_status) {
-            return None;
-        }
-        let status = last_assistant_status(new_content, run_id)?;
-        matches!(status, ITEM_STATUS_RUNNING | ITEM_STATUS_INTERRUPTED).then(|| run_id.to_string())
-    })
-}
-
-fn last_assistant_status<'a>(content: &'a Value, run_id: &str) -> Option<&'a str> {
-    let items = array_field(content, ITEMS_FIELD);
-    items
-        .iter()
-        .filter(|item| field(item, ITEM_RUN_ID_FIELD) == Some(run_id))
-        .filter(|item| field(item, ITEM_TYPE_FIELD) == Some(ITEM_TYPE_MESSAGE))
-        .filter(|item| {
-            item.get(ITEM_BODY_FIELD)
-                .and_then(|body| field(body, ITEM_ROLE_FIELD))
-                == Some(ITEM_ROLE_ASSISTANT)
-        })
-        .max_by_key(|item| {
-            item.get(ITEM_ORDINAL_FIELD)
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-        })
-        .and_then(|item| field(item, ITEM_STATUS_FIELD))
 }
 
 fn run_fold_key(rows: &[TimelineRow], run_id: &str) -> Option<String> {

@@ -110,14 +110,6 @@ fn interrupted_record(id: &str, ordinal: u64, user: &str) -> Value {
     })
 }
 
-fn streaming_items(status: &str) -> Vec<Value> {
-    vec![
-        user_message("u1", "r1", 1, "start"),
-        command("c1", "r1", 2, "completed"),
-        assistant_message("a1", "r1", 3, status, "partial"),
-    ]
-}
-
 fn open_run_and_group(model: &mut TimelineModel) {
     let run_key = find_fold(model.rows(), FoldKind::Run)
         .expect("run fold")
@@ -189,40 +181,53 @@ fn b20_new_run_closes_the_previous_fold_once() {
 }
 
 #[test]
-fn b20_interruption_while_streaming_opens_the_run_fold_once() {
-    let base = thread_data(
+fn s4_newest_stopped_run_does_not_fold() {
+    let data = thread_data(
         1,
-        vec![running_record("r1", 1, "u1")],
-        streaming_items("running"),
-    );
-    let mut model = model_with(base);
-    assert!(model.open_folds().is_empty());
-    let interrupted = thread_data(
-        2,
         vec![interrupted_record("r1", 1, "u1")],
-        streaming_items("interrupted"),
+        vec![
+            user_message("u1", "r1", 1, "start"),
+            command("c1", "r1", 2, "completed"),
+            assistant_message("a1", "r1", 3, "interrupted", "partial"),
+        ],
     );
-    model.apply_thread_data(Some(&interrupted));
+    let model = model_with(data);
+    assert!(find_fold(model.rows(), FoldKind::Run).is_none());
+    assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
+    assert!(
+        model
+            .rows()
+            .iter()
+            .any(|row| row.item_id() == "run-stop:r1")
+    );
+}
+
+#[test]
+fn s4_older_stopped_run_folds_closed_when_a_newer_run_starts() {
+    let data = thread_data(
+        1,
+        vec![
+            interrupted_record("r1", 1, "u1"),
+            running_record("r2", 2, "u2"),
+        ],
+        vec![
+            user_message("u1", "r1", 1, "start"),
+            command("c1", "r1", 2, "completed"),
+            assistant_message("a1", "r1", 3, "interrupted", "partial"),
+            user_message("u2", "r2", 4, "next"),
+        ],
+    );
+    let mut model = model_with(data);
     let key = find_fold(model.rows(), FoldKind::Run)
         .expect("run fold")
         .item_id
         .clone();
-    assert!(model.is_fold_open(&key));
-    assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
+    let fold = find_fold(model.rows(), FoldKind::Run).expect("run fold");
+    assert_eq!(fold.label, "Stopped by a person after 5s");
+    assert!(!model.is_fold_open(&key));
+    assert!(!model.rows().iter().any(|row| row.item_id() == "c1"));
     assert!(model.toggle_fold_key(&key));
-    assert!(!model.is_fold_open(&key));
-    let mut later_items = streaming_items("interrupted");
-    later_items.push(item(
-        "n1",
-        "r1",
-        4,
-        "notice",
-        "completed",
-        json!({"text": "later"}),
-    ));
-    let later = thread_data(3, vec![interrupted_record("r1", 1, "u1")], later_items);
-    model.apply_thread_data(Some(&later));
-    assert!(!model.is_fold_open(&key));
+    assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
 }
 
 #[test]
@@ -328,35 +333,6 @@ fn l1_set_early_keeps_the_run_fold_and_the_closed_group() {
         find_fold(model.rows(), FoldKind::Group).map(|fold| fold.item_id.clone()),
         Some(group_key)
     );
-}
-
-#[test]
-fn l3_normal_stop_opens_the_fold_when_the_message_ends_first() {
-    let base = thread_data(
-        1,
-        vec![running_record("r1", 1, "u1")],
-        streaming_items("running"),
-    );
-    let mut model = model_with(base);
-    let message_ends = thread_data(
-        2,
-        vec![running_record("r1", 1, "u1")],
-        streaming_items("interrupted"),
-    );
-    model.apply_thread_data(Some(&message_ends));
-    assert!(model.open_folds().is_empty());
-    let run_ends = thread_data(
-        3,
-        vec![interrupted_record("r1", 1, "u1")],
-        streaming_items("interrupted"),
-    );
-    model.apply_thread_data(Some(&run_ends));
-    let key = find_fold(model.rows(), FoldKind::Run)
-        .expect("run fold")
-        .item_id
-        .clone();
-    assert!(model.is_fold_open(&key));
-    assert!(model.rows().iter().any(|row| row.item_id() == "c1"));
 }
 
 #[test]

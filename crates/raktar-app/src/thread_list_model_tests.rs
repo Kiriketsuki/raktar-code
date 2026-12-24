@@ -122,42 +122,18 @@ fn v4_thread_list_key_changes_for_each_input() {
 }
 
 #[test]
-fn visit_time_is_the_newer_of_saved_and_server() {
-    let mut row = row("newest", "p1");
-    let mut saved = BTreeMap::new();
-    saved.insert("newest".to_string(), at(120).as_millisecond());
-    row.last_visited_at = ServerVisitTime::Value(Some(at(100)));
-    assert_eq!(effective_last_visit(&row, &saved), Some(at(120)));
-    row.last_visited_at = ServerVisitTime::Value(Some(at(150)));
-    assert_eq!(effective_last_visit(&row, &saved), Some(at(150)));
-    row.last_visited_at = ServerVisitTime::Value(Some(at(120)));
-    assert_eq!(effective_last_visit(&row, &saved), Some(at(120)));
-    row.last_visited_at = ServerVisitTime::Value(None);
-    assert_eq!(effective_last_visit(&row, &saved), Some(at(120)));
-    row.last_visited_at = ServerVisitTime::Absent;
-    assert_eq!(effective_last_visit(&row, &saved), Some(at(120)));
-    saved.remove("newest");
-    assert_eq!(effective_last_visit(&row, &saved), None);
-    row.last_visited_at = ServerVisitTime::Value(Some(at(100)));
-    assert_eq!(effective_last_visit(&row, &saved), Some(at(100)));
-}
-
-#[test]
-fn server_reached_visit_drops_saved_time_and_moves_back_to_unread() {
+fn server_visit_time_goes_back_and_row_is_unread() {
     let mut row = row("newest", "p1");
     row.presented_run = Some(run(STATUS_FAILED, Some(100), Some(160)));
-    row.last_visited_at = ServerVisitTime::Value(Some(at(150)));
     let mut saved = BTreeMap::new();
     saved.insert("newest".to_string(), at(200).as_millisecond());
+    row.last_visited_at = ServerVisitTime::Value(Some(at(170)));
     let last_visit = effective_last_visit(&row, &saved);
-    assert_eq!(last_visit, Some(at(200)));
+    assert_eq!(last_visit, Some(at(170)));
     assert_eq!(
         unread_state(row.presented_run.as_ref(), last_visit),
         UnreadState::None
     );
-    row.last_visited_at = ServerVisitTime::Value(Some(at(200)));
-    assert!(remove_server_covered_visit(&row, &mut saved));
-    assert!(saved.is_empty());
     row.last_visited_at = ServerVisitTime::Value(Some(at(150)));
     let last_visit = effective_last_visit(&row, &saved);
     assert_eq!(last_visit, Some(at(150)));
@@ -165,6 +141,24 @@ fn server_reached_visit_drops_saved_time_and_moves_back_to_unread() {
         unread_state(row.presented_run.as_ref(), last_visit),
         UnreadState::Failure
     );
+}
+
+#[test]
+fn server_null_visit_time_has_no_saved_fallback() {
+    let mut row = row("newest", "p1");
+    row.presented_run = Some(run(STATUS_FAILED, Some(100), Some(160)));
+    let mut saved = BTreeMap::new();
+    saved.insert("newest".to_string(), at(200).as_millisecond());
+    row.last_visited_at = ServerVisitTime::Value(None);
+    let last_visit = effective_last_visit(&row, &saved);
+    assert_eq!(last_visit, None);
+    assert_eq!(
+        unread_state(row.presented_run.as_ref(), last_visit),
+        UnreadState::Failure
+    );
+    row.last_visited_at = ServerVisitTime::Absent;
+    let last_visit = effective_last_visit(&row, &saved);
+    assert_eq!(last_visit, Some(at(200)));
 }
 
 #[test]

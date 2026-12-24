@@ -272,11 +272,6 @@ impl StateWriteRunner {
         self.set_sidebar(sidebar, now_ms);
     }
 
-    pub fn clear_thread_visit(&mut self, thread_id: &str, now_ms: i64) {
-        let sidebar = self.state.sidebar.clone().clear_thread_visit(thread_id);
-        self.set_sidebar(sidebar, now_ms);
-    }
-
     /// Change the drafts and raise their revision. Spec 09 B66.
     fn change_drafts(&mut self, change: impl FnOnce(LocalState) -> LocalState) {
         let state = std::mem::take(&mut self.state);

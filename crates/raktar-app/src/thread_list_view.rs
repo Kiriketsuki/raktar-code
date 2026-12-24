@@ -30,7 +30,7 @@ use crate::theme::{
 };
 use crate::thread_list_model::{
     EVERY_SECOND, ThreadList, ThreadListInput, ThreadListKey, ThreadListRow, ThreadListTick,
-    build_thread_list, effective_last_visit, saved_visit_covered,
+    build_thread_list, effective_last_visit,
 };
 use crate::thread_visits::{
     PendingVisit, ThreadVisitMarker, ThreadVisits, VisitOutbox, visit_millis_ceil, visit_time_text,
@@ -86,6 +86,7 @@ pub(crate) struct ThreadListView {
     visit_seen: Option<ThreadVisitMarker>,
     visit_outbox: VisitOutbox,
     visit_focused: bool,
+    visit_connection: ConnectionState,
 }
 
 struct RowFocusSubscriptions {
@@ -113,6 +114,7 @@ impl ThreadListView {
             visit_seen: None,
             visit_outbox: VisitOutbox::new(),
             visit_focused: false,
+            visit_connection: ConnectionState::Connecting,
         }
     }
 }
@@ -205,6 +207,7 @@ impl MainWindow {
         let Some(row) = self.view.catalog().thread(&thread_id).cloned() else {
             return;
         };
+        self.thread_list.visit_outbox.forget_thread(&thread_id);
         let last_visit = visit_last_visit(cx, &row);
         let at = runtime_now(&*cx);
         let focused = self.thread_list.visit_focused;
@@ -267,32 +270,25 @@ impl MainWindow {
     }
 
     pub(crate) fn sync_pending_thread_visits(&mut self, cx: &mut Context<Self>) {
-        let connected = self.state.connection.state == ConnectionState::Connected;
+        let connection = self.state.connection.state;
+        let connected = connection == ConnectionState::Connected;
+        let new_connection =
+            connected && self.thread_list.visit_connection != ConnectionState::Connected;
+        self.thread_list.visit_connection = connection;
+        if new_connection {
+            self.thread_list.visit_outbox.clear_last_delivered();
+            self.thread_list.visit_machine = self
+                .thread_list
+                .visit_machine
+                .clone()
+                .clear_reported_change();
+            self.thread_list.visit_seen = None;
+            self.observe_visit_row(cx);
+        }
         let pending = self.thread_list.visit_outbox.take_pending(connected);
         for visit in pending {
             self.start_visit_call(visit, cx);
         }
-    }
-
-    pub(crate) fn reconcile_thread_visits(&mut self, cx: &mut Context<Self>) {
-        let rows = self.view.catalog().threads.clone();
-        let cleared: Vec<String> = with_sidebar_visits(cx, |saved| {
-            rows.iter()
-                .filter_map(|row| {
-                    let saved_ms = *saved.get(&row.thread_id)?;
-                    saved_visit_covered(row, saved_ms).then(|| row.thread_id.clone())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-        if cleared.is_empty() {
-            return;
-        }
-        for thread_id in cleared {
-            crate::app_lifecycle::clear_thread_visit(cx, &thread_id);
-        }
-        self.thread_list.visits_revision = self.thread_list.visits_revision.wrapping_add(1);
-        cx.notify();
     }
 
     pub(crate) fn apply_visit_thread_result(

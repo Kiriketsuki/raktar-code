@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-test-support = []
+test-support = ["raktar-host/test-support"]
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
@@ -25,6 +25,9 @@ tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "s
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "std"] }
 uuid = { version = "1.29.3", features = ["v4", "v5"] }
+
+[target.'cfg(windows)'.dependencies]
+raktar-win32 = { path = "../raktar-win32" }
 
 [dev-dependencies]
 raktar-client = { path = "../raktar-client" }

@@ -1,7 +1,7 @@
 //! App instance lock, second-start message path and request poll of spec 08 B57, B58 and A31.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -16,6 +16,7 @@ use crate::second_start_rule::{
 use crate::supervision::{RefusalKind, SupervisionEffect};
 
 pub const APP_LOCK_FILE: &str = "app-instance.lock";
+pub const APP_PID_FILE: &str = "app-instance.pid";
 pub const SHOW_REQUEST_FILE: &str = "second-start.request";
 pub const SHOW_ACK_FILE: &str = "second-start.ack";
 const SERVER_LOCK_FILE: &str = "state-home.lock";
@@ -203,18 +204,18 @@ fn start_first(state_home: &Path, file: File, deadline: Instant) -> StartOutcome
     wait_for_server_lock(state_home, file, deadline)
 }
 
-fn prepare_first_lock(state_home: &Path, mut file: File) -> Result<File, ()> {
-    if write_lock_pid(&mut file).is_err() || ensure_handshake_files(state_home).is_err() {
+fn prepare_first_lock(state_home: &Path, file: File) -> Result<File, ()> {
+    if write_pid_file(state_home).is_err() || ensure_handshake_files(state_home).is_err() {
         return Err(());
     }
     Ok(file)
 }
 
-fn write_lock_pid(file: &mut File) -> io::Result<()> {
-    file.set_len(0)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(std::process::id().to_string().as_bytes())?;
-    file.flush()
+fn write_pid_file(state_home: &Path) -> io::Result<()> {
+    fs::write(
+        state_home.join(APP_PID_FILE),
+        std::process::id().to_string(),
+    )
 }
 
 fn ensure_handshake_files(state_home: &Path) -> io::Result<()> {
@@ -324,17 +325,10 @@ fn request_show(state_home: &Path, request_guard: &mut Option<File>) {
 }
 
 fn pass_foreground_for_first(state_home: &Path) {
-    let Ok(mut file) = OpenOptions::new()
-        .read(true)
-        .open(state_home.join(APP_LOCK_FILE))
-    else {
+    let Ok(text) = fs::read_to_string(state_home.join(APP_PID_FILE)) else {
         return;
     };
-    let mut text = String::new();
-    if file.seek(SeekFrom::Start(0)).is_ok()
-        && file.read_to_string(&mut text).is_ok()
-        && let Ok(pid) = text.trim().parse::<u32>()
-    {
+    if let Ok(pid) = text.trim().parse::<u32>() {
         let _ = pass_foreground_right(pid);
     }
 }

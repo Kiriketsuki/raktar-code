@@ -13,7 +13,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const WAIT_LIMIT: Duration = Duration::from_secs(10);
 const LATE_WAIT_LIMIT: Duration = Duration::from_secs(25);
 const HUNG_PORT: u16 = 45678;
-const APP_LOCK_FILE: &str = "app-instance.lock";
+const APP_PID_FILE: &str = "app-instance.pid";
 const SERVER_LOCK_FILE: &str = "state-home.lock";
 const OWNER_RECORD_FILE: &str = "owner-runtime.json";
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -313,7 +313,7 @@ fn b58_hung_app_shows_error_after_deadline() {
 fn wait_for_lock_pid(home: &Path, process_id: u32, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
-        let text = fs::read_to_string(home.join(APP_LOCK_FILE)).unwrap_or_default();
+        let text = fs::read_to_string(home.join(APP_PID_FILE)).unwrap_or_default();
         if text.trim().parse::<u32>().ok() == Some(process_id) {
             return true;
         }

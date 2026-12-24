@@ -91,7 +91,7 @@ fn a5_b13_b14_b15_b17_restart_after_ordered_stop_and_kill_loads_same_conversatio
         "end-turn",
         "--load-session",
         "--request-log",
-        &log_text,
+        log_text.as_str(),
     ];
 
     let mut server = RunningServer::start(&home);
@@ -182,7 +182,7 @@ fn b15_b83_restart_with_resume_only_loads_the_same_conversation() {
         "--session-id",
         "resume-session",
         "--request-log",
-        &log_text,
+        log_text.as_str(),
     ];
     let mut server = RunningServer::start(&home);
     server.configure_agent("cmd-agent-1", &binary, &arguments);
@@ -239,7 +239,7 @@ fn b208_b209_b210_b212_neither_call_opens_new_conversation_with_one_notice() {
         "--session-id",
         "old-session",
         "--request-log",
-        &log_text,
+        log_text.as_str(),
     ];
     let mut server = RunningServer::start(&home);
     server.configure_agent("cmd-agent-1", &binary, &first_arguments);
@@ -267,7 +267,7 @@ fn b208_b209_b210_b212_neither_call_opens_new_conversation_with_one_notice() {
         "--session-id",
         "new-session",
         "--request-log",
-        &log_text,
+        log_text.as_str(),
     ];
     let mut server = RunningServer::start(&home);
     server.configure_agent("cmd-agent-2", &binary, &second_arguments);
@@ -319,7 +319,7 @@ fn b208_b209_b210_load_error_opens_new_conversation_with_one_notice() {
         "--session-id",
         "old-session",
         "--request-log",
-        &log_text,
+        log_text.as_str(),
     ];
     let mut server = RunningServer::start(&home);
     server.configure_agent("cmd-agent-1", &binary, &first_arguments);
@@ -344,7 +344,7 @@ fn b208_b209_b210_load_error_opens_new_conversation_with_one_notice() {
         "--session-id",
         "new-session",
         "--request-log",
-        &log_text,
+        log_text.as_str(),
     ];
     let mut server = RunningServer::start(&home);
     server.configure_agent("cmd-agent-2", &binary, &second_arguments);
@@ -386,7 +386,7 @@ fn b211_process_end_during_load_fails_and_next_turn_loads_again() {
         "--session-id",
         "old-session",
         "--request-log",
-        &log_text,
+        log_text.as_str(),
     ];
     let mut server = RunningServer::start(&home);
     server.configure_agent("cmd-agent-1", &binary, &first_arguments);
@@ -411,7 +411,7 @@ fn b211_process_end_during_load_fails_and_next_turn_loads_again() {
         "--session-id",
         "new-session",
         "--request-log",
-        &log_text,
+        log_text.as_str(),
     ];
     let mut server = RunningServer::start(&home);
     server.configure_agent("cmd-agent-2", &binary, &second_arguments);

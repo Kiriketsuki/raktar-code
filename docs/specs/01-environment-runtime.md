@@ -106,7 +106,7 @@ Use the terms in `00-overview.md`. This spec also uses these terms.
 - B31. After three failed starts without readiness, the desktop shell reports a startup failure to the user.
 - B32. A startup refusal for an owned state home or an incompatible database stops automatic restarts.
 - B33. On quit the desktop shell asks the local server to stop and waits for it.
-- B34. If the local server does not exit within five seconds, the desktop shell kills it.
+- B34. If the local server does not exit within five seconds, the desktop shell kills it. `05-provider-engine.md` B214 says how the server keeps this limit itself.
 - B35. In Slice 1 the desktop shell always sends a loopback bind host in the local launch message. The server accepts only a loopback bind host: an IPv4 loopback address, the IPv6 loopback address or the name localhost. The server binds the name localhost as the IPv4 loopback address 127.0.0.1. This loopback-only restriction is a Slice 1 rule and not baseline behaviour. Area 18 later allows a network bind host. B36 to B37 replace this rule in Slice 2.
 
 ### Slice 2: Exposure modes and bind hosts

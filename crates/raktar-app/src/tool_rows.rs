@@ -686,7 +686,8 @@ mod tests {
         assert_eq!(limited.len(), MAX_DETAIL_BYTES);
         assert!(limited.starts_with("aaaa"));
         assert!(limited.ends_with(texts::CUT_MARKER));
-        let boundary = "a".repeat(MAX_DETAIL_BYTES - texts::CUT_MARKER.len()) + "é";
+        let boundary =
+            "a".repeat(MAX_DETAIL_BYTES - texts::CUT_MARKER.len() - 1) + "é" + &"b".repeat(6);
         let limited = limit_utf8(&boundary, MAX_DETAIL_BYTES);
         assert!(limited.len() <= MAX_DETAIL_BYTES);
         assert!(limited.ends_with(texts::CUT_MARKER));

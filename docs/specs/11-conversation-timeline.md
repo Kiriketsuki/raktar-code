@@ -166,7 +166,7 @@ This spec uses the terms of `00-overview.md`, `02-wire-protocol.md`, `05-provide
 
 ### Slice 1 clarification: Notice row
 
-- B67. A timeline item of the kind notice shows as a row of its own with a mark and its text. The restart notice of `04-orchestration-core.md` B120 has a warning mark. B18 and B19 do not fold the row. It has no control, and it stays in the history. This is baseline behaviour. The look of the row is a build choice. A notice that an agent sends can have another mark, and it waits.
+- B67. A timeline item of the kind notice shows as a row of its own with a mark and its text. The restart notice of `04-orchestration-core.md` B120 has a warning mark. B18 and B19 do not fold the row. It has no control, and it stays in the history. This is baseline behaviour. The look of the row is a build choice. A notice that an agent sends can have another mark, and it waits. The notice of `05-provider-engine.md` B210 has a warning mark too. This mark is a rule of Raktar Code, not baseline behaviour.
 
 ### Slice 1 clarification: Language and title of a code block
 

@@ -39,6 +39,7 @@ pub fn run() -> ExitCode {
     if logging::init().is_err() {
         return ExitCode::from(EXIT_STARTUP_FAILURE);
     }
+    logging::install_panic_hook();
     let (config, runtime_state) = match load_config() {
         Ok(pair) => pair,
         Err(code) => return code,
@@ -154,7 +155,7 @@ async fn open_ready_state(
     identity: &str,
     http_server: &mut HttpServer,
 ) -> Result<(CommandSystem, i64), ExitCode> {
-    match open_state(&config.home_path, identity, config.emit_readiness).await {
+    match open_state(&config.home_path, identity, config.launch.emits_readiness()).await {
         Ok(pair) => Ok(pair),
         Err(code) => {
             http_server.shutdown().await;
@@ -191,13 +192,14 @@ async fn finish_ready_server(
     bound_port: u16,
     migration_head: i64,
 ) -> ExitCode {
+    let launch = config.launch;
     tracing::info!(
         component = COMPONENT,
         event = "server_ready",
         environment_identity = identity.as_str(),
         port = u64::from(bound_port),
         migration_head = migration_head,
-        readiness_report = config.emit_readiness,
+        readiness_report = launch.emits_readiness(),
         message = "server is ready"
     );
     wait_for_stop(
@@ -206,6 +208,7 @@ async fn finish_ready_server(
         identity,
         command_system,
         http_server,
+        launch,
     )
     .await
 }

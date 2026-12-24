@@ -12,11 +12,23 @@ use super::UNKNOWN_IDENTITY;
 const DEFAULT_BIND_HOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const DEFAULT_PORT: u16 = 0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartKind {
+    AppLaunched,
+    Manual,
+}
+
+impl StartKind {
+    pub(super) fn emits_readiness(self) -> bool {
+        matches!(self, Self::AppLaunched)
+    }
+}
+
 pub(super) struct ServerConfig {
     pub(super) home_path: PathBuf,
     pub(super) bind_host: IpAddr,
     pub(super) port: u16,
-    pub(super) emit_readiness: bool,
+    pub(super) launch: StartKind,
 }
 
 impl ServerConfig {
@@ -33,7 +45,7 @@ impl ServerConfig {
                     home_path,
                     bind_host,
                     port,
-                    emit_readiness: true,
+                    launch: StartKind::AppLaunched,
                 },
                 RuntimeState::new(startup_secret),
             ),
@@ -42,7 +54,7 @@ impl ServerConfig {
                     home_path: state_home::default_state_home(),
                     bind_host: DEFAULT_BIND_HOST,
                     port: DEFAULT_PORT,
-                    emit_readiness: false,
+                    launch: StartKind::Manual,
                 },
                 RuntimeState::without_startup_secret(),
             ),
@@ -51,7 +63,7 @@ impl ServerConfig {
 }
 
 pub(super) fn log_launch_input(config: &ServerConfig) {
-    if config.emit_readiness {
+    if config.launch == StartKind::AppLaunched {
         logging::info_event(
             UNKNOWN_IDENTITY,
             "launch_received",

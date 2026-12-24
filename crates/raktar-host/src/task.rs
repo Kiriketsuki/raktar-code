@@ -94,8 +94,27 @@ impl HostConfig {
 
 pub struct HostTask {
     pub handle: HostHandle,
+    pub force: HostForceHandle,
     pub events: HostEvents,
     pub join: JoinHandle<()>,
+}
+
+#[derive(Clone)]
+pub struct HostForceHandle {
+    forces: mpsc::Sender<oneshot::Sender<HostReply>>,
+}
+
+impl HostForceHandle {
+    pub async fn force_end_all(&self) -> HostReply {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self.forces.send(reply_tx).await.is_err() {
+            return HostReply::error(HostErrorTag::HostUnavailable);
+        }
+        match reply_rx.await {
+            Ok(reply) => reply,
+            Err(_) => HostReply::error(HostErrorTag::HostUnavailable),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -149,10 +168,12 @@ struct HostState {
 pub fn spawn_host(config: HostConfig) -> HostTask {
     let config = config.sanitized();
     let (call_tx, call_rx) = mpsc::channel(config.call_capacity);
+    let (force_tx, force_rx) = mpsc::channel(config.call_capacity);
     let (event_tx, event_rx) = mpsc::channel(config.event_capacity);
-    let join = tokio::spawn(run_host_task(config, call_rx, event_tx));
+    let join = tokio::spawn(run_host_task(config, call_rx, force_rx, event_tx));
     HostTask {
         handle: HostHandle { calls: call_tx },
+        force: HostForceHandle { forces: force_tx },
         events: HostEvents { receiver: event_rx },
         join,
     }
@@ -161,6 +182,7 @@ pub fn spawn_host(config: HostConfig) -> HostTask {
 async fn run_host_task(
     config: HostConfig,
     mut inbox: mpsc::Receiver<CallMessage>,
+    mut force_rx: mpsc::Receiver<oneshot::Sender<HostReply>>,
     events: mpsc::Sender<HostEvent>,
 ) {
     let mut state = HostState {
@@ -170,6 +192,7 @@ async fn run_host_task(
         git_reads: Arc::new(Semaphore::new(MAX_CONCURRENT_GIT_READS)),
     };
     let (notice_tx, mut notice_rx) = mpsc::channel(NOTICE_CHANNEL_CAPACITY);
+    let mut force_open = true;
     loop {
         tokio::select! {
             message = inbox.recv() => match message {
@@ -177,6 +200,10 @@ async fn run_host_task(
                     dispatch_call(message, &mut state, &config, &events, &notice_tx);
                 }
                 None => break,
+            },
+            force = force_rx.recv(), if force_open => match force {
+                Some(reply) => handle_force_end_all(&mut state, reply),
+                None => force_open = false,
             },
             notice = notice_rx.recv() => {
                 if let Some(notice) = notice {
@@ -195,6 +222,7 @@ async fn shutdown_host(state: &mut HostState) {
         let ProcessEntry {
             input,
             control,
+            force: _force,
             exit,
             tasks,
         } = entry;
@@ -458,6 +486,34 @@ fn handle_wait_for_exit(
     }
 }
 
+fn handle_force_end_all(state: &mut HostState, reply: oneshot::Sender<HostReply>) {
+    let exits: Vec<watch::Receiver<Option<ExitResult>>> = state
+        .processes
+        .values()
+        .map(|entry| {
+            // The waiter may have ended and dropped its receiver, so force is best effort.
+            let _ = entry.force.send(true);
+            entry.exit.clone()
+        })
+        .collect();
+    if exits.is_empty() {
+        send_reply(reply, HostReply::ProcessStopped);
+        return;
+    }
+    tokio::spawn(wait_for_all_exits(exits, reply));
+}
+
+async fn wait_for_all_exits(
+    mut exits: Vec<watch::Receiver<Option<ExitResult>>>,
+    reply: oneshot::Sender<HostReply>,
+) {
+    for exit in &mut exits {
+        // A closed watch means the waiter ended, so the process has no live entry.
+        let _ = exit.wait_for(|value| value.is_some()).await;
+    }
+    send_reply(reply, HostReply::ProcessStopped);
+}
+
 async fn wait_for_exit(
     mut exit: watch::Receiver<Option<ExitResult>>,
     timeout_ms: u64,
@@ -515,6 +571,7 @@ mod tests {
         let id = ProcessId(1);
         let (input_tx, _input_rx) = mpsc::channel(1);
         let (control_tx, _control_rx) = mpsc::channel(CONTROL_CAPACITY);
+        let (force_tx, _force_rx) = watch::channel(false);
         let (exit_tx, exit_rx) = watch::channel(None);
         let mut processes = HashMap::new();
         processes.insert(
@@ -522,6 +579,7 @@ mod tests {
             ProcessEntry {
                 input: Some(input_tx),
                 control: control_tx,
+                force: force_tx,
                 exit: exit_rx,
                 tasks: Vec::new(),
             },
@@ -554,6 +612,7 @@ mod tests {
     async fn p3_shutdown_closes_control_when_stop_queue_is_full() {
         let (input_tx, _input_rx) = mpsc::channel(1);
         let (control_tx, mut control_rx) = mpsc::channel(CONTROL_CAPACITY);
+        let (force_tx, _force_rx) = watch::channel(false);
         let (exit_tx, exit_rx) = watch::channel(None);
         let (queued_reply, _queued_receiver) = oneshot::channel();
         if control_tx
@@ -577,6 +636,7 @@ mod tests {
             ProcessEntry {
                 input: Some(input_tx),
                 control: control_tx,
+                force: force_tx,
                 exit: exit_rx,
                 tasks: vec![waiter],
             },

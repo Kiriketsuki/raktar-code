@@ -40,6 +40,7 @@ pub const ATTEMPT_RECORD_KIND: &str = "attempt";
 pub const ACTIVITY_ITEM_RECORD_KIND: &str = "activity_item";
 pub const APPROVAL_REQUEST_RECORD_KIND: &str = "approval_request";
 pub const PENDING_REQUEST_MARK_RECORD_KIND: &str = "pending_request_mark";
+pub const THREAD_CATALOG_RECORD_KIND: &str = "thread_catalog";
 pub const ACTIVITY_ITEM_TYPE_MESSAGE: &str = "message";
 pub const ACTIVITY_ITEM_TYPE_REASONING: &str = "reasoning";
 pub const ACTIVITY_ITEM_TYPE_ERROR: &str = "error";

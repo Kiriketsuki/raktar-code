@@ -2,6 +2,8 @@ use crate::open_parts::{EscapeOutcome, OpenParts};
 use gpui::{App, Entity, KeyDownEvent, Window};
 use std::collections::BTreeMap;
 
+const FRAME_OVERLAY_SUFFIX: &str = "-overlay";
+
 pub(crate) type CloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// Shared open parts for one window.
@@ -46,6 +48,12 @@ impl OpenPartsState {
         self.parts.is_empty()
     }
 
+    pub fn modal_is_open(&self) -> bool {
+        self.parts
+            .part_ids()
+            .any(|part| !part.ends_with(FRAME_OVERLAY_SUFFIX))
+    }
+
     pub fn escape_is_free(&self, is_repeat: bool) -> bool {
         self.parts.escape_is_free(is_repeat)
     }
@@ -82,4 +90,33 @@ pub(crate) fn handle_escape_key(
 
 pub fn escape_is_free(parts: &Entity<OpenPartsState>, is_repeat: bool, cx: &App) -> bool {
     parts.read(cx).escape_is_free(is_repeat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handler() -> CloseHandler {
+        Box::new(|_, _| {})
+    }
+
+    #[test]
+    fn modal_is_open_holds_with_frame_overlays_above_or_below() {
+        let mut state = OpenPartsState::new();
+        assert!(!state.modal_is_open());
+        state.open("sidebar-overlay".to_string(), handler());
+        state.open(
+            crate::work_panel_view::WORK_PANEL_OVERLAY_ID.to_string(),
+            handler(),
+        );
+        assert!(!state.modal_is_open());
+        state.open("settings-screen".to_string(), handler());
+        assert!(state.modal_is_open());
+        state.open("sidebar-overlay".to_string(), handler());
+        assert!(state.modal_is_open());
+        state.close("settings-screen");
+        assert!(!state.modal_is_open());
+        state.open("dialog-1".to_string(), handler());
+        assert!(state.modal_is_open());
+    }
 }

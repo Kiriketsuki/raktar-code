@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
+use crate::approval_card::{ApprovalRow, PendingApprovalRequest};
 use crate::route_view::{ItemOverride, ItemOverrides};
 
 pub const RUN_STATUS_QUEUED: &str = "queued";
@@ -61,6 +62,13 @@ const ROLE_FIELD: &str = "role";
 const TEXT_FIELD: &str = "text";
 const CREATED_AT_FIELD: &str = "created_at";
 const UPDATED_AT_FIELD: &str = "updated_at";
+const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
+const REQUEST_ID_FIELD: &str = "request_id";
+const KIND_FIELD: &str = "kind";
+const DETAIL_FIELD: &str = "detail";
+const PATHS_UNKNOWN_FIELD: &str = "paths_unknown";
+const REASON_FIELD: &str = "reason";
+const ANSWER_STATE_FIELD: &str = "answer_state";
 
 const ACTIVE_RUN_STATUSES: [&str; 4] = [
     RUN_STATUS_QUEUED,
@@ -132,14 +140,16 @@ pub struct RowContext {
     queued_runs: HashSet<String>,
     ended_runs: HashSet<String>,
     last_assistant: HashMap<String, String>,
+    pending_requests: HashMap<String, PendingApprovalRequest>,
 }
 
 impl RowContext {
-    fn new(runs: &[Value], _items: &[Value]) -> Self {
+    fn new(runs: &[Value], _items: &[Value], pending_requests: &[Value]) -> Self {
         Self {
             queued_runs: queued_run_ids(runs),
             ended_runs: ended_run_ids(runs),
             last_assistant: HashMap::new(),
+            pending_requests: pending_request_map(pending_requests),
         }
     }
 
@@ -149,6 +159,7 @@ impl RowContext {
             &self.queued_runs,
             &self.ended_runs,
             &self.last_assistant,
+            &self.pending_requests,
         )
     }
 }
@@ -164,6 +175,7 @@ pub enum TimelineRow {
     User(MessageRow),
     Assistant(MessageRow),
     Tool(ToolRow),
+    Approval(ApprovalRow),
 }
 
 impl TimelineRow {
@@ -171,6 +183,7 @@ impl TimelineRow {
         match self {
             TimelineRow::User(message) | TimelineRow::Assistant(message) => &message.item_id,
             TimelineRow::Tool(tool) => &tool.item_id,
+            TimelineRow::Approval(approval) => &approval.item_id,
         }
     }
 }
@@ -225,7 +238,7 @@ pub fn timeline_rows_with_override(
 pub fn timeline_rows_with_overrides(
     _thread: &Value,
     runs: &[Value],
-    _pending_requests: &[Value],
+    pending_requests: &[Value],
     items: &[Value],
     early: Option<&EarlyMessage>,
     item_overrides: Option<&ItemOverrides>,
@@ -233,7 +246,7 @@ pub fn timeline_rows_with_overrides(
     if let Some(thread_id) = thread_id_of(_thread) {
         log_unknown_item_types(thread_id, items);
     }
-    timeline_rows_with_context(runs, items, early, item_overrides).0
+    timeline_rows_with_context(runs, pending_requests, items, early, item_overrides).0
 }
 
 fn thread_id_of(thread: &Value) -> Option<&str> {
@@ -276,11 +289,12 @@ pub(crate) fn log_unknown_item_types(thread_id: &str, items: &[Value]) {
 /// Build rows and the context needed for one streamed item change.
 pub fn timeline_rows_with_context(
     runs: &[Value],
+    pending_requests: &[Value],
     items: &[Value],
     early: Option<&EarlyMessage>,
     item_overrides: Option<&ItemOverrides>,
 ) -> (Vec<TimelineRow>, RowContext) {
-    let mut context = RowContext::new(runs, items);
+    let mut context = RowContext::new(runs, items, pending_requests);
     let mut ordered: Vec<(u64, &Value)> = items
         .iter()
         .filter_map(|item| {
@@ -377,7 +391,11 @@ fn item_row(
     queued_runs: &HashSet<String>,
     ended_runs: &HashSet<String>,
     last_assistant: &HashMap<String, String>,
+    pending_requests: &HashMap<String, PendingApprovalRequest>,
 ) -> Option<TimelineRow> {
+    if text_field(item, TYPE_FIELD) == Some(ITEM_TYPE_APPROVAL_REQUEST) {
+        return approval_row(item, pending_requests).map(TimelineRow::Approval);
+    }
     if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_MESSAGE) {
         return None;
     }
@@ -412,6 +430,53 @@ fn item_row(
             ended_runs,
             last_assistant,
         )),
+    })
+}
+
+fn pending_request_map(pending_requests: &[Value]) -> HashMap<String, PendingApprovalRequest> {
+    let mut map = HashMap::new();
+    for value in pending_requests {
+        let Some(request_id) = text_field(value, REQUEST_ID_FIELD) else {
+            continue;
+        };
+        let kind = text_field(value, KIND_FIELD).unwrap_or_default();
+        let answer_state = text_field(value, ANSWER_STATE_FIELD).unwrap_or_default();
+        map.insert(
+            request_id.to_string(),
+            PendingApprovalRequest {
+                request_id: request_id.to_string(),
+                kind: kind.to_string(),
+                answer_state: answer_state.to_string(),
+            },
+        );
+    }
+    map
+}
+
+fn approval_row(
+    item: &Value,
+    pending_requests: &HashMap<String, PendingApprovalRequest>,
+) -> Option<ApprovalRow> {
+    let item_id = text_field(item, ITEM_ID_FIELD)?;
+    let body = item.get(BODY_FIELD)?;
+    let request_id = text_field(body, REQUEST_ID_FIELD)?;
+    let pending = pending_requests.get(request_id).cloned();
+    Some(ApprovalRow {
+        item_id: item_id.to_string(),
+        request_id: request_id.to_string(),
+        kind: text_field(body, KIND_FIELD).unwrap_or_default().to_string(),
+        detail: text_field(body, DETAIL_FIELD)
+            .unwrap_or_default()
+            .to_string(),
+        paths_unknown: body
+            .get(PATHS_UNKNOWN_FIELD)
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        reason: text_field(body, REASON_FIELD).map(str::to_string),
+        status: text_field(item, STATUS_FIELD)
+            .unwrap_or_default()
+            .to_string(),
+        pending,
     })
 }
 

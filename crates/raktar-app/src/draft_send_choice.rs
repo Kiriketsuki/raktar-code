@@ -1,17 +1,14 @@
 //! Provider, model, permission mode and work style of a draft first send.
 //! Spec 10 B7, B8, B13, B28, B51, B84 and B85.
 
-use raktar_client::{PermissionMode, ProviderModel, ProviderRecord, ProviderStatus, WorkStyle};
+use raktar_client::{PermissionMode, WorkStyle};
 
 use crate::environment_data::EnvironmentViewData;
-use crate::environment_parts::{LocalAgentSettings, parse_provider_records};
+#[cfg(test)]
+use crate::environment_parts::LocalAgentSettings;
 use crate::local_state::Draft;
-
-const PERMISSION_ASK_FIRST: &str = "ask_first";
-const PERMISSION_ACCEPT_EDITS: &str = "accept_edits";
-const PERMISSION_ROUTINE_ACTIONS: &str = "routine_actions";
-const PERMISSION_UNRESTRICTED: &str = "unrestricted";
-const DEFAULT_MODEL_ID: &str = "default";
+use crate::model_choice::{ProviderData, StoredModelChoice, resolve_model_choice};
+use crate::permission_mode_view::stored_mode;
 
 /// The first send fields chosen from the draft and the live data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,127 +30,19 @@ pub fn draft_send_choice(
     draft: &Draft,
     environment: &EnvironmentViewData,
 ) -> Result<DraftSendChoice, DraftSendBlocker> {
-    let (provider_id, model) =
-        choose_provider_and_model(draft, environment).ok_or(DraftSendBlocker::NoProvider)?;
+    let providers = ProviderData::from_environment(environment);
+    let selection = resolve_model_choice(
+        providers.view(),
+        &StoredModelChoice::from_draft(draft),
+        false,
+    )
+    .ok_or(DraftSendBlocker::NoProvider)?;
     Ok(DraftSendChoice {
-        provider_id,
-        model,
-        permission_mode: chosen_permission_mode(draft),
+        provider_id: selection.provider_id,
+        model: selection.model_id,
+        permission_mode: stored_mode(draft.permission_mode.as_deref()),
         work_style: WorkStyle::NormalWork,
     })
-}
-
-/// Permission mode of the draft, else Unrestricted. Spec 10 B13.
-pub fn chosen_permission_mode(draft: &Draft) -> PermissionMode {
-    match draft.permission_mode.as_deref() {
-        None => PermissionMode::Unrestricted,
-        Some(PERMISSION_ASK_FIRST) => PermissionMode::AskFirst,
-        Some(PERMISSION_ACCEPT_EDITS) => PermissionMode::AcceptEdits,
-        Some(PERMISSION_ROUTINE_ACTIONS) => PermissionMode::RoutineActions,
-        Some(PERMISSION_UNRESTRICTED) => PermissionMode::Unrestricted,
-        Some(_) => PermissionMode::AskFirst,
-    }
-}
-
-fn choose_provider_and_model(
-    draft: &Draft,
-    environment: &EnvironmentViewData,
-) -> Option<(String, String)> {
-    let Some(parts) = environment.parts() else {
-        return draft_choice_without_environment(draft);
-    };
-    let records = parse_provider_records(&parts.provider_records);
-    let enabled_ids = enabled_provider_ids(&parts.local_agent_settings, &records);
-    let has_model_choice = chosen_model_id(draft).is_some();
-
-    if let Some(provider_id) = draft.configured_provider.as_deref() {
-        if let Some(record) = records
-            .iter()
-            .find(|entry| entry.provider_id.as_str() == provider_id)
-        {
-            if !record_selectable(record, &enabled_ids, has_model_choice) {
-                return None;
-            }
-            let model = chosen_model(draft, record)?;
-            return Some((record.provider_id.clone(), model));
-        }
-        let record = records
-            .iter()
-            .find(|entry| record_selectable(entry, &enabled_ids, has_model_choice))?;
-        let model = default_model(&record.models)?;
-        return Some((record.provider_id.clone(), model));
-    }
-
-    let record = records
-        .iter()
-        .find(|entry| record_selectable(entry, &enabled_ids, has_model_choice))?;
-    let model = chosen_model(draft, record)?;
-    Some((record.provider_id.clone(), model))
-}
-
-fn chosen_model_id(draft: &Draft) -> Option<&str> {
-    draft
-        .model
-        .as_deref()
-        .filter(|model| *model != DEFAULT_MODEL_ID)
-}
-
-fn chosen_model(draft: &Draft, record: &ProviderRecord) -> Option<String> {
-    if let Some(model) = chosen_model_id(draft) {
-        return Some(model.to_string());
-    }
-    default_model(&record.models)
-}
-
-fn draft_choice_without_environment(draft: &Draft) -> Option<(String, String)> {
-    match (draft.configured_provider.as_deref(), draft.model.clone()) {
-        (Some(provider_id), Some(model)) => Some((provider_id.to_string(), model)),
-        _ => None,
-    }
-}
-
-fn enabled_provider_ids(
-    settings: &[LocalAgentSettings],
-    records: &[ProviderRecord],
-) -> Vec<String> {
-    if settings.is_empty() {
-        return records
-            .iter()
-            .filter(|record| record.status != ProviderStatus::Disabled)
-            .map(|record| record.provider_id.clone())
-            .collect();
-    }
-    settings
-        .iter()
-        .filter(|setting| setting.enabled)
-        .map(|setting| setting.provider_id.clone())
-        .collect()
-}
-
-fn record_selectable(
-    record: &ProviderRecord,
-    enabled_ids: &[String],
-    draft_has_model_choice: bool,
-) -> bool {
-    if !enabled_ids
-        .iter()
-        .any(|provider_id| provider_id == &record.provider_id)
-    {
-        return false;
-    }
-    match record.status {
-        ProviderStatus::Disabled => false,
-        ProviderStatus::Error => draft_has_model_choice,
-        ProviderStatus::Ready | ProviderStatus::Warning => true,
-    }
-}
-
-fn default_model(models: &[ProviderModel]) -> Option<String> {
-    models
-        .iter()
-        .find(|model| model.default_flag == Some(true))
-        .or_else(|| models.first())
-        .map(|model| model.id.clone())
 }
 
 #[cfg(test)]

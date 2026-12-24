@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use crate::commands::{CommandRequest, ConnectionSignal};
 use crate::error::ClientError;
 use crate::http::HttpClient;
+use crate::read_call::ReadRequest;
 use crate::socket::Socket;
 use crate::streams::SubscriptionEntry;
 use crate::supervisor::{ConnectionUpdate, KeepAliveTiming, Supervisor};
@@ -65,6 +66,7 @@ pub(crate) enum ClientControl {
     ServerAddress { base_url: String, http: HttpClient },
     ServerReadyAt { base_url: String, http: HttpClient },
     Command(CommandRequest),
+    Read(ReadRequest),
     Subscribe(SubscriptionEntry),
     Unsubscribe { id: String },
 }

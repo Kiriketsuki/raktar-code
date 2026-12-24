@@ -223,7 +223,7 @@ async fn wait_for_drop(
     }
 }
 
-async fn wait_ready(
+pub(crate) async fn wait_ready(
     signals: &mut watch::Receiver<ConnectionSignal>,
 ) -> Result<SessionToken, ClientError> {
     loop {

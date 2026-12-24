@@ -4,17 +4,21 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString,
+    MouseButton, MouseDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Toggled, Window, actions, div, px, rgb, rgba,
 };
 
+use crate::environment_bindings::KeyboardBindings;
+use crate::file_preview_view::{FilePreviewHandlers, render_file_preview};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
 use crate::theme::{
     CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
     WORK_PANEL_BODY_PADDING, WORK_PANEL_HEADER_HEIGHT, WORK_PANEL_TAB_HEIGHT, palette_for,
 };
-use crate::work_panel_model::{WorkPanelFrameView, WorkPanelPlacement, WorkPanelThreadState};
+use crate::work_panel_model::{
+    WorkPanelFrameView, WorkPanelPlacement, WorkPanelTab, WorkPanelThreadState,
+};
 use crate::work_panel_texts;
 
 actions!(work_panel, [ToggleWorkPanel, ClosePanelTab]);
@@ -42,6 +46,8 @@ pub struct WorkPanelTabFocus {
 pub struct WorkPanelTabHandlers {
     pub select: WorkPanelTabAction,
     pub close: WorkPanelTabAction,
+    pub tab_scroll: ScrollHandle,
+    pub preview: Option<FilePreviewHandlers>,
 }
 
 struct WorkPanelTooltip {
@@ -77,22 +83,28 @@ pub fn work_panel_toggle_label(open: bool) -> &'static str {
     work_panel_texts::toggle_label(open)
 }
 
-pub fn work_panel_toggle_tooltip(open: bool, platform: Platform) -> String {
+pub fn work_panel_toggle_tooltip(
+    open: bool,
+    platform: Platform,
+    bindings: Option<&KeyboardBindings>,
+) -> String {
     let label = work_panel_toggle_label(open);
-    let chord = effective_work_panel_toggle_chord();
-    work_panel_texts::tooltip_text(label, &shortcut_label(&chord, platform))
+    match effective_work_panel_toggle_chord(bindings) {
+        Some(chord) => work_panel_texts::tooltip_text(label, &shortcut_label(&chord, platform)),
+        None => label.to_string(),
+    }
 }
 
 pub fn render_work_panel_toggle(
     theme: &Theme,
     enabled: bool,
     open: bool,
-    platform: Platform,
+    bindings: Option<&KeyboardBindings>,
     focus: &FocusHandle,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = work_panel_toggle_label(open);
-    let tooltip = work_panel_toggle_tooltip(open, platform);
+    let tooltip = work_panel_toggle_tooltip(open, Platform::current(), bindings);
     let tooltip_for_view = tooltip.clone();
     let (text_color, background, border) = toggle_colors(theme, enabled, open);
     let description = if enabled {
@@ -172,7 +184,7 @@ pub fn render_work_panel_panel(
         .border_color(rgb(theme.palette.border))
         .track_focus(focus)
         .child(tab_strip(theme, state, tab_focuses, &handlers))
-        .child(panel_content(theme, state));
+        .child(panel_content(theme, state, handlers.preview.as_ref()));
     match view.placement {
         WorkPanelPlacement::Overlay => panel
             .absolute()
@@ -241,7 +253,10 @@ fn tab_strip(
         .items_center()
         .flex_none()
         .w_full()
+        .min_w(px(0.0))
         .h(px(WORK_PANEL_HEADER_HEIGHT))
+        .overflow_x_scroll()
+        .track_scroll(&handlers.tab_scroll)
         .border_b_1()
         .border_color(rgb(theme.palette.border));
     for (index, tab) in state.tabs().iter().enumerate() {
@@ -335,7 +350,11 @@ fn tab_close_control(
         .child(work_panel_texts::TAB_CLOSE_SYMBOL)
 }
 
-fn panel_content(theme: &Theme, state: &WorkPanelThreadState) -> impl IntoElement {
+fn panel_content(
+    theme: &Theme,
+    state: &WorkPanelThreadState,
+    preview_handlers: Option<&FilePreviewHandlers>,
+) -> impl IntoElement {
     if state.tabs().is_empty() {
         return div()
             .id(WORK_PANEL_EMPTY_ID)
@@ -352,6 +371,32 @@ fn panel_content(theme: &Theme, state: &WorkPanelThreadState) -> impl IntoElemen
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.muted_foreground))
             .child(work_panel_texts::EMPTY_STATE_TEXT);
+    }
+    if let (
+        Some(WorkPanelTab::Preview {
+            file_path,
+            line_target,
+            preview,
+        }),
+        Some(preview_handlers),
+    ) = (state.active_tab(), preview_handlers)
+    {
+        return div()
+            .id(WORK_PANEL_CONTENT_ID)
+            .debug_selector(|| WORK_PANEL_CONTENT_ID.to_string())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.0))
+            .p(px(WORK_PANEL_BODY_PADDING))
+            .child(render_file_preview(
+                theme,
+                file_path,
+                *line_target,
+                preview,
+                preview_handlers,
+            ));
     }
     div()
         .id(WORK_PANEL_CONTENT_ID)

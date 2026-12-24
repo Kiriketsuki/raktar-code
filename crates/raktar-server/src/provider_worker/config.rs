@@ -17,6 +17,8 @@ pub const EXECUTABLE_RESOLVE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CONNECTION_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Spec 05 B132: limit of the error message of a prompt error.
 pub const PROMPT_ERROR_MESSAGE_MAX_CHARS: usize = 4_096;
+/// Spec 13 B45: limit of the wait for the provider worker on an emergency stop.
+pub const EMERGENCY_STOP_WAIT: Duration = Duration::from_secs(10);
 /// Spec 05 B132: limit of the error code of a prompt error.
 pub const PROMPT_ERROR_CODE_MAX_CHARS: usize = 128;
 /// Spec 05 B132: fixed message for an empty prompt error message.
@@ -34,6 +36,7 @@ pub struct ProviderWorkerConfig {
     pub close_session_timeout: Duration,
     pub stop_grace_ms: u64,
     pub resolve_timeout: Duration,
+    pub emergency_stop_wait: Duration,
     #[cfg(feature = "test-support")]
     pub deny_all_operations: bool,
 }
@@ -47,6 +50,7 @@ impl Default for ProviderWorkerConfig {
             close_session_timeout: ORDERLY_CLOSE_TIMEOUT,
             stop_grace_ms: STOP_GRACE_MS,
             resolve_timeout: EXECUTABLE_RESOLVE_TIMEOUT,
+            emergency_stop_wait: EMERGENCY_STOP_WAIT,
             #[cfg(feature = "test-support")]
             deny_all_operations: false,
         }

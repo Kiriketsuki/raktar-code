@@ -301,7 +301,7 @@ impl CommandHandle {
         reply_rx.await.map_err(|_| CommandError::TaskClosed)
     }
 
-    fn thread_request(
+    pub(in crate::command_task) fn thread_request(
         &self,
         command_id: &str,
         command_name: &str,

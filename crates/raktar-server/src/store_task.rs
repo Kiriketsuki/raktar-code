@@ -62,6 +62,11 @@ enum StoreRequest {
         action: ActionRecord,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    UpdateCommandReplyText {
+        command_id: String,
+        reply_text: String,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
     ReadEvents {
         filter: EventFilter,
         reply: oneshot::Sender<Result<Vec<StoredEvent>, StoreError>>,
@@ -221,6 +226,26 @@ impl StoreHandle {
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::SaveAction { action, reply })
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
+    pub async fn update_command_reply_text(
+        &self,
+        command_id: &str,
+        reply_text: &str,
+    ) -> Result<(), StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.requests
+            .send(StoreRequest::UpdateCommandReplyText {
+                command_id: command_id.to_string(),
+                reply_text: reply_text.to_string(),
+                reply,
+            })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
         match reply_rx.await {
@@ -480,6 +505,17 @@ fn handle_state_request(store: &mut Store, request: StoreRequest) {
         }
         StoreRequest::SaveAction { action, reply } => {
             send_store_reply(reply, store.save_action(&action), "save action");
+        }
+        StoreRequest::UpdateCommandReplyText {
+            command_id,
+            reply_text,
+            reply,
+        } => {
+            send_store_reply(
+                reply,
+                store.update_command_reply_text(&command_id, &reply_text),
+                "update command reply",
+            );
         }
         StoreRequest::CommandRecords { reply } => {
             send_store_reply(reply, store.command_records(), "command records");

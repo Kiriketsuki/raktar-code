@@ -5,16 +5,17 @@ use super::super::config::CONNECTION_CLOSE_TIMEOUT;
 use super::super::data::{ConversationStatus, ProviderEvent, WorkerStatus};
 use super::state::{timestamp, upsert_worker};
 use super::{
-    AgentRuntime, EVENT_CLOSE_FAILED, EVENT_CLOSE_SESSION_FAILED, EVENT_CLOSE_TASK_FAILED,
-    EVENT_CLOSE_TIMEOUT, TAG_CLOSE_TASK_FAILED, TAG_CLOSE_TIMEOUT, WorkerActor,
+    AgentRuntime, CloseReason, EVENT_CLOSE_FAILED, EVENT_CLOSE_SESSION_FAILED,
+    EVENT_CLOSE_TASK_FAILED, EVENT_CLOSE_TIMEOUT, TAG_CLOSE_TASK_FAILED, TAG_CLOSE_TIMEOUT,
+    WorkerActor,
 };
 
 impl WorkerActor {
-    pub(super) async fn close_worker(&mut self) {
+    pub(super) async fn close_worker(&mut self, reason: CloseReason) {
         self.cancel_pending(ApprovalRequestEndReason::OrderlyClose)
             .await;
         if let Some(turn) = self.active_turn.take() {
-            self.finish_cancelled_turn(&turn).await;
+            self.finish_closed_turn(&turn, reason).await;
         }
         if let Some(runtime) = self.agent.take() {
             self.close_runtime_idle(runtime).await;

@@ -20,6 +20,7 @@ pub const TEST_READABLE_KINDS: &[&str] = &[
     TEST_STEER_KIND,
     TEST_REPEATABLE_KIND,
     TEST_PROCESS_BOUND_KIND,
+    raktar_core::EMERGENCY_STOP_ACTION_KIND,
 ];
 
 pub fn test_queue_kinds() -> QueueKinds {

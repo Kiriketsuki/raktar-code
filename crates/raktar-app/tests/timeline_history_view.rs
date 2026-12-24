@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, Window, point, px, size,
+    AnyWindowHandle, AppContext, Bounds, Context, Modifiers, MouseButton, Pixels, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
@@ -194,11 +194,12 @@ fn setup_thread(
 }
 
 fn scroll_wheel(visual: &mut VisualTestContext, lines_y: f32) {
+    let position = point(px(SCROLL_POINT_X), px(SCROLL_POINT_Y));
+    visual.simulate_mouse_move(position, None::<MouseButton>, Modifiers::default());
     visual.simulate_event(ScrollEvent {
-        position: point(px(SCROLL_POINT_X), px(SCROLL_POINT_Y)),
+        position,
         delta: ScrollDelta::Lines(point(0.0, lines_y)),
-        modifiers: Modifiers::default(),
-        touch_phase: gpui::TouchPhase::Moved,
+        ..Default::default()
     });
     draw(visual);
 }

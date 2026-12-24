@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
-    px, size,
+    AnyWindowHandle, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::main_window::{AppRuntime, open_main_window};
@@ -358,15 +358,16 @@ fn pump_shell(
 }
 
 fn scroll_up_until(visual: &mut VisualTestContext, selector: &str) {
+    let position = point(px(SCROLL_POINT_X), px(SCROLL_POINT_Y));
     for _ in 0..40 {
         if support::bounds_of(visual, selector).is_some() {
             return;
         }
+        visual.simulate_mouse_move(position, None::<MouseButton>, Modifiers::default());
         visual.simulate_event(ScrollEvent {
-            position: point(px(SCROLL_POINT_X), px(SCROLL_POINT_Y)),
+            position,
             delta: ScrollDelta::Lines(point(0.0, 12.0)),
-            modifiers: Modifiers::default(),
-            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
         });
         support::draw(visual);
     }

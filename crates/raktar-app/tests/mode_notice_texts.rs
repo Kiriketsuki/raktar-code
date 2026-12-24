@@ -9,7 +9,9 @@ use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
 use raktar_app::permission_mode_view::SetPermissionModeCall;
 use raktar_app::shell_runner::ShellEvent;
-use raktar_client::{ClientError, SetThreadPermissionModeInput, SetThreadPermissionModeReply};
+use raktar_client::{
+    ClientError, FailureReason, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
+};
 use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::{Value, json};
 use support::composer::*;
@@ -19,6 +21,7 @@ const ASK_FIRST_ROW_ID: &str = "permission-mode-row-0";
 const INITIAL_POSITION: u64 = 1;
 const REPLY_CURSOR: i64 = 3;
 const REFUSAL_MESSAGE: &str = "scope denied";
+const TRANSPORT_LOST_MESSAGE: &str = "connection lost";
 const DRAFT_TEXT: &str = "stays";
 
 struct RecordingModeCall {
@@ -224,4 +227,56 @@ fn mode_server_refusal_keeps_permission_mode_not_changed_notice(cx: &mut TestApp
     );
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("The permission mode was not changed. scope denied"));
+}
+
+#[gpui::test]
+fn mode_connection_loss_snapshot_shows_uncertain_notice(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, mode_call, send_call) =
+        setup_mode_calls(cx, "mode-connection-loss-notice");
+    start_mode_change_send(&mut visual, window);
+    assert_eq!(mode_call.calls().len(), 1);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(reconnecting_snapshot(), Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    assert!(send_call.requests().is_empty());
+    let expected = "The permission mode change is not certain. The next Send sets the mode again. The local connection is not ready.";
+    let texts = with_main_view(&mut visual, window, |view, _window, cx| {
+        view.notice_texts(cx)
+    });
+    assert_eq!(texts, vec![expected.to_string()]);
+    assert!(!texts[0].contains(chooser_texts::MODE_COMMAND_FAILED_TEXT));
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(expected));
+    assert!(!tree.contains(chooser_texts::MODE_COMMAND_FAILED_TEXT));
+}
+
+#[gpui::test]
+fn mode_transport_error_shows_uncertain_notice(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, mode_call, send_call) =
+        setup_mode_calls(cx, "mode-transport-error-notice");
+    start_mode_change_send(&mut visual, window);
+    let calls = mode_call.calls();
+    assert_eq!(calls.len(), 1);
+    let command_id = calls[0].0.clone();
+    mode_result(
+        &mut visual,
+        window,
+        command_id,
+        Err(ClientError::transport(
+            FailureReason::ConnectionBreak,
+            TRANSPORT_LOST_MESSAGE,
+        )),
+    );
+    assert!(send_call.requests().is_empty());
+    let expected = "The permission mode change is not certain. The next Send sets the mode again. connection lost";
+    let texts = with_main_view(&mut visual, window, |view, _window, cx| {
+        view.notice_texts(cx)
+    });
+    assert_eq!(texts, vec![expected.to_string()]);
+    assert!(!texts[0].contains(chooser_texts::MODE_COMMAND_FAILED_TEXT));
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(expected));
+    assert!(!tree.contains(chooser_texts::MODE_COMMAND_FAILED_TEXT));
 }

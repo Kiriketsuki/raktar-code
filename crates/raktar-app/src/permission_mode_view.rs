@@ -134,6 +134,7 @@ pub enum ModeCommandOutcome {
     StartModeCommand(PermissionModeCommand),
     SendMessage,
     DroppedWrongThread,
+    Uncertain { reason: String },
     Failed { reason: String },
 }
 
@@ -247,7 +248,7 @@ impl ThreadModeState {
         self.in_flight = None;
         self.awaiting_send = false;
         self.confirmed_known = false;
-        ModeCommandOutcome::Failed { reason }
+        ModeCommandOutcome::Uncertain { reason }
     }
 
     fn finish_command_ok(
@@ -320,6 +321,10 @@ impl ThreadModeState {
 
 pub fn failure_notice(reason: &str) -> String {
     chooser_texts::mode_command_failed_notice(reason)
+}
+
+pub fn uncertain_notice(reason: &str) -> String {
+    chooser_texts::mode_command_uncertain_notice(reason)
 }
 
 #[cfg(test)]

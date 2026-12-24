@@ -30,6 +30,27 @@ pub(super) async fn handle_provider_input(
     input: ProviderInput,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     match input {
+        ProviderInput::ConversationOpened { .. } | ProviderInput::CapabilitiesReported { .. } => {
+            handle_session_provider_input(state, context, input).await
+        }
+        ProviderInput::TurnStarted { .. } | ProviderInput::Activity { .. } => {
+            handle_turn_progress_input(state, context, input).await
+        }
+        ProviderInput::TurnEnded { .. } | ProviderInput::TurnStartFailed { .. } => {
+            handle_turn_end_input(state, context, input).await
+        }
+        ProviderInput::ApprovalRequested { .. } | ProviderInput::ApprovalEnded { .. } => {
+            handle_approval_provider_input(state, context, input).await
+        }
+    }
+}
+
+async fn handle_session_provider_input(
+    state: DecisionState,
+    context: &CommandContext,
+    input: ProviderInput,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    match input {
         ProviderInput::ConversationOpened {
             thread_id,
             run_id,
@@ -50,6 +71,16 @@ pub(super) async fn handle_provider_input(
             thread_id,
             capability_report,
         } => handle_capabilities_reported(state, context, thread_id, capability_report).await,
+        _ => Ok((state, ProviderInputReply::Refused)),
+    }
+}
+
+async fn handle_turn_progress_input(
+    state: DecisionState,
+    context: &CommandContext,
+    input: ProviderInput,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    match input {
         ProviderInput::TurnStarted {
             thread_id,
             run_id,
@@ -73,6 +104,16 @@ pub(super) async fn handle_provider_input(
             turn_id,
             item,
         } => handle_activity(state, context, thread_id, run_id, attempt_id, turn_id, item).await,
+        _ => Ok((state, ProviderInputReply::Refused)),
+    }
+}
+
+async fn handle_turn_end_input(
+    state: DecisionState,
+    context: &CommandContext,
+    input: ProviderInput,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    match input {
         ProviderInput::TurnEnded {
             thread_id,
             run_id,
@@ -84,6 +125,16 @@ pub(super) async fn handle_provider_input(
             attempt_id,
             error,
         } => handle_turn_start_failed(state, context, run_id, attempt_id, error).await,
+        _ => Ok((state, ProviderInputReply::Refused)),
+    }
+}
+
+async fn handle_approval_provider_input(
+    state: DecisionState,
+    context: &CommandContext,
+    input: ProviderInput,
+) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
+    match input {
         ProviderInput::ApprovalRequested {
             thread_id,
             run_id,
@@ -111,6 +162,7 @@ pub(super) async fn handle_provider_input(
             request_id,
             reason,
         } => handle_approval_ended(state, context, thread_id, request_id, reason).await,
+        _ => Ok((state, ProviderInputReply::Refused)),
     }
 }
 

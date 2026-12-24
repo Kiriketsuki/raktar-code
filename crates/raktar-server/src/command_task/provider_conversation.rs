@@ -28,40 +28,17 @@ pub(super) async fn handle_conversation_opened(
     let Some(stamp) = stamp_provider_input(context) else {
         return Ok((state, ProviderInputReply::Refused));
     };
-    let Some(run_thread_id) = run_thread(&state, &run_id) else {
-        log_provider_skipped(THREAD_CONVERSATION_EVENT);
-        return Ok((state, ProviderInputReply::Refused));
-    };
-    if run_thread_id != thread_id {
-        log_provider_thread_mismatch(THREAD_CONVERSATION_EVENT);
-        return Ok((state, ProviderInputReply::Refused));
-    }
-    let existing = match context
-        .store
-        .read_model_row(THREAD_CONVERSATION_RECORD_KIND, &thread_id)
-        .await
-    {
-        Ok(row) => row,
-        Err(error) => {
-            log_provider_store_error(THREAD_CONVERSATION_EVENT, error.tag());
-            return Ok((state, ProviderInputReply::Refused));
-        }
-    };
-    let input = RecordThreadConversation {
-        command_id: stamp.command_id.clone(),
-        event_id: stamp.event_id.clone(),
-        occurred_at: stamp.time.timestamp.clone(),
-        thread_id: thread_id.clone(),
+    let Some(mut decision) = build_conversation_decision(
+        &state,
+        context,
+        &stamp,
+        &thread_id,
         run_id,
         native_conversation_id,
-        replace_existing: existing.is_some(),
-    };
-    let mut decision = match decide_record_thread_conversation(&state, &input) {
-        Ok(decision) => decision,
-        Err(_) => {
-            log_provider_skipped(THREAD_CONVERSATION_EVENT);
-            return Ok((state, ProviderInputReply::Refused));
-        }
+    )
+    .await
+    else {
+        return Ok((state, ProviderInputReply::Refused));
     };
     append_capabilities(&state, &mut decision, &stamp, &thread_id, capability_report);
     commit_thread_conversation(
@@ -73,6 +50,51 @@ pub(super) async fn handle_conversation_opened(
         &stamp.time,
     )
     .await
+}
+
+async fn build_conversation_decision(
+    state: &DecisionState,
+    context: &CommandContext,
+    stamp: &ProviderStamp,
+    thread_id: &str,
+    run_id: String,
+    native_conversation_id: String,
+) -> Option<ThreadConversationDecision> {
+    let Some(run_thread_id) = run_thread(state, &run_id) else {
+        log_provider_skipped(THREAD_CONVERSATION_EVENT);
+        return None;
+    };
+    if run_thread_id != thread_id {
+        log_provider_thread_mismatch(THREAD_CONVERSATION_EVENT);
+        return None;
+    }
+    let replace_existing = match context
+        .store
+        .read_model_row(THREAD_CONVERSATION_RECORD_KIND, thread_id)
+        .await
+    {
+        Ok(row) => row.is_some(),
+        Err(error) => {
+            log_provider_store_error(THREAD_CONVERSATION_EVENT, error.tag());
+            return None;
+        }
+    };
+    let input = RecordThreadConversation {
+        command_id: stamp.command_id.clone(),
+        event_id: stamp.event_id.clone(),
+        occurred_at: stamp.time.timestamp.clone(),
+        thread_id: thread_id.to_string(),
+        run_id,
+        native_conversation_id,
+        replace_existing,
+    };
+    match decide_record_thread_conversation(state, &input) {
+        Ok(decision) => Some(decision),
+        Err(_) => {
+            log_provider_skipped(THREAD_CONVERSATION_EVENT);
+            None
+        }
+    }
 }
 
 fn append_capabilities(

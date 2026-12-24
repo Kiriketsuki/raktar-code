@@ -422,51 +422,75 @@ fn stop_running_turn(
 fn stop_before_turn(
     builder: &mut RunBuilder<'_>,
     thread_id: &str,
-    run: &raktar_messages::RunRecord,
+    run: &RunRecord,
 ) -> Result<(), CoreError> {
-    let mut updated = run.clone();
-    updated.status = THREAD_STATUS_INTERRUPTED.to_string();
-    updated.completed_at = Some(builder.occurred_at.clone());
+    let updated = RunRecord {
+        status: THREAD_STATUS_INTERRUPTED.to_string(),
+        completed_at: Some(builder.occurred_at.clone()),
+        ..run.clone()
+    };
     builder.emit(
         RUN_UPDATED_EVENT,
         thread_id,
         Some(&run.run_id),
         updated.to_value(),
     )?;
+    let (attempt_id, attempt_reason) = interrupt_run_attempt(builder, thread_id, run)?;
+    if run.status == THREAD_STATUS_STARTING {
+        record_starting_stop_actions(builder, thread_id, run, &attempt_id, &attempt_reason);
+    }
+    Ok(())
+}
+
+fn interrupt_run_attempt(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    run: &RunRecord,
+) -> Result<(String, String), CoreError> {
     let attempt_id = run
         .current_attempt
         .clone()
         .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
-    let mut attempt = builder
+    let attempt = builder
         .state
         .attempt(&attempt_id)
         .cloned()
         .ok_or(CoreError::Run(RunError::AttemptNotFound))?;
-    attempt.status = ATTEMPT_STATUS_INTERRUPTED.to_string();
-    attempt.completed_at = Some(builder.occurred_at.clone());
+    let updated = raktar_messages::AttemptRecord {
+        status: ATTEMPT_STATUS_INTERRUPTED.to_string(),
+        completed_at: Some(builder.occurred_at.clone()),
+        ..attempt
+    };
     builder.emit(
         ATTEMPT_UPDATED_EVENT,
         thread_id,
         Some(&run.run_id),
-        attempt.to_value(),
+        updated.to_value(),
     )?;
-    if run.status == THREAD_STATUS_STARTING {
-        if attempt.reason == ATTEMPT_REASON_STEER_RESTART {
-            builder
-                .cancelled_action_ids
-                .push(turn_steer_action_id(&attempt_id));
-            builder.queued_actions.push(stop_turn_action(
-                &builder.command_id,
-                &builder.occurred_at,
-                thread_id,
-                &run.run_id,
-                &attempt_id,
-            ));
-        } else {
-            builder
-                .cancelled_action_ids
-                .push(turn_start_action_id(&attempt_id, run.ordinal));
-        }
+    Ok((attempt_id, updated.reason))
+}
+
+fn record_starting_stop_actions(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    run: &RunRecord,
+    attempt_id: &str,
+    attempt_reason: &str,
+) {
+    if attempt_reason == ATTEMPT_REASON_STEER_RESTART {
+        builder
+            .cancelled_action_ids
+            .push(turn_steer_action_id(attempt_id));
+        builder.queued_actions.push(stop_turn_action(
+            &builder.command_id,
+            &builder.occurred_at,
+            thread_id,
+            &run.run_id,
+            attempt_id,
+        ));
+    } else {
+        builder
+            .cancelled_action_ids
+            .push(turn_start_action_id(attempt_id, run.ordinal));
     }
-    Ok(())
 }

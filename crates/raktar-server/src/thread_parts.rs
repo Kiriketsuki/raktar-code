@@ -457,39 +457,54 @@ fn fill_projection_parts(
     parts: Vec<ReadModelRow>,
 ) -> Result<(), ThreadPartsError> {
     for row in parts {
-        match row.kind.as_str() {
-            RUN_RECORD_KIND => {
-                projection
-                    .runs
-                    .push(read_run_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?);
-            }
-            ATTEMPT_RECORD_KIND => {
-                projection.attempts.push(
-                    read_attempt_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?,
-                );
-            }
-            ACTIVITY_ITEM_RECORD_KIND => {
-                projection.items.push(
-                    read_activity_item_record(&row.record_text)
-                        .map_err(|_| ThreadPartsError::Decode)?,
-                );
-            }
-            APPROVAL_REQUEST_RECORD_KIND => {
-                let record = read_approval_request_record(&row.record_text)
-                    .map_err(|_| ThreadPartsError::Decode)?;
-                if record.state == APPROVAL_REQUEST_STATE_PENDING {
-                    projection.pending_requests.push(record);
-                }
-            }
-            PENDING_REQUEST_MARK_RECORD_KIND => {}
-            THREAD_CAPABILITIES_RECORD_KIND => {
-                let record = read_thread_capabilities_record(&row.record_text)
-                    .map_err(|_| ThreadPartsError::Decode)?;
-                projection.capability_report = Some(record.capability_report);
-            }
-            _ => return Err(ThreadPartsError::Decode),
-        }
+        apply_projection_row(projection, row)?;
     }
+    sort_projection_parts(projection);
+    let items = std::mem::take(&mut projection.items);
+    projection.items = visible_items(items, &projection.runs);
+    Ok(())
+}
+
+fn apply_projection_row(
+    projection: &mut ThreadProjection,
+    row: ReadModelRow,
+) -> Result<(), ThreadPartsError> {
+    match row.kind.as_str() {
+        RUN_RECORD_KIND => {
+            projection
+                .runs
+                .push(read_run_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?);
+        }
+        ATTEMPT_RECORD_KIND => {
+            projection
+                .attempts
+                .push(read_attempt_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?);
+        }
+        ACTIVITY_ITEM_RECORD_KIND => {
+            projection.items.push(
+                read_activity_item_record(&row.record_text)
+                    .map_err(|_| ThreadPartsError::Decode)?,
+            );
+        }
+        APPROVAL_REQUEST_RECORD_KIND => {
+            let record = read_approval_request_record(&row.record_text)
+                .map_err(|_| ThreadPartsError::Decode)?;
+            if record.state == APPROVAL_REQUEST_STATE_PENDING {
+                projection.pending_requests.push(record);
+            }
+        }
+        PENDING_REQUEST_MARK_RECORD_KIND => {}
+        THREAD_CAPABILITIES_RECORD_KIND => {
+            let record = read_thread_capabilities_record(&row.record_text)
+                .map_err(|_| ThreadPartsError::Decode)?;
+            projection.capability_report = Some(record.capability_report);
+        }
+        _ => return Err(ThreadPartsError::Decode),
+    }
+    Ok(())
+}
+
+fn sort_projection_parts(projection: &mut ThreadProjection) {
     projection.runs.sort_by_key(|run| run.ordinal);
     projection.attempts.sort_by_key(|attempt| attempt.ordinal);
     projection.items.sort_by_key(|item| item.ordinal);
@@ -498,9 +513,6 @@ fn fill_projection_parts(
             .cmp(&right.created_at)
             .then_with(|| left.request_id.cmp(&right.request_id))
     });
-    let items = std::mem::take(&mut projection.items);
-    projection.items = visible_items(items, &projection.runs);
-    Ok(())
 }
 
 fn visible_items(items: Vec<ActivityItemRecord>, runs: &[RunRecord]) -> Vec<ActivityItemRecord> {

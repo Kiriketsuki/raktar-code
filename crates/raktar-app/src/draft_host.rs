@@ -79,6 +79,16 @@ impl MainWindow {
         self.drafts.composer.clone()
     }
 
+    /// Put drafts in memory for the picture examples.
+    pub fn seed_picture_drafts(&mut self, drafts: Vec<Draft>, cx: &mut Context<Self>) {
+        let map = drafts
+            .into_iter()
+            .map(|draft| (draft.draft_id.clone(), draft))
+            .collect();
+        set_drafts(cx, map);
+        cx.notify();
+    }
+
     pub(crate) fn sync_composer_for_route(&mut self, cx: &mut Context<Self>) {
         self.sync_thread_composer(cx);
         let route_draft = self.view.route().draft_id().map(str::to_string);

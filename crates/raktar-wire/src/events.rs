@@ -16,6 +16,8 @@ pub const THREAD_CREATED_EVENT: &str = "thread.created";
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 /// Thread event type that marks the thread renamed.
 pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
+/// Thread event type that marks one change of the thread permission mode.
+pub const THREAD_PERMISSION_MODE_SET_EVENT: &str = "thread.permission_mode_set";
 /// Thread event type that marks the thread retired.
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 /// Thread event type that marks the thread active again.
@@ -37,10 +39,11 @@ pub const APPROVAL_REQUEST_ENDED_EVENT: &str = "approval_request.ended";
 /// Thread event type that marks one change of an activity item.
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
 /// Thread event types that a client knows and keeps in order.
-pub const THREAD_EVENT_TYPES: [&str; 13] = [
+pub const THREAD_EVENT_TYPES: [&str; 14] = [
     THREAD_CREATED_EVENT,
     THREAD_DELETED_EVENT,
     THREAD_RENAMED_EVENT,
+    THREAD_PERMISSION_MODE_SET_EVENT,
     THREAD_RETIRED_EVENT,
     THREAD_REACTIVATED_EVENT,
     THREAD_CONVERSATION_EVENT,

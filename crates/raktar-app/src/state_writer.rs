@@ -17,7 +17,9 @@ use crate::saved_text::{
     SaveBeforeSendError, SavedTextEffect, SendSave, accept_send_copy, dismiss_send_copy, fail_send,
     record_send_copy, save_before_send, set_thread_text_owned,
 };
-use crate::storage::LocalStateStore;
+use crate::storage::{LocalStateStore, StorageError, StorageErrorKind};
+
+pub type PreferenceReadOutcome = Result<DevicePreferences, StorageError>;
 
 const WRITER_THREAD_NAME: &str = "local-state-writer";
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,6 +53,7 @@ enum WriteCommand {
         preferences: DevicePreferences,
         outcome: PreferenceWriteOutcome,
     },
+    ReadPreferences,
     Stop,
 }
 
@@ -75,6 +78,9 @@ pub struct StateWriteRunner {
     save_outcomes: Receiver<(String, Result<(), SaveBeforeSendError>)>,
     pending_save_outcomes: Vec<(String, Result<(), SaveBeforeSendError>)>,
     preference_outcomes: Receiver<PreferenceWriteOutcome>,
+    preference_reads: Receiver<PreferenceReadOutcome>,
+    pending_read_outcomes: Vec<PreferenceReadOutcome>,
+    preferences_writable: bool,
     preferences: PreferenceWrites,
     saved_preferences: DevicePreferences,
     join: Option<JoinHandle<()>>,
@@ -94,6 +100,7 @@ impl StateWriteRunner {
         let (outcome_sender, outcomes) = mpsc::channel();
         let (save_sender, save_outcomes) = mpsc::channel();
         let (preference_sender, preference_outcomes) = mpsc::channel();
+        let (preference_read_sender, preference_reads) = mpsc::channel();
         let (done_sender, done) = mpsc::channel();
         let thread_store = Arc::clone(&store);
         let spawned = thread::Builder::new()
@@ -105,6 +112,7 @@ impl StateWriteRunner {
                     outcome_sender,
                     save_sender,
                     preference_sender,
+                    preference_read_sender,
                 );
                 // A closed done receiver only means the runner let the thread go.
                 let _ = done_sender.send(());
@@ -121,6 +129,9 @@ impl StateWriteRunner {
             save_outcomes,
             pending_save_outcomes: Vec::new(),
             preference_outcomes,
+            preference_reads,
+            pending_read_outcomes: Vec::new(),
+            preferences_writable: true,
             preferences: PreferenceWrites::default(),
             saved_preferences,
             join,
@@ -135,6 +146,7 @@ impl StateWriteRunner {
         let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
         let (_save_sender, save_outcomes) = mpsc::channel();
         let (_preference_sender, preference_outcomes) = mpsc::channel();
+        let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
             state,
             schedule: WriteSchedule::default(),
@@ -143,6 +155,9 @@ impl StateWriteRunner {
             save_outcomes,
             pending_save_outcomes: Vec::new(),
             preference_outcomes,
+            preference_reads,
+            pending_read_outcomes: Vec::new(),
+            preferences_writable: true,
             preferences: PreferenceWrites::default(),
             saved_preferences: DevicePreferences::default(),
             join: None,
@@ -163,6 +178,7 @@ impl StateWriteRunner {
         let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
         let (_save_sender, save_outcomes) = mpsc::channel();
         let (_preference_sender, preference_outcomes) = mpsc::channel();
+        let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
             state,
             schedule: WriteSchedule::default(),
@@ -171,6 +187,9 @@ impl StateWriteRunner {
             save_outcomes,
             pending_save_outcomes: Vec::new(),
             preference_outcomes,
+            preference_reads,
+            pending_read_outcomes: Vec::new(),
+            preferences_writable: true,
             preferences: PreferenceWrites::default(),
             saved_preferences,
             join: None,
@@ -194,6 +213,36 @@ impl StateWriteRunner {
 
     pub fn take_preference_outcomes(&mut self) -> Vec<PreferenceWriteOutcome> {
         std::mem::take(&mut self.preferences.outcomes)
+    }
+
+    pub fn set_preferences_writable(&mut self, writable: bool) {
+        self.preferences_writable = writable;
+    }
+
+    pub fn request_preferences_read(&mut self) {
+        if self.memory_only {
+            self.record_read_outcome(Ok(DevicePreferences::default()));
+            return;
+        }
+        if let Some(commands) = self.commands.as_ref()
+            && commands.send(WriteCommand::ReadPreferences).is_ok()
+        {
+            return;
+        }
+        if let Some(store) = self.inline_store.clone() {
+            let outcome = match store.lock() {
+                Ok(guard) => guard.read_preferences_checked(),
+                Err(_) => Err(StorageError::new(StorageErrorKind::Read)),
+            };
+            self.record_read_outcome(outcome);
+            return;
+        }
+        self.record_read_outcome(Err(StorageError::new(StorageErrorKind::Read)));
+    }
+
+    pub fn take_preference_read_outcomes(&mut self) -> Vec<PreferenceReadOutcome> {
+        self.drain_preference_reads();
+        std::mem::take(&mut self.pending_read_outcomes)
     }
 
     pub fn set_sidebar(&mut self, sidebar: SidebarState, now_ms: i64) {
@@ -321,7 +370,7 @@ impl StateWriteRunner {
     }
 
     pub fn save_preferences_now(&mut self, preferences: DevicePreferences, changed: DeviceSetting) {
-        if self.memory_only {
+        if self.memory_only || !self.preferences_writable {
             return;
         }
         let outcome = PreferenceWriteOutcome {
@@ -353,6 +402,7 @@ impl StateWriteRunner {
     pub fn poll(&mut self, now_ms: i64) {
         self.drain_outcomes(now_ms);
         self.drain_preference_outcomes();
+        self.drain_preference_reads();
         self.drain_inline_preferences();
         let (schedule, due) = take_due_writes(self.schedule, now_ms);
         self.schedule = schedule;
@@ -364,6 +414,7 @@ impl StateWriteRunner {
     pub fn flush_now(&mut self, now_ms: i64) {
         self.drain_outcomes(now_ms);
         self.drain_preference_outcomes();
+        self.drain_preference_reads();
         self.drain_inline_preferences();
         let (schedule, due) = flush_writes(self.schedule);
         self.schedule = schedule;
@@ -460,6 +511,26 @@ impl StateWriteRunner {
         }
     }
 
+    fn drain_preference_reads(&mut self) {
+        let outcomes: Vec<PreferenceReadOutcome> = self.preference_reads.try_iter().collect();
+        for outcome in outcomes {
+            self.record_read_outcome(outcome);
+        }
+    }
+
+    fn record_read_outcome(&mut self, outcome: PreferenceReadOutcome) {
+        match &outcome {
+            Ok(preferences) => {
+                self.saved_preferences = *preferences;
+                self.preferences_writable = true;
+            }
+            Err(_) => {
+                self.preferences_writable = false;
+            }
+        }
+        self.pending_read_outcomes.push(outcome);
+    }
+
     fn drain_preference_outcomes(&mut self) {
         while let Ok(mut outcome) = self.preference_outcomes.try_recv() {
             if outcome.succeeded {
@@ -535,6 +606,7 @@ fn run_writer(
     outcomes: Sender<DueWrites>,
     save_outcomes: Sender<(String, Result<(), SaveBeforeSendError>)>,
     preference_outcomes: Sender<PreferenceWriteOutcome>,
+    preference_reads: Sender<PreferenceReadOutcome>,
 ) {
     while let Ok(command) = commands.recv() {
         match command {
@@ -569,6 +641,15 @@ fn run_writer(
                     Err(_) => false,
                 };
                 if preference_outcomes.send(outcome).is_err() {
+                    break;
+                }
+            }
+            WriteCommand::ReadPreferences => {
+                let outcome = match store.lock() {
+                    Ok(guard) => guard.read_preferences_checked(),
+                    Err(_) => Err(StorageError::new(StorageErrorKind::Read)),
+                };
+                if preference_reads.send(outcome).is_err() {
                     break;
                 }
             }

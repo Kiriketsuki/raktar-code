@@ -48,6 +48,9 @@ pub enum CommandPayload {
     },
     DeleteThread,
     RetireThread,
+    SetThreadPermissionMode {
+        permission_mode: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,6 +324,7 @@ fn run_error_text(error: &RunError) -> (&'static str, &'static str) {
             "request-unavailable",
             "the approval request has no live answer path",
         ),
+        RunError::Superseded => ("superseded", "the run is not the current target"),
         RunError::RunNotFound | RunError::AttemptNotFound | RunError::MessageNotFound => {
             ("not-found", "the run was not found")
         }

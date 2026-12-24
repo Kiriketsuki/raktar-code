@@ -1,4 +1,5 @@
 use std::fs;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +26,9 @@ const FOLDER_NOT_ALLOWED_REASON: &str = "folder-not-allowed";
 const START_FOLDER_NAME: &str = "start";
 const UNIX_HOME_VAR: &str = "HOME";
 const WINDOWS_HOME_VAR: &str = "USERPROFILE";
+const EXAMPLE_EXE_STEM: &str = "launcher_probe_server";
+const PENDING_DIFF_READ_ID: u64 = 42;
+const PENDING_SETTLE_WAIT: Duration = Duration::from_millis(120);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 struct TempHome {
@@ -261,4 +265,91 @@ fn e10_shell_worker_diff_reports_folder_not_allowed() {
     let error = wait_for_diff(&handle, 1).expect_err("disallowed folder must fail");
     assert_eq!(error_reason(&error), Some(FOLDER_NOT_ALLOWED_REASON));
     handle.shutdown().expect("shutdown worker");
+}
+
+fn helper_binary() -> PathBuf {
+    let server = find_server_binary().expect("find real server binary");
+    let profile = server.parent().expect("server profile folder");
+    let helper = profile.join("examples").join(format!(
+        "{EXAMPLE_EXE_STEM}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    assert!(
+        helper.is_file(),
+        "missing helper example binary at {}",
+        helper.display()
+    );
+    helper
+}
+
+fn wait_server_ready(handle: &ShellHandle) {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut ready = false;
+    while Instant::now() < deadline && !ready {
+        for event in handle.drain_events() {
+            if let ShellEvent::Snapshot(snapshot) = event {
+                ready = snapshot.server_ready;
+            }
+        }
+        if !ready {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    assert!(ready, "worker did not report server readiness");
+}
+
+fn start_probe_worker(home: &TempHome, start_folder: &Path, port: u16) -> ShellHandle {
+    let mut config = LauncherConfig::new(home.path.clone());
+    config.configured_port = Some(port);
+    let working_folder = start_folder.as_os_str().to_os_string();
+    let launcher = LocalServerLauncher::with_binary_and_env(config, helper_binary(), move |name| {
+        if name == UNIX_HOME_VAR || name == WINDOWS_HOME_VAR {
+            Some(working_folder.clone())
+        } else {
+            None
+        }
+    })
+    .expect("create probe launcher");
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start probe shell");
+    ShellHandle::spawn(shell, Instant::now()).expect("spawn probe worker")
+}
+
+#[test]
+fn f9_shell_worker_fails_pending_diff_read_on_exit() {
+    let home = TempHome::new("pending-exit");
+    let start_folder = home.path.join(START_FOLDER_NAME);
+    fs::create_dir_all(&start_folder).expect("create start folder");
+    let _silent_server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind silent listener");
+    let port = _silent_server.local_addr().expect("listener addr").port();
+    let handle = start_probe_worker(&home, &start_folder, port);
+    wait_server_ready(&handle);
+    handle
+        .start_file_diff_read(
+            PENDING_DIFF_READ_ID,
+            start_folder.to_string_lossy().into_owned(),
+            NOTE_RELATIVE_PATH.to_string(),
+            None,
+            false,
+        )
+        .expect("start pending diff read");
+    thread::sleep(PENDING_SETTLE_WAIT);
+    assert!(
+        !handle.drain_events().into_iter().any(|event| matches!(
+            event,
+            ShellEvent::FileDiff { read_id, .. } if read_id == PENDING_DIFF_READ_ID
+        )),
+        "diff read must remain pending before worker exit"
+    );
+    let events = handle.shutdown_and_drain().expect("shutdown worker");
+    let error = events
+        .into_iter()
+        .find_map(|event| match event {
+            ShellEvent::FileDiff { read_id, result } if read_id == PENDING_DIFF_READ_ID => {
+                Some(result.0.expect_err("pending diff read must fail on exit"))
+            }
+            _ => None,
+        })
+        .expect("worker exit must emit a diff failure for the pending read");
+    assert!(matches!(error.kind(), ClientErrorKind::Runtime(_)));
 }

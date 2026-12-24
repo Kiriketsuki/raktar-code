@@ -344,14 +344,19 @@ impl ShellHandle {
     }
 
     /// Stop the local server and the client thread, and wait for the worker.
-    pub fn shutdown(mut self) -> Result<(), ShellWorkerError> {
+    pub fn shutdown(self) -> Result<(), ShellWorkerError> {
+        self.shutdown_and_drain().map(|_| ())
+    }
+
+    /// Stop the worker and return any events emitted during shutdown.
+    pub fn shutdown_and_drain(mut self) -> Result<Vec<ShellEvent>, ShellWorkerError> {
         self.quit_sent = true;
         // A closed receiver only means the worker already ended.
         let _ = self.commands.send(ShellCommand::Quit);
-        match self.join.take() {
-            Some(join) => join.join().map_err(|_| ShellWorkerError::ShutdownFailed),
-            None => Ok(()),
+        if let Some(join) = self.join.take() {
+            join.join().map_err(|_| ShellWorkerError::ShutdownFailed)?;
         }
+        Ok(self.drain_events())
     }
 }
 

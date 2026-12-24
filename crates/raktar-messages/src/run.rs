@@ -1,6 +1,18 @@
 use crate::messages::{optional, push_optional_text, push_text, required, wrong_kind};
 use crate::value::{ErrorKind, FromValue, ToValue, Value, ValueError, record_field};
 
+pub const APPROVAL_REQUEST_STATE_PENDING: &str = "pending";
+pub const APPROVAL_REQUEST_STATE_RESOLVED: &str = "resolved";
+pub const APPROVAL_REQUEST_STATE_CANCELLED: &str = "cancelled";
+pub const APPROVAL_REQUEST_STATE_EXPIRED: &str = "expired";
+pub const APPROVAL_ANSWER_STATE_LIVE: &str = "live";
+pub const APPROVAL_ANSWER_STATE_UNAVAILABLE: &str = "unavailable";
+pub const APPROVAL_DECISION_APPROVE: &str = "approve";
+pub const APPROVAL_DECISION_DECLINE: &str = "decline";
+pub const REQUEST_KIND_COMMAND: &str = "command";
+pub const REQUEST_KIND_FILE_CHANGE: &str = "file change";
+pub const REQUEST_KIND_FILE_READ: &str = "file read";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedMessage {
     pub message_id: String,
@@ -168,6 +180,50 @@ impl FromValue for PendingRequestSummary {
     }
 }
 
+/// Spec 12 Data: full approval request record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequestRecord {
+    pub request_id: String,
+    pub kind: String,
+    pub state: String,
+    pub approval_decision: Option<String>,
+    pub answer_state: String,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
+impl ToValue for ApprovalRequestRecord {
+    fn to_value(&self) -> Value {
+        let mut fields = Vec::new();
+        push_text(&mut fields, "request_id", &self.request_id);
+        push_text(&mut fields, "kind", &self.kind);
+        push_text(&mut fields, "state", &self.state);
+        push_optional_text(&mut fields, "approval_decision", &self.approval_decision);
+        push_text(&mut fields, "answer_state", &self.answer_state);
+        push_text(&mut fields, "created_at", &self.created_at);
+        push_optional_text(&mut fields, "resolved_at", &self.resolved_at);
+        Value::Record(fields)
+    }
+}
+
+impl FromValue for ApprovalRequestRecord {
+    fn from_value(value: Value) -> Result<Self, ValueError> {
+        let state = optional(&value, "state")?
+            .unwrap_or_else(|| APPROVAL_REQUEST_STATE_PENDING.to_string());
+        let answer_state = optional(&value, "answer_state")?
+            .unwrap_or_else(|| APPROVAL_ANSWER_STATE_LIVE.to_string());
+        Ok(Self {
+            request_id: required(&value, "request_id")?,
+            kind: required(&value, "kind")?,
+            state,
+            approval_decision: optional(&value, "approval_decision")?,
+            answer_state,
+            created_at: required(&value, "created_at")?,
+            resolved_at: optional(&value, "resolved_at")?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalRequestOutcome {
     Resolved,
@@ -209,6 +265,7 @@ impl FromValue for ApprovalRequestOutcome {
 pub struct ApprovalRequestEnd {
     pub request_id: String,
     pub outcome: ApprovalRequestOutcome,
+    pub approval_decision: Option<String>,
 }
 
 impl ToValue for ApprovalRequestEnd {
@@ -216,6 +273,7 @@ impl ToValue for ApprovalRequestEnd {
         let mut fields = Vec::new();
         push_text(&mut fields, "request_id", &self.request_id);
         fields.push(("outcome".to_string(), self.outcome.to_value()));
+        push_optional_text(&mut fields, "approval_decision", &self.approval_decision);
         Value::Record(fields)
     }
 }
@@ -225,6 +283,7 @@ impl FromValue for ApprovalRequestEnd {
         Ok(Self {
             request_id: required(&value, "request_id")?,
             outcome: required(&value, "outcome")?,
+            approval_decision: optional(&value, "approval_decision")?,
         })
     }
 }

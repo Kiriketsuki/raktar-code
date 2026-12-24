@@ -48,6 +48,8 @@ const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
 const ENV_MISMATCH_MESSAGE: &str = "scripted environment mismatch";
 const WAIT_CANCEL_CHUNK: &str = "Working.";
 const EXIT_PERMISSION_CHUNK: &str = "Working before exit.";
+const ASK_THEN_END_CHUNK: &str = "Asking before the end.";
+const ASK_THEN_END_DELAY: Duration = Duration::from_millis(200);
 const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
 const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
 
@@ -419,6 +421,7 @@ async fn handle_prompt(
             StopReason::EndTurn,
         ),
         TurnScript::AnswerThenExit => handle_answer_then_exit(responder, cx, options),
+        TurnScript::AskThenEnd => handle_ask_then_end(responder, cx, options),
         TurnScript::WaitCancel => handle_wait_cancel(responder, cx, options),
         TurnScript::MaxTokens => handle_stop_prompt(responder, cx, StopReason::MaxTokens),
         TurnScript::MaxTurnRequests => {
@@ -726,6 +729,24 @@ fn handle_answer_then_exit(
         &[message_chunk(ANSWER_THEN_EXIT_CHUNK)],
         StopReason::EndTurn,
     )
+}
+
+fn handle_ask_then_end(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    send_updates(&cx, &[message_chunk(ASK_THEN_END_CHUNK)])?;
+    let request = permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE);
+    let request_cx = cx.clone();
+    cx.clone().spawn(async move {
+        let _result = request_permission_result(request, request_cx).await;
+        Ok(())
+    })?;
+    cx.spawn(async move {
+        tokio::time::sleep(ASK_THEN_END_DELAY).await;
+        responder.respond(PromptResponse::new(StopReason::EndTurn))
+    })
 }
 
 fn handle_wait_cancel(

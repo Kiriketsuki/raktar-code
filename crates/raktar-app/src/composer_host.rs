@@ -15,14 +15,14 @@ use crate::app_lifecycle::{
 };
 use crate::composer_model::{
     ActivationFocus, FocusPlace, KeyModifiers, RecoveryFactsKey, ScrollAction, SendBlocker,
-    TextCheck, UnfocusedDecision, activation_focus_target, live_data_facts, provider_available,
-    recovery_facts_key, send_blocker_from_check, text_check, thread_text_key,
-    unfocused_key_decision,
+    TextCheck, UnfocusedDecision, activation_focus_target, live_data_facts, recovery_facts_key,
+    send_blocker_from_check, text_check, thread_provider, thread_text_key, unfocused_key_decision,
 };
 use crate::composer_texts;
 use crate::composer_view::ComposerView;
 use crate::local_state::{LocalState, ThreadTextKey, set_draft_text as set_draft_text_in_state};
 use crate::main_window::MainWindow;
+use crate::model_choice::{ProviderData, provider_available};
 use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
 use crate::promoting_draft_recovery::{
@@ -590,10 +590,16 @@ impl MainWindow {
             .and_then(|key| self.composer.machines.get(&key))
             .is_some_and(SendMachine::is_sending);
         let connected = self.state.connection.state == raktar_client::ConnectionState::Connected;
+        let chosen_provider = self
+            .view
+            .route()
+            .thread_id()
+            .and_then(|thread_id| thread_provider(self.view.catalog(), thread_id));
+        let providers = ProviderData::from_environment(&self.environment);
         let blocker = send_blocker_from_check(
             self.composer.text_check,
             connected,
-            provider_available(&self.environment, true, false),
+            provider_available(providers.view(), true, false, chosen_provider),
         );
         let limit_notice = match blocker {
             Some(SendBlocker::TooLong { excess }) => Some(composer_texts::too_long_notice(excess)),

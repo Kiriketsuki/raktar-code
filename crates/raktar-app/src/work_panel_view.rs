@@ -46,6 +46,7 @@ pub struct WorkPanelTabFocus {
 pub struct WorkPanelTabHandlers {
     pub select: WorkPanelTabAction,
     pub close: WorkPanelTabAction,
+    pub tab_scroll: ScrollHandle,
     pub preview: Option<FilePreviewHandlers>,
 }
 
@@ -167,7 +168,6 @@ pub fn render_work_panel_panel(
     view: &WorkPanelFrameView,
     focus: &FocusHandle,
     tab_focuses: &[WorkPanelTabFocus],
-    tab_scroll: &ScrollHandle,
     handlers: WorkPanelTabHandlers,
 ) -> impl IntoElement {
     let panel = div()
@@ -183,7 +183,7 @@ pub fn render_work_panel_panel(
         .border_l_1()
         .border_color(rgb(theme.palette.border))
         .track_focus(focus)
-        .child(tab_strip(theme, state, tab_focuses, tab_scroll, &handlers))
+        .child(tab_strip(theme, state, tab_focuses, &handlers))
         .child(panel_content(theme, state, handlers.preview.as_ref()));
     match view.placement {
         WorkPanelPlacement::Overlay => panel
@@ -203,7 +203,6 @@ pub fn render_work_panel_overlay(
     view: &WorkPanelFrameView,
     focus: &FocusHandle,
     tab_focuses: &[WorkPanelTabFocus],
-    tab_scroll: &ScrollHandle,
     handlers: WorkPanelTabHandlers,
     close_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -213,8 +212,7 @@ pub fn render_work_panel_overlay(
     } else {
         0.0
     };
-    let panel =
-        render_work_panel_panel(theme, state, view, focus, tab_focuses, tab_scroll, handlers);
+    let panel = render_work_panel_panel(theme, state, view, focus, tab_focuses, handlers);
     div()
         .id(WORK_PANEL_OVERLAY_ID)
         .debug_selector(|| WORK_PANEL_OVERLAY_ID.to_string())
@@ -243,7 +241,6 @@ fn tab_strip(
     theme: &Theme,
     state: &WorkPanelThreadState,
     tab_focuses: &[WorkPanelTabFocus],
-    tab_scroll: &ScrollHandle,
     handlers: &WorkPanelTabHandlers,
 ) -> impl IntoElement {
     let mut strip = div()
@@ -259,7 +256,7 @@ fn tab_strip(
         .min_w(px(0.0))
         .h(px(WORK_PANEL_HEADER_HEIGHT))
         .overflow_x_scroll()
-        .track_scroll(tab_scroll)
+        .track_scroll(&handlers.tab_scroll)
         .border_b_1()
         .border_color(rgb(theme.palette.border));
     for (index, tab) in state.tabs().iter().enumerate() {

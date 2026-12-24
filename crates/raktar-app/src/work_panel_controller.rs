@@ -466,6 +466,7 @@ impl MainWindow {
         let handlers = WorkPanelTabHandlers {
             select: tab_select_action(cx),
             close: tab_close_action(cx),
+            tab_scroll: self.work_panel.tab_strip_scroll.clone(),
             preview,
         };
         match frame.placement {
@@ -475,7 +476,6 @@ impl MainWindow {
                 &frame,
                 self.work_panel_panel_focus(),
                 focus_handles,
-                &self.work_panel.tab_strip_scroll,
                 handlers,
             )),
             WorkPanelPlacement::Overlay => {
@@ -489,7 +489,6 @@ impl MainWindow {
                     &frame,
                     self.work_panel_panel_focus(),
                     focus_handles,
-                    &self.work_panel.tab_strip_scroll,
                     handlers,
                     close_press,
                 ))

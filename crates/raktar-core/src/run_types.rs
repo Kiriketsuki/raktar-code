@@ -67,6 +67,35 @@ pub const FIRST_ATTEMPT_ORDINAL: u64 = 1;
 pub const FIRST_ITEM_NUMBER: u64 = 1;
 pub const RUN_ORDINAL_STRIDE: u64 = 1 << 32;
 
+/// Outcome values of an emergency stop in spec 13 B25.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmergencyStopOutcome {
+    Released,
+    Releasing,
+    Killed,
+}
+
+impl EmergencyStopOutcome {
+    /// Wire text of the outcome.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Released => "released",
+            Self::Releasing => "releasing",
+            Self::Killed => "killed",
+        }
+    }
+
+    /// Read an outcome from its wire text.
+    pub fn from_wire(text: &str) -> Option<Self> {
+        match text {
+            "released" => Some(Self::Released),
+            "releasing" => Some(Self::Releasing),
+            "killed" => Some(Self::Killed),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryChoice {
     Automatic,
@@ -122,6 +151,7 @@ pub enum RunError {
     RequestUnavailable,
     MessageNotFound,
     MessageIdExists,
+    Superseded,
     BlankEditText,
     OrdinalOverflow,
     MalformedStartAction,
@@ -149,6 +179,9 @@ pub enum RunReply {
     },
     ThreadStopped {
         run_id: Option<String>,
+    },
+    ThreadEmergencyStopped {
+        outcome: EmergencyStopOutcome,
     },
     RunReady {
         run_id: String,

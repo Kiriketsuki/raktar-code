@@ -126,6 +126,10 @@ pub fn open_window(
     cx.run_until_parked();
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.welcome_start_without_agent(cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
     super::draw(&mut visual);
     (dir, window, visual)
 }

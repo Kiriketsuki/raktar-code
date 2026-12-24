@@ -12,7 +12,9 @@ use raktar_app::local_state::{
 };
 use raktar_app::preferences::{AppearanceMode, ClockFormat, DevicePreferences, DeviceSetting};
 use raktar_app::state_writer::{StateWriteRunner, WRITER_SHUTDOWN_LIMIT};
-use raktar_app::storage::{FileStateStore, LocalStateStore, StorageError};
+use raktar_app::storage::{
+    FileStateStore, LocalStateStore, PREFERENCES_FILE, StorageError, StorageErrorKind,
+};
 use raktar_app::window_placement::Placement;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -513,4 +515,56 @@ fn s7_set_thread_text_changes_one_thread_and_persists() {
     let loaded = store.load_state();
     assert_eq!(loaded.thread_texts.unsent_text(&key), Some("changed"));
     assert_eq!(loaded.thread_texts.unsent_text(&other), Some("two"));
+}
+
+#[test]
+fn e13_preference_read_runs_on_the_writer_and_reports_good_and_bad_reads() {
+    let dir = TempDir::new("pref-read");
+    let store = FileStateStore::new(dir.path());
+    let want = DevicePreferences::defaults().with_appearance_mode(AppearanceMode::Dark);
+    store.save_preferences(&want).expect("seed prefs");
+    let mut runner = StateWriteRunner::new(LocalState::default(), store.clone());
+    runner.request_preferences_read();
+    let mut outcomes = Vec::new();
+    assert!(wait_for(|| {
+        runner.poll(0);
+        outcomes.extend(runner.take_preference_read_outcomes());
+        !outcomes.is_empty()
+    }));
+    assert_eq!(outcomes, vec![Ok(want)]);
+    fs::write(dir.path().join(PREFERENCES_FILE), b"{not json").expect("break prefs");
+    runner.request_preferences_read();
+    outcomes.clear();
+    assert!(wait_for(|| {
+        runner.poll(0);
+        outcomes.extend(runner.take_preference_read_outcomes());
+        !outcomes.is_empty()
+    }));
+    assert!(matches!(
+        outcomes.as_slice(),
+        [Err(error)] if error.kind() == StorageErrorKind::Decode
+    ));
+    runner.shutdown(1_000);
+}
+
+#[test]
+fn e13_unreadable_preferences_block_writes_until_a_read_succeeds() {
+    let dir = TempDir::new("pref-block");
+    let store = FileStateStore::new(dir.path());
+    let path = dir.path().join(PREFERENCES_FILE);
+    fs::write(&path, b"{not json").expect("break prefs");
+    let mut runner = StateWriteRunner::new(LocalState::default(), store.clone());
+    runner.set_preferences_writable(false);
+    let dark = DevicePreferences::defaults().with_appearance_mode(AppearanceMode::Dark);
+    runner.save_preferences_now(dark, DeviceSetting::AppearanceMode);
+    runner.poll(100);
+    runner.flush_now(100);
+    assert_eq!(fs::read(&path).expect("file stays"), b"{not json");
+    runner.set_preferences_writable(true);
+    runner.save_preferences_now(dark, DeviceSetting::AppearanceMode);
+    assert!(wait_for(|| {
+        runner.poll(0);
+        store.load_preferences() == dark
+    }));
+    runner.shutdown(1_000);
 }

@@ -451,7 +451,8 @@ impl MainWindow {
                     &original,
                     false,
                     NoticeCause::SendRefused {
-                        reason: "the server does not know the thread".to_string(),
+                        reason: crate::first_send_texts::FIRST_SEND_UNKNOWN_THREAD_REASON
+                            .to_string(),
                     },
                     cx,
                 );

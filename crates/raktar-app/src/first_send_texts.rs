@@ -5,6 +5,7 @@ use crate::draft_send_choice::DraftSendBlocker;
 pub const DRAFT_SEND_NO_PROVIDER_LINE: &str = crate::composer_texts::SEND_DISABLED_PROVIDER;
 pub const DRAFT_PROJECT_UNAVAILABLE_TEXT: &str =
     "The message was not sent because the project is not available.";
+pub const FIRST_SEND_UNKNOWN_THREAD_REASON: &str = "the server does not know the thread";
 
 pub fn draft_send_disabled_line(blocker: DraftSendBlocker) -> String {
     match blocker {

@@ -5,6 +5,18 @@ use super::config::{
     SECRET_MARK, UNREADABLE_URL_MARK,
 };
 
+const FIELD_KEYWORDS: [&str; 7] = [
+    "access token",
+    "api key",
+    "authorization",
+    "credential",
+    "password",
+    "secret",
+    "token",
+];
+const ELLIPSIS: char = '\u{2026}';
+const MAX_FIELD_LOOKBACK_BYTES: usize = 64;
+
 pub(super) fn clean_error_message(raw_message: &str) -> String {
     let cleaned = clean_agent_text(raw_message);
     let limited = limit_with_ellipsis(&cleaned, PROMPT_ERROR_MESSAGE_MAX_CHARS);

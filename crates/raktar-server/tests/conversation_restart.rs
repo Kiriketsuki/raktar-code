@@ -6,10 +6,15 @@ use common::TempHome;
 use conversation_support::{
     CONVERSATION_NOTICE_TEXT, RunningServer, THREAD_CONVERSATION_RECORD_KIND, THREAD_ID,
     clear_request_log, count_log_line, count_log_prefix, log_lines, thread_projection,
+    wait_run_running,
 };
-use engine_support::{fake_agent_path, workspace_folder};
+use engine_support::{
+    command_payload, fake_agent_path, send_payload, wait_log_line, workspace_folder,
+};
+use raktar_core::RESTART_NOTICE_TEXT;
 use raktar_server::state_home;
 use raktar_store::Store;
+use raktar_wire::SEND_MESSAGE;
 
 fn read_conversation_record(home: &TempHome) -> Option<String> {
     let store = Store::open(state_home::database_path(&home.path)).expect("read store");
@@ -453,5 +458,111 @@ fn b211_process_end_during_load_fails_and_next_turn_loads_again() {
             .expect("conversation record")
             .contains("old-session")
     );
+    server.stop_in_order();
+}
+
+#[test]
+fn b210_b211_crash_restart_notices_stay_in_their_own_runs() {
+    let home = TempHome::new("conversation-restart-crash-notices");
+    let workspace = workspace_folder(&home);
+    let request_log = home.path.join("requests.txt");
+    let log_text = request_log.to_string_lossy().into_owned();
+    let binary = fake_agent_path();
+    let first_arguments = [
+        "--turn-script",
+        "wait-cancel",
+        "--load-session",
+        "--session-id",
+        "old-session",
+        "--request-log",
+        log_text.as_str(),
+    ];
+    let mut server = RunningServer::start(&home);
+    server.configure_agent("cmd-agent-1", &binary, &first_arguments);
+    clear_request_log(&request_log);
+    server.create_project(&workspace);
+    server.create_thread();
+    let sent = command_payload(
+        server.port,
+        &server.session,
+        "cmd-send-1",
+        SEND_MESSAGE,
+        send_payload(THREAD_ID, "message-1", "First message", "automatic"),
+    );
+    assert!(sent["cursor"].as_i64().is_some());
+    let running = wait_run_running(server.port, &server.session, THREAD_ID);
+    let old_run_id = running["runs"]
+        .as_array()
+        .and_then(|runs| runs.iter().find(|run| run["status"] == "running"))
+        .and_then(|run| run["run_id"].as_str())
+        .expect("running run")
+        .to_string();
+    wait_log_line(&log_text, "session/prompt");
+    server.hard_kill();
+
+    let second_arguments = [
+        "--turn-script",
+        "end-turn",
+        "--load-session",
+        "--fail-load",
+        "--session-id",
+        "new-session",
+        "--request-log",
+        log_text.as_str(),
+    ];
+    let mut server = RunningServer::start(&home);
+    server.configure_agent("cmd-agent-2", &binary, &second_arguments);
+    clear_request_log(&request_log);
+    let mut thread = server.open_thread();
+    let new_run_id = send_turn(
+        &mut thread,
+        &server,
+        "cmd-send-2",
+        "message-2",
+        "Second message",
+    );
+    let projection = thread_projection(server.port, &server.session, THREAD_ID);
+    let items = projection["items"].as_array().expect("items");
+    let old_notices: Vec<&serde_json::Value> = items
+        .iter()
+        .filter(|item| {
+            item["run_id"].as_str() == Some(old_run_id.as_str()) && item["type"] == "notice"
+        })
+        .collect();
+    assert_eq!(old_notices.len(), 1, "old run has one restart notice");
+    assert_eq!(old_notices[0]["body"]["text"], RESTART_NOTICE_TEXT);
+    let new_notices: Vec<&serde_json::Value> = items
+        .iter()
+        .filter(|item| {
+            item["run_id"].as_str() == Some(new_run_id.as_str()) && item["type"] == "notice"
+        })
+        .collect();
+    assert_eq!(new_notices.len(), 1, "new run has one conversation notice");
+    assert_eq!(new_notices[0]["body"]["text"], CONVERSATION_NOTICE_TEXT);
+    let old_last = items
+        .iter()
+        .filter(|item| item["run_id"].as_str() == Some(old_run_id.as_str()))
+        .max_by_key(|item| item["ordinal"].as_u64().unwrap_or(0))
+        .expect("old run item");
+    assert_eq!(old_last["item_id"], old_notices[0]["item_id"]);
+    let restart_ordinal = old_notices[0]["ordinal"].as_u64().expect("restart ordinal");
+    let conversation_ordinal = new_notices[0]["ordinal"]
+        .as_u64()
+        .expect("conversation ordinal");
+    assert!(
+        restart_ordinal < conversation_ordinal,
+        "restart notice comes before the new conversation notice"
+    );
+    assert_notice_before_message(&projection, &new_run_id, "message-2");
+    assert!(error_items_for_run(&projection, &old_run_id).is_empty());
+    assert!(error_items_for_run(&projection, &new_run_id).is_empty());
+    let old_run = projection["runs"]
+        .as_array()
+        .and_then(|runs| {
+            runs.iter()
+                .find(|run| run["run_id"].as_str() == Some(old_run_id.as_str()))
+        })
+        .expect("old run row");
+    assert_eq!(old_run["status"], "cancelled");
     server.stop_in_order();
 }

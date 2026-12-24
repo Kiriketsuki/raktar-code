@@ -21,7 +21,7 @@ use raktar_store::{EventFilter, Store};
 const PROJECT_ID: &str = "project-1";
 const THREAD_ID: &str = "thread-1";
 const RECORD_KIND: &str = "thread_conversation";
-const CONVERSATION_COMMAND_NAME: &str = "thread.conversation";
+const CONVERSATION_COMMAND_NAME: &str = "thread.conversation_opened";
 const FAIL_TRIGGER_NAME: &str = "fail_conversation_record";
 
 fn conversation_record(home: &TempHome) -> Option<String> {

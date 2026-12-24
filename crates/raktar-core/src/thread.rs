@@ -22,7 +22,7 @@ pub const THREAD_RENAMED_EVENT: &str = "thread.renamed";
 pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 pub const THREAD_DELETED_EVENT: &str = "thread.deleted";
 pub const ACTIVITY_ITEM_CHANGED_EVENT: &str = "activity_item.changed";
-pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation";
+pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation_opened";
 pub const THREAD_CONVERSATION_RECORD_KIND: &str = "thread_conversation";
 pub const THREAD_EVENT_TYPES: [&str; 13] = [
     THREAD_CREATED_EVENT,

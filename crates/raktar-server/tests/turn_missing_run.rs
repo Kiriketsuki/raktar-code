@@ -51,7 +51,7 @@ async fn turn_start_without_a_run_fails_conversation_record_before_prompt() {
         stored.iter().all(|event| {
             event.event_type != "activity_item.changed"
                 && event.event_type != "run.created"
-                && event.event_type != "thread.conversation"
+                && event.event_type != "thread.conversation_opened"
         }),
         "no conversation record or activity may be stored for a missing run"
     );

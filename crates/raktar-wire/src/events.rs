@@ -21,7 +21,7 @@ pub const THREAD_RETIRED_EVENT: &str = "thread.retired";
 /// Thread event type that marks the thread active again.
 pub const THREAD_REACTIVATED_EVENT: &str = "thread.reactivated";
 /// Thread event type that records the native conversation id of the thread.
-pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation";
+pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation_opened";
 /// Thread event type that creates a run.
 pub const RUN_CREATED_EVENT: &str = "run.created";
 /// Thread event type that changes a run.

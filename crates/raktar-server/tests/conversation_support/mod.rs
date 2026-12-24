@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::common::ws::WebSocketClient;
 use crate::common::{ProcessOutput, ServerProcess, TempHome, WAIT_TIMEOUT};
@@ -20,9 +20,10 @@ pub const PROJECT_ID: &str = "project-1";
 pub const THREAD_ID: &str = "thread-1";
 pub const THREAD_STREAM: &str = "thread";
 pub const THREAD_CONVERSATION_RECORD_KIND: &str = "thread_conversation";
-pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation";
+pub const THREAD_CONVERSATION_EVENT: &str = "thread.conversation_opened";
 pub const CONVERSATION_NOTICE_TEXT: &str =
     "The agent could not open the earlier conversation and does not know the messages above.";
+const RUN_POLL: Duration = Duration::from_millis(20);
 
 pub struct RunningServer {
     pub process: ServerProcess,
@@ -202,6 +203,24 @@ pub fn thread_projection(port: u16, session: &str, thread_id: &str) -> Value {
         json!({"thread_id": thread_id, "stream_text": false}),
     );
     wait_thread_snapshot(&mut client)
+}
+
+pub fn wait_run_running(port: u16, session: &str, thread_id: &str) -> Value {
+    let deadline = Instant::now() + FRAME_TIMEOUT;
+    loop {
+        let projection = thread_projection(port, session, thread_id);
+        if projection["runs"]
+            .as_array()
+            .is_some_and(|runs| runs.iter().any(|run| run["status"] == "running"))
+        {
+            return projection;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for a running run"
+        );
+        std::thread::sleep(RUN_POLL);
+    }
 }
 
 pub fn wait_thread_snapshot(client: &mut WebSocketClient) -> Value {

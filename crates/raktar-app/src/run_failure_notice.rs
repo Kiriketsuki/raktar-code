@@ -57,9 +57,11 @@ impl fmt::Debug for RunFailureNotice {
 #[derive(Debug, Clone)]
 struct CachedFailureNotice {
     thread_id: String,
+    revision: u64,
     presented_run_id: String,
     presented_status: String,
-    projection: Option<usize>,
+    failed_run_id: String,
+    error_item: Option<Value>,
     notice: RunFailureNotice,
 }
 
@@ -79,16 +81,23 @@ impl RunFailureNoticeModel {
     pub fn notice(
         &mut self,
         thread_id: &str,
+        revision: u64,
         presented: Option<PresentedRunRef<'_>>,
         projection: Option<&Value>,
     ) -> Option<RunFailureNotice> {
         let presented = presented?;
-        let projection_ptr = projection.map(|value| value as *const Value as usize);
+        let status = ThreadStatus::from_run_status(presented.status)?;
+        let runs = projection_array(projection, RUNS_FIELD);
+        let items = projection_array(projection, ITEMS_FIELD);
+        let failed_run_id = failed_run_id(presented, status, runs)?;
+        let item = error_item(items, &failed_run_id);
         if let Some(cached) = self.cache.as_ref()
             && cached.thread_id == thread_id
+            && cached.revision == revision
             && cached.presented_run_id == presented.run_id
             && cached.presented_status == presented.status
-            && cached.projection == projection_ptr
+            && cached.failed_run_id == failed_run_id
+            && cached.error_item.as_ref() == item
         {
             let key = RunFailureKey {
                 thread_id: cached.notice.thread_id.clone(),
@@ -99,10 +108,6 @@ impl RunFailureNoticeModel {
             }
             return Some(cached.notice.clone());
         }
-        let status = ThreadStatus::from_run_status(presented.status)?;
-        let runs = projection_array(projection, RUNS_FIELD);
-        let items = projection_array(projection, ITEMS_FIELD);
-        let failed_run_id = failed_run_id(presented, status, runs)?;
         let key = RunFailureKey {
             thread_id: thread_id.to_string(),
             run_id: failed_run_id.clone(),
@@ -110,13 +115,13 @@ impl RunFailureNoticeModel {
         if self.closed.contains(&key) {
             return None;
         }
-        let reason = error_reason(items, &failed_run_id);
+        let reason = error_reason(item);
         let text = texts::notice_text(reason.as_deref());
         let display = texts::display_text(&text);
         let notice = RunFailureNotice {
             id: texts::NOTICE_ID,
             thread_id: thread_id.to_string(),
-            run_id: failed_run_id,
+            run_id: failed_run_id.clone(),
             text,
             display,
         };
@@ -126,9 +131,11 @@ impl RunFailureNoticeModel {
         }
         self.cache = Some(CachedFailureNotice {
             thread_id: thread_id.to_string(),
+            revision,
             presented_run_id: presented.run_id.to_string(),
             presented_status: presented.status.to_string(),
-            projection: projection_ptr,
+            failed_run_id,
+            error_item: item.cloned(),
             notice: notice.clone(),
         });
         Some(notice)
@@ -190,11 +197,15 @@ fn failed_run_id(
         .map(str::to_string)
 }
 
-fn error_reason(items: &[Value], run_id: &str) -> Option<String> {
-    let item = items.iter().rev().find(|item| {
+fn error_item<'a>(items: &'a [Value], run_id: &str) -> Option<&'a Value> {
+    items.iter().rev().find(|item| {
         text_field(item, TYPE_FIELD) == Some(ITEM_TYPE_ERROR)
             && text_field(item, RUN_ID_FIELD) == Some(run_id)
-    })?;
+    })
+}
+
+fn error_reason(item: Option<&Value>) -> Option<String> {
+    let item = item?;
     let body = item.get(BODY_FIELD)?;
     let tag = text_field(body, TAG_FIELD).map(str::trim).unwrap_or("");
     let message = text_field(body, MESSAGE_FIELD).map(str::trim).unwrap_or("");

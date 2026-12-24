@@ -53,17 +53,18 @@ impl MainWindow {
         let view = &self.view;
         let model = &mut self.run_failure.model;
         let thread_id = view.route().thread_id().map(str::to_string);
-        let projection = view
+        let thread = view
             .thread()
-            .filter(|thread| thread_id.as_deref() == Some(thread.thread_id.as_str()))
-            .and_then(|thread| thread.content());
+            .filter(|thread| thread_id.as_deref() == Some(thread.thread_id.as_str()));
+        let revision = thread.map_or(0, |thread| thread.revision);
+        let projection = thread.and_then(|thread| thread.content());
         let next = thread_id.as_deref().and_then(|thread_id| {
             let row = view.catalog().thread(thread_id)?;
             let presented = row.presented_run.as_ref().map(|run| PresentedRunRef {
                 run_id: &run.run_id,
                 status: &run.status,
             });
-            model.notice(thread_id, presented, projection)
+            model.notice(thread_id, revision, presented, projection)
         });
         let was_visible = self.run_failure.notice.is_some();
         let next_visible = next.is_some();

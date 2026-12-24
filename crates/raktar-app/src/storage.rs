@@ -5,12 +5,13 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::local_state::{
     Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry, prune_empty_drafts,
 };
+use crate::model_choice::LastModelChoice;
 use crate::preferences::DevicePreferences;
 use crate::window_placement::Placement;
 
@@ -18,6 +19,7 @@ pub const APP_FOLDER_NAME: &str = "raktar-code";
 pub const SIDEBAR_FILE: &str = "sidebar.json";
 pub const DRAFTS_FILE: &str = "drafts.json";
 pub const THREAD_TEXTS_FILE: &str = "thread-texts.json";
+pub const LAST_CHOICE_FILE: &str = "last-choice.json";
 pub const PREFERENCES_FILE: &str = "device-preferences.json";
 pub const WINDOW_PLACEMENT_FILE: &str = "window-placement.json";
 pub const TEMP_FILE_SUFFIX: &str = ".tmp";
@@ -100,6 +102,12 @@ pub trait LocalStateStore {
     fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError>;
     fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError>;
     fn save_thread_texts(&self, thread_texts: &SavedThreadTexts) -> Result<(), StorageError>;
+    fn load_last_choice(&self) -> Option<LastModelChoice> {
+        None
+    }
+    fn save_last_choice(&self, _choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
+        Ok(())
+    }
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError>;
     fn save_window_placement(&self, placement: &Placement) -> Result<(), StorageError>;
 }
@@ -138,8 +146,16 @@ impl FileStateStore {
             sidebar: SidebarState::default(),
             drafts,
             thread_texts: SavedThreadTexts::default(),
+            last_model_choice: None,
         });
         state.drafts
+    }
+
+    fn load_last_choice(&self) -> Option<LastModelChoice> {
+        match read_document::<SavedLastChoice>(&self.path(LAST_CHOICE_FILE)) {
+            Ok(Some(saved)) => saved.last_model_choice,
+            Ok(None) | Err(_) => None,
+        }
     }
 
     fn load_thread_texts(&self) -> SavedThreadTexts {
@@ -176,6 +192,7 @@ impl LocalStateStore for FileStateStore {
             sidebar,
             drafts,
             thread_texts,
+            last_model_choice: self.load_last_choice(),
         }
     }
 
@@ -202,6 +219,13 @@ impl LocalStateStore for FileStateStore {
         self.write_document(THREAD_TEXTS_FILE, thread_texts)
     }
 
+    fn save_last_choice(&self, choice: Option<&LastModelChoice>) -> Result<(), StorageError> {
+        let saved = SavedLastChoice {
+            last_model_choice: choice.cloned(),
+        };
+        self.write_document(LAST_CHOICE_FILE, &saved)
+    }
+
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError> {
         self.write_document(PREFERENCES_FILE, preferences)
     }
@@ -209,6 +233,13 @@ impl LocalStateStore for FileStateStore {
     fn save_window_placement(&self, placement: &Placement) -> Result<(), StorageError> {
         self.write_document(WINDOW_PLACEMENT_FILE, placement)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct SavedLastChoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_model_choice: Option<LastModelChoice>,
 }
 
 pub fn app_data_dir() -> Result<PathBuf, StorageError> {

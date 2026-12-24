@@ -16,7 +16,8 @@ use crate::text_field::{
     FieldMode, TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey, TextModel,
 };
 use crate::theme::{
-    PROVIDERS_ARGUMENT_WIDTH, PROVIDERS_NAME_WIDTH, PROVIDERS_VALUE_WIDTH, TEXT_FIELD_DEFAULT_WIDTH,
+    PROVIDERS_ARGUMENT_WIDTH, PROVIDERS_HALF_FIELD_WIDTH, PROVIDERS_NAME_WIDTH,
+    PROVIDERS_VALUE_WIDTH,
 };
 
 const ENVIRONMENT_FALLBACK_NAME: &str = "The environment";
@@ -65,7 +66,7 @@ impl ProvidersPage {
                 self.open_parts.clone(),
                 FieldKind::DisplayName,
                 texts::DISPLAY_NAME_LABEL,
-                TEXT_FIELD_DEFAULT_WIDTH,
+                PROVIDERS_HALF_FIELD_WIDTH,
                 TextConfig::single_line(),
                 display_value,
             );
@@ -78,7 +79,7 @@ impl ProvidersPage {
                 self.open_parts.clone(),
                 FieldKind::Executable,
                 texts::EXECUTABLE_LABEL,
-                TEXT_FIELD_DEFAULT_WIDTH,
+                PROVIDERS_HALF_FIELD_WIDTH,
                 TextConfig::single_line(),
                 executable_value,
             );
@@ -177,20 +178,17 @@ impl ProvidersPage {
         cx: &mut Context<Self>,
     ) {
         for (id, _) in arguments {
-            if !self.remove_argument_focus.contains_key(id) {
-                let handle = cx.focus_handle().tab_stop(true);
-                self.remove_argument_focus.insert(*id, handle);
-            }
+            self.remove_argument_focus
+                .entry(*id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         for row in variables {
-            if !self.sensitive_focus.contains_key(&row.id) {
-                let handle = cx.focus_handle().tab_stop(true);
-                self.sensitive_focus.insert(row.id, handle);
-            }
-            if !self.remove_variable_focus.contains_key(&row.id) {
-                let handle = cx.focus_handle().tab_stop(true);
-                self.remove_variable_focus.insert(row.id, handle);
-            }
+            self.sensitive_focus
+                .entry(row.id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+            self.remove_variable_focus
+                .entry(row.id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
     }
 
@@ -356,6 +354,7 @@ fn submitted_event(kind: FieldKind) -> ProvidersEvent {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_field_slot(
     cx: &mut Context<ProvidersPage>,
     window: &mut Window,

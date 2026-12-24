@@ -291,8 +291,9 @@ impl Render for ProvidersPage {
             .min_h(px(0.0))
             .overflow_y_scroll()
             .track_scroll(&self.page_scroll)
-            .gap(px(SETTINGS_CONTENT_PADDING))
-            .p(px(SETTINGS_CONTENT_PADDING))
+            .gap(px(CONTENT_GAP))
+            .px(px(SETTINGS_CONTENT_PADDING))
+            .py(px(CONTENT_GAP))
             .child(render_page_heading(
                 &theme,
                 settings_texts::PAGE_PROVIDERS_TITLE,
@@ -362,21 +363,23 @@ impl ProvidersPage {
             .min_w(px(0.0))
             .gap(px(CONTENT_GAP))
             .child(self.render_switch_row(theme, cx));
+        let mut name_row = div().flex().flex_row().gap(px(CONTENT_GAP));
         if let Some(slot) = self.display_name.as_ref() {
-            form = form.child(labeled_field(
+            name_row = name_row.child(labeled_field(
                 theme,
                 texts::DISPLAY_NAME_LABEL,
                 slot.entity.clone(),
             ));
         }
         if let Some(slot) = self.executable.as_ref() {
-            form = form.child(labeled_field(
+            name_row = name_row.child(labeled_field(
                 theme,
                 texts::EXECUTABLE_LABEL,
                 slot.entity.clone(),
             ));
         }
         form = form
+            .child(name_row)
             .child(section_heading(theme, texts::ARGUMENTS_LABEL))
             .child(self.render_arguments(theme, cx))
             .child(section_heading(theme, texts::VARIABLES_LABEL))

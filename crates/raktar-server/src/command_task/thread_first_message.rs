@@ -1,9 +1,9 @@
 //! Server path for creating a thread together with its first message.
 
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, CreateThreadWithFirstMessage, Decision, DecisionState, Reply,
-    RunDecision, RunReply, THREAD_STATUS_PREPARING, WorkspaceReady,
-    decide_create_thread_with_first_message, decide_workspace_ready, trim_white_space,
+    CreateThreadWithFirstMessage, Decision, DecisionState, Reply, RunDecision, RunReply,
+    THREAD_STATUS_PREPARING, WorkspaceReady, decide_create_thread_with_first_message,
+    decide_workspace_ready,
 };
 use uuid::Uuid;
 
@@ -33,7 +33,7 @@ pub(super) async fn handle_create_thread_with_first_message(
             return finish_with_workspace_ready(result, context, &request, time).await;
         }
     };
-    let exists = match message_id_exists(context, &command.message_id).await {
+    let exists = match super::run_commands::message_id_exists(context, &command.message_id).await {
         Ok(exists) => exists,
         Err(error) => return Ok((state, Err(error))),
     };
@@ -187,20 +187,4 @@ fn build_command(
         attempt_id: Uuid::new_v4().to_string(),
         message_id_exists: false,
     })
-}
-
-async fn message_id_exists(
-    context: &CommandContext,
-    message_id: &str,
-) -> Result<bool, CommandError> {
-    let trimmed = trim_white_space(message_id);
-    if trimmed.is_empty() {
-        return Ok(false);
-    }
-    context
-        .store
-        .read_model_row(ACTIVITY_ITEM_RECORD_KIND, trimmed)
-        .await
-        .map(|row| row.is_some())
-        .map_err(map_store_error)
 }

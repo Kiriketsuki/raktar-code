@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{QUIET_WAIT, TempHome, WAIT_TIMEOUT};
-use raktar_core::{PROCESS_ENDED_REASON, QueuedAction, retry_delay_ms};
+use raktar_core::{PROCESS_ENDED_REASON, QueuedAction, STEER_ACTION_KIND, retry_delay_ms};
 use raktar_server::command_task::CommandSystem;
 use raktar_server::follow_up_task::{ActionExecutor, FollowUpConfig, UNKNOWN_ACTION_KIND_ERROR};
 use raktar_server::state_home;
@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 
 static NEXT_COMMAND: AtomicU64 = AtomicU64::new(0);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+const STEER_FAIL_ERROR: &str = "steer failed";
 
 struct TestClock {
     millis: AtomicI64,
@@ -592,4 +593,128 @@ async fn a14_unknown_action_kind_fails_and_next_action_runs() {
     assert_eq!(next.attempt_count, 1);
     assert_eq!(executor.records(), vec!["next".to_string()]);
     system.shutdown().await;
+}
+
+struct FailingSteerExecutor;
+
+impl ActionExecutor for FailingSteerExecutor {
+    fn can_run(&self, kind: &str) -> bool {
+        kind == STEER_ACTION_KIND
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _action: &'a QueuedAction,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async { Err(STEER_FAIL_ERROR.to_string()) })
+    }
+}
+
+#[tokio::test]
+async fn b30_b34_startup_cancels_pending_and_running_turn_steer_actions() {
+    let home = TempHome::new("actions-b30-b34");
+    commit_action(
+        &home,
+        "cmd-pending-steer",
+        action_row(
+            "pending-steer",
+            "cmd-pending-steer",
+            "t1",
+            STEER_ACTION_KIND,
+            1_000,
+            1_000,
+        ),
+    );
+    let mut running_steer = action_row(
+        "running-steer",
+        "cmd-running-steer",
+        "t2",
+        STEER_ACTION_KIND,
+        1_000,
+        1_000,
+    );
+    running_steer.attempt_count = 1;
+    seed_running_action(&home, &running_steer);
+    let mut system = start_system(
+        &home,
+        TestClock::new(5_000),
+        Arc::new(TestActionExecutor),
+        "new-worker",
+    );
+    let store = read_store(&home);
+    let pending = wait_action(&store, "pending-steer", |row| {
+        row.status == ActionStatus::Cancelled
+    })
+    .await;
+    assert_cancelled(&pending, PROCESS_ENDED_REASON, 5_000, 0);
+    let running = wait_action(&store, "running-steer", |row| {
+        row.status == ActionStatus::Cancelled
+    })
+    .await;
+    assert_cancelled(&running, PROCESS_ENDED_REASON, 5_000, 1);
+    system.shutdown().await;
+}
+
+#[tokio::test]
+async fn b36_turn_steer_action_retries_past_five_attempts() {
+    let home = TempHome::new("actions-b36-steer");
+    let clock = TestClock::new(1_000);
+    let mut system = start_system(
+        &home,
+        clock.clone(),
+        Arc::new(FailingSteerExecutor),
+        "worker-b36",
+    );
+    let cmd_handle = system.handle();
+    let steer = action_row(
+        "steer-retry",
+        "cmd-steer-retry",
+        "t1",
+        STEER_ACTION_KIND,
+        1_000,
+        1_000,
+    );
+    tokio::time::timeout(
+        WAIT_TIMEOUT,
+        cmd_handle.commit_test_action_batch("cmd-steer-retry", "t1", vec![steer]),
+    )
+    .await
+    .expect("commit timeout")
+    .expect("commit steer action");
+    let handle = system.follow_up_handle();
+    let store = read_store(&home);
+    assert_retries_past_five(&store, &clock, &handle, "steer-retry", STEER_FAIL_ERROR).await;
+    system.shutdown().await;
+}
+
+async fn assert_retries_past_five(
+    store: &Store,
+    clock: &TestClock,
+    handle: &raktar_server::follow_up_task::FollowUpHandle,
+    action_id: &str,
+    expected_error: &str,
+) {
+    let mut now = 1_000;
+    for attempt in 1..=6 {
+        let row = wait_action(store, action_id, |row| {
+            row.status == ActionStatus::Pending && row.attempt_count == attempt
+        })
+        .await;
+        assert_eq!(row.owner, None);
+        assert_eq!(row.last_error.as_deref(), Some(expected_error));
+        let delay = retry_delay_ms(u64::try_from(attempt).expect("attempt"));
+        assert_eq!(row.available_at, now + delay);
+        if attempt < 6 {
+            now = row.available_at;
+            clock.set(now);
+            handle.wake().expect("wake");
+        }
+    }
+    let final_row = store
+        .action(action_id)
+        .expect("read action")
+        .expect("action");
+    assert_eq!(final_row.status, ActionStatus::Pending);
+    assert_eq!(final_row.attempt_count, 6);
+    assert_eq!(final_row.completed_at, None);
 }

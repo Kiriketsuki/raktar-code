@@ -266,6 +266,7 @@ async fn start_direct_turn(
         attempt_id,
         provider_conversation_id: Some("conv-1".to_string()),
         steer_attempt_id: None,
+        open_items: Vec::new(),
     };
     let decision = decide_turn_started(&state, &input).expect("turn started");
     let next = apply_all(state, &decision.events);

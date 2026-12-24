@@ -84,6 +84,7 @@ fn a2_4_rebuild_with_item_places_equals_full_rebuild() {
         attempt_id: ATTEMPT_ID.to_string(),
         provider_conversation_id: Some("conversation-1".to_string()),
         steer_attempt_id: None,
+        open_items: Vec::new(),
     };
     let decision = decide_turn_started(&state, &started).expect("started");
     state = apply_run_recorded(state, &decision, &mut texts);

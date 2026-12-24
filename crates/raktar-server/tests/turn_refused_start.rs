@@ -241,6 +241,7 @@ fn seed_interrupted_run(
             run_id: RUN_ID.to_string(),
             attempt_id: ATTEMPT_ID.to_string(),
             message_id_exists: false,
+            open_items: Vec::new(),
         },
     )
     .expect("send message");

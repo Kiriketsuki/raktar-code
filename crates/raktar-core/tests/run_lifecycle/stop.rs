@@ -91,6 +91,7 @@ fn a7_b18_e8_turn_end_after_stop_keeps_held_queue_then_later_send_releases_it() 
         run_id: "run-3".to_string(),
         attempt_id: "attempt-run-3".to_string(),
         message_id_exists: false,
+        open_items: Vec::new(),
     };
     let decision = decide_send_message(&state, &release).expect("release send");
     assert_eq!(decision.queued_actions.len(), 1);

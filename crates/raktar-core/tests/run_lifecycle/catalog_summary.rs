@@ -39,6 +39,7 @@ fn create_and_start_queued_run(
         attempt_id: ATTEMPT_ID.to_string(),
         provider_conversation_id: Some("conversation-1".to_string()),
         steer_attempt_id: None,
+        open_items: Vec::new(),
     };
     let started_decision = decide_turn_started(&state, &started).expect("started");
     let _started_summary = expect_summary_text(&started_decision.read_model_changes);

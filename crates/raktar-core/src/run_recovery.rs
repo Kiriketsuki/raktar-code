@@ -185,11 +185,12 @@ fn hold_queued(
     thread_id: &str,
     run: &RunRecord,
 ) -> Result<(), CoreError> {
-    if run.on_hold {
+    if run.on_hold && !run.steer_when_running {
         return Ok(());
     }
     let mut updated = run.clone();
     updated.on_hold = true;
+    updated.steer_when_running = false;
     builder.emit(
         RUN_UPDATED_EVENT,
         thread_id,

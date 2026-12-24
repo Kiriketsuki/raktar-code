@@ -150,7 +150,7 @@ fn minimal_projection(
         has_older_items: false,
         older_page_token: None,
         position,
-        capability_report: None,
+        capability_report: Some(raktar_messages::CapabilityReport::acp_base()),
     })
 }
 

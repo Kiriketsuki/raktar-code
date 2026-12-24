@@ -57,6 +57,13 @@ pub(super) async fn load_delete_open_items(
     read_thread_open_items_async(store, thread_id).await
 }
 
+pub(super) async fn load_thread_open_items(
+    store: &StoreHandle,
+    thread_id: &str,
+) -> Result<Vec<ActivityItemRecord>, StoreTaskError> {
+    read_thread_open_items_async(store, thread_id).await
+}
+
 fn read_thread_open_items_sync(
     store: &Store,
     thread_id: &str,

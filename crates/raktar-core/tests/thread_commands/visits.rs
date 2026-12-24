@@ -48,6 +48,7 @@ fn send_first_message(state: DecisionState) -> (DecisionState, String, String) {
         run_id: "run-1".to_string(),
         attempt_id: "attempt-1".to_string(),
         message_id_exists: false,
+        open_items: Vec::new(),
     };
     let decision = decide_send_message(&state, &command).expect("send message");
     (
@@ -70,6 +71,7 @@ fn completed_state() -> DecisionState {
             attempt_id: attempt_id.clone(),
             provider_conversation_id: None,
             steer_attempt_id: None,
+            open_items: Vec::new(),
         },
     )
     .expect("turn started");

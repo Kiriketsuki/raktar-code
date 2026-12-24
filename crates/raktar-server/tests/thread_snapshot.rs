@@ -243,6 +243,7 @@ impl SnapshotHarness {
             run_id: format!("run-{suffix}"),
             attempt_id: format!("attempt-{suffix}"),
             message_id_exists: false,
+            open_items: Vec::new(),
         };
         let decision = decide_send_message(&self.state, &command).expect("send message");
         self.record_parts(&command_id, &decision.events, &decision.read_model_changes)
@@ -259,6 +260,7 @@ impl SnapshotHarness {
             attempt_id: format!("attempt-{suffix}"),
             provider_conversation_id: Some("conversation-1".to_string()),
             steer_attempt_id: None,
+            open_items: Vec::new(),
         };
         let decision = decide_turn_started(&self.state, &input).expect("turn started");
         self.record_parts(&command_id, &decision.events, &decision.read_model_changes)

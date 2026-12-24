@@ -41,6 +41,7 @@ mod runs;
 mod send_message;
 mod small_state;
 mod steer;
+mod steer_cases;
 mod stop;
 mod thread_status;
 mod turn_start;
@@ -149,6 +150,7 @@ fn send_command(
         run_id: run_id.to_string(),
         attempt_id: attempt_id.to_string(),
         message_id_exists: false,
+        open_items: Vec::new(),
     }
 }
 
@@ -270,6 +272,7 @@ fn turn_started(
         attempt_id: attempt_id.to_string(),
         provider_conversation_id: Some("conversation-1".to_string()),
         steer_attempt_id: None,
+        open_items: Vec::new(),
     };
     let decision = decide_turn_started(&state, &input).expect("turn started");
     let next = apply_run(state, &decision);

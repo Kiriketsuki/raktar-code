@@ -197,6 +197,7 @@ fn seed_recovery_state(store: &mut Store, identity: &str) {
             run_id: "run-1".to_string(),
             attempt_id: "attempt-1".to_string(),
             message_id_exists: false,
+            open_items: Vec::new(),
         },
     )
     .expect("send first message");
@@ -222,6 +223,7 @@ fn seed_recovery_state(store: &mut Store, identity: &str) {
             attempt_id: "attempt-1".to_string(),
             provider_conversation_id: Some("conversation-1".to_string()),
             steer_attempt_id: None,
+            open_items: Vec::new(),
         },
     )
     .expect("turn started");
@@ -277,6 +279,7 @@ fn seed_recovery_state(store: &mut Store, identity: &str) {
             run_id: "run-2".to_string(),
             attempt_id: "attempt-2".to_string(),
             message_id_exists: false,
+            open_items: Vec::new(),
         },
     )
     .expect("queued message");
@@ -306,6 +309,7 @@ fn seed_recovery_state(store: &mut Store, identity: &str) {
             run_id: "run-3".to_string(),
             attempt_id: "attempt-3".to_string(),
             message_id_exists: false,
+            open_items: Vec::new(),
         },
     )
     .expect("starting message");

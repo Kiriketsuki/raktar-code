@@ -65,11 +65,12 @@ pub(crate) fn apply_steer_to_in_flight(
     thread: &ThreadRecord,
     new_run: &NewSteerRun<'_>,
     in_flight: &RunRecord,
+    open_items: &[ActivityItemRecord],
 ) -> Result<String, CoreError> {
     validate_steer_against_in_flight(&builder.state, &thread.thread_id)?;
     let caps = builder.state.thread_capability_report(&thread.thread_id);
     if in_flight.status == THREAD_STATUS_RUNNING {
-        apply_steer_to_running(builder, thread, new_run, in_flight, &caps)
+        apply_steer_to_running(builder, thread, new_run, in_flight, &caps, open_items)
     } else {
         emit_steer_queued_run(builder, thread, new_run, true)?;
         Ok(new_run.run_id.to_string())
@@ -82,13 +83,20 @@ fn apply_steer_to_running(
     new_run: &NewSteerRun<'_>,
     in_flight: &RunRecord,
     caps: &CapabilityReport,
+    open_items: &[ActivityItemRecord],
 ) -> Result<String, CoreError> {
     if caps.turns.active_steering {
         send_active_steer(builder, in_flight, &new_run.message, None)?;
         return Ok(in_flight.run_id.clone());
     }
     if caps.turns.steer_by_interrupt_and_restart && caps.turns.interrupt {
-        steer_restart_running_run(builder, in_flight, new_run.attempt_id, &new_run.message)?;
+        steer_restart_running_run(
+            builder,
+            in_flight,
+            new_run.attempt_id,
+            &new_run.message,
+            open_items,
+        )?;
         return Ok(in_flight.run_id.clone());
     }
     if caps.turns.queued_messages {
@@ -176,6 +184,7 @@ pub(crate) fn steer_restart_running_run(
     run: &RunRecord,
     new_attempt_id: &str,
     message: &SteerMessage<'_>,
+    open_items: &[ActivityItemRecord],
 ) -> Result<(), CoreError> {
     crate::approval::cancel_pending_requests(
         builder,
@@ -183,6 +192,13 @@ pub(crate) fn steer_restart_running_run(
         crate::ApprovalRequestEndReason::SteerRestart,
     )?;
     let old_attempt = supersede_current_attempt(builder, run)?;
+    close_superseded_open_items(
+        builder,
+        &run.thread_id,
+        &run.run_id,
+        &old_attempt.attempt_id,
+        open_items,
+    )?;
     let next_ordinal = next_attempt_ordinal(&builder.state, &run.run_id, old_attempt.ordinal)?;
     let new_attempt =
         new_steer_attempt(new_attempt_id.to_string(), run.run_id.clone(), next_ordinal);
@@ -209,6 +225,29 @@ pub(crate) fn steer_restart_running_run(
         &new_attempt,
         message.message_id,
     ));
+    Ok(())
+}
+
+fn close_superseded_open_items(
+    builder: &mut RunBuilder<'_>,
+    thread_id: &str,
+    run_id: &str,
+    old_attempt_id: &str,
+    open_items: &[ActivityItemRecord],
+) -> Result<(), CoreError> {
+    for item in open_items {
+        if item.run_id.as_deref() != Some(run_id)
+            || item.attempt_id.as_deref() != Some(old_attempt_id)
+            || item.item_type == ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST
+            || !crate::run_recovery::is_open_item_status(&item.status)
+        {
+            continue;
+        }
+        let mut updated = item.clone();
+        updated.status = ACTIVITY_ITEM_STATUS_CANCELLED.to_string();
+        updated.updated_at = builder.occurred_at.clone();
+        emit_item(builder, thread_id, run_id, updated)?;
+    }
     Ok(())
 }
 
@@ -293,6 +332,7 @@ pub(crate) fn join_waiting_steers(
     thread_id: &str,
     run: &RunRecord,
     steer_attempt_id: Option<&str>,
+    open_items: &[ActivityItemRecord],
 ) -> Result<(), CoreError> {
     if run.stop_requested_at.is_some() {
         return Ok(());
@@ -308,7 +348,14 @@ pub(crate) fn join_waiting_steers(
     if caps.turns.active_steering {
         join_waiting_active(builder, thread_id, run, waiting)
     } else if caps.turns.steer_by_interrupt_and_restart && caps.turns.interrupt {
-        join_waiting_restart(builder, thread_id, run, waiting, steer_attempt_id)
+        join_waiting_restart(
+            builder,
+            thread_id,
+            run,
+            waiting,
+            steer_attempt_id,
+            open_items,
+        )
     } else {
         release_or_cancel_waiting(builder, thread_id, waiting, caps.turns.queued_messages)
     }
@@ -343,6 +390,7 @@ fn join_waiting_restart(
     run: &RunRecord,
     waiting: Vec<RunRecord>,
     steer_attempt_id: Option<&str>,
+    open_items: &[ActivityItemRecord],
 ) -> Result<(), CoreError> {
     let Some(first) = waiting.into_iter().next() else {
         return Ok(());
@@ -364,7 +412,7 @@ fn join_waiting_restart(
         text: &message.text,
         created_at: &message.created_at,
     };
-    steer_restart_running_run(builder, run, &new_attempt_id, &steer_message)?;
+    steer_restart_running_run(builder, run, &new_attempt_id, &steer_message, open_items)?;
     cancel_run_and_attempt(builder, thread_id, &first, true)
 }
 

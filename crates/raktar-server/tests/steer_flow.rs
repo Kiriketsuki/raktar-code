@@ -10,10 +10,12 @@ use provider_worker_support::{
     wait_log_line,
 };
 use raktar_core::{
-    ACTIVITY_ITEM_CHANGED_EVENT, ATTEMPT_REASON_INITIAL, ATTEMPT_REASON_STEER_RESTART,
-    ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_SUPERSEDED, DeliveryChoice, FIRST_ATTEMPT_ORDINAL,
-    PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED, THREAD_STATUS_CANCELLED,
-    THREAD_STATUS_COMPLETED, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_COMPLETED,
+    ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, ACTIVITY_ITEM_TYPE_MESSAGE, ATTEMPT_REASON_INITIAL,
+    ATTEMPT_REASON_STEER_RESTART, ATTEMPT_STATUS_COMPLETED, ATTEMPT_STATUS_SUPERSEDED,
+    DeliveryChoice, FIRST_ATTEMPT_ORDINAL, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING,
+    is_open_item_status,
 };
 use raktar_messages::{
     ActivityItemChanged, ActivityItemRecord, AttemptRecord, CapabilityReport, FromValue, RunRecord,
@@ -36,15 +38,18 @@ const MESSAGE_STEER_ID: &str = "message-steer-1";
 const MESSAGE_STEER_EARLY_ID: &str = "message-steer-early";
 const SECOND_ATTEMPT_ORDINAL: u64 = 2;
 const CONFLICT_TAG: &str = "conflict";
-const EARLY_HANDSHAKE_MS: &str = "1200";
 const EARLY_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+const COMMAND_ITEM_TYPE: &str = "command";
 const INITIALIZE_LOG_LINE: &str = "initialize";
+const SESSION_PROMPT_LOG_LINE: &str = "session/prompt";
+const HANDSHAKE_GATE_FILE: &str = "handshake.go";
+const PROMPT_DELAY_MS: &str = "1000";
 
 struct SavedProjection {
     runs: Vec<RunRecord>,
     attempts: Vec<AttemptRecord>,
     capability_report: Option<CapabilityReport>,
-    item_keys: Vec<(String, Option<String>, u64)>,
+    item_keys: Vec<(String, Option<String>, String, u64)>,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -124,18 +129,9 @@ async fn b21_b119_steer_before_turn_starts_joins_when_turn_starts_and_cancels_qu
     config.startup_timeout = EARLY_STARTUP_TIMEOUT;
     let rig = start_rig("steer-before-start", config).await;
     let request_log = turn_support::request_log(&rig, "requests-steer-early.txt");
-    save_fake_agent(
-        &rig,
-        &[
-            "--turn-script",
-            "end-turn",
-            "--slow-handshake-ms",
-            EARLY_HANDSHAKE_MS,
-            "--request-log",
-            &request_log,
-        ],
-    )
-    .await;
+    let gate_file = rig.home.path.join(HANDSHAKE_GATE_FILE);
+    let gate_path = gate_file.to_string_lossy().into_owned();
+    save_gated_end_turn_agent(&rig, &request_log, &gate_path).await;
     turn_support::seed_ready(&rig, PROJECT_ID, THREAD_ID).await;
     let handle = rig.system.handle();
     let run_1 = turn_support::send_run_id(
@@ -162,11 +158,99 @@ async fn b21_b119_steer_before_turn_starts_joins_when_turn_starts_and_cancels_qu
         .await
         .expect("projection while starting");
     assert_early_steer_queued(&queued, &queued_run_id);
+    std::fs::write(&gate_file, b"go").expect("release handshake");
     let completed =
         turn_support::wait_run_status(&rig, THREAD_ID, &run_1, THREAD_STATUS_COMPLETED).await;
     assert_early_steer_completed(&completed, &run_1, &queued_run_id);
     drop(handle);
     stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b125_running_turn_keeps_start_permission_mode_before_steer_uses_new_mode() {
+    let rig = start_rig("steer-permission-mode", fast_config()).await;
+    let request_log = turn_support::request_log(&rig, "requests-steer-mode.txt");
+    save_delayed_full_agent(&rig, &request_log).await;
+    turn_support::seed_ready_with_mode(&rig, PROJECT_ID, THREAD_ID, PERMISSION_MODE_ASK_FIRST)
+        .await;
+    let handle = rig.system.handle();
+    let run_1 = turn_support::send_run_id(
+        &handle,
+        "cmd-send-1",
+        THREAD_ID,
+        MESSAGE_1_ID,
+        "Start work",
+        DeliveryChoice::Automatic,
+    )
+    .await;
+    wait_log_line(&PathBuf::from(&request_log), SESSION_PROMPT_LOG_LINE).await;
+    turn_support::wait_run_status(&rig, THREAD_ID, &run_1, THREAD_STATUS_RUNNING).await;
+    set_permission_mode_accepted(&handle, "cmd-mode-1", PERMISSION_MODE_UNRESTRICTED).await;
+    let pending = turn_support::wait_projection(&rig, THREAD_ID, |projection| {
+        !projection.pending_requests.is_empty()
+    })
+    .await;
+    assert_eq!(pending.thread.permission_mode, PERMISSION_MODE_UNRESTRICTED);
+    assert_eq!(pending.pending_requests.len(), 1);
+    let steer_run = turn_support::send_run_id(
+        &handle,
+        "cmd-steer-1",
+        THREAD_ID,
+        MESSAGE_STEER_ID,
+        "Change direction",
+        DeliveryChoice::Steer,
+    )
+    .await;
+    assert_eq!(steer_run, run_1);
+    let completed =
+        turn_support::wait_run_status(&rig, THREAD_ID, &run_1, THREAD_STATUS_COMPLETED).await;
+    assert_steer_completed_with_new_mode(&completed, &run_1);
+    drop(handle);
+    stop_rig(rig).await;
+}
+
+async fn save_gated_end_turn_agent(rig: &WorkerRig, log: &str, gate: &str) {
+    save_fake_agent(
+        rig,
+        &[
+            "--turn-script",
+            "end-turn",
+            "--handshake-wait-for",
+            gate,
+            "--request-log",
+            log,
+        ],
+    )
+    .await;
+}
+
+async fn save_delayed_full_agent(rig: &WorkerRig, log: &str) {
+    save_fake_agent(
+        rig,
+        &[
+            "--turn-script",
+            "full",
+            "--prompt-delay-ms",
+            PROMPT_DELAY_MS,
+            "--request-log",
+            log,
+        ],
+    )
+    .await;
+}
+
+fn assert_steer_completed_with_new_mode(projection: &ThreadProjection, run_1: &str) {
+    assert!(projection.pending_requests.is_empty());
+    let mut attempts: Vec<&AttemptRecord> = projection
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.run_id == run_1)
+        .collect();
+    attempts.sort_by_key(|attempt| attempt.ordinal);
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[1].ordinal, SECOND_ATTEMPT_ORDINAL);
+    assert_eq!(attempts[1].status, ATTEMPT_STATUS_COMPLETED);
+    assert_eq!(attempts[1].reason, ATTEMPT_REASON_STEER_RESTART);
 }
 
 async fn save_fake_agent(rig: &WorkerRig, flags: &[&str]) {
@@ -180,11 +264,12 @@ async fn wait_running_with_pending_and_item(rig: &WorkerRig, run_id: &str) -> Th
             .runs
             .iter()
             .any(|run| run.run_id == run_id && run.status == THREAD_STATUS_RUNNING);
-        let has_agent_item = projection
-            .items
-            .iter()
-            .any(|item| item.item_id != MESSAGE_1_ID && item.run_id.as_deref() == Some(run_id));
-        is_running && !projection.pending_requests.is_empty() && has_agent_item
+        let has_open_command = projection.items.iter().any(|item| {
+            item.run_id.as_deref() == Some(run_id)
+                && item.item_type == COMMAND_ITEM_TYPE
+                && is_open_item_status(&item.status)
+        });
+        is_running && !projection.pending_requests.is_empty() && has_open_command
     })
     .await
 }
@@ -313,6 +398,39 @@ fn assert_steer_item_order_and_attempts(
             .iter()
             .all(|item| item.ordinal > steer_item.ordinal)
     );
+    assert_attempt_one_closed(projection, &attempt_1_items);
+}
+
+fn assert_attempt_one_closed(
+    projection: &ThreadProjection,
+    attempt_1_items: &[&&ActivityItemRecord],
+) {
+    assert!(
+        projection
+            .items
+            .iter()
+            .all(|item| !is_open_item_status(&item.status)),
+        "completed run must have no open items"
+    );
+    let mut saw_cancelled_command = false;
+    let mut saw_cancelled_request = false;
+    for item in attempt_1_items {
+        assert!(!is_open_item_status(&item.status));
+        if item.item_type == COMMAND_ITEM_TYPE {
+            assert_eq!(item.status, ACTIVITY_ITEM_STATUS_CANCELLED);
+            saw_cancelled_command = true;
+        } else if item.item_type == ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST {
+            assert_eq!(item.status, ACTIVITY_ITEM_STATUS_CANCELLED);
+            saw_cancelled_request = true;
+        } else if item.item_type == ACTIVITY_ITEM_TYPE_MESSAGE {
+            assert!(matches!(
+                item.status.as_str(),
+                ACTIVITY_ITEM_STATUS_COMPLETED | ACTIVITY_ITEM_STATUS_CANCELLED
+            ));
+        }
+    }
+    assert!(saw_cancelled_command, "missing cancelled attempt 1 command");
+    assert!(saw_cancelled_request, "missing cancelled attempt 1 request");
 }
 
 fn find_item<'a>(projection: &'a ThreadProjection, item_id: &str) -> &'a ActivityItemRecord {
@@ -393,12 +511,19 @@ async fn assert_duplicate_steer_rejected(
 }
 
 fn snapshot_keys(projection: &ThreadProjection) -> SavedProjection {
-    let mut item_keys: Vec<(String, Option<String>, u64)> = projection
+    let mut item_keys: Vec<(String, Option<String>, String, u64)> = projection
         .items
         .iter()
-        .map(|item| (item.item_id.clone(), item.attempt_id.clone(), item.ordinal))
+        .map(|item| {
+            (
+                item.item_id.clone(),
+                item.attempt_id.clone(),
+                item.status.clone(),
+                item.ordinal,
+            )
+        })
         .collect();
-    item_keys.sort_by_key(|(_, _, ordinal)| *ordinal);
+    item_keys.sort_by_key(|(_, _, _, ordinal)| *ordinal);
     SavedProjection {
         runs: projection.runs.clone(),
         attempts: projection.attempts.clone(),

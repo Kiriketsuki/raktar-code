@@ -85,8 +85,16 @@ fn append_capabilities(
     let Some(capability_report) = capability_report else {
         return;
     };
-    let Ok(after_conversation) = apply_events(state.clone(), &decision.events) else {
-        return;
+    let after_conversation = match apply_events(state.clone(), &decision.events) {
+        Ok(after) => after,
+        Err(_) => {
+            tracing::warn!(
+                component = super::super::logging::COMPONENT,
+                event = "conversation_capabilities_apply_failed",
+                message = "conversation events could not be applied before capability check"
+            );
+            return;
+        }
     };
     let cap_input = RecordThreadCapabilities {
         command_id: stamp.command_id.clone(),
@@ -95,11 +103,20 @@ fn append_capabilities(
         thread_id: thread_id.to_string(),
         capability_report,
     };
-    if let Ok(cap_decision) = decide_record_thread_capabilities(&after_conversation, &cap_input) {
-        decision.events.extend(cap_decision.events);
-        decision
-            .read_model_changes
-            .extend(cap_decision.read_model_changes);
+    match decide_record_thread_capabilities(&after_conversation, &cap_input) {
+        Ok(cap_decision) => {
+            decision.events.extend(cap_decision.events);
+            decision
+                .read_model_changes
+                .extend(cap_decision.read_model_changes);
+        }
+        Err(_) => {
+            tracing::warn!(
+                component = super::super::logging::COMPONENT,
+                event = "conversation_capabilities_decision_failed",
+                message = "thread capabilities could not be appended to conversation open"
+            );
+        }
     }
 }
 

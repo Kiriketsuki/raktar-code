@@ -384,6 +384,7 @@ fn fail_overlong_queued_run(
     run.status = THREAD_STATUS_FAILED.to_string();
     run.completed_at = Some(builder.occurred_at.clone());
     run.queued_message = None;
+    run.steer_when_running = false;
     builder.emit(
         RUN_UPDATED_EVENT,
         thread_id,
@@ -455,6 +456,7 @@ fn emit_queued_run_start(
     run.ordinal = run_ordinal;
     run.status = THREAD_STATUS_STARTING.to_string();
     run.queued_message = None;
+    run.steer_when_running = false;
     builder.emit(
         RUN_UPDATED_EVENT,
         thread_id,

@@ -303,6 +303,7 @@ fn assert_missing_or_foreign_run_refused(state: DecisionState) {
         run_id: OTHER_RUN_ID.to_string(),
         attempt_id: OTHER_ATTEMPT_ID.to_string(),
         message_id_exists: false,
+        open_items: Vec::new(),
     };
     let other_decision = decide_send_message(&state, &other_send).expect("other send");
     let state = apply_run(state, &other_decision);

@@ -187,6 +187,10 @@ async fn handle_turn_started(
         log_provider_thread_mismatch(TURN_STARTED_COMMAND_NAME);
         return Ok((state, ProviderInputReply::Refused));
     }
+    let Some(open_items) = load_turn_started_open_items(&state, context, &run_thread_id).await
+    else {
+        return Ok((state, ProviderInputReply::Refused));
+    };
     let result = decide_turn_started(
         &state,
         &TurnStarted {
@@ -197,6 +201,7 @@ async fn handle_turn_started(
             attempt_id,
             provider_conversation_id: Some(provider_conversation_id),
             steer_attempt_id: Some(uuid::Uuid::new_v4().to_string()),
+            open_items,
         },
     );
     commit_provider_decision(
@@ -209,6 +214,26 @@ async fn handle_turn_started(
         &stamp.time,
     )
     .await
+}
+
+async fn load_turn_started_open_items(
+    state: &DecisionState,
+    context: &CommandContext,
+    thread_id: &str,
+) -> Option<Vec<ActivityItemRecord>> {
+    let has_queued_steer = state.thread_runs(thread_id).iter().any(|run| {
+        run.status == raktar_core::THREAD_STATUS_QUEUED && run.steer_when_running && !run.on_hold
+    });
+    if !has_queued_steer {
+        return Some(Vec::new());
+    }
+    match super::open_items::load_thread_open_items(&context.store, thread_id).await {
+        Ok(items) => Some(items),
+        Err(error) => {
+            log_provider_store_error(TURN_STARTED_COMMAND_NAME, error.tag());
+            None
+        }
+    }
 }
 
 async fn handle_activity(

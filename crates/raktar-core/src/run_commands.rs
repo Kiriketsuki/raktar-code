@@ -27,6 +27,8 @@ pub struct SendMessage {
     pub attempt_id: String,
     /// Set by the server when the activity item store already holds `message_id`.
     pub message_id_exists: bool,
+    /// Open items of the thread. Steer restart closes items from the superseded attempt.
+    pub open_items: Vec<raktar_messages::ActivityItemRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +57,7 @@ pub fn decide_send_message(
                     created_at: &command.occurred_at,
                 },
             };
-            apply_steer_to_in_flight(&mut builder, &thread, &new_run, run)?
+            apply_steer_to_in_flight(&mut builder, &thread, &new_run, run, &command.open_items)?
         }
         Some(_) => {
             emit_new_message_run(&mut builder, command, &thread, &ids, true)?;
@@ -361,10 +363,11 @@ pub fn decide_stop_thread(
 
 fn hold_queued_runs(builder: &mut RunBuilder<'_>, thread_id: &str) -> Result<(), CoreError> {
     for mut run in queued_runs(&builder.state, thread_id) {
-        if run.on_hold {
+        if run.on_hold && !run.steer_when_running {
             continue;
         }
         run.on_hold = true;
+        run.steer_when_running = false;
         builder.emit(
             RUN_UPDATED_EVENT,
             thread_id,

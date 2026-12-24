@@ -443,6 +443,7 @@ mod tests {
                 text: "Hello".to_string(),
                 delivery: DeliveryChoice::Automatic,
                 message_id_exists: false,
+                open_items: Vec::new(),
             },
         )
         .expect("send message");

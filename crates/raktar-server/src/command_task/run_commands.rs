@@ -3,13 +3,14 @@ use std::fmt;
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, AnswerApprovalRequest, CoreError, DecisionState, DeliveryChoice,
     EditQueuedMessage, EmergencyStop, EmergencyStopOutcome, RemoveQueuedMessage, RunDecision,
-    RunError, RunReply, SendMessage, StopThread, decide_answer_approval_request,
-    decide_edit_queued_message, decide_emergency_stop, decide_remove_queued_message,
-    decide_send_message, decide_stop_thread, thread_stream, trim_white_space,
+    RunError, RunReply, SendMessage, StopThread, THREAD_STATUS_RUNNING,
+    decide_answer_approval_request, decide_edit_queued_message, decide_emergency_stop,
+    decide_remove_queued_message, decide_send_message, decide_stop_thread, thread_stream,
+    trim_white_space,
 };
 use raktar_messages::{
-    ApprovalDecision, ErrorKind, FromValue, MessageError, VALUE_VERSION, Value, read, record_field,
-    write,
+    ActivityItemRecord, ApprovalDecision, ErrorKind, FromValue, MessageError, VALUE_VERSION, Value,
+    read, record_field, write,
 };
 use raktar_store::{CommandStatus as StoreCommandStatus, CommitRequest, CommitResult, TargetKind};
 
@@ -118,7 +119,11 @@ pub(super) async fn handle_run_command(
         }
         _ => false,
     };
-    let decision = match decide_run_command(&state, &request, &time, exists) {
+    let open_items = match load_steer_open_items(&state, context, &request).await {
+        Ok(items) => items,
+        Err(error) => return Ok((state, Err(error))),
+    };
+    let decision = match decide_run_command(&state, &request, &time, exists, open_items) {
         Ok(decision) => decision,
         Err(error) => {
             return submit_run_rejection(state, context, &request, &error, &time).await;
@@ -127,7 +132,32 @@ pub(super) async fn handle_run_command(
     commit_run_command(state, context, &request, decision, &time).await
 }
 
-async fn message_id_exists(
+async fn load_steer_open_items(
+    state: &DecisionState,
+    context: &CommandContext,
+    request: &RunCommandRequest,
+) -> Result<Vec<ActivityItemRecord>, CommandError> {
+    let steering = matches!(
+        request.action,
+        RunAction::SendMessage {
+            delivery: DeliveryChoice::Steer,
+            ..
+        }
+    );
+    let has_running = steering
+        && state
+            .thread_runs(&request.thread_id)
+            .iter()
+            .any(|run| run.status == THREAD_STATUS_RUNNING);
+    if !has_running {
+        return Ok(Vec::new());
+    }
+    super::open_items::load_thread_open_items(&context.store, &request.thread_id)
+        .await
+        .map_err(map_store_error)
+}
+
+pub(super) async fn message_id_exists(
     context: &CommandContext,
     message_id: &str,
 ) -> Result<bool, CommandError> {
@@ -148,27 +178,17 @@ fn decide_run_command(
     request: &RunCommandRequest,
     time: &ServerTime,
     message_id_exists: bool,
+    open_items: Vec<ActivityItemRecord>,
 ) -> Result<RunDecision, CoreError> {
     let event_id = uuid::Uuid::new_v4().to_string();
     match &request.action {
-        RunAction::SendMessage {
-            message_id,
-            text,
-            delivery,
-        } => decide_send_message(
+        RunAction::SendMessage { .. } => decide_send_action(
             state,
-            &SendMessage {
-                command_id: request.command_id.clone(),
-                event_id,
-                occurred_at: time.timestamp.clone(),
-                thread_id: request.thread_id.clone(),
-                message_id: message_id.clone(),
-                text: text.clone(),
-                delivery: *delivery,
-                run_id: uuid::Uuid::new_v4().to_string(),
-                attempt_id: uuid::Uuid::new_v4().to_string(),
-                message_id_exists,
-            },
+            request,
+            time,
+            event_id,
+            message_id_exists,
+            open_items,
         ),
         RunAction::EditQueuedMessage(action) => decide_edit_queued_message(
             state,
@@ -193,6 +213,40 @@ fn decide_run_command(
         ),
         _ => decide_control_command(state, request, time, event_id),
     }
+}
+
+fn decide_send_action(
+    state: &DecisionState,
+    request: &RunCommandRequest,
+    time: &ServerTime,
+    event_id: String,
+    message_id_exists: bool,
+    open_items: Vec<ActivityItemRecord>,
+) -> Result<RunDecision, CoreError> {
+    let RunAction::SendMessage {
+        message_id,
+        text,
+        delivery,
+    } = &request.action
+    else {
+        return Err(CoreError::Run(RunError::MalformedStartAction));
+    };
+    decide_send_message(
+        state,
+        &SendMessage {
+            command_id: request.command_id.clone(),
+            event_id,
+            occurred_at: time.timestamp.clone(),
+            thread_id: request.thread_id.clone(),
+            message_id: message_id.clone(),
+            text: text.clone(),
+            delivery: *delivery,
+            run_id: uuid::Uuid::new_v4().to_string(),
+            attempt_id: uuid::Uuid::new_v4().to_string(),
+            message_id_exists,
+            open_items,
+        },
+    )
 }
 
 fn decide_control_command(

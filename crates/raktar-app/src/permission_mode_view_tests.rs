@@ -752,6 +752,24 @@ fn z3_only_idle_known_mode_state_can_be_forgotten() {
     assert!(state.can_forget());
 }
 
+#[test]
+fn z5_live_position_must_reach_the_reply_order_before_forget() {
+    let mut state = ThreadModeState::new("t1", AskFirst, 1);
+    state.choose_mode(Unrestricted);
+    assert!(matches!(
+        state.begin_send("c1".to_string()),
+        ModeSendDecision::StartModeCommand(_)
+    ));
+    let outcome = state.on_command_finished("c1", Ok(()), Some("t1"), 5, "c2".to_string());
+    assert_eq!(outcome, ModeCommandOutcome::SendMessage);
+    assert!(!state.can_forget());
+    state.apply_thread_mode(AskFirst, 1);
+    assert_eq!(state.shown_mode(&[]), Unrestricted);
+    assert!(!state.can_forget());
+    state.apply_thread_mode(Unrestricted, 5);
+    assert!(state.can_forget());
+}
+
 #[derive(Default)]
 struct StandInCall {
     calls: Arc<Mutex<Vec<(String, SetThreadPermissionModeInput)>>>,

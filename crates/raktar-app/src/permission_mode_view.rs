@@ -146,6 +146,7 @@ pub struct ThreadModeState {
     pub in_flight: Option<PermissionModeCommand>,
     awaiting_send: bool,
     last_order: u64,
+    last_live_order: u64,
     last_live_mode: PermissionMode,
 }
 
@@ -159,6 +160,7 @@ impl ThreadModeState {
             in_flight: None,
             awaiting_send: false,
             last_order: order,
+            last_live_order: order,
             last_live_mode: confirmed_mode,
         }
     }
@@ -181,7 +183,10 @@ impl ThreadModeState {
     }
 
     pub fn can_forget(&self) -> bool {
-        self.pending_mode.is_none() && self.in_flight.is_none() && self.confirmed_known
+        self.pending_mode.is_none()
+            && self.in_flight.is_none()
+            && self.confirmed_known
+            && self.last_live_order >= self.last_order
     }
 
     pub fn begin_send(&mut self, command_id: String) -> ModeSendDecision {
@@ -299,9 +304,11 @@ impl ThreadModeState {
     /// Take the stored mode and order of the thread data. Old orders change nothing.
     pub fn apply_thread_mode(&mut self, mode: PermissionMode, order: u64) {
         if order <= self.last_order {
+            self.last_live_order = self.last_live_order.max(order);
             return;
         }
         self.last_order = order;
+        self.last_live_order = order;
         self.last_live_mode = mode;
         self.confirmed_mode = mode;
         self.confirmed_known = true;

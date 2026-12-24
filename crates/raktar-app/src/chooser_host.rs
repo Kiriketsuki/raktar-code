@@ -123,7 +123,6 @@ impl MainWindow {
             .thread()
             .filter(|thread| thread.thread_id == thread_id)
             .and_then(ThreadData::content)
-            .and_then(|projection| projection.get("thread"))
             .is_some()
     }
 
@@ -147,8 +146,10 @@ impl MainWindow {
             .thread()
             .filter(|thread| thread.thread_id == thread_id)
             .and_then(ThreadData::content)?;
-        let thread = projection.get("thread")?;
-        let text = thread.get("permission_mode").and_then(Value::as_str);
+        let text = projection
+            .get("thread")
+            .and_then(|thread| thread.get("permission_mode"))
+            .and_then(Value::as_str);
         let order = projection
             .get("position")
             .and_then(Value::as_u64)
@@ -178,10 +179,11 @@ impl MainWindow {
         else {
             return;
         };
-        let Some(thread) = projection.get("thread") else {
-            return;
-        };
-        let mode = thread_record_mode(thread.get("permission_mode").and_then(Value::as_str));
+        let text = projection
+            .get("thread")
+            .and_then(|thread| thread.get("permission_mode"))
+            .and_then(Value::as_str);
+        let mode = thread_record_mode(text);
         let order = projection
             .get("position")
             .and_then(Value::as_u64)

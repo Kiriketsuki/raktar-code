@@ -70,6 +70,9 @@ impl MainWindow {
     pub(crate) fn sync_composer_for_route(&mut self, cx: &mut Context<Self>) {
         let route_draft = self.view.route().draft_id().map(str::to_string);
         if route_draft == self.drafts.bound_draft_id {
+            if route_draft.is_some() {
+                self.drafts.focus_pending = true;
+            }
             return;
         }
         self.drafts.bound_draft_id = route_draft.clone();

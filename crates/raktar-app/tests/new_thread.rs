@@ -234,6 +234,23 @@ fn composer_text(visual: &mut VisualTestContext, window: AnyWindowHandle) -> Opt
     })
 }
 
+fn composer_focused(visual: &mut VisualTestContext, window: AnyWindowHandle) -> bool {
+    with_main_view(visual, window, |view, window, cx| {
+        view.composer_view().is_some_and(|composer| {
+            composer.read_with(cx, |composer, cx| {
+                composer.focus_handle(cx).is_focused(window)
+            })
+        })
+    })
+}
+
+fn composer_undo_depth(visual: &mut VisualTestContext, window: AnyWindowHandle) -> Option<usize> {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.composer_view()
+            .map(|composer| composer.read_with(cx, |composer, cx| composer.undo_depth(cx)))
+    })
+}
+
 fn thread_route() -> Route {
     Route::Thread {
         environment_id: ENVIRONMENT_ID.to_string(),
@@ -538,6 +555,34 @@ fn e9_a16_new_thread_shortcut_does_nothing_over_settings(cx: &mut TestAppContext
     assert_eq!(history_len(&mut visual, window), history_before);
     assert!(draft_id(&mut visual, window).is_none());
     assert!(visual.debug_bounds("settings-screen").is_some());
+}
+
+#[gpui::test]
+fn b76_a16_new_thread_shortcut_on_open_draft_focuses_composer(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_thread_fixture(cx, "shortcut-open-draft-focus");
+    press_shortcut(&mut visual, primary_key("n"));
+    let draft = draft_id(&mut visual, window).expect("new draft");
+    assert!(composer_focused(&mut visual, window));
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    let text_before = composer_text(&mut visual, window);
+    let undo_before = composer_undo_depth(&mut visual, window);
+    assert_eq!(text_before.as_deref(), Some("\n"));
+    assert!(undo_before.is_some_and(|depth| depth > 0));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        let focus = view.sidebar_toggle_focus().clone();
+        window.focus(&focus, cx);
+    });
+    support::draw(&mut visual);
+    assert!(!composer_focused(&mut visual, window));
+    press_shortcut(&mut visual, primary_key("n"));
+    assert_eq!(
+        draft_id(&mut visual, window).as_deref(),
+        Some(draft.as_str())
+    );
+    assert!(composer_focused(&mut visual, window));
+    assert_eq!(composer_text(&mut visual, window), text_before);
+    assert_eq!(composer_undo_depth(&mut visual, window), undo_before);
 }
 
 #[gpui::test]

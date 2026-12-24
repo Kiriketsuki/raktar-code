@@ -170,6 +170,7 @@ fn draft_chooser_modes_last_choice_and_narrow_row(cx: &mut TestAppContext) {
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("Ready"), "{tree}");
     assert!(tree.contains("First") && tree.contains("Second"));
+    assert!(visual.debug_bounds("chooser-model-selected").is_some());
     click(&mut visual, "chooser-model-1");
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("Local agent: Second"));

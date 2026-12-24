@@ -6,6 +6,7 @@ use gpui::{Div, InteractiveElement, ParentElement, Role, Stateful, Styled, Windo
 use crate::chooser_keys::OpenPanel;
 use crate::chooser_model::{ModelRow, ProviderLine};
 use crate::chooser_texts;
+use crate::settings_texts;
 use crate::theme::{
     CHOOSER_LIST_MAX_HEIGHT, CHOOSER_LIST_MIN_HEIGHT, COMPOSER_ROW_HEIGHT, CONTENT_GAP,
     CONTROL_PADDING_X, TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
@@ -32,6 +33,20 @@ pub(crate) fn list_max_height(window: &Window) -> f32 {
 
 pub(crate) fn model_row_element(theme: &Theme, row: &ModelRow, active: bool) -> Stateful<Div> {
     let id = row.element_id.clone();
+    let mut name_line = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(CONTROL_PADDING_X))
+        .child(div().flex_1().min_w(px(0.0)).child(row.name.clone()));
+    if row.selected {
+        name_line = name_line.child(
+            div()
+                .id("chooser-model-selected")
+                .debug_selector(|| "chooser-model-selected".to_string())
+                .child(settings_texts::SELECTED_MARK),
+        );
+    }
     let mut element = div()
         .id(id.clone())
         .debug_selector(move || id.clone())
@@ -54,7 +69,7 @@ pub(crate) fn model_row_element(theme: &Theme, row: &ModelRow, active: bool) -> 
         .when(active || row.selected, |element| {
             element.bg(rgb(theme.palette.sidebar))
         })
-        .child(row.name.clone());
+        .child(name_line);
     if let Some(reason) = &row.reason {
         element = element.child(
             div()

@@ -3,7 +3,7 @@
 use gpui::Context;
 use raktar_client::{AnswerApprovalRequestReply, ClientError, ConnectionState};
 
-use crate::approval_card::{ApprovalAnswerPort, answer_failure_reason};
+use crate::approval_card::{ApprovalAnswerError, ApprovalAnswerPort, answer_failure};
 use crate::main_window::MainWindow;
 
 impl MainWindow {
@@ -19,7 +19,7 @@ impl MainWindow {
     pub fn finish_timeline_answer(
         &mut self,
         command_id: &str,
-        result: Result<(), String>,
+        result: Result<(), ApprovalAnswerError>,
         cx: &mut Context<Self>,
     ) {
         self.timeline.update(cx, |timeline, cx| {
@@ -35,7 +35,7 @@ impl MainWindow {
     ) {
         let outcome = match result {
             Ok(_) => Ok(()),
-            Err(error) => Err(answer_failure_reason(&error)),
+            Err(error) => Err(answer_failure(&error)),
         };
         self.finish_timeline_answer(&command_id, outcome, cx);
     }

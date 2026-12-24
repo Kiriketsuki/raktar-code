@@ -7,7 +7,7 @@ use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
+use crate::approval_card::{ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort};
 use crate::route_view::ThreadData;
 
 type Calls = Rc<RefCell<Vec<ApprovalAnswerCall>>>;
@@ -266,7 +266,11 @@ fn b6_b8_b12_b35_a2_a19_click_answers_once_disables_and_failure_gives_actions_ba
     click_at(visual, "timeline-approval-decline-req-1");
     assert_eq!(command_calls(&calls).len(), 1);
     view.update(visual, |view, cx| {
-        view.answer_finished(&command_id, Err("server refused".to_string()), cx);
+        view.answer_finished(
+            &command_id,
+            Err(ApprovalAnswerError::Message("server refused".to_string())),
+            cx,
+        );
     });
     draw(visual);
     assert!(
@@ -320,7 +324,7 @@ fn b11_b18_a6_card_leaves_on_end_and_late_reply_error_shows_no_notice(cx: &mut T
             .is_some()
     );
     view.update(visual, |view, cx| {
-        view.answer_finished(&command_id, Err("request-ended".to_string()), cx);
+        view.answer_finished(&command_id, Err(ApprovalAnswerError::RequestEnded), cx);
     });
     draw(visual);
     assert!(

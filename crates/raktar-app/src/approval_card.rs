@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use raktar_client::{AnswerApprovalRequestInput, ApprovalDecision, ClientError};
-use raktar_wire::ErrorTag;
+use raktar_wire::{ErrorReason, ErrorTag};
 
 use crate::approval_text::ApprovalText;
 use crate::approval_texts::{
     APPROVAL_CONNECTION_NOT_READY_REASON, APPROVAL_MISSING_RIGHT_REASON, APPROVAL_NO_TEXT,
-    APPROVAL_PATHS_UNKNOWN_NOTE, APPROVAL_STALE_NOTICE, answer_error_text,
+    APPROVAL_PATHS_UNKNOWN_NOTE, APPROVAL_STALE_NOTICE, APPROVAL_UNKNOWN_REQUEST_REASON,
+    answer_error_text,
 };
 
 pub const APPROVAL_ROW_STATUS_WAITING: &str = "waiting";
@@ -95,6 +96,7 @@ pub struct ApprovalCardInputs<'a> {
     pub record: &'a PendingApprovalRequest,
     pub has_state_operate: bool,
     pub connection_ready: bool,
+    pub answer_unavailable: bool,
     pub running_answer: Option<ApprovalDecision>,
     pub failed_answer: Option<&'a str>,
 }
@@ -142,7 +144,7 @@ impl ApprovalCard {
         reason: Option<Arc<ApprovalText>>,
     ) -> Self {
         let kind = ApprovalKind::from_wire(&input.row.kind);
-        let live = input.record.is_live();
+        let live = input.record.is_live() && !input.answer_unavailable;
         let actions_visible = live && input.row.status == APPROVAL_ROW_STATUS_WAITING;
         let enabled = actions_visible && input.has_state_operate && input.running_answer.is_none();
         let needs_paths_note = kind == ApprovalKind::FileChange && input.row.paths_unknown;
@@ -181,14 +183,26 @@ pub trait ApprovalAnswerPort {
     fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String>;
 }
 
-pub fn answer_failure_reason(error: &ClientError) -> String {
-    let missing_right = error
-        .refusal()
-        .is_some_and(|refusal| refusal.tag == ErrorTag::ScopeDenied);
-    if missing_right {
-        APPROVAL_MISSING_RIGHT_REASON.to_string()
-    } else {
-        error.message().to_string()
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalAnswerError {
+    UnknownRequest,
+    RequestEnded,
+    RequestUnavailable,
+    Message(String),
+}
+
+pub fn answer_failure(error: &ClientError) -> ApprovalAnswerError {
+    let Some(refusal) = error.refusal() else {
+        return ApprovalAnswerError::Message(error.message().to_string());
+    };
+    if refusal.tag == ErrorTag::ScopeDenied {
+        return ApprovalAnswerError::Message(APPROVAL_MISSING_RIGHT_REASON.to_string());
+    }
+    match refusal.reason {
+        Some(ErrorReason::UnknownRequest) => ApprovalAnswerError::UnknownRequest,
+        Some(ErrorReason::RequestEnded) => ApprovalAnswerError::RequestEnded,
+        Some(ErrorReason::RequestUnavailable) => ApprovalAnswerError::RequestUnavailable,
+        _ => ApprovalAnswerError::Message(error.message().to_string()),
     }
 }
 
@@ -214,6 +228,8 @@ pub enum ApprovalPressOutcome {
 pub enum ApprovalFinishOutcome {
     Ignored,
     Cleared { request_id: String },
+    Held { request_id: String },
+    Stale { request_id: String },
     Failed { request_id: String, reason: String },
 }
 
@@ -235,6 +251,7 @@ struct FailedAnswer {
 pub struct ApprovalAnswers {
     running: BTreeMap<String, RunningAnswer>,
     failed: BTreeMap<String, FailedAnswer>,
+    unavailable: BTreeMap<String, String>,
     pending: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -249,6 +266,9 @@ impl ApprovalAnswers {
             .retain(|_, answer| answer.thread_id != thread_id || next.contains(&answer.request_id));
         self.failed.retain(|request_id, answer| {
             answer.thread_id != thread_id || next.contains(request_id)
+        });
+        self.unavailable.retain(|request_id, answer_thread| {
+            answer_thread != thread_id || next.contains(request_id)
         });
         self.pending.insert(thread_id.to_string(), next);
     }
@@ -265,6 +285,10 @@ impl ApprovalAnswers {
 
     pub fn is_running(&self, request_id: &str) -> bool {
         self.running.contains_key(request_id)
+    }
+
+    pub fn answer_unavailable(&self, request_id: &str) -> bool {
+        self.unavailable.contains_key(request_id)
     }
 
     pub fn press(
@@ -299,6 +323,7 @@ impl ApprovalAnswers {
             || !request.has_state_operate
             || !request.live_answer
             || self.running.contains_key(&request.request_id)
+            || self.unavailable.contains_key(&request.request_id)
     }
 
     fn insert_running(
@@ -338,7 +363,7 @@ impl ApprovalAnswers {
     pub fn finish(
         &mut self,
         command_id: &str,
-        result: Result<(), String>,
+        result: Result<(), ApprovalAnswerError>,
     ) -> ApprovalFinishOutcome {
         let Some((request_id, answer)) = self
             .running
@@ -348,32 +373,63 @@ impl ApprovalAnswers {
         else {
             return ApprovalFinishOutcome::Ignored;
         };
-        self.running.remove(&request_id);
+        let pending = self
+            .pending
+            .get(&answer.thread_id)
+            .is_some_and(|ids| ids.contains(&answer.request_id));
         match result {
             Ok(()) => {
+                self.running.remove(&request_id);
                 self.failed.remove(&request_id);
+                self.unavailable.remove(&request_id);
                 ApprovalFinishOutcome::Cleared { request_id }
             }
-            Err(reason) => {
-                let pending = self
-                    .pending
-                    .get(&answer.thread_id)
-                    .is_some_and(|ids| ids.contains(&answer.request_id));
-                if pending {
-                    self.failed.insert(
-                        request_id.clone(),
-                        FailedAnswer {
-                            thread_id: answer.thread_id,
-                            reason: reason.clone(),
-                        },
-                    );
-                    ApprovalFinishOutcome::Failed { request_id, reason }
-                } else {
+            Err(ApprovalAnswerError::RequestEnded) if pending => {
+                self.failed.remove(&request_id);
+                self.unavailable.remove(&request_id);
+                ApprovalFinishOutcome::Held { request_id }
+            }
+            Err(error) => {
+                self.running.remove(&request_id);
+                if !pending {
                     self.failed.remove(&request_id);
-                    ApprovalFinishOutcome::Cleared { request_id }
+                    self.unavailable.remove(&request_id);
+                    return ApprovalFinishOutcome::Cleared { request_id };
+                }
+                match error {
+                    ApprovalAnswerError::RequestUnavailable => {
+                        self.failed.remove(&request_id);
+                        self.unavailable
+                            .insert(request_id.clone(), answer.thread_id);
+                        ApprovalFinishOutcome::Stale { request_id }
+                    }
+                    ApprovalAnswerError::UnknownRequest => {
+                        let reason = APPROVAL_UNKNOWN_REQUEST_REASON.to_string();
+                        self.set_finished_failure(&request_id, answer.thread_id, &reason);
+                        ApprovalFinishOutcome::Failed { request_id, reason }
+                    }
+                    ApprovalAnswerError::Message(reason) => {
+                        self.set_finished_failure(&request_id, answer.thread_id, &reason);
+                        ApprovalFinishOutcome::Failed { request_id, reason }
+                    }
+                    ApprovalAnswerError::RequestEnded => {
+                        self.failed.remove(&request_id);
+                        self.unavailable.remove(&request_id);
+                        ApprovalFinishOutcome::Cleared { request_id }
+                    }
                 }
             }
         }
+    }
+
+    fn set_finished_failure(&mut self, request_id: &str, thread_id: String, reason: &str) {
+        self.failed.insert(
+            request_id.to_string(),
+            FailedAnswer {
+                thread_id,
+                reason: reason.to_string(),
+            },
+        );
     }
 
     fn set_failed(&mut self, request: &ApprovalPressRequest, reason: String) {
@@ -440,6 +496,7 @@ mod tests {
             record,
             has_state_operate: true,
             connection_ready: true,
+            answer_unavailable: false,
             running_answer: None,
             failed_answer: None,
         }
@@ -671,7 +728,7 @@ mod tests {
         answers.observe_pending("t1", &[]);
         assert!(!answers.is_running("r1"));
         assert_eq!(
-            answers.finish("command-1", Err("request-ended".to_string())),
+            answers.finish("command-1", Err(ApprovalAnswerError::RequestEnded)),
             ApprovalFinishOutcome::Ignored
         );
         assert_eq!(answers.failed_reason("r1"), None);
@@ -688,7 +745,10 @@ mod tests {
             &mut port,
         );
         assert_eq!(
-            answers.finish("command-2", Err("server refused".to_string())),
+            answers.finish(
+                "command-2",
+                Err(ApprovalAnswerError::Message("server refused".to_string()))
+            ),
             ApprovalFinishOutcome::Failed {
                 request_id: "r2".to_string(),
                 reason: "server refused".to_string(),
@@ -723,13 +783,189 @@ mod tests {
             "the session lacks the right",
         ));
         assert_eq!(
-            answer_failure_reason(&denied),
-            APPROVAL_MISSING_RIGHT_REASON.to_string()
+            answer_failure(&denied),
+            ApprovalAnswerError::Message(APPROVAL_MISSING_RIGHT_REASON.to_string())
         );
         let other = ClientError::server(ErrorPayload::new(
             ErrorTag::NotFound,
             "the request is not found",
         ));
-        assert_eq!(answer_failure_reason(&other), "the request is not found");
+        assert_eq!(
+            answer_failure(&other),
+            ApprovalAnswerError::Message("the request is not found".to_string())
+        );
+    }
+
+    fn server_error(reason: &str, message: &str) -> ClientError {
+        use raktar_wire::ErrorPayload;
+
+        let mut details = serde_json::Map::new();
+        details.insert(
+            "reason".to_string(),
+            serde_json::Value::String(reason.to_string()),
+        );
+        ClientError::server(ErrorPayload::new(ErrorTag::Conflict, message).with_details(details))
+    }
+
+    #[test]
+    fn e1_e2_e3_e7_answer_failure_matches_typed_reasons_and_unknown_reason() {
+        assert_eq!(
+            answer_failure(&server_error(
+                "unknown-request",
+                "the approval request was not found"
+            )),
+            ApprovalAnswerError::UnknownRequest
+        );
+        assert_eq!(
+            answer_failure(&server_error(
+                "request-ended",
+                "the approval request has ended"
+            )),
+            ApprovalAnswerError::RequestEnded
+        );
+        assert_eq!(
+            answer_failure(&server_error(
+                "request-unavailable",
+                "the approval request has no live answer path"
+            )),
+            ApprovalAnswerError::RequestUnavailable
+        );
+        assert_eq!(
+            answer_failure(&server_error("future-reason", "the server said no")),
+            ApprovalAnswerError::Message("the server said no".to_string())
+        );
+    }
+
+    #[test]
+    fn e2_request_ended_holds_actions_before_update_and_clears_after_update() {
+        let mut answers = ApprovalAnswers::new();
+        let mut port = StandInPort::ok();
+        let mut next = || Ok("command-1".to_string());
+        answers.observe_pending("t1", &["r1".to_string()]);
+        answers.press(
+            &press_request("r1", ApprovalDecision::Approve),
+            &mut next,
+            &mut port,
+        );
+        assert_eq!(
+            answers.finish("command-1", Err(ApprovalAnswerError::RequestEnded)),
+            ApprovalFinishOutcome::Held {
+                request_id: "r1".to_string()
+            }
+        );
+        assert!(answers.is_running("r1"));
+        assert_eq!(answers.failed_reason("r1"), None);
+        let entry = row("command", "cargo test");
+        let record = entry.pending.clone().expect("record");
+        let mut inputs = inputs(&entry, &record);
+        inputs.running_answer = answers.running("r1");
+        let card = ApprovalCard::build(inputs);
+        assert!(!card.approve_enabled && !card.decline_enabled);
+        answers.observe_pending("t1", &[]);
+        assert!(!answers.is_running("r1"));
+        assert_eq!(answers.failed_reason("r1"), None);
+
+        let mut later = ApprovalAnswers::new();
+        let mut next = || Ok("command-2".to_string());
+        later.observe_pending("t1", &["r1".to_string()]);
+        later.press(
+            &press_request("r1", ApprovalDecision::Decline),
+            &mut next,
+            &mut port,
+        );
+        later.observe_pending("t1", &[]);
+        assert_eq!(
+            later.finish("command-2", Err(ApprovalAnswerError::RequestEnded)),
+            ApprovalFinishOutcome::Ignored
+        );
+        assert!(!later.is_running("r1"));
+        assert_eq!(later.failed_reason("r1"), None);
+    }
+
+    #[test]
+    fn e3_request_unavailable_shows_stale_notice_and_hides_actions() {
+        let mut answers = ApprovalAnswers::new();
+        let mut port = StandInPort::ok();
+        let mut next = || Ok("command-1".to_string());
+        answers.observe_pending("t1", &["r1".to_string()]);
+        answers.press(
+            &press_request("r1", ApprovalDecision::Approve),
+            &mut next,
+            &mut port,
+        );
+        assert_eq!(
+            answers.finish("command-1", Err(ApprovalAnswerError::RequestUnavailable)),
+            ApprovalFinishOutcome::Stale {
+                request_id: "r1".to_string()
+            }
+        );
+        let entry = row("command", "cargo test");
+        let record = entry.pending.clone().expect("record");
+        let mut inputs = inputs(&entry, &record);
+        inputs.answer_unavailable = answers.answer_unavailable("r1");
+        inputs.running_answer = answers.running("r1");
+        let card = ApprovalCard::build(inputs);
+        assert_eq!(card.stale_notice, Some(APPROVAL_STALE_NOTICE));
+        assert!(!card.actions_visible && !card.approve_enabled && !card.decline_enabled);
+        assert!(card.answer_error.is_none());
+    }
+
+    #[test]
+    fn e1_unknown_request_shows_plain_words_and_keeps_actions() {
+        let mut answers = ApprovalAnswers::new();
+        let mut port = StandInPort::ok();
+        let mut next = || Ok("command-1".to_string());
+        answers.observe_pending("t1", &["r1".to_string()]);
+        answers.press(
+            &press_request("r1", ApprovalDecision::Approve),
+            &mut next,
+            &mut port,
+        );
+        let outcome = answers.finish("command-1", Err(ApprovalAnswerError::UnknownRequest));
+        assert_eq!(
+            outcome,
+            ApprovalFinishOutcome::Failed {
+                request_id: "r1".to_string(),
+                reason: APPROVAL_UNKNOWN_REQUEST_REASON.to_string(),
+            }
+        );
+        assert_eq!(
+            answers.failed_reason("r1"),
+            Some(APPROVAL_UNKNOWN_REQUEST_REASON)
+        );
+        let entry = row("command", "cargo test");
+        let record = entry.pending.clone().expect("record");
+        let mut inputs = inputs(&entry, &record);
+        inputs.failed_answer = answers.failed_reason("r1");
+        let card = ApprovalCard::build(inputs);
+        assert!(card.approve_enabled && card.decline_enabled);
+        assert_eq!(
+            card.answer_error.map(|text| text.plain_text()),
+            Some(format!(
+                "Could not answer the request: {APPROVAL_UNKNOWN_REQUEST_REASON}"
+            ))
+        );
+    }
+
+    #[test]
+    fn e7_unknown_reason_uses_server_text_with_visible_names() {
+        let error = server_error("future-reason", "stop \u{202E}now");
+        let reason = match answer_failure(&error) {
+            ApprovalAnswerError::Message(text) => text,
+            _ => String::new(),
+        };
+        let entry = row("command", "cargo test");
+        let record = entry.pending.clone().expect("record");
+        let mut inputs = inputs(&entry, &record);
+        inputs.failed_answer = Some(&reason);
+        let card = ApprovalCard::build(inputs);
+        let answer_error = card.answer_error.expect("error");
+        assert!(answer_error.plain_text().contains("stop "));
+        assert!(
+            answer_error
+                .parts
+                .iter()
+                .any(|part| { matches!(part, ApprovalTextPart::Named(name) if name == "U+202E") })
+        );
     }
 }

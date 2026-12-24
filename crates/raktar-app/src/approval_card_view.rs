@@ -250,6 +250,7 @@ fn card_form(
         record,
         has_state_operate: context.approval.has_state_operate,
         connection_ready: context.approval.connection_ready,
+        answer_unavailable: answers.answer_unavailable(request_id),
         running_answer: answers.running(request_id),
         failed_answer: answers.failed_reason(request_id),
     };

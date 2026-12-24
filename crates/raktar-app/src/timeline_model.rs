@@ -9,8 +9,8 @@ use serde_json::Value;
 use raktar_client::ApprovalDecision;
 
 use crate::approval_card::{
-    ApprovalAnswerPort, ApprovalAnswers, ApprovalCard, ApprovalCardInputs, ApprovalPressOutcome,
-    ApprovalPressRequest, LOCAL_SESSION_CAN_OPERATE,
+    ApprovalAnswerError, ApprovalAnswerPort, ApprovalAnswers, ApprovalCard, ApprovalCardInputs,
+    ApprovalPressOutcome, ApprovalPressRequest, LOCAL_SESSION_CAN_OPERATE,
 };
 use crate::local_time::{
     ClockConfig, ClockStyle, LocalZone, PresentTime, ServerTimeText, TimeDisplay,
@@ -499,6 +499,7 @@ impl TimelineModel {
             record: &record,
             has_state_operate: LOCAL_SESSION_CAN_OPERATE,
             connection_ready: self.connection_ready,
+            answer_unavailable: self.answers.answer_unavailable(request_id),
             running_answer: self.answers.running(request_id),
             failed_answer: self.answers.failed_reason(request_id),
         });
@@ -522,7 +523,11 @@ impl TimelineModel {
         self.answers.press(&request, make_command_id, port)
     }
 
-    pub fn answer_finished(&mut self, command_id: &str, result: Result<(), String>) -> bool {
+    pub fn answer_finished(
+        &mut self,
+        command_id: &str,
+        result: Result<(), ApprovalAnswerError>,
+    ) -> bool {
         !matches!(
             self.answers.finish(command_id, result),
             crate::approval_card::ApprovalFinishOutcome::Ignored

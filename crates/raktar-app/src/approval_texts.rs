@@ -10,6 +10,7 @@ pub const APPROVAL_NO_TEXT: &str = "The agent gave no text for this call.";
 pub const APPROVAL_MISSING_RIGHT_REASON: &str =
     "This session lacks the right to answer the request.";
 pub const APPROVAL_SHELL_UNAVAILABLE_REASON: &str = "the local connection is not running";
+pub const APPROVAL_UNKNOWN_REQUEST_REASON: &str = "the server does not know this request";
 pub const APPROVAL_CONNECTION_NOT_READY_REASON: &str = "the connection to the server is not ready";
 pub const APPROVAL_STATUS_COMPLETED: &str = "Completed";
 

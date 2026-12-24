@@ -9,8 +9,8 @@ use raktar_client::ApprovalDecision;
 
 use crate::app_lifecycle::start_approval_answer;
 use crate::approval_card::{
-    ApprovalAnswerCall, ApprovalAnswerPort, ApprovalAnswers, ApprovalPressOutcome,
-    LOCAL_SESSION_CAN_OPERATE,
+    ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort, ApprovalAnswers,
+    ApprovalPressOutcome, LOCAL_SESSION_CAN_OPERATE,
 };
 use crate::approval_card_view::ApprovalTextCache;
 use crate::approval_texts::APPROVAL_SHELL_UNAVAILABLE_REASON;
@@ -132,7 +132,7 @@ impl TimelineView {
     pub fn answer_finished(
         &mut self,
         command_id: &str,
-        result: Result<(), String>,
+        result: Result<(), ApprovalAnswerError>,
         cx: &mut Context<Self>,
     ) {
         if self.model.answer_finished(command_id, result) {

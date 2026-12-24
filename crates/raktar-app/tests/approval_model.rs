@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use raktar_app::approval_card::{
-    ApprovalAnswerCall, ApprovalAnswerPort, ApprovalCard, ApprovalCardInputs, ApprovalPressOutcome,
-    LOCAL_SESSION_CAN_OPERATE,
+    ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort, ApprovalCard, ApprovalCardInputs,
+    ApprovalPressOutcome, LOCAL_SESSION_CAN_OPERATE,
 };
 use raktar_app::approval_texts::APPROVAL_PATHS_UNKNOWN_NOTE;
 use raktar_app::route_view::ThreadData;
@@ -112,6 +112,27 @@ fn live_cards() -> Vec<Value> {
     ]
 }
 
+fn one_card_thread(revision: u64, status: &str, waiting: bool) -> ThreadData {
+    let pending_requests = if waiting {
+        vec![pending("r1", "command", "live")]
+    } else {
+        Vec::new()
+    };
+    thread_data(
+        revision,
+        pending_requests,
+        vec![approval_item(
+            "r1",
+            "command",
+            "cargo test",
+            None,
+            false,
+            status,
+            1,
+        )],
+    )
+}
+
 fn model_with(data: ThreadData) -> TimelineModel {
     let mut model = TimelineModel::new();
     let _ = model.open_thread(Some("t1".to_string()));
@@ -141,6 +162,7 @@ fn card_for(model: &TimelineModel, request_id: &str) -> ApprovalCard {
         record,
         has_state_operate: LOCAL_SESSION_CAN_OPERATE,
         connection_ready: model.connection_ready(),
+        answer_unavailable: answers.answer_unavailable(request_id),
         running_answer: answers.running(request_id),
         failed_answer: answers.failed_reason(request_id),
     })
@@ -232,7 +254,7 @@ fn b11_b16_b18_a6_end_before_reply_and_reply_error_before_end() {
         vec![pending("r2", "file change", "live")],
     );
     let _ = model.apply_thread_data(Some(&ended));
-    assert!(!model.answer_finished("command-1", Err("request-ended".to_string())));
+    assert!(!model.answer_finished("command-1", Err(ApprovalAnswerError::RequestEnded)));
     assert_eq!(model.approval_answers().failed_reason("r1"), None);
     assert!(!approval_row(&model, "r1").shows_card());
     assert_eq!(approval_row(&model, "r1").status, "cancelled");
@@ -243,7 +265,10 @@ fn b11_b16_b18_a6_end_before_reply_and_reply_error_before_end() {
         ApprovalDecision::Decline,
         "command-2",
     );
-    assert!(model.answer_finished("command-2", Err("server refused".to_string())));
+    assert!(model.answer_finished(
+        "command-2",
+        Err(ApprovalAnswerError::Message("server refused".to_string()))
+    ));
     assert_eq!(
         model.approval_answers().failed_reason("r2"),
         Some("server refused")
@@ -257,4 +282,41 @@ fn b11_b16_b18_a6_end_before_reply_and_reply_error_before_end() {
         approval_row(&model, "r2").detail,
         "/work/a.txt\n/work/b.txt"
     );
+}
+
+#[test]
+fn e2_request_ended_before_and_after_thread_update() {
+    let mut model = model_with(one_card_thread(1, "waiting", true));
+    let mut port = TestPort::new().0;
+    assert_eq!(
+        press(
+            &mut model,
+            &mut port,
+            "r1",
+            ApprovalDecision::Approve,
+            "command-1"
+        ),
+        ApprovalPressOutcome::Started(ApprovalDecision::Approve)
+    );
+    assert!(model.answer_finished("command-1", Err(ApprovalAnswerError::RequestEnded)));
+    assert!(!card_for(&model, "r1").approve_enabled);
+    assert!(card_for(&model, "r1").answer_error.is_none());
+    assert!(model.apply_thread_data(Some(&one_card_thread(2, "cancelled", false))));
+    assert!(!model.approval_answers().is_running("r1"));
+
+    let mut model = model_with(one_card_thread(1, "waiting", true));
+    let mut port = TestPort::new().0;
+    assert_eq!(
+        press(
+            &mut model,
+            &mut port,
+            "r1",
+            ApprovalDecision::Approve,
+            "command-2"
+        ),
+        ApprovalPressOutcome::Started(ApprovalDecision::Approve)
+    );
+    assert!(model.apply_thread_data(Some(&one_card_thread(2, "cancelled", false))));
+    assert!(!model.answer_finished("command-2", Err(ApprovalAnswerError::RequestEnded)));
+    assert_eq!(model.approval_answers().failed_reason("r1"), None);
 }

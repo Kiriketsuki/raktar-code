@@ -100,6 +100,9 @@ impl MainWindow {
         let Some(view) = self.chooser_view_model(cx) else {
             return;
         };
+        if view.controls_locked {
+            return;
+        }
         let Some(popup) = self.composer.popup.clone() else {
             return;
         };
@@ -121,6 +124,9 @@ impl MainWindow {
         let Some(view) = self.chooser_view_model(cx) else {
             return;
         };
+        if view.controls_locked {
+            return;
+        }
         let Some(popup) = self.composer.popup.clone() else {
             return;
         };
@@ -160,7 +166,11 @@ impl MainWindow {
         if view.controls_locked {
             popup.update(cx, |popup, cx| popup.close_on_route_change(cx));
             self.composer.chooser_route = None;
-            self.drafts.focus_pending = true;
+            if matches!(self.view.route(), Route::Thread { .. }) {
+                self.composer.focus_pending = true;
+            } else {
+                self.drafts.focus_pending = true;
+            }
             return;
         }
         let changing = self.composer_mode_changing();

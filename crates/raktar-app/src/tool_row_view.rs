@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task,
     WeakEntity, Window, div, px, rgb,
 };
 
@@ -41,6 +41,7 @@ pub(crate) struct ReasoningView {
 pub(crate) struct ToolViewState {
     pub(crate) reasoning: HashMap<String, ReasoningView>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
+    pub(crate) timer: Option<Task<()>>,
     pub(crate) timer_active: bool,
     pub(crate) timer_generation: u64,
     #[cfg(test)]
@@ -52,6 +53,7 @@ impl ToolViewState {
         Self {
             reasoning: HashMap::new(),
             scroll: Rc::new(RefCell::new(HashMap::new())),
+            timer: None,
             timer_active: false,
             timer_generation: 0,
             #[cfg(test)]
@@ -62,6 +64,7 @@ impl ToolViewState {
     pub(crate) fn clear(&mut self) {
         self.reasoning.clear();
         self.scroll.borrow_mut().clear();
+        self.timer = None;
         self.timer_active = false;
         self.timer_generation = self.timer_generation.wrapping_add(1);
     }

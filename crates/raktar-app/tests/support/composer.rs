@@ -363,7 +363,7 @@ pub fn wait_send_calls(
 
 pub fn settle_poll(visual: &mut VisualTestContext, window: AnyWindowHandle) {
     with_main_view(visual, window, |view, _window, cx| {
-        view.poll_at(Duration::from_secs(1), cx);
+        view.poll_state_writes_due(cx);
     });
     super::draw(visual);
 }

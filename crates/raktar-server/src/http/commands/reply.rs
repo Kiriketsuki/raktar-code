@@ -9,7 +9,7 @@ use raktar_wire::{
     PAYLOAD_FIELD_CURSOR, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_OUTCOME, PAYLOAD_FIELD_PROJECT,
     PAYLOAD_FIELD_PROJECTION, PAYLOAD_FIELD_PROVIDER_RECORDS, PAYLOAD_FIELD_REASON,
     PAYLOAD_FIELD_REPEAT, PAYLOAD_FIELD_SETTINGS, PAYLOAD_FIELD_SHARED_THREAD_IDS,
-    PAYLOAD_FIELD_THREAD_ID, SETTINGS_FILE_NOT_REJECTED, SETTINGS_FILE_REJECTED,
+    PAYLOAD_FIELD_THREAD_ID, RETIRE_BLOCKED, SETTINGS_FILE_NOT_REJECTED, SETTINGS_FILE_REJECTED,
 };
 use serde_json::{Map, Value, json};
 
@@ -34,6 +34,7 @@ const UNKNOWN_REQUEST_TAG: &str = "unknown-request";
 const REQUEST_ENDED_TAG: &str = "request-ended";
 const REQUEST_UNAVAILABLE_TAG: &str = "request-unavailable";
 const SUPERSEDED_TAG: &str = "superseded";
+const RUN_NOT_QUEUED_TAG: &str = "run-not-queued";
 
 const CONFLICT_REASONS: &[&str] = &[
     CONFLICT_TAG,
@@ -44,6 +45,8 @@ const CONFLICT_REASONS: &[&str] = &[
     REQUEST_ENDED_TAG,
     REQUEST_UNAVAILABLE_TAG,
     SUPERSEDED_TAG,
+    RUN_NOT_QUEUED_TAG,
+    RETIRE_BLOCKED,
 ];
 const NOT_FOUND_REASONS: &[&str] = &[
     UNKNOWN_THREAD_TAG,
@@ -82,38 +85,55 @@ fn accepted_response(id: Option<String>, name: &str, reply: Reply, cursor: i64) 
         | Reply::BindingRuleReset {
             effective,
             problems,
-        } => {
-            let payload = json!({
-                PAYLOAD_FIELD_CURSOR: cursor,
-                "effective": effective.iter().map(rule_json).collect::<Vec<_>>(),
-                "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
-            });
-            respond::reply_response(id, name, payload)
-        }
+        } => binding_rules_response(id, name, cursor, &effective, &problems),
         Reply::ProjectCreated { project } => project_created_response(id, name, &project, cursor),
-        Reply::ThreadCreated { thread } => {
-            let projection = match minimal_projection(thread, cursor) {
-                Ok(projection) => projection,
-                Err(()) => return respond::internal_error_response(id, name),
-            };
-            let Ok(projection_json) = projection_json(&projection) else {
-                return respond::internal_error_response(id, name);
-            };
-            let payload = json!({
-                PAYLOAD_FIELD_CURSOR: cursor,
-                PAYLOAD_FIELD_THREAD_ID: projection.thread.thread_id.clone(),
-                PAYLOAD_FIELD_PROJECTION: projection_json,
-                PAYLOAD_FIELD_REPEAT: false,
-            });
-            respond::reply_response(id, name, payload)
-        }
-        Reply::ThreadRenamed | Reply::ThreadDeleted | Reply::ThreadRetired => {
-            respond::internal_error_response(id, name)
-        }
-        Reply::ThreadPermissionModeSet | Reply::ThreadVisited | Reply::ThreadMarkedUnread => {
+        Reply::ThreadCreated { thread } => thread_created_response(id, name, thread, cursor),
+        Reply::ThreadRenamed
+        | Reply::ThreadDeleted
+        | Reply::ThreadRetired
+        | Reply::ThreadPermissionModeSet
+        | Reply::ThreadVisited
+        | Reply::ThreadMarkedUnread => {
             respond::reply_response(id, name, json!({ PAYLOAD_FIELD_CURSOR: cursor }))
         }
     }
+}
+
+fn binding_rules_response(
+    id: Option<String>,
+    name: &str,
+    cursor: i64,
+    effective: &[BindingRule],
+    problems: &[BindingProblem],
+) -> Response {
+    let payload = json!({
+        PAYLOAD_FIELD_CURSOR: cursor,
+        "effective": effective.iter().map(rule_json).collect::<Vec<_>>(),
+        "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
+    });
+    respond::reply_response(id, name, payload)
+}
+
+fn thread_created_response(
+    id: Option<String>,
+    name: &str,
+    thread: raktar_messages::ThreadRecord,
+    cursor: i64,
+) -> Response {
+    let projection = match minimal_projection(thread, cursor) {
+        Ok(projection) => projection,
+        Err(()) => return respond::internal_error_response(id, name),
+    };
+    let Ok(projection_json) = projection_json(&projection) else {
+        return respond::internal_error_response(id, name);
+    };
+    let payload = json!({
+        PAYLOAD_FIELD_CURSOR: cursor,
+        PAYLOAD_FIELD_THREAD_ID: projection.thread.thread_id.clone(),
+        PAYLOAD_FIELD_PROJECTION: projection_json,
+        PAYLOAD_FIELD_REPEAT: false,
+    });
+    respond::reply_response(id, name, payload)
 }
 
 fn minimal_projection(
@@ -195,6 +215,8 @@ pub(crate) fn run_command_response(
     match outcome {
         RunCommandOutcome::Accepted { reply, cursor } => match reply {
             RunReply::MessageSent { .. }
+            | RunReply::QueuedMessageEdited { .. }
+            | RunReply::QueuedMessageRemoved { .. }
             | RunReply::ThreadStopped { .. }
             | RunReply::ApprovalRequestAnswered { .. } => {
                 respond::reply_response(id, name, json!({ PAYLOAD_FIELD_CURSOR: cursor }))

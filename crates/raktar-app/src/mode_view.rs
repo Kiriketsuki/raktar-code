@@ -6,14 +6,55 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, rgb,
 };
 
+use crate::chooser_model::ChooserViewModel;
 use crate::chooser_texts;
 use crate::home_view::ClickAction;
 use crate::permission_mode_view::ModeRow;
 use crate::settings_texts;
 use crate::shared_texts::DISABLED_DESCRIPTION;
+use crate::sidebar_view::sidebar_tooltip_entity;
 use crate::theme::{
     COMPOSER_ROW_HEIGHT, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme,
 };
+
+pub(crate) fn apply_disabled_reason(
+    mut button: Stateful<Div>,
+    reason: Option<&'static str>,
+) -> Stateful<Div> {
+    button = button.aria_description(reason.unwrap_or(DISABLED_DESCRIPTION));
+    if let Some(reason) = reason {
+        button = button
+            .tooltip(move |_window, cx| sidebar_tooltip_entity(reason.to_string(), cx).into());
+    }
+    button
+}
+
+pub(crate) fn mode_slot(
+    theme: &Theme,
+    view: &ChooserViewModel,
+    width: f32,
+    mode_changing: bool,
+    focus: FocusHandle,
+    click: ClickAction,
+) -> Stateful<Div> {
+    let mut label = view
+        .mode_label
+        .unwrap_or(chooser_texts::PERMISSION_MODE_LABEL)
+        .to_string();
+    if mode_changing {
+        label.push_str(chooser_texts::MODE_CHANGING_LABEL);
+    }
+    let enabled = view.mode_known && !view.controls_locked;
+    mode_control(
+        theme,
+        &label,
+        focus,
+        click,
+        width,
+        enabled,
+        view.controls_lock_reason,
+    )
+}
 
 pub(crate) fn mode_control(
     theme: &Theme,
@@ -22,6 +63,7 @@ pub(crate) fn mode_control(
     click: ClickAction,
     width: f32,
     enabled: bool,
+    disabled_reason: Option<&'static str>,
 ) -> Stateful<Div> {
     let aria = if enabled {
         format!("{}{}", chooser_texts::PERMISSION_MODE_ARIA_PREFIX, label)
@@ -53,8 +95,7 @@ pub(crate) fn mode_control(
             .text_color(rgb(theme.palette.foreground))
             .on_click(click);
     } else {
-        button = button
-            .aria_description(DISABLED_DESCRIPTION)
+        button = apply_disabled_reason(button, disabled_reason)
             .text_color(rgb(theme.palette.muted_foreground));
     }
     button

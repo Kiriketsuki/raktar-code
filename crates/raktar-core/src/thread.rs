@@ -6,13 +6,13 @@ use crate::run_state::{RunBuilder, is_in_flight_status, retire_blocker};
 use crate::run_types::{
     APPROVAL_REQUEST_ENDED_EVENT, APPROVAL_REQUEST_PENDING_EVENT, ATTEMPT_CREATED_EVENT,
     ATTEMPT_UPDATED_EVENT, RUN_CREATED_EVENT, RUN_UPDATED_EVENT, THREAD_REACTIVATED_EVENT,
-    THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_STARTING,
 };
 use crate::text::{id_within_limit, trim_white_space, utf16_length};
 use crate::{CoreError, Decision, DecisionState, Reply};
 use raktar_messages::{
-    Event, FromValue, MessageError, ProviderStatus, ReadModelChange, RunRecord, ThreadRecord,
-    ToValue, from_text, to_text,
+    ActivityItemRecord, Event, FromValue, MessageError, ProviderStatus, ReadModelChange, RunRecord,
+    ThreadRecord, ToValue, from_text, to_text,
 };
 
 pub use crate::run_types::THREAD_STATUS_IDLE;
@@ -114,6 +114,8 @@ pub struct DeleteThread {
     pub event_id: String,
     pub occurred_at: String,
     pub thread_id: String,
+    /// Open items of in-flight runs to close cancelled in the delete commit.
+    pub open_items: Vec<ActivityItemRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,7 +284,7 @@ pub(crate) fn decide_delete_thread(
         &command.event_id,
         &command.occurred_at,
     );
-    cancel_runs_for_delete(&mut builder, &thread_id, &runs)?;
+    cancel_runs_for_delete(&mut builder, &thread_id, &runs, &command.open_items)?;
     crate::approval::cancel_pending_requests(
         &mut builder,
         &thread_id,
@@ -312,10 +314,12 @@ fn cancel_runs_for_delete(
     builder: &mut RunBuilder<'_>,
     thread_id: &str,
     runs: &[RunRecord],
+    open_items: &[ActivityItemRecord],
 ) -> Result<(), CoreError> {
     for run in runs {
         if is_in_flight_status(&run.status) {
             cancel_run_and_attempt(builder, thread_id, run, false)?;
+            crate::run_recovery::cancel_open_items(builder, thread_id, run, open_items)?;
         } else if run.status == THREAD_STATUS_QUEUED {
             cancel_run_and_attempt(builder, thread_id, run, true)?;
         }
@@ -352,6 +356,7 @@ pub(crate) fn cancel_run_and_attempt(
     updated_run.completed_at = Some(builder.occurred_at.clone());
     if clear_queued_message {
         updated_run.queued_message = None;
+        updated_run.on_hold = false;
     }
     builder.emit(
         RUN_UPDATED_EVENT,
@@ -376,7 +381,10 @@ pub(crate) fn cancel_run_and_attempt(
         Some(&run.run_id),
         attempt.to_value(),
     )?;
-    if run.status == THREAD_STATUS_STARTING {
+    if matches!(
+        run.status.as_str(),
+        THREAD_STATUS_PREPARING | THREAD_STATUS_STARTING
+    ) {
         builder
             .cancelled_action_ids
             .push(turn_start_action_id(&attempt_id, run.ordinal));

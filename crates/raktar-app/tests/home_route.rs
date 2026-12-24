@@ -440,14 +440,13 @@ fn w1_w2_home_open_defers_the_draft_write_and_keeps_the_other_draft_text(cx: &mu
         !drafts_path.exists(),
         "the calling thread writes no draft file"
     );
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.poll_at(Duration::from_secs(1), cx);
-    });
     let store = FileStateStore::new(dir.path.clone());
-    assert!(wait_for(|| store
-        .load_state()
-        .drafts
-        .contains_key("draft-other")));
+    assert!(wait_for(|| {
+        with_main_view(&mut visual, window, |view, _window, cx| {
+            view.poll_state_writes_due(cx);
+        });
+        store.load_state().drafts.contains_key("draft-other")
+    }));
     let loaded = store.load_state().drafts;
     assert_eq!(
         loaded.get("draft-other").map(|draft| draft.text.as_str()),
@@ -479,14 +478,13 @@ fn w2_chosen_mode_empty_draft_stays_and_opens_again(cx: &mut TestAppContext) {
             draft_id: "draft-chosen".to_string()
         }
     );
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.poll_at(Duration::from_secs(1), cx);
-    });
     let store = FileStateStore::new(dir.path.clone());
-    assert!(wait_for(|| store
-        .load_state()
-        .drafts
-        .contains_key("draft-chosen")));
+    assert!(wait_for(|| {
+        with_main_view(&mut visual, window, |view, _window, cx| {
+            view.poll_state_writes_due(cx);
+        });
+        store.load_state().drafts.contains_key("draft-chosen")
+    }));
     let loaded = store.load_state().drafts;
     assert_eq!(
         loaded

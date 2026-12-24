@@ -14,6 +14,7 @@ use gpui::{
 use raktar_client::ThreadNote;
 
 use crate::approval_view::ApprovalViewState;
+#[cfg(test)]
 use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
@@ -192,18 +193,29 @@ impl TimelineView {
         let note_changed = self.note != next_note;
         self.note = next_note;
         let change = self.model.apply_thread_data_change(data.as_ref());
-        if change.rows_reset {
+        let live_changed = if change.rows_reset {
             self.sync_rows_full(cx);
-        } else if let Some(index) = change.changed_row {
-            self.update_changed_row(index, cx);
-        }
-        if change.rows_changed() || note_changed {
+            false
+        } else {
+            if let Some(index) = change.changed_row {
+                self.update_changed_row(index, cx);
+            }
+            self.sync_live_run_labels()
+        };
+        self.ensure_run_status_timer(cx);
+        if change.rows_changed() || live_changed || note_changed {
             cx.notify();
         }
     }
 
+    pub fn run_status_timer_active(&self) -> bool {
+        self.tool_views.timer_active
+    }
+
     pub(crate) fn refresh_clock(&mut self, cx: &mut Context<Self>) {
         self.sync_clock(cx);
+        let _ = self.sync_live_run_labels();
+        self.ensure_run_status_timer(cx);
         cx.notify();
     }
 
@@ -283,16 +295,17 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn sync_clock(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_clock(&mut self, cx: &mut Context<Self>) {
         self.model.set_clock_style(clock_style(cx));
         let now = {
             #[cfg(test)]
             {
-                self.test_present.or_else(PresentTime::now)
+                self.test_present
+                    .or_else(|| crate::system_clock::current_present_time(cx))
             }
             #[cfg(not(test))]
             {
-                PresentTime::now()
+                crate::system_clock::current_present_time(cx)
             }
         };
         if let Some(now) = now {
@@ -319,7 +332,7 @@ impl TimelineView {
         self.model.leave_thread(&first_row, block_index, offset);
     }
 
-    fn sync_rows_full(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_rows_full(&mut self, cx: &mut Context<Self>) {
         #[cfg(test)]
         {
             self.full_sync_count = self.full_sync_count.saturating_add(1);
@@ -617,6 +630,19 @@ impl TimelineView {
         } else {
             self.entry_count.saturating_sub(old_len - new_len)
         };
+    }
+
+    pub(super) fn sync_row_at(&self, index: usize) {
+        let Some(next_row) = self.model.rows().get(index).cloned() else {
+            return;
+        };
+        {
+            let mut rows = self.rows.borrow_mut();
+            if let Some(slot) = rows.get_mut(index) {
+                *slot = next_row;
+            }
+        }
+        self.remeasure_row(index);
     }
 
     fn remeasure_row(&self, index: usize) {

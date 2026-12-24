@@ -370,7 +370,19 @@ impl MainWindow {
                         })
                     })
                     .and_then(|draft| draft.first_message_id.clone());
-                let _ = crate::app_lifecycle::start_thread_lookup(cx, thread_id, first_message_id);
+                let started = crate::app_lifecycle::start_thread_lookup(
+                    cx,
+                    thread_id.clone(),
+                    first_message_id,
+                );
+                if !started {
+                    self.composer.promoting_recovery.on_thread_answer(
+                        &state,
+                        environment_id,
+                        &thread_id,
+                        PromotingAnswer::NoAnswerYet,
+                    );
+                }
             }
         }
         true

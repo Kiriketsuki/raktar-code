@@ -211,26 +211,26 @@ mod tests {
     #[test]
     fn b206_take_provider_workers_removes_only_matching_provider_and_bumps_generation() {
         let mut router = RouterState::default();
-        add_worker(&mut router, "w1", "t1", "local", true);
-        add_worker(&mut router, "w2", "t2", "local", false);
-        add_worker(&mut router, "w3", "t3", "other", true);
+        add_worker(&mut router, "worker-1", "thread-1", "local", true);
+        add_worker(&mut router, "worker-2", "thread-2", "local", false);
+        add_worker(&mut router, "worker-3", "thread-3", "other", true);
 
         assert_eq!(router.provider_generation("local"), 0);
         assert_eq!(router.provider_generation("other"), 0);
 
         let taken = router.take_provider_workers("local");
         assert_eq!(taken.len(), 1);
-        assert_eq!(taken[0].thread_id, "t1");
+        assert_eq!(taken[0].thread_id, "thread-1");
         assert_eq!(router.provider_generation("local"), 1);
         assert_eq!(router.provider_generation("other"), 0);
-        assert!(!router.slots.contains_key("w1"));
-        assert!(!router.slots.contains_key("w2"));
-        assert!(router.slots.contains_key("w3"));
-        assert!(!router.thread_slot.contains_key("t1"));
-        assert!(!router.thread_slot.contains_key("t2"));
-        assert!(router.thread_slot.contains_key("t3"));
-        assert!(router.closing_receiver("t1").is_some());
-        assert!(router.closing_receiver("t2").is_none());
+        assert!(!router.slots.contains_key("worker-1"));
+        assert!(!router.slots.contains_key("worker-2"));
+        assert!(router.slots.contains_key("worker-3"));
+        assert!(!router.thread_slot.contains_key("thread-1"));
+        assert!(!router.thread_slot.contains_key("thread-2"));
+        assert!(router.thread_slot.contains_key("thread-3"));
+        assert!(router.closing_receiver("thread-1").is_some());
+        assert!(router.closing_receiver("thread-2").is_none());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::file_diff_model::FileDiffTab;
 use crate::file_preview_model::{FilePreviewOutcome, FilePreviewTab};
 use crate::theme::{
     SIDEBAR_WIDTH, WORK_PANEL_CHAT_MIN_WIDTH, WORK_PANEL_NARROW_MAX_WIDTH,
@@ -53,7 +54,7 @@ pub enum WorkPanelTab {
         line_target: Option<u32>,
         preview: FilePreviewTab,
     },
-    Diff,
+    Diff(Box<FileDiffTab>),
 }
 
 impl fmt::Debug for WorkPanelTab {
@@ -68,7 +69,7 @@ impl fmt::Debug for WorkPanelTab {
                 .field("line_target", line_target)
                 .field("preview", preview)
                 .finish(),
-            Self::Diff => formatter.write_str("Diff"),
+            Self::Diff(diff) => formatter.debug_tuple("Diff").field(diff).finish(),
         }
     }
 }
@@ -91,41 +92,61 @@ impl WorkPanelTab {
     }
 
     pub fn diff() -> Self {
-        Self::Diff
+        Self::Diff(Box::default())
+    }
+
+    pub fn diff_file(file_path: impl Into<String>, folder: &str, read_number: u64) -> Self {
+        let mut diff = FileDiffTab::default();
+        diff.open_file(file_path.into(), folder, read_number);
+        Self::Diff(Box::new(diff))
     }
 
     pub fn key(&self) -> WorkPanelTabKey {
         match self {
             Self::Preview { file_path, .. } => WorkPanelTabKey::Preview(file_path.clone()),
-            Self::Diff => WorkPanelTabKey::Diff,
+            Self::Diff(_) => WorkPanelTabKey::Diff,
         }
     }
 
     pub fn title(&self) -> String {
         match self {
             Self::Preview { file_path, .. } => preview_title(file_path),
-            Self::Diff => work_panel_texts::DIFF_TAB_TITLE.to_string(),
+            Self::Diff(_) => work_panel_texts::DIFF_TAB_TITLE.to_string(),
         }
     }
 
     pub fn preview_line_target(&self) -> Option<u32> {
         match self {
             Self::Preview { line_target, .. } => *line_target,
-            Self::Diff => None,
+            Self::Diff(_) => None,
         }
     }
 
     pub fn file_preview(&self) -> Option<&FilePreviewTab> {
         match self {
             Self::Preview { preview, .. } => Some(preview),
-            Self::Diff => None,
+            Self::Diff(_) => None,
         }
     }
 
     pub fn file_preview_mut(&mut self) -> Option<&mut FilePreviewTab> {
         match self {
             Self::Preview { preview, .. } => Some(preview),
-            Self::Diff => None,
+            Self::Diff(_) => None,
+        }
+    }
+
+    pub fn file_diff(&self) -> Option<&FileDiffTab> {
+        match self {
+            Self::Diff(diff) => Some(diff),
+            Self::Preview { .. } => None,
+        }
+    }
+
+    pub fn file_diff_mut(&mut self) -> Option<&mut FileDiffTab> {
+        match self {
+            Self::Diff(diff) => Some(diff),
+            Self::Preview { .. } => None,
         }
     }
 }
@@ -234,11 +255,11 @@ impl WorkPanelThreadState {
         let existing = self
             .tabs
             .iter()
-            .position(|tab| matches!(tab, WorkPanelTab::Diff));
+            .position(|tab| matches!(tab, WorkPanelTab::Diff(_)));
         if let Some(index) = existing {
             self.active = Some(index);
         } else {
-            self.tabs.push(WorkPanelTab::Diff);
+            self.tabs.push(WorkPanelTab::diff());
             self.active = self.tabs.len().checked_sub(1);
         }
         self.open = true;
@@ -312,6 +333,9 @@ pub struct PreviewReadTarget {
     pub file_path: String,
     pub folder: Option<String>,
 }
+
+mod diff_ops;
+pub use diff_ops::{DiffListSync, DiffReadRequest, DiffReadTarget, DiffReplyApplied};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WorkPanelModel {
@@ -649,119 +673,5 @@ fn percentage(value: i32, percent: i32) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn key(thread_id: &str) -> WorkPanelThreadKey {
-        WorkPanelThreadKey::new("env-1", thread_id)
-    }
-
-    #[test]
-    fn b4_b5_e15_a1_toggle_needs_a_project_and_follows_the_open_state() {
-        let model = WorkPanelModel::new();
-        let closed = model.clone().toggle(&key("t1"), false);
-        assert_eq!(closed, model);
-        let opened = model.toggle(&key("t1"), true);
-        assert!(opened.thread(&key("t1")).is_open());
-        let hidden = opened.clone().toggle(&key("t1"), true);
-        assert!(!hidden.thread(&key("t1")).is_open());
-        let closed_again = hidden.toggle(&key("t1"), false);
-        assert!(!closed_again.thread(&key("t1")).is_open());
-    }
-
-    #[test]
-    fn b6_b7_b8_b10_a2_threads_keep_state_tabs_active_and_titles() {
-        let model = WorkPanelModel::new()
-            .open_preview(&key("t1"), "/work/src/main.rs", None)
-            .open_preview(&key("t1"), "docs/readme.md", Some(4))
-            .open_diff(&key("t1"));
-        let state = model.thread(&key("t1"));
-        assert!(state.is_open());
-        assert_eq!(state.active_index(), Some(2));
-        assert_eq!(state.tabs()[0].title(), "main.rs");
-        assert_eq!(state.tabs()[1].title(), "readme.md");
-        assert_eq!(state.tabs()[1].preview_line_target(), Some(4));
-        assert_eq!(state.tabs()[2].title(), "File diff");
-        let hidden = model.clone().set_open(&key("t1"), false);
-        assert_eq!(hidden.thread(&key("t1")).tabs().len(), 3);
-        assert_eq!(hidden.thread(&key("t1")).active_index(), Some(2));
-        let second = hidden.thread(&key("t2"));
-        assert!(!second.is_open());
-        assert!(second.tabs().is_empty());
-        let shown = hidden.set_open(&key("t1"), true);
-        assert_eq!(shown.thread(&key("t1")).active_index(), Some(2));
-    }
-
-    #[test]
-    fn b15_b16_b65_a2_repeat_preview_and_diff_keep_one_tab() {
-        let model = WorkPanelModel::new()
-            .open_preview(&key("t1"), "src/main.rs", None)
-            .open_diff(&key("t1"))
-            .open_preview(&key("t1"), "src/main.rs", Some(9))
-            .open_diff(&key("t1"));
-        let state = model.thread(&key("t1"));
-        assert_eq!(state.tabs().len(), 2);
-        assert_eq!(state.tabs()[0].preview_line_target(), Some(9));
-        assert_eq!(state.active_index(), Some(1));
-    }
-
-    #[test]
-    fn b11_b12_e17_a2_close_selects_neighbor_and_last_close_hides() {
-        let model = WorkPanelModel::new()
-            .open_preview(&key("t1"), "a.rs", None)
-            .open_preview(&key("t1"), "b.rs", None)
-            .open_preview(&key("t1"), "c.rs", None);
-        let middle = model.clone().close(&key("t1"), 1);
-        let state = middle.thread(&key("t1"));
-        assert_eq!(state.tabs().len(), 2);
-        assert_eq!(state.tabs()[0].title(), "a.rs");
-        assert_eq!(state.tabs()[1].title(), "c.rs");
-        assert_eq!(state.active_index(), Some(1));
-        let last = model.clone().activate(&key("t1"), 2).close(&key("t1"), 2);
-        assert_eq!(last.thread(&key("t1")).active_index(), Some(1));
-        let first = model.activate(&key("t1"), 0).close(&key("t1"), 0);
-        assert_eq!(first.thread(&key("t1")).tabs().len(), 2);
-        assert_eq!(first.thread(&key("t1")).active_index(), Some(0));
-        let mut single = WorkPanelModel::new().open_preview(&key("t1"), "a.rs", None);
-        single = single.close(&key("t1"), 0);
-        let empty = single.thread(&key("t1"));
-        assert!(!empty.is_open());
-        assert!(empty.tabs().is_empty());
-        assert_eq!(empty.active_index(), None);
-    }
-
-    #[test]
-    fn b52_a15_docked_width_gives_way_for_the_chat() {
-        let wide = WorkPanelFrameView::for_window(true, 1600, true);
-        assert_eq!(wide.placement, WorkPanelPlacement::Docked);
-        assert_eq!(wide.width, 540);
-        let narrow = WorkPanelFrameView::for_window(true, 1000, true);
-        assert_eq!(narrow.placement, WorkPanelPlacement::Docked);
-        assert_eq!(narrow.width, 384);
-        let no_sidebar = WorkPanelFrameView::for_window(true, 1000, false);
-        assert_eq!(no_sidebar.width, 540);
-        let hidden = WorkPanelFrameView::for_window(false, 1600, true);
-        assert_eq!(hidden.placement, WorkPanelPlacement::Hidden);
-        assert!(!hidden.is_visible());
-    }
-
-    #[test]
-    fn b53_a16_overlay_width_uses_the_window_width_ranges() {
-        let at_950 = WorkPanelFrameView::for_window(true, 950, true);
-        assert_eq!(at_950.placement, WorkPanelPlacement::Overlay);
-        assert_eq!(at_950.width, 399);
-        assert_eq!(at_950.overlay_left, -(SIDEBAR_WIDTH as i32));
-        let at_759 = WorkPanelFrameView::for_window(true, 759, false);
-        assert_eq!(at_759.placement, WorkPanelPlacement::Overlay);
-        assert_eq!(at_759.width, 384);
-        assert_eq!(at_759.overlay_left, 0);
-        let at_980 = WorkPanelFrameView::for_window(true, 980, true);
-        assert_eq!(at_980.placement, WorkPanelPlacement::Overlay);
-        assert_eq!(at_980.width, 412);
-        let at_400 = WorkPanelFrameView::for_window(true, 400, true);
-        assert_eq!(at_400.placement, WorkPanelPlacement::Overlay);
-        assert_eq!(at_400.width, 352);
-        let at_981 = WorkPanelFrameView::for_window(true, 981, true);
-        assert_eq!(at_981.placement, WorkPanelPlacement::Docked);
-    }
-}
+#[path = "work_panel_model_tests.rs"]
+mod tests;

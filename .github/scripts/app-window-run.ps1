@@ -27,6 +27,8 @@ $modules = @(
     'short-run-server.ps1',
     'short-run-core.ps1',
     'short-run-part1.ps1',
+    'short-run-part2.ps1',
+    'short-run-part3.ps1',
     'short-run.ps1',
     'run-folder-dialog.ps1',
     'timeline.ps1',

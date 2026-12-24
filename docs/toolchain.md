@@ -248,6 +248,13 @@ The artifact holds the pictures, the logs, the placement files and the two progr
 
 The workflow keeps the artifact for 7 days.
 The upload also runs after a failed check.
+
+The workflow also walks the short run of `docs/manual-checks.md` with the built app, the real server and the test agent.
+Use the `short_run` input to choose `on`, `off` or `only`.
+The default is `on`.
+Run `gh workflow run app-window-run.yml --ref <branch> -f short_run=only` to run only the short run steps.
+Steps that need a real agent stand as not possible here.
+Steps that need an eye for colour or glyph checks stand as picture only.
 The script scans the logs for a 64 character hex value, because the startup secret has that form.
 
 When the runner cannot draw a GPUI window, the run fails and the summary holds the error text and the app output.

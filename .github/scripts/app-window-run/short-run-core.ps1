@@ -121,6 +121,24 @@ function Save-ShortRunPicture {
     }
 }
 
+function New-ShortcutRunRecord {
+    param([string]$Tag, $Process, $Window)
+    return @{
+        Tag = $Tag
+        Process = $Process
+        StdoutTask = $null
+        StderrTask = $null
+        StdoutPath = Join-Path $LogDir "$Tag-app-stdout.log"
+        StderrPath = Join-Path $LogDir "$Tag-app-stderr.log"
+        LogsWritten = $true
+        Visible = $Window.Visible
+        Handle = $Window.Handle
+        Title = $Window.Title
+        TimeToWindowSeconds = $Window.Seconds
+        ServerInfo = [System.Collections.Generic.List[object]]::new()
+    }
+}
+
 function Start-AppViaShortcut {
     param($Context, [string]$Tag)
     $beforePids = @(Get-Process -Name 'raktar' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
@@ -153,14 +171,7 @@ function Start-AppViaShortcut {
     }
     try { $null = $process.Handle } catch { }
     $window = Wait-AppWindow -Process $process -WaitSeconds $WindowWaitSeconds
-    $run = @{
-        Tag = $Tag; Process = $process; StdoutTask = $null; StderrTask = $null
-        StdoutPath = Join-Path $LogDir "$Tag-app-stdout.log"
-        StderrPath = Join-Path $LogDir "$Tag-app-stderr.log"
-        LogsWritten = $true; Visible = $window.Visible; Handle = $window.Handle
-        Title = $window.Title; TimeToWindowSeconds = $window.Seconds
-        ServerInfo = [System.Collections.Generic.List[object]]::new()
-    }
+    $run = New-ShortcutRunRecord -Tag $Tag -Process $process -Window $window
     $script:LiveRuns.Add($run)
     $Context.Run = $run
     return $run

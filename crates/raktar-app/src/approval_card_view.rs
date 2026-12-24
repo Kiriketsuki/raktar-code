@@ -6,10 +6,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Div, Entity, FocusHandle, Font, FontStyle, FontWeight,
-    HighlightStyle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window,
-    div, px, rgb,
+    AnyElement, App, ClickEvent, Div, FocusHandle, Font, FontStyle, FontWeight, HighlightStyle,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, StyledText, Window, div, px, rgb,
 };
 
 use raktar_client::ApprovalDecision;
@@ -17,10 +16,12 @@ use raktar_client::ApprovalDecision;
 use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
-use crate::approval_scroll::box_shell;
+use crate::approval_scroll::{
+    TextBoxSlot, box_focus, box_shell, ensure_box_bar, existing_bar, remove_box_stop,
+};
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
-use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
+use crate::scroll_bar_view::{ScrollSource, handle_scroll_key};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
 use crate::theme::{
@@ -29,7 +30,6 @@ use crate::theme::{
     Theme, code_font,
 };
 use crate::timeline_row_view::{RenderContext, measured_text_height_in_font};
-use crate::timeline_view_parts::ensure_focus_in;
 
 #[derive(Clone, Default)]
 pub(crate) struct ApprovalDisplay {
@@ -362,77 +362,6 @@ fn kind_line(request_id: &str, word: &'static str, theme: &Theme) -> Div {
 pub(crate) fn styled_text(display: &ApprovalDisplay) -> StyledText {
     StyledText::new(SharedString::from(display.text.clone()))
         .with_highlights(display.highlights.clone())
-}
-
-#[derive(Clone, Copy)]
-enum TextBoxSlot {
-    Detail,
-    Reason,
-}
-
-impl TextBoxSlot {
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Detail => "detail",
-            Self::Reason => "reason",
-        }
-    }
-}
-
-fn box_focus(
-    context: &RenderContext,
-    item_id: &str,
-    slot: TextBoxSlot,
-    cx: &mut App,
-) -> FocusHandle {
-    let key = format!("scroll-{}:{item_id}", slot.key());
-    let handle = ensure_focus_in(&context.focus, &key, || cx.focus_handle()).tab_stop(true);
-    context.focus.borrow_mut().insert(key, handle.clone());
-    handle
-}
-
-fn remove_box_stop(context: &RenderContext, item_id: &str, slot: TextBoxSlot) {
-    let key = format!("scroll-{}:{item_id}", slot.key());
-    context.focus.borrow_mut().remove(&key);
-}
-
-fn existing_bar(
-    context: &RenderContext,
-    item_id: &str,
-    slot: TextBoxSlot,
-) -> Option<Entity<ScrollBarView>> {
-    let map = context.approval.scroll.borrow();
-    let handles = map.get(item_id)?;
-    match slot {
-        TextBoxSlot::Detail => handles.detail_bar.clone(),
-        TextBoxSlot::Reason => handles.reason_bar.clone(),
-    }
-}
-
-fn ensure_box_bar(
-    context: &RenderContext,
-    item_id: &str,
-    slot: TextBoxSlot,
-    handle: &ScrollHandle,
-    cx: &mut App,
-) -> Entity<ScrollBarView> {
-    if let Some(bar) = existing_bar(context, item_id, slot) {
-        return bar;
-    }
-    let weak = context.weak.clone();
-    let callback: crate::scroll_bar_view::ScrollBarCallback = Rc::new(move |_, cx| {
-        let _ = weak.update(cx, |_view, cx| cx.notify());
-    });
-    let id = format!("scroll-bar-approval-{}-{item_id}", slot.key());
-    let source = ScrollSource::Handle(handle.clone());
-    let bar = cx.new(|_| ScrollBarView::new(source, id, Some(callback)));
-    let mut map = context.approval.scroll.borrow_mut();
-    let handles = map.entry(item_id.to_string()).or_default();
-    match slot {
-        TextBoxSlot::Detail => handles.detail_bar = Some(bar.clone()),
-        TextBoxSlot::Reason => handles.reason_bar = Some(bar.clone()),
-    }
-    bar
 }
 
 #[allow(clippy::too_many_arguments)]

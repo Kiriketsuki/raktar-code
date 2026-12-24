@@ -386,7 +386,7 @@ impl MainWindow {
             providers: providers.view(),
             context: facts.context,
             connected,
-            can_operate: true,
+            can_operate: self.queue.can_operate,
             check_running: self.composer.notice_check.is_some(),
             text,
             has_project: facts.has_project,
@@ -428,6 +428,7 @@ impl MainWindow {
         let layout = composer_row_layout(width, view.mode_placement != ModePlacement::ChooserOnly);
         let changing = self.composer_mode_changing();
         let (stop, stop_click) = self.stop_action(cx);
+        let queue_edit = self.composer_queue_edit_button();
         let targets = ComposerRowTargets {
             chooser_focus: self.composer.chooser_focus.clone(),
             mode_focus: self.composer.mode_focus.clone(),
@@ -454,6 +455,7 @@ impl MainWindow {
             )),
             stop,
             stop_click,
+            queue_edit,
             popup_anchor: self.composer.chooser_anchor,
         };
         render_composer_row(theme, view, layout, changing, popup, targets)

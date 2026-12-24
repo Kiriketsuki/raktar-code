@@ -190,6 +190,7 @@ impl MainWindow {
     ) -> Div {
         self.apply_draft_composer_requests(window, cx);
         self.apply_thread_composer_requests(window, cx);
+        self.apply_queue_focus_requests(window, cx);
         let thread_composer = self.thread_composer_element(theme, window, cx);
         let window_width = window.viewport_size().width.as_f32();
         let area_width = if self.composer.area_width > 0.0 {
@@ -198,15 +199,20 @@ impl MainWindow {
             window_width
         };
         let column_width = crate::timeline_layout::column_layout(window_width, area_width).width;
-        let stop_line = self.stop_line().cloned().map(|line| {
-            let run_id = line.run_id.clone();
-            let focus = self.stop.emergency_focus.clone();
-            let click = cx.listener(move |this: &mut MainWindow, _: &ClickEvent, _window, cx| {
-                this.handle_emergency_stop_click(run_id.clone(), cx);
-            });
-            crate::stop_line_view::render_stop_line(theme, &line, column_width, &focus, click)
-                .into_any_element()
-        });
+        let stop_line = if self.timeline_shows_queue() {
+            None
+        } else {
+            self.stop_line().cloned().map(|line| {
+                let run_id = line.run_id.clone();
+                let focus = self.stop.emergency_focus.clone();
+                let click =
+                    cx.listener(move |this: &mut MainWindow, _: &ClickEvent, _window, cx| {
+                        this.handle_emergency_stop_click(run_id.clone(), cx);
+                    });
+                crate::stop_line_view::render_stop_line(theme, &line, column_width, &focus, click)
+                    .into_any_element()
+            })
+        };
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
         let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
@@ -310,6 +316,7 @@ impl MainWindow {
     pub(crate) fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
         if before != after {
+            self.sync_queue_for_route_change();
             self.run_failure.column.forget_thread();
             self.on_thread_left_for_mode(before.as_deref());
             self.prune_thread_mode_state(before.as_deref());
@@ -325,10 +332,8 @@ impl MainWindow {
         self.prepare_approval_hold_for_thread_data(data.as_ref(), cx);
         self.sync_thread_mode_state();
         self.sync_chooser_popup(cx);
-        self.timeline
-            .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
+        self.sync_queue_and_timeline(data, cx);
         self.notify_decline_pending_updated(cx);
-        self.sync_stop_state(cx);
         self.sync_run_failure_notice(cx);
     }
 }

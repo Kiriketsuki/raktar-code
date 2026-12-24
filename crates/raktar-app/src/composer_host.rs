@@ -175,7 +175,11 @@ impl MainWindow {
         }
         self.composer.text_check = text_check(text);
         if let Some(key) = self.current_thread_key() {
-            set_thread_text(cx, &key, text.to_string());
+            if self.queue.model.is_editing_thread(&key) {
+                self.on_queue_edit_text_changed(text, cx);
+            } else {
+                set_thread_text(cx, &key, text.to_string());
+            }
         } else if self.view.route().draft_id().is_some() {
             self.drafts.text_check = self.composer.text_check;
         }
@@ -190,6 +194,10 @@ impl MainWindow {
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
         self.composer.text_check = text_check(&text);
+        if self.queue.model.is_editing_thread(&key) {
+            self.on_queue_edit_text_changed(&text, cx);
+            return;
+        }
         self.on_thread_text_changed_for_approvals(&key, &text, window, cx);
         set_thread_text(cx, &key, text);
     }
@@ -602,7 +610,11 @@ impl MainWindow {
             TextCheck::TooLong { excess } => Some(composer_texts::too_long_notice(excess)),
             _ => None,
         };
-        let approval_note = self.composer_approval_note(cx);
+        let approval_note = if self.is_editing_queued_message() {
+            None
+        } else {
+            self.composer_approval_note(cx)
+        };
         let row = self.composer_control_row(theme, &view, composer_width, cx);
         Some(ThreadComposerInput {
             composer,

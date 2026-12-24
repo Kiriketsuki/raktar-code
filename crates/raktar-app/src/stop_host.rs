@@ -80,6 +80,9 @@ impl MainWindow {
     }
 
     pub(crate) fn composer_stop_button(&self) -> Option<StopButtonInput> {
+        if self.is_editing_queued_message() {
+            return None;
+        }
         let thread_id = match self.view.route() {
             Route::Thread { thread_id, .. } => thread_id,
             Route::Home | Route::Draft { .. } | Route::Unknown => return None,
@@ -105,7 +108,15 @@ impl MainWindow {
         self.apply_stop_input(StopInput::Connection { state }, cx);
     }
 
+    pub(crate) fn sync_stop_state_without_tail(&mut self, cx: &mut Context<Self>) {
+        self.sync_stop_state_inner(false, cx);
+    }
+
     pub(crate) fn sync_stop_state(&mut self, cx: &mut Context<Self>) {
+        self.sync_stop_state_inner(true, cx);
+    }
+
+    fn sync_stop_state_inner(&mut self, update_tail: bool, cx: &mut Context<Self>) {
         let clock = stop_clock(cx, self.stop.clock_start);
         let active = self.route_thread_id();
         let had_line = self.stop.line.is_some();
@@ -145,7 +156,7 @@ impl MainWindow {
             }
         }
         self.apply_stop_outputs(outputs, cx);
-        self.sync_stop_render(cx);
+        self.sync_stop_render_inner(update_tail, cx);
         let has_line = self.stop.line.is_some();
         if had_line != has_line || self.stop.timer_active != has_line {
             self.reschedule_stop_timer(cx);
@@ -447,11 +458,17 @@ impl MainWindow {
     }
 
     fn sync_stop_render(&mut self, cx: &mut Context<Self>) {
+        self.sync_stop_render_inner(true, cx);
+    }
+
+    fn sync_stop_render_inner(&mut self, update_tail: bool, cx: &mut Context<Self>) {
         let had_line = self.stop.line.is_some();
         let active = self.route_thread_id();
         self.stop.line = active.as_deref().and_then(|id| self.stop.model.line(id));
         let has_line = self.stop.line.is_some();
-        if had_line != has_line {
+        if update_tail && self.timeline_shows_queue() {
+            self.sync_queue_tail_only(cx);
+        } else if had_line != has_line {
             self.timeline
                 .update(cx, |timeline, cx| timeline.on_viewport_changed(cx));
         }

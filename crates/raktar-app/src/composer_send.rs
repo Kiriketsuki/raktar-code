@@ -131,6 +131,10 @@ impl MainWindow {
     }
 
     pub(crate) fn on_thread_composer_send(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.is_editing_queued_message() {
+            self.on_queue_edit_submit(cx);
+            return;
+        }
         let Some(key) = self.current_thread_key() else {
             return;
         };

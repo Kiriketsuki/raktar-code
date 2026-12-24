@@ -234,6 +234,7 @@ impl MainWindow {
         if old_identity == new_identity {
             return;
         }
+        self.on_queue_environment_identity_changed(&old_identity, cx);
         let Some(next) =
             local_state(cx).map(|state| delete_environment_saved_data(state, &old_identity))
         else {

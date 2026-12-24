@@ -498,6 +498,7 @@ pub(crate) struct ComposerRowTargets {
     pub send_click: ClickAction,
     pub stop: Option<StopButtonInput>,
     pub stop_click: Option<ClickAction>,
+    pub queue_edit: Option<crate::queue_edit_model::QueueEditButtonState>,
     pub popup_anchor: PopupAnchor,
 }
 
@@ -668,6 +669,7 @@ pub(crate) fn render_composer_row(
         send_click,
         stop,
         stop_click,
+        queue_edit,
         popup_anchor,
     } = targets;
     let mut row = composer_row_base();
@@ -704,16 +706,26 @@ pub(crate) fn render_composer_row(
     if layout.mode_width > 0.0 {
         row = row.child(mode_dom);
     }
-    row = row.child(action_slot(
-        theme,
-        view,
-        layout,
-        &send_focus,
-        stop,
-        stop_click,
-        send_click,
-    ));
-    row
+    let action = match queue_edit {
+        Some(edit) => crate::queue_view::render_queue_save_button(
+            theme,
+            &edit,
+            layout.send_width,
+            &send_focus,
+            send_click,
+        )
+        .into_any_element(),
+        None => action_slot(
+            theme,
+            view,
+            layout,
+            &send_focus,
+            stop,
+            stop_click,
+            send_click,
+        ),
+    };
+    row.child(action)
 }
 
 fn composer_row_base() -> Div {

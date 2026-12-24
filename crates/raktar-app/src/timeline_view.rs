@@ -44,6 +44,7 @@ pub struct TimelineView {
     pub(crate) model: TimelineModel,
     pub(crate) approval: ApprovalViewState,
     pub(crate) tool_views: crate::tool_row_view::ToolViewState,
+    pub(crate) queue_tail: crate::queue_view::TimelineTailState,
     pub(crate) list: ListState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
@@ -94,6 +95,7 @@ impl TimelineView {
             model: TimelineModel::new(),
             approval: ApprovalViewState::new(),
             tool_views: crate::tool_row_view::ToolViewState::new(),
+            queue_tail: crate::queue_view::TimelineTailState::new(),
             list,
             rows: Rc::new(RefCell::new(Vec::new())),
             entries: Rc::new(RefCell::new(Vec::new())),
@@ -162,6 +164,7 @@ impl TimelineView {
         self.focus.borrow_mut().clear();
         self.approval.clear();
         self.tool_views.clear();
+        self.queue_tail.clear();
         self.hovered = None;
         self.note = None;
         self.list.reset(0);
@@ -338,7 +341,9 @@ impl TimelineView {
         };
         let next_expanded = Rc::new(self.model.expanded_rows().clone());
         let old = self.entry_count;
-        let new = next_entries.len();
+        let new = next_entries
+            .len()
+            .saturating_add(self.queue_tail.entry_count());
         match (old, new) {
             (_, 0) => self.list.reset(0),
             (old, new) if old != new => {
@@ -730,7 +735,19 @@ impl TimelineView {
     fn list_element(&self, context: RenderContext) -> gpui::List {
         let rows = self.rows.clone();
         let entries = self.entries.clone();
+        let tail = self.queue_tail.data.clone();
+        let tail_focus = self.queue_tail.focus.clone();
         list(self.list.clone(), move |index, window, cx| {
+            let base_len = entries.borrow().len();
+            if index >= base_len {
+                return crate::queue_view::render_tail_entry(
+                    index.saturating_sub(base_len),
+                    &tail,
+                    &tail_focus,
+                    &context,
+                    cx,
+                );
+            }
             let Some(entry) = entries.borrow().get(index).cloned() else {
                 return div().into_any_element();
             };
@@ -759,3 +776,5 @@ mod timeline_chrome;
 mod timeline_place;
 
 mod tool_row_host;
+
+mod timeline_queue;

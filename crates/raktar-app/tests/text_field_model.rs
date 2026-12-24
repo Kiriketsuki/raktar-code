@@ -539,6 +539,11 @@ fn r1_4_composition_cancel_and_owner_value_leave_clean_state() {
     assert!(!restored.is_composing());
     assert_eq!(restored.value(), "back");
     assert!(restored.undo_depth() >= 1);
+    // Spec 07 E13: a read-only path field keeps its start in view.
+    let start = TextModel::new(TextConfig::single_line()).set_value_at_start("a long path", 0);
+    assert_eq!(start.value(), "a long path");
+    assert_eq!(start.cursor(), Position::new(0, 0));
+    assert_eq!(start.selection(), None);
 }
 
 #[test]

@@ -89,6 +89,7 @@ impl MainWindow {
     }
 
     pub fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
+        self.welcome_gate.record_catalog_data();
         self.set_app_shown();
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);

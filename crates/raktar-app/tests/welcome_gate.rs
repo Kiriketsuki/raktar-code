@@ -23,12 +23,13 @@ use raktar_app::shortcuts::{GPUI_PRIMARY_MACOS, GPUI_PRIMARY_OTHER, Platform};
 use raktar_app::sidebar_view::{SIDEBAR_PANEL_ID, SIDEBAR_TOGGLE_ID};
 use raktar_app::storage::{FileStateStore, PREFERENCES_FILE};
 use raktar_app::supervision::{StartupFailureKind, SupervisionEffect};
+use raktar_app::text_field::Position;
 use raktar_app::welcome_gate_model::{LocalSettingsState, WelcomeOutput};
 use raktar_app::welcome_gate_texts as gate_texts;
 use raktar_app::welcome_gate_view::{
-    WELCOME_AGENT_CHECKING_ID, WELCOME_GATE_ID, WELCOME_OPEN_PROVIDERS_ID, WELCOME_PENDING_ID,
-    WELCOME_RECOVERY_ID, WELCOME_RELOAD_ID, WELCOME_RETRY_ID, WELCOME_START_PRIMARY_ID,
-    WELCOME_START_WITHOUT_AGENT_ID,
+    WELCOME_AGENT_CHECKING_ID, WELCOME_COLUMN_MAX_WIDTH, WELCOME_GATE_ID,
+    WELCOME_OPEN_PROVIDERS_ID, WELCOME_PENDING_ID, WELCOME_RECOVERY_COLUMN_ID, WELCOME_RECOVERY_ID,
+    WELCOME_RELOAD_ID, WELCOME_RETRY_ID, WELCOME_START_PRIMARY_ID, WELCOME_START_WITHOUT_AGENT_ID,
 };
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{CatalogPhase, ConnectionState, ConnectionUpdate};
@@ -90,6 +91,25 @@ fn open_window(
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     prepare(dir.path());
+    open_window_in(cx, dir, width, height)
+}
+fn open_window_with_shell(
+    cx: &mut TestAppContext,
+    name: &str,
+    width: i32,
+    height: i32,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let (dir, window, visual) = open_window_in(cx, TempDir::new(name), width, height);
+    let handle = support::spawn_unstarted_worker(dir.path());
+    support::install_shell_runtime(cx, dir.path(), width, height, handle);
+    (dir, window, visual)
+}
+fn open_window_in(
+    cx: &mut TestAppContext,
+    dir: TempDir,
+    width: i32,
+    height: i32,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let store = FileStateStore::new(dir.path());
     let placement = Placement {
         x: 0,
@@ -113,7 +133,6 @@ fn open_window(
     support::draw(&mut visual);
     (dir, window, visual)
 }
-
 fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual.debug_bounds(selector).expect("control bounds");
     visual.simulate_click(bounds.center(), Modifiers::none());
@@ -140,7 +159,6 @@ fn connected_snapshot() -> ShellEvent {
         readiness_seen: true,
     })
 }
-
 fn connect(visual: &mut VisualTestContext, window: AnyWindowHandle) {
     with_main_view(visual, window, |view, _window, cx| {
         view.apply_shell_event(connected_snapshot(), ZERO, cx);
@@ -559,6 +577,36 @@ fn e14_a11_reload_clears_recovery_and_times_out_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn e14_reload_ignores_old_facts_until_the_retry_mark(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window_with_shell(cx, "reload-order", 1100, 780);
+    connect(&mut visual, window);
+    let four = Duration::from_secs(4);
+    poll_at(&mut visual, window, four);
+    assert!(visual.debug_bounds(WELCOME_RELOAD_ID).is_some());
+    click(&mut visual, WELCOME_RELOAD_ID);
+    apply_catalog(&mut visual, window, empty_catalog());
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::Environment(environment_data(checking_record(), Some("Agent"))),
+            ZERO,
+            cx,
+        );
+    });
+    assert!(wait_for(&mut visual, window, four, |view| {
+        view.welcome_local_settings_state() == LocalSettingsState::Ready
+            && !view.welcome_reload_waiting()
+    }));
+    poll_at(&mut visual, window, four);
+    assert!(visual.debug_bounds(WELCOME_PENDING_ID).is_some());
+    apply_catalog(&mut visual, window, empty_catalog());
+    deliver_environment(&mut visual, window, checking_record(), Some("Agent"));
+    assert!(wait_for(&mut visual, window, four, |view| {
+        matches!(view.welcome_gate_output(), WelcomeOutput::Gate(_))
+    }));
+    assert!(visual.debug_bounds(WELCOME_GATE_ID).is_some());
+}
+
+#[gpui::test]
 fn e14_startup_failure_shows_shell_error_view_and_not_the_reload_notice(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window(cx, "startup-failure", 1100, 780, |_| {});
     with_main_view(&mut visual, window, |view, _window, cx| {
@@ -704,6 +752,14 @@ fn e13_o4_unreadable_settings_notice_names_path_and_copies_it(cx: &mut TestAppCo
     });
     connect(&mut visual, window);
     assert!(visual.debug_bounds(WELCOME_RECOVERY_ID).is_some());
+    let root = visual
+        .debug_bounds(WELCOME_RECOVERY_ID)
+        .expect("recovery root");
+    let column = visual
+        .debug_bounds(WELCOME_RECOVERY_COLUMN_ID)
+        .expect("recovery column");
+    assert!(column.size.width.as_f32() <= WELCOME_COLUMN_MAX_WIDTH);
+    assert!((column.center().x.as_f32() - root.center().x.as_f32()).abs() <= 1.0);
     let expected = dir
         .path()
         .join(PREFERENCES_FILE)
@@ -719,6 +775,10 @@ fn e13_o4_unreadable_settings_notice_names_path_and_copies_it(cx: &mut TestAppCo
     })
     .expect("path field");
     assert_eq!(field.read_with(&visual, |view, _cx| view.value()), expected);
+    assert_eq!(
+        field.read_with(&visual, |view, _cx| view.cursor()),
+        Position::new(0, 0)
+    );
     field.update_in(&mut visual, |field, window, cx| {
         field.focus(window, cx);
     });

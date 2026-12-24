@@ -46,9 +46,7 @@ use crate::theme::{
 };
 use crate::timeline_view::TimelineView;
 use crate::welcome_gate_host::WelcomeGateHost;
-use crate::window_placement::{
-    Placement, PlacementTracker, Rect, default_placement, restore_placement,
-};
+use crate::window_placement::{Placement, PlacementTracker, Rect, initial_placement};
 use crate::window_title::window_title;
 
 /// Start the local server, then create the hidden main window. Spec 08 B1 to B5.
@@ -94,12 +92,7 @@ fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement)> {
         }
     };
     let store = FileStateStore::new(state_home.clone());
-    let displays = current_displays(cx);
-    let placement = restore_placement(
-        store.load_window_placement(),
-        &displays,
-        primary_display(cx),
-    );
+    let placement = resolve_initial_placement(cx, store.load_window_placement());
     Some((state_home, store, placement))
 }
 
@@ -136,7 +129,7 @@ pub fn open_main_window(cx: &mut App) {
         open_error_window(cx, ErrorOrigin::Startup, message);
         return;
     }
-    let placement = current_placement(cx).unwrap_or_else(|| default_placement(primary_display(cx)));
+    let placement = current_placement(cx).unwrap_or_else(|| resolve_initial_placement(cx, None));
     let title = window_title(None, None);
     let options = main_window_options(placement, title);
     let opened = cx.open_window(options, |window, cx| {
@@ -472,6 +465,10 @@ impl MainWindow {
                 self.apply_visit_thread_result(&command_id, result);
                 false
             }
+            ShellEvent::RetryStarted => {
+                self.welcome_gate.end_reload_wait();
+                false
+            }
             ShellEvent::StopThread { command_id, result } => {
                 self.apply_stop_reply(command_id, result, cx)
             }
@@ -752,9 +749,16 @@ fn current_displays(cx: &App) -> Vec<Rect> {
         .collect()
 }
 
-fn primary_display(cx: &App) -> Option<Rect> {
-    cx.primary_display()
-        .map(|display| display_rect(display.as_ref()))
+fn resolve_initial_placement(cx: &App, saved: Option<Placement>) -> Placement {
+    let displays = current_displays(cx);
+    let primary = cx.primary_display();
+    let main_display = primary
+        .as_ref()
+        .map(|display| display_rect(display.as_ref()));
+    let free_area = primary
+        .as_ref()
+        .map(|display| free_area_rect(display.as_ref()));
+    initial_placement(free_area, main_display, saved, &displays)
 }
 
 fn display_rect(display: &dyn PlatformDisplay) -> Rect {
@@ -767,6 +771,23 @@ fn display_rect(display: &dyn PlatformDisplay) -> Rect {
     }
 }
 
+fn free_area_rect(display: &dyn PlatformDisplay) -> Rect {
+    free_area_rect_from_bounds(display.visible_bounds())
+}
+
+fn free_area_rect_from_bounds(bounds: Bounds<Pixels>) -> Rect {
+    let left = bounds.origin.x.as_f32().ceil() as i32;
+    let top = bounds.origin.y.as_f32().ceil() as i32;
+    let right = (bounds.origin.x.as_f32() + bounds.size.width.as_f32()).floor() as i32;
+    let bottom = (bounds.origin.y.as_f32() + bounds.size.height.as_f32()).floor() as i32;
+    Rect {
+        x: left,
+        y: top,
+        width: right.saturating_sub(left).max(0),
+        height: bottom.saturating_sub(top).max(0),
+    }
+}
+
 fn viewport_width(window: &Window) -> i32 {
     window.viewport_size().width.as_f32().round() as i32
 }
@@ -776,4 +797,18 @@ fn bounds_from_placement(placement: Placement) -> Bounds<Pixels> {
         point(px(placement.x as f32), px(placement.y as f32)),
         size(px(placement.width as f32), px(placement.height as f32)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b6_a3_free_area_rounding_never_grows_the_window_past_the_display() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1092.8), px(693.3333)));
+        let rect = free_area_rect_from_bounds(bounds);
+        assert_eq!((rect.x, rect.y, rect.width, rect.height), (0, 0, 1092, 693));
+        assert!(rect.right() as f32 <= 1092.8);
+        assert!(rect.bottom() as f32 <= 693.3333);
+    }
 }

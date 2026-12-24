@@ -567,7 +567,7 @@ fn b222_a68_work_panel_shortcuts_do_nothing_with_a_modal_part(cx: &mut TestAppCo
         );
     });
     with_main_view(&mut visual, window, |view, window, cx| {
-        let focus = view.work_panel_conversation_focus().clone();
+        let focus = view.root_focus().clone();
         window.focus(&focus, cx);
     });
     support::draw(&mut visual);

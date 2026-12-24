@@ -67,6 +67,7 @@ pub mod error_window;
 pub mod file_diff_model;
 pub mod file_diff_parser;
 pub mod file_diff_texts;
+pub mod file_diff_view;
 pub mod file_preview_lines;
 pub mod file_preview_model;
 pub mod file_preview_texts;

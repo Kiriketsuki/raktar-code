@@ -435,8 +435,8 @@ impl MainWindow {
                 true
             }
             ShellEvent::FileDiff { read_id, result } => {
-                let _ = (read_id, result);
-                false
+                self.apply_file_diff_event(read_id, result, cx);
+                true
             }
             ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
                 self.apply_providers_event(

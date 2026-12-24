@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::environment_bindings::KeyboardBindings;
+use crate::file_diff_view::{FileDiffHandlers, render_file_diff};
 use crate::file_preview_view::{FilePreviewHandlers, render_file_preview};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::shortcuts::{Platform, effective_work_panel_toggle_chord, shortcut_label};
@@ -48,6 +49,7 @@ pub struct WorkPanelTabHandlers {
     pub close: WorkPanelTabAction,
     pub tab_scroll: ScrollHandle,
     pub preview: Option<FilePreviewHandlers>,
+    pub diff: Option<FileDiffHandlers>,
 }
 
 struct WorkPanelTooltip {
@@ -184,7 +186,12 @@ pub fn render_work_panel_panel(
         .border_color(rgb(theme.palette.border))
         .track_focus(focus)
         .child(tab_strip(theme, state, tab_focuses, &handlers))
-        .child(panel_content(theme, state, handlers.preview.as_ref()));
+        .child(panel_content(
+            theme,
+            state,
+            handlers.preview.as_ref(),
+            handlers.diff.as_ref(),
+        ));
     match view.placement {
         WorkPanelPlacement::Overlay => panel
             .absolute()
@@ -354,6 +361,7 @@ fn panel_content(
     theme: &Theme,
     state: &WorkPanelThreadState,
     preview_handlers: Option<&FilePreviewHandlers>,
+    diff_handlers: Option<&FileDiffHandlers>,
 ) -> impl IntoElement {
     if state.tabs().is_empty() {
         return div()
@@ -397,6 +405,20 @@ fn panel_content(
                 preview,
                 preview_handlers,
             ));
+    }
+    if let (Some(WorkPanelTab::Diff(diff)), Some(diff_handlers)) =
+        (state.active_tab(), diff_handlers)
+    {
+        return div()
+            .id(WORK_PANEL_CONTENT_ID)
+            .debug_selector(|| WORK_PANEL_CONTENT_ID.to_string())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.0))
+            .p(px(WORK_PANEL_BODY_PADDING))
+            .child(render_file_diff(theme, diff, diff_handlers));
     }
     div()
         .id(WORK_PANEL_CONTENT_ID)

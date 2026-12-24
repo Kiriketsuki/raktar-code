@@ -32,7 +32,9 @@ use crate::work_panel_view::{
 
 const OVERLAY_PART_ID: &str = WORK_PANEL_OVERLAY_ID;
 
+mod file_diff_controller;
 mod file_preview_controller;
+use file_diff_controller::FileDiffRuntime;
 use file_preview_controller::FilePreviewRuntime;
 
 pub(crate) struct WorkPanelRuntime {
@@ -43,6 +45,7 @@ pub(crate) struct WorkPanelRuntime {
     overlay_focus_return: FocusReturn,
     overlay_registered: bool,
     preview: FilePreviewRuntime,
+    diff: FileDiffRuntime,
     tab_strip_scroll: ScrollHandle,
 }
 
@@ -56,6 +59,7 @@ impl WorkPanelRuntime {
             overlay_focus_return: FocusReturn::new(),
             overlay_registered: false,
             preview: FilePreviewRuntime::new(),
+            diff: FileDiffRuntime::new(),
             tab_strip_scroll: ScrollHandle::default(),
         }
     }
@@ -240,6 +244,12 @@ impl MainWindow {
         if self.work_panel.panel_focus.is_focused(window) {
             return true;
         }
+        if self
+            .current_work_panel_thread_key()
+            .is_some_and(|key| self.work_panel.diff.has_focus(&key, window))
+        {
+            return true;
+        }
         let state = self.current_work_panel_state();
         state.tabs().iter().any(|tab| {
             self.work_panel
@@ -303,6 +313,7 @@ impl MainWindow {
         };
         let next = self.work_panel.model.clone().open_diff(&key);
         self.work_panel.model = next;
+        self.work_panel.diff.ensure_for_thread(&key, cx);
         self.work_panel.ensure_tab_focuses(cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.focus_work_panel_active_tab(window, cx);
@@ -349,6 +360,9 @@ impl MainWindow {
         self.work_panel.model = self.work_panel.model.clone().set_thread(&key, next);
         self.work_panel.tab_focuses.remove(&closed_key);
         self.work_panel.preview.forget(&closed_key);
+        if closed_key == WorkPanelTabKey::Diff {
+            self.work_panel.diff.forget_thread(&key);
+        }
         self.sync_work_panel_overlay(Some(&mut *window), cx);
         if focused_before {
             self.focus_work_panel_after_close(window, cx);
@@ -461,11 +475,17 @@ impl MainWindow {
             .filter(|tab| tab.file_preview().is_some())
             .map(WorkPanelTab::key);
         let preview = preview_key.and_then(|key| self.work_panel.preview.handlers_for(&key, cx));
+        let diff = state
+            .active_tab()
+            .filter(|tab| tab.file_diff().is_some())
+            .and_then(|_| self.current_work_panel_thread_key())
+            .and_then(|key| self.work_panel.diff.handlers_for(&key, cx));
         let handlers = WorkPanelTabHandlers {
             select: tab_select_action(cx),
             close: tab_close_action(cx),
             tab_scroll: self.work_panel.tab_strip_scroll.clone(),
             preview,
+            diff,
         };
         match frame.placement {
             WorkPanelPlacement::Docked => row.child(render_work_panel_panel(

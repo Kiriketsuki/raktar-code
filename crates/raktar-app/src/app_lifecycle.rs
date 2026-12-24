@@ -209,6 +209,31 @@ pub(crate) fn start_file_content_read(
         .is_ok()
 }
 
+pub(crate) fn start_file_diff_read(
+    cx: &App,
+    read_id: u64,
+    folder: String,
+    file_path: String,
+    previous_path: Option<String>,
+    ignore_white_space: bool,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell
+        .start_file_diff_read(
+            read_id,
+            folder,
+            file_path,
+            previous_path,
+            ignore_white_space,
+        )
+        .is_ok()
+}
+
 pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
     let Some(shell) = cx
         .try_global::<AppRuntime>()

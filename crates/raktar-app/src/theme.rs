@@ -22,6 +22,11 @@ const LIGHT_CODE_FUNCTION: u32 = 0x1F5FBF;
 const LIGHT_CODE_CONSTANT: u32 = 0xA0246B;
 const LIGHT_CODE_OPERATOR: u32 = 0x5A4A00;
 const LIGHT_CODE_PUNCTUATION: u32 = 0x5C6570;
+const LIGHT_DIFF_ADDED_BACKGROUND: u32 = 0xE6FFEC;
+const LIGHT_DIFF_REMOVED_BACKGROUND: u32 = 0xFFEBE9;
+const LIGHT_DIFF_HUNK_BACKGROUND: u32 = 0xEEF4FF;
+const LIGHT_DIFF_ADDED_FOREGROUND: u32 = 0x1A6B3C;
+const LIGHT_DIFF_REMOVED_FOREGROUND: u32 = 0xB42318;
 
 const DARK_BACKGROUND: u32 = 0x16181D;
 const DARK_PANEL: u32 = 0x1F2229;
@@ -42,6 +47,11 @@ const DARK_CODE_FUNCTION: u32 = 0x82AAFF;
 const DARK_CODE_CONSTANT: u32 = 0xFF9E64;
 const DARK_CODE_OPERATOR: u32 = 0xD9C27A;
 const DARK_CODE_PUNCTUATION: u32 = 0xB0B6C0;
+const DARK_DIFF_ADDED_BACKGROUND: u32 = 0x162B1E;
+const DARK_DIFF_REMOVED_BACKGROUND: u32 = 0x321C1E;
+const DARK_DIFF_HUNK_BACKGROUND: u32 = 0x1B263B;
+const DARK_DIFF_ADDED_FOREGROUND: u32 = 0x7EE787;
+const DARK_DIFF_REMOVED_FOREGROUND: u32 = 0xFF7B72;
 
 pub const WINDOW_DEFAULT_WIDTH: i32 = 1100;
 pub const WINDOW_DEFAULT_HEIGHT: i32 = 780;
@@ -160,6 +170,11 @@ pub const WORK_PANEL_NARROW_MAX_WIDTH: i32 = 384;
 pub const WORK_PANEL_HEADER_HEIGHT: f32 = 39.0;
 pub const WORK_PANEL_TAB_HEIGHT: f32 = 32.0;
 pub const WORK_PANEL_BODY_PADDING: f32 = 12.0;
+pub const DIFF_LINE_HEIGHT: f32 = 18.0;
+pub const DIFF_LINE_NUMBER_WIDTH: f32 = 40.0;
+pub const DIFF_SIGN_WIDTH: f32 = 16.0;
+pub const DIFF_OVERDRAW: f32 = 80.0;
+pub const DIFF_SPLIT_SIDE_MIN_WIDTH: f32 = 220.0;
 pub const SETTINGS_MODAL_MIN_WIDTH: f32 = 640.0;
 pub const SETTINGS_NARROW_WIDTH: f32 = 768.0;
 pub const SETTINGS_WIDE_MARGIN_WIDTH: f32 = 1024.0;
@@ -229,6 +244,11 @@ pub struct Palette {
     pub code_constant: u32,
     pub code_operator: u32,
     pub code_punctuation: u32,
+    pub diff_added_background: u32,
+    pub diff_removed_background: u32,
+    pub diff_hunk_background: u32,
+    pub diff_added_foreground: u32,
+    pub diff_removed_foreground: u32,
 }
 
 pub const LIGHT_PALETTE: Palette = Palette {
@@ -251,6 +271,11 @@ pub const LIGHT_PALETTE: Palette = Palette {
     code_constant: LIGHT_CODE_CONSTANT,
     code_operator: LIGHT_CODE_OPERATOR,
     code_punctuation: LIGHT_CODE_PUNCTUATION,
+    diff_added_background: LIGHT_DIFF_ADDED_BACKGROUND,
+    diff_removed_background: LIGHT_DIFF_REMOVED_BACKGROUND,
+    diff_hunk_background: LIGHT_DIFF_HUNK_BACKGROUND,
+    diff_added_foreground: LIGHT_DIFF_ADDED_FOREGROUND,
+    diff_removed_foreground: LIGHT_DIFF_REMOVED_FOREGROUND,
 };
 
 pub const DARK_PALETTE: Palette = Palette {
@@ -273,6 +298,11 @@ pub const DARK_PALETTE: Palette = Palette {
     code_constant: DARK_CODE_CONSTANT,
     code_operator: DARK_CODE_OPERATOR,
     code_punctuation: DARK_CODE_PUNCTUATION,
+    diff_added_background: DARK_DIFF_ADDED_BACKGROUND,
+    diff_removed_background: DARK_DIFF_REMOVED_BACKGROUND,
+    diff_hunk_background: DARK_DIFF_HUNK_BACKGROUND,
+    diff_added_foreground: DARK_DIFF_ADDED_FOREGROUND,
+    diff_removed_foreground: DARK_DIFF_REMOVED_FOREGROUND,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

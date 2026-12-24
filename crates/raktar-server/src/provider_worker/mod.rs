@@ -8,14 +8,13 @@ mod paths;
 mod policy;
 mod router;
 mod settings;
+mod system;
 mod worker;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use raktar_core::EmergencyStopOutcome;
-use raktar_host::HostForceHandle;
 use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
     TurnStartRequest, TurnStopReply, TurnStopRequest,
@@ -24,11 +23,12 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 use crate::command_task::CommandHandle;
-use crate::host_link::{HostLink, HostLinkTasks, spawn_host_link};
+use crate::host_link::HostLink;
 use crate::store_task::StoreHandle;
 
 use self::router::{RouterState, WorkerSlot, live_worker_commands, spawn_thread_worker_close};
 use self::settings::load_provider;
+use self::system::{SHUTDOWN_WAIT, settings_close_wait};
 use worker::{
     CloseReason, MSG_SETTINGS_CHANGED, SharedState, TAG_SETTINGS_CHANGED, WorkerCommand,
     WorkerInit, WorkerStartReply, run_worker,
@@ -46,6 +46,8 @@ pub use data::{
     ProviderEvent, ProviderInput, ProviderSnapshot, ProviderTurnStatus, ProviderWorkerRecord,
     TurnRecord, WorkerStatus,
 };
+pub(crate) use system::ProviderCloseWaiter;
+pub use system::ProviderWorkerSystem;
 
 #[cfg(feature = "test-support")]
 pub fn approval_outcome_for_case(
@@ -58,10 +60,7 @@ pub fn approval_outcome_for_case(
     policy::outcome_for(mode, tool_kind, changed_paths, against_paths, folder, false)
 }
 
-const EVENT_CAPACITY: usize = 256;
 const WORKER_COMMAND_CAPACITY: usize = 32;
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(6);
-const SETTINGS_CLOSE_BUFFER: Duration = Duration::from_secs(2);
 const MAX_START_ATTEMPTS_ON_SETTINGS_CHANGE: usize = 5;
 const TAG_WORKER_CLOSED: &str = "worker-closed";
 const TAG_NO_ACTIVE_TURN: &str = "no-active-turn";
@@ -84,75 +83,6 @@ pub struct ProviderWorkerHandle {
     events: broadcast::Sender<ProviderEvent>,
     router: Arc<tokio::sync::Mutex<RouterState>>,
     commands: Option<CommandHandle>,
-}
-
-pub struct ProviderWorkerSystem {
-    handle: ProviderWorkerHandle,
-    host_tasks: Option<HostLinkTasks>,
-}
-
-impl ProviderWorkerSystem {
-    pub fn start(store: StoreHandle, config: ProviderWorkerConfig) -> Self {
-        Self::start_with_commands(store, config, None)
-    }
-
-    pub(crate) fn start_connected(
-        store: StoreHandle,
-        config: ProviderWorkerConfig,
-        commands: CommandHandle,
-    ) -> Self {
-        Self::start_with_commands(store, config, Some(commands))
-    }
-
-    fn start_with_commands(
-        store: StoreHandle,
-        config: ProviderWorkerConfig,
-        commands: Option<CommandHandle>,
-    ) -> Self {
-        let host_tasks = spawn_host_link();
-        let links = Arc::new(Mutex::new(Some(host_tasks.links.clone())));
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let handle = ProviderWorkerHandle {
-            store,
-            config,
-            links,
-            state: Arc::new(Mutex::new(ProviderSnapshot::default())),
-            events,
-            router: Arc::new(tokio::sync::Mutex::new(RouterState::default())),
-            commands,
-        };
-        Self {
-            handle,
-            host_tasks: Some(host_tasks),
-        }
-    }
-
-    pub fn handle(&self) -> ProviderWorkerHandle {
-        self.handle.clone()
-    }
-
-    pub(crate) fn force_handle(&self) -> Option<HostForceHandle> {
-        self.host_tasks
-            .as_ref()
-            .map(|tasks| tasks.links.force_handle())
-    }
-
-    pub async fn shutdown(mut self) {
-        self.shutdown_in_place().await;
-    }
-
-    pub(crate) async fn shutdown_in_place(&mut self) {
-        self.handle.close_all_workers().await;
-        if let Ok(mut links) = self.handle.links.lock() {
-            *links = None;
-        }
-        if let Some(tasks) = self.host_tasks.take() {
-            drop(tasks.links);
-            // The host tasks may finish after the wait limit.
-            let _ = timeout(SHUTDOWN_WAIT, tasks.router_join).await;
-            let _ = timeout(SHUTDOWN_WAIT, tasks.host_join).await;
-        }
-    }
 }
 
 impl ProviderWorkerHandle {
@@ -210,6 +140,7 @@ impl ProviderWorkerHandle {
             router.closing_receiver(thread_id)
         };
         if let Some(mut receiver) = receiver {
+            // A closed watch sender means the close task has already ended.
             let _ = receiver.wait_for(|done| *done).await;
         }
     }
@@ -232,6 +163,7 @@ impl ProviderWorkerHandle {
         }
         if let Some(mut closing_rx) = router.closing_receiver(&request.thread_id) {
             drop(router);
+            // A closed watch sender means the close task has already ended.
             let _ = closing_rx.wait_for(|done| *done).await;
             return StartAttempt::RetryForSettings;
         }
@@ -421,14 +353,14 @@ impl ProviderWorkerHandle {
         }
     }
 
-    pub async fn close_provider_workers(&self, provider_id: &str) {
+    pub(crate) async fn begin_close_provider_workers(
+        &self,
+        provider_id: &str,
+    ) -> ProviderCloseWaiter {
         let closing = {
             let mut router = self.router.lock().await;
             router.take_provider_workers(provider_id)
         };
-        if closing.is_empty() {
-            return;
-        }
         let mut receivers = Vec::with_capacity(closing.len());
         for slot in closing {
             receivers.push(slot.receiver);
@@ -441,16 +373,14 @@ impl ProviderWorkerHandle {
                 CloseReason::SettingsChanged,
             );
         }
-        let deadline = tokio::time::Instant::now() + settings_close_wait(&self.config);
-        for mut receiver in receivers {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if timeout(remaining, receiver.wait_for(|done| *done))
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
+        ProviderCloseWaiter::new(receivers, settings_close_wait(&self.config))
+    }
+
+    pub async fn close_provider_workers(&self, provider_id: &str) {
+        self.begin_close_provider_workers(provider_id)
+            .await
+            .wait()
+            .await;
     }
 
     async fn start_thread_worker_close(
@@ -567,7 +497,7 @@ impl ProviderWorkerHandle {
             }
         }
         for receiver in receivers {
-            // A worker may hit the wait limit; the host stop follows.
+            // A worker may hit the wait limit before the host stop runs.
             let _ = timeout(SHUTDOWN_WAIT, receiver).await;
         }
     }
@@ -625,13 +555,6 @@ fn spawn_worker(init: WorkerInit, inbox: mpsc::Receiver<WorkerCommand>, alive: A
         let _record = run_worker(init, inbox).await;
         alive.store(false, Ordering::SeqCst);
     });
-}
-
-fn settings_close_wait(config: &ProviderWorkerConfig) -> Duration {
-    config.close_session_timeout
-        + CONNECTION_CLOSE_TIMEOUT
-        + Duration::from_millis(config.stop_grace_ms)
-        + SETTINGS_CLOSE_BUFFER
 }
 
 fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, ProviderSnapshot> {

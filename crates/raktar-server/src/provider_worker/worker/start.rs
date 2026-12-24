@@ -76,6 +76,7 @@ impl WorkerActor {
         reply: oneshot::Sender<WorkerStartReply>,
     ) -> bool {
         self.close_worker(reason).await;
+        // A dropped close reply means the close caller stopped waiting.
         let _ = close_reply.send(());
         let start_reply = if reason == CloseReason::SettingsChanged {
             WorkerStartReply::RestartForSettings
@@ -84,6 +85,7 @@ impl WorkerActor {
                 error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
             })
         };
+        // A dropped start reply means the start caller stopped waiting.
         let _ = reply.send(start_reply);
         true
     }

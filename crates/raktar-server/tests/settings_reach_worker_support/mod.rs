@@ -1,18 +1,21 @@
 #![allow(dead_code)]
 
+use std::io::Write;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use raktar_core::{
     ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_FAILED, ACTIVITY_ITEM_STATUS_INTERRUPTED,
     ACTIVITY_ITEM_STATUS_PENDING, ACTIVITY_ITEM_STATUS_RUNNING, ACTIVITY_ITEM_STATUS_WAITING,
-    ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, ACTIVITY_ITEM_TYPE_ERROR, LOCAL_PROVIDER_ID,
-    PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED,
+    ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_MESSAGE,
+    LOCAL_PROVIDER_ID, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED,
 };
 use raktar_wire::{CREATE_THREAD, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE, SEND_MESSAGE};
 use serde_json::{Value, json};
 
 use crate::common::WAIT_TIMEOUT;
+use crate::common::http::envelope;
 use crate::common::ws::WebSocketClient;
 use crate::conversation_support::{PROJECT_ID, RunningServer, log_lines, thread_projection};
 use crate::engine_support::{
@@ -39,6 +42,8 @@ pub const RUN_FAILED: &str = "failed";
 
 pub const ITEM_COMMAND: &str = "command";
 pub const ITEM_FILE_READ: &str = "file_read";
+pub const ITEM_MESSAGE: &str = ACTIVITY_ITEM_TYPE_MESSAGE;
+pub const ITEM_PLAN: &str = "plan";
 pub const ITEM_ERROR: &str = ACTIVITY_ITEM_TYPE_ERROR;
 pub const ITEM_APPROVAL_REQUEST: &str = ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST;
 
@@ -54,6 +59,21 @@ pub const MODE_ASK_FIRST: &str = PERMISSION_MODE_ASK_FIRST;
 
 pub const OPEN_TOOL_OUTPUT_MARKER: &str = "partial output";
 pub const PENDING_TOOL_TITLE_MARKER: &str = "Pending tool call";
+pub const MESSAGE_TEXT_MARKER: &str = "Growing text.";
+pub const PENDING_PLAN_MARKER: &str = "Pending plan step";
+pub const TAG_SETTINGS_CHANGED: &str = "provider-settings-changed";
+
+pub const MODEL_PAIR_ARG: &str = "a=Alpha,b=Beta";
+pub const MODEL_B: &str = "b";
+pub const REQ_SET_CONFIG: &str = "session/set_config_option";
+pub const REQ_SESSION_LOAD: &str = "session/load";
+pub const REQ_SESSION_PROMPT: &str = "session/prompt";
+
+pub const COUNT_ZERO: usize = 0;
+pub const COUNT_ONE: usize = 1;
+pub const COUNT_TWO: usize = 2;
+pub const COUNT_THREE: usize = 3;
+pub const COUNT_FOUR: usize = 4;
 
 pub const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const ENV_SUB_ID: &str = "settings-env-sub";
@@ -95,7 +115,7 @@ impl<'a> AgentSettingsSpec<'a> {
         self
     }
 
-    fn to_payload(&self) -> Value {
+    pub fn to_payload(&self) -> Value {
         let mut payload = json!({
             "enabled": self.enabled,
             "executable": self.executable.to_string_lossy(),
@@ -344,13 +364,65 @@ pub fn find_item_id(
 }
 
 pub fn item_status(projection: &Value, item_id: &str) -> Option<String> {
-    projection["items"].as_array()?.iter().find_map(|item| {
-        if item["item_id"] == item_id {
-            item["status"].as_str().map(str::to_string)
-        } else {
-            None
-        }
+    find_item(projection, item_id).and_then(|item| item["status"].as_str().map(str::to_string))
+}
+
+pub fn find_item<'a>(projection: &'a Value, item_id: &str) -> Option<&'a Value> {
+    projection["items"]
+        .as_array()?
+        .iter()
+        .find(|item| item["item_id"] == item_id)
+}
+
+pub fn has_error_tag_for_run(projection: &Value, run_id: &str, tag: &str) -> bool {
+    projection["items"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["run_id"] == run_id
+                && item["type"] == ITEM_ERROR
+                && item["status"] == STATUS_FAILED
+                && item["body"]["tag"] == tag
+        })
     })
+}
+
+pub fn post_command_no_read(
+    port: u16,
+    session: &str,
+    command_id: &str,
+    name: &str,
+    payload: Value,
+) -> TcpStream {
+    let body = envelope("command", Some(command_id), name, payload);
+    let head = format!(
+        "POST /v1/commands HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Connection: close\r\n\
+         Content-Type: application/json\r\n\
+         Authorization: Bearer {session}\r\n\
+         Content-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to server");
+    stream
+        .set_write_timeout(Some(WAIT_TIMEOUT))
+        .expect("write timeout");
+    stream.write_all(head.as_bytes()).expect("write head");
+    stream.write_all(&body).expect("write body");
+    stream.flush().expect("flush request");
+    stream
+}
+
+pub fn add_thread(server: &RunningServer, id: &str, title: &str, model: &str, mode: &str) {
+    create_thread(server, &format!("cmd-{id}"), id, title, model, mode);
+}
+
+pub fn add_open_thread(server: &RunningServer, id: &str, title: &str) {
+    add_thread(server, id, title, DEFAULT_MODEL, MODE_UNRESTRICTED);
+}
+
+pub fn send_text(server: &RunningServer, thread_id: &str, msg_id: &str, text: &str, deliv: &str) {
+    let cmd = format!("cmd-{thread_id}-{msg_id}");
+    send_message(server, &cmd, thread_id, msg_id, text, deliv);
 }
 
 pub fn pending_request_count(projection: &Value) -> usize {

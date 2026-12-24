@@ -1,28 +1,25 @@
 use raktar_core::ApprovalRequestEndReason;
-use raktar_messages::{
-    FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply, TurnStopReply, TurnStopRequest,
-};
+use raktar_messages::{FailureItem, TurnStartReply, TurnStopReply, TurnStopRequest};
 use raktar_provider_acp::{
-    AcpError, ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus, ApprovalRequest,
-    TurnEnd, TurnEvent, TurnStatus,
+    AcpError, ActivityBody, ActivityItemChange, ActivityKind, ActivityStatus, TurnEnd, TurnEvent,
+    TurnStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::data::{
-    ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderEvent, ProviderInput,
-    ProviderTurnStatus, TurnContext, TurnRecord, WorkerStatus,
+    ConversationStatus, ProviderEvent, ProviderInput, ProviderTurnStatus, TurnContext, TurnRecord,
+    WorkerStatus,
 };
 use super::super::policy;
 use super::start_support::acp_failure;
-use super::state::{failure, lock_state, timestamp, update_approval_status, upsert_turn};
+use super::state::{failure, lock_state, timestamp, upsert_turn};
 use super::text::StreamingText;
 use super::{
-    AgentRuntime, CloseReason, EVENT_APPROVAL_INPUT_REFUSED, EVENT_AUTO_APPROVAL_FAILED,
-    EVENT_PENDING_CANCEL_FAILED, EVENT_REFUSED_CANCEL_FAILED, FinishedTurn, MSG_NO_ACTIVE_TURN,
-    MSG_REQUEST_NOT_FOUND, MSG_SETTINGS_CHANGED, MSG_TURN_ALREADY_ACTIVE, PendingEntry,
-    TAG_NO_ACTIVE_TURN, TAG_PROMPT_ERROR, TAG_REFUSED_APPROVAL_CANCELLED, TAG_REQUEST_NOT_FOUND,
-    TAG_SETTINGS_CHANGED, TAG_STOP_TIMEOUT, TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE,
-    TurnExit, TurnStep, WorkerActor, WorkerCommand, WorkerStartReply,
+    AgentRuntime, CloseReason, EVENT_PENDING_CANCEL_FAILED, EVENT_REFUSED_CANCEL_FAILED,
+    FinishedTurn, MSG_NO_ACTIVE_TURN, MSG_SETTINGS_CHANGED, MSG_TURN_ALREADY_ACTIVE,
+    TAG_NO_ACTIVE_TURN, TAG_PROMPT_ERROR, TAG_SETTINGS_CHANGED, TAG_STOP_TIMEOUT,
+    TAG_TRANSPORT_CLOSED, TAG_TURN_ALREADY_ACTIVE, TurnExit, TurnStep, WorkerActor, WorkerCommand,
+    WorkerStartReply,
 };
 
 impl WorkerActor {
@@ -324,180 +321,6 @@ impl WorkerActor {
         }
     }
 
-    async fn handle_approval(
-        &mut self,
-        runtime: &mut AgentRuntime,
-        turn: &TurnContext,
-        request: ApprovalRequest,
-    ) {
-        if self
-            .answer_automatic_approval(runtime, turn, &request)
-            .await
-        {
-            return;
-        }
-        let unique_id = self.next_approval_id();
-        let (record, driver_request_id) = self.new_approval_record(turn, request, &unique_id);
-        self.pending
-            .insert(unique_id.clone(), PendingEntry { driver_request_id });
-        let reply = self
-            .send_provider_input(ProviderInput::ApprovalRequested {
-                thread_id: self.thread_id.clone(),
-                run_id: turn.request.run_id.clone(),
-                request_id: unique_id.clone(),
-                kind: policy::request_kind_text(record.kind).to_string(),
-                detail: record.prompt.clone(),
-                paths_unknown: record.paths_unknown,
-                reason: None,
-            })
-            .await;
-        if reply == crate::command_task::ProviderInputReply::Refused {
-            self.cancel_refused_approval(runtime, &unique_id, record);
-            return;
-        }
-        self.publish_approval(record);
-    }
-
-    async fn answer_automatic_approval(
-        &self,
-        runtime: &mut AgentRuntime,
-        turn: &TurnContext,
-        request: &ApprovalRequest,
-    ) -> bool {
-        let outcome = policy::outcome_for_offloaded(
-            turn.request.permission_mode,
-            request.tool_kind,
-            &request.changed_paths,
-            &request.against_paths,
-            &turn.request.folder,
-            self.policy_denies(),
-        )
-        .await;
-        let Some(answer) = policy::automatic_answer(outcome) else {
-            return false;
-        };
-        if let Err(error) = runtime
-            .connection
-            .answer_approval_automatic(&request.request_id, answer)
-        {
-            self.log_warning(EVENT_AUTO_APPROVAL_FAILED, error.tag());
-        }
-        true
-    }
-
-    fn next_approval_id(&mut self) -> String {
-        self.next_request_seq = self.next_request_seq.saturating_add(1);
-        format!("{}-request-{}", self.worker_id, self.next_request_seq)
-    }
-
-    fn new_approval_record(
-        &self,
-        turn: &TurnContext,
-        request: ApprovalRequest,
-        request_id: &str,
-    ) -> (ApprovalRequestRecord, String) {
-        let driver_request_id = request.request_id;
-        let record = ApprovalRequestRecord {
-            request_id: request_id.to_string(),
-            thread_id: self.thread_id.clone(),
-            worker_id: self.worker_id.clone(),
-            turn_id: turn.turn_id.clone(),
-            kind: policy::request_kind_for(request.tool_kind),
-            tool_kind: policy::map_tool_kind(request.tool_kind),
-            prompt: request.prompt,
-            changed_paths: policy::map_changed_paths(&request.changed_paths),
-            against_paths: policy::map_changed_paths(&request.against_paths),
-            readable_paths: request.readable_paths,
-            paths_unknown: request.paths_unknown,
-            status: ApprovalStatus::Pending,
-        };
-        (record, driver_request_id)
-    }
-
-    fn cancel_refused_approval(
-        &mut self,
-        runtime: &mut AgentRuntime,
-        unique_id: &str,
-        record: ApprovalRequestRecord,
-    ) {
-        let reason_tag = match self.pending.remove(unique_id) {
-            Some(entry) => match runtime.connection.cancel_approval(&entry.driver_request_id) {
-                Ok(()) => TAG_REFUSED_APPROVAL_CANCELLED,
-                Err(error) => error.tag(),
-            },
-            None => TAG_REQUEST_NOT_FOUND,
-        };
-        self.log_warning(EVENT_APPROVAL_INPUT_REFUSED, reason_tag);
-        self.publish_approval(ApprovalRequestRecord {
-            status: ApprovalStatus::Cancelled,
-            ..record
-        });
-    }
-
-    fn answer_pending(
-        &mut self,
-        runtime: &mut AgentRuntime,
-        answer: RequestAnswer,
-    ) -> RequestAnswerReply {
-        let Some(entry) = self.pending.remove(&answer.request_id) else {
-            return RequestAnswerReply::Failed {
-                error: failure(TAG_REQUEST_NOT_FOUND, MSG_REQUEST_NOT_FOUND),
-            };
-        };
-        let decision = policy::map_decision(answer.decision);
-        match runtime
-            .connection
-            .answer_approval(&entry.driver_request_id, decision)
-        {
-            Ok(()) => {
-                self.set_approval_status(&answer.request_id, ApprovalStatus::Resolved);
-                RequestAnswerReply::Answered
-            }
-            Err(error) => {
-                self.set_approval_status(&answer.request_id, ApprovalStatus::Cancelled);
-                RequestAnswerReply::Failed {
-                    error: acp_failure(&error),
-                }
-            }
-        }
-    }
-
-    fn set_approval_status(&self, request_id: &str, status: ApprovalStatus) {
-        let Some(updated) = update_approval_status(&self.state, request_id, status) else {
-            return;
-        };
-        match status {
-            ApprovalStatus::Resolved => self.publish(ProviderEvent::ApprovalResolved {
-                request_id: updated.request_id,
-            }),
-            ApprovalStatus::Cancelled => self.publish(ProviderEvent::ApprovalCancelled {
-                request_id: updated.request_id,
-            }),
-            ApprovalStatus::Expired => self.publish(ProviderEvent::ApprovalExpired {
-                request_id: updated.request_id,
-            }),
-            ApprovalStatus::Pending => {}
-        }
-    }
-
-    pub(super) async fn cancel_pending(&mut self, reason: ApprovalRequestEndReason) {
-        let status = match reason.outcome() {
-            raktar_messages::ApprovalRequestOutcome::Resolved => ApprovalStatus::Resolved,
-            raktar_messages::ApprovalRequestOutcome::Cancelled => ApprovalStatus::Cancelled,
-            raktar_messages::ApprovalRequestOutcome::Expired => ApprovalStatus::Expired,
-        };
-        let entries: Vec<String> = self.pending.drain().map(|(id, _)| id).collect();
-        for request_id in entries {
-            self.set_approval_status(&request_id, status);
-            self.send_provider_input(ProviderInput::ApprovalEnded {
-                thread_id: self.thread_id.clone(),
-                request_id,
-                reason,
-            })
-            .await;
-        }
-    }
-
     pub(super) async fn emit_activity(&self, turn: &TurnContext, change: ActivityItemChange) {
         self.publish(ProviderEvent::Activity {
             thread_id: self.thread_id.clone(),
@@ -735,44 +558,36 @@ fn clean_error_item(change: ActivityItemChange) -> (ActivityItemChange, Option<F
         streaming,
         body,
     } = change;
-    match body {
+    let (body, failure_item) = match body {
         ActivityBody::Error { tag, code, message } => {
-            let cleaned = if tag == TAG_PROMPT_ERROR || code.is_some() {
+            let (code, message) = if tag == TAG_PROMPT_ERROR || code.is_some() {
                 (
-                    tag.clone(),
                     code.as_deref().map(policy::clean_error_code),
                     policy::clean_error_message(&message),
                 )
             } else {
-                (tag, code, message)
+                (code, message)
             };
             let failure_item = FailureItem {
-                tag: cleaned.0.clone(),
-                code: cleaned.1.clone(),
-                message: cleaned.2.clone(),
+                tag: tag.clone(),
+                code: code.clone(),
+                message: message.clone(),
             };
-            let mapped = ActivityItemChange {
-                item_id,
-                kind,
-                status,
-                streaming,
-                body: ActivityBody::Error {
-                    tag: cleaned.0,
-                    code: cleaned.1,
-                    message: cleaned.2,
-                },
-            };
-            (mapped, Some(failure_item))
+            (
+                ActivityBody::Error { tag, code, message },
+                Some(failure_item),
+            )
         }
-        other => (
-            ActivityItemChange {
-                item_id,
-                kind,
-                status,
-                streaming,
-                body: other,
-            },
-            None,
-        ),
-    }
+        other => (other, None),
+    };
+    (
+        ActivityItemChange {
+            item_id,
+            kind,
+            status,
+            streaming,
+            body,
+        },
+        failure_item,
+    )
 }

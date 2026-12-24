@@ -124,6 +124,7 @@ pub(super) struct CommandContext {
     pub(super) catalog_hints: Arc<std::sync::Mutex<CatalogRowHintMap>>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) follow_up: FollowUpHandle,
+    pub(super) provider_slot: ProviderSlot,
     pub(super) environment_id: String,
 }
 
@@ -253,6 +254,7 @@ impl CommandSystem {
             catalog_hints,
             clock: context_clock,
             follow_up: follow_up_handle.clone(),
+            provider_slot: provider_slot.clone(),
             environment_id: environment_identity,
         };
         let command_join = tokio::spawn(run_command_task(inbox_rx, context, state, shutdown_rx));

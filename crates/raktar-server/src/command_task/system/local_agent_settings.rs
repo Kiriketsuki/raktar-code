@@ -34,10 +34,8 @@ impl CommandHandle {
             .await
             .map_err(|_| CommandError::TaskClosed)?;
         let commit = reply_rx.await.map_err(|_| CommandError::TaskClosed)??;
-        if commit.close_workers
-            && let Some(provider) = self.provider_slot.handle()
-        {
-            provider.close_provider_workers(LOCAL_PROVIDER_ID).await;
+        if let Some(waiter) = commit.close_waiter {
+            waiter.wait().await;
         }
         Ok((commit.outcome, commit.cursor))
     }

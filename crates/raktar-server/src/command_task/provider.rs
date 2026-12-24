@@ -8,6 +8,7 @@ use super::system::CommandContext;
 use super::task_loop::environment_stream;
 use super::types::{CommandError, CommandTaskError, Rejection, SettingsSaveOutcome};
 use super::{LOCAL_AGENT_SETTINGS_COMMAND_NAME, LOCAL_AGENT_SETTINGS_REPLY_TAG};
+use crate::provider_worker::ProviderCloseWaiter;
 use crate::value_records::{PreparedValueChanges, prepare_value_changes};
 use raktar_core::{
     CoreError, DecisionState, LocalAgentSettingsDecision, RecordProviderCheck,
@@ -20,7 +21,7 @@ use raktar_messages::{
 };
 use raktar_store::{
     CommandStatus as StoreCommandStatus, CommitRequest, CommitResult, ErrorKind as StoreErrorKind,
-    ReadModelChange as StoreReadModelChange, TargetKind,
+    ReadModelChange as StoreReadModelChange, StoredEdit, TargetKind,
 };
 
 const COMMAND_TARGET_KIND: TargetKind = TargetKind::Project;
@@ -67,7 +68,7 @@ pub(super) async fn save_local_agent_settings(
             Ok(LocalAgentSettingsCommit {
                 outcome: SettingsSaveOutcome::Rejected(rejection_for_core(&error)),
                 cursor: None,
-                close_workers: false,
+                close_waiter: None,
             }),
         )),
     }
@@ -76,10 +77,27 @@ pub(super) async fn save_local_agent_settings(
 pub(super) struct LocalAgentSettingsCommit {
     pub(super) outcome: SettingsSaveOutcome,
     pub(super) cursor: Option<i64>,
-    pub(super) close_workers: bool,
+    pub(super) close_waiter: Option<ProviderCloseWaiter>,
 }
 
 pub(super) type SettingsSaveReply = LocalAgentSettingsCommit;
+
+struct PreparedLocalAgentCommit {
+    commit: CommitRequest,
+    edits: Vec<StoredEdit>,
+    prepared: PreparedValueChanges,
+    close_workers: bool,
+}
+
+struct NewLocalAgentCommit<'a> {
+    command_id: &'a str,
+    provider_id: &'a str,
+    decision: LocalAgentSettingsDecision,
+    prepared: PreparedValueChanges,
+    result: CommitResult,
+    had_edits: bool,
+    close_workers: bool,
+}
 
 async fn commit_local_agent_decision(
     state: DecisionState,
@@ -89,22 +107,56 @@ async fn commit_local_agent_decision(
     decision: LocalAgentSettingsDecision,
     time: &ServerTime,
 ) -> Result<(DecisionState, Result<SettingsSaveReply, CommandError>), CommandTaskError> {
+    let plan =
+        match prepare_local_agent_commit(&state, context, command_id, provider_id, &decision, time)
+            .await
+        {
+            Ok(plan) => plan,
+            Err(error) => return Ok((state, Err(error))),
+        };
+    let had_edits = !plan.edits.is_empty();
+    let result = match context
+        .store
+        .commit_with_edits(plan.commit, plan.edits)
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => return Ok((state, Err(rollback_after_store_error(plan.prepared, error)))),
+    };
+    if result.repeat {
+        return Ok((
+            state,
+            finish_repeat_local_agent_commit(plan.prepared, &result),
+        ));
+    }
+    let new_commit = NewLocalAgentCommit {
+        command_id,
+        provider_id,
+        decision,
+        prepared: plan.prepared,
+        result,
+        had_edits,
+        close_workers: plan.close_workers,
+    };
+    finish_new_local_agent_commit(state, context, new_commit).await
+}
+
+async fn prepare_local_agent_commit(
+    state: &DecisionState,
+    context: &CommandContext,
+    command_id: &str,
+    provider_id: &str,
+    decision: &LocalAgentSettingsDecision,
+    time: &ServerTime,
+) -> Result<PreparedLocalAgentCommit, CommandError> {
     let settings_changed = local_agent_worker_settings_changed(
         state.local_agent_settings(provider_id),
         &decision.settings,
     );
-    let reply_text = match encode_local_agent_reply(&decision.settings) {
-        Ok(text) => text,
-        Err(error) => return Ok((state, Err(error))),
-    };
-    let edits = match build_sensitive_edits(&context.store, &state, provider_id, &decision.settings)
-        .await
-    {
-        Ok(edits) => edits,
-        Err(error) => return Ok((state, Err(error))),
-    };
-    let had_edits = !edits.is_empty();
-    let commit = match build_commit(
+    let reply_text = encode_local_agent_reply(&decision.settings)?;
+    let edits =
+        build_sensitive_edits(&context.store, state, provider_id, &decision.settings).await?;
+    let commit = build_commit(
         context,
         command_id,
         LOCAL_AGENT_SETTINGS_COMMAND_NAME,
@@ -112,34 +164,17 @@ async fn commit_local_agent_decision(
         Some(reply_text),
         std::slice::from_ref(&decision.event),
         std::slice::from_ref(&decision.read_model_change),
-    ) {
-        Ok(commit) => commit,
-        Err(error) => return Ok((state, Err(error))),
-    };
+    )?;
     let prepared =
-        match prepare_value_changes(context.store.state_home(), &decision.value_record_changes) {
-            Ok(prepared) => prepared,
-            Err(error) => return Ok((state, Err(CommandError::ValueRecord(error)))),
-        };
+        prepare_value_changes(context.store.state_home(), &decision.value_record_changes)
+            .map_err(CommandError::ValueRecord)?;
     let close_workers = settings_changed || prepared.value_changed();
-    let result = match context.store.commit_with_edits(commit, edits).await {
-        Ok(result) => result,
-        Err(error) => return Ok((state, Err(rollback_after_store_error(prepared, error)))),
-    };
-    if result.repeat {
-        return Ok((state, finish_repeat_local_agent_commit(prepared, &result)));
-    }
-    finish_new_local_agent_commit(
-        state,
-        context,
-        command_id,
-        decision,
+    Ok(PreparedLocalAgentCommit {
+        commit,
+        edits,
         prepared,
-        result,
-        had_edits,
         close_workers,
-    )
-    .await
+    })
 }
 
 fn rollback_after_store_error(
@@ -175,21 +210,46 @@ fn finish_repeat_local_agent_commit(
     Ok(LocalAgentSettingsCommit {
         outcome: SettingsSaveOutcome::Saved(settings),
         cursor: Some(result.outcome_sequence),
-        close_workers: false,
+        close_waiter: None,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn finish_new_local_agent_commit(
     state: DecisionState,
     context: &CommandContext,
-    command_id: &str,
-    decision: LocalAgentSettingsDecision,
-    prepared: PreparedValueChanges,
-    result: CommitResult,
-    had_edits: bool,
-    close_workers: bool,
+    commit: NewLocalAgentCommit<'_>,
 ) -> Result<(DecisionState, Result<SettingsSaveReply, CommandError>), CommandTaskError> {
+    apply_prepared_after_commit(commit.prepared);
+    let next_state = apply_decision_events(
+        state,
+        commit.command_id,
+        std::slice::from_ref(&commit.decision.event),
+    )?;
+    if commit.had_edits {
+        scrub_sensitive_edits(context).await;
+    }
+    // Start closing live workers before broadcast so later turns see the new generation.
+    let close_waiter =
+        begin_close_if_needed(context, commit.provider_id, commit.close_workers).await;
+    if let Err(error) = broadcast_live(
+        context,
+        commit.result.outcome_sequence,
+        &commit.result,
+        &[commit.decision.event],
+    ) {
+        return Ok((next_state, Err(error)));
+    }
+    Ok((
+        next_state,
+        Ok(LocalAgentSettingsCommit {
+            outcome: SettingsSaveOutcome::Saved(commit.decision.settings),
+            cursor: Some(commit.result.outcome_sequence),
+            close_waiter,
+        }),
+    ))
+}
+
+fn apply_prepared_after_commit(prepared: PreparedValueChanges) {
     if let Err(error) = prepared.apply_after_commit() {
         tracing::warn!(
             component = COMPONENT,
@@ -198,13 +258,13 @@ async fn finish_new_local_agent_commit(
             message = error.message()
         );
     }
-    let next_state =
-        apply_decision_events(state, command_id, std::slice::from_ref(&decision.event))?;
-    if had_edits
-        && let Err(error) = context
-            .store
-            .scrub_with_pending(crate::sensitive_migration::SCRUB_PENDING_MARKER)
-            .await
+}
+
+async fn scrub_sensitive_edits(context: &CommandContext) {
+    if let Err(error) = context
+        .store
+        .scrub_with_pending(crate::sensitive_migration::SCRUB_PENDING_MARKER)
+        .await
     {
         tracing::warn!(
             component = COMPONENT,
@@ -213,18 +273,20 @@ async fn finish_new_local_agent_commit(
             message = error.message()
         );
     }
-    if let Err(error) = broadcast_live(context, result.outcome_sequence, &result, &[decision.event])
-    {
-        return Ok((next_state, Err(error)));
+}
+
+async fn begin_close_if_needed(
+    context: &CommandContext,
+    provider_id: &str,
+    close_workers: bool,
+) -> Option<ProviderCloseWaiter> {
+    if !close_workers {
+        return None;
     }
-    Ok((
-        next_state,
-        Ok(LocalAgentSettingsCommit {
-            outcome: SettingsSaveOutcome::Saved(decision.settings),
-            cursor: Some(result.outcome_sequence),
-            close_workers,
-        }),
-    ))
+    match context.provider_slot.handle() {
+        Some(provider) => Some(provider.begin_close_provider_workers(provider_id).await),
+        None => None,
+    }
 }
 
 pub(super) async fn record_provider_check(

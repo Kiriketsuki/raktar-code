@@ -173,17 +173,20 @@ pub(super) fn spawn_thread_worker_close(
             .await
             .is_ok()
         {
+            // A dropped reply sender means the worker exited before replying.
             let _ = reply_rx.await;
         }
-        sender.send_replace(true);
-        let mut router = router.lock().await;
-        if router
-            .closing
-            .get(&thread_id)
-            .is_some_and(|(id, _)| *id == close_id)
         {
-            router.closing.remove(&thread_id);
+            let mut router = router.lock().await;
+            if router
+                .closing
+                .get(&thread_id)
+                .is_some_and(|(id, _)| *id == close_id)
+            {
+                router.closing.remove(&thread_id);
+            }
         }
+        sender.send_replace(true);
     });
 }
 
@@ -244,5 +247,40 @@ mod tests {
         let second = router.take_provider_workers("local");
         assert!(second.is_empty());
         assert_eq!(router.provider_generation("local"), 2);
+    }
+
+    #[tokio::test]
+    async fn b207_b128_close_removes_closing_entry_before_waking_waiter() {
+        let (commands, mut inbox) = mpsc::channel(1);
+        let mut initial_router = RouterState::default();
+        initial_router.insert_worker(
+            "worker-1".to_string(),
+            "thread-1".to_string(),
+            "local".to_string(),
+            Arc::new(AtomicBool::new(true)),
+            commands,
+        );
+        let mut taken = initial_router.take_provider_workers("local");
+        assert_eq!(taken.len(), 1);
+        let mut closing = taken.remove(0);
+        let router = Arc::new(tokio::sync::Mutex::new(initial_router));
+
+        spawn_thread_worker_close(
+            closing.commands,
+            closing.sender,
+            closing.thread_id,
+            Arc::clone(&router),
+            closing.close_id,
+            CloseReason::SettingsChanged,
+        );
+
+        let Some(WorkerCommand::Close { reply, .. }) = inbox.recv().await else {
+            panic!("expected close command");
+        };
+        assert!(reply.send(()).is_ok());
+
+        let wait_result = closing.receiver.wait_for(|done| *done).await;
+        assert!(wait_result.is_ok());
+        assert!(router.lock().await.closing_receiver("thread-1").is_none());
     }
 }

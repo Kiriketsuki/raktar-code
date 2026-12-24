@@ -8,6 +8,7 @@ use crate::value_records::read_value_record;
 
 use super::failure;
 
+const ACP_DRIVER_NAME: &str = "acp";
 const TAG_UNKNOWN_PROVIDER: &str = "unknown-provider";
 const TAG_PROVIDER_UNAVAILABLE: &str = "provider-unavailable";
 const TAG_PROVIDER_DISABLED: &str = "provider-disabled";
@@ -28,7 +29,7 @@ pub(super) async fn load_provider(
     }
     Ok(ConfiguredProviderRecord {
         id: provider_id.to_string(),
-        driver: "acp".to_string(),
+        driver: ACP_DRIVER_NAME.to_string(),
         enabled: settings.enabled,
         executable: settings.executable,
         arguments: settings.arguments,

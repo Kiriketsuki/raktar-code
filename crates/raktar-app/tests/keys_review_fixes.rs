@@ -443,11 +443,18 @@ fn u3_narrow_single_overlay_modal_blocks_sidebar_and_last_tab_stays_in_overlay(
         view.close_active_work_panel_tab(window, cx);
     });
     draw_frames(&mut visual);
-    assert!(!composer_focused(&mut visual, window));
+    let overlay_open = visual.debug_bounds(WORK_PANEL_OVERLAY_ID).is_some();
     let in_overlay = with_main(&mut visual, window, |view, window, _| {
         view.work_panel_has_focus(window)
     });
-    assert!(in_overlay, "focus must stay inside work panel overlay");
+    assert!(
+        !overlay_open || in_overlay,
+        "focus must stay in overlay or overlay must close, never behind backdrop"
+    );
+    assert!(
+        !overlay_open && composer_focused(&mut visual, window),
+        "closing last tab closes the overlay and returns focus to composer"
+    );
 }
 
 fn dispatch_held_key(visual: &mut VisualTestContext, key: &str) {
@@ -626,4 +633,77 @@ fn u9_notice_above_settings_dialog_and_add_step_is_in_tab_round_after_modal(
     });
     draw_frames(&mut visual);
     tab_until_id(&mut visual, "notice-close-u9-1");
+}
+
+#[gpui::test]
+fn p609_locked_controls_use_shared_look_and_focus_goes_to_composer_not_card(
+    cx: &mut TestAppContext,
+) {
+    struct StubAnswerPort;
+    impl raktar_app::approval_card::ApprovalAnswerPort for StubAnswerPort {
+        fn start_answer(
+            &mut self,
+            _call: raktar_app::approval_card::ApprovalAnswerCall,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let (_dir, window, mut visual) = open_sized(cx, "p609-locked-focus", 1200, 760);
+    open_approval_thread(&mut visual, window, Some("req-1"));
+    with_main(&mut visual, window, |view, _window, cx| {
+        view.set_timeline_answer_port(Box::new(StubAnswerPort), cx);
+        view.replace_composer_text("Locking controls during send", cx);
+    });
+    draw_frames(&mut visual);
+
+    // Focus the permission mode control while a live approval card is visible.
+    tab_until_id(&mut visual, chooser_texts::MODE_CONTROL_ID);
+    assert_eq!(
+        focused_id(&mut visual).as_deref(),
+        Some(chooser_texts::MODE_CONTROL_ID)
+    );
+
+    // Trigger send while mode control holds focus -> controls lock during decline.
+    with_main(&mut visual, window, |view, _window, cx| {
+        let composer = view.composer_view().expect("composer");
+        composer.update(cx, |_, cx| {
+            cx.emit(raktar_app::composer_view::ComposerEvent::Send);
+        });
+    });
+    draw_frames(&mut visual);
+
+    // Locked control focus must move to composer, NEVER to the approval card.
+    assert!(
+        composer_focused(&mut visual, window),
+        "locking focused mode control must move focus to composer"
+    );
+    assert_ne!(focused_id(&mut visual).as_deref(), Some(APPROVE_REQ_1));
+
+    // Locked controls carry both Disabled and their own reason for screen readers.
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(raktar_app::shared_texts::DISABLED_DESCRIPTION));
+    assert!(tree.contains(raktar_app::composer_texts::SEND_DISABLED_PENDING));
+
+    // Locked mode, chooser, and Send controls have no Tab stops.
+    for _ in 0..24 {
+        support::press(&mut visual, "tab");
+        draw_frames(&mut visual);
+        let id = focused_id(&mut visual).unwrap_or_default();
+        assert_ne!(id, chooser_texts::MODE_CONTROL_ID);
+        assert_ne!(id, chooser_texts::CHOOSER_CONTROL_ID);
+        assert_ne!(id, "composer-send");
+    }
+
+    // Pressing Send while still sending still triggers the pending send notice.
+    let send_bounds = visual.debug_bounds("composer-send").expect("send button");
+    visual.simulate_click(send_bounds.center(), Modifiers::none());
+    draw_frames(&mut visual);
+    let notices = with_main(&mut visual, window, |view, _window, cx| {
+        view.notice_texts(cx)
+    });
+    assert!(
+        !notices.is_empty(),
+        "clicking Send while still sending must show a notice"
+    );
 }

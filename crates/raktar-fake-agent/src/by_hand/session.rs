@@ -3,6 +3,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
@@ -10,6 +12,8 @@ const SESSION_ID_PREFIX: &str = "by-hand-";
 const SESSION_FILE_SUFFIX: &str = ".json";
 const USER_ROLE: &str = "user";
 const AGENT_ROLE: &str = "agent";
+
+static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageRole {
@@ -72,7 +76,7 @@ impl SessionState {
 
 pub fn create(folder: &str, cwd: &Path) -> io::Result<String> {
     fs::create_dir_all(folder)?;
-    let session_id = next_session_id(folder)?;
+    let session_id = new_session_id();
     let state = SessionState {
         session_id: session_id.clone(),
         cwd: cwd.to_string_lossy().into_owned(),
@@ -100,28 +104,14 @@ pub fn save(folder: &str, state: &SessionState) -> io::Result<()> {
     fs::write(path, text)
 }
 
-fn next_session_id(folder: &str) -> io::Result<String> {
-    let mut highest = 0usize;
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if let Some(number) = session_number(name) {
-            highest = highest.max(number);
-        }
-    }
-    let next = highest
-        .checked_add(1)
-        .ok_or_else(|| io::Error::other("session id overflow"))?;
-    Ok(format!("{SESSION_ID_PREFIX}{next}"))
-}
-
-fn session_number(file_name: &str) -> Option<usize> {
-    let stem = file_name.strip_suffix(SESSION_FILE_SUFFIX)?;
-    let number = stem.strip_prefix(SESSION_ID_PREFIX)?;
-    number.parse().ok()
+fn new_session_id() -> String {
+    let nanos = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos(),
+        Err(error) => error.duration().as_nanos(),
+    };
+    let pid = std::process::id();
+    let counter = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{SESSION_ID_PREFIX}{pid}-{nanos}-{counter}")
 }
 
 fn session_path(folder: &str, session_id: &str) -> io::Result<PathBuf> {
@@ -135,10 +125,13 @@ fn session_path(folder: &str, session_id: &str) -> io::Result<PathBuf> {
 }
 
 fn valid_session_id(session_id: &str) -> bool {
-    let Some(number) = session_id.strip_prefix(SESSION_ID_PREFIX) else {
+    let Some(rest) = session_id.strip_prefix(SESSION_ID_PREFIX) else {
         return false;
     };
-    !number.is_empty() && number.chars().all(|character| character.is_ascii_digit())
+    !rest.is_empty()
+        && rest
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
 }
 
 fn parse_state(text: &str) -> io::Result<SessionState> {

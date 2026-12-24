@@ -113,7 +113,7 @@ fn b117_early_message_never_shows_twice_or_zero_times_when_queued_or_started() {
     // Before the server commits the queued run: shown once as early row, zero in queue.
     let before_rows = timeline_rows(
         &json!({}),
-        &[running.clone()],
+        std::slice::from_ref(&running),
         &[],
         &items_before,
         Some(&early),

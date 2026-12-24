@@ -18,6 +18,7 @@ use crate::approval_view::ApprovalViewState;
 use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
+#[cfg(test)]
 use crate::route_view::ThreadData;
 use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_follow::KeptPlace;

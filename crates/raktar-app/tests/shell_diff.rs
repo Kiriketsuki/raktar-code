@@ -22,6 +22,9 @@ const NOTE_RELATIVE_PATH: &str = "src/note.txt";
 const COMMIT_MESSAGE: &str = "initial commit";
 const PATH_OUTSIDE_REPOSITORY_REASON: &str = "path-outside-repository";
 const FOLDER_NOT_ALLOWED_REASON: &str = "folder-not-allowed";
+const START_FOLDER_NAME: &str = "start";
+const UNIX_HOME_VAR: &str = "HOME";
+const WINDOWS_HOME_VAR: &str = "USERPROFILE";
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 struct TempHome {
@@ -47,9 +50,19 @@ impl Drop for TempHome {
 }
 
 fn start_worker(home: &TempHome) -> ShellHandle {
-    let launcher = LocalServerLauncher::with_binary(
+    let start_folder = home.path.join(START_FOLDER_NAME);
+    fs::create_dir_all(&start_folder).expect("create start folder");
+    let working_folder = start_folder.into_os_string();
+    let launcher = LocalServerLauncher::with_binary_and_env(
         LauncherConfig::new(home.path.clone()),
         find_server_binary().expect("find server binary"),
+        move |name| {
+            if name == UNIX_HOME_VAR || name == WINDOWS_HOME_VAR {
+                Some(working_folder.clone())
+            } else {
+                None
+            }
+        },
     )
     .expect("create launcher");
     let mut shell = LocalConnectionShell::new(launcher);

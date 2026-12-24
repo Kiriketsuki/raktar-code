@@ -15,7 +15,6 @@ use raktar_app::environment_bindings::KeyboardBindings;
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
 use raktar_app::home_view::HOME_ADD_CONTROL_ID;
-use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route};
@@ -92,7 +91,7 @@ fn open_window(
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     prepare(dir.path());
-    open_window_in(cx, dir, width, height, None)
+    open_window_in(cx, dir, width, height)
 }
 fn open_window_with_shell(
     cx: &mut TestAppContext,
@@ -100,23 +99,16 @@ fn open_window_with_shell(
     width: i32,
     height: i32,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
-    let dir = TempDir::new(name);
-    let launcher = LocalServerLauncher::with_binary(
-        LauncherConfig::new(dir.path().to_path_buf()),
-        PathBuf::from("unused-server.exe"),
-    )
-    .expect("create launcher");
-    let shell = raktar_app::shell_connection::LocalConnectionShell::new(launcher);
-    let handle = ShellHandle::spawn(shell, Instant::now()).expect("spawn shell worker");
-    support::wait_for_first_worker_snapshot(&handle);
-    open_window_in(cx, dir, width, height, Some(handle))
+    let (dir, window, visual) = open_window_in(cx, TempDir::new(name), width, height);
+    let handle = support::spawn_unstarted_worker(dir.path());
+    support::install_shell_runtime(cx, dir.path(), width, height, handle);
+    (dir, window, visual)
 }
 fn open_window_in(
     cx: &mut TestAppContext,
     dir: TempDir,
     width: i32,
     height: i32,
-    shell: Option<ShellHandle>,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let store = FileStateStore::new(dir.path());
     let placement = Placement {
@@ -128,7 +120,7 @@ fn open_window_in(
     };
     cx.update(|app| {
         app.set_global(AppRuntime::new(
-            shell,
+            None::<ShellHandle>,
             PlacementTracker::new(placement),
             Some(store),
             Instant::now(),

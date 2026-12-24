@@ -1,0 +1,579 @@
+use raktar_client::{ClientError, FailureReason};
+use raktar_wire::{ErrorPayload, ErrorTag};
+use serde_json::{Map, json};
+
+use super::*;
+use crate::composer_model::{TEXT_LIMIT_UTF16, TextCheck};
+use crate::local_state::ThreadTextKey;
+use crate::queue_model::{QueuedMessageRow, RemoveFocusChoice};
+use crate::queue_texts;
+
+const ENV_ID: &str = "env-1";
+const THREAD_ID: &str = "thread-1";
+const OTHER_THREAD_ID: &str = "thread-2";
+const SECRET_USER_TEXT: &str = "secret-user-composer-text-99";
+const SECRET_QUEUE_TEXT: &str = "secret-queued-message-text-88";
+
+fn thread_key() -> ThreadTextKey {
+    ThreadTextKey::new(ENV_ID, THREAD_ID)
+}
+
+fn other_thread_key() -> ThreadTextKey {
+    ThreadTextKey::new(ENV_ID, OTHER_THREAD_ID)
+}
+
+fn row(run_id: &str, text: &str, on_hold: bool) -> QueuedMessageRow {
+    QueuedMessageRow {
+        run_id: run_id.to_string(),
+        ordinal: 1,
+        message_id: format!("msg-{run_id}"),
+        maker: "user".to_string(),
+        text: text.to_string(),
+        created_at: None,
+        on_hold,
+    }
+}
+
+fn next_id(counter: &mut usize) -> Result<String, String> {
+    *counter += 1;
+    Ok(format!("cmd-{counter}"))
+}
+
+#[test]
+fn b50_table_covers_all_four_cases() {
+    assert_eq!(
+        resolve_b50(true, "old", "changed", "prior"),
+        B50Outcome::UpdateSucceeded
+    );
+    assert_eq!(
+        resolve_b50(false, "old", "old", "prior"),
+        B50Outcome::TextUnchanged
+    );
+    assert_eq!(
+        resolve_b50(false, "old", "changed", ""),
+        B50Outcome::MovedToComposer
+    );
+    assert_eq!(
+        resolve_b50(false, "old", "changed", "   "),
+        B50Outcome::MovedToComposer
+    );
+    assert_eq!(
+        resolve_b50(false, "old", "changed", "prior"),
+        B50Outcome::Dropped
+    );
+    assert_eq!(resolve_b50(false, "old", "   ", ""), B50Outcome::Dropped);
+}
+
+#[test]
+fn b48_b49_edit_keeps_earlier_text_and_restores_on_cancel_and_update() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "First queued", false);
+    let mut id = 0;
+
+    // Start edit: puts queued text in composer without saving it as unsent text.
+    let actions = model.start_edit(key.clone(), &first, "Unsent draft");
+    assert_eq!(
+        actions,
+        vec![QueueEditAction::SetComposerText {
+            key: key.clone(),
+            text: "First queued".to_string(),
+            persist_unsent: false,
+            focus: true,
+        }]
+    );
+    assert_eq!(model.editing_run_id(&key), Some("r1"));
+    assert_eq!(model.saved_composer_text(), Some("Unsent draft"));
+
+    // Cancel restores the earlier text without persisting.
+    model.on_text_changed("Discarded edit");
+    let cancel_actions = model.cancel_edit();
+    assert_eq!(
+        cancel_actions,
+        vec![QueueEditAction::SetComposerText {
+            key: key.clone(),
+            text: "Unsent draft".to_string(),
+            persist_unsent: false,
+            focus: true,
+        }]
+    );
+    assert!(!model.is_editing());
+
+    // Edit again and submit update.
+    let _ = model.start_edit(key.clone(), &first, "Unsent draft");
+    model.on_text_changed("  Updated text  ");
+    let submit = model.submit_edit(true, true, || next_id(&mut id));
+    assert_eq!(
+        submit,
+        vec![QueueEditAction::SendEdit {
+            command_id: "cmd-1".to_string(),
+            thread_id: THREAD_ID.to_string(),
+            run_id: "r1".to_string(),
+            text: "Updated text".to_string(),
+        }]
+    );
+    assert!(model.is_updating());
+
+    // Two fast presses send only one command.
+    assert!(
+        model
+            .submit_edit(true, true, || next_id(&mut id))
+            .is_empty()
+    );
+
+    // Reply accepted restores the earlier composer text with no notice.
+    let done = model.on_edit_reply("cmd-1", QueueEditOutcome::Accepted);
+    assert_eq!(
+        done,
+        vec![QueueEditAction::SetComposerText {
+            key,
+            text: "Unsent draft".to_string(),
+            persist_unsent: false,
+            focus: true,
+        }]
+    );
+    assert!(!model.is_editing());
+}
+
+#[test]
+fn b30_b49_blank_and_over_limit_text_block_submit() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "Queued", false);
+    let mut id = 0;
+
+    let _ = model.start_edit(key.clone(), &first, "Earlier");
+    model.on_text_changed("   \n\t ");
+    assert!(
+        model
+            .submit_edit(true, true, || next_id(&mut id))
+            .is_empty()
+    );
+    let blank_button = model
+        .composer_button(&key, TextCheck::Empty, true, true)
+        .expect("edit button");
+    assert!(!blank_button.enabled);
+
+    let too_long = "a".repeat(TEXT_LIMIT_UTF16 + 3);
+    model.on_text_changed(&too_long);
+    assert!(
+        model
+            .submit_edit(true, true, || next_id(&mut id))
+            .is_empty()
+    );
+    let long_button = model
+        .composer_button(&key, TextCheck::TooLong { excess: 3 }, true, true)
+        .expect("edit button");
+    assert!(!long_button.enabled);
+    assert!(
+        long_button
+            .disabled_reason
+            .as_deref()
+            .is_some_and(|text| text.contains("3 characters over"))
+    );
+}
+
+#[test]
+fn b50_in_flight_update_waits_for_reply_when_message_leaves_queue() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "Original", false);
+    let mut id = 0;
+
+    // Case 1: Leaves queue while updating, then server says Accepted -> B49 restores prior, no notice.
+    let _ = model.start_edit(key.clone(), &first, "Earlier");
+    model.on_text_changed("Changed");
+    let _ = model.submit_edit(true, true, || next_id(&mut id));
+    assert!(model.on_queue_updated(&key, &[]).is_empty());
+    assert!(model.is_updating());
+    let accepted = model.on_edit_reply("cmd-1", QueueEditOutcome::Accepted);
+    assert_eq!(
+        accepted,
+        vec![QueueEditAction::SetComposerText {
+            key: key.clone(),
+            text: "Earlier".to_string(),
+            persist_unsent: false,
+            focus: true,
+        }]
+    );
+
+    // Case 2: Leaves queue while updating, then server refuses -> B50 drops changed text with notice.
+    let _ = model.start_edit(key.clone(), &first, "Earlier");
+    model.on_text_changed("Changed again");
+    let _ = model.submit_edit(true, true, || next_id(&mut id));
+    assert!(model.on_queue_updated(&key, &[]).is_empty());
+    let refused = model.on_edit_reply(
+        "cmd-2",
+        QueueEditOutcome::Refused {
+            reason: "run not queued".to_string(),
+            left_queue: false,
+        },
+    );
+    assert_eq!(refused.len(), 2);
+    assert_eq!(
+        refused[0],
+        QueueEditAction::SetComposerText {
+            key: key.clone(),
+            text: "Earlier".to_string(),
+            persist_unsent: false,
+            focus: true,
+        }
+    );
+    assert_eq!(
+        refused[1],
+        QueueEditAction::PushTimedNotice {
+            id: queue_texts::B50_DROPPED_NOTICE_ID.to_string(),
+            kind: NoticeKind::Warning,
+            text: queue_texts::B50_DROPPED_NOTICE_TEXT.to_string(),
+        }
+    );
+    assert!(model.standing_notice(THREAD_ID).is_none());
+}
+
+#[test]
+fn b50_editing_without_in_flight_update_handles_unchanged_empty_prior_and_filled_prior() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "Original", false);
+
+    // Text unchanged -> restores prior with no notice.
+    let _ = model.start_edit(key.clone(), &first, "Prior");
+    let unchanged = model.on_queue_updated(&key, &[]);
+    assert_eq!(
+        unchanged,
+        vec![QueueEditAction::SetComposerText {
+            key: key.clone(),
+            text: "Prior".to_string(),
+            persist_unsent: false,
+            focus: true,
+        }]
+    );
+
+    // Changed with empty composer before -> moves changed text into composer and persists it, with notice.
+    let _ = model.start_edit(key.clone(), &first, "");
+    model.on_text_changed("Keep this");
+    let moved = model.on_queue_updated(&key, &[]);
+    assert_eq!(
+        moved,
+        vec![
+            QueueEditAction::SetComposerText {
+                key: key.clone(),
+                text: "Keep this".to_string(),
+                persist_unsent: true,
+                focus: true,
+            },
+            QueueEditAction::PushTimedNotice {
+                id: queue_texts::B50_MOVED_NOTICE_ID.to_string(),
+                kind: NoticeKind::Info,
+                text: queue_texts::B50_MOVED_NOTICE_TEXT.to_string(),
+            },
+        ]
+    );
+
+    // Changed with non-empty composer before -> restores prior and drops changed text with notice.
+    let _ = model.start_edit(key.clone(), &first, "Earlier draft");
+    model.on_text_changed("Will be dropped");
+    let dropped = model.on_queue_updated(&key, &[]);
+    assert_eq!(
+        dropped,
+        vec![
+            QueueEditAction::SetComposerText {
+                key,
+                text: "Earlier draft".to_string(),
+                persist_unsent: false,
+                focus: true,
+            },
+            QueueEditAction::PushTimedNotice {
+                id: queue_texts::B50_DROPPED_NOTICE_ID.to_string(),
+                kind: NoticeKind::Warning,
+                text: queue_texts::B50_DROPPED_NOTICE_TEXT.to_string(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn e19_refused_update_shows_closable_standing_notice_and_keeps_edit_open() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "Original", false);
+    let mut id = 0;
+
+    let _ = model.start_edit(key.clone(), &first, "Earlier");
+    model.on_text_changed("New text");
+    let _ = model.submit_edit(true, true, || next_id(&mut id));
+    let refused = model.on_edit_reply(
+        "cmd-1",
+        QueueEditOutcome::Refused {
+            reason: "bad state".to_string(),
+            left_queue: false,
+        },
+    );
+    assert!(refused.is_empty());
+    assert_eq!(model.editing_run_id(&key), Some("r1"));
+    assert!(!model.is_updating());
+    let notice = model.standing_notice(THREAD_ID).expect("E19 notice");
+    assert!(notice.text.contains("bad state"));
+
+    // Closing the notice keeps it away until the next failure.
+    model.close_standing_notice();
+    assert!(model.standing_notice(THREAD_ID).is_none());
+    model.on_text_changed("Newer text");
+    assert!(model.standing_notice(THREAD_ID).is_none());
+
+    // Another failure shows it again.
+    let _ = model.submit_edit(true, true, || next_id(&mut id));
+    let _ = model.on_edit_reply(
+        "cmd-2",
+        QueueEditOutcome::Refused {
+            reason: "still refused".to_string(),
+            left_queue: false,
+        },
+    );
+    assert!(
+        model
+            .standing_notice(THREAD_ID)
+            .is_some_and(|n| n.text.contains("still refused"))
+    );
+
+    // Message leaving queue ends edit and clears standing notice under B50.
+    let left = model.on_queue_updated(&key, &[]);
+    assert_eq!(left.len(), 2);
+    assert!(model.standing_notice(THREAD_ID).is_none());
+    assert!(!model.is_editing());
+}
+
+#[test]
+fn lost_answer_reuses_command_id_for_same_text_and_uses_new_id_for_changed_text() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "Original", false);
+    let mut id = 0;
+
+    let _ = model.start_edit(key.clone(), &first, "Earlier");
+    model.on_text_changed("Same retry text");
+    let _ = model.submit_edit(true, true, || next_id(&mut id));
+
+    let lost = model.on_edit_reply(
+        "cmd-1",
+        QueueEditOutcome::LostAnswer {
+            reason: "connection break".to_string(),
+        },
+    );
+    assert!(model.standing_notice(THREAD_ID).is_none());
+    assert_eq!(lost.len(), 1);
+    assert!(matches!(
+        &lost[0],
+        QueueEditAction::PushTimedNotice { id, .. } if id == queue_texts::EDIT_LOST_NOTICE_ID
+    ));
+
+    // Retry with identical text reuses cmd-1 (repeat-safe).
+    let retry_same = model.submit_edit(true, true, || next_id(&mut id));
+    assert_eq!(
+        retry_same,
+        vec![QueueEditAction::SendEdit {
+            command_id: "cmd-1".to_string(),
+            thread_id: THREAD_ID.to_string(),
+            run_id: "r1".to_string(),
+            text: "Same retry text".to_string(),
+        }]
+    );
+
+    // Lose answer again, then edit text -> must allocate a new command id.
+    let _ = model.on_connection_changed(false);
+    model.on_text_changed("Different text");
+    let retry_new = model.submit_edit(true, true, || next_id(&mut id));
+    assert_eq!(
+        retry_new,
+        vec![QueueEditAction::SendEdit {
+            command_id: "cmd-2".to_string(),
+            thread_id: THREAD_ID.to_string(),
+            run_id: "r1".to_string(),
+            text: "Different text".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn b31_b57_e17_remove_sends_once_reports_refusal_and_suppresses_scope_denied() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let queue = vec![row("r1", "One", false), row("r2", "Two", false)];
+    let mut id = 0;
+
+    // Offline sends nothing (E17).
+    assert!(
+        model
+            .request_remove(&key, "r1", &queue, false, false, || next_id(&mut id))
+            .is_empty()
+    );
+
+    // One press sends remove; second fast press sends nothing.
+    let sent = model.request_remove(&key, "r1", &queue, true, true, || next_id(&mut id));
+    assert_eq!(
+        sent,
+        vec![QueueEditAction::SendRemove {
+            command_id: "cmd-1".to_string(),
+            thread_id: THREAD_ID.to_string(),
+            run_id: "r1".to_string(),
+        }]
+    );
+    assert!(model.is_removing("r1"));
+    assert!(
+        model
+            .request_remove(&key, "r1", &queue, true, true, || next_id(&mut id))
+            .is_empty()
+    );
+
+    // Accepted remove waits for server stream, then moves focus to next row r2.
+    assert!(
+        model
+            .on_remove_reply("cmd-1", QueueRemoveOutcome::Accepted)
+            .is_empty()
+    );
+    let after_stream = model.on_queue_updated(&key, &[row("r2", "Two", false)]);
+    assert_eq!(
+        after_stream,
+        vec![QueueEditAction::MoveFocusAfterRemove(
+            RemoveFocusChoice::QueueRow("r2".to_string())
+        )]
+    );
+    assert!(!model.is_removing("r1"));
+
+    // Refused remove notifies person.
+    let _ = model.request_remove(&key, "r2", &[row("r2", "Two", false)], false, true, || {
+        next_id(&mut id)
+    });
+    let refused = model.on_remove_reply(
+        "cmd-2",
+        QueueRemoveOutcome::Refused {
+            reason: "server busy".to_string(),
+        },
+    );
+    assert_eq!(refused.len(), 1);
+    assert!(matches!(
+        &refused[0],
+        QueueEditAction::PushTimedNotice { id, text, .. }
+            if id == queue_texts::REMOVE_FAILED_NOTICE_ID && text.contains("server busy")
+    ));
+    assert!(!model.is_removing("r2"));
+
+    // B57: scope-denied keeps row in queue with no notice.
+    let _ = model.request_remove(&key, "r2", &[row("r2", "Two", false)], false, true, || {
+        next_id(&mut id)
+    });
+    assert!(
+        model
+            .on_remove_reply("cmd-3", QueueRemoveOutcome::ScopeDenied)
+            .is_empty()
+    );
+    assert!(!model.is_removing("r2"));
+}
+
+#[test]
+fn b57_missing_operate_scope_disables_save_and_blocks_submit() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "Original", false);
+    let mut id = 0;
+
+    let _ = model.start_edit(key.clone(), &first, "");
+    let button = model
+        .composer_button(&key, TextCheck::Ok, true, false)
+        .expect("edit button");
+    assert!(!button.enabled);
+    assert_eq!(
+        button.disabled_reason.as_deref(),
+        Some(composer_texts::SEND_DISABLED_SCOPE)
+    );
+    assert!(
+        model
+            .submit_edit(true, false, || next_id(&mut id))
+            .is_empty()
+    );
+}
+
+#[test]
+fn lifecycle_events_thread_change_delete_env_change_and_stop_hold() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", "Original", false);
+
+    // Stop puts queued run on hold: edit stays open (B21, E16).
+    let _ = model.start_edit(key.clone(), &first, "Earlier");
+    model.on_text_changed("Still editing");
+    let held_update = model.on_queue_updated(&key, &[row("r1", "Original", true)]);
+    assert!(held_update.is_empty());
+    assert_eq!(model.editing_run_id(&key), Some("r1"));
+
+    // Switching thread closes edit and clears notice; pre-edit unsent text was never overwritten.
+    model.on_thread_changed(Some(&other_thread_key()));
+    assert!(!model.is_editing());
+
+    // Deleted thread clears edit and notice with no B50 notice.
+    let _ = model.start_edit(key.clone(), &first, "Earlier");
+    model.on_thread_deleted(&key);
+    assert!(!model.is_editing());
+
+    // New environment identity clears edit and pending removes.
+    let mut id = 0;
+    let _ = model.start_edit(key.clone(), &first, "Earlier");
+    let _ = model.request_remove(
+        &key,
+        "r2",
+        &[first, row("r2", "Two", false)],
+        false,
+        true,
+        || next_id(&mut id),
+    );
+    model.on_environment_identity_changed(ENV_ID);
+    assert!(!model.is_editing());
+    assert!(!model.is_removing("r2"));
+}
+
+#[test]
+fn error_mapping_distinguishes_refusal_run_not_queued_scope_denied_and_lost() {
+    let mut details = Map::new();
+    details.insert("reason".to_string(), json!("run-not-queued"));
+    let not_queued = ClientError::server(
+        ErrorPayload::new(ErrorTag::Conflict, "run is not queued").with_details(details),
+    );
+    assert_eq!(
+        map_edit_reply_error(&not_queued, true),
+        QueueEditOutcome::Refused {
+            reason: "run is not queued".to_string(),
+            left_queue: true,
+        }
+    );
+    assert_eq!(
+        map_remove_reply_error(&not_queued, true),
+        QueueRemoveOutcome::LeftQueue
+    );
+
+    let scope = ClientError::server(ErrorPayload::new(ErrorTag::ScopeDenied, "missing scope"));
+    assert_eq!(
+        map_remove_reply_error(&scope, true),
+        QueueRemoveOutcome::ScopeDenied
+    );
+
+    let transport = ClientError::transport(FailureReason::ConnectionBreak, "connection lost");
+    assert!(matches!(
+        map_edit_reply_error(&transport, true),
+        QueueEditOutcome::LostAnswer { .. }
+    ));
+}
+
+#[test]
+fn debug_output_redacts_all_user_and_queued_text() {
+    let mut model = QueueEditModel::new();
+    let key = thread_key();
+    let first = row("r1", SECRET_QUEUE_TEXT, false);
+    let actions = model.start_edit(key, &first, SECRET_USER_TEXT);
+    model.on_text_changed(SECRET_USER_TEXT);
+    let model_debug = format!("{model:?}");
+    let actions_debug = format!("{actions:?}");
+    assert!(!model_debug.contains(SECRET_USER_TEXT));
+    assert!(!model_debug.contains(SECRET_QUEUE_TEXT));
+    assert!(!actions_debug.contains(SECRET_USER_TEXT));
+    assert!(!actions_debug.contains(SECRET_QUEUE_TEXT));
+}

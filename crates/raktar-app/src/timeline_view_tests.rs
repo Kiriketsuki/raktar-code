@@ -897,12 +897,13 @@ fn g8_long_detail_shows_its_last_line_after_a_scroll(cx: &mut TestAppContext) {
         .debug_bounds("timeline-tool-detail-text-c1")
         .expect("text");
     assert!(box_before.size.height.as_f32() <= 161.0);
-    assert!(text_before.size.height.as_f32() > 4_000.0);
+    let content_height = text_before.size.height.as_f32();
+    assert!(content_height > box_before.size.height.as_f32() * 20.0);
     let inside = point(box_before.left() + px(20.0), box_before.top() + px(20.0));
     cx.simulate_mouse_move(inside, None::<gpui::MouseButton>, Modifiers::default());
     cx.simulate_event(ScrollEvent {
         position: inside,
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-6000.0))),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-content_height * 10.0))),
         ..Default::default()
     });
     draw(cx);

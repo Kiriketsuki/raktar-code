@@ -277,3 +277,40 @@ fn f2_a35_removed_top_draft_keeps_scroll_with_next_row(cx: &mut TestAppContext) 
     assert!((after + 16.0).abs() < 0.5);
     assert!(!a11y_tree(&mut visual).contains("Draft, Draft B, Harbor Notes"));
 }
+
+#[gpui::test]
+fn b90_a35_draft_row_focused_by_key_keeps_focus_on_activation(cx: &mut TestAppContext) {
+    let drafts = vec![draft("draft-a", 1_000, "Draft body")];
+    let (_dir, window, mut visual) = open_sidebar(cx, "b90-draft", drafts, Vec::new());
+    visual.update(|window, _| window.activate_window());
+    draw(&mut visual);
+    let row_handle = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.draft_row_focus_handle("draft-a")
+            .expect("draft row focus")
+    });
+    with_main_view(&mut visual, window, |view, window, cx| {
+        let root = view.root_focus().clone();
+        window.focus(&root, cx);
+    });
+    draw(&mut visual);
+    let mut reached = false;
+    for _ in 0..120 {
+        visual.update(|window, cx| window.focus_next(cx));
+        draw(&mut visual);
+        let focused = with_main_view(&mut visual, window, |_view, window, cx| window.focused(cx));
+        if focused.as_ref() == Some(&row_handle) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "tab moves focus to the draft row");
+    visual.deactivate_window();
+    visual.update(|window, _| window.activate_window());
+    draw(&mut visual);
+    let focused_row = with_main_view(&mut visual, window, |_view, window, cx| {
+        window
+            .focused(cx)
+            .is_some_and(|handle| handle == row_handle.clone())
+    });
+    assert!(focused_row);
+}

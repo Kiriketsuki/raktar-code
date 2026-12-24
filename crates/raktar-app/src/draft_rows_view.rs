@@ -1,11 +1,11 @@
 //! GPUI view of the sidebar draft rows of spec 09 B66 to B69 and A35.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, point, px, rgb,
+    MouseButton, MouseDownEvent, ParentElement, Role, StatefulInteractiveElement, Styled, Window,
+    div, point, px, rgb,
 };
 use raktar_client::CatalogPhase;
 
@@ -56,7 +56,6 @@ fn same_open_draft_text(left: &Option<Arc<str>>, right: &Option<Arc<str>>) -> bo
 
 pub(crate) struct DraftRowsView {
     rows: Arc<Vec<DraftRow>>,
-    focus_handles: BTreeMap<String, FocusHandle>,
     source: Option<DraftRowsSourceKey>,
     revision: u64,
 }
@@ -71,7 +70,6 @@ impl DraftRowsView {
     pub(crate) fn new() -> Self {
         Self {
             rows: Arc::new(Vec::new()),
-            focus_handles: BTreeMap::new(),
             source: None,
             revision: 0,
         }
@@ -81,27 +79,18 @@ impl DraftRowsView {
         self.revision
     }
 
+    pub(crate) fn row_keys(&self) -> impl Iterator<Item = String> + '_ {
+        self.rows.iter().map(|row| draft_row_id(&row.draft_id))
+    }
+
     fn source_matches(&self, source: &DraftRowsSourceKey) -> bool {
         self.source.as_ref() == Some(source)
     }
 
     fn set_rows(&mut self, rows: Vec<DraftRow>, source: DraftRowsSourceKey) {
-        let ids: std::collections::BTreeSet<String> =
-            rows.iter().map(|row| row.draft_id.clone()).collect();
-        self.focus_handles.retain(|id, _| ids.contains(id));
         self.rows = Arc::new(rows);
         self.source = Some(source);
         self.revision = self.revision.wrapping_add(1);
-    }
-
-    fn focus_handle(&mut self, draft_id: &str, cx: &mut Context<MainWindow>) -> FocusHandle {
-        if let Some(handle) = self.focus_handles.get(draft_id) {
-            return handle.clone();
-        }
-        let handle = cx.focus_handle().tab_stop(true);
-        self.focus_handles
-            .insert(draft_id.to_string(), handle.clone());
-        handle
     }
 }
 
@@ -111,7 +100,10 @@ pub fn draft_row_id(draft_id: &str) -> String {
 
 impl MainWindow {
     pub fn draft_row_focus_handle(&self, draft_id: &str) -> Option<FocusHandle> {
-        self.thread_list.drafts.focus_handles.get(draft_id).cloned()
+        self.thread_list
+            .focus_handles
+            .get(&draft_row_id(draft_id))
+            .cloned()
     }
 
     pub fn draft_rows_revision(&self) -> u64 {
@@ -216,13 +208,14 @@ impl MainWindow {
     fn render_draft_row(
         &mut self,
         row: &DraftRow,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = crate::main_window::current_theme(cx);
-        let handle = self.thread_list.drafts.focus_handle(&row.draft_id, cx);
         let row_id = draft_row_id(&row.draft_id);
+        let handle = self.sidebar_row_focus(row_id.clone(), window, cx);
         let debug_id = row_id.clone();
+        let press_row = row_id.clone();
         let click_draft = row.draft_id.clone();
         let mut element = div()
             .id(row_id)
@@ -240,6 +233,13 @@ impl MainWindow {
             .px(px(SIDEBAR_ROW_PADDING_X))
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                    this.thread_list.row_focus_from_pointer = Some(press_row.clone());
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_sidebar_draft(click_draft.clone(), window, cx);
             }));

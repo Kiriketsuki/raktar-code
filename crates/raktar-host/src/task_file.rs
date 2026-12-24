@@ -5,6 +5,8 @@ use std::path::Path;
 use tokio::sync::oneshot;
 
 use crate::error::{HostError, HostErrorTag};
+#[cfg(windows)]
+use crate::file_open_rule::{FILE_ATTRIBUTE_REPARSE_POINT, ReparseOpen, choose_reparse_open};
 use crate::messages::{FileContent, FileContentRequest, FileIdentity, HostReply};
 use crate::task::send_reply;
 
@@ -96,30 +98,84 @@ fn identity_from_file(
     file: &fs::File,
     _metadata: &fs::Metadata,
 ) -> Result<FileIdentity, HostError> {
-    let information = winapi_util::file::information(file).map_err(map_read_error)?;
+    windows_identity(file).map_err(map_read_error)
+}
+
+fn open_file(path: &Path) -> io::Result<fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        // A named pipe must not block an open before its kind can be checked.
+        // A link at the last part must not be followed after the path check.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        options.open(path)
+    }
+    #[cfg(windows)]
+    {
+        open_windows_file(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        options.open(path)
+    }
+}
+
+#[cfg(windows)]
+fn open_windows_file(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::MetadataExt;
+
+    let first = open_without_following_reparse(path)?;
+    let metadata = first.metadata()?;
+    // std asks for FileAttributeTagInfo on a handle of a reparse point.
+    // FileType::is_symlink() is true only for a name surrogate tag:
+    // a symbolic link or a junction. A cloud file has no such tag.
+    let is_reparse_point = metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    let is_name_surrogate = metadata.file_type().is_symlink();
+    match choose_reparse_open(is_reparse_point, is_name_surrogate) {
+        ReparseOpen::Refuse => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "reparse point refused",
+        )),
+        ReparseOpen::ReadFirst => Ok(first),
+        ReparseOpen::OpenAgain => reopen_and_compare(path, &first),
+    }
+}
+
+#[cfg(windows)]
+fn open_without_following_reparse(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // The server already resolved links, so open that exact path only.
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn reopen_and_compare(path: &Path, first: &fs::File) -> io::Result<fs::File> {
+    let first_identity = windows_identity(first)?;
+    let second = fs::OpenOptions::new().read(true).open(path)?;
+    let second_identity = windows_identity(&second)?;
+    if first_identity != second_identity {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "file identity changed",
+        ));
+    }
+    Ok(second)
+}
+
+#[cfg(windows)]
+fn windows_identity(file: &fs::File) -> io::Result<FileIdentity> {
+    let information = winapi_util::file::information(file)?;
     Ok(FileIdentity {
         device: information.volume_serial_number(),
         file_id: information.file_index(),
     })
-}
-
-fn open_file(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // A named pipe must not block an open before its kind can be checked.
-        // A link at the last part must not be followed after the path check.
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // The server already resolved links, so open that exact path only.
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    options.open(path)
 }
 
 #[cfg(windows)]

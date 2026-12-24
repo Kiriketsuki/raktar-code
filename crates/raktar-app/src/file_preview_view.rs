@@ -227,7 +227,7 @@ fn render_toolbar(theme: &Theme, preview: &FilePreviewTab, handlers: &FilePrevie
             theme,
             FILE_PREVIEW_COPY_ID,
             &handlers.copy_focus,
-            file_preview_texts::COPY_CONTENTS_LABEL,
+            file_preview_texts::copy_control_label(preview.copied),
             file_preview_texts::copy_label(preview.copied),
             None,
             move |event, window, cx| copy_click(event, window, cx),

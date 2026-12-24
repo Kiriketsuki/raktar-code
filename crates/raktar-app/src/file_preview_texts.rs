@@ -39,6 +39,14 @@ pub fn copy_label(copied: bool) -> &'static str {
     }
 }
 
+pub fn copy_control_label(copied: bool) -> &'static str {
+    if copied {
+        COPIED_LABEL
+    } else {
+        COPY_CONTENTS_LABEL
+    }
+}
+
 pub fn reason_text(reason: &str) -> String {
     match reason {
         REASON_FILE_ACCESS_FAILED => REASON_FILE_ACCESS_FAILED_TEXT.to_string(),

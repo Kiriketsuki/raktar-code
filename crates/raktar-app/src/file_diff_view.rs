@@ -11,6 +11,8 @@ use gpui::{
 };
 
 use crate::code_tokenizer::CodeLanguage;
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::file_diff_model::{
     DiffLayout, DiffViewState, FileDiffError, FileDiffTab, ParsedDiffContent, RenderedDiff,
     tokenize_diff_text,
@@ -131,6 +133,7 @@ pub struct FileDiffHandlers {
     pub whitespace_focus: FocusHandle,
     pub body_focus: FocusHandle,
     pub copy_path_focus: FocusHandle,
+    pub focus_origin: FocusOrigin,
     pub lists: FileDiffLists,
 }
 
@@ -315,6 +318,7 @@ fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandler
     let copy = texts::copy_path_label(diff.copied_path);
     let c = button_base(
         theme,
+        h.focus_origin,
         FILE_DIFF_COPY_PATH_ID,
         &h.copy_path_focus,
         copy,
@@ -323,6 +327,7 @@ fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandler
     .child(copy);
     let l = button_base(
         theme,
+        h.focus_origin,
         FILE_DIFF_LAYOUT_ID,
         &h.layout_focus,
         texts::LAYOUT_ARIA_LABEL,
@@ -332,6 +337,7 @@ fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandler
     .child(texts::layout_label(diff.layout));
     let w = button_base(
         theme,
+        h.focus_origin,
         FILE_DIFF_WRAP_ID,
         &h.wrap_focus,
         texts::WRAP_ARIA_LABEL,
@@ -341,6 +347,7 @@ fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandler
     .child(texts::wrap_label(diff.wrap_on));
     let s = button_base(
         theme,
+        h.focus_origin,
         FILE_DIFF_WHITESPACE_ID,
         &h.whitespace_focus,
         texts::WHITESPACE_ARIA_LABEL,
@@ -376,6 +383,7 @@ fn render_header_top(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) ->
     };
     let fold = button_base(
         theme,
+        h.focus_origin,
         FILE_DIFF_BODY_TOGGLE_ID,
         &h.body_focus,
         lbl,
@@ -442,19 +450,18 @@ fn text_label(id: &'static str, text: String, color: u32) -> Stateful<Div> {
 
 fn button_base(
     theme: &Theme,
+    origin: FocusOrigin,
     id: &'static str,
     focus: &FocusHandle,
     aria: &'static str,
     click: &DiffClick,
 ) -> Stateful<Div> {
     let click = click.clone();
-    div()
+    let button = div()
         .id(id)
         .debug_selector(move || id.into())
         .role(Role::Button)
         .aria_label(aria)
-        .track_focus(focus)
-        .tab_stop(true)
         .flex_none()
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
@@ -463,7 +470,12 @@ fn button_base(
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
-        .on_click(move |e, w, cx| click(e, w, cx))
+        .on_click(move |e, w, cx| click(e, w, cx));
+    apply_control_look(
+        button,
+        Some(focus),
+        ControlLook::button(theme.palette, origin, true),
+    )
 }
 
 fn notice_bar(theme: &Theme, id: &'static str, text: &'static str) -> Stateful<Div> {

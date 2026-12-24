@@ -5,6 +5,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 
@@ -16,6 +18,7 @@ pub type ClickAction = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>
 
 pub struct HomeActions<'a> {
     pub focus: &'a FocusHandle,
+    pub focus_origin: FocusOrigin,
     pub add_click: ClickAction,
     pub retry_click: ClickAction,
     pub note: Option<&'static str>,
@@ -53,6 +56,7 @@ fn render_empty(theme: &Theme, actions: HomeActions<'_>) -> Div {
             texts::ADD_PROJECT_LABEL,
             texts::ADD_PROJECT_LABEL,
             actions.focus,
+            actions.focus_origin,
             actions.add_click,
         ));
     if let Some(note) = actions.note {
@@ -76,6 +80,7 @@ fn render_error(theme: &Theme, message: &str, actions: HomeActions<'_>) -> Div {
             texts::RETRY_LABEL,
             texts::HOME_DRAFT_RETRY_ARIA_LABEL,
             actions.focus,
+            actions.focus_origin,
             actions.retry_click,
         ))
 }
@@ -92,9 +97,12 @@ fn body_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
         .child(text)
 }
 
-fn heading_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
+fn heading_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> impl IntoElement {
     let text: gpui::SharedString = text.into();
     div()
+        .id(format!("home-heading-{text}"))
+        .role(Role::Heading)
+        .aria_label(text.clone())
         .text_size(px(crate::theme::TEXT_SIZE_HEADING))
         .text_color(rgb(theme.palette.foreground))
         .child(text)
@@ -106,26 +114,29 @@ fn control_button(
     label: &'static str,
     aria_label: &'static str,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     click: ClickAction,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .accessibility_id(id)
-        .track_focus(focus)
-        .tab_stop(true)
-        .role(Role::Button)
-        .aria_label(aria_label)
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .on_click(click)
-        .child(label)
+    apply_control_look(
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .accessibility_id(id)
+            .role(Role::Button)
+            .aria_label(aria_label)
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(CONTROL_PADDING_X))
+            .py(px(CONTROL_PADDING_Y))
+            .border_1()
+            .border_color(rgb(theme.palette.border))
+            .rounded_sm()
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.foreground))
+            .on_click(click)
+            .child(label),
+        Some(focus),
+        ControlLook::button(theme.palette, origin, true),
+    )
 }

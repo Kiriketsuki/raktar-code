@@ -34,6 +34,7 @@ mod run_queue;
 mod run_read_models;
 mod run_recovery;
 mod run_state;
+mod run_steer;
 mod run_turn_start;
 mod run_types;
 mod server_settings;
@@ -41,6 +42,7 @@ mod settings_file;
 mod startup_report;
 pub mod text;
 mod thread;
+mod thread_capabilities;
 mod thread_catalog;
 mod thread_conversation;
 mod thread_visits;
@@ -94,6 +96,7 @@ pub use provider::{
     check_cache_lifetime_ms, decode_stored_provider_record, record_provider_check,
 };
 pub use raktar_messages::{ProjectRecord, StartupReportRecord, ThreadRecord};
+pub use run_actions::turn_steer_action_id;
 pub use run_activity::{ActivityItemUpdate, decide_activity_item_changed, stored_activity_item_id};
 pub use run_commands::{SendMessage, StopThread, decide_send_message, decide_stop_thread};
 pub use run_create::{CreateThreadWithFirstMessage, decide_create_thread_with_first_message};
@@ -114,7 +117,10 @@ pub use run_recovery::{
     recovery_notice_item_id,
 };
 pub use run_state::{is_in_flight_status, presented_run, retire_blocker, thread_status_from_runs};
-pub use run_turn_start::{StartTurnIds, decode_start_turn_ids, turn_start_request};
+pub use run_turn_start::{
+    StartTurnIds, SteerActionMode, SteerTurnIds, decode_start_turn_ids, decode_steer_turn_ids,
+    turn_start_request, turn_steer_restart_request,
+};
 pub use run_types::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_COMPLETED,
     ACTIVITY_ITEM_STATUS_FAILED, ACTIVITY_ITEM_STATUS_INTERRUPTED, ACTIVITY_ITEM_STATUS_PENDING,
@@ -164,6 +170,10 @@ pub use thread::{
     THREAD_VISITED_EVENT, ThreadError, WORK_STYLE_NORMAL, WORK_STYLE_PLAN_ONLY, WORK_STYLES,
     read_thread_record, thread_stream,
 };
+pub use thread_capabilities::{
+    RecordThreadCapabilities, THREAD_CAPABILITIES_RECORD_KIND, THREAD_CAPABILITIES_UPDATED_EVENT,
+    decide_record_thread_capabilities, read_thread_capabilities_record,
+};
 pub use thread_catalog::{thread_catalog_changes, thread_catalog_summary};
 pub use thread_conversation::{
     CONVERSATION_LOST_NOTICE_TEXT, RecordThreadConversation, ThreadConversationDecision,
@@ -174,8 +184,8 @@ pub use thread_visits::{
 };
 
 use raktar_messages::{
-    ActionRequest, AttemptRecord, Event, LocalAgentSettings, MessageError, ProviderRecord,
-    ReadModelChange, RunRecord, from_text,
+    ActionRequest, AttemptRecord, CapabilityReport, Event, LocalAgentSettings, MessageError,
+    ProviderRecord, ReadModelChange, RunRecord, from_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +268,7 @@ pub struct DecisionState {
     projects: Vec<ProjectRecord>,
     threads: BTreeMap<String, ThreadRecord>,
     thread_stream_positions: BTreeMap<String, u64>,
+    thread_capabilities: BTreeMap<String, CapabilityReport>,
     runs: BTreeMap<String, RunRecord>,
     attempts: BTreeMap<String, AttemptRecord>,
     item_numbers: BTreeMap<String, u64>,
@@ -317,6 +328,17 @@ impl DecisionState {
 
     pub fn thread(&self, thread_id: &str) -> Option<&ThreadRecord> {
         self.threads.get(thread_id)
+    }
+
+    pub fn thread_capability_report(&self, thread_id: &str) -> CapabilityReport {
+        self.thread_capabilities
+            .get(thread_id)
+            .cloned()
+            .unwrap_or_else(CapabilityReport::acp_base)
+    }
+
+    pub fn stored_thread_capability_report(&self, thread_id: &str) -> Option<&CapabilityReport> {
+        self.thread_capabilities.get(thread_id)
     }
 
     pub fn settings_file_rejected(&self) -> bool {
@@ -522,6 +544,9 @@ pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreE
         | THREAD_REACTIVATED_EVENT => thread::apply_thread_event(state, event),
         THREAD_CONVERSATION_EVENT => {
             thread_conversation::apply_thread_conversation_event(state, event)
+        }
+        THREAD_CAPABILITIES_UPDATED_EVENT => {
+            thread_capabilities::apply_thread_capabilities_event(state, event)
         }
         crate::thread::ACTIVITY_ITEM_CHANGED_EVENT
         | RUN_CREATED_EVENT

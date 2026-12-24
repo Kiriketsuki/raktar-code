@@ -303,13 +303,13 @@ fn wait_for_ready(
     let state = record_state_line(ProviderStatus::Ready, true);
     let sign_in = record_sign_in_line();
     let tree = wait_for_page(visual, window, origin, |tree| {
-        has_aria(tree, "label", &state)
-            && has_aria(tree, "label", &sign_in)
+        has_aria(tree, "value", &state)
+            && has_aria(tree, "value", &sign_in)
             && has_aria(tree, "value", agent_path)
     });
     let error = record_message_line(PROVIDER_NOT_FOUND_REASON);
     assert!(
-        !has_aria(&tree, "label", &error),
+        !has_aria(&tree, "value", &error),
         "old error remains: {tree}"
     );
 }
@@ -323,15 +323,15 @@ fn wait_for_error(
     let state = record_state_line(ProviderStatus::Error, false);
     let message = record_message_line(PROVIDER_NOT_FOUND_REASON);
     let tree = wait_for_page(visual, window, origin, |tree| {
-        has_aria(tree, "label", &state)
-            && has_aria(tree, "label", &message)
+        has_aria(tree, "value", &state)
+            && has_aria(tree, "value", &message)
             && has_aria(tree, "value", agent_path)
     });
     assert!(
-        has_aria(&tree, "label", &state),
+        has_aria(&tree, "value", &state),
         "missing error state: {tree}"
     );
-    assert!(has_aria(&tree, "label", &message), "missing reason: {tree}");
+    assert!(has_aria(&tree, "value", &message), "missing reason: {tree}");
 }
 
 fn wait_for_ready_gate(visual: &mut VisualTestContext, window: AnyWindowHandle, origin: Instant) {
@@ -341,7 +341,7 @@ fn wait_for_ready_gate(visual: &mut VisualTestContext, window: AnyWindowHandle, 
         gate_texts::agent_status_text(WelcomeAgentStatus::Ready)
     );
     let _tree = wait_for_page(visual, window, origin, |tree| {
-        has_aria(tree, "label", &status)
+        has_aria(tree, "value", &status)
     });
 }
 

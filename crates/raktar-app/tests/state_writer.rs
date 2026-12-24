@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{
-    Draft, LocalState, PromotionTarget, SavedThreadTexts, SidebarState, ThreadTextEntry,
-    ThreadTextKey,
+    Draft, LOCAL_STATE_RETRY_LIMIT, LOCAL_STATE_SLOW_RETRY_DELAY_MS, LocalState, PromotionTarget,
+    SavedThreadTexts, SidebarState, ThreadTextEntry, ThreadTextKey,
 };
 use raktar_app::model_choice::LastModelChoice;
 use raktar_app::preferences::{AppearanceMode, ClockFormat, DevicePreferences, DeviceSetting};
@@ -273,6 +273,119 @@ fn spec14_e12_failed_write_retries_after_the_delay_and_reaches_disk() {
         good.load_state().sidebar.sidebar_open == Some(false)
     }));
     runner.shutdown(2_000);
+}
+
+fn fail_store_runner(
+    name: &str,
+) -> (
+    TempDir,
+    FileStateStore,
+    Arc<AtomicBool>,
+    Arc<AtomicUsize>,
+    StateWriteRunner,
+) {
+    let dir = TempDir::new(name);
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let good = FileStateStore::new(dir.path().join("good"));
+    let fail = Arc::new(AtomicBool::new(true));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let store = FailOnceStore {
+        good: good.clone(),
+        bad: FileStateStore::new(&blocker),
+        fail: Arc::clone(&fail),
+        attempts: Arc::clone(&attempts),
+    };
+    let runner = StateWriteRunner::new(LocalState::default(), store);
+    (dir, good, fail, attempts, runner)
+}
+
+fn drive_failure_row_to_notice(
+    runner: &mut StateWriteRunner,
+    attempts: &AtomicUsize,
+    start_now: i64,
+) -> (i64, usize) {
+    let mut now = start_now;
+    let base = attempts.load(Ordering::SeqCst);
+    let mut notices = 0_usize;
+    let total = usize::from(LOCAL_STATE_RETRY_LIMIT) + 1;
+    for step in 1..=total {
+        let expected = base + step;
+        runner.poll(now);
+        assert!(wait_for(|| attempts.load(Ordering::SeqCst) >= expected));
+        assert!(wait_for(|| {
+            runner.poll(now);
+            if runner.take_write_failure_notices().sidebar {
+                notices += 1;
+            }
+            runner.latest_due_ms().is_some()
+        }));
+        now = runner.latest_due_ms().expect("next retry deadline");
+    }
+    (now, notices)
+}
+
+#[test]
+fn spec14_e12_close_after_notice_saves_last_change_with_no_new_edit() {
+    let (_dir, good, fail, attempts, mut runner) = fail_store_runner("close-after-notice");
+    runner.set_sidebar_open(false, 0);
+    let (slow_due, notices) = drive_failure_row_to_notice(&mut runner, &attempts, 500);
+    assert_eq!(notices, 1);
+    assert!(runner.has_pending_writes());
+    assert_eq!(good.load_state().sidebar.sidebar_open, None);
+    fail.store(false, Ordering::SeqCst);
+    runner.shutdown(slow_due - 1);
+    assert_eq!(good.load_state().sidebar.sidebar_open, Some(false));
+}
+
+#[test]
+fn spec14_e12_slow_retry_after_notice_saves_without_close() {
+    let (_dir, good, fail, attempts, mut runner) = fail_store_runner("slow-retry-saves");
+    runner.set_sidebar_open(false, 0);
+    let (slow_due, notices) = drive_failure_row_to_notice(&mut runner, &attempts, 500);
+    assert_eq!(notices, 1);
+    assert!(slow_due >= 500 + LOCAL_STATE_SLOW_RETRY_DELAY_MS);
+    fail.store(false, Ordering::SeqCst);
+    runner.poll(slow_due - 1);
+    assert_eq!(good.load_state().sidebar.sidebar_open, None);
+    runner.poll(slow_due);
+    assert!(wait_for(|| {
+        good.load_state().sidebar.sidebar_open == Some(false)
+    }));
+    runner.shutdown(slow_due + 1_000);
+}
+
+#[test]
+fn spec14_e12_two_edits_in_one_failure_row_give_one_notice_and_success_resets() {
+    let (_dir, good, fail, attempts, mut runner) = fail_store_runner("one-notice-then-reset");
+    runner.set_sidebar_open(false, 0);
+    let (slow_due, notices) = drive_failure_row_to_notice(&mut runner, &attempts, 500);
+    assert_eq!(notices, 1);
+    let edit_at = slow_due - LOCAL_STATE_SLOW_RETRY_DELAY_MS + 10;
+    runner.set_sidebar_open(true, edit_at);
+    let short_due = edit_at + 500;
+    assert_eq!(runner.latest_due_ms(), Some(short_due));
+    let before = attempts.load(Ordering::SeqCst);
+    runner.poll(short_due);
+    assert!(wait_for(|| attempts.load(Ordering::SeqCst) > before));
+    assert!(wait_for(|| {
+        runner.poll(short_due);
+        runner.latest_due_ms().is_some()
+    }));
+    assert!(!runner.take_write_failure_notices().any());
+    fail.store(false, Ordering::SeqCst);
+    let retry_due = runner.latest_due_ms().expect("slow retry due");
+    runner.poll(retry_due);
+    assert!(wait_for(|| {
+        runner.poll(retry_due);
+        good.load_state().sidebar.sidebar_open == Some(true)
+    }));
+    fail.store(true, Ordering::SeqCst);
+    runner.set_sidebar_open(false, retry_due + 100);
+    let (second_due, second_notices) =
+        drive_failure_row_to_notice(&mut runner, &attempts, retry_due + 600);
+    assert_eq!(second_notices, 1);
+    runner.shutdown(second_due + 1_000);
 }
 
 #[test]

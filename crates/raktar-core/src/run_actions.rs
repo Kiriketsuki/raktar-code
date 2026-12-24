@@ -9,6 +9,7 @@ use raktar_messages::{
 };
 
 const TURN_START_ACTION_PREFIX: &str = "turn-start:";
+const TURN_STEER_ACTION_PREFIX: &str = "turn-steer:";
 const TURN_STOP_ACTION_PREFIX: &str = "turn-stop:";
 const RELEASE_WORKER_ACTION_PREFIX: &str = "worker-release:";
 const ANSWER_REQUEST_ACTION_PREFIX: &str = "request-answer:";
@@ -22,6 +23,14 @@ pub(crate) fn turn_start_action_id(attempt_id: &str, run_ordinal: u64) -> String
     } else {
         format!("{TURN_START_ACTION_PREFIX}{attempt_id}:{run_ordinal}")
     }
+}
+
+pub fn turn_steer_action_id(attempt_id: &str) -> String {
+    format!("{TURN_STEER_ACTION_PREFIX}{attempt_id}")
+}
+
+pub(crate) fn active_steer_action_id(command_id: &str, attempt_id: &str) -> String {
+    format!("{TURN_STEER_ACTION_PREFIX}{attempt_id}:{command_id}")
 }
 
 pub(crate) fn stop_turn_action_id(command_id: &str, attempt_id: &str) -> String {
@@ -41,6 +50,42 @@ pub(crate) fn start_turn_action(
         &run.thread_id,
         START_TURN_ACTION_KIND,
         turn_start_action_id(&attempt.attempt_id, run.ordinal),
+        ids.to_body(),
+    )
+}
+
+pub(crate) fn steer_restart_action(
+    command_id: &str,
+    occurred_at: &str,
+    run: &RunRecord,
+    attempt: &AttemptRecord,
+    message_id: &str,
+) -> ActionRequest {
+    let ids = crate::run_turn_start::SteerTurnIds::restart(run, attempt, message_id);
+    action_request(
+        command_id,
+        occurred_at,
+        &run.thread_id,
+        crate::STEER_ACTION_KIND,
+        turn_steer_action_id(&attempt.attempt_id),
+        ids.to_body(),
+    )
+}
+
+pub(crate) fn active_steer_action(
+    command_id: &str,
+    occurred_at: &str,
+    run: &RunRecord,
+    attempt: &AttemptRecord,
+    message_id: &str,
+) -> ActionRequest {
+    let ids = crate::run_turn_start::SteerTurnIds::active(run, attempt, message_id);
+    action_request(
+        command_id,
+        occurred_at,
+        &run.thread_id,
+        crate::STEER_ACTION_KIND,
+        active_steer_action_id(command_id, &attempt.attempt_id),
         ids.to_body(),
     )
 }
@@ -189,6 +234,7 @@ pub(crate) fn new_queued_run(
         started_at: None,
         completed_at: None,
         on_hold: false,
+        steer_when_running: false,
         stop_requested_at: None,
         queued_message,
     }
@@ -201,6 +247,19 @@ pub(crate) fn new_attempt(attempt_id: String, run_id: String) -> AttemptRecord {
         ordinal: FIRST_ATTEMPT_ORDINAL,
         status: ATTEMPT_STATUS_PENDING.to_string(),
         reason: crate::ATTEMPT_REASON_INITIAL.to_string(),
+        provider_conversation_id: String::new(),
+        started_at: None,
+        completed_at: None,
+    }
+}
+
+pub(crate) fn new_steer_attempt(attempt_id: String, run_id: String, ordinal: u64) -> AttemptRecord {
+    AttemptRecord {
+        attempt_id,
+        run_id,
+        ordinal,
+        status: ATTEMPT_STATUS_PENDING.to_string(),
+        reason: crate::ATTEMPT_REASON_STEER_RESTART.to_string(),
         provider_conversation_id: String::new(),
         started_at: None,
         completed_at: None,
@@ -243,7 +302,7 @@ pub(crate) fn queued_message_item(
     )
 }
 
-fn new_message_item(
+pub(crate) fn new_message_item(
     message_id: String,
     thread_id: &str,
     run_id: &str,
@@ -256,6 +315,7 @@ fn new_message_item(
         item_id: message_id,
         thread_id: thread_id.to_string(),
         run_id: Some(run_id.to_string()),
+        attempt_id: None,
         ordinal,
         item_type: ACTIVITY_ITEM_TYPE_MESSAGE.to_string(),
         status: ACTIVITY_ITEM_STATUS_COMPLETED.to_string(),

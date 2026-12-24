@@ -43,6 +43,7 @@ fn activity_item(item_id: &str, ordinal: u64, text_bytes: usize) -> ActivityItem
         item_id: item_id.to_string(),
         thread_id: THREAD_ID.to_string(),
         run_id: None,
+        attempt_id: None,
         ordinal,
         item_type: "message".to_string(),
         status: "completed".to_string(),

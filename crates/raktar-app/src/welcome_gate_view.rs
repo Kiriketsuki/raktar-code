@@ -6,6 +6,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::text_field::TextFieldView;
 use crate::texts;
@@ -41,6 +43,7 @@ pub const WELCOME_COLUMN_MAX_WIDTH: f32 = 560.0;
 pub type WelcomeClickAction = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub struct WelcomeViewInputs<'a> {
+    pub focus_origin: FocusOrigin,
     pub open_providers_focus: &'a FocusHandle,
     pub start_without_agent_focus: &'a FocusHandle,
     pub start_primary_focus: &'a FocusHandle,
@@ -67,6 +70,7 @@ pub fn render_welcome_output(
         WelcomeOutput::Gate(parts) => render_gate(theme, parts, input),
         WelcomeOutput::RecoveryRetry { retry_enabled } => render_settings_recovery(
             theme,
+            input.focus_origin,
             *retry_enabled,
             input.settings_path,
             input.settings_path_field,
@@ -75,6 +79,7 @@ pub fn render_welcome_output(
         ),
         WelcomeOutput::RecoveryReload => render_recovery(
             theme,
+            input.focus_origin,
             gate_texts::CONNECTION_RECOVERY_HEADING,
             gate_texts::CONNECTION_RECOVERY_TEXT,
             WELCOME_RELOAD_ID,
@@ -160,12 +165,14 @@ fn gate_column(
         ))
         .child(render_agent_row(
             theme,
+            input.focus_origin,
             parts,
             input.open_providers_focus,
             input.open_providers_click,
         ))
         .child(render_start_actions(
             theme,
+            input.focus_origin,
             parts,
             input.start_without_agent_focus,
             input.start_primary_focus,
@@ -188,6 +195,7 @@ fn gate_scroll_handler(
 
 fn render_agent_row(
     theme: &Theme,
+    origin: FocusOrigin,
     parts: &WelcomeGateParts,
     open_focus: &FocusHandle,
     open_click: WelcomeClickAction,
@@ -196,6 +204,7 @@ fn render_agent_row(
     if parts.open_providers_visible {
         row = row.child(control_button(
             theme,
+            origin,
             WELCOME_OPEN_PROVIDERS_ID,
             gate_texts::OPEN_PROVIDERS_LABEL,
             gate_texts::OPEN_PROVIDERS_ARIA_LABEL,
@@ -271,6 +280,7 @@ fn agent_field_views(theme: &Theme, parts: &WelcomeGateParts) -> Vec<AnyElement>
 
 fn render_start_actions(
     theme: &Theme,
+    origin: FocusOrigin,
     parts: &WelcomeGateParts,
     without_agent_focus: &FocusHandle,
     primary_focus: &FocusHandle,
@@ -287,6 +297,7 @@ fn render_start_actions(
     if parts.start_without_agent_visible {
         actions = actions.child(control_button(
             theme,
+            origin,
             WELCOME_START_WITHOUT_AGENT_ID,
             gate_texts::START_WITHOUT_AGENT_LABEL,
             gate_texts::START_WITHOUT_AGENT_ARIA_LABEL,
@@ -300,6 +311,7 @@ fn render_start_actions(
     actions
         .child(control_button(
             theme,
+            origin,
             WELCOME_START_PRIMARY_ID,
             gate_texts::START_PRIMARY_LABEL,
             gate_texts::START_PRIMARY_ARIA_LABEL,
@@ -313,6 +325,7 @@ fn render_start_actions(
 #[allow(clippy::too_many_arguments)]
 fn render_settings_recovery(
     theme: &Theme,
+    origin: FocusOrigin,
     retry_enabled: bool,
     settings_path: &str,
     settings_path_field: Option<Entity<TextFieldView>>,
@@ -333,6 +346,7 @@ fn render_settings_recovery(
                 .child(render_path_field(theme, settings_path, settings_path_field))
                 .child(control_button(
                     theme,
+                    origin,
                     WELCOME_RETRY_ID,
                     gate_texts::RETRY_LABEL,
                     gate_texts::RETRY_ARIA_LABEL,
@@ -388,6 +402,7 @@ fn recovery_column() -> Stateful<Div> {
 #[allow(clippy::too_many_arguments)]
 fn render_recovery(
     theme: &Theme,
+    origin: FocusOrigin,
     heading: &'static str,
     text: &'static str,
     button_id: &'static str,
@@ -406,6 +421,7 @@ fn render_recovery(
                 .child(body_text(theme, text).w_full())
                 .child(control_button(
                     theme,
+                    origin,
                     button_id,
                     button_label,
                     button_aria_label,
@@ -449,7 +465,7 @@ fn labeled_text(theme: &Theme, id: &'static str, text: impl Into<SharedString>) 
         .debug_selector(move || id.to_string())
         .accessibility_id(id)
         .role(Role::Label)
-        .aria_label(text.clone())
+        .aria_value(text.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
         .child(text)
@@ -459,6 +475,7 @@ fn labeled_text(theme: &Theme, id: &'static str, text: impl Into<SharedString>) 
 #[allow(clippy::too_many_arguments)]
 fn control_button(
     theme: &Theme,
+    origin: FocusOrigin,
     id: &'static str,
     label: &'static str,
     aria_label: &'static str,
@@ -480,17 +497,16 @@ fn control_button(
         .border_1()
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
-        .text_size(px(TEXT_SIZE_BODY));
-    if enabled {
-        button = button.text_color(rgb(theme.palette.foreground));
-        if let Some(focus) = focus {
-            button = button.track_focus(focus).tab_stop(true);
-        }
-        if let Some(click) = click {
-            button = button.on_click(click);
-        }
-    } else {
-        button = button.text_color(rgb(theme.palette.muted_foreground));
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground));
+    if enabled && let Some(click) = click {
+        button = button.on_click(click);
     }
-    button.child(label)
+    let focus = enabled.then_some(focus).flatten();
+    apply_control_look(
+        button,
+        focus,
+        ControlLook::button(theme.palette, origin, enabled),
+    )
+    .child(label)
 }

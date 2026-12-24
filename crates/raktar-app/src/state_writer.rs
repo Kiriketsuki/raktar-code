@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 
 use crate::local_state::{
     Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, ThreadTextKey, WriteSchedule,
-    cancel_thread_text_write, flush_writes, link_draft_for_send, reschedule_thread_text_now,
-    retry_failed_writes, schedule_draft_write, schedule_last_choice_write, schedule_sidebar_write,
-    schedule_thread_text_write, set_draft_text as set_draft_text_in_state, take_due_writes,
+    cancel_thread_text_write, flush_writes, link_draft_for_send, record_write_outcomes,
+    reschedule_thread_text_now, schedule_draft_write, schedule_last_choice_write,
+    schedule_sidebar_write, schedule_thread_text_write, set_draft_text as set_draft_text_in_state,
+    take_due_writes,
 };
 use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
@@ -44,7 +45,7 @@ struct WriteTask {
 enum WriteCommand {
     Write {
         task: WriteTask,
-        reply: Option<Sender<DueWrites>>,
+        reply: Option<Sender<(DueWrites, DueWrites)>>,
     },
     SaveBeforeSend {
         message_id: String,
@@ -76,8 +77,9 @@ pub struct StateWriteRunner {
     state: LocalState,
     drafts_revision: u64,
     schedule: WriteSchedule,
+    write_failure_notices: DueWrites,
     commands: Option<Sender<WriteCommand>>,
-    outcomes: Receiver<DueWrites>,
+    outcomes: Receiver<(DueWrites, DueWrites)>,
     save_outcomes: Receiver<(String, Result<(), SaveBeforeSendError>)>,
     pending_save_outcomes: Vec<(String, Result<(), SaveBeforeSendError>)>,
     preference_outcomes: Receiver<PreferenceWriteOutcome>,
@@ -128,6 +130,7 @@ impl StateWriteRunner {
             state,
             drafts_revision: 0,
             schedule: WriteSchedule::default(),
+            write_failure_notices: DueWrites::default(),
             commands,
             outcomes,
             save_outcomes,
@@ -147,7 +150,7 @@ impl StateWriteRunner {
 
     pub fn memory_only(state: LocalState) -> Self {
         let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
-        let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
+        let (_outcome_sender, outcomes) = mpsc::channel::<(DueWrites, DueWrites)>();
         let (_save_sender, save_outcomes) = mpsc::channel();
         let (_preference_sender, preference_outcomes) = mpsc::channel();
         let (_preference_read_sender, preference_reads) = mpsc::channel();
@@ -155,6 +158,7 @@ impl StateWriteRunner {
             state,
             drafts_revision: 0,
             schedule: WriteSchedule::default(),
+            write_failure_notices: DueWrites::default(),
             commands: None,
             outcomes,
             save_outcomes,
@@ -180,7 +184,7 @@ impl StateWriteRunner {
         let saved_preferences = store.load_preferences();
         let store = shared_store(store);
         let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
-        let (_outcome_sender, outcomes) = mpsc::channel::<DueWrites>();
+        let (_outcome_sender, outcomes) = mpsc::channel::<(DueWrites, DueWrites)>();
         let (_save_sender, save_outcomes) = mpsc::channel();
         let (_preference_sender, preference_outcomes) = mpsc::channel();
         let (_preference_read_sender, preference_reads) = mpsc::channel();
@@ -188,6 +192,7 @@ impl StateWriteRunner {
             state,
             drafts_revision: 0,
             schedule: WriteSchedule::default(),
+            write_failure_notices: DueWrites::default(),
             commands: None,
             outcomes,
             save_outcomes,
@@ -215,6 +220,14 @@ impl StateWriteRunner {
 
     pub fn has_pending_writes(&self) -> bool {
         self.schedule.has_pending()
+    }
+
+    pub fn latest_due_ms(&self) -> Option<i64> {
+        self.schedule.max_due_at_ms()
+    }
+
+    pub fn take_write_failure_notices(&mut self) -> DueWrites {
+        std::mem::take(&mut self.write_failure_notices)
     }
 
     pub fn has_pending_preferences(&self) -> bool {
@@ -466,8 +479,8 @@ impl StateWriteRunner {
         }
         let task = self.task_for(due);
         if let Some(store) = self.inline_store.clone() {
-            let failed = write_task(&store, task);
-            self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+            let (written, failed) = write_task(&store, task);
+            self.apply_write_outcome(written, failed, now_ms);
             return;
         }
         self.flush_through_worker(task, due, now_ms, FLUSH_TIMEOUT);
@@ -483,8 +496,8 @@ impl StateWriteRunner {
         if due.any() && !self.memory_only {
             let task = self.task_for(due);
             if let Some(store) = self.inline_store.clone() {
-                let failed = write_task(&store, task);
-                self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+                let (written, failed) = write_task(&store, task);
+                self.apply_write_outcome(written, failed, now_ms);
             } else {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 self.flush_through_worker(task, due, now_ms, remaining);
@@ -516,7 +529,7 @@ impl StateWriteRunner {
         timeout: Duration,
     ) {
         let Some(commands) = self.commands.as_ref() else {
-            self.schedule = retry_failed_writes(self.schedule, due, now_ms);
+            self.apply_write_outcome(DueWrites::default(), due, now_ms);
             return;
         };
         let (reply_sender, reply) = mpsc::channel();
@@ -525,17 +538,19 @@ impl StateWriteRunner {
             reply: Some(reply_sender),
         };
         if commands.send(command).is_err() {
-            self.schedule = retry_failed_writes(self.schedule, due, now_ms);
+            self.apply_write_outcome(DueWrites::default(), due, now_ms);
             return;
         }
         match reply.recv_timeout(timeout) {
-            Ok(failed) => {
-                self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
-            }
-            Err(_) => {
-                self.schedule = retry_failed_writes(self.schedule, due, now_ms);
-            }
+            Ok((written, failed)) => self.apply_write_outcome(written, failed, now_ms),
+            Err(_) => self.apply_write_outcome(DueWrites::default(), due, now_ms),
         }
+    }
+
+    fn apply_write_outcome(&mut self, written: DueWrites, failed: DueWrites, now_ms: i64) {
+        let (schedule, notify) = record_write_outcomes(self.schedule, written, failed, now_ms);
+        self.schedule = schedule;
+        self.write_failure_notices = self.write_failure_notices.merge(notify);
     }
 
     fn stop_worker(&mut self) {
@@ -546,8 +561,8 @@ impl StateWriteRunner {
     }
 
     fn drain_outcomes(&mut self, now_ms: i64) {
-        while let Ok(failed) = self.outcomes.try_recv() {
-            self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+        while let Ok((written, failed)) = self.outcomes.try_recv() {
+            self.apply_write_outcome(written, failed, now_ms);
         }
     }
 
@@ -611,17 +626,17 @@ impl StateWriteRunner {
         }
         let task = self.task_for(due);
         if let Some(store) = self.inline_store.clone() {
-            let failed = write_task(&store, task);
-            self.schedule = retry_failed_writes(self.schedule, failed, now_ms);
+            let (written, failed) = write_task(&store, task);
+            self.apply_write_outcome(written, failed, now_ms);
             return;
         }
         let Some(commands) = self.commands.as_ref() else {
-            self.schedule = retry_failed_writes(self.schedule, due, now_ms);
+            self.apply_write_outcome(DueWrites::default(), due, now_ms);
             return;
         };
         let command = WriteCommand::Write { task, reply: None };
         if commands.send(command).is_err() {
-            self.schedule = retry_failed_writes(self.schedule, due, now_ms);
+            self.apply_write_outcome(DueWrites::default(), due, now_ms);
         }
     }
 
@@ -646,7 +661,7 @@ impl Drop for StateWriteRunner {
 fn run_writer(
     store: SharedStore,
     commands: Receiver<WriteCommand>,
-    outcomes: Sender<DueWrites>,
+    outcomes: Sender<(DueWrites, DueWrites)>,
     save_outcomes: Sender<(String, Result<(), SaveBeforeSendError>)>,
     preference_outcomes: Sender<PreferenceWriteOutcome>,
     preference_reads: Sender<PreferenceReadOutcome>,
@@ -654,11 +669,11 @@ fn run_writer(
     while let Ok(command) = commands.recv() {
         match command {
             WriteCommand::Write { task, reply } => {
-                let failed = write_task(&store, task);
+                let outcome = write_task(&store, task);
                 if let Some(reply) = reply {
                     // A closed reply receiver means the flush caller stopped waiting.
-                    let _ = reply.send(failed);
-                } else if outcomes.send(failed).is_err() {
+                    let _ = reply.send(outcome);
+                } else if outcomes.send(outcome).is_err() {
                     break;
                 }
             }
@@ -701,37 +716,42 @@ fn run_writer(
     }
 }
 
-fn write_task(store: &SharedStore, task: WriteTask) -> DueWrites {
+fn write_task(store: &SharedStore, task: WriteTask) -> (DueWrites, DueWrites) {
     let mut failed = DueWrites {
         sidebar: task.sidebar.is_some(),
         drafts: task.drafts.is_some(),
         thread_texts: task.thread_texts.is_some(),
         last_choice: task.last_choice.is_some(),
     };
+    let mut written = DueWrites::default();
     let Ok(guard) = store.lock() else {
-        return failed;
+        return (written, failed);
     };
     if let Some(sidebar) = task.sidebar.as_ref()
         && guard.save_sidebar(sidebar).is_ok()
     {
         failed.sidebar = false;
+        written.sidebar = true;
     }
     if let Some(drafts) = task.drafts.as_ref()
         && guard.save_drafts(drafts).is_ok()
     {
         failed.drafts = false;
+        written.drafts = true;
     }
     if let Some(thread_texts) = task.thread_texts.as_ref()
         && guard.save_thread_texts(thread_texts).is_ok()
     {
         failed.thread_texts = false;
+        written.thread_texts = true;
     }
     if let Some(choice) = task.last_choice.as_ref()
         && guard.save_last_choice(choice.as_ref()).is_ok()
     {
         failed.last_choice = false;
+        written.last_choice = true;
     }
-    failed
+    (written, failed)
 }
 
 #[cfg(test)]

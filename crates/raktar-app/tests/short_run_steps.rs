@@ -417,7 +417,7 @@ fn overflow_tool_items() -> Vec<Value> {
     items
 }
 
-fn count_aria_label(tree: &str, expected: &str) -> usize {
+fn count_aria_field(tree: &str, key: &str, expected: &str) -> usize {
     let root: Value = serde_json::from_str(tree).expect("parse a11y tree");
     root.get("nodes")
         .and_then(Value::as_object)
@@ -425,11 +425,15 @@ fn count_aria_label(tree: &str, expected: &str) -> usize {
         .flat_map(|nodes| nodes.values())
         .filter(|node| {
             node.get("aria")
-                .and_then(|aria| aria.get("label"))
+                .and_then(|aria| aria.get(key))
                 .and_then(Value::as_str)
                 == Some(expected)
         })
         .count()
+}
+
+fn count_aria_label(tree: &str, expected: &str) -> usize {
+    count_aria_field(tree, "label", expected)
 }
 
 // Add a project. Top bar draws letter tile before the project name. 07 B34, B37, B40, A17.
@@ -475,7 +479,7 @@ fn step_12_top_bar_draws_letter_tile_before_project_name(cx: &mut TestAppContext
         name_bounds.origin.x.as_f32()
     );
     let tree = support::a11y_tree(&mut visual);
-    assert_eq!(count_aria_label(&tree, PROJECT_TITLE), 1);
+    assert_eq!(count_aria_field(&tree, "value", PROJECT_TITLE), 1);
     assert!(!tree.contains(PROJECT_SIGNS));
 }
 

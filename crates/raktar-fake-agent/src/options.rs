@@ -55,6 +55,7 @@ const EARLIER_UNKNOWN_CONTENT_FLAG: &str = "--earlier-unknown-content";
 const REQUIRE_ENV_FLAG: &str = "--require-env";
 const EXIT_ON_PROMPT_FLAG: &str = "--exit-on-prompt";
 const PROMPT_DELAY_FLAG: &str = "--prompt-delay-ms";
+const PROMPT_WAIT_FOR_FLAG: &str = "--prompt-wait-for";
 const PROMPT_COUNTER_FLAG: &str = "--prompt-counter";
 const HANG_FIRST_SET_CONFIG_FLAG: &str = "--hang-first-set-config";
 const FAIL_SET_CONFIG_FLAG: &str = "--fail-set-config";
@@ -184,6 +185,7 @@ pub struct ScriptOptions {
     pub require_env: Vec<(String, String)>,
     pub exit_on_prompt: Option<usize>,
     pub prompt_delay: Option<Duration>,
+    pub prompt_wait_for: Option<String>,
     pub prompt_counter: Option<String>,
     pub hang_first_set_config: bool,
     pub fail_set_config: bool,
@@ -349,6 +351,10 @@ impl ScriptOptions {
                 }
                 PROMPT_DELAY_FLAG => {
                     options.prompt_delay = Some(parse_millis_arg(args.next())?);
+                }
+                PROMPT_WAIT_FOR_FLAG => {
+                    options.prompt_wait_for =
+                        Some(parse_text_arg(PROMPT_WAIT_FOR_FLAG, args.next())?);
                 }
                 PROMPT_COUNTER_FLAG => {
                     options.prompt_counter =

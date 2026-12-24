@@ -13,6 +13,10 @@ use gpui::{
     StrikethroughStyle, StyledText, Window, div, px, rgb,
 };
 
+use crate::control_look::{
+    apply_selectable_text_cursor, control_focus_handle, window_focus_origin,
+};
+use crate::control_look_rule::FocusOrigin;
 use crate::message_text_code_block::render_code_block;
 use crate::message_text_model::{COPY_CONFIRMATION_DURATION, MessageTextModel, ParseRequest};
 use crate::message_text_parser::{Block, ListBlock, parse_message_text};
@@ -170,8 +174,8 @@ impl MessageTextView {
         self.controls.retain(|id, _| code_ids.contains(id));
         for id in code_ids {
             self.controls.entry(id).or_insert_with(|| BlockControls {
-                wrap: cx.focus_handle().tab_stop(true),
-                copy: cx.focus_handle().tab_stop(true),
+                wrap: control_focus_handle(cx),
+                copy: control_focus_handle(cx),
             });
         }
         self.table_scrolls.retain(|id, _| table_ids.contains(id));
@@ -225,6 +229,16 @@ impl MessageTextView {
         self.model.selection().is_some()
     }
 
+    pub(crate) fn has_focused_control(&self, window: &Window) -> bool {
+        self.controls
+            .values()
+            .any(|controls| controls.wrap.is_focused(window) || controls.copy.is_focused(window))
+    }
+
+    pub(crate) fn has_interactive_controls(&self) -> bool {
+        !self.controls.is_empty()
+    }
+
     fn on_pointer_move(&mut self, event: &MouseMoveEvent) {
         if event.pressed_button != Some(MouseButton::Left) {
             self.model.finish_selection();
@@ -242,6 +256,7 @@ impl MessageTextView {
         cx: &mut Context<Self>,
     ) -> (FocusHandle, AnyElement) {
         let palette = theme::palette_for(cx);
+        let focus_origin = window_focus_origin(window, cx);
         let now = self.now(cx);
         let blocks = self.model.blocks();
         let Some(block) = blocks.get(block_index) else {
@@ -254,6 +269,7 @@ impl MessageTextView {
             tables: &self.table_scrolls,
             table_columns: &mut self.table_columns,
             palette,
+            focus_origin,
             now,
         };
         let mut next_id = top_level_start_id(blocks, block_index);
@@ -314,6 +330,10 @@ impl MessageTextBlockView {
     pub fn block_index(&self) -> usize {
         self.block_index
     }
+
+    pub(crate) fn has_focused_control(&self, window: &Window, cx: &App) -> bool {
+        self.source.read(cx).has_focused_control(window)
+    }
 }
 
 impl Render for MessageTextBlockView {
@@ -351,6 +371,7 @@ impl Render for MessageTextView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders = self.renders.saturating_add(1);
         let palette = theme::palette_for(cx);
+        let focus_origin = window_focus_origin(window, cx);
         let now = self.now(cx);
         let mut state = RenderState {
             model: &self.model,
@@ -359,6 +380,7 @@ impl Render for MessageTextView {
             tables: &self.table_scrolls,
             table_columns: &mut self.table_columns,
             palette,
+            focus_origin,
             now,
         };
         let mut children = Vec::new();
@@ -382,6 +404,7 @@ pub(crate) struct RenderState<'a> {
     pub(crate) tables: &'a BTreeMap<usize, ScrollHandle>,
     pub(crate) table_columns: &'a mut BTreeMap<usize, CachedTableWidths>,
     pub(crate) palette: Palette,
+    pub(crate) focus_origin: FocusOrigin,
     pub(crate) now: Duration,
 }
 
@@ -561,11 +584,11 @@ pub(crate) fn selectable_text(
     let down_text = full_text.clone();
     let move_text = full_text.clone();
     let label = SharedString::from(full_text);
-    div()
+    let element = div()
         .id(("message-text-selectable", block_id))
         .debug_selector(move || format!("message-text-selectable-{block_id}"))
         .role(Role::Label)
-        .aria_label(label)
+        .aria_value(label)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -593,7 +616,8 @@ pub(crate) fn selectable_text(
                 }
             }),
         )
-        .child(styled)
+        .child(styled);
+    apply_selectable_text_cursor(element)
 }
 
 pub(crate) fn leaf_highlights(

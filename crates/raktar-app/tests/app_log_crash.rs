@@ -41,9 +41,11 @@ fn run_parent() {
 
 fn run_once(state_home: &Path) {
     let executable = std::env::current_exe().expect("current test executable");
+    // The test checks the panic log line, not a stack trace that loads debug symbols.
     let mut child = Command::new(executable)
         .arg(CHILD_FLAG)
         .arg(state_home)
+        .env("RUST_BACKTRACE", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

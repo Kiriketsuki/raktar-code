@@ -12,6 +12,8 @@ use raktar_client::{CheckRequestInput, ClientError};
 use crate::app_lifecycle::{
     request_check as send_check_request, start_local_agent_settings_update,
 };
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look_rule::FocusOrigin;
 use crate::main_window::{MainWindow, heading_text};
 use crate::providers_form_model::{ProviderAction, ProvidersEvent};
 use crate::shared_texts::DISABLED_DESCRIPTION;
@@ -24,7 +26,7 @@ pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) 
     div()
         .id(text)
         .role(Role::Label)
-        .aria_label(text)
+        .aria_value(text)
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(palette.foreground))
         .child(text)
@@ -39,7 +41,7 @@ pub(crate) fn note_element(
     div()
         .id(id.into())
         .role(Role::Label)
-        .aria_label(text.clone())
+        .aria_value(text.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(if error {
             palette.danger
@@ -54,7 +56,7 @@ pub(crate) fn record_line(theme: &Theme, text: String) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Label)
-        .aria_label(text.clone())
+        .aria_value(text.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
         .child(text)
@@ -85,6 +87,7 @@ pub(crate) fn record_field(theme: &Theme, label: &str, value: &str) -> Stateful<
     record_line(theme, format!("{label}: {value}"))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plain_control(
     palette: crate::theme::Palette,
     id: String,
@@ -92,14 +95,13 @@ pub(crate) fn plain_control(
     aria_label: String,
     enabled: bool,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let debug = id.clone();
     let button = div()
         .id(id)
         .debug_selector(move || debug.clone())
-        .track_focus(focus)
-        .tab_stop(true)
         .role(Role::Button)
         .aria_label(aria_label)
         .flex()
@@ -111,13 +113,8 @@ pub(crate) fn plain_control(
         .border_color(rgb(palette.border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(if enabled {
-            palette.foreground
-        } else {
-            palette.muted_foreground
-        }))
-        .on_click(click);
-    finish_control(button, enabled, label)
+        .text_color(rgb(palette.foreground));
+    finish_control(button, palette, origin, enabled, focus, label, click)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -130,6 +127,7 @@ pub(crate) fn toggle_control(
     role: Role,
     enabled: bool,
     focus: &FocusHandle,
+    origin: FocusOrigin,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let debug = id.clone();
@@ -141,8 +139,6 @@ pub(crate) fn toggle_control(
     let button = div()
         .id(id)
         .debug_selector(move || debug.clone())
-        .track_focus(focus)
-        .tab_stop(true)
         .role(role)
         .aria_label(aria_label)
         .aria_toggled(if checked {
@@ -159,20 +155,31 @@ pub(crate) fn toggle_control(
         .border_color(rgb(border))
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(if enabled {
-            palette.foreground
-        } else {
-            palette.muted_foreground
-        }))
-        .on_click(click);
-    finish_control(button, enabled, label)
+        .text_color(rgb(palette.foreground));
+    finish_control(button, palette, origin, enabled, focus, label, click)
 }
 
-fn finish_control(mut button: Stateful<Div>, enabled: bool, label: String) -> Stateful<Div> {
-    if !enabled {
+fn finish_control(
+    mut button: Stateful<Div>,
+    palette: crate::theme::Palette,
+    origin: FocusOrigin,
+    enabled: bool,
+    focus: &FocusHandle,
+    label: String,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let handle = if enabled {
+        button = button.on_click(click);
+        Some(focus)
+    } else {
         button = button.aria_description(DISABLED_DESCRIPTION.to_string());
-    }
-    button.child(label)
+        None
+    };
+    apply_control_look(
+        button.child(label),
+        handle,
+        ControlLook::button(palette, origin, enabled),
+    )
 }
 
 impl MainWindow {

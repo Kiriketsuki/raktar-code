@@ -3,6 +3,7 @@
 use gpui::{IntoElement, ParentElement, Styled, div, px};
 
 use super::TimelineView;
+use crate::control_look_rule::FocusOrigin;
 use crate::texts;
 use crate::theme::{TIMELINE_SCROLL_INSET, Theme};
 use crate::timeline_row_view::{
@@ -16,13 +17,14 @@ impl TimelineView {
         &self,
         mut root: gpui::Div,
         theme: &Theme,
+        focus_origin: FocusOrigin,
         notice: Option<String>,
         focus: &FocusMap,
         weak: &gpui::WeakEntity<Self>,
     ) -> gpui::Div {
         if let Some(reason) = notice {
             let close = focus_handle(focus, "notice-close")
-                .map(|handle| notice_close_button(theme, &handle, weak))
+                .map(|handle| notice_close_button(theme, focus_origin, &handle, weak))
                 .unwrap_or_else(|| div().into_any_element());
             root = root.child(copy_notice_line(theme, &reason, close));
         }
@@ -58,6 +60,7 @@ impl TimelineView {
         &self,
         mut root: gpui::Div,
         theme: &Theme,
+        focus_origin: FocusOrigin,
         show_scroll: bool,
         focus: &FocusMap,
         weak: &gpui::WeakEntity<Self>,
@@ -68,7 +71,7 @@ impl TimelineView {
                     .absolute()
                     .bottom(px(TIMELINE_SCROLL_INSET))
                     .right(px(TIMELINE_SCROLL_INSET))
-                    .child(scroll_to_end_button(theme, &handle, weak)),
+                    .child(scroll_to_end_button(theme, focus_origin, &handle, weak)),
             );
         }
         root

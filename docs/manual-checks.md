@@ -117,7 +117,7 @@ The test agent reads each message. It does one thing for each of these words:
 15. Look at the timeline while the agent works.
     - The answer grows in steps, and a line counts the time of the work. (11 B21, 11 B23)
 16. **S** Read the finished answer from its start.
-    - You see bold and slanted words, a list with ticked boxes, a table and a block of coloured code. No sign such as `**` or `|` stands in the text. (11 B48, 11 B49)
+    - You see bold and slanted words, a list with ticked boxes, a table and a block of coloured code. One line has Chinese signs and an emoji, with no empty box. No sign such as `**` or `|` stands in the text. (11 B48, 11 B49, 08 B69)
 17. Press the copy button at the top of the block of code. Then open Notepad and paste.
     - Notepad gets the lines of the code and nothing else. (11 B61)
 18. Press the link in the answer.
@@ -125,7 +125,7 @@ The test agent reads each message. It does one thing for each of these words:
 19. Press the file name `notes.md` in the answer.
     - The work panel opens at the right side. It shows the text of the file, and line 3 has a mark. (11 B59, 16 B15, 16 B19)
 20. Send `long`. Scroll up while the text still grows.
-    - The view stays at your place, and a button to the end of the timeline shows. (11 B27, 11 B29)
+    - The view stays at your place. A scroll bar shows this place, and a button leads to the end of the timeline. (11 B27, 11 B29, 08 B66)
 
 ### Answer a question
 
@@ -213,11 +213,11 @@ The Tab key goes to the next part of the window. Shift with Tab goes back.
 46. Hold Ctrl and press N.
     - A new empty thread opens, and the text cursor stands in the message field. (08 B29, 10 B76)
 47. Press the Tab key until the mode below the message field has the keyboard. Press Enter, choose the mode that asks first with the arrow keys and press Enter.
-    - You always see which part has the keyboard. The name of the new mode stands below the message field. (10 B12, 10 B79)
+    - You always see which part has the keyboard. The name of the new mode stands below the message field. (08 B60, 08 B61, 10 B12, 10 B79)
 48. Go back to the message field with the Tab key. Type `ask` and press Enter.
-    - A card shows the command `echo hello`. (08 B26, 12 B2, 12 B3)
+    - A card shows the command `echo hello`. (08 B26, 08 B60, 12 B2, 12 B3)
 49. Go to the button to approve with the Tab key and press Enter.
-    - The card goes away, and the agent goes on. (12 B7, 12 B11)
+    - The card goes away, and the agent goes on. (08 B60, 12 B7, 12 B11)
 50. Go back to the message field with the Tab key. Send `wait` and press Escape.
     - The work ends. (08 B31, 08 B32, 08 B33, 13 B20)
 

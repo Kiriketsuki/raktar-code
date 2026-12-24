@@ -282,7 +282,7 @@ pub fn focus_origin_watcher() -> AnyElement {
 }
 
 /// Apply the shared focus mark, pointer hover, disabled look and cursor style to one control.
-/// Borderless controls receive no border so layout never grows; their mark is a 2px inset shadow.
+/// Borderless controls receive no border so layout never grows. Their mark is a 2px inset shadow.
 pub fn apply_control_look(
     mut element: Stateful<Div>,
     focus: Option<&FocusHandle>,

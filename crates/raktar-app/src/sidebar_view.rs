@@ -112,6 +112,7 @@ pub fn render_sidebar_control(
 pub struct SidebarContent {
     pub header: AnyElement,
     pub list: AnyElement,
+    pub footer_extra: Option<AnyElement>,
 }
 
 pub fn render_sidebar_settings_control(
@@ -216,7 +217,7 @@ fn sidebar_body(
         .border_color(rgb(theme.palette.border))
         .child(header_part(content.header))
         .child(content.list)
-        .child(footer_part(settings_control))
+        .child(footer_part(settings_control, content.footer_extra))
 }
 
 fn header_part(child: AnyElement) -> impl IntoElement {
@@ -231,14 +232,20 @@ fn header_part(child: AnyElement) -> impl IntoElement {
         .child(child)
 }
 
-fn footer_part(settings_control: impl IntoElement) -> impl IntoElement {
+fn footer_part(
+    settings_control: impl IntoElement,
+    footer_extra: Option<AnyElement>,
+) -> impl IntoElement {
     div()
         .id("sidebar-footer-part")
         .debug_selector(|| SIDEBAR_FOOTER_ID.to_string())
         .flex_none()
         .flex()
         .items_center()
+        .justify_between()
+        .gap(px(CONTENT_GAP))
         .px(px(SIDEBAR_PART_PADDING_X))
         .h(px(SIDEBAR_PART_HEIGHT))
-        .child(settings_control)
+        .child(div().flex_none().child(settings_control))
+        .children(footer_extra)
 }

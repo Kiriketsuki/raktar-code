@@ -41,11 +41,13 @@ fn list(
     saved: &BTreeMap<String, i64>,
     now: i64,
 ) -> ThreadList {
+    let empty_drafts = BTreeSet::new();
     build_thread_list(ThreadListInput {
         rows,
         connection,
         open_thread: open,
         saved_visits: saved,
+        draft_threads: &empty_drafts,
         now: at(now),
     })
 }
@@ -75,11 +77,13 @@ fn v3_b1_a1_active_threads_of_every_project_and_no_retired() {
         100,
     );
     assert_eq!(result.rows.len(), 2);
+    let empty_drafts = BTreeSet::new();
     let empty = build_thread_list(ThreadListInput {
         rows: &[],
         connection: ConnectionState::Connected,
         open_thread: None,
         saved_visits: &saved,
+        draft_threads: &empty_drafts,
         now: at(100),
     });
     assert!(empty.rows.is_empty());
@@ -95,6 +99,7 @@ fn v4_thread_list_key_changes_for_each_input() {
         visits_revision: 1,
         tick_revision: 1,
         drafts_revision: 1,
+        thread_texts_revision: 1,
     };
     assert_eq!(base, base.clone());
     let mut changed = base.clone();
@@ -116,6 +121,11 @@ fn v4_thread_list_key_changes_for_each_input() {
     assert_ne!(base, changed);
     let changed = ThreadListKey {
         drafts_revision: 2,
+        ..base.clone()
+    };
+    assert_ne!(base, changed);
+    let changed = ThreadListKey {
+        thread_texts_revision: 2,
         ..base.clone()
     };
     assert_ne!(base, changed);
@@ -510,4 +520,29 @@ fn tick_is_second_only_for_work_time_and_minute_for_activity() {
     active.presented_run = Some(run(STATUS_RUNNING, Some(100), None));
     let result = list(&[active], ConnectionState::Connected, None, &saved, 130);
     assert_eq!(result.tick, ThreadListTick::EverySecond);
+}
+
+#[test]
+fn b72_draft_mark_shows_for_closed_thread_and_hides_for_open_thread() {
+    let saved = BTreeMap::new();
+    let mut draft_threads = BTreeSet::new();
+    draft_threads.insert("t1".to_string());
+    draft_threads.insert("t2".to_string());
+    let rows = [row("t1", "p1"), row("t2", "p1")];
+    let result = build_thread_list(ThreadListInput {
+        rows: &rows,
+        connection: ConnectionState::Connected,
+        open_thread: Some("t1"),
+        saved_visits: &saved,
+        draft_threads: &draft_threads,
+        now: at(100),
+    });
+    let open = row_by_id(&result, "t1");
+    let closed = row_by_id(&result, "t2");
+    assert!(open.mark.open);
+    assert!(!open.mark.has_draft);
+    assert!(!open.screen_reader_name.contains("Draft"));
+    assert!(!closed.mark.open);
+    assert!(closed.mark.has_draft);
+    assert!(closed.screen_reader_name.contains("Draft"));
 }

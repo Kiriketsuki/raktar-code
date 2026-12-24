@@ -352,16 +352,16 @@ fn b73_a33_k1_answer_approval_card_moves_focus_to_composer(cx: &mut TestAppConte
 fn b73_a33_deleted_sidebar_thread_row_moves_focus_to_nearest_row(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_main(cx, "sidebar-delete");
     let three = catalog_with_threads(&[
-        ("t1", "First thread", "2027-01-01T00:03:00Z"),
-        ("t2", "Second thread", "2027-01-01T00:02:00Z"),
-        ("t3", "Third thread", "2027-01-01T00:01:00Z"),
+        ("row-a", "First thread", "2027-01-01T00:03:00Z"),
+        ("row-b", "Second thread", "2027-01-01T00:02:00Z"),
+        ("row-c", "Third thread", "2027-01-01T00:01:00Z"),
     ]);
     with_main_view(&mut visual, window, |view, window, cx| {
         view.apply_catalog_data(three, cx);
         view.open_route(
             Route::Thread {
                 environment_id: ENV_ID.to_string(),
-                thread_id: "t1".to_string(),
+                thread_id: "row-a".to_string(),
             },
             window,
             cx,
@@ -369,46 +369,46 @@ fn b73_a33_deleted_sidebar_thread_row_moves_focus_to_nearest_row(cx: &mut TestAp
     });
     support::draw(&mut visual);
 
-    let t2_focus = with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.thread_row_focus_handle("t2").expect("t2 row handle")
+    let row_b_focus = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.thread_row_focus_handle("row-b").expect("row-b handle")
     });
-    tab_until_focused(&mut visual, &t2_focus, "thread row t2");
+    tab_until_focused(&mut visual, &row_b_focus, "thread row row-b");
 
-    let without_t2 = catalog_with_threads(&[
-        ("t1", "First thread", "2027-01-01T00:03:00Z"),
-        ("t3", "Third thread", "2027-01-01T00:01:00Z"),
+    let without_row_b = catalog_with_threads(&[
+        ("row-a", "First thread", "2027-01-01T00:03:00Z"),
+        ("row-c", "Third thread", "2027-01-01T00:01:00Z"),
     ]);
     with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_catalog_data(without_t2, cx);
+        view.apply_catalog_data(without_row_b, cx);
     });
     support::draw(&mut visual);
 
-    let t3_focus = with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.thread_row_focus_handle("t3").expect("t3 row handle")
+    let row_c_focus = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.thread_row_focus_handle("row-c").expect("row-c handle")
     });
     assert!(
-        visual.update(|window, _| t3_focus.is_focused(window)),
-        "expected nearest row t3 to take focus when t2 disappeared"
+        visual.update(|window, _| row_c_focus.is_focused(window)),
+        "expected nearest row row-c to take focus when row-b disappeared"
     );
     assert!(visual.update(|window, cx| focus_mark_visible(
-        &t3_focus,
+        &row_c_focus,
         ControlKind::Row,
         window,
         cx
     )));
 
-    let only_t1 = catalog_with_threads(&[("t1", "First thread", "2027-01-01T00:03:00Z")]);
+    let only_row_a = catalog_with_threads(&[("row-a", "First thread", "2027-01-01T00:03:00Z")]);
     with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_catalog_data(only_t1, cx);
+        view.apply_catalog_data(only_row_a, cx);
     });
     support::draw(&mut visual);
 
-    let t1_focus = with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.thread_row_focus_handle("t1").expect("t1 row handle")
+    let row_a_focus = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.thread_row_focus_handle("row-a").expect("row-a handle")
     });
     assert!(
-        visual.update(|window, _| t1_focus.is_focused(window)),
-        "expected nearest row t1 to take focus when last row t3 disappeared"
+        visual.update(|window, _| row_a_focus.is_focused(window)),
+        "expected nearest row row-a to take focus when last row row-c disappeared"
     );
 }
 

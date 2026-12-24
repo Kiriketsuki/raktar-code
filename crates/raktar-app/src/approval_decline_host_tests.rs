@@ -126,7 +126,7 @@ fn open_thread_window(cx: &mut TestAppContext) -> (gpui::AnyWindowHandle, Visual
     cx.run_until_parked();
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
-    let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
+    let connection = LocalConnectionView::initial().apply_update(ConnectionUpdate {
         state: ConnectionState::Connected,
         failure: None,
         retry_delay: None,
@@ -162,7 +162,7 @@ fn open_thread_window(cx: &mut TestAppContext) -> (gpui::AnyWindowHandle, Visual
                 view.welcome_start_without_agent(cx);
                 view.apply_shell_event(
                     ShellEvent::Snapshot(ShellSnapshot {
-                        view,
+                        view: connection,
                         server_ready: true,
                         readiness_seen: true,
                     }),

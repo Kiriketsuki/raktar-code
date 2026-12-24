@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod agent;
 pub mod composer;
 
 use std::path::{Path, PathBuf};

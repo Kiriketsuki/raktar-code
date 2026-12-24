@@ -559,10 +559,6 @@ impl Render for MainWindow {
             self.render_frame_content(&theme, main_area, cx)
         };
         let root = root.child(content_row).child(self.add_step.clone());
-        let root = match self.agent_notice_layer(&theme, cx) {
-            Some(layer) => root.child(layer),
-            None => root,
-        };
         let root = self.settings_ui.with_screen(root);
         self.notice_layer.with_layer(root, window, cx)
     }

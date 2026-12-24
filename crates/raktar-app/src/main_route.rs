@@ -299,6 +299,7 @@ impl MainWindow {
     pub(crate) fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
         if before != after {
+            self.run_failure.column.forget_thread();
             self.prune_thread_mode_state(before.as_deref());
             if let Some(message) = set_shell_thread(cx, after.clone()) {
                 open_error_window(cx, ErrorOrigin::Running, message);
@@ -339,7 +340,7 @@ pub(crate) struct RouteRenderInput<'a> {
     pub draft: Option<DraftRenderInput>,
     pub thread_composer: Option<Div>,
     pub stop_line: Option<AnyElement>,
-    pub top_notices: Option<Div>,
+    pub top_notices: Div,
     pub home_note: Option<&'static str>,
     pub timeline: &'a Entity<TimelineView>,
 }
@@ -362,7 +363,23 @@ pub(crate) fn render_route_content(
             },
         ),
         RouteResult::Ready(RouteContent::Draft { .. }) => match input.draft {
-            Some(draft) => render_draft_view(theme, draft),
+            Some(draft) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .w_full()
+                .h_full()
+                .min_h(px(0.0))
+                .child(input.top_notices)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .w_full()
+                        .min_h(px(0.0))
+                        .child(render_draft_view(theme, draft)),
+                ),
             None => div(),
         },
         RouteResult::Ready(RouteContent::Thread { .. }) => {
@@ -372,10 +389,7 @@ pub(crate) fn render_route_content(
                 .min_h(px(0.0))
                 .child(input.timeline.clone());
             let mut column = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
-            if let Some(notices) = input.top_notices {
-                column = column.child(notices);
-            }
-            column = column.child(timeline);
+            column = column.child(input.top_notices).child(timeline);
             if let Some(stop_line) = input.stop_line {
                 column = column.child(stop_line);
             }

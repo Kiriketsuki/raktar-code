@@ -3,8 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui::prelude::*;
-use gpui::{App, ClickEvent, Context, Div, Window, div, px};
+use gpui::{App, ClickEvent, Context, Div, Stateful, Window, div};
 use raktar_client::{
     CheckRequestInput, CheckRequestReply, ClientError, PermissionMode, SetThreadPermissionModeReply,
 };
@@ -543,7 +542,11 @@ impl MainWindow {
         self.chooser_view_model(cx)?.agent_notice
     }
 
-    pub(crate) fn agent_notice_layer(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn agent_notice_element(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let view = self.agent_notice_view(cx)?;
         let provider_id = view.key.provider_id.clone();
         let key = view.key.clone();
@@ -567,15 +570,7 @@ impl MainWindow {
             settings_focus: &self.composer.notice_settings_focus,
             close_focus: &self.composer.notice_close_focus,
         };
-        let notice = render_agent_notice(theme, &view, actions);
-        Some(
-            div()
-                .absolute()
-                .top(px(crate::theme::TOP_BAR_HEIGHT))
-                .left(px(0.0))
-                .right(px(0.0))
-                .child(notice),
-        )
+        Some(render_agent_notice(theme, &view, actions))
     }
 
     fn check_agent_notice(&mut self, provider_id: String, cx: &mut Context<Self>) {

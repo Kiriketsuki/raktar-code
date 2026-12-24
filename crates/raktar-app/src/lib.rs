@@ -187,6 +187,7 @@ pub mod tool_row_texts;
 pub mod tool_row_view;
 pub mod tool_rows;
 pub mod top_bar;
+mod top_notice_height;
 mod welcome_gate_host;
 pub mod welcome_gate_model;
 pub mod welcome_gate_texts;

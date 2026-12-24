@@ -72,9 +72,11 @@ impl MainWindow {
             .unwrap_or(0.0);
         let field_top = match self.view.route() {
             Route::Draft { .. } => {
-                let area_height = (window_height - TOP_BAR_HEIGHT).max(0.0);
+                let notices = self.top_notice_height();
+                let area_height = (window_height - TOP_BAR_HEIGHT - notices).max(0.0);
                 let block_height = field_height + CONTENT_GAP + COMPOSER_ROW_HEIGHT;
                 TOP_BAR_HEIGHT
+                    + notices
                     + crate::draft_model::draft_composer_top(
                         area_height,
                         window_height,

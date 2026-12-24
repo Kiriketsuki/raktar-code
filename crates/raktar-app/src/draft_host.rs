@@ -272,7 +272,7 @@ impl MainWindow {
         let timeline: Option<Entity<TimelineView>> =
             content.promoting.then(|| self.timeline.clone());
         let window_height = window.viewport_size().height.as_f32();
-        let area_height = (window_height - TOP_BAR_HEIGHT).max(0.0);
+        let area_height = (window_height - TOP_BAR_HEIGHT - self.top_notice_height()).max(0.0);
         Some(DraftRenderInput {
             content,
             composer,

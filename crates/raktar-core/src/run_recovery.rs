@@ -140,7 +140,7 @@ fn cancel_in_flight(
     )
 }
 
-fn cancel_open_items(
+pub(crate) fn cancel_open_items(
     builder: &mut RunBuilder<'_>,
     thread_id: &str,
     run: &RunRecord,

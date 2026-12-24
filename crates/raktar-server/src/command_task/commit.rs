@@ -122,6 +122,7 @@ fn finish_new_commit(
             });
         }
     };
+    super::run_commands::cancel_action_ids(context, &decision.cancelled_action_ids);
     log_decision_warnings(&decision);
     if super::reset::is_reset_decision(&decision) {
         super::reset::finish_accepted_reset(context);

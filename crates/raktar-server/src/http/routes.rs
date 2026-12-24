@@ -33,7 +33,6 @@ const SOCKET_PATH: &str = "/v1/socket";
 const HISTORY_PATH: &str = "/v1/threads/{thread_id}/history";
 const FILE_DIFF_PATH: &str = "/v1/files/diff";
 const PROVIDER_RECORDS_PATH: &str = "/v1/providers/records";
-const STARTUP_REPORT_PATH: &str = "/v1/environment/startup-report";
 const REPOSITORY_STATE_PATH: &str = "/v1/git/repository-state";
 const UNAUTHENTICATED_SESSION: &str = "the session token is not valid";
 const UNAUTHENTICATED_STARTUP: &str = "the startup token is not valid";
@@ -68,10 +67,6 @@ pub(super) fn router(state: HttpState) -> Router {
         .route(
             PROVIDER_RECORDS_PATH,
             post(super::record_reads::provider_record_read_route),
-        )
-        .route(
-            STARTUP_REPORT_PATH,
-            post(super::record_reads::startup_report_read_route),
         )
         .route(
             REPOSITORY_STATE_PATH,

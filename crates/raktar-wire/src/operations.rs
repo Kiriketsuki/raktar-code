@@ -138,10 +138,6 @@ pub const PAYLOAD_FIELD_REPEAT: &str = "repeat";
 pub const PAYLOAD_FIELD_SETTINGS: &str = "settings";
 /// Payload field name for provider records in spec 06.
 pub const PAYLOAD_FIELD_PROVIDER_RECORDS: &str = "provider_records";
-/// Payload field name for the startup report in spec 07.
-pub const PAYLOAD_FIELD_STARTUP_REPORT: &str = "startup_report";
-/// Wire operation name for the startup report read message in spec 07 and spec 02.
-pub const STARTUP_REPORT_READ: &str = "startup-report-read";
 /// Payload detail field name for an error reason in spec 02.
 pub const PAYLOAD_FIELD_REASON: &str = "reason";
 /// Payload detail field name for a required scope in spec 02.
@@ -150,6 +146,8 @@ pub const PAYLOAD_FIELD_REQUIRED_SCOPE: &str = "required_scope";
 pub const SETTINGS_FILE_REJECTED: &str = "settings-file-rejected";
 /// Reason for a reset while the server holds no rejected settings file in spec 15.
 pub const SETTINGS_FILE_NOT_REJECTED: &str = "settings-file-not-rejected";
+/// Reason for a blocked thread retirement under spec 04 B29 and E11 to E13 (Owner build choice).
+pub const RETIRE_BLOCKED: &str = "retire-blocked";
 /// Wire operation name for the file content read message in spec 16.
 pub const FILE_CONTENT_READ: &str = "file-content-read";
 /// Wire operation name for the repository state read message in spec 19.

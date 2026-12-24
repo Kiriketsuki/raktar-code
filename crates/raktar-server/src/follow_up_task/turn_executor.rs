@@ -3,8 +3,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use raktar_core::{
-    ANSWER_REQUEST_ACTION_KIND, EMERGENCY_STOP_ACTION_KIND, QueuedAction,
-    RELEASE_WORKER_ACTION_KIND, START_TURN_ACTION_KIND, STOP_ACTION_KIND,
+    ANSWER_REQUEST_ACTION_KIND, CoreError, EMERGENCY_STOP_ACTION_KIND, QueuedAction,
+    RELEASE_WORKER_ACTION_KIND, START_TURN_ACTION_KIND, STOP_ACTION_KIND, ThreadError,
 };
 use raktar_messages::{
     ApprovalDecision, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
@@ -15,7 +15,7 @@ use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
 use crate::provider_worker::{ProviderInput, ProviderWorkerHandle, TAG_REQUEST_NOT_FOUND};
 use crate::store_task::StoreHandle;
-use crate::turn_start::resolve_turn_start;
+use crate::turn_start::{TurnStartError, resolve_turn_start};
 
 use super::config::ActionExecutor;
 
@@ -116,9 +116,13 @@ impl TurnActionExecutor {
             .decision_state()
             .await
             .map_err(|error| error.message().to_string())?;
-        let request = resolve_turn_start(&self.store, &state, action)
-            .await
-            .map_err(|error| format!("{}: {}", error.tag(), error.message()))?;
+        let request = match resolve_turn_start(&self.store, &state, action).await {
+            Ok(request) => request,
+            Err(TurnStartError::Core(CoreError::Thread(ThreadError::ThreadNotFound))) => {
+                return Ok(());
+            }
+            Err(error) => return Err(format!("{}: {}", error.tag(), error.message())),
+        };
         match provider.start_turn(request.clone()).await {
             TurnStartReply::Accepted { .. } => Ok(()),
             TurnStartReply::Failed { error } => self

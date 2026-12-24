@@ -562,7 +562,11 @@ pub(crate) fn sync_tool_details(
     items: &[Value],
     overrides: Option<&ItemOverrides>,
     content_tag: usize,
+    content_ready: bool,
 ) {
+    if !content_ready {
+        return;
+    }
     let mut next_open = BTreeSet::new();
     let mut next_entries = HashMap::new();
     for row in rows {
@@ -747,6 +751,7 @@ mod tests {
             std::slice::from_ref(&item),
             None,
             1,
+            true,
         );
         assert!(cache.detail("c1").is_none());
         assert_eq!(crate::timeline_rows::copied_text_bytes(), 0);
@@ -758,6 +763,7 @@ mod tests {
             std::slice::from_ref(&item),
             None,
             1,
+            true,
         );
         assert!(cache.detail("c1").is_some());
         assert!(crate::timeline_rows::copied_text_bytes() > 0);
@@ -773,6 +779,7 @@ mod tests {
             std::slice::from_ref(&gone),
             None,
             2,
+            true,
         );
         assert!(!open.contains("c1"));
         assert!(cache.detail("c1").is_none());

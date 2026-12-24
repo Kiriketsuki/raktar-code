@@ -253,6 +253,7 @@ impl TimelineModel {
             .map(|content| array_field(content, ITEMS_FIELD))
             .unwrap_or(&[]);
         let overrides = self.item_overrides.as_deref();
+        let content_ready = self.content.is_some();
         let mut open_rows = std::mem::take(&mut self.open_rows);
         sync_tool_details(
             &mut open_rows,
@@ -261,6 +262,7 @@ impl TimelineModel {
             items,
             overrides,
             content_tag,
+            content_ready,
         );
         self.open_rows = open_rows;
     }

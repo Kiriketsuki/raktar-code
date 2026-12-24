@@ -740,6 +740,37 @@ fn b17_a6_open_row_detail_keeps_open_on_update_and_closes_when_detail_goes() {
 }
 
 #[test]
+fn b25_g4_open_row_stays_open_when_content_arrives_after_return() {
+    let data = thread_data(
+        1,
+        vec![run("r1", "completed")],
+        vec![item(
+            "c1",
+            "r1",
+            1,
+            "command",
+            "completed",
+            json!({"title": "cmd", "output": "first"}),
+        )],
+    );
+    let mut model = model_with(data.clone());
+    model.toggle_open_row("c1");
+    model.leave_thread("c1", None, 0);
+    let _ = model.open_thread(Some("t2".to_string()));
+    let _ = model.open_thread(Some("t1".to_string()));
+    let mut pending = data.clone();
+    pending.revision = 2;
+    pending.projection = None;
+    let _ = model.apply_thread_data(Some(&pending));
+    assert!(model.is_row_open("c1"));
+    let mut loaded = data;
+    loaded.revision = 3;
+    let _ = model.apply_thread_data(Some(&loaded));
+    assert!(model.is_row_open("c1"));
+    assert!(model.tool_detail("c1").is_some());
+}
+
+#[test]
 fn b60_e19_a17_copy_uses_source_and_reports_a_refusal_with_a_notice() {
     let mut model = model_with(thread_data(
         1,

@@ -42,6 +42,8 @@ pub use messages::{
     FileDiff, FileDiffRequest, FileIdentity, HostCall, HostEvent, HostReply, OutputStream,
     ProcessId, RepositoryState, RepositoryStateRequest, StartProcess,
 };
+#[cfg(all(windows, feature = "test-support"))]
+pub use process_tree::SUSPENDED_SPAWN_WAIT_ENV;
 pub use resolve::{resolve_executable, trim_outer_white_space};
 pub use task::{
     DEFAULT_CALL_CAPACITY, DEFAULT_EVENT_CAPACITY, DEFAULT_EXIT_READ_TIMEOUT_MS,

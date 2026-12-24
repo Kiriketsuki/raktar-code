@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry};
-use raktar_app::preferences::DevicePreferences;
+use raktar_app::preferences::{AppearanceMode, ClockFormat, DevicePreferences, DeviceSetting};
 use raktar_app::state_writer::{StateWriteRunner, WRITER_SHUTDOWN_LIMIT};
 use raktar_app::storage::{FileStateStore, LocalStateStore, StorageError};
 use raktar_app::window_placement::Placement;
@@ -208,6 +208,10 @@ impl LocalStateStore for FailOnceStore {
     }
 
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if self.fail.load(Ordering::SeqCst) {
+            return self.bad.save_preferences(preferences);
+        }
         self.good.save_preferences(preferences)
     }
 
@@ -291,4 +295,149 @@ fn spec14_e12_b27_close_failure_then_quit_writes_the_pending_sidebar() {
     fail.store(false, Ordering::SeqCst);
     runner.shutdown(600);
     assert_eq!(good.load_state().sidebar.sidebar_open, Some(false));
+}
+
+#[test]
+fn b27_preference_save_runs_on_the_worker_and_reports_success() {
+    let dir = TempDir::new("pref-save");
+    let store = FileStateStore::new(dir.path());
+    let mut runner = StateWriteRunner::new(LocalState::default(), store.clone());
+    let previous = DevicePreferences::defaults();
+    let next = previous.with_appearance_mode(AppearanceMode::Dark);
+    runner.save_preferences_now(next, DeviceSetting::AppearanceMode);
+    assert!(runner.has_pending_preferences());
+    let mut outcomes = Vec::new();
+    assert!(wait_for(|| {
+        runner.poll(0);
+        outcomes.extend(runner.take_preference_outcomes());
+        !runner.has_pending_preferences()
+    }));
+    let Some(outcome) = outcomes.first() else {
+        return;
+    };
+    assert!(outcome.succeeded);
+    assert_eq!(outcome.changed, DeviceSetting::AppearanceMode);
+    assert_eq!(outcome.preferences, next);
+    assert_eq!(outcome.file_preferences, next);
+    assert!(!outcome.has_newer_write);
+    assert_eq!(store.load_preferences(), next);
+    runner.shutdown(1_000);
+}
+
+#[test]
+fn s2_two_failed_appearance_writes_keep_the_file_appearance_and_flag_the_newer_write() {
+    let dir = TempDir::new("s2-both-fail");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let good = FileStateStore::new(dir.path().join("good"));
+    let fail = Arc::new(AtomicBool::new(true));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let store = FailOnceStore {
+        good: good.clone(),
+        bad: FileStateStore::new(&blocker),
+        fail,
+        attempts,
+    };
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    let system = DevicePreferences::defaults();
+    let light = system.with_appearance_mode(AppearanceMode::Light);
+    let dark = system.with_appearance_mode(AppearanceMode::Dark);
+    runner.save_preferences_now(light, DeviceSetting::AppearanceMode);
+    runner.save_preferences_now(dark, DeviceSetting::AppearanceMode);
+    let mut outcomes = Vec::new();
+    assert!(wait_for(|| {
+        runner.poll(0);
+        outcomes.extend(runner.take_preference_outcomes());
+        !runner.has_pending_preferences()
+    }));
+    assert_eq!(outcomes.len(), 2);
+    let first = outcomes.first();
+    let last = outcomes.get(1);
+    assert!(first.is_some_and(|outcome| {
+        !outcome.succeeded && outcome.has_newer_write && outcome.file_preferences == system
+    }));
+    assert!(last.is_some_and(|outcome| {
+        !outcome.succeeded && !outcome.has_newer_write && outcome.file_preferences == system
+    }));
+    runner.shutdown(1_000);
+}
+
+#[test]
+fn s2_a_newer_good_write_saves_the_new_appearance_after_an_old_failure() {
+    let dir = TempDir::new("s2-newer-good");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let good = FileStateStore::new(dir.path().join("good"));
+    let fail = Arc::new(AtomicBool::new(true));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let store = FailOnceStore {
+        good: good.clone(),
+        bad: FileStateStore::new(&blocker),
+        fail: Arc::clone(&fail),
+        attempts: Arc::clone(&attempts),
+    };
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    let system = DevicePreferences::defaults();
+    let dark = system
+        .with_appearance_mode(AppearanceMode::Dark)
+        .with_clock_format(ClockFormat::TwentyFourHour);
+    runner.save_preferences_now(dark, DeviceSetting::AppearanceMode);
+    assert!(wait_for(|| attempts.load(Ordering::SeqCst) >= 1));
+    fail.store(false, Ordering::SeqCst);
+    runner.save_preferences_now(dark, DeviceSetting::ClockFormat);
+    let mut outcomes = Vec::new();
+    assert!(wait_for(|| {
+        runner.poll(0);
+        outcomes.extend(runner.take_preference_outcomes());
+        !runner.has_pending_preferences()
+    }));
+    assert!(outcomes.first().is_some_and(|outcome| {
+        !outcome.succeeded && outcome.has_newer_write && outcome.file_preferences == system
+    }));
+    assert!(outcomes.get(1).is_some_and(|outcome| {
+        outcome.succeeded && !outcome.has_newer_write && outcome.file_preferences == dark
+    }));
+    assert_eq!(good.load_preferences(), dark);
+    runner.shutdown(1_000);
+}
+
+#[test]
+fn s2_good_first_preference_write_then_failed_second_keeps_first_in_file() {
+    let dir = TempDir::new("s2-good-then-fail");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"not a folder").expect("write blocker");
+    let good = FileStateStore::new(dir.path().join("good"));
+    let fail = Arc::new(AtomicBool::new(false));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let store = FailOnceStore {
+        good: good.clone(),
+        bad: FileStateStore::new(&blocker),
+        fail: Arc::clone(&fail),
+        attempts,
+    };
+    let mut runner = StateWriteRunner::new(LocalState::default(), store);
+    let system = DevicePreferences::defaults();
+    let light = system.with_appearance_mode(AppearanceMode::Light);
+    let dark = system.with_appearance_mode(AppearanceMode::Dark);
+    runner.save_preferences_now(light, DeviceSetting::AppearanceMode);
+    let mut outcomes = Vec::new();
+    assert!(wait_for(|| {
+        runner.poll(0);
+        outcomes.extend(runner.take_preference_outcomes());
+        !runner.has_pending_preferences()
+    }));
+    assert!(outcomes.first().is_some_and(|outcome| outcome.succeeded));
+    fail.store(true, Ordering::SeqCst);
+    runner.save_preferences_now(dark, DeviceSetting::AppearanceMode);
+    outcomes.clear();
+    assert!(wait_for(|| {
+        runner.poll(0);
+        outcomes.extend(runner.take_preference_outcomes());
+        !runner.has_pending_preferences()
+    }));
+    assert!(outcomes.first().is_some_and(|outcome| {
+        !outcome.succeeded && !outcome.has_newer_write && outcome.file_preferences == light
+    }));
+    assert_eq!(good.load_preferences(), light);
+    runner.shutdown(1_000);
 }

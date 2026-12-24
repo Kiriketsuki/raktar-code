@@ -34,6 +34,15 @@ impl TimelineHistoryData {
     pub(super) fn bump_version(&mut self) {
         self.content_version = self.content_version.wrapping_add(1);
     }
+
+    pub(super) fn effective_items<'a>(&'a self, content: Option<&'a Value>) -> &'a [Value] {
+        if !self.older_items.is_empty() {
+            return &self.merged_items;
+        }
+        content
+            .map(|content| array_field(content, ITEMS_FIELD))
+            .unwrap_or(&[])
+    }
 }
 
 impl TimelineModel {

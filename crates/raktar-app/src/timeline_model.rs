@@ -272,7 +272,7 @@ impl TimelineModel {
             .map(|content| Arc::as_ptr(content) as usize)
             .unwrap_or(0)
             ^ self.history_data.content_version();
-        let items = self.effective_items();
+        let items = self.history_data.effective_items(self.content.as_deref());
         let overrides = self.item_overrides.as_deref();
         let content_ready = self.content.is_some();
         let mut open_rows = std::mem::take(&mut self.open_rows);

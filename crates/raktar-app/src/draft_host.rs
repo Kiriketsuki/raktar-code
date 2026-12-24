@@ -291,6 +291,7 @@ impl MainWindow {
         let composer_width = column_layout(window_width, area_width).width;
         let view = self.chooser_view_model(cx)?;
         let send_row = self.composer_control_row(theme, &view, composer_width, window, cx);
+        let below_mode_row = self.draft_below_mode_row(theme, &view, composer_width, window, cx);
         let composer = self.drafts.composer.clone();
         if let Some(composer) = composer.as_ref() {
             composer.update(cx, |composer, cx| composer.set_width(composer_width, cx));
@@ -311,6 +312,7 @@ impl MainWindow {
             composer_width,
             provider_line: None,
             send_row,
+            below_mode_row,
             timeline,
             limit_notice,
             banner,

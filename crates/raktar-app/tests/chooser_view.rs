@@ -358,9 +358,10 @@ fn w1_open_list_closes_when_the_route_changes(cx: &mut TestAppContext) {
             .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
             .is_none()
     );
-    assert!(with_main_view(&mut visual, window, |view, window, _cx| {
-        view.root_focus().is_focused(window)
-    }));
+    assert!(composer_focused(&mut visual, window));
+    visual.simulate_input("x");
+    support::draw(&mut visual);
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some("x"));
 }
 
 #[gpui::test]
@@ -387,13 +388,14 @@ fn z1_thread_without_data_disables_send_and_data_does_not_send_itself(cx: &mut T
     assert!(!tree.contains("Unrestricted"), "{tree}");
     assert!(!tree.contains("Ask first"), "{tree}");
     assert!(tree.contains("Permission mode"), "{tree}");
-    assert!(tree.contains(composer_texts::SEND_DISABLED_THREAD_LOADING));
     let send_call = Arc::new(RecordingSendCall::new(std::env::temp_dir().as_path()));
     with_main_view(&mut visual, window, |view, _window, _cx| {
         view.set_send_call(send_call.clone());
     });
     set_composer_text(&mut visual, window, "waits");
     click(&mut visual, "text-field");
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(composer_texts::SEND_DISABLED_THREAD_LOADING));
     support::press(&mut visual, "enter");
     support::draw(&mut visual);
     assert!(send_call.requests().is_empty());

@@ -143,7 +143,7 @@ function Open-ProvidersPage {
         return $false
     }
     Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
-    $second = Send-LogicalClick -Handle $Handle -LogicalX 144 -LogicalY 299
+    $second = Send-LogicalClick -Handle $Handle -LogicalX 144 -LogicalY 267
     if (-not $second) {
         Add-Failure 'Providers page: the runner did not click the providers entry.'
         return $false

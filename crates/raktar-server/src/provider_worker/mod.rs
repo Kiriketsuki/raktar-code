@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, decode_local_agent_settings};
+use raktar_host::HostForceHandle;
 use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, LocalAgentSettings, RequestAnswer, RequestAnswerReply,
     TurnStartReply, TurnStartRequest, TurnStopReply, TurnStopRequest,
@@ -59,7 +60,7 @@ const TAG_PROVIDER_UNAVAILABLE: &str = "provider-unavailable";
 const TAG_PROVIDER_DISABLED: &str = "provider-disabled";
 const TAG_WORKER_CLOSED: &str = "worker-closed";
 const TAG_NO_ACTIVE_TURN: &str = "no-active-turn";
-const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
+pub(crate) const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
 const MSG_UNKNOWN_PROVIDER: &str = "the configured provider is unknown";
 const MSG_PROVIDER_UNAVAILABLE: &str = "the configured provider is unavailable";
 const MSG_PROVIDER_DISABLED: &str = "The provider is disabled.";
@@ -133,6 +134,12 @@ impl ProviderWorkerSystem {
 
     pub fn handle(&self) -> ProviderWorkerHandle {
         self.handle.clone()
+    }
+
+    pub(crate) fn force_handle(&self) -> Option<HostForceHandle> {
+        self.host_tasks
+            .as_ref()
+            .map(|tasks| tasks.links.force_handle())
     }
 
     pub async fn shutdown(mut self) {

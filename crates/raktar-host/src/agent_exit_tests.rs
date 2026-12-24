@@ -397,6 +397,7 @@ async fn b149_a47_without_job_host_close_ends_running_tree() {
     assert!(process_alive(direct), "direct child exited early");
     let HostTask {
         handle,
+        force: _force,
         events,
         join,
     } = host;

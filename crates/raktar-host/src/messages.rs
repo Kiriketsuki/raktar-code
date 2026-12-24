@@ -106,7 +106,7 @@ pub struct FileContentRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileIdentity {
     pub device: u64,
-    pub inode: u64,
+    pub file_id: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

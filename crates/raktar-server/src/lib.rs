@@ -13,6 +13,7 @@
 //! This crate owns startup for one server process and one state home.
 //! Every failure is returned as a value.
 
+mod catalog_migration;
 pub mod command_task;
 pub mod environment_parts;
 pub mod error;

@@ -11,6 +11,8 @@
 //! Host process control behind plain data messages and local executable resolution.
 
 mod error;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod file_open_rule;
 mod git;
 mod git_diff;
 mod git_parse;
@@ -45,6 +47,6 @@ pub use task::{
     DEFAULT_CALL_CAPACITY, DEFAULT_EVENT_CAPACITY, DEFAULT_EXIT_READ_TIMEOUT_MS,
     DEFAULT_GIT_EXECUTABLE, DEFAULT_INPUT_CAPACITY, DEFAULT_OUTPUT_CHUNK_BYTES,
     DEFAULT_STOP_GRACE_MS, DEFAULT_TREE_END_TOOL_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, HostConfig,
-    HostEvents, HostHandle, HostTask, MAX_CONCURRENT_GIT_READS, spawn_host,
+    HostEvents, HostForceHandle, HostHandle, HostTask, MAX_CONCURRENT_GIT_READS, spawn_host,
 };
 pub use task_file::file_identity;

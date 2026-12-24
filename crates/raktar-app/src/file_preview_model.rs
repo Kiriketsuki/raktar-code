@@ -296,46 +296,6 @@ pub fn language_for_path(file_path: &str) -> CodeLanguage {
 }
 
 /// Tokenize only the lines in the visible range. Spec 16 B18.
-pub fn visible_lines(
-    language: CodeLanguage,
-    contents: &str,
-    first_line: usize,
-    count: usize,
-    marked_line: Option<u32>,
-) -> Vec<PreviewLine> {
-    if contents.is_empty() || count == 0 {
-        return Vec::new();
-    }
-    let source_lines: Vec<&str> = contents.lines().collect();
-    let end = first_line.saturating_add(count).min(source_lines.len());
-    let mut state = CodeState::default();
-    let mut lines = Vec::new();
-    for (offset, line) in source_lines
-        .iter()
-        .skip(first_line)
-        .take(end.saturating_sub(first_line))
-        .enumerate()
-    {
-        let number =
-            u32::try_from(first_line.saturating_add(offset).saturating_add(1)).unwrap_or(u32::MAX);
-        let (tokens, next_state) = tokenize_line(language, line, state);
-        state = next_state;
-        let tokens = tokens
-            .into_iter()
-            .map(|token| PreviewToken {
-                text: token.text.to_string(),
-                kind: token.kind,
-            })
-            .collect();
-        lines.push(PreviewLine {
-            number,
-            tokens,
-            marked: marked_line == Some(number),
-        });
-    }
-    lines
-}
-
 pub fn visible_text_lines(
     language: CodeLanguage,
     text: &FilePreviewText,
@@ -441,7 +401,8 @@ mod tests {
     #[test]
     fn b18_b19_e9_visible_lines_mark_and_clamp() {
         let contents = "fn main() {\n    let x = 1;\n}\n";
-        let lines = visible_lines(CodeLanguage::Rust, contents, 0, 2, Some(99));
+        let text = FilePreviewText::new(contents.to_string(), contents.len() as u64, false);
+        let lines = visible_text_lines(CodeLanguage::Rust, &text, 0, 2, Some(99));
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].number, 1);
         assert_eq!(lines[1].number, 2);
@@ -620,7 +581,8 @@ mod tests {
         assert_eq!(language_for_path("docs/readme.md"), CodeLanguage::Markdown);
         assert_eq!(language_for_path("data.json"), CodeLanguage::Json);
         assert_eq!(language_for_path("Makefile"), CodeLanguage::Plain);
-        assert!(visible_lines(CodeLanguage::Rust, "", 0, 10, None).is_empty());
+        let empty = FilePreviewText::new(String::new(), 0, false);
+        assert!(visible_text_lines(CodeLanguage::Rust, &empty, 0, 10, None).is_empty());
         let text = FilePreviewText::new("\n".into(), 1, false);
         assert_eq!(text.line_count(), 1);
     }

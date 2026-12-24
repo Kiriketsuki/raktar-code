@@ -11,8 +11,9 @@ use raktar_client::{
     RenameThreadInput, SendMessageInput, Subscription, ThreadStreamEvent, WorkStyle,
 };
 use raktar_wire::{
-    CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED, ErrorReason, ErrorTag,
-    RUN_CREATED_EVENT, RUN_UPDATED_EVENT, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT,
+    CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED, CATALOG_ROW_ID_FIELD,
+    ErrorReason, ErrorTag, RUN_CREATED_EVENT, RUN_UPDATED_EVENT, THREAD_DELETED_EVENT,
+    THREAD_RENAMED_EVENT,
 };
 use serde_json::Value;
 
@@ -215,7 +216,7 @@ fn wait_catalog_title(
                 if let Some(change) = update.change
                     && change.change_type == CATALOG_CHANGE_THREAD_CHANGED
                     && change.record.as_ref().is_some_and(|row| {
-                        row["thread_id"] == thread_id && row["title"] == expected
+                        row[CATALOG_ROW_ID_FIELD] == thread_id && row["title"] == expected
                     })
                 {
                     return;
@@ -225,7 +226,7 @@ fn wait_catalog_title(
                 let matched = snapshot
                     .threads
                     .iter()
-                    .any(|row| row["thread_id"] == thread_id && row["title"] == expected);
+                    .any(|row| row[CATALOG_ROW_ID_FIELD] == thread_id && row["title"] == expected);
                 if matched {
                     return;
                 }

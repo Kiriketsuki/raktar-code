@@ -129,7 +129,11 @@ impl MainWindow {
         let before = self.current_thread_id();
         let deleted_thread_id = data
             .as_ref()
-            .filter(|thread| thread.phase == raktar_client::ThreadPhase::Deleted)
+            .filter(|thread| {
+                thread.phase == raktar_client::ThreadPhase::Deleted
+                    && !thread.absent
+                    && self.view.route().thread_id() == Some(thread.thread_id.as_str())
+            })
             .map(|thread| thread.thread_id.clone());
         let delete_route = self.handle_delete_thread_update(data.as_ref(), cx);
         self.sync_rename_for_thread(data.as_ref(), cx);

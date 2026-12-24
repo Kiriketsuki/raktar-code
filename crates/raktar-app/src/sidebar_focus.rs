@@ -201,6 +201,13 @@ impl MainWindow {
         self.focus_sidebar_fallback(window, cx)
     }
 
+    pub(crate) fn sidebar_thread_row_visible(&self, thread_id: &str) -> bool {
+        let Some((_, list_index)) = self.sidebar_row_key_position(&thread_row_id(thread_id)) else {
+            return false;
+        };
+        self.sidebar_visible_range().contains(&list_index)
+    }
+
     fn sidebar_visible_range(&self) -> Range<usize> {
         let total = self.sidebar_list_len();
         if total == 0 {

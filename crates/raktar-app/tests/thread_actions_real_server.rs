@@ -39,14 +39,17 @@ const PROVIDER_ID: &str = "local-acp";
 const DEFAULT_MODEL: &str = "default";
 const PROJECT_ID: &str = "project-actions-real";
 const PROJECT_TITLE: &str = "Actions project";
+const THREAD_THIRD: &str = "thread-0";
 const THREAD_OPEN: &str = "thread-a";
 const THREAD_NEXT: &str = "thread-b";
+const THIRD_INITIAL_TITLE: &str = "Older title";
 const OPEN_INITIAL_TITLE: &str = "First title";
 const NEXT_INITIAL_TITLE: &str = "Second title";
 const RENAMED_TITLE: &str = "Renamed title";
 const UNSENT_OPEN_TEXT: &str = "Draft kept in open thread";
 const UNSENT_NEXT_TEXT: &str = "Draft kept in next thread";
 const CMD_PROJECT: &str = "cmd-actions-project";
+const CMD_THREAD_THIRD: &str = "cmd-actions-thread-third";
 const CMD_THREAD_OPEN: &str = "cmd-actions-thread-open";
 const CMD_THREAD_NEXT: &str = "cmd-actions-thread-next";
 const CMD_SECOND_DELETE: &str = "cmd-second-client-delete";
@@ -192,7 +195,7 @@ struct ObservedEvents {
     rename_cursor: Option<i64>,
     delete_cursor: Option<i64>,
     saw_next_catalog_removal: bool,
-    saw_next_deleted_phase: bool,
+    saw_next_thread_gone: bool,
 }
 
 impl ObservedEvents {
@@ -224,9 +227,10 @@ impl ObservedEvents {
                 self.saw_next_catalog_removal = true;
             }
             ShellEvent::Thread(Some(data))
-                if data.thread_id == THREAD_NEXT && data.phase == ThreadPhase::Deleted =>
+                if data.thread_id == THREAD_NEXT
+                    && (data.phase == ThreadPhase::Deleted || data.absent) =>
             {
-                self.saw_next_deleted_phase = true;
+                self.saw_next_thread_gone = true;
             }
             _ => {}
         }
@@ -417,6 +421,14 @@ fn create_project_and_threads(shell: &SharedShell, events: &mut Vec<ShellEvent>,
                 if command_id == CMD_PROJECT && result.is_ok()
         )
     });
+    create_one_thread(
+        shell,
+        events,
+        CMD_THREAD_THIRD,
+        THREAD_THIRD,
+        THIRD_INITIAL_TITLE,
+    );
+    thread::sleep(CREATION_ORDER_GAP);
     create_one_thread(
         shell,
         events,
@@ -617,14 +629,15 @@ fn verify_own_delete_flow(harness: &mut Harness) {
 fn verify_second_client_delete_flow(harness: &mut Harness) {
     harness.wait_thread_live(THREAD_NEXT);
     harness.observed.saw_next_catalog_removal = false;
-    harness.observed.saw_next_deleted_phase = false;
+    harness.observed.saw_next_thread_gone = false;
     let next_key = ThreadTextKey::new(&harness.environment_id, THREAD_NEXT);
     harness.save_unsent_text(&next_key, UNSENT_NEXT_TEXT);
     let second = SecondClient::connect(&harness.base_url, harness.secret.clone());
     let cursor = second.delete_thread(CMD_SECOND_DELETE, THREAD_NEXT);
     assert!(cursor > 0);
+    second.shutdown();
     harness.wait_pumped("second client delete returns home", |harness| {
-        if !harness.observed.saw_next_catalog_removal || !harness.observed.saw_next_deleted_phase {
+        if !harness.observed.saw_next_catalog_removal || !harness.observed.saw_next_thread_gone {
             return false;
         }
         composer::with_main_view(&mut harness.visual, harness.window, |view, _window, _cx| {
@@ -634,7 +647,6 @@ fn verify_second_client_delete_flow(harness: &mut Harness) {
     });
     composer::settle_poll(&mut harness.visual, harness.window);
     assert_eq!(harness.saved_unsent(&next_key), None);
-    second.shutdown();
 }
 
 #[gpui::test]

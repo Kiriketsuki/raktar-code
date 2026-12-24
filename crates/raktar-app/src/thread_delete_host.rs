@@ -234,7 +234,10 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Option<Route> {
         let thread = data?;
-        if thread.phase != ThreadPhase::Deleted {
+        if thread.phase != ThreadPhase::Deleted
+            || thread.absent
+            || self.view.route().thread_id() != Some(thread.thread_id.as_str())
+        {
             return None;
         }
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();

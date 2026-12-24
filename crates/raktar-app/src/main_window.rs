@@ -588,7 +588,6 @@ impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sync_focus_origin(window, cx);
         self.flush_pending_thread_action_ui(window, cx);
-        self.thread_rename.sidebar_row_painted = false;
         update_window_composer_focus(window, self.active_composer_focus(cx), cx);
         self.record_current_focus(window, cx);
         let theme = current_theme(cx);

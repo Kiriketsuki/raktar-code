@@ -41,7 +41,6 @@ pub(crate) struct ThreadRenameHost {
     model: ThreadRenameModel,
     field: Option<Entity<TextFieldView>>,
     _field_sub: Option<Subscription>,
-    pub(crate) sidebar_row_painted: bool,
     pending_focus: bool,
     pending_action: Option<(String, RowMenuAction)>,
     rename_call: Option<Arc<dyn RenameThreadCall>>,
@@ -53,7 +52,6 @@ impl ThreadRenameHost {
             model: ThreadRenameModel::new(),
             field: None,
             _field_sub: None,
-            sidebar_row_painted: false,
             pending_focus: false,
             pending_action: None,
             rename_call: None,
@@ -147,7 +145,7 @@ impl MainWindow {
 
     /// Render the inline rename field inside a sidebar row when that row is being edited.
     pub(crate) fn render_sidebar_rename_row(
-        &mut self,
+        &self,
         thread_id: &str,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -157,7 +155,6 @@ impl MainWindow {
         {
             return None;
         }
-        self.thread_rename.sidebar_row_painted = true;
         let field = self.thread_rename.field()?;
         Some(self.wrap_rename_field(SIDEBAR_RENAME_FIELD_ID, field, SIDEBAR_RENAME_WIDTH, cx))
     }
@@ -236,7 +233,7 @@ impl MainWindow {
         let Some(data) = data else {
             return;
         };
-        if data.phase == raktar_client::ThreadPhase::Deleted {
+        if data.phase == raktar_client::ThreadPhase::Deleted && !data.absent {
             let model = std::mem::take(&mut self.thread_rename.model);
             let (next, effects) = model.on_thread_deleted(&data.thread_id);
             self.thread_rename.model = next;
@@ -438,8 +435,8 @@ impl MainWindow {
             return RenameBlurCause::WindowDeactivated;
         }
         if self.thread_rename.active_target() == Some(RenameTarget::SidebarRow)
-            && !self.thread_rename.sidebar_row_painted
             && self.frame.view().sidebar != SidebarMode::Nothing
+            && self.sidebar_rename_row_scrolled_out(window, cx)
         {
             return RenameBlurCause::RowScrolledOut;
         }
@@ -447,6 +444,20 @@ impl MainWindow {
             return RenameBlurCause::MovedToButton;
         }
         RenameBlurCause::Other
+    }
+
+    fn sidebar_rename_row_scrolled_out(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let not_rendered = self
+            .thread_rename
+            .field
+            .as_ref()
+            .is_some_and(|field| !field.read(cx).focus_handle().is_rendered(window));
+        if not_rendered {
+            return true;
+        }
+        self.thread_rename
+            .active_thread_id()
+            .is_some_and(|thread_id| !self.sidebar_thread_row_visible(thread_id))
     }
 
     fn focus_moved_to_button(&self, window: &Window, cx: &Context<Self>) -> bool {

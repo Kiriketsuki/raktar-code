@@ -528,24 +528,8 @@ impl TimelineModel {
 
     fn replace_all_rows(&mut self, first_load: bool, events: FoldEvents) -> TimelineChange {
         self.log_unknown_timeline_items();
-        let (base_rows, context) = self.build_rows_with_context();
-        self.base_rows = base_rows;
-        self.row_context = context;
-        if let Some(key) = events.close_fold_key {
-            self.open_folds.remove(&key);
-        }
-        let runs = self.runs_snapshot();
-        let mut outcome = apply_folds(&self.base_rows, &runs, &self.open_folds);
-        if let Some(run_id) = events.open_run
-            && let Some(key) = run_fold_key(&outcome.rows, &run_id)
-            && self.open_folds.insert(key)
-        {
-            outcome = apply_folds(&self.base_rows, &runs, &self.open_folds);
-        }
-        let rows_changed = outcome.rows != self.rows;
-        self.rows = outcome.rows;
-        self.fold_owners = outcome.owners;
-        self.rebuild_row_positions();
+        let base = self.build_rows_with_context();
+        let rows_changed = self.write_rows(Some(base), events);
         self.refresh_tool_details();
         let _ = self.refresh_status_labels_at(self.present);
         let _ = self.refresh_thinking_labels_at(self.present);
@@ -560,14 +544,46 @@ impl TimelineModel {
         }
     }
 
-    fn refold(&mut self) -> bool {
-        let runs = self.runs_snapshot();
-        let outcome = apply_folds(&self.base_rows, &runs, &self.open_folds);
+    fn write_rows(
+        &mut self,
+        base: Option<(Vec<TimelineRow>, RowContext)>,
+        events: FoldEvents,
+    ) -> bool {
+        if let Some((base_rows, context)) = base {
+            self.base_rows = base_rows;
+            self.row_context = context;
+        }
+        if let Some(key) = events.close_fold_key {
+            self.open_folds.remove(&key);
+        }
+        let mut outcome = self.fold_outcome();
+        if let Some(run_id) = events.open_run
+            && let Some(key) = run_fold_key(&outcome.rows, &run_id)
+            && self.open_folds.insert(key)
+        {
+            outcome = self.fold_outcome();
+        }
         let rows_changed = outcome.rows != self.rows;
         self.rows = outcome.rows;
         self.fold_owners = outcome.owners;
         self.rebuild_row_positions();
         rows_changed
+    }
+
+    fn fold_outcome(&self) -> crate::timeline_folds::FoldOutcome {
+        let runs = self.content_runs();
+        apply_folds(&self.base_rows, runs, &self.open_folds)
+    }
+
+    fn content_runs(&self) -> &[Value] {
+        self.content
+            .as_deref()
+            .map(|content| array_field(content, RUNS_FIELD))
+            .unwrap_or(&[])
+    }
+
+    fn refold(&mut self) -> bool {
+        self.write_rows(None, FoldEvents::default())
     }
 
     fn runs_snapshot(&self) -> Vec<Value> {
@@ -600,11 +616,8 @@ impl TimelineModel {
             return false;
         }
         self.early = early;
-        let (rows, context) = self.build_rows_with_context();
-        let rows_changed = rows != self.rows;
-        self.rows = rows;
-        self.row_context = context;
-        self.rebuild_row_positions();
+        let base = self.build_rows_with_context();
+        let rows_changed = self.write_rows(Some(base), FoldEvents::default());
         self.refresh_tool_details();
         let _ = self.refresh_status_labels_at(self.present);
         let _ = self.refresh_thinking_labels_at(self.present);

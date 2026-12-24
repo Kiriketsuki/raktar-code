@@ -289,3 +289,43 @@ fn b18_b20_short_way_and_full_way_give_the_same_rows() {
         }
     }
 }
+
+#[test]
+fn l1_set_early_keeps_the_run_fold_and_the_closed_group() {
+    let data = folded_base();
+    let mut model = model_with(data);
+    let run_key = find_fold(model.rows(), FoldKind::Run)
+        .expect("run fold")
+        .item_id
+        .clone();
+    model.toggle_fold_key(&run_key);
+    let group_key = find_fold(model.rows(), FoldKind::Group)
+        .expect("group fold")
+        .item_id
+        .clone();
+    assert_eq!(model.fold_anchor("c1"), Some(group_key.as_str()));
+    let early = EarlyMessage {
+        message_id: "early".to_string(),
+        text: "hi".to_string(),
+        created_at: None,
+    };
+    assert!(model.set_early(Some(early.clone())));
+    assert_eq!(
+        find_fold(model.rows(), FoldKind::Run).map(|fold| fold.item_id.clone()),
+        Some(run_key.clone())
+    );
+    assert_eq!(
+        find_fold(model.rows(), FoldKind::Group).map(|fold| fold.item_id.clone()),
+        Some(group_key.clone())
+    );
+    assert_eq!(model.fold_anchor("c1"), Some(group_key.as_str()));
+    assert!(model.set_early(None));
+    assert_eq!(
+        find_fold(model.rows(), FoldKind::Run).map(|fold| fold.item_id.clone()),
+        Some(run_key)
+    );
+    assert_eq!(
+        find_fold(model.rows(), FoldKind::Group).map(|fold| fold.item_id.clone()),
+        Some(group_key)
+    );
+}

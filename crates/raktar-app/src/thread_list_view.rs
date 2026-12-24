@@ -118,6 +118,13 @@ impl MainWindow {
         self.thread_list.focus_handles.get(thread_id).cloned()
     }
 
+    pub(crate) fn is_sidebar_row_focus(&self, handle: &FocusHandle) -> bool {
+        self.thread_list
+            .focus_handles
+            .values()
+            .any(|row| row == handle)
+    }
+
     pub fn new_thread_button_focus(&self) -> &FocusHandle {
         &self.thread_list.new_thread_focus
     }

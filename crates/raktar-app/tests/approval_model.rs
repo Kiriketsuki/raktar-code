@@ -211,6 +211,8 @@ fn b2_b3_b4_b7_b12_a1_a3_cards_order_one_answer_and_plain_row_after_end() {
     );
     assert_eq!(calls.borrow().len(), 2);
     assert!(model.answer_finished("command-1", Ok(())));
+    assert!(!card_for(&model, "r1").approve_enabled);
+    assert!(!card_for(&model, "r1").decline_enabled);
     let rev2 = two_cards_data(
         2,
         "completed",
@@ -323,4 +325,24 @@ fn e2_request_ended_before_and_after_thread_update() {
     assert!(model.apply_thread_data(Some(&one_card_thread(2, "cancelled", false))));
     assert!(!model.answer_finished("command-2", Err(ApprovalAnswerError::RequestEnded)));
     assert_eq!(model.approval_answers().failed_reason("r1"), None);
+}
+
+#[test]
+fn b7_a3_accepted_answer_update_first_ignores_reply() {
+    let mut model = model_with(one_card_thread(1, "waiting", true));
+    let mut port = TestPort::new().0;
+    assert_eq!(
+        press(
+            &mut model,
+            &mut port,
+            "r1",
+            ApprovalDecision::Approve,
+            "command-1"
+        ),
+        ApprovalPressOutcome::Started(ApprovalDecision::Approve)
+    );
+    assert!(model.apply_thread_data(Some(&one_card_thread(2, "completed", false))));
+    assert!(!model.answer_finished("command-1", Ok(())));
+    assert_eq!(model.approval_answers().failed_reason("r1"), None);
+    assert!(!approval_row(&model, "r1").shows_card());
 }

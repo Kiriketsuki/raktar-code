@@ -191,17 +191,19 @@ fn run_worker(
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
     let mut project_calls: ProjectCalls = CommandRunner::new();
     let mut answer_calls: AnswerCalls = CommandRunner::new();
-    let mut keep_stepping = true;
-    while keep_stepping {
+    loop {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(command) => {
-                keep_stepping = handle_shell_command(
+                let keep = handle_shell_command(
                     &mut shell,
                     command,
                     &mut project_calls,
                     &mut answer_calls,
                     &events,
                 );
+                if !keep {
+                    break;
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -220,7 +222,7 @@ fn run_worker(
             }
             Err(error) => {
                 emit(&events, ShellEvent::Error(error));
-                keep_stepping = false;
+                break;
             }
         }
     }

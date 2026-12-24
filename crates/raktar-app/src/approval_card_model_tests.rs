@@ -433,6 +433,56 @@ fn e2_request_ended_holds_actions_before_update_and_clears_after_update() {
 }
 
 #[test]
+fn b7_a3_accepted_answer_reply_first_holds_actions_until_update() {
+    let mut answers = ApprovalAnswers::new();
+    let mut port = StandInPort::ok();
+    let mut next = || Ok("command-1".to_string());
+    answers.observe_pending("t1", &["r1".to_string()]);
+    answers.press(
+        &press_request("r1", ApprovalDecision::Approve),
+        &mut next,
+        &mut port,
+    );
+    assert_eq!(
+        answers.finish("command-1", Ok(())),
+        ApprovalFinishOutcome::Held {
+            request_id: "r1".to_string()
+        }
+    );
+    assert!(answers.is_running("r1"));
+    assert_eq!(answers.failed_reason("r1"), None);
+    let entry = row("command", "cargo test");
+    let record = entry.pending.clone().expect("record");
+    let mut inputs = inputs(&entry, &record);
+    inputs.running_answer = answers.running("r1");
+    let card = ApprovalCard::build(inputs);
+    assert!(!card.approve_enabled && !card.decline_enabled);
+    answers.observe_pending("t1", &[]);
+    assert!(!answers.is_running("r1"));
+    assert_eq!(answers.failed_reason("r1"), None);
+}
+
+#[test]
+fn b7_a3_accepted_answer_update_first_ignores_the_reply() {
+    let mut answers = ApprovalAnswers::new();
+    let mut port = StandInPort::ok();
+    let mut next = || Ok("command-1".to_string());
+    answers.observe_pending("t1", &["r1".to_string()]);
+    answers.press(
+        &press_request("r1", ApprovalDecision::Decline),
+        &mut next,
+        &mut port,
+    );
+    answers.observe_pending("t1", &[]);
+    assert_eq!(
+        answers.finish("command-1", Ok(())),
+        ApprovalFinishOutcome::Ignored
+    );
+    assert!(!answers.is_running("r1"));
+    assert_eq!(answers.failed_reason("r1"), None);
+}
+
+#[test]
 fn e3_request_unavailable_shows_stale_notice_and_hides_actions() {
     let mut answers = ApprovalAnswers::new();
     let mut port = StandInPort::ok();

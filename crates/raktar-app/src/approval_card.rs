@@ -377,7 +377,8 @@ impl ApprovalAnswers {
             .pending
             .get(&answer.thread_id)
             .is_some_and(|ids| ids.contains(&answer.request_id));
-        if pending && matches!(result, Err(ApprovalAnswerError::RequestEnded)) {
+        let holds_running = matches!(&result, Ok(()) | Err(ApprovalAnswerError::RequestEnded));
+        if pending && holds_running {
             self.clear_notice(&request_id);
             return ApprovalFinishOutcome::Held { request_id };
         }

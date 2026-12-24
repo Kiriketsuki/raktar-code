@@ -362,13 +362,27 @@ fn b32_a16_enter_and_space_on_focused_button_answer(cx: &mut TestAppContext) {
     draw(visual);
     press_key(visual, "enter");
     assert_eq!(command_calls(&calls).len(), 1);
-    let first_id = command_calls(&calls)
-        .first()
-        .map(|call| call.command_id.clone())
-        .expect("first command id");
-    view.update(visual, |view, cx| {
-        view.answer_finished(&first_id, Ok(()), cx);
-    });
+    let second = build_thread(
+        "t1",
+        2,
+        vec![pending_request("req-2", "command")],
+        vec![approval_item(
+            "req-2",
+            "command",
+            "cargo test",
+            None,
+            false,
+            "waiting",
+            1,
+        )],
+    );
+    set_thread(&view, visual, "t1", second);
+    let handle = view
+        .read_with(visual, |view, _| {
+            view.approval_focus_handle("approve:request:req-2")
+        })
+        .expect("second approve focus handle");
+    visual.update(|window, cx| window.focus(&handle, cx));
     draw(visual);
     press_key(visual, "space");
     assert_eq!(command_calls(&calls).len(), 2);

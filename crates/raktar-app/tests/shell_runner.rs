@@ -146,7 +146,7 @@ fn b12_request_snapshot_resends_catalog_and_environment_data() {
     }
     handle.request_snapshot().expect("request snapshot");
     assert!(
-        wait_for_reopen_data(&handle),
+        wait_for_catalog_and_environment(&handle),
         "snapshot request did not resend data"
     );
     handle.shutdown().expect("shutdown worker");
@@ -167,7 +167,7 @@ fn wait_for_live_environment(handle: &ShellHandle) -> bool {
     false
 }
 
-fn wait_for_reopen_data(handle: &ShellHandle) -> bool {
+fn wait_for_catalog_and_environment(handle: &ShellHandle) -> bool {
     let deadline = Instant::now() + TEST_TIMEOUT;
     let mut catalog = false;
     let mut environment = false;
@@ -184,6 +184,86 @@ fn wait_for_reopen_data(handle: &ShellHandle) -> bool {
         }
     }
     catalog && environment
+}
+
+fn is_stream_fact(event: &ShellEvent) -> bool {
+    matches!(
+        event,
+        ShellEvent::Catalog(_) | ShellEvent::Thread(_) | ShellEvent::Environment(_)
+    )
+}
+
+fn drain_quiet(handle: &ShellHandle) {
+    let quiet_until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < quiet_until {
+        drop(handle.drain_events());
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn collect_retry_events(handle: &ShellHandle) -> Vec<ShellEvent> {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut events = Vec::new();
+    let mut mark = false;
+    let mut new_environment = false;
+    while Instant::now() < deadline && !(mark && new_environment) {
+        for event in handle.drain_events() {
+            if matches!(event, ShellEvent::RetryStarted) {
+                mark = true;
+            }
+            if mark && matches!(event, ShellEvent::Environment(EnvironmentViewData::Live(_))) {
+                new_environment = true;
+            }
+            events.push(event);
+        }
+        if !(mark && new_environment) {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    events
+}
+
+#[test]
+fn e14_worker_emits_retry_started_after_closing_old_streams() {
+    let home = TempHome::new("retry-order");
+    let launcher = LocalServerLauncher::with_binary(
+        LauncherConfig::new(home.path.clone()),
+        find_server_binary().expect("find server binary"),
+    )
+    .expect("create launcher");
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start shell");
+    let origin = Instant::now();
+    let handle = ShellHandle::spawn(shell, origin).expect("spawn worker");
+    assert!(
+        wait_for_catalog_and_environment(&handle),
+        "worker did not report initial data"
+    );
+    drain_quiet(&handle);
+    handle.request_retry().expect("request retry");
+    let events = collect_retry_events(&handle);
+    let mark = events
+        .iter()
+        .position(|event| matches!(event, ShellEvent::RetryStarted))
+        .expect("worker did not emit RetryStarted");
+    assert!(
+        events[..mark].iter().all(|event| !is_stream_fact(event)),
+        "old stream fact before RetryStarted"
+    );
+    assert!(
+        events[mark + 1..]
+            .iter()
+            .any(|event| matches!(event, ShellEvent::Environment(EnvironmentViewData::Live(_)))),
+        "no new environment data after RetryStarted"
+    );
+    assert!(
+        events[mark + 1..].iter().all(|event| !matches!(
+            event,
+            ShellEvent::Environment(EnvironmentViewData::NotLive(_))
+        )),
+        "old environment data after RetryStarted"
+    );
+    handle.shutdown().expect("shutdown worker");
 }
 
 fn wait_connected(handle: &ShellHandle) {

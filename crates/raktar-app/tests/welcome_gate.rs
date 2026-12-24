@@ -15,6 +15,7 @@ use raktar_app::environment_bindings::KeyboardBindings;
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
 use raktar_app::home_view::HOME_ADD_CONTROL_ID;
+use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route};
@@ -91,6 +92,31 @@ fn open_window(
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     prepare(dir.path());
+    open_window_in(cx, dir, width, height, None)
+}
+fn open_window_with_shell(
+    cx: &mut TestAppContext,
+    name: &str,
+    width: i32,
+    height: i32,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let dir = TempDir::new(name);
+    let launcher = LocalServerLauncher::with_binary(
+        LauncherConfig::new(dir.path().to_path_buf()),
+        PathBuf::from("unused-server.exe"),
+    )
+    .expect("create launcher");
+    let shell = raktar_app::shell_connection::LocalConnectionShell::new(launcher);
+    let handle = ShellHandle::spawn(shell, Instant::now()).expect("spawn shell worker");
+    open_window_in(cx, dir, width, height, Some(handle))
+}
+fn open_window_in(
+    cx: &mut TestAppContext,
+    dir: TempDir,
+    width: i32,
+    height: i32,
+    shell: Option<ShellHandle>,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let store = FileStateStore::new(dir.path());
     let placement = Placement {
         x: 0,
@@ -101,7 +127,7 @@ fn open_window(
     };
     cx.update(|app| {
         app.set_global(AppRuntime::new(
-            None::<ShellHandle>,
+            shell,
             PlacementTracker::new(placement),
             Some(store),
             Instant::now(),
@@ -114,7 +140,6 @@ fn open_window(
     support::draw(&mut visual);
     (dir, window, visual)
 }
-
 fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual.debug_bounds(selector).expect("control bounds");
     visual.simulate_click(bounds.center(), Modifiers::none());
@@ -556,6 +581,36 @@ fn e14_a11_reload_clears_recovery_and_times_out_again(cx: &mut TestAppContext) {
         |view| { matches!(view.welcome_gate_output(), WelcomeOutput::Gate(_)) }
     ));
     assert!(visual.debug_bounds(WELCOME_RELOAD_ID).is_none());
+    assert!(visual.debug_bounds(WELCOME_GATE_ID).is_some());
+}
+
+#[gpui::test]
+fn e14_reload_ignores_old_facts_until_the_retry_mark(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window_with_shell(cx, "reload-order", 1100, 780);
+    connect(&mut visual, window);
+    let four = Duration::from_secs(4);
+    poll_at(&mut visual, window, four);
+    assert!(visual.debug_bounds(WELCOME_RELOAD_ID).is_some());
+    click(&mut visual, WELCOME_RELOAD_ID);
+    apply_catalog(&mut visual, window, empty_catalog());
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::Environment(environment_data(checking_record(), Some("Agent"))),
+            ZERO,
+            cx,
+        );
+    });
+    assert!(wait_for(&mut visual, window, four, |view| {
+        view.welcome_local_settings_state() == LocalSettingsState::Ready
+            && !view.welcome_reload_waiting()
+    }));
+    poll_at(&mut visual, window, four);
+    assert!(visual.debug_bounds(WELCOME_PENDING_ID).is_some());
+    apply_catalog(&mut visual, window, empty_catalog());
+    deliver_environment(&mut visual, window, checking_record(), Some("Agent"));
+    assert!(wait_for(&mut visual, window, four, |view| {
+        matches!(view.welcome_gate_output(), WelcomeOutput::Gate(_))
+    }));
     assert!(visual.debug_bounds(WELCOME_GATE_ID).is_some());
 }
 

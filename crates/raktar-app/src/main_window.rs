@@ -446,6 +446,10 @@ impl MainWindow {
                 self.apply_visit_thread_result(&command_id, result);
                 false
             }
+            ShellEvent::RetryStarted => {
+                self.welcome_gate.end_reload_wait();
+                false
+            }
         }
     }
 

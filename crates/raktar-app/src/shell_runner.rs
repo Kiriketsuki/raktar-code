@@ -67,6 +67,7 @@ pub enum ShellEvent {
         command_id: String,
         result: CheckRequestOutcome,
     },
+    RetryStarted,
 }
 
 enum ShellCommand {
@@ -354,6 +355,7 @@ fn handle_shell_command(
             if let Err(error) = shell.retry() {
                 emit(events, ShellEvent::Error(error));
             }
+            emit(events, ShellEvent::RetryStarted);
         }
         ShellCommand::SetThread(thread_id) => shell.set_thread(thread_id),
         ShellCommand::CreateProject { command_id, input } => {

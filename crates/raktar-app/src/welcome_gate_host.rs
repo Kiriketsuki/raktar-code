@@ -9,8 +9,8 @@ use gpui::{
 use raktar_client::ProviderRecord;
 
 use crate::app_lifecycle::{
-    initial_local_settings, local_settings_path, request_local_settings_read, retry_shell,
-    take_local_settings_reads,
+    has_shell, initial_local_settings, local_settings_path, request_local_settings_read,
+    retry_shell, take_local_settings_reads,
 };
 use crate::appearance::apply_theme;
 use crate::environment_data::EnvironmentViewData;
@@ -58,6 +58,7 @@ pub(crate) struct WelcomeGateHost {
     environment_revision: u64,
     reload_catalog_revision: u64,
     reload_environment_revision: u64,
+    reload_retry_pending: bool,
     last_output: WelcomeOutput,
     focus_target: Option<WelcomeFocusTarget>,
     focus_pending: bool,
@@ -84,6 +85,7 @@ impl WelcomeGateHost {
             environment_revision: 0,
             reload_catalog_revision: 0,
             reload_environment_revision: 0,
+            reload_retry_pending: false,
             last_output,
             focus_target: None,
             focus_pending: false,
@@ -101,10 +103,16 @@ impl WelcomeGateHost {
     }
 
     pub(crate) fn record_catalog_data(&mut self) {
+        if self.reload_retry_pending {
+            return;
+        }
         self.catalog_revision = self.catalog_revision.saturating_add(1);
     }
 
     pub(crate) fn record_environment_data(&mut self) {
+        if self.reload_retry_pending {
+            return;
+        }
         self.environment_revision = self.environment_revision.saturating_add(1);
     }
 
@@ -112,6 +120,11 @@ impl WelcomeGateHost {
         self.model.apply_in_place(WelcomeEvent::Reload, now);
         self.reload_catalog_revision = self.catalog_revision;
         self.reload_environment_revision = self.environment_revision;
+        self.reload_retry_pending = true;
+    }
+
+    pub(crate) fn end_reload_wait(&mut self) {
+        self.reload_retry_pending = false;
     }
 }
 
@@ -145,6 +158,10 @@ impl MainWindow {
 
     pub fn welcome_reload_focus(&self) -> &FocusHandle {
         &self.welcome_gate.reload_focus
+    }
+
+    pub fn welcome_reload_waiting(&self) -> bool {
+        self.welcome_gate.reload_retry_pending
     }
 
     pub fn welcome_settings_path_field(&self) -> Option<Entity<TextFieldView>> {
@@ -450,7 +467,16 @@ impl MainWindow {
         }
         self.welcome_gate.apply_reload(now);
         request_local_settings_read(cx);
-        if let Some(message) = retry_shell(cx) {
+        let shell_available = has_shell(cx);
+        let message = if shell_available {
+            retry_shell(cx)
+        } else {
+            None
+        };
+        if !shell_available || message.is_some() {
+            self.welcome_gate.end_reload_wait();
+        }
+        if let Some(message) = message {
             open_error_window(cx, ErrorOrigin::Running, message);
         }
         self.refresh_welcome_state(cx, now, true);

@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
+    App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Toggled, Window, actions, div, px, rgb, rgba,
 };
 

@@ -37,6 +37,8 @@ struct WindowHintState {
     prepainted_views: HashSet<EntityId>,
     seen_in_prepaint: HashSet<String>,
     painted_ids: HashSet<String>,
+    pointer_seen: bool,
+    initial_hovered: Option<(String, String)>,
     timer: Option<Task<()>>,
 }
 
@@ -237,6 +239,18 @@ fn on_control_hover(id: &str, text: &str, hovered: bool, window: &mut Window, cx
             .windows
             .entry(key)
             .or_default();
+        if !win.pointer_seen {
+            if hovered {
+                win.initial_hovered = Some((id.to_string(), text.to_string()));
+            } else if win
+                .initial_hovered
+                .as_ref()
+                .is_some_and(|(item_id, _)| item_id == id)
+            {
+                win.initial_hovered = None;
+            }
+            return;
+        }
         if hovered {
             let anchor = win
                 .controls
@@ -254,6 +268,44 @@ fn on_control_hover(id: &str, text: &str, hovered: bool, window: &mut Window, cx
         }
     };
     apply_hint_step(step, window, cx);
+}
+
+fn on_window_pointer_move(pointer: HintPoint, window: &mut Window, cx: &mut App) {
+    ensure_hint_global(cx);
+    let key = window.window_handle();
+    let step = {
+        let win = cx
+            .global_mut::<ControlHintGlobal>()
+            .windows
+            .entry(key)
+            .or_default();
+        if !win.pointer_seen {
+            win.pointer_seen = true;
+            if let Some((id, text)) = win.initial_hovered.take()
+                && let Some(item) = win.controls.get(&id)
+                && rect_contains(item.anchor, pointer)
+            {
+                let target = HintTarget {
+                    id,
+                    text,
+                    anchor: item.anchor,
+                };
+                win.state.on_pointer_enter(target, Some(pointer))
+            } else {
+                win.state.on_pointer_move(pointer)
+            }
+        } else {
+            win.state.on_pointer_move(pointer)
+        }
+    };
+    apply_hint_step(step, window, cx);
+}
+
+fn rect_contains(rect: HintRect, point: HintPoint) -> bool {
+    point.x >= rect.x
+        && point.x <= rect.x + rect.width
+        && point.y >= rect.y
+        && point.y <= rect.y + rect.height
 }
 
 fn apply_window_step(
@@ -540,7 +592,7 @@ fn register_hint_window_listeners(window: &mut Window) {
                 x: event.position.x.as_f32(),
                 y: event.position.y.as_f32(),
             };
-            apply_window_step(window, cx, |state| state.on_pointer_move(pointer));
+            on_window_pointer_move(pointer, window, cx);
         }
     });
     window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {

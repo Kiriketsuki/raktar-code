@@ -78,10 +78,22 @@ function Save-HintsAndNoticeThemeRun {
     Start-Sleep -Seconds $SettleSeconds
     Initialize-UiAutomationApi
     try {
+        [void][AppWindowRunNative]::SetForegroundWindow($run.Handle)
+        Start-Sleep -Milliseconds 200
+        $rootEl = [System.Windows.Automation.AutomationElement]::FromHandle($run.Handle)
+        if ($null -ne $rootEl) {
+            [void]$rootEl.Current.Name
+        }
+        # Move pointer in the middle of the window so GPUI paints one frame with UIA active.
+        $initMetrics = Get-WindowMetrics -Handle $run.Handle
+        $midX = $initMetrics.PhysicalClientX + [int]([Math]::Round($initMetrics.ClientWidth * 0.5))
+        $midY = $initMetrics.PhysicalClientY + [int]([Math]::Round($initMetrics.ClientHeight * 0.5))
+        Send-ScreenHover -Handle $run.Handle -X $midX -Y $midY -WaitMilliseconds 350
+
         Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName "screen-notice-copy-before-$Palette.png" -WindowName "notice-copy-before-$Palette.png"
         Add-SummaryLine "- Notice copy before ($Palette): saved notice-copy-before-$Palette.png."
 
-        $copyEl = Find-WindowElementByName -Handle $run.Handle -Name 'Copy failure reason' -ControlTypeName 'Button'
+        $copyEl = Wait-WindowElementByName -Handle $run.Handle -Name 'Copy failure reason' -ControlTypeName 'Button' -TimeoutSeconds 5.0
         if ($null -eq $copyEl) {
             Add-Failure "Hints and notices ($Palette): copy button was not found."
         } else {
@@ -98,7 +110,7 @@ function Save-HintsAndNoticeThemeRun {
             }
         }
 
-        $toggleEl = Find-WindowElementByName -Handle $run.Handle -Name 'Hide sidebar' -ControlTypeName 'Button'
+        $toggleEl = Wait-WindowElementByName -Handle $run.Handle -Name 'Hide sidebar' -ControlTypeName 'Button' -TimeoutSeconds 5.0
         if ($null -eq $toggleEl) {
             Add-Failure "Hints and notices ($Palette): Hide sidebar button was not found."
         } else {

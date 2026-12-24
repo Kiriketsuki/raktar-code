@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use gpui::{
     AnyElement, AnyWindowHandle, App, BorderStyle, BoxShadow, DispatchPhase, Div, Edges,
     FocusHandle, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
-    ParentElement, Position, SharedString, Stateful, StyleRefinement, Styled, Subscription, Window,
-    canvas, outline, point, px, rgb,
+    ParentElement, Position, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
+    Styled, Subscription, Window, canvas, outline, point, px, rgb,
 };
 
 use crate::control_look_rule::{

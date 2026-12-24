@@ -312,7 +312,7 @@ fn render_toolbar(
     let look = ControlLook::button(theme.palette, origin, true);
     let wrap_click = handlers.wrap_click.clone();
     buttons = buttons.child(control_button(
-        look,
+        look.clone(),
         FILE_PREVIEW_WRAP_ID,
         &handlers.wrap_focus,
         file_preview_texts::WRAP_TOGGLE_LABEL,

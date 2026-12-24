@@ -211,6 +211,7 @@ fn a6_plan_only_selects_an_advertised_plan_mode() {
 }
 
 #[test]
+// Spec 05 B180 and B202: a command item shows its command text as input.
 fn a7_streams_text_reasoning_and_tool_items() {
     let script = updates_script(stream_updates());
     let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
@@ -238,11 +239,7 @@ fn a7_streams_text_reasoning_and_tool_items() {
             output,
         } => {
             assert_eq!(title, "Run command");
-            assert!(
-                input
-                    .as_deref()
-                    .is_some_and(|text| text.contains("echo hi"))
-            );
+            assert_eq!(input.as_deref(), Some("echo hi"));
             assert_eq!(output.as_deref(), Some("hi"));
         }
         other => panic!("expected tool body, got {other:?}"),
@@ -259,7 +256,7 @@ fn stream_updates() -> Vec<SessionUpdate> {
             ToolCall::new("tool-1", "Run command")
                 .kind(ToolKind::Execute)
                 .status(ToolCallStatus::Pending)
-                .raw_input("echo hi"),
+                .raw_input(serde_json::json!({"command": "echo hi"})),
         ),
         SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
             ToolCallId::new("tool-1"),

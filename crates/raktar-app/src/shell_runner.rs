@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
     ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, EmergencyStopInput,
-    EmergencyStopReply, FileContentResult, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
-    SendMessageInput, SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
-    StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply,
+    EmergencyStopReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate, SendMessageInput,
+    SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply, StopThreadInput,
+    StopThreadReply, VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -20,16 +20,19 @@ use crate::launcher::MigrationReport;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::shell_call_helpers::{
-    fail_pending_file_reads, start_check_request, start_file_call,
-    start_local_agent_settings_update, start_mode_call,
+    AnswerCalls, CheckCalls, CreateCalls, DiffCalls, EmergencyCalls, FileCalls,
+    FileDiffReadRequest, ModeCalls, ProjectCalls, SendCalls, SettingsCalls, StopCalls, VisitCalls,
+    fail_pending_file_diff_reads, fail_pending_file_reads, start_answer_call, start_check_request,
+    start_create_thread_call, start_emergency_call, start_file_call, start_file_diff_call,
+    start_local_agent_settings_update, start_mode_call, start_project_call, start_send_call,
+    start_stop_call, start_visit_call,
 };
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
-pub use crate::shell_types::{FileContentReply, ShellSnapshot, ShellWorkerError};
+pub use crate::shell_types::{FileContentReply, FileDiffReply, ShellSnapshot, ShellWorkerError};
 use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const WORKER_THREAD_NAME: &str = "shell-worker";
-const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
 
 pub type LocalAgentSettingsOutcome = Result<LocalAgentSettingsReply, ClientError>;
 pub type CheckRequestOutcome = Result<CheckRequestReply, ClientError>;
@@ -89,6 +92,10 @@ pub enum ShellEvent {
         read_id: u64,
         result: FileContentReply,
     },
+    FileDiff {
+        read_id: u64,
+        result: FileDiffReply,
+    },
     SetThreadPermissionMode {
         command_id: String,
         result: Result<SetThreadPermissionModeReply, ClientError>,
@@ -145,6 +152,13 @@ enum ShellCommand {
         read_id: u64,
         folder: String,
         file_path: String,
+    },
+    ReadFileDiff {
+        read_id: u64,
+        folder: String,
+        file_path: String,
+        previous_path: Option<String>,
+        ignore_white_space: bool,
     },
     SetThreadPermissionMode {
         command_id: String,
@@ -305,6 +319,24 @@ impl ShellHandle {
         })
     }
 
+    /// Start one File diff read without blocking the worker loop.
+    pub fn start_file_diff_read(
+        &self,
+        read_id: u64,
+        folder: String,
+        file_path: String,
+        previous_path: Option<String>,
+        ignore_white_space: bool,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::ReadFileDiff {
+            read_id,
+            folder,
+            file_path,
+            previous_path,
+            ignore_white_space,
+        })
+    }
+
     fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
@@ -373,6 +405,7 @@ fn run_worker(
     }
     calls.clear();
     fail_pending_file_reads(&mut calls.pending_file_reads, &events);
+    fail_pending_file_diff_reads(&mut calls.pending_file_diff_reads, &events);
     quit_shell(&mut shell, origin, &events);
 }
 
@@ -383,18 +416,6 @@ fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender
         Err(error) => emit(events, ShellEvent::Error(error)),
     }
 }
-
-type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
-type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
-type FileCalls = CommandRunner<(u64, Result<FileContentResult, ClientError>)>;
-type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
-type CreateCalls = CommandRunner<Result<CreateThreadReply, ClientError>>;
-type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
-type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
-type CheckCalls = CommandRunner<CheckRequestOutcome>;
-type ModeCalls = CommandRunner<Result<SetThreadPermissionModeReply, ClientError>>;
-type StopCalls = CommandRunner<Result<StopThreadReply, ClientError>>;
-type EmergencyCalls = CommandRunner<(EmergencyStopInput, Result<EmergencyStopReply, ClientError>)>;
 
 struct ShellCalls {
     project: ProjectCalls,
@@ -407,8 +428,10 @@ struct ShellCalls {
     stop: StopCalls,
     emergency: EmergencyCalls,
     file: FileCalls,
+    diff: DiffCalls,
     mode: ModeCalls,
     pending_file_reads: BTreeSet<u64>,
+    pending_file_diff_reads: BTreeSet<u64>,
 }
 
 impl ShellCalls {
@@ -424,8 +447,10 @@ impl ShellCalls {
             stop: CommandRunner::new(),
             emergency: CommandRunner::new(),
             file: CommandRunner::new(),
+            diff: CommandRunner::new(),
             mode: CommandRunner::new(),
             pending_file_reads: BTreeSet::new(),
+            pending_file_diff_reads: BTreeSet::new(),
         }
     }
 
@@ -440,6 +465,7 @@ impl ShellCalls {
         self.stop.clear();
         self.emergency.clear();
         self.file.clear();
+        self.diff.clear();
         self.mode.clear();
     }
 }
@@ -516,60 +542,33 @@ fn handle_shell_command(
                 events,
             );
         }
+        ShellCommand::ReadFileDiff {
+            read_id,
+            folder,
+            file_path,
+            previous_path,
+            ignore_white_space,
+        } => {
+            let request = FileDiffReadRequest {
+                read_id,
+                folder,
+                file_path,
+                previous_path,
+                ignore_white_space,
+            };
+            start_file_diff_call(
+                shell,
+                request,
+                &mut calls.diff,
+                &mut calls.pending_file_diff_reads,
+                events,
+            );
+        }
         ShellCommand::SetThreadPermissionMode { command_id, input } => {
             start_mode_call(&mut calls.mode, shell, events, command_id, input);
         }
     }
     true
-}
-
-fn start_project_call(
-    shell: &LocalConnectionShell,
-    command_id: String,
-    input: CreateProjectInput,
-    project_calls: &mut ProjectCalls,
-    events: &Sender<ShellEvent>,
-) {
-    let Some(client) = shell.client() else {
-        emit(
-            events,
-            ShellEvent::ProjectCreate {
-                command_id,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-        return;
-    };
-    let call_id = command_id.clone();
-    project_calls.start(command_id, async move {
-        match client.create_project(&call_id, input).await {
-            Ok(reply) => Ok(reply.project.project_id),
-            Err(error) => Err(error),
-        }
-    });
-}
-
-fn start_answer_call(
-    shell: &LocalConnectionShell,
-    command_id: String,
-    input: AnswerApprovalRequestInput,
-    answer_calls: &mut AnswerCalls,
-    events: &Sender<ShellEvent>,
-) {
-    let Some(client) = shell.client() else {
-        emit(
-            events,
-            ShellEvent::ApprovalAnswer {
-                command_id,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-        return;
-    };
-    let call_id = command_id.clone();
-    answer_calls.start(command_id, async move {
-        client.answer_approval_request(&call_id, input).await
-    });
 }
 
 fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
@@ -620,129 +619,22 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
             },
         );
     }
+    for (_command_id, (read_id, result)) in calls.diff.poll_ready() {
+        calls.pending_file_diff_reads.remove(&read_id);
+        emit(
+            events,
+            ShellEvent::FileDiff {
+                read_id,
+                result: FileDiffReply(result),
+            },
+        );
+    }
     for (command_id, result) in calls.mode.poll_ready() {
         emit(
             events,
             ShellEvent::SetThreadPermissionMode { command_id, result },
         );
     }
-}
-
-fn start_send_call(
-    shell: &LocalConnectionShell,
-    command_id: String,
-    input: SendMessageInput,
-    send_calls: &mut SendCalls,
-    events: &Sender<ShellEvent>,
-) {
-    let Some(client) = shell.client() else {
-        emit(
-            events,
-            ShellEvent::SendMessage {
-                command_id,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-        return;
-    };
-    let call_id = command_id.clone();
-    send_calls.start(command_id, async move {
-        client.send_message(&call_id, input).await
-    });
-}
-
-fn start_create_thread_call(
-    shell: &LocalConnectionShell,
-    command_id: String,
-    input: CreateThreadInput,
-    create_calls: &mut CreateCalls,
-    events: &Sender<ShellEvent>,
-) {
-    let Some(client) = shell.client() else {
-        emit(
-            events,
-            ShellEvent::CreateThread {
-                command_id,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-        return;
-    };
-    let call_id = command_id.clone();
-    create_calls.start(command_id, async move {
-        client.create_thread(&call_id, input).await
-    });
-}
-
-fn start_visit_call(
-    shell: &LocalConnectionShell,
-    command_id: String,
-    input: VisitThreadInput,
-    visit_calls: &mut VisitCalls,
-    events: &Sender<ShellEvent>,
-) {
-    let Some(client) = shell.client() else {
-        emit(
-            events,
-            ShellEvent::VisitThread {
-                command_id,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-        return;
-    };
-    let call_id = command_id.clone();
-    visit_calls.start(command_id, async move {
-        client.visit_thread(&call_id, input).await
-    });
-}
-
-fn start_stop_call(
-    shell: &LocalConnectionShell,
-    command_id: String,
-    input: StopThreadInput,
-    stop_calls: &mut StopCalls,
-    events: &Sender<ShellEvent>,
-) {
-    let Some(client) = shell.client() else {
-        emit(
-            events,
-            ShellEvent::StopThread {
-                command_id,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-        return;
-    };
-    let call_id = command_id.clone();
-    stop_calls.start(command_id, async move {
-        client.stop_thread(&call_id, input).await
-    });
-}
-
-fn start_emergency_call(
-    shell: &LocalConnectionShell,
-    command_id: String,
-    input: EmergencyStopInput,
-    emergency_calls: &mut EmergencyCalls,
-    events: &Sender<ShellEvent>,
-) {
-    let Some(client) = shell.client() else {
-        emit(
-            events,
-            ShellEvent::EmergencyStop {
-                command_id,
-                input,
-                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
-            },
-        );
-        return;
-    };
-    let call_id = command_id.clone();
-    let event_input = input.clone();
-    emergency_calls.start(command_id, async move {
-        (event_input, client.emergency_stop(&call_id, input).await)
-    });
 }
 
 fn emit_step_outcome(

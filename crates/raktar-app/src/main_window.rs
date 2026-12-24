@@ -434,6 +434,10 @@ impl MainWindow {
                 self.apply_file_content_event(read_id, result, cx);
                 true
             }
+            ShellEvent::FileDiff { read_id, result } => {
+                let _ = (read_id, result);
+                false
+            }
             ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
                 self.apply_providers_event(
                     crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },

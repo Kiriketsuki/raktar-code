@@ -277,13 +277,23 @@ impl StateWriteRunner {
         self.set_sidebar(sidebar, now_ms);
     }
 
-    pub fn set_drafts(&mut self, drafts: BTreeMap<String, Draft>, now_ms: i64) {
-        self.state.drafts = drafts;
+    /// Change the drafts and raise their revision. Spec 09 B66.
+    fn change_drafts(&mut self, change: impl FnOnce(LocalState) -> LocalState) {
+        let state = std::mem::take(&mut self.state);
+        self.state = change(state);
         self.drafts_revision = self.drafts_revision.wrapping_add(1);
+    }
+
+    pub fn set_drafts(&mut self, drafts: BTreeMap<String, Draft>, now_ms: i64) {
+        self.change_drafts(|mut state| {
+            state.drafts = drafts;
+            state
+        });
         self.schedule = schedule_draft_write(self.schedule, now_ms);
     }
 
     pub fn set_draft_text(&mut self, draft_id: &str, text: String, now_ms: i64) {
+        // A composer key press changes only the open draft text. Its row keeps its snapshot text.
         let state = std::mem::take(&mut self.state);
         self.state = set_draft_text_in_state(state, draft_id, text);
         self.schedule = schedule_draft_write(self.schedule, now_ms);

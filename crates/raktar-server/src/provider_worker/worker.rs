@@ -279,6 +279,28 @@ impl WorkerActor {
         }
     }
 
+    pub(super) async fn send_provider_input_once(
+        &self,
+        input: ProviderInput,
+    ) -> ProviderInputReply {
+        let Some(commands) = &self.commands else {
+            return ProviderInputReply::Accepted;
+        };
+        match commands.submit_provider_input(input).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                tracing::debug!(
+                    component = crate::logging::COMPONENT,
+                    event = "provider_input_dropped",
+                    error_tag = error.tag(),
+                    worker_id = self.worker_id.as_str(),
+                    message = "provider input was not accepted"
+                );
+                ProviderInputReply::Refused
+            }
+        }
+    }
+
     pub(super) async fn send_provider_input(&self, input: ProviderInput) -> ProviderInputReply {
         let Some(commands) = &self.commands else {
             return ProviderInputReply::Accepted;

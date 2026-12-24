@@ -420,7 +420,7 @@ impl WorkerActor {
         let native = start.native_conversation_id.clone();
         let capability_report = Some(map_capability_report(&start.capabilities));
         let reply = self
-            .send_provider_input(ProviderInput::ConversationOpened {
+            .send_provider_input_once(ProviderInput::ConversationOpened {
                 thread_id: self.thread_id.clone(),
                 run_id: run_id.to_string(),
                 native_conversation_id: native.clone(),
@@ -428,7 +428,7 @@ impl WorkerActor {
                 replace_existing,
             })
             .await;
-        if reply == ProviderInputReply::Refused {
+        if reply != ProviderInputReply::Accepted {
             self.conversation.status = ConversationStatus::Error;
             self.publish_conversation();
             return Err(failure(

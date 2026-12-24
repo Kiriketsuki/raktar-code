@@ -15,12 +15,14 @@ use provider_worker_support::{
 };
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_MESSAGE,
-    ATTEMPT_STATUS_FAILED, DeliveryChoice, LOCAL_PROVIDER_ID, MESSAGE_MAKER_AGENT,
-    PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, QueueKinds,
-    QueuedAction, RecordProviderCheck, START_TURN_ACTION_KIND, THREAD_STATUS_COMPLETED,
-    THREAD_STATUS_FAILED, WORK_STYLE_NORMAL, thread_stream,
+    ATTEMPT_RECORD_KIND, ATTEMPT_STATUS_FAILED, DeliveryChoice, LOCAL_PROVIDER_ID,
+    MESSAGE_MAKER_AGENT, PERMISSION_MODE_ASK_FIRST, PERMISSION_MODE_UNRESTRICTED,
+    ProviderCheckResult, QueueKinds, QueuedAction, RUN_RECORD_KIND, RecordProviderCheck,
+    START_TURN_ACTION_KIND, THREAD_RECORD_KIND, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED,
+    ThreadRecord, WORK_STYLE_NORMAL, read_activity_item_record, read_attempt_record,
+    read_run_record, read_thread_record, thread_stream,
 };
-use raktar_messages::ApprovalDecision;
+use raktar_messages::{ActivityItemRecord, ApprovalDecision, AttemptRecord, RunRecord};
 use raktar_server::command_task::{
     CommandOutcome, CommandSystem, CreateThreadInput, RunCommandOutcome, SettingsSaveOutcome,
     ThreadCreateOutcome,
@@ -336,25 +338,99 @@ async fn mutate_message_row(system: &CommandSystem, change: ReadModelChange) {
         .expect("mutate row result");
 }
 
-fn assert_failed_start_projection(
-    projection: &ThreadProjection,
+struct FailedStartSnapshot {
+    thread: ThreadRecord,
+    runs: Vec<RunRecord>,
+    attempts: Vec<AttemptRecord>,
+    items: Vec<ActivityItemRecord>,
+}
+
+async fn read_start_snapshot(rig: &WorkerRig) -> FailedStartSnapshot {
+    let queries = [
+        (RUN_RECORD_KIND, None),
+        (ATTEMPT_RECORD_KIND, None),
+        (ACTIVITY_ITEM_RECORD_KIND, None),
+    ];
+    let snapshot = tokio::time::timeout(
+        WAIT_TIMEOUT,
+        rig.system.store_handle().read_model_thread_snapshot(
+            THREAD_RECORD_KIND,
+            THREAD_ID,
+            THREAD_ID,
+            &queries,
+        ),
+    )
+    .await
+    .expect("snapshot timeout")
+    .expect("snapshot result");
+    let thread_row = snapshot.row.expect("thread row");
+    let thread = read_thread_record(&thread_row.record_text).expect("thread record");
+    let mut runs = Vec::new();
+    let mut attempts = Vec::new();
+    let mut items = Vec::new();
+    for row in snapshot.parts {
+        match row.kind.as_str() {
+            RUN_RECORD_KIND => runs.push(read_run_record(&row.record_text).expect("run record")),
+            ATTEMPT_RECORD_KIND => {
+                attempts.push(read_attempt_record(&row.record_text).expect("attempt record"))
+            }
+            ACTIVITY_ITEM_RECORD_KIND => match read_activity_item_record(&row.record_text) {
+                Ok(item) => items.push(item),
+                Err(_) if row.key == FIRST_MESSAGE_ID => {}
+                Err(error) => panic!(
+                    "unexpected activity decode error for {}: {error:?}",
+                    row.key
+                ),
+            },
+            other => panic!("unexpected record kind {other}"),
+        }
+    }
+    FailedStartSnapshot {
+        thread,
+        runs,
+        attempts,
+        items,
+    }
+}
+
+async fn wait_failed_start_snapshot(rig: &WorkerRig, run_id: &str) -> FailedStartSnapshot {
+    let deadline = tokio::time::Instant::now() + WAIT_TIMEOUT;
+    loop {
+        let snapshot = read_start_snapshot(rig).await;
+        if snapshot
+            .runs
+            .iter()
+            .any(|run| run.run_id == run_id && run.status == THREAD_STATUS_FAILED)
+        {
+            return snapshot;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for failed start snapshot"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn assert_failed_start_snapshot(
+    snapshot: &FailedStartSnapshot,
     run_id: &str,
     expected_reason: &str,
 ) {
-    assert_eq!(projection.thread.status, THREAD_STATUS_FAILED);
-    let run = projection
+    assert_eq!(snapshot.thread.status, THREAD_STATUS_FAILED);
+    let run = snapshot
         .runs
         .iter()
         .find(|run| run.run_id == run_id)
         .expect("run record");
     assert_eq!(run.status, THREAD_STATUS_FAILED);
-    let attempt = projection
+    let attempt = snapshot
         .attempts
         .iter()
         .find(|attempt| attempt.run_id == run_id)
         .expect("attempt record");
     assert_eq!(attempt.status, ATTEMPT_STATUS_FAILED);
-    let error_item = projection
+    let error_item = snapshot
         .items
         .iter()
         .find(|item| {
@@ -403,9 +479,8 @@ async fn run_unreadable_start_case(name: &str, change: ReadModelChange, expected
     // Start workers only after the row fault is committed so the gate releases straight into the real executor.
     let (rig, gate) = gated.into_rig(fast_config());
     gate.release();
-    let projection =
-        turn_support::wait_run_status(&rig, THREAD_ID, &run_id, THREAD_STATUS_FAILED).await;
-    assert_failed_start_projection(&projection, &run_id, expected_reason);
+    let snapshot = wait_failed_start_snapshot(&rig, &run_id).await;
+    assert_failed_start_snapshot(&snapshot, &run_id, expected_reason);
     let action = start_turn_action(&rig.home);
     assert_eq!(action.status, ActionStatus::Succeeded);
     assert_eq!(action.attempt_count, EXPECTED_UNREADABLE_ATTEMPTS);

@@ -288,11 +288,12 @@ fn first_visible_row(visual: &mut VisualTestContext) -> (&'static str, Bounds<Pi
                 .map(|bounds| (*selector, bounds))
         })
         .filter(|(_, bounds)| {
-            bounds.origin.y + bounds.size.height > 40.0 && bounds.origin.y < 500.0
+            bounds.origin.y.as_f32() + bounds.size.height.as_f32() > 40.0
+                && bounds.origin.y.as_f32() < 500.0
         })
         .collect();
     rows.into_iter()
-        .min_by(|(_, left), (_, right)| left.origin.y.total_cmp(&right.origin.y))
+        .min_by(|(_, left), (_, right)| left.origin.y.as_f32().total_cmp(&right.origin.y.as_f32()))
         .expect("visible row")
 }
 
@@ -588,7 +589,7 @@ fn u2_stop_line_at_live_end_keeps_last_row_above_line(cx: &mut TestAppContext) {
         .debug_bounds("timeline-row-m20")
         .expect("last row after line");
     assert!(
-        last.origin.y + last.size.height <= line.origin.y + 0.5,
+        last.origin.y.as_f32() + last.size.height.as_f32() <= line.origin.y.as_f32() + 0.5,
         "last row ends above line: last={last:?} line={line:?}"
     );
 }
@@ -618,12 +619,12 @@ fn u2_stop_line_above_live_end_keeps_first_visible_row(cx: &mut TestAppContext) 
         .debug_bounds("timeline-scroll-to-end")
         .expect("scroll control");
     assert!(
-        control.origin.y + control.size.height <= line.origin.y + 0.5,
+        control.origin.y.as_f32() + control.size.height.as_f32() <= line.origin.y.as_f32() + 0.5,
         "scroll control above line: control={control:?} line={line:?}"
     );
     let with_line = visual.debug_bounds(selector).expect("first row after line");
     assert!(
-        (with_line.origin.y - before.origin.y).abs() < 0.5,
+        (with_line.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5,
         "first visible row stays when line comes"
     );
     apply_catalog(&mut visual, window, catalog(RUN_ID, "interrupted"));
@@ -632,7 +633,7 @@ fn u2_stop_line_above_live_end_keeps_first_visible_row(cx: &mut TestAppContext) 
         .debug_bounds(selector)
         .expect("first row after line leaves");
     assert!(
-        (after_end.origin.y - before.origin.y).abs() < 0.5,
+        (after_end.origin.y.as_f32() - before.origin.y.as_f32()).abs() < 0.5,
         "first visible row stays when line leaves"
     );
 }

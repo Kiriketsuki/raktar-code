@@ -365,6 +365,11 @@ impl ProvidersPage {
     fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.model.check_enabled();
         let label = self.model.check_label().to_string();
+        let aria_label = if self.model.check_running() {
+            label.clone()
+        } else {
+            texts::CHECK_ARIA_LABEL.to_string()
+        };
         let click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
             this.dispatch(ProvidersEvent::CheckPressed, cx);
         });
@@ -372,7 +377,7 @@ impl ProvidersPage {
             theme.palette,
             "providers-check".to_string(),
             label,
-            texts::CHECK_ARIA_LABEL.to_string(),
+            aria_label,
             enabled,
             &self.check_focus,
             click,

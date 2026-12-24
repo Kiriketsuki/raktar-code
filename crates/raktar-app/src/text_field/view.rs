@@ -10,9 +10,10 @@ use gpui::{
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 use super::model::{FieldMode, ShownRow, TextConfig, TextModel};
 use super::mouse::key_event;
-use super::moves::{KeyModifiers, MoveCommand, command_for_key};
+use super::moves::{KeyModifiers as MoveModifiers, MoveCommand, command_for_key};
 use super::text::Position;
 use super::undo::EditKind;
+use crate::composer_model::ScrollAction;
 use crate::open_parts_state::{OpenPartsState, handle_escape_key};
 use crate::theme;
 
@@ -39,6 +40,7 @@ pub struct TextKeyEvent {
 pub enum TextEvent {
     Changed,
     Key(TextKeyEvent),
+    Scroll(ScrollAction),
     FocusIn,
     FocusOut,
 }
@@ -49,7 +51,8 @@ pub struct TextFieldProps {
     pub width: f32,
     pub max_height: f32,
     pub invalid: bool,
-    pub enter_inserts_line_break: bool,
+    pub composer_mode: bool,
+    pub free_focus: Option<FocusHandle>,
 }
 
 impl TextFieldProps {
@@ -59,7 +62,8 @@ impl TextFieldProps {
             width: theme::TEXT_FIELD_DEFAULT_WIDTH,
             max_height: theme::TEXT_FIELD_MAX_HEIGHT,
             invalid: false,
-            enter_inserts_line_break: false,
+            composer_mode: false,
+            free_focus: None,
         }
     }
 
@@ -78,8 +82,13 @@ impl TextFieldProps {
         self
     }
 
-    pub fn enter_inserts_line_break(mut self, enabled: bool) -> Self {
-        self.enter_inserts_line_break = enabled;
+    pub fn composer_mode(mut self, enabled: bool) -> Self {
+        self.composer_mode = enabled;
+        self
+    }
+
+    pub fn free_focus(mut self, focus: FocusHandle) -> Self {
+        self.free_focus = Some(focus);
         self
     }
 }
@@ -381,6 +390,17 @@ impl TextFieldView {
         self.store_model(next, false, window, cx);
     }
 
+    pub fn restore_value_quiet(&mut self, text: &str, cx: &mut Context<Self>) {
+        let now = self.now_ms(cx);
+        let current = self.take_model();
+        let next = current.restore_value(text, now);
+        *self.model.borrow_mut() = next;
+        self.scroll_remainder = 0.0;
+        self.layout.borrow_mut().follow_cursor();
+        self.sync_layout();
+        cx.notify();
+    }
+
     pub fn insert_line_break(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.model.borrow().multiline() {
             return;
@@ -553,6 +573,10 @@ impl TextFieldView {
         let shift = modifiers.shift;
         let alt = modifiers.alt;
         let primary = modifiers.secondary(cx);
+        if self.props.composer_mode && self.composer_scroll_key(key, modifiers, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "enter" {
             self.on_enter(event, primary, window, cx);
             return;
@@ -562,22 +586,11 @@ impl TextFieldView {
             return;
         }
         if key == "tab" {
-            let composition_open = self.model.borrow().is_composing();
-            cx.emit(TextEvent::Key(key_event(
-                TextKey::Tab,
-                event,
-                primary,
-                composition_open,
-            )));
-            if shift {
-                window.focus_prev(cx);
-            } else {
-                window.focus_next(cx);
-            }
+            self.handle_tab_key(event, primary, shift, window, cx);
             cx.stop_propagation();
             return;
         }
-        let key_modifiers = KeyModifiers {
+        let key_modifiers = MoveModifiers {
             shift,
             alt,
             primary,
@@ -590,6 +603,28 @@ impl TextFieldView {
         cx.stop_propagation();
     }
 
+    fn handle_tab_key(
+        &mut self,
+        event: &KeyDownEvent,
+        primary: bool,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composition_open = self.model.borrow().is_composing();
+        cx.emit(TextEvent::Key(key_event(
+            TextKey::Tab,
+            event,
+            primary,
+            composition_open,
+        )));
+        if shift {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+    }
+
     fn on_enter(
         &mut self,
         event: &KeyDownEvent,
@@ -598,15 +633,14 @@ impl TextFieldView {
         cx: &mut Context<Self>,
     ) {
         let composition_open = self.model.borrow().is_composing();
+        if self.props.composer_mode {
+            self.on_composer_enter(event, primary, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if composition_open {
             let now = self.now_ms(cx);
             self.edit_model(window, cx, |model| model.commit_composition(None, now));
-        }
-        if self.props.enter_inserts_line_break && !composition_open {
-            let now = self.now_ms(cx);
-            self.edit_model(window, cx, |model| model.insert_line_break(now));
-            cx.stop_propagation();
-            return;
         }
         cx.emit(TextEvent::Key(key_event(
             TextKey::Enter,

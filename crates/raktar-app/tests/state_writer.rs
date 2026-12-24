@@ -6,12 +6,18 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use raktar_app::local_state::{Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry};
+use jiff::Timestamp;
+use raktar_app::catalog_data::{PresentedRunRow, ServerVisitTime, ThreadRow};
+use raktar_app::local_state::{
+    Draft, LocalState, PromotionTarget, SavedThreadTexts, SidebarState, ThreadTextEntry,
+    ThreadTextKey,
+};
 use raktar_app::preferences::{AppearanceMode, ClockFormat, DevicePreferences, DeviceSetting};
 use raktar_app::state_writer::{StateWriteRunner, WRITER_SHUTDOWN_LIMIT};
 use raktar_app::storage::{
     FileStateStore, LocalStateStore, PREFERENCES_FILE, StorageError, StorageErrorKind,
 };
+use raktar_app::thread_list_model::{UnreadState, effective_last_visit, unread_state};
 use raktar_app::window_placement::Placement;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -106,6 +112,50 @@ fn spec14_b25_b27_sidebar_write_waits_500_ms_after_the_last_change() {
         store.load_state().sidebar.sidebar_open == Some(true)
     }));
     runner.shutdown(START_MS + 1_000);
+}
+
+#[test]
+fn visit_clear_waits_for_the_delayed_write_and_survives_a_restart() {
+    let dir = TempDir::new("visit-clear");
+    let store = FileStateStore::new(dir.path());
+    let mut runner = StateWriteRunner::new(LocalState::default(), store.clone());
+    runner.set_thread_visit("newest", 2_000, START_MS);
+    runner.flush_now(START_MS);
+    assert_eq!(
+        store.load_state().sidebar.last_visit_times.get("newest"),
+        Some(&2_000)
+    );
+    runner.clear_thread_visit("newest", START_MS + 100);
+    assert!(runner.has_pending_writes());
+    runner.poll(START_MS + 100 + 499);
+    assert!(runner.has_pending_writes());
+    assert_eq!(
+        store.load_state().sidebar.last_visit_times.get("newest"),
+        Some(&2_000)
+    );
+    runner.shutdown(START_MS + 600);
+    let loaded = store.load_state();
+    assert!(loaded.sidebar.last_visit_times.is_empty());
+    let mut restarted = StateWriteRunner::new(loaded, store.clone());
+    let saved = restarted.state().sidebar.last_visit_times.clone();
+    let mut row = ThreadRow::plain("newest", "p1", "Title");
+    row.presented_run = Some(PresentedRunRow {
+        status: "failed".to_string(),
+        completed_at: Some(Timestamp::from_millisecond(1_600).expect("finish")),
+        ..Default::default()
+    });
+    row.last_visited_at =
+        ServerVisitTime::Value(Some(Timestamp::from_millisecond(1_500).expect("visit")));
+    let last_visit = effective_last_visit(&row, &saved);
+    assert_eq!(
+        last_visit,
+        Some(Timestamp::from_millisecond(1_500).expect("visit"))
+    );
+    assert_eq!(
+        unread_state(row.presented_run.as_ref(), last_visit),
+        UnreadState::Failure
+    );
+    restarted.shutdown(START_MS + 700);
 }
 
 #[test]
@@ -442,6 +492,76 @@ fn s2_good_first_preference_write_then_failed_second_keeps_first_in_file() {
     }));
     assert_eq!(good.load_preferences(), light);
     runner.shutdown(1_000);
+}
+
+fn thread_entries(
+    text: &str,
+    message_id: Option<&str>,
+    sent_this_run: bool,
+) -> Vec<ThreadTextEntry> {
+    vec![ThreadTextEntry {
+        text: text.to_string(),
+        message_id: message_id.map(str::to_string),
+        notice_offered: false,
+        sent_this_run,
+    }]
+}
+
+#[test]
+fn s6_saved_recovery_needed_only_for_earlier_copy_or_promoting_draft() {
+    let state = LocalState::default();
+    assert!(!StateWriteRunner::memory_only(state).saved_recovery_needed());
+    let mut state = LocalState::default();
+    state.thread_texts.environments.insert(
+        "env-1".to_string(),
+        BTreeMap::from([("t1".to_string(), thread_entries("x", Some("m1"), true))]),
+    );
+    assert!(!StateWriteRunner::memory_only(state).saved_recovery_needed());
+    let mut state = LocalState::default();
+    state.thread_texts.environments.insert(
+        "env-1".to_string(),
+        BTreeMap::from([("t1".to_string(), thread_entries("x", Some("m1"), false))]),
+    );
+    assert!(StateWriteRunner::memory_only(state).saved_recovery_needed());
+    let mut draft = sample_draft();
+    draft.promotion_target = Some(PromotionTarget {
+        environment_id: "env-1".to_string(),
+        thread_id: "t1".to_string(),
+    });
+    let mut state = LocalState::default();
+    state.drafts.insert(draft.draft_id.clone(), draft.clone());
+    assert!(StateWriteRunner::memory_only(state).saved_recovery_needed());
+    draft.promotion_started_this_run = true;
+    let mut started = LocalState::default();
+    started.drafts.insert(draft.draft_id.clone(), draft);
+    assert!(!StateWriteRunner::memory_only(started).saved_recovery_needed());
+}
+
+#[test]
+fn s7_set_thread_text_changes_one_thread_and_persists() {
+    let dir = TempDir::new("thread-key");
+    let store = FileStateStore::new(dir.path());
+    let mut state = LocalState::default();
+    state.thread_texts.environments.insert(
+        "env-1".to_string(),
+        BTreeMap::from([
+            ("t1".to_string(), thread_entries("one", None, false)),
+            ("t2".to_string(), thread_entries("two", None, false)),
+        ]),
+    );
+    let mut runner = StateWriteRunner::new(state, store.clone());
+    let key = ThreadTextKey::new("env-1", "t1");
+    runner.set_thread_text(&key, "changed".to_string(), START_MS);
+    assert_eq!(
+        runner.state().thread_texts.unsent_text(&key),
+        Some("changed")
+    );
+    let other = ThreadTextKey::new("env-1", "t2");
+    assert_eq!(runner.state().thread_texts.unsent_text(&other), Some("two"));
+    runner.flush_now(START_MS + 1);
+    let loaded = store.load_state();
+    assert_eq!(loaded.thread_texts.unsent_text(&key), Some("changed"));
+    assert_eq!(loaded.thread_texts.unsent_text(&other), Some("two"));
 }
 
 #[test]

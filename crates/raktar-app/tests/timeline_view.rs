@@ -89,6 +89,7 @@ fn catalog() -> CatalogData {
             retired: false,
             created_at: None,
             last_person_message_at: None,
+            ..Default::default()
         }]
         .into(),
     }

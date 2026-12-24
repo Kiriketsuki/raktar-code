@@ -4,9 +4,11 @@ use gpui::{
     Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, WeakEntity, div, px, rgb,
 };
 
+use crate::composer_host::render_limit_notice;
 use crate::composer_view::ComposerView;
 use crate::draft_model::{DraftHeading, DraftViewContent, draft_composer_top};
 use crate::main_window::MainWindow;
+use crate::notice_view::StandingNoticeView;
 use crate::texts;
 use crate::theme::{CONTENT_GAP, TEXT_SIZE_HEADING, Theme};
 
@@ -18,6 +20,9 @@ pub struct DraftRenderInput {
     pub content: DraftViewContent,
     pub composer: Option<Entity<ComposerView>>,
     pub composer_height: f32,
+    pub limit_notice: Option<String>,
+    pub banner: Option<Entity<StandingNoticeView>>,
+    pub banner_height: f32,
     pub window_height: f32,
     pub area_height: f32,
     pub on_area_width: WeakEntity<MainWindow>,
@@ -28,6 +33,9 @@ pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
         content,
         composer,
         composer_height,
+        limit_notice,
+        banner,
+        banner_height,
         window_height,
         area_height,
         on_area_width,
@@ -36,13 +44,51 @@ pub fn render_draft_view(theme: &Theme, input: DraftRenderInput) -> Div {
         DraftHeading::Project(title) => title,
         DraftHeading::Unavailable => texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
     };
-    let top = draft_composer_top(area_height, window_height, composer_height);
+    let top = draft_composer_top(area_height, window_height, composer_height + banner_height);
     let heading_bottom = (area_height - top + CONTENT_GAP).max(0.0);
     let frame = draft_frame(theme, heading_text, heading_bottom);
+    let frame = draft_children(
+        frame,
+        theme,
+        composer,
+        composer_height,
+        limit_notice,
+        banner,
+        top,
+        area_height,
+    );
+    draft_area(frame, on_area_width)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draft_children(
+    frame: Stateful<Div>,
+    theme: &Theme,
+    composer: Option<Entity<ComposerView>>,
+    composer_height: f32,
+    limit_notice: Option<String>,
+    banner: Option<Entity<StandingNoticeView>>,
+    top: f32,
+    area_height: f32,
+) -> Stateful<Div> {
     let frame = match composer {
         Some(composer) => frame.child(draft_composer(composer, top, composer_height)),
         None => frame,
     };
+    let frame = match limit_notice {
+        Some(text) => {
+            let bottom = (area_height - top + CONTENT_GAP).max(0.0);
+            frame.child(draft_limit_notice(theme, text, bottom))
+        }
+        None => frame,
+    };
+    match banner {
+        Some(banner) => frame.child(draft_banner(banner, top + composer_height + CONTENT_GAP)),
+        None => frame,
+    }
+}
+
+fn draft_area(frame: Stateful<Div>, on_area_width: WeakEntity<MainWindow>) -> Div {
     div()
         .relative()
         .flex_1()
@@ -101,4 +147,27 @@ fn draft_composer(composer: Entity<ComposerView>, top: f32, height: f32) -> Stat
         .flex()
         .justify_center()
         .child(composer)
+}
+
+fn draft_limit_notice(theme: &Theme, text: String, bottom: f32) -> Div {
+    div()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(bottom))
+        .flex()
+        .justify_center()
+        .child(render_limit_notice(theme, text))
+}
+
+fn draft_banner(banner: Entity<StandingNoticeView>, top: f32) -> Stateful<Div> {
+    div()
+        .id("draft-composer-banner")
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .top(px(top))
+        .flex()
+        .justify_center()
+        .child(banner)
 }

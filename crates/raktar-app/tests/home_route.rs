@@ -78,6 +78,7 @@ fn thread(
         retired: false,
         created_at: Some(time(created_at)),
         last_person_message_at: last_person_message_at.map(time),
+        ..Default::default()
     }
 }
 
@@ -330,7 +331,7 @@ fn b44_b45_a23_empty_home_shows_one_control_and_opens_first_project_draft(cx: &m
     assert!(visual.debug_bounds(HOME_RETRY_CONTROL_ID).is_none());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(texts::ADD_PROJECT_LABEL));
-    assert!(!tree.contains(texts::DRAFT_NEW_THREAD_TEXT));
+    assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_none());
     let control = visual
         .debug_bounds(HOME_ADD_CONTROL_ID)
         .expect("add control");

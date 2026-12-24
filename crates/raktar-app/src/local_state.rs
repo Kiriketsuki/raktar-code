@@ -51,6 +51,11 @@ impl SidebarState {
         self
     }
 
+    pub fn clear_thread_visit(mut self, thread_id: &str) -> Self {
+        self.last_visit_times.remove(thread_id);
+        self
+    }
+
     pub fn is_sidebar_open(&self) -> bool {
         self.sidebar_open.unwrap_or(DEFAULT_SIDEBAR_OPEN)
     }
@@ -459,6 +464,20 @@ pub fn schedule_draft_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule 
 pub fn schedule_thread_text_write(state: WriteSchedule, now_ms: i64) -> WriteSchedule {
     WriteSchedule {
         thread_texts_due_at_ms: Some(now_ms.saturating_add(THREAD_TEXT_WRITE_DELAY_MS)),
+        ..state
+    }
+}
+
+pub fn cancel_thread_text_write(state: WriteSchedule) -> WriteSchedule {
+    WriteSchedule {
+        thread_texts_due_at_ms: None,
+        ..state
+    }
+}
+
+pub fn reschedule_thread_text_now(state: WriteSchedule) -> WriteSchedule {
+    WriteSchedule {
+        thread_texts_due_at_ms: Some(0),
         ..state
     }
 }

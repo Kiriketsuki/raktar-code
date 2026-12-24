@@ -299,6 +299,21 @@ impl TextModel {
         self.insert_text_at(None, text, EditKind::Paste, now_ms)
     }
 
+    pub(crate) fn append_text(self, text: &str, kind: EditKind, now_ms: u64) -> Self {
+        let end = self.doc_end();
+        self.insert_text_at(Some((end, end)), text, kind, now_ms)
+    }
+
+    pub(crate) fn compose_at_end(
+        self,
+        text: &str,
+        cursor_utf16: Option<usize>,
+        now_ms: u64,
+    ) -> Self {
+        let end = self.doc_end();
+        self.compose_at(Some((end, end)), text, cursor_utf16, now_ms)
+    }
+
     pub fn insert_line_break(self, now_ms: u64) -> Self {
         if !self.config.multiline {
             return self;

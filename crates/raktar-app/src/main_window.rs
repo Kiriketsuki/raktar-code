@@ -204,6 +204,7 @@ pub struct MainWindow {
     pub(crate) app_shown: bool,
     pub(crate) home_note: Option<&'static str>,
     pub(crate) frame: SidebarFrame,
+    pub(crate) thread_list: crate::thread_list_view::ThreadListView,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) settings_ui: SettingsUi,
     pub(crate) add_step: Entity<AddStepView>,
@@ -212,6 +213,7 @@ pub struct MainWindow {
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
     pub(crate) drafts: crate::draft_host::DraftHost,
+    pub(crate) composer: crate::composer_host::ComposerHost,
     pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
@@ -246,6 +248,7 @@ impl MainWindow {
             app_shown: false,
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
+            thread_list: crate::thread_list_view::ThreadListView::new(cx),
             open_parts,
             settings_ui,
             add_step,
@@ -254,6 +257,7 @@ impl MainWindow {
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
+            composer: crate::composer_host::ComposerHost::new(cx),
             work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
@@ -312,6 +316,7 @@ impl MainWindow {
     }
 
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
             return;
         }
@@ -328,6 +333,7 @@ impl MainWindow {
         }
         self.timeline
             .update(cx, |timeline, cx| timeline.refresh_clock(cx));
+        self.on_window_activation_composer(window, cx);
         cx.notify();
     }
 
@@ -345,6 +351,7 @@ impl MainWindow {
         for event in events {
             changed |= self.apply_shell_event(event, now, cx);
         }
+        self.poll_send_saves(cx);
         if self.state.app_ready() && !self.app_shown {
             self.set_app_shown();
             changed = true;
@@ -368,6 +375,7 @@ impl MainWindow {
     fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
         self.apply_snapshot_with_draft_cleanup(snapshot, cx);
         self.sync_approval_connection(cx);
+        self.sync_pending_thread_visits(cx);
         true
     }
 
@@ -414,12 +422,20 @@ impl MainWindow {
                 });
                 true
             }
+            ShellEvent::SendMessage { command_id, result } => {
+                self.apply_send_result(&command_id, result, cx);
+                true
+            }
             ShellEvent::Error(error) => {
                 open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
                 false
             }
             ShellEvent::ApprovalAnswer { command_id, result } => {
                 self.apply_approval_answer(command_id, result, cx)
+            }
+            ShellEvent::VisitThread { command_id, result } => {
+                self.apply_visit_thread_result(&command_id, result);
+                false
             }
         }
     }
@@ -482,6 +498,7 @@ impl Render for MainWindow {
             .on_key_down(cx.listener(MainWindow::on_root_key_down))
             .child(top_bar);
         if self.app_shown
+            && !self.route_has_composer()
             && let Some(notice) = self.notice_view.clone()
         {
             root = root.child(notice);

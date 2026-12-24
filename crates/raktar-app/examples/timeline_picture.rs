@@ -3,15 +3,25 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{App, QuitMode};
+use gpui::{App, Context, QuitMode, Window};
 use gpui_platform::application;
 use raktar_app::appearance::apply_theme;
+use raktar_app::composer_view::ComposerView;
+use raktar_app::local_connection::LocalConnectionView;
+use raktar_app::local_state::{Draft, LocalState, ThreadTextKey};
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
+use raktar_app::saved_text::set_thread_text;
+use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
+use raktar_app::state_writer::StateWriteRunner;
 use raktar_app::system_clock::SystemClockFormat;
-use raktar_app::window_placement::{PlacementTracker, default_placement};
-use raktar_client::{CatalogPhase, ThreadPhase};
+use raktar_app::text_field::{TextConfig, TextModel};
+use raktar_app::timeline_rows::EarlyMessage;
+use raktar_app::window_placement::{Placement, PlacementTracker};
+use raktar_client::{
+    CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, FailureReason, ThreadPhase,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -30,6 +40,12 @@ struct ThreadFile {
     title: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct EarlyFile {
+    message_id: String,
+    text: String,
+}
+
 #[derive(Clone, Deserialize)]
 struct PictureFile {
     project: ProjectFile,
@@ -37,6 +53,12 @@ struct PictureFile {
     runs: Vec<Value>,
     pending_requests: Vec<Value>,
     items: Vec<Value>,
+    #[serde(default)]
+    composer_text: Option<String>,
+    #[serde(default)]
+    early_message: Option<EarlyFile>,
+    #[serde(default)]
+    banner: bool,
 }
 
 #[derive(Clone)]
@@ -44,6 +66,9 @@ struct PictureData {
     route: Route,
     catalog: CatalogData,
     thread: ThreadData,
+    composer_text: Option<String>,
+    early_message: Option<EarlyMessage>,
+    banner: bool,
 }
 
 struct Options {
@@ -60,6 +85,7 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let options = Options::parse(std::env::args().skip(1))?;
+    print_composer_copy_time();
     let data = PictureData::load(&options.path)?;
     let app = application().with_quit_mode(QuitMode::Default);
     app.run(move |cx| start_picture(cx, data, options.palette));
@@ -89,53 +115,109 @@ impl PictureData {
             .map_err(|error| format!("could not read {path}: {error}"))?;
         let file: PictureFile = serde_json::from_str(&text)
             .map_err(|error| format!("could not parse {path}: {error}"))?;
-        let projection = json!({
-            "thread": file.thread.clone(),
-            "runs": file.runs,
-            "pending_requests": file.pending_requests,
-            "items": file.items,
-        });
-        let route = Route::Thread {
-            environment_id: "picture".to_string(),
-            thread_id: file.thread.thread_id.clone(),
-        };
-        let catalog = CatalogData {
-            phase: CatalogPhase::Live,
-            projects: vec![ProjectRow {
-                project_id: file.project.project_id.clone(),
-                title: file.project.title.clone(),
-                workspace_root: String::new(),
-                updated_at: None,
-            }]
-            .into(),
-            threads: vec![ThreadRow {
+        Ok(Self::from_file(file))
+    }
+
+    fn from_file(file: PictureFile) -> Self {
+        let catalog = picture_catalog(&file);
+        let thread = picture_thread(&file);
+        Self {
+            route: Route::Thread {
+                environment_id: "picture".to_string(),
                 thread_id: file.thread.thread_id.clone(),
-                project_id: file.project.project_id,
-                title: file.thread.title.clone(),
-                retired: false,
-                created_at: None,
-                last_person_message_at: None,
-            }]
-            .into(),
-        };
-        let thread = ThreadData {
-            thread_id: file.thread.thread_id,
-            revision: 1,
-            phase: ThreadPhase::Live,
-            has_projection: true,
-            failure: None,
-            absent: false,
-            title: Some(file.thread.title),
-            note: None,
-            projection: Some(Arc::new(projection)),
-            item_overrides: None,
-        };
-        Ok(Self {
-            route,
+            },
             catalog,
             thread,
-        })
+            composer_text: file.composer_text,
+            early_message: file.early_message.map(|early| EarlyMessage {
+                message_id: early.message_id,
+                text: early.text,
+                created_at: None,
+            }),
+            banner: file.banner,
+        }
     }
+}
+
+fn picture_catalog(file: &PictureFile) -> CatalogData {
+    CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: file.project.project_id.clone(),
+            title: file.project.title.clone(),
+            workspace_root: String::new(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: vec![ThreadRow {
+            thread_id: file.thread.thread_id.clone(),
+            project_id: file.project.project_id.clone(),
+            title: file.thread.title.clone(),
+            retired: false,
+            created_at: None,
+            last_person_message_at: None,
+            ..Default::default()
+        }]
+        .into(),
+    }
+}
+
+fn picture_thread(file: &PictureFile) -> ThreadData {
+    ThreadData {
+        thread_id: file.thread.thread_id.clone(),
+        revision: 1,
+        phase: ThreadPhase::Live,
+        has_projection: true,
+        failure: None,
+        absent: false,
+        title: Some(file.thread.title.clone()),
+        note: None,
+        projection: Some(Arc::new(json!({
+            "thread": file.thread.clone(),
+            "runs": file.runs.clone(),
+            "pending_requests": file.pending_requests.clone(),
+            "items": file.items.clone(),
+        }))),
+        item_overrides: None,
+    }
+}
+
+const COPY_BENCH_CHARS: usize = 120_000;
+const BENCH_DRAFT_ID: &str = "bench-draft";
+const BENCH_ENVIRONMENT_ID: &str = "bench-env";
+const BENCH_THREAD_ID: &str = "bench-thread";
+
+fn print_composer_copy_time() {
+    let big = "a".repeat(COPY_BENCH_CHARS);
+    let model = TextModel::new(TextConfig::multi_line()).set_value(&big, 0);
+    let draft = Draft {
+        draft_id: BENCH_DRAFT_ID.to_string(),
+        environment_id: BENCH_ENVIRONMENT_ID.to_string(),
+        project_id: "bench-project".to_string(),
+        created_at_ms: 0,
+        text: big.clone(),
+        configured_provider: None,
+        model: None,
+        permission_mode: None,
+        promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
+    };
+    let mut draft_state = LocalState::default();
+    draft_state.drafts.insert(BENCH_DRAFT_ID.to_string(), draft);
+    let mut draft_runner = StateWriteRunner::memory_only(draft_state);
+    let started = Instant::now();
+    let copied = model.value();
+    draft_runner.set_draft_text(BENCH_DRAFT_ID, copied, 0);
+    let draft_us = started.elapsed().as_micros();
+    let key = ThreadTextKey::new(BENCH_ENVIRONMENT_ID, BENCH_THREAD_ID);
+    let thread_state = set_thread_text(LocalState::default(), &key, &big);
+    let mut thread_runner = StateWriteRunner::memory_only(thread_state);
+    let started = Instant::now();
+    let copied = model.value();
+    thread_runner.set_thread_text(&key, copied, 0);
+    let thread_us = started.elapsed().as_micros();
+    println!("composer_copy_time_120000_us draft={draft_us} thread={thread_us}");
 }
 
 fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
@@ -145,7 +227,7 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
     apply_theme(cx, &preferences);
     cx.set_global(AppRuntime::new(
         None,
-        PlacementTracker::new(default_placement(None)),
+        PlacementTracker::new(picture_placement()),
         None,
         Instant::now(),
     ));
@@ -162,10 +244,7 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
                 };
                 handle
                     .update(cx, |view, window, cx| {
-                        view.open_route(data.route.clone(), window, cx);
-                        view.apply_catalog_data(data.catalog.clone(), cx);
-                        view.apply_thread_data(Some(data.thread.clone()), cx);
-                        window.activate_window();
+                        inject_picture(view, window, &data, cx);
                     })
                     .is_ok()
             });
@@ -178,4 +257,67 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+fn picture_placement() -> Placement {
+    Placement {
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 700,
+        maximized: false,
+    }
+}
+
+fn inject_picture(
+    view: &mut MainWindow,
+    window: &mut Window,
+    data: &PictureData,
+    cx: &mut Context<MainWindow>,
+) {
+    view.open_route(data.route.clone(), window, cx);
+    view.apply_catalog_data(data.catalog.clone(), cx);
+    view.apply_thread_data(Some(data.thread.clone()), cx);
+    if let Some(early) = data.early_message.clone() {
+        view.set_early_message(Some(early), cx);
+    }
+    if let Some(text) = data.composer_text.as_deref()
+        && let Some(composer) = view.composer_view()
+    {
+        set_picture_composer_text(composer, text, cx);
+    }
+    let snapshot = picture_snapshot(data.banner);
+    view.apply_shell_event(snapshot, Duration::ZERO, cx);
+    view.poll_at(Duration::ZERO, cx);
+    view.poll_at(Duration::from_secs(3), cx);
+    window.activate_window();
+}
+
+fn set_picture_composer_text(composer: gpui::Entity<ComposerView>, text: &str, cx: &mut App) {
+    composer.update(cx, |composer, cx| composer.set_text(text, cx));
+}
+
+fn picture_snapshot(banner: bool) -> ShellEvent {
+    let (state, failure) = if banner {
+        (
+            ConnectionState::Reconnecting,
+            Some(ClientError::transport(
+                FailureReason::ConnectionBreak,
+                "connection break",
+            )),
+        )
+    } else {
+        (ConnectionState::Connected, None)
+    };
+    let view = LocalConnectionView::initial().apply_update(ConnectionUpdate {
+        state,
+        failure,
+        retry_delay: None,
+        identity: Some("picture".to_string()),
+    });
+    ShellEvent::Snapshot(ShellSnapshot {
+        view,
+        server_ready: true,
+        readiness_seen: true,
+    })
 }

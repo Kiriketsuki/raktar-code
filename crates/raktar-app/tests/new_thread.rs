@@ -104,6 +104,7 @@ fn thread_row(id: &str, project_id: &str, title: &str) -> ThreadRow {
         retired: false,
         created_at: "2027-01-01T00:00:00Z".parse().ok(),
         last_person_message_at: None,
+        ..Default::default()
     }
 }
 
@@ -550,7 +551,7 @@ fn b76_a16_new_thread_shortcut_on_open_draft_focuses_composer(cx: &mut TestAppCo
     press_shortcut(&mut visual, primary_key("n"));
     let draft = draft_id(&mut visual, window).expect("new draft");
     assert!(composer_focused(&mut visual, window));
-    support::press(&mut visual, "enter");
+    support::press(&mut visual, "shift-enter");
     support::draw(&mut visual);
     let text_before = composer_text(&mut visual, window);
     let undo_before = composer_undo_depth(&mut visual, window);

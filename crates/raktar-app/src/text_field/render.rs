@@ -158,6 +158,7 @@ pub(super) struct PaintShared {
     stats: Rc<RefCell<RenderStats>>,
     marks: Rc<RefCell<PaintMarks>>,
     focus_handle: FocusHandle,
+    free_focus: Option<FocusHandle>,
     entity: Entity<TextFieldView>,
     weak: WeakEntity<TextFieldView>,
     dragging: Rc<Cell<bool>>,
@@ -181,6 +182,7 @@ impl PaintShared {
             stats: Rc::clone(&view.stats),
             marks: Rc::clone(&view.marks),
             focus_handle: view.focus_handle.clone(),
+            free_focus: view.props.free_focus.clone(),
             entity: cx.entity(),
             weak: cx.entity().downgrade(),
             dragging: Rc::clone(&view.dragging),
@@ -197,6 +199,13 @@ impl PaintShared {
     }
 
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        if let Some(free_focus) = self.free_focus.as_ref() {
+            window.handle_input(
+                free_focus,
+                ElementInputHandler::new(bounds, self.entity.clone()),
+                cx,
+            );
+        }
         window.handle_input(
             &self.focus_handle,
             ElementInputHandler::new(bounds, self.entity.clone()),

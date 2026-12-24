@@ -274,6 +274,8 @@ impl WorkerActor {
         let (record, driver_request_id) = self.new_approval_record(turn, request, &unique_id);
         self.pending
             .insert(unique_id.clone(), PendingEntry { driver_request_id });
+        // Record the pending approval before streaming it so an immediate answer reaches this worker.
+        self.upsert_approval_record(&record);
         let reply = self
             .send_provider_input(ProviderInput::ApprovalRequested {
                 thread_id: self.thread_id.clone(),
@@ -291,7 +293,7 @@ impl WorkerActor {
             self.cancel_refused_approval(runtime, &unique_id, record);
             return;
         }
-        self.publish_approval(record);
+        self.publish(ProviderEvent::ApprovalRequested(record));
     }
 
     async fn answer_automatic_approval(

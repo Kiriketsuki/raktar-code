@@ -60,6 +60,19 @@ pub struct ThreadRow {
 }
 
 impl ThreadRow {
+    pub fn plain(
+        thread_id: impl Into<String>,
+        project_id: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
+        Self {
+            thread_id: thread_id.into(),
+            project_id: project_id.into(),
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
     /// The newest message of a person, or the creation time when the row has none.
     pub fn activity_time(&self) -> Option<Timestamp> {
         self.last_person_message_at.or(self.created_at)

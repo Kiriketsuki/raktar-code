@@ -38,14 +38,14 @@ const RUN_ENDED_LABEL: &str = "Run ended after 20s";
 const SPLIT_WORKED_LABEL: &str = "Worked for 10s";
 const STATE_CLOSED: &str = "Closed";
 const STATE_OPEN: &str = "Open";
-const T0: &str = "2026-01-15T17:00:00Z";
-const T1: &str = "2026-01-15T17:00:02Z";
-const T2: &str = "2026-01-15T17:00:05Z";
-const T3: &str = "2026-01-15T17:00:08Z";
-const T4: &str = "2026-01-15T17:00:10Z";
-const T5: &str = "2026-01-15T17:00:13Z";
-const T6: &str = "2026-01-15T17:00:16Z";
-const T7: &str = "2026-01-15T17:00:20Z";
+const TIME_0: &str = "2026-01-15T17:00:00Z";
+const TIME_1: &str = "2026-01-15T17:00:02Z";
+const TIME_2: &str = "2026-01-15T17:00:05Z";
+const TIME_3: &str = "2026-01-15T17:00:08Z";
+const TIME_4: &str = "2026-01-15T17:00:10Z";
+const TIME_5: &str = "2026-01-15T17:00:13Z";
+const TIME_6: &str = "2026-01-15T17:00:16Z";
+const TIME_7: &str = "2026-01-15T17:00:20Z";
 const DRAW_PASSES: usize = 3;
 const FOCUS_TAB_LIMIT: usize = 80;
 const SCROLL_LIMIT: usize = 180;
@@ -166,7 +166,7 @@ fn run_value(status: &str, completed_at: Option<&str>, attempts: Vec<Value>) -> 
         "ordinal": 1,
         "status": status,
         "user_message_id": "u1",
-        "started_at": T0,
+        "started_at": TIME_0,
         "attempts": attempts
     });
     if let Some(done) = completed_at {
@@ -192,7 +192,7 @@ fn steered_run(status: &str, completed_at: Option<&str>, second_status: &str) ->
 fn double_steered_run() -> Vec<Value> {
     vec![run_value(
         "completed",
-        Some(T7),
+        Some(TIME_7),
         vec![
             attempt(ATT_ONE, 1, "superseded", "initial"),
             attempt(ATT_TWO, 2, "superseded", "steer_restart"),
@@ -309,28 +309,32 @@ fn thread_data(thread_id: &str, revision: u64, runs: Vec<Value>, items: Vec<Valu
 
 fn steered_items(with_c3: bool, with_final: bool) -> Vec<Value> {
     let mut items = vec![
-        message("u1", THREAD_ONE, RUN_ID, "user", 1, "start", T0),
-        command("c1", THREAD_ONE, ATT_ONE, 2, "completed", T1, T2),
-        command("c2", THREAD_ONE, ATT_ONE, 3, "cancelled", T2, T3),
-        message("u2", THREAD_ONE, RUN_ID, "user", 4, "steer", T4),
+        message("u1", THREAD_ONE, RUN_ID, "user", 1, "start", TIME_0),
+        command("c1", THREAD_ONE, ATT_ONE, 2, "completed", TIME_1, TIME_2),
+        command("c2", THREAD_ONE, ATT_ONE, 3, "cancelled", TIME_2, TIME_3),
+        message("u2", THREAD_ONE, RUN_ID, "user", 4, "steer", TIME_4),
     ];
     if with_c3 {
         let status = if with_final { "completed" } else { "running" };
-        items.push(command("c3", THREAD_ONE, ATT_TWO, 5, status, T5, T6));
+        items.push(command(
+            "c3", THREAD_ONE, ATT_TWO, 5, status, TIME_5, TIME_6,
+        ));
     }
     if with_final {
-        items.push(assistant("a1", ATT_TWO, 6, "done", T7));
+        items.push(assistant("a1", ATT_TWO, 6, "done", TIME_7));
     }
     items
 }
 
 fn other_thread() -> ThreadData {
-    let items = vec![message("o1", THREAD_TWO, "r9", "user", 1, "other", T0)];
+    let items = vec![message("o1", THREAD_TWO, "r9", "user", 1, "other", TIME_0)];
     thread_data(THREAD_TWO, 1, vec![], items)
 }
 
 fn overflow_items(with_steer: bool) -> Vec<Value> {
-    let mut items = vec![message("u1", THREAD_ONE, RUN_ID, "user", 1, "start", T0)];
+    let mut items = vec![message(
+        "u1", THREAD_ONE, RUN_ID, "user", 1, "start", TIME_0,
+    )];
     for offset in 0..CUT_CMD_COUNT {
         let id = offset + 1;
         let status = if with_steer && id == CUT_CMD_COUNT {
@@ -344,19 +348,23 @@ fn overflow_items(with_steer: bool) -> Vec<Value> {
             ATT_ONE,
             id + 1,
             status,
-            T1,
-            T2,
+            TIME_1,
+            TIME_2,
         ));
     }
     let notice_start = CUT_CMD_COUNT + 2;
     for offset in 0..TRAILING_NOTICES {
         let id = offset + 1;
-        items.push(notice_item(&format!("n{id}"), notice_start + offset, T3));
+        items.push(notice_item(
+            &format!("n{id}"),
+            notice_start + offset,
+            TIME_3,
+        ));
     }
     if with_steer {
         let steer_ord = notice_start + TRAILING_NOTICES;
         items.push(message(
-            "u2", THREAD_ONE, RUN_ID, "user", steer_ord, "steer", T4,
+            "u2", THREAD_ONE, RUN_ID, "user", steer_ord, "steer", TIME_4,
         ));
     }
     items
@@ -568,7 +576,7 @@ fn b79_b80_a26_cut_work_row_while_working_then_ended_flow(cx: &mut TestAppContex
     let ended = thread_data(
         THREAD_ONE,
         2,
-        steered_run("completed", Some(T7), "completed"),
+        steered_run("completed", Some(TIME_7), "completed"),
         steered_items(true, true),
     );
     update_thread(&mut visual, window, ended);
@@ -595,12 +603,12 @@ fn b79_b80_a26_cut_work_row_while_working_then_ended_flow(cx: &mut TestAppContex
 
 fn check_double_steer_in_window(visual: &mut VisualTestContext, window: AnyWindowHandle) {
     let items = vec![
-        message("u1", THREAD_ONE, RUN_ID, "user", 1, "start", T0),
-        command("c1", THREAD_ONE, ATT_ONE, 2, "cancelled", T1, T2),
-        message("u2", THREAD_ONE, RUN_ID, "user", 3, "steer one", T3),
-        message("u3", THREAD_ONE, RUN_ID, "user", 4, "steer two", T4),
-        command("c2", THREAD_ONE, ATT_THREE, 5, "completed", T5, T6),
-        assistant("a1", ATT_THREE, 6, "done", T7),
+        message("u1", THREAD_ONE, RUN_ID, "user", 1, "start", TIME_0),
+        command("c1", THREAD_ONE, ATT_ONE, 2, "cancelled", TIME_1, TIME_2),
+        message("u2", THREAD_ONE, RUN_ID, "user", 3, "steer one", TIME_3),
+        message("u3", THREAD_ONE, RUN_ID, "user", 4, "steer two", TIME_4),
+        command("c2", THREAD_ONE, ATT_THREE, 5, "completed", TIME_5, TIME_6),
+        assistant("a1", ATT_THREE, 6, "done", TIME_7),
     ];
     let data = thread_data(THREAD_ONE, 1, double_steered_run(), items);
     open_thread(visual, window, data);
@@ -620,17 +628,17 @@ fn check_double_steer_in_window(visual: &mut VisualTestContext, window: AnyWindo
 
 fn check_failed_run_in_window(visual: &mut VisualTestContext, window: AnyWindowHandle) {
     let items = vec![
-        message("u1", THREAD_TWO, RUN_ID, "user", 1, "start", T0),
-        command("c1", THREAD_TWO, ATT_ONE, 2, "completed", T1, T2),
-        command("c2", THREAD_TWO, ATT_ONE, 3, "cancelled", T2, T3),
-        message("u2", THREAD_TWO, RUN_ID, "user", 4, "steer", T4),
-        command("c3", THREAD_TWO, ATT_TWO, 5, "completed", T5, T6),
-        error_item("e1", THREAD_TWO, ATT_TWO, 6, T7),
+        message("u1", THREAD_TWO, RUN_ID, "user", 1, "start", TIME_0),
+        command("c1", THREAD_TWO, ATT_ONE, 2, "completed", TIME_1, TIME_2),
+        command("c2", THREAD_TWO, ATT_ONE, 3, "cancelled", TIME_2, TIME_3),
+        message("u2", THREAD_TWO, RUN_ID, "user", 4, "steer", TIME_4),
+        command("c3", THREAD_TWO, ATT_TWO, 5, "completed", TIME_5, TIME_6),
+        error_item("e1", THREAD_TWO, ATT_TWO, 6, TIME_7),
     ];
     let data = thread_data(
         THREAD_TWO,
         1,
-        steered_run("failed", Some(T7), "failed"),
+        steered_run("failed", Some(TIME_7), "failed"),
         items,
     );
     open_thread(visual, window, data);

@@ -9,8 +9,8 @@ use super::tests::{base, item, message};
 use super::*;
 
 const ITEM_COUNT: u64 = 200;
-const T0: &str = "2026-01-15T17:00:00Z";
-const T1: &str = "2026-01-15T17:00:02Z";
+const TIME_0: &str = "2026-01-15T17:00:00Z";
+const TIME_1: &str = "2026-01-15T17:00:02Z";
 
 fn attempt_cmd(id: &str, attempt_id: &str, ordinal: u64) -> Value {
     let mut value = item(
@@ -19,7 +19,7 @@ fn attempt_cmd(id: &str, attempt_id: &str, ordinal: u64) -> Value {
         ordinal,
         "command",
         "completed",
-        json!({"title": id, "created_at": T1}),
+        json!({"title": id, "created_at": TIME_1}),
     );
     value["attempt_id"] = json!(attempt_id);
     value
@@ -31,7 +31,7 @@ fn single_attempt_run() -> Vec<Value> {
         "ordinal": 1,
         "status": "running",
         "user_message_id": "u1",
-        "started_at": T0,
+        "started_at": TIME_0,
         "current_attempt": "att1",
         "attempts": [{
             "attempt_id": "att1",
@@ -50,8 +50,8 @@ fn failed_two_attempt_run() -> Vec<Value> {
         "ordinal": 1,
         "status": "failed",
         "user_message_id": "u1",
-        "started_at": T0,
-        "completed_at": T1,
+        "started_at": TIME_0,
+        "completed_at": TIME_1,
         "current_attempt": "att2",
         "attempts": [
             {

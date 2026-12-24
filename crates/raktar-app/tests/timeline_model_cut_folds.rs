@@ -4,14 +4,14 @@ use support::timeline_model::*;
 use raktar_app::fold_texts::CUT_WORK_LABEL;
 use raktar_app::timeline_folds::{FoldKind, FoldRow};
 
-const T0: &str = "2026-01-15T17:00:00Z";
-const T1: &str = "2026-01-15T17:00:02Z";
-const T2: &str = "2026-01-15T17:00:05Z";
-const T3: &str = "2026-01-15T17:00:08Z";
-const T4: &str = "2026-01-15T17:00:10Z";
-const T5: &str = "2026-01-15T17:00:13Z";
-const T6: &str = "2026-01-15T17:00:16Z";
-const T7: &str = "2026-01-15T17:00:20Z";
+const TIME_0: &str = "2026-01-15T17:00:00Z";
+const TIME_1: &str = "2026-01-15T17:00:02Z";
+const TIME_2: &str = "2026-01-15T17:00:05Z";
+const TIME_3: &str = "2026-01-15T17:00:08Z";
+const TIME_4: &str = "2026-01-15T17:00:10Z";
+const TIME_5: &str = "2026-01-15T17:00:13Z";
+const TIME_6: &str = "2026-01-15T17:00:16Z";
+const TIME_7: &str = "2026-01-15T17:00:20Z";
 
 fn attempt(id: &str, ordinal: u64, status: &str, reason: &str) -> Value {
     json!({
@@ -34,7 +34,7 @@ fn run_value(status: &str, completed_at: Option<&str>, attempts: Vec<Value>) -> 
         "ordinal": 1,
         "status": status,
         "user_message_id": "u1",
-        "started_at": T0,
+        "started_at": TIME_0,
         "attempts": attempts
     });
     if let Some(done) = completed_at {
@@ -100,17 +100,17 @@ fn steered_run(status: &str, completed_at: Option<&str>, second_status: &str) ->
 
 fn steered_items(with_c3: bool, with_final: bool) -> Vec<Value> {
     let mut items = vec![
-        user_msg("u1", 1, "start", T0),
-        cmd("c1", "att1", 2, "completed", T1, T2),
-        cmd("c2", "att1", 3, "cancelled", T2, T3),
-        user_msg("u2", 4, "steer", T4),
+        user_msg("u1", 1, "start", TIME_0),
+        cmd("c1", "att1", 2, "completed", TIME_1, TIME_2),
+        cmd("c2", "att1", 3, "cancelled", TIME_2, TIME_3),
+        user_msg("u2", 4, "steer", TIME_4),
     ];
     if with_c3 {
         let status = if with_final { "completed" } else { "running" };
-        items.push(cmd("c3", "att2", 5, status, T5, T6));
+        items.push(cmd("c3", "att2", 5, status, TIME_5, TIME_6));
     }
     if with_final {
-        items.push(assistant("a1", "att2", 6, "done", T7));
+        items.push(assistant("a1", "att2", 6, "done", TIME_7));
     }
     items
 }
@@ -198,9 +198,9 @@ fn b80_fold_anchor_maps_rows_and_group_key_to_cut_fold_then_run_fold() {
             vec![attempt("att1", 1, "running", "initial")],
         )],
         vec![
-            user_msg("u1", 1, "start", T0),
-            cmd("c1", "att1", 2, "completed", T1, T2),
-            cmd("c2", "att1", 3, "running", T2, T3),
+            user_msg("u1", 1, "start", TIME_0),
+            cmd("c1", "att1", 2, "completed", TIME_1, TIME_2),
+            cmd("c2", "att1", 3, "running", TIME_2, TIME_3),
         ],
     );
     let mut model = model_with(before);
@@ -224,7 +224,7 @@ fn b80_fold_anchor_maps_rows_and_group_key_to_cut_fold_then_run_fold() {
 
     let ended = thread_data(
         3,
-        steered_run("completed", Some(T7), "completed"),
+        steered_run("completed", Some(TIME_7), "completed"),
         steered_items(true, true),
     );
     model.apply_thread_data(Some(&ended));
@@ -248,7 +248,7 @@ fn b79_b80_a26_model_checks_every_sentence_of_a26() {
 
     let done = thread_data(
         2,
-        steered_run("completed", Some(T7), "completed"),
+        steered_run("completed", Some(TIME_7), "completed"),
         steered_items(true, true),
     );
     model.apply_thread_data(Some(&done));

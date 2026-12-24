@@ -5,8 +5,11 @@ use agent_client_protocol::v1::schema::{
     ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 
+use crate::approval::input_has_field;
 use crate::limits::trim_white_space;
-use crate::tool_output::{build_tool_input, build_tool_output};
+use crate::tool_output::{
+    build_tool_input, build_tool_output, command_input_text, generic_input_text,
+};
 
 mod text;
 
@@ -97,6 +100,9 @@ struct TrackedTool {
     kind: ActivityKind,
     status: ActivityStatus,
     title: String,
+    input_command: Option<String>,
+    generic_input: Option<String>,
+    command_input: Option<String>,
     input: Option<String>,
     raw_output: Option<serde_json::Value>,
     content: Vec<ToolCallContent>,
@@ -269,11 +275,18 @@ impl ActivityMapper {
             kind,
             status: tool_status(call.status),
             title: call.title.clone(),
-            input: call.raw_input.as_ref().map(build_tool_input),
+            input_command: None,
+            generic_input: None,
+            command_input: None,
+            input: None,
             raw_output,
             content,
             output,
         };
+        if let Some(input) = call.raw_input.as_ref() {
+            record_tool_input(&mut tool, input);
+        }
+        refresh_tool_input(&mut tool, true);
         if previous_status.is_some_and(tool_is_open) && tool_ended(tool.status) {
             drop_tool_sources(&mut tool);
         }
@@ -322,11 +335,18 @@ impl ActivityMapper {
                 .map(tool_status)
                 .unwrap_or(ActivityStatus::Pending),
             title,
-            input: fields.raw_input.as_ref().map(build_tool_input),
+            input_command: None,
+            generic_input: None,
+            command_input: None,
+            input: None,
             raw_output,
             content,
             output,
         };
+        if let Some(input) = fields.raw_input.as_ref() {
+            record_tool_input(&mut tool, input);
+        }
+        refresh_tool_input(&mut tool, true);
         if tool_ended(tool.status) {
             drop_tool_sources(&mut tool);
         }
@@ -413,7 +433,7 @@ fn apply_tool_fields(
         tool.status = tool_status(status);
     }
     if let Some(input) = fields.raw_input.as_ref() {
-        tool.input = Some(build_tool_input(input));
+        record_tool_input(tool, input);
     }
     if let Some(content) = fields.content.as_ref() {
         tool.content = content.clone();
@@ -421,12 +441,45 @@ fn apply_tool_fields(
     if let Some(raw_output) = fields.raw_output.as_ref() {
         tool.raw_output = Some(raw_output.clone());
     }
+    if fields.kind.is_some() || fields.title.is_some() || fields.raw_input.is_some() {
+        let use_title = fields.kind.is_some() || fields.title.is_some();
+        refresh_tool_input(tool, use_title);
+    }
     if fields.kind.is_some() || fields.content.is_some() || fields.raw_output.is_some() {
         tool.output = build_tool_output(
             tool.kind == ActivityKind::Command,
             tool.raw_output.as_ref(),
             &tool.content,
         );
+    }
+}
+
+fn record_tool_input(tool: &mut TrackedTool, input: &serde_json::Value) {
+    tool.generic_input = Some(generic_input_text(input));
+    if input_has_field(input) {
+        tool.input_command = command_input_text(input);
+    }
+}
+
+fn refresh_tool_input(tool: &mut TrackedTool, use_title: bool) {
+    if tool.kind == ActivityKind::Command {
+        let title = if use_title {
+            Some(tool.title.as_str())
+        } else {
+            None
+        };
+        let input = build_tool_input(
+            true,
+            tool.input_command.as_deref(),
+            None,
+            title,
+            tool.command_input.as_deref(),
+        );
+        tool.command_input = input.clone();
+        tool.input = input;
+    } else {
+        tool.command_input = None;
+        tool.input = build_tool_input(false, None, tool.generic_input.as_deref(), None, None);
     }
 }
 

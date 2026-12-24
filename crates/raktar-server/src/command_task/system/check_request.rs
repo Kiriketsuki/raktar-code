@@ -15,14 +15,11 @@ impl CommandHandle {
         &self,
         command_id: &str,
     ) -> Result<Option<(String, i64)>, CommandError> {
-        let records = self
+        let Some(record) = self
             .store
-            .read_command_records()
+            .read_command_record(command_id)
             .await
-            .map_err(CommandError::Store)?;
-        let Some(record) = records
-            .into_iter()
-            .find(|record| record.command_id == command_id)
+            .map_err(CommandError::Store)?
         else {
             return Ok(None);
         };

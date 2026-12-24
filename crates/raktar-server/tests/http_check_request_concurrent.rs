@@ -271,7 +271,13 @@ fn run_held_repeat_case(test_name: &str, command_id: &str, payload: Value) {
     let first_id = command_id.to_string();
     let first_payload = payload.clone();
     let first_task = std::thread::spawn(move || {
-        command_response(port, &first_session, &first_id, CHECK_REQUEST, first_payload)
+        command_response(
+            port,
+            &first_session,
+            &first_id,
+            CHECK_REQUEST,
+            first_payload,
+        )
     });
     wait_until(
         || count_log_lines(&request_log_text, "initialize") > before_init,

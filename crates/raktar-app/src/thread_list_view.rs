@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window, div, point, px, rgb, uniform_list,
+    UniformListScrollHandle, Window, div, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
 use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadReply};
@@ -16,6 +16,7 @@ use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadR
 use crate::app_lifecycle::{fatal_shown, runtime_now, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
 use crate::client_ids::{new_command_id, random_id_source};
+use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
 use crate::route_view::Route;
@@ -38,7 +39,7 @@ use crate::thread_visits::{
 
 pub const SIDEBAR_NEW_THREAD_ID: &str = "sidebar-new-thread";
 const THREAD_ROWS_LIST_ID: &str = "thread-list-rows";
-const EMPTY_NOTE_ID: &str = "sidebar-empty-note";
+pub(crate) const EMPTY_NOTE_ID: &str = "sidebar-empty-note";
 const VISIT_FAILED_LOG_EVENT: &str = "thread_visit_failed";
 const VISIT_ERROR_START: &str = "start";
 const VISIT_ERROR_TIME: &str = "visit-time";
@@ -68,14 +69,15 @@ impl ThreadListTimer {
 }
 
 pub(crate) struct ThreadListView {
-    rows: Arc<Vec<ThreadListRow>>,
+    pub(crate) rows: Arc<Vec<ThreadListRow>>,
+    pub(crate) drafts: DraftRowsView,
     tick: ThreadListTick,
     list_key: Option<ThreadListKey>,
     visits_revision: u64,
     tick_revision: u64,
     focus_handles: BTreeMap<String, FocusHandle>,
     new_thread_focus: FocusHandle,
-    scroll_handle: UniformListScrollHandle,
+    pub(crate) scroll_handle: UniformListScrollHandle,
     timer: Option<Task<()>>,
     timer_kind: ThreadListTimer,
     timer_generation: u64,
@@ -90,6 +92,7 @@ impl ThreadListView {
     pub(crate) fn new(cx: &mut Context<MainWindow>) -> Self {
         Self {
             rows: Arc::new(Vec::new()),
+            drafts: DraftRowsView::new(),
             tick: ThreadListTick::None,
             list_key: None,
             visits_revision: 0,
@@ -120,22 +123,6 @@ impl MainWindow {
 
     pub fn new_thread_button_focus(&self) -> &FocusHandle {
         &self.thread_list.new_thread_focus
-    }
-
-    pub fn thread_list_first_visible_thread(&self) -> Option<String> {
-        let offset = self
-            .thread_list
-            .scroll_handle
-            .0
-            .borrow()
-            .base_handle
-            .offset();
-        let scroll_top = (-offset.y.as_f32()).max(0.0);
-        let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
-        self.thread_list
-            .rows
-            .get(index)
-            .map(|row| row.thread_id.clone())
     }
 
     pub(crate) fn sync_thread_visit_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -404,7 +391,7 @@ impl MainWindow {
     }
 
     fn render_sidebar_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let row_count = self.thread_list.rows.len();
+        let row_count = self.sidebar_list_len();
         let content: AnyElement = if row_count == 0 {
             div()
                 .id(EMPTY_NOTE_ID)
@@ -452,18 +439,12 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let rows = Arc::clone(&self.thread_list.rows);
-        let mut items = Vec::with_capacity(range.len());
-        for index in range {
-            let Some(row) = rows.get(index).cloned() else {
-                continue;
-            };
-            items.push(self.render_thread_row(&row, window, cx));
-        }
-        items
+        range
+            .map(|index| self.render_sidebar_list_row(index, window, cx))
+            .collect()
     }
 
-    fn render_thread_row(
+    pub(crate) fn render_thread_row(
         &mut self,
         row: &ThreadListRow,
         _window: &mut Window,
@@ -583,6 +564,8 @@ impl MainWindow {
     }
 
     fn update_thread_list(&mut self, cx: &mut Context<Self>) -> ThreadListTick {
+        let anchor = self.thread_list_scroll_anchor();
+        self.update_draft_rows(cx);
         let rows = self.view.catalog().threads.clone();
         let connection = self.state.connection.state;
         let open_thread = self.view.route().thread_id();
@@ -592,12 +575,12 @@ impl MainWindow {
             open_thread: open_thread.map(str::to_string),
             visits_revision: self.thread_list.visits_revision,
             tick_revision: self.thread_list.tick_revision,
+            drafts_revision: self.thread_list.drafts.revision(),
         };
         if self.thread_list.list_key.as_ref() == Some(&key) {
             return self.thread_list.tick;
         }
         let list = self.build_list_for(cx, &rows, connection, open_thread, Timestamp::now());
-        let anchor = self.thread_list_scroll_anchor();
         let ids: BTreeSet<String> = list.rows.iter().map(|row| row.thread_id.clone()).collect();
         self.thread_list
             .focus_handles
@@ -611,49 +594,6 @@ impl MainWindow {
         self.thread_list.list_key = Some(key);
         self.restore_thread_list_scroll(anchor);
         tick
-    }
-
-    fn thread_list_scroll_anchor(&self) -> Option<(String, f32, f32)> {
-        let offset = self
-            .thread_list
-            .scroll_handle
-            .0
-            .borrow()
-            .base_handle
-            .offset();
-        let scroll_top = -offset.y.as_f32();
-        if scroll_top <= 0.0 {
-            return None;
-        }
-        let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
-        let within = scroll_top - index as f32 * SIDEBAR_ROW_HEIGHT;
-        self.thread_list
-            .rows
-            .get(index)
-            .map(|row| (row.thread_id.clone(), within, offset.x.as_f32()))
-    }
-
-    fn restore_thread_list_scroll(&self, anchor: Option<(String, f32, f32)>) {
-        let Some((thread_id, within, x)) = anchor else {
-            return;
-        };
-        let Some(index) = self
-            .thread_list
-            .rows
-            .iter()
-            .position(|row| row.thread_id == thread_id)
-        else {
-            return;
-        };
-        let scroll_top = index as f32 * SIDEBAR_ROW_HEIGHT + within;
-        let base = self
-            .thread_list
-            .scroll_handle
-            .0
-            .borrow()
-            .base_handle
-            .clone();
-        base.set_offset(point(px(x), px(-scroll_top)));
     }
 
     fn desired_timer(&self) -> ThreadListTimer {

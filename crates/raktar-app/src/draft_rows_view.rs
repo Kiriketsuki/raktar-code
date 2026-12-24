@@ -1,0 +1,395 @@
+//! GPUI view of the sidebar draft rows of spec 09 B66 to B69 and A35.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, point, px, rgb,
+};
+use raktar_client::CatalogPhase;
+
+use crate::app_lifecycle::{drafts_revision, with_drafts};
+use crate::catalog_data::ProjectRow;
+use crate::draft_rows_model::{DraftRow, DraftRowsInput, build_draft_rows};
+use crate::draft_rows_texts;
+use crate::main_window::MainWindow;
+use crate::route_view::Route;
+use crate::texts;
+use crate::theme::{
+    RULE_THICKNESS, SIDEBAR_OPEN_BAR_WIDTH, SIDEBAR_ROW_GAP, SIDEBAR_ROW_HEIGHT,
+    SIDEBAR_ROW_PADDING_X, SIDEBAR_STATUS_FONT_SIZE, TEXT_SIZE_BODY, Theme,
+};
+use crate::thread_list_view::{EMPTY_NOTE_ID, thread_row_id};
+
+const DRAFT_ROW_ID_PREFIX: &str = "draft-row:";
+pub const DRAFT_ROWS_SEPARATOR_ID: &str = "draft-rows-separator";
+
+struct DraftRowsSourceKey {
+    drafts_revision: u64,
+    catalog_phase: CatalogPhase,
+    projects: Arc<Vec<ProjectRow>>,
+    environment_id: Option<String>,
+    open_draft_id: Option<String>,
+    open_draft_text: Option<Arc<str>>,
+}
+
+impl PartialEq for DraftRowsSourceKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.drafts_revision == other.drafts_revision
+            && self.catalog_phase == other.catalog_phase
+            && Arc::ptr_eq(&self.projects, &other.projects)
+            && self.environment_id == other.environment_id
+            && self.open_draft_id == other.open_draft_id
+            && same_open_draft_text(&self.open_draft_text, &other.open_draft_text)
+    }
+}
+
+fn same_open_draft_text(left: &Option<Arc<str>>, right: &Option<Arc<str>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(crate) struct DraftRowsView {
+    rows: Arc<Vec<DraftRow>>,
+    focus_handles: BTreeMap<String, FocusHandle>,
+    source: Option<DraftRowsSourceKey>,
+    revision: u64,
+}
+
+impl DraftRowsView {
+    pub(crate) fn new() -> Self {
+        Self {
+            rows: Arc::new(Vec::new()),
+            focus_handles: BTreeMap::new(),
+            source: None,
+            revision: 0,
+        }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn source_matches(&self, source: &DraftRowsSourceKey) -> bool {
+        self.source.as_ref() == Some(source)
+    }
+
+    fn set_rows(&mut self, rows: Vec<DraftRow>, source: DraftRowsSourceKey) {
+        let ids: std::collections::BTreeSet<String> =
+            rows.iter().map(|row| row.draft_id.clone()).collect();
+        self.focus_handles.retain(|id, _| ids.contains(id));
+        self.rows = Arc::new(rows);
+        self.source = Some(source);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn focus_handle(&mut self, draft_id: &str, cx: &mut Context<MainWindow>) -> FocusHandle {
+        if let Some(handle) = self.focus_handles.get(draft_id) {
+            return handle.clone();
+        }
+        let handle = cx.focus_handle().tab_stop(true);
+        self.focus_handles
+            .insert(draft_id.to_string(), handle.clone());
+        handle
+    }
+}
+
+pub fn draft_row_id(draft_id: &str) -> String {
+    format!("{DRAFT_ROW_ID_PREFIX}{draft_id}")
+}
+
+impl MainWindow {
+    pub fn draft_row_focus_handle(&self, draft_id: &str) -> Option<FocusHandle> {
+        self.thread_list.drafts.focus_handles.get(draft_id).cloned()
+    }
+
+    pub fn draft_rows_revision(&self) -> u64 {
+        self.thread_list.drafts.revision()
+    }
+
+    pub fn thread_list_first_visible_thread(&self) -> Option<String> {
+        let offset = self
+            .thread_list
+            .scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .offset();
+        let scroll_top = (-offset.y.as_f32()).max(0.0);
+        let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
+        let thread_index = index.checked_sub(self.thread_list.drafts.rows.len())?;
+        self.thread_list
+            .rows
+            .get(thread_index)
+            .map(|row| row.thread_id.clone())
+    }
+
+    pub(crate) fn update_draft_rows(&mut self, cx: &mut Context<Self>) {
+        let source = self.draft_rows_source(cx);
+        if self.thread_list.drafts.source_matches(&source) {
+            return;
+        }
+        let rows = self.build_draft_rows_for(cx);
+        self.thread_list.drafts.set_rows(rows, source);
+    }
+
+    fn draft_rows_source(&self, cx: &App) -> DraftRowsSourceKey {
+        let catalog = self.view.catalog();
+        DraftRowsSourceKey {
+            drafts_revision: drafts_revision(cx),
+            catalog_phase: catalog.phase,
+            projects: Arc::clone(&catalog.projects),
+            environment_id: self.state.connection.identity.clone(),
+            open_draft_id: self.view.route().draft_id().map(str::to_string),
+            open_draft_text: self.drafts.open_draft_text.clone(),
+        }
+    }
+
+    fn build_draft_rows_for(&self, cx: &App) -> Vec<DraftRow> {
+        with_drafts(cx, |drafts| {
+            build_draft_rows(DraftRowsInput {
+                drafts,
+                catalog: self.view.catalog(),
+                environment_id: self.state.connection.identity.as_deref(),
+                open_draft_id: self.view.route().draft_id(),
+                open_draft_text: self.drafts.open_draft_text.as_deref(),
+            })
+        })
+        .unwrap_or_default()
+    }
+
+    pub(crate) fn sidebar_list_len(&self) -> usize {
+        let draft_count = self.thread_list.drafts.rows.len();
+        let thread_count = self.thread_list.rows.len();
+        if thread_count == 0 && draft_count > 0 {
+            draft_count + 1
+        } else {
+            draft_count + thread_count
+        }
+    }
+
+    pub(crate) fn render_sidebar_list_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let draft_count = self.thread_list.drafts.rows.len();
+        if let Some(row) = self.thread_list.drafts.rows.get(index).cloned() {
+            let show_separator = index + 1 == draft_count && !self.thread_list.rows.is_empty();
+            return self.render_draft_row(&row, show_separator, window, cx);
+        }
+        if draft_count == index && self.thread_list.rows.is_empty() {
+            let theme = crate::main_window::current_theme(cx);
+            return self.render_empty_note_row(&theme);
+        }
+        let Some(thread_index) = index.checked_sub(draft_count) else {
+            return div().into_any_element();
+        };
+        let Some(row) = self.thread_list.rows.get(thread_index).cloned() else {
+            return div().into_any_element();
+        };
+        self.render_thread_row(&row, window, cx)
+    }
+
+    fn render_draft_row(
+        &mut self,
+        row: &DraftRow,
+        show_separator: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = crate::main_window::current_theme(cx);
+        let handle = self.thread_list.drafts.focus_handle(&row.draft_id, cx);
+        let row_id = draft_row_id(&row.draft_id);
+        let debug_id = row_id.clone();
+        let click_draft = row.draft_id.clone();
+        let mut element = div()
+            .id(row_id)
+            .debug_selector(move || debug_id.clone())
+            .track_focus(&handle)
+            .tab_stop(true)
+            .role(Role::Button)
+            .aria_label(row.screen_reader_name.clone())
+            .aria_selected(row.selected)
+            .flex()
+            .items_center()
+            .gap(px(SIDEBAR_ROW_GAP))
+            .h(px(SIDEBAR_ROW_HEIGHT))
+            .w_full()
+            .px(px(SIDEBAR_ROW_PADDING_X))
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.foreground))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_sidebar_draft(click_draft.clone(), window, cx);
+            }));
+        element = attach_draft_content(element, row, &theme);
+        if row.selected {
+            element = element
+                .bg(rgb(theme.palette.selection_background))
+                .relative()
+                .child(open_bar(&theme));
+        }
+        if show_separator {
+            element = element.relative().child(separator_line(&theme));
+        }
+        element.into_any_element()
+    }
+
+    fn render_empty_note_row(&self, theme: &Theme) -> AnyElement {
+        div()
+            .id(EMPTY_NOTE_ID)
+            .debug_selector(|| EMPTY_NOTE_ID.to_string())
+            .role(Role::Label)
+            .aria_label(texts::SIDEBAR_LIST_PLACEHOLDER)
+            .flex()
+            .items_center()
+            .h(px(SIDEBAR_ROW_HEIGHT))
+            .w_full()
+            .px(px(SIDEBAR_ROW_PADDING_X))
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.muted_foreground))
+            .child(texts::SIDEBAR_LIST_PLACEHOLDER)
+            .into_any_element()
+    }
+
+    pub(crate) fn open_sidebar_draft(
+        &mut self,
+        draft_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_route(Route::Draft { draft_id }, window, cx);
+    }
+
+    pub(crate) fn thread_list_scroll_anchor(&self) -> Option<(String, f32, f32)> {
+        let offset = self
+            .thread_list
+            .scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .offset();
+        let scroll_top = -offset.y.as_f32();
+        if scroll_top <= 0.0 {
+            return None;
+        }
+        let index = (scroll_top / SIDEBAR_ROW_HEIGHT).floor() as usize;
+        let within = scroll_top - index as f32 * SIDEBAR_ROW_HEIGHT;
+        let key = self.sidebar_list_row_key(index)?;
+        Some((key, within, offset.x.as_f32()))
+    }
+
+    pub(crate) fn restore_thread_list_scroll(&self, anchor: Option<(String, f32, f32)>) {
+        let Some((key, within, x)) = anchor else {
+            return;
+        };
+        let Some(index) = self.sidebar_list_index_of_key(&key) else {
+            return;
+        };
+        let scroll_top = index as f32 * SIDEBAR_ROW_HEIGHT + within;
+        let base = self
+            .thread_list
+            .scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .clone();
+        base.set_offset(point(px(x), px(-scroll_top)));
+    }
+
+    fn sidebar_list_row_key(&self, index: usize) -> Option<String> {
+        if let Some(row) = self.thread_list.drafts.rows.get(index) {
+            return Some(draft_row_id(&row.draft_id));
+        }
+        let draft_count = self.thread_list.drafts.rows.len();
+        if draft_count == index
+            && self.thread_list.rows.is_empty()
+            && index < self.sidebar_list_len()
+        {
+            return Some(EMPTY_NOTE_ID.to_string());
+        }
+        let thread_index = index.checked_sub(draft_count)?;
+        self.thread_list
+            .rows
+            .get(thread_index)
+            .map(|row| thread_row_id(&row.thread_id))
+    }
+
+    fn sidebar_list_index_of_key(&self, key: &str) -> Option<usize> {
+        if let Some(index) = self
+            .thread_list
+            .drafts
+            .rows
+            .iter()
+            .position(|row| draft_row_id(&row.draft_id) == key)
+        {
+            return Some(index);
+        }
+        let draft_count = self.thread_list.drafts.rows.len();
+        if key == EMPTY_NOTE_ID && self.thread_list.rows.is_empty() && draft_count > 0 {
+            return Some(draft_count);
+        }
+        let index = self
+            .thread_list
+            .rows
+            .iter()
+            .position(|row| thread_row_id(&row.thread_id) == key)?;
+        Some(draft_count + index)
+    }
+}
+
+fn attach_draft_content(
+    element: gpui::Stateful<gpui::Div>,
+    row: &DraftRow,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    element
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(SIDEBAR_STATUS_FONT_SIZE))
+                .text_color(rgb(theme.palette.accent))
+                .child(draft_rows_texts::DRAFT_ROW_MARK),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .child(row.first_line.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(SIDEBAR_STATUS_FONT_SIZE))
+                .text_color(rgb(theme.palette.muted_foreground))
+                .child(row.project_name.clone()),
+        )
+}
+
+fn open_bar(theme: &Theme) -> gpui::Div {
+    div()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .w(px(SIDEBAR_OPEN_BAR_WIDTH))
+        .bg(rgb(theme.palette.accent))
+}
+
+fn separator_line(theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(DRAFT_ROWS_SEPARATOR_ID)
+        .debug_selector(|| DRAFT_ROWS_SEPARATOR_ID.to_string())
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .h(px(RULE_THICKNESS))
+        .bg(rgb(theme.palette.border))
+}

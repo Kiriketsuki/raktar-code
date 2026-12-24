@@ -72,6 +72,7 @@ struct PreferenceWrites {
 /// State plus the delayed, flushed and retried save runner of spec 14.
 pub struct StateWriteRunner {
     state: LocalState,
+    drafts_revision: u64,
     schedule: WriteSchedule,
     commands: Option<Sender<WriteCommand>>,
     outcomes: Receiver<DueWrites>,
@@ -123,6 +124,7 @@ impl StateWriteRunner {
         };
         Self {
             state,
+            drafts_revision: 0,
             schedule: WriteSchedule::default(),
             commands,
             outcomes,
@@ -149,6 +151,7 @@ impl StateWriteRunner {
         let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
             state,
+            drafts_revision: 0,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
@@ -181,6 +184,7 @@ impl StateWriteRunner {
         let (_preference_read_sender, preference_reads) = mpsc::channel();
         Self {
             state,
+            drafts_revision: 0,
             schedule: WriteSchedule::default(),
             commands: None,
             outcomes,
@@ -201,6 +205,10 @@ impl StateWriteRunner {
 
     pub fn state(&self) -> &LocalState {
         &self.state
+    }
+
+    pub fn drafts_revision(&self) -> u64 {
+        self.drafts_revision
     }
 
     pub fn has_pending_writes(&self) -> bool {
@@ -271,6 +279,7 @@ impl StateWriteRunner {
 
     pub fn set_drafts(&mut self, drafts: BTreeMap<String, Draft>, now_ms: i64) {
         self.state.drafts = drafts;
+        self.drafts_revision = self.drafts_revision.wrapping_add(1);
         self.schedule = schedule_draft_write(self.schedule, now_ms);
     }
 

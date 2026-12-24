@@ -1,5 +1,7 @@
 //! Main window wiring for the draft route, composer and saved draft writes.
 
+use std::sync::Arc;
+
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Window};
 
 use crate::app_lifecycle::{
@@ -23,7 +25,7 @@ use crate::timeline_layout::column_layout;
 pub struct DraftHost {
     pub composer: Option<Entity<ComposerView>>,
     pub bound_draft_id: Option<String>,
-    pub open_draft_text: Option<String>,
+    pub open_draft_text: Option<Arc<str>>,
     pub focus_pending: bool,
     pub reset_pending: bool,
     pub area_width: f32,
@@ -94,7 +96,8 @@ impl MainWindow {
                 current.as_deref(),
             )
         })
-        .flatten();
+        .flatten()
+        .map(Arc::<str>::from);
         self.drafts.bound_draft_id = route_draft.clone();
         self.drafts.focus_pending = route_draft.is_some();
         self.drafts.reset_pending = route_draft.is_some();

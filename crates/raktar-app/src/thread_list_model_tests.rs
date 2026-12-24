@@ -94,6 +94,7 @@ fn v4_thread_list_key_changes_for_each_input() {
         open_thread: Some("t1".to_string()),
         visits_revision: 1,
         tick_revision: 1,
+        drafts_revision: 1,
     };
     assert_eq!(base, base.clone());
     let mut changed = base.clone();
@@ -110,6 +111,11 @@ fn v4_thread_list_key_changes_for_each_input() {
     assert_ne!(base, changed);
     let changed = ThreadListKey {
         tick_revision: 2,
+        ..base.clone()
+    };
+    assert_ne!(base, changed);
+    let changed = ThreadListKey {
+        drafts_revision: 2,
         ..base.clone()
     };
     assert_ne!(base, changed);

@@ -74,6 +74,56 @@ fn unanswered(thread_id: &str, run_id: &str) -> StopModel {
 }
 
 #[test]
+fn b46_next_tick_is_one_second_and_none_without_a_line() {
+    assert_eq!(StopModel::new().next_tick_in("t1"), None);
+    let (model, _) = step(
+        ready_in_thread("t1", "r1"),
+        at(0, 0),
+        press("t1", "r1", "c1"),
+    );
+    assert_eq!(model.next_tick_in("t1"), Some(Duration::from_secs(1)));
+    let (model, _) = step(model, at(400, 0), StopInput::Tick);
+    assert_eq!(model.next_tick_in("t1"), Some(Duration::from_millis(600)));
+    let (model, _) = step(model, at(1_000, 1), StopInput::Tick);
+    assert_eq!(model.next_tick_in("t1"), Some(Duration::from_secs(1)));
+    let (model, _) = step(
+        model,
+        at(2_000, 2),
+        StopInput::RunChanged {
+            thread_id: "t1".to_string(),
+            run: Some(PresentedRun::from_raw("r1", "interrupted", None, false)),
+        },
+    );
+    assert_eq!(model.next_tick_in("t1"), None);
+}
+
+#[test]
+fn b46_presented_run_reads_stop_time_and_hold_from_projection() {
+    let projection = json!({
+        "runs": [
+            {
+                "run_id": "r1",
+                "status": "running",
+                "stop_requested_at": "1970-01-01T00:00:05Z",
+                "on_hold": false
+            },
+            {"run_id": "r2", "status": "queued", "on_hold": true}
+        ]
+    });
+    let running = presented_run_from_projection("r1", "running", Some(&projection));
+    assert_eq!(running.stop_requested_at, Some(ts(5)));
+    assert!(running.is_active());
+    let held = presented_run_from_projection("r2", "queued", Some(&projection));
+    assert!(held.on_hold && !held.is_active());
+    let missing = presented_run_from_projection("r9", "starting", Some(&projection));
+    assert_eq!(missing.stop_requested_at, None);
+    assert!(missing.is_active());
+    let unknown = presented_run_from_projection("r1", "future-state", Some(&projection));
+    assert_eq!(unknown.status, None);
+    assert!(!unknown.is_active());
+}
+
+#[test]
 fn a14_b20_b22_b46_press_shows_pending_line_then_unanswered_after_ten_seconds() {
     let (model, outputs) = step(
         ready_in_thread("t1", "r1"),

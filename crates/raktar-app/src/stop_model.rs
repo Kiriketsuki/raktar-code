@@ -8,6 +8,7 @@ use raktar_client::{
     ClientError, ConnectionState, EmergencyStopOutcome, EmergencyStopReply, FailureReason,
     StopThreadReply,
 };
+use serde_json::Value;
 
 use crate::notices::NoticeKind;
 use crate::stop_texts;
@@ -15,6 +16,11 @@ use crate::thread_status::ThreadStatus;
 
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const SUPERSEDED_REASON: &str = "superseded";
+const RUNS_FIELD: &str = "runs";
+const RUN_ID_FIELD: &str = "run_id";
+const STOP_REQUESTED_AT_FIELD: &str = "stop_requested_at";
+const ON_HOLD_FIELD: &str = "on_hold";
+const MILLIS_PER_SECOND: u128 = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopClock {
@@ -51,6 +57,29 @@ impl PresentedRun {
         self.status.is_some_and(ThreadStatus::is_active)
             && !(self.on_hold && self.status == Some(ThreadStatus::Queued))
     }
+}
+
+/// Join the server chosen presented run with its run record in the thread data.
+pub fn presented_run_from_projection(
+    run_id: &str,
+    status: &str,
+    projection: Option<&Value>,
+) -> PresentedRun {
+    let run = projection
+        .and_then(|value| value.get(RUNS_FIELD))
+        .and_then(Value::as_array)
+        .and_then(|runs| {
+            runs.iter()
+                .find(|run| text_field(run, RUN_ID_FIELD) == Some(run_id))
+        });
+    let stop_requested_at = run
+        .and_then(|run| run.get(STOP_REQUESTED_AT_FIELD))
+        .and_then(Value::as_str);
+    let on_hold = run
+        .and_then(|run| run.get(ON_HOLD_FIELD))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    PresentedRun::from_raw(run_id, status, stop_requested_at, on_hold)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -316,6 +345,23 @@ impl StopModel {
         self.runs
             .get(thread_id)
             .is_some_and(PresentedRun::is_active)
+    }
+
+    /// Time to the next one second tick of a shown stop line. None without a line.
+    pub fn next_tick_in(&self, thread_id: &str) -> Option<Duration> {
+        let session = self.sessions.get(thread_id)?;
+        let run = self.runs.get(thread_id)?;
+        if run.run_id != session.run_id || !run.is_active() {
+            return None;
+        }
+        let millis = session.elapsed(self.now).as_millis();
+        let remainder = millis % MILLIS_PER_SECOND;
+        let wait = if remainder == 0 {
+            MILLIS_PER_SECOND
+        } else {
+            MILLIS_PER_SECOND - remainder
+        };
+        Some(Duration::from_millis(u64::try_from(wait).unwrap_or(1_000)))
     }
 
     /// One step of the state machine. It returns the next value and the effects to run.
@@ -672,6 +718,10 @@ fn is_lost_connection(error: &ClientError, connected: bool) -> bool {
                 | FailureReason::NoAnswer
         )
     )
+}
+
+fn text_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    value.get(field).and_then(Value::as_str)
 }
 
 /// Map the Stop thread reply of the client to the state machine outcome.

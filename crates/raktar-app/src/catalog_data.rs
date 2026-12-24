@@ -11,6 +11,10 @@ pub use crate::thread_data::{ThreadData, ThreadFailure};
 pub const LAST_PERSON_MESSAGE_AT_FIELD: &str = "last_person_message_at";
 pub const CREATED_AT_FIELD: &str = "created_at";
 pub const UPDATED_AT_FIELD: &str = "updated_at";
+pub const PROVIDER_FIELD: &str = "provider";
+pub const PRESENTED_RUN_FIELD: &str = "presented_run";
+pub const RUN_ID_FIELD: &str = "run_id";
+pub const STATUS_FIELD: &str = "status";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRow {
@@ -28,6 +32,14 @@ pub struct ThreadRow {
     pub retired: bool,
     pub created_at: Option<Timestamp>,
     pub last_person_message_at: Option<Timestamp>,
+    pub provider: String,
+    pub presented_run: Option<PresentedRunRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentedRunRow {
+    pub run_id: String,
+    pub status: String,
 }
 
 impl ThreadRow {

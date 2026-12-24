@@ -290,6 +290,8 @@ fn r1_10_catalog_rows_share_one_allocation_between_readers() {
             retired: false,
             created_at: "2027-01-01T00:00:00Z".parse().ok(),
             last_person_message_at: None,
+            provider: String::new(),
+            presented_run: None,
         }]
         .into(),
     };

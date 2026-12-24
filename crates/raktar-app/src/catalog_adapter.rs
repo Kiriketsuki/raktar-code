@@ -5,7 +5,8 @@ use raktar_wire::{CATALOG_ROW_ID_FIELD, PAYLOAD_FIELD_WORKSPACE_ROOT};
 use serde_json::Value;
 
 use crate::catalog_data::{
-    CREATED_AT_FIELD, LAST_PERSON_MESSAGE_AT_FIELD, ProjectRow, ThreadRow, UPDATED_AT_FIELD,
+    CREATED_AT_FIELD, LAST_PERSON_MESSAGE_AT_FIELD, PRESENTED_RUN_FIELD, PROVIDER_FIELD,
+    PresentedRunRow, ProjectRow, RUN_ID_FIELD, STATUS_FIELD, ThreadRow, UPDATED_AT_FIELD,
 };
 
 pub(crate) const ID_FIELD: &str = CATALOG_ROW_ID_FIELD;
@@ -37,6 +38,20 @@ pub(crate) fn thread_row(value: &Value) -> Option<ThreadRow> {
             .unwrap_or(false),
         created_at: parse_time(&text_field(value, CREATED_AT_FIELD)),
         last_person_message_at,
+        provider: text_field(value, PROVIDER_FIELD),
+        presented_run: parse_presented_run(value.get(PRESENTED_RUN_FIELD)),
+    })
+}
+
+fn parse_presented_run(value: Option<&Value>) -> Option<PresentedRunRow> {
+    let value = value?;
+    if value.is_null() {
+        return None;
+    }
+    let status = value.get(STATUS_FIELD)?.as_str()?.to_string();
+    Some(PresentedRunRow {
+        run_id: text_field(value, RUN_ID_FIELD),
+        status,
     })
 }
 
@@ -92,6 +107,23 @@ mod tests {
             thread_row(&json!({"id": "t8", "project_id": "p9"})).expect("thread row without time");
         assert_eq!(without_time.last_person_message_at, None);
         assert_eq!(without_time.created_at, None);
+        assert!(without_time.presented_run.is_none());
+        assert_eq!(without_time.provider, "");
+        let running = thread_row(&json!({
+            "id": "t7",
+            "project_id": "p9",
+            "provider": "local-acp",
+            "presented_run": {"run_id": "r1", "status": "running"},
+        }))
+        .expect("thread row with run");
+        assert_eq!(running.provider, "local-acp");
+        assert_eq!(
+            running.presented_run,
+            Some(PresentedRunRow {
+                run_id: "r1".to_string(),
+                status: "running".to_string(),
+            })
+        );
         let project = project_row(&json!({"id": "p9", "title": "Nine", "updated_at": "t"}))
             .expect("project row");
         assert_eq!(project.updated_at, None);

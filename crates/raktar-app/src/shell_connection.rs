@@ -161,49 +161,14 @@ impl LocalConnectionShell {
     /// Retry from the banner. It waits for the readiness report too.
     pub fn retry(&mut self) -> Result<(), ShellConnectionError> {
         let now = Instant::now();
-        self.drop_streams_for_retry();
-        if let Some(client) = self.client.as_ref()
-            && let Err(error) = client.retry()
-        {
-            self.stream_notices.clear();
-            return Err(error.into());
+        if self.last_connection == ConnectionState::Connected {
+            self.apply_connection_state(ConnectionState::Connecting, now);
         }
-        self.start_streams_after_retry(now);
+        if let Some(client) = self.client.as_ref() {
+            client.retry()?;
+        }
         self.poll_updates();
-        self.poll_streams(now);
         Ok(())
-    }
-
-    fn drop_streams_for_retry(&mut self) {
-        self.streams = None;
-        self.environment = None;
-        self.catalog_subscription = None;
-        self.thread_subscription = None;
-        self.thread_lookups.clear();
-        self.last_catalog = None;
-        self.last_catalog_revision = None;
-        self.last_thread_revision = None;
-        self.last_thread = None;
-        self.stream_notices.clear();
-    }
-
-    fn start_streams_after_retry(&mut self, now: Instant) {
-        let mut controller = StreamController::new();
-        let mut actions = controller.start(now);
-        if let Some(thread_id) = self.desired_thread_id.clone() {
-            actions.extend(controller.route_changed(Some(thread_id), now));
-        }
-        self.streams = Some(controller);
-        self.run_stream_actions(actions);
-        let mut link = EnvironmentLink::new();
-        link.connection_changed(
-            ConnectionState::Connecting,
-            ConnectionState::Connected,
-            self.client.as_deref(),
-            now,
-        );
-        self.environment = Some(link);
-        self.last_connection = ConnectionState::Connecting;
     }
 
     /// Stop the local server process and the client thread.
@@ -383,19 +348,23 @@ impl LocalConnectionShell {
         self.poll_environment_events(now);
         let state = self.view.state;
         if self.last_connection != state {
-            let previous = self.last_connection;
-            self.last_connection = state;
-            if previous == ConnectionState::Connected && state != ConnectionState::Connected {
-                self.close_catalog_subscription();
-                self.close_thread_subscription();
-                self.apply_to_controller(|controller| controller.connection_lost(now));
-            } else if state == ConnectionState::Connected {
-                self.apply_to_controller(|controller| controller.connection_ready(now));
-            }
-            self.change_environment_connection(previous, state, now);
+            self.apply_connection_state(state, now);
         }
         self.apply_to_controller(|controller| controller.tick(now));
         self.tick_environment(now);
+    }
+
+    fn apply_connection_state(&mut self, state: ConnectionState, now: Instant) {
+        let previous = self.last_connection;
+        self.last_connection = state;
+        if previous == ConnectionState::Connected && state != ConnectionState::Connected {
+            self.close_catalog_subscription();
+            self.close_thread_subscription();
+            self.apply_to_controller(|controller| controller.connection_lost(now));
+        } else if state == ConnectionState::Connected {
+            self.apply_to_controller(|controller| controller.connection_ready(now));
+        }
+        self.change_environment_connection(previous, state, now);
     }
 
     fn drain_lookup_events(&mut self) {

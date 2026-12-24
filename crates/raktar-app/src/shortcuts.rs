@@ -12,6 +12,8 @@ pub const CONTROL_MODIFIER_LABEL: &str = "Control";
 pub const ALT_MODIFIER_LABEL: &str = "Alt";
 pub const SHIFT_MODIFIER_LABEL: &str = "Shift";
 pub const SIDEBAR_TOGGLE_KEY: &str = "b";
+pub const WORK_PANEL_TOGGLE_KEY: &str = "b";
+pub const CLOSE_PANEL_TAB_KEY: &str = "w";
 pub const LABEL_SEPARATOR: &str = "+";
 pub const GPUI_SEPARATOR: &str = "-";
 pub const GPUI_PRIMARY_MACOS: &str = "cmd";
@@ -80,6 +82,23 @@ pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> V
     } else {
         chords
     }
+}
+
+/// The default work panel shortcut of spec 16 B3.
+pub fn effective_work_panel_toggle_chord() -> Chord {
+    Chord {
+        primary: true,
+        command: false,
+        control: false,
+        alt: true,
+        shift: false,
+        key: WORK_PANEL_TOGGLE_KEY.to_string(),
+    }
+}
+
+/// The default close panel tab shortcut of spec 15.
+pub fn effective_close_panel_tab_chord() -> Chord {
+    Chord::primary(CLOSE_PANEL_TAB_KEY)
 }
 
 /// Turn one chord and platform into the words that a control label shows.
@@ -186,5 +205,24 @@ mod tests {
         let chord = effective_sidebar_toggle_chord(None);
         assert_eq!(chord_keybinding_text(&chord, Platform::MacOs), "cmd-b");
         assert_eq!(chord_keybinding_text(&chord, Platform::Other), "ctrl-b");
+    }
+
+    #[test]
+    fn b3_b13_a1_a2_work_panel_chords_match_the_default_bindings() {
+        let toggle = effective_work_panel_toggle_chord();
+        assert!(toggle.primary && toggle.alt && !toggle.control && !toggle.shift);
+        assert_eq!(toggle.key, "b");
+        assert_eq!(shortcut_label(&toggle, Platform::MacOs), "Command+Alt+B");
+        assert_eq!(shortcut_label(&toggle, Platform::Other), "Control+Alt+B");
+        assert_eq!(chord_keybinding_text(&toggle, Platform::MacOs), "cmd-alt-b");
+        assert_eq!(
+            chord_keybinding_text(&toggle, Platform::Other),
+            "ctrl-alt-b"
+        );
+        let close = effective_close_panel_tab_chord();
+        assert!(close.primary && !close.alt && !close.control && !close.shift);
+        assert_eq!(close.key, "w");
+        assert_eq!(chord_keybinding_text(&close, Platform::MacOs), "cmd-w");
+        assert_eq!(chord_keybinding_text(&close, Platform::Other), "ctrl-w");
     }
 }

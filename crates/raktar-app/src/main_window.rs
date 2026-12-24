@@ -132,6 +132,10 @@ pub fn open_main_window(cx: &mut App) {
         open_error_window(cx, ErrorOrigin::Startup, message);
         return;
     }
+    if let Err(message) = crate::work_panel_controller::bind_work_panel_shortcuts(cx) {
+        open_error_window(cx, ErrorOrigin::Startup, message);
+        return;
+    }
     let placement = current_placement(cx).unwrap_or_else(|| default_placement(primary_display(cx)));
     let title = window_title(None, None);
     let options = main_window_options(placement, title);
@@ -205,6 +209,7 @@ pub struct MainWindow {
     pub(crate) sidebar_toggle_focus: FocusHandle,
     pub(crate) sidebar_overlay_focus: FocusHandle,
     pub(crate) overlay_focus_return: FocusReturn,
+    pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
     pub(crate) notice_model: ConnectionNoticeModel,
     pub(crate) current_notice: Option<ConnectionNotice>,
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
@@ -258,6 +263,7 @@ impl MainWindow {
             sidebar_toggle_focus: cx.focus_handle(),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
+            work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
             notice_model: ConnectionNoticeModel::new(),
             current_notice: None,
             notice_view: None,
@@ -412,6 +418,7 @@ impl MainWindow {
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resize_sidebar_frame(viewport_width(window), window, cx);
+        self.sync_work_panel_overlay(Some(&mut *window), cx);
         let (bounds, maximized) = window_bounds_of(window);
         let now = runtime_now(&*cx);
         bounds_changed(cx, bounds, maximized, now);

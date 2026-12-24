@@ -58,6 +58,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
         self.maybe_start_home_draft(cx);
+        self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
         cx.notify();
     }
@@ -68,6 +69,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
         self.maybe_start_home_draft(cx);
+        self.sync_work_panel_overlay(Some(&mut *window), cx);
         self.sync_thread(before, cx);
         cx.notify();
     }
@@ -77,6 +79,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
         self.maybe_start_home_draft(cx);
+        self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
         cx.notify();
     }
@@ -86,6 +89,7 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_thread(data);
         self.maybe_start_home_draft(cx);
+        self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
         cx.notify();
     }
@@ -151,7 +155,8 @@ impl MainWindow {
             home_note: self.home_note,
             timeline: &self.timeline,
         };
-        render_route_content(theme, self.view.result(), input)
+        let content = render_route_content(theme, self.view.result(), input);
+        self.render_work_panel_route(theme, content, cx)
     }
 
     fn draft_content(&self, cx: &App) -> DraftViewContent {

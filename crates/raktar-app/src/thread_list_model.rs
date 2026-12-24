@@ -109,12 +109,14 @@ pub fn effective_last_visit(
     row: &ThreadRow,
     saved_visits: &BTreeMap<String, i64>,
 ) -> Option<Timestamp> {
-    match row.last_visited_at {
+    let server = match row.last_visited_at {
         ServerVisitTime::Value(value) => value,
-        ServerVisitTime::Absent => saved_visits
-            .get(&row.thread_id)
-            .and_then(|millis| Timestamp::from_millisecond(*millis).ok()),
-    }
+        ServerVisitTime::Absent => None,
+    };
+    let saved = saved_visits
+        .get(&row.thread_id)
+        .and_then(|millis| Timestamp::from_millisecond(*millis).ok());
+    server.max(saved)
 }
 
 pub fn unread_state(

@@ -1,4 +1,6 @@
 use super::*;
+use crate::catalog_data::ServerVisitTime;
+use crate::thread_list_model::{UnreadState, effective_last_visit, unread_state};
 
 fn at(seconds: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + seconds).expect("timestamp")
@@ -169,4 +171,122 @@ fn v8_opened_sends_none_when_last_visit_covers_change() {
     assert_eq!(visit, None);
     let (_, visit) = machine.focus_gained(secs(5), Some(at(15)));
     assert_eq!(visit, None);
+}
+
+#[test]
+fn visit_call_one_visit_gives_one_call_and_nothing_new_gives_none() {
+    let mut outbox = VisitOutbox::new();
+    let visit = outbox
+        .deliver(true, "t1", 100)
+        .expect("one call for the visit");
+    assert_eq!(
+        visit,
+        PendingVisit {
+            thread_id: "t1".to_string(),
+            visit_ms: 100,
+        }
+    );
+    assert!(outbox.take_pending(true).is_empty());
+    outbox.started("c1".to_string(), visit);
+    assert_eq!(outbox.finished("c1", None), None);
+    assert_eq!(outbox.deliver(true, "t1", 100), None);
+    let mut row = ThreadRow::plain("t1", "p1", "Title");
+    row.updated_at = Some(at(100));
+    assert_eq!(
+        ThreadVisitMarker::from_row(&row),
+        ThreadVisitMarker::from_row(&row.clone())
+    );
+    assert!(outbox.in_flight.is_empty());
+    assert_eq!(
+        outbox
+            .deliver(true, "t1", 101)
+            .expect("next visit")
+            .visit_ms,
+        101
+    );
+}
+
+#[test]
+fn visit_call_refusal_logs_without_notice_or_repeat() {
+    let mut outbox = VisitOutbox::new();
+    let visit = outbox.deliver(true, "t1", 100).expect("call");
+    outbox.started("c1".to_string(), visit);
+    let failure = outbox
+        .finished("c1", Some("scope-denied"))
+        .expect("failure log");
+    assert_eq!(
+        failure,
+        VisitFailure {
+            thread_id: "t1".to_string(),
+            error: "scope-denied",
+        }
+    );
+    assert!(outbox.in_flight.is_empty());
+    assert!(outbox.take_pending(true).is_empty());
+    assert_eq!(outbox.deliver(true, "t1", 100), None);
+    let mut row = ThreadRow::plain("t1", "p1", "Title");
+    row.last_visited_at = ServerVisitTime::Value(Some(at(5)));
+    let mut saved = BTreeMap::new();
+    saved.insert("t1".to_string(), at(100).as_millisecond());
+    let last_visit = effective_last_visit(&row, &saved);
+    assert_eq!(last_visit, Some(at(100)));
+    let run = crate::catalog_data::PresentedRunRow {
+        status: "failed".to_string(),
+        completed_at: Some(at(100)),
+        ..Default::default()
+    };
+    assert_eq!(unread_state(Some(&run), last_visit), UnreadState::None);
+}
+
+#[test]
+fn visit_call_waits_for_connection_and_goes_out_once() {
+    let mut outbox = VisitOutbox::new();
+    assert_eq!(outbox.deliver(false, "t1", 100), None);
+    assert!(outbox.in_flight.is_empty());
+    assert!(outbox.take_pending(false).is_empty());
+    let pending = outbox.take_pending(true);
+    assert_eq!(
+        pending,
+        vec![PendingVisit {
+            thread_id: "t1".to_string(),
+            visit_ms: 100,
+        }]
+    );
+    assert!(outbox.take_pending(true).is_empty());
+    outbox.started("c1".to_string(), pending[0].clone());
+    let failure = outbox
+        .finished("c1", Some("transport"))
+        .expect("lost call log");
+    assert_eq!(failure.error, "transport");
+    assert_eq!(outbox.deliver(true, "t1", 100), None);
+    assert!(outbox.take_pending(true).is_empty());
+}
+
+#[test]
+fn visit_call_reply_after_a_thread_change_keeps_the_newer_visit() {
+    let mut outbox = VisitOutbox::new();
+    let first = outbox.deliver(true, "t1", 100).expect("first call");
+    outbox.started("c1".to_string(), first);
+    let second = outbox.deliver(true, "t1", 200).expect("second call");
+    outbox.started("c2".to_string(), second);
+    let failure = outbox
+        .finished("c1", Some("transport"))
+        .expect("old reply log");
+    assert_eq!(failure.thread_id, "t1");
+    assert!(outbox.in_flight.contains_key("c2"));
+    assert_eq!(outbox.finished("c2", None), None);
+    assert!(outbox.pending.is_empty());
+    let mut row = ThreadRow::plain("t1", "p1", "Title");
+    row.last_visited_at = ServerVisitTime::Value(Some(at(100)));
+    let mut saved = BTreeMap::new();
+    saved.insert("t1".to_string(), at(200).as_millisecond());
+    assert_eq!(effective_last_visit(&row, &saved), Some(at(200)));
+}
+
+#[test]
+fn visit_time_text_keeps_the_saved_millisecond() {
+    let millis = at(10).as_millisecond() + 123;
+    let text = visit_time_text(millis).expect("visit time text");
+    let parsed: Timestamp = text.parse().expect("parse visit time");
+    assert_eq!(parsed.as_millisecond(), millis);
 }

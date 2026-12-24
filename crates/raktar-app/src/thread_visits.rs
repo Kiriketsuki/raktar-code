@@ -1,5 +1,6 @@
 //! Pure visit state machine of spec 13 B35, B39, B53 and A19.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -277,6 +278,83 @@ pub fn visit_millis_ceil(time: Timestamp) -> i64 {
     } else {
         millis.saturating_add(1)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingVisit {
+    pub thread_id: String,
+    pub visit_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitFailure {
+    pub thread_id: String,
+    pub error: &'static str,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VisitOutbox {
+    last_delivered: BTreeMap<String, i64>,
+    pending: VecDeque<PendingVisit>,
+    in_flight: BTreeMap<String, String>,
+}
+
+impl VisitOutbox {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn deliver(
+        &mut self,
+        connected: bool,
+        thread_id: &str,
+        visit_ms: i64,
+    ) -> Option<PendingVisit> {
+        if self
+            .last_delivered
+            .get(thread_id)
+            .is_some_and(|last| visit_ms <= *last)
+        {
+            return None;
+        }
+        self.last_delivered.insert(thread_id.to_string(), visit_ms);
+        let visit = PendingVisit {
+            thread_id: thread_id.to_string(),
+            visit_ms,
+        };
+        if connected {
+            Some(visit)
+        } else {
+            self.pending.push_back(visit);
+            None
+        }
+    }
+
+    pub fn take_pending(&mut self, connected: bool) -> Vec<PendingVisit> {
+        if !connected {
+            return Vec::new();
+        }
+        self.pending.drain(..).collect()
+    }
+
+    pub fn started(&mut self, command_id: String, visit: PendingVisit) {
+        self.in_flight.insert(command_id, visit.thread_id);
+    }
+
+    pub fn finished(
+        &mut self,
+        command_id: &str,
+        error: Option<&'static str>,
+    ) -> Option<VisitFailure> {
+        let thread_id = self.in_flight.remove(command_id)?;
+        error.map(|error| VisitFailure { thread_id, error })
+    }
+}
+
+pub fn visit_time_text(visit_ms: i64) -> Option<String> {
+    Timestamp::from_millisecond(visit_ms)
+        .ok()
+        .map(|time| time.to_string())
 }
 
 #[cfg(test)]

@@ -11,9 +11,11 @@ use gpui::{
     UniformListScrollHandle, Window, div, point, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
+use raktar_client::{ClientError, ConnectionState, VisitThreadInput, VisitThreadReply};
 
 use crate::app_lifecycle::{fatal_shown, runtime_now, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
+use crate::client_ids::{new_command_id, random_id_source};
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
 use crate::route_view::Route;
@@ -30,11 +32,16 @@ use crate::thread_list_model::{
     EVERY_SECOND, ThreadList, ThreadListInput, ThreadListKey, ThreadListRow, ThreadListTick,
     build_thread_list, effective_last_visit,
 };
-use crate::thread_visits::{ThreadVisitMarker, ThreadVisits, visit_millis_ceil};
+use crate::thread_visits::{
+    PendingVisit, ThreadVisitMarker, ThreadVisits, VisitOutbox, visit_millis_ceil, visit_time_text,
+};
 
 pub const SIDEBAR_NEW_THREAD_ID: &str = "sidebar-new-thread";
 const THREAD_ROWS_LIST_ID: &str = "thread-list-rows";
 const EMPTY_NOTE_ID: &str = "sidebar-empty-note";
+const VISIT_FAILED_LOG_EVENT: &str = "thread_visit_failed";
+const VISIT_ERROR_START: &str = "start";
+const VISIT_ERROR_TIME: &str = "visit-time";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListTimer {
@@ -75,6 +82,7 @@ pub(crate) struct ThreadListView {
     visit_thread_id: Option<String>,
     visit_machine: ThreadVisits,
     visit_seen: Option<ThreadVisitMarker>,
+    visit_outbox: VisitOutbox,
     visit_focused: bool,
 }
 
@@ -95,6 +103,7 @@ impl ThreadListView {
             visit_thread_id: None,
             visit_machine: ThreadVisits::new(),
             visit_seen: None,
+            visit_outbox: VisitOutbox::new(),
             visit_focused: false,
         }
     }
@@ -229,10 +238,60 @@ impl MainWindow {
     }
 
     fn deliver_thread_visit(&mut self, thread_id: &str, visit: Timestamp, cx: &mut Context<Self>) {
-        // Issue #367 sends the typed Visit thread command here before the saved time.
-        crate::app_lifecycle::record_thread_visit(cx, thread_id, visit_millis_ceil(visit));
+        let visit_ms = visit_millis_ceil(visit);
+        crate::app_lifecycle::record_thread_visit(cx, thread_id, visit_ms);
+        let connected = self.state.connection.state == ConnectionState::Connected;
+        if let Some(pending) = self
+            .thread_list
+            .visit_outbox
+            .deliver(connected, thread_id, visit_ms)
+        {
+            self.start_visit_call(pending, cx);
+        }
         self.thread_list.visits_revision = self.thread_list.visits_revision.wrapping_add(1);
         cx.notify();
+    }
+
+    pub(crate) fn sync_pending_thread_visits(&mut self, cx: &mut Context<Self>) {
+        let connected = self.state.connection.state == ConnectionState::Connected;
+        let pending = self.thread_list.visit_outbox.take_pending(connected);
+        for visit in pending {
+            self.start_visit_call(visit, cx);
+        }
+    }
+
+    pub(crate) fn apply_visit_thread_result(
+        &mut self,
+        command_id: &str,
+        result: Result<VisitThreadReply, ClientError>,
+    ) {
+        let error = result.as_ref().err().map(ClientError::tag);
+        if let Some(failure) = self.thread_list.visit_outbox.finished(command_id, error) {
+            log_visit_failure(&failure.thread_id, failure.error);
+        }
+    }
+
+    fn start_visit_call(&mut self, visit: PendingVisit, cx: &mut Context<Self>) {
+        let Some(visit_time) = visit_time_text(visit.visit_ms) else {
+            log_visit_failure(&visit.thread_id, VISIT_ERROR_TIME);
+            return;
+        };
+        let command_id = match new_command_id(random_id_source) {
+            Ok(command_id) => command_id,
+            Err(error) => {
+                log_visit_failure(&visit.thread_id, error.tag());
+                return;
+            }
+        };
+        let input = VisitThreadInput {
+            thread_id: visit.thread_id.clone(),
+            visit_time,
+        };
+        if crate::app_lifecycle::start_thread_visit(cx, command_id.clone(), input) {
+            self.thread_list.visit_outbox.started(command_id, visit);
+        } else {
+            log_visit_failure(&visit.thread_id, VISIT_ERROR_START);
+        }
     }
 
     fn advance_visit_tick(&mut self, cx: &mut Context<Self>) {
@@ -646,6 +705,13 @@ fn attach_title(element: Stateful<Div>, row: &ThreadListRow) -> Stateful<Div> {
 
 fn visit_last_visit(cx: &App, row: &ThreadRow) -> Option<Timestamp> {
     with_sidebar_visits(cx, |saved| effective_last_visit(row, saved)).flatten()
+}
+
+fn log_visit_failure(thread_id: &str, error: &'static str) {
+    crate::app_log_writer::log_event(
+        VISIT_FAILED_LOG_EVENT,
+        &[("thread_id", thread_id), ("error", error)],
+    );
 }
 
 fn attach_status_slot(element: Stateful<Div>, row: &ThreadListRow, theme: &Theme) -> Stateful<Div> {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_data::{PendingRequestRow, PresentedRunRow};
+use crate::catalog_data::{PendingRequestRow, PresentedRunRow, ServerVisitTime};
 
 fn at(seconds: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + seconds).expect("timestamp")
@@ -113,6 +113,27 @@ fn v4_thread_list_key_changes_for_each_input() {
         ..base.clone()
     };
     assert_ne!(base, changed);
+}
+
+#[test]
+fn visit_time_is_the_newer_of_saved_and_server() {
+    let mut row = row("newest", "p1");
+    let mut saved = BTreeMap::new();
+    saved.insert("newest".to_string(), at(120).as_millisecond());
+    row.last_visited_at = ServerVisitTime::Value(Some(at(100)));
+    assert_eq!(effective_last_visit(&row, &saved), Some(at(120)));
+    row.last_visited_at = ServerVisitTime::Value(Some(at(150)));
+    assert_eq!(effective_last_visit(&row, &saved), Some(at(150)));
+    row.last_visited_at = ServerVisitTime::Value(Some(at(120)));
+    assert_eq!(effective_last_visit(&row, &saved), Some(at(120)));
+    row.last_visited_at = ServerVisitTime::Value(None);
+    assert_eq!(effective_last_visit(&row, &saved), Some(at(120)));
+    row.last_visited_at = ServerVisitTime::Absent;
+    assert_eq!(effective_last_visit(&row, &saved), Some(at(120)));
+    saved.remove("newest");
+    assert_eq!(effective_last_visit(&row, &saved), None);
+    row.last_visited_at = ServerVisitTime::Value(Some(at(100)));
+    assert_eq!(effective_last_visit(&row, &saved), Some(at(100)));
 }
 
 #[test]

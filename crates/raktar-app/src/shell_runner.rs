@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, ClientError, CreateProjectInput,
-    SendMessageInput, SendMessageReply,
+    SendMessageInput, SendMessageReply, VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -51,6 +51,10 @@ pub enum ShellEvent {
         command_id: String,
         result: Result<SendMessageReply, ClientError>,
     },
+    VisitThread {
+        command_id: String,
+        result: Result<VisitThreadReply, ClientError>,
+    },
 }
 
 enum ShellCommand {
@@ -69,6 +73,10 @@ enum ShellCommand {
     SendMessage {
         command_id: String,
         input: SendMessageInput,
+    },
+    VisitThread {
+        command_id: String,
+        input: VisitThreadInput,
     },
 }
 
@@ -170,6 +178,14 @@ impl ShellHandle {
         self.send_command(ShellCommand::SendMessage { command_id, input })
     }
 
+    pub fn start_thread_visit(
+        &self,
+        command_id: String,
+        input: VisitThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::VisitThread { command_id, input })
+    }
+
     fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
@@ -209,6 +225,7 @@ fn run_worker(
     let mut project_calls: ProjectCalls = CommandRunner::new();
     let mut answer_calls: AnswerCalls = CommandRunner::new();
     let mut send_calls: SendCalls = CommandRunner::new();
+    let mut visit_calls: VisitCalls = CommandRunner::new();
     loop {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(command) => {
@@ -218,6 +235,7 @@ fn run_worker(
                     &mut project_calls,
                     &mut answer_calls,
                     &mut send_calls,
+                    &mut visit_calls,
                     &events,
                 );
                 if !keep {
@@ -231,6 +249,7 @@ fn run_worker(
             &mut project_calls,
             &mut answer_calls,
             &mut send_calls,
+            &mut visit_calls,
             &events,
         );
         match shell.step(origin.elapsed()) {
@@ -253,6 +272,7 @@ fn run_worker(
     project_calls.clear();
     answer_calls.clear();
     send_calls.clear();
+    visit_calls.clear();
     quit_shell(&mut shell, origin, &events);
 }
 
@@ -267,6 +287,7 @@ fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender
 type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
 type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
+type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
 
 fn handle_shell_command(
     shell: &mut LocalConnectionShell,
@@ -274,6 +295,7 @@ fn handle_shell_command(
     project_calls: &mut ProjectCalls,
     answer_calls: &mut AnswerCalls,
     send_calls: &mut SendCalls,
+    visit_calls: &mut VisitCalls,
     events: &Sender<ShellEvent>,
 ) -> bool {
     match command {
@@ -296,6 +318,9 @@ fn handle_shell_command(
         }
         ShellCommand::SendMessage { command_id, input } => {
             start_send_call(shell, command_id, input, send_calls, events);
+        }
+        ShellCommand::VisitThread { command_id, input } => {
+            start_visit_call(shell, command_id, input, visit_calls, events);
         }
     }
     true
@@ -354,6 +379,7 @@ fn poll_calls(
     project_calls: &mut ProjectCalls,
     answer_calls: &mut AnswerCalls,
     send_calls: &mut SendCalls,
+    visit_calls: &mut VisitCalls,
     events: &Sender<ShellEvent>,
 ) {
     for (command_id, result) in project_calls.poll_ready() {
@@ -364,6 +390,9 @@ fn poll_calls(
     }
     for (command_id, result) in send_calls.poll_ready() {
         emit(events, ShellEvent::SendMessage { command_id, result });
+    }
+    for (command_id, result) in visit_calls.poll_ready() {
+        emit(events, ShellEvent::VisitThread { command_id, result });
     }
 }
 
@@ -387,6 +416,29 @@ fn start_send_call(
     let call_id = command_id.clone();
     send_calls.start(command_id, async move {
         client.send_message(&call_id, input).await
+    });
+}
+
+fn start_visit_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: VisitThreadInput,
+    visit_calls: &mut VisitCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::VisitThread {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    visit_calls.start(command_id, async move {
+        client.visit_thread(&call_id, input).await
     });
 }
 

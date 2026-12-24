@@ -500,7 +500,8 @@ fn z3_refused_mode_change_before_send_keeps_discard_undo(cx: &mut TestAppContext
 fn assert_z9_mark_a11y(tree: &str) {
     let nodes = a11y_nodes(tree);
     let has_role = |n: &Value, expected: &str| {
-        n.get("role")
+        n.get("aria")
+            .and_then(|aria| aria.get("role"))
             .and_then(Value::as_str)
             .is_some_and(|r| r.eq_ignore_ascii_case(expected))
     };

@@ -274,9 +274,29 @@ impl MainWindow {
                 cx,
             )
         });
-        let right_edge = show_discard.then(|| self.thread_row_right_edge(row, &row_key, cx));
-        let hover_key = row_key;
-        let mut wrapper = div()
+        let mut wrapper = self.thread_row_wrapper(row, &row_key, cx);
+        if show_discard {
+            wrapper = wrapper.pr(px(SIDEBAR_ROW_PADDING_X));
+        }
+        if row.mark.open {
+            wrapper = wrapper
+                .bg(rgb(theme.palette.selection_background))
+                .relative()
+                .child(thread_open_bar(&theme));
+        }
+        wrapper.child(button).children(discard).into_any_element()
+    }
+
+    fn thread_row_wrapper(
+        &self,
+        row: &ThreadListRow,
+        row_key: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let hover_key = row_key.to_string();
+        let press_row = row_key.to_string();
+        let click_thread = row.thread_id.clone();
+        div()
             .id(format!("thread-row-wrap:{}", row.thread_id))
             .flex()
             .items_center()
@@ -285,18 +305,17 @@ impl MainWindow {
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 this.set_sidebar_row_hovered(hover_key.clone(), *hovered, cx);
             }))
-            .hover_listener_mode(HoverListenerMode::InputModalityIndependent);
-        if row.mark.open {
-            wrapper = wrapper
-                .bg(rgb(theme.palette.selection_background))
-                .relative()
-                .child(thread_open_bar(&theme));
-        }
-        wrapper
-            .child(button)
-            .children(discard)
-            .children(right_edge)
-            .into_any_element()
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                    this.thread_list.row_focus_from_pointer = Some(press_row.clone());
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_sidebar_thread(click_thread.clone(), window, cx);
+            }))
     }
 
     fn thread_row_element(
@@ -310,7 +329,6 @@ impl MainWindow {
         let row_id = thread_row_id(&row.thread_id);
         let debug_id = row_id.clone();
         let click_thread = row.thread_id.clone();
-        let press_row = row_id.clone();
         let right_pad = if has_discard {
             SIDEBAR_DISCARD_GAP
         } else {
@@ -334,42 +352,10 @@ impl MainWindow {
             .pr(px(right_pad))
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                    this.thread_list.row_focus_from_pointer = Some(press_row.clone());
-                    cx.notify();
-                }),
-            )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
                 this.open_sidebar_thread(click_thread.clone(), window, cx);
             }))
-    }
-
-    fn thread_row_right_edge(
-        &self,
-        row: &ThreadListRow,
-        row_id: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let press_row = row_id.to_string();
-        let click_thread = row.thread_id.clone();
-        div()
-            .id(format!("thread-row-edge:{}", row.thread_id))
-            .flex_none()
-            .w(px(SIDEBAR_ROW_PADDING_X))
-            .h_full()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                    this.thread_list.row_focus_from_pointer = Some(press_row.clone());
-                    cx.notify();
-                }),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_sidebar_thread(click_thread.clone(), window, cx);
-            }))
-            .into_any_element()
     }
 
     pub(crate) fn sidebar_row_focus(

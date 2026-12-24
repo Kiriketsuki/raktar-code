@@ -357,7 +357,6 @@ impl MainWindow {
         if !outcome.discarded {
             return;
         }
-        self.clear_hovered_row(&row_key);
         set_thread_text(cx, &key, String::new());
         if by_key {
             self.focus_after_keyboard_discard(&rows_before, &row_key, false, window, cx);

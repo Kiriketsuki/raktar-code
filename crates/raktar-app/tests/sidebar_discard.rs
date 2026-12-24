@@ -351,7 +351,8 @@ fn has_aria_pair(tree: &str, first: &str, second: &str) -> bool {
 
 fn has_dialog_role(tree: &str) -> bool {
     a11y_nodes(tree).iter().any(|n| {
-        n.get("role")
+        n.get("aria")
+            .and_then(|aria| aria.get("role"))
             .and_then(Value::as_str)
             .is_some_and(|r| r.eq_ignore_ascii_case("dialog"))
     })

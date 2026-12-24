@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ListAlignment, ListState, Render, Styled,
-    Subscription, Window, div, px,
+    App, AppContext, Context, Entity, IntoElement, ListState, Render, Styled, Subscription, Window,
+    div,
 };
 use raktar_client::ThreadNote;
 
@@ -19,9 +19,7 @@ use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 use crate::message_text_view::{MessageTextBlockView, MessageTextView};
 use crate::route_view::ThreadData;
-use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_follow::KeptPlace;
-use crate::timeline_history::HistoryLoadPort;
 use crate::timeline_layout::column_layout;
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
 use crate::timeline_row_view::TimelineEntry;
@@ -45,9 +43,7 @@ pub struct TimelineView {
     pub(crate) model: TimelineModel,
     pub(crate) approval: ApprovalViewState,
     pub(crate) tool_views: crate::tool_row_view::ToolViewState,
-    pub(crate) history_port: Option<Box<dyn HistoryLoadPort>>,
-    pub(crate) history_header: bool,
-    pub(crate) pending_anchor_gap: Option<(String, f32)>,
+    pub(crate) history: timeline_history_host::HistoryViewHost,
     pub(crate) list: ListState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
@@ -83,24 +79,12 @@ pub struct TimelineView {
 impl TimelineView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let started = cx.background_executor().now();
-        let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_END_BAND))
-            .with_uniform_item_height(px(TIMELINE_ROW_HEIGHT_HINT));
-        let weak = cx.weak_entity();
-        let state = list.clone();
-        list.set_scroll_handler(move |_event, window, cx| {
-            let state = state.clone();
-            let weak = weak.clone();
-            window.defer(cx, move |_window, cx| {
-                let _ = weak.update(cx, |view, cx| view.on_list_scrolled(&state, cx));
-            });
-        });
+        let list = Self::new_scroll_list(cx);
         Self {
             model: TimelineModel::new(),
             approval: ApprovalViewState::new(),
             tool_views: crate::tool_row_view::ToolViewState::new(),
-            history_port: None,
-            history_header: false,
-            pending_anchor_gap: None,
+            history: timeline_history_host::HistoryViewHost::default(),
             list,
             rows: Rc::new(RefCell::new(Vec::new())),
             entries: Rc::new(RefCell::new(Vec::new())),
@@ -171,8 +155,8 @@ impl TimelineView {
         self.tool_views.clear();
         self.hovered = None;
         self.note = None;
-        self.history_header = false;
-        self.pending_anchor_gap = None;
+        self.history.header = false;
+        self.clear_pending_anchor_gap();
         self.list.reset(0);
         cx.notify();
     }
@@ -236,7 +220,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_fold(&mut self, item_id: &str, cx: &mut Context<Self>) {
-        self.pending_anchor_gap = None;
+        self.clear_pending_anchor_gap();
         self.model.toggle_expanded(item_id);
         self.expanded = Rc::new(self.model.expanded_rows().clone());
         if self.entry_count > 0 {
@@ -250,7 +234,7 @@ impl TimelineView {
 
     pub(crate) fn jump_to_end(&mut self, cx: &mut Context<Self>) {
         self.pending_place = None;
-        self.pending_anchor_gap = None;
+        self.clear_pending_anchor_gap();
         self.model.jump_to_end();
         self.list.scroll_to_end();
         cx.notify();
@@ -285,9 +269,9 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
+    pub(super) fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
         self.pending_place = None;
-        self.pending_anchor_gap = None;
+        self.clear_pending_anchor_gap();
         let distance = distance_from_end(list, self.list_item_count());
         self.model.person_scrolled(distance);
         self.maybe_auto_load_older(list, cx);
@@ -335,11 +319,7 @@ impl TimelineView {
         self.sync_rows_with_policy(false, cx);
     }
 
-    pub(super) fn sync_rows_preserving_place(&mut self, cx: &mut Context<Self>) {
-        self.sync_rows_with_policy(true, cx);
-    }
-
-    fn sync_rows_with_policy(&mut self, preserve_anchor: bool, cx: &mut Context<Self>) {
+    pub(super) fn sync_rows_with_policy(&mut self, preserve_anchor: bool, cx: &mut Context<Self>) {
         #[cfg(test)]
         {
             self.full_sync_count = self.full_sync_count.saturating_add(1);
@@ -383,7 +363,7 @@ impl TimelineView {
             self.restore_previous_place(previous_entry, previous_visible);
             self.apply_header_gap(header_gap);
         } else {
-            self.pending_anchor_gap = None;
+            self.clear_pending_anchor_gap();
             self.restore_or_follow(previous_entry, previous_visible);
         }
     }
@@ -528,7 +508,7 @@ impl TimelineView {
         }
         let keep_anchor = !self.model.follow().is_following()
             && self.pending_place.is_none()
-            && self.pending_anchor_gap.is_none();
+            && !self.has_pending_anchor_gap();
         let anchor = keep_anchor.then(|| self.scroll_identity()).flatten();
         #[cfg(test)]
         {
@@ -542,23 +522,29 @@ impl TimelineView {
             self.last_flush_batch = ids.len();
         }
         let mut updated = false;
+        let mut spliced_before_gap = false;
         for id in ids {
-            updated |= self.flush_source(&id, cx);
-        }
-        if updated {
-            if self.model.follow().is_following() {
-                self.list.scroll_to_end();
-            } else if let Some(place) = self.pending_place.clone() {
-                if self.try_restore_place(&place) {
-                    self.pending_place = None;
-                }
-            } else if let Some((row, block, offset)) = anchor {
-                let _ = self.scroll_to_row(&row, block, offset);
+            let (changed, spliced) = self.flush_source(&id, cx);
+            updated |= changed;
+            if spliced && self.is_at_or_before_anchor_gap(&id) {
+                spliced_before_gap = true;
             }
+        }
+        if !updated || self.on_sources_flushed_for_gap(spliced_before_gap) {
+            return;
+        }
+        if self.model.follow().is_following() {
+            self.list.scroll_to_end();
+        } else if let Some(place) = self.pending_place.clone() {
+            if self.try_restore_place(&place) {
+                self.pending_place = None;
+            }
+        } else if let Some((row, block, offset)) = anchor {
+            let _ = self.scroll_to_row(&row, block, offset);
         }
     }
 
-    fn flush_source(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+    fn flush_source(&mut self, id: &str, cx: &mut Context<Self>) -> (bool, bool) {
         let Some((source, existing, old_count)) = self.text_sources.get(id).map(|state| {
             (
                 state.source.clone(),
@@ -566,7 +552,7 @@ impl TimelineView {
                 state.block_count,
             )
         }) else {
-            return false;
+            return (false, false);
         };
         let count = {
             let app: &App = cx;
@@ -579,23 +565,25 @@ impl TimelineView {
                 state.blocks = blocks.clone();
             }
             self.text_blocks.borrow_mut().insert(id.to_string(), blocks);
-            if let Some(&row_index) = self.row_positions.get(id) {
-                self.resync_row_entries(row_index);
-            }
+            let spliced = self
+                .row_positions
+                .get(id)
+                .copied()
+                .is_some_and(|row_index| self.resync_row_entries(row_index));
             self.resolve_parsed_place(id);
-            return true;
+            return (true, spliced);
         }
         if let Some(&row_index) = self.row_positions.get(id) {
             self.remeasure_row(row_index);
             self.resolve_parsed_place(id);
-            return true;
+            return (true, false);
         }
-        false
+        (false, false)
     }
 
-    fn resync_row_entries(&mut self, index: usize) {
+    fn resync_row_entries(&mut self, index: usize) -> bool {
         let Some(row) = self.rows.borrow().get(index).cloned() else {
-            return;
+            return false;
         };
         let count = match &row {
             Assistant(message) if !message.empty_response => self
@@ -605,12 +593,12 @@ impl TimelineView {
             _ => 0,
         };
         let entries = row_entries(index, &row, count);
-        self.replace_row_entries(index, entries);
+        self.replace_row_entries(index, entries)
     }
 
-    fn replace_row_entries(&mut self, index: usize, new_entries: Vec<TimelineEntry>) {
+    fn replace_row_entries(&mut self, index: usize, new_entries: Vec<TimelineEntry>) -> bool {
         let Some(old_range) = self.entry_ranges.get(index).cloned() else {
-            return;
+            return false;
         };
         let unchanged = {
             let entries = self.entries.borrow();
@@ -618,7 +606,7 @@ impl TimelineView {
         };
         if unchanged {
             self.remeasure_row(index);
-            return;
+            return false;
         }
         let old_len = old_range.len();
         let new_len = new_entries.len();
@@ -649,6 +637,7 @@ impl TimelineView {
         } else {
             self.entry_count.saturating_sub(old_len - new_len)
         };
+        true
     }
 
     pub(super) fn sync_row_at(&self, index: usize) {

@@ -777,11 +777,11 @@ fn stamp_snapshot_history(snapshot: &mut raktar_wire::ThreadSnapshot) {
     if let Some(has_older) = snapshot.has_older_items {
         object.insert(HAS_OLDER_ITEMS_FIELD.to_string(), Value::Bool(has_older));
     }
-    if let Some(token) = snapshot.older_page_token.clone() {
-        object.insert(OLDER_PAGE_TOKEN_FIELD.to_string(), Value::String(token));
-    } else if snapshot.has_older_items == Some(false) {
-        object.insert(OLDER_PAGE_TOKEN_FIELD.to_string(), Value::Null);
-    }
+    let token_value = match snapshot.older_page_token.clone() {
+        Some(token) => Value::String(token),
+        None => Value::Null,
+    };
+    object.insert(OLDER_PAGE_TOKEN_FIELD.to_string(), token_value);
 }
 
 fn thread_title(projection: Option<&Value>) -> Option<String> {

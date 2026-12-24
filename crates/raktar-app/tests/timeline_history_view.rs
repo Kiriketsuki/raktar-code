@@ -163,6 +163,73 @@ fn long_page(start: usize, end: usize) -> Vec<Value> {
     (start..=end).map(long_message).collect()
 }
 
+fn folded_user_message(ordinal: usize) -> Value {
+    let text = (1..=60)
+        .map(|line| format!("Folded user message {ordinal} line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({
+        "item_id": format!("m{ordinal}"),
+        "thread_id": "t1",
+        "run_id": format!("r{ordinal}"),
+        "ordinal": ordinal as u64,
+        "type": "message",
+        "status": "completed",
+        "body": {
+            "role": "user",
+            "maker": "user",
+            "text": text,
+            "created_at": "2027-01-15T08:00:00Z"
+        },
+        "updated_at": "2027-01-15T08:00:00Z"
+    })
+}
+
+fn assistant_code_message(ordinal: usize) -> Value {
+    let code_lines = (1..=35)
+        .map(|line| {
+            format!(
+                "let value_{ordinal}_{line} = \"a long wrapped rust line number {line} that wraps across the narrow timeline column\";"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!(
+        "Intro paragraph for assistant message {ordinal}.\n\n```rust\n{code_lines}\n```\n\nClosing paragraph for assistant message {ordinal}."
+    );
+    json!({
+        "item_id": format!("m{ordinal}"),
+        "thread_id": "t1",
+        "run_id": format!("r{ordinal}"),
+        "ordinal": ordinal as u64,
+        "type": "message",
+        "status": "completed",
+        "body": {
+            "role": "assistant",
+            "maker": "assistant",
+            "text": text,
+            "created_at": "2027-01-15T08:00:00Z"
+        },
+        "updated_at": "2027-01-15T08:00:00Z"
+    })
+}
+
+fn mixed_page_ending_with_code(start: usize, end: usize) -> Vec<Value> {
+    (start..=end)
+        .map(|ordinal| {
+            if ordinal == end || ordinal == start {
+                assistant_code_message(ordinal)
+            } else if ordinal + 1 == end {
+                folded_user_message(ordinal)
+            } else if ordinal % 3 == 0 {
+                short_message(ordinal)
+            } else {
+                long_message(ordinal)
+            }
+        })
+        .collect()
+}
+
 fn thread_snapshot(
     revision: u64,
     items: Vec<Value>,
@@ -536,4 +603,139 @@ fn a9_e14_empty_end_page_removes_control_and_keeps_rows_in_view(cx: &mut TestApp
     assert!(support::bounds_of(&mut visual, texts::HISTORY_LOADING_ID).is_none());
     assert!(support::bounds_of(&mut visual, "timeline-row-m1").is_some());
     assert!(support::bounds_of(&mut visual, "timeline-row-m2").is_some());
+}
+
+#[gpui::test]
+fn a9_b33_mixed_heights_folded_user_and_code_block_wrap_keep_place(cx: &mut TestAppContext) {
+    let mut initial_items = vec![
+        assistant_code_message(41),
+        folded_user_message(42),
+        short_message(43),
+    ];
+    initial_items.extend(long_page(44, 52));
+    let initial = thread_snapshot(1, initial_items, true, Some("41"));
+    let (window, mut visual, port) = setup_thread(cx, initial);
+
+    for _ in 0..50 {
+        if !port.requests().is_empty()
+            && support::bounds_of(&mut visual, "timeline-row-m41").is_some()
+        {
+            break;
+        }
+        scroll_wheel(&mut visual, 12.0);
+    }
+    support::draw_requested_frames(&mut visual, 15);
+    let requests = port.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].token, "41");
+    let before_wrap_on = wait_for_selector(&mut visual, "timeline-row-m41");
+
+    // Prepend mixed rows ending in a multi-block assistant message with a 35-line code block (F2).
+    let applied_one = with_main(&mut visual, window, |view, _window, cx| {
+        view.finish_timeline_history_load(
+            requests[0].request_id,
+            "t1",
+            "41",
+            Ok(HistoryPageOutcome {
+                items: mixed_page_ending_with_code(31, 40),
+                next_cursor: Some("31".to_string()),
+                has_older_items: true,
+            }),
+            cx,
+        )
+    });
+    assert!(applied_one);
+    support::draw_requested_frames(&mut visual, 20);
+    let after_wrap_on = wait_for_selector(&mut visual, "timeline-row-m41");
+    assert!(
+        (after_wrap_on.top().as_f32() - before_wrap_on.top().as_f32()).abs() <= PIXEL_TOLERANCE,
+        "anchor m41 jumped after mixed multi-block prepend with wrap on: before={} after={}",
+        before_wrap_on.top().as_f32(),
+        after_wrap_on.top().as_f32()
+    );
+
+    // Toggle wrap off on m41 after settle and verify scroll stays put (F1, F3).
+    let wrap_btn = scroll_until_selector(&mut visual, "message-text-wrap-1", -6.0);
+    click_bounds(&mut visual, wrap_btn);
+    support::draw_requested_frames(&mut visual, 15);
+
+    // Scroll to the top of page 1, toggle wrap off on m31, then load page 2 with wrap off.
+    for _ in 0..80 {
+        if port.requests().len() >= 2
+            && support::bounds_of(&mut visual, "timeline-row-m31").is_some()
+        {
+            break;
+        }
+        scroll_wheel(&mut visual, 12.0);
+    }
+    support::draw_requested_frames(&mut visual, 15);
+    let requests = port.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].token, "31");
+
+    let wrap_m31 = wait_for_selector(&mut visual, "message-text-wrap-1");
+    click_bounds(&mut visual, wrap_m31);
+    support::draw_requested_frames(&mut visual, 15);
+    let before_wrap_off = wait_for_selector(&mut visual, "timeline-row-m31");
+
+    let applied_two = with_main(&mut visual, window, |view, _window, cx| {
+        view.finish_timeline_history_load(
+            requests[1].request_id,
+            "t1",
+            "31",
+            Ok(HistoryPageOutcome {
+                items: mixed_page_ending_with_code(21, 30),
+                next_cursor: None,
+                has_older_items: false,
+            }),
+            cx,
+        )
+    });
+    assert!(applied_two);
+    support::draw_requested_frames(&mut visual, 20);
+    let after_wrap_off = wait_for_selector(&mut visual, "timeline-row-m31");
+    assert!(
+        (after_wrap_off.top().as_f32() - before_wrap_off.top().as_f32()).abs() <= PIXEL_TOLERANCE,
+        "anchor m31 jumped after mixed multi-block prepend with wrap off: before={} after={}",
+        before_wrap_off.top().as_f32(),
+        after_wrap_off.top().as_f32()
+    );
+}
+
+#[gpui::test]
+fn a9_b33_short_thread_settle_clears_and_stops_notifying(cx: &mut TestAppContext) {
+    let initial = thread_snapshot(1, short_page(3, 4), true, Some("3"));
+    let (window, mut visual, port) = setup_thread(cx, initial);
+    visual.simulate_resize(size(px(1000.0), px(700.0)));
+    support::draw_requested_frames(&mut visual, 10);
+
+    let button = wait_for_selector(&mut visual, texts::HISTORY_LOAD_CONTROL_ID);
+    click_bounds(&mut visual, button);
+    let req = port.requests()[0].clone();
+
+    let applied = with_main(&mut visual, window, |view, _window, cx| {
+        view.finish_timeline_history_load(
+            req.request_id,
+            "t1",
+            "3",
+            Ok(HistoryPageOutcome {
+                items: short_page(1, 2),
+                next_cursor: None,
+                has_older_items: false,
+            }),
+            cx,
+        )
+    });
+    assert!(applied);
+    // Clamped short thread must clear pending_anchor_gap and stop requesting frames (F1).
+    support::draw_requested_frames(&mut visual, 15);
+
+    assert!(support::bounds_of(&mut visual, texts::HISTORY_LOAD_CONTROL_ID).is_none());
+    let m1 = wait_for_selector(&mut visual, "timeline-row-m1");
+    let m2 = wait_for_selector(&mut visual, "timeline-row-m2");
+    let m3 = wait_for_selector(&mut visual, "timeline-row-m3");
+    let m4 = wait_for_selector(&mut visual, "timeline-row-m4");
+    assert!(m1.top() < m2.top());
+    assert!(m2.top() < m3.top());
+    assert!(m3.top() < m4.top());
 }

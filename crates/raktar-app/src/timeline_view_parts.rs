@@ -245,17 +245,22 @@ pub(crate) fn distance_from_top(list: &ListState, count: usize) -> f32 {
         return f32::INFINITY;
     }
     let viewport = list.viewport_bounds();
-    match list.bounds_for_item(0) {
-        Some(bounds) => (viewport.top().as_f32() - bounds.top().as_f32()).max(0.0),
-        None => {
-            let top = list.logical_scroll_top();
-            if top.item_ix == 0 {
-                top.offset_in_item.as_f32().max(0.0)
-            } else {
-                f32::INFINITY
-            }
-        }
+    if let Some(bounds) = list.bounds_for_item(0) {
+        return (viewport.top().as_f32() - bounds.top().as_f32()).max(0.0);
     }
+    let top = list.logical_scroll_top();
+    if top.item_ix == 0 {
+        return top.offset_in_item.as_f32().max(0.0);
+    }
+    if top.item_ix == 1 {
+        let in_item = top.offset_in_item.as_f32().max(0.0);
+        let offset = (-list.scroll_px_offset_for_scrollbar().y.as_f32()).max(0.0);
+        if (offset - in_item) > 0.0 {
+            return offset;
+        }
+        return crate::theme::TIMELINE_ROW_HEIGHT_HINT + in_item;
+    }
+    f32::INFINITY
 }
 
 pub(crate) fn entry_identity(
@@ -484,5 +489,37 @@ mod tests {
             (wider, bold, scaled, changed, shapes),
             (40.0, 50.0, 60.0, 70.0, 5)
         );
+    }
+
+    #[test]
+    fn b31_distance_from_top_accounts_for_header_when_item_one_is_at_top() {
+        let list = ListState::new(
+            5,
+            gpui::ListAlignment::Top,
+            px(crate::theme::TIMELINE_END_BAND),
+        )
+        .with_uniform_item_height(px(crate::theme::TIMELINE_ROW_HEIGHT_HINT));
+        list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(10.0),
+        });
+        let near = distance_from_top(&list, 5);
+        assert!(
+            (near - (crate::theme::TIMELINE_ROW_HEIGHT_HINT + 10.0)).abs() < 0.1,
+            "expected item 1 offset to include header height, got {near}"
+        );
+        assert!(near <= crate::theme::TIMELINE_HISTORY_TOP_BAND);
+
+        list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(60.0),
+        });
+        assert!(distance_from_top(&list, 5) > crate::theme::TIMELINE_HISTORY_TOP_BAND);
+
+        list.scroll_to(ListOffset {
+            item_ix: 2,
+            offset_in_item: px(0.0),
+        });
+        assert!(distance_from_top(&list, 5).is_infinite());
     }
 }

@@ -13,6 +13,7 @@ pub const HISTORY_RETRY_ARIA_LABEL: &str = "Retry loading older history";
 pub const HISTORY_FAILED_NOTE: &str = "Older history did not load.";
 pub const HISTORY_UNKNOWN_THREAD_REASON: &str = "the thread was not found";
 pub const HISTORY_INVALID_CURSOR_REASON: &str = "the older history token is not valid";
+pub const HISTORY_UNAVAILABLE_REASON: &str = "the connection client is not running";
 
 pub fn history_failed_notice(reason: &str) -> String {
     let trimmed = reason.trim();

@@ -4,8 +4,9 @@ use std::time::Instant;
 
 use raktar_app::stream_controller::StreamController;
 use raktar_app::timeline_history::{
+    ANCHOR_GAP_EPSILON, ANCHOR_GAP_MAX_PASSES, AnchorGapAction, AnchorGapSample, AnchorGapTarget,
     HISTORY_AUTO_LOAD_BAND, HistoryFinishOutcome, HistoryPageOutcome, HistoryPhase, HistoryState,
-    combine_timeline_items, history_failure_reason, merge_older_items, scroll_offset_after_prepend,
+    combine_timeline_items, history_failure_reason, merge_older_items,
 };
 use raktar_app::timeline_history_texts::{
     HISTORY_FAILED_NOTE, HISTORY_INVALID_CURSOR_REASON, HISTORY_UNKNOWN_THREAD_REASON,
@@ -85,8 +86,22 @@ fn a9_b30_stream_controller_propagates_snapshot_older_history_metadata() {
     assert!(data.has_older_items());
     assert_eq!(data.older_page_token(), Some("tok-1"));
 
-    let end = ThreadSnapshot {
+    let cleared = ThreadSnapshot {
         cursor: 2,
+        projection: json!({
+            "thread": {"thread_id": "t1", "title": "Alpha"},
+            "older_page_token": "stale-token"
+        }),
+        older_page_token: None,
+        has_older_items: Some(true),
+    };
+    let _ = controller.thread_event(ThreadStreamEvent::Snapshot(cleared), now);
+    let data = controller.thread_data().expect("thread data");
+    assert!(data.has_older_items());
+    assert_eq!(data.older_page_token(), None);
+
+    let end = ThreadSnapshot {
+        cursor: 3,
         projection: json!({
             "thread": {"thread_id": "t1", "title": "Alpha"},
             "older_page_token": "stale-token"
@@ -188,11 +203,53 @@ fn a9_b33_merge_orders_items_deduplicates_newer_and_moves_scroll() {
         ]
     );
 
-    assert_eq!(scroll_offset_after_prepend(120.0, 48.0), 168.0);
-    assert_eq!(scroll_offset_after_prepend(120.0, -20.0), 120.0);
-    assert_eq!(scroll_offset_after_prepend(-10.0, 50.0), 40.0);
-    assert_eq!(scroll_offset_after_prepend(100.0, f32::INFINITY), 100.0);
-    assert_eq!(scroll_offset_after_prepend(f32::NAN, 20.0), 0.0);
+    assert!(AnchorGapTarget::new("m4".to_string(), ANCHOR_GAP_EPSILON).is_none());
+    assert!(AnchorGapTarget::new("m4".to_string(), f32::NAN).is_none());
+
+    // Waits while a parse is pending, then clears once settled.
+    let mut target = AnchorGapTarget::new("m4".to_string(), 44.0).expect("target");
+    assert_eq!(
+        target.step(AnchorGapSample::AnchorGap(44.2), true),
+        AnchorGapAction::WaitForParse
+    );
+    assert_eq!(
+        target.step(AnchorGapSample::AnchorGap(44.2), false),
+        AnchorGapAction::Clear
+    );
+
+    // Clamped error that does not shrink clears instead of looping forever.
+    let mut clamped = AnchorGapTarget::new("m4".to_string(), 44.0).expect("clamped");
+    assert_eq!(
+        clamped.step(AnchorGapSample::AnchorGap(180.0), false),
+        AnchorGapAction::ScrollBy(136.0)
+    );
+    assert_eq!(
+        clamped.step(AnchorGapSample::AnchorGap(180.0), false),
+        AnchorGapAction::Clear
+    );
+
+    // Unmeasured anchor uses previous height or reanchors, bounded by pass cap.
+    let mut tall = AnchorGapTarget::new("m4".to_string(), 44.0).expect("tall");
+    assert_eq!(
+        tall.step(AnchorGapSample::PreviousHeight(600.0), false),
+        AnchorGapAction::ScrollToPreviousOffset(556.0)
+    );
+    assert_eq!(
+        tall.step(AnchorGapSample::NeitherMeasured, false),
+        AnchorGapAction::Reanchor { back_by: 44.0 }
+    );
+    tall.reset_progress();
+    for step in 0..ANCHOR_GAP_MAX_PASSES {
+        let gap = 200.0 - (step as f32 * 10.0);
+        assert!(matches!(
+            tall.step(AnchorGapSample::AnchorGap(gap), false),
+            AnchorGapAction::ScrollBy(_)
+        ));
+    }
+    assert_eq!(
+        tall.step(AnchorGapSample::AnchorGap(100.0), false),
+        AnchorGapAction::Clear
+    );
 }
 
 #[test]

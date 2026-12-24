@@ -10,13 +10,16 @@ use crate::timeline_history_texts::{HISTORY_INVALID_CURSOR_REASON, HISTORY_UNKNO
 
 /// Distance from the top edge that starts automatic history loading, in logical pixels.
 pub const HISTORY_AUTO_LOAD_BAND: f32 = crate::theme::TIMELINE_HISTORY_TOP_BAND;
+/// Tolerance in logical pixels when settling the prepend anchor gap.
+pub const ANCHOR_GAP_EPSILON: f32 = 0.5;
+/// Hard pass cap so anchor gap settling never loops on clamped lists.
+pub const ANCHOR_GAP_MAX_PASSES: u8 = 6;
 
 const ITEM_ID_FIELD: &str = "item_id";
 const ORDINAL_FIELD: &str = "ordinal";
 const DETAILS_REASON_FIELD: &str = "reason";
 const UNKNOWN_THREAD_REASON: &str = "unknown-thread";
 const INVALID_CURSOR_REASON: &str = "invalid-cursor";
-const MIN_SCROLL_VALUE: f32 = 0.0;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum HistoryPhase {
@@ -226,13 +229,114 @@ pub fn combine_timeline_items(older_items: &[Value], current_items: &[Value]) ->
     merge_items(older_items.iter().cloned(), current_items)
 }
 
-/// Shift the scroll offset by the height of prepended rows. Spec 11 B33.
-pub fn scroll_offset_after_prepend(current_offset: f32, added_height: f32) -> f32 {
-    let next = current_offset + added_height.max(MIN_SCROLL_VALUE);
-    if next.is_finite() {
-        next.max(MIN_SCROLL_VALUE)
-    } else {
-        current_offset.max(MIN_SCROLL_VALUE)
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnchorGapTarget {
+    row_id: String,
+    wanted_gap: f32,
+    passes: u8,
+    last_abs_error: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AnchorGapSample {
+    AnchorGap(f32),
+    PreviousHeight(f32),
+    NeitherMeasured,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AnchorGapAction {
+    ScrollBy(f32),
+    ScrollToPreviousOffset(f32),
+    Reanchor { back_by: f32 },
+    WaitForParse,
+    Clear,
+}
+
+impl AnchorGapTarget {
+    pub fn new(row_id: String, wanted_gap: f32) -> Option<Self> {
+        if !wanted_gap.is_finite() || wanted_gap <= ANCHOR_GAP_EPSILON {
+            return None;
+        }
+        Some(Self {
+            row_id,
+            wanted_gap,
+            passes: 0,
+            last_abs_error: None,
+        })
+    }
+
+    pub fn row_id(&self) -> &str {
+        &self.row_id
+    }
+
+    pub fn wanted_gap(&self) -> f32 {
+        self.wanted_gap
+    }
+
+    pub fn reset_progress(&mut self) {
+        self.passes = 0;
+        self.last_abs_error = None;
+    }
+
+    pub fn step(&mut self, sample: AnchorGapSample, pending_parse: bool) -> AnchorGapAction {
+        match sample {
+            AnchorGapSample::AnchorGap(actual_gap) => self.step_anchor(actual_gap, pending_parse),
+            AnchorGapSample::PreviousHeight(prev_height) => self.step_previous(prev_height),
+            AnchorGapSample::NeitherMeasured => self.step_reanchor(),
+        }
+    }
+
+    fn step_anchor(&mut self, actual_gap: f32, pending_parse: bool) -> AnchorGapAction {
+        if !actual_gap.is_finite() {
+            return AnchorGapAction::Clear;
+        }
+        let error = actual_gap - self.wanted_gap;
+        let abs_error = error.abs();
+        if abs_error <= ANCHOR_GAP_EPSILON {
+            self.last_abs_error = None;
+            return if pending_parse {
+                AnchorGapAction::WaitForParse
+            } else {
+                AnchorGapAction::Clear
+            };
+        }
+        let clamped = self
+            .last_abs_error
+            .is_some_and(|prev| abs_error >= prev - ANCHOR_GAP_EPSILON);
+        if clamped {
+            return if pending_parse {
+                AnchorGapAction::WaitForParse
+            } else {
+                AnchorGapAction::Clear
+            };
+        }
+        if self.passes >= ANCHOR_GAP_MAX_PASSES {
+            return AnchorGapAction::Clear;
+        }
+        self.passes = self.passes.saturating_add(1);
+        self.last_abs_error = Some(abs_error);
+        AnchorGapAction::ScrollBy(error)
+    }
+
+    fn step_previous(&mut self, prev_height: f32) -> AnchorGapAction {
+        if !prev_height.is_finite() || self.passes >= ANCHOR_GAP_MAX_PASSES {
+            return AnchorGapAction::Clear;
+        }
+        self.passes = self.passes.saturating_add(1);
+        self.last_abs_error = None;
+        AnchorGapAction::ScrollToPreviousOffset((prev_height - self.wanted_gap).max(0.0))
+    }
+
+    fn step_reanchor(&mut self) -> AnchorGapAction {
+        if self.passes >= ANCHOR_GAP_MAX_PASSES {
+            return AnchorGapAction::Clear;
+        }
+        self.passes = self.passes.saturating_add(1);
+        self.last_abs_error = None;
+        AnchorGapAction::Reanchor {
+            back_by: self.wanted_gap,
+        }
     }
 }
 

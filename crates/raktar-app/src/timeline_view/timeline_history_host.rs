@@ -1,11 +1,12 @@
 //! Timeline view host logic for older history paging of spec 11 B30 to B35 and E12 to E14.
 
-use gpui::{Context, IntoElement, ListOffset, ListState, Styled, div, list, px};
+use gpui::{App, Context, IntoElement, ListOffset, ListState, Styled, div, list, px};
 
 use super::TimelineView;
 use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
 use crate::timeline_history::{
-    HistoryLoadPort, HistoryLoadRequest, HistoryPageOutcome, HistoryPhase,
+    ANCHOR_GAP_EPSILON, AnchorGapAction, AnchorGapSample, AnchorGapTarget, HistoryLoadPort,
+    HistoryLoadRequest, HistoryPageOutcome, HistoryPhase,
 };
 use crate::timeline_history_texts as history_texts;
 use crate::timeline_history_view::{HistoryHeaderRender, render_history_header};
@@ -13,11 +14,16 @@ use crate::timeline_model::HistoryApplyChange;
 use crate::timeline_row_view::{RenderContext, render_row};
 use crate::timeline_view_parts::{distance_from_top, ensure_focus_in, entry_position, row_id};
 
-const HISTORY_UNAVAILABLE_REASON: &str = "the connection client is not running";
+#[derive(Default)]
+pub(crate) struct HistoryViewHost {
+    pub(crate) port: Option<Box<dyn HistoryLoadPort>>,
+    pub(crate) header: bool,
+    pub(crate) pending_anchor_gap: Option<AnchorGapTarget>,
+}
 
 impl TimelineView {
     pub fn set_history_port(&mut self, port: Box<dyn HistoryLoadPort>) {
-        self.history_port = Some(port);
+        self.history.port = Some(port);
     }
 
     pub fn history_phase(&self) -> &HistoryPhase {
@@ -25,21 +31,86 @@ impl TimelineView {
     }
 
     pub(crate) fn header_offset(&self) -> usize {
-        usize::from(self.history_header)
+        usize::from(self.history.header)
     }
 
     pub(crate) fn list_item_count(&self) -> usize {
         self.entry_count.saturating_add(self.header_offset())
     }
 
+    pub(super) fn clear_pending_anchor_gap(&mut self) {
+        self.history.pending_anchor_gap = None;
+    }
+
+    pub(super) fn has_pending_anchor_gap(&self) -> bool {
+        self.history.pending_anchor_gap.is_some()
+    }
+
+    pub(super) fn is_at_or_before_anchor_gap(&self, id: &str) -> bool {
+        let Some(target) = self.history.pending_anchor_gap.as_ref() else {
+            return false;
+        };
+        let Some(&changed_index) = self.row_positions.get(id) else {
+            return false;
+        };
+        let Some(&anchor_index) = self.row_positions.get(target.row_id()) else {
+            return false;
+        };
+        changed_index <= anchor_index
+    }
+
+    pub(super) fn reset_pending_gap_progress(&mut self) {
+        if let Some(target) = self.history.pending_anchor_gap.as_mut() {
+            target.reset_progress();
+        }
+    }
+
+    pub(super) fn on_sources_flushed_for_gap(&mut self, spliced_before_gap: bool) -> bool {
+        if !self.has_pending_anchor_gap() {
+            return false;
+        }
+        if spliced_before_gap {
+            self.reanchor_pending_gap();
+        } else {
+            self.reset_pending_gap_progress();
+        }
+        true
+    }
+
+    pub(super) fn sync_rows_preserving_place(&mut self, cx: &mut Context<Self>) {
+        self.sync_rows_with_policy(true, cx);
+    }
+
+    pub(super) fn reanchor_pending_gap(&mut self) {
+        let Some((row, wanted_gap)) = self
+            .history
+            .pending_anchor_gap
+            .as_ref()
+            .map(|target| (target.row_id().to_string(), target.wanted_gap()))
+        else {
+            return;
+        };
+        let Some(entry_ix) = self.anchor_entry_index(&row) else {
+            self.history.pending_anchor_gap = None;
+            return;
+        };
+        let list_ix = entry_ix.saturating_add(self.header_offset());
+        self.list.scroll_to(ListOffset {
+            item_ix: list_ix,
+            offset_in_item: px(0.0),
+        });
+        self.list.scroll_by(px(-wanted_gap));
+        self.reset_pending_gap_progress();
+    }
+
     pub(super) fn capture_header_gap(&self) -> Option<(String, f32)> {
-        if !self.history_header || self.list.logical_scroll_top().item_ix != 0 {
+        if !self.history.header || self.list.logical_scroll_top().item_ix != 0 {
             return None;
         }
         let bounds = self.list.bounds_for_item(1)?;
         let viewport = self.list.viewport_bounds();
         let gap = (bounds.top().as_f32() - viewport.top().as_f32()).max(0.0);
-        if gap <= 0.5 {
+        if gap <= ANCHOR_GAP_EPSILON {
             return None;
         }
         let rows = self.rows.borrow();
@@ -48,53 +119,119 @@ impl TimelineView {
     }
 
     pub(super) fn apply_header_gap(&mut self, gap: Option<(String, f32)>) {
-        self.pending_anchor_gap = None;
+        self.history.pending_anchor_gap = None;
         let Some((row, wanted_gap)) = gap else {
             return;
         };
-        let has_prepended = {
-            let entries = self.entries.borrow();
-            let rows = self.rows.borrow();
-            entry_position(&entries, &rows, &row, None).is_some_and(|index| index > 0)
+        let Some(target) = AnchorGapTarget::new(row, wanted_gap) else {
+            return;
         };
+        let has_prepended = self
+            .anchor_entry_index(target.row_id())
+            .is_some_and(|index| index > 0);
         if has_prepended {
-            self.list.scroll_by(px(-wanted_gap));
-            self.pending_anchor_gap = Some((row, wanted_gap));
+            self.list.scroll_by(px(-target.wanted_gap()));
+            self.history.pending_anchor_gap = Some(target);
         }
     }
 
     pub(super) fn settle_anchor_gap(&mut self, cx: &mut Context<Self>) {
-        let Some((row, wanted_gap)) = self.pending_anchor_gap.clone() else {
+        let Some(anchor_row) = self
+            .history
+            .pending_anchor_gap
+            .as_ref()
+            .map(|target| target.row_id().to_string())
+        else {
             return;
         };
-        let index = {
-            let entries = self.entries.borrow();
-            let rows = self.rows.borrow();
-            entry_position(&entries, &rows, &row, None)
-        };
-        let Some(entry_ix) = index else {
-            self.pending_anchor_gap = None;
+        let Some(entry_ix) = self.anchor_entry_index(&anchor_row) else {
+            self.history.pending_anchor_gap = None;
             return;
         };
         let list_ix = entry_ix.saturating_add(self.header_offset());
+        let sample = self.sample_anchor_gap(list_ix);
+        let pending_parse = self.has_pending_parse_up_to(&anchor_row, cx);
+        let action = self
+            .history
+            .pending_anchor_gap
+            .as_mut()
+            .map(|target| target.step(sample, pending_parse))
+            .unwrap_or(AnchorGapAction::Clear);
+        self.apply_anchor_gap_action(list_ix, action, cx);
+    }
+
+    fn anchor_entry_index(&self, row: &str) -> Option<usize> {
+        let entries = self.entries.borrow();
+        let rows = self.rows.borrow();
+        entry_position(&entries, &rows, row, None)
+    }
+
+    fn sample_anchor_gap(&self, list_ix: usize) -> AnchorGapSample {
         if let Some(bounds) = self.list.bounds_for_item(list_ix) {
             let actual_gap = bounds.top().as_f32() - self.list.viewport_bounds().top().as_f32();
-            let error = actual_gap - wanted_gap;
-            if error.abs() > 0.5 {
-                self.list.scroll_by(px(error));
-                cx.notify();
-            }
-            return;
+            return AnchorGapSample::AnchorGap(actual_gap);
         }
         if list_ix > 0
             && let Some(prev_bounds) = self.list.bounds_for_item(list_ix - 1)
         {
-            let offset = (prev_bounds.size.height.as_f32() - wanted_gap).max(0.0);
-            self.list.scroll_to(ListOffset {
-                item_ix: list_ix - 1,
-                offset_in_item: px(offset),
-            });
-            cx.notify();
+            return AnchorGapSample::PreviousHeight(prev_bounds.size.height.as_f32());
+        }
+        AnchorGapSample::NeitherMeasured
+    }
+
+    fn has_pending_parse_up_to(&self, anchor_row: &str, cx: &App) -> bool {
+        if !self.dirty_sources.is_empty() {
+            return true;
+        }
+        let Some(&anchor_index) = self.row_positions.get(anchor_row) else {
+            return false;
+        };
+        let rows = self.rows.borrow();
+        rows.iter().take(anchor_index.saturating_add(1)).any(|row| {
+            let id = row_id(row);
+            self.text_sources.get(&id).is_some_and(|state| {
+                state.source.read_with(cx, |view, _| {
+                    let model = view.model();
+                    model.applied_generation() < model.generation()
+                })
+            })
+        })
+    }
+
+    fn apply_anchor_gap_action(
+        &mut self,
+        list_ix: usize,
+        action: AnchorGapAction,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            AnchorGapAction::ScrollBy(delta) => {
+                self.list.scroll_by(px(delta));
+                cx.notify();
+            }
+            AnchorGapAction::ScrollToPreviousOffset(offset) => {
+                if list_ix > 0 {
+                    self.list.scroll_to(ListOffset {
+                        item_ix: list_ix - 1,
+                        offset_in_item: px(offset),
+                    });
+                    cx.notify();
+                } else {
+                    self.history.pending_anchor_gap = None;
+                }
+            }
+            AnchorGapAction::Reanchor { back_by } => {
+                self.list.scroll_to(ListOffset {
+                    item_ix: list_ix,
+                    offset_in_item: px(0.0),
+                });
+                self.list.scroll_by(px(-back_by));
+                cx.notify();
+            }
+            AnchorGapAction::WaitForParse => {}
+            AnchorGapAction::Clear => {
+                self.history.pending_anchor_gap = None;
+            }
         }
     }
 
@@ -118,7 +255,7 @@ impl TimelineView {
         let next_header = self.model.history_phase().is_visible();
         let old_total = self.list_item_count();
         let new_total = entry_count.saturating_add(usize::from(next_header));
-        self.history_header = next_header;
+        self.history.header = next_header;
         match (old_total, new_total) {
             (_, 0) => self.list.reset(0),
             (old, total) if old != total => {
@@ -209,7 +346,7 @@ impl TimelineView {
 
     pub(super) fn sync_history_header_slot(&mut self) {
         let want = self.model.history_phase().is_visible();
-        if want == self.history_header {
+        if want == self.history.header {
             if want {
                 self.list.remeasure_items(0..1);
             }
@@ -218,10 +355,10 @@ impl TimelineView {
         let anchor = self.scroll_identity();
         let visible = self.previous_visible_rows();
         if want {
-            self.history_header = true;
+            self.history.header = true;
             self.list.splice(0..0, 1);
         } else {
-            self.history_header = false;
+            self.history.header = false;
             self.list.splice(0..1, 0);
         }
         if !self.model.follow().is_following() {
@@ -263,7 +400,7 @@ impl TimelineView {
         column_width: f32,
         weak: &gpui::WeakEntity<Self>,
     ) -> Option<HistoryHeaderRender> {
-        if !self.history_header {
+        if !self.history.header {
             return None;
         }
         Some(HistoryHeaderRender {
@@ -277,7 +414,7 @@ impl TimelineView {
 
     fn dispatch_history_load(&mut self, request: HistoryLoadRequest, cx: &mut Context<Self>) {
         self.sync_history_header_slot();
-        let started = if let Some(port) = self.history_port.as_mut() {
+        let started = if let Some(port) = self.history.port.as_mut() {
             port.start_history_load(request.clone())
         } else if crate::app_lifecycle::start_history_page_read(
             cx,
@@ -287,7 +424,7 @@ impl TimelineView {
         ) {
             Ok(())
         } else {
-            Err(HISTORY_UNAVAILABLE_REASON.to_string())
+            Err(history_texts::HISTORY_UNAVAILABLE_REASON.to_string())
         };
         if let Err(reason) = started {
             let _ = self.finish_history_load(

@@ -154,8 +154,8 @@ fn spawn_prompt(
         .params
         .get("sessionId")
         .and_then(Value::as_str)
-        .unwrap_or_else(current_session_id)
-        .to_owned();
+        .map(str::to_owned)
+        .unwrap_or_else(|| current_session_id().to_owned());
     // Spawn so the dispatch loop stays free while awaiting permission.
     let task_cx = cx.clone();
     cx.spawn(async move { run_prompt_turn(task_cx, session_id, responder).await })

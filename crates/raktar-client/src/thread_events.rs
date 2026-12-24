@@ -63,7 +63,7 @@ pub(crate) fn apply_event(
         _ => {}
     }
     if run_changed {
-        prune_hidden_run_items(projection);
+        prune_queued_run_items(projection);
         update_thread_status(projection, event);
     }
 }
@@ -195,19 +195,17 @@ fn item_belongs_to_hidden_run(projection: &Value, item: &Value) -> bool {
     run_items_hidden(run, items)
 }
 
-fn prune_hidden_run_items(projection: &mut Value) {
-    let hidden: HashSet<String> = match (
-        projection.get(RUNS_FIELD).and_then(Value::as_array),
-        projection.get(ITEMS_FIELD).and_then(Value::as_array),
-    ) {
-        (Some(runs), Some(items)) => runs
-            .iter()
-            .filter(|run| run_items_hidden(run, items))
-            .filter_map(|run| text_field(run, RUN_ID_FIELD))
-            .collect(),
-        _ => return,
+fn prune_queued_run_items(projection: &mut Value) {
+    // Prune only queued runs so recovery cancel of preparing keeps its user message before notice.
+    let Some(runs) = projection.get(RUNS_FIELD).and_then(Value::as_array) else {
+        return;
     };
-    if hidden.is_empty() {
+    let queued: HashSet<String> = runs
+        .iter()
+        .filter(|run| run.get(STATUS_FIELD).and_then(Value::as_str) == Some(THREAD_STATUS_QUEUED))
+        .filter_map(|run| text_field(run, RUN_ID_FIELD))
+        .collect();
+    if queued.is_empty() {
         return;
     }
     let Some(items) = projection
@@ -222,7 +220,7 @@ fn prune_hidden_run_items(projection: &mut Value) {
         }
         item.get(RUN_ID_FIELD)
             .and_then(Value::as_str)
-            .is_none_or(|run_id| !hidden.contains(run_id))
+            .is_none_or(|run_id| !queued.contains(run_id))
     });
 }
 

@@ -297,7 +297,35 @@ fn item_ids_after_run_status(
 }
 
 #[test]
-fn b118_b32_a7_hidden_run_items_are_ignored_on_edit_and_pruned_on_cancel() {
+fn b34_b120_b33_preparing_cancel_recovery_keeps_user_message_before_restart_notice() {
+    let msg_ord = FIRST_RUN_MESSAGE_ORDINAL;
+    let note_ord = FIRST_RUN_NOTICE_ORDINAL;
+    let message = run_item_value("message-1", "run-1", msg_ord, "message", "Build the fix");
+    let proj = single_run_projection(run_value("run-1", 1, "preparing"), vec![message]);
+    let view = live(snapshot(proj, false, None));
+    let cancelled = run_value("run-1", 1, "cancelled");
+    let view = apply(view, 6, RUN_UPDATED_EVENT, cancelled);
+    let notice = run_item_value(
+        "run-1:restart-notice",
+        "run-1",
+        note_ord,
+        "notice",
+        "Server restarted",
+    );
+    let view = apply(
+        view,
+        7,
+        ACTIVITY_ITEM_CHANGED_EVENT,
+        json!({"item": notice}),
+    );
+    assert_eq!(
+        ids(&rows(&view, "items"), "item_id"),
+        vec!["message-1", "run-1:restart-notice"]
+    );
+}
+
+#[test]
+fn b118_b32_a7_hidden_run_items_are_ignored_on_edit_and_stay_hidden_on_cancel() {
     let mut queued = run_value("run-1", 1, "queued");
     queued["on_hold"] = json!(true);
     let proj = single_run_projection(queued, Vec::new());
@@ -308,25 +336,26 @@ fn b118_b32_a7_hidden_run_items_are_ignored_on_edit_and_pruned_on_cancel() {
         view,
         6,
         ACTIVITY_ITEM_CHANGED_EVENT,
-        json!({"item": edited}),
+        json!({"item": edited.clone()}),
     );
     assert!(rows(&view, "items").is_empty());
     let mut cancelled = run_value("run-1", 1, "cancelled");
     cancelled["on_hold"] = json!(false);
     let view = apply(view, 7, RUN_UPDATED_EVENT, cancelled);
+    let view = apply(
+        view,
+        8,
+        ACTIVITY_ITEM_CHANGED_EVENT,
+        json!({"item": edited}),
+    );
     assert!(rows(&view, "items").is_empty());
 }
 
 #[test]
-fn b118_b32_run_update_prunes_hidden_items_and_keeps_visible_or_notice_runs() {
+fn b118_b32_run_update_prunes_queued_items_and_accepts_started_items() {
     let msg_ord = FIRST_RUN_MESSAGE_ORDINAL;
-    let note_ord = FIRST_RUN_NOTICE_ORDINAL;
     let message = run_item_value("message-1", "run-1", msg_ord, "message", "Hi");
-    let notice = run_item_value("notice-1", "run-1", note_ord, "notice", "Stopped");
-    assert!(item_ids_after_run_status("starting", vec![message.clone()], "queued").is_empty());
-    assert!(item_ids_after_run_status("starting", vec![message.clone()], "cancelled").is_empty());
-    let kept = item_ids_after_run_status("preparing", vec![message, notice], "cancelled");
-    assert_eq!(kept, vec!["message-1", "notice-1"]);
+    assert!(item_ids_after_run_status("starting", vec![message], "queued").is_empty());
     let proj = single_run_projection(run_value("run-1", 1, "queued"), Vec::new());
     let view = live(snapshot(proj, false, None));
     let starting = run_value("run-1", 1, "starting");

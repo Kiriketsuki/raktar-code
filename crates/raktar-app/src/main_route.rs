@@ -60,6 +60,7 @@ impl MainWindow {
     pub fn open_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
         self.close_overlay_for_navigation(window, cx);
+        self.commit_rename_for_route_change(Some(window), cx);
         let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
@@ -82,6 +83,7 @@ impl MainWindow {
     pub fn replace_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
         self.close_overlay_for_navigation(window, cx);
+        self.commit_rename_for_route_change(Some(window), cx);
         let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
@@ -110,8 +112,9 @@ impl MainWindow {
         self.prune_discard_undo_for_catalog(cx);
         self.sync_rename_for_catalog(cx);
         self.sync_row_menu_for_catalog(cx);
-        if let Some(route) = delete_route {
-            self.apply_delete_replacement_route(route, cx);
+        if let Some(route) = delete_route
+            && self.apply_delete_replacement_route(route, cx)
+        {
             self.apply_saved_text_recovery(cx);
             return;
         }
@@ -141,8 +144,9 @@ impl MainWindow {
         if let Some(thread_id) = deleted_thread_id {
             self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
         }
-        if let Some(route) = delete_route {
-            self.apply_delete_replacement_route(route, cx);
+        if let Some(route) = delete_route
+            && self.apply_delete_replacement_route(route, cx)
+        {
             self.apply_saved_text_recovery(cx);
             self.check_abandoned_messages(cx);
             return;

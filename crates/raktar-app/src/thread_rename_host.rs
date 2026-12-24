@@ -4,12 +4,15 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, KeyDownEvent, MouseButton, Subscription, Window, div, px};
+use gpui::{
+    AnyElement, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Subscription, Window, div,
+    px,
+};
 use raktar_client::{ClientError, ConnectionState, RenameThreadInput, RenameThreadReply};
 
 use crate::app_lifecycle::{has_shell, start_rename_thread};
 use crate::client_ids::{new_command_id, random_id_source};
-use crate::control_look::last_pointer_press_was_button;
+use crate::control_look::{is_registered_button_focus, last_pointer_press_was_button};
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::row_menu_model::RowMenuAction;
@@ -29,7 +32,7 @@ pub const SIDEBAR_RENAME_FIELD_ID: &str = "sidebar-rename-field";
 pub const TOP_BAR_RENAME_FIELD_ID: &str = "top-bar-rename-field";
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
 const SIDEBAR_RENAME_WIDTH: f32 = SIDEBAR_WIDTH - SIDEBAR_ROW_PADDING_X * 2.0;
-const TOP_BAR_RENAME_WIDTH: f32 = 280.0;
+const TOP_BAR_RENAME_WIDTH: f32 = 240.0;
 const RENAME_FIELD_MAX_HEIGHT: f32 = SIDEBAR_ROW_HEIGHT;
 const TOP_BAR_RENAME_MAX_HEIGHT: f32 = TOP_BAR_HEIGHT - 4.0;
 
@@ -42,7 +45,9 @@ pub(crate) struct ThreadRenameHost {
     field: Option<Entity<TextFieldView>>,
     _field_sub: Option<Subscription>,
     pending_focus: bool,
-    pending_action: Option<(String, RowMenuAction)>,
+    pending_action: Option<(String, RowMenuAction, bool)>,
+    scrolled_out: bool,
+    scrolled_out_anchor_focus: Option<FocusHandle>,
     rename_call: Option<Arc<dyn RenameThreadCall>>,
 }
 
@@ -54,6 +59,8 @@ impl ThreadRenameHost {
             _field_sub: None,
             pending_focus: false,
             pending_action: None,
+            scrolled_out: false,
+            scrolled_out_anchor_focus: None,
             rename_call: None,
         }
     }
@@ -98,9 +105,10 @@ impl MainWindow {
         &mut self,
         thread_id: String,
         action: RowMenuAction,
+        by_keyboard: bool,
         cx: &mut Context<Self>,
     ) {
-        self.thread_rename.pending_action = Some((thread_id, action));
+        self.thread_rename.pending_action = Some((thread_id, action, by_keyboard));
         cx.notify();
     }
 
@@ -111,20 +119,20 @@ impl MainWindow {
     ) {
         self.flush_pending_row_menu_close(window, cx);
         self.flush_pending_delete_dialog_close(window, cx);
-        if let Some((thread_id, action)) = self.thread_rename.pending_action.take() {
+        if let Some((thread_id, action, by_keyboard)) = self.thread_rename.pending_action.take() {
             match action {
                 RowMenuAction::Rename => {
                     self.start_thread_rename(&thread_id, RenameTarget::SidebarRow, window, cx);
                 }
                 RowMenuAction::Delete => {
-                    self.request_thread_delete(&thread_id, window, cx);
+                    self.request_thread_delete_with_origin(&thread_id, by_keyboard, window, cx);
                 }
             }
         }
         self.flush_pending_rename_focus(window, cx);
     }
 
-    /// Start inline rename in either the sidebar row or the top bar (09 B19, 11 B2).
+    /// Start inline rename in either the sidebar row or the top bar (09 B19, 11 B2, D9).
     pub fn start_thread_rename(
         &mut self,
         thread_id: &str,
@@ -135,17 +143,37 @@ impl MainWindow {
         let Some(title) = self.current_thread_title_for(thread_id) else {
             return;
         };
+        if target == RenameTarget::SidebarRow
+            && self
+                .view
+                .catalog()
+                .thread(thread_id)
+                .is_some_and(|row| row.retired)
+        {
+            return;
+        }
         let can_operate = self.can_operate_threads();
+        let connected = self.state.connection.state == ConnectionState::Connected;
+        let prior_thread = self.thread_rename.active_thread_id().map(str::to_string);
         let model = std::mem::take(&mut self.thread_rename.model);
-        let (next, effects) = model.start(thread_id, target, title, can_operate);
+        let (next, effects) = model.start(
+            thread_id.to_string(),
+            target,
+            title,
+            can_operate,
+            connected,
+            || new_command_id(random_id_source).map_err(|error| error.message().to_string()),
+        );
         self.thread_rename.model = next;
-        self.apply_rename_effects(effects, Some(window), cx);
+        self.thread_rename.scrolled_out = false;
+        self.thread_rename.scrolled_out_anchor_focus = None;
+        self.apply_rename_effects_with_thread(effects, prior_thread.as_deref(), Some(window), cx);
         cx.notify();
     }
 
     /// Render the inline rename field inside a sidebar row when that row is being edited.
     pub(crate) fn render_sidebar_rename_row(
-        &self,
+        &mut self,
         thread_id: &str,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -154,6 +182,10 @@ impl MainWindow {
             .is_editing(thread_id, RenameTarget::SidebarRow)
         {
             return None;
+        }
+        if self.thread_rename.scrolled_out && self.sidebar_thread_row_visible(thread_id) {
+            self.thread_rename.scrolled_out = false;
+            self.thread_rename.scrolled_out_anchor_focus = None;
         }
         let field = self.thread_rename.field()?;
         Some(self.wrap_rename_field(SIDEBAR_RENAME_FIELD_ID, field, SIDEBAR_RENAME_WIDTH, cx))
@@ -184,6 +216,9 @@ impl MainWindow {
             .id(id)
             .debug_selector(move || id.to_string())
             .w(px(width))
+            .min_w(px(0.0))
+            .max_w_full()
+            .flex_shrink()
             .flex()
             .items_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -254,6 +289,17 @@ impl MainWindow {
         self.apply_rename_effects(effects, None, cx);
     }
 
+    pub(crate) fn reset_rename_for_environment(&mut self, cx: &mut Context<Self>) {
+        self.thread_rename.pending_action = None;
+        self.thread_rename.pending_focus = false;
+        self.thread_rename.scrolled_out = false;
+        self.thread_rename.scrolled_out_anchor_focus = None;
+        let model = std::mem::take(&mut self.thread_rename.model);
+        let (next, effects) = model.on_environment_changed();
+        self.thread_rename.model = next;
+        self.apply_rename_effects(effects, None, cx);
+    }
+
     pub(crate) fn sync_rename_for_scope(
         &mut self,
         can_operate: bool,
@@ -264,6 +310,49 @@ impl MainWindow {
         let (next, effects) = model.on_scope_changed(can_operate);
         self.thread_rename.model = next;
         self.apply_rename_effects(effects, Some(window), cx);
+    }
+
+    /// Commit a scrolled-out or top-bar rename when the route changes (D8).
+    pub(crate) fn commit_rename_for_route_change(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.thread_rename.is_open() {
+            return;
+        }
+        let should_commit = self.thread_rename.scrolled_out
+            || self.thread_rename.active_target() == Some(RenameTarget::TopBar);
+        if should_commit {
+            self.commit_rename_as_blur(RenameBlurCause::Other, window, cx);
+        }
+    }
+
+    /// Commit a scrolled-out sidebar rename when focus moves to another control (D8).
+    pub(crate) fn check_scrolled_out_rename_focus(
+        &mut self,
+        focused: &FocusHandle,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.thread_rename.scrolled_out || !self.thread_rename.is_open() {
+            return;
+        }
+        if self
+            .thread_rename
+            .field
+            .as_ref()
+            .is_some_and(|field| field.read(cx).focus_handle() == focused)
+        {
+            return;
+        }
+        if self.thread_rename.scrolled_out_anchor_focus.as_ref() == Some(focused) {
+            return;
+        }
+        if focused == &self.root_focus && !window.is_window_active() {
+            return;
+        }
+        self.commit_rename_as_blur(RenameBlurCause::Other, None, cx);
     }
 
     fn flush_pending_rename_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -418,6 +507,19 @@ impl MainWindow {
             return;
         }
         let cause = self.classify_rename_blur(window, cx);
+        if cause == RenameBlurCause::RowScrolledOut {
+            self.thread_rename.scrolled_out = true;
+            self.thread_rename.scrolled_out_anchor_focus = window.focused(cx);
+        }
+        self.commit_rename_as_blur(cause, Some(window), cx);
+    }
+
+    fn commit_rename_as_blur(
+        &mut self,
+        cause: RenameBlurCause,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         let connected = self.state.connection.state == ConnectionState::Connected;
         let can_operate = self.can_operate_threads();
         let active_thread = self.thread_rename.active_thread_id().map(str::to_string);
@@ -426,7 +528,7 @@ impl MainWindow {
             new_command_id(random_id_source).map_err(|error| error.message().to_string())
         });
         self.thread_rename.model = next;
-        self.apply_rename_effects_with_thread(effects, active_thread.as_deref(), Some(window), cx);
+        self.apply_rename_effects_with_thread(effects, active_thread.as_deref(), window, cx);
         cx.notify();
     }
 
@@ -464,37 +566,9 @@ impl MainWindow {
         if last_pointer_press_was_button(window, cx) {
             return true;
         }
-        let Some(focused) = window.focused(cx) else {
-            return false;
-        };
-        let known_buttons = [
-            &self.sidebar_toggle_focus,
-            &self.minimize_focus,
-            &self.maximize_focus,
-            &self.close_focus,
-            self.new_thread_button_focus(),
-            &self.settings_ui.sidebar_focus,
-            self.discard_undo_focus_handle(),
-            &self.work_panel.toggle_focus,
-            &self.composer.chooser_focus,
-            &self.composer.mode_focus,
-            &self.composer.send_focus,
-            &self.composer.notice_check_focus,
-            &self.composer.notice_settings_focus,
-            &self.composer.notice_close_focus,
-            &self.run_failure.close_focus,
-            &self.run_failure.copy_focus,
-            &self.stop.emergency_focus,
-            &self.home_focus,
-            &self.notice_focus,
-        ];
-        if known_buttons.contains(&&focused) {
-            return true;
-        }
-        if self.discard_row_key_for_handle(&focused).is_some() {
-            return true;
-        }
-        self.notice_layer.tab_stops(cx).contains(&focused)
+        window
+            .focused(cx)
+            .is_some_and(|focused| is_registered_button_focus(&focused, window, cx))
     }
 
     fn apply_rename_effects(
@@ -530,25 +604,9 @@ impl MainWindow {
                 target,
                 initial_title,
                 ..
-            } => {
-                // Prevent a double-click thread open from stealing focus into the composer.
-                self.composer.focus_pending = false;
-                if let Some(window) = window {
-                    let field = self.ensure_rename_field(target, &initial_title, window, cx);
-                    let handle = field.read(cx).focus_handle().clone();
-                    window.focus(&handle, cx);
-                    self.thread_rename.pending_focus = true;
-                }
-            }
+            } => self.open_rename_field(target, &initial_title, window, cx),
             RenameEffect::CloseField { restore_row_focus } => {
-                self.thread_rename.pending_focus = false;
-                if restore_row_focus
-                    && let Some(thread_id) = closed_thread_id
-                    && let Some(window) = window
-                {
-                    let handle = self.sidebar_row_focus(thread_row_id(thread_id), window, cx);
-                    window.focus(&handle, cx);
-                }
+                self.close_rename_field(restore_row_focus, closed_thread_id, window, cx);
             }
             RenameEffect::SendRename {
                 command_id,
@@ -564,6 +622,43 @@ impl MainWindow {
                     cx,
                 );
             }
+        }
+    }
+
+    fn open_rename_field(
+        &mut self,
+        target: RenameTarget,
+        initial_title: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.drafts.focus_pending = false;
+        self.thread_rename.scrolled_out = false;
+        self.thread_rename.scrolled_out_anchor_focus = None;
+        if let Some(window) = window {
+            let field = self.ensure_rename_field(target, initial_title, window, cx);
+            let handle = field.read(cx).focus_handle().clone();
+            window.focus(&handle, cx);
+            self.thread_rename.pending_focus = true;
+        }
+    }
+
+    fn close_rename_field(
+        &mut self,
+        restore_row_focus: bool,
+        closed_thread_id: Option<&str>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.thread_rename.pending_focus = false;
+        self.thread_rename.scrolled_out = false;
+        self.thread_rename.scrolled_out_anchor_focus = None;
+        if restore_row_focus
+            && let Some(thread_id) = closed_thread_id
+            && let Some(window) = window
+        {
+            let handle = self.sidebar_row_focus(thread_row_id(thread_id), window, cx);
+            window.focus(&handle, cx);
         }
     }
 

@@ -534,6 +534,22 @@ fn handle_shell_command(
             emit(events, ShellEvent::RetryStarted);
         }
         ShellCommand::SetThread(thread_id) => shell.set_thread(thread_id),
+        ShellCommand::LookupThread {
+            thread_id,
+            first_message_id,
+        } => shell.lookup_thread(thread_id, first_message_id),
+        command => handle_call_command(shell, command, calls, events),
+    }
+    true
+}
+
+fn handle_call_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    calls: &mut ShellCalls,
+    events: &Sender<ShellEvent>,
+) {
+    match command {
         ShellCommand::CreateProject { command_id, input } => {
             start_project_call(shell, command_id, input, &mut calls.project, events);
         }
@@ -549,22 +565,6 @@ fn handle_shell_command(
         ShellCommand::CreateThread { command_id, input } => {
             start_create_thread_call(shell, command_id, input, &mut calls.create, events);
         }
-        ShellCommand::LookupThread {
-            thread_id,
-            first_message_id,
-        } => shell.lookup_thread(thread_id, first_message_id),
-        ShellCommand::UpdateLocalAgentSettings { command_id, input } => {
-            start_local_agent_settings_update(
-                &mut calls.settings,
-                shell,
-                events,
-                command_id,
-                input,
-            );
-        }
-        ShellCommand::CheckRequest { command_id, input } => {
-            start_check_request(&mut calls.check, shell, events, command_id, input);
-        }
         ShellCommand::StopThread { command_id, input } => {
             start_stop_call(shell, command_id, input, &mut calls.stop, events);
         }
@@ -577,21 +577,56 @@ fn handle_shell_command(
         ShellCommand::EmergencyStop { command_id, input } => {
             start_emergency_call(shell, command_id, input, &mut calls.emergency, events);
         }
+        command => handle_misc_command(shell, command, calls, events),
+    }
+}
+
+fn handle_misc_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    calls: &mut ShellCalls,
+    events: &Sender<ShellEvent>,
+) {
+    match command {
+        ShellCommand::UpdateLocalAgentSettings { command_id, input } => {
+            start_local_agent_settings_update(
+                &mut calls.settings,
+                shell,
+                events,
+                command_id,
+                input,
+            );
+        }
+        ShellCommand::CheckRequest { command_id, input } => {
+            start_check_request(&mut calls.check, shell, events, command_id, input);
+        }
+        ShellCommand::SetThreadPermissionMode { command_id, input } => {
+            start_mode_call(&mut calls.mode, shell, events, command_id, input);
+        }
+        command => handle_file_command(shell, command, calls, events),
+    }
+}
+
+fn handle_file_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    calls: &mut ShellCalls,
+    events: &Sender<ShellEvent>,
+) {
+    match command {
         ShellCommand::ReadFile {
             read_id,
             folder,
             file_path,
-        } => {
-            start_file_call(
-                shell,
-                read_id,
-                folder,
-                file_path,
-                &mut calls.file,
-                &mut calls.pending_file_reads,
-                events,
-            );
-        }
+        } => start_file_call(
+            shell,
+            read_id,
+            folder,
+            file_path,
+            &mut calls.file,
+            &mut calls.pending_file_reads,
+            events,
+        ),
         ShellCommand::ReadFileDiff {
             read_id,
             folder,
@@ -614,14 +649,17 @@ fn handle_shell_command(
                 events,
             );
         }
-        ShellCommand::SetThreadPermissionMode { command_id, input } => {
-            start_mode_call(&mut calls.mode, shell, events, command_id, input);
-        }
+        _ => {}
     }
-    true
 }
 
 fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
+    poll_project_and_thread_calls(calls, events);
+    poll_action_calls(calls, events);
+    poll_file_calls(calls, events);
+}
+
+fn poll_project_and_thread_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.project.poll_ready() {
         emit(events, ShellEvent::ProjectCreate { command_id, result });
     }
@@ -646,6 +684,9 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.check.poll_ready() {
         emit(events, ShellEvent::CheckRequest { command_id, result });
     }
+}
+
+fn poll_action_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.stop.poll_ready() {
         emit(events, ShellEvent::StopThread { command_id, result });
     }
@@ -665,6 +706,15 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
             },
         );
     }
+    for (command_id, result) in calls.mode.poll_ready() {
+        emit(
+            events,
+            ShellEvent::SetThreadPermissionMode { command_id, result },
+        );
+    }
+}
+
+fn poll_file_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (_command_id, (read_id, result)) in calls.file.poll_ready() {
         calls.pending_file_reads.remove(&read_id);
         emit(
@@ -683,12 +733,6 @@ fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
                 read_id,
                 result: FileDiffReply(result),
             },
-        );
-    }
-    for (command_id, result) in calls.mode.poll_ready() {
-        emit(
-            events,
-            ShellEvent::SetThreadPermissionMode { command_id, result },
         );
     }
 }

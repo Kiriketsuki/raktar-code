@@ -181,6 +181,14 @@ impl MenuView {
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel_close(window, cx);
     }
+
+    pub fn close_without_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_close_without_restore(window, cx);
+    }
+
+    pub(crate) fn last_select_by_keyboard(&self) -> bool {
+        self.panel.last_select_by_keyboard()
+    }
 }
 
 impl Render for MenuView {

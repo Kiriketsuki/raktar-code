@@ -172,14 +172,20 @@ impl ThreadRenameModel {
     }
 
     /// Start inline rename for a thread in the sidebar row or top bar.
+    /// If another rename field is already open, ends it by the blur rule first (D9).
     /// Blocks a second rename on the same thread while the first command is in flight.
-    pub fn start(
+    pub fn start<F>(
         mut self,
         thread_id: impl Into<String>,
         target: RenameTarget,
         current_title: impl Into<String>,
         can_operate: bool,
-    ) -> (Self, Vec<RenameEffect>) {
+        connected: bool,
+        new_command_id: F,
+    ) -> (Self, Vec<RenameEffect>)
+    where
+        F: FnOnce() -> Result<String, String>,
+    {
         if !can_operate {
             return (self, Vec::new());
         }
@@ -187,14 +193,23 @@ impl ThreadRenameModel {
         if self.is_editing(&thread_id, target) {
             return (self, Vec::new());
         }
-        if self.in_flight.contains_key(&thread_id) {
-            return (
-                self,
-                vec![RenameEffect::ShowWarning {
-                    id: RENAME_IN_FLIGHT_NOTICE_ID.to_string(),
-                    text: RENAME_IN_FLIGHT_NOTICE_TEXT.to_string(),
-                }],
+        let mut effects = Vec::new();
+        if self.active.is_some() {
+            let (next, mut prior) = self.on_blur(
+                RenameBlurCause::Other,
+                connected,
+                can_operate,
+                new_command_id,
             );
+            self = next;
+            effects.append(&mut prior);
+        }
+        if self.in_flight.contains_key(&thread_id) {
+            effects.push(RenameEffect::ShowWarning {
+                id: RENAME_IN_FLIGHT_NOTICE_ID.to_string(),
+                text: RENAME_IN_FLIGHT_NOTICE_TEXT.to_string(),
+            });
+            return (self, effects);
         }
         let title = current_title.into();
         self.active = Some(ActiveRename {
@@ -203,14 +218,12 @@ impl ThreadRenameModel {
             server_title: title.clone(),
             draft_text: title.clone(),
         });
-        (
-            self,
-            vec![RenameEffect::OpenField {
-                thread_id,
-                target,
-                initial_title: title,
-            }],
-        )
+        effects.push(RenameEffect::OpenField {
+            thread_id,
+            target,
+            initial_title: title,
+        });
+        (self, effects)
     }
 
     /// Update the draft text as the person edits the rename field.
@@ -298,16 +311,42 @@ impl ThreadRenameModel {
         (self, Vec::new())
     }
 
-    /// Keep draft text on external title updates, and close if the thread leaves a live catalog.
+    /// Clear rename state when the environment identity changes (spec 14 B161).
+    pub fn on_environment_changed(mut self) -> (Self, Vec<RenameEffect>) {
+        self.in_flight.clear();
+        if self.active.take().is_some() {
+            return (
+                self,
+                vec![RenameEffect::CloseField {
+                    restore_row_focus: false,
+                }],
+            );
+        }
+        (self, Vec::new())
+    }
+
+    /// Keep draft text on external title updates, and close if the thread leaves or retires.
     pub fn on_catalog_changed(mut self, catalog: &CatalogData) -> (Self, Vec<RenameEffect>) {
-        let Some(thread_id) = self
+        let Some((thread_id, target)) = self
             .active
             .as_ref()
-            .map(|session| session.thread_id.clone())
+            .map(|session| (session.thread_id.clone(), session.target))
         else {
             return (self, Vec::new());
         };
         if let Some(row) = catalog.thread(&thread_id) {
+            if catalog.phase == CatalogPhase::Live
+                && target == RenameTarget::SidebarRow
+                && row.retired
+            {
+                self.active = None;
+                return (
+                    self,
+                    vec![RenameEffect::CloseField {
+                        restore_row_focus: false,
+                    }],
+                );
+            }
             if let Some(session) = self.active.as_mut() {
                 session.server_title = row.title.clone();
             }

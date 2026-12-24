@@ -39,6 +39,7 @@ struct WindowFocusState {
     approval_actions: Vec<(FocusHandle, ApprovalActionStamp)>,
     composer_focus: Option<FocusHandle>,
     pointer_press_on_button: bool,
+    button_focus_handles: Vec<FocusHandle>,
 }
 
 impl WindowFocusState {
@@ -503,7 +504,9 @@ pub fn with_window_focus_watcher(root: Stateful<Div>) -> Stateful<Div> {
 /// Zero-size window watcher that tracks pointer presses and focus changes, even over overlays.
 pub fn focus_origin_watcher() -> AnyElement {
     canvas(
-        |_, _, _| {},
+        |_, window, cx| {
+            clear_registered_button_focus_handles(window, cx);
+        },
         |_, _, window, cx| {
             window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
@@ -522,6 +525,16 @@ pub fn focus_origin_watcher() -> AnyElement {
     .absolute()
     .size(px(0.0))
     .into_any_element()
+}
+
+fn clear_registered_button_focus_handles(window: &Window, cx: &mut App) {
+    if cx.try_global::<FocusOriginGlobal>().is_none() {
+        return;
+    }
+    let key = window.window_handle();
+    if let Some(win) = cx.global_mut::<FocusOriginGlobal>().windows.get_mut(&key) {
+        win.button_focus_handles.clear();
+    }
 }
 
 /// Apply the shared focus mark, pointer hover, disabled look, screen-reader state and cursor.
@@ -548,6 +561,9 @@ pub fn apply_control_look(
     let is_button = matches!(look.kind, ControlKind::Button | ControlKind::HiddenButton);
     if let Some(handle) = focus {
         element = element.track_focus(handle);
+        if is_button {
+            element = element.child(register_button_focus_marker(handle.clone()));
+        }
     }
     element = element.capture_any_mouse_down(move |_, window, cx| {
         set_pointer_press_on_button(is_button, window, cx);
@@ -603,6 +619,39 @@ fn borderless_focus_mark_overlay(handle: FocusHandle, mark_color: u32) -> AnyEle
     .absolute()
     .inset_0()
     .into_any_element()
+}
+
+fn register_button_focus_marker(handle: FocusHandle) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, cx| {
+            register_button_focus_handle(handle.clone(), window, cx);
+        },
+    )
+    .absolute()
+    .size(px(0.0))
+    .into_any_element()
+}
+
+fn register_button_focus_handle(handle: FocusHandle, window: &Window, cx: &mut App) {
+    ensure_focus_global(cx);
+    let key = window.window_handle();
+    let win = cx
+        .global_mut::<FocusOriginGlobal>()
+        .windows
+        .entry(key)
+        .or_default();
+    if !win.button_focus_handles.contains(&handle) {
+        win.button_focus_handles.push(handle);
+    }
+}
+
+/// Whether `handle` belongs to any rendered button styled with `apply_control_look` (11 B3).
+pub(crate) fn is_registered_button_focus(handle: &FocusHandle, window: &Window, cx: &App) -> bool {
+    let key = window.window_handle();
+    cx.try_global::<FocusOriginGlobal>()
+        .and_then(|global| global.windows.get(&key))
+        .is_some_and(|win| win.button_focus_handles.contains(handle))
 }
 
 /// Set the text cursor on selectable text elements. Spec 08 B64.

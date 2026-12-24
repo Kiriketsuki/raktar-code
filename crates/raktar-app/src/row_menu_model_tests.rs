@@ -42,62 +42,18 @@ fn b74_b24_b48_a13_a17_entries_hold_only_rename_and_delete_with_scope_rule() {
     }
 }
 
+fn menu_key(key: &str, shift: bool, platform: Platform) -> bool {
+    is_row_menu_key(key, shift, false, false, false, false, platform)
+}
+
 #[test]
 fn b73_a37_keyboard_triggers_work_on_windows_and_linux_not_macos() {
-    assert!(is_row_menu_key(
-        "contextmenu",
-        false,
-        false,
-        false,
-        false,
-        false,
-        Platform::Other
-    ));
-    assert!(is_row_menu_key(
-        "menu",
-        false,
-        false,
-        false,
-        false,
-        false,
-        Platform::Other
-    ));
-    assert!(is_row_menu_key(
-        "f10",
-        true,
-        false,
-        false,
-        false,
-        false,
-        Platform::Other
-    ));
-    assert!(!is_row_menu_key(
-        "f10",
-        false,
-        false,
-        false,
-        false,
-        false,
-        Platform::Other
-    ));
-    assert!(!is_row_menu_key(
-        "contextmenu",
-        false,
-        false,
-        false,
-        false,
-        false,
-        Platform::MacOs
-    ));
-    assert!(!is_row_menu_key(
-        "f10",
-        true,
-        false,
-        false,
-        false,
-        false,
-        Platform::MacOs
-    ));
+    assert!(menu_key("contextmenu", false, Platform::Other));
+    assert!(menu_key("menu", false, Platform::Other));
+    assert!(menu_key("f10", true, Platform::Other));
+    assert!(!menu_key("f10", false, Platform::Other));
+    assert!(!menu_key("contextmenu", false, Platform::MacOs));
+    assert!(!menu_key("f10", true, Platform::MacOs));
     assert!(is_row_rename_key("f2", false, false, false, false, false));
     assert!(!is_row_rename_key("f2", true, false, false, false, false));
 }
@@ -168,4 +124,40 @@ fn row_menu_select_respects_scope_and_returns_thread_action() {
     let (state, selected) = state.take_selection(ROW_MENU_DELETE_INDEX, true);
     assert_eq!(selected, Some(("t1".to_string(), RowMenuAction::Delete)));
     assert!(!state.is_open());
+}
+
+#[test]
+fn d1_d7_d18_menu_closes_on_retired_row_and_environment_change_and_sizes_two_line_reason() {
+    let state = RowMenuState::new().open(
+        "t1",
+        MenuRect {
+            left: 20.0,
+            top: 40.0,
+        },
+        false,
+    );
+    let mut retired_row = ThreadRow::plain("t1", "p1", "Title t1");
+    retired_row.retired = true;
+    let retired_catalog = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: Arc::new(Vec::new()),
+        threads: Arc::new(vec![retired_row]),
+    };
+    let (state, closed) = state.on_catalog_changed(&retired_catalog);
+    assert!(closed);
+    assert!(!state.is_open());
+
+    let state = RowMenuState::new().open(
+        "t1",
+        MenuRect {
+            left: 20.0,
+            top: 40.0,
+        },
+        true,
+    );
+    let (state, closed) = state.on_environment_changed();
+    assert!(closed);
+    assert!(!state.is_open());
+
+    assert!(estimated_menu_height(false) >= estimated_menu_height(true) + 60.0);
 }

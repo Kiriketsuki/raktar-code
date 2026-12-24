@@ -10,7 +10,7 @@ pub const ROW_MENU_RENAME_INDEX: usize = 0;
 pub const ROW_MENU_DELETE_INDEX: usize = 1;
 pub const ROW_MENU_EDGE_MARGIN: f32 = 8.0;
 pub const ROW_MENU_ESTIMATED_ROW_HEIGHT: f32 = 34.0;
-pub const ROW_MENU_DISABLED_EXTRA_HEIGHT: f32 = 18.0;
+pub const ROW_MENU_DISABLED_EXTRA_HEIGHT: f32 = 36.0;
 pub const ROW_MENU_PADDING_Y: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +167,13 @@ impl RowMenuState {
         Self { open: None }
     }
 
-    /// Close the menu if its target row left a live catalog.
+    /// Close the menu when the environment identity changes (spec 14 B161).
+    pub fn on_environment_changed(self) -> (Self, bool) {
+        let was_open = self.open.is_some();
+        (Self { open: None }, was_open)
+    }
+
+    /// Close the menu if its target row left a live catalog or was retired.
     pub fn on_catalog_changed(self, catalog: &CatalogData) -> (Self, bool) {
         if catalog.phase != CatalogPhase::Live {
             return (self, false);
@@ -175,7 +181,10 @@ impl RowMenuState {
         let Some(open) = self.open.as_ref() else {
             return (self, false);
         };
-        if catalog.thread(&open.thread_id).is_none() {
+        let active = catalog
+            .thread(&open.thread_id)
+            .is_some_and(|row| !row.retired);
+        if !active {
             return (Self { open: None }, true);
         }
         (self, false)

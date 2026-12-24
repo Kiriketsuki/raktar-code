@@ -22,6 +22,8 @@ pub const DELETE_DIALOG_CONFIRM_LABEL: &str = "Delete";
 pub const DELETE_DISCONNECTED_NOTICE_ID: &str = "thread-delete-disconnected";
 pub const DELETE_DISCONNECTED_NOTICE_TEXT: &str =
     "The thread was not deleted because the connection is not ready.";
+pub const DELETE_CONNECTION_LOST_NOTICE_TEXT: &str =
+    "The thread was not deleted because the connection was lost.";
 pub const DELETE_FAILED_NOTICE_PREFIX: &str = "thread-delete-failed-";
 pub const DELETE_NAVIGATION_FAILED_NOTICE_ID: &str = "thread-delete-navigation-failed";
 

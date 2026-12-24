@@ -249,43 +249,35 @@ impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
         crate::text_field::install_text_field_focus(cx);
         install_focus_origin(cx);
-        let poll_task = shell_poll_task(cx);
         let root_focus = cx.focus_handle();
         let open_parts = cx.new(|_| OpenPartsState::new());
-        let settings_ui = SettingsUi::new(cx, open_parts.clone(), root_focus.clone());
-        let row_menu = crate::row_menu_host::RowMenuHost::new(cx, open_parts.clone());
-        let thread_delete =
-            crate::thread_delete_host::ThreadDeleteHost::new(cx, open_parts.clone());
-        let add_step = cx.new(|cx| AddStepView::new(cx, open_parts.clone()));
-        let welcome_gate = WelcomeGateHost::new(cx);
-        let chooser_popup =
-            cx.new(|cx| crate::chooser_view::ChooserPopupView::new(cx, open_parts.clone()));
-        let mut composer = crate::composer_host::ComposerHost::new(cx);
-        composer.popup = Some(chooser_popup);
-        let timeline_free = root_focus.clone();
+        Self::from_parts(cx, root_focus, open_parts)
+    }
+
+    fn from_parts(cx: &mut Context<Self>, r: FocusHandle, p: Entity<OpenPartsState>) -> Self {
         Self {
             state: MainViewState::new(),
-            welcome_gate,
+            welcome_gate: WelcomeGateHost::new(cx),
             view: RouteView::new(),
-            timeline: cx.new(move |cx| TimelineView::new_with_free_focus(timeline_free, cx)),
+            timeline: cx.new(|cx| TimelineView::new_with_free_focus(r.clone(), cx)),
             app_shown: false,
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
             thread_list: crate::thread_list_view::ThreadListView::new(cx),
-            row_menu,
+            row_menu: crate::row_menu_host::RowMenuHost::new(cx, p.clone()),
             thread_rename: crate::thread_rename_host::ThreadRenameHost::new(),
-            thread_delete,
+            thread_delete: crate::thread_delete_host::ThreadDeleteHost::new(cx, p.clone()),
             sidebar_discard: crate::sidebar_discard_host::SidebarDiscardHost::new(cx),
             visits: crate::thread_visit_host::VisitHost::new(cx),
-            open_parts,
-            settings_ui,
-            add_step,
+            settings_ui: SettingsUi::new(cx, p.clone(), r.clone()),
+            add_step: cx.new(|cx| AddStepView::new(cx, p.clone())),
+            composer: new_composer_host(cx, &p),
+            open_parts: p,
             notice_layer: NoticeLayer::new(),
             sidebar_toggle_focus: control_focus_handle(cx),
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
-            composer,
             stop: crate::stop_host::StopHost::new(cx),
             run_failure: crate::run_failure_host::RunFailureHost::new(cx),
             work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
@@ -301,10 +293,10 @@ impl MainWindow {
             retry_focus: control_focus_handle(cx),
             home_focus: control_focus_handle(cx),
             notice_focus: control_focus_handle(cx),
-            root_focus,
+            root_focus: r,
             last_focus_area: FocusArea::Other,
             last_focused_handle: None,
-            _poll_task: poll_task,
+            _poll_task: shell_poll_task(cx),
             _subscriptions: Vec::new(),
         }
     }
@@ -443,12 +435,8 @@ impl MainWindow {
         self.on_connection_changed_for_approvals(cx);
         self.sync_stop_connection(cx);
         self.sync_rename_for_connection(cx);
+        self.sync_delete_for_connection(cx);
         self.sync_pending_thread_visits(cx);
-        true
-    }
-
-    fn apply_process_ended_event(&mut self) -> bool {
-        self.state.process_ended();
         true
     }
 
@@ -463,7 +451,10 @@ impl MainWindow {
                 self.state.apply_migration(report, now);
                 true
             }
-            ShellEvent::ProcessEnded => self.apply_process_ended_event(),
+            ShellEvent::ProcessEnded => {
+                self.state.process_ended();
+                true
+            }
             ShellEvent::Effects(effects) => {
                 self.state.apply_effects(&effects);
                 if let Some(message) = crate::second_start::fatal_effect_message(&effects) {
@@ -484,6 +475,24 @@ impl MainWindow {
                 self.apply_environment_data(data, cx);
                 true
             }
+            ShellEvent::Error(error) => {
+                open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
+                false
+            }
+            ShellEvent::RetryStarted => {
+                self.welcome_gate.end_reload_wait();
+                false
+            }
+            event => self.apply_workspace_or_thread_event(event, cx),
+        }
+    }
+
+    fn apply_workspace_or_thread_event(
+        &mut self,
+        event: ShellEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match event {
             ShellEvent::ProjectCreate { command_id, result } => {
                 self.add_step.update(cx, |step, cx| {
                     step.apply_project_result(&command_id, result, cx);
@@ -513,51 +522,7 @@ impl MainWindow {
                 );
                 true
             }
-            ShellEvent::SendMessage { command_id, result } => {
-                self.apply_send_result(&command_id, result, cx);
-                true
-            }
-            ShellEvent::Error(error) => {
-                open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
-                false
-            }
-            ShellEvent::ApprovalAnswer { command_id, result } => {
-                self.apply_approval_answer(command_id, result, cx)
-            }
-            ShellEvent::CreateThread { command_id, result } => {
-                self.apply_create_thread_result(&command_id, result, cx);
-                true
-            }
-            ShellEvent::ThreadLookup { thread_id, answer } => {
-                self.apply_thread_lookup(&thread_id, answer, cx);
-                true
-            }
-            ShellEvent::VisitThread { command_id, result } => {
-                self.apply_visit_thread_result(&command_id, result, cx);
-                false
-            }
-            ShellEvent::SetThreadPermissionMode { command_id, result } => {
-                self.apply_mode_command_result(command_id, result, cx);
-                true
-            }
-            ShellEvent::RetryStarted => {
-                self.welcome_gate.end_reload_wait();
-                false
-            }
-            ShellEvent::StopThread { command_id, result } => {
-                self.apply_stop_reply(command_id, result, cx)
-            }
-            ShellEvent::RenameThread { command_id, result } => {
-                self.apply_rename_result(&command_id, result, cx)
-            }
-            ShellEvent::DeleteThread { command_id, result } => {
-                self.apply_delete_result(&command_id, result, cx)
-            }
-            ShellEvent::EmergencyStop {
-                command_id,
-                input,
-                result,
-            } => self.apply_emergency_reply(command_id, input, result, cx),
+            event => self.apply_thread_shell_event(event, cx),
         }
     }
 
@@ -609,27 +574,7 @@ impl Render for MainWindow {
             )
         };
         let top_bar = self.render_top_bar_with_control(&theme, window, cx);
-        let mut root = with_window_focus_watcher(
-            div()
-                .id("main-window-root")
-                .relative()
-                .flex()
-                .flex_col()
-                .size_full()
-                .track_focus(&self.root_focus)
-                .bg(rgb(theme.palette.background)),
-        )
-        .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
-        .on_action(cx.listener(MainWindow::on_new_thread_action))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
-                this.on_overlay_outside_press(window, cx)
-            }),
-        )
-        .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
-        .on_key_down(cx.listener(MainWindow::on_root_key_down))
-        .child(top_bar);
+        let mut root = self.build_root_div(&theme, top_bar, cx);
         if self.app_shown
             && !self.route_has_composer()
             && let Some(notice) = self.notice_view.clone()
@@ -649,6 +594,35 @@ impl Render for MainWindow {
 }
 
 impl MainWindow {
+    fn build_root_div(
+        &self,
+        theme: &Theme,
+        top_bar: Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        with_window_focus_watcher(
+            div()
+                .id("main-window-root")
+                .relative()
+                .flex()
+                .flex_col()
+                .size_full()
+                .track_focus(&self.root_focus)
+                .bg(rgb(theme.palette.background)),
+        )
+        .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+        .on_action(cx.listener(MainWindow::on_new_thread_action))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
+                this.on_overlay_outside_press(window, cx)
+            }),
+        )
+        .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
+        .on_key_down(cx.listener(MainWindow::on_root_key_down))
+        .child(top_bar)
+    }
+
     pub(crate) fn thread_ready(&self) -> bool {
         self.app_shown
             && matches!(
@@ -666,6 +640,16 @@ impl MainWindow {
                     | RouteResult::Ready(RouteContent::Thread { .. })
             )
     }
+}
+
+fn new_composer_host(
+    cx: &mut Context<MainWindow>,
+    open_parts: &Entity<OpenPartsState>,
+) -> crate::composer_host::ComposerHost {
+    let popup = cx.new(|cx| crate::chooser_view::ChooserPopupView::new(cx, open_parts.clone()));
+    let mut composer = crate::composer_host::ComposerHost::new(cx);
+    composer.popup = Some(popup);
+    composer
 }
 
 fn shell_poll_task(cx: &mut Context<MainWindow>) -> Task<()> {
@@ -726,22 +710,17 @@ pub(crate) fn current_theme(cx: &App) -> Theme {
         .unwrap_or_else(Theme::light)
 }
 
-fn current_displays(cx: &App) -> Vec<Rect> {
-    cx.displays()
+fn resolve_initial_placement(cx: &App, saved: Option<Placement>) -> Placement {
+    let displays: Vec<Rect> = cx
+        .displays()
         .iter()
         .map(|display| display_rect(display.as_ref()))
-        .collect()
-}
-
-fn resolve_initial_placement(cx: &App, saved: Option<Placement>) -> Placement {
-    let displays = current_displays(cx);
+        .collect();
     let primary = cx.primary_display();
-    let main_display = primary
-        .as_ref()
-        .map(|display| display_rect(display.as_ref()));
+    let main_display = primary.as_ref().map(|d| display_rect(d.as_ref()));
     let free_area = primary
         .as_ref()
-        .map(|display| free_area_rect(display.as_ref()));
+        .map(|d| free_area_rect_from_bounds(d.visible_bounds()));
     initial_placement(free_area, main_display, saved, &displays)
 }
 
@@ -753,10 +732,6 @@ fn display_rect(display: &dyn PlatformDisplay) -> Rect {
         width: bounds.size.width.as_f32().round() as i32,
         height: bounds.size.height.as_f32().round() as i32,
     }
-}
-
-fn free_area_rect(display: &dyn PlatformDisplay) -> Rect {
-    free_area_rect_from_bounds(display.visible_bounds())
 }
 
 fn free_area_rect_from_bounds(bounds: Bounds<Pixels>) -> Rect {

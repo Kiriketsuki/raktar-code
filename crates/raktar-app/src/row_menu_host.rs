@@ -6,10 +6,11 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, KeyDownEvent, Pixels, Point, Subscription, Window,
-    div, px,
+    AnyElement, App, Bounds, Context, Entity, KeyDownEvent, MouseButton, Pixels, Point,
+    Subscription, Window, div, px,
 };
 
+use crate::catalog_data::CatalogData;
 use crate::main_window::MainWindow;
 use crate::menu::{MenuEntry, MenuEvent, MenuView};
 use crate::open_parts_state::OpenPartsState;
@@ -32,6 +33,7 @@ pub(crate) struct RowMenuHost {
     menu: Entity<MenuView>,
     row_bounds: Rc<RefCell<BTreeMap<String, Bounds<Pixels>>>>,
     pending_close: bool,
+    pending_missing_row_index: Option<usize>,
     _subscription: Option<Subscription>,
 }
 
@@ -43,6 +45,7 @@ impl RowMenuHost {
             menu,
             row_bounds: Rc::new(RefCell::new(BTreeMap::new())),
             pending_close: false,
+            pending_missing_row_index: None,
             _subscription: None,
         }
     }
@@ -59,10 +62,10 @@ impl RowMenuHost {
         Rc::clone(&self.row_bounds)
     }
 
-    pub(crate) fn prune_bounds(&mut self, catalog: &crate::catalog_data::CatalogData) {
+    pub(crate) fn prune_bounds(&mut self, catalog: &CatalogData) {
         self.row_bounds
             .borrow_mut()
-            .retain(|thread_id, _| catalog.thread(thread_id).is_some());
+            .retain(|thread_id, _| catalog.thread(thread_id).is_some_and(|row| !row.retired));
     }
 }
 
@@ -129,10 +132,12 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.view.catalog().thread(&thread_id).is_none() {
+        if !self.catalog_has_active_thread(&thread_id) {
             return;
         }
-        let handle = self.sidebar_row_focus(thread_row_id(&thread_id), window, cx);
+        let row_key = thread_row_id(&thread_id);
+        self.thread_list.row_focus_from_pointer = Some(row_key.clone());
+        let handle = self.sidebar_row_focus(row_key, window, cx);
         window.focus(&handle, cx);
         self.open_row_menu_at(
             thread_id,
@@ -151,7 +156,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.view.catalog().thread(&thread_id).is_none() {
+        if !self.catalog_has_active_thread(&thread_id) {
             return;
         }
         let (anchor_x, anchor_y) = match self.row_menu.row_bounds.borrow().get(&thread_id) {
@@ -162,6 +167,13 @@ impl MainWindow {
             None => (ROW_MENU_FALLBACK_X, ROW_MENU_FALLBACK_Y),
         };
         self.open_row_menu_at(thread_id, anchor_x, anchor_y, true, window, cx);
+    }
+
+    fn catalog_has_active_thread(&self, thread_id: &str) -> bool {
+        self.view
+            .catalog()
+            .thread(thread_id)
+            .is_some_and(|row| !row.retired)
     }
 
     fn open_row_menu_at(
@@ -188,6 +200,7 @@ impl MainWindow {
         let state = std::mem::take(&mut self.row_menu.state);
         self.row_menu.state = state.open(thread_id, rect, opened_by_keyboard);
         self.row_menu.pending_close = false;
+        self.row_menu.pending_missing_row_index = None;
         let menu = self.row_menu.menu();
         menu.update(cx, |menu, cx| menu.open(entries, window, cx));
         cx.notify();
@@ -203,25 +216,55 @@ impl MainWindow {
             }
             MenuEvent::Selected(index) => {
                 let can_operate = self.can_operate_threads();
+                let by_keyboard = self.row_menu.menu.read(cx).last_select_by_keyboard();
                 let state = std::mem::take(&mut self.row_menu.state);
                 let (next, chosen) = state.take_selection(index, can_operate);
                 self.row_menu.state = next;
                 self.row_menu.pending_close = false;
                 if let Some((thread_id, action)) = chosen {
-                    self.queue_row_menu_action(thread_id, action, cx);
+                    self.queue_row_menu_action(thread_id, action, by_keyboard, cx);
                 }
                 cx.notify();
             }
         }
     }
 
+    pub(crate) fn close_row_menu_for_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = std::mem::take(&mut self.row_menu.state);
+        self.row_menu.state = state.close();
+        self.row_menu.pending_close = false;
+        self.row_menu.pending_missing_row_index = None;
+        let menu = self.row_menu.menu();
+        if menu.read(cx).is_open() {
+            menu.update(cx, |menu, cx| menu.close(window, cx));
+        }
+    }
+
+    pub(crate) fn close_row_menu_for_environment(&mut self, cx: &mut Context<Self>) {
+        let state = std::mem::take(&mut self.row_menu.state);
+        let (next, closed) = state.on_environment_changed();
+        self.row_menu.state = next;
+        self.row_menu.pending_missing_row_index = None;
+        if closed {
+            self.row_menu.pending_close = true;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn sync_row_menu_for_catalog(&mut self, cx: &mut Context<Self>) {
+        let open_row_index = self.row_menu.state.open_menu().and_then(|open| {
+            let key = thread_row_id(&open.thread_id);
+            self.ordered_sidebar_row_keys()
+                .iter()
+                .position(|candidate| candidate == &key)
+        });
         self.row_menu.prune_bounds(self.view.catalog());
         let state = std::mem::take(&mut self.row_menu.state);
         let (next, closed) = state.on_catalog_changed(self.view.catalog());
         self.row_menu.state = next;
         if closed {
             self.row_menu.pending_close = true;
+            self.row_menu.pending_missing_row_index = Some(open_row_index.unwrap_or(0));
             cx.notify();
         }
     }
@@ -235,7 +278,16 @@ impl MainWindow {
             return;
         }
         self.row_menu.pending_close = false;
+        let missing_index = self.row_menu.pending_missing_row_index.take();
         let menu = self.row_menu.menu();
+        if let Some(index) = missing_index {
+            if menu.read(cx).is_open() {
+                menu.update(cx, |menu, cx| menu.close_without_restore(window, cx));
+            }
+            self.update_thread_list(cx);
+            self.focus_nearest_visible_sidebar_row(index, window, cx);
+            return;
+        }
         if menu.read(cx).is_open() {
             menu.update(cx, |menu, cx| menu.close(window, cx));
         }
@@ -250,9 +302,12 @@ impl MainWindow {
             div()
                 .id(ROW_MENU_LAYER_ID)
                 .debug_selector(|| ROW_MENU_LAYER_ID.to_string())
+                .occlude()
                 .absolute()
                 .left(px(open.left))
                 .top(px(open.top))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(self.row_menu.menu.clone())
                 .into_any_element(),
         )
@@ -264,11 +319,11 @@ fn build_menu_entries(can_operate: bool) -> Vec<MenuEntry> {
         .into_iter()
         .map(|spec| {
             let mut entry = MenuEntry::new(spec.label);
-            if !spec.enabled {
-                entry = entry.disabled();
-            }
             if spec.destructive {
                 entry = entry.destructive();
+            }
+            if !spec.enabled {
+                entry = entry.disabled();
             }
             if let Some(reason) = spec.disabled_reason {
                 entry = entry.with_disabled_reason(reason);

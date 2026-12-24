@@ -263,7 +263,7 @@ impl MainWindow {
     ) -> AnyElement {
         if let Some(field) = self.render_sidebar_rename_row(&row.thread_id, cx) {
             return div()
-                .id(thread_row_id(&row.thread_id))
+                .id(format!("thread-row-rename:{}", row.thread_id))
                 .flex()
                 .items_center()
                 .h(px(SIDEBAR_ROW_HEIGHT))
@@ -401,7 +401,8 @@ impl MainWindow {
             SIDEBAR_ROW_PADDING_X
         };
         let element = div()
-            .id(row_id)
+            .id(row_id.clone())
+            .accessibility_id(row_id)
             .debug_selector(move || debug_id.clone())
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())

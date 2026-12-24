@@ -24,6 +24,7 @@ pub(crate) struct ListPanelState<M: PanelModel> {
     focus_return: FocusReturn,
     open_parts: Entity<OpenPartsState>,
     part_id: String,
+    last_select_by_keyboard: bool,
 }
 
 impl<M: PanelModel> ListPanelState<M> {
@@ -45,8 +46,13 @@ impl<M: PanelModel> ListPanelState<M> {
             focus_return: FocusReturn::new(),
             open_parts,
             part_id,
+            last_select_by_keyboard: false,
         };
         (state, release)
+    }
+
+    pub(crate) fn last_select_by_keyboard(&self) -> bool {
+        self.last_select_by_keyboard
     }
 }
 
@@ -100,6 +106,13 @@ pub(crate) trait PanelHost: Sized + EventEmitter<ListEvent> + 'static {
             let restore_focus = self.panel_is_top(cx);
             self.panel_remove_part(cx);
             self.panel_finish_close(window, cx, restore_focus);
+        }
+    }
+
+    fn panel_close_without_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel().open {
+            self.panel_remove_part(cx);
+            self.panel_finish_close(window, cx, false);
         }
     }
 
@@ -168,24 +181,52 @@ pub(crate) trait PanelHost: Sized + EventEmitter<ListEvent> + 'static {
                 && key == "enter"
                 && let Some(index) = self.panel().model.active_index()
             {
-                self.panel_select_at(index, window, cx);
+                self.panel_select_at(index, true, window, cx);
             }
         }
     }
 
-    fn panel_select_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn panel_select_at(
+        &mut self,
+        index: usize,
+        by_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.panel().open || self.panel().model.select_at(index).is_none() {
             return;
         }
         let restore_focus = self.panel_is_top(cx);
         self.panel_remove_part(cx);
-        self.panel_mut().open = false;
+        let state = self.panel_mut();
+        state.open = false;
+        state.last_select_by_keyboard = by_keyboard;
         if restore_focus {
-            self.panel_mut().focus_return.restore(window, cx);
+            state.focus_return.restore(window, cx);
         }
         cx.emit(ListEvent::Selected(index));
         cx.notify();
     }
+}
+
+fn render_row_reason(reason: &str, palette: Palette) -> Div {
+    div()
+        .text_size(px(theme::SIDEBAR_STATUS_FONT_SIZE))
+        .text_color(rgb(palette.muted_foreground))
+        .child(reason.to_string())
+}
+
+fn wire_row_click<V: PanelHost>(
+    element: Stateful<Div>,
+    index: usize,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    element
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.panel_select_at(index, event.is_keyboard(), window, cx);
+        }))
 }
 
 fn render_panel_row<V: PanelHost>(
@@ -222,23 +263,51 @@ fn render_panel_row<V: PanelHost>(
         .text_color(color)
         .child(label);
     if let Some(reason) = disabled_reason {
-        element = element.child(
-            div()
-                .text_size(px(theme::SIDEBAR_STATUS_FONT_SIZE))
-                .text_color(rgb(palette.muted_foreground))
-                .child(reason.to_string()),
-        );
+        element = element.child(render_row_reason(reason, palette));
     }
     if selected {
         element = element.bg(rgb(palette.sidebar)).aria_active_descendant();
     }
     if enabled {
-        element = element.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.panel_select_at(index, window, cx);
-        }));
+        element = wire_row_click(element, index, cx);
     }
     let look = ControlLook::row(palette, origin, enabled).with_disabled_reason(disabled_reason);
     apply_control_look(element, None, look)
+}
+
+fn render_panel_container<V: PanelHost>(
+    rows: Vec<AnyElement>,
+    focus_handle: FocusHandle,
+    palette: Palette,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    div()
+        .id("shared-list-panel")
+        .accessibility_id("shared-list-panel")
+        .occlude()
+        .role(V::CONTAINER_ROLE)
+        .aria_label(V::LABEL)
+        .key_context(OPEN_LIST_KEY_CONTEXT)
+        .track_focus(&focus_handle)
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            this.panel_on_key(event, window, cx)
+        }))
+        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+            if this.panel().open {
+                this.panel_close(window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .w(px(theme::PANEL_WIDTH))
+        .bg(rgb(palette.panel))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .rounded_sm()
+        .py(px(theme::COMPOSER_GAP))
+        .flex()
+        .flex_col()
+        .children(rows)
+        .into_any_element()
 }
 
 pub(crate) fn render_panel<V: PanelHost>(
@@ -264,29 +333,5 @@ pub(crate) fn render_panel<V: PanelHost>(
         })
         .collect();
     let focus_handle = view.panel().focus_handle.clone();
-    div()
-        .id("shared-list-panel")
-        .role(V::CONTAINER_ROLE)
-        .aria_label(V::LABEL)
-        .key_context(OPEN_LIST_KEY_CONTEXT)
-        .track_focus(&focus_handle)
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            this.panel_on_key(event, window, cx)
-        }))
-        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-            if this.panel().open {
-                this.panel_close(window, cx);
-                cx.stop_propagation();
-            }
-        }))
-        .w(px(theme::PANEL_WIDTH))
-        .bg(rgb(palette.panel))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .rounded_sm()
-        .py(px(theme::COMPOSER_GAP))
-        .flex()
-        .flex_col()
-        .children(rows)
-        .into_any_element()
+    render_panel_container::<V>(rows, focus_handle, palette, cx)
 }

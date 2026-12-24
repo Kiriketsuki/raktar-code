@@ -1,3 +1,7 @@
+use std::cell::Cell;
+use std::fmt;
+use std::rc::Rc;
+
 use crate::control_look::{
     ControlLook, apply_control_look, control_focus_handle, cycle_focus_handles, is_plain_tab_key,
     record_keyboard_focus_step, restore_pending_focus_if_returned, sync_focus_origin,
@@ -10,11 +14,13 @@ use crate::shared_texts::{DIALOG_BUSY_LABEL, DIALOG_CANCEL_LABEL, DISABLED_DESCR
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Role,
-    Subscription, Window, div, px, rgb, rgba,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, Role, Subscription, Window, canvas, div, px, rgb, rgba,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+const REDACTED_DIALOG_TEXT: &str = "[redacted]";
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct Dialog {
     pub title: String,
     pub text: String,
@@ -23,6 +29,21 @@ pub struct Dialog {
     pub destructive: bool,
     pub busy: bool,
     confirmed: bool,
+}
+
+impl fmt::Debug for Dialog {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Dialog")
+            .field("title", &REDACTED_DIALOG_TEXT)
+            .field("text", &REDACTED_DIALOG_TEXT)
+            .field("confirm_label", &self.confirm_label)
+            .field("busy_label", &self.busy_label)
+            .field("destructive", &self.destructive)
+            .field("busy", &self.busy)
+            .field("confirmed", &self.confirmed)
+            .finish()
+    }
 }
 
 impl Dialog {
@@ -88,6 +109,9 @@ pub struct DialogView {
     focus_return: FocusReturn,
     open_parts: Entity<OpenPartsState>,
     part_id: String,
+    painted_since_open: Rc<Cell<bool>>,
+    confirm_press_armed: bool,
+    last_confirm_by_keyboard: bool,
     _release: Subscription,
 }
 
@@ -109,8 +133,15 @@ impl DialogView {
             focus_return: FocusReturn::new(),
             open_parts,
             part_id,
+            painted_since_open: Rc::new(Cell::new(false)),
+            confirm_press_armed: false,
+            last_confirm_by_keyboard: false,
             _release: release,
         }
+    }
+
+    pub(crate) fn last_confirm_by_keyboard(&self) -> bool {
+        self.last_confirm_by_keyboard
     }
 
     pub fn open(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
@@ -138,6 +169,9 @@ impl DialogView {
             self.focus_return.remember(window, cx);
         }
         let busy = dialog.busy;
+        self.painted_since_open.set(false);
+        self.confirm_press_armed = false;
+        self.last_confirm_by_keyboard = false;
         self.dialog = Some(dialog.reset_confirm());
         if focus_cancel && !busy {
             window.focus(&self.cancel_focus, cx);
@@ -252,6 +286,8 @@ impl DialogView {
 
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>, restore_focus: bool) {
         self.dialog = None;
+        self.painted_since_open.set(false);
+        self.confirm_press_armed = false;
         if restore_focus {
             self.focus_return.restore(window, cx);
         }
@@ -263,9 +299,9 @@ impl DialogView {
             return;
         }
         let key = event.keystroke.key.as_str();
-        if event.is_held
-            && !event.keystroke.modifiers.modified()
+        if !event.keystroke.modifiers.modified()
             && matches!(key, "enter" | "space" | " ")
+            && (event.is_held || !self.painted_since_open.get())
         {
             cx.stop_propagation();
             return;
@@ -307,14 +343,87 @@ impl DialogView {
         }
     }
 
-    fn on_confirm(&mut self, cx: &mut Context<Self>) {
+    fn on_confirm(&mut self, by_keyboard: bool, cx: &mut Context<Self>) {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
         let (next, emit) = dialog.confirm_once();
         self.dialog = Some(next);
         if emit {
+            self.last_confirm_by_keyboard = by_keyboard;
             cx.emit(DialogEvent::Confirmed);
+        }
+    }
+
+    fn arm_confirm_mouse_down(&mut self, event: &MouseDownEvent) {
+        self.confirm_press_armed = self.painted_since_open.get() && event.click_count == 1;
+    }
+
+    fn handle_confirm_click(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
+        let by_keyboard = event.is_keyboard();
+        let armed = self.confirm_press_armed;
+        self.confirm_press_armed = false;
+        if !self.painted_since_open.get() {
+            return;
+        }
+        if !by_keyboard && (!armed || event.click_count() != 1) {
+            return;
+        }
+        self.on_confirm(by_keyboard, cx);
+    }
+
+    fn wire_button_handlers(
+        &self,
+        mut element: gpui::Stateful<gpui::Div>,
+        confirm: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        if busy {
+            return element.aria_description(DISABLED_DESCRIPTION);
+        }
+        if confirm {
+            element = element.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                    this.arm_confirm_mouse_down(event);
+                }),
+            );
+        }
+        element.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if confirm {
+                this.handle_confirm_click(event, cx);
+            } else {
+                this.on_cancel(window, cx);
+            }
+        }))
+    }
+
+    fn button_descriptor<'a>(
+        &'a self,
+        dialog: &'a Dialog,
+        confirm: bool,
+        palette: Palette,
+    ) -> (String, &'a FocusHandle, &'static str, u32) {
+        if confirm {
+            let color = if dialog.destructive {
+                palette.danger
+            } else {
+                palette.foreground
+            };
+            (
+                dialog.visible_confirm_label().to_string(),
+                &self.confirm_focus,
+                "dialog-confirm",
+                color,
+            )
+        } else {
+            (
+                DIALOG_CANCEL_LABEL.to_string(),
+                &self.cancel_focus,
+                "dialog-cancel",
+                palette.foreground,
+            )
         }
     }
 
@@ -328,29 +437,10 @@ impl DialogView {
         let Some(dialog) = self.dialog.as_ref() else {
             return div().into_any_element();
         };
-        let label = if confirm {
-            dialog.visible_confirm_label()
-        } else {
-            DIALOG_CANCEL_LABEL
-        };
-        let label = label.to_string();
-        let focus = if confirm {
-            &self.confirm_focus
-        } else {
-            &self.cancel_focus
-        };
-        let selector = if confirm {
-            "dialog-confirm"
-        } else {
-            "dialog-cancel"
-        };
-        let color = if confirm && dialog.destructive {
-            rgb(palette.danger)
-        } else {
-            rgb(palette.foreground)
-        };
-        let mut element = div()
+        let (label, focus, selector, color) = self.button_descriptor(dialog, confirm, palette);
+        let element = div()
             .id(selector)
+            .accessibility_id(selector)
             .role(Role::Button)
             .aria_label(label.clone())
             .debug_selector(move || selector.to_string())
@@ -358,19 +448,9 @@ impl DialogView {
             .py(px(theme::CONTROL_PADDING_Y))
             .rounded_sm()
             .text_size(px(theme::TEXT_SIZE_BODY))
-            .text_color(color)
+            .text_color(rgb(color))
             .child(label);
-        if !dialog.busy {
-            element = element.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if confirm {
-                    this.on_confirm(cx);
-                } else {
-                    this.on_cancel(window, cx);
-                }
-            }));
-        } else {
-            element = element.aria_description(DISABLED_DESCRIPTION);
-        }
+        let element = self.wire_button_handlers(element, confirm, dialog.busy, cx);
         let look = ControlLook::borderless_button(palette, origin, !dialog.busy);
         apply_control_look(element, Some(focus), look).into_any_element()
     }
@@ -444,6 +524,7 @@ impl DialogView {
             .border_color(rgb(palette.border))
             .rounded_sm()
             .text_color(rgb(palette.foreground))
+            .child(dialog_paint_marker(Rc::clone(&self.painted_since_open)))
             .child(div().text_size(px(theme::TEXT_SIZE_HEADING)).child(title))
             .child(
                 div()
@@ -451,14 +532,43 @@ impl DialogView {
                     .text_color(rgb(palette.muted_foreground))
                     .child(text),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(theme::CONTENT_GAP))
-                    .child(cancel)
-                    .child(confirm),
-            )
+            .child(dialog_card_actions(cancel, confirm))
             .into_any_element()
+    }
+}
+
+fn dialog_paint_marker(painted_flag: Rc<Cell<bool>>) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, _, _| {
+            painted_flag.set(true);
+        },
+    )
+    .absolute()
+    .size(px(0.0))
+    .into_any_element()
+}
+
+fn dialog_card_actions(cancel: AnyElement, confirm: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .justify_end()
+        .gap(px(theme::CONTENT_GAP))
+        .child(cancel)
+        .child(confirm)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dialog, REDACTED_DIALOG_TEXT};
+
+    #[test]
+    fn d10_dialog_debug_redacts_title_and_text() {
+        let dialog = Dialog::new("Secret thread title", "Secret thread body", "Delete");
+        let shown = format!("{dialog:?}");
+        assert!(!shown.contains("Secret thread title"));
+        assert!(!shown.contains("Secret thread body"));
+        assert!(shown.contains(REDACTED_DIALOG_TEXT));
     }
 }

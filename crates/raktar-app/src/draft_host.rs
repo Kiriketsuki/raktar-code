@@ -248,6 +248,7 @@ impl MainWindow {
         };
         let draft_gone = draft_route_missing(self.view.route(), &next.drafts);
         self.prune_discard_undo_for_environment(&old_identity, cx);
+        self.on_thread_actions_environment_changed(cx);
         set_drafts(cx, next.drafts);
         set_thread_texts(cx, next.thread_texts);
         if draft_gone {

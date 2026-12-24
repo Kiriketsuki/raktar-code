@@ -15,7 +15,7 @@ use crate::work_panel_model::WorkPanelPlacement;
 use crate::work_panel_view::WORK_PANEL_OVERLAY_ID;
 
 impl MainWindow {
-    pub(crate) fn record_current_focus(&mut self, window: &Window, cx: &Context<Self>) {
+    pub(crate) fn record_current_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(focused) = window.focused(cx) else {
             return;
         };
@@ -25,6 +25,7 @@ impl MainWindow {
         if !focused.is_rendered(window) {
             return;
         }
+        self.check_scrolled_out_rename_focus(&focused, window, cx);
         self.last_focus_area = self.classify_focus_area(&focused, window, cx);
         self.last_focused_handle = Some(focused);
     }

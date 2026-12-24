@@ -521,7 +521,7 @@ impl Render for MainWindow {
         let content = self.state.content(now);
         let retry_click =
             cx.listener(|this: &mut MainWindow, _: &ClickEvent, _window, cx| this.retry(cx));
-        let thread_ready = self.thread_ready();
+        let thread_frame_flush = self.thread_frame_flush();
         let main_area = if self.app_shown {
             self.render_app_area(&theme, window, cx)
         } else {
@@ -552,7 +552,7 @@ impl Render for MainWindow {
         {
             root = root.child(notice);
         }
-        let content_row = if thread_ready {
+        let content_row = if thread_frame_flush {
             self.render_frame_content_flush(&theme, main_area, cx)
         } else {
             self.render_frame_content(&theme, main_area, cx)
@@ -564,11 +564,13 @@ impl Render for MainWindow {
 }
 
 impl MainWindow {
-    fn thread_ready(&self) -> bool {
+    fn thread_frame_flush(&self) -> bool {
         self.app_shown
             && matches!(
                 self.view.result(),
-                RouteResult::Ready(RouteContent::Thread { .. })
+                RouteResult::Loading
+                    | RouteResult::Failed(_)
+                    | RouteResult::Ready(RouteContent::Thread { .. })
             )
     }
 }

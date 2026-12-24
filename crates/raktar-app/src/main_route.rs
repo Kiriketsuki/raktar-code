@@ -15,7 +15,9 @@ use crate::error_notice::ErrorOrigin;
 use crate::home_route::{HomeContent, HomeDraftRequest};
 use crate::home_view::{ClickAction, HomeActions, render_home_content};
 use crate::local_state::open_or_create_project_draft;
-use crate::main_window::{MainWindow, body_text, heading_text, open_error_window};
+use crate::main_window::{
+    MainWindow, body_text, heading_text, main_content_area, open_error_window,
+};
 use crate::model_choice::{ProviderData, new_draft_choice};
 use crate::notice_view::StandingNoticeView;
 use crate::route_view::{
@@ -356,7 +358,10 @@ pub(crate) fn render_route_content(
     input: RouteRenderInput<'_>,
 ) -> Div {
     match result {
-        RouteResult::Loading => plain_route_view(theme, texts::ROUTE_LOADING_TEXT),
+        RouteResult::Loading => route_with_top_notices(
+            input.top_notices,
+            plain_route_view(theme, texts::ROUTE_LOADING_TEXT),
+        ),
         RouteResult::Ready(RouteContent::Home(content)) => render_home_content(
             theme,
             content,
@@ -403,11 +408,25 @@ pub(crate) fn render_route_content(
             }
             column
         }
-        RouteResult::Failed(failure) => render_thread_failure(theme, failure),
+        RouteResult::Failed(failure) => {
+            route_with_top_notices(input.top_notices, render_thread_failure(theme, failure))
+        }
         RouteResult::NotFound => render_not_found(theme, input.home_focus, input.home_click),
         // RouteView settle replaces ReturnHome with Route::Home before render.
         RouteResult::ReturnHome => div(),
     }
+}
+
+fn route_with_top_notices(top_notices: Div, body: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .min_h(px(0.0))
+        .child(top_notices)
+        .child(main_content_area(body))
 }
 
 fn render_thread_failure(theme: &Theme, failure: crate::route_view::ThreadFailure) -> Div {

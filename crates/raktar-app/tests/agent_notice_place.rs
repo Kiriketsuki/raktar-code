@@ -10,12 +10,16 @@ use gpui::{
     TestAppContext, VisualTestContext, point, px,
 };
 use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ThreadRow};
+use raktar_app::chooser_texts::AGENT_NOTICE_CLOSE_ID;
 use raktar_app::draft_model::draft_composer_top;
 use raktar_app::local_state::Draft;
-use raktar_app::route_view::Route;
+use raktar_app::route_view::{Route, ThreadData, ThreadFailure};
 use raktar_app::storage::{FileStateStore, LocalStateStore};
+use raktar_app::texts;
 use raktar_app::theme::{CONTENT_GAP, TOP_BAR_HEIGHT};
 use raktar_app::thread_list_view::SIDEBAR_NEW_THREAD_ID;
+use raktar_app::work_panel_view::WORK_PANEL_HEADER_ID;
+use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 use support::agent::*;
 use support::composer::*;
@@ -24,6 +28,11 @@ const NOTICE: &str = "agent-notice";
 const RUN_NOTICE: &str = "run-failure-notice";
 const DRAFT_ID: &str = "draft-1";
 const ROW_COUNT: usize = 40;
+const PLACE_TOLERANCE: f32 = 1.0;
+const AGENT_LABEL: &str = "Local agent";
+const AGENT_MESSAGE: &str = "bad path";
+const AGENT_ARIA: &str = "Local agent: bad path";
+const FAILURE_CAUSE: &str = "server error";
 
 fn draw_settled(visual: &mut VisualTestContext) {
     for _ in 0..3 {
@@ -259,4 +268,138 @@ fn w2_draft_places_composer_and_list_below_the_notice(cx: &mut TestAppContext) {
     let field = visual.debug_bounds("draft-composer").expect("field");
     assert!(list.bottom().as_f32() <= field.origin.y.as_f32() - CONTENT_GAP + 1.0);
     assert!(list.origin.y.as_f32() >= TOP_BAR_HEIGHT - 1.0);
+}
+
+fn connect_and_open_thread_route(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    status: &str,
+) {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    draw_settled(visual);
+    apply_environment(visual, window, agent_environment(status, 2));
+    with_main_view(visual, window, |view, window, cx| {
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    draw_settled(visual);
+}
+
+fn failed_thread_data(thread_id: &str, cause: &str) -> ThreadData {
+    ThreadData {
+        thread_id: thread_id.to_string(),
+        revision: 1,
+        phase: ThreadPhase::Synchronizing,
+        has_projection: false,
+        failure: Some(ThreadFailure {
+            cause: cause.to_string(),
+        }),
+        absent: false,
+        title: None,
+        note: None,
+        projection: None,
+        item_overrides: None,
+    }
+}
+
+fn assert_notice_under_top_bar(visual: &mut VisualTestContext) {
+    let notice = visual.debug_bounds(NOTICE).expect("agent notice");
+    let sidebar = visual.debug_bounds("sidebar-panel").expect("sidebar");
+    assert!(
+        notice.origin.x >= sidebar.right() - px(PLACE_TOLERANCE),
+        "notice left moved: notice={notice:?} sidebar={sidebar:?}"
+    );
+    assert!(
+        (notice.origin.y.as_f32() - TOP_BAR_HEIGHT).abs() <= PLACE_TOLERANCE,
+        "notice top moved: notice={notice:?} top_bar={TOP_BAR_HEIGHT}"
+    );
+}
+
+fn assert_single_agent_notice(tree: &str) {
+    assert!(
+        tree.contains(AGENT_LABEL),
+        "agent name missing from tree: {tree}"
+    );
+    assert!(
+        tree.contains(AGENT_MESSAGE),
+        "agent message missing from tree: {tree}"
+    );
+    assert_eq!(
+        tree.matches(AGENT_ARIA).count(),
+        1,
+        "expected one agent notice label in tree: {tree}"
+    );
+    assert_eq!(
+        tree.matches("\"role\": \"Alert\"").count(),
+        1,
+        "expected one alert role in tree: {tree}"
+    );
+}
+
+#[gpui::test]
+fn w2_loading_thread_shows_agent_notice_under_top_bar_once(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "agent-place-loading", |_| {});
+    connect_and_open_thread_route(&mut visual, window, "error");
+    assert_notice_under_top_bar(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(
+        tree.contains(texts::ROUTE_LOADING_TEXT),
+        "loading text missing from tree: {tree}"
+    );
+    assert_single_agent_notice(&tree);
+
+    apply_catalog_now(
+        &mut visual,
+        window,
+        live_catalog(&[THREAD_ID, OTHER_THREAD_ID]),
+    );
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(thread_data(THREAD_ID, items())), cx);
+    });
+    draw_settled(&mut visual);
+    let notice = visual.debug_bounds(NOTICE).expect("ready agent notice");
+    let sidebar = visual.debug_bounds("sidebar-panel").expect("sidebar");
+    let header = visual
+        .debug_bounds(WORK_PANEL_HEADER_ID)
+        .expect("work panel header");
+    assert!(
+        notice.origin.x >= sidebar.right() - px(PLACE_TOLERANCE),
+        "ready notice left moved: notice={notice:?} sidebar={sidebar:?}"
+    );
+    assert!(
+        (notice.origin.y.as_f32() - header.bottom().as_f32()).abs() <= PLACE_TOLERANCE,
+        "ready notice top moved: notice={notice:?} header={header:?}"
+    );
+    let ready_tree = support::a11y_tree(&mut visual);
+    assert_single_agent_notice(&ready_tree);
+}
+
+#[gpui::test]
+fn w2_failed_thread_shows_agent_notice_under_top_bar_once_and_closes(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "agent-place-failed", |_| {});
+    connect_and_open_thread_route(&mut visual, window, "warning");
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(failed_thread_data(THREAD_ID, FAILURE_CAUSE)), cx);
+    });
+    draw_settled(&mut visual);
+    assert_notice_under_top_bar(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(
+        tree.contains(texts::THREAD_LOAD_FAILED_HEADING),
+        "failure heading missing from tree: {tree}"
+    );
+    assert!(
+        tree.contains(FAILURE_CAUSE),
+        "failure cause missing from tree: {tree}"
+    );
+    assert_single_agent_notice(&tree);
+
+    let close = visual
+        .debug_bounds(AGENT_NOTICE_CLOSE_ID)
+        .expect("agent notice close");
+    visual.simulate_click(close.center(), Modifiers::none());
+    draw_settled(&mut visual);
+    assert!(visual.debug_bounds(NOTICE).is_none());
 }

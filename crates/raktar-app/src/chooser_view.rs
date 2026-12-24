@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::chooser_keys::{
     ChooserAction, ChooserKey, ChooserOpenState, OpenPanel, chooser_key_action,
-    highlight_child_index,
+    highlight_child_index, scroll_target_for_key,
 };
 use crate::chooser_list_view::{list_max_height, model_header, model_row_element, panel_ids};
 use crate::chooser_model::{ChooserViewModel, ModelRow, ProviderLine};
@@ -209,6 +209,19 @@ impl ChooserPopupView {
         }
     }
 
+    fn scroll_to_key(&self, key: ChooserKey) {
+        let has_header = self.provider_line.is_some();
+        if let Some(index) = scroll_target_for_key(
+            &self.open,
+            &self.model_rows,
+            &self.mode_rows,
+            has_header,
+            key,
+        ) {
+            self.scroll.scroll_to_item(index);
+        }
+    }
+
     fn register_part(&self, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
         let handler: CloseHandler = Box::new(move |window, cx| {
@@ -285,7 +298,7 @@ impl ChooserPopupView {
         match action {
             ChooserAction::None => {}
             ChooserAction::Highlighted(_) => {
-                self.scroll_to_mark();
+                self.scroll_to_key(key);
                 cx.notify();
                 cx.stop_propagation();
             }

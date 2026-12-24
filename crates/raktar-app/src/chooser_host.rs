@@ -31,7 +31,7 @@ use crate::model_choice::{
 use crate::notices::{Notice, NoticeKind};
 use crate::permission_mode_view::{
     ModeCommandOutcome, ModePlacement, ModeSendDecision, PermissionModeCommand,
-    SetPermissionModeCall, ThreadModeState, failure_notice, thread_record_mode,
+    SetPermissionModeCall, ThreadModeState, failure_notice, thread_record_mode, uncertain_notice,
     with_draft_permission_mode,
 };
 use crate::route_view::Route;
@@ -117,7 +117,7 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn thread_has_data(&self, thread_id: &str) -> bool {
+    pub(crate) fn thread_has_data(&self, thread_id: &str) -> bool {
         self.view
             .thread()
             .filter(|thread| thread.thread_id == thread_id)
@@ -489,9 +489,17 @@ impl MainWindow {
         match outcome {
             ModeCommandOutcome::SendMessage => self.on_thread_composer_send(cx),
             ModeCommandOutcome::StartModeCommand(command) => self.start_mode_command(command, cx),
+            ModeCommandOutcome::Uncertain { reason } => self.push_mode_uncertain(&reason, cx),
             ModeCommandOutcome::Failed { reason } => self.push_mode_failure(&reason, cx),
             ModeCommandOutcome::DroppedWrongThread => {
-                self.push_mode_failure(chooser_texts::MODE_OTHER_THREAD_REASON, cx);
+                self.push_notice(
+                    Notice::timed(
+                        MODE_FAILED_NOTICE_ID,
+                        NoticeKind::Error,
+                        chooser_texts::MODE_OTHER_THREAD_REASON,
+                    ),
+                    cx,
+                );
             }
             ModeCommandOutcome::Ignored => {}
         }
@@ -503,6 +511,17 @@ impl MainWindow {
                 MODE_FAILED_NOTICE_ID,
                 NoticeKind::Error,
                 failure_notice(reason),
+            ),
+            cx,
+        );
+    }
+
+    fn push_mode_uncertain(&mut self, reason: &str, cx: &mut Context<Self>) {
+        self.push_notice(
+            Notice::timed(
+                MODE_FAILED_NOTICE_ID,
+                NoticeKind::Error,
+                uncertain_notice(reason),
             ),
             cx,
         );
@@ -531,8 +550,8 @@ impl MainWindow {
                 continue;
             };
             let outcome = state.on_command_lost(&command_id, PROGRESS_NOTE.to_string());
-            if matches!(outcome, ModeCommandOutcome::Failed { .. }) {
-                self.push_mode_failure(PROGRESS_NOTE, cx);
+            if let ModeCommandOutcome::Uncertain { reason } = outcome {
+                self.push_mode_uncertain(&reason, cx);
             }
         }
         self.sync_chooser_popup(cx);

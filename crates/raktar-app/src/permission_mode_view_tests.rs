@@ -673,7 +673,7 @@ fn w4_lost_reply_then_old_mode_still_sends_a_command() {
         ModeSendDecision::StartModeCommand(_)
     ));
     let lost = state.on_command_lost("c1", "connection lost".to_string());
-    assert!(matches!(lost, ModeCommandOutcome::Failed { .. }));
+    assert!(matches!(lost, ModeCommandOutcome::Uncertain { .. }));
     assert!(!state.confirmed_known);
     assert_eq!(state.confirmed_mode, AskFirst);
     state.choose_mode(AskFirst);
@@ -695,7 +695,7 @@ fn w4_lost_reply_with_live_data_before_send_still_sends_a_command() {
         ModeSendDecision::StartModeCommand(_)
     ));
     let lost = state.on_command_lost("c1", "connection lost".to_string());
-    assert!(matches!(lost, ModeCommandOutcome::Failed { .. }));
+    assert!(matches!(lost, ModeCommandOutcome::Uncertain { .. }));
     state.apply_thread_mode(Unrestricted, 2);
     assert!(state.confirmed_known);
     assert_eq!(state.confirmed_mode, Unrestricted);
@@ -745,7 +745,7 @@ fn z3_only_idle_known_mode_state_can_be_forgotten() {
     assert!(!state.can_forget());
     assert!(matches!(
         state.on_command_lost("c1", "lost".to_string()),
-        ModeCommandOutcome::Failed { .. }
+        ModeCommandOutcome::Uncertain { .. }
     ));
     assert!(!state.can_forget());
     state.apply_thread_mode(Unrestricted, 2);

@@ -85,6 +85,7 @@ pub mod local_state;
 pub mod local_time;
 mod main_route;
 pub mod main_window;
+mod main_window_boot;
 pub mod menu;
 mod message_text_code_block;
 pub mod message_text_model;

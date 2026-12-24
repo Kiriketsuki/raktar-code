@@ -325,6 +325,8 @@ fn heading_text(theme: &Theme, id: &'static str, text: &'static str) -> AnyEleme
 fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     div()
+        .role(Role::Label)
+        .aria_label(text.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
         .child(text)

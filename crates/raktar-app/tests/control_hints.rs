@@ -16,19 +16,21 @@ use raktar_app::control_hint::{
     has_pending_control_hint_timer, registered_control_hints,
 };
 use raktar_app::control_hint_rule::HINT_HOVER_DELAY;
+use raktar_app::draft_rows_view::draft_row_id;
 use raktar_app::environment_bindings::KeyboardBindings;
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::local_state::ThreadTextKey;
+use raktar_app::local_state::{Draft, SavedThreadTexts, ThreadTextEntry};
 use raktar_app::main_window::{AppRuntime, open_main_window};
 use raktar_app::preferences::DevicePreferences;
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
+use raktar_app::sidebar_discard_host::{draft_discard_id, thread_discard_id};
 use raktar_app::sidebar_view::SIDEBAR_TOGGLE_ID;
-use raktar_app::storage::FileStateStore;
+use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::theme::Theme;
-use raktar_app::thread_list_view::SIDEBAR_NEW_THREAD_ID;
+use raktar_app::thread_list_view::{SIDEBAR_NEW_THREAD_ID, thread_row_id};
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_app::work_panel_view::{WORK_PANEL_TOGGLE_ID, work_panel_tab_close_id};
 use raktar_client::{
@@ -50,6 +52,34 @@ fn open_hint_window(
     name: &str,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
+    let store = FileStateStore::new(dir.path());
+    let draft = Draft {
+        draft_id: "d1".to_string(),
+        environment_id: ENV_ID.to_string(),
+        project_id: "p1".to_string(),
+        created_at_ms: 1_767_225_600_000,
+        text: "unsent draft row".to_string(),
+        configured_provider: None,
+        model: None,
+        permission_mode: None,
+        promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
+    };
+    let _ = store.save_drafts(&BTreeMap::from([("d1".to_string(), draft)]));
+    let mut threads = BTreeMap::new();
+    threads.insert(
+        "t2".to_string(),
+        vec![ThreadTextEntry {
+            text: "unsent thread reply".to_string(),
+            message_id: None,
+            notice_offered: false,
+            sent_this_run: false,
+        }],
+    );
+    let _ = store.save_thread_texts(&SavedThreadTexts {
+        environments: BTreeMap::from([(ENV_ID.to_string(), threads)]),
+    });
     let placement = Placement {
         x: 0,
         y: 0,
@@ -63,7 +93,7 @@ fn open_hint_window(
         app.set_global(AppRuntime::new(
             None::<ShellHandle>,
             PlacementTracker::new(placement),
-            Some(FileStateStore::new(dir.path())),
+            Some(store),
             Instant::now(),
         ));
     });
@@ -150,15 +180,26 @@ fn open_thread_with_work_panel_and_discard(
             updated_at: "2027-01-01T00:00:00Z".parse().ok(),
         }]
         .into(),
-        threads: vec![ThreadRow {
-            thread_id: "t1".to_string(),
-            project_id: "p1".to_string(),
-            title: "Main thread".to_string(),
-            retired: false,
-            created_at: "2027-01-01T00:00:00Z".parse().ok(),
-            last_person_message_at: None,
-            ..Default::default()
-        }]
+        threads: vec![
+            ThreadRow {
+                thread_id: "t1".to_string(),
+                project_id: "p1".to_string(),
+                title: "Main thread".to_string(),
+                retired: false,
+                created_at: "2027-01-01T00:00:00Z".parse().ok(),
+                last_person_message_at: None,
+                ..Default::default()
+            },
+            ThreadRow {
+                thread_id: "t2".to_string(),
+                project_id: "p1".to_string(),
+                title: "Second thread".to_string(),
+                retired: false,
+                created_at: "2027-01-01T00:00:01Z".parse().ok(),
+                last_person_message_at: None,
+                ..Default::default()
+            },
+        ]
         .into(),
     };
     let data = ThreadData {
@@ -213,9 +254,7 @@ fn open_thread_with_work_panel_and_discard(
             cx,
         );
     });
-    visual.simulate_input("unsent draft text");
     support::draw(visual);
-    let _ = ThreadTextKey::new(ENV_ID, "t1");
 }
 
 fn button_labels_by_id(tree_json: &str) -> BTreeMap<String, String> {
@@ -268,7 +307,8 @@ fn b65_a34_every_sign_only_control_has_matching_hint_from_screen_reader_name(
 ) {
     let (_dir, window, mut visual) = open_hint_window(cx, "hint-inventory");
     open_thread_with_work_panel_and_discard(&mut visual, window);
-    let row_bounds = support::bounds_of(&mut visual, "thread-row:t1").expect("thread row");
+    let row_bounds =
+        support::bounds_of(&mut visual, &thread_row_id("t2")).expect("second thread row");
     visual.simulate_mouse_move(row_bounds.center(), None::<MouseButton>, Modifiers::none());
     support::draw(&mut visual);
 
@@ -283,7 +323,7 @@ fn b65_a34_every_sign_only_control_has_matching_hint_from_screen_reader_name(
         SIDEBAR_TOGGLE_ID.to_string(),
         WORK_PANEL_TOGGLE_ID.to_string(),
         work_panel_tab_close_id(0),
-        "thread-discard:t1".to_string(),
+        thread_discard_id("t2"),
     ];
     if cfg!(not(target_os = "macos")) {
         expected_sign_controls.extend([
@@ -305,6 +345,29 @@ fn b65_a34_every_sign_only_control_has_matching_hint_from_screen_reader_name(
             "hint {hint:?} for {id} diverged from screen reader name {label:?}"
         );
     }
+
+    // Hover the draft row too so its sign-only discard control renders and is checked.
+    let draft_bounds = support::bounds_of(&mut visual, &draft_row_id("d1")).expect("draft row");
+    visual.simulate_mouse_move(
+        draft_bounds.center(),
+        None::<MouseButton>,
+        Modifiers::none(),
+    );
+    support::draw(&mut visual);
+    let draft_tree = support::a11y_tree(&mut visual);
+    let draft_buttons = button_labels_by_id(&draft_tree);
+    let draft_hints: BTreeMap<String, String> = visual
+        .update(|window, cx| registered_control_hints(window, cx))
+        .into_iter()
+        .collect();
+    let draft_discard = draft_discard_id("d1");
+    let draft_label = draft_buttons
+        .get(&draft_discard)
+        .unwrap_or_else(|| panic!("expected {draft_discard} in a11y tree: {draft_buttons:?}"));
+    let draft_hint = draft_hints
+        .get(&draft_discard)
+        .unwrap_or_else(|| panic!("sign-only control {draft_discard} has no registered hint"));
+    assert!(draft_hint.starts_with(draft_label));
 
     // Source guard: every file that renders a *_SYMBOL child on a Role::Button wires with_sign_control_hint.
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -446,7 +509,7 @@ fn b65_a34_closes_on_escape_scroll_and_removal_without_stealing_escape(cx: &mut 
     assert!(with_main_view(&mut visual, window, |view, _, _| {
         view.sidebar_frame().overlay_open()
     }));
-    let discard_hint = tab_until_hint(&mut visual, "thread-discard:t1");
+    let discard_hint = tab_until_hint(&mut visual, &thread_discard_id("t2"));
     assert_eq!(discard_hint, "Discard unsent text");
     support::press(&mut visual, "escape");
     support::draw(&mut visual);

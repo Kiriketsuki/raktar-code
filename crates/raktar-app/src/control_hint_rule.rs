@@ -530,7 +530,13 @@ mod tests {
         assert!(state.shown().is_none());
 
         let _ = state.on_focus_cleared();
-        let _ = state.on_keyboard_focus(control.clone());
+        let initial_enter =
+            state.on_pointer_enter(control.clone(), Some(HintPoint { x: 710.0, y: 50.0 }));
+        if let TimerEffect::Start { generation, .. } = initial_enter.timer {
+            assert!(state.on_timer_fired(generation));
+        } else {
+            panic!("expected hover timer before scroll");
+        }
         assert!(state.shown().is_some());
         let scroll = state.on_scroll();
         assert!(scroll.changed);

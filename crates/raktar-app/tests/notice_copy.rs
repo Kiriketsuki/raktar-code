@@ -240,6 +240,12 @@ fn b50_error_notice_pauses_on_hover_copy_focus_and_text_focus(cx: &mut TestAppCo
         MouseButton::Left,
         Modifiers::none(),
     );
+    // Move the pointer off the notice so text focus alone holds the timer.
+    cx.simulate_mouse_move(
+        point(px(1.0), px(1.0)),
+        None::<MouseButton>,
+        Modifiers::none(),
+    );
     support::draw(cx);
     advance(cx, Duration::from_secs(10));
     assert_eq!(count(&host, cx), 1);

@@ -111,17 +111,22 @@ pub fn workspace_folder(home: &TempHome) -> String {
     folder.to_string_lossy().into_owned()
 }
 
-pub fn open_socket(port: u16, session: &str) -> WebSocketClient {
+pub fn open_socket_with_pass(port: u16, session: &str) -> (WebSocketClient, String) {
     let response = issue_pass(port, session);
     assert_eq!(response.status, 200);
     let pass = response.json()["payload"]["pass"]
         .as_str()
         .expect("pass")
         .to_string();
+    crate::common::stop_output::register_port_secret(port, &pass);
     match connect(port, &format!("/v1/socket?pass={pass}")) {
-        Handshake::Open(client) => client,
+        Handshake::Open(client) => (client, pass),
         Handshake::Rejected(response) => panic!("socket rejected: {:?}", response.json()),
     }
+}
+
+pub fn open_socket(port: u16, session: &str) -> WebSocketClient {
+    open_socket_with_pass(port, session).0
 }
 
 pub fn subscribe(client: &mut WebSocketClient, id: &str, name: &str, payload: Value) {

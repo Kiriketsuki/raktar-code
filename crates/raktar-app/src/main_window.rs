@@ -197,6 +197,7 @@ pub struct MainWindow {
     pub(crate) home_note: Option<&'static str>,
     pub(crate) frame: SidebarFrame,
     pub(crate) thread_list: crate::thread_list_view::ThreadListView,
+    pub(crate) visits: crate::thread_visit_host::VisitHost,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) settings_ui: SettingsUi,
     pub(crate) add_step: Entity<AddStepView>,
@@ -248,6 +249,7 @@ impl MainWindow {
             home_note: None,
             frame: SidebarFrame::new(WINDOW_DEFAULT_WIDTH, saved_sidebar_open(cx), false),
             thread_list: crate::thread_list_view::ThreadListView::new(cx),
+            visits: crate::thread_visit_host::VisitHost::new(cx),
             open_parts,
             settings_ui,
             add_step,
@@ -433,6 +435,10 @@ impl MainWindow {
                 self.apply_file_content_event(read_id, result, cx);
                 true
             }
+            ShellEvent::FileDiff { read_id, result } => {
+                self.apply_file_diff_event(read_id, result, cx);
+                true
+            }
             ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
                 self.apply_providers_event(
                     crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },
@@ -468,7 +474,7 @@ impl MainWindow {
                 true
             }
             ShellEvent::VisitThread { command_id, result } => {
-                self.apply_visit_thread_result(&command_id, result);
+                self.apply_visit_thread_result(&command_id, result, cx);
                 false
             }
             ShellEvent::SetThreadPermissionMode { command_id, result } => {

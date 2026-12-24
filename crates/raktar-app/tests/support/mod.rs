@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+    AppContext, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, TestAppContext,
+    VisualTestContext,
 };
 use raktar_app::OpenPartsState;
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
@@ -148,6 +149,11 @@ pub fn a11y_tree(cx: &mut VisualTestContext) -> String {
     draw(cx);
     cx.update(|window, _| window.debug_a11y_tree_json())
         .unwrap_or_default()
+}
+
+pub fn bounds_of(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    let key: &'static str = Box::leak(selector.to_string().into_boxed_str());
+    cx.debug_bounds(key)
 }
 
 const FAKE_AGENT_BINARY_ENV: &str = "RAKTAR_FAKE_AGENT_BIN";

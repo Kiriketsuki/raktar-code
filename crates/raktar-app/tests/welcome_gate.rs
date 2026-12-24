@@ -19,6 +19,7 @@ use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route};
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
+use raktar_app::shortcuts::{GPUI_PRIMARY_MACOS, GPUI_PRIMARY_OTHER, Platform};
 use raktar_app::sidebar_view::{SIDEBAR_PANEL_ID, SIDEBAR_TOGGLE_ID};
 use raktar_app::storage::{FileStateStore, PREFERENCES_FILE};
 use raktar_app::supervision::{StartupFailureKind, SupervisionEffect};
@@ -222,6 +223,18 @@ fn agent_settings(display_name: Option<&str>) -> LocalAgentSettings {
 }
 
 fn environment_data(record: Value, display_name: Option<&str>) -> EnvironmentViewData {
+    environment_data_with_report(
+        record,
+        display_name,
+        json!({"start_folder": "/work", "start_folder_name": "work"}),
+    )
+}
+
+fn environment_data_with_report(
+    record: Value,
+    display_name: Option<&str>,
+    report: Value,
+) -> EnvironmentViewData {
     let parts = EnvironmentParts {
         environment_profile: Arc::new(json!({
             "environment_identity": "env-1",
@@ -237,12 +250,17 @@ fn environment_data(record: Value, display_name: Option<&str>) -> EnvironmentVie
         }),
         provider_records: Arc::new(json!([record])),
         local_agent_settings: Arc::new(vec![agent_settings(display_name)]),
-        startup_report: Arc::new(Some(json!({
-            "start_folder": "/work",
-            "start_folder_name": "work"
-        }))),
+        startup_report: Arc::new(Some(report)),
     };
     EnvironmentViewData::Live(Arc::new(parts))
+}
+
+fn primary_key(key: &str) -> String {
+    let primary = match Platform::current() {
+        Platform::MacOs => GPUI_PRIMARY_MACOS,
+        Platform::Other => GPUI_PRIMARY_OTHER,
+    };
+    format!("{primary}-{key}")
 }
 
 fn deliver_gate_facts(
@@ -606,4 +624,107 @@ fn b52_a22_small_window_scrolls_and_keeps_primary_action_last(cx: &mut TestAppCo
         .debug_bounds(WELCOME_START_PRIMARY_ID)
         .expect("primary after scroll");
     assert!(after.origin.y < before.origin.y);
+}
+
+#[gpui::test]
+fn o1_o2_app_mark_keeps_the_gate_hidden_after_skip_and_empty_catalog(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "o1-skip", 1100, 780, |_| {});
+    connect(&mut visual, window);
+    apply_catalog(&mut visual, window, project_catalog());
+    deliver_environment(&mut visual, window, checking_record(), Some("Agent"));
+    assert!(visual.debug_bounds(WELCOME_GATE_ID).is_none());
+    let route = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.route().clone()
+    });
+    assert!(matches!(route, Route::Draft { .. }));
+    apply_catalog(&mut visual, window, empty_catalog());
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(connected_snapshot(), ZERO, cx);
+        view.poll_at(ZERO, cx);
+    });
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.replace_route(Route::Home, window, cx);
+        view.poll_at(ZERO, cx);
+    });
+    support::draw(&mut visual);
+    let output = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.welcome_gate_output()
+    });
+    assert_eq!(output, WelcomeOutput::Skipped);
+    assert!(visual.debug_bounds(WELCOME_GATE_ID).is_none());
+    assert!(visual.debug_bounds(WELCOME_PENDING_ID).is_none());
+    assert!(visual.debug_bounds(HOME_ADD_CONTROL_ID).is_some());
+}
+
+#[gpui::test]
+fn o3_open_settings_blocks_the_home_draft_until_the_gate_mark(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "o3-settings", 1100, 780, |_| {});
+    connect(&mut visual, window);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_settings(None, window, cx);
+    });
+    support::draw(&mut visual);
+    apply_catalog(&mut visual, window, project_catalog());
+    let report = json!({
+        "start_folder": "/work",
+        "start_folder_name": "work",
+        "startup_project": "p1",
+        "startup_project_created": true
+    });
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            ShellEvent::Environment(environment_data_with_report(
+                checking_record(),
+                Some("Agent"),
+                report,
+            )),
+            ZERO,
+            cx,
+        );
+        view.poll_at(ZERO, cx);
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds("settings-screen").is_some());
+    let route = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.route().clone()
+    });
+    assert_eq!(route, Route::Home);
+    assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_none());
+    click(&mut visual, "settings-close");
+    poll_at(&mut visual, window, ZERO);
+    assert!(visual.debug_bounds(WELCOME_GATE_ID).is_some());
+    assert!(visual.debug_bounds(DRAFT_VIEW_ID).is_none());
+}
+
+#[gpui::test]
+fn e13_o4_unreadable_settings_notice_names_path_and_copies_it(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) = open_window(cx, "o4-path", 1100, 780, |path| {
+        fs::create_dir(path.join(PREFERENCES_FILE)).expect("unreadable settings");
+    });
+    connect(&mut visual, window);
+    assert!(visual.debug_bounds(WELCOME_RECOVERY_ID).is_some());
+    let expected = dir
+        .path()
+        .join(PREFERENCES_FILE)
+        .to_string_lossy()
+        .into_owned();
+    let tree = a11y(&mut visual);
+    assert!(tree.contains(gate_texts::SETTINGS_PATH_LABEL));
+    assert!(tree.contains("delete it to start with the default values"));
+    let escaped = expected.replace('\\', "\\\\").replace('"', "\\\"");
+    assert!(tree.contains(&escaped));
+    let field = with_main_view(&mut visual, window, |view, _window, _cx| {
+        view.welcome_settings_path_field()
+    })
+    .expect("path field");
+    assert_eq!(field.read_with(&visual, |view, _cx| view.value()), expected);
+    field.update_in(&mut visual, |field, window, cx| {
+        field.focus(window, cx);
+    });
+    support::draw(&mut visual);
+    let keys = format!("{} {}", primary_key("a"), primary_key("c"));
+    visual.simulate_keystrokes(&keys);
+    support::draw(&mut visual);
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(expected.as_str()));
 }

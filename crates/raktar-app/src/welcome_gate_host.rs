@@ -3,13 +3,14 @@
 use std::time::Duration;
 
 use gpui::{
-    App, ClickEvent, Context, Div, FocusHandle, ParentElement, ScrollHandle, Styled, Window, div,
-    px,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, ParentElement, ScrollHandle, Styled,
+    Window, div, px,
 };
 use raktar_client::ProviderRecord;
 
 use crate::app_lifecycle::{
-    initial_local_settings, request_local_settings_read, retry_shell, take_local_settings_reads,
+    initial_local_settings, local_settings_path, request_local_settings_read, retry_shell,
+    take_local_settings_reads,
 };
 use crate::appearance::apply_theme;
 use crate::environment_data::EnvironmentViewData;
@@ -18,14 +19,20 @@ use crate::error_notice::ErrorOrigin;
 use crate::main_window::{MainWindow, open_error_window};
 use crate::route_view::{CatalogData, Route};
 use crate::settings_model::SettingsPageId;
-use crate::theme::Theme;
+use crate::text_field::{FieldMode, TextConfig, TextFieldProps, TextFieldView, TextModel};
+use crate::theme::{MAIN_CONTENT_PADDING, Theme};
 use crate::welcome_gate_model::{
     LocalSettingsState, WelcomeAgentSettings, WelcomeEvent, WelcomeGateModel, WelcomeOutput,
     WelcomeProject, WelcomeStartupReport, WelcomeThread,
 };
-use crate::welcome_gate_view::{self, WelcomeClickAction, WelcomeViewInputs};
+use crate::welcome_gate_texts as gate_texts;
+use crate::welcome_gate_view::{
+    self, WELCOME_COLUMN_MAX_WIDTH, WelcomeClickAction, WelcomeViewInputs,
+};
 
 const DEFAULT_PROVIDER_ID: &str = "local-acp";
+const WELCOME_PATH_MIN_WIDTH: f32 = 120.0;
+const WELCOME_PATH_WIDTH_TOLERANCE: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WelcomeFocusTarget {
@@ -45,6 +52,8 @@ pub(crate) struct WelcomeGateHost {
     pub(crate) start_primary_focus: FocusHandle,
     pub(crate) retry_focus: FocusHandle,
     pub(crate) reload_focus: FocusHandle,
+    pub(crate) settings_path: String,
+    settings_path_field: Option<Entity<TextFieldView>>,
     last_output: WelcomeOutput,
     focus_target: Option<WelcomeFocusTarget>,
     focus_pending: bool,
@@ -65,6 +74,8 @@ impl WelcomeGateHost {
             start_primary_focus: cx.focus_handle().tab_stop(true),
             retry_focus: cx.focus_handle().tab_stop(true),
             reload_focus: cx.focus_handle().tab_stop(true),
+            settings_path: local_settings_path(cx),
+            settings_path_field: None,
             last_output,
             focus_target: None,
             focus_pending: false,
@@ -114,6 +125,10 @@ impl MainWindow {
         &self.welcome_gate.reload_focus
     }
 
+    pub fn welcome_settings_path_field(&self) -> Option<Entity<TextFieldView>> {
+        self.welcome_gate.settings_path_field.clone()
+    }
+
     pub fn welcome_start_without_agent(&mut self, cx: &mut Context<Self>) {
         let now = self.welcome_gate.now;
         self.welcome_gate
@@ -144,9 +159,23 @@ impl MainWindow {
             }
         }
         let output = self.refresh_welcome_state(cx, now, true);
-        if matches!(output, WelcomeOutput::Skipped) && self.view.route() == &Route::Home {
+        if matches!(output, WelcomeOutput::Skipped)
+            && self.welcome_gate.model.is_finished()
+            && self.view.route() == &Route::Home
+        {
             self.maybe_start_home_draft(cx);
         }
+    }
+
+    pub(crate) fn install_welcome_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parts = self.open_parts.clone();
+        let path = self.welcome_gate.settings_path.clone();
+        let width = welcome_path_field_width(window);
+        let model =
+            TextModel::new(TextConfig::single_line().mode(FieldMode::ReadOnly)).set_value(&path, 0);
+        let props = TextFieldProps::new(gate_texts::SETTINGS_PATH_LABEL).width(width);
+        let field = cx.new(|cx| TextFieldView::new(window, cx, parts, model, props));
+        self.welcome_gate.settings_path_field = Some(field);
     }
 
     pub(crate) fn render_app_area(
@@ -161,6 +190,7 @@ impl MainWindow {
             return self.render_route_area(theme, window, cx);
         }
         self.apply_welcome_focus(window, cx);
+        self.ensure_welcome_path_field(&output, window, cx);
         let clicks = welcome_clicks(cx);
         let input = WelcomeViewInputs {
             open_providers_focus: &self.welcome_gate.open_providers_focus,
@@ -169,6 +199,8 @@ impl MainWindow {
             retry_focus: &self.welcome_gate.retry_focus,
             reload_focus: &self.welcome_gate.reload_focus,
             scroll: &self.welcome_gate.scroll,
+            settings_path: &self.welcome_gate.settings_path,
+            settings_path_field: self.welcome_gate.settings_path_field.clone(),
             open_providers_click: clicks.open_providers,
             start_without_agent_click: clicks.start_without_agent,
             start_primary_click: clicks.start_primary,
@@ -187,11 +219,12 @@ impl MainWindow {
     }
 
     pub(crate) fn welcome_gate_allows_home(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.welcome_gate.model.is_finished() {
+            return true;
+        }
         let now = self.welcome_gate.now;
-        matches!(
-            self.refresh_welcome_state(cx, now, false),
-            WelcomeOutput::Skipped
-        )
+        self.refresh_welcome_state(cx, now, false);
+        self.welcome_gate.model.is_finished()
     }
 
     fn refresh_welcome_state(
@@ -201,8 +234,11 @@ impl MainWindow {
         notify: bool,
     ) -> WelcomeOutput {
         self.welcome_gate.now = now;
+        if !self.welcome_gate.model.needs_fact_sync() {
+            return self.finish_welcome_state(cx, notify);
+        }
         self.sync_welcome_model(cx, now);
-        let output = self.welcome_gate.model.output(now);
+        let output = self.welcome_gate.model.decide(now);
         let mut changed = false;
         let want_sidebar = self.app_shown && matches!(output, WelcomeOutput::Skipped);
         if self.frame.has_sidebar() != want_sidebar {
@@ -223,6 +259,28 @@ impl MainWindow {
             cx.notify();
         }
         output
+    }
+
+    fn finish_welcome_state(&mut self, cx: &mut Context<Self>, notify: bool) -> WelcomeOutput {
+        let mut changed = false;
+        let want_sidebar = self.app_shown;
+        if self.frame.has_sidebar() != want_sidebar {
+            self.frame = self.frame.clone().set_has_sidebar(want_sidebar);
+            changed = true;
+        }
+        if self.welcome_gate.focus_target.is_some() {
+            self.welcome_gate.focus_target = None;
+            self.welcome_gate.focus_pending = false;
+            changed = true;
+        }
+        if self.welcome_gate.last_output != WelcomeOutput::Skipped {
+            self.welcome_gate.last_output = WelcomeOutput::Skipped;
+            changed = true;
+        }
+        if notify && changed {
+            cx.notify();
+        }
+        WelcomeOutput::Skipped
     }
 
     fn sync_welcome_model(&mut self, cx: &App, now: Duration) {
@@ -260,10 +318,36 @@ impl MainWindow {
         window.focus(&handle, cx);
     }
 
+    fn ensure_welcome_path_field(
+        &mut self,
+        output: &WelcomeOutput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(output, WelcomeOutput::RecoveryRetry { .. }) {
+            return;
+        }
+        let path = self.welcome_gate.settings_path.clone();
+        let width = welcome_path_field_width(window);
+        if let Some(field) = self.welcome_gate.settings_path_field.clone() {
+            field.update(cx, |field, cx| {
+                if field.value() != path {
+                    field.set_value_quiet(&path, cx);
+                }
+                if (field.width() - width).abs() > WELCOME_PATH_WIDTH_TOLERANCE {
+                    field.set_width_quiet(width, cx);
+                }
+            });
+        }
+    }
+
     fn after_welcome_action(&mut self, cx: &mut Context<Self>) {
         let now = self.welcome_gate.now;
         let output = self.refresh_welcome_state(cx, now, false);
-        if matches!(output, WelcomeOutput::Skipped) && self.view.route() == &Route::Home {
+        if matches!(output, WelcomeOutput::Skipped)
+            && self.welcome_gate.model.is_finished()
+            && self.view.route() == &Route::Home
+        {
             self.maybe_start_home_draft(cx);
         }
         cx.notify();
@@ -478,4 +562,9 @@ fn welcome_focus_target(output: &WelcomeOutput) -> Option<WelcomeFocusTarget> {
         }
         | WelcomeOutput::Skipped => None,
     }
+}
+
+fn welcome_path_field_width(window: &Window) -> f32 {
+    let available = window.viewport_size().width.as_f32() - 2.0 * MAIN_CONTENT_PADDING;
+    available.clamp(WELCOME_PATH_MIN_WIDTH, WELCOME_COLUMN_MAX_WIDTH)
 }

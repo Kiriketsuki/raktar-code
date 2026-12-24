@@ -152,7 +152,7 @@ pub struct WelcomeGateModel {
     provider_record: Option<ProviderRecord>,
     route_home: bool,
     settings_open: bool,
-    left: bool,
+    finished: bool,
     settings_ready_at: Option<Duration>,
 }
 
@@ -170,7 +170,7 @@ impl Default for WelcomeGateModel {
             provider_record: None,
             route_home: true,
             settings_open: false,
-            left: false,
+            finished: false,
             settings_ready_at: None,
         }
     }
@@ -271,20 +271,45 @@ impl WelcomeGateModel {
         if let WelcomeOutput::Gate(parts) = self.output(now)
             && parts.primary_enabled
         {
-            self.left = true;
+            self.finished = true;
         }
         self
     }
 
     fn start_without_agent(mut self) -> Self {
-        if !self.left && self.route_home && !self.provider_ready() {
-            self.left = true;
+        if !self.finished && self.route_home && !self.provider_ready() {
+            self.finished = true;
         }
         self
     }
 
+    pub fn decide(&mut self, now: Duration) -> WelcomeOutput {
+        if self.finished {
+            return WelcomeOutput::Skipped;
+        }
+        let output = self.output(now);
+        if matches!(output, WelcomeOutput::Skipped)
+            && self.route_home
+            && !self.settings_open
+            && self.local_settings == LocalSettingsState::Ready
+            && self.facts_complete()
+            && !self.workspace_needs_setup()
+        {
+            self.finished = true;
+        }
+        output
+    }
+
+    pub const fn needs_fact_sync(&self) -> bool {
+        !self.finished
+    }
+
+    pub const fn is_finished(&self) -> bool {
+        self.finished
+    }
+
     pub fn output(&self, now: Duration) -> WelcomeOutput {
-        if !self.route_home || self.left || self.settings_open {
+        if !self.route_home || self.finished || self.settings_open {
             return WelcomeOutput::Skipped;
         }
         match self.local_settings {

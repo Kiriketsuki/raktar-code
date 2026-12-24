@@ -125,6 +125,10 @@ impl FileStateStore {
         self.root.join(file_name)
     }
 
+    pub fn preferences_path(&self) -> PathBuf {
+        self.path(PREFERENCES_FILE)
+    }
+
     fn load_sidebar(&self) -> SidebarState {
         load_default(&self.path(SIDEBAR_FILE))
     }

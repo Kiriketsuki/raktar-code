@@ -17,8 +17,8 @@ function Invoke-FirstRun {
     try {
         Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen.png' -WindowName 'window.png'
         Add-SummaryLine '- Pictures: screen.png and window.png.'
-        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-welcome-gate-light.png' -WindowName 'window-welcome-gate-light.png'
-        Add-SummaryLine '- Welcome gate light pictures: window-welcome-gate-light.png and screen-welcome-gate-light.png.'
+        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-welcome-gate-no-agent.png' -WindowName 'window-welcome-gate-no-agent.png'
+        Add-SummaryLine '- Welcome gate no agent pictures: window-welcome-gate-no-agent.png and screen-welcome-gate-no-agent.png.'
         if (Leave-WelcomeGate -Handle $run.Handle) {
             Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-home-empty.png' -WindowName 'home-empty.png'
             Add-SummaryLine '- Empty home pictures: home-empty.png and screen-home-empty.png.'

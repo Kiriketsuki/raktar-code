@@ -1,11 +1,12 @@
 //! GPUI view of the welcome gate of spec 07 B16 to B26, B51, B52 and E13 to E15.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    px, rgb,
+    AnyElement, App, ClickEvent, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, px, rgb,
 };
 
+use crate::text_field::TextFieldView;
 use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, Theme,
@@ -29,6 +30,7 @@ pub const WELCOME_START_WITHOUT_AGENT_ID: &str = "welcome-start-without-agent";
 pub const WELCOME_START_PRIMARY_ID: &str = "welcome-start-primary";
 pub const WELCOME_RECOVERY_ID: &str = "welcome-recovery";
 pub const WELCOME_RETRY_ID: &str = "welcome-recovery-retry";
+pub const WELCOME_SETTINGS_PATH_ID: &str = "welcome-settings-path";
 pub const WELCOME_RELOAD_ID: &str = "welcome-recovery-reload";
 pub const WELCOME_PENDING_ID: &str = "welcome-pending";
 
@@ -43,6 +45,8 @@ pub struct WelcomeViewInputs<'a> {
     pub retry_focus: &'a FocusHandle,
     pub reload_focus: &'a FocusHandle,
     pub scroll: &'a ScrollHandle,
+    pub settings_path: &'a str,
+    pub settings_path_field: Option<Entity<TextFieldView>>,
     pub open_providers_click: WelcomeClickAction,
     pub start_without_agent_click: WelcomeClickAction,
     pub start_primary_click: WelcomeClickAction,
@@ -58,14 +62,11 @@ pub fn render_welcome_output(
     match output {
         WelcomeOutput::Pending => render_pending(theme),
         WelcomeOutput::Gate(parts) => render_gate(theme, parts, input),
-        WelcomeOutput::RecoveryRetry { retry_enabled } => render_recovery(
+        WelcomeOutput::RecoveryRetry { retry_enabled } => render_settings_recovery(
             theme,
-            gate_texts::SETTINGS_RECOVERY_HEADING,
-            gate_texts::SETTINGS_RECOVERY_TEXT,
-            WELCOME_RETRY_ID,
-            gate_texts::RETRY_LABEL,
-            gate_texts::RETRY_ARIA_LABEL,
             *retry_enabled,
+            input.settings_path,
+            input.settings_path_field,
             input.retry_focus,
             input.retry_click,
         ),
@@ -272,6 +273,70 @@ fn render_start_actions(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_settings_recovery(
+    theme: &Theme,
+    retry_enabled: bool,
+    settings_path: &str,
+    settings_path_field: Option<Entity<TextFieldView>>,
+    focus: &FocusHandle,
+    click: WelcomeClickAction,
+) -> AnyElement {
+    let focus = retry_enabled.then_some(focus);
+    let click = retry_enabled.then_some(click);
+    recovery_root()
+        .child(heading_text(
+            theme,
+            WELCOME_RECOVERY_ID,
+            gate_texts::SETTINGS_RECOVERY_HEADING,
+        ))
+        .child(body_text(
+            theme,
+            gate_texts::settings_recovery_text(settings_path),
+        ))
+        .child(render_path_field(theme, settings_path, settings_path_field))
+        .child(control_button(
+            theme,
+            WELCOME_RETRY_ID,
+            gate_texts::RETRY_LABEL,
+            gate_texts::RETRY_ARIA_LABEL,
+            retry_enabled,
+            focus,
+            click,
+        ))
+        .into_any_element()
+}
+
+fn render_path_field(
+    theme: &Theme,
+    settings_path: &str,
+    field: Option<Entity<TextFieldView>>,
+) -> AnyElement {
+    let wrapper = div()
+        .id(WELCOME_SETTINGS_PATH_ID)
+        .debug_selector(|| WELCOME_SETTINGS_PATH_ID.to_string())
+        .w_full();
+    match field {
+        Some(field) => wrapper.child(field).into_any_element(),
+        None => wrapper
+            .child(body_text(theme, settings_path.to_string()))
+            .into_any_element(),
+    }
+}
+
+fn recovery_root() -> Stateful<Div> {
+    div()
+        .id(WELCOME_RECOVERY_ID)
+        .debug_selector(|| WELCOME_RECOVERY_ID.to_string())
+        .flex()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .items_center()
+        .justify_center()
+        .gap(px(CONTENT_GAP))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_recovery(
     theme: &Theme,
     heading: &'static str,
@@ -285,16 +350,7 @@ fn render_recovery(
 ) -> AnyElement {
     let focus = button_enabled.then_some(focus);
     let click = button_enabled.then_some(click);
-    div()
-        .id(WELCOME_RECOVERY_ID)
-        .debug_selector(|| WELCOME_RECOVERY_ID.to_string())
-        .flex()
-        .flex_col()
-        .w_full()
-        .h_full()
-        .items_center()
-        .justify_center()
-        .gap(px(CONTENT_GAP))
+    recovery_root()
         .child(heading_text(theme, WELCOME_RECOVERY_ID, heading))
         .child(body_text(theme, text))
         .child(control_button(

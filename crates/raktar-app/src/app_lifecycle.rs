@@ -1,6 +1,7 @@
 //! App runtime, quit, close and background poll duties of the desktop shell.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
@@ -11,7 +12,7 @@ use crate::local_state::{Draft, LocalState, SavedThreadTexts};
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::{PreferenceReadOutcome, StateWriteRunner};
-use crate::storage::{FileStateStore, LocalStateStore};
+use crate::storage::{FileStateStore, LocalStateStore, PREFERENCES_FILE, app_data_dir};
 use crate::welcome_gate_model::LocalSettingsState;
 use crate::window_placement::{Placement, PlacementTracker, Rect};
 
@@ -24,6 +25,7 @@ pub struct AppRuntime {
     fatal_shown: bool,
     state_writer: StateWriteRunner,
     local_settings: LocalSettingsState,
+    local_settings_path: Option<PathBuf>,
     shortcut_bindings: AppliedShortcuts,
 }
 
@@ -48,6 +50,7 @@ impl AppRuntime {
             None => StateWriteRunner::memory_only(LocalState::default()),
         };
         state_writer.set_preferences_writable(local_settings == LocalSettingsState::Ready);
+        let local_settings_path = store.as_ref().map(FileStateStore::preferences_path);
         Self {
             shell,
             placement,
@@ -56,6 +59,7 @@ impl AppRuntime {
             fatal_shown: false,
             state_writer,
             local_settings,
+            local_settings_path,
             shortcut_bindings: default_shortcuts(),
         }
     }
@@ -66,6 +70,18 @@ pub(crate) fn initial_local_settings(cx: &App) -> LocalSettingsState {
         .map_or(LocalSettingsState::Reading, |runtime| {
             runtime.local_settings
         })
+}
+
+pub(crate) fn local_settings_path(cx: &App) -> String {
+    if let Some(path) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.local_settings_path.as_ref())
+    {
+        return path.to_string_lossy().into_owned();
+    }
+    app_data_dir()
+        .map(|root| root.join(PREFERENCES_FILE).to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 pub(crate) fn request_local_settings_read(cx: &mut App) {

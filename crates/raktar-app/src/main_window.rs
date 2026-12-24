@@ -270,6 +270,7 @@ impl MainWindow {
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.frame = self.frame.clone().resized(viewport_width(window));
         self.notice_layer.install(window, cx);
+        self.install_welcome_gate(window, cx);
         let preferences = cx.observe_global::<DevicePreferences>(|view, cx| {
             view.timeline
                 .update(cx, |timeline, cx| timeline.refresh_clock(cx));

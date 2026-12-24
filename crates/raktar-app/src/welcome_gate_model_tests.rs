@@ -672,3 +672,49 @@ fn welcome_startup_report_parse_accepts_optional_fields_and_rejects_bad_types() 
     let bad = serde_json::json!({"start_folder": "/work", "startup_project_created": "yes"});
     assert!(WelcomeStartupReport::from_value(&bad).is_none());
 }
+
+#[test]
+fn o1_o2_finished_mark_keeps_the_gate_final_and_stops_fact_sync() {
+    let mut skipped = base(
+        LocalSettingsState::Ready,
+        vec![project("p1", "/other")],
+        Vec::new(),
+        empty_report(),
+    );
+    assert!(skipped.needs_fact_sync());
+    assert_eq!(skipped.decide(ZERO), WelcomeOutput::Skipped);
+    assert!(skipped.is_finished());
+    assert!(!skipped.needs_fact_sync());
+    let changed = skipped.apply(
+        WelcomeEvent::Catalog {
+            phase: CatalogPhase::Live,
+            projects: Vec::new(),
+            threads: Vec::new(),
+        },
+        ZERO,
+    );
+    assert_eq!(changed.output(ZERO), WelcomeOutput::Skipped);
+    let mut started = ready_base();
+    assert!(started.needs_fact_sync());
+    started = started.apply(WelcomeEvent::StartWithoutAgent, ZERO);
+    assert!(started.is_finished());
+    assert!(!started.needs_fact_sync());
+    assert_eq!(started.output(ZERO), WelcomeOutput::Skipped);
+}
+
+#[test]
+fn o3_settings_open_skip_does_not_finish_the_gate() {
+    let model = base(
+        LocalSettingsState::Ready,
+        vec![project("p1", "/other")],
+        Vec::new(),
+        empty_report(),
+    );
+    let mut settings = model.apply(WelcomeEvent::SettingsScreenOpen(true), ZERO);
+    assert_eq!(settings.decide(ZERO), WelcomeOutput::Skipped);
+    assert!(!settings.is_finished());
+    assert!(settings.needs_fact_sync());
+    let mut closed = settings.apply(WelcomeEvent::SettingsScreenOpen(false), ZERO);
+    assert_eq!(closed.decide(ZERO), WelcomeOutput::Skipped);
+    assert!(closed.is_finished());
+}

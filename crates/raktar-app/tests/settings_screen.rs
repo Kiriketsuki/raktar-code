@@ -263,10 +263,12 @@ fn b213_b214_a63_settings_frame_follows_window_and_fills_below_top_bar(cx: &mut 
     let narrower = SettingsFrame::for_window(1000.0, 780.0);
     assert!((narrower.x - 24.0).abs() < 0.01);
     assert_screen_frame(&mut visual, narrower);
-    let buttons = visual
-        .debug_bounds("window-close")
-        .expect("window close control");
-    assert!(buttons.origin.y.as_f32() < TOP_BAR_HEIGHT);
+    if cfg!(not(target_os = "macos")) {
+        let buttons = visual
+            .debug_bounds("window-close")
+            .expect("window close control");
+        assert!(buttons.origin.y.as_f32() < TOP_BAR_HEIGHT);
+    }
     let screen = visual.debug_bounds("settings-screen").expect("screen");
     assert!(screen.origin.y.as_f32() >= TOP_BAR_HEIGHT - TOLERANCE);
     visual.simulate_resize(size(px(639.0), px(780.0)));

@@ -8,7 +8,7 @@ use std::time::Instant;
 use gpui::{App, WindowHandle};
 use serde::Deserialize;
 
-use crate::main_window::{self, AppRuntime, MainWindow};
+use crate::main_window::{self, MainWindow};
 use crate::second_start_rule::{
     OwnerDetails, SECOND_START_POLL_INTERVAL, SECOND_START_WAIT, StartDecision, StartObservation,
     decide_start, owned_home_error_message,
@@ -129,9 +129,7 @@ fn poll_second_start(cx: &mut App, state: &mut PollState, guard: &mut StartGuard
         state.had_main_window = true;
         state.opening_main_window = false;
     }
-    let fatal = cx
-        .try_global::<AppRuntime>()
-        .is_some_and(|runtime| runtime.fatal_shown);
+    let fatal = crate::app_lifecycle::fatal_shown(cx);
     if fatal {
         return;
     }

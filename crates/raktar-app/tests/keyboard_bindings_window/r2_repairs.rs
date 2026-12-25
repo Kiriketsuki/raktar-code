@@ -261,11 +261,69 @@ fn open_fixture(
     (dir, window, visual, bindings, stops)
 }
 
+#[track_caller]
 fn click(visual: &mut VisualTestContext, selector: &str) {
     let bounds = support::bounds_of(visual, selector)
         .unwrap_or_else(|| panic!("missing element {selector}"));
     visual.simulate_click(bounds.center(), Modifiers::none());
     support::draw(visual);
+}
+
+#[track_caller]
+fn click_diag(visual: &mut VisualTestContext, window: AnyWindowHandle, selector: &str) {
+    let bounds = support::bounds_of(visual, selector).unwrap_or_else(|| {
+        let diag = bindings_diag(visual, window);
+        panic!("missing element {selector}; {diag}");
+    });
+    visual.simulate_click(bounds.center(), Modifiers::none());
+    support::draw(visual);
+}
+
+fn bindings_diag(visual: &mut VisualTestContext, window: AnyWindowHandle) -> String {
+    with_main_view(visual, window, |view, window, cx| {
+        let page = view
+            .settings_screen()
+            .read(cx)
+            .keyboard_bindings_page()
+            .clone();
+        let rows: Vec<String> = page
+            .read(cx)
+            .model()
+            .rows()
+            .iter()
+            .map(|r| {
+                format!(
+                    "row(id={},stored={:?},draft={:?},rec={},dirty={})",
+                    r.id,
+                    r.stored.chord,
+                    r.draft_chord,
+                    r.recording,
+                    r.is_dirty()
+                )
+            })
+            .collect();
+        let busy = page.read(cx).model().save_in_flight();
+        let focus = if view.sidebar_toggle_focus().is_focused(window) {
+            "sidebar_toggle".to_string()
+        } else if view.root_focus().is_focused(window) {
+            "root_focus".to_string()
+        } else if let Some(i) = page
+            .read(cx)
+            .tab_stops()
+            .iter()
+            .position(|h| h.is_focused(window))
+        {
+            format!("page_tab_stop[{i}]")
+        } else if window.focused(cx).is_some() {
+            "other".to_string()
+        } else {
+            "none".to_string()
+        };
+        format!(
+            "save_in_flight={busy}, focus={focus}, rows=[{}]",
+            rows.join(", ")
+        )
+    })
 }
 
 fn to_reply(rules: Vec<KeyboardBindingRule>) -> BindingReply {
@@ -685,10 +743,10 @@ fn cancelled_dedup_save_does_not_steal_focus_after_move_or_page_leave(cx: &mut T
         view.open_settings(Some(SettingsPageId::KeyboardBindings), window, cx);
     });
     support::draw(&mut visual);
-    click(&mut visual, &binding_record_id(0));
+    click_diag(&mut visual, window, &binding_record_id(0));
     support::press(&mut visual, primary_key("shift-o"));
     support::draw(&mut visual);
-    click(&mut visual, &binding_save_id(0));
+    click_diag(&mut visual, window, &binding_save_id(0));
     let first_dedup = calls.saves.lock().expect("saves").pop().expect("dedup 1");
     with_main_view(&mut visual, window, |view, window, cx| {
         let toggle = view.sidebar_toggle_focus().clone();
@@ -725,10 +783,10 @@ fn cancelled_dedup_save_does_not_steal_focus_after_move_or_page_leave(cx: &mut T
         );
     });
     support::draw(&mut visual);
-    click(&mut visual, &binding_record_id(0));
+    click_diag(&mut visual, window, &binding_record_id(0));
     support::press(&mut visual, primary_key("shift-o"));
     support::draw(&mut visual);
-    click(&mut visual, &binding_save_id(0));
+    click_diag(&mut visual, window, &binding_save_id(0));
     let second_dedup = calls.saves.lock().expect("saves").pop().expect("dedup 2");
     with_main_view(&mut visual, window, |view, window, cx| {
         view.open_settings(Some(SettingsPageId::Providers), window, cx);

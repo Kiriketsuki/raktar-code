@@ -1,0 +1,60 @@
+{
+  "project": {
+    "project_id": "harbor",
+    "title": "Harbor",
+    "workspace_root": "/workspace/harbor"
+  },
+  "thread": {
+    "thread_id": "links-and-paths",
+    "title": "Links and paths"
+  },
+  "runs": [
+    {
+      "run_id": "run-1",
+      "thread_id": "links-and-paths",
+      "ordinal": 1,
+      "status": "completed"
+    }
+  ],
+  "pending_requests": [],
+  "preview_files": {
+    "src/main.rs": "//! Harbor main entry.\n\nfn main() {\n    let step_1 = 1;\n    let step_2 = 2;\n    let step_3 = 3;\n    let step_4 = 4;\n    let step_5 = 5;\n    let step_6 = 6;\n    let step_7 = 7;\n    let step_8 = 8;\n    let target_line = step_1 + step_8;\n    println!(\"Harbor line 12: {target_line}\");\n}\n",
+    "src/empty.txt": ""
+  },
+  "preview_errors": {
+    "src/missing.rs": "file-access-failed",
+    "./subdir": "not-a-file"
+  },
+  "items": [
+    {
+      "item_id": "item-1",
+      "thread_id": "links-and-paths",
+      "run_id": "run-1",
+      "ordinal": 1,
+      "type": "message",
+      "status": "completed",
+      "body": {
+        "role": "user",
+        "maker": "user",
+        "text": "Share the guide link and the preview test paths.",
+        "created_at": "2026-12-24T12:00:00Z"
+      },
+      "updated_at": "2026-12-24T12:00:00Z"
+    },
+    {
+      "item_id": "item-2",
+      "thread_id": "links-and-paths",
+      "run_id": "run-1",
+      "ordinal": 2,
+      "type": "message",
+      "status": "completed",
+      "body": {
+        "role": "assistant",
+        "maker": "agent",
+        "text": "Check [https://safe.example.com](https://real.example.org/docs/guide), `src/main.rs:12`, `src/main.rs:999`, `src/empty.txt`, `src/missing.rs`, and `./subdir`.",
+        "created_at": "2026-12-24T12:00:01Z"
+      },
+      "updated_at": "2026-12-24T12:00:05Z"
+    }
+  ]
+}

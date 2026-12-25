@@ -84,15 +84,25 @@ pub fn run_fatal_startup_logs(args: &[String]) -> u8 {
                 return EXIT_CHECK_FAILED;
             }
         };
-        owned.push((path.as_str(), String::from_utf8_lossy(&bytes).into_owned()));
+        owned.push((
+            display_file_name(path),
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ));
     }
     let refs: Vec<(&str, &str)> = owned
         .iter()
-        .map(|(path, text)| (*path, text.as_str()))
+        .map(|(name, text)| (*name, text.as_str()))
         .collect();
     let report = check_fatal_startup_logs(&refs);
     println!("{}", report.format_line());
     exit_for_bool(report.ok)
+}
+
+pub(crate) fn display_file_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

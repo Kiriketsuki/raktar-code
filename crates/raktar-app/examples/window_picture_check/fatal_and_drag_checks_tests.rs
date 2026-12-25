@@ -4,12 +4,15 @@ use raktar_app::theme::{TOP_BAR_HEIGHT, WINDOW_CONTROL_WIDTH};
 
 use crate::fatal_and_drag_checks::{
     DragExpectation, check_drag_verdict, check_fatal_startup_logs, compute_drag_points,
+    display_file_name,
 };
 use crate::image::WindowRect;
 use crate::{EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE_ERROR, run_cli};
 
 const DPI_100: u32 = 96;
 const DPI_150: u32 = 144;
+const SCALE_150: f64 = 1.5;
+const HALF_DIVISOR: f64 = 2.0;
 const RECT_X: i32 = 60;
 const RECT_Y: i32 = 40;
 const RECT_W: u32 = 800;
@@ -78,13 +81,14 @@ fn b11_a5_drag_points_derive_from_theme_constants_and_scale_with_dpi() {
     assert!(p100.delta_x > 0 && p100.delta_y > 0);
 
     let p150 = compute_drag_points(rect, DPI_150).expect("150% dpi");
+    let half_scale_150 = SCALE_150 / HALF_DIVISOR;
     assert_eq!(
         p150.free_y,
-        RECT_Y + (f64::from(TOP_BAR_HEIGHT) * 0.75).round() as i32
+        RECT_Y + (f64::from(TOP_BAR_HEIGHT) * half_scale_150).round() as i32
     );
     assert_eq!(
         p150.ctrl_x,
-        RECT_X + (f64::from(WINDOW_CONTROL_WIDTH) * 0.75).round() as i32
+        RECT_X + (f64::from(WINDOW_CONTROL_WIDTH) * half_scale_150).round() as i32
     );
 
     assert!(compute_drag_points(rect, 0).is_err());
@@ -98,7 +102,7 @@ fn b11_a5_drag_points_derive_from_theme_constants_and_scale_with_dpi() {
 }
 
 #[test]
-fn b11_a5_drag_verdict_checks_moved_and_stayed_both_axes() {
+fn b11_a5_drag_verdict_checks_moved_on_both_axes() {
     assert!(
         check_drag_verdict(
             DragExpectation::Moved,
@@ -131,7 +135,10 @@ fn b11_a5_drag_verdict_checks_moved_and_stayed_both_axes() {
         )
         .ok
     );
+}
 
+#[test]
+fn b11_a5_drag_verdict_checks_stayed_on_both_axes() {
     assert!(
         check_drag_verdict(
             DragExpectation::Stayed,
@@ -156,6 +163,15 @@ fn b11_a5_drag_verdict_checks_moved_and_stayed_both_axes() {
         )
         .ok
     );
+}
+
+#[test]
+fn b5_e3_a2_fatal_startup_logs_label_uses_basename_only() {
+    assert_eq!(
+        display_file_name("/tmp/work/logs/server-log-1.log"),
+        "server-log-1.log"
+    );
+    assert_eq!(display_file_name("server-log-2.log"), "server-log-2.log");
 }
 
 #[test]

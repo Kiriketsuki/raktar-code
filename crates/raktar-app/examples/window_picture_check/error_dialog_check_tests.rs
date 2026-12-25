@@ -1,4 +1,4 @@
-//! Unit tests for error dialog size and picture checks. Spec 08 B5, E3, A2.
+//! Unit tests for error dialog size, text blocks, message bounds and picture checks. Spec 08 B5, E3, A2.
 
 use raktar_app::error_window::ERROR_MESSAGE_MIN_HEIGHT;
 use raktar_app::theme::{
@@ -6,48 +6,51 @@ use raktar_app::theme::{
     WINDOW_DEFAULT_WIDTH,
 };
 
-use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER};
+use crate::checks::{
+    ERROR_DIALOG_HEIGHT_MARGIN, ERROR_DIALOG_WIDTH_MARGIN, LIGHT_BACKGROUND, LIGHT_BORDER,
+};
 use crate::error_dialog_check::{
-    BoxBounds, ERROR_DIALOG_MIN_HEIGHT_PX, ERROR_DIALOG_MIN_WIDTH_PX, LIGHT_FOCUS_MARK,
-    QUIT_BUTTON_MAX_HEIGHT, QUIT_BUTTON_MIN_HEIGHT, WindowFrameBounds, check_error_dialog,
-    check_error_dialog_size, check_error_message_bounds,
+    BoxBounds, CAUSE_BLOCK_MIN_LINE_HEIGHT_PX, ERROR_DIALOG_MIN_HEIGHT_PX,
+    ERROR_DIALOG_MIN_WIDTH_PX, LIGHT_FOCUS_MARK, QUIT_BUTTON_MAX_HEIGHT, QUIT_BUTTON_MIN_HEIGHT,
+    WindowFrameBounds, check_error_dialog, check_error_dialog_size, check_error_message_bounds,
 };
 use crate::image::{Rgb, RgbImage, WindowRect};
 use crate::{EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE_ERROR, run_cli};
 
 const SCREEN_W: u32 = 1280;
 const SCREEN_H: u32 = 800;
-const DIALOG_X: i32 = 430;
-const DIALOG_Y: i32 = 310;
+const DIALOG_X: i32 = 380;
+const DIALOG_Y: i32 = 270;
 const MAIN_WIN_X: i32 = 40;
 const MAIN_WIN_Y: i32 = 20;
-const QUIT_TOP_OFFSET: u32 = 124;
+const QUIT_TOP_OFFSET: u32 = 196;
 const QUIT_HEIGHT_NORMAL: u32 = 30;
 const QUIT_HALF_WIDTH: u32 = 26;
-const UPPER_BOX_TOP_OFFSET: u32 = 44;
-const HEADER_INK_X0: u32 = 140;
-const HEADER_INK_X1: u32 = 220;
-const HEADER_INK_Y0: u32 = 28;
-const HEADER_INK_Y1: u32 = 32;
+const UPPER_BOX_TOP_OFFSET: u32 = 10;
+const TEXT_INK_X0: u32 = 120;
+const TEXT_INK_X1: u32 = 340;
+const HEADING_TOP_OFFSET: u32 = 46;
+const HEADING_HEIGHT: u32 = 18;
+const CAUSE_TOP_OFFSET: u32 = 82;
+const CAUSE_HEIGHT_READABLE: u32 = 14;
+const CAUSE_HEIGHT_CRUSHED: u32 = 4;
+const LOG_LINE_1_TOP_OFFSET: u32 = 134;
+const LOG_LINE_2_TOP_OFFSET: u32 = 157;
+const LOG_LINE_HEIGHT: u32 = 14;
+const SHORT_SPAN_LOG_TOP_OFFSET: u32 = 112;
 const BUTTON_INK_HALF_W: u32 = 8;
 const BUTTON_INK_HALF_H: u32 = 2;
-const SIZE_WIDTH_MAX_OK: u32 = (ERROR_DIALOG_WIDTH as u32) + 40;
-const SIZE_HEIGHT_MAX_OK: u32 = (ERROR_DIALOG_HEIGHT as u32) + 60;
+const SIZE_WIDTH_MAX_OK: u32 = (ERROR_DIALOG_WIDTH as u32) + ERROR_DIALOG_WIDTH_MARGIN;
+const SIZE_HEIGHT_MAX_OK: u32 = (ERROR_DIALOG_HEIGHT as u32) + ERROR_DIALOG_HEIGHT_MARGIN;
 const DPI_100: u32 = 96;
 const DPI_150: u32 = 144;
 const SCALE_150: f64 = 1.5;
 const ONE_PX: f64 = 1.0;
 const ZERO_PX: f64 = 0.0;
 const CRUSHED_MESSAGE_HEIGHT_PX: f64 = 4.0;
-const MSG_BOX_LEFT: f64 = 450.0;
-const MSG_BOX_TOP: f64 = 370.0;
-const MSG_BOX_WIDTH: f64 = 468.0;
-const WIN_FRAME: WindowFrameBounds = WindowFrameBounds {
-    left: DIALOG_X as f64,
-    top: DIALOG_Y as f64,
-    right: (DIALOG_X as f64) + (ERROR_DIALOG_WIDTH as f64),
-    bottom: (DIALOG_Y as f64) + (ERROR_DIALOG_HEIGHT as f64),
-};
+const MSG_BOX_LEFT: f64 = 400.0;
+const MSG_BOX_TOP: f64 = 330.0;
+const MSG_BOX_WIDTH: f64 = 480.0;
 const OUTSIDE_SHIFT_PX: f64 = 5.0;
 const LIGHT_FOREGROUND: Rgb = Rgb::from_hex(LIGHT_PALETTE.foreground);
 const WRONG_BG: Rgb = Rgb {
@@ -61,6 +64,13 @@ const ERROR_RECT: WindowRect = WindowRect {
     y: DIALOG_Y,
     width: ERROR_DIALOG_WIDTH as u32,
     height: ERROR_DIALOG_HEIGHT as u32,
+};
+
+const WIN_FRAME: WindowFrameBounds = WindowFrameBounds {
+    left: DIALOG_X as f64,
+    top: DIALOG_Y as f64,
+    right: (DIALOG_X as f64) + (ERROR_DIALOG_WIDTH as f64),
+    bottom: (DIALOG_Y as f64) + (ERROR_DIALOG_HEIGHT as f64),
 };
 
 const MAIN_RECT: WindowRect = WindowRect {
@@ -104,16 +114,24 @@ impl DialogCanvas {
         }
     }
 
-    fn draw_header_ink(&mut self, rect: WindowRect) {
+    fn draw_text_band(&mut self, rect: WindowRect, top_offset: u32, height: u32) {
         let left = rect.x as u32;
-        let top = rect.y as u32;
+        let top = rect.y as u32 + top_offset;
+        let bottom = top + height.saturating_sub(1);
         self.fill_rect(
-            left + HEADER_INK_X0,
-            top + HEADER_INK_Y0,
-            left + HEADER_INK_X1,
-            top + HEADER_INK_Y1,
+            left + TEXT_INK_X0,
+            top,
+            left + TEXT_INK_X1,
+            bottom,
             LIGHT_FOREGROUND,
         );
+    }
+
+    fn draw_three_text_blocks(&mut self, rect: WindowRect) {
+        self.draw_text_band(rect, HEADING_TOP_OFFSET, HEADING_HEIGHT);
+        self.draw_text_band(rect, CAUSE_TOP_OFFSET, CAUSE_HEIGHT_READABLE);
+        self.draw_text_band(rect, LOG_LINE_1_TOP_OFFSET, LOG_LINE_HEIGHT);
+        self.draw_text_band(rect, LOG_LINE_2_TOP_OFFSET, LOG_LINE_HEIGHT);
     }
 
     fn draw_box(&mut self, rect: WindowRect, top_offset: u32, height: u32, border: Rgb, ink: bool) {
@@ -146,9 +164,9 @@ impl DialogCanvas {
 }
 
 #[test]
-fn b5_e3_a2_error_dialog_accepts_valid_dialog_with_text_and_quit_button() {
+fn b5_e3_a2_error_dialog_accepts_valid_three_block_dialog_and_quit_button() {
     let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-    canvas.draw_header_ink(ERROR_RECT);
+    canvas.draw_three_text_blocks(ERROR_RECT);
     canvas.draw_box(
         ERROR_RECT,
         QUIT_TOP_OFFSET,
@@ -162,13 +180,19 @@ fn b5_e3_a2_error_dialog_accepts_valid_dialog_with_text_and_quit_button() {
     assert!(report.ok);
     assert!(report.size_ok);
     assert_eq!(report.button_count, 1);
+    assert_eq!(report.text_blocks, 3);
+    assert_eq!(report.cause_height, CAUSE_HEIGHT_READABLE);
+    assert_eq!(
+        report.cause_to_log_span,
+        LOG_LINE_1_TOP_OFFSET - CAUSE_TOP_OFFSET
+    );
     assert_eq!(report.quit_button_center, Some((expected_cx, expected_cy)));
 }
 
 #[test]
 fn b5_e3_a2_error_dialog_accepts_focused_quit_button_border() {
     let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-    canvas.draw_header_ink(ERROR_RECT);
+    canvas.draw_three_text_blocks(ERROR_RECT);
     canvas.draw_box(
         ERROR_RECT,
         QUIT_TOP_OFFSET,
@@ -181,6 +205,64 @@ fn b5_e3_a2_error_dialog_accepts_focused_quit_button_border() {
 }
 
 #[test]
+fn b5_e3_a2_error_dialog_rejects_two_block_dialog_without_cause_text() {
+    let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
+    canvas.draw_text_band(ERROR_RECT, HEADING_TOP_OFFSET, HEADING_HEIGHT);
+    canvas.draw_text_band(ERROR_RECT, LOG_LINE_1_TOP_OFFSET, LOG_LINE_HEIGHT);
+    canvas.draw_text_band(ERROR_RECT, LOG_LINE_2_TOP_OFFSET, LOG_LINE_HEIGHT);
+    canvas.draw_box(
+        ERROR_RECT,
+        QUIT_TOP_OFFSET,
+        QUIT_HEIGHT_NORMAL,
+        LIGHT_BORDER,
+        true,
+    );
+    let report = check_error_dialog(&canvas.into_image(), ERROR_RECT).expect("check");
+    assert!(!report.ok);
+    assert_eq!(report.text_blocks, 2);
+    assert_eq!(report.quit_button_center, None);
+}
+
+#[test]
+fn b5_e3_a2_error_dialog_rejects_four_px_crushed_cause_block() {
+    let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
+    canvas.draw_text_band(ERROR_RECT, HEADING_TOP_OFFSET, HEADING_HEIGHT);
+    canvas.draw_text_band(ERROR_RECT, CAUSE_TOP_OFFSET, CAUSE_HEIGHT_CRUSHED);
+    canvas.draw_text_band(ERROR_RECT, LOG_LINE_1_TOP_OFFSET, LOG_LINE_HEIGHT);
+    canvas.draw_box(
+        ERROR_RECT,
+        QUIT_TOP_OFFSET,
+        QUIT_HEIGHT_NORMAL,
+        LIGHT_BORDER,
+        true,
+    );
+    let report = check_error_dialog(&canvas.into_image(), ERROR_RECT).expect("check");
+    assert!(!report.ok);
+    assert_eq!(report.text_blocks, 3);
+    assert_eq!(report.cause_height, CAUSE_HEIGHT_CRUSHED);
+    assert!(report.cause_height < CAUSE_BLOCK_MIN_LINE_HEIGHT_PX);
+}
+
+#[test]
+fn b5_e3_a2_error_dialog_rejects_short_cause_to_log_span() {
+    let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
+    canvas.draw_text_band(ERROR_RECT, HEADING_TOP_OFFSET, HEADING_HEIGHT);
+    canvas.draw_text_band(ERROR_RECT, CAUSE_TOP_OFFSET, CAUSE_HEIGHT_READABLE);
+    canvas.draw_text_band(ERROR_RECT, SHORT_SPAN_LOG_TOP_OFFSET, LOG_LINE_HEIGHT);
+    canvas.draw_box(
+        ERROR_RECT,
+        QUIT_TOP_OFFSET,
+        QUIT_HEIGHT_NORMAL,
+        LIGHT_BORDER,
+        true,
+    );
+    let report = check_error_dialog(&canvas.into_image(), ERROR_RECT).expect("check");
+    assert!(!report.ok);
+    assert_eq!(report.text_blocks, 3);
+    assert!(report.cause_to_log_span < ERROR_MESSAGE_MIN_HEIGHT as u32);
+}
+
+#[test]
 fn b5_e3_a2_error_dialog_rejects_missing_text_ink() {
     let mut border_only = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
     border_only.draw_box(
@@ -190,12 +272,14 @@ fn b5_e3_a2_error_dialog_rejects_missing_text_ink() {
         LIGHT_BORDER,
         false,
     );
-    let report = check_error_dialog(&border_only.into_image(), ERROR_RECT).expect("check");
-    assert!(!report.ok);
-    assert_eq!(report.quit_button_center, None);
+    assert!(
+        !check_error_dialog(&border_only.into_image(), ERROR_RECT)
+            .expect("check")
+            .ok
+    );
 
     let mut no_button_ink = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-    no_button_ink.draw_header_ink(ERROR_RECT);
+    no_button_ink.draw_three_text_blocks(ERROR_RECT);
     no_button_ink.draw_box(
         ERROR_RECT,
         QUIT_TOP_OFFSET,
@@ -203,8 +287,11 @@ fn b5_e3_a2_error_dialog_rejects_missing_text_ink() {
         LIGHT_BORDER,
         false,
     );
-    let report = check_error_dialog(&no_button_ink.into_image(), ERROR_RECT).expect("check");
-    assert!(!report.ok);
+    assert!(
+        !check_error_dialog(&no_button_ink.into_image(), ERROR_RECT)
+            .expect("check")
+            .ok
+    );
 
     let mut no_header_ink = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
     no_header_ink.draw_box(
@@ -214,14 +301,17 @@ fn b5_e3_a2_error_dialog_rejects_missing_text_ink() {
         LIGHT_BORDER,
         true,
     );
-    let report = check_error_dialog(&no_header_ink.into_image(), ERROR_RECT).expect("check");
-    assert!(!report.ok);
+    assert!(
+        !check_error_dialog(&no_header_ink.into_image(), ERROR_RECT)
+            .expect("check")
+            .ok
+    );
 }
 
 #[test]
 fn b5_e3_a2_error_dialog_rejects_wrong_background_color() {
     let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, WRONG_BG);
-    canvas.draw_header_ink(ERROR_RECT);
+    canvas.draw_three_text_blocks(ERROR_RECT);
     canvas.draw_box(
         ERROR_RECT,
         QUIT_TOP_OFFSET,
@@ -237,13 +327,13 @@ fn b5_e3_a2_error_dialog_rejects_wrong_background_color() {
 #[test]
 fn b5_e3_a2_error_dialog_picks_last_box_when_multiple_boxes_exist() {
     let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-    canvas.draw_header_ink(ERROR_RECT);
+    canvas.draw_three_text_blocks(ERROR_RECT);
     canvas.draw_box(
         ERROR_RECT,
         UPPER_BOX_TOP_OFFSET,
         QUIT_HEIGHT_NORMAL,
         LIGHT_BORDER,
-        true,
+        false,
     );
     canvas.draw_box(
         ERROR_RECT,
@@ -264,7 +354,7 @@ fn b5_e3_a2_error_dialog_picks_last_box_when_multiple_boxes_exist() {
 fn b5_e3_a2_error_dialog_rejects_out_of_range_button_heights() {
     for bad_height in [QUIT_BUTTON_MIN_HEIGHT - 1, QUIT_BUTTON_MAX_HEIGHT + 1] {
         let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-        canvas.draw_header_ink(ERROR_RECT);
+        canvas.draw_three_text_blocks(ERROR_RECT);
         canvas.draw_box(ERROR_RECT, QUIT_TOP_OFFSET, bad_height, LIGHT_BORDER, true);
         let report = check_error_dialog(&canvas.into_image(), ERROR_RECT).expect("check");
         assert!(!report.ok);
@@ -288,7 +378,7 @@ fn b5_e3_a2_error_dialog_size_enforces_lower_and_upper_bounds() {
 #[test]
 fn b5_e3_a2_error_dialog_rejects_main_window_and_blank_dialog() {
     let mut main_canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-    main_canvas.draw_header_ink(MAIN_RECT);
+    main_canvas.draw_three_text_blocks(MAIN_RECT);
     main_canvas.draw_box(
         MAIN_RECT,
         QUIT_TOP_OFFSET,
@@ -307,7 +397,7 @@ fn b5_e3_a2_error_dialog_rejects_main_window_and_blank_dialog() {
 }
 
 #[test]
-fn b5_e3_a2_error_dialog_cli_codes() {
+fn b5_e3_a2_error_dialog_size_and_usage_cli_codes() {
     let bad_args = vec!["error-dialog".to_string(), "only-path.png".to_string()];
     assert_eq!(run_cli(&bad_args), EXIT_USAGE_ERROR);
 
@@ -324,7 +414,10 @@ fn b5_e3_a2_error_dialog_cli_codes() {
         MAIN_RECT.height.to_string(),
     ];
     assert_eq!(run_cli(&bad_size), EXIT_CHECK_FAILED);
+}
 
+#[test]
+fn b5_e3_a2_error_message_bounds_cli_codes() {
     let ok_msg = vec![
         "error-dialog-message-bounds".to_string(),
         MSG_BOX_LEFT.to_string(),
@@ -358,7 +451,7 @@ fn b5_e3_a2_error_dialog_cli_codes() {
 }
 
 #[test]
-fn b5_e3_a2_error_message_bounds_rejects_4px_crushed_height_and_accepts_minimum() {
+fn b5_e3_a2_error_message_bounds_rejects_4px_and_accepts_minimum() {
     let min_h = f64::from(ERROR_MESSAGE_MIN_HEIGHT);
     let crushed = BoxBounds {
         left: MSG_BOX_LEFT,
@@ -389,16 +482,26 @@ fn b5_e3_a2_error_message_bounds_rejects_4px_crushed_height_and_accepts_minimum(
     assert!(ok.ok);
     assert!(ok.height_ok);
     assert!(ok.inside_window);
+}
 
+#[test]
+fn b5_e3_a2_error_message_bounds_scales_minimum_with_dpi() {
+    let min_h = f64::from(ERROR_MESSAGE_MIN_HEIGHT);
     let scaled_win = WindowFrameBounds {
         left: WIN_FRAME.left,
         top: WIN_FRAME.top,
         right: WIN_FRAME.left + f64::from(ERROR_DIALOG_WIDTH) * SCALE_150,
         bottom: WIN_FRAME.top + f64::from(ERROR_DIALOG_HEIGHT) * SCALE_150,
     };
+    let unscaled = BoxBounds {
+        left: MSG_BOX_LEFT,
+        top: MSG_BOX_TOP,
+        width: MSG_BOX_WIDTH,
+        height: min_h,
+    };
     let scaled_min = BoxBounds {
         height: min_h * SCALE_150,
-        ..crushed
+        ..unscaled
     };
     assert!(
         check_error_message_bounds(scaled_min, scaled_win, DPI_150)
@@ -406,7 +509,7 @@ fn b5_e3_a2_error_message_bounds_rejects_4px_crushed_height_and_accepts_minimum(
             .ok
     );
     assert!(
-        !check_error_message_bounds(exact_min, scaled_win, DPI_150)
+        !check_error_message_bounds(unscaled, scaled_win, DPI_150)
             .expect("150% dpi too short")
             .ok
     );

@@ -48,6 +48,7 @@ const MEDIUM_ROW_LINES: usize = 3;
 const TOOL_OUTPUT_LINES: usize = 16;
 const STREAM_PARAGRAPHS: usize = 30;
 const SLIGHT_UP_PX: f32 = 80.0;
+const TINY_UP_PX: f32 = 2.0;
 const DRAG_NUDGE_UP_PX: f32 = 6.0;
 const UPPER_THIRD_SHARE: f32 = 0.35;
 const MIDDLE_SHARE: f32 = 0.5;
@@ -344,6 +345,8 @@ fn assert_drag_to_end_with_streaming_text_stays_at_end(fix: &mut Fixture, items:
     fix.visual.run_until_parked();
     fix.visual.executor().advance_clock(PARSE_MIN_INTERVAL);
     fix.visual.run_until_parked();
+    fix.visual
+        .simulate_mouse_up(end_pos, MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
 
     let (y, total) = with_main(&mut fix.visual, fix.window, |v, _, cx| {
@@ -357,9 +360,60 @@ fn assert_drag_to_end_with_streaming_text_stays_at_end(fix: &mut Fixture, items:
         support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none(),
         "scroll to end stayed visible after drag to end with streaming text"
     );
+}
+
+fn assert_drag_up_before_release_stops_follow(fix: &mut Fixture, items: &mut Vec<Value>) {
+    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    drag_to(&mut fix.visual, thumb.center().x, bar.origin.y);
+
+    items.push(user_item(35, TALL_ROW_LINES));
+    let end_pos = point(thumb.center().x, bar.bottom());
+    dispatch_drag_and_thread_update(
+        fix,
+        end_pos,
+        thread_data(6, items.clone(), Vec::new(), false, None),
+    );
+    let up_y = bar.bottom() - px(SLIGHT_UP_PX);
+    drag_to(&mut fix.visual, thumb.center().x, up_y);
+    fix.visual.simulate_mouse_up(
+        point(thumb.center().x, up_y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+    assert!(
+        support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some(),
+        "moving thumb up before release must stop follow"
+    );
+}
+
+fn assert_slight_up_drag_to_end_with_new_row_stays_at_end(
+    fix: &mut Fixture,
+    items: &mut Vec<Value>,
+) {
+    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    drag_to(
+        &mut fix.visual,
+        thumb.center().x,
+        bar.bottom() - px(SLIGHT_UP_PX),
+    );
+    items.push(user_item(33, TALL_ROW_LINES));
+    let end_pos = point(thumb.center().x, bar.bottom());
+    dispatch_drag_and_thread_update(
+        fix,
+        end_pos,
+        thread_data(3, items.clone(), Vec::new(), false, None),
+    );
     fix.visual
         .simulate_mouse_up(end_pos, MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
+    assert_row_at_live_end(&mut fix.visual, "timeline-row-m33");
 }
 
 #[gpui::test]
@@ -385,28 +439,14 @@ fn b26_b28_b66_drag_to_end_with_new_text_before_layout_stays_at_live_end(cx: &mu
         thread_data(2, items.clone(), Vec::new(), false, None),
     );
     settle(&mut fix.visual);
-    assert_row_at_live_end(&mut fix.visual, "timeline-row-m32");
-
-    // Drag slightly up so the last row stays measured, then drag back to end with a new row.
-    drag_to(
-        &mut fix.visual,
-        thumb.center().x,
-        bar.bottom() - px(SLIGHT_UP_PX),
-    );
-    items.push(user_item(33, TALL_ROW_LINES));
-    dispatch_drag_and_thread_update(
-        &mut fix,
-        end_pos,
-        thread_data(3, items.clone(), Vec::new(), false, None),
-    );
-    settle(&mut fix.visual);
-    assert_row_at_live_end(&mut fix.visual, "timeline-row-m33");
-
     fix.visual
         .simulate_mouse_up(end_pos, MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
+    assert_row_at_live_end(&mut fix.visual, "timeline-row-m32");
 
+    assert_slight_up_drag_to_end_with_new_row_stays_at_end(&mut fix, &mut items);
     assert_drag_to_end_with_streaming_text_stays_at_end(&mut fix, &mut items);
+    assert_drag_up_before_release_stops_follow(&mut fix, &mut items);
 }
 
 fn dispatch_drag_and_history_load(
@@ -551,10 +591,12 @@ fn focus_closed_tool_at_end(fix: &mut Fixture) {
     support::press(&mut fix.visual, "end");
     settle(&mut fix.visual);
     focus_element_by_tab(&mut fix.visual, TOOL_HEADER_ID);
-    if support::bounds_of(&mut fix.visual, TOOL_DETAIL_ID).is_some() {
-        support::press(&mut fix.visual, "enter");
-        settle(&mut fix.visual);
-    }
+    assert!(
+        support::bounds_of(&mut fix.visual, TOOL_DETAIL_ID).is_some(),
+        "same-frame Enter in part 1 must open c30"
+    );
+    support::press(&mut fix.visual, "enter");
+    settle(&mut fix.visual);
     support::press(&mut fix.visual, "end");
     settle(&mut fix.visual);
 }
@@ -659,4 +701,68 @@ fn b66_b75_reanchor_after_scroll_up_same_frame_ignores_stale_end_bounds(cx: &mut
     settle(&mut fix.visual);
 
     assert_reanchor_after_pageup_same_frame(&mut fix);
+}
+
+#[gpui::test]
+fn b28_released_at_end_drag_up_two_px_and_end_with_new_row_keeps_follow_off(
+    cx: &mut TestAppContext,
+) {
+    let mut items: Vec<Value> = (1..=25).map(|n| user_item(n, MEDIUM_ROW_LINES)).collect();
+    let initial = thread_data(1, items.clone(), Vec::new(), false, None);
+    let mut fix = open_fixture(cx, "released-at-end-same-frame-new-row", initial, None);
+
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.leave_follow_at_end(cx);
+    });
+    settle(&mut fix.visual);
+    assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none());
+
+    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    drag_to(
+        &mut fix.visual,
+        thumb.center().x,
+        thumb.center().y - px(TINY_UP_PX),
+    );
+    assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none());
+
+    items.push(user_item(26, MEDIUM_ROW_LINES));
+    let end_pos = point(thumb.center().x, bar.bottom());
+    dispatch_drag_and_thread_update(
+        &mut fix,
+        end_pos,
+        thread_data(2, items, Vec::new(), false, None),
+    );
+    fix.visual
+        .simulate_mouse_up(end_pos, MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+
+    assert!(
+        support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some(),
+        "released at end must stay off and show Scroll to end after new row before layout"
+    );
+}
+
+#[gpui::test]
+fn b26_b66_b75_pagedown_at_end_while_following_keeps_thumb_at_bottom(cx: &mut TestAppContext) {
+    let items: Vec<Value> = (1..=30).map(|n| user_item(n, MEDIUM_ROW_LINES)).collect();
+    let initial = thread_data(1, items, Vec::new(), false, None);
+    let mut fix = open_fixture(cx, "pagedown-at-end-thumb-bottom", initial, None);
+
+    support::press(&mut fix.visual, "pagedown");
+    settle(&mut fix.visual);
+
+    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
+    let bar_bottom = bar.bottom().as_f32();
+    let thumb_bottom = thumb.bottom().as_f32();
+    assert!(
+        (bar_bottom - thumb_bottom).abs() <= PIXEL_TOLERANCE,
+        "thumb moved away from lower end after Page Down at live end: thumb_bottom={thumb_bottom}, bar_bottom={bar_bottom}"
+    );
+    assert!(
+        support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none(),
+        "follow turned off after Page Down at live end"
+    );
 }

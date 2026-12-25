@@ -26,7 +26,6 @@ pub(super) struct TimelineScrollTarget {
     heights: RefCell<RowHeightTable>,
     drag: RefCell<Option<TimelineDragModel>>,
     pending_correction: Cell<Option<(usize, f32)>>,
-    bounds_fresh: Cell<bool>,
     reanchor_after_layout: Cell<bool>,
 }
 
@@ -38,7 +37,6 @@ impl TimelineScrollTarget {
             heights: RefCell::new(RowHeightTable::new()),
             drag: RefCell::new(None),
             pending_correction: Cell::new(None),
-            bounds_fresh: Cell::new(false),
             reanchor_after_layout: Cell::new(false),
         }
     }
@@ -46,12 +44,7 @@ impl TimelineScrollTarget {
     pub(super) fn clear_heights(&self) {
         self.heights.borrow_mut().clear();
         self.pending_correction.set(None);
-        self.bounds_fresh.set(false);
         self.reanchor_after_layout.set(false);
-    }
-
-    pub(super) fn mark_layout_stale(&self) {
-        self.bounds_fresh.set(false);
     }
 
     pub(super) fn sync_row_ids(&self, ids: Vec<String>) {
@@ -68,7 +61,7 @@ impl TimelineScrollTarget {
     }
 
     pub(super) fn finish_pending_reanchor(&self) {
-        if self.reanchor_after_layout.replace(false) && self.is_dragging() {
+        if self.reanchor_after_layout.get() && self.is_dragging() {
             self.reanchor_drag_now();
         }
     }
@@ -82,7 +75,6 @@ impl TimelineScrollTarget {
     }
 
     pub(super) fn record_visible_heights(&self) -> bool {
-        self.bounds_fresh.set(true);
         let count = self.list.item_count();
         if count == 0 {
             return false;
@@ -142,7 +134,6 @@ impl TimelineScrollTarget {
         if top.item_ix == row
             && (wanted - top.offset_in_item.as_f32()).abs() > ROW_END_PIXEL_EPSILON
         {
-            self.bounds_fresh.set(false);
             self.list.scroll_to(ListOffset {
                 item_ix: row,
                 offset_in_item: px(wanted),
@@ -165,18 +156,14 @@ impl TimelineScrollTarget {
         let vp_bottom = viewport.bottom().as_f32();
         let count = self.list.item_count();
         let top = self.list.logical_scroll_top();
-        let fresh = self.bounds_fresh.get();
-        let top_measured = (fresh && top.item_ix < count)
+        let top_measured = (top.item_ix < count)
             .then(|| self.list.bounds_for_item(top.item_ix))
             .flatten()
             .map(|bounds| bounds.size.height.as_f32());
-        let last_ends_in_view = fresh
-            && count
-                .checked_sub(1)
-                .and_then(|last| self.list.bounds_for_item(last))
-                .is_some_and(|bounds| {
-                    bounds.bottom().as_f32() <= vp_bottom + ROW_END_PIXEL_EPSILON
-                });
+        let last_ends_in_view = count
+            .checked_sub(1)
+            .and_then(|last| self.list.bounds_for_item(last))
+            .is_some_and(|bounds| bounds.bottom().as_f32() <= vp_bottom + ROW_END_PIXEL_EPSILON);
         self.heights.borrow().bar_place(
             part_height,
             top.item_ix,
@@ -282,8 +269,11 @@ impl ScrollTarget for TimelineScrollTarget {
             .map(TimelineDragModel::part_height)
     }
 
-    fn end_drag(&self, _window: Option<&mut Window>, _cx: Option<&mut App>) {
+    fn end_drag(&self, _window: Option<&mut Window>, cx: Option<&mut App>) {
         self.cancel();
+        if let Some(cx) = cx {
+            let _ = self.weak.update(cx, |view, cx| view.on_bar_drag_ended(cx));
+        }
     }
 
     fn is_dragging(&self) -> bool {
@@ -306,14 +296,18 @@ impl TimelineView {
     }
 
     pub(super) fn should_follow_end(&self) -> bool {
-        (self.model.follow().is_following() && !self.is_scrollbar_dragging())
-            || self.pending_end_target()
+        self.model.follow().is_following() && !self.is_scrollbar_dragging()
     }
 
     pub(super) fn should_hold_end(&self) -> bool {
-        ((self.model.follow().is_following() || self.pinned_to_end)
-            && !self.is_scrollbar_dragging())
-            || self.pending_end_target()
+        (self.model.follow().is_following() || self.pinned_to_end) && !self.is_scrollbar_dragging()
+    }
+
+    pub(super) fn on_bar_drag_ended(&mut self, cx: &mut Context<Self>) {
+        if self.model.follow().is_following() && self.list_item_count() > 0 {
+            self.list.scroll_to_end();
+            cx.notify();
+        }
     }
 
     pub(super) fn sync_bar_row_ids(&self) {

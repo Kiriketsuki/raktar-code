@@ -45,24 +45,19 @@ impl TimelineView {
     }
 
     pub(super) fn clear_pending_scroll_for_prepend(&mut self) {
-        let dragging = self.is_scrollbar_dragging();
-        self.scroll.pending_scroll = match self.scroll.pending_scroll {
-            Some(pending) => pending.after_history_prepend(dragging),
-            None if dragging => Some(PendingPersonScroll::observe_top_only()),
-            None => None,
-        };
+        self.scroll.pending_scroll = self
+            .is_scrollbar_dragging()
+            .then(PendingPersonScroll::observe_top_only);
     }
 
-    pub(super) fn pending_end_target(&self) -> bool {
-        self.scroll
-            .pending_scroll
-            .is_some_and(|pending| pending.hold_end_until_layout)
+    pub(super) fn ensure_pending_top_observation(&mut self) {
+        if self.is_scrollbar_dragging() && self.scroll.pending_scroll.is_none() {
+            self.scroll.pending_scroll = Some(PendingPersonScroll::observe_top_only());
+        }
     }
 
     pub(super) fn clear_pending_follow(&mut self) {
-        if let Some(pending) = self.scroll.pending_scroll.as_mut()
-            && !pending.hold_end_until_layout
-        {
+        if let Some(pending) = self.scroll.pending_scroll.as_mut() {
             pending.decide_follow = false;
         }
     }
@@ -111,7 +106,6 @@ impl TimelineView {
         if let Some(reason) = cancel_reason_for_scroll(kind) {
             self.cancel_go_to_start(reason);
         }
-        self.bar_target.mark_layout_stale();
         self.clear_held_place();
         if kind == PersonScrollKind::JumpToEnd {
             self.scroll.pending_scroll = None;
@@ -119,12 +113,14 @@ impl TimelineView {
             self.model.jump_to_end();
         } else {
             let decision = pending_scroll_for_kind(kind, self.model.follow().is_following());
-            if decision.stop_follow_now {
+            if kind == PersonScrollKind::AtEnd {
+                // Track end has distance 0 by definition, so follow does not wait for layout.
+                self.model.person_scrolled(0.0);
+            } else if decision.stop_follow_now {
                 self.model.person_scrolled(f32::INFINITY);
             }
             if decision.decide_follow
                 || decision.check_older_history
-                || decision.hold_end_until_layout
                 || self.is_scrollbar_dragging()
             {
                 self.scroll.pending_scroll = Some(decision);
@@ -159,7 +155,6 @@ impl TimelineView {
     pub(super) fn scroll_to_start_item(&mut self) {
         self.clear_pending_anchor_gap();
         if self.list_item_count() > 0 {
-            self.bar_target.mark_layout_stale();
             self.list.scroll_to(ListOffset {
                 item_ix: 0,
                 offset_in_item: px(0.0),
@@ -182,7 +177,6 @@ impl TimelineView {
         self.bar_target.clear_pending_correction();
         self.clear_pending_anchor_gap();
         if self.should_hold_end() && self.list_item_count() > 0 {
-            self.bar_target.mark_layout_stale();
             self.list.scroll_to_end();
         }
         cx.notify();
@@ -194,11 +188,9 @@ impl TimelineView {
         self.clear_pending_anchor_gap();
         if self.should_hold_end() {
             if self.list_item_count() > 0 {
-                self.bar_target.mark_layout_stale();
                 self.list.scroll_to_end();
             }
         } else if delta.abs() > f32::EPSILON {
-            self.bar_target.mark_layout_stale();
             self.list.scroll_by(px(delta));
         }
         cx.notify();

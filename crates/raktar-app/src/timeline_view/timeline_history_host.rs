@@ -97,7 +97,6 @@ impl TimelineView {
             return;
         };
         let list_ix = entry_ix.saturating_add(self.header_offset());
-        self.bar_target.mark_layout_stale();
         self.list.scroll_to(ListOffset {
             item_ix: list_ix,
             offset_in_item: px(0.0),
@@ -133,7 +132,6 @@ impl TimelineView {
             .anchor_entry_index(target.row_id())
             .is_some_and(|index| index > 0);
         if has_prepended {
-            self.bar_target.mark_layout_stale();
             self.list.scroll_by(px(-target.wanted_gap()));
             self.history.pending_anchor_gap = Some(target);
         }
@@ -210,32 +208,32 @@ impl TimelineView {
     ) {
         match action {
             AnchorGapAction::ScrollBy(delta) => {
-                self.bar_target.mark_layout_stale();
                 self.list.scroll_by(px(delta));
                 self.bar_target.reanchor_drag();
+                self.ensure_pending_top_observation();
                 cx.notify();
             }
             AnchorGapAction::ScrollToPreviousOffset(offset) => {
                 if list_ix > 0 {
-                    self.bar_target.mark_layout_stale();
                     self.list.scroll_to(ListOffset {
                         item_ix: list_ix - 1,
                         offset_in_item: px(offset),
                     });
                     self.bar_target.reanchor_drag();
+                    self.ensure_pending_top_observation();
                     cx.notify();
                 } else {
                     self.history.pending_anchor_gap = None;
                 }
             }
             AnchorGapAction::Reanchor { back_by } => {
-                self.bar_target.mark_layout_stale();
                 self.list.scroll_to(ListOffset {
                     item_ix: list_ix,
                     offset_in_item: px(0.0),
                 });
                 self.list.scroll_by(px(-back_by));
                 self.bar_target.reanchor_drag();
+                self.ensure_pending_top_observation();
                 cx.notify();
             }
             AnchorGapAction::WaitForParse => {}

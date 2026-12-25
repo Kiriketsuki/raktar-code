@@ -291,30 +291,15 @@ fn reanchor_and_pending_scroll_rules_stay_exact() {
     assert!(pending_scroll_for_kind(PersonScrollKind::MovedUp, true).stop_follow_now);
     assert!(!pending_scroll_for_kind(PersonScrollKind::MovedUp, false).stop_follow_now);
     assert!(pending_scroll_for_kind(PersonScrollKind::MovedUp, false).decide_follow);
-    assert!(pending_scroll_for_kind(PersonScrollKind::AtEnd, false).decide_follow);
-    assert!(pending_scroll_for_kind(PersonScrollKind::AtEnd, false).hold_end_until_layout);
-    assert!(!pending_scroll_for_kind(PersonScrollKind::MovedDown, false).hold_end_until_layout);
+    assert!(!pending_scroll_for_kind(PersonScrollKind::AtEnd, false).decide_follow);
+    assert!(pending_scroll_for_kind(PersonScrollKind::MovedDown, false).decide_follow);
     assert!(!pending_scroll_for_kind(PersonScrollKind::AtEnd, false).check_older_history);
     assert!(!pending_scroll_for_kind(PersonScrollKind::MovedDown, false).check_older_history);
 
-    let moved_down = pending_scroll_for_kind(PersonScrollKind::MovedDown, false);
-    assert_eq!(moved_down.after_history_prepend(false), None);
-    assert_eq!(
-        moved_down.after_history_prepend(true),
-        Some(PendingPersonScroll::observe_top_only())
-    );
-    let moved_up = pending_scroll_for_kind(PersonScrollKind::MovedUp, false);
-    assert_eq!(
-        moved_up.after_history_prepend(true),
-        Some(PendingPersonScroll::observe_top_only())
-    );
-    let at_end = pending_scroll_for_kind(PersonScrollKind::AtEnd, false);
-    assert_eq!(at_end.after_history_prepend(true), Some(at_end));
-
-    let scrolled_up = sim.table.bar_place(PART, 10, 0.0, None, false);
-    assert!(scrolled_up.y < scrolled_up.total);
-    let end_sentinel = sim.table.bar_place(PART, sim.table.len(), 0.0, None, false);
-    assert_eq!(end_sentinel.y, end_sentinel.total);
+    let observe = PendingPersonScroll::observe_top_only();
+    assert!(!observe.decide_follow);
+    assert!(!observe.stop_follow_now);
+    assert!(!observe.check_older_history);
 }
 
 // Removing the directional guard (`!moved_down` / `moved_down`) on `TIMELINE_DRAG_END_EPSILON`

@@ -274,30 +274,15 @@ pub struct PendingPersonScroll {
     pub decide_follow: bool,
     pub stop_follow_now: bool,
     pub check_older_history: bool,
-    pub hold_end_until_layout: bool,
 }
 
 impl PendingPersonScroll {
-    /// Keeps the post-layout top-distance check after prepended history rows during a drag.
-    pub const fn after_history_prepend(self, dragging: bool) -> Option<Self> {
-        if !dragging && !self.hold_end_until_layout {
-            return None;
-        }
-        Some(Self {
-            decide_follow: self.hold_end_until_layout && self.decide_follow,
-            stop_follow_now: false,
-            check_older_history: false,
-            hold_end_until_layout: self.hold_end_until_layout,
-        })
-    }
-
     /// Schedules only the post-layout top-distance check while dragging.
     pub const fn observe_top_only() -> Self {
         Self {
             decide_follow: false,
             stop_follow_now: false,
             check_older_history: false,
-            hold_end_until_layout: false,
         }
     }
 }
@@ -312,31 +297,27 @@ pub const fn pending_scroll_for_kind(
             decide_follow: false,
             stop_follow_now: false,
             check_older_history: false,
-            hold_end_until_layout: false,
         },
         PersonScrollKind::GoToStart => PendingPersonScroll {
             decide_follow: false,
             stop_follow_now: true,
             check_older_history: false,
-            hold_end_until_layout: false,
         },
         PersonScrollKind::MovedUp | PersonScrollKind::AtTop => PendingPersonScroll {
             decide_follow: !is_following,
             stop_follow_now: is_following,
             check_older_history: true,
-            hold_end_until_layout: false,
         },
         PersonScrollKind::MovedDown => PendingPersonScroll {
             decide_follow: true,
             stop_follow_now: false,
             check_older_history: false,
-            hold_end_until_layout: false,
         },
+        // Dragging to the track end has distance 0 by definition, so follow is decided at once.
         PersonScrollKind::AtEnd => PendingPersonScroll {
-            decide_follow: true,
+            decide_follow: false,
             stop_follow_now: false,
             check_older_history: false,
-            hold_end_until_layout: true,
         },
     }
 }

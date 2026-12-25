@@ -22,7 +22,7 @@ use raktar_app::storage::{
 };
 use raktar_app::window_placement::Placement;
 use support::composer::wait_for;
-use support::state_wait::wait_for_saved_state as wait_saved;
+use support::state_wait::{wait_for_retry_schedule_at, wait_for_saved_state as wait_saved};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -172,10 +172,11 @@ fn wait_for_retry_schedule(
 ) {
     runner.poll(due_ms);
     assert!(wait_for(|| attempts.load(Ordering::SeqCst) >= 1));
-    assert!(wait_for(|| {
-        runner.poll(drain_ms);
-        runner.has_pending_writes()
-    }));
+    assert!(wait_for_retry_schedule_at(
+        runner,
+        drain_ms,
+        drain_ms + LOCAL_STATE_RETRY_DELAY_MS,
+    ));
 }
 
 fn sample_draft() -> Draft {

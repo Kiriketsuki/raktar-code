@@ -8,8 +8,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{
-    Draft, LOCAL_STATE_RETRY_LIMIT, LOCAL_STATE_SLOW_RETRY_DELAY_MS, LocalState, PromotionTarget,
-    SavedThreadTexts, SidebarState, ThreadTextEntry, ThreadTextKey,
+    Draft, LOCAL_STATE_RETRY_DELAY_MS, LOCAL_STATE_RETRY_LIMIT, LOCAL_STATE_SLOW_RETRY_DELAY_MS,
+    LocalState, PromotionTarget, SavedThreadTexts, SidebarState, ThreadTextEntry, ThreadTextKey,
 };
 use raktar_app::model_choice::LastModelChoice;
 use raktar_app::preferences::{AppearanceMode, ClockFormat, DevicePreferences, DeviceSetting};
@@ -19,7 +19,9 @@ use raktar_app::storage::{
 };
 use raktar_app::window_placement::Placement;
 use support::composer::wait_for;
-use support::state_wait::{check_initial_due_time, wait_for_saved_state};
+use support::state_wait::{
+    check_initial_due_time, wait_for_retry_schedule_at, wait_for_saved_state,
+};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const START_MS: i64 = 1_000;
@@ -251,10 +253,11 @@ fn spec14_e12_failed_write_retries_after_the_delay_and_reaches_disk() {
     runner.set_sidebar_open(false, 0);
     runner.poll(500);
     assert!(wait_for(|| attempts.load(Ordering::SeqCst) >= 1));
-    assert!(wait_for(|| {
-        runner.poll(600);
-        runner.has_pending_writes()
-    }));
+    assert!(wait_for_retry_schedule_at(
+        &mut runner,
+        600,
+        600 + LOCAL_STATE_RETRY_DELAY_MS,
+    ));
     assert_eq!(good.load_state().sidebar.sidebar_open, None);
     runner.poll(600 + 500 - 1);
     assert_eq!(good.load_state().sidebar.sidebar_open, None);
@@ -737,7 +740,6 @@ fn e13_unreadable_preferences_block_writes_until_a_read_succeeds() {
 #[cfg(target_os = "windows")]
 #[test]
 fn spec14_e12_windows_open_reader_delays_replace_until_runner_polls_retry() {
-    use raktar_app::local_state::LOCAL_STATE_RETRY_DELAY_MS;
     use raktar_app::storage::SIDEBAR_FILE;
     use std::os::windows::fs::OpenOptionsExt;
 
@@ -758,12 +760,8 @@ fn spec14_e12_windows_open_reader_delays_replace_until_runner_polls_retry() {
         .expect("hold saved file open");
     runner.poll(DUE_MS);
     let drain_ms = DUE_MS + DRAIN_OFFSET_MS;
-    assert!(wait_for(|| {
-        runner.poll(drain_ms);
-        runner.latest_due_ms().is_some()
-    }));
-    let retry_due = runner.latest_due_ms().expect("retry deadline");
-    assert_eq!(retry_due, drain_ms + LOCAL_STATE_RETRY_DELAY_MS);
+    let retry_due = drain_ms + LOCAL_STATE_RETRY_DELAY_MS;
+    assert!(wait_for_retry_schedule_at(&mut runner, drain_ms, retry_due));
     assert_eq!(store.load_state().sidebar.sidebar_open, Some(true));
     drop(held);
     runner.poll(retry_due - STEP_MS);

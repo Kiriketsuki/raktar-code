@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
 use crate::theme::{
@@ -99,17 +100,18 @@ fn load_button(
 }
 
 fn loading_label(theme: &Theme) -> AnyElement {
-    div()
-        .id(texts::HISTORY_LOADING_ID)
-        .debug_selector(|| texts::HISTORY_LOADING_ID.to_string())
-        .role(Role::Label)
-        .aria_label(texts::HISTORY_LOADING_LABEL)
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(texts::HISTORY_LOADING_LABEL)
-        .into_any_element()
+    as_accessible_label(
+        div()
+            .id(texts::HISTORY_LOADING_ID)
+            .debug_selector(|| texts::HISTORY_LOADING_ID.to_string()),
+        texts::HISTORY_LOADING_LABEL,
+    )
+    .px(px(CONTROL_PADDING_X))
+    .py(px(CONTROL_PADDING_Y))
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(theme.palette.muted_foreground))
+    .child(texts::HISTORY_LOADING_LABEL)
+    .into_any_element()
 }
 
 fn failed_banner(
@@ -133,14 +135,15 @@ fn failed_banner(
         .border_color(rgb(theme.palette.danger))
         .rounded_sm()
         .child(
-            div()
-                .id(texts::HISTORY_NOTICE_ID)
-                .debug_selector(|| texts::HISTORY_NOTICE_ID.to_string())
-                .role(Role::Label)
-                .aria_label(notice.clone())
-                .text_size(px(TEXT_SIZE_BODY))
-                .text_color(rgb(theme.palette.danger))
-                .child(notice),
+            as_accessible_label(
+                div()
+                    .id(texts::HISTORY_NOTICE_ID)
+                    .debug_selector(|| texts::HISTORY_NOTICE_ID.to_string()),
+                notice.clone(),
+            )
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.danger))
+            .child(notice),
         )
         .child(retry_button(theme, focus_origin, focus, weak))
         .into_any_element()

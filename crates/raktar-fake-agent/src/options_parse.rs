@@ -3,7 +3,8 @@ use crate::options_parse_values::{
     BY_HAND_FLAG_PREFIX, EXIT_ON_PROMPT_FLAG, MODELS_FLAG, MODES_FLAG, SLOW_HANDSHAKE_FLAG,
     parse_by_hand_arg, parse_count_arg, parse_env_pair, parse_i32_arg, parse_locations,
     parse_millis_arg, parse_millis_for_flag, parse_models_arg, parse_models_arg_into,
-    parse_modes_arg, parse_permission_options, parse_prompt_count, parse_text_arg, parse_tool_kind,
+    parse_modes_arg, parse_permission_options, parse_positive_count_arg, parse_prompt_count,
+    parse_text_arg, parse_tool_kind,
 };
 
 const UPDATE_MODELS_FLAG: &str = "--update-models";
@@ -31,6 +32,8 @@ const FAIL_LOAD_FLAG: &str = "--fail-load";
 const FAIL_LOAD_RUNS_FLAG: &str = "--fail-load-runs";
 const LOAD_ERROR_MESSAGE_FLAG: &str = "--load-error-message";
 const EXIT_ON_LOAD_FLAG: &str = "--exit-on-load";
+const LOAD_COUNTER_FLAG: &str = "--load-counter";
+const EXIT_ON_LOAD_COUNT_FLAG: &str = "--exit-on-load-count";
 const SESSION_ID_FLAG: &str = "--session-id";
 const IGNORE_CANCEL_FLAG: &str = "--ignore-cancel";
 const IGNORE_STOP_FLAG: &str = "--ignore-stop";
@@ -157,6 +160,15 @@ fn apply_session_flag(
                 Some(parse_text_arg(LOAD_ERROR_MESSAGE_FLAG, args.next())?);
         }
         EXIT_ON_LOAD_FLAG => options.exit_on_load = true,
+        LOAD_COUNTER_FLAG => {
+            options.load_counter = Some(parse_text_arg(LOAD_COUNTER_FLAG, args.next())?);
+        }
+        EXIT_ON_LOAD_COUNT_FLAG => {
+            options.exit_on_load_count = Some(parse_positive_count_arg(
+                EXIT_ON_LOAD_COUNT_FLAG,
+                args.next(),
+            )?);
+        }
         SESSION_ID_FLAG => {
             options.session_id = Some(parse_text_arg(SESSION_ID_FLAG, args.next())?);
         }

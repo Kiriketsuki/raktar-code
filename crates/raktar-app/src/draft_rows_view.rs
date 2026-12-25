@@ -9,6 +9,7 @@ use gpui::{
 };
 use raktar_client::CatalogPhase;
 
+use crate::a11y_label::as_accessible_label;
 use crate::app_lifecycle::{drafts_revision, with_drafts};
 use crate::catalog_data::ProjectRow;
 use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
@@ -323,11 +324,10 @@ impl MainWindow {
     }
 
     fn render_empty_note_row(&self, theme: &Theme) -> AnyElement {
-        div()
+        let row = div()
             .id(EMPTY_NOTE_ID)
-            .debug_selector(|| EMPTY_NOTE_ID.to_string())
-            .role(Role::Label)
-            .aria_label(texts::SIDEBAR_LIST_PLACEHOLDER)
+            .debug_selector(|| EMPTY_NOTE_ID.to_string());
+        as_accessible_label(row, texts::SIDEBAR_LIST_PLACEHOLDER)
             .flex()
             .items_center()
             .h(px(SIDEBAR_ROW_HEIGHT))

@@ -6,6 +6,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::chooser_keys::OpenPanel;
 use crate::chooser_model::{ChooserViewModel, ModelRow, ProviderLine};
 use crate::chooser_texts;
@@ -117,13 +118,10 @@ pub(crate) fn model_header(
             Some(status) => format!("{}: {status}", provider_line.name),
             None => provider_line.name.clone(),
         };
-        let mut name = div()
-            .id("chooser-provider-line")
-            .role(Role::Label)
+        let mut name = as_accessible_label(div().id("chooser-provider-line"), label)
             .flex()
             .flex_col()
             .min_w(px(0.0))
-            .aria_label(label)
             .child(provider_line.name.clone());
         if let Some(status) = provider_line.status_words {
             name = name.child(

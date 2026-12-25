@@ -56,6 +56,7 @@ pub fn decide_emergency_stop(
         &thread,
         target.as_ref(),
     ));
+    // Placeholder value because the server chooses released or releasing after the close wait.
     builder.finish(RunReply::ThreadEmergencyStopped {
         outcome: EmergencyStopOutcome::Released,
     })

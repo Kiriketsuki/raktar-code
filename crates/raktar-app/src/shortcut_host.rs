@@ -66,7 +66,11 @@ impl MainWindow {
         ShortcutAction::from_name(&rule.action)
     }
 
-    fn unfocused_composer_takes_text(&self, window: &Window, cx: &Context<Self>) -> bool {
+    pub(crate) fn unfocused_composer_takes_text(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> bool {
         if !matches!(
             self.view.result(),
             RouteResult::Ready(RouteContent::Draft { .. } | RouteContent::Thread { .. })

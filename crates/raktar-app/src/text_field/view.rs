@@ -11,7 +11,7 @@ use super::focus_state::{install_text_field_focus, set_composition_state};
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 use super::model::{FieldMode, ShownRow, TextConfig, TextModel};
 use super::mouse::key_event;
-use super::moves::{KeyModifiers as MoveModifiers, MoveCommand, command_for_key};
+use super::moves::{MoveCommand, command_for_key};
 use super::scroll_bar::{
     cancel_field_scroll_bar, notify_field_scroll_bar, register_focus_subscriptions,
     spawn_field_scroll_bar,
@@ -644,8 +644,9 @@ impl TextFieldView {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let shift = modifiers.shift;
-        let alt = modifiers.alt;
-        let primary = modifiers.secondary(cx);
+        let key_modifiers = super::composer::composer_modifiers(modifiers);
+        let platform = crate::shortcuts::Platform::current();
+        let primary = crate::composer_model::primary_down(key_modifiers, platform);
         if self.props.composer_mode && self.composer_scroll_key(key, modifiers, event.is_held, cx) {
             cx.stop_propagation();
             return;
@@ -663,12 +664,6 @@ impl TextFieldView {
             cx.stop_propagation();
             return;
         }
-        let key_modifiers = MoveModifiers {
-            shift,
-            alt,
-            primary,
-        };
-        let platform = crate::shortcuts::Platform::current();
         let Some(command) = command_for_key(key, key_modifiers, platform) else {
             return;
         };

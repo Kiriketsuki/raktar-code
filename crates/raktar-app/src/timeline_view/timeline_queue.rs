@@ -7,6 +7,7 @@ use super::timeline_place::CapturedPlace;
 use crate::queue_view::TimelineTailUpdate;
 use crate::route_view::ThreadData;
 use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
+use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_layout::column_layout;
 
 impl TimelineView {
@@ -30,6 +31,11 @@ impl TimelineView {
         let before_history = self.model.history_phase().clone();
         let change = self.model.apply_thread_data_change(data.as_ref());
         let history_changed = *self.model.history_phase() != before_history;
+        if history_changed {
+            self.scroll
+                .go_to_start
+                .cancel(GoToStartCancelReason::SnapshotReset);
+        }
         if tail_grew && !change.first_load {
             self.model.note_tail_grew();
         }
@@ -90,6 +96,7 @@ impl TimelineView {
         if !changed && old_tail == new_tail {
             return;
         }
+        self.clear_pending_follow();
         if tail_grew {
             self.model.note_tail_grew();
         }
@@ -124,6 +131,7 @@ impl TimelineView {
         if old_tail == 0 && new_tail == 0 {
             return;
         }
+        self.clear_pending_follow();
         let base_count = self.entries.borrow().len();
         let new_entries = base_count.saturating_add(new_tail);
         let new_total = new_entries.saturating_add(self.header_offset());
@@ -145,6 +153,7 @@ impl TimelineView {
         } else {
             self.restore_or_follow(previous);
         }
+        self.sync_bar_row_ids();
     }
 
     pub(super) fn sync_column_width(&mut self, window: &Window) -> f32 {
@@ -158,12 +167,12 @@ impl TimelineView {
         if (column.width - self.last_column_width).abs() > f32::EPSILON {
             self.last_column_width = column.width;
             if self.history.header {
-                self.list.remeasure_items(0..1);
+                self.remeasure_header();
             }
             if self.entry_count > 0 {
                 self.remeasure_entries(0..self.entry_count);
             }
-            if self.pinned_to_end && self.list_item_count() > 0 {
+            if self.pinned_to_end && !self.is_scrollbar_dragging() && self.list_item_count() > 0 {
                 self.list.scroll_to_end();
             }
         }

@@ -124,6 +124,10 @@ impl ScrollBarDrag {
         drag_from(part_height, content_height, offset, pointer_y)
     }
 
+    pub const fn part_height(self) -> f32 {
+        self.part
+    }
+
     pub fn thumb_at(self, offset: f32) -> ScrollThumb {
         let max = (self.content - self.part).max(0.0);
         let travel = (self.part - self.height).max(0.0);

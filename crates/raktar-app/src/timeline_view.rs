@@ -4,7 +4,6 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -505,19 +504,26 @@ impl TimelineView {
         }
         let thread_loaded = self.model.has_loaded_thread();
         let header = self.header_offset();
-        let entries = self.entries.borrow();
-        let rows = self.rows.borrow();
-        if restore_place(&self.list, &entries, &rows, thread_loaded, header, place) {
-            if place.at_end && !rows.iter().any(|row| row_id(row) == place.first_row) {
-                self.pinned_to_end = true;
-                self.clear_pending_anchor_gap();
+        let (restored, pin_end) = {
+            let entries = self.entries.borrow();
+            let rows = self.rows.borrow();
+            if restore_place(&self.list, &entries, &rows, thread_loaded, header, place) {
+                let missing = !rows.iter().any(|row| row_id(row) == place.first_row);
+                (true, place.at_end && missing)
+            } else if !thread_loaded || self.text_sources.contains_key(&place.first_row) {
+                (false, false)
+            } else {
+                (
+                    restore_parsed_place(&self.list, &entries, &rows, header, place),
+                    false,
+                )
             }
-            return true;
+        };
+        if pin_end {
+            self.pinned_to_end = true;
+            self.clear_pending_anchor_gap();
         }
-        if !thread_loaded || self.text_sources.contains_key(&place.first_row) {
-            return false;
-        }
-        restore_parsed_place(&self.list, &entries, &rows, header, place)
+        restored
     }
 }
 

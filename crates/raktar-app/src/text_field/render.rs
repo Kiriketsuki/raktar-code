@@ -136,6 +136,7 @@ fn style_field(
     look: FieldLook,
 ) -> Stateful<Div> {
     let styled = element
+        .relative()
         .w(px(view.props.width))
         .h(px(total_height))
         .bg(rgb(look.palette.panel))
@@ -146,7 +147,8 @@ fn style_field(
             rgb(look.palette.border)
         })
         .overflow_hidden()
-        .child(field_canvas(shared));
+        .child(field_canvas(shared))
+        .children(view.scroll_bar.clone());
     apply_control_look(
         styled,
         Some(&view.focus_handle),

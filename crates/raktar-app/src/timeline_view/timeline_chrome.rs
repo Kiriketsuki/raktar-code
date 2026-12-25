@@ -5,7 +5,7 @@ use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Styled, div,
 use super::TimelineView;
 use crate::control_look_rule::FocusOrigin;
 use crate::texts;
-use crate::theme::{TIMELINE_SCROLL_INSET, Theme};
+use crate::theme::{SCROLL_BAR_HIT_WIDTH, TIMELINE_SCROLL_INSET, Theme};
 use crate::timeline_row_view::{
     copy_notice_line, note_line, notice_close_button, scroll_to_end_button,
 };
@@ -65,7 +65,17 @@ impl TimelineView {
                 texts::TIMELINE_EMPTY_NOTE,
             ));
         } else {
-            root = root.child(list_el);
+            root = root.child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.0))
+                    .child(list_el)
+                    .child(self.scroll_bar.clone()),
+            );
         }
         root
     }
@@ -91,7 +101,7 @@ impl TimelineView {
                 div()
                     .absolute()
                     .bottom(px(TIMELINE_SCROLL_INSET))
-                    .right(px(TIMELINE_SCROLL_INSET))
+                    .right(px(TIMELINE_SCROLL_INSET + SCROLL_BAR_HIT_WIDTH))
                     .child(scroll_to_end_button(theme, focus_origin, &handle, weak)),
             );
         }

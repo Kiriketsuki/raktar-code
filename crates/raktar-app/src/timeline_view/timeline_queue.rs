@@ -163,7 +163,7 @@ impl TimelineView {
             if self.entry_count > 0 {
                 self.remeasure_entries(0..self.entry_count);
             }
-            if self.pinned_to_end && self.list_item_count() > 0 {
+            if self.pinned_to_end && !self.is_scrollbar_dragging() && self.list_item_count() > 0 {
                 self.list.scroll_to_end();
             }
         }

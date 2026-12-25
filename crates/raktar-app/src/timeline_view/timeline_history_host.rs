@@ -79,7 +79,15 @@ impl TimelineView {
     }
 
     pub(super) fn sync_rows_preserving_place(&mut self, cx: &mut Context<Self>) {
+        let before_count = self.list_item_count();
+        let before_y = (-self.list.scroll_px_offset_for_scrollbar().y.as_f32()).max(0.0);
         self.sync_rows_with_policy(true, cx);
+        if self.is_scrollbar_dragging() {
+            let added_entries = self.list_item_count().saturating_sub(before_count);
+            let after_y = (-self.list.scroll_px_offset_for_scrollbar().y.as_f32()).max(0.0);
+            self.bar_target
+                .note_prepended(added_entries, (after_y - before_y).max(0.0));
+        }
     }
 
     pub(super) fn reanchor_pending_gap(&mut self) {
@@ -362,9 +370,7 @@ impl TimelineView {
         if want == self.history.header {
             if want {
                 self.list.remeasure_items(0..1);
-                if (self.model.follow().is_following() || self.pinned_to_end)
-                    && self.list_item_count() > 0
-                {
+                if self.should_hold_end() && self.list_item_count() > 0 {
                     self.list.scroll_to_end();
                 }
             }
@@ -378,7 +384,7 @@ impl TimelineView {
             self.history.header = false;
             self.list.splice(0..1, 0);
         }
-        if self.model.follow().is_following() || self.pinned_to_end {
+        if self.should_hold_end() {
             if self.list_item_count() > 0 {
                 self.list.scroll_to_end();
             }

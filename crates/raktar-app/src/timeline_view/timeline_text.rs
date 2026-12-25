@@ -113,8 +113,7 @@ impl TimelineView {
         if self.dirty_sources.is_empty() {
             return;
         }
-        let keep_anchor = !self.model.follow().is_following()
-            && !self.pinned_to_end
+        let keep_anchor = !self.should_hold_end()
             && self.pending_place.is_none()
             && !self.has_pending_anchor_gap();
         let anchor = keep_anchor.then(|| self.scroll_identity()).flatten();
@@ -141,7 +140,7 @@ impl TimelineView {
         if !updated || self.on_sources_flushed_for_gap(spliced_before_gap) {
             return;
         }
-        if self.model.follow().is_following() || self.pinned_to_end {
+        if self.should_hold_end() {
             self.list.scroll_to_end();
         } else if let Some(place) = self.pending_place.clone() {
             if self.try_restore_place(&place) {

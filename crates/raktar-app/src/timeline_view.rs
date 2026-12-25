@@ -8,11 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
-use gpui::Entity;
 use gpui::{
-    App, Context, FocusHandle, InteractiveElement, IntoElement, ListState, ParentElement, Render,
-    Styled, Window, div,
+    App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ListState, ParentElement,
+    Render, Styled, Window, div,
 };
 use raktar_client::ThreadNote;
 
@@ -23,16 +21,21 @@ use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
 #[cfg(test)]
 use crate::route_view::ThreadData;
+use crate::scroll_bar_view::{ScrollBarView, ScrollSource};
+use crate::scroll_keys_model::ScrollHoldState;
 use crate::timeline_follow::KeptPlace;
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
 use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{EarlyMessage, TimelineRow};
+use crate::timeline_scroll_model::PersonScrollKind;
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_entries_and_ranges, clock_style,
-    distance_from_end, place_from_top, prune_focus, restore_parsed_place, restore_place, row_id,
+    place_from_top, prune_focus, restore_parsed_place, restore_place, row_id,
 };
 
+pub use timeline_bar::TIMELINE_SCROLL_BAR_ID;
+use timeline_bar::TimelineScrollTarget;
 use timeline_place::{CapturedPlace, ScrollAnchor};
 use timeline_text::TextSource;
 
@@ -45,6 +48,9 @@ pub struct TimelineView {
     pub(crate) queue_tail: crate::queue_view::TimelineTailState,
     pub(crate) history: timeline_history_host::HistoryViewHost,
     pub(crate) list: ListState,
+    scroll_bar: Entity<ScrollBarView>,
+    bar_target: Rc<TimelineScrollTarget>,
+    scroll_hold: ScrollHoldState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
     entry_ranges: Vec<Range<usize>>,
@@ -92,6 +98,13 @@ impl TimelineView {
     fn new_inner(free_focus: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
         let started = cx.background_executor().now();
         let list = Self::new_scroll_list(cx);
+        let bar_target = Rc::new(TimelineScrollTarget::new(list.clone(), cx.weak_entity()));
+        let scroll_bar = ScrollBarView::spawn(
+            ScrollSource::Custom(bar_target.clone()),
+            TIMELINE_SCROLL_BAR_ID,
+            cx.entity_id(),
+            cx,
+        );
         Self {
             model: TimelineModel::new(),
             approval: ApprovalViewState::new(),
@@ -99,6 +112,9 @@ impl TimelineView {
             queue_tail: crate::queue_view::TimelineTailState::new(),
             history: timeline_history_host::HistoryViewHost::default(),
             list,
+            scroll_bar,
+            bar_target,
+            scroll_hold: ScrollHoldState::new(),
             rows: Rc::new(RefCell::new(Vec::new())),
             entries: Rc::new(RefCell::new(Vec::new())),
             entry_ranges: Vec::new(),
@@ -154,6 +170,9 @@ impl TimelineView {
         if current.is_some() {
             self.save_place();
         }
+        self.scroll_bar.update(cx, |bar, cx| bar.cancel_drag(cx));
+        self.bar_target.cancel();
+        self.scroll_hold.reset();
         let saved = self.model.open_thread(thread_id);
         self.pending_place = saved;
         self.pinned_to_end = false;
@@ -250,19 +269,15 @@ impl TimelineView {
         if self.entry_count > 0 {
             self.remeasure_entries(0..self.entry_count);
         }
-        if self.model.follow().is_following() && self.list_item_count() > 0 {
+        if self.should_follow_end() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
         }
         cx.notify();
     }
 
     pub(crate) fn jump_to_end(&mut self, cx: &mut Context<Self>) {
-        self.pending_place = None;
-        self.pinned_to_end = false;
-        self.clear_pending_anchor_gap();
-        self.model.jump_to_end();
         self.list.scroll_to_end();
-        cx.notify();
+        self.record_person_scroll(PersonScrollKind::JumpToEnd, true, cx);
     }
 
     pub(crate) fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
@@ -294,14 +309,8 @@ impl TimelineView {
         cx.notify();
     }
 
-    pub(super) fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
-        self.pending_place = None;
-        self.pinned_to_end = false;
-        self.clear_pending_anchor_gap();
-        let distance = distance_from_end(list, self.list_item_count());
-        self.model.person_scrolled(distance);
-        self.maybe_auto_load_older(list, cx);
-        cx.notify();
+    pub(super) fn on_list_scrolled(&mut self, _list: &ListState, cx: &mut Context<Self>) {
+        self.record_person_scroll(PersonScrollKind::Wheel, true, cx);
     }
 
     pub(crate) fn sync_clock(&mut self, cx: &mut Context<Self>) {
@@ -322,7 +331,7 @@ impl TimelineView {
         }
     }
 
-    fn now(&self, cx: &Context<Self>) -> Duration {
+    pub(super) fn now(&self, cx: &Context<Self>) -> Duration {
         cx.background_executor()
             .now()
             .saturating_duration_since(self.started)
@@ -439,7 +448,7 @@ impl TimelineView {
 
     fn restore_or_follow(&mut self, previous: CapturedPlace) {
         self.pinned_to_end = false;
-        if self.model.follow().is_following() {
+        if self.should_follow_end() {
             self.pending_place = None;
             if self.list_item_count() > 0 {
                 self.list.scroll_to_end();
@@ -465,7 +474,7 @@ impl TimelineView {
         }
         self.ensure_row_source(index, &next_row, cx);
         self.remeasure_row(index);
-        if self.model.follow().is_following() && self.list_item_count() > 0 {
+        if self.should_follow_end() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
         }
         if let Some(place) = self.pending_place.clone()
@@ -569,6 +578,7 @@ impl Render for TimelineView {
             .flex_col()
             .size_full()
             .track_focus(&self.container_focus)
+            .on_key_down(cx.listener(Self::on_timeline_key_down))
             .child(inner)
             .on_children_prepainted(move |bounds, _window, cx| {
                 let width = bounds
@@ -601,6 +611,7 @@ mod wheel_boxes_tests;
 #[path = "timeline_wheel_horizontal_tests.rs"]
 mod wheel_horizontal_tests;
 
+mod timeline_bar;
 mod timeline_chrome;
 mod timeline_history_host;
 mod timeline_place;

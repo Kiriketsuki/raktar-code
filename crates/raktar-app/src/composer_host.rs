@@ -206,10 +206,15 @@ impl MainWindow {
         set_thread_text(cx, &key, text);
     }
 
-    pub(crate) fn on_composer_scroll(&mut self, action: ScrollAction, cx: &mut Context<Self>) {
+    pub(crate) fn on_composer_scroll(
+        &mut self,
+        action: ScrollAction,
+        is_held: bool,
+        cx: &mut Context<Self>,
+    ) {
         let timeline = self.timeline.clone();
         timeline.update(cx, |timeline, cx| {
-            timeline.apply_composer_scroll(action, cx)
+            timeline.apply_composer_scroll(action, is_held, cx)
         });
     }
 

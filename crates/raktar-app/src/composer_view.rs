@@ -14,7 +14,7 @@ use crate::texts;
 pub enum ComposerEvent {
     Changed,
     Send,
-    TimelineScroll(ScrollAction),
+    TimelineScroll { action: ScrollAction, is_held: bool },
     FocusIn,
     FocusOut,
 }
@@ -106,8 +106,11 @@ impl ComposerView {
             TextEvent::Key(key) if key.key == TextKey::Enter && !key.repeat => {
                 cx.emit(ComposerEvent::Send);
             }
-            TextEvent::Scroll(action) if *action != ScrollAction::Leave => {
-                cx.emit(ComposerEvent::TimelineScroll(*action));
+            TextEvent::Scroll { action, is_held } if *action != ScrollAction::Leave => {
+                cx.emit(ComposerEvent::TimelineScroll {
+                    action: *action,
+                    is_held: *is_held,
+                });
             }
             TextEvent::FocusIn => cx.emit(ComposerEvent::FocusIn),
             TextEvent::FocusOut => cx.emit(ComposerEvent::FocusOut),

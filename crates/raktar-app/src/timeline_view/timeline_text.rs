@@ -16,7 +16,7 @@ pub(super) struct TextSource {
     pub(super) text: Arc<str>,
     pub(super) block_count: usize,
     pub(super) blocks: Vec<Entity<MessageTextBlockView>>,
-    pub(super) _subscription: Subscription,
+    pub(super) _subscriptions: [Subscription; 2],
 }
 
 impl TimelineView {
@@ -63,11 +63,13 @@ impl TimelineView {
             }
             return;
         }
-        let source = cx.new(|cx| MessageTextView::new(text.to_string(), preserve, cx));
+        let source =
+            cx.new(|cx| MessageTextView::new(text.to_string(), preserve, cx).without_own_hint());
         let key = id.to_string();
         let subscription = cx.observe(&source, move |view: &mut TimelineView, _source, cx| {
             view.on_text_source_changed(&key, cx);
         });
+        let event_subscription = self.subscribe_message_text(&source, cx);
         self.text_sources.insert(
             id.to_string(),
             TextSource {
@@ -75,7 +77,7 @@ impl TimelineView {
                 text: text.clone(),
                 block_count: 0,
                 blocks: Vec::new(),
-                _subscription: subscription,
+                _subscriptions: [subscription, event_subscription],
             },
         );
         self.text_blocks

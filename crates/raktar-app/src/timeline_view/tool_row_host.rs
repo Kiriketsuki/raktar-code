@@ -152,7 +152,8 @@ impl TimelineView {
                 }
                 continue;
             }
-            let entity = cx.new(|cx| MessageTextView::new(text.to_string(), false, cx));
+            let entity =
+                cx.new(|cx| MessageTextView::new(text.to_string(), false, cx).without_own_hint());
             let observe_id = id.clone();
             let subscription = cx.observe(&entity, move |view: &mut TimelineView, _entity, cx| {
                 view.clear_pending_person_scroll();
@@ -161,12 +162,13 @@ impl TimelineView {
                 }
                 cx.notify();
             });
+            let event_subscription = self.subscribe_message_text(&entity, cx);
             self.tool_views.reasoning.insert(
                 id,
                 ReasoningView {
                     text,
                     entity,
-                    _subscription: subscription,
+                    _subscriptions: [subscription, event_subscription],
                 },
             );
         }

@@ -1,9 +1,14 @@
-//! Timeline chrome layers: notice, body, loading note and scroll control.
+//! Timeline chrome layers: notice, body, loading note, link hint and scroll control.
 
-use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    App, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Styled,
+    Subscription, Window, div, px,
+};
 
 use super::TimelineView;
 use crate::control_look_rule::FocusOrigin;
+use crate::message_text_inline::render_link_hint;
+use crate::message_text_view::{MessageTextEvent, MessageTextView};
 use crate::texts;
 use crate::theme::{SCROLL_BAR_HIT_WIDTH, TIMELINE_SCROLL_INSET, Theme};
 use crate::timeline_row_view::{
@@ -13,8 +18,35 @@ use crate::timeline_view::FocusMap;
 use crate::timeline_view_parts::{
     centered_note, centered_row, ensure_focus_in, focus_handle, note_text,
 };
+/// Event emitted when a person activates a path reference inside a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPathReference {
+    pub path: String,
+    pub line: Option<u32>,
+}
+
+impl EventEmitter<OpenPathReference> for TimelineView {}
 
 impl TimelineView {
+    pub(super) fn subscribe_message_text(
+        &self,
+        source: &Entity<MessageTextView>,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(
+            source,
+            |_view, _source, event: &MessageTextEvent, cx| match event {
+                MessageTextEvent::OpenPath { path, line } => {
+                    cx.emit(OpenPathReference {
+                        path: path.clone(),
+                        line: *line,
+                    });
+                }
+                MessageTextEvent::HoverChanged => cx.notify(),
+            },
+        )
+    }
+
     pub(super) fn timeline_inner_container(&self) -> gpui::Div {
         let free_focus = self.free_focus.clone();
         div()
@@ -125,5 +157,38 @@ impl TimelineView {
         } else {
             focus.borrow_mut().remove("notice-close");
         }
+    }
+
+    pub(super) fn add_link_hint(
+        &self,
+        mut root: gpui::Div,
+        theme: &Theme,
+        window: &Window,
+        cx: &App,
+    ) -> gpui::Div {
+        if let Some(hint) = self.active_link_hint(window, cx) {
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(TIMELINE_SCROLL_INSET))
+                    .left(px(TIMELINE_SCROLL_INSET))
+                    .child(render_link_hint(&hint, theme.palette)),
+            );
+        }
+        root
+    }
+
+    fn active_link_hint(&self, window: &Window, cx: &App) -> Option<String> {
+        for state in self.text_sources.values() {
+            if let Some(hint) = state.source.read(cx).active_link_hint(window) {
+                return Some(hint);
+            }
+        }
+        for reasoning in self.tool_views.reasoning.values() {
+            if let Some(hint) = reasoning.entity.read(cx).active_link_hint(window) {
+                return Some(hint);
+            }
+        }
+        None
     }
 }

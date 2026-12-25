@@ -274,6 +274,7 @@ pub struct PendingPersonScroll {
     pub decide_follow: bool,
     pub stop_follow_now: bool,
     pub check_older_history: bool,
+    pub hold_end_until_layout: bool,
 }
 
 /// Maps a non-wheel person scroll kind into its post-layout decision flags.
@@ -286,21 +287,31 @@ pub const fn pending_scroll_for_kind(
             decide_follow: false,
             stop_follow_now: false,
             check_older_history: false,
+            hold_end_until_layout: false,
         },
         PersonScrollKind::GoToStart => PendingPersonScroll {
             decide_follow: false,
             stop_follow_now: true,
             check_older_history: false,
+            hold_end_until_layout: false,
         },
         PersonScrollKind::MovedUp | PersonScrollKind::AtTop => PendingPersonScroll {
             decide_follow: !is_following,
             stop_follow_now: is_following,
             check_older_history: true,
+            hold_end_until_layout: false,
         },
-        PersonScrollKind::MovedDown | PersonScrollKind::AtEnd => PendingPersonScroll {
+        PersonScrollKind::MovedDown => PendingPersonScroll {
             decide_follow: true,
             stop_follow_now: false,
             check_older_history: false,
+            hold_end_until_layout: false,
+        },
+        PersonScrollKind::AtEnd => PendingPersonScroll {
+            decide_follow: true,
+            stop_follow_now: false,
+            check_older_history: false,
+            hold_end_until_layout: true,
         },
     }
 }

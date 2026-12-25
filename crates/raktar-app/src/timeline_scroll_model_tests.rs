@@ -292,6 +292,8 @@ fn reanchor_and_pending_scroll_rules_stay_exact() {
     assert!(!pending_scroll_for_kind(PersonScrollKind::MovedUp, false).stop_follow_now);
     assert!(pending_scroll_for_kind(PersonScrollKind::MovedUp, false).decide_follow);
     assert!(pending_scroll_for_kind(PersonScrollKind::AtEnd, false).decide_follow);
+    assert!(pending_scroll_for_kind(PersonScrollKind::AtEnd, false).hold_end_until_layout);
+    assert!(!pending_scroll_for_kind(PersonScrollKind::MovedDown, false).hold_end_until_layout);
     assert!(!pending_scroll_for_kind(PersonScrollKind::AtEnd, false).check_older_history);
     assert!(!pending_scroll_for_kind(PersonScrollKind::MovedDown, false).check_older_history);
 }

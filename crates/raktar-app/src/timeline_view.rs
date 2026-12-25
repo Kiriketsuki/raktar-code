@@ -470,7 +470,7 @@ impl TimelineView {
         let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
         self.approval.retain_ids(&keep_ids);
         self.text_heights.borrow_mut().retain_ids(&keep_ids);
-        if preserve_anchor {
+        if preserve_anchor && !self.pending_end_target() {
             self.pending_place = None;
             self.pinned_to_end = false;
             let anchor = previous.anchor.and_then(ScrollAnchor::into_item_anchor);

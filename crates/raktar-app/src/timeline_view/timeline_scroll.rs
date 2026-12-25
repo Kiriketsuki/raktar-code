@@ -42,8 +42,16 @@ impl TimelineView {
         self.scroll.pending_scroll = None;
     }
 
+    pub(super) fn pending_end_target(&self) -> bool {
+        self.scroll
+            .pending_scroll
+            .is_some_and(|pending| pending.hold_end_until_layout)
+    }
+
     pub(super) fn clear_pending_follow(&mut self) {
-        if let Some(pending) = self.scroll.pending_scroll.as_mut() {
+        if let Some(pending) = self.scroll.pending_scroll.as_mut()
+            && !pending.hold_end_until_layout
+        {
             pending.decide_follow = false;
         }
     }
@@ -104,6 +112,7 @@ impl TimelineView {
             }
             if decision.decide_follow
                 || decision.check_older_history
+                || decision.hold_end_until_layout
                 || self.is_scrollbar_dragging()
             {
                 self.scroll.pending_scroll = Some(decision);

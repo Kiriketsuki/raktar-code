@@ -275,11 +275,14 @@ impl TimelineView {
     }
 
     pub(super) fn should_follow_end(&self) -> bool {
-        self.model.follow().is_following() && !self.is_scrollbar_dragging()
+        (self.model.follow().is_following() && !self.is_scrollbar_dragging())
+            || self.pending_end_target()
     }
 
     pub(super) fn should_hold_end(&self) -> bool {
-        (self.model.follow().is_following() || self.pinned_to_end) && !self.is_scrollbar_dragging()
+        ((self.model.follow().is_following() || self.pinned_to_end)
+            && !self.is_scrollbar_dragging())
+            || self.pending_end_target()
     }
 
     pub(super) fn sync_bar_row_ids(&self) {

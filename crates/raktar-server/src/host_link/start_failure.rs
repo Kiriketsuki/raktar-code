@@ -118,19 +118,19 @@ mod tests {
     #[test]
     fn logs_metadata_only_json_with_numeric_and_unknown_exit_codes() {
         let numeric = capture_warn_logs(|| {
-            log_agent_start_failed("codex", STEP_INITIALIZE, Some(42));
+            log_agent_start_failed("agent-a", STEP_INITIALIZE, Some(42));
         });
         assert_eq!(numeric.lines().count(), 1);
         assert!(numeric.contains("\"level\":\"WARN\""));
         assert!(numeric.contains(&format!("\"event\":\"{EVENT_AGENT_START_FAILED}\"")));
-        assert!(numeric.contains("\"agent\":\"codex\""));
+        assert!(numeric.contains("\"agent\":\"agent-a\""));
         assert!(numeric.contains(&format!("\"step\":\"{STEP_INITIALIZE}\"")));
         assert!(numeric.contains("\"exit_code\":42"));
         assert!(numeric.contains("\"message\":\"agent start failed\""));
         assert!(!numeric.contains("\"excerpt\""));
 
         let unknown = capture_warn_logs(|| {
-            log_agent_start_failed("claude", STEP_SPAWN, None);
+            log_agent_start_failed("agent-b", STEP_SPAWN, None);
         });
         assert_eq!(unknown.lines().count(), 1);
         assert!(unknown.contains("\"exit_code\":\"unknown\""));
@@ -141,8 +141,8 @@ mod tests {
     fn gate_logs_once_and_stays_silent_after_disable() {
         let gate = StartFailureLogGate::new();
         let logs = capture_warn_logs(|| {
-            gate.log_once("codex", STEP_SPAWN, Some(1));
-            gate.log_once("codex", STEP_INITIALIZE, Some(2));
+            gate.log_once("agent-a", STEP_SPAWN, Some(1));
+            gate.log_once("agent-a", STEP_INITIALIZE, Some(2));
         });
         assert_eq!(logs.lines().count(), 1);
         assert!(logs.contains("\"exit_code\":1"));
@@ -150,7 +150,7 @@ mod tests {
         let disabled_gate = StartFailureLogGate::new();
         disabled_gate.disable();
         let disabled_logs = capture_warn_logs(|| {
-            disabled_gate.log_once("codex", STEP_SPAWN, Some(3));
+            disabled_gate.log_once("agent-a", STEP_SPAWN, Some(3));
         });
         assert!(disabled_logs.is_empty());
     }

@@ -355,10 +355,7 @@ async fn spec05_e20_b130_b131_unstarted_thread_unknown_model_keeps_existing_text
         failed_turn_error(&rig, "cmd-send-1", "message-1", "First turn").await;
     assert_eq!(tag, MODEL_NOT_ADVERTISED_TAG);
     assert!(code.is_none());
-    assert_eq!(
-        message,
-        "The agent does not offer model b. Choose another model."
-    );
+    assert_eq!(message, UNSTARTED_MODEL_B_MESSAGE);
     assert!(!message.contains("new thread"), "message: {message}");
     assert_no_secrets_or_agent_data(&message);
     assert!(!turn_support::has_log_line(&request_log, "session/prompt"));

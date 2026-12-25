@@ -249,6 +249,9 @@ mod windows_no_job {
 
     impl Drop for RawPidGuard {
         fn drop(&mut self) {
+            if self.pids.is_empty() {
+                return;
+            }
             let self_pid = std::process::id();
             let taskkill = resolve_program("taskkill.exe");
             for pid in &self.pids {

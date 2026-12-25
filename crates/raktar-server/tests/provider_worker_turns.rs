@@ -10,7 +10,7 @@ use raktar_server::provider_worker::{
     ActivityBody, ConversationStatus, ProviderActivityItem, ProviderTurnStatus, WorkerStatus,
 };
 
-const B103_CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(60);
+const B105_CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(60);
 const B103_SHUTDOWN_TIME_LIMIT: Duration = Duration::from_secs(30);
 const E27_FAILURE_TIME_LIMIT: Duration = Duration::from_secs(30);
 const B127_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -238,7 +238,7 @@ async fn b146_line_before_exit_answers_prompt_and_next_turn_starts_new_process()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b103_shutdown_closes_all_workers_and_advertised_session_close_runs() {
     let mut config = fast_config();
-    config.close_session_timeout = B103_CLOSE_SESSION_TIMEOUT;
+    config.close_session_timeout = B105_CLOSE_SESSION_TIMEOUT;
     let mut rig = start_rig("worker-b103", config).await;
     let binary = fake_agent_path();
     let request_logs = [

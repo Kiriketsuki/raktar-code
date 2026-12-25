@@ -288,6 +288,7 @@ fn seed_secret_config_providers(home: &TempHome, counter: &Path) {
 fn r4_2_b159_b170_secret_like_driver_config_stays_out_of_records_and_turn_errors() {
     let home = TempHome::new("turn-refuse-secret-scrub");
     let workspace = TempHome::new("turn-refuse-secret-scrub-ws");
+    let second_workspace = TempHome::new("turn-refuse-secret-scrub-ws2");
     let counter = home.path.join("agent-runs.txt");
     seed_secret_config_providers(&home, &counter);
     let (process, port, startup_token) = spawn_process(&home);
@@ -313,7 +314,7 @@ fn r4_2_b159_b170_secret_like_driver_config_stays_out_of_records_and_turn_errors
     let (second_tag, second_turn_msg) = run_refused_turn(
         port,
         &session,
-        &workspace.path,
+        &second_workspace.path,
         SECOND_PROVIDER_ID,
         "thread-second-secret-scrub",
     );

@@ -18,7 +18,9 @@ use raktar_app::preferences::DevicePreferences;
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::{FileStateStore, LocalStateStore};
-use raktar_app::theme::{SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT, Theme};
+use raktar_app::theme::{
+    SCROLL_BAR_HIT_WIDTH, SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT, Theme,
+};
 use raktar_app::thread_delete_host::DeleteThreadCall;
 use raktar_app::thread_list_view::thread_row_id;
 use raktar_app::thread_rename_host::RenameThreadCall;
@@ -368,7 +370,7 @@ pub fn find_overlapping_menu_delete(
             continue;
         };
         fix.click_pos(
-            point(rb.right() - px(8.0), rb.center().y),
+            point(rb.right() - px(SCROLL_BAR_HIT_WIDTH + 8.0), rb.center().y),
             MouseButton::Right,
         );
         if let Some(hit) = fix

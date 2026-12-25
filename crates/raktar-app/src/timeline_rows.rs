@@ -727,9 +727,10 @@ fn early_row_visible(early: &EarlyMessage, runs: &[Value], items: &[Value]) -> b
         return false;
     }
     let queued = runs.iter().any(|run| {
-        run.get(QUEUED_MESSAGE_FIELD).is_some_and(|queued| {
-            text_field(queued, MESSAGE_ID_FIELD) == Some(early.message_id.as_str())
-        })
+        text_field(run, RUN_STATUS_FIELD) == Some(RUN_STATUS_QUEUED)
+            && run.get(QUEUED_MESSAGE_FIELD).is_some_and(|queued| {
+                text_field(queued, MESSAGE_ID_FIELD) == Some(early.message_id.as_str())
+            })
     });
     !queued
 }

@@ -61,32 +61,26 @@ impl WorkerActor {
 
     pub(super) async fn close_runtime_idle(&mut self, runtime: AgentRuntime) {
         self.pending_conversation_open = None;
-        let AgentRuntime {
-            process,
-            connection,
-            initialized,
-            loaded_conversation,
-        } = runtime;
-        let can_close_session = initialized
-            && loaded_conversation
-            && connection.supports_close()
-            && !connection.is_transport_closed()
+        let can_close_session = runtime.initialized
+            && runtime.loaded_conversation
+            && runtime.connection.supports_close()
+            && !runtime.connection.is_transport_closed()
             && self.pending.is_empty();
-        if can_close_session && let Err(error) = connection.close_session().await {
+        if can_close_session && let Err(error) = runtime.connection.close_session().await {
             self.log_event(EVENT_CLOSE_SESSION_FAILED, error.tag());
         }
-        self.close_connection(connection).await;
-        process.stop().await;
+        self.close_runtime(runtime).await;
     }
 
     pub(super) async fn close_runtime(&mut self, runtime: AgentRuntime) {
         self.pending_conversation_open = None;
         let AgentRuntime {
-            process,
+            mut process,
             connection,
             initialized: _,
             loaded_conversation: _,
         } = runtime;
+        process.begin_stop();
         self.close_connection(connection).await;
         process.stop().await;
     }

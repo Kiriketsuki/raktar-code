@@ -281,6 +281,8 @@ impl TimelineView {
     ) -> gpui::List {
         let rows = self.rows.clone();
         let entries = self.entries.clone();
+        let tail = self.queue_tail.data.clone();
+        let tail_focus = self.queue_tail.focus.clone();
         let header_offset = usize::from(header.is_some());
         list(self.list.clone(), move |index, window, cx| {
             if let Some(header) = header.as_ref()
@@ -289,6 +291,16 @@ impl TimelineView {
                 return render_history_header(header, window, cx);
             }
             let entry_index = index.saturating_sub(header_offset);
+            let base_len = entries.borrow().len();
+            if entry_index >= base_len {
+                return crate::queue_view::render_tail_entry(
+                    entry_index.saturating_sub(base_len),
+                    &tail,
+                    &tail_focus,
+                    &context,
+                    cx,
+                );
+            }
             let Some(entry) = entries.borrow().get(entry_index).cloned() else {
                 return div().into_any_element();
             };
@@ -350,11 +362,15 @@ impl TimelineView {
         if want == self.history.header {
             if want {
                 self.list.remeasure_items(0..1);
+                if (self.model.follow().is_following() || self.pinned_to_end)
+                    && self.list_item_count() > 0
+                {
+                    self.list.scroll_to_end();
+                }
             }
             return;
         }
-        let anchor = self.scroll_identity();
-        let visible = self.previous_visible_rows();
+        let previous = self.capture_place();
         if want {
             self.history.header = true;
             self.list.splice(0..0, 1);
@@ -362,8 +378,12 @@ impl TimelineView {
             self.history.header = false;
             self.list.splice(0..1, 0);
         }
-        if !self.model.follow().is_following() {
-            self.restore_previous_place(anchor, visible);
+        if self.model.follow().is_following() || self.pinned_to_end {
+            if self.list_item_count() > 0 {
+                self.list.scroll_to_end();
+            }
+        } else if self.pending_place.is_none() {
+            self.restore_previous_place(previous);
         }
     }
 

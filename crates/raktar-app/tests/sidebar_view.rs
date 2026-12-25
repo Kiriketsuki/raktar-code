@@ -303,7 +303,7 @@ fn b21_b34_b51_b52_b65_a19_a27_wide_sidebar_control_tooltip_and_parts(cx: &mut T
         view.sidebar_frame().view()
     });
     let chord = effective_sidebar_toggle_chord(None).expect("default sidebar chord");
-    let tooltip = sidebar_control_tooltip(&view_model, Platform::current(), Some(&chord));
+    let tooltip = sidebar_control_tooltip(&view_model, Platform::current(), &chord);
     let shortcut = shortcut_label(&chord, Platform::current());
     let expected = format!("Hide sidebar ({shortcut})");
     assert_eq!(tooltip, expected);

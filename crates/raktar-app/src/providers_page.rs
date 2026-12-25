@@ -26,8 +26,15 @@ use crate::providers_form_model::{
 };
 use crate::providers_form_rows::{RowId, VariableRow, variable_identity_locked};
 use crate::providers_page_controls::{
-    label_element, labeled_field, note_element, plain_control, providers_scroll_box,
-    render_provider_record, render_reset_banner, section_heading, toggle_control,
+    ARGUMENTS_ENTRY, DISPLAY_NAME_ENTRY, ENABLED_ENTRY, EXECUTABLE_ENTRY, RowScrollTarget,
+    VARIABLES_ENTRY, add_control, argument_row_view, labeled_field, note_element, optional_note,
+    plain_control, providers_body_layout, providers_header_row, providers_page_shell,
+    providers_scroll_box, render_provider_record, render_reset_banner, section_setting_row,
+    switch_setting_row, toggle_control, variable_controls_line, variable_row_marks,
+};
+pub use crate::providers_page_controls::{
+    ROW_ARGUMENTS_ID, ROW_DISPLAY_NAME_ID, ROW_ENABLED_ID, ROW_EXECUTABLE_ID, ROW_VARIABLES_ID,
+    SEARCH_ENTRIES,
 };
 use crate::providers_page_fields::{
     default_stored_settings, environment_name, local_session_environment, stored_and_record,
@@ -36,6 +43,7 @@ use crate::providers_page_layout::{content_width as page_content_width, record_b
 use crate::providers_texts as texts;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::settings_reset_model::SettingsProblemBanner;
+use crate::settings_scroll::PendingRowScroll;
 use crate::text_field::{FieldMode, TextFieldView};
 use crate::theme::{CONTENT_GAP, Theme};
 
@@ -65,6 +73,7 @@ pub struct ProvidersPage {
     pub(crate) open_parts: Entity<OpenPartsState>,
     page_scroll: ScrollHandle,
     page_bar: Entity<ScrollBarView>,
+    pending_scroll: PendingRowScroll,
     pub(crate) display_name: Option<FieldSlot>,
     pub(crate) executable: Option<FieldSlot>,
     pub(crate) arguments: HashMap<RowId, FieldSlot>,
@@ -114,6 +123,7 @@ impl ProvidersPage {
             open_parts,
             page_scroll,
             page_bar,
+            pending_scroll: PendingRowScroll::new(),
             display_name: None,
             executable: None,
             arguments: HashMap::new(),
@@ -159,10 +169,48 @@ impl ProvidersPage {
         self.open = false;
         let bar = self.page_bar.clone();
         bar.update(cx, |bar, cx| bar.cancel_drag(cx));
+        self.page_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
         self.tick_generation = self.tick_generation.wrapping_add(1);
         self.apply_event_in_page(ProvidersEvent::Leave, cx);
         self.clear_fields();
         cx.notify();
+    }
+
+    pub(crate) fn set_pending_scroll(&mut self, pending: PendingRowScroll) {
+        self.pending_scroll = pending;
+    }
+
+    pub(crate) fn focus_target_for_row(&self, row_id: &str, cx: &App) -> Option<FocusHandle> {
+        if !self.model.form_visible() || !self.model.editable() {
+            return None;
+        }
+        match row_id {
+            ROW_ENABLED_ID => Some(self.switch_focus.clone()),
+            ROW_DISPLAY_NAME_ID => enabled_field_focus(self.display_name.as_ref(), cx),
+            ROW_EXECUTABLE_ID => enabled_field_focus(self.executable.as_ref(), cx),
+            ROW_ARGUMENTS_ID => Some(self.first_enabled_argument_focus(cx)),
+            ROW_VARIABLES_ID => Some(self.first_enabled_variable_focus(cx)),
+            _ => None,
+        }
+    }
+
+    fn first_enabled_argument_focus(&self, cx: &App) -> FocusHandle {
+        self.model
+            .arguments()
+            .first()
+            .and_then(|row| enabled_field_focus(self.arguments.get(&row.id), cx))
+            .unwrap_or_else(|| self.add_argument_focus.clone())
+    }
+
+    fn first_enabled_variable_focus(&self, cx: &App) -> FocusHandle {
+        self.model
+            .variables()
+            .first()
+            .and_then(|row| {
+                enabled_field_focus(self.variable_names.get(&row.id), cx)
+                    .or_else(|| enabled_field_focus(self.variable_values.get(&row.id), cx))
+            })
+            .unwrap_or_else(|| self.add_variable_focus.clone())
     }
 
     pub fn set_reset_banner(
@@ -342,25 +390,14 @@ impl Render for ProvidersPage {
         let content = self.render_content(window, cx);
         let source = ScrollSource::Handle(self.page_scroll.clone());
         let bar = self.page_bar.clone();
-        div()
-            .id(PAGE_ID)
-            .debug_selector(|| PAGE_ID.to_string())
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .on_key_down(cx.listener(
-                move |_this: &mut ProvidersPage, event: &KeyDownEvent, window, cx| {
-                    if handle_scroll_key(&source, &bar, event, window, cx) {
-                        cx.stop_propagation();
-                    }
-                },
-            ))
-            .child(content)
-            .child(self.page_bar.clone())
-            .into_any_element()
+        let on_key = cx.listener(
+            move |_this: &mut ProvidersPage, event: &KeyDownEvent, window, cx| {
+                if handle_scroll_key(&source, &bar, event, window, cx) {
+                    cx.stop_propagation();
+                }
+            },
+        );
+        providers_page_shell(PAGE_ID, content, self.page_bar.clone(), on_key)
     }
 }
 
@@ -433,20 +470,11 @@ impl ProvidersPage {
             origin,
             click,
         );
-        let time = note_element(
+        providers_header_row(
             theme.palette,
-            "providers-note-check-time".to_string(),
+            button,
             self.model.checked_text(jiff::Timestamp::now()),
-            false,
-        );
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(CONTENT_GAP))
-            .child(button)
-            .child(time)
-            .into_any_element()
+        )
     }
 
     fn render_body(
@@ -457,20 +485,10 @@ impl ProvidersPage {
         content_width: f32,
     ) -> AnyElement {
         let stacked = record_below_form(content_width);
-        let mut body = div().flex().gap(px(CONTENT_GAP));
-        body = if stacked {
-            body.flex_col()
-        } else {
-            body.flex_row().items_start()
-        };
-        body.child(self.render_form(theme, origin, cx, stacked))
-            .child(render_provider_record(
-                theme,
-                self.model.agent_name(),
-                self.model.record(),
-                stacked,
-            ))
-            .into_any_element()
+        let form = self.render_form(theme, origin, cx, stacked);
+        let record =
+            render_provider_record(theme, self.model.agent_name(), self.model.record(), stacked);
+        providers_body_layout(form, record, stacked)
     }
 
     fn render_form(
@@ -491,28 +509,50 @@ impl ProvidersPage {
         } else {
             form.flex_1()
         };
+        let target = self.scroll_target();
+        form.child(self.render_name_row(theme))
+            .child(section_setting_row(
+                theme,
+                ARGUMENTS_ENTRY,
+                target,
+                self.render_arguments(theme, origin, cx),
+            ))
+            .child(section_setting_row(
+                theme,
+                VARIABLES_ENTRY,
+                self.scroll_target(),
+                self.render_variables(theme, origin, cx),
+            ))
+            .into_any_element()
+    }
+
+    fn render_name_row(&self, theme: &Theme) -> Div {
         let mut name_row = div().flex().flex_row().gap(px(CONTENT_GAP));
         if let Some(slot) = self.display_name.as_ref() {
             name_row = name_row.child(labeled_field(
                 theme,
-                texts::DISPLAY_NAME_LABEL,
+                DISPLAY_NAME_ENTRY,
+                self.scroll_target(),
                 slot.entity.clone(),
             ));
         }
         if let Some(slot) = self.executable.as_ref() {
             name_row = name_row.child(labeled_field(
                 theme,
-                texts::EXECUTABLE_LABEL,
+                EXECUTABLE_ENTRY,
+                self.scroll_target(),
                 slot.entity.clone(),
             ));
         }
-        form = form
-            .child(name_row)
-            .child(section_heading(theme, texts::ARGUMENTS_LABEL))
-            .child(self.render_arguments(theme, origin, cx))
-            .child(section_heading(theme, texts::VARIABLES_LABEL))
-            .child(self.render_variables(theme, origin, cx));
-        form.into_any_element()
+        name_row
+    }
+
+    fn scroll_target(&self) -> RowScrollTarget<'_> {
+        RowScrollTarget {
+            scroll: &self.page_scroll,
+            bar: &self.page_bar,
+            pending: &self.pending_scroll,
+        }
     }
 
     fn render_switch_row(
@@ -543,14 +583,7 @@ impl ProvidersPage {
             origin,
             click,
         );
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(CONTENT_GAP))
-            .child(label_element(theme.palette, texts::ENABLED_LABEL))
-            .child(toggle)
-            .into_any_element()
+        switch_setting_row(theme, ENABLED_ENTRY, self.scroll_target(), toggle)
     }
 
     fn render_arguments(
@@ -561,77 +594,44 @@ impl ProvidersPage {
     ) -> AnyElement {
         let mut column = div().flex().flex_col().gap(px(CONTENT_GAP));
         for row in self.model.arguments() {
-            column = column.child(self.render_argument_row(theme, row.id, origin, cx));
-        }
-        column = column.child(self.render_add_argument(theme, origin, cx));
-        if let Some(note) = self.model.argument_note() {
-            column = column.child(note_element(
+            let id = row.id;
+            let click = cx.listener(
+                move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
+                    this.dispatch(ProvidersEvent::ArgumentRemoved(id), cx);
+                },
+            );
+            let field = self.arguments.get(&id).map(|slot| slot.entity.clone());
+            let focus = self
+                .remove_argument_focus
+                .get(&id)
+                .unwrap_or(&self.switch_focus);
+            column = column.child(argument_row_view(
                 theme.palette,
-                "providers-argument-note".to_string(),
-                note.to_string(),
-                true,
+                id,
+                field,
+                self.model.editable(),
+                focus,
+                origin,
+                click,
             ));
         }
-        column.into_any_element()
-    }
-
-    fn render_argument_row(
-        &self,
-        theme: &Theme,
-        id: RowId,
-        origin: FocusOrigin,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let field = self
-            .arguments
-            .get(&id)
-            .map(|slot| slot.entity.clone())
-            .into_iter();
-        let remove_click = cx.listener(
-            move |this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
-                this.dispatch(ProvidersEvent::ArgumentRemoved(id), cx);
-            },
-        );
-        let remove = plain_control(
-            theme.palette,
-            format!("providers-remove-argument-{id}"),
-            texts::REMOVE_LABEL.to_string(),
-            texts::REMOVE_ARGUMENT_LABEL.to_string(),
-            self.model.editable(),
-            self.remove_argument_focus
-                .get(&id)
-                .unwrap_or(&self.switch_focus),
-            origin,
-            remove_click,
-        );
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(CONTENT_GAP))
-            .children(field)
-            .child(remove)
-            .into_any_element()
-    }
-
-    fn render_add_argument(
-        &self,
-        theme: &Theme,
-        origin: FocusOrigin,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
         let add_click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
             this.dispatch(ProvidersEvent::ArgumentAdded, cx);
         });
-        plain_control(
+        column = column.child(add_control(
             theme.palette,
-            "providers-add-argument".to_string(),
-            texts::ADD_ARGUMENT_LABEL.to_string(),
-            texts::ADD_ARGUMENT_LABEL.to_string(),
+            "providers-add-argument",
+            texts::ADD_ARGUMENT_LABEL,
             self.model.editable(),
             &self.add_argument_focus,
             origin,
             add_click,
+        ));
+        optional_note(
+            column,
+            theme.palette,
+            "providers-argument-note",
+            self.model.argument_note(),
         )
         .into_any_element()
     }
@@ -649,25 +649,22 @@ impl ProvidersPage {
         let add_click = cx.listener(|this: &mut ProvidersPage, _: &ClickEvent, _window, cx| {
             this.dispatch(ProvidersEvent::VariableAdded, cx);
         });
-        column = column.child(plain_control(
+        column = column.child(add_control(
             theme.palette,
-            "providers-add-variable".to_string(),
-            texts::ADD_VARIABLE_LABEL.to_string(),
-            texts::ADD_VARIABLE_LABEL.to_string(),
+            "providers-add-variable",
+            texts::ADD_VARIABLE_LABEL,
             self.model.editable(),
             &self.add_variable_focus,
             origin,
             add_click,
         ));
-        if let Some(note) = self.model.variable_note() {
-            column = column.child(note_element(
-                theme.palette,
-                "providers-variable-note".to_string(),
-                note.to_string(),
-                true,
-            ));
-        }
-        column.into_any_element()
+        optional_note(
+            column,
+            theme.palette,
+            "providers-variable-note",
+            self.model.variable_note(),
+        )
+        .into_any_element()
     }
 
     fn render_variable_row(
@@ -679,28 +676,12 @@ impl ProvidersPage {
     ) -> AnyElement {
         let editable = self.model.editable();
         let locked = variable_identity_locked(row);
-        let mut column = div()
+        let column = div()
             .flex()
             .flex_col()
             .gap(px(CONTENT_GAP))
             .child(self.render_variable_controls(theme, row, editable, locked, origin, cx));
-        if row.redacted && row.value.is_empty() {
-            column = column.child(note_element(
-                theme.palette,
-                format!("providers-redacted-mark-{}", row.id),
-                texts::REDACTED_MARK.to_string(),
-                false,
-            ));
-        }
-        if let Some(issue) = row.name_mark {
-            column = column.child(note_element(
-                theme.palette,
-                format!("providers-name-mark-{}", row.id),
-                texts::variable_name_mark_text(issue).to_string(),
-                true,
-            ));
-        }
-        column.into_any_element()
+        variable_row_marks(column, theme.palette, row).into_any_element()
     }
 
     fn render_variable_controls(
@@ -731,11 +712,12 @@ impl ProvidersPage {
             origin,
             remove_click,
         );
-        let mut line = div().flex().flex_row().items_center().gap(px(CONTENT_GAP));
-        line = line
-            .children(self.variable_names.get(&id).map(|s| s.entity.clone()))
-            .children(self.variable_values.get(&id).map(|s| s.entity.clone()));
-        line.child(sensitive).child(remove)
+        variable_controls_line(
+            self.variable_names.get(&id).map(|s| s.entity.clone()),
+            self.variable_values.get(&id).map(|s| s.entity.clone()),
+            sensitive,
+            remove,
+        )
     }
 
     fn render_variable_sensitive(
@@ -769,10 +751,16 @@ impl ProvidersPage {
     }
 }
 
+fn enabled_field_focus(slot: Option<&FieldSlot>, cx: &App) -> Option<FocusHandle> {
+    let field = slot?.entity.read(cx);
+    if field.mode() == FieldMode::Disabled {
+        return None;
+    }
+    Some(field.focus_handle().clone())
+}
+
 fn push_enabled_field(stops: &mut Vec<FocusHandle>, slot: Option<&FieldSlot>, cx: &App) {
-    if let Some(field) = slot.map(|s| s.entity.read(cx))
-        && field.mode() != FieldMode::Disabled
-    {
-        stops.push(field.focus_handle().clone());
+    if let Some(handle) = enabled_field_focus(slot, cx) {
+        stops.push(handle);
     }
 }

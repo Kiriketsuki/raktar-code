@@ -1,13 +1,19 @@
 //! Shared controls of the settings pages.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, FocusHandle, Role, Toggled, Window, div, px, rgb};
+use gpui::{
+    AnyElement, App, ClickEvent, Entity, FocusHandle, Role, ScrollHandle, Toggled, Window, div, px,
+    rgb,
+};
 
 use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look, control_focus_handle};
 use crate::control_look_rule::FocusOrigin;
 use crate::main_window::heading_text;
-use crate::settings_model::{SettingsGroup, SettingsPageDef};
+use crate::scroll_bar_view::ScrollBarView;
+use crate::settings_model::{SettingsGroup, SettingsPageDef, SettingsPageId};
+use crate::settings_scroll::{self, PendingRowScroll};
+use crate::settings_search_model::SettingEntry;
 use crate::settings_texts as texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 
@@ -72,29 +78,55 @@ pub(crate) fn render_page_heading(theme: &Theme, title: &'static str) -> AnyElem
         .into_any_element()
 }
 
+fn setting_description(theme: &Theme, row_id: &'static str, text: &'static str) -> AnyElement {
+    as_accessible_label(div().id(format!("settings-description-{row_id}")), text)
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.muted_foreground))
+        .child(text)
+        .into_any_element()
+}
+
 pub(crate) fn render_setting_section(
     theme: &Theme,
-    label: &'static str,
+    page: SettingsPageId,
+    entry: SettingEntry,
+    scroll: &ScrollHandle,
+    bar: &Entity<ScrollBarView>,
+    pending: &PendingRowScroll,
     options: Vec<AnyElement>,
 ) -> AnyElement {
+    let row_id = entry.row_id;
+    let label_id = format!("settings-label-{}", entry.name);
+    let group_id = format!("settings-radio-group-{}", entry.name);
     div()
+        .id(row_id)
+        .debug_selector(move || row_id.to_string())
+        .relative()
         .flex()
         .flex_col()
         .gap(px(CONTENT_GAP))
         .child(
-            as_accessible_label(div().id(format!("settings-label-{label}")), label)
-                .child(heading_text(theme, label)),
+            as_accessible_label(div().id(label_id), entry.name)
+                .child(heading_text(theme, entry.name)),
         )
+        .child(setting_description(theme, row_id, entry.description))
         .child(
             div()
-                .id(format!("settings-radio-group-{label}"))
+                .id(group_id)
                 .role(Role::RadioGroup)
-                .aria_label(label)
+                .aria_label(entry.name)
                 .flex()
                 .flex_col()
                 .gap(px(CONTENT_GAP))
                 .children(options),
         )
+        .child(settings_scroll::row_scroll_probe(
+            page,
+            row_id,
+            scroll.clone(),
+            bar.clone(),
+            pending.clone(),
+        ))
         .into_any_element()
 }
 

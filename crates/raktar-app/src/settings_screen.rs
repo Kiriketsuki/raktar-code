@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent,
-    MouseButton, Render, Role, ScrollHandle, Subscription, Window, div, px, rgb, rgba,
+    MouseButton, Render, Role, ScrollHandle, Subscription, Window, div, point, px, rgb, rgba,
 };
 
 use crate::app_lifecycle::save_preferences_now;
@@ -21,14 +21,15 @@ use crate::providers_page::ProvidersPage;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource};
 use crate::settings_basic_page;
 use crate::settings_composer_page;
-use crate::settings_controls::{focus_list, nav_item_content, render_group_heading};
+use crate::settings_controls::{focus_list, nav_item_content};
 use crate::settings_look_page;
 use crate::settings_model::{
     APPEARANCE_MODES, CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice, SEND_SHORTCUTS,
-    SettingsFrame, SettingsGroup, SettingsModel, SettingsPageDef, SettingsPageId, available_pages,
-    is_narrow_navigation, pages_in_group, restore_dialog_text,
+    SettingsFrame, SettingsModel, SettingsPageDef, SettingsPageId, available_pages,
+    is_narrow_navigation, restore_dialog_text,
 };
-use crate::settings_scroll;
+use crate::settings_scroll::{self, PendingRowScroll};
+use crate::settings_search_state::SettingsSearchState;
 use crate::settings_texts as texts;
 use crate::theme::{
     CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, SETTINGS_CONTENT_PADDING,
@@ -56,14 +57,15 @@ struct SettingsPageEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScrollTarget {
+pub(crate) enum ScrollTarget {
     Nav(usize),
     Page(usize),
+    Overlay(usize),
 }
 
-struct FocusEntry {
-    handle: FocusHandle,
-    scroll: Option<ScrollTarget>,
+pub(crate) struct FocusEntry {
+    pub(crate) handle: FocusHandle,
+    pub(crate) scroll: Option<ScrollTarget>,
 }
 
 fn page_entries() -> Vec<SettingsPageEntry> {
@@ -110,9 +112,9 @@ fn render_providers_page(
 pub struct SettingsScreen {
     pub(crate) model: SettingsModel,
     pub(crate) dialog: Entity<DialogView>,
-    providers_page: Entity<ProvidersPage>,
-    focus_handle: FocusHandle,
-    close_focus: FocusHandle,
+    pub(crate) providers_page: Entity<ProvidersPage>,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) close_focus: FocusHandle,
     nav_focus: Vec<FocusHandle>,
     pub(crate) look_focus: Vec<FocusHandle>,
     pub(crate) language_focus: Vec<FocusHandle>,
@@ -121,12 +123,14 @@ pub struct SettingsScreen {
     pub(crate) restore_focus: FocusHandle,
     pub(crate) page_scroll: ScrollHandle,
     nav_scroll: ScrollHandle,
-    page_bar: Entity<ScrollBarView>,
+    pub(crate) page_bar: Entity<ScrollBarView>,
     nav_bar: Entity<ScrollBarView>,
+    pub(crate) pending_scroll: PendingRowScroll,
+    pub(crate) search: SettingsSearchState,
     fallback_focus: FocusHandle,
     focus_return: FocusReturn,
-    open_parts: Entity<OpenPartsState>,
-    press_on_dim: bool,
+    pub(crate) open_parts: Entity<OpenPartsState>,
+    pub(crate) press_on_dim: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -139,8 +143,15 @@ impl SettingsScreen {
         let dialog_parts = open_parts.clone();
         let dialog = cx.new(move |cx| DialogView::new(cx, dialog_parts));
         let page_parts = open_parts.clone();
-        let providers_page = cx.new(move |cx| ProvidersPage::new(cx, page_parts));
+        let pending_scroll = PendingRowScroll::new();
+        let providers_pending = pending_scroll.clone();
+        let providers_page = cx.new(move |cx| {
+            let mut page = ProvidersPage::new(cx, page_parts);
+            page.set_pending_scroll(providers_pending);
+            page
+        });
         let (page_scroll, nav_scroll, page_bar, nav_bar) = settings_scroll::scroll_parts(cx);
+        let search = SettingsSearchState::new(cx);
         Self {
             model: SettingsModel::new(),
             dialog,
@@ -157,6 +168,8 @@ impl SettingsScreen {
             nav_scroll,
             page_bar,
             nav_bar,
+            pending_scroll,
+            search,
             fallback_focus,
             focus_return: FocusReturn::new(),
             open_parts,
@@ -240,6 +253,8 @@ impl SettingsScreen {
                 .update(cx, |page, cx| page.leave_page(cx));
         }
         self.press_on_dim = false;
+        self.reset_search(window, cx);
+        self.page_scroll.set_offset(point(px(0.0), px(0.0)));
         self.ensure_subscription(window, cx);
         self.open_part(cx);
         if self.model.page() == SettingsPageId::Providers {
@@ -254,6 +269,7 @@ impl SettingsScreen {
         if !self.model.is_open() {
             return;
         }
+        self.clear_search_parts(cx);
         let restore_focus = self.is_top(cx);
         self.remove_part(cx);
         self.close_dialog(window, cx);
@@ -339,6 +355,7 @@ impl SettingsScreen {
                 .update(cx, |page, cx| page.leave_page(cx));
         }
         self.press_on_dim = false;
+        self.reset_search(window, cx);
         let page_bar = self.page_bar.clone();
         page_bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         let nav_bar = self.nav_bar.clone();
@@ -379,10 +396,11 @@ impl SettingsScreen {
         }
     }
 
-    fn select_page(&mut self, page: SettingsPageId, cx: &mut Context<Self>) {
+    pub(crate) fn select_page(&mut self, page: SettingsPageId, cx: &mut Context<Self>) {
         let previous = self.model.page();
         self.model = self.model.select(page);
         let next = self.model.page();
+        self.pending_scroll.clear();
         if previous != next {
             if previous == SettingsPageId::Providers {
                 self.providers_page
@@ -391,6 +409,8 @@ impl SettingsScreen {
             if next == SettingsPageId::Providers {
                 self.providers_page
                     .update(cx, |page, cx| page.open_page(cx));
+            } else {
+                self.page_scroll.set_offset(point(px(0.0), px(0.0)));
             }
         }
         cx.notify();
@@ -431,6 +451,9 @@ impl SettingsScreen {
             match entry.scroll {
                 Some(ScrollTarget::Nav(index)) => self.nav_scroll.scroll_to_item(index),
                 Some(ScrollTarget::Page(index)) => self.page_scroll.scroll_to_item(index),
+                Some(ScrollTarget::Overlay(index)) => {
+                    self.search.overlay_scroll.scroll_to_item(index)
+                }
                 None => {}
             }
             cx.notify();
@@ -438,75 +461,36 @@ impl SettingsScreen {
     }
 
     fn focus_entries(&self, preferences: &DevicePreferences, cx: &App) -> Vec<FocusEntry> {
-        let mut entries = vec![FocusEntry {
-            handle: self.close_focus.clone(),
-            scroll: None,
-        }];
-        let mut nav_child = 0;
-        for group in SettingsGroup::ALL {
-            let pages = pages_in_group(group);
-            if pages.is_empty() {
-                continue;
-            }
-            nav_child += 1;
-            for page in pages {
-                entries.push(FocusEntry {
-                    handle: self.nav_focus_for(page.id).clone(),
-                    scroll: Some(ScrollTarget::Nav(nav_child)),
-                });
-                nav_child += 1;
-            }
-        }
-        entries.extend(self.page_focus_entries(preferences));
-        if self.model.page() == SettingsPageId::Providers {
-            let stops = self
-                .providers_page
-                .read_with(cx, |page, cx| page.tab_stops(cx));
-            entries.extend(stops.into_iter().map(|handle| FocusEntry {
-                handle,
-                scroll: None,
-            }));
-        }
-        entries
+        self.search_focus_entries(preferences, cx)
     }
 
-    fn page_focus_entries(&self, preferences: &DevicePreferences) -> Vec<FocusEntry> {
-        let mut entries = Vec::new();
+    pub(crate) fn page_focus_entries(&self, preferences: &DevicePreferences) -> Vec<FocusEntry> {
+        let page_entries = |handles: &[FocusHandle], index: usize| {
+            handles.iter().map(move |handle| FocusEntry {
+                handle: handle.clone(),
+                scroll: Some(ScrollTarget::Page(index)),
+            })
+        };
         match self.model.page() {
             SettingsPageId::BasicPreferences => {
-                entries.extend(self.language_focus.iter().map(|handle| FocusEntry {
-                    handle: handle.clone(),
-                    scroll: Some(ScrollTarget::Page(1)),
-                }));
-                entries.extend(self.clock_focus.iter().map(|handle| FocusEntry {
-                    handle: handle.clone(),
-                    scroll: Some(ScrollTarget::Page(2)),
-                }));
+                let mut entries: Vec<FocusEntry> = page_entries(&self.language_focus, 1)
+                    .chain(page_entries(&self.clock_focus, 2))
+                    .collect();
                 if preferences.can_restore_defaults() {
                     entries.push(FocusEntry {
                         handle: self.restore_focus.clone(),
                         scroll: Some(ScrollTarget::Page(3)),
                     });
                 }
+                entries
             }
-            SettingsPageId::LookSettings => {
-                entries.extend(self.look_focus.iter().map(|handle| FocusEntry {
-                    handle: handle.clone(),
-                    scroll: Some(ScrollTarget::Page(1)),
-                }));
-            }
-            SettingsPageId::ComposerPreferences => {
-                entries.extend(self.send_focus.iter().map(|handle| FocusEntry {
-                    handle: handle.clone(),
-                    scroll: Some(ScrollTarget::Page(1)),
-                }));
-            }
-            SettingsPageId::KeyboardBindings | SettingsPageId::Providers => {}
+            SettingsPageId::LookSettings => page_entries(&self.look_focus, 1).collect(),
+            SettingsPageId::ComposerPreferences => page_entries(&self.send_focus, 1).collect(),
+            SettingsPageId::KeyboardBindings | SettingsPageId::Providers => Vec::new(),
         }
-        entries
     }
 
-    fn nav_focus_for(&self, id: SettingsPageId) -> &FocusHandle {
+    pub(crate) fn nav_focus_for(&self, id: SettingsPageId) -> &FocusHandle {
         available_pages()
             .iter()
             .zip(self.nav_focus.iter())
@@ -527,38 +511,18 @@ impl SettingsScreen {
         } else {
             SETTINGS_NAV_WIDTH
         };
-        let mut column = div()
-            .id("settings-nav-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.0))
-            .py(px(SETTINGS_CONTENT_PADDING))
-            .overflow_y_scroll()
-            .track_scroll(&self.nav_scroll);
-        for group in SettingsGroup::ALL {
-            let pages = pages_in_group(group);
-            if pages.is_empty() {
-                continue;
-            }
-            column = column.child(render_group_heading(theme, group, narrow));
-            for page in pages {
-                let focus = self.nav_focus_for(page.id);
-                column = column.child(self.render_nav_item(theme, page, focus, narrow, window, cx));
-            }
-        }
+        let body = self.render_search_nav_body(theme, narrow, &self.nav_scroll, window, cx);
         settings_scroll::nav_wrapper(
             theme,
             width,
-            column,
+            body,
             ScrollSource::Handle(self.nav_scroll.clone()),
             self.nav_bar.clone(),
             cx,
         )
     }
 
-    fn render_nav_item(
+    pub(crate) fn render_nav_item(
         &self,
         theme: &Theme,
         page: SettingsPageDef,
@@ -678,12 +642,14 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let body = div()
+            .relative()
             .flex()
             .flex_row()
             .flex_1()
             .min_h(px(0.0))
             .child(self.render_nav(theme, narrow, window, cx))
-            .child(self.render_page(theme, preferences, window, cx));
+            .child(self.render_page(theme, preferences, window, cx))
+            .child(self.render_narrow_search_overlay(theme, frame, narrow, window, cx));
         div()
             .id(SETTINGS_SCREEN_ID)
             .debug_selector(|| SETTINGS_SCREEN_ID.to_string())
@@ -771,7 +737,9 @@ impl Render for SettingsScreen {
         let vp = window.viewport_size();
         let (w, h) = (vp.width.as_f32(), vp.height.as_f32());
         let frame = SettingsFrame::for_window(w, h);
-        self.render_layer(&theme, &prefs, frame, is_narrow_navigation(w), window, cx)
+        let narrow = is_narrow_navigation(w);
+        self.sync_search_for_render(narrow, frame, window, cx);
+        self.render_layer(&theme, &prefs, frame, narrow, window, cx)
     }
 }
 

@@ -50,7 +50,10 @@ pub use queued_messages::{
     RemoveQueuedMessageReply,
 };
 pub use raktar_wire::HistoryPageReply;
-pub use settings::{BindingProblem, BindingReply, BindingRule};
+pub use settings::{
+    BindingProblem, BindingReply, BindingRule, ServerSettingsResetReply, ServerSettingsView,
+    SettingsFileProblem,
+};
 pub use socket::{CatchUp, Socket, SocketMessage};
 pub use streams::{CatalogStreamEvent, EnvironmentStreamEvent, Subscription, ThreadStreamEvent};
 pub use supervisor::{

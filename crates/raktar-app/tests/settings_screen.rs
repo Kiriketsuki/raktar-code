@@ -167,7 +167,10 @@ fn wait_for_saved(
     let started = Instant::now();
     while started.elapsed() < WAIT_LIMIT {
         poll_main(visual, window, Duration::from_millis(100));
-        if store.load_preferences() == want {
+        let pending = with_main_view(visual, window, |view, _window, cx| {
+            view.preference_writes_pending(cx)
+        });
+        if !pending && store.load_preferences() == want {
             return true;
         }
         std::thread::sleep(WAIT_STEP);

@@ -518,7 +518,10 @@ fn b22_b23_a12_keyboard_toggle_keeps_focus_and_saves_after_500_ms(cx: &mut TestA
     poll_main(&mut visual, window, Duration::from_secs(600));
     let store = FileStateStore::new(dir.path());
     assert!(wait_for(|| {
-        store.load_state().sidebar.sidebar_open == Some(false)
+        with_main_view(&mut visual, window, |view, _window, cx| {
+            view.poll_state_writes_due(cx);
+            !view.state_writes_pending(cx)
+        }) && store.load_state().sidebar.sidebar_open == Some(false)
     }));
 }
 

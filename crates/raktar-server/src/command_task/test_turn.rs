@@ -134,6 +134,7 @@ pub(super) fn seed_test_unavailable_request(
         state: "pending".to_string(),
         approval_decision: None,
         answer_state: "unavailable".to_string(),
+        reason: None,
         created_at: TEST_TIME.to_string(),
         resolved_at: None,
     };

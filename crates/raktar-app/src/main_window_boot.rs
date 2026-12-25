@@ -2,18 +2,47 @@
 
 use gpui::{
     App, ClickEvent, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 use crate::boot_view::{BootContent, ConnectionContent, MainContent};
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
-use crate::main_window::{body_text, heading_text};
 use crate::texts;
 use crate::theme::{
     APP_ICON_FONT_SIZE, APP_ICON_SIZE, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y,
-    TEXT_SIZE_BODY, Theme,
+    MAIN_CONTENT_PADDING, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, Theme,
 };
+
+pub(crate) fn main_content_area(child: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .items_center()
+        .justify_center()
+        .p(px(MAIN_CONTENT_PADDING))
+        .child(child)
+}
+
+pub(crate) fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
+    let text: SharedString = text.into();
+    div()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(theme.palette.foreground))
+        .child(text)
+}
+
+pub(crate) fn heading_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
+    let text: SharedString = text.into();
+    div()
+        .text_size(px(TEXT_SIZE_HEADING))
+        .text_color(rgb(theme.palette.foreground))
+        .child(text)
+}
 
 pub(crate) fn render_main_content(
     theme: &Theme,

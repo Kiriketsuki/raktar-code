@@ -143,10 +143,11 @@ def measure_window_diff(before_crop, after_crop):
         return 100.0, before_crop.size[0] * before_crop.size[1]
     diff = ImageChops.difference(before_crop, after_crop)
     raw = diff.tobytes()
+    # LIGHT_SIDEBAR (240, 241, 243) and LIGHT_BACKGROUND (247, 247, 248) differ by 7 on red.
     changed = sum(
         1
         for i in range(0, len(raw), 3)
-        if raw[i] > 8 or raw[i + 1] > 8 or raw[i + 2] > 8
+        if raw[i] > 4 or raw[i + 1] > 4 or raw[i + 2] > 4
     )
     total = before_crop.size[0] * before_crop.size[1]
     pct = (changed * 100.0) / total if total else 0.0

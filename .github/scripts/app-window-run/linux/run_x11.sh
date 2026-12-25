@@ -210,7 +210,19 @@ x11_verify_and_close() {
         fi
     fi
 
-    DISPLAY="$X11_DISPLAY" xdotool windowclose "$win_id" >/dev/null 2>&1 || true
+    {
+        printf '=== xdotool Alt+F4 ===\n'
+        DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" 2>&1 || true
+        DISPLAY="$X11_DISPLAY" xdotool key --clearmodifiers Alt+F4 2>&1 || true
+    } > "$LOG_DIR/x11-close.log" 2>&1
+    if ! wait_for_process_exit "$app_pid" 5; then
+        local close_x=$((wx + ww - 23))
+        local close_y=$((wy + 18))
+        {
+            printf '=== click close button at (%s, %s) ===\n' "$close_x" "$close_y"
+            DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$close_x" "$close_y" click 1 2>&1 || true
+        } >> "$LOG_DIR/x11-close.log" 2>&1
+    fi
     if wait_for_process_exit "$app_pid" "$CLOSE_WAIT_SECONDS"; then
         wait "$app_pid" || app_rc=$?
         ACTIVE_APP_PID=''

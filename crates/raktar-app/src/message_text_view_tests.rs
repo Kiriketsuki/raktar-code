@@ -97,7 +97,7 @@ fn p1_render_takes_current_palette_without_new_parse(cx: &mut TestAppContext) {
     }));
     let selected = leaf_highlights(&inline, Some(0..6), dark);
     assert!(selected.iter().any(|(range, style)| {
-        range.start == 0 && style.background_color == Some(rgb(dark.selection_background).into())
+        range.start == 0 && style.background_color == Some(theme::selected_text_background(dark))
     }));
     let keyword: Hsla = rgb(theme::code_color(dark, TokenKind::Keyword)).into();
     let code_runs = leaf_highlights(&code, None, dark);

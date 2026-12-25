@@ -7,8 +7,7 @@ use raktar_core::{
     THREAD_PERMISSION_MODE_SET_EVENT, THREAD_REACTIVATED_EVENT, THREAD_RECORD_KIND,
     THREAD_RENAMED_EVENT, THREAD_RETIRED_EVENT, THREAD_VISITED_EVENT,
 };
-use raktar_messages::Event;
-use raktar_store::{ReadModelRow, StoredEvent};
+use raktar_store::ReadModelRow;
 use raktar_wire::{CatalogChange, CatalogSnapshot, CatalogUpdate, Envelope, EnvelopeKind};
 use serde_json::Value as JsonValue;
 
@@ -251,24 +250,8 @@ pub(super) fn catalog_marker_frame(id: &str, cursor: Option<u64>) -> Option<Enve
     frame
 }
 
-pub(super) fn stored_update_envelope(
-    id: &str,
-    _stored: &StoredEvent,
-    cursor: u64,
-) -> Result<Envelope, ReplayError> {
-    cursor_only_update_envelope(id, cursor)
-}
-
 pub(super) fn cursor_only_update_envelope(id: &str, cursor: u64) -> Result<Envelope, ReplayError> {
     catalog_update_envelope(id, cursor, None)
-}
-
-pub(super) fn live_update_envelope(
-    id: &str,
-    cursor: u64,
-    _event: &Event,
-) -> Result<Envelope, ReplayError> {
-    cursor_only_update_envelope(id, cursor)
 }
 
 pub(super) fn catalog_update_envelope(

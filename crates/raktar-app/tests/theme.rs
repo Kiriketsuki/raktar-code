@@ -1,12 +1,18 @@
 use std::cell::Cell;
 
-use gpui::WindowAppearance;
+use gpui::{Hsla, Rgba, WindowAppearance, rgb};
 use raktar_app::code_tokenizer::TokenKind;
 use raktar_app::preferences::AppearanceMode;
 use raktar_app::theme::{
     DARK_PALETTE, LIGHT_PALETTE, ResolvedAppearance, SystemAppearance, SystemAppearanceSource,
-    Theme, code_color,
+    Theme, code_color, selected_text_background,
 };
+
+const MIN_SELECTED_TEXT_FOREGROUND_CONTRAST: f64 = 4.5;
+const MIN_SELECTED_TEXT_GROUND_CONTRAST: f64 = 1.3;
+const CHANNEL_MAX: f32 = 255.0;
+const EXPECTED_LIGHT_ROW_SELECTION: u32 = 0xE8F0FF;
+const EXPECTED_DARK_ROW_SELECTION: u32 = 0x22304A;
 
 struct FakeAppearanceSource(Cell<SystemAppearance>);
 
@@ -53,6 +59,20 @@ fn contrast_ratio(first: u32, second: u32) -> f64 {
     let first = relative_luminance(first);
     let second = relative_luminance(second);
     (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+fn blend_channel(foreground: f32, background: u32, alpha: f32) -> u32 {
+    let bg = background as f32 / CHANNEL_MAX;
+    let mixed = (foreground * alpha + bg * (1.0 - alpha)).clamp(0.0, 1.0);
+    (mixed * CHANNEL_MAX).round() as u32
+}
+
+fn blend_over(overlay: Hsla, ground: u32) -> u32 {
+    let rgba = Rgba::from(overlay);
+    let red = blend_channel(rgba.r, (ground >> 16) & 0xFF, rgba.a);
+    let green = blend_channel(rgba.g, (ground >> 8) & 0xFF, rgba.a);
+    let blue = blend_channel(rgba.b, ground & 0xFF, rgba.a);
+    (red << 16) | (green << 8) | blue
 }
 
 #[test]
@@ -184,4 +204,37 @@ fn b66_scroll_thumb_has_enough_contrast_in_both_palettes() {
         }
     }
     assert_ne!(LIGHT_PALETTE.scroll_thumb, DARK_PALETTE.scroll_thumb);
+}
+
+#[test]
+fn selected_text_background_has_contrast_in_both_palettes() {
+    for palette in [LIGHT_PALETTE, DARK_PALETTE] {
+        let selected = selected_text_background(palette);
+        assert_ne!(selected, Hsla::from(rgb(palette.selection_background)));
+        for ground in [palette.background, palette.panel, palette.code_background] {
+            let blended = blend_over(selected, ground);
+            let text_ratio = contrast_ratio(palette.foreground, blended);
+            assert!(
+                text_ratio >= MIN_SELECTED_TEXT_FOREGROUND_CONTRAST,
+                "text contrast {text_ratio:.2} on blended {blended:#08x}"
+            );
+            let ground_ratio = contrast_ratio(blended, ground);
+            assert!(
+                ground_ratio >= MIN_SELECTED_TEXT_GROUND_CONTRAST,
+                "selection contrast {ground_ratio:.2} over ground {ground:#08x}"
+            );
+        }
+    }
+    assert_ne!(
+        selected_text_background(LIGHT_PALETTE),
+        selected_text_background(DARK_PALETTE)
+    );
+    assert_eq!(
+        LIGHT_PALETTE.selection_background,
+        EXPECTED_LIGHT_ROW_SELECTION
+    );
+    assert_eq!(
+        DARK_PALETTE.selection_background,
+        EXPECTED_DARK_ROW_SELECTION
+    );
 }

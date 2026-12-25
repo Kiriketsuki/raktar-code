@@ -1,16 +1,14 @@
 //! Wiring from the desktop shell server process to the client connection.
 
-use std::pin::pin;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use raktar_client::{
     CatalogStreamEvent, ClientError, ConnectionClient, ConnectionConfig, ConnectionState,
-    ConnectionUpdate, KeepAliveTiming, StartupTokenSource, Subscription, ThreadStreamEvent,
+    ConnectionUpdate, KeepAliveTiming, ProfileStamp, SnapshotStamp, Subscription,
+    ThreadStreamEvent,
 };
-use raktar_wire::{ErrorPayload, ErrorTag, StartupToken};
 
 use crate::environment_data::EnvironmentViewData;
 use crate::environment_link::EnvironmentLink;
@@ -18,12 +16,17 @@ use crate::launcher::{LauncherError, LocalServerLauncher, MigrationReport};
 use crate::local_connection::LocalConnectionView;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
-use crate::startup_secret::{StartupSecret, current_window_number};
 use crate::stream_controller::{StreamAction, StreamController};
 use crate::supervision::SupervisionEffect;
 
-const TOKEN_CLOCK_MESSAGE: &str = "the startup token clock is not valid";
-const TOKEN_DERIVE_MESSAGE: &str = "the startup token could not be derived";
+#[path = "shell_connection_helpers.rs"]
+mod helpers;
+
+use helpers::{
+    LookupOutcome, Polled, ThreadLookup, is_terminal_catalog, is_terminal_thread,
+    is_unknown_thread_client, poll_lookup, poll_subscription, token_source,
+};
+
 const CLIENT_STILL_BUSY_MESSAGE: &str = "the connection client still has a running call";
 
 /// One plain update of the catalog or thread stream for the main window.
@@ -94,6 +97,7 @@ pub struct LocalConnectionShell {
     desired_thread_id: Option<String>,
     stream_notices: Vec<StreamNotice>,
     environment: Option<EnvironmentLink>,
+    last_profile_generation: u64,
 }
 
 impl LocalConnectionShell {
@@ -117,6 +121,7 @@ impl LocalConnectionShell {
             desired_thread_id: None,
             stream_notices: Vec::new(),
             environment: Some(EnvironmentLink::new()),
+            last_profile_generation: 0,
         }
     }
 
@@ -137,6 +142,13 @@ impl LocalConnectionShell {
     /// Whether a readiness report arrived in this app run.
     pub fn readiness_seen(&self) -> bool {
         self.launcher.readiness_seen()
+    }
+
+    /// Stored arrival time, server version and migration head of the last catalog snapshot.
+    pub fn catalog_stamp(&self) -> Option<&SnapshotStamp> {
+        self.streams
+            .as_ref()
+            .and_then(StreamController::catalog_stamp)
     }
 
     /// Start the local server process.
@@ -195,6 +207,7 @@ impl LocalConnectionShell {
         self.updates = None;
         self.forwarded_ready = false;
         self.forwarded_address = None;
+        self.last_profile_generation = 0;
         self.view = self.view.clone().apply_effects(&effects);
         Ok(effects)
     }
@@ -276,8 +289,23 @@ impl LocalConnectionShell {
         for update in pending {
             self.view = self.view.clone().apply_update(update);
         }
+        self.sync_client_profile();
         if let Some(controller) = self.streams.as_mut() {
             controller.set_identity(self.view.identity.as_deref());
+        }
+    }
+
+    fn sync_client_profile(&mut self) {
+        let Some(client) = self.client.as_ref() else {
+            return;
+        };
+        let (generation, stamp) = client.profile_stamp_with_generation();
+        if generation == self.last_profile_generation {
+            return;
+        }
+        self.last_profile_generation = generation;
+        if let Some(controller) = self.streams.as_mut() {
+            controller.set_profile(stamp);
         }
     }
 
@@ -330,6 +358,7 @@ impl LocalConnectionShell {
         let (client, updates) = ConnectionClient::start(config)?;
         self.client = Some(Arc::new(client));
         self.updates = Some(updates);
+        self.last_profile_generation = 0;
         let now = Instant::now();
         let mut controller = StreamController::new();
         let mut actions = controller.start(now);
@@ -343,10 +372,10 @@ impl LocalConnectionShell {
     }
 
     fn poll_streams(&mut self, now: Instant) {
+        self.poll_environment_events(now);
         self.drain_catalog_events(now);
         self.drain_thread_events(now);
         self.drain_lookup_events();
-        self.poll_environment_events(now);
         let state = self.view.state;
         if self.last_connection != state {
             self.apply_connection_state(state, now);
@@ -363,6 +392,7 @@ impl LocalConnectionShell {
             self.close_thread_subscription();
             self.apply_to_controller(|controller| controller.connection_lost(now));
         } else if state == ConnectionState::Connected {
+            self.sync_client_profile();
             self.apply_to_controller(|controller| controller.connection_ready(now));
         }
         self.change_environment_connection(previous, state, now);
@@ -429,6 +459,12 @@ impl LocalConnectionShell {
         let Some(data) = link.take_notice() else {
             return;
         };
+        if let EnvironmentViewData::Live(parts) = &data
+            && let Some(controller) = self.streams.as_mut()
+        {
+            let stamp = ProfileStamp::from_environment_profile(&parts.environment_profile);
+            controller.set_profile(stamp);
+        }
         self.stream_notices.push(StreamNotice::Environment(data));
     }
 
@@ -436,6 +472,7 @@ impl LocalConnectionShell {
         let mut events = Vec::new();
         let mut receiver_closed = false;
         let mut terminal = false;
+        let mut delivery_profile = None;
         if let Some(subscription) = self.catalog_subscription.as_mut() {
             loop {
                 match poll_subscription(subscription) {
@@ -453,6 +490,9 @@ impl LocalConnectionShell {
                     Polled::Pending => break,
                 }
             }
+            if !events.is_empty() {
+                delivery_profile = subscription.profile_stamp();
+            }
         }
         if receiver_closed {
             events.push(CatalogStreamEvent::Closed);
@@ -460,9 +500,15 @@ impl LocalConnectionShell {
         if receiver_closed || terminal {
             self.catalog_subscription = None;
         }
-        for event in events {
-            self.apply_to_controller(|controller| controller.catalog_event(event, now));
+        if events.is_empty() {
+            return;
         }
+        for event in events {
+            self.apply_to_controller(|controller| {
+                controller.catalog_event_with_profile(event, delivery_profile.as_ref(), now)
+            });
+        }
+        self.sync_client_profile();
     }
 
     fn drain_thread_events(&mut self, now: Instant) {
@@ -613,106 +659,4 @@ impl LocalConnectionShell {
             self.stream_notices.push(StreamNotice::Thread(thread));
         }
     }
-}
-
-enum Polled<T> {
-    Pending,
-    Closed,
-    Event(T),
-}
-
-struct ThreadLookup {
-    subscription: Subscription<ThreadStreamEvent>,
-}
-
-enum LookupOutcome {
-    Keep,
-    Answer(PromotingAnswer),
-    Drop,
-}
-
-fn poll_lookup(lookup: &mut ThreadLookup) -> LookupOutcome {
-    loop {
-        match poll_subscription(&mut lookup.subscription) {
-            Polled::Pending => return LookupOutcome::Keep,
-            Polled::Closed => {
-                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
-            }
-            Polled::Event(ThreadStreamEvent::Snapshot(_)) => {
-                return LookupOutcome::Answer(PromotingAnswer::HasMessageOrRun);
-            }
-            Polled::Event(ThreadStreamEvent::Error(payload)) => {
-                if is_unknown_thread_payload(&payload) {
-                    return LookupOutcome::Answer(PromotingAnswer::UnknownThread);
-                }
-                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
-            }
-            Polled::Event(ThreadStreamEvent::Failed(error)) => {
-                if is_unknown_thread_client(&error) {
-                    return LookupOutcome::Answer(PromotingAnswer::UnknownThread);
-                }
-                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
-            }
-            Polled::Event(ThreadStreamEvent::Update(_))
-            | Polled::Event(ThreadStreamEvent::Marker) => {}
-            Polled::Event(ThreadStreamEvent::Closed) => {
-                return LookupOutcome::Answer(PromotingAnswer::NoAnswerYet);
-            }
-        }
-    }
-}
-
-fn is_unknown_thread_payload(payload: &ErrorPayload) -> bool {
-    payload.tag == ErrorTag::NotFound
-        && payload
-            .details
-            .as_ref()
-            .and_then(|details| details.get("reason"))
-            .and_then(serde_json::Value::as_str)
-            == Some("unknown-thread")
-}
-
-fn is_unknown_thread_client(error: &ClientError) -> bool {
-    match error.kind() {
-        raktar_client::ClientErrorKind::Server(payload) => {
-            is_unknown_thread_payload(payload.as_ref())
-        }
-        _ => false,
-    }
-}
-
-fn poll_subscription<T>(subscription: &mut Subscription<T>) -> Polled<T> {
-    let mut context = Context::from_waker(Waker::noop());
-    let mut future = pin!(subscription.next());
-    match future.as_mut().poll(&mut context) {
-        Poll::Ready(Some(event)) => Polled::Event(event),
-        Poll::Ready(None) => Polled::Closed,
-        Poll::Pending => Polled::Pending,
-    }
-}
-
-fn is_terminal_catalog(event: &CatalogStreamEvent) -> bool {
-    matches!(
-        event,
-        CatalogStreamEvent::Error(_) | CatalogStreamEvent::Closed | CatalogStreamEvent::Failed(_)
-    )
-}
-
-fn is_terminal_thread(event: &ThreadStreamEvent) -> bool {
-    matches!(
-        event,
-        ThreadStreamEvent::Error(_) | ThreadStreamEvent::Closed | ThreadStreamEvent::Failed(_)
-    )
-}
-
-fn token_source(secret: StartupSecret) -> StartupTokenSource {
-    Box::new(move || {
-        let clock = SystemTime::now();
-        let window =
-            current_window_number(clock).map_err(|_| ClientError::input(TOKEN_CLOCK_MESSAGE))?;
-        let token = secret
-            .startup_token(window)
-            .map_err(|_| ClientError::input(TOKEN_DERIVE_MESSAGE))?;
-        Ok(StartupToken::new(token))
-    })
 }

@@ -12,7 +12,7 @@ use gpui::{
 use crate::a11y_label::as_accessible_label;
 use crate::control_look::apply_selectable_text_cursor;
 use crate::file_preview_geometry::{
-    RenderedLineLayout, VisiblePreviewLayouts, build_line_highlights, selection_fill_color,
+    RenderedLineLayout, VisiblePreviewLayouts, build_line_highlights,
 };
 use crate::file_preview_model::{FilePreviewText, PreviewLine};
 use crate::file_preview_selection::{FilePreviewSelection, PreviewPoint};
@@ -21,7 +21,7 @@ use crate::file_preview_view::{
     FILE_PREVIEW_LINE_TEXT_ID, FILE_PREVIEW_MARKED_LINE_ID, FilePreviewHandlers, PreviewPointPress,
     preview_line_font,
 };
-use crate::theme::{Palette, TEXT_SIZE_BODY, Theme};
+use crate::theme::{Palette, TEXT_SIZE_BODY, Theme, selected_text_background};
 
 const FILE_PREVIEW_LINE_NUMBER_WIDTH: f32 = 40.0;
 const FILE_PREVIEW_GUTTER_GAP: f32 = 12.0;
@@ -268,7 +268,7 @@ fn attach_line_text_child(
                 div()
                     .w(px(FILE_PREVIEW_EMPTY_SELECTION_WIDTH))
                     .h(px(FILE_PREVIEW_LINE_HEIGHT))
-                    .bg(selection_fill_color(palette)),
+                    .bg(selected_text_background(palette)),
             ),
         )
     } else {

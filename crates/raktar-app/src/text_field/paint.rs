@@ -92,6 +92,7 @@ pub(super) fn paint_row_selection(
     };
     window.paint_quad(fill(bounds, color));
     marks.selection = Some(bounds);
+    marks.selection_color = Some(color);
 }
 
 #[allow(clippy::too_many_arguments)]

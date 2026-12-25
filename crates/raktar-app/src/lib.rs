@@ -188,6 +188,8 @@ pub mod scroll_bar_view;
 pub mod scroll_keys_model;
 pub mod second_start;
 mod second_start_rule;
+#[cfg(test)]
+mod selected_text_color_tests;
 pub mod send_machine;
 pub mod server_binary;
 mod server_process;
@@ -264,6 +266,7 @@ pub mod timeline_model;
 mod timeline_row_view;
 pub mod timeline_rows;
 pub mod timeline_scroll_model;
+pub mod timeline_selection;
 pub mod timeline_view;
 mod timeline_view_parts;
 mod tool_row_detail;

@@ -56,6 +56,7 @@ pub enum PreparedPart {
     },
     Link {
         link_id: usize,
+        byte_offset: usize,
         text: Arc<str>,
         style: RunStyle,
         target: PreparedLinkTarget,
@@ -84,6 +85,10 @@ impl PreparedText {
 
     pub fn text(&self, block_id: usize) -> Option<&str> {
         self.leaf(block_id).map(|leaf| leaf.text.as_ref())
+    }
+
+    pub fn leaves(&self) -> impl Iterator<Item = (usize, &PreparedLeaf)> {
+        self.leaves.iter().map(|(&id, leaf)| (id, leaf))
     }
 
     pub fn link_ids(&self) -> &[usize] {
@@ -214,7 +219,7 @@ fn build_inline_parts(spans: &[Span], state: &mut PrepareState) -> Vec<PreparedP
     while let Some(span) = spans.get(index) {
         if let Some(target) = &span.target {
             flush_plain_part(plain_start, &mut plain_text, &mut plain_runs, &mut parts);
-            let (part, next, added) = take_link_part(spans, index, target, state);
+            let (part, next, added) = take_link_part(spans, index, leaf_offset, target, state);
             leaf_offset = leaf_offset.saturating_add(added);
             parts.push(part);
             index = next;
@@ -242,6 +247,7 @@ fn build_inline_parts(spans: &[Span], state: &mut PrepareState) -> Vec<PreparedP
 fn take_link_part(
     spans: &[Span],
     index: usize,
+    byte_offset: usize,
     target: &SpanTarget,
     state: &mut PrepareState,
 ) -> (PreparedPart, usize, usize) {
@@ -251,6 +257,7 @@ fn take_link_part(
         return (
             PreparedPart::Link {
                 link_id,
+                byte_offset,
                 text: Arc::from(""),
                 style: RunStyle::default(),
                 target: prepared_target,
@@ -277,6 +284,7 @@ fn take_link_part(
     (
         PreparedPart::Link {
             link_id,
+            byte_offset,
             text: Arc::from(label),
             style,
             target: prepared_target,

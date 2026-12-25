@@ -87,6 +87,15 @@ impl MainWindow {
         );
     }
 
+    pub(crate) fn is_keyboard_bindings_recording(&self, cx: &App) -> bool {
+        self.settings_ui.screen.read(cx).is_open() && self.bindings_page(cx).read(cx).is_recording()
+    }
+
+    pub(crate) fn cancel_keyboard_bindings_recording(&mut self, cx: &mut Context<Self>) {
+        let page = self.bindings_page(cx);
+        page.update(cx, |page, cx| page.cancel_recording(cx));
+    }
+
     pub(crate) fn handle_keyboard_bindings_recording_key(
         &mut self,
         event: &KeyDownEvent,

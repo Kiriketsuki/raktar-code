@@ -12,8 +12,8 @@ use raktar_client::ConnectionState;
 use crate::a11y_label::as_accessible_label;
 use crate::client_ids::random_id_source;
 use crate::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, sync_focus_origin, window_focus_origin,
-    with_control_hint,
+    ControlLook, apply_control_look, control_focus_handle, record_pending_check_return,
+    restore_pending_focus_if_returned, sync_focus_origin, window_focus_origin, with_control_hint,
 };
 use crate::control_look_rule::FocusOrigin;
 use crate::environment_data::EnvironmentViewData;
@@ -37,6 +37,7 @@ use crate::theme::{
 pub const KEYBOARD_BINDINGS_PAGE_ID: &str = "settings-page-keyboard";
 pub const KEYBOARD_BINDINGS_CONNECTION_NOTE_ID: &str = "keyboard-bindings-note-connection";
 pub const KEYBOARD_BINDINGS_READ_ONLY_NOTE_ID: &str = "keyboard-bindings-note-read-only";
+pub const KEYBOARD_BINDINGS_BUSY_NOTE_ID: &str = "keyboard-bindings-note-busy";
 pub const KEYBOARD_BINDINGS_EMPTY_NOTE_ID: &str = "keyboard-bindings-note-empty";
 
 const PAGE_SCROLL_BAR_ID: &str = "scroll-bar-keyboard-bindings-page";
@@ -102,6 +103,7 @@ struct ButtonSpec<'a> {
     border: u32,
     enabled: bool,
     focus: &'a FocusHandle,
+    return_focus: Option<FocusHandle>,
     event: KeyboardBindingsEvent,
 }
 
@@ -152,6 +154,12 @@ impl KeyboardBindingsPage {
         self.model.is_recording()
     }
 
+    pub fn cancel_recording(&mut self, cx: &mut Context<Self>) {
+        if self.model.is_recording() {
+            self.apply_event(KeyboardBindingsEvent::CancelRecording, cx);
+        }
+    }
+
     pub fn open_page(&mut self, cx: &mut Context<Self>) {
         self.open = true;
         self.apply_event(KeyboardBindingsEvent::Open, cx);
@@ -185,13 +193,16 @@ impl KeyboardBindingsPage {
     pub fn handle_record_key(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.model.is_recording() {
             return false;
         }
         let modifiers = event.keystroke.modifiers;
+        let is_dead_key = event.keystroke.key.eq_ignore_ascii_case("dead")
+            || (event.prefer_character_input && event.keystroke.key_char.is_none());
+        let composition_open = crate::text_field::text_field_composition_open(window, cx);
         let input = RecordKeyInput {
             key: event.keystroke.key.clone(),
             modifiers: RecordModifiers {
@@ -202,6 +213,8 @@ impl KeyboardBindingsPage {
                 function: modifiers.function,
             },
             is_held: event.is_held,
+            is_dead_key,
+            composition_open,
         };
         self.apply_event(KeyboardBindingsEvent::RecordKey(input), cx);
         true
@@ -286,6 +299,9 @@ impl KeyboardBindingsPage {
 impl Render for KeyboardBindingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sync_focus_origin(window, cx);
+        window.defer(cx, |window, cx| {
+            let _ = restore_pending_focus_if_returned(window, cx);
+        });
         let content = self.render_content(window, cx);
         let source = ScrollSource::Handle(self.page_scroll.clone());
         let bar = self.page_bar.clone();
@@ -370,6 +386,13 @@ impl KeyboardBindingsPage {
                 theme.palette.muted_foreground,
             ));
         }
+        if let Some(note) = self.model.busy_note() {
+            return content.child(note_label(
+                KEYBOARD_BINDINGS_BUSY_NOTE_ID,
+                note.to_string(),
+                theme.palette.muted_foreground,
+            ));
+        }
         content
     }
 
@@ -435,45 +458,84 @@ impl KeyboardBindingsPage {
         handles: &'a RowFocusHandles,
         palette: Palette,
     ) -> Vec<ButtonSpec<'a>> {
-        let row_id = row.id;
-        let editable = self.model.editable();
         let number = index.saturating_add(ROW_STEP_ONE);
         let mut specs = vec![
             self.record_spec(index, row, action_name, &handles.record, palette),
-            make_spec(
-                binding_clear_id(index),
-                texts::CLEAR_LABEL.to_string(),
-                format!("Clear {action_name} shortcut {number}"),
-                CLEAR_HINT,
-                palette.border,
-                editable && !row.recording && !row.is_empty_chord(),
-                &handles.clear,
-                KeyboardBindingsEvent::ClearChord(row_id),
-            ),
+            self.clear_spec(index, number, row, action_name, handles, palette),
         ];
         if self.model.row_shows_save(row) {
-            specs.push(make_spec(
-                binding_save_id(index),
-                self.model.row_save_label(row_id).to_string(),
-                format!("Save {action_name} shortcut {number}"),
-                SAVE_HINT,
-                palette.border,
-                self.model.row_can_save(row),
-                &handles.save,
-                KeyboardBindingsEvent::SaveRow(row_id),
-            ));
+            specs.push(self.save_spec(index, number, row, action_name, handles, palette));
         }
-        specs.push(make_spec(
+        specs.push(self.reset_spec(index, number, row, action_name, handles, palette));
+        specs
+    }
+
+    fn clear_spec<'a>(
+        &self,
+        index: usize,
+        number: usize,
+        row: &BindingRow,
+        action_name: &'static str,
+        handles: &'a RowFocusHandles,
+        palette: Palette,
+    ) -> ButtonSpec<'a> {
+        row_action_spec(
+            binding_clear_id(index),
+            texts::CLEAR_LABEL,
+            format!("Clear {action_name} shortcut {number}"),
+            CLEAR_HINT,
+            palette.border,
+            self.model.editable() && !row.recording && !row.is_empty_chord(),
+            &handles.clear,
+            &handles.record,
+            KeyboardBindingsEvent::ClearChord(row.id),
+        )
+    }
+
+    fn save_spec<'a>(
+        &self,
+        index: usize,
+        number: usize,
+        row: &BindingRow,
+        action_name: &'static str,
+        handles: &'a RowFocusHandles,
+        palette: Palette,
+    ) -> ButtonSpec<'a> {
+        let label = self.model.row_save_label(row.id);
+        row_action_spec(
+            binding_save_id(index),
+            label,
+            format!("{label} {action_name} shortcut {number}"),
+            SAVE_HINT,
+            palette.border,
+            self.model.row_can_save(row),
+            &handles.save,
+            &handles.record,
+            KeyboardBindingsEvent::SaveRow(row.id),
+        )
+    }
+
+    fn reset_spec<'a>(
+        &self,
+        index: usize,
+        number: usize,
+        row: &BindingRow,
+        action_name: &'static str,
+        handles: &'a RowFocusHandles,
+        palette: Palette,
+    ) -> ButtonSpec<'a> {
+        let label = self.model.row_reset_label(row.id);
+        row_action_spec(
             binding_reset_id(index),
-            self.model.row_reset_label(row_id).to_string(),
-            format!("Reset {action_name} shortcut {number}"),
+            label,
+            format!("{label} {action_name} shortcut {number}"),
             RESET_HINT,
             palette.border,
             self.model.row_can_reset(row),
             &handles.reset,
-            KeyboardBindingsEvent::ResetRow(row_id),
-        ));
-        specs
+            &handles.record,
+            KeyboardBindingsEvent::ResetRow(row.id),
+        )
     }
 
     fn record_spec<'a>(
@@ -503,6 +565,7 @@ impl KeyboardBindingsPage {
             border,
             self.model.editable(),
             focus,
+            None,
             KeyboardBindingsEvent::StartRecording(row.id),
         )
     }
@@ -549,6 +612,31 @@ fn row_card(row_id: String, debug_id: String, theme: &Theme) -> Stateful<Div> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn row_action_spec<'a>(
+    id: String,
+    label: &'static str,
+    aria_label: String,
+    hint: &'static str,
+    border: u32,
+    enabled: bool,
+    focus: &'a FocusHandle,
+    return_to: &FocusHandle,
+    event: KeyboardBindingsEvent,
+) -> ButtonSpec<'a> {
+    make_spec(
+        id,
+        label.to_string(),
+        aria_label,
+        hint,
+        border,
+        enabled,
+        focus,
+        Some(return_to.clone()),
+        event,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn make_spec<'a>(
     id: String,
     label: String,
@@ -557,6 +645,7 @@ fn make_spec<'a>(
     border: u32,
     enabled: bool,
     focus: &'a FocusHandle,
+    return_focus: Option<FocusHandle>,
     event: KeyboardBindingsEvent,
 ) -> ButtonSpec<'a> {
     ButtonSpec {
@@ -567,6 +656,7 @@ fn make_spec<'a>(
         border,
         enabled,
         focus,
+        return_focus,
         event,
     }
 }
@@ -592,6 +682,7 @@ fn render_binding_button(
     let debug = spec.id.clone();
     let hint_id = spec.id.clone();
     let event = spec.event;
+    let return_focus = spec.return_focus;
     let mut button = div()
         .id(spec.id)
         .debug_selector(move || debug.clone())
@@ -609,7 +700,15 @@ fn render_binding_button(
         .text_color(rgb(palette.foreground))
         .child(spec.label);
     if spec.enabled {
-        button = button.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+        button = button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            let is_clear = matches!(event, KeyboardBindingsEvent::ClearChord(_));
+            if let Some(target) = return_focus.clone() {
+                if is_clear {
+                    window.focus(&target, cx);
+                } else {
+                    record_pending_check_return(target, window, cx);
+                }
+            }
             this.apply_event(event.clone(), cx);
         }));
     } else {

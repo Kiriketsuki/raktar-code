@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    AnyWindowHandle, AppContext, KeyDownEvent, Keystroke, Modifiers, TestAppContext,
+    VisualTestContext,
+};
 use raktar_app::binding_dispatch::default_binding_rules;
 use raktar_app::catalog_data::{ProjectRow, ThreadRow};
 use raktar_app::environment_bindings::{
@@ -17,7 +20,9 @@ use raktar_app::environment_bindings::{
 };
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::EnvironmentParts;
-use raktar_app::keyboard_bindings_page::{KEYBOARD_BINDINGS_PAGE_ID, binding_row_id};
+use raktar_app::keyboard_bindings_page::{
+    KEYBOARD_BINDINGS_PAGE_ID, binding_clear_id, binding_record_id, binding_row_id,
+};
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
@@ -25,7 +30,7 @@ use raktar_app::route_view::{CatalogData, Route};
 use raktar_app::settings_model::SettingsPageId;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::shortcuts::Platform;
-use raktar_app::sidebar_view::SIDEBAR_PANEL_ID;
+use raktar_app::sidebar_view::{SIDEBAR_PANEL_ID, SIDEBAR_TOGGLE_ID};
 use raktar_app::storage::FileStateStore;
 use raktar_app::theme::Theme;
 use raktar_app::window_placement::{Placement, PlacementTracker};
@@ -371,11 +376,121 @@ fn light_dark_theme_and_overflow_scrolling_on_keyboard_bindings_page(cx: &mut Te
     );
     assert!(support::bounds_of(&mut visual, &binding_row_id(0)).is_some());
     assert!(support::bounds_of(&mut visual, &binding_row_id(13)).is_some());
+    assert_eq!(
+        visual.update(|_, app| *app.global::<Theme>()),
+        Theme::light()
+    );
 
-    visual.update(|_, app| {
-        app.set_global(DevicePreferences::defaults().with_appearance_mode(AppearanceMode::Dark));
-    });
+    let look_nav = visual.debug_bounds("settings-nav-look").expect("look nav");
+    visual.simulate_click(look_nav.center(), Modifiers::none());
+    support::draw(&mut visual);
+    let dark_btn = visual
+        .debug_bounds("settings-appearance-dark")
+        .expect("dark mode");
+    visual.simulate_click(dark_btn.center(), Modifiers::none());
+    support::draw(&mut visual);
+    assert_eq!(
+        visual.update(|_, app| *app.global::<Theme>()),
+        Theme::dark()
+    );
+    assert_eq!(
+        visual
+            .update(|_, app| *app.global::<DevicePreferences>())
+            .appearance_mode,
+        AppearanceMode::Dark
+    );
+
+    let kb_nav = visual
+        .debug_bounds("settings-nav-keyboard")
+        .expect("keyboard nav");
+    visual.simulate_click(kb_nav.center(), Modifiers::none());
     support::draw(&mut visual);
     assert!(visual.debug_bounds(KEYBOARD_BINDINGS_PAGE_ID).is_some());
     assert!(support::bounds_of(&mut visual, &binding_row_id(0)).is_some());
+}
+
+#[gpui::test]
+fn h4_h5_l3_altgr_focused_button_and_draft_empty_composer_in_window(cx: &mut TestAppContext) {
+    let rules = vec![
+        rule(SIDEBAR_SHOW_HIDE_ACTION, "enter", None),
+        rule(
+            NEW_THREAD_ACTION,
+            "primary+k",
+            Some("empty_composer_focused"),
+        ),
+        rule(
+            raktar_app::environment_bindings::WORK_PANEL_SHOW_HIDE_ACTION,
+            "primary+alt+b",
+            None,
+        ),
+    ];
+    let (_dir, window, mut visual) = open_window(cx, "h4-h5-l3", 1100, 700, rules, vec![]);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+
+    // H5: Enter on focused sidebar-toggle activates button once (does not double-toggle).
+    with_main_view(&mut visual, window, |view, window, cx| {
+        let toggle = view.sidebar_toggle_focus().clone();
+        window.focus(&toggle, cx);
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_TOGGLE_ID).is_some());
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+
+    // H5: Enter on main window root runs shortcut bound to enter.
+    with_main_view(&mut visual, window, |view, window, cx| {
+        let root = view.root_focus().clone();
+        window.focus(&root, cx);
+    });
+    support::draw(&mut visual);
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+
+    // H4 + L3: Open a draft, type into composer, test AltGr+B (prefer_character_input) and empty_composer_focused.
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(Route::Home, window, cx);
+    });
+    support::draw(&mut visual);
+    let draft_before = draft_id(&mut visual, window).expect("home opens draft");
+    visual.simulate_keystrokes("hello");
+    support::draw(&mut visual);
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse("ctrl-alt-b").expect("altgr"),
+        is_held: false,
+        prefer_character_input: true,
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
+
+    support::press(&mut visual, primary_key("k"));
+    support::draw(&mut visual);
+    assert_eq!(draft_id(&mut visual, window), Some(draft_before));
+}
+
+#[gpui::test]
+fn m4_clear_returns_focus_to_same_row_shortcut_control(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) =
+        open_window(cx, "m4-focus", 1100, 700, default_binding_rules(), vec![]);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_settings(Some(SettingsPageId::KeyboardBindings), window, cx);
+    });
+    support::draw(&mut visual);
+    let clear = support::bounds_of(&mut visual, &binding_clear_id(0)).expect("clear");
+    visual.simulate_click(clear.center(), Modifiers::none());
+    support::draw(&mut visual);
+    let record_focused = with_main_view(&mut visual, window, |view, window, cx| {
+        let page = view
+            .settings_screen()
+            .read(cx)
+            .keyboard_bindings_page()
+            .clone();
+        page.read(cx)
+            .tab_stops()
+            .first()
+            .is_some_and(|handle| handle.is_focused(window))
+    });
+    assert!(record_focused);
+    assert!(support::bounds_of(&mut visual, &binding_record_id(0)).is_some());
 }

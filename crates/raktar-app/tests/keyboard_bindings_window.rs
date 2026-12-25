@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    AnyWindowHandle, AppContext, KeyDownEvent, Keystroke, Modifiers, TestAppContext,
+    VisualTestContext,
+};
 use raktar_app::binding_dispatch::default_binding_rules;
 use raktar_app::catalog_data::{ProjectRow, ThreadRow};
 use raktar_app::environment_bindings::{
@@ -21,9 +24,10 @@ use raktar_app::keyboard_bindings_model::{
     KeyboardBindingsEnvironment, KeyboardBindingsEvent, ResetBindingRequest, SaveBindingRequest,
 };
 use raktar_app::keyboard_bindings_page::{
-    KEYBOARD_BINDINGS_CONNECTION_NOTE_ID, KEYBOARD_BINDINGS_PAGE_ID,
-    KEYBOARD_BINDINGS_READ_ONLY_NOTE_ID, binding_clear_id, binding_condition_id,
-    binding_conflict_id, binding_record_id, binding_reset_id, binding_row_id, binding_save_id,
+    KEYBOARD_BINDINGS_BUSY_NOTE_ID, KEYBOARD_BINDINGS_CONNECTION_NOTE_ID,
+    KEYBOARD_BINDINGS_PAGE_ID, KEYBOARD_BINDINGS_READ_ONLY_NOTE_ID, binding_clear_id,
+    binding_condition_id, binding_conflict_id, binding_record_id, binding_reset_id, binding_row_id,
+    binding_save_id,
 };
 use raktar_app::keyboard_bindings_texts as texts;
 use raktar_app::keyboard_bindings_wiring::BindingCall;
@@ -363,6 +367,18 @@ fn b219_a66_recording_rules_in_window(cx: &mut TestAppContext) {
 
     click(&mut visual, &binding_record_id(0));
     assert!(support::a11y_tree(&mut visual).contains(texts::RECORD_PROMPT));
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse("^").expect("dead key"),
+        is_held: false,
+        prefer_character_input: true,
+    });
+    support::draw(&mut visual);
+    assert!(support::a11y_tree(&mut visual).contains(texts::RECORD_PROMPT));
+    click(&mut visual, "settings-header");
+    assert!(!support::a11y_tree(&mut visual).contains(texts::RECORD_PROMPT));
+    assert!(!has_selector(&mut visual, &binding_save_id(0)));
+
+    click(&mut visual, &binding_record_id(0));
     support::press(&mut visual, "shift");
     support::draw(&mut visual);
     assert!(support::a11y_tree(&mut visual).contains(texts::RECORD_PROMPT));
@@ -433,6 +449,12 @@ fn b33_b34_b35_b36_a13_a41_save_use_new_shortcut_and_reset_flow(cx: &mut TestApp
         Some(NEW_THREAD_DEFAULT_CONDITION)
     );
     assert!(support::a11y_tree(&mut visual).contains(texts::SAVE_BUSY_LABEL));
+    assert!(has_selector(&mut visual, KEYBOARD_BINDINGS_BUSY_NOTE_ID));
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    open_keyboard_page(&mut visual, window);
+    assert!(support::a11y_tree(&mut visual).contains(texts::SAVE_BUSY_LABEL));
+    assert!(has_selector(&mut visual, KEYBOARD_BINDINGS_BUSY_NOTE_ID));
 
     let mut after_save = default_binding_rules();
     after_save.retain(|rule| {
@@ -632,7 +654,7 @@ fn reconnect_and_check_escape_and_read_only(
     let lost = ClientError::transport(FailureReason::NetworkFailure, "connection dropped");
     deliver_save_reply(visual, window, save.command_id, Err(lost));
     support::draw(visual);
-    assert!(support::a11y_tree(visual).contains("connection was lost"));
+    assert!(support::a11y_tree(visual).contains(texts::SAVE_UNKNOWN_NOTICE));
 
     with_main_view(visual, window, |view, _, cx| {
         let page = view

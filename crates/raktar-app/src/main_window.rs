@@ -359,6 +359,7 @@ impl MainWindow {
         crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
+            self.cancel_keyboard_bindings_recording(cx);
             self.sync_composer_focus_for_approvals(window, cx);
             return;
         }
@@ -639,6 +640,9 @@ impl MainWindow {
                 this.on_overlay_outside_press(window, cx)
             }),
         )
+        .capture_any_mouse_down(cx.listener(|this: &mut MainWindow, _, _, cx| {
+            this.cancel_keyboard_bindings_recording(cx);
+        }))
         .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
         .on_key_down(cx.listener(MainWindow::on_root_key_down))
         .child(top_bar)

@@ -268,7 +268,7 @@ impl TimelineView {
     }
 
     pub(crate) fn on_selection_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if crate::notice_copy::is_primary_copy_key(event, cx) && self.copy_active_selection(cx) {
+        if crate::notice_copy::is_primary_copy_key(event) && self.copy_active_selection(cx) {
             cx.stop_propagation();
         }
     }

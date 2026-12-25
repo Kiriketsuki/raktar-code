@@ -247,6 +247,99 @@ fn b89_unfocused_text_and_paste_take_only_on_free_focus_without_alters() {
 }
 
 #[test]
+fn b34_primary_only_matches_command_on_macos_and_control_elsewhere() {
+    let none = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        control: true,
+        ..none
+    };
+    let cmd = KeyModifiers {
+        platform: true,
+        ..none
+    };
+    let both = KeyModifiers {
+        control: true,
+        platform: true,
+        ..none
+    };
+    assert!(primary_only(ctrl, Platform::Other));
+    assert!(!primary_only(cmd, Platform::Other));
+    assert!(!primary_only(both, Platform::Other));
+    assert!(primary_only(cmd, Platform::MacOs));
+    assert!(!primary_only(ctrl, Platform::MacOs));
+    assert!(!primary_only(both, Platform::MacOs));
+    for (platform, primary) in [(Platform::Other, ctrl), (Platform::MacOs, cmd)] {
+        assert!(!primary_only(
+            KeyModifiers {
+                shift: true,
+                ..primary
+            },
+            platform
+        ));
+        assert!(!primary_only(
+            KeyModifiers {
+                alt: true,
+                ..primary
+            },
+            platform
+        ));
+        assert!(!primary_only(
+            KeyModifiers {
+                function: true,
+                ..primary
+            },
+            platform
+        ));
+    }
+}
+
+#[test]
+fn b89_unfocused_paste_requires_primary_alone_on_each_platform() {
+    let none = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        control: true,
+        ..none
+    };
+    let cmd = KeyModifiers {
+        platform: true,
+        ..none
+    };
+    let both = KeyModifiers {
+        control: true,
+        platform: true,
+        ..none
+    };
+    for (platform, primary, wrong) in [(Platform::Other, ctrl, cmd), (Platform::MacOs, cmd, ctrl)] {
+        assert_eq!(
+            unfocused_key_decision("v", primary, false, platform, FocusPlace::Free, 0),
+            UnfocusedDecision::Paste
+        );
+        let blocked = [
+            KeyModifiers {
+                shift: true,
+                ..primary
+            },
+            KeyModifiers {
+                alt: true,
+                ..primary
+            },
+            KeyModifiers {
+                function: true,
+                ..primary
+            },
+            wrong,
+            both,
+        ];
+        for modifiers in blocked {
+            assert_eq!(
+                unfocused_key_decision("v", modifiers, false, platform, FocusPlace::Free, 0),
+                UnfocusedDecision::Leave
+            );
+        }
+    }
+}
+
+#[test]
 fn b90_activation_focus_keeps_selection_fields_parts_and_sidebar_row() {
     assert!(activation_focus_target(true, ActivationFocus::Free, 0));
     assert!(activation_focus_target(true, ActivationFocus::Control, 0));

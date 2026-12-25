@@ -372,6 +372,7 @@ fn assert_source_guard_for_sign_buttons() {
                 continue;
             }
             let symbol_count = body.matches("_SYMBOL)").count()
+                + body.matches("_ICON)").count()
                 + SYMBOL_LITERALS
                     .iter()
                     .map(|lit| body.matches(&format!(".child({lit})")).count())

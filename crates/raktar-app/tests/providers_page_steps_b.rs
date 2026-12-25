@@ -51,6 +51,7 @@ const OTHER_PROVIDER_ID: &str = "other-provider";
 const SETTINGS_SCREEN_ID: &str = "settings-screen";
 const SETTINGS_NAV_BASIC_ID: &str = "settings-nav-basic";
 const SETTINGS_NAV_PROVIDERS_ID: &str = "settings-nav-providers";
+const PROVIDERS_PAGE_ID: &str = "settings-page-providers";
 const CHECK_ID: &str = "providers-check";
 const ENABLED_ID: &str = "providers-enabled";
 const ADD_VARIABLE_ID: &str = "providers-add-variable";
@@ -256,6 +257,10 @@ fn open_providers(visual: &mut VisualTestContext, window: AnyWindowHandle) {
 }
 
 fn click(visual: &mut VisualTestContext, selector: &str) {
+    if selector.starts_with("providers-") {
+        support::scroll_into_view_and_click(visual, PROVIDERS_PAGE_ID, selector);
+        return;
+    }
     let bounds = support::bounds_of(visual, selector).expect("control bounds");
     visual.simulate_click(bounds.center(), Modifiers::none());
     support::draw(visual);

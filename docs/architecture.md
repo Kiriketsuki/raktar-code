@@ -15,7 +15,7 @@ The Owner fixed these decisions. The plan keeps them fixed.
 - **D4.** Process control, pseudo-terminals, Git commands and file watching move to Blood later. Put them in one host crate behind a message interface. Each call and each reply is plain data that can cross a process boundary. No callback and no borrowed data crosses that interface. After the first trial the parts stay in Rust until a new trial.
 - **D5.** Adapter crates may use the Rust ecosystem: an async runtime, SQLite, JSON and a socket library. Each adapter crate lists its allowed dependencies.
 - **D6.** The first provider is ACP over standard input and output. A small fake ACP agent in the workspace proves the slice in tests.
-- **D7.** The desktop app targets Windows first. The server and the core stay portable to Linux.
+- **D7.** The desktop app targets Windows and Linux. macOS comes after the first version. The server and the core stay portable to macOS.
 - **D8.** Each crate name starts with "raktar-".
 - **D9.** The core boundary is message shaped, like the host boundary. The message types and one codec for commands, events, follow-up actions and read model changes live in `raktar-messages`. That crate uses the standard library only and follows every Rattle rule of the core. The store saves core data as the text that this codec writes. After the move to Rattle, the Rust server and the Rattle core both compile this one crate. So no second definition of an event exists. In the first slice the server calls the core in process with typed values. Later the server sends the same messages to a core process.
 - **D10.** The store holds no rule. Decision state is the small state that the core needs to decide a command. The decision state holds no text of a conversation. It lives in memory in the command task, and startup rebuilds it. Read models are the records that clients read in snapshots and history pages. The core computes each read model change as plain data: a kind, a key, the record text, or a delete. The store applies those changes in the commit transaction and serves ordered reads by kind and key. It holds no read model rule and needs no core type.
@@ -353,7 +353,7 @@ The server logs them at the boundary.
 | `raktar-provider-acp` | Scripted ACP tests | Initialize, provider conversation start, turn stream, request answer, cancel, turn end, malformed frame and end of file. |
 | `raktar-server` | Loopback integration tests and contract tests | Connection pass, scopes, command order, duplicate command id, snapshot plus update, cursor resume, slow client close and restart recovery. A contract test covers each read model record kind. |
 | `raktar-client` | Client integration tests | Access session open, reconnect, cursor resume and error mapping against a real server and a scripted server inside `raktar-client`. |
-| `raktar-app` | Headless state tests and a manual smoke run | Draft, composer, panel and theme state. A Windows smoke run opens the window and exits with code 0. |
+| `raktar-app` | Headless state tests and a window smoke run | Draft, composer, panel and theme state. A Windows or Linux window run opens the window and exits with code 0. |
 | `raktar-fake-agent` | End-to-end slice test | The full flow below. |
 
 ### End-to-end test with the fake agent
@@ -371,7 +371,7 @@ The server logs them at the boundary.
 11. The test stops and restarts the server on the same state home.
 12. The client reconnects and reads the same state from its cursor.
 13. All waits use timeouts and explicit conditions. The test uses no sleep race and no network beyond loopback.
-14. The same test runs on Windows in CI. Linux runs later on a Linux host.
+14. The same test runs on Windows and Linux in CI.
 
 The fake agent follows the public ACP docs.
 It uses the official `agent-client-protocol` crate.
@@ -409,7 +409,7 @@ The bundled SQLite binding also appears because the store enables it.
 | `getrandom` | 0.4.4 | MIT OR Apache-2.0 | server, app | OS random bytes for startup secrets and connection passes. |
 | `uuid` | 1.29.3 | Apache-2.0 OR MIT | server | Stable identifiers generated at the server boundary. |
 | `gpui` | 0.3.0 | Apache-2.0 | app | Existing desktop UI framework and window types. |
-| `gpui_platform` | 0.3.0 | Apache-2.0 | app | Existing Win32 and Direct3D 11 backend selector. |
+| `gpui_platform` | 0.3.0 | Apache-2.0 | app | Platform backend selector for Windows and Linux (`x11` and `wayland` on Linux). |
 | `unicode-segmentation` | 1.14.0 | MIT OR Apache-2.0 | app | Grapheme cluster boundaries for the text field cursor and selection. |
 | `icu_normalizer` | 2.4.0 | Unicode-3.0 | app | Unicode NFC composition for the title from the first message. |
 | `pulldown-cmark` | 0.13.6 | MIT | app | Markdown event parser for message text. |

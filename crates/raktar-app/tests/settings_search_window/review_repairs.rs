@@ -1,6 +1,9 @@
 //! GPUI window tests for review repairs M2 to M6, L2 and L3.
 
-use gpui::{AnyWindowHandle, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    AnyWindowHandle, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px,
+};
 use raktar_app::catalog_data::{ProjectRow, ThreadRow};
 use raktar_app::control_hint::active_control_hint_text;
 use raktar_app::control_hint_rule::HINT_HOVER_DELAY;
@@ -285,6 +288,7 @@ fn m5_resize_across_768_with_dialog_open_keeps_escape_order_and_no_hidden_query(
 
 const PROVIDERS_CHECK_ID: &str = "providers-check";
 const QUERY_VARIABLES: &str = "variables";
+const SCROLL_WHEEL_UP_PX: f32 = 1200.0;
 
 #[gpui::test]
 fn m6_disconnected_providers_jump_expires_and_never_fires_on_reconnect(cx: &mut TestAppContext) {
@@ -295,12 +299,9 @@ fn m6_disconnected_providers_jump_expires_and_never_fires_on_reconnect(cx: &mut 
     click_selector(&mut visual, &var_result);
     support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
     assert!(support::bounds_of(&mut visual, PROVIDERS_CHECK_ID).is_none());
+    assert_eq!(search_query(&mut visual, window), QUERY_VARIABLES);
 
-    // Clear search with Escape and stay on Providers while still disconnected.
-    support::press(&mut visual, "escape");
-    support::draw(&mut visual);
-
-    // Reconnect later: the expired jump must not scroll down to Environment variables.
+    // Reconnect without clearing search: expire_after_layout_of already dropped the jump.
     super::connect_local(&mut visual, window);
     support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
     let header = support::bounds_of(&mut visual, super::HEADER_ID).expect("header bounds");
@@ -308,16 +309,37 @@ fn m6_disconnected_providers_jump_expires_and_never_fires_on_reconnect(cx: &mut 
     let check = support::bounds_of(&mut visual, PROVIDERS_CHECK_ID).expect("providers check");
     super::assert_below_header_in_screen(PROVIDERS_CHECK_ID, check, header, screen);
 
-    // Searching and selecting while connected still jumps to Environment variables.
-    type_in_search_box(&mut visual, QUERY_VARIABLES);
+    // Selecting the result while connected jumps to Environment variables.
     click_selector(&mut visual, &var_result);
     support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
     let row = support::bounds_of(&mut visual, raktar_app::providers_page::ROW_VARIABLES_ID)
         .expect("variables row");
     super::assert_below_header_in_screen("providers-variables", row, header, screen);
+
+    // Scrolling back up with the wheel stays at the top across later redraws.
+    visual.simulate_event(ScrollEvent {
+        position: row.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(SCROLL_WHEEL_UP_PX))),
+        ..Default::default()
+    });
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+    let check_after = support::bounds_of(&mut visual, PROVIDERS_CHECK_ID).expect("check at top");
+    super::assert_below_header_in_screen(PROVIDERS_CHECK_ID, check_after, header, screen);
 }
 
 const DRAG_OUTSIDE_OFFSET: f32 = 80.0;
+
+fn focus_narrow_trigger(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    with_main_view(visual, window, |view, window, cx| {
+        let handle = view
+            .settings_screen()
+            .read(cx)
+            .search_trigger_focus()
+            .clone();
+        window.focus(&handle, cx);
+    });
+    support::draw(visual);
+}
 
 #[gpui::test]
 fn l2_drag_off_narrow_search_trigger_does_not_drop_next_activation(cx: &mut TestAppContext) {
@@ -334,13 +356,41 @@ fn l2_drag_off_narrow_search_trigger_does_not_drop_next_activation(cx: &mut Test
         trigger.right() + px(DRAG_OUTSIDE_OFFSET),
         trigger.bottom() + px(DRAG_OUTSIDE_OFFSET),
     );
-    visual.simulate_mouse_down(trigger.center(), gpui::MouseButton::Left, Modifiers::none());
-    visual.simulate_mouse_move(outside, Some(gpui::MouseButton::Left), Modifiers::none());
-    visual.simulate_mouse_up(outside, gpui::MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_down(trigger.center(), MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::none());
+    visual.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
     support::draw(&mut visual);
     assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_none());
 
-    // Next click opens the overlay immediately.
+    // Keyboard activation (Enter and Space) opens the overlay after drag-off.
+    focus_narrow_trigger(&mut visual, window);
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_none());
+    support::press(&mut visual, "space");
+    support::draw(&mut visual);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
+
+    // Pointer press sets suppress flag, but keyboard Enter still opens without mouse-up.
+    visual.simulate_mouse_down(trigger.center(), MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_none());
+    focus_narrow_trigger(&mut visual, window);
+    support::press(&mut visual, "enter");
+    support::draw(&mut visual);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
+    visual.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+
+    // Next mouse click opens the overlay after another drag-off.
+    visual.simulate_mouse_down(trigger.center(), MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::none());
+    visual.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_none());
     click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
     assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
 }
@@ -370,6 +420,48 @@ fn count_status_nodes(tree_json: &str, label: &str) -> usize {
     super::count_a11y_nodes(tree_json, "Status", label)
 }
 
+fn count_all_status_nodes(tree_json: &str) -> usize {
+    let root: serde_json::Value = serde_json::from_str(tree_json).expect("valid a11y tree json");
+    let Some(nodes) = root.get("nodes").and_then(serde_json::Value::as_object) else {
+        return 0;
+    };
+    nodes
+        .values()
+        .filter(|node| {
+            node.pointer("/aria/role")
+                .and_then(serde_json::Value::as_str)
+                == Some("Status")
+        })
+        .count()
+}
+
+fn assert_wide_status_announcements(visual: &mut VisualTestContext) {
+    resize_and_draw(visual, RESIZE_WIDE_WIDTH, THRESHOLD_HEIGHT);
+    support::press(visual, "escape");
+    support::draw(visual);
+    assert_eq!(count_all_status_nodes(&support::a11y_tree(visual)), 0);
+
+    type_in_search_box(visual, QUERY_CLOCK);
+    let wide_one = support::a11y_tree(visual);
+    assert_eq!(
+        count_status_nodes(&wide_one, &search_texts::search_status_text(Some(1))),
+        1
+    );
+    assert_eq!(count_all_status_nodes(&wide_one), 1);
+
+    support::press(visual, "escape");
+    support::draw(visual);
+    assert_eq!(count_all_status_nodes(&support::a11y_tree(visual)), 0);
+
+    type_in_search_box(visual, "zzzznoresult");
+    let wide_none = support::a11y_tree(visual);
+    assert_eq!(
+        count_status_nodes(&wide_none, search_texts::NO_MATCH_MESSAGE),
+        1
+    );
+    assert_eq!(count_all_status_nodes(&wide_none), 1);
+}
+
 #[gpui::test]
 fn l3_narrow_trigger_aria_expanded_and_single_status_announcements(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) =
@@ -380,6 +472,7 @@ fn l3_narrow_trigger_aria_expanded_and_single_status_announcements(cx: &mut Test
         a11y_button_expanded(&closed_tree, search_texts::SEARCH_TRIGGER_LABEL),
         Some(false)
     );
+    assert_eq!(count_all_status_nodes(&closed_tree), 0);
 
     click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
     let open_tree = support::a11y_tree(&mut visual);
@@ -387,6 +480,7 @@ fn l3_narrow_trigger_aria_expanded_and_single_status_announcements(cx: &mut Test
         a11y_button_expanded(&open_tree, search_texts::SEARCH_TRIGGER_LABEL),
         Some(true)
     );
+    assert_eq!(count_all_status_nodes(&open_tree), 0);
 
     visual.simulate_input(QUERY_CLOCK);
     support::draw(&mut visual);
@@ -395,9 +489,12 @@ fn l3_narrow_trigger_aria_expanded_and_single_status_announcements(cx: &mut Test
         count_status_nodes(&one_tree, &search_texts::search_status_text(Some(1))),
         1
     );
+    assert_eq!(count_all_status_nodes(&one_tree), 1);
 
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
+    assert_eq!(count_all_status_nodes(&support::a11y_tree(&mut visual)), 0);
+
     visual.simulate_input("zzzznoresult");
     support::draw(&mut visual);
     let empty_tree = support::a11y_tree(&mut visual);
@@ -405,10 +502,13 @@ fn l3_narrow_trigger_aria_expanded_and_single_status_announcements(cx: &mut Test
         count_status_nodes(&empty_tree, search_texts::NO_MATCH_MESSAGE),
         1
     );
+    assert_eq!(count_all_status_nodes(&empty_tree), 1);
     assert_eq!(
         super::count_a11y_nodes(&empty_tree, "Label", search_texts::NO_MATCH_MESSAGE),
         0
     );
+
+    assert_wide_status_announcements(&mut visual);
 }
 
 const WORK_PANEL_DOCKED_WIDTH: i32 = 1200;

@@ -322,4 +322,56 @@ mod tests {
         visual.simulate_click(track_bottom, gpui::Modifiers::none());
         assert!(!pending.take_if_key(ScrollRowKey::Page(SettingsPageId::Providers, "row-a")));
     }
+
+    #[gpui::test]
+    fn wheel_and_scroll_key_clear_pending_scroll_on_settings_page(cx: &mut gpui::TestAppContext) {
+        let open_parts = cx.new(|_| crate::open_parts_state::OpenPartsState::new());
+        let (screen, visual) = cx.add_window_view(move |_window, cx| {
+            let fallback = cx.focus_handle();
+            SettingsScreen::new(cx, open_parts, fallback)
+        });
+        visual.simulate_resize(gpui::size(px(900.0), px(260.0)));
+        visual.update(|window, cx| {
+            window.activate_window();
+            screen.update(cx, |s, cx| s.open(None, window, cx));
+        });
+        for _ in 0..3 {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            visual.run_until_parked();
+        }
+        let page_bounds = visual
+            .debug_bounds("settings-page-basic")
+            .expect("basic page bounds");
+
+        // Request a Providers row while on Basic so layout expiration does not clear it.
+        screen.update(visual, |s, _| {
+            s.pending_scroll.request(SettingsPageId::Providers, "row-w");
+        });
+        visual.simulate_event(gpui::ScrollEvent {
+            position: page_bounds.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
+            ..Default::default()
+        });
+        let wheel_left = screen.read_with(visual, |s, _| {
+            s.pending_scroll
+                .take_if_key(ScrollRowKey::Page(SettingsPageId::Providers, "row-w"))
+        });
+        assert!(!wheel_left, "wheel scroll must clear pending row jump");
+
+        let control_focus = screen.read_with(visual, |s, _| s.language_focus[0].clone());
+        visual.update(|window, cx| window.focus(&control_focus, cx));
+        screen.update(visual, |s, _| {
+            s.pending_scroll.request(SettingsPageId::Providers, "row-k");
+        });
+        visual.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("pagedown").expect("pagedown"),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        let key_left = screen.read_with(visual, |s, _| {
+            s.pending_scroll
+                .take_if_key(ScrollRowKey::Page(SettingsPageId::Providers, "row-k"))
+        });
+        assert!(!key_left, "scroll key must clear pending row jump");
+    }
 }

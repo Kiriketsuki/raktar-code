@@ -10,10 +10,7 @@ use crate::common::rig::token_for_seconds;
 use crate::common::ws::{Handshake, WebSocketClient, WsRead, connect};
 use crate::common::{TempHome, WAIT_TIMEOUT, contains_bytes};
 use crate::ready_check_support::{AdvanceClock, ReadyRig, base_config, follow_up};
-use raktar_core::{
-    LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID,
-    encode_local_agent_settings_record,
-};
+use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID};
 use raktar_messages::{
     Event, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved, ToValue,
     VALUE_VERSION, Value, to_text, write,
@@ -352,7 +349,7 @@ pub(crate) fn seed_old_store(
             read_model_changes: vec![ReadModelChange::Put {
                 kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),
                 key: LOCAL_PROVIDER_ID.to_string(),
-                record_text: encode_local_agent_settings_record(settings).expect("encode settings"),
+                record_text: to_text(settings).expect("encode settings"),
                 thread_id: None,
                 place: None,
             }],

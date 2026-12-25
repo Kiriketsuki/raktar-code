@@ -27,6 +27,7 @@ pub mod logging;
 pub mod owner;
 pub mod profile;
 mod project_folder;
+mod provider_driver_migration;
 pub mod provider_ready;
 pub mod provider_worker;
 pub mod runtime;

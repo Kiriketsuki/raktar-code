@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use raktar_core::{
     DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID,
     PROVIDER_DISABLED_MESSAGE, PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_RECORD_KIND,
-    PROVIDER_RECORD_SAVED_EVENT, decode_stored_provider_record, encode_local_agent_settings_record,
+    PROVIDER_RECORD_SAVED_EVENT, decode_stored_provider_record,
 };
-use raktar_messages::{LocalAgentEnvironmentVariable, ProviderStatus, SignInStatus};
+use raktar_messages::{LocalAgentEnvironmentVariable, ProviderStatus, SignInStatus, to_text};
 use raktar_server::command_task::CommandSystem;
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::provider_ready::{
@@ -210,7 +210,7 @@ async fn a13_e8_missing_saved_record_starts_checking_and_runs_a_check() {
     );
     let connection =
         rusqlite::Connection::open(state_home::database_path(&home.path)).expect("raw database");
-    let record_text = encode_local_agent_settings_record(&settings).expect("encode settings");
+    let record_text = to_text(&settings).expect("encode settings");
     connection
         .execute(
             UPSERT_SETTING_ROW,
@@ -378,8 +378,7 @@ async fn a19_e8_unreadable_saved_provider_record_starts_checking_and_keeps_setti
         &binary,
         &["--models", "a=Alpha,b=Beta", "--slow-handshake-ms", "600"],
     );
-    let settings_text =
-        encode_local_agent_settings_record(&settings).expect("encode local agent settings");
+    let settings_text = to_text(&settings).expect("encode local agent settings");
     {
         let connection =
             rusqlite::Connection::open(state_home::database_path(&home.path)).expect("raw db");

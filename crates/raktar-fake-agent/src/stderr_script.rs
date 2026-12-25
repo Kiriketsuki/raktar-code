@@ -4,12 +4,21 @@ use std::time::Duration;
 use agent_client_protocol::{Error, Result};
 
 use crate::options::ScriptOptions;
+use crate::options_parse_values::parse_text_arg;
 
 const DEFAULT_FAIL_EXIT_CODE: i32 = 1;
 const DEFAULT_PAD_CHAR: char = 'z';
 const STDERR_CHUNK_DELAY: Duration = Duration::from_millis(20);
 const STDERR_WRITE_ERROR: &str = "stderr write failed";
 const STDERR_FILE_ERROR: &str = "stderr file read failed";
+const TOKEN_FLAG: &str = "--token";
+const TOKEN_FLAG_PREFIX: &str = "--token=";
+const TOKEN_COLON_PREFIX: &str = "--token:";
+const PASSWORD_FLAG: &str = "--password";
+const PASSWORD_FLAG_PREFIX: &str = "--password=";
+const SECRET_COLON_PREFIX: &str = "--secret:";
+const AUTH_TOKEN_FLAG: &str = "--auth:token";
+const USE_TOKEN_FLAG: &str = "--use-token";
 
 pub(crate) fn maybe_fail_on_start(options: &ScriptOptions, raw_args: &[String]) -> Result<()> {
     let code = exit_code(options);
@@ -136,6 +145,48 @@ fn write_and_flush(text: &str) -> std::io::Result<()> {
     stderr.flush()
 }
 
+pub(crate) fn apply_secret_passthrough_flag(
+    arg: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> std::result::Result<bool, String> {
+    match arg {
+        TOKEN_FLAG => {
+            parse_text_arg(TOKEN_FLAG, args.next())?;
+        }
+        PASSWORD_FLAG => {
+            parse_text_arg(PASSWORD_FLAG, args.next())?;
+        }
+        AUTH_TOKEN_FLAG => {
+            parse_text_arg(AUTH_TOKEN_FLAG, args.next())?;
+        }
+        USE_TOKEN_FLAG => {}
+        _ if arg.starts_with(TOKEN_FLAG_PREFIX) => {
+            ignore_prefixed_text_arg(arg, TOKEN_FLAG_PREFIX)?;
+        }
+        _ if arg.starts_with(TOKEN_COLON_PREFIX) => {
+            ignore_prefixed_text_arg(arg, TOKEN_COLON_PREFIX)?;
+        }
+        _ if arg.starts_with(PASSWORD_FLAG_PREFIX) => {
+            ignore_prefixed_text_arg(arg, PASSWORD_FLAG_PREFIX)?;
+        }
+        _ if arg.starts_with(SECRET_COLON_PREFIX) => {
+            ignore_prefixed_text_arg(arg, SECRET_COLON_PREFIX)?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn ignore_prefixed_text_arg(arg: &str, prefix: &str) -> std::result::Result<(), String> {
+    let Some(value) = arg.strip_prefix(prefix) else {
+        return Err(format!("unknown argument: {arg}"));
+    };
+    if value.is_empty() {
+        return Err(format!("empty value for {prefix}"));
+    }
+    Ok(())
+}
+
 fn stderr_write_error(error: std::io::Error) -> Error {
     Error::invalid_params().data(format!("{STDERR_WRITE_ERROR}: {error}"))
 }
@@ -146,7 +197,10 @@ fn stderr_file_error(error: std::io::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code, format_dump_env_args, pad_text, split_at_char_midpoint};
+    use super::{
+        apply_secret_passthrough_flag, exit_code, format_dump_env_args, pad_text,
+        split_at_char_midpoint,
+    };
     use crate::options::ScriptOptions;
 
     #[test]
@@ -200,5 +254,32 @@ mod tests {
             dump,
             "TEST_KEY=test-value\nARG=--flag\nARG=value\nARGS=--flag value\n"
         );
+    }
+
+    #[test]
+    fn accepts_and_validates_secret_passthrough_flags() {
+        let mut args = vec![
+            "--token:YWJj=".to_owned(),
+            "--token:YWJjZA==".to_owned(),
+            "--secret:abc=def".to_owned(),
+            "--auth:token".to_owned(),
+            "COMPOUND_SECRET".to_owned(),
+            "--use-token".to_owned(),
+            "--password".to_owned(),
+            "REAL_PW".to_owned(),
+        ]
+        .into_iter();
+        while let Some(arg) = args.next() {
+            assert_eq!(apply_secret_passthrough_flag(&arg, &mut args), Ok(true));
+        }
+
+        let mut empty = std::iter::empty::<String>();
+        assert_eq!(
+            apply_secret_passthrough_flag("--unrelated", &mut empty),
+            Ok(false)
+        );
+        assert!(apply_secret_passthrough_flag("--token:", &mut empty).is_err());
+        assert!(apply_secret_passthrough_flag("--secret:", &mut empty).is_err());
+        assert!(apply_secret_passthrough_flag("--auth:token", &mut empty).is_err());
     }
 }

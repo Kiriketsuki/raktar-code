@@ -267,7 +267,7 @@ fn b131_masks_bearer_basic_x_api_key_and_named_fields() {
     assert!(auth.matches(SECRET_MARK).count() >= 3);
 
     let fields = config.scrub(
-        "access_token=at1 api_key: ak2 authorization=au3 credential=cr4 password=pw5 secret: sc6 token=tk7",
+        "access_token=at1\napi_key: ak2\nauthorization=au3\ncredential=cr4\npassword=pw5\nsecret: sc6\ntoken=tk7",
     );
     assert_masked(
         &fields,
@@ -294,10 +294,57 @@ fn b120_rewrites_unix_and_windows_home_paths_to_tilde() {
 #[test]
 fn h3_scrub_trimmed_masks_leading_fragment_when_front_was_trimmed() {
     let config = ScrubConfig::default();
-    let trimmed = config.scrub_trimmed("leftover_secret_tail ok", true);
+    let trimmed = config.scrub_trimmed("leftover_secret_tail ok", true, false);
     assert_masked(&trimmed, &["leftover_secret_tail"], "trimmed front");
     assert!(trimmed.ends_with(" ok"));
 
-    let intact = config.scrub_trimmed("normal output", false);
+    let partial = config.scrub_trimmed("partial_secret_word more\nsafe_line", true, true);
+    assert_masked(
+        &partial,
+        &["partial_secret_word", "more"],
+        "leading partial line",
+    );
+    assert!(partial.ends_with("\nsafe_line"));
+
+    let intact = config.scrub_trimmed("normal output", false, false);
     assert_eq!(intact, "normal output");
+}
+
+#[test]
+fn f2_cli_argument_separators_compound_flag_and_adjacent_flags() {
+    let inline_args = owned_args(&["--token:YWJj=", "--token:YWJjZA==", "--secret:abc=def"]);
+    let inline_cfg = ScrubConfig::from_launch(&[], &inline_args, None);
+    for secret in ["YWJj=", "YWJjZA==", "abc=def"] {
+        let output = inline_cfg.scrub(secret);
+        assert_masked(&output, &[secret], "colon separator");
+    }
+
+    let compound_args = owned_args(&["--auth:token", "MY_SECRET"]);
+    let compound_cfg = ScrubConfig::from_launch(&[], &compound_args, None);
+    let compound_out = compound_cfg.scrub("MY_SECRET");
+    assert_masked(&compound_out, &["MY_SECRET"], "compound flag");
+
+    let adjacent_args = owned_args(&["--use-token", "--password", "REAL_PW"]);
+    let adjacent_cfg = ScrubConfig::from_launch(&[], &adjacent_args, None);
+    let adjacent_out = adjacent_cfg.scrub("REAL_PW");
+    assert_masked(&adjacent_out, &["REAL_PW"], "adjacent flags");
+}
+
+#[test]
+fn f4_authorization_equals_and_debug_escaped_inner_quotes() {
+    let config = ScrubConfig::default();
+    let auth = config.scrub("AUTHORIZATION=Token mysecret123");
+    assert_masked(&auth, &["Token", "mysecret123"], "authorization equals");
+
+    let cases: [(&str, &[&str]); 3] = [
+        (r#"{\"token\":\"ab\\\"cd\"}"#, &["ab", "cd"]),
+        (r#"{\"token\":\"ab\\\\\"}"#, &["ab"]),
+        (r#"{\"token\":\"ab\\\\\\\"cd\"}"#, &["ab", "cd"]),
+    ];
+    let expected = r#"{\"token\":\"[redacted]\"}"#;
+    for (input, hidden) in cases {
+        let output = config.scrub(input);
+        assert_masked(&output, hidden, input);
+        assert_eq!(output, expected, "{input}");
+    }
 }

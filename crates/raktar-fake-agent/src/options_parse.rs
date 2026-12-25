@@ -101,10 +101,6 @@ const FAIL_STDERR_DUMP_ENV_ARGS_FLAG: &str = "--fail-stderr-dump-env-args";
 const FAIL_EXIT_CODE_FLAG: &str = "--fail-exit-code";
 const STDERR_ON_PROMPT_FLAG: &str = "--stderr-on-prompt";
 const STDERR_ON_LOAD_FLAG: &str = "--stderr-on-load";
-const TOKEN_FLAG: &str = "--token";
-const TOKEN_FLAG_PREFIX: &str = "--token=";
-const PASSWORD_FLAG: &str = "--password";
-const PASSWORD_FLAG_PREFIX: &str = "--password=";
 
 pub(super) fn apply_arg(
     options: &mut ScriptOptions,
@@ -122,7 +118,7 @@ pub(super) fn apply_arg(
         || apply_config_flag(options, arg, args)?
         || apply_mode_flag(options, arg, args)?
         || apply_stderr_flag(options, arg, args)?
-        || apply_secret_passthrough_flag(arg, args)?
+        || crate::stderr_script::apply_secret_passthrough_flag(arg, args)?
         || apply_misc_flag(options, arg, args)?;
     if !handled {
         return Err(format!("unknown argument: {arg}"));
@@ -546,28 +542,6 @@ fn apply_stderr_flag(
     Ok(true)
 }
 
-fn apply_secret_passthrough_flag(
-    arg: &str,
-    args: &mut impl Iterator<Item = String>,
-) -> Result<bool, String> {
-    match arg {
-        TOKEN_FLAG => {
-            parse_text_arg(TOKEN_FLAG, args.next())?;
-        }
-        PASSWORD_FLAG => {
-            parse_text_arg(PASSWORD_FLAG, args.next())?;
-        }
-        _ if arg.starts_with(TOKEN_FLAG_PREFIX) => {
-            ignore_prefixed_text_arg(arg, TOKEN_FLAG_PREFIX)?;
-        }
-        _ if arg.starts_with(PASSWORD_FLAG_PREFIX) => {
-            ignore_prefixed_text_arg(arg, PASSWORD_FLAG_PREFIX)?;
-        }
-        _ => return Ok(false),
-    }
-    Ok(true)
-}
-
 fn parse_single_char_arg(flag: &str, value: Option<String>) -> Result<char, String> {
     let value = parse_text_arg(flag, value)?;
     let mut chars = value.chars();
@@ -578,14 +552,4 @@ fn parse_single_char_arg(flag: &str, value: Option<String>) -> Result<char, Stri
         return Err(format!("expected one character for {flag}: {value}"));
     }
     Ok(ch)
-}
-
-fn ignore_prefixed_text_arg(arg: &str, prefix: &str) -> Result<(), String> {
-    let Some(value) = arg.strip_prefix(prefix) else {
-        return Err(format!("unknown argument: {arg}"));
-    };
-    if value.is_empty() {
-        return Err(format!("empty value for {prefix}"));
-    }
-    Ok(())
 }

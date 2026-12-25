@@ -1,6 +1,6 @@
 //! Pattern collectors for redacting sensitive text ranges.
 
-use super::{Replacement, ReplacementKind, name_looks_sensitive};
+use super::{CarryMask, Replacement, ReplacementKind, name_looks_sensitive};
 
 const URL_SCHEMES: [&[u8]; 2] = [b"https://", b"http://"];
 const SCHEME_KEYWORDS: [&[u8]; 2] = [b"bearer", b"basic"];
@@ -12,6 +12,29 @@ const MAX_FIELD_NAME_LOOKBACK: usize = 64;
 const PLAIN_QUOTE_LEN: usize = 1;
 const ESCAPED_QUOTE_LEN: usize = 2;
 const ESCAPED_PAIR_LEN: usize = 2;
+const ESCAPED_QUOTE_MOD: usize = 4;
+const ESCAPED_QUOTE_REM: usize = 1;
+
+#[derive(Debug, Clone, Copy)]
+struct ValueSpan {
+    start: usize,
+    end: usize,
+    trim_end: usize,
+    open_carry: CarryMask,
+}
+
+fn vspan(start: usize, end: usize, trim_end: usize, open_carry: CarryMask) -> ValueSpan {
+    ValueSpan {
+        start,
+        end,
+        trim_end,
+        open_carry,
+    }
+}
+
+fn eof_ws_span(pos: usize) -> ValueSpan {
+    vspan(pos, pos, pos, CarryMask::UntilTokenEnd { pending_ws: true })
+}
 
 pub(super) fn collect_pattern_ranges(raw: &str, out: &mut Vec<Replacement>) {
     collect_urls(raw, out);
@@ -21,15 +44,52 @@ pub(super) fn collect_pattern_ranges(raw: &str, out: &mut Vec<Replacement>) {
     collect_cli_flags(raw, out);
 }
 
+fn push_span(
+    out: &mut Vec<Replacement>,
+    raw: &str,
+    trig: usize,
+    s: ValueSpan,
+    kind: ReplacementKind,
+) {
+    push_range(
+        out,
+        raw,
+        trig,
+        s.start,
+        s.end,
+        s.trim_end,
+        kind,
+        s.open_carry,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn push_range(
     out: &mut Vec<Replacement>,
     raw: &str,
+    trigger_start: usize,
     start: usize,
     end: usize,
+    trim_end: usize,
     kind: ReplacementKind,
+    open_carry: CarryMask,
 ) {
-    if start < end && end <= raw.len() && raw.is_char_boundary(start) && raw.is_char_boundary(end) {
-        out.push(Replacement { start, end, kind });
+    let ordered =
+        trigger_start <= start && start <= end && end <= trim_end && trim_end <= raw.len();
+    let non_empty = start < end || (open_carry != CarryMask::None && trim_end == raw.len());
+    let aligned = raw.is_char_boundary(trigger_start)
+        && raw.is_char_boundary(start)
+        && raw.is_char_boundary(end)
+        && raw.is_char_boundary(trim_end);
+    if ordered && non_empty && aligned {
+        out.push(Replacement {
+            trigger_start,
+            start,
+            end,
+            trim_end,
+            kind,
+            open_carry,
+        });
     }
 }
 
@@ -37,7 +97,7 @@ fn collect_urls(raw: &str, out: &mut Vec<Replacement>) {
     let bytes = raw.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
-        if let Some(scheme_len) = match_url_scheme(bytes, index) {
+        if let Some(scheme_len) = match_keyword(bytes, index, &URL_SCHEMES) {
             let url_end = collect_url_at(raw, index, scheme_len, out);
             index = url_end.max(index.saturating_add(1));
             continue;
@@ -46,46 +106,46 @@ fn collect_urls(raw: &str, out: &mut Vec<Replacement>) {
     }
 }
 
-fn collect_url_at(
-    raw: &str,
-    url_start: usize,
-    scheme_len: usize,
-    out: &mut Vec<Replacement>,
-) -> usize {
-    let rest_start = url_start.saturating_add(scheme_len);
-    let url_end = url_end_at(raw.as_bytes(), rest_start);
-    let Some(rest) = raw.get(rest_start..url_end) else {
-        return url_end;
+fn collect_url_at(raw: &str, start: usize, scheme_len: usize, out: &mut Vec<Replacement>) -> usize {
+    let rest_start = start.saturating_add(scheme_len);
+    let end = url_end_at(raw.as_bytes(), rest_start);
+    let Some(rest) = raw.get(rest_start..end) else {
+        return end;
     };
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let Some(authority) = rest.get(..authority_end) else {
-        push_range(out, raw, url_start, url_end, ReplacementKind::UnreadableUrl);
-        return url_end;
+    let carry = if end == raw.len() {
+        CarryMask::UntilUrlEnd
+    } else {
+        CarryMask::None
     };
-    let (at_index, host_port) = match authority.rsplit_once('@') {
-        Some((user_info, host)) => (Some(user_info.len()), host),
-        None => (None, authority),
+    let full = vspan(start, end, end, carry);
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let Some(auth) = rest.get(..auth_end) else {
+        push_span(out, raw, start, full, ReplacementKind::UnreadableUrl);
+        return end;
     };
-    if !is_valid_host_port(host_port) {
-        push_range(out, raw, url_start, url_end, ReplacementKind::UnreadableUrl);
-        return url_end;
+    let (at_idx, host) = auth
+        .rsplit_once('@')
+        .map_or((None, auth), |(u, h)| (Some(u.len()), h));
+    if !is_valid_host_port(host) {
+        push_span(out, raw, start, full, ReplacementKind::UnreadableUrl);
+        return end;
     }
-    let tail = rest.get(authority_end..).unwrap_or("");
+    let tail = rest.get(auth_end..).unwrap_or("");
     if is_invitation_tail(tail) {
-        push_range(out, raw, url_start, url_end, ReplacementKind::Secret);
-        return url_end;
+        push_span(out, raw, start, full, ReplacementKind::Secret);
+        return end;
     }
-    if let Some(at_pos) = at_index {
+    if let Some(at_pos) = at_idx {
         let user_end = rest_start.saturating_add(at_pos).saturating_add(1);
-        push_range(out, raw, rest_start, user_end, ReplacementKind::Strip);
+        let span = vspan(rest_start, user_end, user_end, CarryMask::None);
+        push_span(out, raw, start, span, ReplacementKind::Strip);
     }
-    if let Some(qf_index) = tail.find(['?', '#']) {
-        let strip_start = rest_start
-            .saturating_add(authority_end)
-            .saturating_add(qf_index);
-        push_range(out, raw, strip_start, url_end, ReplacementKind::Strip);
+    if let Some(qf) = tail.find(['?', '#']) {
+        let qf_start = rest_start.saturating_add(auth_end).saturating_add(qf);
+        let span = vspan(qf_start, end, end, carry);
+        push_span(out, raw, start, span, ReplacementKind::Strip);
     }
-    url_end
+    end
 }
 
 fn url_end_at(bytes: &[u8], start: usize) -> usize {
@@ -145,13 +205,13 @@ fn collect_scheme_tokens(raw: &str, out: &mut Vec<Replacement>) {
     let mut index = 0;
     while index < bytes.len() {
         if is_word_boundary_before(bytes, index)
-            && let Some(scheme_len) = match_scheme_keyword(bytes, index)
+            && let Some(scheme_len) = match_keyword(bytes, index, &SCHEME_KEYWORDS)
         {
             let after_scheme = index.saturating_add(scheme_len);
             let value_start = skip_hws(bytes, after_scheme);
             if value_start > after_scheme {
-                if let Some((start, end)) = value_span_at(bytes, value_start) {
-                    push_range(out, raw, start, end, ReplacementKind::Secret);
+                if let Some(span) = span_or_eof_ws(bytes, value_start) {
+                    push_span(out, raw, index, span, ReplacementKind::Secret);
                 }
                 index = after_scheme;
                 continue;
@@ -170,7 +230,8 @@ fn collect_prefixed_tokens(raw: &str, out: &mut Vec<Replacement>) {
         {
             let end = unquoted_token_end(bytes, index);
             if end > index.saturating_add(prefix.len()) {
-                push_range(out, raw, index, end, ReplacementKind::Secret);
+                let span = vspan(index, end, end, token_carry_at(bytes, end));
+                push_span(out, raw, index, span, ReplacementKind::Secret);
             }
             index = end.max(index.saturating_add(1));
             continue;
@@ -182,13 +243,13 @@ fn collect_prefixed_tokens(raw: &str, out: &mut Vec<Replacement>) {
 fn collect_named_fields(raw: &str, out: &mut Vec<Replacement>) {
     for (index, &byte) in raw.as_bytes().iter().enumerate() {
         if byte == b':' || byte == b'=' {
-            collect_named_field_at(raw, index, byte, out);
+            collect_named_field_at(raw, index, out);
         }
     }
 }
 
-fn collect_named_field_at(raw: &str, sep_index: usize, sep: u8, out: &mut Vec<Replacement>) {
-    let Some(field_name) = field_name_before(raw, sep_index) else {
+fn collect_named_field_at(raw: &str, sep_index: usize, out: &mut Vec<Replacement>) {
+    let Some((trigger_start, field_name)) = field_name_before(raw, sep_index) else {
         return;
     };
     if !name_looks_sensitive(field_name) {
@@ -197,25 +258,25 @@ fn collect_named_field_at(raw: &str, sep_index: usize, sep: u8, out: &mut Vec<Re
     let bytes = raw.as_bytes();
     let value_start = skip_hws(bytes, sep_index.saturating_add(1));
     if field_is_authorization(field_name) {
-        if let Some((start, end)) = quoted_value_span_at(bytes, value_start) {
-            push_range(out, raw, start, end, ReplacementKind::Secret);
+        if let Some(span) = quoted_value_span_at(bytes, value_start) {
+            push_span(out, raw, trigger_start, span, ReplacementKind::Secret);
             return;
         }
-        if starts_with_quote(bytes, value_start) {
-            return;
+        if !starts_with_quote(bytes, value_start) {
+            let span = header_value_span(bytes, value_start);
+            push_span(out, raw, trigger_start, span, ReplacementKind::Secret);
         }
-        if sep == b':' {
-            let end = header_value_end(bytes, value_start);
-            push_range(out, raw, value_start, end, ReplacementKind::Secret);
-            return;
-        }
+        return;
     }
-    if let Some((start, end)) = field_value_span(bytes, value_start) {
-        push_range(out, raw, start, end, ReplacementKind::Secret);
+    let span = (value_start == bytes.len())
+        .then(|| eof_ws_span(value_start))
+        .or_else(|| field_value_span(bytes, value_start));
+    if let Some(span) = span {
+        push_span(out, raw, trigger_start, span, ReplacementKind::Secret);
     }
 }
 
-fn field_name_before(raw: &str, sep_index: usize) -> Option<&str> {
+fn field_name_before(raw: &str, sep_index: usize) -> Option<(usize, &str)> {
     let bytes = raw.as_bytes();
     let floor = sep_index.saturating_sub(MAX_FIELD_NAME_LOOKBACK);
     let mut name_end = sep_index;
@@ -239,39 +300,62 @@ fn field_name_before(raw: &str, sep_index: usize) -> Option<&str> {
     if name_start == name_end {
         return None;
     }
+    let trigger_start = step_back_trigger_start(bytes, name_start);
     raw.get(name_start..name_end)
+        .map(|name| (trigger_start, name))
+}
+
+fn step_back_trigger_start(bytes: &[u8], mut index: usize) -> usize {
+    while index > 0
+        && bytes
+            .get(index.saturating_sub(1))
+            .is_some_and(|&b| matches!(b, b'"' | b'\'' | b'\\'))
+    {
+        index = index.saturating_sub(1);
+    }
+    index
 }
 
 fn field_is_authorization(name: &str) -> bool {
     name.to_ascii_lowercase().contains(AUTHORIZATION_FIELD)
 }
 
-fn field_value_span(bytes: &[u8], value_start: usize) -> Option<(usize, usize)> {
+fn field_value_span(bytes: &[u8], value_start: usize) -> Option<ValueSpan> {
     if starts_with_quote(bytes, value_start) {
         return quoted_value_span_at(bytes, value_start);
     }
-    if let Some(scheme_len) = match_scheme_keyword(bytes, value_start) {
+    if let Some(scheme_len) = match_keyword(bytes, value_start, &SCHEME_KEYWORDS) {
         let after_scheme = value_start.saturating_add(scheme_len);
         let token_start = skip_hws(bytes, after_scheme);
         if token_start > after_scheme {
-            return value_span_at(bytes, token_start);
+            return span_or_eof_ws(bytes, token_start);
         }
     }
     value_span_at(bytes, value_start)
 }
 
-fn header_value_end(bytes: &[u8], start: usize) -> usize {
-    let mut end = start;
-    while let Some(&byte) = bytes.get(end) {
+fn header_value_span(bytes: &[u8], value_start: usize) -> ValueSpan {
+    let mut scan_end = value_start;
+    while let Some(&byte) = bytes.get(scan_end) {
         if matches!(byte, b'\r' | b'\n' | b'}' | b']') {
             break;
         }
-        end = end.saturating_add(1);
+        scan_end = scan_end.saturating_add(1);
     }
-    while end > start && bytes.get(end.saturating_sub(1)).is_some_and(|&b| is_hws(b)) {
-        end = end.saturating_sub(1);
+    let mut trim_end = scan_end;
+    while trim_end > value_start
+        && bytes
+            .get(trim_end.saturating_sub(1))
+            .is_some_and(|&b| is_hws(b))
+    {
+        trim_end = trim_end.saturating_sub(1);
     }
-    end
+    let carry = if scan_end == bytes.len() {
+        CarryMask::UntilHeaderEnd
+    } else {
+        CarryMask::None
+    };
+    vspan(value_start, trim_end, scan_end, carry)
 }
 
 fn collect_cli_flags(raw: &str, out: &mut Vec<Replacement>) {
@@ -307,9 +391,10 @@ fn collect_flag_at(raw: &str, flag_start: usize, out: &mut Vec<Replacement>) -> 
         return flag_end;
     }
     if let Some(value_start) = flag_value_start(bytes, flag_end)
-        && let Some((start, end)) = value_span_at(bytes, value_start)
+        && let Some(span) = span_or_eof_ws(bytes, value_start)
     {
-        push_range(out, raw, start, end, ReplacementKind::Secret);
+        let trigger_start = step_back_trigger_start(bytes, flag_start);
+        push_span(out, raw, trigger_start, span, ReplacementKind::Secret);
     }
     flag_end
 }
@@ -320,7 +405,7 @@ fn flag_value_start(bytes: &[u8], after_flag: usize) -> Option<usize> {
     match bytes.get(after_ws).copied() {
         Some(b'=') => None,
         Some(b',') => Some(skip_hws(bytes, after_ws.saturating_add(1))),
-        Some(_) if after_ws > sep_start => Some(after_ws),
+        Some(_) | None if after_ws > sep_start => Some(after_ws),
         _ => None,
     }
 }
@@ -338,15 +423,30 @@ fn skip_optional_closing_quote(bytes: &[u8], index: usize) -> usize {
     index
 }
 
-fn value_span_at(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+fn span_or_eof_ws(bytes: &[u8], start: usize) -> Option<ValueSpan> {
+    if start == bytes.len() {
+        return Some(eof_ws_span(start));
+    }
+    value_span_at(bytes, start)
+}
+
+fn token_carry_at(bytes: &[u8], end: usize) -> CarryMask {
+    if end == bytes.len() {
+        CarryMask::UntilTokenEnd { pending_ws: false }
+    } else {
+        CarryMask::None
+    }
+}
+
+fn value_span_at(bytes: &[u8], start: usize) -> Option<ValueSpan> {
     if starts_with_quote(bytes, start) {
         return quoted_value_span_at(bytes, start);
     }
     let end = unquoted_token_end(bytes, start);
-    (end > start).then_some((start, end))
+    (end > start).then(|| vspan(start, end, end, token_carry_at(bytes, end)))
 }
 
-fn quoted_value_span_at(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+fn quoted_value_span_at(bytes: &[u8], start: usize) -> Option<ValueSpan> {
     let first = bytes.get(start).copied()?;
     if first == b'\\' {
         let quote = bytes.get(start.saturating_add(1)).copied()?;
@@ -361,59 +461,74 @@ fn quoted_value_span_at(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
     None
 }
 
-fn scan_escaped_quoted(bytes: &[u8], content_start: usize, quote: u8) -> Option<(usize, usize)> {
+fn scan_escaped_quoted(bytes: &[u8], content_start: usize, quote: u8) -> Option<ValueSpan> {
+    let done = |end: usize, trim: usize| {
+        (end > content_start).then(|| vspan(content_start, end, trim, CarryMask::None))
+    };
     let mut index = content_start;
+    let mut backslashes: usize = 0;
     while let Some(&byte) = bytes.get(index) {
         if byte == b'\n' || byte == b'\r' {
-            break;
+            return done(index, index);
         }
         if byte == b'\\' {
-            let next = bytes.get(index.saturating_add(1)).copied();
-            if next == Some(b'\\') {
+            backslashes = backslashes.saturating_add(1);
+            index = index.saturating_add(1);
+            continue;
+        }
+        if byte == quote && backslashes % ESCAPED_QUOTE_MOD == ESCAPED_QUOTE_REM {
+            return done(index.saturating_sub(1), index.saturating_add(1));
+        }
+        backslashes = 0;
+        index = index.saturating_add(1);
+    }
+    let carry = CarryMask::UntilEscapedQuote { quote, backslashes };
+    Some(vspan(content_start, bytes.len(), bytes.len(), carry))
+}
+
+fn scan_plain_quoted(bytes: &[u8], content_start: usize, quote: u8) -> Option<ValueSpan> {
+    let done = |end: usize, trim: usize| {
+        (end > content_start).then(|| vspan(content_start, end, trim, CarryMask::None))
+    };
+    let mut index = content_start;
+    let mut escaped = false;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'\n' || byte == b'\r' {
+            return done(index, index);
+        }
+        if byte == b'\\' {
+            let next = index.saturating_add(1);
+            if next == bytes.len() {
+                escaped = true;
+                break;
+            }
+            if bytes
+                .get(next)
+                .is_some_and(|&n| n.is_ascii() && n != b'\n' && n != b'\r')
+            {
                 index = index.saturating_add(ESCAPED_PAIR_LEN);
                 continue;
             }
-            if next == Some(quote) {
-                break;
-            }
-        }
-        index = index.saturating_add(1);
-    }
-    (index > content_start).then_some((content_start, index))
-}
-
-fn scan_plain_quoted(bytes: &[u8], content_start: usize, quote: u8) -> Option<(usize, usize)> {
-    let mut index = content_start;
-    while let Some(&byte) = bytes.get(index) {
-        if byte == b'\n' || byte == b'\r' {
-            break;
-        }
-        if byte == b'\\'
-            && bytes
-                .get(index.saturating_add(1))
-                .is_some_and(|&next| next.is_ascii() && next != b'\n' && next != b'\r')
-        {
-            index = index.saturating_add(ESCAPED_PAIR_LEN);
-            continue;
         }
         if byte == quote {
-            break;
+            return done(index, index.saturating_add(1));
         }
         index = index.saturating_add(1);
     }
-    (index > content_start).then_some((content_start, index))
+    let carry = CarryMask::UntilPlainQuote { quote, escaped };
+    Some(vspan(content_start, bytes.len(), bytes.len(), carry))
 }
 
 fn unquoted_token_end(bytes: &[u8], start: usize) -> usize {
     let mut index = start;
-    while let Some(&byte) = bytes.get(index) {
-        if byte.is_ascii_whitespace()
+    while let Some(&b) = bytes.get(index) {
+        let stop = b.is_ascii_whitespace()
             || matches!(
-                byte,
+                b,
                 b',' | b';' | b'&' | b'"' | b'\'' | b'>' | b')' | b'}' | b']'
             )
-            || is_escaped_quote_prefix(bytes, index)
-        {
+            || is_escaped_quote_prefix(bytes, index);
+        if stop {
             break;
         }
         index = index.saturating_add(1);
@@ -421,18 +536,10 @@ fn unquoted_token_end(bytes: &[u8], start: usize) -> usize {
     index
 }
 
-fn match_url_scheme(bytes: &[u8], index: usize) -> Option<usize> {
-    URL_SCHEMES
-        .iter()
-        .find(|scheme| matches_ascii_ci(bytes, index, scheme))
-        .map(|scheme| scheme.len())
-}
-
-fn match_scheme_keyword(bytes: &[u8], index: usize) -> Option<usize> {
-    SCHEME_KEYWORDS
-        .iter()
-        .find(|keyword| matches_ascii_ci(bytes, index, keyword))
-        .map(|keyword| keyword.len())
+fn match_keyword(bytes: &[u8], index: usize, list: &[&[u8]]) -> Option<usize> {
+    list.iter()
+        .find(|kw| matches_ascii_ci(bytes, index, kw))
+        .map(|kw| kw.len())
 }
 
 fn match_token_prefix(bytes: &[u8], index: usize) -> Option<&'static [u8]> {
@@ -444,16 +551,13 @@ fn match_token_prefix(bytes: &[u8], index: usize) -> Option<&'static [u8]> {
 }
 
 fn matches_ascii_ci(bytes: &[u8], start: usize, needle: &[u8]) -> bool {
-    let end = start.saturating_add(needle.len());
     bytes
-        .get(start..end)
+        .get(start..start.saturating_add(needle.len()))
         .is_some_and(|slice| slice.eq_ignore_ascii_case(needle))
 }
 
 fn starts_with_quote(bytes: &[u8], index: usize) -> bool {
-    bytes
-        .get(index)
-        .is_some_and(|&byte| matches!(byte, b'"' | b'\''))
+    bytes.get(index).is_some_and(|&b| b == b'"' || b == b'\'')
         || is_escaped_quote_prefix(bytes, index)
 }
 
@@ -463,21 +567,18 @@ fn is_escaped_quote_prefix(bytes: &[u8], index: usize) -> bool {
 }
 
 fn is_word_boundary_before(bytes: &[u8], index: usize) -> bool {
-    if index == 0 {
-        return true;
-    }
-    bytes
-        .get(index.saturating_sub(1))
-        .is_some_and(|&prev| !prev.is_ascii_alphanumeric() && prev != b'_')
+    index == 0
+        || bytes
+            .get(index.saturating_sub(1))
+            .is_some_and(|&p| !p.is_ascii_alphanumeric() && p != b'_')
 }
 
 fn is_token_boundary_before(raw: &str, index: usize) -> bool {
-    if index == 0 {
-        return true;
-    }
-    raw.get(..index)
-        .and_then(|prefix| prefix.chars().next_back())
-        .is_some_and(|ch| !ch.is_alphanumeric() && ch != '_' && ch != '-')
+    index == 0
+        || raw
+            .get(..index)
+            .and_then(|p| p.chars().next_back())
+            .is_some_and(|c| !c.is_alphanumeric() && c != '_' && c != '-')
 }
 
 fn is_hws(byte: u8) -> bool {
@@ -485,10 +586,7 @@ fn is_hws(byte: u8) -> bool {
 }
 
 fn skip_hws(bytes: &[u8], mut index: usize) -> usize {
-    while let Some(&byte) = bytes.get(index) {
-        if !is_hws(byte) {
-            break;
-        }
+    while bytes.get(index).is_some_and(|&b| is_hws(b)) {
         index = index.saturating_add(1);
     }
     index

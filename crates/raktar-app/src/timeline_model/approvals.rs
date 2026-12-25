@@ -144,6 +144,32 @@ impl TimelineModel {
     }
 }
 
+pub(super) fn pending_request_ids(values: &[Value]) -> Vec<String> {
+    values
+        .iter()
+        .filter_map(|value| {
+            value
+                .get(REQUEST_ID_FIELD)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+pub(super) fn approval_row_for(
+    rows: &[TimelineRow],
+    request_id: &str,
+) -> Option<crate::approval_card::ApprovalRow> {
+    rows.iter().find_map(|row| match row {
+        TimelineRow::Approval(approval)
+            if approval.request_id == request_id && approval.shows_card() =>
+        {
+            Some(approval.clone())
+        }
+        _ => None,
+    })
+}
+
 pub(super) fn filter_held_requests(
     pending_requests: &[Value],
     items: &[Value],

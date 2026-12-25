@@ -100,6 +100,27 @@ impl ApprovalText {
         text
     }
 
+    pub fn display_text(&self) -> String {
+        let mut text = String::new();
+        for (index, part) in self.parts.iter().enumerate() {
+            if self.cut_after_part == Some(index) {
+                text.push_str(&crate::approval_texts::hidden_units_text(
+                    self.hidden_code_units,
+                ));
+            }
+            match part {
+                ApprovalTextPart::Plain(plain) => text.push_str(plain),
+                ApprovalTextPart::Named(name) => text.push_str(name),
+            }
+        }
+        if self.cut_after_part == Some(self.parts.len()) {
+            text.push_str(&crate::approval_texts::hidden_units_text(
+                self.hidden_code_units,
+            ));
+        }
+        text
+    }
+
     pub fn named_count(&self) -> usize {
         self.parts
             .iter()

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
     KeyDownEvent, Render, Role, ScrollHandle, Stateful, Subscription, Window, div, point, px, rgb,
 };
 use raktar_client::ConnectionState;
@@ -139,7 +139,8 @@ impl KeyboardBindingsPage {
         &self.model
     }
 
-    pub(crate) fn set_pending_scroll(&mut self, pending: PendingRowScroll) {
+    pub(crate) fn set_pending_scroll(&mut self, pending: PendingRowScroll, cx: &mut App) {
+        settings_scroll::bind_bar_pending_clear(&self.page_bar, &pending, cx);
         self.pending_scroll = pending;
     }
 

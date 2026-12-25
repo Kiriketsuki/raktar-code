@@ -176,7 +176,8 @@ impl ProvidersPage {
         cx.notify();
     }
 
-    pub(crate) fn set_pending_scroll(&mut self, pending: PendingRowScroll) {
+    pub(crate) fn set_pending_scroll(&mut self, pending: PendingRowScroll, cx: &mut App) {
+        crate::settings_scroll::bind_bar_pending_clear(&self.page_bar, &pending, cx);
         self.pending_scroll = pending;
     }
 

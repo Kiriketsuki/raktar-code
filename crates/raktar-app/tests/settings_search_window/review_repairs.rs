@@ -510,3 +510,48 @@ fn r2_l2_narrow_search_trigger_and_nav_icons_show_sign_control_hints(cx: &mut Te
         Some(settings_texts::PAGE_BASIC_TITLE.to_string()),
     );
 }
+
+const SCROLL_SHIFT_MIN_PX: f32 = 20.0;
+
+#[gpui::test]
+fn r2_l3_scrollbar_drag_blocks_pending_nav_jump_from_overwriting_offset(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual) = open_app(cx, "r2-l3-bar-drag", SHORT_WIDTH, SHORT_NAV_HEIGHT);
+    open_settings(&mut visual);
+    type_in_search_box(&mut visual, QUERY_THE);
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+
+    let top_y = support::bounds_of(&mut visual, NAV_PROVIDERS_ID)
+        .expect("providers nav at top")
+        .origin
+        .y
+        .as_f32();
+    let bar = support::bounds_of(&mut visual, NAV_SCROLL_BAR_ID).expect("nav scroll bar");
+    let bar_bottom = point(bar.center().x, bar.bottom() - px(RIGHT_EDGE_INSET));
+    visual.simulate_mouse_down(bar_bottom, MouseButton::Left, Modifiers::none());
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+
+    let dragged_y = support::bounds_of(&mut visual, NAV_PROVIDERS_ID)
+        .expect("providers nav after bar press")
+        .origin
+        .y
+        .as_f32();
+    assert!(
+        dragged_y < top_y - SCROLL_SHIFT_MIN_PX,
+        "bar press should scroll nav down: top_y={top_y} dragged_y={dragged_y}",
+    );
+
+    // Tab while dragging queues a nav jump to the top result, which must not move the dragged bar.
+    support::press(&mut visual, "tab");
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+    let after_tab_y = support::bounds_of(&mut visual, NAV_PROVIDERS_ID)
+        .expect("providers nav during drag")
+        .origin
+        .y
+        .as_f32();
+    assert!(
+        (after_tab_y - dragged_y).abs() <= PLACE_TOLERANCE,
+        "pending jump overwrote active scrollbar drag: dragged_y={dragged_y} after_tab_y={after_tab_y}",
+    );
+    visual.simulate_mouse_up(bar_bottom, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+}

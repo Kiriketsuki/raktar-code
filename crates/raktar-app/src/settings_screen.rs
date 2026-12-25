@@ -104,19 +104,21 @@ impl SettingsScreen {
         let dialog = cx.new(move |cx| DialogView::new(cx, dialog_parts));
         let page_parts = open_parts.clone();
         let pending_scroll = PendingRowScroll::new();
+        let nav_pending_scroll = PendingRowScroll::new();
         let providers_pending = pending_scroll.clone();
         let providers_page = cx.new(move |cx| {
             let mut page = ProvidersPage::new(cx, page_parts);
-            page.set_pending_scroll(providers_pending);
+            page.set_pending_scroll(providers_pending, cx);
             page
         });
         let keyboard_pending = pending_scroll.clone();
         let keyboard_bindings_page = cx.new(move |cx| {
             let mut page = KeyboardBindingsPage::new(cx);
-            page.set_pending_scroll(keyboard_pending);
+            page.set_pending_scroll(keyboard_pending, cx);
             page
         });
-        let (page_scroll, nav_scroll, page_bar, nav_bar) = settings_scroll::scroll_parts(cx);
+        let (page_scroll, nav_scroll, page_bar, nav_bar) =
+            settings_scroll::scroll_parts(cx, &pending_scroll, &nav_pending_scroll);
         let search = SettingsSearchState::new(cx);
         Self {
             model: SettingsModel::new(),
@@ -136,7 +138,7 @@ impl SettingsScreen {
             page_bar,
             nav_bar,
             pending_scroll,
-            nav_pending_scroll: PendingRowScroll::new(),
+            nav_pending_scroll,
             search,
             fallback_focus,
             focus_return: FocusReturn::new(),

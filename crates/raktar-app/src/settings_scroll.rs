@@ -127,6 +127,10 @@ pub(crate) fn row_scroll_probe_key(
     canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
+            if bar.read(cx).is_dragging() {
+                pending.clear();
+                return;
+            }
             if !pending.take_if_key(key) {
                 return;
             }
@@ -164,7 +168,22 @@ pub(crate) type SettingsScroll = (
     Entity<ScrollBarView>,
 );
 
-pub(crate) fn scroll_parts(cx: &mut Context<SettingsScreen>) -> SettingsScroll {
+pub(crate) fn bind_bar_pending_clear(
+    bar: &Entity<ScrollBarView>,
+    pending: &PendingRowScroll,
+    cx: &mut App,
+) {
+    let pending = pending.clone();
+    bar.update(cx, |bar, _| {
+        bar.set_on_drag_start(Rc::new(move |_, _| pending.clear()));
+    });
+}
+
+pub(crate) fn scroll_parts(
+    cx: &mut Context<SettingsScreen>,
+    page_pending: &PendingRowScroll,
+    nav_pending: &PendingRowScroll,
+) -> SettingsScroll {
     let owner = cx.entity_id();
     let page_scroll = ScrollHandle::new();
     let nav_scroll = ScrollHandle::new();
@@ -180,6 +199,8 @@ pub(crate) fn scroll_parts(cx: &mut Context<SettingsScreen>) -> SettingsScroll {
         owner,
         cx,
     );
+    bind_bar_pending_clear(&page_bar, page_pending, cx);
+    bind_bar_pending_clear(&nav_bar, nav_pending, cx);
     (page_scroll, nav_scroll, page_bar, nav_bar)
 }
 
@@ -248,5 +269,57 @@ mod tests {
         pending.request(SettingsPageId::Providers, "row-b");
         pending.clear_if_generation(old_gen);
         assert!(pending.take_if_key(ScrollRowKey::Page(SettingsPageId::Providers, "row-b")));
+    }
+
+    struct BarHarness {
+        scroll: ScrollHandle,
+        bar: Entity<ScrollBarView>,
+    }
+
+    impl gpui::Render for BarHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .w(px(200.0))
+                .h(px(120.0))
+                .child(
+                    div()
+                        .id("bar-harness-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .child(div().w_full().h(px(600.0))),
+                )
+                .child(self.bar.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn track_press_clears_pending_scroll_through_bound_bar(cx: &mut gpui::TestAppContext) {
+        let pending = PendingRowScroll::new();
+        let bound = pending.clone();
+        let (_view, visual) = cx.add_window_view(move |_window, cx| {
+            let scroll = ScrollHandle::new();
+            let bar = ScrollBarView::spawn(
+                ScrollSource::Handle(scroll.clone()),
+                "bar-harness-bar",
+                cx.entity_id(),
+                cx,
+            );
+            bind_bar_pending_clear(&bar, &bound, cx);
+            BarHarness { scroll, bar }
+        });
+        visual.update(|window, _| window.activate_window());
+        for _ in 0..3 {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            visual.run_until_parked();
+        }
+        let bar_bounds = visual
+            .debug_bounds("bar-harness-bar")
+            .expect("scroll bar bounds");
+        pending.request(SettingsPageId::Providers, "row-a");
+        let track_bottom = point(bar_bounds.center().x, bar_bounds.bottom() - px(6.0));
+        visual.simulate_click(track_bottom, gpui::Modifiers::none());
+        assert!(!pending.take_if_key(ScrollRowKey::Page(SettingsPageId::Providers, "row-a")));
     }
 }

@@ -50,6 +50,16 @@ impl RunningServer {
     }
 
     pub fn configure_agent(&mut self, command_id: &str, executable: &Path, arguments: &[&str]) {
+        self.configure_agent_expect_status(command_id, executable, arguments, "ready");
+    }
+
+    pub fn configure_agent_expect_status(
+        &mut self,
+        command_id: &str,
+        executable: &Path,
+        arguments: &[&str],
+        expected_status: &str,
+    ) {
         let binary = executable.to_string_lossy().into_owned();
         let response = command_response(
             self.port,
@@ -59,18 +69,18 @@ impl RunningServer {
             agent_payload(&binary, arguments),
         );
         assert_eq!(response.status, 200);
-        self.wait_ready_update();
+        self.wait_provider_status(expected_status);
     }
 
-    fn wait_ready_update(&mut self) {
+    fn wait_provider_status(&mut self, expected_status: &str) {
         let deadline = Instant::now() + FRAME_TIMEOUT;
         loop {
-            assert!(Instant::now() < deadline, "provider ready timeout");
+            assert!(Instant::now() < deadline, "provider status timeout");
             let frame = expect_frame(&mut self.env);
             if frame.kind == EnvelopeKind::Update
                 && frame.name == "environment"
                 && frame.payload["part"] == "provider_records"
-                && provider_is_ready(&frame.payload["value"])
+                && provider_has_status(&frame.payload["value"], expected_status)
             {
                 return;
             }
@@ -255,11 +265,11 @@ fn is_terminal_run_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "interrupted" | "cancelled")
 }
 
-fn provider_is_ready(value: &Value) -> bool {
+fn provider_has_status(value: &Value, expected_status: &str) -> bool {
     value
         .as_array()
         .and_then(|records| records.first())
-        .is_some_and(|record| record["status"] == "ready")
+        .is_some_and(|record| record["status"] == expected_status)
 }
 
 fn agent_payload(executable: &str, arguments: &[&str]) -> Value {

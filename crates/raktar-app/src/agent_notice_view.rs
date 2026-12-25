@@ -125,6 +125,8 @@ fn notice_body(
             palette: theme.palette,
             focus: text_focus,
             single_line: false,
+            // The parent Alert already exposes both agent_name and message.
+            expose_label: false,
         },
         text_actions,
     )

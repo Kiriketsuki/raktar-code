@@ -640,12 +640,9 @@ fn render_panel(
         .child(button_row);
     for note in view.model.notes() {
         panel = panel.child(
-            div()
-                .id(note)
-                .role(Role::Label)
+            crate::a11y_label::as_accessible_label(div().id(note), note.to_string())
                 .text_size(px(TEXT_SIZE_BODY))
                 .text_color(rgb(palette.muted_foreground))
-                .aria_label(note.to_string())
                 .child(note),
         );
     }

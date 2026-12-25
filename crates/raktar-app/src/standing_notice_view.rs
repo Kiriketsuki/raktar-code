@@ -223,6 +223,7 @@ impl Render for StandingNoticeView {
                 palette,
                 focus: &text_focus,
                 single_line: false,
+                expose_label: true,
             },
             self.text_actions(cx),
         )
@@ -230,7 +231,6 @@ impl Render for StandingNoticeView {
         let mut row = div()
             .id("standing-notice")
             .role(notice_role(self.kind))
-            .aria_label(self.text.clone())
             .debug_selector(|| "standing-notice".to_string())
             .flex()
             .flex_wrap()

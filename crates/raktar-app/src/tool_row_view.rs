@@ -11,6 +11,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::message_text_view::MessageTextView;
 use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource, handle_scroll_key};
@@ -209,7 +210,7 @@ fn row_header(
                 })
                 .on_click(click_listener(id, &context.weak)),
             Some(&handle),
-            ControlLook::row(context.theme.palette, context.focus_origin, true),
+            ControlLook::row(context.theme.palette, context.focus_origin, true).as_button(),
         );
     } else {
         header = header
@@ -386,7 +387,7 @@ fn fold_header(
     apply_control_look(
         header,
         Some(handle),
-        ControlLook::row(context.theme.palette, context.focus_origin, true),
+        ControlLook::row(context.theme.palette, context.focus_origin, true).as_button(),
     )
 }
 
@@ -447,11 +448,10 @@ fn plain_text_block(selector: &str, text: &Arc<str>, theme: &Theme) -> Div {
 
 fn detail_shell(id: &str, aria_label: SharedString, context: &RenderContext) -> Stateful<Div> {
     let selector = id.to_string();
-    div()
+    let shell = div()
         .id(format!("timeline-tool-detail-{id}"))
-        .debug_selector(move || format!("timeline-tool-detail-{selector}"))
-        .role(Role::Label)
-        .aria_label(aria_label)
+        .debug_selector(move || format!("timeline-tool-detail-{selector}"));
+    as_accessible_label(shell, aria_label)
         .relative()
         .w_full()
         .flex()

@@ -20,6 +20,10 @@ pub(crate) trait PanelModel: Default + 'static {
     fn destructive(_entry: &Self::Entry) -> bool {
         false
     }
+
+    fn disabled_reason(_entry: &Self::Entry) -> Option<&str> {
+        None
+    }
 }
 
 pub(crate) fn step<E>(

@@ -11,6 +11,7 @@ use gpui::{
     list, px, rgb, uniform_list,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::code_tokenizer::CodeLanguage;
 use crate::control_look::{ControlLook, apply_control_look, apply_selectable_text_cursor};
 use crate::control_look_rule::FocusOrigin;
@@ -170,80 +171,68 @@ pub fn render_file_preview(
 }
 
 fn render_loading(theme: &Theme) -> AnyElement {
-    div()
-        .id(FILE_PREVIEW_LOADING_ID)
-        .debug_selector(|| FILE_PREVIEW_LOADING_ID.to_string())
-        .role(Role::Label)
-        .aria_label(file_preview_texts::LOADING_TEXT)
-        .flex()
-        .flex_1()
-        .w_full()
-        .min_h(px(0.0))
-        .items_center()
-        .justify_center()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(file_preview_texts::LOADING_TEXT)
-        .into_any_element()
+    as_accessible_label(
+        div()
+            .id(FILE_PREVIEW_LOADING_ID)
+            .debug_selector(|| FILE_PREVIEW_LOADING_ID.to_string()),
+        file_preview_texts::LOADING_TEXT,
+    )
+    .flex()
+    .flex_1()
+    .w_full()
+    .min_h(px(0.0))
+    .items_center()
+    .justify_center()
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(theme.palette.muted_foreground))
+    .child(file_preview_texts::LOADING_TEXT)
+    .into_any_element()
 }
 
 fn render_error(theme: &Theme, error: &FilePreviewError) -> AnyElement {
     let reason = file_preview_texts::reason_text(&error.reason);
     let reason_label = reason.clone();
-    let mut details = div()
-        .id(FILE_PREVIEW_ERROR_ID)
-        .debug_selector(|| FILE_PREVIEW_ERROR_ID.to_string())
-        .role(Role::Label)
-        .aria_label(file_preview_texts::ERROR_ARIA_LABEL)
-        .flex()
-        .flex_col()
-        .flex_1()
-        .w_full()
-        .min_h(px(0.0))
-        .gap(px(CONTENT_GAP))
-        .p(px(FILE_PREVIEW_ERROR_PADDING))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .child(
+    let mut details = as_accessible_label(
+        div()
+            .id(FILE_PREVIEW_ERROR_ID)
+            .debug_selector(|| FILE_PREVIEW_ERROR_ID.to_string()),
+        file_preview_texts::ERROR_ARIA_LABEL,
+    )
+    .flex()
+    .flex_col()
+    .flex_1()
+    .w_full()
+    .min_h(px(0.0))
+    .gap(px(CONTENT_GAP))
+    .p(px(FILE_PREVIEW_ERROR_PADDING))
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(theme.palette.foreground))
+    .child(
+        as_accessible_label(
             div()
                 .id(FILE_PREVIEW_REASON_ID)
-                .debug_selector(|| FILE_PREVIEW_REASON_ID.to_string())
-                .role(Role::Label)
-                .aria_label(reason_label)
-                .child(reason),
-        );
+                .debug_selector(|| FILE_PREVIEW_REASON_ID.to_string()),
+            reason_label,
+        )
+        .child(reason),
+    );
     if error.shows_attempted_path() {
         let text = file_preview_texts::attempted_path_text(&error.attempted_path);
         let label = text.clone();
-        details = details.child(
-            div()
-                .id("file-preview-attempted")
-                .role(Role::Label)
-                .aria_label(label)
-                .child(text),
-        );
+        details = details
+            .child(as_accessible_label(div().id("file-preview-attempted"), label).child(text));
     }
     if let Some(folder) = error.folder_path.as_deref() {
         let text = file_preview_texts::folder_path_text(folder);
         let label = text.clone();
-        details = details.child(
-            div()
-                .id("file-preview-folder")
-                .role(Role::Label)
-                .aria_label(label)
-                .child(text),
-        );
+        details =
+            details.child(as_accessible_label(div().id("file-preview-folder"), label).child(text));
     }
     if let Some(resolved) = error.resolved_path.as_deref() {
         let text = file_preview_texts::resolved_path_text(resolved);
         let label = text.clone();
-        details = details.child(
-            div()
-                .id("file-preview-resolved")
-                .role(Role::Label)
-                .aria_label(label)
-                .child(text),
-        );
+        details = details
+            .child(as_accessible_label(div().id("file-preview-resolved"), label).child(text));
     }
     details.into_any_element()
 }
@@ -270,31 +259,33 @@ fn render_loaded(
         .child(toolbar);
     if preview.is_truncated() {
         body = body.child(
-            div()
-                .id(FILE_PREVIEW_LIMIT_ID)
-                .debug_selector(|| FILE_PREVIEW_LIMIT_ID.to_string())
-                .role(Role::Label)
-                .aria_label(file_preview_texts::LIMIT_NOTICE_TEXT)
-                .text_size(px(TEXT_SIZE_BODY))
-                .text_color(rgb(theme.palette.muted_foreground))
-                .child(file_preview_texts::LIMIT_NOTICE_TEXT),
+            as_accessible_label(
+                div()
+                    .id(FILE_PREVIEW_LIMIT_ID)
+                    .debug_selector(|| FILE_PREVIEW_LIMIT_ID.to_string()),
+                file_preview_texts::LIMIT_NOTICE_TEXT,
+            )
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.muted_foreground))
+            .child(file_preview_texts::LIMIT_NOTICE_TEXT),
         );
     }
     if text.contents.is_empty() {
         return body
             .child(
-                div()
-                    .id(FILE_PREVIEW_EMPTY_ID)
-                    .debug_selector(|| FILE_PREVIEW_EMPTY_ID.to_string())
-                    .role(Role::Label)
-                    .aria_label(file_preview_texts::EMPTY_FILE_TEXT)
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(TEXT_SIZE_BODY))
-                    .text_color(rgb(theme.palette.muted_foreground))
-                    .child(file_preview_texts::EMPTY_FILE_TEXT),
+                as_accessible_label(
+                    div()
+                        .id(FILE_PREVIEW_EMPTY_ID)
+                        .debug_selector(|| FILE_PREVIEW_EMPTY_ID.to_string()),
+                    file_preview_texts::EMPTY_FILE_TEXT,
+                )
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_size(px(TEXT_SIZE_BODY))
+                .text_color(rgb(theme.palette.muted_foreground))
+                .child(file_preview_texts::EMPTY_FILE_TEXT),
             )
             .into_any_element();
     }
@@ -586,10 +577,13 @@ fn render_line_row(
     } else {
         text_element.flex_none().whitespace_nowrap()
     };
-    let text_element = apply_selectable_text_cursor(text_element)
-        .role(Role::Label)
-        .aria_label(label)
-        .child(styled);
+    let text_element = apply_selectable_text_cursor(text_element);
+    let text_element = if label.is_empty() {
+        text_element
+    } else {
+        as_accessible_label(text_element, label)
+    }
+    .child(styled);
     let row = div()
         .id(("file-preview-line", line.number as usize))
         .flex()

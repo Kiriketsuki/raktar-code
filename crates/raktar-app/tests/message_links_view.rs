@@ -699,7 +699,7 @@ fn b50_failed_web_link_open_shows_error_notice_with_reason(cx: &mut TestAppConte
         "expected link open error notice in accessibility tree, got: {tree}"
     );
     assert!(
-        support::bounds_of(&mut visual, "notice-copy-reason-0").is_some(),
+        support::bounds_of(&mut visual, "notice-reason-copy-0").is_some(),
         "link open error notice must offer the copy reason control"
     );
 }

@@ -582,53 +582,55 @@ fn handle_store_request(store: &mut Store, request: StoreRequest) -> bool {
 }
 
 fn handle_state_request(store: &mut Store, request: StoreRequest) {
+    use StoreRequest as R;
     match request {
-        StoreRequest::Commit { request, reply } => {
-            send_commit_reply(reply, store.commit(request), "commit");
-        }
-        StoreRequest::CommitWithEdits {
+        R::Commit { request, reply } => send_commit_reply(reply, store.commit(request), "commit"),
+        R::CommitWithEdits {
             request,
             edits,
             reply,
-        } => {
-            send_commit_reply(
-                reply,
-                store.commit_with_stored_edits(request, &edits),
-                "commit with edits",
-            );
+        } => send_commit_reply(
+            reply,
+            store.commit_with_stored_edits(request, &edits),
+            "commit with edits",
+        ),
+        R::SaveAction { action, reply } => {
+            send_store_reply(reply, store.save_action(&action), "save action")
         }
-        StoreRequest::SaveAction { action, reply } => {
-            send_store_reply(reply, store.save_action(&action), "save action");
-        }
-        StoreRequest::UpdateCommandReplyText {
+        R::UpdateCommandReplyText {
             command_id,
             reply_text,
             reply,
-        } => {
-            send_store_reply(
-                reply,
-                store.update_command_reply_text(&command_id, &reply_text),
-                "update command reply",
-            );
+        } => send_store_reply(
+            reply,
+            store.update_command_reply_text(&command_id, &reply_text),
+            "update command reply",
+        ),
+        R::CommandRecords { reply } => {
+            send_store_reply(reply, store.command_records(), "command records")
         }
-        StoreRequest::CommandRecords { reply } => {
-            send_store_reply(reply, store.command_records(), "command records");
-        }
-        StoreRequest::ScrubWithPending { marker, reply } => {
-            send_store_reply(
-                reply,
-                scrub_with_pending(store, &marker),
-                "scrub free space",
-            );
-        }
-        StoreRequest::FinishPendingScrub { marker, reply } => {
-            send_store_reply(
-                reply,
-                store.finish_pending_scrub(&marker),
-                "finish pending scrub",
-            );
-        }
-        _ => {}
+        R::ScrubWithPending { marker, reply } => send_store_reply(
+            reply,
+            scrub_with_pending(store, &marker),
+            "scrub free space",
+        ),
+        R::FinishPendingScrub { marker, reply } => send_store_reply(
+            reply,
+            store.finish_pending_scrub(&marker),
+            "finish pending scrub",
+        ),
+        R::ReadEvents { .. }
+        | R::LatestSequence { .. }
+        | R::ReadModelRow { .. }
+        | R::ReadModelRows { .. }
+        | R::ReadModelRowsSnapshot { .. }
+        | R::ReadModelRowSnapshot { .. }
+        | R::ReadModelThreadSnapshot { .. }
+        | R::ReadModelThreadRowsSnapshot { .. }
+        | R::CommandRecord { .. }
+        | R::Shutdown => {}
+        #[cfg(feature = "test-support")]
+        R::TestAction(_) => {}
     }
 }
 

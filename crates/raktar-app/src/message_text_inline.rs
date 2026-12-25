@@ -491,7 +491,7 @@ pub(crate) fn push_styled_range(
         push_plain_range(runs, range.start..selected_start, highlight);
     }
     let mut selected = highlight;
-    selected.background_color = Some(rgb(palette.selection_background).into());
+    selected.background_color = Some(theme::selected_text_background(palette));
     if selected_start < selected_end {
         runs.push((selected_start..selected_end, selected));
     }

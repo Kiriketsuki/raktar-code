@@ -131,7 +131,7 @@ x11_wait_for_welcome_view() {
             return 2
         fi
         DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-welcome.png" >"$LOG_DIR/x11-scrot.log" 2>&1 || true
-        if btn="$(python3 "$CHECK_VIEWS_PY" welcome "$OUT_DIR/x11-welcome.png" "$wx" "$wy" "$ww" "$wh" 2>"$LOG_DIR/x11-welcome-stats.txt")"; then
+        if btn="$("$CHECK_VIEWS_BIN" welcome "$OUT_DIR/x11-welcome.png" "$wx" "$wy" "$ww" "$wh" 2>"$LOG_DIR/x11-welcome-stats.txt")"; then
             printf '%s' "$btn"
             return 0
         fi
@@ -156,7 +156,7 @@ x11_click_and_wait_home() {
             return 2
         fi
         DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-home.png" >"$LOG_DIR/x11-scrot-home.log" 2>&1 || true
-        if python3 "$CHECK_VIEWS_PY" home "$OUT_DIR/x11-welcome.png" "$OUT_DIR/x11-home.png" "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/x11-home-stats.txt" 2>&1; then
+        if "$CHECK_VIEWS_BIN" home "$OUT_DIR/x11-welcome.png" "$OUT_DIR/x11-home.png" "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/x11-home-stats.txt" 2>&1; then
             return 0
         fi
         sleep 0.5
@@ -175,7 +175,7 @@ x11_verify_and_close() {
         return 1
     fi
     read -r wx wy ww wh <<< "$geom"
-    if ! python3 "$CHECK_VIEWS_PY" window-size "$ww" "$wh" >"$LOG_DIR/x11-size-check.txt" 2>&1; then
+    if ! "$CHECK_VIEWS_BIN" window-size "$ww" "$wh" >"$LOG_DIR/x11-size-check.txt" 2>&1; then
         summary_add "- X11 window size rejected ($(head -n 1 "$LOG_DIR/x11-size-check.txt"))."
         failure_add "X11: window size ${ww}x${wh} looks like an error dialog or undersized window."
         return 1

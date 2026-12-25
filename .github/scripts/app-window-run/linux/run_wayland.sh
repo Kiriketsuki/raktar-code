@@ -196,6 +196,61 @@ wayland_press_start_without_agent() {
     return 1
 }
 
+wayland_drag_cursor() {
+    local x0="$1" y0="$2" x1="$3" y1="$4" log_file="$5"
+    local xm=$(((x0 + x1) / 2)) ym=$(((y0 + y1) / 2))
+    {
+        printf 'wayland_drag (%s,%s) -> (%s,%s) -> (%s,%s)\n' "$x0" "$y0" "$xm" "$ym" "$x1" "$y1"
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $x0 $y0" 2>&1 || true
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg 'seat - cursor press button1' 2>&1 || true
+        sleep 0.15
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $xm $ym" 2>&1 || true
+        sleep 0.20
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $x1 $y1" 2>&1 || true
+        sleep 0.15
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg 'seat - cursor release button1' 2>&1 || true
+    } >> "$log_file" 2>&1
+}
+
+wayland_check_top_bar_drag() {
+    local app_pid="$1" wx="$2" wy="$3" ww="$4" wh="$5"
+    local drag_x=$((wx + ww / 2)) drag_y=$((wy + 18))
+    local info='' wid=0 nx=0 ny=0 nw=0 nh=0 ctrl_x=0 ctrl_y=0
+
+    : > "$LOG_DIR/wayland-drag.log"
+    wayland_drag_cursor "$drag_x" "$drag_y" $((drag_x + 40)) $((drag_y + 25)) "$LOG_DIR/wayland-drag.log"
+    sleep 0.5
+    info="$(wayland_find_window_node "$WAYLAND_SWAY_SOCK" "$app_pid")"
+    if [ -z "$info" ]; then
+        summary_add '- Wayland (sway) top-bar drag: could not read window node after drag. Continuing.'
+        return 0
+    fi
+    read -r wid nx ny nw nh <<< "$info"
+    if [ "$nx" -eq "$wx" ] && [ "$ny" -eq "$wy" ]; then
+        summary_add "- Wayland (sway) top-bar drag (08 B11, A5): runner could not move the floating window with virtual cursor drag (stayed at ($wx,$wy)). Continuing."
+        return 0
+    fi
+    summary_add "- Wayland (sway) top-bar drag (08 B11, A5) moved window from ($wx,$wy) to ($nx,$ny)."
+    wx="$nx"
+    wy="$ny"
+    ctrl_x=$((wx + 23))
+    ctrl_y=$((wy + 18))
+    wayland_drag_cursor "$ctrl_x" "$ctrl_y" $((ctrl_x + 40)) $((ctrl_y + 25)) "$LOG_DIR/wayland-drag.log"
+    sleep 0.5
+    info="$(wayland_find_window_node "$WAYLAND_SWAY_SOCK" "$app_pid")"
+    if [ -n "$info" ]; then
+        read -r wid nx ny nw nh <<< "$info"
+        if [ "$nx" -eq "$wx" ] && [ "$ny" -eq "$wy" ]; then
+            summary_add "- Wayland (sway) top-bar control drag (08 B11, A5) kept window at ($wx,$wy)."
+        else
+            summary_add "- Wayland (sway) top-bar control drag moved window from ($wx,$wy) to ($nx,$ny)."
+            failure_add 'Wayland (sway): top-bar control drag moved the window.'
+            return 1
+        fi
+    fi
+    return 0
+}
+
 wayland_resize_floating() {
     local app_pid="$1" wl_runtime="$2" target_w="$3" target_h="$4" out_png="$5" tag="$6"
     local tries=0 info='' wid=0 wx=0 wy=0 ww=0 wh=0
@@ -386,6 +441,7 @@ wayland_verify_first_launch() {
                 failure_add 'Wayland: top-bar buttons missing on home view.'
                 ok=1
             fi
+            wayland_check_top_bar_drag "$app_pid" "$wx" "$wy" "$ww" "$wh" || ok=1
             wayland_resize_floating "$app_pid" "$wl_runtime" "$WAYLAND_RESIZE_TARGET_W" "$WAYLAND_RESIZE_TARGET_H" "$OUT_DIR/wayland-resized.png" 'resized' || ok=1
         else
             ok=1

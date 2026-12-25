@@ -1,6 +1,17 @@
 name: App window run
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/app-window-run.yml"
+      - ".github/scripts/app-window-run.ps1"
+      - ".github/scripts/app-window-run/**"
   workflow_dispatch:
     inputs:
       short_run:
@@ -35,12 +46,12 @@ permissions:
 
 concurrency:
   group: app-window-run-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   app-window-run:
     name: Run the app in a window
-    if: ${{ (inputs.system || 'windows') == 'windows' || inputs.system == 'both' }}
+    if: ${{ github.event_name == 'push' || (inputs.system || 'windows') == 'windows' || inputs.system == 'both' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -78,7 +89,7 @@ jobs:
 
   app-window-run-linux:
     name: Run the app in a window on Linux
-    if: ${{ inputs.system == 'linux' || inputs.system == 'both' }}
+    if: ${{ github.event_name == 'push' || inputs.system == 'linux' || inputs.system == 'both' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -223,6 +223,27 @@ x11_check_move_and_maximize() {
             wy="$ny"
             ww="$nw"
             wh="$nh"
+            drag_x=$((wx + 23))
+            drag_y=$((wy + 18))
+            x11_drag_pointer "$win_id" "$drag_x" "$drag_y" $((drag_x + 40)) $((drag_y + 25)) "$LOG_DIR/x11-move-max.log"
+            sleep 0.5
+            if geom="$(x11_window_geometry "$win_id")"; then
+                read -r nx ny nw nh <<< "$geom"
+                if [ "$nx" -eq "$wx" ] && [ "$ny" -eq "$wy" ]; then
+                    summary_add "- X11 openbox top-bar control drag (08 B11, A5) kept window at ($wx,$wy)."
+                else
+                    summary_add "- X11 openbox top-bar control drag moved window from ($wx,$wy) to ($nx,$ny)."
+                    failure_add 'X11 openbox: top-bar control drag moved the window.'
+                    wx="$nx"
+                    wy="$ny"
+                    ww="$nw"
+                    wh="$nh"
+                    ok=1
+                fi
+            else
+                failure_add 'X11 openbox: could not read window geometry after control drag.'
+                return 1
+            fi
         else
             summary_add "- X11 openbox top-bar drag did not move window from ($wx,$wy)."
             failure_add 'X11 openbox: top-bar free-space drag did not move the window.'

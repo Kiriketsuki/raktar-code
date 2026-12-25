@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,11 +19,11 @@ use gpui::{
 };
 use raktar_app::draft_view::DRAFT_VIEW_ID;
 use raktar_app::error_notice::ErrorOrigin;
-use raktar_app::error_window::ErrorDialog;
+use raktar_app::error_window::{ErrorDialog, open_error_window_with_quit};
 use raktar_app::home_view::HOME_ADD_CONTROL_ID;
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{
-    AppRuntime, MainWindow, install_quit_observer, open_error_window, open_main_window, start_app,
+    AppRuntime, MainWindow, install_quit_observer, open_main_window, start_app,
 };
 use raktar_app::second_start::{self, StartOutcome};
 use raktar_app::server_binary::SERVER_BINARY_ENV;
@@ -336,20 +336,17 @@ fn b5_e3_a2_missing_server_binary_opens_error_window_before_main_window(cx: &mut
     );
 }
 
-#[gpui::test]
-fn b5_e3_a2_error_window_quit_control_quits_app(cx: &mut TestAppContext) {
-    let quit_called = Arc::new(AtomicBool::new(false));
-    let quit_flag = Arc::clone(&quit_called);
+fn open_tracked_error_window(cx: &mut TestAppContext) -> (Arc<AtomicUsize>, VisualTestContext) {
+    let quit_calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&quit_calls);
     cx.update(|app| {
-        app.on_app_quit(move |_app| {
-            quit_flag.store(true, Ordering::SeqCst);
-            async {}
-        })
-        .detach();
-        open_error_window(
+        open_error_window_with_quit(
             app,
             ErrorOrigin::Startup,
             STARTUP_FAILED_MESSAGE.to_string(),
+            Arc::new(move |_app| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
         );
     });
     cx.run_until_parked();
@@ -360,13 +357,28 @@ fn b5_e3_a2_error_window_quit_control_quits_app(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(window, cx);
     support::activate(&mut visual);
     support::draw(&mut visual);
+    (quit_calls, visual)
+}
+
+#[gpui::test]
+fn b5_e3_a2_error_window_quit_control_quits_app(cx: &mut TestAppContext) {
+    let (quit_calls, mut visual) = open_tracked_error_window(cx);
     let quit = visual
         .debug_bounds(ERROR_DIALOG_QUIT_ID)
         .expect("quit button bounds");
-    assert!(!quit_called.load(Ordering::SeqCst));
+    assert_eq!(quit_calls.load(Ordering::SeqCst), 0);
     visual.simulate_click(quit.center(), Modifiers::none());
     visual.run_until_parked();
-    assert!(quit_called.load(Ordering::SeqCst));
+    assert_eq!(quit_calls.load(Ordering::SeqCst), 1);
+}
+
+#[gpui::test]
+fn b5_e3_a2_error_window_close_quits_app(cx: &mut TestAppContext) {
+    let (quit_calls, mut visual) = open_tracked_error_window(cx);
+    assert_eq!(quit_calls.load(Ordering::SeqCst), 0);
+    assert!(visual.simulate_close());
+    visual.run_until_parked();
+    assert_eq!(quit_calls.load(Ordering::SeqCst), 1);
 }
 
 #[gpui::test]

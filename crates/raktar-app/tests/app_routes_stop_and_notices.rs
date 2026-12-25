@@ -448,6 +448,7 @@ fn b35_a21_route_history_is_not_saved_and_each_window_starts_with_one_entry(
         view.poll_state_writes_due(cx);
     });
     assert!(visual.simulate_close());
+    visual.update(|window, _| window.remove_window());
     drop(visual);
     cx.run_until_parked();
     assert_storage_omits_route_history(dir.path());

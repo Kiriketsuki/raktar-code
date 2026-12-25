@@ -589,7 +589,7 @@ fn s1_low_window_scrolls_page_and_keyboard_focus_comes_into_view(cx: &mut TestAp
     let screen = visual
         .debug_bounds("settings-screen")
         .expect("settings screen");
-    for _ in 0..11 {
+    for _ in 0..12 {
         support::press(&mut visual, "tab");
         support::draw(&mut visual);
     }

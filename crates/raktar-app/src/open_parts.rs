@@ -1,3 +1,16 @@
+pub const FRAME_OVERLAY_SUFFIX: &str = "-overlay";
+
+pub fn is_frame_overlay(part: &str) -> bool {
+    part.ends_with(FRAME_OVERLAY_SUFFIX)
+}
+
+fn first_non_overlay_index(stack: &[OpenPart]) -> usize {
+    stack
+        .iter()
+        .position(|item| !is_frame_overlay(&item.id))
+        .unwrap_or(stack.len())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenPart {
     id: String,
@@ -25,7 +38,13 @@ impl OpenParts {
     pub fn open(self, part: impl Into<String>) -> Self {
         let id = part.into();
         let mut next = self.remove(&id);
-        next.stack.push(OpenPart { id, busy: false });
+        let entry = OpenPart { id, busy: false };
+        if is_frame_overlay(&entry.id) {
+            let pos = first_non_overlay_index(&next.stack);
+            next.stack.insert(pos, entry);
+        } else {
+            next.stack.push(entry);
+        }
         next
     }
 
@@ -33,15 +52,21 @@ impl OpenParts {
         let id = part.into();
         let mut next = self.remove(&id);
         let entry = OpenPart { id, busy: false };
+        if is_frame_overlay(&entry.id) {
+            let pos = first_non_overlay_index(&next.stack);
+            next.stack.insert(pos, entry);
+            return next;
+        }
         if let Some(pos) = next.stack.iter().position(|item| item.id == anchor) {
-            next.stack.insert(pos + 1, entry);
+            let min_pos = first_non_overlay_index(&next.stack);
+            next.stack.insert((pos + 1).max(min_pos), entry);
         } else {
             next.stack.push(entry);
         }
         next
     }
 
-    pub fn has_part_above(&self, anchor: &str, ignored: &[&str], ignored_suffix: &str) -> bool {
+    pub fn has_part_above(&self, anchor: &str, ignored: &[&str]) -> bool {
         let Some(pos) = self.stack.iter().position(|item| item.id == anchor) else {
             return false;
         };
@@ -49,7 +74,7 @@ impl OpenParts {
             .get(pos + 1..)
             .unwrap_or(&[])
             .iter()
-            .any(|item| !item.id.ends_with(ignored_suffix) && !ignored.contains(&item.id.as_str()))
+            .any(|item| !ignored.contains(&item.id.as_str()))
     }
 
     pub fn remove(self, part: &str) -> Self {

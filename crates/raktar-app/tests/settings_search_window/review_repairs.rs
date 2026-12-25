@@ -1,12 +1,17 @@
 //! GPUI window tests for review repairs M2 to M6, L2 and L3.
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, point, px};
+use raktar_app::catalog_data::{ProjectRow, ThreadRow};
+use raktar_app::route_view::{CatalogData, Route};
 use raktar_app::settings_search_texts as search_texts;
+use raktar_app::work_panel_view::WORK_PANEL_TOGGLE_ID;
+use raktar_client::CatalogPhase;
 
 use super::{
-    FRAME_DRAW_LIMIT, QUERY_CLOCK, ROW_CLOCK_ID, SHORT_WIDTH, THRESHOLD_HEIGHT, THRESHOLD_NARROW,
-    click_selector, focused_handle, open_app, open_settings, resize_and_draw, search_field_focused,
-    support, type_in_search_box,
+    FRAME_DRAW_LIMIT, QUERY_CLOCK, ROW_CLOCK_ID, SCREEN_ID, SHORT_WIDTH, THRESHOLD_HEIGHT,
+    THRESHOLD_NARROW, WIDE_HEIGHT, click_selector, focused_handle, open_app, open_settings,
+    resize_and_draw, search_field_focused, search_query, support, type_in_search_box,
+    with_main_view,
 };
 
 const PLACE_TOLERANCE: f32 = 1.0;
@@ -401,4 +406,73 @@ fn l3_narrow_trigger_aria_expanded_and_single_status_announcements(cx: &mut Test
         super::count_a11y_nodes(&empty_tree, "Label", search_texts::NO_MATCH_MESSAGE),
         0
     );
+}
+
+const WORK_PANEL_DOCKED_WIDTH: i32 = 1200;
+const WORK_PANEL_OVERLAY_WIDTH: i32 = 950;
+
+fn work_panel_is_open(visual: &mut VisualTestContext, window: AnyWindowHandle) -> bool {
+    with_main_view(visual, window, |view, _, _| {
+        view.current_work_panel_state().open
+    })
+}
+
+fn open_thread_with_work_panel(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    let catalog = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: "p1".to_string(),
+            title: "Work".to_string(),
+            workspace_root: String::new(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: vec![ThreadRow::plain("t1", "p1", "Alpha")].into(),
+    };
+    with_main_view(visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: "env-1".to_string(),
+                thread_id: "t1".to_string(),
+            },
+            window,
+            cx,
+        );
+        view.apply_catalog_data(catalog, cx);
+    });
+    support::draw(visual);
+    click_selector(visual, WORK_PANEL_TOGGLE_ID);
+    assert!(work_panel_is_open(visual, window));
+}
+
+#[gpui::test]
+fn r2_m2_resize_with_open_work_panel_keeps_escape_on_search_and_work_panel_open(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual) =
+        open_app(cx, "r2-m2-work-panel", WORK_PANEL_DOCKED_WIDTH, WIDE_HEIGHT);
+    open_thread_with_work_panel(&mut visual, window);
+    open_settings(&mut visual);
+    type_in_search_box(&mut visual, QUERY_CLOCK);
+
+    // Narrowing into work-panel overlay width registers work-panel-overlay below Settings.
+    resize_and_draw(&mut visual, WORK_PANEL_OVERLAY_WIDTH, WIDE_HEIGHT);
+    assert!(work_panel_is_open(&mut visual, window));
+    assert_eq!(search_query(&mut visual, window), QUERY_CLOCK);
+
+    // Escape clears search first and leaves both Settings and the work panel open.
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(search_query(&mut visual, window).is_empty());
+    assert!(support::bounds_of(&mut visual, SCREEN_ID).is_some());
+    assert!(work_panel_is_open(&mut visual, window));
+
+    // Narrowing further with search text still opens the narrow search overlay.
+    type_in_search_box(&mut visual, QUERY_CLOCK);
+    resize_and_draw(&mut visual, THRESHOLD_NARROW, WIDE_HEIGHT);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(search_query(&mut visual, window).is_empty());
+    assert!(work_panel_is_open(&mut visual, window));
 }

@@ -361,7 +361,6 @@ fn m5_open_above_keeps_dialog_on_top_and_preserves_escape_order() {
     assert!(parts.has_part_above(
         "settings-screen",
         &["settings-search-panel", "settings-search-query"],
-        "-overlay",
     ));
     let ids: Vec<&str> = parts.part_ids().collect();
     assert_eq!(
@@ -378,7 +377,6 @@ fn m5_open_above_keeps_dialog_on_top_and_preserves_escape_order() {
     assert!(!parts.has_part_above(
         "settings-screen",
         &["settings-search-panel", "settings-search-query"],
-        "-overlay",
     ));
     let (parts, second) = parts.escape(false);
     assert_eq!(

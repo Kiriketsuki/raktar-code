@@ -1,8 +1,7 @@
-use crate::open_parts::{EscapeOutcome, OpenParts};
+use crate::open_parts::{EscapeOutcome, OpenParts, is_frame_overlay};
 use gpui::{App, Entity, KeyDownEvent, Window};
 use std::collections::BTreeMap;
 
-const FRAME_OVERLAY_SUFFIX: &str = "-overlay";
 const SETTINGS_SCREEN_PART_ID: &str = "settings-screen";
 const SETTINGS_SEARCH_QUERY_PART_ID: &str = "settings-search-query";
 
@@ -35,8 +34,7 @@ impl OpenPartsState {
     }
 
     pub fn has_part_above(&self, anchor: &str, ignored: &[&str]) -> bool {
-        self.parts
-            .has_part_above(anchor, ignored, FRAME_OVERLAY_SUFFIX)
+        self.parts.has_part_above(anchor, ignored)
     }
 
     pub(crate) fn close(&mut self, id: &str) {
@@ -61,15 +59,13 @@ impl OpenPartsState {
     }
 
     pub fn modal_is_open(&self) -> bool {
-        self.parts
-            .part_ids()
-            .any(|part| !part.ends_with(FRAME_OVERLAY_SUFFIX))
+        self.parts.part_ids().any(|part| !is_frame_overlay(part))
     }
 
     pub fn only_settings_modal_is_open(&self) -> bool {
         let mut has_settings = false;
         for part in self.parts.part_ids() {
-            if part.ends_with(FRAME_OVERLAY_SUFFIX) {
+            if is_frame_overlay(part) {
                 continue;
             }
             if part == SETTINGS_SCREEN_PART_ID {

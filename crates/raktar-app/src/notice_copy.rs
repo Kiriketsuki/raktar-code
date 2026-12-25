@@ -192,7 +192,7 @@ fn attach_copy_key_handler(
     })
 }
 
-fn selection_highlights(
+pub(crate) fn selection_highlights(
     text: &str,
     selection: Option<Range<usize>>,
     palette: Palette,
@@ -208,7 +208,7 @@ fn selection_highlights(
     vec![(
         start..end,
         HighlightStyle {
-            background_color: Some(rgb(palette.selection_background).into()),
+            background_color: Some(theme::selected_text_background(palette)),
             ..Default::default()
         },
     )]

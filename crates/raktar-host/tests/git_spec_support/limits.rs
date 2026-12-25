@@ -2,17 +2,19 @@ use std::fs;
 use std::path::Path;
 
 use raktar_host::{
-    HostErrorTag, MAX_GIT_LIST_OUTPUT_BYTES, MAX_GIT_SHORT_OUTPUT_BYTES, MAX_PATCH_BYTES,
-    MAX_UNTRACKED_FILE_BYTES, spawn_host,
+    DEFAULT_GIT_TIMEOUT_MS, HostConfig, HostErrorTag, MAX_GIT_LIST_OUTPUT_BYTES,
+    MAX_GIT_SHORT_OUTPUT_BYTES, MAX_PATCH_BYTES, MAX_UNTRACKED_FILE_BYTES, spawn_host,
 };
 
 use crate::git_spec_support::{standin_program, write_control};
 use crate::git_support::{TempDir, host_config_with_git_timeout, read_diff, read_state};
 
+const EXPECTED_DEFAULT_GIT_TIMEOUT_MS: u64 = 30_000;
 const NORMAL_TIMEOUT_MS: u64 = 5_000;
 const SHORT_TIMEOUT_MS: u64 = 150;
 const SLEEP_PAST_LIMIT_MS: &str = "sleep:1000";
 const STATE_FILE: &str = "tracked.txt";
+const UNTRACKED_FILE: &str = "untracked.txt";
 
 pub(crate) async fn a11_repository_state_bounds() {
     let dir = TempDir::new("a11");
@@ -280,4 +282,45 @@ async fn check_overflow_ends(host: &raktar_host::HostTask, dir: TempDir) {
         .await
         .expect("untracked list over bound gives partial result");
     assert!(partial.is_truncated);
+}
+
+// 19-A13-01 and 19-A13-02 (spec 19 A13): 30s default timeout and skipped query timeouts.
+pub(crate) async fn task_476_19_a13_01_02_default_timeout_and_skipped_queries() {
+    assert_eq!(DEFAULT_GIT_TIMEOUT_MS, EXPECTED_DEFAULT_GIT_TIMEOUT_MS);
+    assert_eq!(
+        HostConfig::default().git_timeout_ms,
+        EXPECTED_DEFAULT_GIT_TIMEOUT_MS
+    );
+    let dir = TempDir::new("task-476-a13-skipped");
+    fs::write(dir.path().join(UNTRACKED_FILE), "new\n").expect("write untracked file");
+    let host = spawn_host(host_config_with_git_timeout(
+        &standin_program(),
+        SHORT_TIMEOUT_MS,
+    ));
+    let folder = dir.folder();
+    for key in ["branch", "head", "config"] {
+        write_control(dir.path(), &[(key, SLEEP_PAST_LIMIT_MS)]);
+        let error = read_state(&host.handle, &folder)
+            .await
+            .expect_err("state query timeout fails");
+        assert_eq!(error.tag(), HostErrorTag::GitError, "state query {key}");
+    }
+    write_control(dir.path(), &[("head", SLEEP_PAST_LIMIT_MS)]);
+    let error = read_diff(&host.handle, &folder, STATE_FILE, None, false)
+        .await
+        .expect_err("head timeout fails file diff");
+    assert_eq!(error.tag(), HostErrorTag::GitError);
+    write_control(
+        dir.path(),
+        &[
+            ("patch_file", "empty"),
+            ("status_file", "untracked_echo"),
+            ("patch_untracked", "valid"),
+            ("numstat_untracked", SLEEP_PAST_LIMIT_MS),
+        ],
+    );
+    let error = read_diff(&host.handle, &folder, UNTRACKED_FILE, None, false)
+        .await
+        .expect_err("numstat_untracked timeout fails file diff");
+    assert_eq!(error.tag(), HostErrorTag::GitError);
 }

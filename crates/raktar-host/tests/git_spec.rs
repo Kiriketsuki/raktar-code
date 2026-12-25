@@ -37,6 +37,10 @@ fn main() {
         git_spec_support::limits::a13_time_limits_and_overflow_ends
     );
     run!(
+        "task_476_19_a13_01_02_default_timeout_and_skipped_queries",
+        git_spec_support::limits::task_476_19_a13_01_02_default_timeout_and_skipped_queries
+    );
+    run!(
         "a14_reads_avoid_user_programs_and_inherited_repository",
         git_spec_support::settings::a14_reads_avoid_user_programs_and_inherited_repository
     );

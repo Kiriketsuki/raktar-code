@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
-    TestAppContext, VisualTestContext, point, px, size,
+    AnyWindowHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
-use raktar_app::approval_card::{ApprovalAnswerPort, ApprovalAnswerRequest};
+use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
@@ -157,19 +157,19 @@ fn simulate_clicks(
     click_count: usize,
     modifiers: Modifiers,
 ) {
-    visual.simulate_event(PlatformInput::MouseDown(MouseDownEvent {
+    visual.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
         position,
         modifiers,
         click_count,
         first_mouse: false,
-    }));
-    visual.simulate_event(PlatformInput::MouseUp(MouseUpEvent {
+    });
+    visual.simulate_event(MouseUpEvent {
         button: MouseButton::Left,
         position,
         modifiers,
         click_count,
-    }));
+    });
     support::draw(visual);
 }
 
@@ -181,12 +181,12 @@ fn copy_clipboard(visual: &mut VisualTestContext) -> Option<String> {
 
 #[derive(Default, Clone)]
 struct RecordingApprovalPort {
-    requests: Arc<Mutex<Vec<ApprovalAnswerRequest>>>,
+    requests: Arc<Mutex<Vec<ApprovalAnswerCall>>>,
 }
 
 impl ApprovalAnswerPort for RecordingApprovalPort {
-    fn start_answer(&mut self, request: ApprovalAnswerRequest) -> Result<(), String> {
-        self.requests.lock().expect("requests lock").push(request);
+    fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String> {
+        self.requests.lock().expect("requests lock").push(call);
         Ok(())
     }
 }

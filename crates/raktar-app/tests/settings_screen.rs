@@ -333,11 +333,21 @@ fn b216_b217_b218_a65_navigation_start_page_and_narrow_strip(cx: &mut TestAppCon
     let composer = visual
         .debug_bounds("settings-nav-composer")
         .expect("composer nav");
-    assert!(basic.origin.y < look.origin.y && look.origin.y < composer.origin.y);
+    let keyboard = visual
+        .debug_bounds("settings-nav-keyboard")
+        .expect("keyboard nav");
+    let providers = visual
+        .debug_bounds("settings-nav-providers")
+        .expect("providers nav");
+    assert!(
+        basic.origin.y < look.origin.y
+            && look.origin.y < composer.origin.y
+            && composer.origin.y < keyboard.origin.y
+            && keyboard.origin.y < providers.origin.y
+    );
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(texts::GROUP_GENERAL_LABEL));
     assert!(tree.contains(texts::GROUP_AGENTS_LABEL));
-    assert!(visual.debug_bounds("settings-nav-keyboard").is_none());
     visual.simulate_resize(size(px(767.0), px(700.0)));
     visual.run_until_parked();
     support::draw(&mut visual);
@@ -351,6 +361,7 @@ fn b216_b217_b218_a65_navigation_start_page_and_narrow_strip(cx: &mut TestAppCon
     assert!(tree.contains(texts::PAGE_BASIC_TITLE));
     assert!(tree.contains(texts::PAGE_LOOK_TITLE));
     assert!(tree.contains(texts::PAGE_COMPOSER_TITLE));
+    assert!(tree.contains(texts::PAGE_KEYBOARD_TITLE));
 }
 
 #[gpui::test]
@@ -586,7 +597,7 @@ fn s1_low_window_scrolls_page_and_keyboard_focus_comes_into_view(cx: &mut TestAp
     let screen = visual
         .debug_bounds("settings-screen")
         .expect("settings screen");
-    for _ in 0..11 {
+    for _ in 0..12 {
         support::press(&mut visual, "tab");
         support::draw(&mut visual);
     }

@@ -20,6 +20,7 @@ use crate::app_lifecycle::{
     take_local_state_write_failures, window_bounds_of,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
+use crate::binding_problem_notice::BindingProblemNoticeTracker;
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::control_look::{
@@ -232,6 +233,9 @@ pub struct MainWindow {
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
     pub(crate) environment: EnvironmentViewData,
     pub(crate) applied_shortcuts: AppliedShortcuts,
+    pub(crate) binding_problem_notice: BindingProblemNoticeTracker,
+    pub(crate) binding_call:
+        Option<std::sync::Arc<dyn crate::keyboard_bindings_wiring::BindingCall>>,
     applied_title: Option<String>,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
@@ -289,6 +293,8 @@ impl MainWindow {
             notice_view: None,
             environment: EnvironmentViewData::NotReadYet,
             applied_shortcuts: initial_shortcuts(cx),
+            binding_problem_notice: BindingProblemNoticeTracker::new(),
+            binding_call: None,
             applied_title: None,
             minimize_focus: control_focus_handle(cx),
             maximize_focus: control_focus_handle(cx),
@@ -329,6 +335,7 @@ impl MainWindow {
         self.install_thread_actions(cx);
         self.install_add_step_events(window, cx);
         self.install_providers_events(window, cx);
+        self.install_keyboard_bindings_events(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);
         });
@@ -391,6 +398,7 @@ impl MainWindow {
         }
         self.sync_add_step_environment(cx);
         self.sync_providers_page(cx);
+        self.sync_keyboard_bindings_page(cx);
         self.poll_add_step(cx);
         self.poll_send_saves(cx);
         self.tick_approval_hold(cx);
@@ -435,6 +443,7 @@ impl MainWindow {
         self.sync_rename_for_connection(cx);
         self.sync_queue_connection(cx);
         self.sync_pending_thread_visits(cx);
+        self.sync_keyboard_bindings_page(cx);
         true
     }
 
@@ -524,6 +533,14 @@ impl MainWindow {
                     crate::providers_form_model::ProvidersEvent::CheckReply { command_id, result },
                     cx,
                 );
+                true
+            }
+            ShellEvent::KeyboardBindingSave { command_id, result } => {
+                self.on_keyboard_binding_save_reply(command_id, result, cx);
+                true
+            }
+            ShellEvent::KeyboardBindingReset { command_id, result } => {
+                self.on_keyboard_binding_reset_reply(command_id, result, cx);
                 true
             }
             event => self.apply_thread_shell_event(event, cx),

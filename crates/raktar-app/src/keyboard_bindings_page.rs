@@ -1,0 +1,624 @@
+//! GPUI keyboard bindings page of spec 15 B31 to B38 and E3 to E22.
+
+use std::collections::HashMap;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
+    KeyDownEvent, Render, Role, ScrollHandle, Stateful, Window, div, px, rgb,
+};
+use raktar_client::ConnectionState;
+
+use crate::a11y_label::as_accessible_label;
+use crate::client_ids::random_id_source;
+use crate::control_look::{
+    ControlLook, apply_control_look, control_focus_handle, sync_focus_origin, window_focus_origin,
+    with_control_hint,
+};
+use crate::control_look_rule::FocusOrigin;
+use crate::environment_data::EnvironmentViewData;
+use crate::keyboard_bindings_model::{
+    BindingRow, BindingRowId, KeyboardBindingsAction, KeyboardBindingsEnvironment,
+    KeyboardBindingsEvent, KeyboardBindingsModel,
+};
+use crate::keyboard_bindings_recording::{RecordKeyInput, RecordModifiers};
+use crate::keyboard_bindings_texts as texts;
+use crate::main_window::{current_theme, heading_text};
+use crate::providers_page_fields::environment_name;
+use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
+use crate::settings_controls::render_page_heading;
+use crate::settings_texts;
+use crate::shared_texts::DISABLED_DESCRIPTION;
+use crate::theme::{
+    COMPOSER_GAP, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, Palette,
+    SETTINGS_CONTENT_PADDING, TEXT_SIZE_BODY, Theme,
+};
+
+pub const KEYBOARD_BINDINGS_PAGE_ID: &str = "settings-page-keyboard";
+pub const KEYBOARD_BINDINGS_CONNECTION_NOTE_ID: &str = "keyboard-bindings-note-connection";
+pub const KEYBOARD_BINDINGS_READ_ONLY_NOTE_ID: &str = "keyboard-bindings-note-read-only";
+pub const KEYBOARD_BINDINGS_EMPTY_NOTE_ID: &str = "keyboard-bindings-note-empty";
+
+const PAGE_SCROLL_BAR_ID: &str = "scroll-bar-keyboard-bindings-page";
+const SCROLL_CONTENT_ID: &str = "keyboard-bindings-scroll-content";
+const DESCRIPTION_NOTE_ID: &str = "keyboard-bindings-description";
+const SECTION_HEADING_ID: &str = "keyboard-bindings-section-new-thread";
+const CLEAR_HINT: &str = "Select to clear the shortcut";
+const SAVE_HINT: &str = "Select to save the shortcut";
+const RESET_HINT: &str = "Select to reset to the default shortcut";
+const ROW_STEP_ONE: usize = 1;
+
+pub fn binding_row_id(index: usize) -> String {
+    format!("keyboard-binding-row-{index}")
+}
+
+pub fn binding_record_id(index: usize) -> String {
+    format!("keyboard-binding-record-{index}")
+}
+
+pub fn binding_clear_id(index: usize) -> String {
+    format!("keyboard-binding-clear-{index}")
+}
+
+pub fn binding_save_id(index: usize) -> String {
+    format!("keyboard-binding-save-{index}")
+}
+
+pub fn binding_reset_id(index: usize) -> String {
+    format!("keyboard-binding-reset-{index}")
+}
+
+pub fn binding_conflict_id(index: usize) -> String {
+    format!("keyboard-binding-conflict-{index}")
+}
+
+pub fn binding_condition_id(index: usize) -> String {
+    format!("keyboard-binding-condition-{index}")
+}
+
+struct RowFocusHandles {
+    record: FocusHandle,
+    clear: FocusHandle,
+    save: FocusHandle,
+    reset: FocusHandle,
+}
+
+impl RowFocusHandles {
+    fn new(cx: &mut Context<KeyboardBindingsPage>) -> Self {
+        Self {
+            record: control_focus_handle(cx),
+            clear: control_focus_handle(cx),
+            save: control_focus_handle(cx),
+            reset: control_focus_handle(cx),
+        }
+    }
+}
+
+struct ButtonSpec<'a> {
+    id: String,
+    label: String,
+    aria_label: String,
+    hint: &'static str,
+    border: u32,
+    enabled: bool,
+    focus: &'a FocusHandle,
+    event: KeyboardBindingsEvent,
+}
+
+/// Settings page view for editing keyboard bindings.
+pub struct KeyboardBindingsPage {
+    model: KeyboardBindingsModel,
+    open: bool,
+    page_scroll: ScrollHandle,
+    page_bar: Entity<ScrollBarView>,
+    row_focus: HashMap<BindingRowId, RowFocusHandles>,
+    last_environment: Option<EnvironmentViewData>,
+    last_connected: Option<bool>,
+    last_name: Option<String>,
+}
+
+impl EventEmitter<KeyboardBindingsAction> for KeyboardBindingsPage {}
+
+impl KeyboardBindingsPage {
+    /// Create a closed keyboard bindings page with default state.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let model = KeyboardBindingsModel::new(None, KeyboardBindingsEnvironment::default());
+        let page_scroll = ScrollHandle::new();
+        let page_bar = ScrollBarView::spawn(
+            ScrollSource::Handle(page_scroll.clone()),
+            PAGE_SCROLL_BAR_ID,
+            cx.entity_id(),
+            cx,
+        );
+        let mut page = Self {
+            model,
+            open: false,
+            page_scroll,
+            page_bar,
+            row_focus: HashMap::new(),
+            last_environment: None,
+            last_connected: None,
+            last_name: None,
+        };
+        page.ensure_row_focus_handles(cx);
+        page
+    }
+
+    pub fn model(&self) -> &KeyboardBindingsModel {
+        &self.model
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.model.is_recording()
+    }
+
+    pub fn open_page(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        self.apply_event(KeyboardBindingsEvent::Open, cx);
+    }
+
+    pub fn leave_page(&mut self, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        let bar = self.page_bar.clone();
+        bar.update(cx, |bar, cx| bar.cancel_drag(cx));
+        self.apply_event(KeyboardBindingsEvent::Leave, cx);
+    }
+
+    pub fn apply_from_main(&mut self, event: KeyboardBindingsEvent, cx: &mut Context<Self>) {
+        self.apply_event(event, cx);
+    }
+
+    pub fn sync_from_main(
+        &mut self,
+        environment: &EnvironmentViewData,
+        connection: ConnectionState,
+        cx: &mut Context<Self>,
+    ) {
+        for event in self.sync_events(environment, connection) {
+            self.apply_event(event, cx);
+        }
+    }
+
+    pub fn handle_record_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.model.is_recording() {
+            return false;
+        }
+        let modifiers = event.keystroke.modifiers;
+        let input = RecordKeyInput {
+            key: event.keystroke.key.clone(),
+            modifiers: RecordModifiers {
+                control: modifiers.control,
+                alt: modifiers.alt,
+                shift: modifiers.shift,
+                platform: modifiers.platform,
+                function: modifiers.function,
+            },
+            is_held: event.is_held,
+        };
+        self.apply_event(KeyboardBindingsEvent::RecordKey(input), cx);
+        true
+    }
+
+    pub fn tab_stops(&self) -> Vec<FocusHandle> {
+        let mut stops = Vec::new();
+        if !self.model.editable() {
+            return stops;
+        }
+        for row in self.model.rows() {
+            let Some(handles) = self.row_focus.get(&row.id) else {
+                continue;
+            };
+            stops.push(handles.record.clone());
+            if !row.recording && !row.is_empty_chord() {
+                stops.push(handles.clear.clone());
+            }
+            if self.model.row_can_save(row) {
+                stops.push(handles.save.clone());
+            }
+            if self.model.row_can_reset(row) {
+                stops.push(handles.reset.clone());
+            }
+        }
+        stops
+    }
+
+    fn sync_events(
+        &mut self,
+        environment: &EnvironmentViewData,
+        connection: ConnectionState,
+    ) -> Vec<KeyboardBindingsEvent> {
+        let mut events = Vec::new();
+        let connected = connection == ConnectionState::Connected;
+        let name = environment_name(environment);
+        if self.last_connected != Some(connected)
+            || self.last_name.as_deref() != Some(name.as_str())
+        {
+            let current = self.model.environment();
+            events.push(KeyboardBindingsEvent::Environment(
+                KeyboardBindingsEnvironment {
+                    connected,
+                    can_update: current.can_update,
+                    environment_name: name.clone(),
+                    platform: current.platform,
+                },
+            ));
+            self.last_connected = Some(connected);
+            self.last_name = Some(name);
+        }
+        if self.last_environment.as_ref() != Some(environment) {
+            events.push(KeyboardBindingsEvent::ServerBindings(
+                environment.keyboard_bindings().cloned(),
+            ));
+            self.last_environment = Some(environment.clone());
+        }
+        events
+    }
+
+    fn apply_event(&mut self, event: KeyboardBindingsEvent, cx: &mut Context<Self>) {
+        let mut source = random_id_source;
+        let actions = self.model.apply_in_place(event, &mut source);
+        self.ensure_row_focus_handles(cx);
+        for action in actions {
+            cx.emit(action);
+        }
+        cx.notify();
+    }
+
+    fn ensure_row_focus_handles(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<BindingRowId> = self.model.rows().iter().map(|row| row.id).collect();
+        self.row_focus.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.row_focus
+                .entry(id)
+                .or_insert_with(|| RowFocusHandles::new(cx));
+        }
+    }
+}
+
+impl Render for KeyboardBindingsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_focus_origin(window, cx);
+        let content = self.render_content(window, cx);
+        let source = ScrollSource::Handle(self.page_scroll.clone());
+        let bar = self.page_bar.clone();
+        div()
+            .id(KEYBOARD_BINDINGS_PAGE_ID)
+            .debug_selector(|| KEYBOARD_BINDINGS_PAGE_ID.to_string())
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .on_key_down(cx.listener(move |_this, event: &KeyDownEvent, window, cx| {
+                if handle_scroll_key(&source, &bar, event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(content)
+            .child(self.page_bar.clone())
+            .into_any_element()
+    }
+}
+
+impl KeyboardBindingsPage {
+    fn render_content(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_row_focus_handles(cx);
+        let theme = current_theme(cx);
+        let origin = window_focus_origin(window, cx);
+        let mut content = div()
+            .id(SCROLL_CONTENT_ID)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .gap(px(CONTENT_GAP))
+            .px(px(SETTINGS_CONTENT_PADDING))
+            .py(px(CONTENT_GAP))
+            .child(render_page_heading(
+                &theme,
+                settings_texts::PAGE_KEYBOARD_TITLE,
+            ))
+            .child(note_label(
+                DESCRIPTION_NOTE_ID,
+                texts::PAGE_DESCRIPTION.to_string(),
+                theme.palette.muted_foreground,
+            ));
+        content = self
+            .append_status_note(content, &theme)
+            .child(section_heading(&theme, texts::SECTION_NEW_THREAD));
+        if self.model.rows().is_empty() {
+            return content
+                .child(note_label(
+                    KEYBOARD_BINDINGS_EMPTY_NOTE_ID,
+                    texts::EMPTY_ROWS_NOTE.to_string(),
+                    theme.palette.muted_foreground,
+                ))
+                .into_any_element();
+        }
+        for (index, row) in self.model.rows().iter().enumerate() {
+            if let Some(element) = self.render_row(index, row, &theme, origin, cx) {
+                content = content.child(element);
+            }
+        }
+        content.into_any_element()
+    }
+
+    fn append_status_note(&self, content: Stateful<Div>, theme: &Theme) -> Stateful<Div> {
+        if let Some(note) = self.model.connection_note() {
+            return content.child(note_label(
+                KEYBOARD_BINDINGS_CONNECTION_NOTE_ID,
+                note,
+                theme.palette.muted_foreground,
+            ));
+        }
+        if let Some(note) = self.model.read_only_note() {
+            return content.child(note_label(
+                KEYBOARD_BINDINGS_READ_ONLY_NOTE_ID,
+                note.to_string(),
+                theme.palette.muted_foreground,
+            ));
+        }
+        content
+    }
+
+    fn render_row(
+        &self,
+        index: usize,
+        row: &BindingRow,
+        theme: &Theme,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let handles = self.row_focus.get(&row.id)?;
+        let action_name = texts::action_label(&row.stored.action);
+        let row_id = binding_row_id(index);
+        let debug_id = row_id.clone();
+        let controls =
+            self.render_row_controls(index, row, action_name, handles, theme, origin, cx);
+        let mut card = row_card(row_id, debug_id, theme).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(CONTENT_GAP))
+                .child(row_summary(index, row, action_name, theme))
+                .child(controls),
+        );
+        if let Some(conflict) = self.model.row_conflict(row) {
+            let warning = conflict.warning_text(self.model.environment().platform);
+            card = card.child(note_label(
+                binding_conflict_id(index),
+                warning,
+                theme.palette.danger,
+            ));
+        }
+        Some(card.into_any_element())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_row_controls(
+        &self,
+        index: usize,
+        row: &BindingRow,
+        action_name: &'static str,
+        handles: &RowFocusHandles,
+        theme: &Theme,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let specs = self.row_button_specs(index, row, action_name, handles, theme.palette);
+        let mut bar = div().flex().flex_row().items_center().gap(px(CONTENT_GAP));
+        for spec in specs {
+            bar = bar.child(render_binding_button(theme.palette, origin, spec, cx));
+        }
+        bar
+    }
+
+    fn row_button_specs<'a>(
+        &self,
+        index: usize,
+        row: &BindingRow,
+        action_name: &'static str,
+        handles: &'a RowFocusHandles,
+        palette: Palette,
+    ) -> Vec<ButtonSpec<'a>> {
+        let row_id = row.id;
+        let editable = self.model.editable();
+        let number = index.saturating_add(ROW_STEP_ONE);
+        let mut specs = vec![
+            self.record_spec(index, row, action_name, &handles.record, palette),
+            make_spec(
+                binding_clear_id(index),
+                texts::CLEAR_LABEL.to_string(),
+                format!("Clear {action_name} shortcut {number}"),
+                CLEAR_HINT,
+                palette.border,
+                editable && !row.recording && !row.is_empty_chord(),
+                &handles.clear,
+                KeyboardBindingsEvent::ClearChord(row_id),
+            ),
+        ];
+        if self.model.row_shows_save(row) {
+            specs.push(make_spec(
+                binding_save_id(index),
+                self.model.row_save_label(row_id).to_string(),
+                format!("Save {action_name} shortcut {number}"),
+                SAVE_HINT,
+                palette.border,
+                self.model.row_can_save(row),
+                &handles.save,
+                KeyboardBindingsEvent::SaveRow(row_id),
+            ));
+        }
+        specs.push(make_spec(
+            binding_reset_id(index),
+            self.model.row_reset_label(row_id).to_string(),
+            format!("Reset {action_name} shortcut {number}"),
+            RESET_HINT,
+            palette.border,
+            self.model.row_can_reset(row),
+            &handles.reset,
+            KeyboardBindingsEvent::ResetRow(row_id),
+        ));
+        specs
+    }
+
+    fn record_spec<'a>(
+        &self,
+        index: usize,
+        row: &BindingRow,
+        action_name: &'static str,
+        focus: &'a FocusHandle,
+        palette: Palette,
+    ) -> ButtonSpec<'a> {
+        let number = index.saturating_add(ROW_STEP_ONE);
+        let text = if row.recording {
+            texts::RECORD_PROMPT.to_string()
+        } else {
+            texts::chord_display_label(&row.draft_chord, self.model.environment().platform)
+        };
+        let border = if row.recording {
+            palette.accent
+        } else {
+            palette.border
+        };
+        make_spec(
+            binding_record_id(index),
+            text.clone(),
+            format!("{action_name} shortcut {number}: {text}"),
+            texts::RECORD_HINT,
+            border,
+            self.model.editable(),
+            focus,
+            KeyboardBindingsEvent::StartRecording(row.id),
+        )
+    }
+}
+
+fn section_heading(theme: &Theme, title: &'static str) -> Stateful<Div> {
+    div()
+        .id(SECTION_HEADING_ID)
+        .role(Role::Heading)
+        .aria_label(title)
+        .child(heading_text(theme, title))
+}
+
+fn row_summary(index: usize, row: &BindingRow, action_name: &'static str, theme: &Theme) -> Div {
+    let condition = texts::condition_label(row.stored.condition.as_deref());
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(COMPOSER_GAP))
+        .child(note_label(
+            format!("keyboard-binding-action-{index}"),
+            action_name.to_string(),
+            theme.palette.foreground,
+        ))
+        .child(note_label(
+            binding_condition_id(index),
+            condition,
+            theme.palette.muted_foreground,
+        ))
+}
+
+fn row_card(row_id: String, debug_id: String, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(row_id)
+        .debug_selector(move || debug_id.clone())
+        .flex()
+        .flex_col()
+        .gap(px(CONTENT_GAP))
+        .px(px(CONTROL_PADDING_X))
+        .py(px(CONTROL_PADDING_Y))
+        .border_1()
+        .border_color(rgb(theme.palette.border))
+        .rounded_sm()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_spec<'a>(
+    id: String,
+    label: String,
+    aria_label: String,
+    hint: &'static str,
+    border: u32,
+    enabled: bool,
+    focus: &'a FocusHandle,
+    event: KeyboardBindingsEvent,
+) -> ButtonSpec<'a> {
+    ButtonSpec {
+        id,
+        label,
+        aria_label,
+        hint,
+        border,
+        enabled,
+        focus,
+        event,
+    }
+}
+
+fn note_label(id: impl Into<String>, text: String, color: u32) -> Stateful<Div> {
+    let id = id.into();
+    let debug = id.clone();
+    as_accessible_label(
+        div().id(id).debug_selector(move || debug.clone()),
+        text.clone(),
+    )
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(color))
+    .child(text)
+}
+
+fn render_binding_button(
+    palette: Palette,
+    origin: FocusOrigin,
+    spec: ButtonSpec<'_>,
+    cx: &mut Context<KeyboardBindingsPage>,
+) -> Stateful<Div> {
+    let debug = spec.id.clone();
+    let hint_id = spec.id.clone();
+    let event = spec.event;
+    let mut button = div()
+        .id(spec.id)
+        .debug_selector(move || debug.clone())
+        .role(Role::Button)
+        .aria_label(spec.aria_label)
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(CONTROL_PADDING_X))
+        .py(px(CONTROL_PADDING_Y))
+        .border_1()
+        .border_color(rgb(spec.border))
+        .rounded_sm()
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(palette.foreground))
+        .child(spec.label);
+    if spec.enabled {
+        button = button.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            this.apply_event(event.clone(), cx);
+        }));
+    } else {
+        button = button.aria_description(DISABLED_DESCRIPTION.to_string());
+    }
+    let button = with_control_hint(button, hint_id, spec.hint, Some(spec.focus), spec.enabled);
+    apply_control_look(
+        button,
+        spec.enabled.then_some(spec.focus),
+        ControlLook::button(palette, origin, spec.enabled),
+    )
+}

@@ -12,13 +12,14 @@ use crate::a11y_label::as_accessible_label;
 use crate::approval_card_view::CachedApprovalText;
 use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource};
 use crate::theme::{
-    TEXT_SIZE_BODY, TIMELINE_APPROVAL_TEXT_MAX_HEIGHT, TIMELINE_TEXT_LINE_HEIGHT, code_font,
+    CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_APPROVAL_TEXT_MAX_HEIGHT,
+    TIMELINE_TEXT_LINE_HEIGHT, code_font,
 };
 use crate::timeline_row_view::{RenderContext, measured_text_height_in_font};
 use crate::timeline_view_parts::ensure_focus_in;
 
-const OVERFLOW_NEWLINES: usize =
-    (TIMELINE_APPROVAL_TEXT_MAX_HEIGHT / TIMELINE_TEXT_LINE_HEIGHT) as usize;
+pub(crate) const REASON_INNER_MAX_HEIGHT: f32 =
+    TIMELINE_APPROVAL_TEXT_MAX_HEIGHT - CONTROL_PADDING_Y * 2.0 - 2.0;
 const OVERFLOW_SAMPLE_BYTES: usize = 4_096;
 
 #[derive(Clone, Copy)]
@@ -71,28 +72,29 @@ pub(crate) fn approval_text_overflows(
     text: &str,
     width: f32,
     font: &Font,
+    max_height: f32,
 ) -> bool {
     if text.is_empty() || width <= 0.0 {
         return false;
     }
+    let overflow_newlines = (max_height / TIMELINE_TEXT_LINE_HEIGHT).floor() as usize;
     let newlines = text
         .bytes()
         .filter(|&byte| byte == b'\n')
-        .take(OVERFLOW_NEWLINES)
+        .take(overflow_newlines)
         .count();
-    if newlines >= OVERFLOW_NEWLINES {
+    if newlines >= overflow_newlines {
         return true;
     }
     if text.len() > OVERFLOW_SAMPLE_BYTES {
         let end = text.floor_char_boundary(OVERFLOW_SAMPLE_BYTES);
         if let Some(sample) = text.get(..end)
-            && measured_text_height_in_font(window, sample, width, font)
-                > TIMELINE_APPROVAL_TEXT_MAX_HEIGHT
+            && measured_text_height_in_font(window, sample, width, font) > max_height
         {
             return true;
         }
     }
-    measured_text_height_in_font(window, text, width, font) > TIMELINE_APPROVAL_TEXT_MAX_HEIGHT
+    measured_text_height_in_font(window, text, width, font) > max_height
 }
 
 pub(crate) fn box_focus(
@@ -111,21 +113,27 @@ pub(crate) fn remove_box_stop(context: &RenderContext, item_id: &str, slot: Text
 }
 
 pub(crate) fn clear_card_bars(context: &RenderContext, item_id: &str) {
+    context.approval.texts.borrow_mut().clear_reason(item_id);
     let mut map = context.approval.scroll.borrow_mut();
     if let Some(handles) = map.get_mut(item_id) {
         handles.detail_bar = None;
+        handles.reason = None;
         handles.reason_bar = None;
     }
 }
 
 pub(crate) fn clear_reason_box(context: &RenderContext, item_id: &str, cx: &mut App) {
     remove_box_stop(context, item_id, TextBoxSlot::Reason);
+    context.approval.texts.borrow_mut().clear_reason(item_id);
     let bar = context
         .approval
         .scroll
         .borrow_mut()
         .get_mut(item_id)
-        .and_then(|handles| handles.reason_bar.take());
+        .and_then(|handles| {
+            handles.reason = None;
+            handles.reason_bar.take()
+        });
     if let Some(bar) = bar {
         bar.update(cx, |bar, cx| bar.cancel_drag(cx));
     }

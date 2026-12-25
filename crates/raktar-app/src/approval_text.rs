@@ -37,10 +37,22 @@ pub(crate) fn parse_count() -> usize {
     PARSE_COUNT.with(std::cell::Cell::get)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ApprovalTextPart {
     Plain(String),
     Named(String),
+}
+
+impl fmt::Debug for ApprovalTextPart {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Plain(text) => formatter
+                .debug_tuple("Plain")
+                .field(&crate::local_state::debug_text_len(text))
+                .finish(),
+            Self::Named(name) => formatter.debug_tuple("Named").field(name).finish(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -716,7 +728,9 @@ mod tests {
     fn b30_b31_debug_redacts_agent_text() {
         let parsed = ApprovalText::parse("secret-reason-659");
         let debug = format!("{parsed:?}");
+        let parts_debug = format!("{:?}", parsed.parts);
         assert!(!debug.contains("secret-reason-659"));
+        assert!(!parts_debug.contains("secret-reason-659"));
         assert!(debug.contains("parts_len"));
         assert!(debug.contains("cut_after_part"));
         assert!(debug.contains("hidden_code_units"));

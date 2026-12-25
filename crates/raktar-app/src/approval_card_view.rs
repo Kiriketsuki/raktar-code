@@ -18,8 +18,8 @@ use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
 use crate::approval_scroll::{
-    TextBoxSlot, approval_text_overflows, box_focus, box_shell, clear_card_bars, clear_reason_box,
-    ensure_box_bar, existing_bar, remove_box_stop,
+    REASON_INNER_MAX_HEIGHT, TextBoxSlot, approval_text_overflows, box_focus, box_shell,
+    clear_card_bars, clear_reason_box, ensure_box_bar, existing_bar, remove_box_stop,
 };
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
@@ -91,6 +91,12 @@ impl ApprovalTextCache {
         self.items.retain(|id, _| keep.contains(id));
     }
 
+    pub(crate) fn clear_reason(&mut self, item_id: &str) {
+        if let Some(item) = self.items.get_mut(item_id) {
+            item.reason = None;
+        }
+    }
+
     fn text(
         &mut self,
         item_id: &str,
@@ -101,7 +107,7 @@ impl ApprovalTextCache {
         if let Some(value) = self.cached(item_id, slot, source, &measure) {
             return value;
         }
-        let value = build_cached_text(source, &measure);
+        let value = build_cached_text(source, slot, &measure);
         let entry = CachedSlot {
             source: source.to_string(),
             width_bits: measure.width.to_bits(),
@@ -142,11 +148,24 @@ impl ApprovalTextCache {
     }
 }
 
-fn build_cached_text(source: &str, measure: &TextMeasure<'_>) -> Rc<CachedApprovalText> {
+fn build_cached_text(
+    source: &str,
+    slot: TextSlot,
+    measure: &TextMeasure<'_>,
+) -> Rc<CachedApprovalText> {
     let parsed = Arc::new(ApprovalText::parse(source));
     let display = approval_display(&parsed, measure.theme);
-    let overflows =
-        approval_text_overflows(measure.window, &display.text, measure.width, measure.font);
+    let max_height = match slot {
+        TextSlot::Detail => TIMELINE_APPROVAL_TEXT_MAX_HEIGHT,
+        TextSlot::Reason => REASON_INNER_MAX_HEIGHT,
+    };
+    let overflows = approval_text_overflows(
+        measure.window,
+        &display.text,
+        measure.width,
+        measure.font,
+        max_height,
+    );
     Rc::new(CachedApprovalText {
         parsed,
         display,

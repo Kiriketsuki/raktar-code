@@ -113,6 +113,7 @@ pub mod message_text_view;
 mod message_text_view_tests;
 pub mod mode_view;
 pub mod model_choice;
+pub mod nested_wheel_rule;
 pub mod new_thread;
 pub(crate) mod notice_layer;
 pub mod notice_view;

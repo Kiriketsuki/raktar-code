@@ -94,7 +94,8 @@ pub fn check_error_dialog(
         && rect.width >= ERROR_DIALOG_MIN_WIDTH_PX
         && rect.height >= ERROR_DIALOG_MIN_HEIGHT_PX
         && rect.height < WINDOW_MIN_HEIGHT_PX;
-    let (crop, left, top) = image.crop_window(rect)?;
+    let (crop, left, top) =
+        image.crop_window_min(rect, ERROR_DIALOG_MIN_WIDTH_PX, ERROR_DIALOG_MIN_HEIGHT_PX)?;
     let colors = count_colors(&crop);
     let bg_ratio = measure_background_ratio(&crop);
     let (cx, boxes) = find_quit_buttons(&crop);

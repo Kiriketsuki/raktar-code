@@ -27,6 +27,12 @@ function Send-TopBarDrag {
 function Get-SidebarToggleScreenPoint {
     param([IntPtr]$Handle, $Metrics)
     $toggle = Find-WindowElementById -Handle $Handle -AutomationId 'sidebar-toggle'
+    if ($null -eq $toggle) {
+        $found = @(Find-WindowElementsMatching -Handle $Handle -ControlTypeName 'Button' -NameContains 'sidebar')
+        if ($found.Count -gt 0) {
+            $toggle = $found[0]
+        }
+    }
     if ($null -ne $toggle) {
         $bounds = Get-ElementBounds -Element $toggle
         if ($null -ne $bounds) {

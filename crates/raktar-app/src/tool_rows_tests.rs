@@ -582,23 +582,135 @@ fn b16_waiting_request_with_link_marks_only_that_running_row() {
 }
 
 #[test]
-fn b16_waiting_request_without_present_link_falls_back_to_newest_running_row() {
-    let cases = [
-        ("missing link", json!({"request_id": "req-1"})),
-        (
-            "absent tool row",
-            json!({"request_id": "req-1", "tool_item_id": "missing"}),
-        ),
-    ];
+fn b16_waiting_request_without_link_falls_back_to_newest_running_row() {
     let pending = vec![json!({"request_id": "req-1"})];
-    for (name, body) in cases {
+    for body in [
+        json!({"request_id": "req-1"}),
+        json!({"request_id": "req-1", "tool_item_id": ""}),
+    ] {
         let items = vec![
             tool_item_at("c1", 1, "command", "running", json!({"title": "one"})),
             tool_item_at("c2", 2, "command", "running", json!({"title": "two"})),
             request_item("q1", 3, "waiting", body),
         ];
         let waits = waits_of(&items, &pending);
-        assert!(waits.tool_rows.contains("c2"), "{name}");
-        assert!(!waits.tool_rows.contains("c1"), "{name}");
+        assert!(waits.runs.contains("r1"));
+        assert!(waits.tool_rows.contains("c2"));
+        assert!(!waits.tool_rows.contains("c1"));
+    }
+}
+
+#[test]
+fn b16_waiting_request_naming_missing_call_marks_no_unrelated_row() {
+    let items = vec![
+        tool_item_at("c1", 1, "command", "running", json!({"title": "one"})),
+        request_item(
+            "q1",
+            2,
+            "waiting",
+            json!({"request_id": "req-1", "tool_item_id": "missing"}),
+        ),
+    ];
+    let waits = waits_of(&items, &[json!({"request_id": "req-1"})]);
+    assert!(waits.runs.contains("r1"));
+    assert!(waits.tool_rows.contains("missing"));
+    assert!(!waits.tool_rows.contains("c1"));
+}
+
+#[test]
+fn b16_unnamed_waiting_guess_skips_declined_and_named_rows() {
+    let items = vec![
+        tool_item_at("c1", 1, "command", "running", json!({"title": "one"})),
+        tool_item_at("c2", 2, "command", "running", json!({"title": "two"})),
+        tool_item_at("c3", 3, "command", "running", json!({"title": "three"})),
+        request_item(
+            "q1",
+            4,
+            "cancelled",
+            json!({
+                "request_id": "req-1",
+                "tool_item_id": "c3",
+                "approval_decision": "decline"
+            }),
+        ),
+        request_item(
+            "q2",
+            5,
+            "waiting",
+            json!({"request_id": "req-2", "tool_item_id": "c2"}),
+        ),
+        request_item("q3", 6, "waiting", json!({"request_id": "req-3"})),
+    ];
+    let pending = vec![
+        json!({"request_id": "req-2"}),
+        json!({"request_id": "req-3"}),
+    ];
+    let waits = waits_of(&items, &pending);
+    assert!(waits.declined_tool_rows.contains("c3"));
+    assert!(waits.tool_rows.contains("c2"));
+    assert!(waits.tool_rows.contains("c1"));
+    assert!(!waits.tool_rows.contains("c3"));
+}
+
+#[test]
+fn b16_latest_answer_time_beats_ordinal_for_one_call() {
+    let cases = [("approve", "decline", false), ("decline", "approve", true)];
+    for (later_decision, earlier_decision, expect_declined) in cases {
+        let items = vec![
+            tool_item_at("c1", 1, "command", "completed", json!({"title": "one"})),
+            request_item(
+                "q1",
+                2,
+                "completed",
+                json!({
+                    "request_id": "req-1",
+                    "tool_item_id": "c1",
+                    "approval_decision": later_decision,
+                    "completed_at": "2026-01-15T17:00:10Z"
+                }),
+            ),
+            request_item(
+                "q2",
+                3,
+                "completed",
+                json!({
+                    "request_id": "req-2",
+                    "tool_item_id": "c1",
+                    "approval_decision": earlier_decision,
+                    "completed_at": "2026-01-15T17:00:05Z"
+                }),
+            ),
+        ];
+        let waits = waits_of(&items, &[]);
+        assert_eq!(
+            waits.declined_tool_rows.contains("c1"),
+            expect_declined,
+            "{later_decision} over {earlier_decision}"
+        );
+    }
+}
+
+#[test]
+fn b16_equal_or_missing_answer_time_uses_higher_ordinal() {
+    for time in [Some("2026-01-15T17:00:05Z"), None] {
+        let mut first_body = json!({
+            "request_id": "req-1",
+            "tool_item_id": "c1",
+            "approval_decision": "decline"
+        });
+        let mut second_body = json!({
+            "request_id": "req-2",
+            "tool_item_id": "c1",
+            "approval_decision": "approve"
+        });
+        if let Some(ts) = time {
+            first_body["completed_at"] = json!(ts);
+            second_body["completed_at"] = json!(ts);
+        }
+        let items = vec![
+            request_item("q1", 1, "cancelled", first_body),
+            request_item("q2", 2, "completed", second_body),
+        ];
+        assert!(!waits_of(&items, &[]).declined_tool_rows.contains("c1"));
     }
 }

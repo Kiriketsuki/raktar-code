@@ -1,6 +1,6 @@
 //! Pure tool rows, notice rows and their labels of spec 11 B14 to B17, B22, B63, B66 and B67.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -29,6 +29,9 @@ const OUTPUT_FIELD: &str = "output";
 const TEXT_FIELD: &str = "text";
 const CHANGED_FILES_FIELD: &str = "changed_files";
 const CREATED_AT_FIELD: &str = "created_at";
+const COMPLETED_AT_FIELD: &str = "completed_at";
+const UPDATED_AT_FIELD: &str = "updated_at";
+const ORDINAL_FIELD: &str = "ordinal";
 const TAG_FIELD: &str = "tag";
 const MESSAGE_FIELD: &str = "message";
 const REQUEST_ID_FIELD: &str = "request_id";
@@ -178,46 +181,52 @@ pub(crate) struct ApprovalWaits {
     pub(crate) declined_tool_rows: HashSet<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct DecisionOrder {
+    answered_at: Option<jiff::Timestamp>,
+    ordinal: u64,
+}
+
 pub(crate) fn approval_waits(items: &[&Value], pending_requests: &[Value]) -> ApprovalWaits {
     let pending: HashSet<&str> = pending_requests
         .iter()
         .filter_map(|value| text_field(value, REQUEST_ID_FIELD))
-        .collect();
-    let existing_tool_items: HashSet<&str> = items
-        .iter()
-        .copied()
-        .filter(|item| is_tool_activity_item(item))
-        .filter_map(|item| non_empty_text_field(item, ITEM_ID_FIELD))
         .collect();
     let mut waits = ApprovalWaits {
         runs: HashSet::new(),
         tool_rows: HashSet::new(),
         declined_tool_rows: HashSet::new(),
     };
-    let mut fallback_runs = HashSet::new();
+    let mut fallback_runs = Vec::new();
+    let mut latest_decisions: HashMap<&str, (DecisionOrder, bool)> = HashMap::new();
     for item in items.iter().copied() {
         collect_approval_item(
             item,
             &pending,
-            &existing_tool_items,
             &mut waits,
             &mut fallback_runs,
+            &mut latest_decisions,
         );
     }
+    for (id, (_, declined)) in latest_decisions {
+        if declined {
+            waits.declined_tool_rows.insert(id.to_string());
+        }
+    }
     for run_id in &fallback_runs {
-        if let Some(item_id) = newest_running_tool_id(items, run_id) {
+        if let Some(item_id) = newest_running_tool_id(items, run_id, &waits) {
             waits.tool_rows.insert(item_id.to_string());
         }
     }
     waits
 }
 
-fn collect_approval_item(
-    item: &Value,
+fn collect_approval_item<'a>(
+    item: &'a Value,
     pending: &HashSet<&str>,
-    existing_tool_items: &HashSet<&str>,
     waits: &mut ApprovalWaits,
-    fallback_runs: &mut HashSet<String>,
+    fallback_runs: &mut Vec<String>,
+    latest_decisions: &mut HashMap<&'a str, (DecisionOrder, bool)>,
 ) {
     if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_APPROVAL_REQUEST) {
         return;
@@ -233,35 +242,68 @@ fn collect_approval_item(
     {
         waits.runs.insert(run_id.to_string());
         match tool_item_id {
-            Some(id) if existing_tool_items.contains(id) => {
+            Some(id) => {
                 waits.tool_rows.insert(id.to_string());
             }
-            _ => {
-                fallback_runs.insert(run_id.to_string());
+            None => {
+                fallback_runs.push(run_id.to_string());
             }
         }
     }
-    if let Some(id) = tool_item_id {
-        match text_field(body, APPROVAL_DECISION_FIELD) {
-            Some(DECISION_DECLINE) => {
-                waits.declined_tool_rows.insert(id.to_string());
-            }
-            Some(DECISION_APPROVE) => {
-                waits.declined_tool_rows.remove(id);
-            }
-            _ => {}
-        }
+    record_decision(item, body, tool_item_id, latest_decisions);
+}
+
+fn record_decision<'a>(
+    item: &'a Value,
+    body: &'a Value,
+    tool_item_id: Option<&'a str>,
+    latest_decisions: &mut HashMap<&'a str, (DecisionOrder, bool)>,
+) {
+    let Some(id) = tool_item_id else {
+        return;
+    };
+    let declined = match text_field(body, APPROVAL_DECISION_FIELD) {
+        Some(DECISION_DECLINE) => true,
+        Some(DECISION_APPROVE) => false,
+        _ => return,
+    };
+    let order = decision_order(item, body);
+    let replace = latest_decisions
+        .get(id)
+        .is_none_or(|(current, _)| order >= *current);
+    if replace {
+        latest_decisions.insert(id, (order, declined));
     }
 }
 
-fn newest_running_tool_id<'a>(items: &[&'a Value], run_id: &str) -> Option<&'a str> {
+fn decision_order(item: &Value, body: &Value) -> DecisionOrder {
+    let answered_at = non_empty_text_field(body, COMPLETED_AT_FIELD)
+        .or_else(|| non_empty_text_field(item, UPDATED_AT_FIELD))
+        .and_then(|text| text.parse::<jiff::Timestamp>().ok());
+    let ordinal = item.get(ORDINAL_FIELD).and_then(Value::as_u64).unwrap_or(0);
+    DecisionOrder {
+        answered_at,
+        ordinal,
+    }
+}
+
+fn newest_running_tool_id<'a>(
+    items: &[&'a Value],
+    run_id: &str,
+    waits: &ApprovalWaits,
+) -> Option<&'a str> {
     items
         .iter()
         .copied()
         .filter(|item| text_field(item, RUN_ID_FIELD) == Some(run_id))
         .filter(|item| text_field(item, STATUS_FIELD) == Some(STATUS_RUNNING))
         .filter(|item| is_tool_activity_item(item))
-        .max_by_key(|item| item.get("ordinal").and_then(Value::as_u64).unwrap_or(0))
+        .filter(|item| {
+            text_field(item, ITEM_ID_FIELD).is_some_and(|id| {
+                !waits.tool_rows.contains(id) && !waits.declined_tool_rows.contains(id)
+            })
+        })
+        .max_by_key(|item| item.get(ORDINAL_FIELD).and_then(Value::as_u64).unwrap_or(0))
         .and_then(|item| text_field(item, ITEM_ID_FIELD))
 }
 

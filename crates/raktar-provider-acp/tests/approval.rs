@@ -15,7 +15,7 @@ use raktar_provider_acp::{
 
 use support::scripted::{ScriptOptions, run_scripted_scenario_with_limit};
 use support::timeout::{TEST_TIMEOUT, TestTimeout};
-use support::transport::{PipeEnd, extract_id, extract_method, run_raw_scenario, write_line};
+use support::transport::{PipeEnd, run_raw_scenario, write_line};
 use support::turn::{
     PermissionScript, TurnScript, permission_option, raw_permission_failure_peer,
     run_turn_scenario, selected_option, text_chunk,
@@ -673,15 +673,18 @@ fn raw_call(call_id: &str, title: &str) -> String {
 }
 
 async fn run_raw_permission_peer(mut peer: PipeEnd, messages: Vec<String>, replies: usize) {
-    let init = r#"{"jsonrpc":"2.0","id":"__ID__","result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"raw-agent","version":"1.0.0"}}}"#;
+    let init = r#"{"jsonrpc":"2.0","id":__ID__,"result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"raw-agent","version":"1.0.0"}}}"#;
     while let Some(line) = peer.reader.next_line().await {
-        let (Some(method), Some(id)) = (extract_method(&line), extract_id(&line)) else {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let (Some(method), Some(id)) = (value["method"].as_str(), value.get("id")) else {
             continue;
         };
         let reply = match method {
-            "initialize" => init.replace("__ID__", id),
+            "initialize" => init.replace("__ID__", &id.to_string()),
             "session/new" => {
-                format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"sessionId":"native-perm"}}}}"#)
+                format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"sessionId":"native-perm"}}}}"#)
             }
             "session/prompt" => {
                 for message in &messages {
@@ -692,9 +695,11 @@ async fn run_raw_permission_peer(mut peer: PipeEnd, messages: Vec<String>, repli
                     let Some(next) = peer.reader.next_line().await else {
                         return;
                     };
-                    seen += usize::from(extract_method(&next).is_none());
+                    let ok = serde_json::from_str::<serde_json::Value>(&next)
+                        .is_ok_and(|v| v.get("method").is_none());
+                    seen += usize::from(ok);
                 }
-                format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"stopReason":"end_turn"}}}}"#)
+                format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"stopReason":"end_turn"}}}}"#)
             }
             _ => continue,
         };

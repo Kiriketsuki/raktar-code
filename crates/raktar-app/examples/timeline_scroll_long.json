@@ -9,7 +9,7 @@
   },
   "extra_threads": [
     { "thread_id": "t2", "title": "Release checklist 2" },
-    { "thread_id": "t3", "title": "Release checklist 3" },
+    { "thread_id": "t-03", "title": "Release checklist 3" },
     { "thread_id": "t4", "title": "Release checklist 4" },
     { "thread_id": "t5", "title": "Release checklist 5" },
     { "thread_id": "t6", "title": "Release checklist 6" },

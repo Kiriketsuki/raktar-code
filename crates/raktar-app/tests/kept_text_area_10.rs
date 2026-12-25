@@ -188,6 +188,15 @@ fn assert_send_disabled_with(tree: &str, reason: &str) {
     assert!(desc.contains(reason), "missing reason {reason:?}: {desc:?}");
 }
 
+fn focus_composer(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    with_main_view(visual, window, |view, window, cx| {
+        if let Some(composer) = view.composer_view() {
+            composer.update(cx, |composer, cx| composer.focus(window, cx));
+        }
+    });
+    support::draw(visual);
+}
+
 fn assert_draft_send_blocked(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
@@ -195,9 +204,11 @@ fn assert_draft_send_blocked(
     draft_id: &str,
     expected_text: &str,
 ) {
-    click_id(visual, SEND_SELECTOR);
+    focus_composer(visual, window);
+    assert!(composer_focused(visual, window));
     support::press(visual, "enter");
     support::draw(visual);
+    click_id(visual, SEND_SELECTOR);
     assert!(call.requests().is_empty());
     let state = with_main_view(visual, window, |view, _window, _cx| {
         view.draft_send_state(draft_id)
@@ -507,8 +518,7 @@ fn a6_e5_gone_project_draft_first_send_shows_notice_sends_nothing_and_keeps_draf
         &support::a11y_tree(&mut visual),
         composer_texts::SEND_DISABLED_PROJECT,
     );
-    click_id(&mut visual, SEND_SELECTOR);
-    assert!(call.requests().is_empty());
+    assert!(composer_focused(&mut visual, window));
     support::press(&mut visual, "enter");
     support::draw(&mut visual);
     let notices = with_main_view(&mut visual, window, |view, _window, cx| view.notice_ids(cx));
@@ -516,6 +526,7 @@ fn a6_e5_gone_project_draft_first_send_shows_notice_sends_nothing_and_keeps_draf
     assert!(
         support::a11y_tree(&mut visual).contains(first_send_texts::DRAFT_PROJECT_UNAVAILABLE_TEXT)
     );
+    click_id(&mut visual, SEND_SELECTOR);
     assert_gone_draft_kept(&mut visual, window, &dir, &call);
 }
 

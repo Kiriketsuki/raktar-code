@@ -143,7 +143,7 @@ function Open-ProvidersPage {
         return $false
     }
     Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
-    $second = Send-LogicalClick -Handle $Handle -LogicalX 144 -LogicalY 267
+    $second = Send-LogicalClick -Handle $Handle -LogicalX 144 -LogicalY 299
     if (-not $second) {
         Add-Failure 'Providers page: the runner did not click the providers entry.'
         return $false
@@ -166,7 +166,7 @@ function Open-ProvidersPageNarrow {
         return $false
     }
     Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
-    $second = Send-LogicalClick -Handle $Handle -LogicalX 52 -LogicalY 232
+    $second = Send-LogicalClick -Handle $Handle -LogicalX 52 -LogicalY 264
     if (-not $second) {
         Add-Failure 'Providers narrow page: the runner did not click the providers entry.'
         return $false

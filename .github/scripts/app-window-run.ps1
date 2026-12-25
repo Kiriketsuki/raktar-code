@@ -27,6 +27,7 @@ $modules = @(
     'run-chooser.ps1',
     'run-thread-actions.ps1',
     'short-run-ui.ps1',
+    'run-keyboard-bindings.ps1',
     'short-run-server.ps1',
     'short-run-core.ps1',
     'short-run-part1.ps1',

@@ -201,6 +201,22 @@ fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainW
     .detach();
 }
 
+struct MainWindowInternals {
+    applied_title: Option<String>,
+    retry_focus: FocusHandle,
+    _poll_task: Task<()>,
+}
+
+impl MainWindowInternals {
+    fn new(cx: &mut Context<MainWindow>) -> Self {
+        Self {
+            applied_title: None,
+            retry_focus: control_focus_handle(cx),
+            _poll_task: shell_poll_task(cx),
+        }
+    }
+}
+
 /// Main window view. Its content is a pure view model plus the top bar strip.
 pub struct MainWindow {
     pub(crate) state: MainViewState,
@@ -235,18 +251,18 @@ pub struct MainWindow {
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
     pub(crate) environment: EnvironmentViewData,
     pub(crate) applied_shortcuts: AppliedShortcuts,
-    applied_title: Option<String>,
+    pub(crate) binding_call:
+        Option<std::sync::Arc<dyn crate::keyboard_bindings_wiring::BindingCall>>,
+    internals: MainWindowInternals,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
     pub(crate) close_focus: FocusHandle,
-    retry_focus: FocusHandle,
     pub(crate) home_focus: FocusHandle,
     pub(crate) notice_focus: FocusHandle,
     pub(crate) notice_copy_focus: FocusHandle,
     pub(crate) root_focus: FocusHandle,
     pub(crate) last_focus_area: FocusArea,
     pub(crate) last_focused_handle: Option<FocusHandle>,
-    _poll_task: Task<()>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -293,18 +309,17 @@ impl MainWindow {
             notice_view: None,
             environment: EnvironmentViewData::NotReadYet,
             applied_shortcuts: initial_shortcuts(cx),
-            applied_title: None,
+            binding_call: None,
+            internals: MainWindowInternals::new(cx),
             minimize_focus: control_focus_handle(cx),
             maximize_focus: control_focus_handle(cx),
             close_focus: control_focus_handle(cx),
-            retry_focus: control_focus_handle(cx),
             home_focus: control_focus_handle(cx),
             notice_focus: control_focus_handle(cx),
             notice_copy_focus: control_focus_handle(cx),
             root_focus: r,
             last_focus_area: FocusArea::Other,
             last_focused_handle: None,
-            _poll_task: shell_poll_task(cx),
             _subscriptions: Vec::new(),
         }
     }
@@ -333,6 +348,7 @@ impl MainWindow {
         self.install_thread_actions(cx);
         self.install_add_step_events(window, cx);
         self.install_providers_events(window, cx);
+        self.install_keyboard_bindings_events(window, cx);
         self.install_settings_reset(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);
@@ -347,7 +363,7 @@ impl MainWindow {
         if let Some(message) = snapshot_error(cx) {
             open_error_window(cx, ErrorOrigin::Running, message);
         }
-        self.applied_title = None;
+        self.internals.applied_title = None;
         self.apply_window_title(window);
         // Window shortcuts dispatch from the focused node, so start at the root.
         window.focus(&self.root_focus, cx);
@@ -358,6 +374,7 @@ impl MainWindow {
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
             self.cancel_work_panel_preview_drag(cx);
+            self.cancel_keyboard_bindings_recording(cx);
             self.sync_composer_focus_for_approvals(window, cx);
             return;
         }
@@ -397,6 +414,7 @@ impl MainWindow {
         }
         self.sync_add_step_environment(cx);
         self.sync_providers_page(cx);
+        self.sync_keyboard_bindings_page(cx);
         self.poll_add_step(cx);
         self.poll_send_saves(cx);
         self.tick_approval_hold(cx);
@@ -441,6 +459,7 @@ impl MainWindow {
         self.sync_rename_for_connection(cx);
         self.sync_queue_connection(cx);
         self.sync_pending_thread_visits(cx);
+        self.sync_keyboard_bindings_page(cx);
         true
     }
 
@@ -517,6 +536,16 @@ impl MainWindow {
                 token,
                 result,
             } => self.apply_history_page_result(request_id, thread_id, token, result, cx),
+            event => self.apply_settings_or_thread_event(event, cx),
+        }
+    }
+
+    fn apply_settings_or_thread_event(
+        &mut self,
+        event: ShellEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match event {
             ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
                 self.apply_providers_event(
                     crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },
@@ -534,6 +563,14 @@ impl MainWindow {
                     crate::providers_form_model::ProvidersEvent::CheckReply { command_id, result },
                     cx,
                 );
+                true
+            }
+            ShellEvent::KeyboardBindingSave { command_id, result } => {
+                self.on_keyboard_binding_save_reply(command_id, result, cx);
+                true
+            }
+            ShellEvent::KeyboardBindingReset { command_id, result } => {
+                self.on_keyboard_binding_reset_reply(command_id, result, cx);
                 true
             }
             event => self.apply_thread_shell_event(event, cx),
@@ -556,9 +593,9 @@ impl MainWindow {
 
     fn apply_window_title(&mut self, window: &mut Window) {
         let title = self.view.window_title();
-        if self.applied_title.as_deref() != Some(title.as_str()) {
+        if self.internals.applied_title.as_deref() != Some(title.as_str()) {
             window.set_window_title(&title);
-            self.applied_title = Some(title);
+            self.internals.applied_title = Some(title);
         }
     }
 }
@@ -582,7 +619,7 @@ impl Render for MainWindow {
             render_main_content(
                 &theme,
                 content,
-                &self.retry_focus,
+                &self.internals.retry_focus,
                 window_focus_origin(window, cx),
                 retry_click,
             )
@@ -635,6 +672,7 @@ impl MainWindow {
         )
         .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
         .on_key_down(cx.listener(MainWindow::on_root_key_down))
+        .child(self.recording_mouse_watcher(cx))
         .child(top_bar)
     }
 

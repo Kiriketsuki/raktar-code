@@ -15,6 +15,49 @@ pub const CLOSE_PANEL_DEFAULT_CHORD: &str = "primary+w";
 pub const STOP_WORK_DEFAULT_CHORD: &str = "escape";
 pub const NEW_THREAD_DEFAULT_CHORD: &str = "primary+n";
 pub const NEW_THREAD_SECONDARY_DEFAULT_CHORD: &str = "primary+shift+o";
+pub const NEW_THREAD_DEFAULT_CONDITION: &str = "terminal_not_focused";
+pub const STOP_WORK_DEFAULT_CONDITION: &str = "terminal_not_focused and preview_not_focused and (not editable_field_focused or empty_composer_focused)";
+pub const SLICE_ONE_EDITABLE_ACTIONS: &[&str] = &[NEW_THREAD_ACTION];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultBindingDef {
+    pub action: &'static str,
+    pub chord: &'static str,
+    pub condition: Option<&'static str>,
+}
+
+pub const DEFAULT_BINDING_DEFS: [DefaultBindingDef; 6] = [
+    DefaultBindingDef {
+        action: SIDEBAR_SHOW_HIDE_ACTION,
+        chord: SIDEBAR_DEFAULT_CHORD,
+        condition: None,
+    },
+    DefaultBindingDef {
+        action: WORK_PANEL_SHOW_HIDE_ACTION,
+        chord: WORK_PANEL_DEFAULT_CHORD,
+        condition: None,
+    },
+    DefaultBindingDef {
+        action: CLOSE_PANEL_TAB_ACTION,
+        chord: CLOSE_PANEL_DEFAULT_CHORD,
+        condition: Some(NEW_THREAD_DEFAULT_CONDITION),
+    },
+    DefaultBindingDef {
+        action: STOP_WORK_ACTION,
+        chord: STOP_WORK_DEFAULT_CHORD,
+        condition: Some(STOP_WORK_DEFAULT_CONDITION),
+    },
+    DefaultBindingDef {
+        action: NEW_THREAD_ACTION,
+        chord: NEW_THREAD_DEFAULT_CHORD,
+        condition: Some(NEW_THREAD_DEFAULT_CONDITION),
+    },
+    DefaultBindingDef {
+        action: NEW_THREAD_ACTION,
+        chord: NEW_THREAD_SECONDARY_DEFAULT_CHORD,
+        condition: Some(NEW_THREAD_DEFAULT_CONDITION),
+    },
+];
 
 pub type DefaultBinding = (&'static str, &'static str);
 pub const DEFAULT_BINDINGS: [DefaultBinding; 6] = [
@@ -115,10 +158,7 @@ pub fn parse_chord(text: &str) -> Option<Chord> {
     let tokens: Vec<&str> = text.split(MODIFIER_SEPARATOR).map(str::trim).collect();
     let (key_token, modifier_tokens) = tokens.split_last()?;
     let key = key_token.to_lowercase();
-    if key_token.is_empty()
-        || key_token.chars().any(char::is_whitespace)
-        || key.contains('-')
-        || is_modifier_token(&key)
+    if key_token.is_empty() || key_token.chars().any(char::is_whitespace) || is_modifier_token(&key)
     {
         return None;
     }
@@ -137,24 +177,62 @@ pub fn parse_chord(text: &str) -> Option<Chord> {
 }
 
 /// All chords for one action in effective list order.
+/// When `server` is loaded, only an unreadable rule for `action` falls back to `defaults`.
 pub fn effective_chords_for_action(
     defaults: &[DefaultBinding],
     server: &[KeyboardBindingRule],
     action: &str,
 ) -> Vec<Chord> {
-    let chords: Vec<Chord> = server
-        .iter()
-        .filter(|rule| rule.action == action)
-        .filter_map(|rule| parse_chord(&rule.chord))
-        .collect();
+    let mut chords = Vec::new();
+    let mut had_unreadable = false;
+    for rule in server.iter().filter(|rule| rule.action == action) {
+        match parse_chord(&rule.chord) {
+            Some(chord) => chords.push(chord),
+            None => had_unreadable = true,
+        }
+    }
     if !chords.is_empty() {
         return chords;
     }
-    defaults
-        .iter()
-        .filter(|(candidate, _)| *candidate == action)
-        .filter_map(|(_, chord)| parse_chord(chord))
-        .collect()
+    if had_unreadable || server.is_empty() {
+        return defaults
+            .iter()
+            .filter(|(candidate, _)| *candidate == action)
+            .filter_map(|(_, chord)| parse_chord(chord))
+            .collect();
+    }
+    Vec::new()
+}
+
+/// All chords for one action after the server bindings have been read (spec 15 B236, B148, B149).
+/// Falls back to defaults only when the server sent an unreadable rule for this action.
+pub fn effective_chords_for_loaded_action(
+    server: &[KeyboardBindingRule],
+    action: &str,
+) -> Vec<Chord> {
+    let mut chords = Vec::new();
+    let mut had_unreadable = false;
+    for rule in server.iter().filter(|rule| rule.action == action) {
+        let condition_ok = rule
+            .condition
+            .as_deref()
+            .is_none_or(crate::binding_condition::condition_is_readable);
+        match (parse_chord(&rule.chord), condition_ok) {
+            (Some(chord), true) => chords.push(chord),
+            _ => had_unreadable = true,
+        }
+    }
+    if !chords.is_empty() {
+        return chords;
+    }
+    if had_unreadable {
+        return DEFAULT_BINDINGS
+            .iter()
+            .filter(|(candidate, _)| *candidate == action)
+            .filter_map(|(_, chord)| parse_chord(chord))
+            .collect();
+    }
+    Vec::new()
 }
 
 pub fn unreadable_binding_actions(bindings: &KeyboardBindings) -> Vec<String> {

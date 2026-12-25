@@ -1,11 +1,16 @@
 mod action_records;
 mod answer_approval;
+mod command_build;
 mod commit;
+mod core_error;
+#[cfg(test)]
+mod core_error_tests;
 mod live;
 mod open_items;
 mod project_create;
 mod provider;
 mod provider_activity;
+mod provider_approvals;
 mod provider_conversation;
 mod provider_inputs;
 mod reset;

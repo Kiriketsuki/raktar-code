@@ -1,22 +1,20 @@
 //! Server boundary for the project create command. Spec 07 B1 to B11 and E5 to E10.
 
 use raktar_core::{
-    Command as CoreCommand, CreateProject, DecisionState, ProjectError, id_within_limit,
+    Command as CoreCommand, CreateProject, DecisionState, id_within_limit,
     project_title_within_limit, trim_white_space, workspace_root_within_limit,
 };
 
 use super::super::project_folder::{
     ProjectFolderError, normalize_workspace_root, path_to_text, prepare_workspace_folder,
 };
+use super::PROJECT_STREAM_PREFIX;
+use super::core_error::{
+    INVALID_REQUEST_TAG, PROJECT_EXISTS_MESSAGE, PROJECT_EXISTS_TAG,
+    PROJECT_INVALID_REQUEST_MESSAGE, WORKSPACE_ROOT_TAKEN_MESSAGE, WORKSPACE_ROOT_TAKEN_TAG,
+};
 use super::types::{CommandRequest, Rejection};
-use super::{CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE, PROJECT_STREAM_PREFIX};
 
-const INVALID_REQUEST_TAG: &str = "invalid-request";
-const INVALID_REQUEST_MESSAGE: &str = "project input is outside its limit";
-const PROJECT_EXISTS_TAG: &str = "project-exists";
-const PROJECT_EXISTS_MESSAGE: &str = "the project id already exists";
-const WORKSPACE_ROOT_TAKEN_TAG: &str = "project-workspace-root-taken";
-const WORKSPACE_ROOT_TAKEN_MESSAGE: &str = "another active project uses this workspace root";
 const FOLDER_MISSING_TAG: &str = "project-folder-missing";
 const FOLDER_MISSING_MESSAGE: &str = "the project folder does not exist";
 const FOLDER_NOT_DIRECTORY_TAG: &str = "project-folder-not-directory";
@@ -77,19 +75,6 @@ fn validate_create_inputs(
     Ok(())
 }
 
-pub(super) fn rejection_for_project_error(error: &ProjectError) -> Rejection {
-    match error {
-        ProjectError::InvalidId
-        | ProjectError::InvalidTitle { .. }
-        | ProjectError::InvalidWorkspaceRoot => invalid_request(),
-        ProjectError::ProjectExists => project_exists(),
-        ProjectError::WorkspaceRootTaken => workspace_root_taken(),
-        ProjectError::MalformedEventPayload | ProjectError::Message(_) => {
-            Rejection::new(CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE)
-        }
-    }
-}
-
 pub(super) fn rejection_from_tag(tag: &str) -> Option<Rejection> {
     match tag {
         INVALID_REQUEST_TAG => Some(invalid_request()),
@@ -118,7 +103,7 @@ pub(super) fn rejection_from_tag(tag: &str) -> Option<Rejection> {
 }
 
 fn invalid_request() -> Rejection {
-    Rejection::new(INVALID_REQUEST_TAG, INVALID_REQUEST_MESSAGE)
+    Rejection::new(INVALID_REQUEST_TAG, PROJECT_INVALID_REQUEST_MESSAGE)
 }
 
 fn project_exists() -> Rejection {

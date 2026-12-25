@@ -9,8 +9,9 @@ use raktar_wire::{ErrorPayload, ErrorTag};
 use super::respond;
 
 pub(super) use parse::{
-    CommandOperation, CreateThreadOperation, EditQueuedMessageOperation, SendMessageOperation,
-    parse_operation, required_scopes,
+    CommandOperation, CreateThreadOperation, EditQueuedMessageOperation, EnvironmentOperation,
+    RunOrProviderOperation, SendMessageOperation, ThreadOperation, parse_operation,
+    required_scopes,
 };
 pub(super) use reply::{
     check_request_records_response, outcome_response, run_command_response, settings_save_response,

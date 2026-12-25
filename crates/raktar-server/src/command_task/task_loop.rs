@@ -1,28 +1,23 @@
-use raktar_core::binding_rules::{ResetBindingRule, SaveBindingRule};
 use raktar_core::{
-    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, Command as CoreCommand, CoreError,
-    CreateThread, DecisionState, DeleteThread, MarkThreadUnread, RUN_ORDINAL_STRIDE, RenameThread,
-    ResetServerSettings, RetireThread, RunError, SaveServerSettings, SetThreadPermissionMode,
-    VisitThread, decide, rebuild_with_item_places_and_stream_positions,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, CoreError, DecisionState,
+    RUN_ORDINAL_STRIDE, RunError, decide, rebuild_with_item_places_and_stream_positions,
 };
-use raktar_messages::ActivityItemRecord;
 #[cfg(feature = "test-support")]
 use raktar_store::{ActionRecord, CommitResult};
 use raktar_store::{EventFilter, Store};
 use tokio::sync::{mpsc, oneshot};
-use uuid::Uuid;
 
 use super::super::logging::COMPONENT;
 use super::super::provider_worker::ProviderInput;
-use super::super::timestamp::ServerTime;
-use super::ENVIRONMENT_STREAM_PREFIX;
+use super::command_build::build_core_command;
+pub(super) use super::command_build::environment_stream;
 use super::commit::{commit_decision, rejection_for_core, submit_rejection};
 use super::open_items::load_delete_open_items;
 use super::run_commands::RunCommandRequest;
 use super::system::{CommandContext, CommandMessage};
 use super::types::{
     CommandError, CommandPayload, CommandReply, CommandRequest, CommandSystemError,
-    CommandTaskError, FollowUpOutcome, FollowUpResult, Rejection, RunCommandReply,
+    CommandTaskError, FollowUpOutcome, FollowUpResult, RunCommandReply,
 };
 use super::{FOLLOW_UP_FAILED_TAG, FOLLOW_UP_UNREADABLE_TAG};
 
@@ -101,79 +96,18 @@ async fn process_message(
     context: &CommandContext,
     message: CommandMessage,
 ) -> Result<DecisionState, CommandTaskError> {
+    use CommandMessage as Msg;
     match message {
-        CommandMessage::Submit { request, reply } => {
+        Msg::Submit { request, reply } => {
             handle_submit_message(state, context, request, reply).await
         }
-        CommandMessage::FollowUpResult { result, reply } => {
-            Ok(handle_follow_up_result(state, result, reply))
-        }
+        Msg::FollowUpResult { result, reply } => Ok(handle_follow_up_result(state, result, reply)),
         #[cfg(feature = "test-support")]
-        CommandMessage::CommitTestActions {
-            command_id,
-            thread_id,
-            actions,
-            reply,
-        } => {
-            handle_test_action_commit(context, command_id, thread_id, actions, reply).await;
-            Ok(state)
-        }
-        #[cfg(feature = "test-support")]
-        CommandMessage::SeedTestTurn {
-            thread_id,
-            run_id,
-            attempt_id,
-            reply,
-        } => {
-            let previous = state.clone();
-            match super::test_turn::seed_test_turn(state, &thread_id, &run_id, &attempt_id) {
-                Ok(next) => {
-                    let _ = reply.send(Ok(()));
-                    Ok(next)
-                }
-                Err(_) => {
-                    let _ = reply.send(Err(CommandError::TaskClosed));
-                    Ok(previous)
-                }
-            }
-        }
-        #[cfg(feature = "test-support")]
-        CommandMessage::SeedTestUnavailableRequest {
-            thread_id,
-            request_id,
-            reply,
-        } => {
-            let previous = state.clone();
-            match super::test_turn::seed_test_unavailable_request(state, &thread_id, &request_id) {
-                Ok(next) => {
-                    let _ = reply.send(Ok(()));
-                    Ok(next)
-                }
-                Err(_) => {
-                    let _ = reply.send(Err(CommandError::TaskClosed));
-                    Ok(previous)
-                }
-            }
-        }
-        #[cfg(feature = "test-support")]
-        CommandMessage::FinishTestTurn {
-            run_id,
-            attempt_id,
-            reply,
-        } => {
-            let previous = state.clone();
-            match super::test_turn::finish_test_turn(state, &run_id, &attempt_id) {
-                Ok(next) => {
-                    let _ = reply.send(Ok(()));
-                    Ok(next)
-                }
-                Err(_) => {
-                    let _ = reply.send(Err(CommandError::TaskClosed));
-                    Ok(previous)
-                }
-            }
-        }
-        CommandMessage::SaveLocalAgentSettings {
+        msg @ (Msg::CommitTestActions { .. }
+        | Msg::SeedTestTurn { .. }
+        | Msg::SeedTestUnavailableRequest { .. }
+        | Msg::FinishTestTurn { .. }) => Ok(handle_test_message(state, context, msg).await),
+        Msg::SaveLocalAgentSettings {
             command_id,
             provider_id,
             settings,
@@ -189,19 +123,117 @@ async fn process_message(
             )
             .await
         }
-        CommandMessage::RecordProviderCheck { input, reply } => {
+        Msg::RecordProviderCheck { input, reply } => {
             handle_record_provider_check(state, context, input, reply).await
         }
-        CommandMessage::RecordStartupReport { report, reply } => {
+        Msg::RecordStartupReport { report, reply } => {
             handle_record_startup_report(state, context, report, reply).await
         }
-        CommandMessage::SubmitRun { request, reply } => {
+        Msg::SubmitRun { request, reply } => {
             handle_submit_run(state, context, request, reply).await
         }
-        CommandMessage::ProviderInput { input, reply } => {
+        Msg::ProviderInput { input, reply } => {
             handle_provider_input(state, context, input, reply).await
         }
-        CommandMessage::DecisionState { reply } => Ok(handle_decision_state(state, reply)),
+        Msg::DecisionState { reply } => Ok(handle_decision_state(state, reply)),
+    }
+}
+
+#[cfg(feature = "test-support")]
+async fn handle_test_message(
+    state: DecisionState,
+    context: &CommandContext,
+    message: CommandMessage,
+) -> DecisionState {
+    use CommandMessage as Msg;
+    match message {
+        Msg::CommitTestActions {
+            command_id,
+            thread_id,
+            actions,
+            reply,
+        } => {
+            handle_test_action_commit(context, command_id, thread_id, actions, reply).await;
+            state
+        }
+        Msg::SeedTestTurn {
+            thread_id,
+            run_id,
+            attempt_id,
+            reply,
+        } => handle_seed_test_turn(state, &thread_id, &run_id, &attempt_id, reply),
+        Msg::SeedTestUnavailableRequest {
+            thread_id,
+            request_id,
+            reply,
+        } => handle_seed_test_unavailable_request(state, &thread_id, &request_id, reply),
+        Msg::FinishTestTurn {
+            run_id,
+            attempt_id,
+            reply,
+        } => handle_finish_test_turn(state, &run_id, &attempt_id, reply),
+        _ => state,
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn handle_seed_test_turn(
+    state: DecisionState,
+    thread_id: &str,
+    run_id: &str,
+    attempt_id: &str,
+    reply: oneshot::Sender<Result<(), CommandError>>,
+) -> DecisionState {
+    let previous = state.clone();
+    match super::test_turn::seed_test_turn(state, thread_id, run_id, attempt_id) {
+        Ok(next) => {
+            let _ = reply.send(Ok(()));
+            next
+        }
+        Err(_) => {
+            let _ = reply.send(Err(CommandError::TaskClosed));
+            previous
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn handle_seed_test_unavailable_request(
+    state: DecisionState,
+    thread_id: &str,
+    request_id: &str,
+    reply: oneshot::Sender<Result<(), CommandError>>,
+) -> DecisionState {
+    let previous = state.clone();
+    match super::test_turn::seed_test_unavailable_request(state, thread_id, request_id) {
+        Ok(next) => {
+            let _ = reply.send(Ok(()));
+            next
+        }
+        Err(_) => {
+            let _ = reply.send(Err(CommandError::TaskClosed));
+            previous
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn handle_finish_test_turn(
+    state: DecisionState,
+    run_id: &str,
+    attempt_id: &str,
+    reply: oneshot::Sender<Result<(), CommandError>>,
+) -> DecisionState {
+    let previous = state.clone();
+    match super::test_turn::finish_test_turn(state, run_id, attempt_id) {
+        Ok(next) => {
+            let _ = reply.send(Ok(()));
+            next
+        }
+        Err(_) => {
+            let _ = reply.send(Err(CommandError::TaskClosed));
+            previous
+        }
     }
 }
 
@@ -456,221 +488,4 @@ fn follow_up_outcome_tag(outcome: &FollowUpOutcome) -> &'static str {
         FollowUpOutcome::Cancelled(_) => "cancelled",
         FollowUpOutcome::Unreadable(_) => "unreadable",
     }
-}
-
-fn build_core_command(
-    state: &DecisionState,
-    request: &CommandRequest,
-    time: &ServerTime,
-    open_items: Vec<ActivityItemRecord>,
-) -> Result<CoreCommand, Rejection> {
-    if let CommandPayload::CreateProject {
-        title,
-        workspace_root,
-        create_folder,
-    } = &request.payload
-    {
-        return super::project_create::build_create_project_command(
-            state,
-            request,
-            title,
-            workspace_root,
-            *create_folder,
-            Uuid::new_v4().to_string(),
-            time.timestamp.clone(),
-        );
-    }
-    let ids = CoreCommandIds {
-        command_id: request.command_id.clone(),
-        event_id: Uuid::new_v4().to_string(),
-        stream: environment_stream(&request.target),
-        occurred_at: time.timestamp.clone(),
-    };
-    build_payload_command(&ids, request, open_items)
-}
-
-fn build_payload_command(
-    ids: &CoreCommandIds,
-    request: &CommandRequest,
-    open_items: Vec<ActivityItemRecord>,
-) -> Result<CoreCommand, Rejection> {
-    match &request.payload {
-        CommandPayload::CreateThread { .. } => ids.create_thread(request),
-        CommandPayload::RenameThread { title } => Ok(ids.rename_thread(&request.target, title)),
-        CommandPayload::SetThreadPermissionMode { permission_mode } => {
-            Ok(ids.set_thread_permission_mode(&request.target, permission_mode))
-        }
-        CommandPayload::VisitThread { visit_time } => {
-            Ok(ids.visit_thread(&request.target, visit_time))
-        }
-        CommandPayload::MarkThreadUnread => Ok(ids.mark_thread_unread(&request.target)),
-        CommandPayload::DeleteThread => Ok(ids.delete_thread(&request.target, open_items)),
-        CommandPayload::RetireThread => Ok(ids.retire_thread(&request.target)),
-        CommandPayload::SaveServerSettings { display_name } => {
-            Ok(ids.save_server_settings(display_name))
-        }
-        CommandPayload::ResetServerSettings => Ok(ids.reset_server_settings()),
-        CommandPayload::SaveBindingRule {
-            binding,
-            replaced_binding,
-        } => Ok(ids.save_binding_rule(binding.clone(), replaced_binding.clone())),
-        CommandPayload::ResetBindingRule {
-            default_binding,
-            replaced_binding,
-        } => Ok(ids.reset_binding_rule(default_binding.clone(), replaced_binding.clone())),
-        CommandPayload::CreateProject { .. } => Err(Rejection::new(
-            super::CORE_REJECTION_TAG,
-            super::DEFAULT_REJECTION_MESSAGE,
-        )),
-    }
-}
-
-struct CoreCommandIds {
-    command_id: String,
-    event_id: String,
-    stream: String,
-    occurred_at: String,
-}
-
-impl CoreCommandIds {
-    fn create_thread(&self, request: &CommandRequest) -> Result<CoreCommand, Rejection> {
-        let CommandPayload::CreateThread {
-            project_id,
-            title,
-            provider,
-            model,
-            permission_mode,
-            work_style,
-            first_message: _,
-        } = &request.payload
-        else {
-            return Err(Rejection::new(
-                super::CORE_REJECTION_TAG,
-                super::DEFAULT_REJECTION_MESSAGE,
-            ));
-        };
-        Ok(CoreCommand::CreateThread(CreateThread {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            occurred_at: self.occurred_at.clone(),
-            thread_id: request.target.clone(),
-            project_id: project_id.clone(),
-            title: title.clone(),
-            provider: provider.clone(),
-            model: model.clone(),
-            permission_mode: permission_mode.clone(),
-            work_style: work_style.clone(),
-        }))
-    }
-
-    fn rename_thread(&self, thread_id: &str, title: &str) -> CoreCommand {
-        CoreCommand::RenameThread(RenameThread {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            occurred_at: self.occurred_at.clone(),
-            thread_id: thread_id.to_string(),
-            title: title.to_string(),
-        })
-    }
-
-    fn visit_thread(&self, thread_id: &str, visit_time: &str) -> CoreCommand {
-        CoreCommand::VisitThread(VisitThread {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            occurred_at: self.occurred_at.clone(),
-            thread_id: thread_id.to_string(),
-            visit_time: visit_time.to_string(),
-        })
-    }
-
-    fn mark_thread_unread(&self, thread_id: &str) -> CoreCommand {
-        CoreCommand::MarkThreadUnread(MarkThreadUnread {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            occurred_at: self.occurred_at.clone(),
-            thread_id: thread_id.to_string(),
-        })
-    }
-
-    fn delete_thread(&self, thread_id: &str, open_items: Vec<ActivityItemRecord>) -> CoreCommand {
-        CoreCommand::DeleteThread(DeleteThread {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            occurred_at: self.occurred_at.clone(),
-            thread_id: thread_id.to_string(),
-            open_items,
-        })
-    }
-
-    fn set_thread_permission_mode(&self, thread_id: &str, permission_mode: &str) -> CoreCommand {
-        CoreCommand::SetThreadPermissionMode(SetThreadPermissionMode {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            occurred_at: self.occurred_at.clone(),
-            thread_id: thread_id.to_string(),
-            permission_mode: permission_mode.to_string(),
-        })
-    }
-
-    fn retire_thread(&self, thread_id: &str) -> CoreCommand {
-        CoreCommand::RetireThread(RetireThread {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            occurred_at: self.occurred_at.clone(),
-            thread_id: thread_id.to_string(),
-        })
-    }
-
-    fn save_server_settings(&self, display_name: &Option<String>) -> CoreCommand {
-        CoreCommand::SaveServerSettings(SaveServerSettings {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            stream: self.stream.clone(),
-            occurred_at: self.occurred_at.clone(),
-            display_name: display_name.clone(),
-        })
-    }
-
-    fn reset_server_settings(&self) -> CoreCommand {
-        CoreCommand::ResetServerSettings(ResetServerSettings {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            stream: self.stream.clone(),
-            occurred_at: self.occurred_at.clone(),
-        })
-    }
-
-    fn save_binding_rule(
-        &self,
-        binding: raktar_core::binding_rules::BindingRule,
-        replaced_binding: Option<raktar_core::binding_rules::BindingRule>,
-    ) -> CoreCommand {
-        CoreCommand::SaveBindingRule(SaveBindingRule {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            stream: self.stream.clone(),
-            occurred_at: self.occurred_at.clone(),
-            binding,
-            replaced_binding,
-        })
-    }
-
-    fn reset_binding_rule(
-        &self,
-        default_binding: raktar_core::binding_rules::BindingRule,
-        replaced_binding: raktar_core::binding_rules::BindingRule,
-    ) -> CoreCommand {
-        CoreCommand::ResetBindingRule(ResetBindingRule {
-            command_id: self.command_id.clone(),
-            event_id: self.event_id.clone(),
-            stream: self.stream.clone(),
-            occurred_at: self.occurred_at.clone(),
-            default_binding,
-            replaced_binding,
-        })
-    }
-}
-
-pub(super) fn environment_stream(target: &str) -> String {
-    format!("{ENVIRONMENT_STREAM_PREFIX}{target}")
 }

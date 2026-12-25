@@ -65,6 +65,7 @@ pub enum ChangedPaths {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalRequest {
     pub request_id: String,
+    pub tool_item_id: Option<String>,
     pub kind: ApprovalKind,
     pub tool_kind: ApprovalToolKind,
     pub prompt: String,
@@ -590,6 +591,7 @@ impl ToolPathTracker {
         );
         ApprovalRequest {
             request_id,
+            tool_item_id: None,
             kind,
             tool_kind: policy_tool_kind(tool_kind),
             prompt,

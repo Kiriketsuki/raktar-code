@@ -1,5 +1,7 @@
 //! Plain activity item changes mapped from ACP session updates.
 
+use std::collections::HashMap;
+
 use agent_client_protocol::v1::schema::{
     PlanEntry, PlanEntryStatus, PlanUpdate, PlanUpdateContent, SessionUpdate, ToolCall,
     ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
@@ -124,6 +126,7 @@ pub(crate) struct ActivityMapper {
     pub(crate) next_item: u64,
     open_texts: Vec<OpenText>,
     tools: Vec<TrackedTool>,
+    tool_item_ids: HashMap<String, String>,
     plans: Vec<TrackedPlan>,
 }
 
@@ -133,8 +136,19 @@ impl ActivityMapper {
             next_item,
             open_texts: Vec::new(),
             tools: Vec::new(),
+            tool_item_ids: HashMap::new(),
             plans: Vec::new(),
         }
+    }
+
+    pub(crate) fn tool_item_id(&mut self, call_id: &str) -> Option<String> {
+        let call_id = normalized_id(call_id)?;
+        if let Some(existing) = self.tool_item_ids.get(&call_id) {
+            return Some(existing.clone());
+        }
+        let item_id = self.allocate_id();
+        self.tool_item_ids.insert(call_id, item_id.clone());
+        Some(item_id)
     }
 
     pub(crate) fn apply_update_with_changed_files(
@@ -270,10 +284,7 @@ impl ActivityMapper {
             .tools
             .iter()
             .position(|tool| tool.tool_call_id == call_id);
-        let item_id = match index {
-            Some(index) => self.tools[index].item_id.clone(),
-            None => self.allocate_id(),
-        };
+        let item_id = self.tool_item_id(&call_id)?;
         let kind = tool_activity_kind(call.kind);
         let raw_output = call.raw_output.clone();
         let content = call.content.clone();
@@ -334,6 +345,7 @@ impl ActivityMapper {
             return Some(tool_change(tool));
         }
         let title = fields.title.clone()?;
+        let item_id = self.tool_item_id(&call_id)?;
         let kind = fields
             .kind
             .map(tool_activity_kind)
@@ -343,7 +355,7 @@ impl ActivityMapper {
         let output =
             build_tool_output(kind == ActivityKind::Command, raw_output.as_ref(), &content);
         let mut tool = TrackedTool {
-            item_id: self.allocate_id(),
+            item_id,
             tool_call_id: call_id,
             kind,
             status: fields

@@ -90,6 +90,7 @@ pub struct ApprovalRequestRecord {
     pub against_paths: ChangedPaths,
     pub readable_paths: Vec<String>,
     pub paths_unknown: bool,
+    pub tool_item_id: Option<String>,
     pub status: ApprovalStatus,
 }
 
@@ -154,6 +155,8 @@ pub enum ProviderInput {
         thread_id: String,
         run_id: String,
         request_id: String,
+        turn_id: String,
+        tool_item_id: Option<String>,
         kind: String,
         detail: String,
         paths_unknown: bool,

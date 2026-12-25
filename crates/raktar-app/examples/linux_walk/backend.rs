@@ -72,6 +72,7 @@ pub enum Key {
     CtrlA,
     CtrlC,
     CtrlV,
+    AltF4,
 }
 
 pub struct DisplayBackend {
@@ -494,6 +495,7 @@ impl DisplayBackend {
             Key::CtrlA => "ctrl+a",
             Key::CtrlC => "ctrl+c",
             Key::CtrlV => "ctrl+v",
+            Key::AltF4 => "Alt+F4",
         };
         let status = self
             .tool_cmd("xdotool")
@@ -536,6 +538,9 @@ impl DisplayBackend {
             }
             Key::CtrlV => {
                 cmd.args(["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
+            }
+            Key::AltF4 => {
+                cmd.args(["-M", "alt", "-k", "F4", "-m", "alt"]);
             }
         }
         cmd.args(["-s", WTYPE_POST_MS]);
@@ -636,17 +641,7 @@ impl DisplayBackend {
 
     pub fn close_window(&self, win: &WindowInfo, pid: u32) -> Result<(), String> {
         match self.cfg.kind {
-            BackendKind::X11 => {
-                let status = self
-                    .tool_cmd("xdotool")
-                    .args(["windowclose", &win.id])
-                    .status()
-                    .map_err(|e| format!("xdotool windowclose: {e}"))?;
-                if !status.success() {
-                    return Err(format!("xdotool windowclose failed: {status}"));
-                }
-                Ok(())
-            }
+            BackendKind::X11 => self.send_key(win, pid, Key::AltF4),
             BackendKind::Wayland => {
                 if self.cfg.sway_sock.is_some() {
                     let _ = self

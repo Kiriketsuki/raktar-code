@@ -291,6 +291,11 @@ fn verify_scaled_restart(
             let state_home = data_home.join("raktar-code");
             let _ = wait_server_ready(&state_home, VIEW_TIMEOUT);
             wait_scaled_restart_painted(cfg, &win, tag);
+            if cfg.backend.kind() == BackendKind::X11 {
+                let cx = win.rect.x.max(0) as u32 + win.rect.width / 2;
+                let cy = win.rect.y.max(0) as u32 + 12;
+                let _ = cfg.backend.click(&win, pid, cx, cy);
+            }
             close_and_verify_scale_exit(cfg, &win, &mut child, pid, real_server, tag, out);
         }
         Err(msg) => {

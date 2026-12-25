@@ -2,6 +2,12 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+pub use crate::message_text_fence::fence_info;
+use crate::message_text_links::{
+    LinkClassification, LinkParseOptions, PathTarget, PlainTextPiece, classify_markdown_link,
+    parse_inline_code_path, scan_plain_text, words_look_like_path,
+};
+use crate::message_text_path_labels::{PathLabelInput, compute_path_labels};
 use crate::message_text_table_source::pad_table_headers;
 
 pub const MAX_BLOCK_DEPTH: usize = 32;
@@ -22,12 +28,30 @@ pub enum Block {
     Rule,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpanTarget {
+    WebLink {
+        url: String,
+    },
+    InertLink {
+        address: String,
+    },
+    PathReference {
+        path: String,
+        line: Option<u32>,
+        line_suffix: String,
+        hint: String,
+        custom_words: bool,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Span {
     pub text: String,
     pub style: SpanStyle,
     pub link: Option<String>,
-    pub path: Option<String>,
+    pub target: Option<SpanTarget>,
+    pub link_group: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -70,75 +94,97 @@ pub struct Table {
 }
 
 pub fn parse_message_text(input: &str, preserve_line_breaks: bool) -> ParsedText {
+    parse_message_text_with_options(input, preserve_line_breaks, LinkParseOptions::default())
+}
+
+pub fn parse_message_text_with_options(
+    input: &str,
+    preserve_line_breaks: bool,
+    link_options: LinkParseOptions,
+) -> ParsedText {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
     let normalized = pad_table_headers(input);
     let mut events = Parser::new_ext(&normalized, options);
-    ParsedText {
-        blocks: parse_blocks(&mut events, preserve_line_breaks, None, 0),
-    }
+    let mut blocks = parse_blocks(&mut events, preserve_line_breaks, link_options, None, 0);
+    apply_path_labels(&mut blocks);
+    ParsedText { blocks }
 }
 
 fn parse_blocks<'a>(
     events: &mut impl Iterator<Item = Event<'a>>,
     preserve: bool,
+    options: LinkParseOptions,
     end: Option<TagEnd>,
     depth: usize,
 ) -> Vec<Block> {
     let mut blocks = Vec::new();
+    let mut inline = InlineCollector::new(options);
     while let Some(event) = events.next() {
         match event {
+            Event::Start(tag) if is_inline_tag(&tag) => inline.on_start(tag),
+            Event::End(tag_end) if Some(tag_end) == end => break,
+            Event::End(tag_end) if is_inline_tag_end(tag_end) => inline.on_end(tag_end),
             Event::Start(tag) => {
-                if let Some(block) = parse_started_block(tag, events, preserve, depth) {
+                flush_inline(&mut blocks, &mut inline);
+                if let Some(block) = parse_started_block(tag, events, preserve, options, depth) {
                     blocks.push(block);
                 }
             }
-            Event::End(tag_end) => {
-                if Some(tag_end) == end {
-                    break;
-                }
+            Event::Rule => {
+                flush_inline(&mut blocks, &mut inline);
+                blocks.push(Block::Rule);
             }
-            Event::Rule => blocks.push(Block::Rule),
-            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) | Event::Code(text) => {
-                push_top_span(&mut blocks, &text)
-            }
-            Event::SoftBreak => push_top_span(&mut blocks, if preserve { "\n" } else { " " }),
-            Event::HardBreak => push_top_span(&mut blocks, "\n"),
-            Event::TaskListMarker(checked) => {
-                push_top_span(&mut blocks, if checked { "☑ " } else { "☐ " });
-            }
-            _ => {}
+            other => inline.on_leaf_event(other, preserve),
         }
     }
+    flush_inline(&mut blocks, &mut inline);
     blocks
+}
+
+fn is_inline_tag(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. }
+    )
+}
+
+fn is_inline_tag_end(tag_end: TagEnd) -> bool {
+    matches!(
+        tag_end,
+        TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image
+    )
+}
+
+fn flush_inline(blocks: &mut Vec<Block>, inline: &mut InlineCollector) {
+    let spans = inline.take_spans();
+    if let Some(block) = paragraph_block(spans) {
+        blocks.push(block);
+    }
 }
 
 fn parse_started_block<'a>(
     tag: Tag<'a>,
     events: &mut impl Iterator<Item = Event<'a>>,
     preserve: bool,
+    options: LinkParseOptions,
     depth: usize,
 ) -> Option<Block> {
     let end = tag.to_end();
     match tag {
-        Tag::Paragraph => {
-            let spans = collect_inline(events, preserve, end);
-            paragraph_block(spans)
-        }
-        Tag::Heading { level, .. } => {
-            let spans = collect_inline(events, preserve, end);
-            Some(Block::Heading {
-                level: heading_level(level),
-                spans,
-            })
-        }
+        Tag::Paragraph => paragraph_block(collect_inline(events, preserve, options, end)),
+        Tag::Heading { level, .. } => Some(Block::Heading {
+            level: heading_level(level),
+            spans: collect_inline(events, preserve, options, end),
+        }),
         Tag::CodeBlock(kind) => Some(Block::CodeBlock(parse_code_block(kind, events))),
         Tag::BlockQuote(_) if depth >= MAX_BLOCK_DEPTH => flatten_block(events, preserve, end),
         Tag::BlockQuote(_) => Some(Block::Quote(parse_blocks(
             events,
             preserve,
+            options,
             Some(end),
             depth.saturating_add(1),
         ))),
@@ -147,10 +193,11 @@ fn parse_started_block<'a>(
             start,
             events,
             preserve,
+            options,
             end,
             depth.saturating_add(1),
         ))),
-        Tag::Table(_) => Some(Block::Table(parse_table(events, preserve))),
+        Tag::Table(_) => Some(Block::Table(parse_table(events, preserve, options))),
         Tag::HtmlBlock => parse_html_block(events, end),
         _ => {
             skip_to_end(events, end);
@@ -218,21 +265,6 @@ fn paragraph_block(spans: Vec<Span>) -> Option<Block> {
     }
 }
 
-fn push_top_span(blocks: &mut Vec<Block>, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    let span = Span {
-        text: text.to_string(),
-        ..Span::default()
-    };
-    if let Some(Block::Paragraph(spans)) = blocks.last_mut() {
-        spans.push(span);
-    } else {
-        blocks.push(Block::Paragraph(vec![span]));
-    }
-}
-
 fn parse_code_block<'a>(
     kind: CodeBlockKind<'a>,
     events: &mut impl Iterator<Item = Event<'a>>,
@@ -261,6 +293,7 @@ fn parse_list<'a>(
     start: Option<u64>,
     events: &mut impl Iterator<Item = Event<'a>>,
     preserve: bool,
+    options: LinkParseOptions,
     end: TagEnd,
     depth: usize,
 ) -> ListBlock {
@@ -268,7 +301,7 @@ fn parse_list<'a>(
     while let Some(event) = events.next() {
         match event {
             Event::Start(Tag::Item) => {
-                let blocks = parse_blocks(events, preserve, Some(TagEnd::Item), depth);
+                let blocks = parse_blocks(events, preserve, options, Some(TagEnd::Item), depth);
                 items.push(ListItem { blocks });
             }
             Event::End(tag_end) if tag_end == end => break,
@@ -282,7 +315,11 @@ fn parse_list<'a>(
     }
 }
 
-fn parse_table<'a>(events: &mut impl Iterator<Item = Event<'a>>, preserve: bool) -> Table {
+fn parse_table<'a>(
+    events: &mut impl Iterator<Item = Event<'a>>,
+    preserve: bool,
+    options: LinkParseOptions,
+) -> Table {
     let mut table = Table::default();
     let mut row: Vec<Vec<Span>> = Vec::new();
     let mut in_head = false;
@@ -294,7 +331,7 @@ fn parse_table<'a>(events: &mut impl Iterator<Item = Event<'a>>, preserve: bool)
             }
             Event::Start(Tag::TableRow) => row = Vec::new(),
             Event::Start(Tag::TableCell) => {
-                row.push(collect_inline(events, preserve, TagEnd::TableCell));
+                row.push(collect_inline(events, preserve, options, TagEnd::TableCell));
             }
             Event::End(TagEnd::TableHead) => {
                 in_head = false;
@@ -353,17 +390,49 @@ fn skip_to_end<'a>(events: &mut impl Iterator<Item = Event<'a>>, end: TagEnd) {
     }
 }
 
-#[derive(Default)]
+struct PendingLink {
+    dest_url: String,
+    spans: Vec<Span>,
+}
+
 struct InlineCollector {
+    options: LinkParseOptions,
     spans: Vec<Span>,
     bold: usize,
     italic: usize,
     strike: usize,
-    links: Vec<String>,
+    pending_links: Vec<PendingLink>,
     images: usize,
+    next_group: usize,
 }
 
 impl InlineCollector {
+    fn new(options: LinkParseOptions) -> Self {
+        Self {
+            options,
+            spans: Vec::new(),
+            bold: 0,
+            italic: 0,
+            strike: 0,
+            pending_links: Vec::new(),
+            images: 0,
+            next_group: 1,
+        }
+    }
+
+    fn take_spans(&mut self) -> Vec<Span> {
+        while let Some(pending) = self.pending_links.pop() {
+            self.finish_link(pending);
+        }
+        std::mem::take(&mut self.spans)
+    }
+
+    fn take_group(&mut self) -> usize {
+        let group = self.next_group;
+        self.next_group = self.next_group.saturating_add(1);
+        group
+    }
+
     fn style(&self, code: bool) -> SpanStyle {
         SpanStyle {
             bold: self.bold > 0,
@@ -373,18 +442,52 @@ impl InlineCollector {
         }
     }
 
-    fn link(&self) -> Option<String> {
-        if self.images > 0 {
-            None
+    fn target_vec(&mut self) -> &mut Vec<Span> {
+        if let Some(pending) = self.pending_links.last_mut() {
+            &mut pending.spans
         } else {
-            self.links.last().cloned()
+            &mut self.spans
         }
     }
 
-    fn push_text(&mut self, text: &str, code: bool) {
+    fn push_plain(&mut self, text: &str, code: bool) {
         let style = self.style(code);
-        let link = self.link();
-        push_span(&mut self.spans, text, style, link);
+        push_plain_span(self.target_vec(), text, style);
+    }
+
+    fn push_scanned_text(&mut self, text: &str) {
+        if self.images > 0 || !self.pending_links.is_empty() {
+            self.push_plain(text, false);
+            return;
+        }
+        let style = self.style(false);
+        for piece in scan_plain_text(text, self.options) {
+            match piece {
+                PlainTextPiece::Text(chunk) => push_plain_span(&mut self.spans, &chunk, style),
+                PlainTextPiece::WebLink(url) => {
+                    let group = self.take_group();
+                    self.spans.push(web_link_span(url, style, group));
+                }
+                PlainTextPiece::Path(target) => {
+                    let group = self.take_group();
+                    self.spans.push(path_span(target, style, false, group));
+                }
+            }
+        }
+    }
+
+    fn push_code(&mut self, code: &str) {
+        if self.images > 0 || !self.pending_links.is_empty() {
+            self.push_plain(code, true);
+            return;
+        }
+        let style = self.style(true);
+        if let Some(target) = parse_inline_code_path(code, self.options) {
+            let group = self.take_group();
+            self.spans.push(path_span(target, style, false, group));
+        } else {
+            push_plain_span(&mut self.spans, code, style);
+        }
     }
 
     fn on_start(&mut self, tag: Tag<'_>) {
@@ -392,7 +495,10 @@ impl InlineCollector {
             Tag::Strong => self.bold = self.bold.saturating_add(1),
             Tag::Emphasis => self.italic = self.italic.saturating_add(1),
             Tag::Strikethrough => self.strike = self.strike.saturating_add(1),
-            Tag::Link { dest_url, .. } => self.links.push(dest_url.to_string()),
+            Tag::Link { dest_url, .. } => self.pending_links.push(PendingLink {
+                dest_url: dest_url.to_string(),
+                spans: Vec::new(),
+            }),
             Tag::Image { .. } => self.images = self.images.saturating_add(1),
             _ => {}
         }
@@ -404,57 +510,153 @@ impl InlineCollector {
             TagEnd::Emphasis => self.italic = self.italic.saturating_sub(1),
             TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
             TagEnd::Link => {
-                let _ = self.links.pop();
+                if let Some(pending) = self.pending_links.pop() {
+                    self.finish_link(pending);
+                }
             }
             TagEnd::Image => self.images = self.images.saturating_sub(1),
             _ => {}
         }
+    }
+
+    fn on_leaf_event(&mut self, event: Event<'_>, preserve: bool) {
+        match event {
+            Event::Text(text) => self.push_scanned_text(&text),
+            Event::Code(code) => self.push_code(&code),
+            Event::Html(text) | Event::InlineHtml(text) => self.push_plain(&text, false),
+            Event::SoftBreak => self.push_plain(if preserve { "\n" } else { " " }, false),
+            Event::HardBreak => self.push_plain("\n", false),
+            Event::TaskListMarker(checked) => {
+                self.push_plain(if checked { "☑ " } else { "☐ " }, false);
+            }
+            Event::FootnoteReference(label) => {
+                let text = format!("[^{label}]");
+                self.push_plain(&text, false);
+            }
+            Event::InlineMath(text) | Event::DisplayMath(text) => self.push_plain(&text, false),
+            Event::Rule | Event::Start(_) | Event::End(_) => {}
+        }
+    }
+
+    fn finish_link(&mut self, pending: PendingLink) {
+        if pending.spans.is_empty() {
+            return;
+        }
+        if self.images > 0 {
+            let dest = self.target_vec();
+            for span in pending.spans {
+                push_plain_span(dest, &span.text, span.style);
+            }
+            return;
+        }
+        match classify_markdown_link(&pending.dest_url, self.options) {
+            LinkClassification::Web { url } => {
+                let group = self.take_group();
+                self.emit_link_spans(
+                    pending.spans,
+                    url.clone(),
+                    SpanTarget::WebLink { url },
+                    group,
+                );
+            }
+            LinkClassification::Inert { address } => {
+                let group = self.take_group();
+                self.emit_link_spans(
+                    pending.spans,
+                    address.clone(),
+                    SpanTarget::InertLink { address },
+                    group,
+                );
+            }
+            LinkClassification::Path(target) => self.emit_path_link(pending.spans, target),
+            LinkClassification::PlainText => {
+                let dest = self.target_vec();
+                for span in pending.spans {
+                    push_plain_span(dest, &span.text, span.style);
+                }
+            }
+        }
+    }
+
+    fn emit_link_spans(
+        &mut self,
+        spans: Vec<Span>,
+        link: String,
+        target: SpanTarget,
+        group: usize,
+    ) {
+        let dest = self.target_vec();
+        for mut span in spans {
+            span.link = Some(link.clone());
+            span.target = Some(target.clone());
+            span.link_group = Some(group);
+            dest.push(span);
+        }
+    }
+
+    fn emit_path_link(&mut self, spans: Vec<Span>, target: PathTarget) {
+        let combined: String = spans.iter().map(|span| span.text.as_str()).collect();
+        let style = spans.first().map(|span| span.style).unwrap_or_default();
+        let custom_words = !words_look_like_path(&combined, self.options);
+        let group = self.take_group();
+        let mut span = path_span(target, style, custom_words, group);
+        span.text = combined;
+        self.target_vec().push(span);
+    }
+}
+
+fn web_link_span(url: String, style: SpanStyle, group: usize) -> Span {
+    Span {
+        text: url.clone(),
+        style,
+        link: Some(url.clone()),
+        target: Some(SpanTarget::WebLink { url }),
+        link_group: Some(group),
+    }
+}
+
+fn path_span(target: PathTarget, style: SpanStyle, custom_words: bool, group: usize) -> Span {
+    Span {
+        text: target.hint.clone(),
+        style,
+        link: Some(target.hint.clone()),
+        target: Some(SpanTarget::PathReference {
+            path: target.path,
+            line: target.line,
+            line_suffix: target.line_suffix,
+            hint: target.hint,
+            custom_words,
+        }),
+        link_group: Some(group),
     }
 }
 
 fn collect_inline<'a>(
     events: &mut impl Iterator<Item = Event<'a>>,
     preserve: bool,
+    options: LinkParseOptions,
     end: TagEnd,
 ) -> Vec<Span> {
-    let mut collector = InlineCollector::default();
+    let mut collector = InlineCollector::new(options);
     for event in events.by_ref() {
         match event {
             Event::Start(tag) => collector.on_start(tag),
-            Event::End(tag_end) => {
-                if tag_end == end {
-                    break;
-                }
-                collector.on_end(tag_end);
-            }
-            Event::Text(text) => collector.push_text(&text, false),
-            Event::Code(code) => collector.push_text(&code, true),
-            Event::Html(text) | Event::InlineHtml(text) => collector.push_text(&text, false),
-            Event::SoftBreak => collector.push_text(if preserve { "\n" } else { " " }, false),
-            Event::HardBreak => collector.push_text("\n", false),
-            Event::TaskListMarker(checked) => {
-                collector.push_text(if checked { "☑ " } else { "☐ " }, false);
-            }
-            Event::FootnoteReference(label) => {
-                let text = format!("[^{label}]");
-                collector.push_text(&text, false);
-            }
-            Event::InlineMath(text) | Event::DisplayMath(text) => {
-                collector.push_text(&text, false);
-            }
-            Event::Rule => {}
+            Event::End(tag_end) if tag_end == end => break,
+            Event::End(tag_end) => collector.on_end(tag_end),
+            other => collector.on_leaf_event(other, preserve),
         }
     }
-    collector.spans
+    collector.take_spans()
 }
 
-fn push_span(spans: &mut Vec<Span>, text: &str, style: SpanStyle, link: Option<String>) {
+fn push_plain_span(spans: &mut Vec<Span>, text: &str, style: SpanStyle) {
     if text.is_empty() {
         return;
     }
     if let Some(last) = spans.last_mut()
         && last.style == style
-        && last.link.as_deref() == link.as_deref()
+        && last.target.is_none()
+        && last.link.is_none()
     {
         last.text.push_str(text);
         return;
@@ -462,9 +664,104 @@ fn push_span(spans: &mut Vec<Span>, text: &str, style: SpanStyle, link: Option<S
     spans.push(Span {
         text: text.to_string(),
         style,
-        link,
-        path: None,
+        link: None,
+        target: None,
+        link_group: None,
     });
+}
+
+fn apply_path_labels(blocks: &mut [Block]) {
+    let mut inputs = Vec::new();
+    collect_path_inputs(blocks, &mut inputs);
+    if inputs.is_empty() {
+        return;
+    }
+    let labels = compute_path_labels(&inputs);
+    let mut cursor = 0usize;
+    assign_path_labels(blocks, &labels, &mut cursor);
+}
+
+fn collect_path_inputs(blocks: &[Block], out: &mut Vec<PathLabelInput>) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(spans) | Block::Heading { spans, .. } => {
+                collect_span_path_inputs(spans, out);
+            }
+            Block::Quote(inner) => collect_path_inputs(inner, out),
+            Block::List(list) => {
+                for item in &list.items {
+                    collect_path_inputs(&item.blocks, out);
+                }
+            }
+            Block::Table(table) => {
+                for cell in &table.headers {
+                    collect_span_path_inputs(cell, out);
+                }
+                for row in &table.rows {
+                    for cell in row {
+                        collect_span_path_inputs(cell, out);
+                    }
+                }
+            }
+            Block::CodeBlock(_) | Block::Rule => {}
+        }
+    }
+}
+
+fn collect_span_path_inputs(spans: &[Span], out: &mut Vec<PathLabelInput>) {
+    for span in spans {
+        if let Some(SpanTarget::PathReference {
+            path,
+            line_suffix,
+            custom_words,
+            ..
+        }) = &span.target
+        {
+            out.push(PathLabelInput {
+                path: path.clone(),
+                line_suffix: line_suffix.clone(),
+                custom_words: custom_words.then(|| span.text.clone()),
+            });
+        }
+    }
+}
+
+fn assign_path_labels(blocks: &mut [Block], labels: &[String], cursor: &mut usize) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(spans) | Block::Heading { spans, .. } => {
+                assign_span_path_labels(spans, labels, cursor);
+            }
+            Block::Quote(inner) => assign_path_labels(inner, labels, cursor),
+            Block::List(list) => {
+                for item in &mut list.items {
+                    assign_path_labels(&mut item.blocks, labels, cursor);
+                }
+            }
+            Block::Table(table) => {
+                for cell in &mut table.headers {
+                    assign_span_path_labels(cell, labels, cursor);
+                }
+                for row in &mut table.rows {
+                    for cell in row {
+                        assign_span_path_labels(cell, labels, cursor);
+                    }
+                }
+            }
+            Block::CodeBlock(_) | Block::Rule => {}
+        }
+    }
+}
+
+fn assign_span_path_labels(spans: &mut [Span], labels: &[String], cursor: &mut usize) {
+    for span in spans {
+        if matches!(span.target, Some(SpanTarget::PathReference { .. })) {
+            if let Some(label) = labels.get(*cursor) {
+                span.text = label.clone();
+            }
+            *cursor = cursor.saturating_add(1);
+        }
+    }
 }
 
 fn strip_one_line_end(text: &str) -> &str {
@@ -476,293 +773,5 @@ fn strip_one_line_end(text: &str) -> &str {
         rest
     } else {
         text
-    }
-}
-
-pub fn fence_info(info: &str) -> (String, Option<String>) {
-    let trimmed = info.trim_start();
-    let (first, rest) = split_first_word(trimmed);
-    let language = if first.is_empty() {
-        "text".to_string()
-    } else {
-        first.to_string()
-    };
-    if first.is_empty() {
-        return (language, None);
-    }
-    let mut field = None;
-    let mut file = None;
-    scan_fence_words(rest, &mut field, &mut file);
-    (language, field.or(file))
-}
-
-fn split_first_word(text: &str) -> (&str, &str) {
-    match text.find(char::is_whitespace) {
-        Some(index) => (
-            text.get(..index).unwrap_or(""),
-            text.get(index..).unwrap_or(""),
-        ),
-        None => (text, ""),
-    }
-}
-
-fn scan_fence_words(rest: &str, field: &mut Option<String>, file: &mut Option<String>) {
-    let mut pos = 0usize;
-    while pos < rest.len() {
-        let untrimmed = rest.get(pos..).unwrap_or("");
-        let trimmed = untrimmed.trim_start();
-        pos += untrimmed.len() - trimmed.len();
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some(prefix_len) = field_prefix_len(trimmed) {
-            let value_start = pos + prefix_len;
-            let after_eq = rest.get(value_start..).unwrap_or("");
-            pos = scan_field_value(rest, value_start, after_eq, field);
-            if pos == value_start && after_eq.is_empty() {
-                break;
-            }
-            continue;
-        }
-        let token_len = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
-        let word = trimmed.get(..token_len).unwrap_or("");
-        if file.is_none() && is_file_name_word(word) {
-            *file = Some(word.to_string());
-        }
-        pos += token_len.max(1);
-    }
-}
-
-fn field_prefix_len(word: &str) -> Option<usize> {
-    for name in ["filename=", "file=", "title="] {
-        if word
-            .get(..name.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(name))
-        {
-            return Some(name.len());
-        }
-    }
-    None
-}
-
-fn scan_field_value(
-    rest: &str,
-    value_start: usize,
-    after_eq: &str,
-    field: &mut Option<String>,
-) -> usize {
-    let Some(first) = after_eq.chars().next() else {
-        return value_start;
-    };
-    if first == '"' || first == '\'' {
-        let Some(close) = after_eq.get(1..).and_then(|tail| tail.find(first)) else {
-            return rest.len();
-        };
-        let value = after_eq.get(1..1 + close).unwrap_or("");
-        if !value.trim().is_empty() && field.is_none() {
-            *field = Some(value.to_string());
-        }
-        return value_start + 1 + close + first.len_utf8();
-    }
-    let end = after_eq.find(char::is_whitespace).unwrap_or(after_eq.len());
-    let value = after_eq.get(..end).unwrap_or("");
-    if !value.is_empty() && field.is_none() {
-        *field = Some(value.to_string());
-    }
-    value_start + end
-}
-
-fn is_file_name_word(word: &str) -> bool {
-    if word.is_empty() || word.starts_with('/') || word.starts_with('\\') {
-        return false;
-    }
-    if !word.chars().all(is_file_name_char) {
-        return false;
-    }
-    let Some(dot) = word.rfind('.') else {
-        return false;
-    };
-    let extension = word.get(dot + 1..).unwrap_or("");
-    !extension.is_empty() && extension.chars().all(|ch| ch.is_alphanumeric())
-}
-
-fn is_file_name_char(ch: char) -> bool {
-    ch.is_alphanumeric() || matches!(ch, '_' | '@' | '.' | '/' | '-')
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::code_tokenizer::{CodeLanguage, language_from_info};
-
-    fn paragraph_text(parsed: &ParsedText) -> String {
-        parsed
-            .blocks
-            .iter()
-            .filter_map(|block| match block {
-                Block::Paragraph(spans) => Some(
-                    spans
-                        .iter()
-                        .map(|span| span.text.as_str())
-                        .collect::<String>(),
-                ),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    #[test]
-    fn b11_b48_marks_produce_blocks_and_spans() {
-        let source = "# Head\n\n**bold** *italic* ~~strike~~ `code`\n\n- [x] done\n- [ ] todo\n\n> quote\n\n---\n\n| a | b |\n| - | - |\n| 1 | 2 |";
-        let parsed = parse_message_text(source, false);
-        assert!(matches!(
-            parsed.blocks.first(),
-            Some(Block::Heading { level: 1, .. })
-        ));
-        assert!(
-            parsed
-                .blocks
-                .iter()
-                .any(|block| matches!(block, Block::List(list) if list.items.len() == 2))
-        );
-        assert!(
-            parsed
-                .blocks
-                .iter()
-                .any(|block| matches!(block, Block::Quote(_)))
-        );
-        assert!(parsed.blocks.iter().any(|block| matches!(block, Block::Table(table) if table.headers.len() == 2 && table.rows.len() == 1)));
-        assert!(
-            parsed
-                .blocks
-                .iter()
-                .any(|block| matches!(block, Block::Rule))
-        );
-        let bold = parse_message_text("**bold**", false);
-        assert!(matches!(&bold.blocks[0], Block::Paragraph(spans) if spans[0].style.bold));
-        let italic = parse_message_text("*italic*", false);
-        assert!(matches!(&italic.blocks[0], Block::Paragraph(spans) if spans[0].style.italic));
-        let strike = parse_message_text("~~strike~~", false);
-        assert!(
-            matches!(&strike.blocks[0], Block::Paragraph(spans) if spans[0].style.strikethrough)
-        );
-        let code = parse_message_text("`code`", false);
-        assert!(matches!(&code.blocks[0], Block::Paragraph(spans) if spans[0].style.code));
-    }
-
-    #[test]
-    fn b47_preserve_line_breaks_setting() {
-        let kept = parse_message_text("one\ntwo", true);
-        let folded = parse_message_text("one\ntwo", false);
-        assert_eq!(paragraph_text(&kept), "one\ntwo");
-        assert_eq!(paragraph_text(&folded), "one two");
-    }
-
-    #[test]
-    fn b48_links_images_and_raw_html() {
-        let link = parse_message_text("[words](https://example.com/a)", false);
-        let Block::Paragraph(spans) = &link.blocks[0] else {
-            panic!("paragraph")
-        };
-        assert_eq!(spans[0].text, "words");
-        assert_eq!(spans[0].link.as_deref(), Some("https://example.com/a"));
-        let image = parse_message_text("![alt words](https://example.com/pic.png)", false);
-        let Block::Paragraph(spans) = &image.blocks[0] else {
-            panic!("paragraph")
-        };
-        assert_eq!(spans[0].text, "alt words");
-        assert!(spans[0].link.is_none());
-        assert!(!paragraph_text(&image).contains("example.com"));
-        let html = parse_message_text("<b>hello</b>", false);
-        assert_eq!(paragraph_text(&html), "<b>hello</b>");
-    }
-
-    #[test]
-    fn b49_b68_b69_a20_fence_info_uses_spec_table_rows() {
-        assert_eq!(
-            fence_info("rust title=\"My file\""),
-            ("rust".to_string(), Some("My file".to_string()))
-        );
-        assert_eq!(
-            fence_info("rust title=src/main.rs"),
-            ("rust".to_string(), Some("src/main.rs".to_string()))
-        );
-        assert_eq!(
-            fence_info("rust title=\"\" app.rs"),
-            ("rust".to_string(), Some("app.rs".to_string()))
-        );
-        assert_eq!(
-            fence_info("rust lib.rs file=src/main.rs"),
-            ("rust".to_string(), Some("src/main.rs".to_string()))
-        );
-        assert_eq!(
-            fence_info("rust ./src/lib.rs"),
-            ("rust".to_string(), Some("./src/lib.rs".to_string()))
-        );
-        assert_eq!(fence_info("rust /src/lib.rs"), ("rust".to_string(), None));
-        assert_eq!(fence_info("src/main.rs"), ("src/main.rs".to_string(), None));
-        assert_eq!(
-            fence_info("src/main.rs title=\"My file\""),
-            ("src/main.rs".to_string(), Some("My file".to_string()))
-        );
-        assert_eq!(
-            fence_info("src/main.rs lib.rs"),
-            ("src/main.rs".to_string(), Some("lib.rs".to_string()))
-        );
-        assert_eq!(fence_info(""), ("text".to_string(), None));
-        assert_eq!(
-            fence_info("rust FILE='a b.rs'"),
-            ("rust".to_string(), Some("a b.rs".to_string()))
-        );
-        assert_eq!(
-            fence_info("rust title='  ' app.rs"),
-            ("rust".to_string(), Some("app.rs".to_string()))
-        );
-        assert_eq!(
-            fence_info("rust Makefile title=x.rs"),
-            ("rust".to_string(), Some("x.rs".to_string()))
-        );
-        assert_eq!(language_from_info("src/main.rs"), CodeLanguage::Plain);
-    }
-
-    #[test]
-    fn b49_b61_code_block_copy_and_growth() {
-        let parsed = parse_message_text("```rust\nfn main() {}\n```", false);
-        let Block::CodeBlock(code) = &parsed.blocks[0] else {
-            panic!("code")
-        };
-        assert_eq!(code.language, "rust");
-        assert_eq!(code.title, None);
-        assert_eq!(
-            code.copy_text(),
-            "fn main() {}",
-            "copy leaves out the last line end"
-        );
-        let growing = parse_message_text("```rust\nfn main(", false);
-        assert!(
-            matches!(&growing.blocks[0], Block::CodeBlock(code) if code.code.starts_with("fn main"))
-        );
-        let first = parse_message_text("first\n\nsecond\n\nthird", false);
-        let grown = parse_message_text("first\n\nsecond\n\nthird and more", false);
-        assert_eq!(&first.blocks[..2], &grown.blocks[..2]);
-    }
-
-    #[test]
-    fn b24_large_growing_text_parses_with_stable_prefix() {
-        let line = "word ".repeat(40);
-        let mut text = format!("## Start\n\n{line}\n\n");
-        while text.len() < 512 * 1024 {
-            text.push_str(&line);
-            text.push_str("\n\n");
-        }
-        let parsed = parse_message_text(&text, false);
-        assert!(parsed.blocks.len() > 10);
-        assert!(matches!(parsed.blocks.first(), Some(Block::Heading { .. })));
-        let mut grown = text.clone();
-        grown.push_str("tail **open");
-        let next = parse_message_text(&grown, false);
-        assert!(next.blocks.len() >= parsed.blocks.len());
-        assert_eq!(&parsed.blocks[..], &next.blocks[..parsed.blocks.len()]);
     }
 }

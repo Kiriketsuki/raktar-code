@@ -1,16 +1,14 @@
 //! GPUI view for parsed message text, code blocks and selection.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BackgroundExecutor, ClipboardItem, Context, Div, Entity, FocusHandle,
-    FontStyle, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, Role, ScrollHandle, SharedString, Stateful,
-    StrikethroughStyle, StyledText, Window, div, px, rgb,
+    AnyElement, App, BackgroundExecutor, ClipboardItem, Context, Div, Entity, EventEmitter,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
+    Role, ScrollHandle, SharedString, Stateful, StyledText, Window, div, px, rgb,
 };
 
 use crate::a11y_label::as_accessible_label;
@@ -19,13 +17,24 @@ use crate::control_look::{
 };
 use crate::control_look_rule::FocusOrigin;
 use crate::message_text_code_block::render_code_block;
+pub(crate) use crate::message_text_inline::{leaf_highlights, run_highlight};
+use crate::message_text_inline::{render_inline_leaf, render_link_hint};
 use crate::message_text_model::{COPY_CONFIRMATION_DURATION, MessageTextModel, ParseRequest};
 use crate::message_text_parser::{Block, ListBlock, parse_message_text};
-use crate::message_text_prepared::{PreparedLeaf, PreparedText, RunStyle, prepare_text};
+use crate::message_text_prepared::{PreparedLinkTarget, PreparedText, prepare_text};
 use crate::message_text_table::{CachedTableWidths, render_table};
 use crate::theme::{self, Palette};
+use crate::url_opener::open_web_url;
 
 type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageTextEvent {
+    OpenPath { path: String, line: Option<u32> },
+    HoverChanged,
+}
+
+impl EventEmitter<MessageTextEvent> for MessageTextView {}
 
 pub(crate) struct BlockControls {
     pub(crate) wrap: FocusHandle,
@@ -37,6 +46,9 @@ pub struct MessageTextView {
     model: MessageTextModel,
     focus_handle: FocusHandle,
     controls: BTreeMap<usize, BlockControls>,
+    link_focuses: BTreeMap<usize, FocusHandle>,
+    hovered_link: Option<usize>,
+    renders_own_hint: bool,
     table_scrolls: BTreeMap<usize, ScrollHandle>,
     table_columns: BTreeMap<usize, CachedTableWidths>,
     clock: ElapsedClock,
@@ -59,6 +71,9 @@ impl MessageTextView {
             model,
             focus_handle: cx.focus_handle(),
             controls: BTreeMap::new(),
+            link_focuses: BTreeMap::new(),
+            hovered_link: None,
+            renders_own_hint: true,
             table_scrolls: BTreeMap::new(),
             table_columns: BTreeMap::new(),
             clock,
@@ -72,6 +87,12 @@ impl MessageTextView {
 
     pub fn model(&self) -> &MessageTextModel {
         &self.model
+    }
+
+    /// Delegate link hint rendering to a host view such as TimelineView.
+    pub fn without_own_hint(mut self) -> Self {
+        self.renders_own_hint = false;
+        self
     }
 
     pub fn top_level_block_count(&self) -> usize {
@@ -198,6 +219,75 @@ impl MessageTextView {
             self.table_scrolls.entry(id).or_default();
         }
         self.table_columns.retain(|id, _| table_ids.contains(id));
+        let link_count = self.model.prepared().link_ids().len();
+        self.link_focuses.retain(|&id, _| id < link_count);
+        for id in 0..link_count {
+            self.link_focuses
+                .entry(id)
+                .or_insert_with(|| control_focus_handle(cx));
+        }
+        if let Some(hovered) = self.hovered_link
+            && !self.link_focuses.contains_key(&hovered)
+        {
+            self.hovered_link = None;
+        }
+    }
+
+    pub(crate) fn set_hovered_link(
+        &mut self,
+        link_id: usize,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if hovered {
+            Some(link_id)
+        } else if self.hovered_link == Some(link_id) {
+            None
+        } else {
+            self.hovered_link
+        };
+        if next != self.hovered_link {
+            self.hovered_link = next;
+            cx.emit(MessageTextEvent::HoverChanged);
+            if self.renders_own_hint {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn activate_link_target(
+        &mut self,
+        target: &PreparedLinkTarget,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            PreparedLinkTarget::Web { url } => {
+                let _ = open_web_url(url, cx);
+            }
+            PreparedLinkTarget::Inert { .. } => {}
+            PreparedLinkTarget::Path { path, line, .. } => {
+                cx.emit(MessageTextEvent::OpenPath {
+                    path: path.to_string(),
+                    line: *line,
+                });
+            }
+        }
+    }
+
+    pub fn active_link_hint(&self, window: &Window) -> Option<String> {
+        if let Some(link_id) = self.hovered_link
+            && let Some(hint) = self.model.prepared().link_hint(link_id)
+        {
+            return Some(hint.to_string());
+        }
+        for (&link_id, handle) in &self.link_focuses {
+            if handle.is_focused(window)
+                && let Some(hint) = self.model.prepared().link_hint(link_id)
+            {
+                return Some(hint.to_string());
+            }
+        }
+        None
     }
 
     pub(crate) fn toggle_wrap(&mut self, block: usize, cx: &mut Context<Self>) {
@@ -248,10 +338,14 @@ impl MessageTextView {
         self.controls
             .values()
             .any(|controls| controls.wrap.is_focused(window) || controls.copy.is_focused(window))
+            || self
+                .link_focuses
+                .values()
+                .any(|handle| handle.is_focused(window))
     }
 
     pub(crate) fn has_interactive_controls(&self) -> bool {
-        !self.controls.is_empty()
+        !self.controls.is_empty() || !self.link_focuses.is_empty()
     }
 
     fn on_pointer_move(&mut self, event: &MouseMoveEvent) {
@@ -262,6 +356,37 @@ impl MessageTextView {
 
     fn on_pointer_up(&mut self) {
         self.model.finish_selection();
+    }
+
+    pub(crate) fn begin_text_selection(
+        &mut self,
+        block_id: usize,
+        index: usize,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let had_selection = self.model.selection().is_some();
+        self.model.begin_selection(block_id, index, text);
+        if had_selection {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn extend_text_selection(
+        &mut self,
+        block_id: usize,
+        index: usize,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model.is_selecting() {
+            return;
+        }
+        if self.model.extend_selection(block_id, index, text) {
+            cx.notify();
+        }
     }
 
     pub(crate) fn render_block_at(
@@ -281,6 +406,7 @@ impl MessageTextView {
             model: &self.model,
             prepared: self.model.prepared(),
             controls: &self.controls,
+            link_focuses: &self.link_focuses,
             tables: &self.table_scrolls,
             table_columns: &mut self.table_columns,
             palette,
@@ -392,6 +518,7 @@ impl Render for MessageTextView {
             model: &self.model,
             prepared: self.model.prepared(),
             controls: &self.controls,
+            link_focuses: &self.link_focuses,
             tables: &self.table_scrolls,
             table_columns: &mut self.table_columns,
             palette,
@@ -408,7 +535,21 @@ impl Render for MessageTextView {
             window,
             &mut children,
         );
-        self.view_element(children, palette, cx)
+        let hint = self
+            .renders_own_hint
+            .then(|| self.active_link_hint(window))
+            .flatten();
+        let mut root = self.view_element(children, palette, cx).relative();
+        if let Some(hint) = hint {
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(0.0))
+                    .left(px(0.0))
+                    .child(render_link_hint(&hint, palette)),
+            );
+        }
+        root
     }
 }
 
@@ -416,6 +557,7 @@ pub(crate) struct RenderState<'a> {
     pub(crate) model: &'a MessageTextModel,
     pub(crate) prepared: &'a PreparedText,
     pub(crate) controls: &'a BTreeMap<usize, BlockControls>,
+    pub(crate) link_focuses: &'a BTreeMap<usize, FocusHandle>,
     pub(crate) tables: &'a BTreeMap<usize, ScrollHandle>,
     pub(crate) table_columns: &'a mut BTreeMap<usize, CachedTableWidths>,
     pub(crate) palette: Palette,
@@ -491,14 +633,14 @@ fn render_block(
         Block::Paragraph(_spans) => div()
             .id(("message-text-paragraph", block_id))
             .role(Role::Paragraph)
-            .child(render_selectable_inline(block_id, state, cx))
+            .child(render_inline_leaf(block_id, state, cx))
             .into_any_element(),
         Block::Heading { level, .. } => div()
             .id(("message-text-heading", block_id))
             .role(Role::Heading)
             .aria_level(usize::from((*level).clamp(1, 6)))
             .text_size(px(theme::TEXT_SIZE_HEADING))
-            .child(render_selectable_inline(block_id, state, cx))
+            .child(render_inline_leaf(block_id, state, cx))
             .into_any_element(),
         Block::CodeBlock(code) => render_code_block(code, block_id, state, cx),
         Block::Quote(inner) => {
@@ -609,111 +751,23 @@ pub(crate) fn selectable_text(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                window.focus(&this.focus_handle, cx);
                 let index = match down_layout.index_for_position(event.position) {
                     Ok(index) | Err(index) => index,
                 };
-                let had_selection = this.model.selection().is_some();
-                this.model.begin_selection(block_id, index, &down_text);
-                if had_selection {
-                    cx.notify();
-                }
+                this.begin_text_selection(block_id, index, &down_text, window, cx);
             }),
         )
         .on_mouse_move(
             cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
-                if event.pressed_button != Some(MouseButton::Left) || !this.model.is_selecting() {
+                if event.pressed_button != Some(MouseButton::Left) {
                     return;
                 }
                 let index = match move_layout.index_for_position(event.position) {
                     Ok(index) | Err(index) => index,
                 };
-                if this.model.extend_selection(block_id, index, &move_text) {
-                    cx.notify();
-                }
+                this.extend_text_selection(block_id, index, &move_text, cx);
             }),
         )
         .child(styled);
     apply_selectable_text_cursor(element)
-}
-
-pub(crate) fn leaf_highlights(
-    leaf: &PreparedLeaf,
-    selection: Option<Range<usize>>,
-    palette: Palette,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut runs = Vec::new();
-    for run in &leaf.runs {
-        push_styled_range(
-            &mut runs,
-            run.range.clone(),
-            run_highlight(run.style, palette),
-            selection.as_ref(),
-            palette,
-        );
-    }
-    runs
-}
-
-pub(crate) fn run_highlight(style: RunStyle, palette: Palette) -> HighlightStyle {
-    let mut highlight = HighlightStyle::default();
-    if let Some(kind) = style.token {
-        highlight.color = Some(rgb(theme::code_color(palette, kind)).into());
-    }
-    if style.code {
-        highlight.background_color = Some(rgb(palette.code_background).into());
-    }
-    if style.bold {
-        highlight.font_weight = Some(FontWeight::BOLD);
-    }
-    if style.italic {
-        highlight.font_style = Some(FontStyle::Italic);
-    }
-    if style.strikethrough {
-        highlight.strikethrough = Some(StrikethroughStyle {
-            thickness: px(theme::STRIKETHROUGH_THICKNESS),
-            color: None,
-        });
-    }
-    highlight
-}
-
-pub(crate) fn push_styled_range(
-    runs: &mut Vec<(Range<usize>, HighlightStyle)>,
-    range: Range<usize>,
-    highlight: HighlightStyle,
-    selection: Option<&Range<usize>>,
-    palette: Palette,
-) {
-    let Some(selection) = selection else {
-        push_plain_range(runs, range, highlight);
-        return;
-    };
-    if range.end <= selection.start || range.start >= selection.end {
-        push_plain_range(runs, range, highlight);
-        return;
-    }
-    let selected_start = range.start.max(selection.start);
-    let selected_end = range.end.min(selection.end);
-    if range.start < selected_start {
-        push_plain_range(runs, range.start..selected_start, highlight);
-    }
-    let mut selected = highlight;
-    selected.background_color = Some(rgb(palette.selection_background).into());
-    if selected_start < selected_end {
-        runs.push((selected_start..selected_end, selected));
-    }
-    if selected_end < range.end {
-        push_plain_range(runs, selected_end..range.end, highlight);
-    }
-}
-
-fn push_plain_range(
-    runs: &mut Vec<(Range<usize>, HighlightStyle)>,
-    range: Range<usize>,
-    highlight: HighlightStyle,
-) {
-    if range.start < range.end && highlight != HighlightStyle::default() {
-        runs.push((range, highlight));
-    }
 }

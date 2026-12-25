@@ -12,6 +12,7 @@ use super::TimelineView;
 use super::timeline_drag_text::{
     MessageSelectionHost, PaintedBlockEntry, PaintedBlocks, SelectionSnapshot, SharedSelection,
 };
+use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_rows::TimelineRow;
 use crate::timeline_selection::{
     BlockHit, EDGE_SCROLL_INTERVAL, HitBlockSide, PaintedBlockRect, edge_scroll_delta,
@@ -108,16 +109,27 @@ impl TimelineView {
         }
     }
 
-    pub(super) fn sync_selection_snapshot_after_model_change(&mut self, cx: &mut Context<Self>) {
-        let old_anchor = self.selection.snapshot.borrow().selection.anchor().cloned();
-        let old_head = self.selection.snapshot.borrow().selection.head().cloned();
+    pub(super) fn sync_selection_snapshot_after_model_change(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (old_anchor, old_head, old_dragging) = {
+            let snap = self.selection.snapshot.borrow();
+            (
+                snap.selection.anchor().cloned(),
+                snap.selection.head().cloned(),
+                snap.selection.is_dragging(),
+            )
+        };
         let changed = old_anchor.as_ref() != self.model.selection().anchor()
-            || old_head.as_ref() != self.model.selection().head();
+            || old_head.as_ref() != self.model.selection().head()
+            || old_dragging != self.model.is_selecting();
         self.selection.snapshot.borrow_mut().selection = self.model.selection().clone();
         self.sync_drag_flags();
         if changed {
             self.notify_visible_selection_blocks(cx);
         }
+        changed
     }
 
     fn sync_drag_flags(&mut self) {
@@ -416,9 +428,10 @@ impl TimelineView {
         let at_top = distance_from_top(&self.list, count) <= EDGE_STOP_EPSILON
             && top.item_ix == 0
             && top.offset_in_item.as_f32() <= EDGE_STOP_EPSILON;
-        self.pending_place = None;
-        self.pinned_to_end = false;
-        self.clear_pending_anchor_gap();
+        self.cancel_go_to_start(GoToStartCancelReason::Wheel);
+        self.clear_pending_person_scroll();
+        self.bar_target.clear_pending_correction();
+        self.clear_held_place();
         self.model.person_scrolled(f32::INFINITY);
         if at_top {
             self.maybe_auto_load_older_current(cx);
@@ -430,6 +443,7 @@ impl TimelineView {
         self.maybe_auto_load_older_current(cx);
         let _ = self.extend_selection_to_point(position, cx);
         self.selection.pending_drag_extend = true;
+        self.notify_scroll_bar(cx);
         cx.notify();
         true
     }
@@ -442,14 +456,16 @@ impl TimelineView {
     ) -> bool {
         let count = self.list_item_count();
         let before = distance_from_end(&self.list, count);
-        self.pending_place = None;
-        self.pinned_to_end = false;
-        self.clear_pending_anchor_gap();
+        self.cancel_go_to_start(GoToStartCancelReason::Wheel);
+        self.clear_pending_person_scroll();
+        self.bar_target.clear_pending_correction();
+        self.clear_held_place();
         self.list.scroll_by(px(delta));
         let after = distance_from_end(&self.list, count);
         self.model.person_scrolled(after);
         let _ = self.extend_selection_to_point(position, cx);
         self.selection.pending_drag_extend = true;
+        self.notify_scroll_bar(cx);
         cx.notify();
         if before <= EDGE_STOP_EPSILON && after <= EDGE_STOP_EPSILON {
             self.extend_to_timeline_end(cx);

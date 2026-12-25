@@ -359,3 +359,33 @@ pub(crate) fn merge_selection_highlights(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Bounds, point, px, size};
+    use std::sync::Arc;
+
+    use super::PaintedBlocks;
+
+    #[test]
+    fn b62_a14_11_a14_07_painted_blocks_ignores_zero_area_rects() {
+        let painted = PaintedBlocks::new();
+        let text: Arc<str> = Arc::from("clipped text");
+        let zero_cases = [
+            Bounds::new(point(px(10.0), px(20.0)), size(px(0.0), px(16.0))),
+            Bounds::new(point(px(10.0), px(20.0)), size(px(-4.0), px(16.0))),
+            Bounds::new(point(px(10.0), px(20.0)), size(px(80.0), px(0.0))),
+            Bounds::new(point(px(10.0), px(20.0)), size(px(80.0), px(-2.0))),
+        ];
+        for (idx, rect) in zero_cases.into_iter().enumerate() {
+            painted.record("r1", idx, 0, text.len(), &text, rect, None);
+        }
+        assert!(
+            painted.entries.borrow().is_empty(),
+            "zero-area clipped rects must record nothing"
+        );
+        let visible = Bounds::new(point(px(10.0), px(20.0)), size(px(80.0), px(16.0)));
+        painted.record("r1", 0, 0, text.len(), &text, visible, None);
+        assert_eq!(painted.entries.borrow().len(), 1);
+    }
+}

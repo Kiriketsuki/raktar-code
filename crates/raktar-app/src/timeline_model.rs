@@ -314,7 +314,14 @@ impl TimelineModel {
             runs,
             now.unix_seconds(),
         );
-        crate::run_status_row::refresh_status_labels(&mut self.rows, runs, now.unix_seconds())
+        let changed =
+            crate::run_status_row::refresh_status_labels(&mut self.rows, runs, now.unix_seconds());
+        if let Some(index) = changed
+            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
+        {
+            self.reconcile_selection_for_row(&id);
+        }
+        changed
     }
 
     pub(crate) fn refresh_thinking_labels_at(&mut self, now: PresentTime) -> Option<usize> {
@@ -351,6 +358,11 @@ impl TimelineModel {
                 }
                 _ => {}
             }
+        }
+        if let Some(index) = changed
+            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
+        {
+            self.reconcile_selection_for_row(&id);
         }
         changed
     }
@@ -500,7 +512,6 @@ impl TimelineModel {
         self.log_unknown_timeline_items();
         let base = self.build_rows_with_context();
         let rows_changed = self.write_rows(Some(base), events);
-        self.refresh_tool_details();
         self.empty_note = self.compute_empty_note();
         if rows_changed && !first_load {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -536,7 +547,6 @@ impl TimelineModel {
         self.early = early;
         let base = self.build_rows_with_context();
         let rows_changed = self.write_rows(Some(base), FoldEvents::default());
-        self.refresh_tool_details();
         self.empty_note = self.compute_empty_note();
         if rows_changed && !self.rows.is_empty() {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -726,7 +736,6 @@ impl TimelineModel {
     pub(super) fn rebuild_rows_for_approval_hold(&mut self) {
         let base = self.build_rows_with_context();
         let rows_changed = self.write_rows(Some(base), FoldEvents::default());
-        self.refresh_tool_details();
         self.empty_note = self.compute_empty_note();
         if rows_changed && !self.rows.is_empty() {
             self.follow = self.follow.apply(FollowEvent::NewContent);

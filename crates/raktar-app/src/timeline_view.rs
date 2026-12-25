@@ -258,7 +258,8 @@ impl TimelineView {
             if let Some(index) = change.changed_row {
                 self.update_changed_row(index, cx);
             }
-            self.sync_live_run_labels()
+            let selection_changed = self.sync_selection_snapshot_after_model_change(cx);
+            self.sync_live_run_labels(cx) || selection_changed
         };
         self.ensure_run_status_timer(cx);
         if change.rows_changed() || live_changed || note_changed || history_changed {
@@ -272,7 +273,7 @@ impl TimelineView {
 
     pub(crate) fn refresh_clock(&mut self, cx: &mut Context<Self>) {
         self.sync_clock(cx);
-        let _ = self.sync_live_run_labels();
+        let _ = self.sync_live_run_labels(cx);
         self.ensure_run_status_timer(cx);
         cx.notify();
     }
@@ -557,7 +558,7 @@ impl TimelineView {
             }
         }
         self.ensure_row_source(index, &next_row, cx);
-        self.sync_selection_snapshot_after_model_change(cx);
+        let _ = self.sync_selection_snapshot_after_model_change(cx);
         self.remeasure_row(index);
         if self.should_follow_end() && self.list_item_count() > 0 {
             self.list.scroll_to_end();

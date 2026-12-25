@@ -637,3 +637,74 @@ fn b62_a14_11_a14_07_reconcile_endpoints_clamps_and_clears_missing_blocks() {
     );
     assert!(!sel.has_selection());
 }
+
+#[test]
+fn b62_a14_11_a14_07_reconcile_clamps_mid_utf8_and_shift_click_extends_from_clamped_anchor() {
+    let mut sel = TimelineSelection::new();
+    let order = |id: &str| match id {
+        "a1" => Some(0),
+        "a2" => Some(1),
+        _ => None,
+    };
+
+    // Anchor byte 3 lands strictly inside the 3-byte euro sign of "a€b" (bytes 1..4).
+    sel.begin_press("a1", 0, 3, "abcd1234", 1, false);
+    sel.extend_drag("a1", 0, 8, "abcd1234", order);
+    sel.finish_drag();
+    assert!(sel.reconcile_endpoints(|row, block| { (row == "a1" && block == 0).then_some("a€b") }));
+    assert_eq!(sel.anchor().map(|p| p.byte_offset), Some(1));
+    assert_eq!(sel.head().map(|p| p.byte_offset), Some("a€b".len()));
+
+    // Shift+click extends from the clamped char-boundary anchor into a second row.
+    assert!(sel.begin_press("a2", 0, 4, "Next block", 1, true));
+    sel.finish_drag();
+    let rows = [
+        SelectableRow {
+            row_id: "a1",
+            blocks: &[SelectableBlock {
+                block_index: 0,
+                text: "a€b",
+            }],
+        },
+        SelectableRow {
+            row_id: "a2",
+            blocks: &[SelectableBlock {
+                block_index: 0,
+                text: "Next block",
+            }],
+        },
+    ];
+    assert_eq!(
+        sel.selected_text_from_rows(&rows).as_deref(),
+        Some(&format!("€b{BLOCK_SEPARATOR}Next")[..])
+    );
+
+    // Anchor byte 2 lands strictly inside the 2-byte accented char of "aé" (bytes 1..3).
+    sel.begin_press("a1", 0, 2, "abcd", 1, false);
+    sel.extend_drag("a1", 0, 4, "abcd", order);
+    sel.finish_drag();
+    assert!(sel.reconcile_endpoints(|row, block| { (row == "a1" && block == 0).then_some("aé") }));
+    assert_eq!(sel.anchor().map(|p| p.byte_offset), Some(1));
+    assert!(sel.begin_press("a2", 0, 4, "Next block", 1, true));
+    sel.finish_drag();
+    let rows_two = [
+        SelectableRow {
+            row_id: "a1",
+            blocks: &[SelectableBlock {
+                block_index: 0,
+                text: "aé",
+            }],
+        },
+        SelectableRow {
+            row_id: "a2",
+            blocks: &[SelectableBlock {
+                block_index: 0,
+                text: "Next block",
+            }],
+        },
+    ];
+    assert_eq!(
+        sel.selected_text_from_rows(&rows_two).as_deref(),
+        Some(&format!("é{BLOCK_SEPARATOR}Next")[..])
+    );
+}

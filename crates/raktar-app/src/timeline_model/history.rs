@@ -84,7 +84,6 @@ impl TimelineModel {
                 self.rebuild_merged_items();
                 let base = self.build_rows_with_context();
                 let rows_changed = self.write_rows(Some(base), FoldEvents::default());
-                self.refresh_tool_details();
                 self.empty_note = self.compute_empty_note();
                 if rows_changed {
                     HistoryApplyChange::RowsPrepended

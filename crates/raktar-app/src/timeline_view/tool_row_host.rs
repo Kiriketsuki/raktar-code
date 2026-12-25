@@ -38,7 +38,7 @@ impl TimelineView {
 
     pub(crate) fn prepare_tool_rows(&mut self, cx: &mut Context<Self>) {
         self.sync_reasoning_views(cx);
-        let _ = self.sync_live_run_labels();
+        let _ = self.sync_live_run_labels(cx);
         self.ensure_run_status_timer(cx);
     }
 
@@ -57,7 +57,7 @@ impl TimelineView {
         cx.notify();
     }
 
-    pub(crate) fn sync_live_run_labels(&mut self) -> bool {
+    pub(crate) fn sync_live_run_labels(&mut self, cx: &mut Context<Self>) -> bool {
         let present = self.model.present();
         let mut changed = false;
         if let Some(index) = self.model.refresh_status_labels_at(present) {
@@ -68,6 +68,9 @@ impl TimelineView {
             self.sync_row_at(index);
             changed = true;
         }
+        if changed {
+            let _ = self.sync_selection_snapshot_after_model_change(cx);
+        }
         changed
     }
 
@@ -77,7 +80,7 @@ impl TimelineView {
         self.clear_pending_anchor_gap();
         self.model.toggle_open_row(item_id);
         self.model.refresh_tool_details();
-        self.sync_selection_snapshot_after_model_change(cx);
+        let _ = self.sync_selection_snapshot_after_model_change(cx);
         if let Some(&index) = self.row_positions.get(item_id) {
             self.remeasure_row(index);
         }
@@ -120,6 +123,7 @@ impl TimelineView {
             }
         }
         self.model.refresh_tool_details();
+        let _ = self.sync_selection_snapshot_after_model_change(cx);
         for id in ids {
             if let Some(&index) = self.row_positions.get(id) {
                 self.remeasure_row(index);
@@ -239,7 +243,7 @@ impl TimelineView {
                         view.tool_views.ticks = view.tool_views.ticks.saturating_add(1);
                     }
                     view.sync_clock(cx);
-                    if view.sync_live_run_labels() {
+                    if view.sync_live_run_labels(cx) {
                         cx.notify();
                     }
                     true

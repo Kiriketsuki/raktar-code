@@ -75,12 +75,16 @@ impl TimelineView {
         if let Some(index) = changed_row {
             self.update_changed_row(index, cx);
         }
+        let selection_changed = self.sync_selection_snapshot_after_model_change(cx);
         let tail_changed = self.queue_tail.apply_update(tail);
         let new_tail = self.queue_tail.entry_count();
         if tail_changed || old_tail != new_tail {
             self.apply_tail_count_change(old_tail, new_tail, previous);
         }
-        (tail_changed, self.sync_live_run_labels())
+        (
+            tail_changed,
+            self.sync_live_run_labels(cx) || selection_changed,
+        )
     }
 
     pub(crate) fn set_queue_tail(&mut self, tail: TimelineTailUpdate, cx: &mut Context<Self>) {

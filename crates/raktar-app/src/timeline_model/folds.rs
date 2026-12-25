@@ -96,37 +96,14 @@ impl TimelineModel {
         let Some(&row_index) = self.row_positions.get(id) else {
             return self.apply_hidden_override(id, next_row, data);
         };
-        if let (Some(TimelineRow::Tool(old_tool)), TimelineRow::Tool(next_tool)) =
-            (self.rows.get(row_index), &next_row)
-            && old_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
-            && next_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
-            && old_tool.item_status == next_tool.item_status
-            && old_tool.state_mark == next_tool.state_mark
-            && !self.visible_reasoning_affects_folds(old_tool, next_tool)
-        {
+        if self.is_visible_reasoning_override(row_index, &next_row) {
             return self.apply_visible_reasoning(row_index, id, next_row, data);
         }
-        if !matches!(next_row, TimelineRow::User(_) | TimelineRow::Assistant(_)) {
-            return None;
-        }
-        if streaming_flag_changed(self.rows.get(row_index), &next_row) {
-            return None;
-        }
-        if message_time_changed(self.rows.get(row_index), &next_row) {
-            return None;
-        }
-        if !same_row_kind(self.rows.get(row_index), &next_row) {
+        if !can_apply_message_override(self.rows.get(row_index), &next_row) {
             return None;
         }
         let row_changed = self.rows.get(row_index) != Some(&next_row);
-        if let Some(&base_index) = self.base_row_positions.get(id)
-            && let Some(base_slot) = self.base_rows.get_mut(base_index)
-        {
-            *base_slot = next_row.clone();
-        }
-        if let Some(slot) = self.rows.get_mut(row_index) {
-            *slot = next_row;
-        }
+        self.replace_row_slots(row_index, id, next_row);
         self.item_overrides = data.item_overrides.clone();
         if !row_changed {
             return Some(TimelineChange::default());
@@ -141,6 +118,29 @@ impl TimelineModel {
         })
     }
 
+    fn is_visible_reasoning_override(&self, row_index: usize, next_row: &TimelineRow) -> bool {
+        matches!(
+            (self.rows.get(row_index), next_row),
+            (Some(TimelineRow::Tool(old_tool)), TimelineRow::Tool(next_tool))
+                if old_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
+                    && next_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
+                    && old_tool.item_status == next_tool.item_status
+                    && old_tool.state_mark == next_tool.state_mark
+                    && !self.visible_reasoning_affects_folds(old_tool, next_tool)
+        )
+    }
+
+    fn replace_row_slots(&mut self, row_index: usize, id: &str, next_row: TimelineRow) {
+        if let Some(&base_index) = self.base_row_positions.get(id)
+            && let Some(base_slot) = self.base_rows.get_mut(base_index)
+        {
+            *base_slot = next_row.clone();
+        }
+        if let Some(slot) = self.rows.get_mut(row_index) {
+            *slot = next_row;
+        }
+    }
+
     fn apply_visible_reasoning(
         &mut self,
         row_index: usize,
@@ -153,20 +153,21 @@ impl TimelineModel {
             _ => next_row,
         };
         let row_changed = self.rows.get(row_index) != Some(&next_row);
-        if let Some(&base_index) = self.base_row_positions.get(id)
-            && let Some(base_slot) = self.base_rows.get_mut(base_index)
-        {
-            *base_slot = next_row.clone();
-        }
-        if let Some(slot) = self.rows.get_mut(row_index) {
-            *slot = next_row;
-        }
+        let old_detail = self
+            .open_rows
+            .contains(id)
+            .then(|| self.tool_detail(id))
+            .flatten();
+        self.replace_row_slots(row_index, id, next_row);
         self.item_overrides = data.item_overrides.clone();
-        if !row_changed {
-            return Some(TimelineChange::default());
-        }
-        if self.open_rows.contains(id) {
+        let detail_changed = if self.open_rows.contains(id) {
             self.refresh_tool_details();
+            self.tool_detail(id) != old_detail
+        } else {
+            false
+        };
+        if !row_changed && !detail_changed {
+            return Some(TimelineChange::default());
         }
         self.reconcile_selection_for_row(id);
         self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -270,6 +271,7 @@ impl TimelineModel {
         base: Option<(Vec<TimelineRow>, RowContext)>,
         events: FoldEvents,
     ) -> bool {
+        let refresh_details = base.is_some();
         if let Some((base_rows, context)) = base {
             self.base_rows = base_rows;
             self.row_context = context;
@@ -304,6 +306,9 @@ impl TimelineModel {
         self.rows = outcome.rows;
         self.fold_owners = outcome.owners;
         self.rebuild_row_positions();
+        if refresh_details {
+            self.refresh_tool_details();
+        }
         self.reconcile_selection();
         rows_changed
     }
@@ -478,4 +483,11 @@ fn is_active_group_row(row: &TimelineRow, active_id: &str) -> bool {
         TimelineRow::Approval(approval) => approval.status != crate::thread_status::STATUS_WAITING,
         _ => false,
     }
+}
+
+fn can_apply_message_override(old: Option<&TimelineRow>, next: &TimelineRow) -> bool {
+    matches!(next, TimelineRow::User(_) | TimelineRow::Assistant(_))
+        && !streaming_flag_changed(old, next)
+        && !message_time_changed(old, next)
+        && same_row_kind(old, next)
 }

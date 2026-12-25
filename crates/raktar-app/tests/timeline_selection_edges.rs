@@ -453,7 +453,7 @@ fn b27_b62_a14_11_a14_07_lost_mouse_up_stops_drag_and_edge_scroll(cx: &mut TestA
     assert_no_further_edge_frames(&mut visual, window, "route Failed");
 
     // Restore live thread and test case 4: dragged row removed stops drag and edge scroll.
-    let mut live_rev5 = data;
+    let mut live_rev5 = data.clone();
     live_rev5.revision = 5;
     with_main_view(&mut visual, window, |view, _, cx| {
         view.apply_thread_data(Some(live_rev5), cx);
@@ -469,6 +469,124 @@ fn b27_b62_a14_11_a14_07_lost_mouse_up_stops_drag_and_edge_scroll(cx: &mut TestA
     });
     support::draw(&mut visual);
     assert_no_further_edge_frames(&mut visual, window, "row removed during drag");
+
+    // Case 5 (N3): opening an open_parts sidebar overlay in a narrow window stops drag.
+    let mut live_rev7 = data;
+    live_rev7.revision = 7;
+    with_main_view(&mut visual, window, |view, _, cx| {
+        view.apply_thread_data(Some(live_rev7), cx);
+    });
+    visual.simulate_resize(size(px(700.0), px(SHORT_WINDOW_HEIGHT as f32)));
+    for _ in 0..SETTLE_DRAWS {
+        support::draw(&mut visual);
+    }
+    start_top_edge_drag(&mut visual, "timeline-assistant-text-m-35");
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.toggle_sidebar(window, cx);
+    });
+    support::draw(&mut visual);
+    assert_no_further_edge_frames(&mut visual, window, "narrow sidebar open_parts overlay");
+}
+
+#[gpui::test]
+fn b62_a14_11_a14_07_detail_only_tool_shrink_and_capture_mouse_up_passthrough(
+    cx: &mut TestAppContext,
+) {
+    let runs = vec![json!({ "run_id": "r1", "ordinal": 1, "status": "running" })];
+    let tool_full = json!({
+        "item_id": "tool-1",
+        "thread_id": "t1",
+        "run_id": "r1",
+        "ordinal": 1,
+        "type": "command",
+        "status": "completed",
+        "body": {
+            "title": "Run checks",
+            "command": "cargo test",
+            "output": "long command output text"
+        },
+        "updated_at": "2026-12-25T07:00:02Z"
+    });
+    let items = vec![
+        msg_in_run("a1", "r1", "assistant", 0, "Anchor above tool"),
+        tool_full,
+    ];
+    let (_dir, window, mut visual) = open_window_with_data(
+        cx,
+        "detail-shrink-passthrough",
+        WINDOW_HEIGHT,
+        thread_data(1, runs.clone(), vec![], items.clone(), false, None),
+    );
+
+    // Open tool-1, then drag from a1 down over tool-1's output and release on tool header.
+    let header = support::bounds_of(&mut visual, "timeline-tool-header-tool-1").expect("header");
+    visual.simulate_click(header.center(), Modifiers::none());
+    support::draw(&mut visual);
+    assert!(support::bounds_of(&mut visual, "timeline-tool-detail-tool-1").is_some());
+
+    let detail = support::bounds_of(&mut visual, "timeline-tool-detail-tool-1").expect("detail");
+    let a1 = support::bounds_of(&mut visual, "timeline-assistant-text-a1").expect("a1");
+    let start = point(a1.origin.x + px(INSET_X), a1.center().y);
+    let inside_detail = point(detail.right() - px(INSET_X), detail.bottom() - px(INSET_X));
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(inside_detail, Some(MouseButton::Left), Modifiers::none());
+    support::draw(&mut visual);
+    assert!(with_main_view(&mut visual, window, |view, _, cx| {
+        view.timeline_has_selection(cx) && view.timeline_is_dragging(cx)
+    }));
+
+    // Detail-only update drops output while header/command stay the same: view syncs and clears.
+    let tool_no_output = json!({
+        "item_id": "tool-1",
+        "thread_id": "t1",
+        "run_id": "r1",
+        "ordinal": 1,
+        "type": "command",
+        "status": "completed",
+        "body": {
+            "title": "Run checks",
+            "command": "cargo test"
+        },
+        "updated_at": "2026-12-25T07:00:02Z"
+    });
+    with_main_view(&mut visual, window, |view, _, cx| {
+        view.apply_thread_data(
+            Some(thread_data(
+                2,
+                runs,
+                vec![],
+                vec![items[0].clone(), tool_no_output],
+                false,
+                None,
+            )),
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    assert!(with_main_view(&mut visual, window, |view, _, cx| {
+        !view.timeline_has_selection(cx) && !view.timeline_is_dragging(cx)
+    }));
+
+    // Capture-phase MouseUpEvent finishes drag without swallowing mouse-up for controls below.
+    let header_again =
+        support::bounds_of(&mut visual, "timeline-tool-header-tool-1").expect("header again");
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(
+        header_again.center(),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_up(header_again.center(), MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+    assert!(with_main_view(&mut visual, window, |view, _, cx| {
+        !view.timeline_is_dragging(cx)
+    }));
+    visual.simulate_click(header_again.center(), Modifiers::none());
+    support::draw(&mut visual);
+    assert!(
+        support::bounds_of(&mut visual, "timeline-tool-detail-tool-1").is_none(),
+        "tool header click after capture mouse-up must still close tool detail"
+    );
 }
 
 #[gpui::test]

@@ -11,6 +11,7 @@ pub(crate) struct StoreTaskCounters {
     thread_rows_read: Arc<AtomicUsize>,
     thread_rows_queries: Arc<AtomicUsize>,
     snapshot_activity_rows_read: Arc<AtomicUsize>,
+    row_snapshot_reads: Arc<AtomicUsize>,
     point_rows_read: Arc<AtomicUsize>,
     commit_writes: Arc<AtomicUsize>,
     commit_bytes: Arc<AtomicUsize>,
@@ -33,10 +34,15 @@ impl StoreTaskCounters {
         self.point_rows_read.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn row_snapshot_read_count(&self) -> usize {
+        self.row_snapshot_reads.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn reset_thread_row_read_count(&self) {
         self.thread_rows_read.store(0, Ordering::Relaxed);
         self.thread_rows_queries.store(0, Ordering::Relaxed);
         self.snapshot_activity_rows_read.store(0, Ordering::Relaxed);
+        self.row_snapshot_reads.store(0, Ordering::Relaxed);
         self.point_rows_read.store(0, Ordering::Relaxed);
     }
 
@@ -52,6 +58,10 @@ impl StoreTaskCounters {
 
     pub(crate) fn record_point_row_read(&self) {
         self.point_rows_read.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_row_snapshot_read(&self) {
+        self.row_snapshot_reads.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn commit_write_count(&self) -> usize {
@@ -90,4 +100,10 @@ pub(crate) fn commit_write_bytes(request: &CommitRequest) -> usize {
         }
     }
     bytes
+}
+
+impl crate::store_task::StoreHandle {
+    pub fn row_snapshot_read_count(&self) -> usize {
+        self.counters.row_snapshot_read_count()
+    }
 }

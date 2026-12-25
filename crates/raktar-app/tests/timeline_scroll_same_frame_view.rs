@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, Bounds, Modifiers, MouseButton, MouseMoveEvent, Pixels,
-    PlatformInput, Point, TestAppContext, VisualTestContext, point, px,
+    AnyWindowHandle, AppContext, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseMoveEvent, Pixels, PlatformInput, Point, TestAppContext, VisualTestContext,
+    point, px,
 };
 use jiff::Timestamp;
 use raktar_app::control_look::install_focus_origin;
@@ -34,14 +35,21 @@ const PROJECT_ID: &str = "p1";
 const THREAD_ONE: &str = "t-00";
 const TIMELINE_THUMB_ID: &str = "scroll-bar-timeline-thumb";
 const SCROLL_TO_END_ID: &str = "timeline-scroll-to-end";
+const TOOL_HEADER_ID: &str = "timeline-tool-header-c30";
+const TOOL_DETAIL_ID: &str = "timeline-tool-detail-c30";
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const SETTLE_LIMIT: usize = 12;
 const PIXEL_TOLERANCE: f32 = 1.0;
+const MAX_TAB_STEPS: usize = 80;
 const TALL_ROW_LINES: usize = 12;
 const SHORT_ROW_LINES: usize = 2;
+const MEDIUM_ROW_LINES: usize = 3;
+const TOOL_OUTPUT_LINES: usize = 16;
 const STREAM_PARAGRAPHS: usize = 30;
 const SLIGHT_UP_PX: f32 = 80.0;
+const DRAG_NUDGE_UP_PX: f32 = 6.0;
+const UPPER_THIRD_SHARE: f32 = 0.35;
 const MIDDLE_SHARE: f32 = 0.5;
 const ZERO: Duration = Duration::ZERO;
 
@@ -479,4 +487,176 @@ fn b30_b31_b66_older_rows_with_drag_down_same_frame_keeps_upper_band_rearm(
     fix.visual
         .simulate_mouse_up(bar.origin, MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
+}
+
+fn command_item(id: &str, ordinal: usize, output_lines: usize) -> Value {
+    let output = (1..=output_lines)
+        .map(|line| format!("output line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({
+        "item_id": id,
+        "thread_id": THREAD_ONE,
+        "run_id": "r-tool",
+        "ordinal": ordinal as u64,
+        "type": "command",
+        "status": "completed",
+        "body": {"title": "Run checks", "output": output},
+        "updated_at": "2027-01-15T08:00:00Z"
+    })
+}
+
+fn focused_element_id(visual: &mut VisualTestContext) -> Option<String> {
+    let root: Value = serde_json::from_str(&support::a11y_tree(visual)).ok()?;
+    let focus_key = root.get("gpui_focus")?.as_str()?;
+    root.get("nodes")?
+        .get(focus_key)?
+        .get("element_id")?
+        .as_str()
+        .map(|raw| support::normalize_element_id(raw).to_string())
+}
+
+fn focus_element_by_tab(visual: &mut VisualTestContext, target: &str) {
+    for _ in 0..MAX_TAB_STEPS {
+        if focused_element_id(visual).as_deref() == Some(target) {
+            return;
+        }
+        support::press(visual, "tab");
+        settle(visual);
+    }
+    let current = focused_element_id(visual);
+    panic!("tab did not reach {target}: focused={current:?}");
+}
+
+fn dispatch_enter(window: &mut gpui::Window, cx: &mut gpui::App) {
+    let enter = Keystroke::parse("enter").expect("enter");
+    window.dispatch_event(
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
+}
+
+fn focus_closed_tool_at_end(fix: &mut Fixture) {
+    with_main(&mut fix.visual, fix.window, |view, window, cx| {
+        view.composer_view()
+            .expect("composer")
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    });
+    settle(&mut fix.visual);
+    support::press(&mut fix.visual, "end");
+    settle(&mut fix.visual);
+    focus_element_by_tab(&mut fix.visual, TOOL_HEADER_ID);
+    if support::bounds_of(&mut fix.visual, TOOL_DETAIL_ID).is_some() {
+        support::press(&mut fix.visual, "enter");
+        settle(&mut fix.visual);
+    }
+    support::press(&mut fix.visual, "end");
+    settle(&mut fix.visual);
+}
+
+fn assert_reanchor_after_pageup_same_frame(fix: &mut Fixture) {
+    focus_closed_tool_at_end(fix);
+    let (_, end_thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(end_thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+
+    let pageup = Keystroke::parse("pageup").expect("pageup");
+    fix.visual
+        .update_window(fix.window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: pageup,
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            dispatch_enter(window, cx);
+        })
+        .expect("atomic pageup and tool toggle");
+    settle(&mut fix.visual);
+
+    let (y_before, total) = with_main(&mut fix.visual, fix.window, |v, _, cx| {
+        v.timeline_scroll_row_position(cx)
+    });
+    let next_y = end_thumb.center().y - px(DRAG_NUDGE_UP_PX);
+    drag_to(&mut fix.visual, end_thumb.center().x, next_y);
+    let (y_after, _) = with_main(&mut fix.visual, fix.window, |v, _, cx| {
+        v.timeline_scroll_row_position(cx)
+    });
+    assert!(
+        y_after < y_before,
+        "drag up after pageup and reanchor jumped down: y_before={y_before}, y_after={y_after}, total={total}"
+    );
+    fix.visual.simulate_mouse_up(
+        point(end_thumb.center().x, next_y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+}
+
+fn dispatch_drag_and_enter(fix: &mut Fixture, pos: Point<Pixels>) {
+    fix.visual
+        .update_window(fix.window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: pos,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }),
+                cx,
+            );
+            dispatch_enter(window, cx);
+        })
+        .expect("atomic drag up and tool toggle");
+}
+
+#[gpui::test]
+fn b66_b75_reanchor_after_scroll_up_same_frame_ignores_stale_end_bounds(cx: &mut TestAppContext) {
+    let mut items: Vec<Value> = (1..=29).map(|n| user_item(n, MEDIUM_ROW_LINES)).collect();
+    items.push(command_item("c30", 30, TOOL_OUTPUT_LINES));
+    let runs = vec![json!({"run_id": "r-tool", "ordinal": 30_u64, "status": "running"})];
+    let initial = thread_data(1, items, runs, false, None);
+    let mut fix = open_fixture(cx, "same-frame-scroll-up-reanchor", initial, None);
+
+    focus_element_by_tab(&mut fix.visual, TOOL_HEADER_ID);
+    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+
+    let up_pos = point(
+        thumb.center().x,
+        bar.origin.y + px(bar.size.height.as_f32() * UPPER_THIRD_SHARE),
+    );
+    dispatch_drag_and_enter(&mut fix, up_pos);
+    settle(&mut fix.visual);
+
+    let (y_before, total) = with_main(&mut fix.visual, fix.window, |v, _, cx| {
+        v.timeline_scroll_row_position(cx)
+    });
+    let nudge_y = up_pos.y - px(DRAG_NUDGE_UP_PX);
+    drag_to(&mut fix.visual, up_pos.x, nudge_y);
+    let (y_after, _) = with_main(&mut fix.visual, fix.window, |v, _, cx| {
+        v.timeline_scroll_row_position(cx)
+    });
+    assert!(
+        y_after < y_before,
+        "drag up after same-frame reanchor jumped down: y_before={y_before}, y_after={y_after}, total={total}"
+    );
+    fix.visual.simulate_mouse_up(
+        point(up_pos.x, nudge_y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+
+    assert_reanchor_after_pageup_same_frame(&mut fix);
 }

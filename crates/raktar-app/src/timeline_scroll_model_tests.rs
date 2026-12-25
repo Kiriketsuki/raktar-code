@@ -310,6 +310,11 @@ fn reanchor_and_pending_scroll_rules_stay_exact() {
     );
     let at_end = pending_scroll_for_kind(PersonScrollKind::AtEnd, false);
     assert_eq!(at_end.after_history_prepend(true), Some(at_end));
+
+    let scrolled_up = sim.table.bar_place(PART, 10, 0.0, None, false);
+    assert!(scrolled_up.y < scrolled_up.total);
+    let end_sentinel = sim.table.bar_place(PART, sim.table.len(), 0.0, None, false);
+    assert_eq!(end_sentinel.y, end_sentinel.total);
 }
 
 // Removing the directional guard (`!moved_down` / `moved_down`) on `TIMELINE_DRAG_END_EPSILON`

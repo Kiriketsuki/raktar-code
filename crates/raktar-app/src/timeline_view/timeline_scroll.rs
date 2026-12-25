@@ -111,6 +111,7 @@ impl TimelineView {
         if let Some(reason) = cancel_reason_for_scroll(kind) {
             self.cancel_go_to_start(reason);
         }
+        self.bar_target.mark_layout_stale();
         self.clear_held_place();
         if kind == PersonScrollKind::JumpToEnd {
             self.scroll.pending_scroll = None;
@@ -158,6 +159,7 @@ impl TimelineView {
     pub(super) fn scroll_to_start_item(&mut self) {
         self.clear_pending_anchor_gap();
         if self.list_item_count() > 0 {
+            self.bar_target.mark_layout_stale();
             self.list.scroll_to(ListOffset {
                 item_ix: 0,
                 offset_in_item: px(0.0),
@@ -180,6 +182,7 @@ impl TimelineView {
         self.bar_target.clear_pending_correction();
         self.clear_pending_anchor_gap();
         if self.should_hold_end() && self.list_item_count() > 0 {
+            self.bar_target.mark_layout_stale();
             self.list.scroll_to_end();
         }
         cx.notify();
@@ -191,9 +194,11 @@ impl TimelineView {
         self.clear_pending_anchor_gap();
         if self.should_hold_end() {
             if self.list_item_count() > 0 {
+                self.bar_target.mark_layout_stale();
                 self.list.scroll_to_end();
             }
         } else if delta.abs() > f32::EPSILON {
+            self.bar_target.mark_layout_stale();
             self.list.scroll_by(px(delta));
         }
         cx.notify();

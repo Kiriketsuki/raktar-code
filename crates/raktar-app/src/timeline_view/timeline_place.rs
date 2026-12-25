@@ -155,6 +155,7 @@ impl TimelineView {
         match anchor {
             ScrollAnchor::Header { offset, first_item } => {
                 if self.history.header {
+                    self.bar_target.mark_layout_stale();
                     self.list.scroll_to(ListOffset {
                         item_ix: 0,
                         offset_in_item: *offset,
@@ -232,6 +233,7 @@ impl TimelineView {
     pub(super) fn scroll_to_tail_fallback(&mut self) {
         if self.queue_tail.entry_count() > 0 {
             let base_len = self.entries.borrow().len();
+            self.bar_target.mark_layout_stale();
             self.list.scroll_to(ListOffset {
                 item_ix: self.header_offset().saturating_add(base_len),
                 offset_in_item: px(0.0),
@@ -239,6 +241,7 @@ impl TimelineView {
         } else if self.list_item_count() > 0 {
             self.pinned_to_end = true;
             self.clear_pending_anchor_gap();
+            self.bar_target.mark_layout_stale();
             self.list.scroll_to_end();
         }
     }
@@ -261,6 +264,7 @@ impl TimelineView {
         let Some(index) = index else {
             return false;
         };
+        self.bar_target.mark_layout_stale();
         self.list.scroll_to(ListOffset {
             item_ix: index.saturating_add(self.header_offset()),
             offset_in_item: offset,

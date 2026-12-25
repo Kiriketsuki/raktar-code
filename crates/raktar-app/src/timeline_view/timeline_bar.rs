@@ -26,6 +26,8 @@ pub(super) struct TimelineScrollTarget {
     heights: RefCell<RowHeightTable>,
     drag: RefCell<Option<TimelineDragModel>>,
     pending_correction: Cell<Option<(usize, f32)>>,
+    bounds_fresh: Cell<bool>,
+    reanchor_after_layout: Cell<bool>,
 }
 
 impl TimelineScrollTarget {
@@ -36,12 +38,20 @@ impl TimelineScrollTarget {
             heights: RefCell::new(RowHeightTable::new()),
             drag: RefCell::new(None),
             pending_correction: Cell::new(None),
+            bounds_fresh: Cell::new(false),
+            reanchor_after_layout: Cell::new(false),
         }
     }
 
     pub(super) fn clear_heights(&self) {
         self.heights.borrow_mut().clear();
         self.pending_correction.set(None);
+        self.bounds_fresh.set(false);
+        self.reanchor_after_layout.set(false);
+    }
+
+    pub(super) fn mark_layout_stale(&self) {
+        self.bounds_fresh.set(false);
     }
 
     pub(super) fn sync_row_ids(&self, ids: Vec<String>) {
@@ -51,6 +61,19 @@ impl TimelineScrollTarget {
 
     pub(super) fn reanchor_drag(&self) {
         self.pending_correction.set(None);
+        if self.is_dragging() {
+            self.reanchor_after_layout.set(true);
+        }
+        self.reanchor_drag_now();
+    }
+
+    pub(super) fn finish_pending_reanchor(&self) {
+        if self.reanchor_after_layout.replace(false) && self.is_dragging() {
+            self.reanchor_drag_now();
+        }
+    }
+
+    fn reanchor_drag_now(&self) {
         let place = self.bar_place();
         let table = self.heights.borrow();
         if let Some(drag) = self.drag.borrow_mut().as_mut() {
@@ -59,6 +82,7 @@ impl TimelineScrollTarget {
     }
 
     pub(super) fn record_visible_heights(&self) -> bool {
+        self.bounds_fresh.set(true);
         let count = self.list.item_count();
         if count == 0 {
             return false;
@@ -118,6 +142,7 @@ impl TimelineScrollTarget {
         if top.item_ix == row
             && (wanted - top.offset_in_item.as_f32()).abs() > ROW_END_PIXEL_EPSILON
         {
+            self.bounds_fresh.set(false);
             self.list.scroll_to(ListOffset {
                 item_ix: row,
                 offset_in_item: px(wanted),
@@ -140,14 +165,18 @@ impl TimelineScrollTarget {
         let vp_bottom = viewport.bottom().as_f32();
         let count = self.list.item_count();
         let top = self.list.logical_scroll_top();
-        let top_measured = (top.item_ix < count)
+        let fresh = self.bounds_fresh.get();
+        let top_measured = (fresh && top.item_ix < count)
             .then(|| self.list.bounds_for_item(top.item_ix))
             .flatten()
             .map(|bounds| bounds.size.height.as_f32());
-        let last_ends_in_view = count
-            .checked_sub(1)
-            .and_then(|last| self.list.bounds_for_item(last))
-            .is_some_and(|bounds| bounds.bottom().as_f32() <= vp_bottom + ROW_END_PIXEL_EPSILON);
+        let last_ends_in_view = fresh
+            && count
+                .checked_sub(1)
+                .and_then(|last| self.list.bounds_for_item(last))
+                .is_some_and(|bounds| {
+                    bounds.bottom().as_f32() <= vp_bottom + ROW_END_PIXEL_EPSILON
+                });
         self.heights.borrow().bar_place(
             part_height,
             top.item_ix,
@@ -160,6 +189,7 @@ impl TimelineScrollTarget {
     pub(super) fn cancel(&self) {
         *self.drag.borrow_mut() = None;
         self.pending_correction.set(None);
+        self.reanchor_after_layout.set(false);
     }
 
     pub(super) fn observe_top_distance(&self, distance_from_top: f32) {
@@ -234,6 +264,7 @@ impl ScrollTarget for TimelineScrollTarget {
             )
         };
         self.pending_correction.set(pending);
+        self.reanchor_after_layout.set(false);
         let _ = self.weak.update(cx, |view, cx| {
             view.apply_bar_drag_target(target, moved_down, cx)
         });

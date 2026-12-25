@@ -14,14 +14,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px, size};
 use identity_relay::{
-    POLL_STEP, PROJECT_ID, PROJECT_TITLE, RealServer, THREAD_ID, TcpRelay, WAIT_LIMIT,
-    create_relay_launcher, distinct_port, free_port, insert_unsent, lock_tests, make_draft,
-    run_future, seed_server_thread, spawn_shell_from_launcher, start_raw_client,
-    wait_client_identity,
+    POLL_STEP, PROJECT_TITLE, RealServer, THREAD_ID, TcpRelay, WAIT_LIMIT, create_relay_launcher,
+    distinct_port, free_port, insert_unsent, lock_tests, make_draft, run_future,
+    seed_server_thread, spawn_shell_from_launcher, start_raw_client, wait_client_identity,
 };
 use raktar_app::add_step;
 use raktar_app::add_step_view::{ProjectCreateCall, ProjectCreateRequest};
-use raktar_app::local_state::{SavedThreadTexts, ThreadTextKey};
+use raktar_app::local_state::SavedThreadTexts;
 use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
 use raktar_app::route_view::{Route, RouteResult};
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
@@ -520,12 +519,13 @@ fn start_in_flight_project(
             .update(cx, |step, cx| step.set_path_text(&path_text, win, cx));
     });
     support::draw(visual);
+    support::press(visual, "enter");
+    support::draw(visual);
     let deadline = Instant::now() + WAIT_LIMIT;
     while project_call.ids.lock().expect("ids").is_empty() {
         composer::with_main_view(visual, window, |view, _, cx| {
             view.poll_at(Duration::from_millis(50), cx);
         });
-        support::press(visual, "enter");
         support::draw(visual);
         assert!(Instant::now() < deadline, "project create did not start");
         thread::sleep(POLL_STEP);

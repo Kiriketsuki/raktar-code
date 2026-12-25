@@ -108,7 +108,7 @@ fn catalog() -> CatalogData {
 
 fn thread_data() -> ThreadData {
     ThreadData {
-        environment_id: None,
+        environment_id: Some("env-1".to_string()),
         thread_id: "t1".to_string(),
         revision: 0,
         phase: raktar_client::ThreadPhase::Live,

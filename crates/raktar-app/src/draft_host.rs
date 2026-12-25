@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Window};
 
 use crate::app_lifecycle::{
-    local_state, saved_unsent_text, set_draft_text, set_drafts, set_thread_text, with_drafts,
+    saved_unsent_text, set_draft_text, set_drafts, set_thread_text, with_drafts,
 };
 use crate::composer_model::{TextCheck, text_check};
 use crate::composer_texts;

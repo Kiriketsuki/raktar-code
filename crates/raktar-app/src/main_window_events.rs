@@ -8,7 +8,7 @@ use gpui::{App, Context, Task, Window};
 
 use crate::app_lifecycle::{
     last_environment_identity, local_state, set_drafts, set_last_environment_identity,
-    set_thread_texts, take_send_save_outcomes, write_thread_texts_now,
+    set_thread_texts, take_save_outcomes, write_thread_texts_now,
 };
 use crate::composer_model::changed_environment_identity;
 use crate::error_notice::ErrorOrigin;
@@ -182,7 +182,7 @@ impl MainWindow {
         let had_pending_save = !self.composer.pending_saves.is_empty();
         self.composer.pending_saves.clear();
         self.composer.machines.clear();
-        let _ = take_send_save_outcomes(cx);
+        let _ = take_save_outcomes(cx);
         if let Some(next) =
             local_state(cx).map(|state| delete_environment_saved_data(state, old_identity))
         {

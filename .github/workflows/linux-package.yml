@@ -142,7 +142,7 @@ jobs:
           fi
           echo "Lowest glibc version needed: $overall"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            printf 'Lowest glibc version needed: `%s`\n' "$overall" >> "$GITHUB_STEP_SUMMARY"
+            printf 'Lowest glibc version needed: %s\n' "$overall" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Make the package files
         shell: bash
@@ -182,9 +182,9 @@ jobs:
           tar -tzf "$archive_path"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             {
-              printf 'Archive: `%s`\n' "$archive_name"
-              printf 'Size (bytes): `%s`\n' "$archive_size"
-              printf 'SHA-256: `%s`\n' "$archive_hash"
+              printf 'Archive: %s\n' "$archive_name"
+              printf 'Size (bytes): %s\n' "$archive_size"
+              printf 'SHA-256: %s\n' "$archive_hash"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           cp target/release/examples/window_picture_check "${check_dir}/window_picture_check"
@@ -209,7 +209,7 @@ jobs:
   prove:
     name: Prove the Linux package
     needs: package
-    if: ${{ needs.package.result == 'success' }}
+    if: ${{ always() && needs.package.result == 'success' && !cancelled() }}
     runs-on: ubuntu-22.04
     container: ubuntu:22.04
     timeout-minutes: 20
@@ -420,7 +420,7 @@ jobs:
             sleep "$poll_interval"
           done
 
-          ( unset WAYLAND_DISPLAY; export DISPLAY="$x11_display"; exec openbox --sm-disable ) >"${log_dir}/openbox.log" 2>&1 &
+          env -u WAYLAND_DISPLAY DISPLAY="$x11_display" openbox --sm-disable >"${log_dir}/openbox.log" 2>&1 &
           wm_pid=$!
           tries=0
           until DISPLAY="$x11_display" xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id # 0x'; do
@@ -432,7 +432,7 @@ jobs:
             sleep "$poll_interval"
           done
 
-          ( unset WAYLAND_DISPLAY; export DISPLAY="$x11_display" XDG_DATA_HOME="$data_dir" XDG_SESSION_TYPE="x11"; exec setsid "$app_bin" ) \
+          env -u WAYLAND_DISPLAY DISPLAY="$x11_display" XDG_DATA_HOME="$data_dir" XDG_SESSION_TYPE="x11" setsid "$app_bin" \
             >"${log_dir}/app-stdout.log" 2>"${log_dir}/app-stderr.log" &
           app_pid=$!
           app_sid="$app_pid"

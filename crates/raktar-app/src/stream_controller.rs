@@ -730,7 +730,7 @@ fn build_thread_data(
     revision: u64,
     has_projection: bool,
     projection: Option<Arc<Value>>,
-    item_overrides: Option<crate::thread_data::ItemOverrides>,
+    item_overrides: Option<Arc<crate::thread_data::ItemOverrides>>,
 ) -> ThreadData {
     ThreadData {
         environment_id,

@@ -9,12 +9,18 @@ use raktar_messages::LocalAgentSettings;
 use raktar_provider_acp::{AcpConnection, AcpError, AcpOptions, ModelList};
 
 use super::config::{AGENT_VERSION_MAX_CHARS, CONNECTION_CLOSE_TIMEOUT, ReadyCheckConfig};
-use crate::host_link::{HostLink, HostProcess, environment_variables};
+use crate::host_link::{
+    HostLink, HostProcess, ScrubConfig, environment_variables, log_agent_start_error_output,
+};
 
 const RESOLVE_TASK_FAILED_MESSAGE: &str = "the executable check did not finish";
 const CURRENT_FOLDER_FAILED_MESSAGE: &str = "the server working folder is not available";
 const PROCESS_START_FAILED_MESSAGE: &str = "the agent process could not start";
 const READY_CHECK_STOP_GRACE_MS: u64 = 0;
+const CAUSE_CHECK_FAILED: &str = "check-failed";
+const CAUSE_TIMEOUT: &str = "timeout";
+const CAUSE_SIGN_IN_REQUIRED: &str = "sign-in-required";
+const CAUSE_DETECTION_ERROR: &str = "detection-error";
 
 struct ResolvedExecutable {
     program: String,
@@ -46,28 +52,67 @@ pub(crate) async fn run_provider_check(
             Ok(resolved) => resolved,
             Err(result) => return result,
         };
+    let mut process = match start_check_process(&links, &settings, &resolved).await {
+        Ok(process) => process,
+        Err(result) => return result,
+    };
+    let result = run_exchange(&mut process, &resolved.working_folder, config).await;
+    maybe_log_check_error_output(&process, &result);
+    process.stop().await;
+    result
+}
+
+async fn start_check_process(
+    links: &HostLink,
+    settings: &LocalAgentSettings,
+    resolved: &ResolvedExecutable,
+) -> Result<HostProcess, ProviderCheckResult> {
     let request = raktar_host::StartProcess {
-        program: resolved.program,
+        program: resolved.program.clone(),
         arguments: settings.arguments.clone(),
-        environment: resolved.environment,
+        environment: resolved.environment.clone(),
         remove_environment: Vec::new(),
         working_folder: resolved.working_folder.clone(),
     };
-    let mut process = match HostProcess::start(&links, request, READY_CHECK_STOP_GRACE_MS).await {
-        Ok(process) => process,
-        Err(message) => {
-            return ProviderCheckResult::DetectionError {
-                message: if message.is_empty() {
-                    PROCESS_START_FAILED_MESSAGE.to_string()
-                } else {
-                    message
-                },
-            };
-        }
-    };
-    let result = run_exchange(&mut process, &resolved.working_folder, config).await;
-    process.stop().await;
-    result
+    let scrub = launch_scrub_config(settings);
+    HostProcess::start_with_scrub(links, request, READY_CHECK_STOP_GRACE_MS, scrub)
+        .await
+        .map_err(|message| ProviderCheckResult::DetectionError {
+            message: if message.is_empty() {
+                PROCESS_START_FAILED_MESSAGE.to_string()
+            } else {
+                message
+            },
+        })
+}
+
+fn launch_scrub_config(settings: &LocalAgentSettings) -> ScrubConfig {
+    let home = home_folder_from_env(|name| std::env::var_os(name)).ok();
+    let home_text = home.as_deref().and_then(|path| path.to_str());
+    ScrubConfig::from_launch(&settings.environment, &settings.arguments, home_text)
+}
+
+fn ready_check_failure_cause(result: &ProviderCheckResult) -> Option<&'static str> {
+    match result {
+        ProviderCheckResult::CheckFailed => Some(CAUSE_CHECK_FAILED),
+        ProviderCheckResult::Timeout => Some(CAUSE_TIMEOUT),
+        ProviderCheckResult::SignInRequired { .. } => Some(CAUSE_SIGN_IN_REQUIRED),
+        ProviderCheckResult::DetectionError { .. } => Some(CAUSE_DETECTION_ERROR),
+        _ => None,
+    }
+}
+
+fn maybe_log_check_error_output(process: &HostProcess, result: &ProviderCheckResult) {
+    if let Some(cause) = ready_check_failure_cause(result)
+        && let Some(excerpt) = process.take_error_output_excerpt()
+    {
+        log_agent_start_error_output(
+            raktar_core::LOCAL_PROVIDER_ID,
+            cause,
+            process.exit_code().flatten(),
+            &excerpt,
+        );
+    }
 }
 
 async fn resolve_executable_async(

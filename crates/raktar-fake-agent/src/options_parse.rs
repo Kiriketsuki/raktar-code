@@ -92,6 +92,19 @@ const STREAM_SECOND_WAIT_FOR_FLAG: &str = "--stream-second-wait-for";
 const STREAM_END_WAIT_FOR_FLAG: &str = "--stream-end-wait-for";
 const PERMISSION_OUTCOME_FILE_FLAG: &str = "--permission-outcome-file";
 const BY_HAND_GROWTH_FLAG: &str = "--by-hand-growth-ms";
+const FAIL_STDERR_FLAG: &str = "--fail-stderr";
+const FAIL_STDERR_FILE_FLAG: &str = "--fail-stderr-file";
+const FAIL_STDERR_SPLIT_ENV_FLAG: &str = "--fail-stderr-split-env";
+const FAIL_STDERR_PAD_AFTER_FLAG: &str = "--fail-stderr-pad-after";
+const FAIL_STDERR_PAD_CHAR_FLAG: &str = "--fail-stderr-pad-char";
+const FAIL_STDERR_DUMP_ENV_ARGS_FLAG: &str = "--fail-stderr-dump-env-args";
+const FAIL_EXIT_CODE_FLAG: &str = "--fail-exit-code";
+const STDERR_ON_PROMPT_FLAG: &str = "--stderr-on-prompt";
+const STDERR_ON_LOAD_FLAG: &str = "--stderr-on-load";
+const TOKEN_FLAG: &str = "--token";
+const TOKEN_FLAG_PREFIX: &str = "--token=";
+const PASSWORD_FLAG: &str = "--password";
+const PASSWORD_FLAG_PREFIX: &str = "--password=";
 
 pub(super) fn apply_arg(
     options: &mut ScriptOptions,
@@ -108,6 +121,8 @@ pub(super) fn apply_arg(
         || apply_close_flag(options, arg, args)?
         || apply_config_flag(options, arg, args)?
         || apply_mode_flag(options, arg, args)?
+        || apply_stderr_flag(options, arg, args)?
+        || apply_secret_passthrough_flag(arg, args)?
         || apply_misc_flag(options, arg, args)?;
     if !handled {
         return Err(format!("unknown argument: {arg}"));
@@ -486,4 +501,91 @@ fn apply_misc_flag(
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+fn apply_stderr_flag(
+    options: &mut ScriptOptions,
+    arg: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    match arg {
+        FAIL_STDERR_FLAG => {
+            options
+                .fail_stderr
+                .push(parse_text_arg(FAIL_STDERR_FLAG, args.next())?);
+        }
+        FAIL_STDERR_FILE_FLAG => {
+            options.fail_stderr_file = Some(parse_text_arg(FAIL_STDERR_FILE_FLAG, args.next())?);
+        }
+        FAIL_STDERR_SPLIT_ENV_FLAG => {
+            options.fail_stderr_split_env =
+                Some(parse_text_arg(FAIL_STDERR_SPLIT_ENV_FLAG, args.next())?);
+        }
+        FAIL_STDERR_PAD_AFTER_FLAG => {
+            options.fail_stderr_pad_after =
+                Some(parse_count_arg(FAIL_STDERR_PAD_AFTER_FLAG, args.next())?);
+        }
+        FAIL_STDERR_PAD_CHAR_FLAG => {
+            options.fail_stderr_pad_char = Some(parse_single_char_arg(
+                FAIL_STDERR_PAD_CHAR_FLAG,
+                args.next(),
+            )?);
+        }
+        FAIL_STDERR_DUMP_ENV_ARGS_FLAG => options.fail_stderr_dump_env_args = true,
+        FAIL_EXIT_CODE_FLAG => {
+            options.fail_exit_code = Some(parse_i32_arg(FAIL_EXIT_CODE_FLAG, args.next())?);
+        }
+        STDERR_ON_PROMPT_FLAG => {
+            options.stderr_on_prompt = Some(parse_text_arg(STDERR_ON_PROMPT_FLAG, args.next())?);
+        }
+        STDERR_ON_LOAD_FLAG => {
+            options.stderr_on_load = Some(parse_text_arg(STDERR_ON_LOAD_FLAG, args.next())?);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn apply_secret_passthrough_flag(
+    arg: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    match arg {
+        TOKEN_FLAG => {
+            parse_text_arg(TOKEN_FLAG, args.next())?;
+        }
+        PASSWORD_FLAG => {
+            parse_text_arg(PASSWORD_FLAG, args.next())?;
+        }
+        _ if arg.starts_with(TOKEN_FLAG_PREFIX) => {
+            ignore_prefixed_text_arg(arg, TOKEN_FLAG_PREFIX)?;
+        }
+        _ if arg.starts_with(PASSWORD_FLAG_PREFIX) => {
+            ignore_prefixed_text_arg(arg, PASSWORD_FLAG_PREFIX)?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn parse_single_char_arg(flag: &str, value: Option<String>) -> Result<char, String> {
+    let value = parse_text_arg(flag, value)?;
+    let mut chars = value.chars();
+    let Some(ch) = chars.next() else {
+        return Err(format!("empty value for {flag}"));
+    };
+    if chars.next().is_some() {
+        return Err(format!("expected one character for {flag}: {value}"));
+    }
+    Ok(ch)
+}
+
+fn ignore_prefixed_text_arg(arg: &str, prefix: &str) -> Result<(), String> {
+    let Some(value) = arg.strip_prefix(prefix) else {
+        return Err(format!("unknown argument: {arg}"));
+    };
+    if value.is_empty() {
+        return Err(format!("empty value for {prefix}"));
+    }
+    Ok(())
 }

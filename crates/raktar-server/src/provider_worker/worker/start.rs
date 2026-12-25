@@ -19,6 +19,7 @@ use super::{
     TAG_WORKER_CLOSED, WorkerActor, WorkerCommand, WorkerStartReply,
 };
 use crate::command_task::ProviderInputReply;
+use crate::host_link::log_agent_start_error_output;
 
 impl WorkerActor {
     pub(super) async fn run_turn_flow(
@@ -117,7 +118,8 @@ impl WorkerActor {
                 }
                 DriverStartOutcome::Failed { error, retryable } => {
                     if should_retry_start(retryable, attempt, max_tries) {
-                        self.reset_for_start_retry(initial_native.clone()).await;
+                        self.reset_for_start_retry(initial_native.clone(), &error.tag)
+                            .await;
                         continue;
                     }
                     return self.finish_failed_start(error).await;
@@ -155,7 +157,11 @@ impl WorkerActor {
             return early;
         }
         let send_result = match self.agent.as_mut() {
-            Some(agent) => agent.connection.send_prepared_prompt(message),
+            Some(agent) => {
+                // Disable error output before the agent receives a prompt.
+                agent.process.disable_error_output();
+                agent.connection.send_prepared_prompt(message)
+            }
             None => {
                 return self
                     .finish_failed_start(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED))
@@ -238,9 +244,9 @@ impl WorkerActor {
         }
     }
 
-    async fn reset_for_start_retry(&mut self, initial_native: Option<String>) {
+    async fn reset_for_start_retry(&mut self, initial_native: Option<String>, cause: &str) {
         if let Some(runtime) = self.agent.take() {
-            self.close_runtime(runtime).await;
+            let _ = self.close_failed_start_runtime(runtime, cause).await;
         }
         self.conversation_open_attempted = false;
         self.pending_conversation_open = None;
@@ -251,7 +257,16 @@ impl WorkerActor {
         if error.tag == TAG_TRANSPORT_CLOSED
             && let Some(runtime) = self.agent.take()
         {
-            self.close_runtime(runtime).await;
+            let _ = self.close_failed_start_runtime(runtime, &error.tag).await;
+        } else if let Some(agent) = self.agent.as_ref()
+            && let Some(excerpt) = agent.process.take_error_output_excerpt()
+        {
+            log_agent_start_error_output(
+                &self.provider.id,
+                &error.tag,
+                agent.process.exit_code().flatten(),
+                &excerpt,
+            );
         }
         self.record_failed_turn();
         StartPrepared::Failed(error)

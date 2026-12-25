@@ -7,6 +7,10 @@ use futures::io::{AsyncRead, AsyncWrite};
 use raktar_host::{HostCall, HostEvent, HostHandle, HostReply, OutputStream, ProcessId};
 use tokio::sync::mpsc;
 
+use super::error_output::ErrorOutputCollector;
+#[cfg(test)]
+use super::redact::ScrubConfig;
+
 pub(crate) async fn run_writer(
     host: HostHandle,
     process_id: ProcessId,
@@ -65,16 +69,29 @@ pub(crate) struct HostOutputReader {
     offset: usize,
     closed: bool,
     exit_code: Arc<OnceLock<Option<i32>>>,
+    error_output: Arc<ErrorOutputCollector>,
 }
 
 impl HostOutputReader {
+    #[cfg(test)]
     pub(crate) fn new(receiver: mpsc::UnboundedReceiver<HostEvent>) -> Self {
+        Self::new_with_error_output(
+            receiver,
+            Arc::new(ErrorOutputCollector::new(ScrubConfig::default())),
+        )
+    }
+
+    pub(crate) fn new_with_error_output(
+        receiver: mpsc::UnboundedReceiver<HostEvent>,
+        error_output: Arc<ErrorOutputCollector>,
+    ) -> Self {
         Self {
             receiver,
             current: Vec::new(),
             offset: 0,
             closed: false,
             exit_code: Arc::new(OnceLock::new()),
+            error_output,
         }
     }
 
@@ -115,9 +132,7 @@ impl AsyncRead for HostOutputReader {
                     return Poll::Ready(Ok(0));
                 }
                 Poll::Ready(Some(HostEvent::Output { stream, bytes, .. })) => {
-                    if stream == OutputStream::StandardOutput {
-                        self.current.extend_from_slice(&bytes);
-                    }
+                    self.record_output(stream, &bytes);
                 }
                 Poll::Ready(Some(HostEvent::Exited { exit_code, .. })) => {
                     let _ = self.exit_code.set(exit_code);
@@ -142,15 +157,24 @@ impl HostOutputReader {
 
     fn accept_event(&mut self, event: HostEvent) {
         match event {
-            HostEvent::Output {
-                stream: OutputStream::StandardOutput,
-                bytes,
-                ..
-            } => self.current.extend_from_slice(&bytes),
+            HostEvent::Output { stream, bytes, .. } => self.record_output(stream, &bytes),
             HostEvent::Exited { exit_code, .. } => {
                 let _ = self.exit_code.set(exit_code);
             }
-            HostEvent::Output { .. } => {}
         }
+    }
+
+    fn record_output(&mut self, stream: OutputStream, bytes: &[u8]) {
+        match stream {
+            OutputStream::StandardOutput => self.current.extend_from_slice(bytes),
+            OutputStream::StandardError => self.error_output.push_bytes(bytes),
+        }
+    }
+}
+
+impl Drop for HostOutputReader {
+    fn drop(&mut self) {
+        // Drain queued error output and exit events before the receiver drops.
+        self.drain_exited_events();
     }
 }

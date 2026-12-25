@@ -12,11 +12,7 @@ pub(super) async fn load_local_settings(store: &StoreHandle) -> Result<LocalAgen
     resolve_sensitive_values(store, settings).await
 }
 
-pub(super) async fn load_local_enabled(store: &StoreHandle) -> bool {
-    load_stored_settings(store).await.enabled
-}
-
-async fn load_stored_settings(store: &StoreHandle) -> LocalAgentSettings {
+pub(super) async fn load_stored_settings(store: &StoreHandle) -> LocalAgentSettings {
     if store.settings_file_rejected() {
         return LocalAgentSettings::default();
     }

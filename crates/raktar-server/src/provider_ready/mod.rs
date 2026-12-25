@@ -14,7 +14,9 @@ use raktar_core::{
     RecordProviderCheck, check_cache_lifetime_ms, decode_stored_provider_record,
 };
 use raktar_host::HostForceHandle;
-use raktar_messages::{FromValue, LocalAgentSettingsSaved, ProviderRecord, ProviderStatus};
+use raktar_messages::{
+    FromValue, LocalAgentSettings, LocalAgentSettingsSaved, ProviderRecord, ProviderStatus,
+};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
@@ -28,7 +30,7 @@ use crate::timestamp::ServerTime;
 
 use events::{handle_ready_event, wait_for_event};
 use requests::{CheckRequestSource, ReadyTrigger, TriggerInbox};
-use settings_source::{load_local_enabled, load_local_settings};
+use settings_source::{load_local_settings, load_stored_settings};
 
 pub use config::{
     AGENT_VERSION_MAX_CHARS, MODEL_UPDATE_WAIT_TIMEOUT, PERIODIC_CHECK_INTERVAL,
@@ -213,6 +215,7 @@ struct ReadyState {
     consecutive_periodic_failures: u32,
     retry_at: Option<Instant>,
     agent_enabled: bool,
+    last_settings: Option<LocalAgentSettings>,
     check_token: u64,
     running_check: Option<RunningCheck>,
 }
@@ -228,6 +231,7 @@ impl ReadyState {
             consecutive_periodic_failures: 0,
             retry_at: None,
             agent_enabled: true,
+            last_settings: None,
             check_token: 0,
             running_check: None,
         }
@@ -274,6 +278,8 @@ async fn run_ready_task(
     );
     periodic.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
+        #[cfg(feature = "test-support")]
+        crate::test_gates::pause_ready_live_loop(&store.state_home().to_string_lossy()).await;
         let event = wait_for_event(
             &mut state,
             &mut inbox,
@@ -305,7 +311,9 @@ async fn run_initial_check(
     store: &StoreHandle,
     links: &HostLink,
 ) {
-    state.agent_enabled = load_local_enabled(store).await;
+    let settings = load_stored_settings(store).await;
+    state.agent_enabled = settings.enabled;
+    state.last_settings = Some(settings);
     load_start_record(state, commands, store, state.agent_enabled).await;
     if !state.agent_enabled {
         commit_disabled(state, commands).await;
@@ -325,16 +333,37 @@ async fn handle_live_event(
     match event {
         Ok(live_event) => {
             if live_event.event.event_type == LOCAL_AGENT_SETTINGS_SAVED_EVENT {
-                let enabled = match LocalAgentSettingsSaved::from_value(live_event.event.payload) {
-                    Ok(saved) => saved.settings.enabled,
-                    Err(_) => load_local_enabled(store).await,
+                let settings = match LocalAgentSettingsSaved::from_value(live_event.event.payload) {
+                    Ok(saved) => saved.settings,
+                    Err(_) => load_stored_settings(store).await,
                 };
-                apply_settings_change(enabled, state, commands, store, links).await;
+                state.last_settings = Some(settings.clone());
+                apply_settings_change(settings.enabled, state, commands, store, links).await;
             }
         }
-        Err(broadcast::error::RecvError::Lagged(_)) => {}
+        Err(broadcast::error::RecvError::Lagged(_)) => {
+            handle_live_lag(state, commands, store, links).await;
+        }
         Err(broadcast::error::RecvError::Closed) => *live_open = false,
     }
+}
+
+fn settings_changed(state: &ReadyState, current: &LocalAgentSettings) -> bool {
+    state.agent_enabled != current.enabled || state.last_settings.as_ref() != Some(current)
+}
+
+async fn handle_live_lag(
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+    store: &StoreHandle,
+    links: &HostLink,
+) {
+    let current = load_stored_settings(store).await;
+    if !settings_changed(state, &current) {
+        return;
+    }
+    state.last_settings = Some(current.clone());
+    apply_settings_change(current.enabled, state, commands, store, links).await;
 }
 
 async fn handle_periodic_tick(state: &mut ReadyState, store: &StoreHandle, links: &HostLink) {
@@ -726,4 +755,33 @@ fn log_task_error() {
         event = TASK_ERROR_EVENT,
         message = "provider ready check task failed"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(enabled: bool, last: Option<LocalAgentSettings>) -> ReadyState {
+        let mut s = ReadyState::new(ReadyCheckConfig::default(), Arc::default());
+        s.agent_enabled = enabled;
+        s.last_settings = last;
+        s
+    }
+
+    #[test]
+    fn settings_changed_detects_lagged_updates() {
+        let on = LocalAgentSettings::default();
+        let off = LocalAgentSettings {
+            enabled: false,
+            ..on.clone()
+        };
+        let other = LocalAgentSettings {
+            executable: "other".to_string(),
+            ..on.clone()
+        };
+        assert!(!settings_changed(&state(false, Some(off.clone())), &off));
+        assert!(settings_changed(&state(false, Some(off)), &on));
+        assert!(settings_changed(&state(true, Some(on.clone())), &other));
+        assert!(settings_changed(&state(true, None), &on));
+    }
 }

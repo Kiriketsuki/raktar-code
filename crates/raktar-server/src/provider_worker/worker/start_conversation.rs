@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use raktar_host::StartProcess;
+use raktar_launch::home_folder_from_env;
 use raktar_messages::FailureItem;
 use raktar_provider_acp::{AcpConnection, AcpError, SessionStart};
 
@@ -17,7 +18,9 @@ use super::{
     TAG_AGENT_START_FAILED, TAG_CONVERSATION_RECORD_FAILED, TAG_WORKER_CLOSED, WorkerActor,
 };
 use crate::command_task::ProviderInputReply;
-use crate::host_link::{HostProcess, environment_variables};
+use crate::host_link::{
+    HostProcess, ScrubConfig, environment_variables, log_agent_start_error_output,
+};
 
 impl WorkerActor {
     pub(super) async fn ensure_agent(&mut self, folder: &str) -> Result<(), FailureItem> {
@@ -47,13 +50,26 @@ impl WorkerActor {
             remove_environment: Vec::new(),
             working_folder: folder.to_string(),
         };
-        let process =
-            match HostProcess::start(&self.links, request, self.config.stop_grace_ms).await {
-                Ok(process) => process,
-                Err(message) => {
-                    return Err(self.fail_worker(failure(TAG_AGENT_START_FAILED, &message)));
-                }
-            };
+        let home = home_folder_from_env(|name| std::env::var_os(name)).ok();
+        let home_text = home.as_deref().and_then(|path| path.to_str());
+        let scrub = ScrubConfig::from_launch(
+            &self.provider.environment,
+            &self.provider.arguments,
+            home_text,
+        );
+        let process = match HostProcess::start_with_scrub(
+            &self.links,
+            request,
+            self.config.stop_grace_ms,
+            scrub,
+        )
+        .await
+        {
+            Ok(process) => process,
+            Err(message) => {
+                return Err(self.fail_worker(failure(TAG_AGENT_START_FAILED, &message)));
+            }
+        };
         let runtime = self.open_agent_connection(process, program).await?;
         // Store the runtime before initialize so a cancel or close stops the process cleanly.
         self.pending_conversation_open = None;
@@ -78,6 +94,14 @@ impl WorkerActor {
             Ok(connection) => connection,
             Err(error) => {
                 let exit = process.exit_code();
+                if let Some(excerpt) = process.take_error_output_excerpt() {
+                    log_agent_start_error_output(
+                        &self.provider.id,
+                        error.tag(),
+                        exit.flatten(),
+                        &excerpt,
+                    );
+                }
                 process.stop().await;
                 return Err(self.fail_worker(failed_start(
                     StartStepKind::OpenConversation,
@@ -111,13 +135,10 @@ impl WorkerActor {
                 Ok(())
             }
             Err(error) => {
-                let exit = self
-                    .agent
-                    .as_ref()
-                    .and_then(|agent| agent.process.exit_code());
-                if let Some(runtime) = self.agent.take() {
-                    self.close_runtime(runtime).await;
-                }
+                let exit = match self.agent.take() {
+                    Some(runtime) => self.close_failed_start_runtime(runtime, error.tag()).await,
+                    None => None,
+                };
                 Err(self.fail_worker(failed_start(StartStepKind::OpenConversation, &error, exit)))
             }
         }
@@ -157,6 +178,8 @@ impl WorkerActor {
         let Some(agent) = self.agent.as_mut() else {
             return Err(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
         };
+        // Disable error output before the agent receives a session to load or resume.
+        agent.process.disable_error_output();
         let result = agent
             .connection
             .reactivate_session_detailed(native, Path::new(folder), opens_new_worker)
@@ -292,13 +315,24 @@ impl WorkerActor {
     ) -> Result<(), FailureItem> {
         self.conversation.status = ConversationStatus::Error;
         self.publish_conversation();
-        let failure_item = failed_start(step, error, exit);
         if is_fatal_connection_error(error) {
-            if let Some(runtime) = self.agent.take() {
-                self.close_runtime(runtime).await;
-            }
+            let exit = match self.agent.take() {
+                Some(runtime) => self.close_failed_start_runtime(runtime, error.tag()).await,
+                None => exit,
+            };
+            let failure_item = failed_start(step, error, exit);
             return Err(self.fail_worker(failure_item));
         }
-        Err(failure_item)
+        if let Some(agent) = self.agent.as_ref()
+            && let Some(excerpt) = agent.process.take_error_output_excerpt()
+        {
+            log_agent_start_error_output(
+                &self.provider.id,
+                error.tag(),
+                agent.process.exit_code().flatten(),
+                &excerpt,
+            );
+        }
+        Err(failed_start(step, error, exit))
     }
 }

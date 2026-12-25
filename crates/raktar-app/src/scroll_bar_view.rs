@@ -13,7 +13,10 @@ use gpui::{
 
 use crate::composer_model::KeyModifiers;
 use crate::scroll_bar_model::{self, ScrollBarDrag};
-use crate::scroll_keys_model::{ScrollFocus, ScrollKeyStep, scroll_key_step};
+use crate::scroll_keys_model::{
+    ScrollFocus, ScrollHoldState, ScrollKeyStep, part_scroll_key_step, scale_scroll_step,
+    scroll_key_step,
+};
 use crate::shared_texts;
 use crate::theme::{self, SCROLL_BAR_HIT_WIDTH, SCROLL_BAR_WIDTH};
 
@@ -24,11 +27,37 @@ pub struct ScrollMetrics {
     pub offset: f32,
 }
 
+pub trait ScrollTarget {
+    fn metrics(&self) -> ScrollMetrics;
+    fn start_thumb_grab(
+        &self,
+        pointer_y: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<scroll_bar_model::ScrollThumb>;
+    fn start_track_press(
+        &self,
+        pointer_y: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<scroll_bar_model::ScrollThumb>;
+    fn drag_move(
+        &self,
+        pointer_y: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<scroll_bar_model::ScrollThumb>;
+    fn drag_thumb(&self) -> Option<scroll_bar_model::ScrollThumb>;
+    fn end_drag(&self, window: Option<&mut Window>, cx: Option<&mut App>);
+    fn is_dragging(&self) -> bool;
+}
+
 #[derive(Clone)]
 pub enum ScrollSource {
     Handle(ScrollHandle),
     List(ListState),
     UniformList(UniformListScrollHandle),
+    Custom(Rc<dyn ScrollTarget>),
 }
 
 fn metrics_from(part: f32, max: f32, offset: f32) -> ScrollMetrics {
@@ -76,6 +105,7 @@ impl ScrollSource {
                 -list.scroll_px_offset_for_scrollbar().y.as_f32(),
             ),
             Self::UniformList(handle) => handle_metrics(&handle.0.borrow().base_handle),
+            Self::Custom(target) => target.metrics(),
         }
     }
 
@@ -93,6 +123,7 @@ impl ScrollSource {
             Self::UniformList(handle) => {
                 set_handle_offset(&handle.0.borrow().base_handle, offset);
             }
+            Self::Custom(_) => {}
         }
     }
 
@@ -150,6 +181,20 @@ pub fn scroll_focus(window: &Window, _cx: &App) -> ScrollFocus {
     ScrollFocus::Part
 }
 
+fn event_modifiers(event: &KeyDownEvent) -> KeyModifiers {
+    KeyModifiers {
+        shift: event.keystroke.modifiers.shift,
+        alt: event.keystroke.modifiers.alt,
+        control: event.keystroke.modifiers.control,
+        platform: event.keystroke.modifiers.platform,
+        function: event.keystroke.modifiers.function,
+    }
+}
+
+pub fn apply_scroll_key_step(source: &ScrollSource, step: ScrollKeyStep) {
+    source.apply_step(step);
+}
+
 pub fn handle_scroll_key(
     source: &ScrollSource,
     bar: &Entity<ScrollBarView>,
@@ -162,13 +207,7 @@ pub fn handle_scroll_key(
         return false;
     }
     let focus = scroll_focus(window, cx);
-    let modifiers = KeyModifiers {
-        shift: event.keystroke.modifiers.shift,
-        alt: event.keystroke.modifiers.alt,
-        control: event.keystroke.modifiers.control,
-        platform: event.keystroke.modifiers.platform,
-        function: event.keystroke.modifiers.function,
-    };
+    let modifiers = event_modifiers(event);
     let Some(step) = scroll_key_step(
         event.keystroke.key.as_str(),
         metrics.part_height,
@@ -178,6 +217,33 @@ pub fn handle_scroll_key(
         return false;
     };
     source.apply_step(step);
+    bar.update(cx, |bar, cx| bar.notify_change(window, cx));
+    true
+}
+
+pub fn handle_part_scroll_key(
+    source: &ScrollSource,
+    bar: &Entity<ScrollBarView>,
+    hold: &mut ScrollHoldState,
+    now_ms: u64,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let metrics = source.metrics();
+    if metrics.content_height <= metrics.part_height {
+        hold.reset();
+        return false;
+    }
+    let focus = scroll_focus(window, cx);
+    let modifiers = event_modifiers(event);
+    let key = event.keystroke.key.as_str();
+    let Some(step) = part_scroll_key_step(key, metrics.part_height, focus, modifiers) else {
+        hold.reset();
+        return false;
+    };
+    let multiplier = hold.multiplier(key, event.is_held, now_ms);
+    apply_scroll_key_step(source, scale_scroll_step(step, multiplier));
     bar.update(cx, |bar, cx| bar.notify_change(window, cx));
     true
 }
@@ -222,7 +288,10 @@ impl ScrollBarView {
     }
 
     pub fn is_dragging(&self) -> bool {
-        self.drag.is_some()
+        match &self.source {
+            ScrollSource::Custom(target) => target.is_dragging(),
+            _ => self.drag.is_some(),
+        }
     }
 
     pub fn cancel_drag(&mut self, cx: &mut Context<Self>) {
@@ -240,6 +309,13 @@ impl ScrollBarView {
     }
 
     fn end_drag_state(&mut self) -> bool {
+        if let ScrollSource::Custom(target) = &self.source {
+            if target.is_dragging() {
+                target.end_drag(None, None);
+                return true;
+            }
+            return false;
+        }
         if self.drag.take().is_some() {
             self.source.drag_changed(false);
             true
@@ -270,30 +346,65 @@ impl ScrollBarView {
         let Some(bounds) = *self.bounds.borrow() else {
             return;
         };
-        let (part, content, offset) = {
-            let metrics = self.source.metrics();
-            (metrics.part_height, metrics.content_height, metrics.offset)
-        };
+        let metrics = self.source.metrics();
         let y = event.position.y.as_f32() - bounds.top().as_f32();
-        let Some(thumb) = scroll_bar_model::thumb(part, content, offset) else {
+        let Some(thumb) =
+            scroll_bar_model::thumb(metrics.part_height, metrics.content_height, metrics.offset)
+        else {
             return;
         };
-        let (drag, offset) = if thumb.contains(y) {
+        if let ScrollSource::Custom(target) = self.source.clone() {
+            self.start_custom_drag(&target, thumb, y, window, cx);
+            return;
+        }
+        self.start_model_drag(metrics, thumb, y, window, cx);
+    }
+
+    fn start_custom_drag(
+        &mut self,
+        target: &Rc<dyn ScrollTarget>,
+        thumb: scroll_bar_model::ScrollThumb,
+        y: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app: &mut App = cx;
+        let started = if thumb.contains(y) {
+            target.start_thumb_grab(y, window, app)
+        } else {
+            target.start_track_press(y, window, app)
+        };
+        if started.is_some() {
+            cx.stop_propagation();
+            self.notify_change(window, cx);
+        }
+    }
+
+    fn start_model_drag(
+        &mut self,
+        metrics: ScrollMetrics,
+        thumb: scroll_bar_model::ScrollThumb,
+        y: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (part, content, offset) = (metrics.part_height, metrics.content_height, metrics.offset);
+        let (drag, next_offset) = if thumb.contains(y) {
             (
                 scroll_bar_model::ScrollBarDrag::grab(part, content, offset, y),
                 None,
             )
         } else {
             let press = scroll_bar_model::offset_for_track_press(part, content, y);
-            let drag = press.and_then(|offset| {
-                scroll_bar_model::ScrollBarDrag::after_track_press(part, content, offset, y)
+            let drag = press.and_then(|value| {
+                scroll_bar_model::ScrollBarDrag::after_track_press(part, content, value, y)
             });
             (drag, press)
         };
         let Some(drag) = drag else { return };
         self.source.drag_changed(true);
-        if let Some(offset) = offset {
-            self.source.set_offset(offset);
+        if let Some(value) = next_offset {
+            self.source.set_offset(value);
         }
         self.drag = Some(drag);
         cx.stop_propagation();
@@ -306,6 +417,9 @@ impl ScrollBarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let ScrollSource::Custom(target) = self.source.clone() {
+            return self.on_custom_pointer_move(&target, event, window, cx);
+        }
         let Some(drag) = self.drag else { return false };
         if !event.dragging() {
             if self.end_drag_state() {
@@ -322,7 +436,43 @@ impl ScrollBarView {
         true
     }
 
+    fn on_custom_pointer_move(
+        &mut self,
+        target: &Rc<dyn ScrollTarget>,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !target.is_dragging() {
+            return false;
+        }
+        if !event.dragging() {
+            let app: &mut App = cx;
+            target.end_drag(Some(window), Some(app));
+            self.notify_change(window, cx);
+            return true;
+        }
+        let Some(bounds) = *self.bounds.borrow() else {
+            return true;
+        };
+        let y = event.position.y.as_f32() - bounds.top().as_f32();
+        let app: &mut App = cx;
+        if target.drag_move(y, window, app).is_some() {
+            self.notify_change(window, cx);
+        }
+        true
+    }
+
     fn on_pointer_up(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let ScrollSource::Custom(target) = self.source.clone() {
+            if target.is_dragging() {
+                let app: &mut App = cx;
+                target.end_drag(Some(window), Some(app));
+                self.notify_change(window, cx);
+                return true;
+            }
+            return false;
+        }
         if self.end_drag_state() {
             self.notify_change(window, cx);
             true
@@ -368,13 +518,27 @@ impl Render for ScrollBarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_activation(window, cx);
         let metrics = self.source.metrics();
-        if self.drag.is_some() && metrics.content_height <= metrics.part_height {
-            self.end_drag_state();
-        }
-        let thumb = match self.drag {
-            Some(drag) => Some(drag.thumb_at(metrics.offset)),
-            None => {
-                scroll_bar_model::thumb(metrics.part_height, metrics.content_height, metrics.offset)
+        let thumb = match self.source.clone() {
+            ScrollSource::Custom(target) if target.is_dragging() => {
+                if metrics.content_height <= metrics.part_height {
+                    target.end_drag(None, None);
+                    None
+                } else {
+                    target.drag_thumb()
+                }
+            }
+            _ => {
+                if self.drag.is_some() && metrics.content_height <= metrics.part_height {
+                    self.end_drag_state();
+                }
+                match self.drag {
+                    Some(drag) => Some(drag.thumb_at(metrics.offset)),
+                    None => scroll_bar_model::thumb(
+                        metrics.part_height,
+                        metrics.content_height,
+                        metrics.offset,
+                    ),
+                }
             }
         };
         self.bar_element(thumb, metrics, cx)
@@ -408,7 +572,15 @@ impl ScrollBarView {
         canvas(
             move |bounds, window, _cx| {
                 *bounds_cell.borrow_mut() = Some(bounds);
-                if source.metrics() != rendered {
+                let current = source.metrics();
+                // Keep the thumb locked to the drag model during custom drags.
+                let needs_redraw = match &source {
+                    ScrollSource::Custom(target) if target.is_dragging() => {
+                        current.part_height != rendered.part_height
+                    }
+                    _ => current != rendered,
+                };
+                if needs_redraw {
                     window.on_next_frame(move |window, cx| {
                         cx.notify(bar_id);
                         if let Some(callback) = owner {

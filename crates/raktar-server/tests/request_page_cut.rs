@@ -181,6 +181,7 @@ fn resolved_request(request_id: String) -> ApprovalRequestRecord {
         state: APPROVAL_REQUEST_STATE_RESOLVED.to_string(),
         approval_decision: Some(APPROVAL_DECISION_DECLINE.to_string()),
         answer_state: APPROVAL_ANSWER_STATE_LIVE.to_string(),
+        reason: None,
         created_at: STAMP.to_string(),
         resolved_at: Some(STAMP.to_string()),
     }

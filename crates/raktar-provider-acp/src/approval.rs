@@ -10,9 +10,13 @@ use agent_client_protocol::v1::schema::{
 use crate::path_form::path_form_unknown;
 
 mod prompt;
+mod reason;
 
 use prompt::approval_prompt;
 pub(crate) use prompt::{CommandTextStyle, command_text_for_call, command_text_from_input};
+pub(crate) use reason::{
+    ReasonField, reason_from_call_fields, reason_from_input, reason_from_params,
+};
 
 /// Spec 05 Data: at most this many changed paths are readable.
 pub const MAX_CHANGED_PATHS: usize = 256;
@@ -69,6 +73,7 @@ pub struct ApprovalRequest {
     pub kind: ApprovalKind,
     pub tool_kind: ApprovalToolKind,
     pub prompt: String,
+    pub reason: Option<String>,
     pub changed_paths: ChangedPaths,
     pub against_paths: ChangedPaths,
     pub readable_paths: Vec<String>,
@@ -344,11 +349,15 @@ pub(crate) struct ToolCallData {
     paths: ChangedPathCollector,
     title: Option<String>,
     title_clear: bool,
+    reason: Option<String>,
+    reason_clear: bool,
+    request_reason: Option<String>,
     kind: Option<ToolKind>,
     kind_clear: bool,
     kind_other_on_damage: bool,
     has_input: bool,
     command_text: Option<String>,
+    input_reason: Option<String>,
 }
 
 impl ToolCallData {
@@ -362,6 +371,22 @@ impl ToolCallData {
     pub(crate) fn clear_title(&mut self) {
         self.title = None;
         self.title_clear = true;
+    }
+
+    pub(crate) fn record_reason(&mut self, reason: String) {
+        if !reason.trim().is_empty() {
+            self.reason = Some(reason);
+            self.reason_clear = false;
+        }
+    }
+
+    pub(crate) fn clear_reason(&mut self) {
+        self.reason = None;
+        self.reason_clear = true;
+    }
+
+    pub(crate) fn record_request_reason(&mut self, reason: Option<String>) {
+        self.request_reason = reason;
     }
 
     pub(crate) fn record_kind(&mut self, kind: ToolKind) {
@@ -384,6 +409,7 @@ impl ToolCallData {
         if input_has_field(input) {
             self.has_input = true;
             self.command_text = command_text_from_input(input, CommandTextStyle::Card);
+            self.input_reason = reason_from_input(input);
         }
         self.paths.record_input_value(input);
     }
@@ -416,9 +442,20 @@ impl ToolCallData {
             self.title = None;
             self.title_clear = true;
         }
+        if let Some(reason) = &overlay.reason {
+            self.reason = Some(reason.clone());
+            self.reason_clear = false;
+        } else if overlay.reason_clear {
+            self.reason = None;
+            self.reason_clear = true;
+        }
+        if overlay.request_reason.is_some() {
+            self.request_reason = overlay.request_reason.clone();
+        }
         if overlay.has_input {
             self.has_input = true;
             self.command_text = overlay.command_text.clone();
+            self.input_reason = overlay.input_reason.clone();
         }
     }
 
@@ -589,12 +626,14 @@ impl ToolPathTracker {
             call.title.as_deref(),
             &paths.readable_paths,
         );
+        let reason = call.request_reason.or(call.reason).or(call.input_reason);
         ApprovalRequest {
             request_id,
             tool_item_id: None,
             kind,
             tool_kind: policy_tool_kind(tool_kind),
             prompt,
+            reason,
             changed_paths: paths.changed_paths,
             against_paths: paths.against_paths,
             readable_paths: paths.readable_paths,
@@ -647,117 +686,5 @@ pub(crate) fn response_for_automatic(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agent_client_protocol::v1::schema::{
-        Diff, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallUpdate, ToolCallUpdateFields,
-    };
-    use std::path::PathBuf;
-
-    fn changed_paths_for_update(update: &ToolCallUpdate) -> ChangedPaths {
-        let mut collector = ChangedPathCollector::default();
-        collector.record_update(update);
-        collector.into_paths().changed_paths
-    }
-
-    fn update_with_locations(paths: Vec<String>) -> ToolCallUpdate {
-        let locations = paths
-            .into_iter()
-            .map(|path| ToolCallLocation::new(PathBuf::from(path)))
-            .collect::<Vec<_>>();
-        ToolCallUpdate::new(
-            ToolCallId::new("tool-1"),
-            ToolCallUpdateFields::new().locations(locations),
-        )
-    }
-
-    #[test]
-    fn changed_paths_keep_up_to_256_absolute_paths() {
-        let paths: Vec<String> = (0..MAX_CHANGED_PATHS)
-            .map(|index| {
-                std::env::temp_dir()
-                    .join(format!("file-{index}.txt"))
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        assert_eq!(
-            changed_paths_for_update(&update_with_locations(paths.clone())),
-            ChangedPaths::Known(paths)
-        );
-    }
-
-    #[test]
-    fn changed_paths_unknown_above_the_limit_or_missing() {
-        let too_many: Vec<String> = (0..=MAX_CHANGED_PATHS)
-            .map(|index| {
-                std::env::temp_dir()
-                    .join(format!("file-{index}.txt"))
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        assert_eq!(
-            changed_paths_for_update(&update_with_locations(too_many)),
-            ChangedPaths::Unknown
-        );
-        assert_eq!(
-            changed_paths_for_update(&update_with_locations(Vec::new())),
-            ChangedPaths::Unknown
-        );
-        let no_locations = ToolCallUpdate::new(
-            ToolCallId::new("tool-1"),
-            ToolCallUpdateFields::new().title("Edit"),
-        );
-        assert_eq!(
-            changed_paths_for_update(&no_locations),
-            ChangedPaths::Unknown
-        );
-    }
-
-    #[test]
-    fn changed_paths_keep_relative_paths() {
-        let update = update_with_locations(vec!["src/lib.rs".to_owned()]);
-        assert_eq!(
-            changed_paths_for_update(&update),
-            ChangedPaths::Known(vec!["src/lib.rs".to_owned()])
-        );
-    }
-
-    #[test]
-    fn changed_paths_include_diff_paths_and_input_path_fields() {
-        let inside = std::env::temp_dir()
-            .join("workspace")
-            .join("inside.txt")
-            .to_string_lossy()
-            .into_owned();
-        let diff_path = std::env::temp_dir()
-            .join("outside")
-            .join("diff.txt")
-            .to_string_lossy()
-            .into_owned();
-        let input_path = std::env::temp_dir()
-            .join("outside")
-            .join("input.txt")
-            .to_string_lossy()
-            .into_owned();
-        let update = ToolCallUpdate::new(
-            ToolCallId::new("tool-1"),
-            ToolCallUpdateFields::new()
-                .locations(vec![ToolCallLocation::new(inside.as_str())])
-                .content(vec![ToolCallContent::Diff(Diff::new(
-                    diff_path.as_str(),
-                    "new text",
-                ))])
-                .raw_input(serde_json::json!({ "file_path": input_path })),
-        );
-        match changed_paths_for_update(&update) {
-            ChangedPaths::Known(paths) => {
-                assert!(paths.contains(&inside));
-                assert!(paths.contains(&diff_path));
-                assert!(paths.contains(&input_path));
-            }
-            ChangedPaths::Unknown => panic!("changed paths must be known"),
-        }
-    }
-}
+#[path = "approval/tests.rs"]
+mod tests;

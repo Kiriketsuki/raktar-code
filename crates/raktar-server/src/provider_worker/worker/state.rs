@@ -179,6 +179,7 @@ mod tests {
             kind: RequestKind::Command,
             tool_kind: ToolKind::Execute,
             prompt: "run".to_string(),
+            reason: None,
             changed_paths: ChangedPaths::Known(Vec::new()),
             against_paths: ChangedPaths::Known(Vec::new()),
             readable_paths: Vec::new(),

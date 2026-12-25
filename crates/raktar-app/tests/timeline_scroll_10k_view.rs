@@ -382,18 +382,23 @@ fn b66_10000_variable_height_pageup_from_end_moves_thumb_by_share_and_drag_reach
     let travel = (bar.size.height.as_f32() - thumb_h).max(0.0);
     visual.simulate_mouse_down(end_thumb.center(), MouseButton::Left, Modifiers::default());
     settle(&mut visual);
+    drag_to_y(&mut visual, end_thumb.center().x, bar.origin.y);
     let target_y = bar.origin.y + px(thumb_h / 2.0 + travel * DRAG_NEAR_END_FRACTION);
     drag_to_y(&mut visual, end_thumb.center().x, target_y);
-    let bottom = composer_top(&mut visual);
+    let (_, moved_thumb) = bar_and_thumb(&mut visual);
+    assert_close(
+        "thumb y at 95%",
+        moved_thumb.origin.y.as_f32(),
+        (target_y.as_f32() - thumb_h / 2.0)
+            .clamp(bar.origin.y.as_f32(), bar.bottom().as_f32() - thumb_h),
+    );
+    let bottom = px(composer_top(&mut visual));
     let near_end_visible = (NEAR_END_MIN_ROW..=LARGE_ROW_COUNT).any(|index| {
         visual
             .debug_bounds(&format!("timeline-row-u{index}"))
             .is_some_and(|bounds| bounds.bottom() > px(TOP_BAR_HEIGHT) && bounds.origin.y < bottom)
     });
-    assert!(
-        near_end_visible,
-        "expected 95% drag to land near the end of 10,000 variable-height rows"
-    );
+    assert!(near_end_visible, "expected 95% drag near end of 10k rows");
     visual.simulate_mouse_up(
         point(px(OUTSIDE_X), px(OUTSIDE_Y)),
         MouseButton::Left,

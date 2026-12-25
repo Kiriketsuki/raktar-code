@@ -78,10 +78,17 @@ Build the workspace:
 cargo build
 ```
 
-Check formatting and lints:
+Check formatting and lints on Linux or macOS:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+On Windows, check formatting one crate at a time because one workspace call hits the Windows command line limit:
 
 ```powershell
-cargo fmt --check
+Get-ChildItem -Directory crates | ForEach-Object { cargo fmt -p $_.Name -- --check; if ($LASTEXITCODE -ne 0) { throw "Format check failed in $($_.Name)" } }
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -117,14 +124,15 @@ Each job checks out the repository and installs the toolchain from `rust-toolcha
 The `rust` job runs these checks in order:
 
 ```powershell
-cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
+The `rust-linux` job checks formatting because one workspace call hits the Windows command line limit.
 The `rust-linux` job runs these checks in order:
 
 ```sh
+cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p raktar-server --bin raktar-server -- -D warnings
 cargo test --workspace --no-fail-fast
@@ -134,8 +142,9 @@ The `ubuntu-latest` image has the system libraries that GPUI needs.
 The job installs no extra package.
 The `rust-linux` job runs the checks and tests of `raktar-app`.
 The job covers the `cfg(unix)` code and tests.
-The test step runs after a failed format check or lint.
-It skips a cancelled run or a failed setup.
+In `rust-linux`, the lint and test steps still run after a failed format check or lint.
+In `rust`, the test step still runs after a failed lint.
+Each step skips a cancelled run or a failed setup.
 
 The `Rust macOS` workflow runs each day at 05:17 UTC and by manual dispatch.
 It has the same 45 minute limit and pinned actions as the `Rust` workflow.

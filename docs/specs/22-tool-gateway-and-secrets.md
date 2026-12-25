@@ -110,7 +110,7 @@ It adds these local terms:
 
 - B19. A session tool credential binds one environment, one thread and one configured provider. It has a unique credential id and a secret value of 32 random bytes in URL-safe base64 form.
 - B20. The server stores only a SHA-256 digest of the secret value. It keeps the plain secret in memory for injection only. It writes no durable record of the credential.
-- B21. The secret value never appears in a tool reply and never in a 401 reply or header. It never appears in a log line of the tool endpoint. It never appears in an activity item, an error item, a client-visible record or a repeat result. The agent gets it only in the injection entry of `05-provider-engine.md`. Area 05 removes the exact value from the error output of an agent before storage, log or display. That removal is a rule of Raktar Code, not baseline behaviour.
+- B21. The secret value never appears in a tool reply and never in a 401 reply or header. It never appears in a log line of the tool endpoint. It never appears in an activity item, an error item, a client-visible record or a repeat result. The agent gets it only in the injection entry of `05-provider-engine.md`. `05-provider-engine.md` B118 keeps the error output of an agent out of the log, the store and each reply. That is a rule of Raktar Code, not baseline behaviour.
 - B22. A request authenticates only when its secret digest matches a live record. The request acts as the thread and configured provider of that record. A credential of another environment does not authenticate.
 - B23. The idle window of a credential is 24 hours. A tool endpoint request that passes the credential check renews the live time, whatever the result of the tool. A provider turn of its thread renews it while it is live. A failed credential check does not renew it.
 - B24. The server measures idle time by the larger of elapsed wall time and elapsed monotonic time. A step back of the wall clock does not extend a live credential. Time that passes while the host sleeps counts.
@@ -276,7 +276,7 @@ It adds these local terms:
 - B128. The server writes a warning when it refuses a request under B13, B14, B134 or B136. The warning holds the reason category only. It holds no header value, no token and no secret.
 - B129. The server records a trace span for each tool call with the tool name and the protocol method `tools/call`. It records no tool arguments and no tool result in the span. It writes no access log line for a successful call. Area 05 owns the activity item of a call.
 - B130. A failed stop command writes a warning with the thread id and the internal cause. The caller gets only the safe failure text.
-- B131. No log line of the tool endpoint carries the secret value of a session tool credential, a tool argument, tool text or a secret value. Area 05 owns the removal of the exact credential value from the error output of an agent.
+- B131. No log line of the tool endpoint carries the secret value of a session tool credential, a tool argument, tool text or a secret value. `05-provider-engine.md` B118 keeps the error output of an agent out of the log.
 
 ## States and transitions
 

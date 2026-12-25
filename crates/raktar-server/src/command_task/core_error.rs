@@ -1,4 +1,4 @@
-﻿//! Mapping from core error enums to wire rejection tags and messages.
+//! Mapping from core error enums to wire rejection tags and messages.
 
 use raktar_core::binding_rules::BindingRuleError;
 use raktar_core::{CoreError, ProjectError, RetireBlocker, RunError, ThreadError};

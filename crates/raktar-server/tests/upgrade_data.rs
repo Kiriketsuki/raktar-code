@@ -14,6 +14,7 @@ use upgrade_data_support::assertions::{
     assert_card, assert_check_request_ready, assert_empty_catalog,
     assert_environment_server_settings, assert_expected_migrations, assert_main_catalog,
     assert_main_local_agent_settings, assert_main_thread_messages, assert_secret_value_record,
+    assert_seeded_main_98e8_folder, assert_seeded_v0_1_0_folder,
 };
 use upgrade_data_support::{
     CATALOG_STREAM, ENVIRONMENT_STREAM, MAIN_98E8_DISPLAY_NAME, MAIN_98E8_IDENTITY,
@@ -116,6 +117,7 @@ fn update_settings_and_run_turn(
 fn v0_1_0_fixture_upgrades_cleanly_and_second_start_changes_nothing() {
     let home = TempHome::new("upgrade-v0-1-0");
     load_v0_1_0_fixture(&home);
+    assert_seeded_v0_1_0_folder(&home.path);
 
     let first = start_server(&home, None, &[], None);
     let mut first_recorder = TrafficRecorder::new();
@@ -160,6 +162,7 @@ fn v0_1_0_fixture_upgrades_cleanly_and_second_start_changes_nothing() {
 fn main_98e89cee_fixture_preserves_state_and_secret_and_second_start_changes_nothing() {
     let home = TempHome::new("upgrade-main-98e89cee");
     let workspace = load_main_98e89cee_fixture(&home);
+    assert_seeded_main_98e8_folder(&home.path);
     let path_value = path_with_fake_agent();
     let env = [("PATH", path_value.as_str())];
 
@@ -181,14 +184,12 @@ fn main_98e89cee_fixture_preserves_state_and_secret_and_second_start_changes_not
     assert_check_request_ready(&check_reply);
     assert_secret_value_record(&home.path);
     let db_after_first = finish_secret_run(first, &home, &first_recorder);
+    assert_expected_migrations(&db_after_first);
     let identity_after_first = read_identity_bytes(&home);
     let values_after_first = snapshot_dir_tree(&home.path.join(VALUE_RECORDS_DIR));
 
     let second = start_server(&home, Some(&workspace), &env, Some(MAIN_98E8_SECRET_VALUE));
-    assert!(
-        second.reports.is_empty(),
-        "second start must not emit migration reports"
-    );
+    assert!(second.reports.is_empty(), "second start emitted reports");
     let mut second_recorder = TrafficRecorder::new();
     inspect_main_98e8_state(
         second.port,
@@ -197,8 +198,10 @@ fn main_98e89cee_fixture_preserves_state_and_secret_and_second_start_changes_not
         &mut second_recorder,
     );
     assert_secret_value_record(&home.path);
-    let db_after_second = finish_secret_run(second, &home, &second_recorder);
-    assert_eq!(db_after_second, db_after_first);
+    assert_eq!(
+        finish_secret_run(second, &home, &second_recorder),
+        db_after_first
+    );
     assert_eq!(read_identity_bytes(&home), identity_after_first);
     assert_eq!(
         snapshot_dir_tree(&home.path.join(VALUE_RECORDS_DIR)),
@@ -210,15 +213,21 @@ fn main_98e89cee_fixture_preserves_state_and_secret_and_second_start_changes_not
 fn main_98e89cee_fixture_passes_kept_secret_to_real_agent_without_leaking() {
     let home = TempHome::new("upgrade-main-kept-secret");
     let workspace = load_main_98e89cee_fixture(&home);
+    assert_seeded_main_98e8_folder(&home.path);
     let env_log_path = home.path.join(ENV_LOG_FILE_NAME);
     let path_value = path_with_fake_agent();
     let env = [("PATH", path_value.as_str())];
 
     let server = start_server(&home, Some(&workspace), &env, Some(MAIN_98E8_SECRET_VALUE));
     let mut recorder = TrafficRecorder::new();
+    let card = recorder.get_card(server.port);
+    assert_card(&card, MAIN_98E8_IDENTITY, MAIN_98E8_DISPLAY_NAME);
     let session = recorder.start_session(server.port, &server.startup_token);
     let mut socket = recorder.open_socket(server.port, &session);
-    recorder.subscribe_snapshot(&mut socket, "env-sub", ENVIRONMENT_STREAM, json!({}));
+    let env_snapshot =
+        recorder.subscribe_snapshot(&mut socket, "env-sub", ENVIRONMENT_STREAM, json!({}));
+    assert_environment_server_settings(&env_snapshot, MAIN_98E8_DISPLAY_NAME);
+    assert_main_local_agent_settings(&env_snapshot);
     recorder.subscribe_snapshot(
         &mut socket,
         "thread-sub",

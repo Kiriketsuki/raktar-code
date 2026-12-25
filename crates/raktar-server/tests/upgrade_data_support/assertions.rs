@@ -1,15 +1,131 @@
+use std::fs;
 use std::path::Path;
 
-use raktar_core::LOCAL_PROVIDER_ID;
+use raktar_core::{
+    ACTIVITY_ITEM_CHANGED_EVENT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
+    LEGACY_DISPLAY_NAME_SET_EVENT, LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT,
+    LOCAL_PROVIDER_ID, PROJECT_CREATED_EVENT, PROJECT_RECORD_KIND, THREAD_CREATED_EVENT,
+    THREAD_RECORD_KIND,
+};
+use raktar_server::state_home;
 use raktar_server::value_records::read_value_record;
+use raktar_store::test_support::{PreStartDbSummary, inspect_pre_start_db};
 use serde_json::{Value, json};
 
 use super::{
-    EXPECTED_DATA_MIGRATIONS, EXPECTED_MIGRATION_HEAD, EXPECTED_SCHEMA_ROWS, MAIN_98E8_AGENT_ARGS,
-    MAIN_98E8_AGENT_BIN, MAIN_98E8_AGENT_NAME, MAIN_98E8_MESSAGES, MAIN_98E8_MODEL_ID,
-    MAIN_98E8_PLAIN_VALUE, MAIN_98E8_PLAIN_VAR, MAIN_98E8_PROJECT_ID, MAIN_98E8_PROJECT_TITLE,
-    MAIN_98E8_SECRET_VALUE, MAIN_98E8_SECRET_VAR, MAIN_98E8_THREAD_ID, MAIN_98E8_THREAD_TITLE,
+    EXPECTED_DATA_MIGRATIONS, EXPECTED_MIGRATION_HEAD, EXPECTED_SCHEMA_ROWS, IDENTITY_FILE_NAME,
+    MAIN_98E8_AGENT_ARGS, MAIN_98E8_AGENT_BIN, MAIN_98E8_AGENT_NAME, MAIN_98E8_DISPLAY_NAME,
+    MAIN_98E8_IDENTITY, MAIN_98E8_MESSAGES, MAIN_98E8_MODEL_ID, MAIN_98E8_PLAIN_VALUE,
+    MAIN_98E8_PLAIN_VAR, MAIN_98E8_PROJECT_ID, MAIN_98E8_PROJECT_TITLE, MAIN_98E8_SECRET_VALUE,
+    MAIN_98E8_SECRET_VAR, MAIN_98E8_THREAD_ID, MAIN_98E8_THREAD_TITLE, V0_1_0_DISPLAY_NAME,
+    V0_1_0_IDENTITY, VALUE_RECORDS_DIR, snapshot_dir_tree,
 };
+
+const V0_1_0_SCHEMA_VERSIONS: [i64; 3] = [1, 2, 3];
+const MAIN_98E8_SCHEMA_VERSIONS: [i64; 5] = [1, 2, 3, 4, 5];
+const DISPLAY_NAME_ROW_KEY: &str = "display_name";
+
+pub fn assert_seeded_v0_1_0_folder(home: &Path) {
+    assert_seeded_identity(home, V0_1_0_IDENTITY);
+    let summary = inspect_pre_start_db(&state_home::database_path(home))
+        .expect("inspect v0.1.0 pre-start database");
+    assert_eq!(summary.schema_versions, V0_1_0_SCHEMA_VERSIONS);
+    assert_eq!(summary.event_rows.len(), 1);
+    assert_has_event(&summary, LEGACY_DISPLAY_NAME_SET_EVENT, V0_1_0_DISPLAY_NAME);
+    assert_eq!(summary.read_model_rows.len(), 1);
+    assert_has_read_model(
+        &summary,
+        ENVIRONMENT_SETTING_KIND,
+        DISPLAY_NAME_ROW_KEY,
+        V0_1_0_DISPLAY_NAME,
+    );
+}
+
+pub fn assert_seeded_main_98e8_folder(home: &Path) {
+    assert_seeded_identity(home, MAIN_98E8_IDENTITY);
+    let summary = inspect_pre_start_db(&state_home::database_path(home))
+        .expect("inspect 98e89cee pre-start database");
+    assert_eq!(summary.schema_versions, MAIN_98E8_SCHEMA_VERSIONS);
+    assert_has_event(&summary, DISPLAY_NAME_SET_EVENT, MAIN_98E8_DISPLAY_NAME);
+    assert_has_event(
+        &summary,
+        LOCAL_AGENT_SETTINGS_SAVED_EVENT,
+        MAIN_98E8_AGENT_NAME,
+    );
+    assert_has_event(&summary, PROJECT_CREATED_EVENT, MAIN_98E8_PROJECT_TITLE);
+    assert_has_event(&summary, THREAD_CREATED_EVENT, MAIN_98E8_THREAD_TITLE);
+    assert_has_event(
+        &summary,
+        ACTIVITY_ITEM_CHANGED_EVENT,
+        MAIN_98E8_MESSAGES[0].1,
+    );
+    assert_has_event(
+        &summary,
+        ACTIVITY_ITEM_CHANGED_EVENT,
+        MAIN_98E8_MESSAGES[2].1,
+    );
+    assert_seeded_main_98e8_read_models(&summary);
+    assert!(
+        !snapshot_dir_tree(&home.join(VALUE_RECORDS_DIR)).is_empty(),
+        "expected sensitive value files before start"
+    );
+    assert_secret_value_record(home);
+}
+
+fn assert_seeded_main_98e8_read_models(summary: &PreStartDbSummary) {
+    assert_has_read_model(
+        summary,
+        ENVIRONMENT_SETTING_KIND,
+        DISPLAY_NAME_ROW_KEY,
+        MAIN_98E8_DISPLAY_NAME,
+    );
+    assert_has_read_model(
+        summary,
+        LOCAL_AGENT_SETTINGS_KIND,
+        LOCAL_PROVIDER_ID,
+        MAIN_98E8_AGENT_NAME,
+    );
+    assert_has_read_model(
+        summary,
+        PROJECT_RECORD_KIND,
+        MAIN_98E8_PROJECT_ID,
+        MAIN_98E8_PROJECT_TITLE,
+    );
+    assert_has_read_model(
+        summary,
+        THREAD_RECORD_KIND,
+        MAIN_98E8_THREAD_ID,
+        MAIN_98E8_THREAD_TITLE,
+    );
+}
+
+fn assert_seeded_identity(home: &Path, expected: &str) {
+    let raw = fs::read_to_string(home.join(IDENTITY_FILE_NAME))
+        .expect("read pre-start environment identity");
+    assert_eq!(raw.trim(), expected);
+}
+
+fn assert_has_event(summary: &PreStartDbSummary, event_type: &str, needle: &str) {
+    assert!(
+        summary
+            .event_rows
+            .iter()
+            .any(|(kind, payload)| kind == event_type && payload.contains(needle)),
+        "missing pre-start event {event_type} containing {needle:?}"
+    );
+}
+
+fn assert_has_read_model(summary: &PreStartDbSummary, kind: &str, key: &str, needle: &str) {
+    assert!(
+        summary
+            .read_model_rows
+            .iter()
+            .any(|(row_kind, row_key, text)| {
+                row_kind == kind && row_key == key && text.contains(needle)
+            }),
+        "missing pre-start read model ({kind}, {key}) containing {needle:?}"
+    );
+}
 
 pub fn assert_card(card: &Value, expected_identity: &str, expected_display_name: &str) {
     assert_eq!(card["environment_identity"], expected_identity);

@@ -50,6 +50,73 @@ pub fn execute_sql_fixture(path: &Path, sql: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Summary of an existing database read before the server starts and migrates it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreStartDbSummary {
+    pub schema_versions: Vec<i64>,
+    pub event_rows: Vec<(String, String)>,
+    pub read_model_rows: Vec<(String, String, String)>,
+}
+
+/// Read schema versions, event rows, and read model rows without running migrations.
+pub fn inspect_pre_start_db(path: &Path) -> Result<PreStartDbSummary, StoreError> {
+    let connection = Connection::open(path).map_err(StoreError::from_rusqlite)?;
+    let schema_versions = read_schema_versions(&connection)?;
+    let event_rows = read_pre_start_events(&connection)?;
+    let read_model_rows = read_pre_start_read_models(&connection)?;
+    Ok(PreStartDbSummary {
+        schema_versions,
+        event_rows,
+        read_model_rows,
+    })
+}
+
+fn read_schema_versions(connection: &Connection) -> Result<Vec<i64>, StoreError> {
+    let mut statement = connection
+        .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map([], |row| row.get(0))
+        .map_err(StoreError::from_rusqlite)?;
+    let mut versions = Vec::new();
+    for row in rows {
+        versions.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(versions)
+}
+
+fn read_pre_start_events(connection: &Connection) -> Result<Vec<(String, String)>, StoreError> {
+    let mut statement = connection
+        .prepare("SELECT \"type\", payload FROM events ORDER BY seq ASC")
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(StoreError::from_rusqlite)?;
+    let mut events = Vec::new();
+    for row in rows {
+        events.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(events)
+}
+
+fn read_pre_start_read_models(
+    connection: &Connection,
+) -> Result<Vec<(String, String, String)>, StoreError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT kind, \"key\", record_text FROM read_models ORDER BY kind ASC, \"key\" ASC",
+        )
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(StoreError::from_rusqlite)?;
+    let mut models = Vec::new();
+    for row in rows {
+        models.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(models)
+}
+
 /// Read a deterministic text snapshot of schema objects and durable domain rows.
 ///
 /// Excludes per-start telemetry rows (`startup_report` and `provider_record`

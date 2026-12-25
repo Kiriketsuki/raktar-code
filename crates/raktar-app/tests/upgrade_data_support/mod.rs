@@ -25,7 +25,9 @@ use raktar_app::storage::{FileStateStore, LocalStateStore, TEMP_FILE_SUFFIX};
 use raktar_app::theme::Theme;
 use raktar_app::window_placement::{PlacementTracker, initial_placement};
 use raktar_client::{CatalogPhase, ConnectionState};
-use raktar_store::test_support::{durable_state_snapshot, execute_sql_fixture};
+use raktar_store::test_support::{
+    PreStartDbSummary, durable_state_snapshot, execute_sql_fixture, inspect_pre_start_db,
+};
 
 use crate::support::{self, composer};
 
@@ -139,6 +141,62 @@ pub fn assert_snapshots_equal(before: &DiskSnapshot, after: &DiskSnapshot) {
         "sensitive values changed"
     );
     assert_eq!(after.json_files, before.json_files, "json files changed");
+}
+
+pub fn assert_pre_start_files(
+    home: &Path,
+    expected_identity: &str,
+    expected_json_files: &[&str],
+    expect_sensitive_values: bool,
+) -> PreStartDbSummary {
+    let raw_identity = fs::read_to_string(home.join(ENV_IDENTITY_FILE))
+        .expect("read pre-start environment identity");
+    assert_eq!(raw_identity.trim(), expected_identity);
+    let present_json = collect_json_files(home);
+    for file_name in expected_json_files {
+        assert!(
+            present_json.contains_key(*file_name),
+            "missing pre-start app file {file_name}"
+        );
+    }
+    let sensitive_root = home.join(SENSITIVE_VALUES_DIR);
+    let mut sensitive = BTreeMap::new();
+    if sensitive_root.is_dir() {
+        collect_relative_files(&sensitive_root, &sensitive_root, &mut sensitive);
+    }
+    assert_eq!(
+        !sensitive.is_empty(),
+        expect_sensitive_values,
+        "unexpected pre-start sensitive values presence"
+    );
+    inspect_pre_start_db(&home.join(STATE_DB_FILE)).expect("inspect pre-start database")
+}
+
+pub fn assert_pre_start_event(summary: &PreStartDbSummary, event_type: &str, needle: &str) {
+    assert!(
+        summary
+            .event_rows
+            .iter()
+            .any(|(kind, payload)| kind == event_type && payload.contains(needle)),
+        "missing pre-start event {event_type} containing {needle:?}"
+    );
+}
+
+pub fn assert_pre_start_read_model(
+    summary: &PreStartDbSummary,
+    kind: &str,
+    key: &str,
+    needle: &str,
+) {
+    assert!(
+        summary
+            .read_model_rows
+            .iter()
+            .any(|(row_kind, row_key, text)| {
+                row_kind == kind && row_key == key && text.contains(needle)
+            }),
+        "missing pre-start read model ({kind}, {key}) containing {needle:?}"
+    );
 }
 
 pub fn seed_fixture(home: &Path, name: &str, with_workspace: bool) {

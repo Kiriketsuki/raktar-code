@@ -71,8 +71,11 @@ pub const EXPECTED_SCHEMA_ROWS: [&str; 5] = [
     "I:4 | T:data migrations",
     "I:5 | T:read model thread and place",
 ];
-pub const EXPECTED_DATA_MIGRATIONS: [&str; 2] =
-    ["T:sensitive-value-records-v1", "T:thread-catalog-row-v1"];
+pub const EXPECTED_DATA_MIGRATIONS: [&str; 3] = [
+    "T:provider-driver-default-v1",
+    "T:sensitive-value-records-v1",
+    "T:thread-catalog-row-v1",
+];
 pub const SETTINGS_REJECTED_EVENT: &str = "settings_file_rejected";
 pub const ERROR_LOG_LEVEL: &str = "ERROR";
 pub const HTTP_OK: u16 = 200;

@@ -18,11 +18,35 @@ use raktar_app::window_placement::Placement;
 
 use support::composer;
 use upgrade_data_support::{
-    DiskSnapshot, LiveSession, TempHome, assert_snapshots_equal, seed_fixture,
+    DiskSnapshot, LiveSession, TempHome, assert_pre_start_event, assert_pre_start_files,
+    assert_pre_start_read_model, assert_snapshots_equal, seed_fixture,
 };
 
 const FIXTURE_98E89CEE: &str = "main_98e89cee";
 const FIXTURE_V010: &str = "v0_1_0";
+const V010_SCHEMA_VERSIONS: [i64; 3] = [1, 2, 3];
+const MAIN_98E8_SCHEMA_VERSIONS: [i64; 5] = [1, 2, 3, 4, 5];
+const V010_JSON_FILES: [&str; 3] = ["device-preferences.json", "drafts.json", "sidebar.json"];
+const MAIN_98E8_JSON_FILES: [&str; 6] = [
+    "device-preferences.json",
+    "drafts.json",
+    "last-choice.json",
+    "sidebar.json",
+    "thread-texts.json",
+    "window-placement.json",
+];
+const LEGACY_DISPLAY_NAME_EVENT: &str = "environment.display_name_set";
+const DISPLAY_NAME_EVENT: &str = "setting.display_name_set";
+const LOCAL_AGENT_SETTINGS_EVENT: &str = "setting.local_agent_settings_saved";
+const PROJECT_CREATED_EVENT: &str = "project.created";
+const THREAD_CREATED_EVENT: &str = "thread.created";
+const ACTIVITY_ITEM_EVENT: &str = "activity_item.changed";
+const ENV_SETTING_KIND: &str = "environment_setting";
+const DISPLAY_NAME_KEY: &str = "display_name";
+const LOCAL_AGENT_KIND: &str = "local_agent_settings";
+const PROJECT_KIND: &str = "project";
+const THREAD_KIND: &str = "thread";
+const AGENT_NAME_98E89CEE: &str = "Sample Local Agent";
 
 const ENV_98E89CEE: &str = "fca5c6cb-fcbb-4dff-a6d9-d0195a7256da";
 const DISPLAY_NAME_98E89CEE: &str = "Sample 98e89cee Environment";
@@ -191,13 +215,64 @@ fn verify_98e89cee_open_draft_and_thread(cx: &mut TestAppContext, home: &Path) {
     session.shutdown();
 }
 
+fn assert_seeded_98e89cee_state_folder(home: &Path) {
+    let summary = assert_pre_start_files(home, ENV_98E89CEE, &MAIN_98E8_JSON_FILES, true);
+    assert_eq!(summary.schema_versions, MAIN_98E8_SCHEMA_VERSIONS);
+    assert_pre_start_event(&summary, DISPLAY_NAME_EVENT, DISPLAY_NAME_98E89CEE);
+    assert_pre_start_event(&summary, LOCAL_AGENT_SETTINGS_EVENT, AGENT_NAME_98E89CEE);
+    assert_pre_start_event(&summary, PROJECT_CREATED_EVENT, PROJECT_TITLE_98E89CEE);
+    assert_pre_start_event(&summary, THREAD_CREATED_EVENT, THREAD_TITLE_98E89CEE);
+    assert_pre_start_event(&summary, ACTIVITY_ITEM_EVENT, FIRST_MSG_98E89CEE);
+    assert_pre_start_event(&summary, ACTIVITY_ITEM_EVENT, SECOND_MSG_98E89CEE);
+    assert_pre_start_read_model(
+        &summary,
+        ENV_SETTING_KIND,
+        DISPLAY_NAME_KEY,
+        DISPLAY_NAME_98E89CEE,
+    );
+    assert_pre_start_read_model(
+        &summary,
+        LOCAL_AGENT_KIND,
+        PROVIDER_LOCAL_ACP,
+        AGENT_NAME_98E89CEE,
+    );
+    assert_pre_start_read_model(
+        &summary,
+        PROJECT_KIND,
+        PROJECT_98E89CEE,
+        PROJECT_TITLE_98E89CEE,
+    );
+    assert_pre_start_read_model(
+        &summary,
+        THREAD_KIND,
+        THREAD_98E89CEE,
+        THREAD_TITLE_98E89CEE,
+    );
+    assert_loaded_98e89cee_store(home, true);
+}
+
+fn assert_seeded_v010_state_folder(home: &Path) {
+    let summary = assert_pre_start_files(home, ENV_V010, &V010_JSON_FILES, false);
+    assert_eq!(summary.schema_versions, V010_SCHEMA_VERSIONS);
+    assert_eq!(summary.event_rows.len(), 1);
+    assert_pre_start_event(&summary, LEGACY_DISPLAY_NAME_EVENT, DISPLAY_NAME_V010);
+    assert_eq!(summary.read_model_rows.len(), 1);
+    assert_pre_start_read_model(
+        &summary,
+        ENV_SETTING_KIND,
+        DISPLAY_NAME_KEY,
+        DISPLAY_NAME_V010,
+    );
+    assert_loaded_v010_store(home);
+}
+
 #[gpui::test]
 fn main_98e89cee_app_shows_project_thread_messages_and_keeps_drafts_across_two_starts(
     cx: &mut TestAppContext,
 ) {
     let home = TempHome::new(FIXTURE_98E89CEE);
     seed_fixture(home.path(), FIXTURE_98E89CEE, true);
-    assert_loaded_98e89cee_store(home.path(), true);
+    assert_seeded_98e89cee_state_folder(home.path());
 
     let mut first = LiveSession::start(cx, home.path());
     first.wait_live_catalog_and_environment();
@@ -245,6 +320,8 @@ fn wait_welcome_gate_shown(session: &mut LiveSession) {
 fn verify_v010_open_draft_and_preferences(cx: &mut TestAppContext, home: &Path) {
     let mut session = LiveSession::start(cx, home);
     session.wait_live_catalog_and_environment();
+    assert_eq!(session.environment_id, ENV_V010);
+    assert_eq!(session.server_display_name(), Some(DISPLAY_NAME_V010));
     wait_welcome_gate_shown(&mut session);
     composer::with_main_view(&mut session.visual, session.window, |view, _window, cx| {
         assert_eq!(
@@ -269,7 +346,7 @@ fn verify_v010_open_draft_and_preferences(cx: &mut TestAppContext, home: &Path) 
 fn v0_1_0_app_connects_and_keeps_drafts_and_preferences_across_two_starts(cx: &mut TestAppContext) {
     let home = TempHome::new(FIXTURE_V010);
     seed_fixture(home.path(), FIXTURE_V010, false);
-    assert_loaded_v010_store(home.path());
+    assert_seeded_v010_state_folder(home.path());
 
     let mut first = LiveSession::start(cx, home.path());
     first.wait_live_catalog_and_environment();

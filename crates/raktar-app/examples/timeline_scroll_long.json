@@ -1,0 +1,424 @@
+{
+  "project": {
+    "project_id": "p1",
+    "title": "Harbor"
+  },
+  "thread": {
+    "thread_id": "t1",
+    "title": "Long scroll thread"
+  },
+  "extra_threads": [
+    { "thread_id": "t2", "title": "Release checklist 2" },
+    { "thread_id": "t-03", "title": "Release checklist 3" },
+    { "thread_id": "t4", "title": "Release checklist 4" },
+    { "thread_id": "t5", "title": "Release checklist 5" },
+    { "thread_id": "t6", "title": "Release checklist 6" },
+    { "thread_id": "t7", "title": "Release checklist 7" },
+    { "thread_id": "t8", "title": "Release checklist 8" },
+    { "thread_id": "t9", "title": "Release checklist 9" },
+    { "thread_id": "t10", "title": "Release checklist 10" },
+    { "thread_id": "t11", "title": "Release checklist 11" },
+    { "thread_id": "t12", "title": "Release checklist 12" },
+    { "thread_id": "t13", "title": "Release checklist 13" },
+    { "thread_id": "t14", "title": "Release checklist 14" },
+    { "thread_id": "t15", "title": "Release checklist 15" },
+    { "thread_id": "t16", "title": "Release checklist 16" },
+    { "thread_id": "t17", "title": "Release checklist 17" },
+    { "thread_id": "t18", "title": "Release checklist 18" },
+    { "thread_id": "t19", "title": "Release checklist 19" },
+    { "thread_id": "t20", "title": "Release checklist 20" },
+    { "thread_id": "t21", "title": "Release checklist 21" },
+    { "thread_id": "t22", "title": "Release checklist 22" },
+    { "thread_id": "t23", "title": "Release checklist 23" },
+    { "thread_id": "t24", "title": "Release checklist 24" },
+    { "thread_id": "t25", "title": "Release checklist 25" },
+    { "thread_id": "t26", "title": "Release checklist 26" },
+    { "thread_id": "t27", "title": "Release checklist 27" },
+    { "thread_id": "t28", "title": "Release checklist 28" },
+    { "thread_id": "t29", "title": "Release checklist 29" }
+  ],
+  "composer_text": "Draft line 1\nDraft line 2\nDraft line 3\nDraft line 4\nDraft line 5\nDraft line 6\nDraft line 7\nDraft line 8\nDraft line 9\nDraft line 10\nDraft line 11\nDraft line 12\nDraft line 13\nDraft line 14\nDraft line 15\nDraft line 16",
+  "runs": [
+    { "run_id": "run-1", "thread_id": "t1", "ordinal": 1, "status": "completed" },
+    { "run_id": "run-2", "thread_id": "t1", "ordinal": 2, "status": "completed" },
+    { "run_id": "run-3", "thread_id": "t1", "ordinal": 3, "status": "completed" },
+    { "run_id": "run-4", "thread_id": "t1", "ordinal": 4, "status": "completed" },
+    { "run_id": "run-5", "thread_id": "t1", "ordinal": 5, "status": "completed" },
+    { "run_id": "run-6", "thread_id": "t1", "ordinal": 6, "status": "completed" },
+    { "run_id": "run-7", "thread_id": "t1", "ordinal": 7, "status": "completed" },
+    { "run_id": "run-8", "thread_id": "t1", "ordinal": 8, "status": "completed" },
+    { "run_id": "run-9", "thread_id": "t1", "ordinal": 9, "status": "completed" },
+    { "run_id": "run-10", "thread_id": "t1", "ordinal": 10, "status": "completed" },
+    { "run_id": "run-11", "thread_id": "t1", "ordinal": 11, "status": "completed" },
+    { "run_id": "run-12", "thread_id": "t1", "ordinal": 12, "status": "completed" },
+    { "run_id": "run-13", "thread_id": "t1", "ordinal": 13, "status": "completed" },
+    { "run_id": "run-14", "thread_id": "t1", "ordinal": 14, "status": "completed" },
+    { "run_id": "run-15", "thread_id": "t1", "ordinal": 15, "status": "completed" },
+    { "run_id": "run-16", "thread_id": "t1", "ordinal": 16, "status": "completed" },
+    { "run_id": "run-17", "thread_id": "t1", "ordinal": 17, "status": "completed" },
+    { "run_id": "run-18", "thread_id": "t1", "ordinal": 18, "status": "completed" }
+  ],
+  "pending_requests": [],
+  "items": [
+    {
+      "item_id": "m1",
+      "thread_id": "t1",
+      "run_id": "run-1",
+      "ordinal": 1,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 1: Check the harbor build plan.\nConfirm the archive layout for the next release.", "created_at": "2026-12-23T18:00:00Z" },
+      "updated_at": "2026-12-23T18:00:00Z"
+    },
+    {
+      "item_id": "m2",
+      "thread_id": "t1",
+      "run_id": "run-1",
+      "ordinal": 2,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 2: The build plan covers packaging and verification.\nEach archive keeps a checksum file beside the binary.\nNo extra steps are pending for stage one.", "created_at": "2026-12-23T18:00:10Z" },
+      "updated_at": "2026-12-23T18:00:20Z"
+    },
+    {
+      "item_id": "m3",
+      "thread_id": "t1",
+      "run_id": "run-2",
+      "ordinal": 3,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 3: Review the startup log format.\nKeep every line short and easy to scan.", "created_at": "2026-12-23T18:01:00Z" },
+      "updated_at": "2026-12-23T18:01:00Z"
+    },
+    {
+      "item_id": "m4",
+      "thread_id": "t1",
+      "run_id": "run-2",
+      "ordinal": 4,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 4: Startup logs print one event per line.\nEach line includes the phase name and elapsed time.\nWarnings remain separated from routine status output.", "created_at": "2026-12-23T18:01:10Z" },
+      "updated_at": "2026-12-23T18:01:20Z"
+    },
+    {
+      "item_id": "m5",
+      "thread_id": "t1",
+      "run_id": "run-3",
+      "ordinal": 5,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 5: List the checks for the database upgrade.\nMake sure rollback notes stay clear.", "created_at": "2026-12-23T18:02:00Z" },
+      "updated_at": "2026-12-23T18:02:00Z"
+    },
+    {
+      "item_id": "m6",
+      "thread_id": "t1",
+      "run_id": "run-3",
+      "ordinal": 6,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 6: Back up the database before running the upgrade.\nVerify the schema version after the migration completes.\nKeep the prior backup until smoke checks pass.", "created_at": "2026-12-23T18:02:10Z" },
+      "updated_at": "2026-12-23T18:02:20Z"
+    },
+    {
+      "item_id": "m7",
+      "thread_id": "t1",
+      "run_id": "run-4",
+      "ordinal": 7,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 7: Check how the sidebar renders many threads.\nVerify the row spacing stays steady.", "created_at": "2026-12-23T18:03:00Z" },
+      "updated_at": "2026-12-23T18:03:00Z"
+    },
+    {
+      "item_id": "m8",
+      "thread_id": "t1",
+      "run_id": "run-4",
+      "ordinal": 8,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 8: Every sidebar row uses a fixed height of 32 pixels.\nWhen the list exceeds the viewport height a scroll bar appears.\nThe open row stays highlighted with the side mark.", "created_at": "2026-12-23T18:03:10Z" },
+      "updated_at": "2026-12-23T18:03:20Z"
+    },
+    {
+      "item_id": "m9",
+      "thread_id": "t1",
+      "run_id": "run-5",
+      "ordinal": 9,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 9: Confirm the composer height cap.\nSixteen draft lines should scroll inside the input.", "created_at": "2026-12-23T18:04:00Z" },
+      "updated_at": "2026-12-23T18:04:00Z"
+    },
+    {
+      "item_id": "m10",
+      "thread_id": "t1",
+      "run_id": "run-5",
+      "ordinal": 10,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 10: The input stops growing at its maximum height.\nLines past that cap stay reachable through scrolling.\nThe composer scroll bar marks the visible slice.", "created_at": "2026-12-23T18:04:10Z" },
+      "updated_at": "2026-12-23T18:04:20Z"
+    },
+    {
+      "item_id": "m11",
+      "thread_id": "t1",
+      "run_id": "run-6",
+      "ordinal": 11,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 11: Describe the release window schedule.\nInclude preparation and handoff times.", "created_at": "2026-12-23T18:05:00Z" },
+      "updated_at": "2026-12-23T18:05:00Z"
+    },
+    {
+      "item_id": "m12",
+      "thread_id": "t1",
+      "run_id": "run-6",
+      "ordinal": 12,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 12: Preparation starts two hours before tagging.\nPackaging and checksum checks run in the first hour.\nHandoff notes publish right after final verification.", "created_at": "2026-12-23T18:05:10Z" },
+      "updated_at": "2026-12-23T18:05:20Z"
+    },
+    {
+      "item_id": "m13",
+      "thread_id": "t1",
+      "run_id": "run-7",
+      "ordinal": 13,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 13: Verify how light and dark themes draw thumbs.\nCheck contrast against both panel colors.", "created_at": "2026-12-23T18:06:00Z" },
+      "updated_at": "2026-12-23T18:06:00Z"
+    },
+    {
+      "item_id": "m14",
+      "thread_id": "t1",
+      "run_id": "run-7",
+      "ordinal": 14,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 14: Both palettes assign a dedicated scroll thumb color.\nThe thumb keeps a six pixel width along the right edge.\nIts hit area remains sixteen pixels wide for easy dragging.", "created_at": "2026-12-23T18:06:10Z" },
+      "updated_at": "2026-12-23T18:06:20Z"
+    },
+    {
+      "item_id": "m15",
+      "thread_id": "t1",
+      "run_id": "run-8",
+      "ordinal": 15,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 15: Check the minimum thumb height.\nLong lists must never hide the thumb.", "created_at": "2026-12-23T18:07:00Z" },
+      "updated_at": "2026-12-23T18:07:00Z"
+    },
+    {
+      "item_id": "m16",
+      "thread_id": "t1",
+      "run_id": "run-8",
+      "ordinal": 16,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 16: The thumb never shrinks below 24 pixels tall.\nVery tall threads keep the thumb easy to grab with a mouse.\nDragging maps the thumb range evenly across the list.", "created_at": "2026-12-23T18:07:10Z" },
+      "updated_at": "2026-12-23T18:07:20Z"
+    },
+    {
+      "item_id": "m17",
+      "thread_id": "t1",
+      "run_id": "run-9",
+      "ordinal": 17,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 17: Summarize the smoke test checks.\nNote which files must exist after the run.", "created_at": "2026-12-23T18:08:00Z" },
+      "updated_at": "2026-12-23T18:08:00Z"
+    },
+    {
+      "item_id": "m18",
+      "thread_id": "t1",
+      "run_id": "run-9",
+      "ordinal": 18,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 18: The window run saves bottom and middle images.\nEach palette writes both a window crop and a full screen image.\nA passing check confirms the scroll control appears after dragging.", "created_at": "2026-12-23T18:08:10Z" },
+      "updated_at": "2026-12-23T18:08:20Z"
+    },
+    {
+      "item_id": "m19",
+      "thread_id": "t1",
+      "run_id": "run-10",
+      "ordinal": 19,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 19: Check how dragging releases follow mode.\nThe scroll to end button should appear right away.", "created_at": "2026-12-23T18:09:00Z" },
+      "updated_at": "2026-12-23T18:09:00Z"
+    },
+    {
+      "item_id": "m20",
+      "thread_id": "t1",
+      "run_id": "run-10",
+      "ordinal": 20,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 20: Moving the thumb away from the end pauses follow.\nThe Scroll to end button appears near the lower right corner.\nPressing that button jumps back to the newest message.", "created_at": "2026-12-23T18:09:10Z" },
+      "updated_at": "2026-12-23T18:09:20Z"
+    },
+    {
+      "item_id": "m21",
+      "thread_id": "t1",
+      "run_id": "run-11",
+      "ordinal": 21,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 21: Review the keyboard scrolling keys.\nCheck Page Up, Page Down, Home, and End.", "created_at": "2026-12-23T18:10:00Z" },
+      "updated_at": "2026-12-23T18:10:00Z"
+    },
+    {
+      "item_id": "m22",
+      "thread_id": "t1",
+      "run_id": "run-11",
+      "ordinal": 22,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 22: Page keys move by one viewport slice.\nHome moves to the top and End returns to the bottom.\nHeld keys step smoothly through long content.", "created_at": "2026-12-23T18:10:10Z" },
+      "updated_at": "2026-12-23T18:10:20Z"
+    },
+    {
+      "item_id": "m23",
+      "thread_id": "t1",
+      "run_id": "run-12",
+      "ordinal": 23,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 23: Confirm the catalog ordering rule.\nThe primary thread should stay first in the list.", "created_at": "2026-12-23T18:11:00Z" },
+      "updated_at": "2026-12-23T18:11:00Z"
+    },
+    {
+      "item_id": "m24",
+      "thread_id": "t1",
+      "run_id": "run-12",
+      "ordinal": 24,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 24: The picture loader inserts the main thread first.\nExtra threads follow in the exact order listed in the file.\nAll rows belong to the single Harbor project.", "created_at": "2026-12-23T18:11:10Z" },
+      "updated_at": "2026-12-23T18:11:20Z"
+    },
+    {
+      "item_id": "m25",
+      "thread_id": "t1",
+      "run_id": "run-13",
+      "ordinal": 25,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 25: Note the window size used for pictures.\nKeep the sidebar docked alongside the timeline.", "created_at": "2026-12-23T18:12:00Z" },
+      "updated_at": "2026-12-23T18:12:00Z"
+    },
+    {
+      "item_id": "m26",
+      "thread_id": "t1",
+      "run_id": "run-13",
+      "ordinal": 26,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 26: The picture window opens at 1000 by 700 pixels.\nThat width keeps the sidebar docked on the left edge.\nThe remaining width gives the timeline room for messages.", "created_at": "2026-12-23T18:12:10Z" },
+      "updated_at": "2026-12-23T18:12:20Z"
+    },
+    {
+      "item_id": "m27",
+      "thread_id": "t1",
+      "run_id": "run-14",
+      "ordinal": 27,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 27: Check the top bar title text.\nVerify the separator between project and thread.", "created_at": "2026-12-23T18:13:00Z" },
+      "updated_at": "2026-12-23T18:13:00Z"
+    },
+    {
+      "item_id": "m28",
+      "thread_id": "t1",
+      "run_id": "run-14",
+      "ordinal": 28,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 28: The window title joins project and thread with a slash.\nThis file produces the title Harbor / Long scroll thread.\nThe window runner matches that title after launch.", "created_at": "2026-12-23T18:13:10Z" },
+      "updated_at": "2026-12-23T18:13:20Z"
+    },
+    {
+      "item_id": "m29",
+      "thread_id": "t1",
+      "run_id": "run-15",
+      "ordinal": 29,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 29: Verify drag steps stay smooth.\nAvoid jumping from start to end in one event.", "created_at": "2026-12-23T18:14:00Z" },
+      "updated_at": "2026-12-23T18:14:00Z"
+    },
+    {
+      "item_id": "m30",
+      "thread_id": "t1",
+      "run_id": "run-15",
+      "ordinal": 30,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 30: The runner moves the cursor in twelve even steps.\nEach step waits 25 milliseconds before the next move.\nThat matches a real drag across the timeline track.", "created_at": "2026-12-23T18:14:10Z" },
+      "updated_at": "2026-12-23T18:14:20Z"
+    },
+    {
+      "item_id": "m31",
+      "thread_id": "t1",
+      "run_id": "run-16",
+      "ordinal": 31,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 31: Check the line ending rule for new files.\nEvery file must use LF line endings.", "created_at": "2026-12-23T18:15:00Z" },
+      "updated_at": "2026-12-23T18:15:00Z"
+    },
+    {
+      "item_id": "m32",
+      "thread_id": "t1",
+      "run_id": "run-16",
+      "ordinal": 32,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 32: All JSON, script, and source files stay on LF.\nFile lengths remain safely below the repository cap.\nEach helper function holds one clear task.", "created_at": "2026-12-23T18:15:10Z" },
+      "updated_at": "2026-12-23T18:15:20Z"
+    },
+    {
+      "item_id": "m33",
+      "thread_id": "t1",
+      "run_id": "run-17",
+      "ordinal": 33,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 33: Review the final checklist before saving pictures.\nMake sure no dialog blocks the foreground window.", "created_at": "2026-12-23T18:16:00Z" },
+      "updated_at": "2026-12-23T18:16:00Z"
+    },
+    {
+      "item_id": "m34",
+      "thread_id": "t1",
+      "run_id": "run-17",
+      "ordinal": 34,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 34: The drag helper focuses the app window before clicking.\nIt aborts safely if the window is not in the foreground.\nClean shutdown runs right after saving the middle pictures.", "created_at": "2026-12-23T18:16:10Z" },
+      "updated_at": "2026-12-23T18:16:20Z"
+    },
+    {
+      "item_id": "m35",
+      "thread_id": "t1",
+      "run_id": "run-18",
+      "ordinal": 35,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "user", "maker": "user", "text": "Message 35: Confirm this is the final pair of messages.\nThe thumb should sit at the bottom when loaded.", "created_at": "2026-12-23T18:17:00Z" },
+      "updated_at": "2026-12-23T18:17:00Z"
+    },
+    {
+      "item_id": "m36",
+      "thread_id": "t1",
+      "run_id": "run-18",
+      "ordinal": 36,
+      "type": "message",
+      "status": "completed",
+      "body": { "role": "assistant", "maker": "agent", "text": "Message 36: Confirmed as the newest message in the thread.\nOn initial load the timeline follows the bottom edge.\nDragging up to the midpoint leaves the thumb in the middle.", "created_at": "2026-12-23T18:17:10Z" },
+      "updated_at": "2026-12-23T18:17:20Z"
+    }
+  ]
+}

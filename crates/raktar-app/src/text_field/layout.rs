@@ -313,6 +313,51 @@ impl FieldLayout {
         }
     }
 
+    pub fn vertical_scroll_metrics(&self) -> (f32, f32, f32) {
+        if !self.config.multiline
+            || !self.config.line_height.is_finite()
+            || self.config.line_height <= 0.0
+        {
+            return (0.0, 0.0, 0.0);
+        }
+        let capacity = self.capacity_rows();
+        let part_height = self.height;
+        if self.total_visual_lines <= capacity {
+            return (part_height, part_height, 0.0);
+        }
+        let max_anchor = self.total_visual_lines.saturating_sub(capacity);
+        let current = self.anchor_row_index().min(max_anchor);
+        let max_offset = max_anchor as f32 * self.config.line_height;
+        (
+            part_height,
+            part_height + max_offset,
+            current as f32 * self.config.line_height,
+        )
+    }
+
+    pub fn set_vertical_scroll_offset(&mut self, offset: f32) -> bool {
+        if !self.config.multiline
+            || !self.config.line_height.is_finite()
+            || self.config.line_height <= 0.0
+            || !offset.is_finite()
+        {
+            return false;
+        }
+        let capacity = self.capacity_rows();
+        if self.total_visual_lines <= capacity {
+            return false;
+        }
+        let max_anchor = self.total_visual_lines.saturating_sub(capacity);
+        let row = (offset / self.config.line_height)
+            .round()
+            .clamp(0.0, max_anchor as f32) as usize;
+        let next = self.anchor_from_row_index(row);
+        let changed = next != self.scroll_anchor;
+        self.scroll_anchor = next;
+        self.follow_cursor = false;
+        changed
+    }
+
     fn clamp_horizontal_scroll(&mut self) {
         let max_scroll = self
             .entries

@@ -219,14 +219,6 @@ impl ApprovalCard {
         })
     }
 
-    pub fn can_answer(input: &ApprovalCardInputs<'_>) -> bool {
-        input.record.is_live()
-            && !input.answer_unavailable
-            && input.row.status == APPROVAL_ROW_STATUS_WAITING
-            && input.has_state_operate
-            && input.running_answer.is_none()
-    }
-
     pub fn build(input: ApprovalCardInputs<'_>) -> Self {
         let detail = Arc::new(ApprovalText::parse(Self::detail_source(input.row)));
         let reason = Self::reason_source(input.row).map(|text| Arc::new(ApprovalText::parse(text)));

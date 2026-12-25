@@ -622,47 +622,6 @@ fn b4_pending_reason_is_fallback_and_row_reason_wins() {
 }
 
 #[test]
-fn b5_b6_can_answer_matches_build_without_parsing_text() {
-    let mut entry = row("command", "cargo test");
-    entry.reason = Some("a reason".to_string());
-    let live_record = entry.pending.clone().expect("record");
-    let mut stale_record = live_record.clone();
-    stale_record.answer_state = "unavailable".to_string();
-    let mut ended_row = entry.clone();
-    ended_row.status = "completed".to_string();
-
-    let cases = [
-        inputs(&entry, &live_record),
-        inputs(&entry, &stale_record),
-        inputs(&ended_row, &live_record),
-        ApprovalCardInputs {
-            has_state_operate: false,
-            ..inputs(&entry, &live_record)
-        },
-        ApprovalCardInputs {
-            answer_unavailable: true,
-            ..inputs(&entry, &live_record)
-        },
-        ApprovalCardInputs {
-            running_answer: Some(ApprovalDecision::Approve),
-            ..inputs(&entry, &live_record)
-        },
-        ApprovalCardInputs {
-            connection_ready: false,
-            ..inputs(&entry, &live_record)
-        },
-    ];
-
-    for case in cases {
-        crate::approval_text::reset_parse_count();
-        let can = ApprovalCard::can_answer(&case);
-        assert_eq!(crate::approval_text::parse_count(), 0);
-        let card = ApprovalCard::build(case);
-        assert_eq!(can, card.actions_visible && card.approve_enabled);
-    }
-}
-
-#[test]
 fn b34_debug_redacts_detail_and_reason_across_approval_types() {
     let detail_secret = "detail-secret-659";
     let reason_secret = "reason-secret-659";

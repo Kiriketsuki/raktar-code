@@ -36,11 +36,6 @@ impl TimelineModel {
         &self.fold_owners
     }
 
-    #[cfg(test)]
-    pub(crate) fn full_build_count(&self) -> usize {
-        self.full_build_count
-    }
-
     pub fn toggle_fold_key(&mut self, key: &str) -> bool {
         if !self.open_folds.remove(key) {
             self.open_folds.insert(key.to_string());
@@ -101,8 +96,15 @@ impl TimelineModel {
         let Some(&row_index) = self.row_positions.get(id) else {
             return self.apply_hidden_override(id, next_row, data);
         };
-        if let Some(change) = self.try_apply_non_message_override(row_index, id, &next_row, data) {
-            return Some(change);
+        if let (Some(TimelineRow::Tool(old_tool)), TimelineRow::Tool(next_tool)) =
+            (self.rows.get(row_index), &next_row)
+            && old_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
+            && next_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
+            && old_tool.item_status == next_tool.item_status
+            && old_tool.state_mark == next_tool.state_mark
+            && !self.visible_reasoning_affects_folds(old_tool, next_tool)
+        {
+            return self.apply_visible_reasoning(row_index, id, next_row, data);
         }
         if !matches!(next_row, TimelineRow::User(_) | TimelineRow::Assistant(_)) {
             return None;
@@ -131,59 +133,6 @@ impl TimelineModel {
         }
         self.refresh_tool_details();
         self.follow = self.follow.apply(FollowEvent::NewContent);
-        Some(TimelineChange {
-            rows_reset: false,
-            changed_row: Some(row_index),
-            first_load: false,
-        })
-    }
-
-    fn try_apply_non_message_override(
-        &mut self,
-        row_index: usize,
-        id: &str,
-        next_row: &TimelineRow,
-        data: &ThreadData,
-    ) -> Option<TimelineChange> {
-        if let (Some(TimelineRow::Tool(old_tool)), TimelineRow::Tool(next_tool)) =
-            (self.rows.get(row_index), next_row)
-            && old_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
-            && next_tool.kind == crate::tool_rows::ToolRowKind::Reasoning
-            && old_tool.item_status == next_tool.item_status
-            && old_tool.state_mark == next_tool.state_mark
-            && !self.visible_reasoning_affects_folds(old_tool, next_tool)
-        {
-            return self.apply_visible_reasoning(row_index, id, next_row.clone(), data);
-        }
-        if let (Some(TimelineRow::Approval(old_app)), TimelineRow::Approval(next_app)) =
-            (self.rows.get(row_index), next_row)
-            && can_update_approval_in_place(old_app, next_app)
-        {
-            return self.apply_visible_approval(row_index, id, next_row.clone(), data);
-        }
-        None
-    }
-
-    fn apply_visible_approval(
-        &mut self,
-        row_index: usize,
-        id: &str,
-        next_row: TimelineRow,
-        data: &ThreadData,
-    ) -> Option<TimelineChange> {
-        let row_changed = self.rows.get(row_index) != Some(&next_row);
-        if let Some(&base_index) = self.base_row_positions.get(id)
-            && let Some(base_slot) = self.base_rows.get_mut(base_index)
-        {
-            *base_slot = next_row.clone();
-        }
-        if let Some(slot) = self.rows.get_mut(row_index) {
-            *slot = next_row;
-        }
-        self.item_overrides = data.item_overrides.clone();
-        if !row_changed {
-            return Some(TimelineChange::default());
-        }
         Some(TimelineChange {
             rows_reset: false,
             changed_row: Some(row_index),
@@ -515,16 +464,6 @@ fn keep_active_label(old: &crate::tool_rows::ToolRow, next: TimelineRow) -> Time
         }
         other => other,
     }
-}
-
-fn can_update_approval_in_place(
-    old: &crate::approval_card::ApprovalRow,
-    new: &crate::approval_card::ApprovalRow,
-) -> bool {
-    old.request_id == new.request_id
-        && old.status == new.status
-        && old.shows_card() == new.shows_card()
-        && old.pending == new.pending
 }
 
 fn is_active_group_row(row: &TimelineRow, active_id: &str) -> bool {

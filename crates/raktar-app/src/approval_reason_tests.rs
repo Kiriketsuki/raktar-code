@@ -7,8 +7,7 @@ use gpui::{
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 
-use crate::route_view::{ItemOverride, ItemOverrides, ThreadData};
-use crate::timeline_rows::TimelineRow;
+use crate::route_view::ThreadData;
 use crate::timeline_view::TimelineView;
 
 const PIXEL_TOLERANCE: f32 = 1.0;
@@ -27,7 +26,6 @@ const STATUS_WAITING: &str = "waiting";
 const SAMPLE_DETAIL: &str = "cargo test";
 const SAMPLE_TIME: &str = "t";
 const LATE_REASON_TEXT: &str = "Late reason from change event";
-const OVERRIDE_REASON_TEXT: &str = "Late reason from item override";
 const BLANK_REASON_TEXT: &str = "   \n\t ";
 const REASON_LINES: usize = 50;
 const MESSAGES_BEFORE_CARD: usize = 20;
@@ -381,51 +379,6 @@ fn b1_b4_late_reason_by_projection_update_shows_without_timeline_jump(cx: &mut T
     assert!(
         tree.contains(LATE_REASON_TEXT),
         "late reason text missing from accessibility tree"
-    );
-}
-
-#[gpui::test]
-fn b1_b4_late_reason_by_item_override_updates_row_without_full_reset(cx: &mut TestAppContext) {
-    let (view, visual) = open_view(cx);
-    visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
-    draw(visual);
-    let base = thread_with_tail_card(FIRST_REVISION, None);
-    set_thread(&view, visual, base.clone());
-    wait_for_entries(&view, visual, TOTAL_TAIL_ENTRIES);
-    scroll_to_item(&view, visual, SCROLLED_UP_ITEM_IX);
-    let top_before = view.read_with(visual, |view, _| view.list.logical_scroll_top());
-    let builds_before = view.read_with(visual, |view, _| view.model.full_build_count());
-    let mut overrides = ItemOverrides::new();
-    overrides.insert(Arc::new(ItemOverride {
-        item_id: ITEM_ID.to_string(),
-        item: approval_item(Some(OVERRIDE_REASON_TEXT), TAIL_CARD_ORDINAL),
-    }));
-    let mut next = base;
-    next.revision = SECOND_REVISION;
-    next.item_overrides = Some(Arc::new(overrides));
-    apply_update(&view, visual, next);
-    let (builds_after, top_after, row_reason) = view.read_with(visual, |view, _| {
-        let reason = view.model.rows().iter().find_map(|row| match row {
-            TimelineRow::Approval(approval) if approval.request_id == REQUEST_ID => {
-                approval.reason.clone()
-            }
-            _ => None,
-        });
-        (
-            view.model.full_build_count(),
-            view.list.logical_scroll_top(),
-            reason,
-        )
-    });
-    assert_eq!(
-        builds_after, builds_before,
-        "item override triggered full rebuild: before {builds_before} after {builds_after}"
-    );
-    assert_logical_top_unchanged(top_before, top_after);
-    assert_eq!(
-        row_reason.as_deref(),
-        Some(OVERRIDE_REASON_TEXT),
-        "approval row reason was not updated by item override"
     );
 }
 

@@ -220,8 +220,11 @@ mod tests {
             GoToStartAction::None
         );
         assert!(!state.is_active());
+    }
 
-        // Reaching the final page (next_token = None) on the cap count still scrolls to item 0.
+    #[test]
+    fn final_empty_page_at_cap_still_scrolls_to_first_item() {
+        let mut state = GoToStartState::new();
         assert_eq!(
             state.start(Some("f0"), false, false),
             GoToStartAction::RequestNextPage

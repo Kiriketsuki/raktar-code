@@ -80,12 +80,7 @@ impl TimelineView {
     }
 
     pub(super) fn sync_rows_preserving_place(&mut self, cx: &mut Context<Self>) {
-        let before_count = self.list_item_count();
         self.sync_rows_with_policy(true, cx);
-        if self.is_scrollbar_dragging() {
-            let added_entries = self.list_item_count().saturating_sub(before_count);
-            self.bar_target.note_prepended(added_entries);
-        }
     }
 
     pub(super) fn reanchor_pending_gap(&mut self) {
@@ -329,6 +324,10 @@ impl TimelineView {
 
     pub(super) fn maybe_auto_load_older(&mut self, list: &ListState, cx: &mut Context<Self>) {
         let distance = distance_from_top(list, self.list_item_count());
+        self.maybe_auto_load_older_at(distance, cx);
+    }
+
+    pub(super) fn maybe_auto_load_older_at(&mut self, distance: f32, cx: &mut Context<Self>) {
         if self.is_scrollbar_dragging() && !self.bar_target.should_auto_load_at(distance) {
             return;
         }
@@ -336,11 +335,6 @@ impl TimelineView {
             return;
         };
         self.dispatch_history_load(request, cx);
-    }
-
-    pub(super) fn maybe_auto_load_older_current(&mut self, cx: &mut Context<Self>) {
-        let list = self.list.clone();
-        self.maybe_auto_load_older(&list, cx);
     }
 
     pub(super) fn request_next_history_page_for_home(&mut self, cx: &mut Context<Self>) {
@@ -367,7 +361,7 @@ impl TimelineView {
                 self.sync_history_header_slot();
             }
             HistoryApplyChange::RowsPrepended => {
-                self.scroll.pending_follow_check = false;
+                self.clear_pending_person_scroll();
                 self.sync_rows_preserving_place(cx);
             }
         }
@@ -411,7 +405,7 @@ impl TimelineView {
     }
 
     pub(super) fn sync_history_header_slot(&mut self) {
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
         let want = self.model.history_phase().is_visible();
         if want == self.history.header {
             if want {
@@ -437,6 +431,7 @@ impl TimelineView {
         } else if self.pending_place.is_none() {
             self.restore_previous_place(previous);
         }
+        self.sync_bar_row_ids();
     }
 
     pub(super) fn ensure_history_focus(&self, cx: &mut Context<Self>) {

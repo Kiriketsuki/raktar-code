@@ -137,10 +137,14 @@ impl TimelineView {
                 spliced_before_gap = true;
             }
         }
-        if !updated || self.on_sources_flushed_for_gap(spliced_before_gap) {
+        if !updated {
             return;
         }
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
+        if self.on_sources_flushed_for_gap(spliced_before_gap) {
+            self.sync_bar_row_ids();
+            return;
+        }
         if self.should_hold_end() {
             self.list.scroll_to_end();
         } else if let Some(place) = self.pending_place.clone() {
@@ -150,6 +154,7 @@ impl TimelineView {
         } else if let Some(anchor) = anchor {
             let _ = self.restore_scroll_anchor(&anchor);
         }
+        self.sync_bar_row_ids();
     }
 
     fn flush_source(&mut self, id: &str, cx: &mut Context<Self>) -> (bool, bool) {

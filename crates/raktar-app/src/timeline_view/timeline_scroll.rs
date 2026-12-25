@@ -1,21 +1,17 @@
-//! Timeline scroll keys, wheel handling and follow updates of spec 08 B67 and spec 11 B75.
+//! Timeline scroll keys, wheel handling and post-layout follow updates of spec 08 B67 and 11 B75.
 
 use gpui::{App, Context, KeyDownEvent, ListAlignment, ListOffset, ListState, Window, px};
 
 use super::TimelineView;
-use super::timeline_bar::list_scroll_metrics;
 use crate::composer_model::{KeyModifiers, ScrollAction};
-use crate::scroll_bar_view::{ScrollMetrics, scroll_focus};
+use crate::scroll_bar_view::{ScrollMetrics, ScrollTarget, scroll_focus};
 use crate::scroll_keys_model::{
     ScrollFocus, ScrollKeyStep, part_scroll_key_step, scale_scroll_step,
 };
 use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
-use crate::timeline_follow::FollowMode;
 use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
-use crate::timeline_scroll_model::{
-    PersonScrollKind, TimelineFollowUpdate, follow_update_for_scroll, should_auto_load_older,
-};
-use crate::timeline_view_parts::distance_from_end;
+use crate::timeline_scroll_model::{PersonScrollKind, pending_scroll_for_kind};
+use crate::timeline_view_parts::{distance_from_end, distance_from_top};
 
 // Keeps Home and End valid when the viewport height is not yet measured.
 const FALLBACK_KEY_PART_HEIGHT: f32 = 1.0;
@@ -42,27 +38,39 @@ impl TimelineView {
         self.clear_pending_anchor_gap();
     }
 
-    pub(super) fn scroll_metrics(&self) -> ScrollMetrics {
-        list_scroll_metrics(&self.list)
+    pub(super) fn clear_pending_person_scroll(&mut self) {
+        self.scroll.pending_scroll = None;
     }
 
-    pub(super) fn settle_pending_follow(&mut self, cx: &mut Context<Self>) {
-        if !self.scroll.pending_follow_check {
+    pub(super) fn scroll_metrics(&self) -> ScrollMetrics {
+        self.bar_target.metrics()
+    }
+
+    pub(super) fn settle_pending_person_scroll(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.scroll.pending_scroll.take() else {
             return;
+        };
+        let count = self.list_item_count();
+        if pending.decide_follow {
+            let before = (
+                self.model.follow().is_following(),
+                self.model.follow().shows_scroll_to_end(),
+            );
+            let distance = distance_from_end(&self.list, count);
+            self.model.person_scrolled(distance);
+            let after = (
+                self.model.follow().is_following(),
+                self.model.follow().shows_scroll_to_end(),
+            );
+            if after != before {
+                cx.notify();
+            }
         }
-        self.scroll.pending_follow_check = false;
-        let before = (
-            self.model.follow().is_following(),
-            self.model.follow().shows_scroll_to_end(),
-        );
-        let distance = distance_from_end(&self.list, self.list_item_count());
-        self.model.person_scrolled(distance);
-        let after = (
-            self.model.follow().is_following(),
-            self.model.follow().shows_scroll_to_end(),
-        );
-        if after != before {
-            cx.notify();
+        let top_distance = distance_from_top(&self.list, count);
+        if pending.check_older_history {
+            self.maybe_auto_load_older_at(top_distance, cx);
+        } else {
+            self.bar_target.observe_top_distance(top_distance);
         }
     }
 
@@ -76,23 +84,23 @@ impl TimelineView {
             self.cancel_go_to_start(reason);
         }
         self.clear_held_place();
-        let was_released_at_end =
-            self.model.follow().mode() == FollowMode::Released { at_end: true };
-        match follow_update_for_scroll(kind, was_released_at_end) {
-            TimelineFollowUpdate::JumpToEnd => {
-                self.scroll.pending_follow_check = false;
-                self.model.jump_to_end();
-            }
-            TimelineFollowUpdate::StopFollow => {
-                self.scroll.pending_follow_check = false;
+        if kind == PersonScrollKind::JumpToEnd {
+            self.scroll.pending_scroll = None;
+            self.bar_target.clear_pending_correction();
+            self.model.jump_to_end();
+        } else {
+            let decision = pending_scroll_for_kind(kind, self.model.follow().is_following());
+            if decision.stop_follow_now {
                 self.model.person_scrolled(f32::INFINITY);
             }
-            TimelineFollowUpdate::DeferAfterLayout => {
-                self.scroll.pending_follow_check = true;
+            if decision.decide_follow
+                || decision.check_older_history
+                || self.is_scrollbar_dragging()
+            {
+                self.scroll.pending_scroll = Some(decision);
+            } else {
+                self.scroll.pending_scroll = None;
             }
-        }
-        if should_auto_load_older(kind) {
-            self.maybe_auto_load_older_current(cx);
         }
         if notify_bar {
             self.notify_scroll_bar(cx);
@@ -102,6 +110,7 @@ impl TimelineView {
 
     pub(super) fn apply_track_page_scroll(&mut self, delta: f32, cx: &mut Context<Self>) {
         self.cancel_go_to_start(GoToStartCancelReason::Track);
+        self.bar_target.clear_pending_correction();
         self.list.scroll_by(px(delta));
         let kind = if delta < 0.0 {
             PersonScrollKind::MovedUp
@@ -138,7 +147,7 @@ impl TimelineView {
     }
 
     pub(crate) fn on_viewport_changed(&mut self, cx: &mut Context<Self>) {
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
         self.clear_pending_anchor_gap();
         if self.should_hold_end() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
@@ -147,7 +156,7 @@ impl TimelineView {
     }
 
     pub(crate) fn adjust_for_notice(&mut self, delta: f32, cx: &mut Context<Self>) {
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
         self.clear_pending_anchor_gap();
         if self.should_hold_end() {
             if self.list_item_count() > 0 {
@@ -242,6 +251,7 @@ impl TimelineView {
         match step {
             ScrollKeyStep::Move(delta) => {
                 self.cancel_go_to_start(GoToStartCancelReason::Key);
+                self.bar_target.clear_pending_correction();
                 self.list.scroll_by(px(delta));
                 let kind = if delta < 0.0 {
                     PersonScrollKind::MovedUp
@@ -259,6 +269,7 @@ impl TimelineView {
     }
 
     fn start_go_to_start(&mut self, cx: &mut Context<Self>) {
+        self.bar_target.clear_pending_correction();
         self.scroll_to_start_item();
         self.record_person_scroll(PersonScrollKind::GoToStart, false, cx);
         let phase = self.model.history_phase();

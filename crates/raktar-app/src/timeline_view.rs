@@ -28,7 +28,7 @@ use crate::timeline_go_to_start::{GoToStartCancelReason, GoToStartState};
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
 use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{EarlyMessage, TimelineRow};
-use crate::timeline_scroll_model::PersonScrollKind;
+use crate::timeline_scroll_model::{PendingPersonScroll, PersonScrollKind};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_entries_and_ranges, clock_style,
@@ -45,7 +45,7 @@ pub use tool_row_host::TimelineEvent;
 pub(super) struct ScrollRuntimeState {
     pub(super) hold: ScrollHoldState,
     pub(super) go_to_start: GoToStartState,
-    pub(super) pending_follow_check: bool,
+    pub(super) pending_scroll: Option<PendingPersonScroll>,
 }
 
 impl Default for ScrollRuntimeState {
@@ -53,7 +53,7 @@ impl Default for ScrollRuntimeState {
         Self {
             hold: ScrollHoldState::new(),
             go_to_start: GoToStartState::new(),
-            pending_follow_check: false,
+            pending_scroll: None,
         }
     }
 }
@@ -196,8 +196,9 @@ impl TimelineView {
         }
         self.scroll_bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         self.bar_target.cancel();
+        self.bar_target.clear_heights();
         self.scroll.hold.reset();
-        self.scroll.pending_follow_check = false;
+        self.scroll.pending_scroll = None;
         self.scroll
             .go_to_start
             .cancel(GoToStartCancelReason::ThreadChanged);
@@ -228,7 +229,7 @@ impl TimelineView {
 
     #[cfg(test)]
     pub(crate) fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
         self.sync_clock(cx);
         let next_note = data.as_ref().and_then(|value| value.note);
         let note_changed = self.note != next_note;
@@ -271,7 +272,7 @@ impl TimelineView {
     }
 
     pub fn set_early(&mut self, early: Option<EarlyMessage>, cx: &mut Context<Self>) {
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
         if early.is_some() {
             self.scroll
                 .go_to_start
@@ -320,7 +321,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_fold(&mut self, item_id: &str, cx: &mut Context<Self>) {
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         self.model.toggle_expanded(item_id);
@@ -331,6 +332,7 @@ impl TimelineView {
         if self.should_follow_end() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
         }
+        self.bar_target.reanchor_drag();
         cx.notify();
     }
 
@@ -370,7 +372,8 @@ impl TimelineView {
 
     pub(super) fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
         self.cancel_go_to_start(GoToStartCancelReason::Wheel);
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
+        self.bar_target.clear_pending_correction();
         self.pending_place = None;
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
@@ -442,7 +445,7 @@ impl TimelineView {
         previous: CapturedPlace,
         cx: &mut Context<Self>,
     ) {
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
         #[cfg(test)]
         {
             self.full_sync_count = self.full_sync_count.saturating_add(1);
@@ -482,6 +485,7 @@ impl TimelineView {
             self.clear_pending_anchor_gap();
             self.restore_or_follow(previous);
         }
+        self.sync_bar_row_ids();
     }
 
     fn rebuild_row_entries(
@@ -618,15 +622,16 @@ impl TimelineView {
         }
         restored
     }
-    fn on_prepaint_settled(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.settle_pending_follow(cx);
+    fn on_prepaint_settled(&mut self, width: f32, cx: &mut Context<Self>) {
+        let heights_changed = self.bar_target.record_visible_heights();
+        if self.bar_target.apply_one_time_correction() {
+            cx.notify();
+            return;
+        }
+        self.settle_pending_person_scroll(cx);
         self.settle_anchor_gap(cx);
-        self.bar_target.capture_drag_start_anchor();
-        if self.bar_target.take_settle_schedule() {
-            let weak = cx.weak_entity();
-            window.on_next_frame(move |_window, cx| {
-                let _ = weak.update(cx, |view, cx| view.step_drag_settle(cx));
-            });
+        if heights_changed && !self.is_scrollbar_dragging() {
+            self.notify_scroll_bar(cx);
         }
         if width > 0.0 {
             self.observe_area_width(width, cx);
@@ -667,13 +672,12 @@ impl Render for TimelineView {
             .track_focus(&self.container_focus)
             .on_key_down(cx.listener(Self::on_timeline_key_down))
             .child(inner)
-            .on_children_prepainted(move |bounds, window, cx| {
+            .on_children_prepainted(move |bounds, _window, cx| {
                 let width = bounds
                     .iter()
                     .map(|bounds| bounds.size.width.as_f32())
                     .fold(0.0, f32::max);
-                let _ =
-                    area_weak.update(cx, |view, cx| view.on_prepaint_settled(width, window, cx));
+                let _ = area_weak.update(cx, |view, cx| view.on_prepaint_settled(width, cx));
             })
     }
 }

@@ -18,7 +18,7 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) {
         let previous = self.capture_place();
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
         let old_tail = self.queue_tail.entry_count();
         let old_runs = self.queue_tail.row_ids();
         let tail_grew = tail
@@ -97,7 +97,7 @@ impl TimelineView {
         if !changed && old_tail == new_tail {
             return;
         }
-        self.scroll.pending_follow_check = false;
+        self.clear_pending_person_scroll();
         if tail_grew {
             self.model.note_tail_grew();
         }
@@ -153,6 +153,7 @@ impl TimelineView {
         } else {
             self.restore_or_follow(previous);
         }
+        self.sync_bar_row_ids();
     }
 
     pub(super) fn sync_column_width(&mut self, window: &Window) -> f32 {

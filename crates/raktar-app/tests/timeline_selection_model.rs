@@ -398,7 +398,7 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
         "item_id": "rs-1",
         "thread_id": "t1",
         "run_id": "r1",
-        "ordinal": 2,
+        "ordinal": 3,
         "type": "reasoning",
         "status": "running",
         "body": { "text": "First sentence.\n\nSecond paragraph to shrink" },
@@ -406,9 +406,10 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
     });
     let items = vec![
         tool_full,
+        msg_item("u1", "user", 2, "completed", "Separator"),
         reasoning_full,
-        msg_item("a1", "assistant", 3, "running", "abcd1234"),
-        msg_item("a2", "assistant", 4, "running", "Next block"),
+        msg_item("a1", "assistant", 4, "running", "abcd1234"),
+        msg_item("a2", "assistant", 5, "running", "Next block"),
     ];
     let data = build_thread_data(1, runs.clone(), vec![], items.clone(), false, None);
     assert!(model.apply_thread_data(Some(&data)));
@@ -453,6 +454,7 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
             items[1].clone(),
             items[2].clone(),
             items[3].clone(),
+            items[4].clone(),
         ],
         false,
         None,
@@ -488,7 +490,7 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
     }));
     let mut data_override_drop = tool_restored.clone();
     data_override_drop.revision = 4;
-    data_override_drop.item_overrides = Some(Arc::new(tool_drop_overrides));
+    data_override_drop.item_overrides = Some(Arc::new(tool_drop_overrides.clone()));
     let _ = model.apply_thread_data(Some(&data_override_drop));
     assert!(
         !model.has_selection() && !model.is_selecting(),
@@ -510,14 +512,14 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
     assert!(model.begin_selection("rs-1", p2_idx, 0, &p2_text, 1, false));
     assert!(model.extend_selection("rs-1", p2_idx, p2_text.len(), &p2_text));
     model.finish_selection();
-    let mut rs_shrink = ItemOverrides::new();
+    let mut rs_shrink = tool_drop_overrides.clone();
     rs_shrink.insert(Arc::new(ItemOverride {
         item_id: "rs-1".to_string(),
         item: json!({
             "item_id": "rs-1",
             "thread_id": "t1",
             "run_id": "r1",
-            "ordinal": 2,
+            "ordinal": 3,
             "type": "reasoning",
             "status": "running",
             "body": { "text": "First sentence.\n\nShort" },
@@ -534,14 +536,14 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
     assert_eq!(model.selected_text().as_deref(), Some("Short"));
 
     // Now drop paragraph 2 completely while paragraph 1 stays unchanged.
-    let mut rs_drop_p2 = ItemOverrides::new();
+    let mut rs_drop_p2 = tool_drop_overrides;
     rs_drop_p2.insert(Arc::new(ItemOverride {
         item_id: "rs-1".to_string(),
         item: json!({
             "item_id": "rs-1",
             "thread_id": "t1",
             "run_id": "r1",
-            "ordinal": 2,
+            "ordinal": 3,
             "type": "reasoning",
             "status": "running",
             "body": { "text": "First sentence." },
@@ -550,7 +552,7 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
     }));
     let mut data_rs_drop = data_override_drop.clone();
     data_rs_drop.revision = 6;
-    data_rs_drop.item_overrides = Some(Arc::new(rs_drop_p2));
+    data_rs_drop.item_overrides = Some(Arc::new(rs_drop_p2.clone()));
     assert!(model.apply_thread_data(Some(&data_rs_drop)));
     assert!(
         !model.has_selection(),
@@ -561,10 +563,10 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
     assert!(model.begin_selection("a1", 0, 3, "abcd1234", 1, false));
     assert!(model.extend_selection("a1", 0, 8, "abcd1234"));
     model.finish_selection();
-    let mut utf8_override = ItemOverrides::new();
+    let mut utf8_override = rs_drop_p2;
     utf8_override.insert(Arc::new(ItemOverride {
         item_id: "a1".to_string(),
-        item: msg_item("a1", "assistant", 3, "running", "a€b"),
+        item: msg_item("a1", "assistant", 4, "running", "a€b"),
     }));
     let mut data_utf8 = data_override_drop;
     data_utf8.revision = 7;

@@ -1,6 +1,6 @@
 //! Main window Tab stepping, overlay/modal Tab traps, sidebar scroll-into-view and B73 recovery.
 
-use gpui::{Context, FocusHandle, KeyDownEvent, Window};
+use gpui::{App, Context, FocusHandle, KeyDownEvent, Window};
 
 use crate::control_look::{
     cycle_focus_handles, handle_window_tab, is_plain_tab_key, record_keyboard_focus_step,

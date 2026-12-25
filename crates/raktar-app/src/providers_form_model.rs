@@ -326,9 +326,11 @@ impl ProvidersFormModel {
 
     fn connection_lost(&mut self, actions: &mut Vec<ProviderAction>) {
         if self.in_flight.take().is_some() {
-            actions.push(ProviderAction::Notice(notice(
+            let text = texts::SAVE_UNKNOWN_NOTICE;
+            actions.push(ProviderAction::Notice(Notice::timed(
                 texts::SAVE_UNKNOWN_NOTICE_ID,
-                texts::SAVE_UNKNOWN_NOTICE,
+                NoticeKind::Error,
+                text,
             )));
         }
         self.waiting = Waiting::default();

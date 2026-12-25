@@ -6,6 +6,7 @@ use gpui::{
     AnyWindowHandle, AppContext, Context, TestAppContext, VisualTestContext, Window, px, size,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
+use raktar_app::message_text_model::PARSE_MIN_INTERVAL;
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::stream_controller::{StreamAction, StreamController};
@@ -202,6 +203,9 @@ fn apply_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, data: T
     with_main(visual, window, |view, _window, cx| {
         view.apply_thread_data(Some(data), cx);
     });
+    visual.run_until_parked();
+    visual.executor().advance_clock(PARSE_MIN_INTERVAL);
+    visual.run_until_parked();
     draw(visual);
 }
 

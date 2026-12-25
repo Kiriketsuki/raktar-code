@@ -13,6 +13,7 @@ use gpui::{
 };
 use jiff::Timestamp;
 
+use crate::a11y_label::as_accessible_label;
 use crate::app_lifecycle::{fatal_shown, thread_texts_revision, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
 use crate::control_look::{
@@ -207,10 +208,7 @@ impl MainWindow {
     fn render_sidebar_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let row_count = self.sidebar_list_len();
         let content: AnyElement = if row_count == 0 {
-            div()
-                .id(EMPTY_NOTE_ID)
-                .role(Role::Label)
-                .aria_label(texts::SIDEBAR_LIST_PLACEHOLDER)
+            as_accessible_label(div().id(EMPTY_NOTE_ID), texts::SIDEBAR_LIST_PLACEHOLDER)
                 .px(px(SIDEBAR_PART_PADDING_X))
                 .py(px(SIDEBAR_PART_PADDING_Y))
                 .text_size(px(TEXT_SIZE_BODY))

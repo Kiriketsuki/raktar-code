@@ -6,6 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
@@ -449,10 +450,7 @@ fn heading_text(theme: &Theme, id: &'static str, text: &'static str) -> AnyEleme
 fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Stateful<Div> {
     let text: SharedString = text.into();
     let id = format!("welcome-body-{text}");
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_label(text.clone())
+    as_accessible_label(div().id(id), text.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
         .child(text)
@@ -460,16 +458,17 @@ fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Stateful<Div> {
 
 fn labeled_text(theme: &Theme, id: &'static str, text: impl Into<SharedString>) -> AnyElement {
     let text: SharedString = text.into();
-    div()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .accessibility_id(id)
-        .role(Role::Label)
-        .aria_value(text.clone())
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .child(text)
-        .into_any_element()
+    as_accessible_label(
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .accessibility_id(id),
+        text.clone(),
+    )
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(theme.palette.foreground))
+    .child(text)
+    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]

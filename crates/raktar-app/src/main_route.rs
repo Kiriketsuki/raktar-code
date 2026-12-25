@@ -7,6 +7,7 @@ use gpui::{
     IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::add_step;
 use crate::app_lifecycle::{local_state, retry_shell, set_drafts, set_shell_thread};
 use crate::client_ids::{new_draft_id, random_id_source};
@@ -514,17 +515,14 @@ fn render_thread_failure(theme: &Theme, failure: crate::route_view::ThreadFailur
         .items_center()
         .gap(px(CONTENT_GAP))
         .child(
-            div()
-                .id("thread-load-failed-heading")
-                .role(Role::Label)
-                .aria_label(texts::THREAD_LOAD_FAILED_HEADING)
-                .child(heading_text(theme, texts::THREAD_LOAD_FAILED_HEADING)),
+            as_accessible_label(
+                div().id("thread-load-failed-heading"),
+                texts::THREAD_LOAD_FAILED_HEADING,
+            )
+            .child(heading_text(theme, texts::THREAD_LOAD_FAILED_HEADING)),
         )
         .child(
-            div()
-                .id("thread-load-failed-cause")
-                .role(Role::Label)
-                .aria_label(failure.cause.clone())
+            as_accessible_label(div().id("thread-load-failed-cause"), failure.cause.clone())
                 .child(body_text(theme, failure.cause)),
         )
 }
@@ -547,11 +545,7 @@ fn render_not_found(
 
 fn plain_route_view(theme: &Theme, text: &'static str) -> Div {
     div().flex().flex_col().items_center().child(
-        div()
-            .id("route-loading-label")
-            .role(Role::Label)
-            .aria_label(text)
-            .child(body_text(theme, text)),
+        as_accessible_label(div().id("route-loading-label"), text).child(body_text(theme, text)),
     )
 }
 

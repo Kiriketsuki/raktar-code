@@ -13,6 +13,7 @@ use gpui::{
 
 use raktar_client::ApprovalDecision;
 
+use crate::a11y_label::as_accessible_label;
 use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
@@ -613,11 +614,7 @@ fn note_line(selector: String, text: &str, color: u32) -> Stateful<Div> {
     let aria = SharedString::from(text);
     let child = SharedString::from(text);
     let id = selector.clone();
-    div()
-        .id(id)
-        .debug_selector(move || selector.clone())
-        .role(Role::Label)
-        .aria_label(aria)
+    as_accessible_label(div().id(id).debug_selector(move || selector.clone()), aria)
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(color))
         .child(child)
@@ -681,13 +678,14 @@ fn plain_row_header(approval: &ApprovalRow, context: &RenderContext) -> Div {
         .child(kind.kind_word())
         .children(status.map(|text| {
             let selector = request_id.clone();
-            div()
-                .id(format!("timeline-approval-done-status-{request_id}"))
-                .debug_selector(move || format!("timeline-approval-done-status-{selector}"))
-                .role(Role::Label)
-                .aria_label(text)
-                .text_color(rgb(context.theme.palette.muted_foreground))
-                .child(text)
+            as_accessible_label(
+                div()
+                    .id(format!("timeline-approval-done-status-{request_id}"))
+                    .debug_selector(move || format!("timeline-approval-done-status-{selector}")),
+                text,
+            )
+            .text_color(rgb(context.theme.palette.muted_foreground))
+            .child(text)
         }))
 }
 

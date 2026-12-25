@@ -78,7 +78,7 @@ fn expected_style(column: &str) -> Option<ClockStyle> {
 }
 
 #[test]
-fn b19_b239_linux_locale_table_matches_all_521_cases() {
+fn b19_b239_b240_linux_locale_table_matches_all_521_cases() {
     let mut count = 0;
     for (line_no, line) in CASE_TABLE.lines().enumerate().skip(1) {
         if line.trim().is_empty() {
@@ -103,7 +103,7 @@ fn b19_b239_linux_locale_table_matches_all_521_cases() {
 }
 
 #[test]
-fn b238_a78_gnome_desktop_setting_takes_priority_over_locale() {
+fn b238_a79_gnome_desktop_setting_takes_priority_over_locale() {
     assert_eq!(GNOME_READ_TIMEOUT, Duration::from_secs(2));
     assert!(is_gnome_desktop("GNOME"));
     assert!(is_gnome_desktop("ubuntu:GNOME"));
@@ -146,7 +146,7 @@ fn b238_a78_gnome_desktop_setting_takes_priority_over_locale() {
 }
 
 #[test]
-fn b238_a78_gnome_timeout_bad_value_or_other_desktop_falls_back_to_locale() {
+fn b238_a79_gnome_timeout_bad_value_or_other_desktop_falls_back_to_locale() {
     let timed_out = FakeLinuxClock::with_gnome("ubuntu:GNOME", None, Some("de_DE.UTF-8"));
     let mut state = SystemClockFormat::new();
     assert!(
@@ -184,7 +184,7 @@ fn b238_a78_gnome_timeout_bad_value_or_other_desktop_falls_back_to_locale() {
 }
 
 #[test]
-fn b239_a79_locale_order_and_empty_fallthrough_decide_clock_style() {
+fn b239_a78_locale_order_and_empty_fallthrough_decide_clock_style() {
     let lc_all_wins = FakeLinuxClock::locale_only(
         Some("en_US.UTF-8@euro"),
         Some("de_DE.UTF-8"),
@@ -226,7 +226,7 @@ fn b239_a79_locale_order_and_empty_fallthrough_decide_clock_style() {
 }
 
 #[test]
-fn b239_a79_unknown_or_missing_territory_uses_language_without_log() {
+fn b240_a78_unknown_or_missing_territory_and_small_languages_work_without_log() {
     let mut state = SystemClockFormat::new();
     for (locale, expected) in [
         ("en", ClockStyle::TwelveHour),
@@ -237,6 +237,7 @@ fn b239_a79_unknown_or_missing_territory_uses_language_without_log() {
         ("en_SG.UTF-8", ClockStyle::TwelveHour),
         ("en_GB.UTF-8", ClockStyle::TwentyFourHour),
         ("fr_CA.UTF-8", ClockStyle::TwentyFourHour),
+        ("wa_BE.UTF-8", ClockStyle::TwentyFourHour),
     ] {
         let source = FakeLinuxClock::locale_only(None, None, Some(locale));
         assert!(
@@ -254,7 +255,7 @@ fn b239_a79_unknown_or_missing_territory_uses_language_without_log() {
 }
 
 #[test]
-fn b240_c_posix_and_c_utf8_give_12_hours_except_lc_time_passes_to_lang() {
+fn b241_a78_c_posix_and_c_utf8_give_12_hours_except_lc_time_passes_to_lang() {
     let mut state = SystemClockFormat::new();
     for locale in ["C", "POSIX", "C.UTF-8"] {
         let in_lc_all = FakeLinuxClock::locale_only(Some(locale), Some("de_DE.UTF-8"), Some("de"));
@@ -279,7 +280,8 @@ fn b240_c_posix_and_c_utf8_give_12_hours_except_lc_time_passes_to_lang() {
             ClockStyle::TwelveHour
         );
 
-        let lc_time_to_lang = FakeLinuxClock::locale_only(None, Some(locale), Some("de_DE.UTF-8"));
+        let lc_time_to_lang =
+            FakeLinuxClock::locale_only(Some(""), Some(locale), Some("de_DE.UTF-8"));
         assert!(
             state
                 .refresh_with(|| read_linux_clock_format(&lc_time_to_lang))
@@ -304,7 +306,7 @@ fn b240_c_posix_and_c_utf8_give_12_hours_except_lc_time_passes_to_lang() {
 }
 
 #[test]
-fn b241_e29_unreadable_value_stops_lookup_and_logs_variable_name_once() {
+fn e29_a78_unreadable_value_stops_lookup_and_logs_variable_name_once() {
     let bad_lc_all = FakeLinuxClock::locale_only(
         Some(SECRET_BAD_LOCALE),
         Some("de_DE.UTF-8"),
@@ -345,7 +347,7 @@ fn b241_e29_unreadable_value_stops_lookup_and_logs_variable_name_once() {
 }
 
 #[test]
-fn b241_e29_non_utf8_and_missing_values_use_fallback_and_log_once() {
+fn e29_a78_non_utf8_and_missing_values_use_fallback_and_log_once() {
     let non_utf8_lang = FakeLinuxClock {
         lc_time: Some(LocaleVarValue::Present("C".to_string())),
         lang: Some(LocaleVarValue::Unreadable),

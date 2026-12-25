@@ -208,12 +208,12 @@ pub fn parse_gnome_clock_format(value: &str) -> Option<ClockStyle> {
     }
 }
 
-/// Check if a locale value is C or POSIX with optional encoding or modifier. Spec 15 B240.
+/// Check if a locale value is C or POSIX with optional encoding or modifier. Spec 15 B241.
 pub fn is_c_or_posix_locale(locale: &str) -> bool {
     matches!(stripped_locale_base(locale), C_LOCALE | POSIX_LOCALE)
 }
 
-/// Turn a Linux locale value into a 12-hour or 24-hour clock style. Spec 15 B19 and B239.
+/// Turn a Linux locale value into a 12-hour or 24-hour clock style. Spec 15 B19, B239, B240 and B241.
 pub fn linux_locale_clock_style(locale: &str) -> Option<ClockStyle> {
     if is_c_or_posix_locale(locale) {
         return Some(C_POSIX_CLOCK_STYLE);
@@ -550,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn b239_cldr_tables_are_strictly_sorted_and_disjoint() {
+    fn b240_cldr_tables_are_strictly_sorted_and_disjoint() {
         assert!(TERRITORIES_12H.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(TERRITORIES_24H.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(LANGUAGES_12H.windows(2).all(|pair| pair[0] < pair[1]));

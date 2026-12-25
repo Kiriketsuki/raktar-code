@@ -2,7 +2,7 @@
 
 use raktar_core::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND,
-    SettingsFileRejected, decode_local_agent_settings, is_valid_provider_id, trim_white_space,
+    SettingsFileRejected, decode_stored_provider_settings, is_valid_provider_id, trim_white_space,
     utf16_length,
 };
 use raktar_messages::{VALUE_VERSION, Value, read, record_field};
@@ -51,7 +51,7 @@ fn local_agent_settings_value_results(
         let result = if !is_valid_provider_id(&row.key) {
             Err(SettingsFileRejected)
         } else {
-            decode_local_agent_settings(&row.record_text).map(|_| ())
+            decode_stored_provider_settings(&row.record_text).map(|_| ())
         };
         results.push(result);
     }

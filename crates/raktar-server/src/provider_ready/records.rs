@@ -61,7 +61,7 @@ pub(super) async fn commit_checking(
             return None;
         }
     };
-    let input = record_input(&time, ProviderCheckResult::Checking);
+    let input = record_input_for(LOCAL_PROVIDER_ID, &time, ProviderCheckResult::Checking);
     match commands.record_provider_check(input).await {
         Ok(record) => {
             state.last_record = Some(record.clone());
@@ -147,7 +147,7 @@ pub(super) async fn commit_record(
     time: &ServerTime,
     result: &ProviderCheckResult,
 ) -> bool {
-    let input = record_input(time, result.clone());
+    let input = record_input_for(LOCAL_PROVIDER_ID, time, result.clone());
     match commands.record_provider_check(input).await {
         Ok(record) => {
             state.last_record = Some(record);
@@ -215,13 +215,17 @@ pub(super) fn log_task_error() {
     );
 }
 
-fn record_input(time: &ServerTime, result: ProviderCheckResult) -> RecordProviderCheck {
+pub(super) fn record_input_for(
+    provider_id: &str,
+    time: &ServerTime,
+    result: ProviderCheckResult,
+) -> RecordProviderCheck {
     RecordProviderCheck {
         command_id: Uuid::new_v4().to_string(),
         event_id: Uuid::new_v4().to_string(),
         stream: String::new(),
         occurred_at: time.timestamp.clone(),
-        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        provider_id: provider_id.to_string(),
         checked_at: time.timestamp.clone(),
         result,
     }

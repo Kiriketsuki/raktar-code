@@ -4,7 +4,7 @@ use crate::common::{TempHome, unique_name};
 use crate::ready_check_support::{AdvanceClock, ReadyRig};
 use raktar_core::{
     DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND,
-    LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID,
+    LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, encode_local_agent_settings_record,
 };
 use raktar_messages::{
     Event, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved, ToValue,
@@ -97,7 +97,7 @@ fn commit_removal(home: &TempHome, settings: &LocalAgentSettings, command_id: &s
         read_model_changes: vec![ReadModelChange::Put {
             kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),
             key: LOCAL_PROVIDER_ID.to_string(),
-            record_text: to_text(settings).expect("settings"),
+            record_text: encode_local_agent_settings_record(settings).expect("settings"),
             thread_id: None,
             place: None,
         }],

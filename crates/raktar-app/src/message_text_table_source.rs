@@ -150,7 +150,7 @@ fn ends_with_unescaped_pipe(text: &str) -> bool {
 fn row_cell_count(row_line: &str, header_columns: usize, options: Options) -> usize {
     let trimmed = row_line.trim();
     let pipes = trimmed.bytes().filter(|byte| *byte == b'|').count();
-    if pipes + 1 <= header_columns {
+    if pipes < header_columns {
         return header_columns;
     }
     let upper = count_unescaped_cells(trimmed);
@@ -282,8 +282,7 @@ fn count_cells_outside_code_spans(trimmed: &str) -> usize {
     let mut index = 0usize;
     let mut separators = 0usize;
     let mut escaped = false;
-    while index < bytes.len() {
-        let byte = bytes[index];
+    while let Some(&byte) = bytes.get(index) {
         if escaped {
             escaped = false;
             index += 1;
@@ -305,8 +304,8 @@ fn count_cells_outside_code_spans(trimmed: &str) -> usize {
 fn advance_code_span(bytes: &[u8], start: usize) -> usize {
     let ticks = count_backticks(bytes, start);
     let mut cursor = start + ticks;
-    while cursor < bytes.len() {
-        if bytes[cursor] == b'`' {
+    while let Some(&byte) = bytes.get(cursor) {
+        if byte == b'`' {
             let run = count_backticks(bytes, cursor);
             cursor += run;
             if run == ticks {

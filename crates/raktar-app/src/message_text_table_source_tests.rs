@@ -229,7 +229,7 @@ fn b48_row_with_more_cells_than_header_shows_each_cell() {
 }
 
 #[test]
-fn b48_quoted_crlf_escaped_header_and_adjacent_blocks() {
+fn b48_quoted_crlf_and_escaped_header_tables_pad_cleanly() {
     let quoted = "> | First |\n> | - |\n> | one | two | three |\n";
     let quoted_parsed = parse_message_text(quoted, false);
     let Block::Quote(inner) = &quoted_parsed.blocks[0] else {
@@ -248,23 +248,29 @@ fn b48_quoted_crlf_escaped_header_and_adjacent_blocks() {
     );
 
     let trailing_escaped = "Name | a \\|\n--- | ---\nx | y | z\n";
-    let escaped_table = first_table(&parse_message_text(trailing_escaped, false).blocks);
+    let escaped_parsed = parse_message_text(trailing_escaped, false);
+    let escaped_table = first_table(&escaped_parsed.blocks);
     assert_eq!(row_texts(&escaped_table.headers), vec!["Name", "a |", ""]);
     assert_eq!(row_texts(&escaped_table.rows[0]), vec!["x", "y", "z"]);
+}
 
+#[test]
+fn b48_html_block_and_table_adjacent_to_fence() {
     let html_block = "<div>\n| Fake |\n| - |\n| 1 | 2 | 3 |\n</div>\n";
     assert_eq!(pad(html_block), html_block);
 
     let table_after_fence =
         "```rust title=\"a.rs\"\nlet x = 1;\n```\n| First |\n| - |\n| one | two |\n";
     assert_code_blocks_unchanged(table_after_fence);
-    let after_table = first_table(&parse_message_text(table_after_fence, false).blocks);
+    let after_parsed = parse_message_text(table_after_fence, false);
+    let after_table = first_table(&after_parsed.blocks);
     assert_eq!(row_texts(&after_table.rows[0]), vec!["one", "two"]);
 
     let fence_after_table =
         "| First |\n| - |\n| one | two |\n```rust title=\"b.rs\"\nlet y = 2;\n```\n";
     assert_code_blocks_unchanged(fence_after_table);
-    let before_table = first_table(&parse_message_text(fence_after_table, false).blocks);
+    let before_parsed = parse_message_text(fence_after_table, false);
+    let before_table = first_table(&before_parsed.blocks);
     assert_eq!(row_texts(&before_table.rows[0]), vec!["one", "two"]);
 }
 

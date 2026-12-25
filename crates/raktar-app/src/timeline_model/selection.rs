@@ -228,7 +228,7 @@ fn approval_blocks(approval: &crate::approval_card::ApprovalRow) -> Vec<(usize, 
     let mut blocks = vec![(0, kind), (1, detail)];
     if approval.shows_card()
         && approval.pending.is_some()
-        && let Some(reason) = approval.reason.as_deref()
+        && let Some(reason) = ApprovalCard::reason_source(approval)
     {
         blocks.push((2, ApprovalText::parse(reason).display_text()));
     }

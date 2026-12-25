@@ -182,3 +182,20 @@ pub(crate) fn ensure_box_bar(
     }
     bar
 }
+
+pub(crate) fn detail_scroll_handle(context: &RenderContext, item_id: &str) -> ScrollHandle {
+    context
+        .approval
+        .scroll
+        .borrow_mut()
+        .entry(item_id.to_string())
+        .or_default()
+        .detail
+        .clone()
+}
+
+pub(crate) fn reason_scroll_handle(context: &RenderContext, item_id: &str) -> ScrollHandle {
+    let mut map = context.approval.scroll.borrow_mut();
+    let handles = map.entry(item_id.to_string()).or_default();
+    handles.reason.get_or_insert_with(ScrollHandle::new).clone()
+}

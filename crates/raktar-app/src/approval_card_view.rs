@@ -19,7 +19,8 @@ use crate::approval_card::{
 };
 use crate::approval_scroll::{
     REASON_INNER_MAX_HEIGHT, TextBoxSlot, approval_text_overflows, box_focus, box_shell,
-    clear_card_bars, clear_reason_box, ensure_box_bar, existing_bar, remove_box_stop,
+    clear_card_bars, clear_reason_box, detail_scroll_handle, ensure_box_bar, existing_bar,
+    reason_scroll_handle, remove_box_stop,
 };
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
@@ -798,21 +799,4 @@ fn push_hidden(display: &mut ApprovalDisplay, count: usize, theme: &Theme) {
 
 fn text_content_width(column_width: f32) -> f32 {
     (column_width - TIMELINE_MESSAGE_PADDING_X * 2.0 - CONTROL_PADDING_X * 2.0).max(0.0)
-}
-
-fn detail_scroll_handle(context: &RenderContext, item_id: &str) -> ScrollHandle {
-    context
-        .approval
-        .scroll
-        .borrow_mut()
-        .entry(item_id.to_string())
-        .or_default()
-        .detail
-        .clone()
-}
-
-fn reason_scroll_handle(context: &RenderContext, item_id: &str) -> ScrollHandle {
-    let mut map = context.approval.scroll.borrow_mut();
-    let handles = map.entry(item_id.to_string()).or_default();
-    handles.reason.get_or_insert_with(ScrollHandle::new).clone()
 }

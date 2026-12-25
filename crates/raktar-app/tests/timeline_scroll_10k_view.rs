@@ -32,6 +32,9 @@ const SAMPLE_START_FRACTION: f32 = 0.2;
 const SAMPLE_SPAN_FRACTION: f32 = 0.6;
 const FRAME_TIME_FLOOR_MS: f64 = 1.0;
 const FRAME_TIME_RATIO_LIMIT: f64 = 10.0;
+const NEAR_END_MIN_ROW: usize = 8_000;
+const DRAG_NEAR_END_FRACTION: f32 = 0.95;
+const TEN_K_PAGE_THUMB_MAX_PX: f32 = 16.0;
 const OUTSIDE_X: f32 = 2000.0;
 const OUTSIDE_Y: f32 = 2000.0;
 const TIMELINE_THUMB_ID: &str = "scroll-bar-timeline-thumb";
@@ -343,4 +346,58 @@ fn b66_timeline_10000_variable_height_rows_drag_middle_and_ends_and_bounded_fram
         ratio <= FRAME_TIME_RATIO_LIMIT,
         "drag frame time grew too much: small_ms={small_ms:.3}, large_ms={large_ms:.3}, ratio={ratio:.2}"
     );
+}
+
+#[gpui::test]
+fn b66_10000_variable_height_pageup_from_end_moves_thumb_by_share_and_drag_reaches_95_percent(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut visual) = open_window(cx);
+    open_thread(
+        &mut visual,
+        window,
+        variable_thread_data(LARGE_THREAD_ID, LARGE_ROW_COUNT),
+    );
+    with_main(&mut visual, window, |view, window, cx| {
+        view.composer_view()
+            .expect("composer")
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    });
+    settle(&mut visual);
+
+    let (bar, thumb_before) = bar_and_thumb(&mut visual);
+    support::press(&mut visual, "pageup");
+    settle(&mut visual);
+    let (_, thumb_after) = bar_and_thumb(&mut visual);
+    let jump = thumb_before.origin.y.as_f32() - thumb_after.origin.y.as_f32();
+    assert!(
+        jump > 0.0 && jump <= TEN_K_PAGE_THUMB_MAX_PX,
+        "expected bounded thumb move for one pageup in 10k rows: jump={jump}"
+    );
+
+    support::press(&mut visual, "end");
+    settle(&mut visual);
+    let (_, end_thumb) = bar_and_thumb(&mut visual);
+    let thumb_h = end_thumb.size.height.as_f32();
+    let travel = (bar.size.height.as_f32() - thumb_h).max(0.0);
+    visual.simulate_mouse_down(end_thumb.center(), MouseButton::Left, Modifiers::default());
+    settle(&mut visual);
+    let target_y = bar.origin.y + px(thumb_h / 2.0 + travel * DRAG_NEAR_END_FRACTION);
+    drag_to_y(&mut visual, end_thumb.center().x, target_y);
+    let bottom = composer_top(&mut visual);
+    let near_end_visible = (NEAR_END_MIN_ROW..=LARGE_ROW_COUNT).any(|index| {
+        visual
+            .debug_bounds(&format!("timeline-row-u{index}"))
+            .is_some_and(|bounds| bounds.bottom() > px(TOP_BAR_HEIGHT) && bounds.origin.y < bottom)
+    });
+    assert!(
+        near_end_visible,
+        "expected 95% drag to land near the end of 10,000 variable-height rows"
+    );
+    visual.simulate_mouse_up(
+        point(px(OUTSIDE_X), px(OUTSIDE_Y)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    settle(&mut visual);
 }

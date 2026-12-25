@@ -612,3 +612,53 @@ fn a23_home_cancels_on_thread_change_and_connection_loss(cx: &mut TestAppContext
     assert!(deliver_page(&mut fix, &r2, 21..=30, Some("p2")));
     assert_eq!(fix.port.requests().len(), 2);
 }
+
+#[gpui::test]
+fn a23_home_cancels_on_snapshot_reset_manual_load_token_cycle_and_keeps_on_bare_thumb_click(
+    cx: &mut TestAppContext,
+) {
+    let mut fix = open_fixture(cx, "home-guards-and-bare-click");
+    let data = thread_snapshot(THREAD_ONE, 1, page_items(31..=40), Vec::new(), Some("p1"));
+    open_thread(&mut fix, THREAD_ONE, data);
+    focus_composer(&mut fix);
+
+    press_and_settle(&mut fix.visual, "home");
+    assert_eq!(fix.port.requests().len(), 1);
+    assert!(going_to_start(&mut fix));
+
+    // Bare click and release on the timeline thumb without moving keeps Home active.
+    let thumb =
+        support::bounds_of(&mut fix.visual, "scroll-bar-timeline-thumb").expect("timeline thumb");
+    click_left(&mut fix.visual, thumb.center());
+    assert!(going_to_start(&mut fix));
+
+    // Snapshot with a new history boundary resets and cancels Home.
+    let reset_data = thread_snapshot(THREAD_ONE, 2, page_items(31..=40), Vec::new(), Some("p1b"));
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.apply_thread_data(Some(reset_data), cx);
+    });
+    settle(&mut fix.visual);
+    assert!(!going_to_start(&mut fix));
+
+    // Manual Load older history loads only one page and does not chain.
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.press_timeline_load_older_history(cx);
+    });
+    settle(&mut fix.visual);
+    assert_eq!(fix.port.requests().len(), 2);
+    let manual_req = fix.port.requests()[1].clone();
+    assert!(deliver_page(&mut fix, &manual_req, 21..=30, Some("p2")));
+    assert_eq!(fix.port.requests().len(), 2);
+
+    // Home stops when a server cycles tokens (p2 -> p3 -> p2).
+    press_and_settle(&mut fix.visual, "home");
+    assert_eq!(fix.port.requests().len(), 3);
+    assert!(going_to_start(&mut fix));
+    let req_p2 = fix.port.requests()[2].clone();
+    assert!(deliver_page(&mut fix, &req_p2, 11..=20, Some("p3")));
+    assert_eq!(fix.port.requests().len(), 4);
+    let req_p3 = fix.port.requests()[3].clone();
+    assert!(deliver_page(&mut fix, &req_p3, 1..=10, Some("p2")));
+    assert!(!going_to_start(&mut fix));
+    assert_eq!(fix.port.requests().len(), 4);
+}

@@ -18,6 +18,7 @@ use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::preferences::DevicePreferences;
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
+use raktar_app::sidebar_discard_host::thread_discard_id;
 use raktar_app::sidebar_scroll::SIDEBAR_SCROLL_BAR_ID;
 use raktar_app::storage::FileStateStore;
 use raktar_app::text_field::{COMPOSER_SCROLL_BAR_ID, TextFieldView};
@@ -492,6 +493,12 @@ fn assert_composer_drags_without_rewrap(
         field.read_with(&fix.visual, |view, _| view.selection()),
         None
     );
+    let end_thumb = support::bounds_of(&mut fix.visual, COMPOSER_THUMB_ID).expect("end thumb");
+    assert_close(
+        "composer thumb bottom matches bar bottom",
+        end_thumb.bottom().as_f32(),
+        bar.bottom().as_f32(),
+    );
 }
 
 #[gpui::test]
@@ -554,4 +561,102 @@ fn b66_a35_composer_bar_shows_over_max_height_without_rewrapping_and_drags(
     assert_bar_widths(bar, thumb, "composer");
     assert!(support::a11y_tree(&mut fix.visual).contains(SCROLL_BAR_ROLE_JSON));
     assert_composer_drags_without_rewrap(&mut fix, &field, bar, &line0_before);
+}
+
+#[gpui::test]
+fn b66_sidebar_bar_blocks_hover_right_click_and_release_to_covered_row(cx: &mut TestAppContext) {
+    let mut fix = open_fixture(cx, "sidebar-bar-occlusion", thread_rows(LONG_THREAD_COUNT));
+    open_first_thread_route(&mut fix);
+    append_composer_text(&mut fix, "unsent draft");
+    let third = Route::Thread {
+        environment_id: ENVIRONMENT_ID.to_string(),
+        thread_id: "t-02".to_string(),
+    };
+    with_main(&mut fix.visual, fix.window, |view, window, cx| {
+        view.open_route(third, window, cx);
+    });
+    settle(&mut fix.visual);
+
+    let bar = support::bounds_of(&mut fix.visual, SIDEBAR_SCROLL_BAR_ID).expect("sidebar bar");
+    let row0 = support::bounds_of(&mut fix.visual, &thread_row_id(FIRST_THREAD_ID)).expect("row0");
+    let row1 = support::bounds_of(&mut fix.visual, &thread_row_id("t-01")).expect("row1");
+
+    // Hovering left of the bar reveals the discard button; hovering over the bar hides it.
+    let left_of_bar = point(row0.origin.x + px(24.0), row0.center().y);
+    fix.visual
+        .simulate_mouse_move(left_of_bar, None, Modifiers::none());
+    settle(&mut fix.visual);
+    assert!(support::bounds_of(&mut fix.visual, &thread_discard_id(FIRST_THREAD_ID)).is_some());
+
+    let on_bar_row0 = point(bar.center().x, row0.center().y);
+    fix.visual
+        .simulate_mouse_move(on_bar_row0, None, Modifiers::none());
+    settle(&mut fix.visual);
+    assert!(support::bounds_of(&mut fix.visual, &thread_discard_id(FIRST_THREAD_ID)).is_none());
+
+    // Right click over the scroll bar must not open the row menu behind it.
+    click_at(&mut fix.visual, on_bar_row0, MouseButton::Right);
+    assert!(!with_main(&mut fix.visual, fix.window, |view, _, _| {
+        view.is_row_menu_open()
+    }));
+
+    // Press left of the bar on row1 and release over the bar: row1 must not open.
+    let press_row1 = point(row1.origin.x + px(24.0), row1.center().y);
+    let on_bar_row1 = point(bar.center().x, row1.center().y);
+    fix.visual
+        .simulate_mouse_down(press_row1, MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_move(on_bar_row1, Some(MouseButton::Left), Modifiers::none());
+    settle(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_up(on_bar_row1, MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    let open_id = with_main(&mut fix.visual, fix.window, |view, _, _| {
+        view.route().thread_id().map(str::to_string)
+    });
+    assert_eq!(open_id.as_deref(), Some("t-02"));
+}
+
+#[gpui::test]
+fn b66_empty_list_and_composer_thread_swap_cancel_active_drags(cx: &mut TestAppContext) {
+    let mut fix = open_fixture(cx, "drag-empty-and-swap", thread_rows(LONG_THREAD_COUNT));
+    let thumb = support::bounds_of(&mut fix.visual, SIDEBAR_THUMB_ID).expect("sidebar thumb");
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    assert!(with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.sidebar_scroll_bar_dragging(cx)
+    }));
+
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.apply_catalog_data(live_catalog(Vec::new()), cx);
+    });
+    settle(&mut fix.visual);
+    assert!(!with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.sidebar_scroll_bar_dragging(cx)
+    }));
+
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.apply_catalog_data(live_catalog(thread_rows(SHORT_THREAD_COUNT)), cx);
+    });
+    settle(&mut fix.visual);
+    open_first_thread_route(&mut fix);
+    let field = composer_field(&mut fix);
+    append_composer_text(&mut fix, &extra_lines_text());
+    let c_thumb = support::bounds_of(&mut fix.visual, COMPOSER_THUMB_ID).expect("composer thumb");
+    fix.visual
+        .simulate_mouse_down(c_thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    assert!(field.read_with(&fix.visual, |view, cx| view.is_scroll_bar_dragging(cx)));
+
+    let second = Route::Thread {
+        environment_id: ENVIRONMENT_ID.to_string(),
+        thread_id: "t-01".to_string(),
+    };
+    with_main(&mut fix.visual, fix.window, |view, window, cx| {
+        view.open_route(second, window, cx);
+    });
+    settle(&mut fix.visual);
+    assert!(!field.read_with(&fix.visual, |view, cx| view.is_scroll_bar_dragging(cx)));
 }

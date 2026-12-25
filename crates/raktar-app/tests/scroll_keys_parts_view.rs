@@ -12,6 +12,7 @@ use gpui::{
     TestAppContext, VisualTestContext,
 };
 use jiff::Timestamp;
+use raktar_app::approval_card::{ApprovalAnswerPort, ApprovalAnswerRequest};
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
 use raktar_app::control_look::install_focus_origin;
 use raktar_app::local_connection::LocalConnectionView;
@@ -37,17 +38,21 @@ const PROJECT_TITLE: &str = "Harbor Notes";
 const THREAD_ONE: &str = "t-00";
 const SCROLL_TO_END_ID: &str = "timeline-scroll-to-end";
 const TIMELINE_THUMB_ID: &str = "scroll-bar-timeline-thumb";
+const TIMELINE_BAR_ID: &str = "scroll-bar-timeline";
 const TOOL_ROW_ID: &str = "timeline-tool-row-c40";
 const TOOL_HEADER_ID: &str = "timeline-tool-header-c40";
+const APPROVAL_APPROVE_ID: &str = "timeline-approval-approve-req-1";
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const SIDEBAR_COUNT: usize = 40;
 const COMPOSER_LONG_MESSAGE_COUNT: usize = 240;
 const TIMELINE_WITH_TOOL_MESSAGES: usize = 39;
+const APPROVAL_THREAD_MESSAGES: usize = 20;
 const TOOL_ORDINAL: u64 = 40;
 const SHORT_MESSAGE_LINES: usize = 2;
 const MEDIUM_MESSAGE_LINES: usize = 4;
 const MAX_TAB_STEPS: usize = 60;
+const PAGE_THUMB_SHARE_TOLERANCE: f32 = 18.0;
 const SETTLE_LIMIT: usize = 8;
 const PIXEL_TOLERANCE: f32 = 1.0;
 const HOLD_FIRST_STEP_MS: u64 = 200;
@@ -74,6 +79,17 @@ impl RecordingPort {
 impl HistoryLoadPort for RecordingPort {
     fn start_history_load(&mut self, request: HistoryLoadRequest) -> Result<(), String> {
         self.requests.lock().expect("requests lock").push(request);
+        Ok(())
+    }
+}
+
+struct RecordingAnswerPort {
+    calls: Arc<Mutex<Vec<ApprovalAnswerRequest>>>,
+}
+
+impl ApprovalAnswerPort for RecordingAnswerPort {
+    fn start_approval_answer(&mut self, request: ApprovalAnswerRequest) -> Result<(), String> {
+        self.calls.lock().expect("answer calls").push(request);
         Ok(())
     }
 }
@@ -414,35 +430,45 @@ fn held_row_step_pair(
     (first_delta, last_delta)
 }
 
-fn held_thumb_step_pair(visual: &mut VisualTestContext, key: &'static str) -> (f32, f32) {
+fn held_thumb_step_pair(fix: &mut Fixture, key: &'static str) -> ((f32, f32), (f32, f32)) {
     assert!(
         HOLD_FIRST_STEP_MS + (HOLD_REPEAT_COUNT as u64) * HOLD_REPEAT_STEP_MS
             >= SCROLL_HOLD_ACCEL_DELAY_MS + SCROLL_HOLD_RAMP_MS
     );
-    let before_first = timeline_thumb_top(visual);
-    support::key_down(visual, key, false);
-    settle(visual);
-    let first_delta = (timeline_thumb_top(visual) - before_first).abs();
+    let offset_of = |fix: &mut Fixture| {
+        with_main(&mut fix.visual, fix.window, |view, _, cx| {
+            view.timeline_scroll_offset_px(cx)
+        })
+    };
+    let before_first = timeline_thumb_top(&mut fix.visual);
+    let before_first_px = offset_of(fix);
+    support::key_down(&mut fix.visual, key, false);
+    settle(&mut fix.visual);
+    let first_thumb = (timeline_thumb_top(&mut fix.visual) - before_first).abs();
+    let first_px = (offset_of(fix) - before_first_px).abs();
 
-    visual
+    fix.visual
         .executor()
         .advance_clock(Duration::from_millis(HOLD_FIRST_STEP_MS));
-    support::key_down(visual, key, true);
-    settle(visual);
+    support::key_down(&mut fix.visual, key, true);
+    settle(&mut fix.visual);
 
-    let mut last_delta = first_delta;
+    let mut last_thumb = first_thumb;
+    let mut last_px = first_px;
     for _ in 0..HOLD_REPEAT_COUNT {
-        let before = timeline_thumb_top(visual);
-        visual
+        let before = timeline_thumb_top(&mut fix.visual);
+        let before_px = offset_of(fix);
+        fix.visual
             .executor()
             .advance_clock(Duration::from_millis(HOLD_REPEAT_STEP_MS));
-        support::key_down(visual, key, true);
-        settle(visual);
-        last_delta = (timeline_thumb_top(visual) - before).abs();
+        support::key_down(&mut fix.visual, key, true);
+        settle(&mut fix.visual);
+        last_thumb = (timeline_thumb_top(&mut fix.visual) - before).abs();
+        last_px = (offset_of(fix) - before_px).abs();
     }
-    support::key_up(visual, key);
-    settle(visual);
-    (first_delta, last_delta)
+    support::key_up(&mut fix.visual, key);
+    settle(&mut fix.visual);
+    ((first_thumb, last_thumb), (first_px, last_px))
 }
 
 fn assert_timeline_home_and_end(fix: &mut Fixture) {
@@ -629,16 +655,106 @@ fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers(cx: &mut TestAp
     );
 
     press_and_settle(&mut fix.visual, "end");
-    let (first_step, held_step) = held_thumb_step_pair(&mut fix.visual, "pageup");
-    assert!(first_step > 0.0, "expected pageup step: first={first_step}");
+    let bar = support::bounds_of(&mut fix.visual, TIMELINE_BAR_ID).expect("bar");
+    let thumb = support::bounds_of(&mut fix.visual, TIMELINE_THUMB_ID).expect("thumb");
+    let travel = (bar.size.height.as_f32() - thumb.size.height.as_f32()).max(1.0);
+    let end_offset = with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.timeline_scroll_offset_px(cx)
+    });
+    let ((first_thumb, held_thumb), (first_px, held_px)) = held_thumb_step_pair(&mut fix, "pageup");
+    let expected_share = first_px / end_offset.max(1.0) * travel;
     assert!(
-        held_step > first_step,
-        "expected held pageup acceleration: first={first_step}, held={held_step}"
+        first_thumb <= expected_share + PAGE_THUMB_SHARE_TOLERANCE,
+        "first pageup thumb jumped beyond share: first_thumb={first_thumb}, share={expected_share}"
+    );
+    assert!(
+        first_px > 0.0,
+        "expected pageup scroll: first_px={first_px}"
+    );
+    assert!(
+        held_px > first_px,
+        "expected held pageup scroll acceleration: first_px={first_px}, held_px={held_px}"
+    );
+    assert!(
+        held_thumb > first_thumb,
+        "expected held pageup thumb acceleration: first={first_thumb}, held={held_thumb}"
     );
     assert!(fix.port.requests().is_empty());
 
     assert_timeline_home_and_end(&mut fix);
     assert_composer_with_text_keys(&mut fix);
+}
+
+#[gpui::test]
+fn b67_b73_timeline_arrow_then_approve_with_enter_returns_focus_to_composer(
+    cx: &mut TestAppContext,
+) {
+    let mut fix = open_fixture(cx, "timeline-arrow-approve-b73");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let installed_calls = calls.clone();
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.set_timeline_answer_port(
+            Box::new(RecordingAnswerPort {
+                calls: installed_calls,
+            }),
+            cx,
+        );
+    });
+    let mut items: Vec<Value> = (1..=APPROVAL_THREAD_MESSAGES)
+        .map(|n| message_item(n, MEDIUM_MESSAGE_LINES))
+        .collect();
+    let req = json!({
+        "item_id": "request:req-1",
+        "thread_id": THREAD_ONE,
+        "run_id": "r21",
+        "ordinal": 21_u64,
+        "type": "approval_request",
+        "status": "pending",
+        "body": {
+            "request_id": "req-1",
+            "kind": "command",
+            "detail": "cargo test",
+            "reason": null,
+            "paths_unknown": false,
+            "started_at": "2027-01-15T08:00:00Z"
+        },
+        "updated_at": "2027-01-15T08:00:00Z"
+    });
+    items.push(req.clone());
+    let projection = json!({
+        "thread": {"thread_id": THREAD_ONE, "title": "Thread 00"},
+        "runs": [{"run_id": "r21", "ordinal": 21_u64, "status": "running"}],
+        "pending_requests": [req],
+        "items": items,
+        "has_older_items": false,
+        "older_page_token": null,
+    });
+    open_thread(
+        &mut fix,
+        ThreadData {
+            thread_id: THREAD_ONE.to_string(),
+            revision: 1,
+            phase: ThreadPhase::Live,
+            has_projection: true,
+            failure: None,
+            absent: false,
+            title: Some("Thread 00".to_string()),
+            note: None,
+            projection: Some(Arc::new(projection)),
+            item_overrides: None,
+        },
+    );
+
+    focus_element_by_tab(&mut fix.visual, APPROVAL_APPROVE_ID);
+    press_and_settle(&mut fix.visual, "up");
+    assert!(support::bounds_of(&mut fix.visual, APPROVAL_APPROVE_ID).is_some());
+
+    press_and_settle(&mut fix.visual, "enter");
+    assert_eq!(calls.lock().expect("calls").len(), 1);
+    assert!(
+        support::composer::composer_focused(&mut fix.visual, fix.window),
+        "expected composer focus after approving card following an arrow scroll (08 B73)"
+    );
 }
 
 #[gpui::test]

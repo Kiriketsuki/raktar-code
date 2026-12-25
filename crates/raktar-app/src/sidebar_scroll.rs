@@ -82,4 +82,15 @@ impl MainWindow {
     pub fn timeline_scroll_bar_dragging(&self, cx: &App) -> bool {
         self.timeline.read(cx).is_scrollbar_dragging_now()
     }
+
+    pub fn timeline_scroll_offset_px(&self, cx: &App) -> f32 {
+        (-self
+            .timeline
+            .read(cx)
+            .list
+            .scroll_px_offset_for_scrollbar()
+            .y
+            .as_f32())
+        .max(0.0)
+    }
 }

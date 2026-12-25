@@ -50,7 +50,7 @@ impl TextFieldView {
         });
     }
 
-    pub(crate) fn takes_unfocused_input(&self, window: &Window, cx: &Context<Self>) -> bool {
+    pub(crate) fn takes_unfocused_input(&self, window: &Window, cx: &gpui::App) -> bool {
         if self.focus_handle.is_focused(window) {
             return false;
         }

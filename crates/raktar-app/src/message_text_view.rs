@@ -322,11 +322,11 @@ impl MessageTextView {
     }
 
     pub(crate) fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key.eq_ignore_ascii_case("c")
-            && event.keystroke.modifiers.secondary(cx)
+        if crate::notice_copy::is_primary_copy_key(event, cx)
             && let Some(text) = self.model.selected_text().map(str::to_string)
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.stop_propagation();
         }
     }
 

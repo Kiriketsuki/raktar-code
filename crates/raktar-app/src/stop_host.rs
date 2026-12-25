@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, FocusHandle, KeyDownEvent, Task, Window};
+use gpui::{Context, FocusHandle, Task, Window};
 use raktar_client::{
     ClientError, ConnectionState, EmergencyStopInput, EmergencyStopReply, StopThreadInput,
     StopThreadReply,
@@ -16,14 +16,9 @@ use crate::control_look::control_focus_handle;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::route_view::Route;
-use crate::shortcuts::Platform;
 use crate::stop_model::{
     ComposerButton, PresentedRun, StopClock, StopEvent, StopInput, StopLine, StopModel, StopNotice,
     StopOutput, emergency_reply_outcome, presented_run_from_projection, stop_reply_outcome,
-};
-use crate::stop_shortcut::{
-    StopFocusPlace, StopKeyEvent, StopModifiers, StopShortcutDecision, stop_shortcut_decision,
-    stop_work_chords,
 };
 use crate::stop_texts;
 
@@ -230,81 +225,6 @@ impl MainWindow {
             },
             cx,
         );
-    }
-
-    pub(crate) fn handle_stop_shortcut(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let bindings = self.environment.keyboard_bindings();
-        let chords = stop_work_chords(bindings);
-        let key_event = self.stop_key_event(event, window, cx);
-        if stop_shortcut_decision(&chords, &key_event, Platform::current())
-            != StopShortcutDecision::Stop
-        {
-            return false;
-        }
-        self.press_stop_current(cx);
-        true
-    }
-
-    fn stop_key_event(
-        &self,
-        event: &KeyDownEvent,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> StopKeyEvent {
-        let composing = self.drafts.composer.as_ref().is_some_and(|composer| {
-            composer.read_with(cx, |composer, cx| composer.is_composing(cx))
-        });
-        let modifiers = event.keystroke.modifiers;
-        StopKeyEvent {
-            key: event.keystroke.key.to_string(),
-            modifiers: StopModifiers {
-                control: modifiers.control,
-                alt: modifiers.alt,
-                shift: modifiers.shift,
-                platform: modifiers.platform,
-                function: modifiers.function,
-            },
-            repeat: event.is_held,
-            composition_open: composing,
-            open_parts_free: crate::open_parts_state::escape_is_free(
-                &self.open_parts,
-                event.is_held,
-                cx,
-            ),
-            focus: self.stop_focus_place(window, cx),
-            settings_screen_open: self
-                .settings_screen()
-                .read_with(cx, |screen, _| screen.is_open()),
-            work_can_stop: self
-                .route_thread_id()
-                .is_some_and(|id| self.stop.model.has_stoppable_work(&id)),
-            connected: self.state.connection.state == ConnectionState::Connected,
-        }
-    }
-
-    fn stop_focus_place(&self, window: &Window, cx: &Context<Self>) -> StopFocusPlace {
-        if self.work_panel_has_focus(window) {
-            return StopFocusPlace::WorkPanel;
-        }
-        if crate::text_field::non_composer_text_field_focused(window, cx) {
-            return StopFocusPlace::TextField;
-        }
-        if let Some(composer) = self.drafts.composer.clone() {
-            let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
-            if handle.is_focused(window) {
-                return if self.composer.text_check == TextCheck::Empty {
-                    StopFocusPlace::EmptyComposer
-                } else {
-                    StopFocusPlace::ComposerWithText
-                };
-            }
-        }
-        StopFocusPlace::Other
     }
 
     pub fn press_stop_current(&mut self, cx: &mut Context<Self>) {

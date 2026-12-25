@@ -1,6 +1,7 @@
 //! Opens the real main window on one thread from a local JSON file.
 
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, QuitMode, Window};
@@ -19,6 +20,7 @@ use raktar_app::state_writer::StateWriteRunner;
 use raktar_app::stop_host::StopCall;
 use raktar_app::system_clock::SystemClockFormat;
 use raktar_app::text_field::{TextConfig, TextModel};
+use raktar_app::timeline_history::{HistoryLoadPort, HistoryLoadRequest, HistoryPageOutcome};
 use raktar_app::timeline_rows::EarlyMessage;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{
@@ -56,12 +58,26 @@ struct PictureRun {
 }
 
 #[derive(Clone, Deserialize)]
+struct PictureHistoryPage {
+    token: String,
+    items: Vec<Value>,
+    next_cursor: Option<String>,
+    has_older_items: bool,
+}
+
+#[derive(Clone, Deserialize)]
 struct PictureFile {
     project: ProjectFile,
     thread: ThreadFile,
     runs: Vec<Value>,
     pending_requests: Vec<Value>,
     items: Vec<Value>,
+    #[serde(default)]
+    has_older_items: bool,
+    #[serde(default)]
+    older_page_token: Option<String>,
+    #[serde(default)]
+    older_pages: Vec<PictureHistoryPage>,
     #[serde(default)]
     composer_text: Option<String>,
     #[serde(default)]
@@ -102,6 +118,7 @@ struct PictureData {
     open_rows: Vec<String>,
     open_folds: Vec<String>,
     draft: Option<DraftFile>,
+    older_pages: Vec<PictureHistoryPage>,
 }
 
 struct Options {
@@ -178,6 +195,7 @@ impl PictureData {
             open_rows: file.open_rows,
             open_folds: file.open_folds,
             draft: file.draft,
+            older_pages: file.older_pages,
         }
     }
 }
@@ -224,6 +242,8 @@ fn picture_thread(file: &PictureFile) -> ThreadData {
             "runs": file.runs.clone(),
             "pending_requests": file.pending_requests.clone(),
             "items": file.items.clone(),
+            "has_older_items": file.has_older_items,
+            "older_page_token": file.older_page_token,
         }))),
         item_overrides: None,
     }
@@ -368,7 +388,61 @@ fn inject_picture(
         view.set_stop_call(Arc::new(PictureStopCall));
         view.press_stop_current(cx);
     }
+    if !data.older_pages.is_empty() {
+        install_picture_history_port(view, data.older_pages.clone(), cx);
+    }
     window.activate_window();
+}
+
+struct PictureHistoryPort {
+    sender: mpsc::Sender<HistoryLoadRequest>,
+}
+
+impl HistoryLoadPort for PictureHistoryPort {
+    fn start_history_load(&mut self, request: HistoryLoadRequest) -> Result<(), String> {
+        self.sender
+            .send(request)
+            .map_err(|_| "picture history channel closed".to_string())
+    }
+}
+
+fn install_picture_history_port(
+    view: &mut MainWindow,
+    pages: Vec<PictureHistoryPage>,
+    cx: &mut Context<MainWindow>,
+) {
+    let (sender, receiver) = mpsc::channel();
+    view.set_timeline_history_port(Box::new(PictureHistoryPort { sender }), cx);
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(WINDOW_POLL_DELAY).await;
+            while let Ok(request) = receiver.try_recv() {
+                let reply = match pages.iter().find(|page| page.token == request.token) {
+                    Some(page) => Ok(HistoryPageOutcome {
+                        items: page.items.clone(),
+                        next_cursor: page.next_cursor.clone(),
+                        has_older_items: page.has_older_items,
+                    }),
+                    None => Err("no older page in picture data".to_string()),
+                };
+                if this
+                    .update(&mut *cx, |view, cx| {
+                        let _ = view.finish_timeline_history_load(
+                            request.request_id,
+                            &request.thread_id,
+                            &request.token,
+                            reply,
+                            cx,
+                        );
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    })
+    .detach();
 }
 
 struct PictureStopCall;

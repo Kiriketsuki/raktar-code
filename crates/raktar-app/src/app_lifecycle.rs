@@ -234,6 +234,23 @@ pub(crate) fn start_file_diff_read(
         .is_ok()
 }
 
+pub(crate) fn start_history_page_read(
+    cx: &App,
+    request_id: u64,
+    thread_id: String,
+    token: String,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell
+        .start_history_page_read(request_id, thread_id, token)
+        .is_ok()
+}
+
 pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
     let Some(shell) = cx
         .try_global::<AppRuntime>()

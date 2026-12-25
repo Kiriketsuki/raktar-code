@@ -2,11 +2,11 @@ use raktar_messages::FailureItem;
 use raktar_provider_acp::AcpError;
 
 use super::DriverStartOutcome;
+use super::model_error::model_not_advertised_failure;
 use super::state::failure;
 
 const MAX_NEW_WORKER_START_TRIES: usize = 5;
 const LIVE_WORKER_START_TRIES: usize = 1;
-const TAG_MODEL_NOT_ADVERTISED: &str = "model-not-advertised";
 const TAG_STARTUP_TIMEOUT: &str = "startup-timeout";
 
 pub(super) fn max_start_tries(has_live_worker: bool) -> usize {
@@ -24,12 +24,12 @@ pub(super) fn should_retry_start(retryable: bool, attempt: usize, max_tries: usi
 pub(super) fn start_result_outcome(result: Result<(), AcpError>) -> DriverStartOutcome {
     match result {
         Ok(()) => DriverStartOutcome::Started,
-        Err(error @ AcpError::ModelNotAdvertised { .. }) => DriverStartOutcome::Failed {
-            error: failure(TAG_MODEL_NOT_ADVERTISED, &error.message()),
+        Err(AcpError::ModelNotAdvertised { model }) => DriverStartOutcome::Failed {
+            error: model_not_advertised_failure(&model, false),
             retryable: false,
         },
-        Err(error @ AcpError::ModelRefused { .. }) => DriverStartOutcome::Failed {
-            error: failure(TAG_MODEL_NOT_ADVERTISED, &error.message()),
+        Err(AcpError::ModelRefused { model }) => DriverStartOutcome::Failed {
+            error: model_not_advertised_failure(&model, false),
             retryable: true,
         },
         Err(error) => DriverStartOutcome::Failed {
@@ -47,17 +47,16 @@ pub(super) fn is_retryable_start_error(error: &AcpError) -> bool {
 }
 
 pub(super) fn acp_failure(error: &AcpError) -> FailureItem {
-    let tag = match error {
+    match error {
+        AcpError::ModelNotAdvertised { model } | AcpError::ModelRefused { model } => {
+            model_not_advertised_failure(model, false)
+        }
         AcpError::InitializeTimeout
         | AcpError::SessionNewTimeout
         | AcpError::SessionLoadTimeout
-        | AcpError::SessionResumeTimeout => TAG_STARTUP_TIMEOUT,
-        AcpError::ModelNotAdvertised { .. } | AcpError::ModelRefused { .. } => {
-            TAG_MODEL_NOT_ADVERTISED
-        }
-        other => other.tag(),
-    };
-    failure(tag, &error.message())
+        | AcpError::SessionResumeTimeout => failure(TAG_STARTUP_TIMEOUT, &error.message()),
+        other => failure(other.tag(), &error.message()),
+    }
 }
 
 pub(super) fn is_fatal_connection_error(error: &AcpError) -> bool {
@@ -76,6 +75,8 @@ pub(super) fn is_fatal_connection_error(error: &AcpError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TAG_MODEL_NOT_ADVERTISED: &str = "model-not-advertised";
 
     #[test]
     fn new_worker_allows_five_tries_and_live_worker_allows_one() {

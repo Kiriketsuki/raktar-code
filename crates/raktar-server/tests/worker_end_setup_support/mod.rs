@@ -150,6 +150,14 @@ pub fn assert_model_error_message(error: &ActivityItemRecord, model: &str) {
     assert_eq!(message, expected);
 }
 
+pub fn assert_started_thread_model_error_message(error: &ActivityItemRecord, model: &str) {
+    let message = turn_support::body_text(error, MESSAGE_FIELD).expect("error message");
+    let expected = format!(
+        "The agent does not offer model {model}. Start a new thread with another model, or set the agent that offers this model."
+    );
+    assert_eq!(message, expected);
+}
+
 pub fn count_log_line(path: &str, line: &str) -> usize {
     let path_ref = PathBuf::from(path);
     fs::read_to_string(path_ref)

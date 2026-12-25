@@ -2,12 +2,13 @@ use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, RequestAnswerReply, TurnStartReply, TurnStartRequest,
     TurnStopReply,
 };
-use raktar_provider_acp::TurnRequest;
+use raktar_provider_acp::{AcpError, TurnRequest};
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::data::{
     ConversationStatus, ProviderEvent, ProviderInput, ProviderTurnStatus, TurnContext, TurnRecord,
 };
+use super::model_error::model_error_failure;
 use super::start_retry::{max_start_tries, should_retry_start, start_result_outcome};
 use super::start_support::{check_folder, map_permission_mode, map_work_style};
 use super::state::{failure, next_turn_ordinal, timestamp, upsert_turn};
@@ -105,7 +106,10 @@ impl WorkerActor {
             if let Err(prepared) = self.finish_start_call(conversation_call).await {
                 return prepared;
             }
-            match self.driver_prepare_setup(&turn_request, inbox).await {
+            match self
+                .driver_prepare_setup(request, &turn_request, inbox)
+                .await
+            {
                 DriverStartOutcome::Started => {
                     return self
                         .commit_and_send_prompt(request, turn_request.message)
@@ -260,14 +264,52 @@ impl WorkerActor {
 
     async fn driver_prepare_setup(
         &mut self,
+        request: &TurnStartRequest,
         turn_request: &TurnRequest,
         inbox: &mut mpsc::Receiver<WorkerCommand>,
     ) -> DriverStartOutcome {
+        match self.await_driver_prepare_setup(turn_request, inbox).await {
+            Ok(Err(AcpError::ModelNotAdvertised { model })) => {
+                let error = model_error_failure(
+                    self.commands.as_ref(),
+                    &self.worker_id,
+                    &request.thread_id,
+                    &model,
+                )
+                .await;
+                DriverStartOutcome::Failed {
+                    error,
+                    retryable: false,
+                }
+            }
+            Ok(Err(AcpError::ModelRefused { model })) => {
+                let error = model_error_failure(
+                    self.commands.as_ref(),
+                    &self.worker_id,
+                    &request.thread_id,
+                    &model,
+                )
+                .await;
+                DriverStartOutcome::Failed {
+                    error,
+                    retryable: true,
+                }
+            }
+            Ok(result) => start_result_outcome(result),
+            Err(early) => early,
+        }
+    }
+
+    async fn await_driver_prepare_setup(
+        &mut self,
+        turn_request: &TurnRequest,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> Result<Result<(), AcpError>, DriverStartOutcome> {
         let Some(agent) = self.agent.as_mut() else {
-            return DriverStartOutcome::Failed {
+            return Err(DriverStartOutcome::Failed {
                 error: failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED),
                 retryable: false,
-            };
+            });
         };
         let setup = agent.connection.prepare_turn_setup(turn_request);
         tokio::pin!(setup);
@@ -280,14 +322,14 @@ impl WorkerActor {
                 }
             };
             match step {
-                StartStep::Done(result) => return start_result_outcome(result),
+                StartStep::Done(result) => return Ok(result),
                 StartStep::Command(command) => match start_command_outcome(command) {
                     StartCommandOutcome::Continue => {}
                     StartCommandOutcome::Interrupted => {
-                        return DriverStartOutcome::Interrupted;
+                        return Err(DriverStartOutcome::Interrupted);
                     }
                     StartCommandOutcome::Close { reply, reason } => {
-                        return DriverStartOutcome::CloseRequested { reply, reason };
+                        return Err(DriverStartOutcome::CloseRequested { reply, reason });
                     }
                 },
             }

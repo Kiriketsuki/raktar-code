@@ -100,7 +100,7 @@ impl AcpError {
                 "agent answered initialize in the protocol version 2 form".to_owned()
             }
             Self::ModelNotAdvertised { model } | Self::ModelRefused { model } => {
-                format!("The agent does not offer model {model}. Choose another model.")
+                Self::unstarted_thread_model_message(model)
             }
             Self::TurnAlreadyActive => "a turn is already active".to_owned(),
             Self::NoActiveTurn => "no turn is active".to_owned(),
@@ -111,6 +111,18 @@ impl AcpError {
             Self::ProtocolError => "agent rejected the request".to_owned(),
             Self::Internal => "internal driver error".to_owned(),
         }
+    }
+
+    /// Safe message for a model error in a thread with no turn yet (spec 05 E20).
+    pub fn unstarted_thread_model_message(model: &str) -> String {
+        format!("The agent does not offer model {model}. Choose another model.")
+    }
+
+    /// Safe message for a model error in a started thread (spec 05 E20).
+    pub fn started_thread_model_message(model: &str) -> String {
+        format!(
+            "The agent does not offer model {model}. Start a new thread with another model, or set the agent that offers this model."
+        )
     }
 
     /// Advertised sign-in method names for a sign-in error.

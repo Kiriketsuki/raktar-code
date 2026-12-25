@@ -16,8 +16,9 @@ use raktar_server::thread_parts::ThreadProjection;
 use worker_end_setup_support::{
     GATE_CONTENT, GATE_FILE_NAME, MODEL_B, MODELS_TWO, PROJECT_ID, PROMPT_LINE, REQUEST_LOG_NAME,
     RUN_COUNTER_NAME, SET_CONFIG_LINE, TAG_FIELD, TAG_MODEL_NOT_ADVERTISED, THREAD_ID,
-    assert_model_error_message, count_log_line, find_error_item, path_string, save_setup_agent,
-    seed_ready_with_options, send_turn, set_permission_mode,
+    assert_model_error_message, assert_started_thread_model_error_message, count_log_line,
+    find_error_item, path_string, save_setup_agent, seed_ready_with_options, send_turn,
+    set_permission_mode,
 };
 
 const MODES_CODE_PLAN: &str = "code:code=Code,plan=Plan";
@@ -117,7 +118,7 @@ async fn run_live_worker_setup_case(
         Some(expected_tag)
     );
     if check_model_message {
-        assert_model_error_message(error, MODEL_B);
+        assert_started_thread_model_error_message(error, MODEL_B);
     }
     assert_eq!(turn_support::counter_lines(&runs_path), SINGLE_RUN_COUNT);
     assert_eq!(count_log_line(&log_path, SET_CONFIG_LINE), TWO_SETUP_CALLS);

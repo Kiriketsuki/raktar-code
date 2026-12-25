@@ -6,6 +6,9 @@ use std::sync::Arc;
 use raktar_client::{ThreadNote, ThreadPhase};
 use serde_json::Value;
 
+pub(crate) const HAS_OLDER_ITEMS_FIELD: &str = "has_older_items";
+pub(crate) const OLDER_PAGE_TOKEN_FIELD: &str = "older_page_token";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadFailure {
     pub cause: String,
@@ -76,5 +79,19 @@ impl Eq for ThreadData {}
 impl ThreadData {
     pub fn content(&self) -> Option<&Value> {
         self.projection.as_deref()
+    }
+
+    pub fn has_older_items(&self) -> bool {
+        self.content()
+            .and_then(|value| value.get(HAS_OLDER_ITEMS_FIELD))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn older_page_token(&self) -> Option<&str> {
+        self.content()
+            .and_then(|value| value.get(OLDER_PAGE_TOKEN_FIELD))
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
     }
 }

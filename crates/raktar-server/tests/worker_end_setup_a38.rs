@@ -17,8 +17,8 @@ use raktar_server::thread_parts::ThreadProjection;
 use worker_end_setup_support::{
     GATE_CONTENT, GATE_FILE_NAME, MODEL_ALPHA, MODEL_B, MODELS_TWO, PROJECT_ID, PROMPT_LINE,
     REQUEST_LOG_NAME, SET_CONFIG_LINE, TAG_FIELD, TAG_MODEL_NOT_ADVERTISED, THREAD_ID,
-    assert_model_error_message, count_log_line, find_error_item, path_string, save_setup_agent,
-    send_turn,
+    assert_model_error_message, assert_started_thread_model_error_message, count_log_line,
+    find_error_item, path_string, save_setup_agent, send_turn,
 };
 
 const HELD_SETUP_WAIT: Duration = Duration::from_millis(150);
@@ -175,7 +175,7 @@ async fn run_removed_model_case() {
         turn_support::body_text(error, TAG_FIELD),
         Some(TAG_MODEL_NOT_ADVERTISED)
     );
-    assert_model_error_message(error, MODEL_B);
+    assert_started_thread_model_error_message(error, MODEL_B);
     assert_eq!(count_log_line(&log_path, PROMPT_LINE), ONE_PROMPT);
     stop_rig(rig).await;
 }

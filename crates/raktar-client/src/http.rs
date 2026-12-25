@@ -125,6 +125,25 @@ impl HttpClient {
         .await
     }
 
+    pub(crate) fn base_url(&self) -> &Url {
+        &self.base
+    }
+
+    pub(crate) async fn get_json(
+        &self,
+        url: Url,
+        name: &str,
+        bearer: Option<&SessionToken>,
+    ) -> Result<Value, ClientError> {
+        let mut request = self.client.get(url);
+        if let Some(token) = bearer {
+            request = request.header(AUTHORIZATION, bearer_header(token)?);
+        }
+        let response = request.send().await.map_err(map_reqwest)?;
+        let written = read_response(response).await?;
+        Ok(decode_response(written, None, name)?.payload)
+    }
+
     pub(crate) async fn call(
         &self,
         path: &str,

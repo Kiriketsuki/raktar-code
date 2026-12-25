@@ -296,9 +296,7 @@ const fn parts_case(
     has_text: bool,
     overlay_open: bool,
     part_above_settings: bool,
-    want_overlay: bool,
-    want_panel: bool,
-    want_query: bool,
+    want: (bool, bool, bool),
 ) -> (SearchPartsInput, SearchPartsPlan) {
     (
         SearchPartsInput {
@@ -309,26 +307,40 @@ const fn parts_case(
             part_above_settings,
         },
         SearchPartsPlan {
-            overlay_open: want_overlay,
-            panel_part: want_panel,
-            query_part: want_query,
+            overlay_open: want.0,
+            panel_part: want.1,
+            query_part: want.2,
         },
     )
 }
 
 const SEARCH_PARTS_TABLE: [(SearchPartsInput, SearchPartsPlan); 12] = [
-    parts_case(Some(false), false, false, false, false, false, false, false),
-    parts_case(Some(false), false, true, false, false, false, false, true),
-    parts_case(Some(true), false, true, true, true, false, false, true),
-    parts_case(Some(false), true, false, false, false, false, false, false),
-    parts_case(Some(false), true, true, false, false, true, true, true),
-    parts_case(Some(false), true, true, false, true, false, false, false),
-    parts_case(Some(true), true, false, false, false, false, false, false),
-    parts_case(Some(true), true, true, false, false, false, false, false),
-    parts_case(Some(true), true, true, false, true, false, false, false),
-    parts_case(Some(true), true, false, true, false, true, true, false),
-    parts_case(Some(true), true, true, true, false, true, true, true),
-    parts_case(None, true, true, true, true, true, true, true),
+    parts_case(
+        Some(false),
+        false,
+        false,
+        false,
+        false,
+        (false, false, false),
+    ),
+    parts_case(Some(false), false, true, false, false, (false, false, true)),
+    parts_case(Some(true), false, true, true, true, (false, false, true)),
+    parts_case(
+        Some(false),
+        true,
+        false,
+        false,
+        false,
+        (false, false, false),
+    ),
+    parts_case(Some(false), true, true, false, false, (true, true, true)),
+    parts_case(Some(false), true, true, false, true, (false, false, false)),
+    parts_case(Some(true), true, false, false, false, (false, false, false)),
+    parts_case(Some(true), true, true, false, false, (false, false, false)),
+    parts_case(Some(true), true, true, false, true, (false, false, false)),
+    parts_case(Some(true), true, false, true, false, (true, true, false)),
+    parts_case(Some(true), true, true, true, false, (true, true, true)),
+    parts_case(None, true, true, true, true, (true, true, true)),
 ];
 
 #[test]

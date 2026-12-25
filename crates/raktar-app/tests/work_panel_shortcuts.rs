@@ -108,6 +108,7 @@ fn catalog() -> CatalogData {
 
 fn thread_data() -> ThreadData {
     ThreadData {
+        environment_id: Some("env-1".to_string()),
         thread_id: "t1".to_string(),
         revision: 0,
         phase: raktar_client::ThreadPhase::Live,
@@ -150,6 +151,7 @@ fn open_thread(
     let mut visual = VisualTestContext::from_window(window, cx);
     support::draw(&mut visual);
     with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_shell_event(support::connected_snapshot("env-1"), Duration::ZERO, cx);
         view.open_route(
             Route::Thread {
                 environment_id: "env-1".to_string(),

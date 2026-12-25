@@ -20,6 +20,15 @@ on:
         options:
           - 'debug'
           - 'release'
+      system:
+        description: 'Operating system to run (windows, linux, both)'
+        required: false
+        default: 'windows'
+        type: choice
+        options:
+          - 'windows'
+          - 'linux'
+          - 'both'
 
 permissions:
   contents: read
@@ -31,6 +40,7 @@ concurrency:
 jobs:
   app-window-run:
     name: Run the app in a window
+    if: ${{ (inputs.system || 'windows') == 'windows' || inputs.system == 'both' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -63,5 +73,77 @@ jobs:
         with:
           name: app-window-run
           path: ${{ runner.temp }}/app-window-run/artifact
+          if-no-files-found: error
+          retention-days: 7
+
+  app-window-run-linux:
+    name: Run the app in a window on Linux
+    if: ${{ inputs.system == 'linux' || inputs.system == 'both' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux system libraries
+        uses: ./.github/actions/linux-build-deps
+      - name: Install Linux window run packages
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            libwayland-client0 \
+            libwayland-egl1 \
+            libvulkan1 \
+            libegl1 \
+            libegl-mesa0 \
+            libgl1-mesa-dri \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            mesa-utils \
+            fontconfig \
+            fonts-dejavu-core \
+            xvfb \
+            openbox \
+            xfwm4 \
+            x11-utils \
+            xdotool \
+            scrot \
+            sway \
+            labwc \
+            wlr-randr \
+            wlrctl \
+            grim \
+            wtype \
+            jq
+      - name: Install the Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          cache: false
+      - name: Restore and save the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the app and the server (debug)
+        if: ${{ (inputs.profile || 'debug') == 'debug' }}
+        run: cargo build --bin raktar --bin raktar-server --example window_picture_check
+      - name: Build the app and the server (release)
+        if: ${{ inputs.profile == 'release' }}
+        run: cargo build --release --bin raktar --bin raktar-server --example window_picture_check
+      - name: Run the app in a window on Linux
+        shell: bash
+        env:
+          APP_WINDOW_RUN_PROGRAMS_DIR: ${{ inputs.profile == 'release' && format('{0}/target/release', github.workspace) || format('{0}/target/debug', github.workspace) }}
+          APP_WINDOW_RUN_OUT_DIR: ${{ runner.temp }}/app-window-run-linux/artifact
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/app-window-run/linux/run.sh"
+      - name: Upload the Linux run artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app-window-run-linux
+          path: ${{ runner.temp }}/app-window-run-linux/artifact
           if-no-files-found: error
           retention-days: 7

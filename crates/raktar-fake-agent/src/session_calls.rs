@@ -169,6 +169,10 @@ pub(crate) async fn handle_load_session(
     log_request(options, "session/load");
     log_request(options, &format!("session/load id={}", request.session_id));
     let count = next_load_count(options)?;
+    crate::stderr_script::maybe_exit_with_stderr_file(
+        options,
+        options.stderr_on_load_file.as_deref(),
+    )?;
     if options.exit_on_load || options.exit_on_load_count == Some(count) {
         std::process::exit(0);
     }
@@ -241,6 +245,10 @@ pub(crate) async fn handle_resume_session(
         options,
         &format!("session/resume id={}", request.session_id),
     );
+    crate::stderr_script::maybe_exit_with_stderr_file(
+        options,
+        options.stderr_on_load_file.as_deref(),
+    )?;
     if options.exit_on_load {
         std::process::exit(0);
     }
@@ -271,7 +279,7 @@ pub(crate) async fn handle_resume_session(
 pub(crate) async fn handle_close_session(
     _request: CloseSessionRequest,
     responder: Responder<CloseSessionResponse>,
-    _cx: ConnectionTo<Client>,
+    cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/close");
@@ -308,7 +316,30 @@ pub(crate) async fn handle_close_session(
         )?;
     }
     options.sleep_before_close_session().await;
+    if options.ask_permission_on_close {
+        return spawn_close_permission(cx, responder, options);
+    }
     responder.respond(CloseSessionResponse::new())
+}
+
+fn spawn_close_permission(
+    cx: ConnectionTo<Client>,
+    responder: Responder<CloseSessionResponse>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    let task_cx = cx.clone();
+    let permission = crate::permissions::permission_request_for(
+        options,
+        ToolKind::Execute,
+        "Ask during worker close",
+    );
+    let outcome_file = options.permission_outcome_file.clone();
+    cx.spawn(async move {
+        let reply = task_cx.send_request(permission).block_task().await?;
+        let choice = crate::permissions::permission_choice(&reply.outcome);
+        crate::permissions::record_permission_outcome(outcome_file.as_deref(), &choice);
+        responder.respond(CloseSessionResponse::new())
+    })
 }
 
 pub(crate) async fn handle_delete_session(

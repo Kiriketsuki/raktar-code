@@ -6,7 +6,10 @@ Built for **rattle, rust, and blood**.
 
 ## Status
 
-This is early work. Nothing is ready to use yet. The first milestone sets up the toolchain, the project rules and the behaviour specs.
+This is early work. Nothing is ready to use yet.
+The desktop app runs on Windows.
+On Linux it opens its window, and the main steps there still need a check (#704).
+On macOS it comes later, and today it shows no text there yet (#706).
 
 ## Log files
 
@@ -16,6 +19,16 @@ On Windows it is under `%LOCALAPPDATA%`.
 On Linux and macOS it is under `~/.local/share` unless `XDG_DATA_HOME` is set.
 Inspect a log file before you send it to somebody.
 A path in the log can hold the name of a person.
+
+## Linux system libraries
+
+The Linux x64 release package needs glibc 2.35 or newer.
+Building the desktop app on Debian or Ubuntu needs `pkg-config`, `libfontconfig-dev`, `libfreetype-dev`, `libxcb1-dev`, `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
+Running the desktop app on Linux needs `libxcb1`, `libxcb-xkb1`, `libxkbcommon0` and `libxkbcommon-x11-0`.
+Wayland sessions also need `libwayland-client0` and `libwayland-egl1`.
+Drawing needs `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers`, `libegl-mesa0` or `libgl1-mesa-dri`.
+Text needs a font package, such as `fonts-dejavu-core`.
+See [docs/toolchain.md](docs/toolchain.md) for the full list and font notes.
 
 ## Stack
 

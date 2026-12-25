@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
+use gpui::{AnyWindowHandle, App, AppContext, Global, Window};
 use raktar_client::{
     AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, CreateThreadInput,
     DeleteThreadInput, EditQueuedMessageInput, EmergencyStopInput, LocalAgentSettingsUpdate,
@@ -12,6 +12,7 @@ use raktar_client::{
     StopThreadInput, VisitThreadInput,
 };
 
+use crate::control_look::remove_window_focus_state;
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
 use crate::local_state::{Draft, LocalState, SavedThreadTexts};
 use crate::model_choice::LastModelChoice;
@@ -21,11 +22,13 @@ use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::state_writer::{PreferenceReadOutcome, StateWriteRunner};
 use crate::storage::{FileStateStore, LocalStateStore, PREFERENCES_FILE, app_data_dir};
 use crate::welcome_gate_model::LocalSettingsState;
-use crate::window_placement::{Placement, PlacementTracker, Rect};
+use crate::window_frame::window_bounds_state;
+use crate::window_placement::{Placement, PlacementTracker, Rect, WindowBoundsKind};
 
 /// App state that outlives the main window. The runtime stops the server on quit.
 pub struct AppRuntime {
     shell: Option<ShellHandle>,
+    main_window: Option<AnyWindowHandle>,
     placement: PlacementTracker,
     store: Option<FileStateStore>,
     started: Instant,
@@ -34,6 +37,8 @@ pub struct AppRuntime {
     local_settings: LocalSettingsState,
     local_settings_path: Option<PathBuf>,
     shortcut_bindings: AppliedShortcuts,
+    last_environment_identity: Option<String>,
+    window_replacement_pending: bool,
 }
 
 impl Global for AppRuntime {}
@@ -60,6 +65,7 @@ impl AppRuntime {
         let local_settings_path = store.as_ref().map(FileStateStore::preferences_path);
         Self {
             shell,
+            main_window: None,
             placement,
             store,
             started,
@@ -68,8 +74,34 @@ impl AppRuntime {
             local_settings,
             local_settings_path,
             shortcut_bindings: default_shortcuts(),
+            last_environment_identity: None,
+            window_replacement_pending: false,
         }
     }
+}
+
+pub(crate) fn window_replacement_pending(cx: &App) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.window_replacement_pending)
+}
+
+pub(crate) fn set_window_replacement_pending(cx: &mut App, pending: bool) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>().window_replacement_pending = pending;
+}
+
+pub(crate) fn last_environment_identity(cx: &App) -> Option<String> {
+    cx.try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.last_environment_identity.clone())
+}
+
+pub(crate) fn set_last_environment_identity(cx: &mut App, identity: String) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>().last_environment_identity = Some(identity);
 }
 
 pub(crate) fn initial_local_settings(cx: &App) -> LocalSettingsState {
@@ -138,6 +170,22 @@ pub(crate) fn current_placement(cx: &App) -> Option<Placement> {
         .map(|runtime| runtime.placement.placement())
 }
 
+pub(crate) fn set_main_window_handle(cx: &mut App, handle: Option<AnyWindowHandle>) {
+    if cx.has_global::<AppRuntime>() {
+        cx.global_mut::<AppRuntime>().main_window = handle;
+    }
+}
+
+pub(crate) fn set_pending_initial_maximize(cx: &mut App, pending: bool) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now = runtime_now(&*cx);
+    cx.global_mut::<AppRuntime>()
+        .placement
+        .set_pending_initial_maximize(pending, now);
+}
+
 pub(crate) fn has_shell(cx: &App) -> bool {
     cx.try_global::<AppRuntime>()
         .is_some_and(|runtime| runtime.shell.is_some())
@@ -150,6 +198,9 @@ pub(crate) fn saved_sidebar_open(cx: &App) -> bool {
 
 pub(crate) fn snapshot_error(cx: &App) -> Option<String> {
     let runtime = cx.try_global::<AppRuntime>()?;
+    if runtime.window_replacement_pending {
+        return None;
+    }
     let shell = runtime.shell.as_ref()?;
     shell
         .request_snapshot()
@@ -164,7 +215,11 @@ pub(crate) fn drain_shell_events(cx: &App) -> Vec<ShellEvent> {
 }
 
 pub(crate) fn retry_shell(cx: &App) -> Option<String> {
-    let shell = cx.try_global::<AppRuntime>()?.shell.as_ref()?;
+    let runtime = cx.try_global::<AppRuntime>()?;
+    if runtime.window_replacement_pending {
+        return None;
+    }
+    let shell = runtime.shell.as_ref()?;
     shell
         .request_retry()
         .err()
@@ -172,7 +227,11 @@ pub(crate) fn retry_shell(cx: &App) -> Option<String> {
 }
 
 pub(crate) fn set_shell_thread(cx: &App, route: Option<String>) -> Option<String> {
-    let shell = cx.try_global::<AppRuntime>()?.shell.as_ref()?;
+    let runtime = cx.try_global::<AppRuntime>()?;
+    if runtime.window_replacement_pending {
+        return None;
+    }
+    let shell = runtime.shell.as_ref()?;
     shell
         .set_thread(route)
         .err()
@@ -184,13 +243,7 @@ pub(crate) fn start_project_create(
     command_id: String,
     input: CreateProjectInput,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_project_create(command_id, input).is_ok()
+    with_shell(cx, |shell| shell.start_project_create(command_id, input))
 }
 
 pub(crate) fn start_file_content_read(
@@ -199,15 +252,9 @@ pub(crate) fn start_file_content_read(
     folder: String,
     file_path: String,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell
-        .start_file_content_read(read_id, folder, file_path)
-        .is_ok()
+    with_shell(cx, |shell| {
+        shell.start_file_content_read(read_id, folder, file_path)
+    })
 }
 
 pub(crate) fn start_file_diff_read(
@@ -218,21 +265,15 @@ pub(crate) fn start_file_diff_read(
     previous_path: Option<String>,
     ignore_white_space: bool,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell
-        .start_file_diff_read(
+    with_shell(cx, |shell| {
+        shell.start_file_diff_read(
             read_id,
             folder,
             file_path,
             previous_path,
             ignore_white_space,
         )
-        .is_ok()
+    })
 }
 
 pub(crate) fn start_history_page_read(
@@ -241,25 +282,13 @@ pub(crate) fn start_history_page_read(
     thread_id: String,
     token: String,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell
-        .start_history_page_read(request_id, thread_id, token)
-        .is_ok()
+    with_shell(cx, |shell| {
+        shell.start_history_page_read(request_id, thread_id, token)
+    })
 }
 
 pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_send_message(command_id, input).is_ok()
+    with_shell(cx, |shell| shell.start_send_message(command_id, input))
 }
 
 pub(crate) fn start_set_thread_permission_mode(
@@ -267,15 +296,9 @@ pub(crate) fn start_set_thread_permission_mode(
     command_id: String,
     input: SetThreadPermissionModeInput,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell
-        .start_set_thread_permission_mode(command_id, input)
-        .is_ok()
+    with_shell(cx, |shell| {
+        shell.start_set_thread_permission_mode(command_id, input)
+    })
 }
 
 pub(crate) fn start_edit_queued_message(
@@ -284,15 +307,9 @@ pub(crate) fn start_edit_queued_message(
     attempt_id: u64,
     input: EditQueuedMessageInput,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell
-        .start_edit_queued_message(command_id, attempt_id, input)
-        .is_ok()
+    with_shell(cx, |shell| {
+        shell.start_edit_queued_message(command_id, attempt_id, input)
+    })
 }
 
 pub(crate) fn start_remove_queued_message(
@@ -300,13 +317,9 @@ pub(crate) fn start_remove_queued_message(
     command_id: String,
     input: RemoveQueuedMessageInput,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_remove_queued_message(command_id, input).is_ok()
+    with_shell(cx, |shell| {
+        shell.start_remove_queued_message(command_id, input)
+    })
 }
 
 pub(crate) fn start_create_thread(cx: &App, command_id: String, input: CreateThreadInput) -> bool {
@@ -320,6 +333,7 @@ pub(crate) fn with_shell(
     ) -> Result<(), crate::shell_runner::ShellWorkerError>,
 ) -> bool {
     cx.try_global::<AppRuntime>()
+        .filter(|runtime| !runtime.window_replacement_pending)
         .and_then(|runtime| runtime.shell.as_ref())
         .is_some_and(|shell| run(shell).is_ok())
 }
@@ -354,7 +368,7 @@ pub(crate) fn link_draft_for_save(
     target: crate::local_state::PromotionTarget,
     message_id: &str,
 ) {
-    if !cx.has_global::<AppRuntime>() {
+    if !cx.has_global::<AppRuntime>() || window_replacement_pending(cx) {
         return;
     }
     cx.global_mut::<AppRuntime>()
@@ -397,7 +411,7 @@ pub(crate) fn request_check(cx: &App, command_id: String, input: CheckRequestInp
 }
 
 pub(crate) fn save_before_send(cx: &mut App, message_id: String, save: SendSave) {
-    if !cx.has_global::<AppRuntime>() {
+    if !cx.has_global::<AppRuntime>() || window_replacement_pending(cx) {
         return;
     }
     cx.global_mut::<AppRuntime>()
@@ -420,7 +434,7 @@ pub(crate) fn record_sent_copy(
     message_id: &str,
     text: &str,
 ) {
-    if !cx.has_global::<AppRuntime>() {
+    if !cx.has_global::<AppRuntime>() || window_replacement_pending(cx) {
         return;
     }
     cx.global_mut::<AppRuntime>()
@@ -433,24 +447,22 @@ pub(crate) fn local_state(cx: &App) -> Option<LocalState> {
         .map(|runtime| runtime.state_writer.state().clone())
 }
 
-pub(crate) fn set_drafts(cx: &mut App, drafts: BTreeMap<String, Draft>) {
-    if !cx.has_global::<AppRuntime>() {
+fn with_gated_writer(cx: &mut App, write: impl FnOnce(&mut StateWriteRunner, i64)) {
+    if !cx.has_global::<AppRuntime>() || window_replacement_pending(cx) {
         return;
     }
     let now_ms = duration_ms(runtime_now(&*cx));
-    cx.global_mut::<AppRuntime>()
-        .state_writer
-        .set_drafts(drafts, now_ms);
+    write(&mut cx.global_mut::<AppRuntime>().state_writer, now_ms);
+}
+
+pub(crate) fn set_drafts(cx: &mut App, drafts: BTreeMap<String, Draft>) {
+    with_gated_writer(cx, |writer, now_ms| writer.set_drafts(drafts, now_ms));
 }
 
 pub(crate) fn set_last_model_choice(cx: &mut App, choice: Option<LastModelChoice>) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let now_ms = duration_ms(runtime_now(&*cx));
-    cx.global_mut::<AppRuntime>()
-        .state_writer
-        .set_last_model_choice(choice, now_ms);
+    with_gated_writer(cx, |writer, now_ms| {
+        writer.set_last_model_choice(choice, now_ms);
+    });
 }
 
 pub(crate) fn with_drafts<R>(
@@ -470,13 +482,9 @@ pub(crate) fn with_sidebar_visits<R>(
 }
 
 pub(crate) fn set_draft_text(cx: &mut App, draft_id: &str, text: String) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let now_ms = duration_ms(runtime_now(&*cx));
-    cx.global_mut::<AppRuntime>()
-        .state_writer
-        .set_draft_text(draft_id, text, now_ms);
+    with_gated_writer(cx, |writer, now_ms| {
+        writer.set_draft_text(draft_id, text, now_ms);
+    });
 }
 
 pub(crate) fn drafts_revision(cx: &App) -> u64 {
@@ -498,33 +506,21 @@ pub(crate) fn with_thread_texts<R>(
 }
 
 pub(crate) fn set_thread_texts(cx: &mut App, thread_texts: SavedThreadTexts) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let now_ms = duration_ms(runtime_now(&*cx));
-    cx.global_mut::<AppRuntime>()
-        .state_writer
-        .set_thread_texts(thread_texts, now_ms);
+    with_gated_writer(cx, |writer, now_ms| {
+        writer.set_thread_texts(thread_texts, now_ms);
+    });
 }
 
 pub(crate) fn set_thread_text(cx: &mut App, key: &crate::local_state::ThreadTextKey, text: String) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let now_ms = duration_ms(runtime_now(&*cx));
-    cx.global_mut::<AppRuntime>()
-        .state_writer
-        .set_thread_text(key, text, now_ms);
+    with_gated_writer(cx, |writer, now_ms| {
+        writer.set_thread_text(key, text, now_ms);
+    });
 }
 
 pub(crate) fn delete_thread_saved_texts(cx: &mut App, key: &crate::local_state::ThreadTextKey) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let now_ms = duration_ms(runtime_now(&*cx));
-    cx.global_mut::<AppRuntime>()
-        .state_writer
-        .delete_thread_texts(key, now_ms);
+    with_gated_writer(cx, |writer, now_ms| {
+        writer.delete_thread_texts(key, now_ms);
+    });
 }
 
 pub(crate) fn write_thread_texts_now(cx: &mut App) {
@@ -535,6 +531,16 @@ pub(crate) fn write_thread_texts_now(cx: &mut App) {
     cx.global_mut::<AppRuntime>()
         .state_writer
         .write_thread_texts_now(now_ms);
+}
+
+pub(crate) fn write_drafts_now(cx: &mut App) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .write_drafts_now(now_ms);
 }
 
 pub(crate) fn saved_text_recovery_needed(cx: &App) -> bool {
@@ -565,7 +571,7 @@ pub(crate) fn accept_saved_copy(
     key: &crate::local_state::ThreadTextKey,
     message_id: &str,
 ) {
-    if !cx.has_global::<AppRuntime>() {
+    if !cx.has_global::<AppRuntime>() || window_replacement_pending(cx) {
         return;
     }
     let now_ms = duration_ms(runtime_now(&*cx));
@@ -579,7 +585,7 @@ pub(crate) fn dismiss_saved_copy(
     key: &crate::local_state::ThreadTextKey,
     message_id: &str,
 ) {
-    if !cx.has_global::<AppRuntime>() {
+    if !cx.has_global::<AppRuntime>() || window_replacement_pending(cx) {
         return;
     }
     let now_ms = duration_ms(runtime_now(&*cx));
@@ -593,7 +599,7 @@ pub(crate) fn fail_saved_send(
     key: &crate::local_state::ThreadTextKey,
     message_id: &str,
 ) -> Option<crate::saved_text::SavedTextEffect> {
-    if !cx.has_global::<AppRuntime>() {
+    if !cx.has_global::<AppRuntime>() || window_replacement_pending(cx) {
         return None;
     }
     let now_ms = duration_ms(runtime_now(&*cx));
@@ -634,7 +640,7 @@ pub(crate) fn set_sidebar_open(cx: &mut App, open: bool) {
 }
 
 pub(crate) fn record_thread_visit(cx: &mut App, thread_id: &str, visited_at_ms: i64) {
-    if !cx.has_global::<AppRuntime>() {
+    if !cx.has_global::<AppRuntime>() || window_replacement_pending(cx) {
         return;
     }
     let now_ms = duration_ms(runtime_now(&*cx));
@@ -657,24 +663,22 @@ fn shutdown_app(cx: &mut App) {
     if !cx.has_global::<AppRuntime>() {
         return;
     }
+    let need_live = {
+        let tracker = &cx.global::<AppRuntime>().placement;
+        tracker.has_pending_save() && tracker.preserves_normal_bounds()
+    };
+    let live = live_bounds_if(cx, need_live);
     let runtime = cx.global_mut::<AppRuntime>();
     if let Some(shell) = runtime.shell.take()
         && shell.shutdown().is_err()
     {
         // Quit cannot report a failed worker join to the person.
     }
-    if let Some(record) = runtime.placement.flush_on_quit() {
-        let saved = match runtime.store.as_ref() {
-            Some(store) => store.save_window_placement(&record),
-            None => Ok(()),
-        };
-        if let Err(_error) = saved {
-            // No window remains to report a failed placement write during quit.
-        } else {
-            runtime.placement.mark_saved();
-        }
+    let now = runtime.started.elapsed();
+    if let Some(record) = runtime.placement.flush_on_quit_live(live, now) {
+        save_placement_record(runtime, record, None);
     }
-    let now_ms = duration_ms(runtime.started.elapsed());
+    let now_ms = duration_ms(now);
     runtime.state_writer.shutdown(now_ms);
 }
 
@@ -682,17 +686,19 @@ pub(crate) fn poll_placement(now: Duration, cx: &mut App) {
     if !cx.has_global::<AppRuntime>() {
         return;
     }
+    let need_live = {
+        let tracker = &cx.global::<AppRuntime>().placement;
+        if !tracker.is_save_due(now) {
+            return;
+        }
+        tracker.preserves_normal_bounds()
+    };
+    let live = live_bounds_if(cx, need_live);
     let runtime = cx.global_mut::<AppRuntime>();
-    let Some(record) = runtime.placement.take_due_record(now) else {
+    let Some(record) = runtime.placement.take_due_record_live(now, live) else {
         return;
     };
-    match runtime.store.as_ref() {
-        Some(store) => match store.save_window_placement(&record) {
-            Ok(()) => runtime.placement.mark_saved(),
-            Err(_error) => runtime.placement.retry_after_failure(now),
-        },
-        None => runtime.placement.mark_saved(),
-    }
+    save_placement_record(runtime, record, Some(now));
 }
 
 pub(crate) fn poll_state_writer(now: Duration, cx: &mut App) -> Vec<PreferenceWriteOutcome> {
@@ -742,30 +748,18 @@ pub(crate) fn save_preferences_now(
         .save_preferences_now(preferences, changed);
 }
 
-pub(crate) fn save_placement_on_close(window: &mut Window, cx: &mut App) {
+pub(crate) fn close_main_window_cleanup(window: &mut Window, cx: &mut App) {
+    remove_window_focus_state(window.window_handle(), cx);
     if !cx.has_global::<AppRuntime>() {
         return;
     }
-    let (bounds, maximized) = window_bounds_of(window);
+    let (bounds, kind) = window_bounds_state(window);
     let runtime = cx.global_mut::<AppRuntime>();
-    let record = runtime.placement.close_record(bounds, maximized);
-    if let Some(store) = runtime.store.as_ref() {
-        match store.save_window_placement(&record) {
-            Ok(()) => runtime.placement.mark_saved(),
-            Err(_error) => runtime
-                .placement
-                .retry_after_failure(runtime.started.elapsed()),
-        }
-    }
-}
-
-pub(crate) fn flush_state_on_close(cx: &mut App) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let runtime = cx.global_mut::<AppRuntime>();
-    let now_ms = duration_ms(runtime.started.elapsed());
-    runtime.state_writer.flush_now(now_ms);
+    runtime.main_window = None;
+    let now = runtime.started.elapsed();
+    let record = runtime.placement.close_record_live(bounds, kind, now);
+    save_placement_record(runtime, record, Some(now));
+    runtime.state_writer.flush_now(duration_ms(now));
 }
 
 pub(crate) fn duration_ms(now: Duration) -> i64 {
@@ -776,20 +770,29 @@ pub(crate) fn runtime_now(cx: &impl AppContext) -> Duration {
     cx.read_global(|runtime: &AppRuntime, _| runtime.started.elapsed())
 }
 
-pub(crate) fn window_bounds_of(window: &Window) -> (Rect, bool) {
-    match window.window_bounds() {
-        WindowBounds::Windowed(bounds) => (window_rect(bounds), false),
-        WindowBounds::Maximized(bounds) => (window_rect(bounds), true),
-        // Fullscreen waits for a later part of spec 08. Its restore bounds save as normal bounds.
-        WindowBounds::Fullscreen(bounds) => (window_rect(bounds), false),
-    }
+pub(crate) fn runtime_now_or_zero(cx: &App) -> Duration {
+    cx.try_global::<AppRuntime>()
+        .map_or(Duration::ZERO, |runtime| runtime.started.elapsed())
 }
 
-fn window_rect(bounds: Bounds<Pixels>) -> Rect {
-    Rect {
-        x: bounds.origin.x.as_f32().round() as i32,
-        y: bounds.origin.y.as_f32().round() as i32,
-        width: bounds.size.width.as_f32().round() as i32,
-        height: bounds.size.height.as_f32().round() as i32,
+fn live_bounds_if(cx: &mut App, need: bool) -> Option<(Rect, WindowBoundsKind)> {
+    let handle = need
+        .then(|| cx.try_global::<AppRuntime>()?.main_window)
+        .flatten()?;
+    handle
+        .update(cx, |_, window, _| window_bounds_state(window))
+        .ok()
+}
+
+fn save_placement_record(runtime: &mut AppRuntime, record: Placement, retry_at: Option<Duration>) {
+    let saved = runtime.placement.saved_record(record);
+    let written = runtime
+        .store
+        .as_ref()
+        .map_or(Ok(()), |store| store.save_saved_window_placement(&saved));
+    if written.is_ok() {
+        runtime.placement.mark_saved();
+    } else if let Some(now) = retry_at {
+        runtime.placement.retry_after_failure(now);
     }
 }

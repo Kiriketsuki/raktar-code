@@ -7,11 +7,11 @@ use serde_json::Value;
 
 use crate::control_pictures::control_pictures;
 pub(crate) use crate::item_kinds::{KnownItemType, log_unknown_item_types};
-use crate::plan_row::plan_summary;
+use crate::plan_row::{plan_has_detail, plan_summary};
 use crate::thought_label::thought_label;
 use crate::thread_status::{
-    STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PENDING,
-    STATUS_RUNNING, STATUS_WAITING,
+    STATUS_CANCELLED, STATUS_FAILED, STATUS_INTERRUPTED, STATUS_PENDING, STATUS_RUNNING,
+    STATUS_WAITING,
 };
 pub use crate::tool_row_detail::DetailSection;
 pub(crate) use crate::tool_row_detail::{ToolDetail, ToolDetailCache, sync_tool_details};
@@ -41,12 +41,6 @@ const DECISION_APPROVE: &str = "approve";
 const DECISION_DECLINE: &str = "decline";
 const STATUS_DECLINED: &str = "declined";
 const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
-const PLAN_ENDED_STATUSES: [&str; 4] = [
-    STATUS_COMPLETED,
-    STATUS_FAILED,
-    STATUS_CANCELLED,
-    STATUS_INTERRUPTED,
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolRowKind {
@@ -151,9 +145,19 @@ pub struct ToolRow {
     pub changed_files: Vec<String>,
     pub item_status: Option<String>,
     pub thought: Option<String>,
-    /// A plan with an open step whose item is not yet ended. Spec 11 B19 keeps
-    /// such a row visible below the final message of an ended run.
+    /// A plan item that has not ended and stays visible below the final
+    /// message of an ended run under spec 11 B19.
     pub plan_open: bool,
+}
+
+impl ToolRow {
+    pub fn display_label(&self, open: bool) -> String {
+        if self.kind == ToolRowKind::Reasoning && open {
+            texts::KIND_REASONING.to_string()
+        } else {
+            self.label.clone()
+        }
+    }
 }
 
 // Paths and agent text stay out of Debug output.
@@ -458,7 +462,8 @@ fn plan_row_item(
     time: Option<String>,
 ) -> Option<ToolRow> {
     let summary = plan_summary(item)?;
-    let plan_open = summary.done < summary.total && !PLAN_ENDED_STATUSES.contains(&status);
+    let has_detail = plan_has_detail(item);
+    let plan_open = status == STATUS_RUNNING;
     Some(ToolRow {
         item_id: item_id.to_string(),
         run_id,
@@ -470,7 +475,7 @@ fn plan_row_item(
             summary.current.as_deref(),
         ))),
         state_mark: None,
-        has_detail: true,
+        has_detail,
         time,
         text: None,
         changed_files: Vec::new(),
@@ -610,3 +615,7 @@ fn non_empty_text_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
 #[cfg(test)]
 #[path = "tool_rows_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tool_rows_plan_tests.rs"]
+mod plan_tests;

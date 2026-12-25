@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
-    KeyDownEvent, Render, Role, ScrollHandle, Stateful, Subscription, Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement,
+    KeyDownEvent, Render, Role, ScrollHandle, Stateful, Subscription, Window, div, point, px, rgb,
 };
 use raktar_client::ConnectionState;
 
@@ -29,6 +29,8 @@ use crate::main_window::{current_theme, heading_text};
 use crate::providers_page_fields::environment_name;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::settings_controls::render_page_heading;
+use crate::settings_model::SettingsPageId;
+use crate::settings_scroll::{self, PendingRowScroll};
 use crate::settings_texts;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{
@@ -52,8 +54,8 @@ const RESET_HINT: &str = "Select to reset to the default shortcut";
 const ROW_STEP_ONE: usize = 1;
 
 pub use crate::keyboard_bindings_texts::{
-    binding_clear_id, binding_condition_id, binding_conflict_id, binding_record_id,
-    binding_reset_id, binding_row_id, binding_save_id,
+    ROW_NEW_THREAD_ID, SEARCH_ENTRIES, binding_clear_id, binding_condition_id, binding_conflict_id,
+    binding_record_id, binding_reset_id, binding_row_id, binding_save_id,
 };
 
 struct RowFocusHandles {
@@ -92,6 +94,7 @@ pub struct KeyboardBindingsPage {
     open: bool,
     page_scroll: ScrollHandle,
     page_bar: Entity<ScrollBarView>,
+    pending_scroll: PendingRowScroll,
     row_focus: HashMap<BindingRowId, RowFocusHandles>,
     record_blur_sub: Option<(BindingRowId, Subscription)>,
     pending_return_row: Option<(BindingRowId, String, FocusHandle)>,
@@ -119,6 +122,7 @@ impl KeyboardBindingsPage {
             open: false,
             page_scroll,
             page_bar,
+            pending_scroll: PendingRowScroll::new(),
             row_focus: HashMap::new(),
             record_blur_sub: None,
             pending_return_row: None,
@@ -133,6 +137,19 @@ impl KeyboardBindingsPage {
 
     pub fn model(&self) -> &KeyboardBindingsModel {
         &self.model
+    }
+
+    pub(crate) fn set_pending_scroll(&mut self, pending: PendingRowScroll, cx: &mut App) {
+        settings_scroll::bind_bar_pending_clear(&self.page_bar, &pending, cx);
+        self.pending_scroll = pending;
+    }
+
+    pub(crate) fn focus_target_for_row(&self, row_id: &str) -> Option<FocusHandle> {
+        if row_id != ROW_NEW_THREAD_ID || !self.model.editable() {
+            return None;
+        }
+        let first = self.model.rows().first()?;
+        self.row_focus.get(&first.id).map(|h| h.record.clone())
     }
 
     pub fn is_recording(&self) -> bool {
@@ -157,6 +174,7 @@ impl KeyboardBindingsPage {
         self.open = false;
         self.pending_return_row = None;
         self.pending_focus_fallback = None;
+        self.page_scroll.set_offset(point(px(0.0), px(0.0)));
         let bar = self.page_bar.clone();
         bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         self.apply_event(KeyboardBindingsEvent::Leave, cx);
@@ -371,8 +389,10 @@ impl Render for KeyboardBindingsPage {
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
-            .on_key_down(cx.listener(move |_this, event: &KeyDownEvent, window, cx| {
+            .on_scroll(cx.listener(|this, _, _, _| this.pending_scroll.clear()))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if handle_scroll_key(&source, &bar, event, window, cx) {
+                    this.pending_scroll.clear();
                     cx.stop_propagation();
                 }
             }))
@@ -413,11 +433,15 @@ impl KeyboardBindingsPage {
             .child(section_heading(&theme, texts::SECTION_NEW_THREAD));
         if self.model.rows().is_empty() {
             return content
-                .child(note_label(
-                    KEYBOARD_BINDINGS_EMPTY_NOTE_ID,
-                    texts::EMPTY_ROWS_NOTE.to_string(),
-                    theme.palette.muted_foreground,
-                ))
+                .child(
+                    note_label(
+                        KEYBOARD_BINDINGS_EMPTY_NOTE_ID,
+                        texts::EMPTY_ROWS_NOTE.to_string(),
+                        theme.palette.muted_foreground,
+                    )
+                    .relative()
+                    .child(self.first_row_probe()),
+                )
                 .into_any_element();
         }
         for (index, row) in self.model.rows().iter().enumerate() {
@@ -426,6 +450,16 @@ impl KeyboardBindingsPage {
             }
         }
         content.into_any_element()
+    }
+
+    fn first_row_probe(&self) -> AnyElement {
+        settings_scroll::row_scroll_probe(
+            SettingsPageId::KeyboardBindings,
+            ROW_NEW_THREAD_ID,
+            self.page_scroll.clone(),
+            self.page_bar.clone(),
+            self.pending_scroll.clone(),
+        )
     }
 
     fn append_status_note(&self, content: Stateful<Div>, theme: &Theme) -> Stateful<Div> {
@@ -477,6 +511,9 @@ impl KeyboardBindingsPage {
                 .child(row_summary(index, row, action_name, theme))
                 .child(controls),
         );
+        if index == 0 {
+            card = card.relative().child(self.first_row_probe());
+        }
         if let Some(conflict) = self.model.row_conflict(row) {
             let warning = conflict.warning_text(self.model.environment().platform);
             card = card.child(note_label(
@@ -516,18 +553,40 @@ impl KeyboardBindingsPage {
         palette: Palette,
     ) -> Vec<ButtonSpec<'a>> {
         let number = index.saturating_add(ROW_STEP_ONE);
+        let reset_label = self.model.row_reset_label(row.id);
         let mut specs = vec![
             self.record_spec(index, row, action_name, &handles.record, palette),
-            self.clear_spec(index, number, row, action_name, handles, palette),
+            self.action_spec(
+                binding_clear_id(index),
+                texts::CLEAR_LABEL,
+                format!("Clear {action_name} shortcut {number}"),
+                CLEAR_HINT,
+                self.model.editable() && !row.recording && !row.is_empty_chord(),
+                &handles.clear,
+                &handles.record,
+                palette,
+                KeyboardBindingsEvent::ClearChord(row.id),
+            ),
         ];
-        if self.model.row_shows_save(row) {
-            specs.push(self.save_spec(index, number, row, action_name, handles, palette));
+        if let Some(save) = self.save_button_spec(index, number, row, action_name, handles, palette)
+        {
+            specs.push(save);
         }
-        specs.push(self.reset_spec(index, number, row, action_name, handles, palette));
+        specs.push(self.action_spec(
+            binding_reset_id(index),
+            reset_label,
+            format!("{reset_label} {action_name} shortcut {number}"),
+            RESET_HINT,
+            self.model.row_can_reset(row),
+            &handles.reset,
+            &handles.record,
+            palette,
+            KeyboardBindingsEvent::ResetRow(row.id),
+        ));
         specs
     }
 
-    fn clear_spec<'a>(
+    fn save_button_spec<'a>(
         &self,
         index: usize,
         number: usize,
@@ -535,64 +594,48 @@ impl KeyboardBindingsPage {
         action_name: &'static str,
         handles: &'a RowFocusHandles,
         palette: Palette,
-    ) -> ButtonSpec<'a> {
-        row_action_spec(
-            binding_clear_id(index),
-            texts::CLEAR_LABEL,
-            format!("Clear {action_name} shortcut {number}"),
-            CLEAR_HINT,
-            palette.border,
-            self.model.editable() && !row.recording && !row.is_empty_chord(),
-            &handles.clear,
-            &handles.record,
-            KeyboardBindingsEvent::ClearChord(row.id),
-        )
-    }
-
-    fn save_spec<'a>(
-        &self,
-        index: usize,
-        number: usize,
-        row: &BindingRow,
-        action_name: &'static str,
-        handles: &'a RowFocusHandles,
-        palette: Palette,
-    ) -> ButtonSpec<'a> {
+    ) -> Option<ButtonSpec<'a>> {
+        if !self.model.row_shows_save(row) {
+            return None;
+        }
         let label = self.model.row_save_label(row.id);
-        row_action_spec(
+        Some(self.action_spec(
             binding_save_id(index),
             label,
             format!("{label} {action_name} shortcut {number}"),
             SAVE_HINT,
-            palette.border,
             self.model.row_can_save(row),
             &handles.save,
             &handles.record,
+            palette,
             KeyboardBindingsEvent::SaveRow(row.id),
-        )
+        ))
     }
 
-    fn reset_spec<'a>(
+    #[allow(clippy::too_many_arguments)]
+    fn action_spec<'a>(
         &self,
-        index: usize,
-        number: usize,
-        row: &BindingRow,
-        action_name: &'static str,
-        handles: &'a RowFocusHandles,
+        id: String,
+        label: &'static str,
+        aria_label: String,
+        hint: &'static str,
+        enabled: bool,
+        focus: &'a FocusHandle,
+        return_to: &FocusHandle,
         palette: Palette,
+        event: KeyboardBindingsEvent,
     ) -> ButtonSpec<'a> {
-        let label = self.model.row_reset_label(row.id);
-        row_action_spec(
-            binding_reset_id(index),
-            label,
-            format!("{label} {action_name} shortcut {number}"),
-            RESET_HINT,
-            palette.border,
-            self.model.row_can_reset(row),
-            &handles.reset,
-            &handles.record,
-            KeyboardBindingsEvent::ResetRow(row.id),
-        )
+        ButtonSpec {
+            id,
+            label: label.to_string(),
+            aria_label,
+            hint,
+            border: palette.border,
+            enabled,
+            focus,
+            return_focus: Some(return_to.clone()),
+            event,
+        }
     }
 
     fn record_spec<'a>(
@@ -666,31 +709,6 @@ fn row_card(row_id: String, debug_id: String, theme: &Theme) -> Stateful<Div> {
         .border_1()
         .border_color(rgb(theme.palette.border))
         .rounded_sm()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn row_action_spec<'a>(
-    id: String,
-    label: &'static str,
-    aria_label: String,
-    hint: &'static str,
-    border: u32,
-    enabled: bool,
-    focus: &'a FocusHandle,
-    return_to: &FocusHandle,
-    event: KeyboardBindingsEvent,
-) -> ButtonSpec<'a> {
-    ButtonSpec {
-        id,
-        label: label.to_string(),
-        aria_label,
-        hint,
-        border,
-        enabled,
-        focus,
-        return_focus: Some(return_to.clone()),
-        event,
-    }
 }
 
 fn note_label(id: impl Into<String>, text: String, color: u32) -> Stateful<Div> {

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::common::WAIT_TIMEOUT;
 use crate::common::http::envelope;
 use crate::common::ws::WebSocketClient;
-use crate::conversation_support::{PROJECT_ID, RunningServer, log_lines, thread_projection};
+use crate::conversation_support::{PROJECT_ID, RunningServer, log_lines, poll_thread_projection};
 use crate::engine_support::{
     ENVIRONMENT_STREAM, HTTP_OK, command_payload, command_response, fake_agent_path, open_socket,
     send_payload, subscribe, wait_for_frame, wait_snapshot,
@@ -237,24 +237,18 @@ pub fn send_message(
     assert!(reply["cursor"].as_i64().is_some());
 }
 
-pub fn wait_projection<F>(
-    server: &RunningServer,
-    thread_id: &str,
-    label: &str,
-    mut pred: F,
-) -> Value
+pub fn wait_projection<F>(server: &RunningServer, thread_id: &str, label: &str, pred: F) -> Value
 where
     F: FnMut(&Value) -> bool,
 {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let projection = thread_projection(server.port, &server.session, thread_id);
-        if pred(&projection) {
-            return projection;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {label}");
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    poll_thread_projection(
+        server.port,
+        &server.session,
+        thread_id,
+        WAIT_TIMEOUT,
+        label,
+        pred,
+    )
 }
 
 pub fn run_with_status<'a>(projection: &'a Value, status: &str) -> Option<&'a Value> {

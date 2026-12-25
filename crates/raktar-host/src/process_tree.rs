@@ -66,9 +66,9 @@ pub(crate) struct ChildTree {
 
 impl ChildTree {
     pub(crate) fn spawn(request: &StartProcess, config: &HostConfig) -> Result<Self, IoError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let refuse_job_object = config.refuse_job_object;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let refuse_job_object = false;
         #[cfg(windows)]
         {

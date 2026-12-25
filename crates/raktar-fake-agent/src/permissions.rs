@@ -1,6 +1,5 @@
 use std::sync::atomic::Ordering;
 
-use agent_client_protocol::__private::serde_json::{Value, from_str, from_value, json};
 use agent_client_protocol::v1::schema::{
     Diff, PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, Terminal, ToolCallContent, ToolCallId,
@@ -8,6 +7,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Result, UntypedMessage};
+use serde_json::{Value, from_str, from_value, json};
 
 use super::{ALLOW_OPTION_ID, CANCEL_RECEIVED, REJECT_OPTION_ID, SESSION_ID, TOOL_CALL_ID};
 use crate::options::ScriptOptions;
@@ -68,13 +68,13 @@ pub(super) fn request_raw_permission_after(
     })
 }
 
-fn record_permission_outcome(path: Option<&str>, choice: &str) {
+pub(crate) fn record_permission_outcome(path: Option<&str>, choice: &str) {
     if let Some(path) = path {
         let _ = std::fs::write(path, choice);
     }
 }
 
-fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
+pub(crate) fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
     match outcome {
         RequestPermissionOutcome::Selected(selected) => selected.option_id.to_string(),
         RequestPermissionOutcome::Cancelled => "cancelled".to_owned(),
@@ -82,7 +82,7 @@ fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
     }
 }
 
-pub(super) fn permission_request_for(
+pub(crate) fn permission_request_for(
     options: &ScriptOptions,
     default_kind: ToolKind,
     title: &str,
@@ -148,7 +148,7 @@ fn permission_request(
             .get(1)
             .cloned()
             .unwrap_or_default();
-        fields = fields.raw_input(agent_client_protocol::__private::serde_json::json!({
+        fields = fields.raw_input(json!({
             "path": path,
             "newPath": new_path,
         }));

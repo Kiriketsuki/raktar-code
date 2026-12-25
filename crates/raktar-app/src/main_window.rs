@@ -1,30 +1,31 @@
 //! GPUI views and app wiring for the main window of spec 08.
 
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformDisplay, Render,
-    Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations,
-    WindowHandle, WindowOptions, div, point, px, rgb, size,
+    AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, Styled,
+    Subscription, Task, Window, WindowHandle, div, rgb,
 };
 
 use crate::add_step_view::AddStepView;
 pub use crate::app_lifecycle::AppRuntime;
 pub use crate::app_lifecycle::install_quit_observer;
 use crate::app_lifecycle::{
-    bounds_changed, current_placement, drain_shell_events, duration_ms, fatal_shown,
-    flush_state_on_close, has_shell, latest_state_write_due_ms, poll_placement, poll_state_writer,
-    retry_shell, runtime_now, save_placement_on_close, saved_sidebar_open, snapshot_error,
-    take_local_state_write_failures, window_bounds_of,
+    bounds_changed, close_main_window_cleanup, current_placement, drain_shell_events, duration_ms,
+    fatal_shown, has_shell, latest_state_write_due_ms, poll_placement, poll_state_writer,
+    retry_shell, runtime_now, saved_sidebar_open, set_main_window_handle,
+    set_pending_initial_maximize, snapshot_error, take_local_state_write_failures,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::control_look::{
-    control_focus_handle, install_focus_origin, remove_window_focus_state, sync_focus_origin,
-    update_window_composer_focus, window_focus_origin, with_window_focus_watcher,
+    control_focus_handle, install_focus_origin, sync_focus_origin, update_window_composer_focus,
+    window_focus_origin, with_window_focus_watcher,
 };
 use crate::control_look_rule::FocusArea;
 use crate::environment_data::EnvironmentViewData;
@@ -36,7 +37,7 @@ use crate::local_state::{
     LOCAL_STATE_WRITE_FAILED_NOTICE_ID, LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT,
 };
 use crate::main_window_boot::render_main_content;
-pub(crate) use crate::main_window_boot::{body_text, heading_text, main_content_area};
+pub(crate) use crate::main_window_boot::{heading_text, main_content_area};
 use crate::notice_layer::NoticeLayer;
 use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
@@ -51,31 +52,32 @@ use crate::sidebar_controller::bind_sidebar_shortcut;
 use crate::sidebar_frame::SidebarFrame;
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
 use crate::system_clock::SystemClockFormat;
-use crate::theme::{
-    TRAFFIC_LIGHT_INSET_X, TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT,
-    WINDOW_MIN_WIDTH,
-};
+use crate::theme::{Theme, WINDOW_DEFAULT_WIDTH};
 use crate::timeline_view::TimelineView;
+use crate::top_bar_rule::TopBarDragState;
 use crate::welcome_gate_host::WelcomeGateHost;
-use crate::window_placement::{Placement, PlacementTracker, Rect, initial_placement};
+use crate::window_frame::{
+    defer_x11_maximize_for_app, main_window_options, placement_mode_for_app,
+    preserves_normal_bounds_on_maximize, resize_frame_for_window, resolve_initial_placement,
+    window_bounds_of,
+};
+use crate::window_frame_rule::WindowResizeEdge;
+use crate::window_placement::{Placement, PlacementMode, PlacementTracker};
 use crate::window_title::window_title;
 
 const SETTLE_POLL_MARGIN_MS: i64 = 1_000;
 
 /// Start the local server, then create the hidden main window. Spec 08 B1 to B5.
 pub fn start_app(cx: &mut App) {
-    let Some((state_home, store, placement)) = prepare_state(cx) else {
+    let Some((state_home, store, placement, mode)) = prepare_state(cx) else {
         return;
     };
     let Some((handle, origin)) = start_local_shell(cx, state_home) else {
         return;
     };
-    cx.set_global(AppRuntime::new(
-        Some(handle),
-        PlacementTracker::new(placement),
-        Some(store),
-        origin,
-    ));
+    let tracker = PlacementTracker::new_with_mode(placement, mode)
+        .with_preserve_normal_bounds(preserves_normal_bounds_on_maximize(cx));
+    cx.set_global(AppRuntime::new(Some(handle), tracker, Some(store), origin));
     install_quit_observer(cx);
     open_main_window(cx);
 }
@@ -88,7 +90,7 @@ pub fn reopen_main_window(cx: &mut App) {
     }
 }
 
-fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement)> {
+fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement, PlacementMode)> {
     let state_home = app_data_dir();
     let preferences = match state_home.as_ref() {
         Ok(folder) => FileStateStore::new(folder.clone()).load_preferences(),
@@ -105,8 +107,9 @@ fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement)> {
         }
     };
     let store = FileStateStore::new(state_home.clone());
-    let placement = resolve_initial_placement(cx, store.load_window_placement());
-    Some((state_home, store, placement))
+    let mode = placement_mode_for_app(cx);
+    let placement = resolve_initial_placement(cx, mode, store.load_saved_window_placement());
+    Some((state_home, store, placement, mode))
 }
 
 fn start_local_shell(cx: &mut App, state_home: PathBuf) -> Option<(ShellHandle, Instant)> {
@@ -142,52 +145,41 @@ pub fn open_main_window(cx: &mut App) {
         open_error_window(cx, ErrorOrigin::Startup, message);
         return;
     }
-    let placement = current_placement(cx).unwrap_or_else(|| resolve_initial_placement(cx, None));
+    let placement = current_placement(cx)
+        .unwrap_or_else(|| resolve_initial_placement(cx, placement_mode_for_app(cx), None));
+    let defer_x11_maximize = defer_x11_maximize_for_app(cx, placement.maximized);
+    set_pending_initial_maximize(cx, defer_x11_maximize);
     let title = window_title(None, None);
-    let options = main_window_options(placement, title);
+    let options = main_window_options(placement, title, defer_x11_maximize);
     let opened = cx.open_window(options, |window, cx| {
         install_appearance_observer(window, cx);
+        window.on_window_should_close(cx, |window, cx| {
+            close_main_window_cleanup(window, cx);
+            true
+        });
         let view = cx.new(MainWindow::new);
         view.update(cx, |this, cx| this.install_window(window, cx));
         view
     });
-    reveal_main_window(cx, opened);
+    reveal_main_window(cx, opened, defer_x11_maximize);
 }
 
-fn main_window_options(placement: Placement, title: String) -> WindowOptions {
-    let bounds = bounds_from_placement(placement);
-    let window_bounds = if placement.maximized {
-        WindowBounds::Maximized(bounds)
-    } else {
-        WindowBounds::Windowed(bounds)
-    };
-    WindowOptions {
-        window_bounds: Some(window_bounds),
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(
-                px(TRAFFIC_LIGHT_INSET_X),
-                px(TRAFFIC_LIGHT_INSET_Y),
-            )),
-        }),
-        show: false,
-        window_min_size: Some(size(
-            px(WINDOW_MIN_WIDTH as f32),
-            px(WINDOW_MIN_HEIGHT as f32),
-        )),
-        window_decorations: Some(WindowDecorations::Client),
-        ..Default::default()
-    }
-}
-
-fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainWindow>>>) {
+fn reveal_main_window(
+    cx: &mut App,
+    opened: Task<gpui::Result<WindowHandle<MainWindow>>>,
+    maximize_after_show: bool,
+) {
     cx.spawn(async move |cx| match opened.await {
         Ok(handle) => {
             let fatal = cx.update(|cx| fatal_shown(cx));
             if !fatal
                 && handle
-                    .update(&mut *cx, |_view, window, _cx| window.activate_window())
+                    .update(&mut *cx, |_view, window, _cx| {
+                        window.activate_window();
+                        if maximize_after_show && !window.is_maximized() {
+                            window.zoom_window();
+                        }
+                    })
                     .is_ok()
             {
                 cx.update(|cx| cx.activate(true));
@@ -201,18 +193,37 @@ fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainW
     .detach();
 }
 
-struct MainWindowInternals {
+pub(crate) type QueuedReplacementEvents = Rc<RefCell<Vec<(ShellEvent, Duration)>>>;
+type WindowMoveHook = Rc<dyn Fn(&mut Window)>;
+type WindowResizeHook = Rc<dyn Fn(WindowResizeEdge, &mut Window)>;
+
+pub(crate) struct MainWindowInternals {
     applied_title: Option<String>,
     retry_focus: FocusHandle,
-    _poll_task: Task<()>,
+    pub(crate) window_handle: Option<AnyWindowHandle>,
+    pub(crate) replaced_events: Option<QueuedReplacementEvents>,
+    pub(crate) _poll_task: Task<()>,
+    pub(crate) top_bar_drag: Rc<Cell<TopBarDragState>>,
+    pub(crate) window_move_hook: Option<WindowMoveHook>,
+    pub(crate) window_resize_hook: Option<WindowResizeHook>,
 }
 
 impl MainWindowInternals {
-    fn new(cx: &mut Context<MainWindow>) -> Self {
+    fn new(cx: &mut Context<MainWindow>, open_parts: &Entity<OpenPartsState>) -> Self {
+        let top_bar_drag = Rc::new(Cell::new(TopBarDragState::new()));
+        let drag_reset = Rc::clone(&top_bar_drag);
+        open_parts.update(cx, |state, _| {
+            state.set_on_open(Box::new(move || drag_reset.set(TopBarDragState::new())));
+        });
         Self {
             applied_title: None,
             retry_focus: control_focus_handle(cx),
+            window_handle: None,
+            replaced_events: None,
             _poll_task: shell_poll_task(cx),
+            top_bar_drag,
+            window_move_hook: None,
+            window_resize_hook: None,
         }
     }
 }
@@ -253,7 +264,7 @@ pub struct MainWindow {
     pub(crate) applied_shortcuts: AppliedShortcuts,
     pub(crate) binding_call:
         Option<std::sync::Arc<dyn crate::keyboard_bindings_wiring::BindingCall>>,
-    internals: MainWindowInternals,
+    pub(crate) internals: MainWindowInternals,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
     pub(crate) close_focus: FocusHandle,
@@ -276,6 +287,7 @@ impl MainWindow {
     }
 
     fn from_parts(cx: &mut Context<Self>, r: FocusHandle, p: Entity<OpenPartsState>) -> Self {
+        let internals = MainWindowInternals::new(cx, &p);
         Self {
             state: MainViewState::new(),
             welcome_gate: WelcomeGateHost::new(cx),
@@ -310,7 +322,7 @@ impl MainWindow {
             environment: EnvironmentViewData::NotReadYet,
             applied_shortcuts: initial_shortcuts(cx),
             binding_call: None,
-            internals: MainWindowInternals::new(cx),
+            internals,
             minimize_focus: control_focus_handle(cx),
             maximize_focus: control_focus_handle(cx),
             close_focus: control_focus_handle(cx),
@@ -325,9 +337,16 @@ impl MainWindow {
     }
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.internals.window_handle = Some(window.window_handle());
+        set_main_window_handle(cx, Some(window.window_handle()));
         self.frame = self.frame.clone().resized(viewport_width(window));
         self.notice_layer.install(window, cx);
         self.install_welcome_gate(window, cx);
+        let appearance = cx.observe_window_appearance(window, |_view, window, cx| {
+            window.refresh();
+            cx.notify();
+        });
+        self._subscriptions.push(appearance);
         let preferences = cx.observe_global::<DevicePreferences>(|view, cx| {
             view.timeline
                 .update(cx, |timeline, cx| timeline.refresh_clock(cx));
@@ -354,12 +373,6 @@ impl MainWindow {
             view.on_window_activation(window, cx);
         });
         self._subscriptions.push(activation);
-        window.on_window_should_close(cx, |window, cx| {
-            remove_window_focus_state(window.window_handle(), cx);
-            save_placement_on_close(window, cx);
-            flush_state_on_close(cx);
-            true
-        });
         if let Some(message) = snapshot_error(cx) {
             open_error_window(cx, ErrorOrigin::Running, message);
         }
@@ -373,6 +386,9 @@ impl MainWindow {
         crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
+            self.internals.top_bar_drag.set(TopBarDragState::new());
+            self.finish_timeline_selection(cx);
+            self.cancel_work_panel_preview_drag(cx);
             self.cancel_keyboard_bindings_recording(cx);
             self.sync_composer_focus_for_approvals(window, cx);
             crate::x11_held_key::on_window_deactivated(window, cx);
@@ -412,6 +428,9 @@ impl MainWindow {
         for event in events {
             changed |= self.apply_shell_event(event, now, cx);
         }
+        if self.internals.replaced_events.is_some() {
+            return;
+        }
         self.sync_add_step_environment(cx);
         self.sync_providers_page(cx);
         self.sync_keyboard_bindings_page(cx);
@@ -449,8 +468,12 @@ impl MainWindow {
         }
     }
 
-    fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
-        self.apply_snapshot_with_draft_cleanup(snapshot, cx);
+    pub(crate) fn apply_snapshot_event(
+        &mut self,
+        snapshot: ShellSnapshot,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.state.apply_snapshot(snapshot);
         self.sync_timeline_connection(cx);
         self.fail_mode_commands_on_connection_loss(cx);
         self.apply_saved_text_recovery(cx);
@@ -462,121 +485,6 @@ impl MainWindow {
         self.sync_pending_thread_visits(cx);
         self.sync_keyboard_bindings_page(cx);
         true
-    }
-
-    pub fn apply_shell_event(
-        &mut self,
-        event: ShellEvent,
-        now: Duration,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match event {
-            ShellEvent::Migration(report) => {
-                self.state.apply_migration(report, now);
-                true
-            }
-            ShellEvent::ProcessEnded => {
-                self.state.process_ended();
-                self.timeline_connection_lost(cx);
-                true
-            }
-            ShellEvent::Effects(effects) => {
-                self.state.apply_effects(&effects);
-                if let Some(message) = crate::second_start::fatal_effect_message(&effects) {
-                    open_error_window(cx, ErrorOrigin::Startup, message);
-                }
-                true
-            }
-            ShellEvent::Snapshot(snapshot) => self.apply_snapshot_event(snapshot, cx),
-            ShellEvent::Catalog(data) => {
-                self.apply_catalog_data(data, cx);
-                true
-            }
-            ShellEvent::Thread(data) => {
-                self.apply_thread_data(data, cx);
-                true
-            }
-            ShellEvent::Environment(data) => {
-                self.apply_environment_data(data, cx);
-                true
-            }
-            ShellEvent::Error(error) => {
-                open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
-                false
-            }
-            ShellEvent::RetryStarted => {
-                self.welcome_gate.end_reload_wait();
-                false
-            }
-            event => self.apply_workspace_or_thread_event(event, cx),
-        }
-    }
-
-    fn apply_workspace_or_thread_event(
-        &mut self,
-        event: ShellEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match event {
-            ShellEvent::ProjectCreate { command_id, result } => {
-                self.add_step.update(cx, |step, cx| {
-                    step.apply_project_result(&command_id, result, cx);
-                });
-                true
-            }
-            ShellEvent::FileContent { read_id, result } => {
-                self.apply_file_content_event(read_id, result, cx);
-                true
-            }
-            ShellEvent::FileDiff { read_id, result } => {
-                self.apply_file_diff_event(read_id, result, cx);
-                true
-            }
-            ShellEvent::HistoryPage {
-                request_id,
-                thread_id,
-                token,
-                result,
-            } => self.apply_history_page_result(request_id, thread_id, token, result, cx),
-            event => self.apply_settings_or_thread_event(event, cx),
-        }
-    }
-
-    fn apply_settings_or_thread_event(
-        &mut self,
-        event: ShellEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match event {
-            ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
-                self.apply_providers_event(
-                    crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },
-                    cx,
-                );
-                true
-            }
-            ShellEvent::ServerSettingsReset { command_id, result } => {
-                self.apply_settings_reset_reply(command_id, result.map(|_| ()), cx);
-                true
-            }
-            ShellEvent::CheckRequest { command_id, result } => {
-                self.observe_notice_check_result(&command_id, &result, cx);
-                self.apply_providers_event(
-                    crate::providers_form_model::ProvidersEvent::CheckReply { command_id, result },
-                    cx,
-                );
-                true
-            }
-            ShellEvent::KeyboardBindingSave { command_id, result } => {
-                self.on_keyboard_binding_save_reply(command_id, result, cx);
-                true
-            }
-            ShellEvent::KeyboardBindingReset { command_id, result } => {
-                self.on_keyboard_binding_reset_reply(command_id, result, cx);
-                true
-            }
-            event => self.apply_thread_shell_event(event, cx),
-        }
     }
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -605,6 +513,7 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sync_focus_origin(window, cx);
+        self.finish_timeline_selection_if_hidden(cx);
         self.flush_pending_thread_action_ui(window, cx);
         update_window_composer_focus(window, self.active_composer_focus(cx), cx);
         self.record_current_focus(window, cx);
@@ -639,11 +548,16 @@ impl Render for MainWindow {
         } else {
             self.render_frame_content(&theme, main_area, window, cx)
         };
+        let frame = resize_frame_for_window(window, cx);
+        if self.top_bar_overlay_open() {
+            self.internals.top_bar_drag.set(TopBarDragState::new());
+        }
         let root = root.child(content_row).child(self.add_step.clone());
         let root = self.with_thread_action_layers(root, cx);
         let root = self.settings_ui.with_screen(root);
         let root = self.settings_reset.with_dialog_layer(root, window, cx);
-        self.notice_layer.with_layer(root, window, cx)
+        let layered = self.notice_layer.with_layer(root, window, cx);
+        self.apply_resize_overlay(layered, &theme, frame)
     }
 }
 
@@ -657,6 +571,7 @@ impl MainWindow {
         with_window_focus_watcher(
             div()
                 .id("main-window-root")
+                .debug_selector(|| "main-window-root".to_string())
                 .relative()
                 .flex()
                 .flex_col()
@@ -675,6 +590,7 @@ impl MainWindow {
         .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
         .on_key_down(cx.listener(MainWindow::on_root_key_down))
         .child(self.recording_mouse_watcher(cx))
+        .child(self.top_bar_drag_watcher(cx))
         .child(top_bar)
     }
 
@@ -683,16 +599,6 @@ impl MainWindow {
             && matches!(
                 self.view.result(),
                 RouteResult::Ready(RouteContent::Thread { .. })
-            )
-    }
-
-    fn thread_frame_flush(&self) -> bool {
-        self.app_shown
-            && matches!(
-                self.view.result(),
-                RouteResult::Loading
-                    | RouteResult::Failed(_)
-                    | RouteResult::Ready(RouteContent::Thread { .. })
             )
     }
 }
@@ -735,62 +641,20 @@ pub(crate) fn current_theme(cx: &App) -> Theme {
         .unwrap_or_else(Theme::light)
 }
 
-fn resolve_initial_placement(cx: &App, saved: Option<Placement>) -> Placement {
-    let displays: Vec<Rect> = cx
-        .displays()
-        .iter()
-        .map(|display| display_rect(display.as_ref()))
-        .collect();
-    let primary = cx.primary_display();
-    let main_display = primary.as_ref().map(|d| display_rect(d.as_ref()));
-    let free_area = primary
-        .as_ref()
-        .map(|d| free_area_rect_from_bounds(d.visible_bounds()));
-    initial_placement(free_area, main_display, saved, &displays)
-}
-
-fn display_rect(display: &dyn PlatformDisplay) -> Rect {
-    let bounds = display.bounds();
-    Rect {
-        x: bounds.origin.x.as_f32().round() as i32,
-        y: bounds.origin.y.as_f32().round() as i32,
-        width: bounds.size.width.as_f32().round() as i32,
-        height: bounds.size.height.as_f32().round() as i32,
-    }
-}
-
-fn free_area_rect_from_bounds(bounds: Bounds<Pixels>) -> Rect {
-    let left = bounds.origin.x.as_f32().ceil() as i32;
-    let top = bounds.origin.y.as_f32().ceil() as i32;
-    let right = (bounds.origin.x.as_f32() + bounds.size.width.as_f32()).floor() as i32;
-    let bottom = (bounds.origin.y.as_f32() + bounds.size.height.as_f32()).floor() as i32;
-    Rect {
-        x: left,
-        y: top,
-        width: right.saturating_sub(left).max(0),
-        height: bottom.saturating_sub(top).max(0),
-    }
-}
-
 fn viewport_width(window: &Window) -> i32 {
     window.viewport_size().width.as_f32().round() as i32
 }
 
-fn bounds_from_placement(placement: Placement) -> Bounds<Pixels> {
-    Bounds::new(
-        point(px(placement.x as f32), px(placement.y as f32)),
-        size(px(placement.width as f32), px(placement.height as f32)),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use gpui::{Bounds, point, px, size};
+
+    use crate::window_frame::free_area_rect_from_bounds;
 
     #[test]
     fn b6_a3_free_area_rounding_never_grows_the_window_past_the_display() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1092.8), px(693.3333)));
-        let rect = free_area_rect_from_bounds(bounds);
+        let rect = free_area_rect_from_bounds(bounds).expect("valid free area");
         assert_eq!((rect.x, rect.y, rect.width, rect.height), (0, 0, 1092, 693));
         assert!(rect.right() as f32 <= 1092.8);
         assert!(rect.bottom() as f32 <= 693.3333);

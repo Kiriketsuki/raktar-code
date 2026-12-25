@@ -364,22 +364,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !matches!(
-            self.view.route(),
-            Route::Draft { .. } | Route::Thread { .. }
-        ) {
+        if !self.unfocused_composer_takes_text(window, cx) {
             return false;
         }
-        let Some(composer) = self.drafts.composer.clone() else {
-            return false;
-        };
-        let composer_handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
-        let focus = match window.focused(cx) {
-            None => FocusPlace::Free,
-            Some(handle) if handle == composer_handle => FocusPlace::Composer,
-            Some(handle) if handle == self.root_focus => FocusPlace::Free,
-            Some(_) => FocusPlace::Control,
-        };
         let modifiers = composer_modifiers(event.keystroke.modifiers);
         let key = event.keystroke.key.as_str();
         let has_char = event.keystroke.key_char.is_some();
@@ -389,7 +376,7 @@ impl MainWindow {
             modifiers,
             has_char,
             Platform::current(),
-            focus,
+            FocusPlace::Free,
             open_parts,
         ) != UnfocusedDecision::Paste
         {
@@ -658,78 +645,6 @@ impl MainWindow {
             } => Some(thread_text_key(environment_id, thread_id)),
             Route::Home | Route::Draft { .. } | Route::Unknown => None,
         }
-    }
-
-    pub(crate) fn clear_composer_work_for_environment(
-        &mut self,
-        environment_id: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let had_pending_save = self
-            .composer
-            .pending_saves
-            .values()
-            .any(|key| key.environment_id == environment_id);
-        self.composer
-            .machines
-            .retain(|key, _| key.environment_id != environment_id);
-        self.composer
-            .pending_saves
-            .retain(|_, key| key.environment_id != environment_id);
-        let had_early = self
-            .composer
-            .early
-            .keys()
-            .any(|key| key.environment_id == environment_id);
-        self.composer
-            .early
-            .retain(|key, _| key.environment_id != environment_id);
-        self.composer
-            .accepted_early
-            .retain(|key| key.environment_id != environment_id);
-        self.composer
-            .notice_copies
-            .retain(|_, (key, _)| key.environment_id != environment_id);
-        self.composer
-            .deferred
-            .retain(|(key, _, _)| key.environment_id != environment_id);
-        self.composer.recovery_facts = None;
-        self.composer.mode_states.clear();
-        if had_early {
-            let timeline = self.timeline.clone();
-            timeline.update(cx, |timeline, cx| timeline.set_early(None, cx));
-        }
-        self.clear_approval_decline_for_environment(environment_id, cx);
-        had_pending_save
-    }
-
-    pub(crate) fn finish_identity_change_for_environment(
-        &mut self,
-        environment_id: &str,
-        had_pending_save: bool,
-        draft_gone: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if had_pending_save {
-            crate::app_lifecycle::write_thread_texts_now(cx);
-        }
-        if !draft_gone {
-            self.clear_open_thread_composer_for_environment(environment_id, cx);
-        }
-    }
-
-    pub(crate) fn clear_open_thread_composer_for_environment(
-        &mut self,
-        environment_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if !crate::composer_model::thread_belongs_to_environment(
-            self.current_thread_key().as_ref(),
-            environment_id,
-        ) {
-            return;
-        }
-        self.clear_open_thread_composer(cx);
     }
 
     pub(crate) fn clear_open_thread_composer(&mut self, cx: &mut Context<Self>) {

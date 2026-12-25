@@ -10,6 +10,8 @@ pub enum RefusalArea {
 }
 
 const PROJECT_SCOPE_NOTE: &str = "This connection cannot add projects.";
+const PROJECT_WORKTREE_METADATA: &str =
+    "this folder holds only worktree metadata. Choose a worktree folder instead.";
 const LOCAL_SCOPE_NOTE: &str = "This connection cannot change the local agent settings.";
 const CHECK_SCOPE_NOTE: &str = "This connection cannot run a check.";
 const LOCAL_INVALID_VALUE: &str = "a value of the local agent settings is not valid";
@@ -79,7 +81,7 @@ fn project_other_words(text: &str) -> Option<&'static str> {
         "project-folder-create-failed" => Some("the folder could not be created"),
         "project-folder-unreadable" => Some("the folder could not be resolved"),
         "project-wsl-share" => Some("WSL network shares are not supported"),
-        "project-worktree-metadata" => Some("this folder holds only worktree metadata"),
+        "project-worktree-metadata" => Some(PROJECT_WORKTREE_METADATA),
         _ => None,
     }
 }
@@ -158,5 +160,28 @@ fn kind_words(kind: &ClientErrorKind, area: RefusalArea) -> Option<&'static str>
             RefusalArea::LocalAgent => LOCAL_INVALID_VALUE,
         }),
         ClientErrorKind::Server(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use raktar_wire::{ErrorPayload, PAYLOAD_FIELD_REASON};
+    use serde_json::{Map, Value};
+
+    use super::*;
+
+    #[test]
+    fn e10_worktree_metadata_refusal_asks_for_worktree_folder() {
+        let mut details = Map::new();
+        details.insert(
+            PAYLOAD_FIELD_REASON.to_string(),
+            Value::String("project-worktree-metadata".to_string()),
+        );
+        let error =
+            ClientError::server(ErrorPayload::new(ErrorTag::Conflict, "").with_details(details));
+        let words = error_words(&error, RefusalArea::Project).expect("worktree metadata words");
+        assert_eq!(words, PROJECT_WORKTREE_METADATA);
+        assert!(words.contains("worktree metadata"));
+        assert!(words.contains("Choose a worktree folder"));
     }
 }

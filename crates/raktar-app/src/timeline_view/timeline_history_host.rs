@@ -210,6 +210,7 @@ impl TimelineView {
             AnchorGapAction::ScrollBy(delta) => {
                 self.list.scroll_by(px(delta));
                 self.bar_target.reanchor_drag();
+                self.ensure_pending_top_observation();
                 cx.notify();
             }
             AnchorGapAction::ScrollToPreviousOffset(offset) => {
@@ -219,6 +220,7 @@ impl TimelineView {
                         offset_in_item: px(offset),
                     });
                     self.bar_target.reanchor_drag();
+                    self.ensure_pending_top_observation();
                     cx.notify();
                 } else {
                     self.history.pending_anchor_gap = None;
@@ -231,6 +233,7 @@ impl TimelineView {
                 });
                 self.list.scroll_by(px(-back_by));
                 self.bar_target.reanchor_drag();
+                self.ensure_pending_top_observation();
                 cx.notify();
             }
             AnchorGapAction::WaitForParse => {}
@@ -330,6 +333,11 @@ impl TimelineView {
         self.maybe_auto_load_older_at(distance, cx);
     }
 
+    pub(super) fn maybe_auto_load_older_current(&mut self, cx: &mut Context<Self>) {
+        let list = self.list.clone();
+        self.maybe_auto_load_older(&list, cx);
+    }
+
     pub(super) fn maybe_auto_load_older_at(&mut self, distance: f32, cx: &mut Context<Self>) {
         if self.is_scrollbar_dragging() && !self.bar_target.should_auto_load_at(distance) {
             return;
@@ -364,8 +372,9 @@ impl TimelineView {
                 self.sync_history_header_slot();
             }
             HistoryApplyChange::RowsPrepended => {
-                self.clear_pending_person_scroll();
+                self.clear_pending_scroll_for_prepend();
                 self.sync_rows_preserving_place(cx);
+                self.resume_edge_scroll_if_outside(cx);
             }
         }
         self.advance_go_to_start_after_page(request_token, outcome, cx);

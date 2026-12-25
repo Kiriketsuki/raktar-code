@@ -40,6 +40,14 @@ pub(crate) fn bind_default_shortcuts(_cx: &mut App) -> Result<(), String> {
 
 impl MainWindow {
     pub fn apply_environment_data(&mut self, data: EnvironmentViewData, cx: &mut Context<Self>) {
+        if let Some(data_identity) = data.environment_identity()
+            && !crate::thread_data::thread_data_fits_identity(
+                self.state.connection.identity.as_deref(),
+                Some(data_identity),
+            )
+        {
+            return;
+        }
         self.welcome_gate.record_environment_data();
         if self.environment == data {
             return;

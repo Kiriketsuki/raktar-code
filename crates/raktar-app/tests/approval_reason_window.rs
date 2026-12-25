@@ -15,7 +15,9 @@ use raktar_app::settings_model::SettingsPageId;
 use raktar_app::timeline_rows::{TimelineRow, timeline_rows};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
-use support::composer::{THREAD_ID, composer_focused, open_window, setup_thread, with_main_view};
+use support::composer::{
+    ENVIRONMENT_ID, THREAD_ID, composer_focused, open_window, setup_thread, with_main_view,
+};
 
 const PIXEL_TOLERANCE: f32 = 1.0;
 const DRAW_PASSES: usize = 3;
@@ -123,6 +125,7 @@ fn push_revision(
     body: Value,
 ) {
     let data = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Live,

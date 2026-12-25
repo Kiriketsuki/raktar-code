@@ -1,4 +1,4 @@
-use gpui::{App, Font, Global, font};
+use gpui::{App, Font, Global, Hsla, font, rgb};
 
 use crate::code_tokenizer::TokenKind;
 use crate::preferences::AppearanceMode;
@@ -200,6 +200,10 @@ pub const SETTINGS_NAV_STRIP_WIDTH: f32 = 56.0;
 pub const SETTINGS_HEADER_HEIGHT: f32 = 44.0;
 pub const SETTINGS_CONTENT_PADDING: f32 = 16.0;
 pub const SETTINGS_NAV_ITEM_HEIGHT: f32 = 32.0;
+pub const SETTINGS_SEARCH_OVERLAY_WIDTH: f32 = 300.0;
+pub const SETTINGS_SEARCH_OVERLAY_MAX_HEIGHT: f32 = 420.0;
+pub const SETTINGS_SEARCH_RESULTS_GAP: f32 = 4.0;
+pub const SETTINGS_SEARCH_DESCRIPTION_FONT_SIZE: f32 = 12.0;
 pub const PROVIDERS_ARGUMENT_WIDTH: f32 = 280.0;
 pub const PROVIDERS_HALF_FIELD_WIDTH: f32 = 210.0;
 pub const PROVIDERS_NAME_WIDTH: f32 = 100.0;
@@ -384,6 +388,10 @@ pub fn palette_for(cx: &App) -> Palette {
 
 pub fn code_font() -> Font {
     font(CODE_FONT_FAMILY)
+}
+
+pub fn selected_text_background(palette: Palette) -> Hsla {
+    Hsla::from(rgb(palette.accent)).opacity(TEXT_FIELD_SELECTION_OPACITY)
 }
 
 pub const fn code_color(palette: Palette, kind: TokenKind) -> u32 {

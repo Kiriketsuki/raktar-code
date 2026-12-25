@@ -1,0 +1,440 @@
+name: Linux package
+
+# Builds and proves the Linux x64 package of the desktop app.
+# The Release workflow calls this workflow on a tag.
+# A daily run builds only when main changed since the last daily package.
+# A run by hand always builds.
+# Every job in this workflow has read rights only.
+# The publish job in release.yml has the only write right.
+
+on:
+  schedule:
+    - cron: "37 4 * * *"
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      version:
+        description: Workspace version of the package
+        value: ${{ jobs.package.outputs.version }}
+
+permissions:
+  contents: read
+
+env:
+  APT_RETRIES: 3
+  CURL_RETRIES: 3
+  CURL_RETRY_DELAY: 5
+  MAX_GLIBC_VERSION: "2.35"
+
+concurrency:
+  group: linux-package-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changed:
+    name: Check main changes
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - name: Compare main with the last daily package
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW: linux-package.yml
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          run=true
+          last=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?event=schedule&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          if [ -n "$last" ] && [ "$last" = "$HEAD_SHA" ]; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  package:
+    name: Build the Linux package
+    needs: changed
+    if: ${{ always() && (github.event_name != 'schedule' || needs.changed.outputs.run == 'true') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux system libraries
+        uses: ./.github/actions/linux-build-deps
+      - name: Install the Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          cache: false
+      - name: Restore and save the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Read the workspace version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk '
+            /^\[/ { in_section = ($0 == "[workspace.package]"); next }
+            in_section && /^version[[:space:]]*=/ {
+              sub(/^version[[:space:]]*=[[:space:]]*"/, "")
+              sub(/".*$/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "Could not read the workspace version from Cargo.toml" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME:-}" != "v$version" ]; then
+            echo "The tag ${GITHUB_REF_NAME:-} does not match workspace version $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Workspace version: $version"
+      - name: Install cargo-about
+        shell: bash
+        env:
+          CARGO_ABOUT_VERSION: 0.9.3
+          CARGO_ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+        run: |
+          set -euo pipefail
+          archive="cargo-about-${CARGO_ABOUT_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          url="https://github.com/EmbarkStudios/cargo-about/releases/download/${CARGO_ABOUT_VERSION}/${archive}"
+          folder="${RUNNER_TEMP}/cargo-about"
+          mkdir -p "$folder"
+          path="${folder}/${archive}"
+          curl -fsSL --retry "$CURL_RETRIES" --retry-delay "$CURL_RETRY_DELAY" --proto '=https' -o "$path" "$url"
+          printf '%s  %s\n' "$CARGO_ABOUT_SHA256" "$path" | sha256sum -c -
+          tar -xzf "$path" -C "$folder"
+          exe=$(find "$folder" -type f -name 'cargo-about' | head -n 1)
+          if [ -z "$exe" ]; then
+            echo "cargo-about missing after unpack" >&2
+            exit 1
+          fi
+          chmod +x "$exe"
+          dirname "$exe" >> "$GITHUB_PATH"
+      - name: Build the release programs
+        run: cargo build --release --locked --bin raktar --bin raktar-server --example window_picture_check --example linux_package_proof
+      - name: Check the lowest glibc version
+        shell: bash
+        run: |
+          set -euo pipefail
+          for bin in target/release/raktar target/release/raktar-server; do
+            versions=$(readelf --version-info --wide "$bin" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -uV || true)
+            max_ver=$(printf '%s\n' "$versions" | tail -n 1)
+            echo "$bin glibc versions:"
+            printf '%s\n' "$versions"
+            echo "$bin highest required glibc: ${max_ver:-none}"
+          done
+          overall=$(readelf --version-info --wide target/release/raktar target/release/raktar-server \
+            | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -uV | tail -n 1 || true)
+          if [ -z "$overall" ]; then
+            echo "Could not detect glibc version from release binaries" >&2
+            exit 1
+          fi
+          detected_ver="${overall#GLIBC_}"
+          highest=$(printf '%s\n%s\n' "$MAX_GLIBC_VERSION" "$detected_ver" | sort -V | tail -n 1)
+          if [ "$highest" != "$MAX_GLIBC_VERSION" ]; then
+            echo "Detected glibc ${detected_ver} exceeds ceiling ${MAX_GLIBC_VERSION}" >&2
+            exit 1
+          fi
+          echo "Lowest glibc version needed: $overall (ceiling GLIBC_${MAX_GLIBC_VERSION})"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf 'Lowest glibc version needed: %s (ceiling GLIBC_%s)\n' "$overall" "$MAX_GLIBC_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Make the package files
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          root="${RUNNER_TEMP}/package"
+          rm -rf "$root"
+          stage="${root}/stage"
+          package_dir="${root}/dist/package"
+          helpers_dir="${root}/dist/proof-helpers"
+          mkdir -p "$stage" "$package_dir" "$helpers_dir"
+          cp target/release/raktar "${stage}/raktar"
+          cp target/release/raktar-server "${stage}/raktar-server"
+          chmod 755 "${stage}/raktar" "${stage}/raktar-server"
+          cp LICENSE "${stage}/LICENSE"
+          cp crates/raktar-app/linux/raktar-code.desktop "${stage}/raktar-code.desktop"
+          cp crates/raktar-app/linux/raktar-code.png "${stage}/raktar-code.png"
+          cargo about generate --workspace --locked --fail --config about-linux.toml --output-file "${stage}/THIRD-PARTY-LICENSES.txt" about-linux.hbs
+          archive_name="raktar-${VERSION}-linux-x64.tar.gz"
+          archive_path="${package_dir}/${archive_name}"
+          tar -C "$stage" -czf "$archive_path" \
+            raktar \
+            raktar-server \
+            LICENSE \
+            THIRD-PARTY-LICENSES.txt \
+            raktar-code.desktop \
+            raktar-code.png
+          (cd "$package_dir" && sha256sum "$archive_name" > "${archive_name}.sha256")
+          archive_size=$(stat -c '%s' "$archive_path")
+          archive_hash=$(awk '{ print $1 }' "${archive_path}.sha256")
+          echo "Archive: ${archive_name}"
+          echo "Size (bytes): ${archive_size}"
+          echo "SHA-256: ${archive_hash}"
+          echo "Contents:"
+          tar -tzf "$archive_path"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              printf 'Archive: %s\n' "$archive_name"
+              printf 'Size (bytes): %s\n' "$archive_size"
+              printf 'SHA-256: %s\n' "$archive_hash"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cp target/release/examples/window_picture_check "${helpers_dir}/window_picture_check"
+          cp target/release/examples/linux_package_proof "${helpers_dir}/linux_package_proof"
+          chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+      - name: Upload the package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: raktar-${{ steps.version.outputs.version }}-linux-x64
+          path: |
+            ${{ runner.temp }}/package/dist/package/raktar-${{ steps.version.outputs.version }}-linux-x64.tar.gz
+            ${{ runner.temp }}/package/dist/package/raktar-${{ steps.version.outputs.version }}-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload the proof helper programs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-package-proof-helpers-${{ steps.version.outputs.version }}-linux-x64
+          path: |
+            ${{ runner.temp }}/package/dist/proof-helpers/window_picture_check
+            ${{ runner.temp }}/package/dist/proof-helpers/linux_package_proof
+          if-no-files-found: error
+          retention-days: 7
+
+  prove:
+    name: Prove the Linux package
+    needs: package
+    if: ${{ always() && needs.package.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+      options: --shm-size=512m
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Verify no Rust toolchain is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v cargo >/dev/null 2>&1 || command -v rustc >/dev/null 2>&1; then
+            echo "Rust toolchain must not be installed in the proof runner" >&2
+            exit 1
+          fi
+          echo "Confirmed: no cargo or rustc on PATH"
+      - name: Download the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: raktar-${{ needs.package.outputs.version }}-linux-x64
+          path: ${{ runner.temp }}/linux-proof/package
+      - name: Download the proof helper programs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-package-proof-helpers-${{ needs.package.outputs.version }}-linux-x64
+          path: ${{ runner.temp }}/linux-proof/helpers
+      - name: Install only the README runtime libraries
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" update
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" install -y --no-install-recommends \
+            libxcb1 \
+            libxcb-xkb1 \
+            libxkbcommon0 \
+            libxkbcommon-x11-0 \
+            libwayland-client0 \
+            libwayland-egl1 \
+            libvulkan1 \
+            libegl1 \
+            mesa-vulkan-drivers \
+            libegl-mesa0 \
+            libgl1-mesa-dri \
+            fonts-dejavu-core
+      - name: Unpack and verify the package
+        shell: bash
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          pkg_dir="${RUNNER_TEMP}/linux-proof/package"
+          app_dir="${RUNNER_TEMP}/linux-proof/app"
+          helpers_dir="${RUNNER_TEMP}/linux-proof/helpers"
+          archive="raktar-${VERSION}-linux-x64.tar.gz"
+          (cd "$pkg_dir" && sha256sum -c "${archive}.sha256")
+          rm -rf "$app_dir"
+          mkdir -p "$app_dir"
+          tar -xzf "${pkg_dir}/${archive}" -C "$app_dir"
+          chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          echo "=== ldd raktar ==="
+          ldd "${app_dir}/raktar"
+          echo "=== ldd raktar-server ==="
+          ldd "${app_dir}/raktar-server"
+          echo "=== ldd proof helpers ==="
+          ldd "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          if ldd "${app_dir}/raktar" "${app_dir}/raktar-server" \
+            "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof" | grep -q 'not found'; then
+            echo "Missing shared library after installing only the README runtime libraries" >&2
+            exit 1
+          fi
+          "${helpers_dir}/linux_package_proof" verify-package "${pkg_dir}/${archive}" "$app_dir"
+      - name: Install Xvfb and screenshot capture tools
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" install -y --no-install-recommends \
+            xvfb \
+            openbox \
+            x11-utils \
+            xdotool \
+            scrot
+      - name: Run the packaged app under Xvfb and check one picture
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/linux-proof/helpers/linux_package_proof" run \
+            --mode picture \
+            --app-dir "${RUNNER_TEMP}/linux-proof/app" \
+            --check-bin "${RUNNER_TEMP}/linux-proof/helpers/window_picture_check" \
+            --out-dir "${RUNNER_TEMP}/linux-proof/artifact" \
+            --work-dir "${RUNNER_TEMP}/linux-proof/work"
+      - name: Upload the proof picture and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-package-proof
+          path: ${{ runner.temp }}/linux-proof/artifact
+          if-no-files-found: error
+          retention-days: 7
+
+  prove-glibc-235:
+    name: Prove the Linux package on glibc 2.35
+    needs: package
+    if: ${{ always() && needs.package.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-22.04
+    container:
+      image: ubuntu:22.04
+      options: --shm-size=512m
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Verify no Rust toolchain is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v cargo >/dev/null 2>&1 || command -v rustc >/dev/null 2>&1; then
+            echo "Rust toolchain must not be installed in the proof runner" >&2
+            exit 1
+          fi
+          ldd --version | head -n 1
+          echo "Confirmed: no cargo or rustc on PATH"
+      - name: Download the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: raktar-${{ needs.package.outputs.version }}-linux-x64
+          path: ${{ runner.temp }}/linux-proof/package
+      - name: Download the proof helper programs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-package-proof-helpers-${{ needs.package.outputs.version }}-linux-x64
+          path: ${{ runner.temp }}/linux-proof/helpers
+      - name: Install only the README runtime libraries
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" update
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" install -y --no-install-recommends \
+            libxcb1 \
+            libxcb-xkb1 \
+            libxkbcommon0 \
+            libxkbcommon-x11-0 \
+            libwayland-client0 \
+            libwayland-egl1 \
+            libvulkan1 \
+            libegl1 \
+            mesa-vulkan-drivers \
+            libegl-mesa0 \
+            libgl1-mesa-dri \
+            fonts-dejavu-core
+      - name: Unpack and verify the package
+        shell: bash
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          pkg_dir="${RUNNER_TEMP}/linux-proof/package"
+          app_dir="${RUNNER_TEMP}/linux-proof/app"
+          helpers_dir="${RUNNER_TEMP}/linux-proof/helpers"
+          archive="raktar-${VERSION}-linux-x64.tar.gz"
+          (cd "$pkg_dir" && sha256sum -c "${archive}.sha256")
+          rm -rf "$app_dir"
+          mkdir -p "$app_dir"
+          tar -xzf "${pkg_dir}/${archive}" -C "$app_dir"
+          chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          echo "=== ldd raktar ==="
+          ldd "${app_dir}/raktar"
+          echo "=== ldd raktar-server ==="
+          ldd "${app_dir}/raktar-server"
+          echo "=== ldd proof helpers ==="
+          ldd "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          if ldd "${app_dir}/raktar" "${app_dir}/raktar-server" \
+            "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof" | grep -q 'not found'; then
+            echo "Missing shared library after installing only the README runtime libraries" >&2
+            exit 1
+          fi
+          "${helpers_dir}/linux_package_proof" verify-package "${pkg_dir}/${archive}" "$app_dir"
+      - name: Install Xvfb and window tools
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" install -y --no-install-recommends \
+            xvfb \
+            openbox \
+            x11-utils \
+            xdotool
+      - name: Run the packaged app startup proof on glibc 2.35
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/linux-proof/helpers/linux_package_proof" run \
+            --mode startup \
+            --app-dir "${RUNNER_TEMP}/linux-proof/app" \
+            --check-bin "${RUNNER_TEMP}/linux-proof/helpers/window_picture_check" \
+            --out-dir "${RUNNER_TEMP}/linux-proof/artifact" \
+            --work-dir "${RUNNER_TEMP}/linux-proof/work"
+      - name: Upload the glibc 2.35 proof logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-package-proof-glibc-235
+          path: ${{ runner.temp }}/linux-proof/artifact
+          if-no-files-found: error
+          retention-days: 7

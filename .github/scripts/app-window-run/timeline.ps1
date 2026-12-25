@@ -22,6 +22,7 @@ $TimelineQueueListDataRelativePath = 'crates\raktar-app\examples\timeline_queue_
 $TimelineQueueEditDataRelativePath = 'crates\raktar-app\examples\timeline_queue_edit.json'
 $TimelineQueueNoticeDataRelativePath = 'crates\raktar-app\examples\timeline_queue_notice.json'
 $TimelineHistoryLightDataRelativePath = 'crates\raktar-app\examples\timeline_history_light.json'
+$TimelineNoteLightDataRelativePath = 'crates\raktar-app\examples\timeline_note_light.json'
 $FirstSendWaitingDataRelativePath = 'crates\raktar-app\examples\first_send_waiting.json'
 
 function Invoke-PictureRun {
@@ -74,6 +75,10 @@ function Invoke-PictureRun {
     }
     if ($Tag -eq 'timeline-light') {
         Test-TimelinePictureLabelNames -Handle $run.Handle -Label 'Timeline light labels'
+        Invoke-TimelineSelectionPicture -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Tag $Tag -FirstText 'The next section is still arriving.' -SecondText 'The build stopped on a missing input.' -WindowName 'timeline-selection-two-messages.png' -ScreenName 'screen-timeline-selection-two-messages.png'
+    }
+    if ($Tag -eq 'timeline-dark') {
+        Invoke-TimelineSelectionPicture -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Tag $Tag -FirstText 'Show me the release steps for the harbor build.' -SecondText 'Run the checks before you tag the release. Keep the log file with the build.' -WindowName 'timeline-selection-two-messages-dark.png' -ScreenName 'screen-timeline-selection-two-messages-dark.png'
     }
     if ($Tag -eq 'timeline-approval-light') {
         Test-RealWindowTabFocus -Handle $run.Handle -ProcessId $run.Process.Id -Label 'thread-approval-card' -PressCount 20 -MinDistinct 3 -RequiredPatterns @('Approve', 'Decline') -ArtifactRoot $ArtifactRoot -WindowImageName 'timeline-approval-tab-focus.png' -ScreenImageName 'screen-timeline-approval-tab-focus.png'
@@ -149,6 +154,44 @@ function Invoke-TimelineLinksPictures {
         $missed = $steps[$missingIdx]
         Add-Failure "Timeline links pictures: did not capture $($missed.Window) for $($missed.Pattern) (saw: $joined)."
     }
+}
+
+function Invoke-TimelineSelectionPicture {
+    param(
+        [IntPtr]$Handle,
+        [string]$ArtifactRoot,
+        [string]$Tag,
+        [string]$FirstText,
+        [string]$SecondText,
+        [string]$WindowName,
+        [string]$ScreenName
+    )
+    Initialize-UiAutomationApi
+    Initialize-HintsWindowUia -Handle $Handle
+    $first = Wait-WindowElementByName -Handle $Handle -Name $FirstText -ControlTypeName 'Text' -TimeoutSeconds $TimelineLabelTimeoutSeconds
+    $second = Wait-WindowElementByName -Handle $Handle -Name $SecondText -ControlTypeName 'Text' -TimeoutSeconds $TimelineLabelTimeoutSeconds
+    if ($null -eq $first -or $null -eq $second) {
+        Add-Failure "Timeline selection picture ($Tag): target message elements were not found."
+        return
+    }
+    $r1 = $first.Current.BoundingRectangle
+    $r2 = $second.Current.BoundingRectangle
+    if ($r1.IsEmpty -or $r2.IsEmpty -or $r1.Width -le 0 -or $r2.Width -le 0) {
+        Add-Failure "Timeline selection picture ($Tag): target bounds were empty."
+        return
+    }
+    $startX = [int][Math]::Round($r1.Left + 4)
+    $startY = [int][Math]::Round($r1.Top + ($r1.Height / 2.0))
+    $endX = [int][Math]::Round($r2.Right - 4)
+    $endY = [int][Math]::Round($r2.Top + ($r2.Height / 2.0))
+    $dragged = Send-ScreenDrag -Handle $Handle -StartX $startX -StartY $startY -EndX $endX -EndY $endY
+    if (-not $dragged) {
+        Add-Failure "Timeline selection picture ($Tag): the runner did not send the drag."
+        return
+    }
+    Start-Sleep -Milliseconds 300
+    Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName $ScreenName -WindowName $WindowName
+    Add-SummaryLine "- Timeline picture ($Tag): saved $WindowName."
 }
 
 function Test-TimelinePictureLabelNames {
@@ -230,6 +273,7 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'light' -Tag 'queue-notice-light' -WindowName 'queue-notice-light.png' -ScreenName 'queue-notice-screen-light.png' -DataRelativePath $TimelineQueueNoticeDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'queue-notice-dark' -WindowName 'queue-notice-dark.png' -ScreenName 'queue-notice-screen-dark.png' -DataRelativePath $TimelineQueueNoticeDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-HistoryPictureRun -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-note-light' -WindowName 'timeline-note-light.png' -ScreenName 'timeline-note-screen-light.png' -DataRelativePath $TimelineNoteLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-HintsAndNoticesPictures -ArtifactRoot $ArtifactRoot
 }

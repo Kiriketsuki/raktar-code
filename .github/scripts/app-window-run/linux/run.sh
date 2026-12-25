@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+# shellcheck source=run_x11.sh
+source "$SCRIPT_DIR/run_x11.sh"
+# shellcheck source=run_x11_csd.sh
+source "$SCRIPT_DIR/run_x11_csd.sh"
+# shellcheck source=run_wayland.sh
+source "$SCRIPT_DIR/run_wayland.sh"
+# shellcheck source=run_wayland_max.sh
+source "$SCRIPT_DIR/run_wayland_max.sh"
+
+PROGRAMS_DIR="${APP_WINDOW_RUN_PROGRAMS_DIR:-}"
+if [ -z "$PROGRAMS_DIR" ]; then
+    printf 'APP_WINDOW_RUN_PROGRAMS_DIR is required.\n' >&2
+    exit 1
+fi
+
+APP_BIN="$PROGRAMS_DIR/raktar"
+SERVER_BIN="$PROGRAMS_DIR/raktar-server"
+CHECK_VIEWS_BIN="$PROGRAMS_DIR/examples/window_picture_check"
+if [ ! -x "$APP_BIN" ]; then
+    printf 'Missing executable: %s\n' "$APP_BIN" >&2
+    exit 1
+fi
+if [ ! -x "$SERVER_BIN" ]; then
+    printf 'Missing executable: %s\n' "$SERVER_BIN" >&2
+    exit 1
+fi
+if [ ! -x "$CHECK_VIEWS_BIN" ]; then
+    printf 'Missing executable: %s\n' "$CHECK_VIEWS_BIN" >&2
+    exit 1
+fi
+REAL_SERVER_BIN="$(readlink -f "$SERVER_BIN")"
+
+OUT_DIR="${APP_WINDOW_RUN_OUT_DIR:-${RUNNER_TEMP:-/tmp}/app-window-run-linux/artifact}"
+WORK_ROOT="${RUNNER_TEMP:-/tmp}/app-window-run-linux/work"
+LOG_DIR="$OUT_DIR/logs"
+SUMMARY_PATH="$OUT_DIR/summary.md"
+FAILURES_PATH="$WORK_ROOT/failures.txt"
+
+rm -rf "$OUT_DIR" "$WORK_ROOT"
+mkdir -p "$OUT_DIR" "$LOG_DIR" "$WORK_ROOT"
+: > "$SUMMARY_PATH"
+: > "$FAILURES_PATH"
+
+trap cleanup_all EXIT INT TERM
+
+summary_add '# App window run on Linux'
+summary_add ''
+summary_add "- Branch: ${GITHUB_REF_NAME:-local}"
+summary_add "- Head SHA: ${GITHUB_SHA:-local}"
+summary_add ''
+
+collect_system_info "$APP_BIN"
+
+x11_rc=0
+if ! run_x11_session "$APP_BIN"; then
+    x11_rc=1
+fi
+summary_add ''
+
+x11_csd_rc=0
+if ! run_x11_csd_session "$APP_BIN"; then
+    x11_csd_rc=1
+fi
+summary_add ''
+
+wayland_rc=0
+if ! run_wayland_session "$APP_BIN"; then
+    wayland_rc=1
+fi
+summary_add ''
+
+secret_rc=0
+if ! scan_logs_for_secrets; then
+    secret_rc=1
+fi
+
+summary_add '## Result'
+if [ -s "$FAILURES_PATH" ]; then
+    summary_add '- Overall: RED'
+    while IFS= read -r line; do
+        summary_add "- Failure: $line"
+    done < "$FAILURES_PATH"
+else
+    summary_add '- Overall: GREEN'
+fi
+
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    cat "$SUMMARY_PATH" >> "$GITHUB_STEP_SUMMARY"
+fi
+
+cat "$SUMMARY_PATH"
+
+if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+    exit 1
+fi

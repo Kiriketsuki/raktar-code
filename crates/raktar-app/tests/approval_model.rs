@@ -61,6 +61,7 @@ fn pending(request_id: &str, kind: &str, answer_state: &str) -> Value {
 fn thread_data(revision: u64, pending_requests: Vec<Value>, items: Vec<Value>) -> ThreadData {
     let projection = json!({"thread": {"thread_id": "t1", "title": "Alpha"}, "runs": [{"run_id": "r1", "ordinal": 1, "status": "running"}], "pending_requests": pending_requests, "items": items});
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision,
         phase: ThreadPhase::Live,

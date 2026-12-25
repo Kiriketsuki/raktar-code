@@ -383,23 +383,6 @@ impl MainWindow {
             .retain(|run_id, _| active.contains(run_id));
     }
 
-    pub(crate) fn on_queue_environment_identity_changed(
-        &mut self,
-        old_identity: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let actions = self
-            .queue
-            .model
-            .on_environment_identity_changed(old_identity);
-        self.queue.rows.clear();
-        self.queue.pending_focus.clear();
-        self.queue.pending_composer_focus = false;
-        self.prune_remove_focus_handles();
-        self.apply_queue_actions(actions, cx);
-        self.sync_queue_tail_only(cx);
-    }
-
     pub(crate) fn sync_queue_and_timeline(
         &mut self,
         data: Option<ThreadData>,

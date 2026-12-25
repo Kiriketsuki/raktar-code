@@ -25,6 +25,7 @@ mod model_list;
 mod permission;
 mod project;
 mod provider;
+mod provider_settings_codec;
 mod run_actions;
 mod run_activity;
 mod run_commands;
@@ -70,9 +71,9 @@ pub use emergency_stop::{EmergencyStop, decide_emergency_stop};
 pub use local_agent_settings::{
     ENVIRONMENT_NAME_MAX_CHARS, LOCAL_AGENT_DISPLAY_NAME_MIN_CHARS, LOCAL_AGENT_SETTINGS_KIND,
     LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, LocalAgentSettingsDecision,
-    PROVIDER_ID_MAX_CHARS, SaveLocalAgentSettings, ValueRecordChange, decode_local_agent_settings,
-    is_valid_environment_name, is_valid_provider_id, local_agent_worker_settings_changed,
-    normalize_environment_name, normalize_local_agent_settings,
+    PROVIDER_ID_MAX_CHARS, SaveLocalAgentSettings, ValueRecordChange, is_valid_environment_name,
+    is_valid_provider_id, local_agent_worker_settings_changed, normalize_environment_name,
+    normalize_local_agent_settings,
 };
 pub use model_list::{
     AgentModel, AgentModelOptions, AgentModels, DEFAULT_MODEL_ID, MODEL_ID_MAX_CHARS,
@@ -95,6 +96,12 @@ pub use provider::{
     PROVIDER_RECORD_KIND, PROVIDER_RECORD_SAVED_EVENT, PROVIDER_SIGN_IN_REQUIRED_MESSAGE,
     PROVIDER_TIMEOUT_MESSAGE, ProviderCheckResult, ProviderDecision, RecordProviderCheck,
     check_cache_lifetime_ms, decode_stored_provider_record, record_provider_check,
+};
+pub use provider_settings_codec::{
+    ACP_DRIVER_NAME, LOCAL_AGENT_ACCENT_COLOR_MIN_CHARS, PROVIDER_DRIVER_MAX_CHARS,
+    PROVIDER_DRIVER_MIN_CHARS, StoredProviderSettings, decode_local_agent_settings,
+    decode_stored_provider_settings, encode_local_agent_settings_record, is_valid_provider_driver,
+    normalize_accent_color, normalize_provider_driver,
 };
 pub use raktar_messages::{ProjectRecord, StartupReportRecord, ThreadRecord};
 pub use run_actions::turn_steer_action_id;
@@ -145,7 +152,7 @@ pub use run_types::{
 };
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
-    SaveServerSettings,
+    LEGACY_DISPLAY_NAME_SET_EVENT, SaveServerSettings,
 };
 pub use settings_file::{
     ResetServerSettings, SETTING_EVENT_PREFIX, SETTINGS_FILE_RESET_EVENT, SettingsFileRejected,
@@ -521,7 +528,9 @@ fn decide_binding_rule(
 
 pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
     match event.event_type.as_str() {
-        DISPLAY_NAME_SET_EVENT => server_settings::apply_display_name_set(state, event),
+        DISPLAY_NAME_SET_EVENT | LEGACY_DISPLAY_NAME_SET_EVENT => {
+            server_settings::apply_display_name_set(state, event)
+        }
         SETTINGS_FILE_RESET_EVENT => Ok(settings_file::apply_settings_file_reset(state, event)),
         LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
             local_agent_settings::apply_local_agent_settings_saved(state, event)
@@ -630,6 +639,9 @@ fn last_setting_event_indexes(events: &[Event]) -> std::collections::HashMap<Str
 
 fn setting_event_key(event: &Event, index: usize) -> String {
     match event.event_type.as_str() {
+        DISPLAY_NAME_SET_EVENT | LEGACY_DISPLAY_NAME_SET_EVENT => {
+            DISPLAY_NAME_SET_EVENT.to_string()
+        }
         PROVIDER_RECORD_SAVED_EVENT | LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
             provider_setting_key(event, index)
         }

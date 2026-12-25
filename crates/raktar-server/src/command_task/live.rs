@@ -63,7 +63,12 @@ pub(super) fn record_catalog_hints(
         map.insert(live_event.sequence, rows);
     }
     let cutoff = last.sequence.saturating_sub(CATALOG_HINT_LIMIT);
-    map.retain(|sequence, _| *sequence >= cutoff);
+    if map
+        .first_key_value()
+        .is_some_and(|(first, _)| *first < cutoff)
+    {
+        *map = map.split_off(&cutoff);
+    }
 }
 
 pub(super) fn live_events_for(
@@ -111,4 +116,66 @@ fn assign_sequences(
         live.push(LiveEvent { sequence, event });
     }
     Ok(live)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use raktar_messages::{Event, Value};
+
+    use super::{CATALOG_HINT_LIMIT, record_catalog_hints};
+    use crate::command_task::types::{CatalogRowHintMap, CatalogRowRef, LiveEvent};
+
+    const OLD_OFFSET: i64 = 2;
+    const NEW_SEQUENCE: i64 = CATALOG_HINT_LIMIT + OLD_OFFSET;
+
+    fn live_event(sequence: i64) -> LiveEvent {
+        LiveEvent {
+            sequence,
+            event: Event {
+                event_sequence: u64::try_from(sequence).expect("sequence"),
+                event_id: format!("event-{sequence}"),
+                command_id: None,
+                stream: "thread:thread-1".to_string(),
+                stream_position: 1,
+                event_type: "thread.renamed".to_string(),
+                occurred_at: "2027-01-01T00:00:00Z".to_string(),
+                run_id: None,
+                turn_step_id: None,
+                payload: Value::Record(Vec::new()),
+            },
+        }
+    }
+
+    #[test]
+    fn task_515_record_catalog_hints_cuts_below_cutoff_with_split_off() {
+        let hints = Mutex::new(CatalogRowHintMap::new());
+        let row = vec![CatalogRowRef::Thread("thread-1".to_string())];
+        record_catalog_hints(&hints, &[live_event(1)], &row);
+        record_catalog_hints(&hints, &[live_event(OLD_OFFSET)], &row);
+        record_catalog_hints(
+            &hints,
+            &[live_event(NEW_SEQUENCE - 1), live_event(NEW_SEQUENCE)],
+            &row,
+        );
+        let map = hints.lock().expect("lock hints");
+        assert!(!map.contains_key(&1));
+        assert_eq!(map.get(&OLD_OFFSET), Some(&row));
+        assert_eq!(map.get(&(NEW_SEQUENCE - 1)), Some(&Vec::new()));
+        assert_eq!(map.get(&NEW_SEQUENCE), Some(&row));
+        assert_eq!(map.len(), 3);
+    }
+
+    #[test]
+    fn task_515_record_catalog_hints_keeps_all_entries_within_limit() {
+        let hints = Mutex::new(CatalogRowHintMap::new());
+        let row = vec![CatalogRowRef::Project("project-1".to_string())];
+        record_catalog_hints(&hints, &[live_event(1)], &row);
+        record_catalog_hints(&hints, &[live_event(CATALOG_HINT_LIMIT)], &row);
+        let map = hints.lock().expect("lock hints");
+        assert_eq!(map.get(&1), Some(&row));
+        assert_eq!(map.get(&CATALOG_HINT_LIMIT), Some(&row));
+        assert_eq!(map.len(), 2);
+    }
 }

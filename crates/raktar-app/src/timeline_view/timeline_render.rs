@@ -77,6 +77,8 @@ impl TimelineView {
             text_blocks: self.text_blocks.clone(),
             text_heights: self.text_heights.clone(),
             weak: weak.clone(),
+            selection: self.selection.snapshot.clone(),
+            painted: self.selection.painted.clone(),
             approval: self.approval.render_context(&self.model),
             tool: self.tool_views.render_state(&self.model),
         }

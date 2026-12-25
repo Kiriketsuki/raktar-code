@@ -38,6 +38,14 @@ pub enum TurnScript {
     PlanA84,
     PlanEmpty,
     PlanRemoved,
+    PlanFourRemoved,
+    PlanFourThenEmpty,
+    PlanFourThenCancelled,
+    PlanFirstCancelled,
+    PlanCompletedThenEmpty,
+    BreakTransport,
+    OverlongLine,
+    TwoApprovals,
 }
 
 impl TurnScript {
@@ -67,6 +75,14 @@ impl TurnScript {
             "plan-a84" => Ok(Self::PlanA84),
             "plan-empty" => Ok(Self::PlanEmpty),
             "plan-removed" => Ok(Self::PlanRemoved),
+            "plan-four-removed" => Ok(Self::PlanFourRemoved),
+            "plan-four-then-empty" => Ok(Self::PlanFourThenEmpty),
+            "plan-four-then-cancelled" => Ok(Self::PlanFourThenCancelled),
+            "plan-first-cancelled" => Ok(Self::PlanFirstCancelled),
+            "plan-completed-then-empty" => Ok(Self::PlanCompletedThenEmpty),
+            "break-transport" => Ok(Self::BreakTransport),
+            "overlong-line" => Ok(Self::OverlongLine),
+            "two-approvals" => Ok(Self::TwoApprovals),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -159,6 +175,7 @@ pub struct ScriptOptions {
     pub close_wait_for: Option<String>,
     pub close_wait_count: Option<usize>,
     pub close_replied_file: Option<String>,
+    pub ask_permission_on_close: bool,
     pub prompt_error_message: Option<String>,
     pub prompt_error_code: Option<i32>,
     pub prompt_error_data: Option<String>,
@@ -168,8 +185,15 @@ pub struct ScriptOptions {
     pub stream_second_wait_for: Option<String>,
     pub stream_end_wait_for: Option<String>,
     pub permission_outcome_file: Option<String>,
+    pub second_wait_for: Option<String>,
     pub by_hand: Option<String>,
     pub by_hand_growth: Option<Duration>,
+    pub fail_stderr: Vec<String>,
+    pub fail_stderr_file: Option<String>,
+    pub fail_exit_code: Option<i32>,
+    pub(crate) stderr_flood_bytes: Option<usize>,
+    pub(crate) stderr_on_prompt_file: Option<String>,
+    pub(crate) stderr_on_load_file: Option<String>,
 }
 
 impl ScriptOptions {
@@ -352,5 +376,80 @@ mod tests {
             parse(&["--exit-on-load-count", "-1"]).is_err(),
             "--exit-on-load-count must reject negative values"
         );
+    }
+
+    #[test]
+    fn parses_stderr_script_flags() {
+        let options = parse(&[
+            "--fail-stderr",
+            "first",
+            "--fail-stderr",
+            "second",
+            "--fail-stderr-file",
+            "error.txt",
+            "--fail-exit-code",
+            "42",
+            "--stderr-flood-bytes",
+            "4096",
+            "--stderr-on-prompt-file",
+            "prompt.err",
+            "--stderr-on-load-file",
+            "load.err",
+        ])
+        .unwrap();
+        assert_eq!(options.fail_stderr, vec!["first", "second"]);
+        assert_eq!(options.fail_stderr_file.as_deref(), Some("error.txt"));
+        assert_eq!(options.fail_exit_code, Some(42));
+        assert_eq!(options.stderr_flood_bytes, Some(4096));
+        assert_eq!(options.stderr_on_prompt_file.as_deref(), Some("prompt.err"));
+        assert_eq!(options.stderr_on_load_file.as_deref(), Some("load.err"));
+    }
+
+    #[test]
+    fn parses_negative_and_zero_fail_exit_code() {
+        assert_eq!(
+            parse(&["--fail-exit-code", "0"]).unwrap().fail_exit_code,
+            Some(0)
+        );
+        assert_eq!(
+            parse(&["--fail-exit-code", "-2"]).unwrap().fail_exit_code,
+            Some(-2)
+        );
+        assert_eq!(
+            parse(&["--stderr-flood-bytes", "0"])
+                .unwrap()
+                .stderr_flood_bytes,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_stderr_script_values() {
+        for flag in [
+            "--fail-stderr",
+            "--fail-stderr-file",
+            "--fail-exit-code",
+            "--stderr-flood-bytes",
+            "--stderr-on-prompt-file",
+            "--stderr-on-load-file",
+            "--token",
+            "--password",
+        ] {
+            assert!(parse(&[flag]).is_err(), "{flag} must require a value");
+            assert!(parse(&[flag, ""]).is_err(), "{flag} must reject empty text");
+        }
+        assert!(parse(&["--stderr-flood-bytes", "-1"]).is_err());
+        assert!(parse(&["--stderr-flood-bytes", "abc"]).is_err());
+        assert!(parse(&["--fail-exit-code", "bad"]).is_err());
+        assert!(parse(&["--token="]).is_err());
+        assert!(parse(&["--password="]).is_err());
+    }
+
+    #[test]
+    fn accepts_passthrough_secret_flags() {
+        assert!(parse(&["--token=val"]).is_ok());
+        assert!(parse(&["--token", "val"]).is_ok());
+        assert!(parse(&["--password=val"]).is_ok());
+        assert!(parse(&["--password", "val"]).is_ok());
     }
 }

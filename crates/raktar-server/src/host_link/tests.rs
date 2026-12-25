@@ -518,6 +518,12 @@ fn host_shutdown_drops_late_events_at_debug_level() {
         route_event(&routes, output_event(process_id, b"late\n".to_vec()));
     });
     assert!(info_logs.is_empty());
+    let debug_logs = capture_logs_at(tracing::Level::DEBUG, || {
+        route_event(&routes, output_event(process_id, b"late\n".to_vec()));
+    });
+    assert_eq!(debug_logs.matches(EVENT_HOST_EVENT_DROPPED).count(), 1);
+    assert!(debug_logs.contains("\"level\":\"DEBUG\""));
+    assert!(debug_logs.contains(DROP_NORMAL_END));
 }
 
 #[tokio::test]
@@ -561,4 +567,25 @@ async fn real_process_lost_output_while_running_still_logs_warning() {
         warnings_before_stop,
         "normal process stop must not add drop warnings: {logs_after_stop}"
     );
+}
+
+#[test]
+fn standard_error_events_are_dropped_without_queuing_or_warning() {
+    let routes = Routes::default();
+    let process_id = ProcessId(42);
+    let stderr_event = |bytes: &[u8]| HostEvent::Output {
+        process_id,
+        stream: OutputStream::StandardError,
+        bytes: bytes.to_vec(),
+    };
+    let logs = capture_logs_at(tracing::Level::DEBUG, || {
+        let start = StartGuard::begin(&routes);
+        route_event(&routes, stderr_event(b"early stderr"));
+        drop(start);
+        route_event(&routes, stderr_event(b"late stderr"));
+    });
+    assert!(logs.is_empty());
+    let inner = lock_routes(&routes);
+    assert!(inner.active.is_empty());
+    assert!(inner.pending.is_empty());
 }

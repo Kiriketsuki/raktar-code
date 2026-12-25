@@ -1,9 +1,9 @@
-use crate::open_parts::{EscapeOutcome, OpenParts};
+use crate::open_parts::{EscapeOutcome, OpenParts, is_frame_overlay};
 use gpui::{App, Entity, KeyDownEvent, Window};
 use std::collections::BTreeMap;
 
-const FRAME_OVERLAY_SUFFIX: &str = "-overlay";
 const SETTINGS_SCREEN_PART_ID: &str = "settings-screen";
+const SETTINGS_SEARCH_QUERY_PART_ID: &str = "settings-search-query";
 
 pub(crate) type CloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -16,6 +16,7 @@ pub(crate) type CloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 pub struct OpenPartsState {
     parts: OpenParts,
     close_handlers: BTreeMap<String, CloseHandler>,
+    on_open: Option<Box<dyn Fn()>>,
 }
 
 impl OpenPartsState {
@@ -23,9 +24,28 @@ impl OpenPartsState {
         Self::default()
     }
 
+    pub(crate) fn set_on_open(&mut self, handler: Box<dyn Fn()>) {
+        self.on_open = Some(handler);
+    }
+
     pub(crate) fn open(&mut self, id: String, close: CloseHandler) {
         self.close_handlers.insert(id.clone(), close);
         self.parts = self.parts.clone().open(id);
+        if let Some(on_open) = self.on_open.as_ref() {
+            on_open();
+        }
+    }
+
+    pub(crate) fn open_above(&mut self, id: String, anchor: &str, close: CloseHandler) {
+        self.close_handlers.insert(id.clone(), close);
+        self.parts = self.parts.clone().open_above(id, anchor);
+        if let Some(on_open) = self.on_open.as_ref() {
+            on_open();
+        }
+    }
+
+    pub fn has_part_above(&self, anchor: &str, ignored: &[&str]) -> bool {
+        self.parts.has_part_above(anchor, ignored)
     }
 
     pub(crate) fn close(&mut self, id: &str) {
@@ -50,20 +70,18 @@ impl OpenPartsState {
     }
 
     pub fn modal_is_open(&self) -> bool {
-        self.parts
-            .part_ids()
-            .any(|part| !part.ends_with(FRAME_OVERLAY_SUFFIX))
+        self.parts.part_ids().any(|part| !is_frame_overlay(part))
     }
 
     pub fn only_settings_modal_is_open(&self) -> bool {
         let mut has_settings = false;
         for part in self.parts.part_ids() {
-            if part.ends_with(FRAME_OVERLAY_SUFFIX) {
+            if is_frame_overlay(part) {
                 continue;
             }
             if part == SETTINGS_SCREEN_PART_ID {
                 has_settings = true;
-            } else {
+            } else if part != SETTINGS_SEARCH_QUERY_PART_ID {
                 return false;
             }
         }
@@ -134,5 +152,21 @@ mod tests {
         assert!(!state.modal_is_open());
         state.open("dialog-1".to_string(), handler());
         assert!(state.modal_is_open());
+    }
+
+    #[test]
+    fn only_settings_modal_allows_search_query_part_but_not_dialog_or_panel() {
+        let mut state = OpenPartsState::new();
+        assert!(!state.only_settings_modal_is_open());
+        state.open(SETTINGS_SEARCH_QUERY_PART_ID.to_string(), handler());
+        assert!(!state.only_settings_modal_is_open());
+        state.open(SETTINGS_SCREEN_PART_ID.to_string(), handler());
+        assert!(state.only_settings_modal_is_open());
+        state.open("dialog-1".to_string(), handler());
+        assert!(!state.only_settings_modal_is_open());
+        state.close("dialog-1");
+        assert!(state.only_settings_modal_is_open());
+        state.open("settings-search-panel".to_string(), handler());
+        assert!(!state.only_settings_modal_is_open());
     }
 }

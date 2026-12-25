@@ -9,7 +9,10 @@ use raktar_messages::LocalAgentSettings;
 use raktar_provider_acp::{AcpConnection, AcpError, AcpOptions, ModelList};
 
 use super::config::{AGENT_VERSION_MAX_CHARS, CONNECTION_CLOSE_TIMEOUT, ReadyCheckConfig};
-use crate::host_link::{HostLink, HostProcess, environment_variables};
+use crate::host_link::{
+    HostLink, HostProcess, STEP_CONNECT, STEP_INITIALIZE, STEP_READY_CHECK, STEP_SESSION_NEW,
+    STEP_SPAWN, environment_variables, log_agent_start_failed,
+};
 
 const RESOLVE_TASK_FAILED_MESSAGE: &str = "the executable check did not finish";
 const CURRENT_FOLDER_FAILED_MESSAGE: &str = "the server working folder is not available";
@@ -46,28 +49,46 @@ pub(crate) async fn run_provider_check(
             Ok(resolved) => resolved,
             Err(result) => return result,
         };
+    let mut process = match start_check_process(&links, &settings, &resolved).await {
+        Ok(process) => process,
+        Err(result) => return result,
+    };
+    let (result, failed_step) = run_exchange(&mut process, &resolved.working_folder, config).await;
+    if let Some(step) = failed_step {
+        process.log_start_failure(
+            raktar_core::LOCAL_PROVIDER_ID,
+            step,
+            process.exit_code().flatten(),
+        );
+    }
+    process.stop().await;
+    result
+}
+
+async fn start_check_process(
+    links: &HostLink,
+    settings: &LocalAgentSettings,
+    resolved: &ResolvedExecutable,
+) -> Result<HostProcess, ProviderCheckResult> {
     let request = raktar_host::StartProcess {
-        program: resolved.program,
+        program: resolved.program.clone(),
         arguments: settings.arguments.clone(),
-        environment: resolved.environment,
+        environment: resolved.environment.clone(),
         remove_environment: Vec::new(),
         working_folder: resolved.working_folder.clone(),
     };
-    let mut process = match HostProcess::start(&links, request, READY_CHECK_STOP_GRACE_MS).await {
-        Ok(process) => process,
-        Err(message) => {
-            return ProviderCheckResult::DetectionError {
+    HostProcess::start(links, request, READY_CHECK_STOP_GRACE_MS)
+        .await
+        .map_err(|message| {
+            log_agent_start_failed(raktar_core::LOCAL_PROVIDER_ID, STEP_SPAWN, None);
+            ProviderCheckResult::DetectionError {
                 message: if message.is_empty() {
                     PROCESS_START_FAILED_MESSAGE.to_string()
                 } else {
                     message
                 },
-            };
-        }
-    };
-    let result = run_exchange(&mut process, &resolved.working_folder, config).await;
-    process.stop().await;
-    result
+            }
+        })
 }
 
 async fn resolve_executable_async(
@@ -168,18 +189,18 @@ async fn run_exchange(
     process: &mut HostProcess,
     working_folder: &str,
     config: &ReadyCheckConfig,
-) -> ProviderCheckResult {
+) -> (ProviderCheckResult, Option<&'static str>) {
     let Some((writer, reader)) = process.take_io() else {
-        return ProviderCheckResult::CheckFailed;
+        return (ProviderCheckResult::CheckFailed, Some(STEP_CONNECT));
     };
     let connection = match AcpConnection::open(writer, reader, acp_options(config)).await {
         Ok(connection) => connection,
-        Err(error) => return exchange_error_result(&error),
+        Err(error) => return (exchange_error_result(&error), Some(STEP_CONNECT)),
     };
     let mut ready = ReadyConnection::new(process, connection);
     let result = match ready.connection.as_mut() {
         Some(connection) => run_ready_session(connection, working_folder, config).await,
-        None => ProviderCheckResult::CheckFailed,
+        None => (ProviderCheckResult::CheckFailed, Some(STEP_CONNECT)),
     };
     ready.close().await;
     result
@@ -189,25 +210,28 @@ async fn run_ready_session(
     connection: &mut AcpConnection,
     working_folder: &str,
     config: &ReadyCheckConfig,
-) -> ProviderCheckResult {
+) -> (ProviderCheckResult, Option<&'static str>) {
     let timed = tokio::time::timeout(
         config.check_timeout,
         open_ready_session(connection, working_folder, config),
     )
     .await;
     match timed {
-        Err(_) => ProviderCheckResult::Timeout,
-        Ok(Err(AcpError::SignInRequired { methods })) => {
-            ProviderCheckResult::SignInRequired { methods }
+        Err(_) => (ProviderCheckResult::Timeout, Some(STEP_READY_CHECK)),
+        Ok(Err((step, AcpError::SignInRequired { methods }))) => {
+            (ProviderCheckResult::SignInRequired { methods }, Some(step))
         }
-        Ok(Err(error)) => exchange_error_result(&error),
+        Ok(Err((step, error))) => (exchange_error_result(&error), Some(step)),
         Ok(Ok(session)) => {
             // Spec 06 B47: the time to delete the test session is outside the 60 seconds.
             delete_test_session(connection, &session.session_id).await;
-            ProviderCheckResult::CheckSuccess {
-                agent_version: session.agent_version,
-                models: Some(agent_models(session.models)),
-            }
+            (
+                ProviderCheckResult::CheckSuccess {
+                    agent_version: session.agent_version,
+                    models: Some(agent_models(session.models)),
+                },
+                None,
+            )
         }
     }
 }
@@ -240,11 +264,15 @@ async fn open_ready_session(
     connection: &mut AcpConnection,
     working_folder: &str,
     config: &ReadyCheckConfig,
-) -> Result<ReadySession, AcpError> {
-    let initialized = connection.initialize().await?;
+) -> Result<ReadySession, (&'static str, AcpError)> {
+    let initialized = connection
+        .initialize()
+        .await
+        .map_err(|error| (STEP_INITIALIZE, error))?;
     let session = connection
         .open_session(&PathBuf::from(working_folder))
-        .await?;
+        .await
+        .map_err(|error| (STEP_SESSION_NEW, error))?;
     let session_id = session.native_conversation_id.clone();
     let models = connection
         .wait_for_model_update(config.model_update_wait)

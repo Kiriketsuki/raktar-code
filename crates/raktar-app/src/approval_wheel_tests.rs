@@ -56,6 +56,7 @@ fn thread_with_card(detail: &str) -> ThreadData {
     ];
     let projection = json!({"thread": {"thread_id": "t1", "title": "Alpha"}, "runs": [], "pending_requests": pending, "items": items});
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

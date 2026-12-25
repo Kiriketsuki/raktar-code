@@ -12,6 +12,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, Result, UntypedMessage};
+use serde_json::{Value, from_str, json};
 
 use crate::options::{ScriptOptions, TurnScript};
 use crate::permissions::{
@@ -75,9 +76,41 @@ pub(crate) fn dispatch_turn_script(
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
         TurnScript::FileChange => handle_file_change_prompt(responder, cx, options),
         TurnScript::RealShape => real_shape::unexpected_prompt(responder),
+        TurnScript::BreakTransport => {
+            crate::transport_faults::handle_break_transport(responder, cx)
+        }
+        TurnScript::OverlongLine => crate::transport_faults::handle_overlong_line(responder, cx),
+        TurnScript::TwoApprovals => handle_end_turn(responder, cx),
+        plan_script => dispatch_plan_script(plan_script, responder, cx, options),
+    }
+}
+
+fn dispatch_plan_script(
+    script: TurnScript,
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    match script {
         TurnScript::PlanA84 => plan_scripts::handle_plan_a84_prompt(responder, cx, options),
         TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),
         TurnScript::PlanRemoved => plan_scripts::handle_plan_removed_prompt(responder, cx),
+        TurnScript::PlanFourRemoved => {
+            plan_scripts::handle_plan_four_removed_prompt(responder, cx, options)
+        }
+        TurnScript::PlanFourThenEmpty => {
+            plan_scripts::handle_plan_four_then_empty_prompt(responder, cx, options)
+        }
+        TurnScript::PlanFourThenCancelled => {
+            plan_scripts::handle_plan_four_then_cancelled_prompt(responder, cx, options)
+        }
+        TurnScript::PlanFirstCancelled => {
+            plan_scripts::handle_plan_first_cancelled_prompt(responder, cx)
+        }
+        TurnScript::PlanCompletedThenEmpty => {
+            plan_scripts::handle_plan_completed_then_empty_prompt(responder, cx, options)
+        }
+        _ => Err(Error::invalid_params().data("unexpected turn script")),
     }
 }
 
@@ -176,10 +209,8 @@ fn handle_full_prompt(
     send_updates(&cx, &updates)?;
     send_raw_early_updates(&cx, options)?;
     if let Some(raw) = &options.raw_permission_tool_call {
-        let tool_call = agent_client_protocol::__private::serde_json::from_str::<
-            agent_client_protocol::__private::serde_json::Value,
-        >(raw)
-        .map_err(|_| Error::invalid_params().data("bad raw permission json"))?;
+        let tool_call = from_str::<Value>(raw)
+            .map_err(|_| Error::invalid_params().data("bad raw permission json"))?;
         request_raw_permission_after(cx, tool_call, responder, options, finish_full_prompt)
     } else {
         request_permission_after(
@@ -199,7 +230,7 @@ fn build_full_tool_call(options: &ScriptOptions) -> ToolCall {
         .unwrap_or_else(|| FULL_TOOL_TITLE.to_owned());
     let mut tool_call = ToolCall::new(TOOL_CALL_ID, title)
         .status(ToolCallStatus::Pending)
-        .raw_input(agent_client_protocol::__private::serde_json::json!({
+        .raw_input(json!({
             "command": FULL_TOOL_COMMAND,
         }));
     if !options.tool_call_no_kind {
@@ -247,10 +278,8 @@ fn build_full_early_updates(options: &ScriptOptions) -> Vec<SessionUpdate> {
 
 fn send_raw_early_updates(cx: &ConnectionTo<Client>, options: &ScriptOptions) -> Result<()> {
     for raw in &options.raw_early_updates {
-        let value = agent_client_protocol::__private::serde_json::from_str::<
-            agent_client_protocol::__private::serde_json::Value,
-        >(raw)
-        .map_err(|_| Error::invalid_params().data("bad raw update json"))?;
+        let value = from_str::<Value>(raw)
+            .map_err(|_| Error::invalid_params().data("bad raw update json"))?;
         cx.send_notification(UntypedMessage::new("session/update", value)?)?;
     }
     Ok(())

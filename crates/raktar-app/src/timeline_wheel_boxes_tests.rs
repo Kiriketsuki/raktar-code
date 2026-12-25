@@ -132,6 +132,7 @@ pub(super) fn build_thread(
         "older_page_token": older_token,
     });
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

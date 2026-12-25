@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, QuitMode};
 use gpui_platform::application;
 use raktar_app::appearance::apply_theme;
+use raktar_app::file_preview_selection::PreviewPoint;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
@@ -26,6 +27,10 @@ const EIGHT_WINDOW_X: i32 = 30;
 const EIGHT_WINDOW_Y: i32 = 20;
 const SAMPLE_SOURCE: &str = "//! Sample preview.\n\nfn main() {\n    let value = 1;\n    let total = add(value, 2);\n    println!(\"{total}\");\n}\n\nfn add(left: i32, right: i32) -> i32 {\n    let sum = left + right;\n    sum\n}\n";
 const SAMPLE_README: &str = "# Raktar Code\n\nA small sample file for the preview picture.\n";
+const SAMPLE_SELECTION_START_LINE: usize = 2;
+const SAMPLE_SELECTION_START_BYTE: usize = 0;
+const SAMPLE_SELECTION_END_LINE: usize = 5;
+const SAMPLE_SELECTION_END_BYTE: usize = 23;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelMode {
@@ -105,6 +110,7 @@ fn sample_catalog() -> CatalogData {
 
 fn sample_thread() -> ThreadData {
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision: 0,
         phase: ThreadPhase::Live,
@@ -192,6 +198,11 @@ fn inject_picture(cx: &mut App, options: Options) -> bool {
             }
             view.open_work_panel_preview("src/main.rs", Some(12), window, cx);
             apply_sample_previews(view, cx);
+            view.set_work_panel_preview_selection(
+                PreviewPoint::new(SAMPLE_SELECTION_START_LINE, SAMPLE_SELECTION_START_BYTE),
+                PreviewPoint::new(SAMPLE_SELECTION_END_LINE, SAMPLE_SELECTION_END_BYTE),
+                cx,
+            );
             window.activate_window();
         })
         .is_ok()

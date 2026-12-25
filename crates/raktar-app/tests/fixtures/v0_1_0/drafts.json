@@ -1,0 +1,13 @@
+{
+  "draft-v010-1": {
+    "draft_id": "draft-v010-1",
+    "environment_id": "932b5a73-e3ee-44e4-ba10-e7fdf900cc29",
+    "project_id": "project-v010-sample",
+    "created_at_ms": 1735000000000,
+    "text": "Draft note kept from v0.1.0.",
+    "configured_provider": "local-acp",
+    "model": "sample-model",
+    "permission_mode": "ask_first",
+    "promotion_target": null
+  }
+}

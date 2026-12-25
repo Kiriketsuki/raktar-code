@@ -8,11 +8,18 @@ use crate::environment_bindings::{
     SIDEBAR_SHOW_HIDE_ACTION, STOP_WORK_ACTION, STOP_WORK_DEFAULT_CONDITION,
     WORK_PANEL_SHOW_HIDE_ACTION, parse_chord,
 };
+use crate::settings_search_model::SettingEntry;
 use crate::shortcuts::{Platform, shortcut_label};
 
+pub const ROW_NEW_THREAD_ID: &str = "settings-row-keyboard-new-thread";
 pub const PAGE_DESCRIPTION: &str =
     "Edit shortcuts for creating a new thread. Other shortcuts wait for a later release.";
 pub const SECTION_NEW_THREAD: &str = "New thread";
+pub const SEARCH_ENTRIES: &[SettingEntry] = &[SettingEntry {
+    row_id: ROW_NEW_THREAD_ID,
+    name: SECTION_NEW_THREAD,
+    description: PAGE_DESCRIPTION,
+}];
 pub const RECORD_PROMPT: &str = "Press keys... Escape cancels.";
 pub const EMPTY_CHORD_TEXT: &str = "No shortcut";
 pub const RECORD_HINT: &str = "Select to record a shortcut";
@@ -38,7 +45,7 @@ pub const GENERIC_BINDING_REFUSAL: &str = "the request was not accepted";
 
 const REASON_BINDING_LIST_FULL: &str = "binding-list-full";
 
-const ACTION_LABEL_NEW_THREAD: &str = "New thread";
+const ACTION_LABEL_NEW_THREAD: &str = SECTION_NEW_THREAD;
 const ACTION_LABEL_SIDEBAR: &str = "Show and hide sidebar";
 const ACTION_LABEL_WORK_PANEL: &str = "Show and hide work panel";
 const ACTION_LABEL_CLOSE_PANEL_TAB: &str = "Close active panel tab";

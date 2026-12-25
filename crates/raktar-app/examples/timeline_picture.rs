@@ -29,7 +29,7 @@ use raktar_app::work_panel_model::WorkPanelTab;
 use raktar_client::{
     CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, EditQueuedMessageInput,
     EmergencyStopInput, FailureReason, FileContentResult, RemoveQueuedMessageInput,
-    StopThreadInput, ThreadPhase,
+    StopThreadInput, ThreadNote, ThreadPhase,
 };
 use raktar_wire::{ErrorPayload, ErrorTag};
 use serde::{Deserialize, Serialize};
@@ -114,6 +114,8 @@ struct PictureFile {
     edit_queue_text: Option<String>,
     #[serde(default)]
     edit_queue_refusal: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -190,12 +192,12 @@ impl PictureData {
             .map_err(|error| format!("could not read {path}: {error}"))?;
         let file: PictureFile = serde_json::from_str(&text)
             .map_err(|error| format!("could not parse {path}: {error}"))?;
-        Ok(Self::from_file(file))
+        Self::from_file(file)
     }
 
-    fn from_file(file: PictureFile) -> Self {
+    fn from_file(file: PictureFile) -> Result<Self, String> {
         let catalog = picture_catalog(&file);
-        let thread = picture_thread(&file);
+        let thread = picture_thread(&file)?;
         let route = match &file.draft {
             Some(draft) => Route::Draft {
                 draft_id: draft.draft_id.clone(),
@@ -205,7 +207,7 @@ impl PictureData {
                 thread_id: file.thread.thread_id.clone(),
             },
         };
-        Self {
+        Ok(Self {
             route,
             catalog,
             thread,
@@ -226,7 +228,7 @@ impl PictureData {
             edit_queue_text: file.edit_queue_text,
             edit_queue_refusal: file.edit_queue_refusal,
             older_pages: file.older_pages,
-        }
+        })
     }
 }
 
@@ -262,8 +264,20 @@ fn picture_catalog(file: &PictureFile) -> CatalogData {
     }
 }
 
-fn picture_thread(file: &PictureFile) -> ThreadData {
-    ThreadData {
+fn parse_note(note: Option<&str>) -> Result<Option<ThreadNote>, String> {
+    match note {
+        None => Ok(None),
+        Some("loading") => Ok(Some(ThreadNote::Loading)),
+        Some("syncing") => Ok(Some(ThreadNote::Syncing)),
+        Some("failed") => Ok(Some(ThreadNote::Failed)),
+        Some(other) => Err(format!("unknown thread note: {other}")),
+    }
+}
+
+fn picture_thread(file: &PictureFile) -> Result<ThreadData, String> {
+    let note = parse_note(file.note.as_deref())?;
+    Ok(ThreadData {
+        environment_id: None,
         thread_id: file.thread.thread_id.clone(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -271,7 +285,7 @@ fn picture_thread(file: &PictureFile) -> ThreadData {
         failure: None,
         absent: false,
         title: Some(file.thread.title.clone()),
-        note: None,
+        note,
         projection: Some(Arc::new(json!({
             "thread": file.thread.clone(),
             "runs": file.runs.clone(),
@@ -281,7 +295,7 @@ fn picture_thread(file: &PictureFile) -> ThreadData {
             "older_page_token": file.older_page_token,
         }))),
         item_overrides: None,
-    }
+    })
 }
 
 const COPY_BENCH_CHARS: usize = 120_000;

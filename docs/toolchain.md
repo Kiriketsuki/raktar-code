@@ -1,6 +1,6 @@
 # Raktar Code Toolchain
 
-This page lists the Windows toolchain for Raktar Code.
+This page lists the toolchain for Raktar Code on Windows and Linux.
 It also lists the machine-local setup and the build commands.
 
 ## Tools
@@ -16,14 +16,15 @@ It also lists the machine-local setup and the build commands.
 | GPUI | 0.3.0 | Declared in `crates/raktar-app/Cargo.toml` |
 | gpui_platform | 0.3.0 | Declared in `crates/raktar-app/Cargo.toml` |
 | embed-resource | 3.0.12 | Declared as a build dependency of `raktar-app` |
-| cargo-about | 0.9.3 | Downloaded by the `Windows package` workflow |
+| cargo-about | 0.9.3 | Downloaded by the `Windows package` and `Linux package` workflows |
 
 The Windows toolchain uses the MSVC host target.
 The repository toolchain file pins channel 1.100.1 and both components.
 On a Windows host with a GNU default, the directory override selects the MSVC host.
 A Linux or macOS host uses the same channel with its own host.
 GPUI 0.3.0 provides the UI and window types.
-gpui_platform 0.3.0 selects the Win32 and Direct3D 11 backend.
+gpui_platform 0.3.0 selects the Win32 and Direct3D 11 backend on Windows.
+On Linux it selects the X11 or Wayland backend with wgpu.
 
 ## Machine-local setup
 
@@ -111,6 +112,30 @@ The build script `crates/raktar-app/build.rs` uses `embed-resource` 3.0.12.
 It compiles `crates/raktar-app/windows/raktar.rc` for the `raktar` binary.
 The resource holds the icon and the version resource.
 The version text and the four version numbers come from the workspace version in `Cargo.toml`.
+The Linux placeholder icon `crates/raktar-app/linux/raktar-code.png` uses the 256 pixel image from that icon file.
+The Linux desktop entry lives in `crates/raktar-app/linux/raktar-code.desktop`.
+
+## Linux system libraries
+
+Building `raktar-app` on Debian or Ubuntu needs these development packages:
+
+- `pkg-config`
+- `libfontconfig-dev`
+- `libfreetype-dev`
+- `libxcb1-dev`
+- `libxkbcommon-dev`
+- `libxkbcommon-x11-dev`
+
+Running the desktop app on Linux needs these runtime packages:
+
+- `libxcb1` and `libxcb-xkb1`
+- `libxkbcommon0` and `libxkbcommon-x11-0`
+- `libwayland-client0` and `libwayland-egl1` for Wayland sessions
+- `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers`, `libegl-mesa0` or `libgl1-mesa-dri`
+- One sans-serif and monospace font package, such as `fonts-dejavu-core`
+
+GPUI asks for `.SystemUIFont`, which maps to `IBM Plex Sans` on Linux and falls back to `DejaVu Sans`.
+Code views ask for `monospace` in `crates/raktar-app/src/theme.rs`, which fontconfig maps to `DejaVu Sans Mono` with `fonts-dejavu-core`.
 
 ## CI
 
@@ -138,8 +163,8 @@ cargo clippy -p raktar-server --bin raktar-server -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-The `ubuntu-latest` image has the system libraries that GPUI needs.
-The job installs no extra package.
+The `rust-linux` job installs the Linux build packages through `.github/actions/linux-build-deps` before the Rust checks.
+The `Repeat Rust test` and `App window run` Linux jobs use the same action.
 The `rust-linux` job runs the checks and tests of `raktar-app`.
 The job covers the `cfg(unix)` code and tests.
 In `rust-linux`, the lint and test steps still run after a failed format check or lint.
@@ -187,12 +212,12 @@ The workflow keeps `raktar-fake-agent.exe` as a file of its own beside the zip a
 The fake agent stays an artifact and never goes on the release page.
 The version comes from the workspace version in `Cargo.toml`.
 A tag must be `v<version>`, or the build stops.
-The `Release` workflow calls the package workflow on a tag.
-Its `release` job waits for the package job, so a failed package stops the release.
+The `Release` workflow calls the package workflows on a tag.
+Its `release` job waits for both package workflows, so a failed package stops the release.
 Its `publish-package` job has `contents: write` only.
-That job puts the zip and the hash file on the release page.
-Other runs keep the package as an artifact of the run.
-A manual run of the `Release` workflow builds the package and makes no release.
+That job puts the Windows zip, the Linux `tar.gz` archive and their `.sha256` files on the release page.
+Other runs keep the packages as artifacts of the run.
+A manual run of the `Release` workflow builds both packages and makes no release.
 
 The artifact names are:
 - `raktar-<version>-windows-x64` holds the zip and its `.sha256` file.
@@ -208,9 +233,46 @@ The fake agent comes from `target\release\raktar-fake-agent.exe` in that mode.
 In that mode the check skips the pictures from the example programs.
 The check uploads the `app-window-run` artifact.
 
+## Linux package
+
+The `Linux package` workflow lives in `.github/workflows/linux-package.yml`.
+It runs each day at 04:37 UTC, by manual dispatch, and from `Release` on a tag.
+It does not run on each push to `main`.
+The daily run builds only when `main` changed since the last successful daily package.
+A manual run and a tag run always build.
+
+The `changed` job runs only for the daily run.
+It has `actions: read` and compares the `main` SHA with the last successful daily run.
+The `package` job runs on `ubuntu-22.04` with `contents: read` only.
+That runner is the oldest Ubuntu runner that GitHub provides, so the binaries need glibc 2.35 or newer.
+It builds `raktar`, `raktar-server`, `window_picture_check` and `linux_package_proof` in the release profile with `--locked`.
+It checks the lowest required glibc version of `raktar` and `raktar-server` with `readelf` and fails above `GLIBC_2.35`.
+
+The build makes the third-party licence file with `cargo-about` 0.9.3, `about-linux.toml` and `about-linux.hbs`.
+The build stops when a library has an unknown or unaccepted licence.
+The archive holds `raktar`, `raktar-server`, `LICENSE`, `THIRD-PARTY-LICENSES.txt`, `raktar-code.desktop` and `raktar-code.png`.
+The archive has no top folder.
+The file name is `raktar-<version>-linux-x64.tar.gz`, and its `.sha256` file stands beside it.
+The workflow uploads `window_picture_check` and `linux_package_proof` in a separate artifact and never puts them in the archive.
+
+Two clean proof jobs run in parallel after `package`, each with no Rust toolchain.
+Each job downloads the archive and helpers, installs only the runtime libraries in `README.md`, checks `ldd`, checks SHA-256 and unpacks.
+Each job runs `linux_package_proof verify-package` to check the exact six archive entries, file permissions and desktop keys.
+
+The `prove` job runs in `ubuntu:26.04` and runs `linux_package_proof run --mode picture`.
+It starts `raktar` under Xvfb, waits for the local server ready line and checks one picture with `window_picture_check`.
+The `prove-glibc-235` job runs in `ubuntu:22.04` (glibc 2.35) and runs `linux_package_proof run --mode startup`.
+It starts `raktar` under Xvfb, waits for the local server ready line, checks a clean exit with no leftover server and checks clean logs.
+
+The artifact names are:
+- `raktar-<version>-linux-x64` holds the `tar.gz` archive and its `.sha256` file.
+- `linux-package-proof-helpers-<version>-linux-x64` holds `window_picture_check` and `linux_package_proof`.
+- `linux-package-proof` holds the picture and logs of the `ubuntu:26.04` proof job.
+- `linux-package-proof-glibc-235` holds the summary and logs of the `ubuntu:22.04` proof job.
+
 ## App window run
 
-The `App window run` workflow starts the real app in a window on a `windows-latest` runner.
+The `App window run` workflow starts the real app in a window on a `windows-latest` or `ubuntu-latest` runner.
 Start it from the Actions tab, or run `gh workflow run app-window-run.yml --ref <branch>`.
 Use the branch of a pull request to get a picture for that pull request.
 The summary names the branch and the head SHA.
@@ -263,6 +325,11 @@ Use the `short_run` input to choose `on`, `off` or `only`.
 The default is `on`.
 Use the `profile` input to choose `debug` or `release`.
 The default is `debug`.
+Use the `system` input to choose `windows`, `linux` or `both`.
+The default is `windows`.
+The Linux job runs the app in a real window on X11 and on Wayland.
+It runs `openbox` and composited `xfwm4` under `Xvfb`, and headless `sway` on Wayland, with Mesa software drivers and `fonts-dejavu-core`.
+Run `gh workflow run app-window-run.yml --ref <branch> -f system=linux` to run the Linux window check alone.
 Run `gh workflow run app-window-run.yml --ref <branch> -f short_run=only -f profile=release` to check the release GUI binary with no console window.
 Steps that need a real agent stand as not possible here.
 Steps that need an eye for colour or glyph checks stand as picture only.

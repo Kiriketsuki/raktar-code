@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::catalog_view::ProfileStamp;
 use crate::commands::{CommandRequest, ConnectionSignal};
 use crate::error::ClientError;
 use crate::http::HttpClient;
@@ -29,6 +30,8 @@ pub use attempt::{
 
 const CLIENT_THREAD_NAME: &str = "raktar-client";
 const THREAD_STOPPED_MESSAGE: &str = "the client thread stopped";
+
+pub(super) type ProfileStampState = (u64, Option<ProfileStamp>);
 
 /// Values needed to open the local connection.
 pub struct ConnectionConfig {
@@ -57,6 +60,7 @@ impl fmt::Debug for ConnectionConfig {
 pub struct ConnectionClient {
     pub(crate) controls: UnboundedSender<ClientControl>,
     pub(crate) next_subscription: AtomicU64,
+    profile_stamp: watch::Receiver<ProfileStampState>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -88,6 +92,7 @@ struct ConnectionLoop {
     attempt_timing: AttemptTiming,
     subscriptions: Vec<SubscriptionEntry>,
     signal: watch::Sender<ConnectionSignal>,
+    profile_stamp: watch::Sender<ProfileStampState>,
     alive: bool,
     server_ready: bool,
 }
@@ -113,6 +118,7 @@ impl ConnectionClient {
         let (control_tx, control_rx) = unbounded_channel();
         let (update_tx, update_rx) = std::sync::mpsc::channel();
         let (signal_tx, _signal_rx) = watch::channel(ConnectionSignal::initial());
+        let (profile_tx, profile_rx) = watch::channel((0, None));
         let join = std::thread::Builder::new()
             .name(CLIENT_THREAD_NAME.to_string())
             .spawn(move || {
@@ -123,6 +129,7 @@ impl ConnectionClient {
                     update_tx,
                     control_rx,
                     signal_tx,
+                    profile_tx,
                 );
                 runtime.block_on(connection.run());
             })
@@ -131,10 +138,21 @@ impl ConnectionClient {
             Self {
                 controls: control_tx,
                 next_subscription: AtomicU64::new(0),
+                profile_stamp: profile_rx,
                 join: Some(join),
             },
             update_rx,
         ))
+    }
+
+    /// Server version and migration head of the live environment profile.
+    pub fn profile_stamp(&self) -> Option<ProfileStamp> {
+        self.profile_stamp.borrow().1.clone()
+    }
+
+    /// Monotonic update generation and live environment profile stamp.
+    pub fn profile_stamp_with_generation(&self) -> (u64, Option<ProfileStamp>) {
+        self.profile_stamp.borrow().clone()
     }
 
     /// Ask the connection to retry now. Delay resets.

@@ -161,6 +161,7 @@ fn approval_data(request_id: Option<&str>, revision: u64) -> ThreadData {
         None => (Vec::new(), Vec::new()),
     };
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Live,
@@ -527,6 +528,7 @@ fn u8_single_wrapped_paragraph_thought_overflow_uses_drawn_scroll_handle(cx: &mu
     let wrapped =
         "wrapped reasoning sentence that wraps across many lines without newlines. ".repeat(36);
     let data = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

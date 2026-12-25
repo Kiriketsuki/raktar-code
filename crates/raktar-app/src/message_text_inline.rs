@@ -17,6 +17,7 @@ use crate::message_text_prepared::{
 };
 use crate::message_text_view::{MessageTextView, RenderState};
 use crate::theme::{self, Palette};
+use crate::timeline_view::MessageSelectionHost;
 
 pub(crate) fn render_inline_leaf(
     block_id: usize,
@@ -27,7 +28,7 @@ pub(crate) fn render_inline_leaf(
         return div().into_any_element();
     };
     if !leaf.has_links {
-        return crate::message_text_view::render_selectable_inline(block_id, state, cx);
+        return render_selectable_inline(block_id, state, cx);
     }
     let children: Vec<AnyElement> = leaf
         .parts
@@ -91,10 +92,23 @@ fn render_part(
         }
         PreparedPart::Link {
             link_id,
+            byte_offset,
             text,
             style,
             target,
-        } => render_link_piece(*link_id, text, *style, target, state, cx),
+        } => render_link_piece(
+            LinkPieceRef {
+                block_id,
+                link_id: *link_id,
+                byte_offset: *byte_offset,
+                leaf_text,
+                text,
+                style: *style,
+                target,
+            },
+            state,
+            cx,
+        ),
     }
 }
 
@@ -113,7 +127,7 @@ fn render_text_piece(
     cx: &mut Context<MessageTextView>,
 ) -> AnyElement {
     let selection = shifted_selection(
-        state.model.selection_range(piece.block_id),
+        state.selection_range(piece.block_id, piece.leaf_text),
         piece.byte_offset,
         piece.text.len(),
     );
@@ -123,11 +137,19 @@ fn render_text_piece(
     let layout = styled.layout().clone();
     let block_id = piece.block_id;
     let part_index = piece.part_index;
+    let content = wrap_piece_prepaint(
+        styled,
+        state.selection_host,
+        block_id,
+        piece.byte_offset,
+        piece.text.len(),
+        piece.leaf_text,
+    );
     let mut base = div()
         .id(format!("message-text-part-{block_id}-{part_index}"))
         .debug_selector(move || format!("message-text-part-{block_id}-{part_index}"))
         .max_w_full()
-        .child(styled);
+        .child(content);
     if !label.is_empty() {
         base = as_accessible_label(base, label);
     }
@@ -181,6 +203,7 @@ fn attach_piece_selection(
                     block_id,
                     byte_offset.saturating_add(index),
                     &down_text,
+                    event,
                     window,
                     cx,
                 );
@@ -216,49 +239,194 @@ fn shifted_selection(
     (start < clamped_end).then(|| (start - byte_offset)..(clamped_end - byte_offset))
 }
 
-fn render_link_piece(
+struct LinkPieceRef<'a> {
+    block_id: usize,
     link_id: usize,
-    text: &Arc<str>,
+    byte_offset: usize,
+    leaf_text: &'a Arc<str>,
+    text: &'a Arc<str>,
     style: RunStyle,
-    target: &PreparedLinkTarget,
+    target: &'a PreparedLinkTarget,
+}
+
+fn render_link_piece(
+    piece: LinkPieceRef<'_>,
     state: &RenderState,
     cx: &mut Context<MessageTextView>,
 ) -> AnyElement {
-    let hint = SharedString::from(target.hint().clone());
-    let label = SharedString::from(text.clone());
+    let link_id = piece.link_id;
+    let hint = SharedString::from(piece.target.hint().clone());
+    let label = SharedString::from(piece.text.clone());
     let focus: Option<&FocusHandle> = state.link_focuses.get(&link_id);
-    let mut element = div()
+    let styled =
+        StyledText::new(label.clone()).with_highlights(link_selection_highlights(&piece, state));
+    let content = wrap_piece_prepaint(
+        styled,
+        state.selection_host,
+        piece.block_id,
+        piece.byte_offset,
+        piece.text.len(),
+        piece.leaf_text,
+    );
+    let click_target = piece.target.clone();
+    let element = div()
         .id(("message-text-link", link_id))
         .debug_selector(move || format!("message-text-link-{link_id}"))
         .role(Role::Link)
-        .aria_label(label.clone())
+        .aria_label(label)
         .aria_description(hint)
         .text_color(rgb(state.palette.accent))
         .underline()
         .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
             this.set_hovered_link(link_id, *hovered, cx);
-        }));
-    if style.code || matches!(target, PreparedLinkTarget::Path { .. }) {
-        element = element
-            .px(px(theme::LINK_PILL_PADDING_X))
-            .rounded(px(theme::LINK_PILL_RADIUS))
-            .bg(rgb(state.palette.code_background));
-    }
-    if style.code {
-        element = element.font(theme::code_font());
-    }
-    let click_target = target.clone();
-    element = element
+        }))
         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
             this.activate_link_target(&click_target, cx);
         }))
-        .child(label);
+        .child(content);
+    let element = style_link_element(element, &piece, state);
     apply_control_look(
         element,
         focus,
         ControlLook::link(state.palette, state.focus_origin, true),
     )
     .into_any_element()
+}
+
+fn style_link_element(
+    mut element: Stateful<Div>,
+    piece: &LinkPieceRef<'_>,
+    state: &RenderState,
+) -> Stateful<Div> {
+    if piece.style.code || matches!(piece.target, PreparedLinkTarget::Path { .. }) {
+        element = element
+            .px(px(theme::LINK_PILL_PADDING_X))
+            .rounded(px(theme::LINK_PILL_RADIUS))
+            .bg(rgb(state.palette.code_background));
+    }
+    if piece.style.code {
+        element = element.font(theme::code_font());
+    }
+    element
+}
+
+fn link_selection_highlights(
+    piece: &LinkPieceRef<'_>,
+    state: &RenderState,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let selection = shifted_selection(
+        state.selection_range(piece.block_id, piece.leaf_text),
+        piece.byte_offset,
+        piece.text.len(),
+    );
+    let mut highlights = Vec::new();
+    if let Some(range) = selection {
+        push_styled_range(
+            &mut highlights,
+            0..piece.text.len(),
+            HighlightStyle::default(),
+            Some(&range),
+            state.palette,
+        );
+    }
+    highlights
+}
+
+fn wrap_piece_prepaint(
+    styled: StyledText,
+    host: Option<&MessageSelectionHost>,
+    block_id: usize,
+    piece_offset: usize,
+    piece_len: usize,
+    leaf_text: &Arc<str>,
+) -> Div {
+    let layout = styled.layout().clone();
+    let wrapper = div().child(styled);
+    let Some(host) = host.cloned() else {
+        return wrapper;
+    };
+    let prepaint_text = leaf_text.clone();
+    wrapper.on_children_prepainted(move |bounds, window, _cx| {
+        if let Some(child_bounds) = bounds.first().copied() {
+            let visible = child_bounds.intersect(&window.content_mask().bounds);
+            host.record_piece(
+                block_id,
+                piece_offset,
+                piece_len,
+                &prepaint_text,
+                visible,
+                layout.clone(),
+            );
+        }
+    })
+}
+
+pub(crate) fn render_selectable_inline(
+    block_id: usize,
+    state: &RenderState,
+    cx: &mut Context<MessageTextView>,
+) -> AnyElement {
+    let Some(leaf) = state.prepared.leaf(block_id) else {
+        return div().into_any_element();
+    };
+    let highlights = leaf_highlights(
+        leaf,
+        state.selection_range(block_id, &leaf.text),
+        state.palette,
+    );
+    let styled = StyledText::new(SharedString::from(leaf.text.clone())).with_highlights(highlights);
+    selectable_text(
+        styled,
+        leaf.text.clone(),
+        block_id,
+        state.selection_host,
+        cx,
+    )
+    .into_any_element()
+}
+
+pub(crate) fn selectable_text(
+    styled: StyledText,
+    full_text: Arc<str>,
+    block_id: usize,
+    host: Option<&MessageSelectionHost>,
+    cx: &mut Context<MessageTextView>,
+) -> Stateful<Div> {
+    let down_layout = styled.layout().clone();
+    let move_layout = styled.layout().clone();
+    let down_text = full_text.clone();
+    let move_text = full_text.clone();
+    let label = SharedString::from(full_text.clone());
+    let content = wrap_piece_prepaint(styled, host, block_id, 0, full_text.len(), &full_text);
+    let mut element = div()
+        .id(("message-text-selectable", block_id))
+        .debug_selector(move || format!("message-text-selectable-{block_id}"));
+    if !label.is_empty() {
+        element = as_accessible_label(element, label);
+    }
+    let element = element
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                let index = match down_layout.index_for_position(event.position) {
+                    Ok(index) | Err(index) => index,
+                };
+                this.begin_text_selection(block_id, index, &down_text, event, window, cx);
+            }),
+        )
+        .on_mouse_move(
+            cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                let index = match move_layout.index_for_position(event.position) {
+                    Ok(index) | Err(index) => index,
+                };
+                this.extend_text_selection(block_id, index, &move_text, cx);
+            }),
+        )
+        .child(content);
+    apply_selectable_text_cursor(element)
 }
 
 pub(crate) fn leaf_highlights(
@@ -323,7 +491,7 @@ pub(crate) fn push_styled_range(
         push_plain_range(runs, range.start..selected_start, highlight);
     }
     let mut selected = highlight;
-    selected.background_color = Some(rgb(palette.selection_background).into());
+    selected.background_color = Some(theme::selected_text_background(palette));
     if selected_start < selected_end {
         runs.push((selected_start..selected_end, selected));
     }

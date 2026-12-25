@@ -130,6 +130,7 @@ fn thread_data_with(
     overrides: Option<Arc<ItemOverrides>>,
 ) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision,
         phase: ThreadPhase::Live,

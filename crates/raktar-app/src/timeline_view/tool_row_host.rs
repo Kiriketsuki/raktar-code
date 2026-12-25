@@ -38,7 +38,7 @@ impl TimelineView {
 
     pub(crate) fn prepare_tool_rows(&mut self, cx: &mut Context<Self>) {
         self.sync_reasoning_views(cx);
-        let _ = self.sync_live_run_labels();
+        let _ = self.sync_live_run_labels(cx);
         self.ensure_run_status_timer(cx);
     }
 
@@ -57,7 +57,7 @@ impl TimelineView {
         cx.notify();
     }
 
-    pub(crate) fn sync_live_run_labels(&mut self) -> bool {
+    pub(crate) fn sync_live_run_labels(&mut self, cx: &mut Context<Self>) -> bool {
         let present = self.model.present();
         let mut changed = false;
         if let Some(index) = self.model.refresh_status_labels_at(present) {
@@ -68,6 +68,9 @@ impl TimelineView {
             self.sync_row_at(index);
             changed = true;
         }
+        if changed {
+            let _ = self.sync_selection_snapshot_after_model_change(cx);
+        }
         changed
     }
 
@@ -77,6 +80,7 @@ impl TimelineView {
         self.clear_pending_anchor_gap();
         self.model.toggle_open_row(item_id);
         self.model.refresh_tool_details();
+        let _ = self.sync_selection_snapshot_after_model_change(cx);
         if let Some(&index) = self.row_positions.get(item_id) {
             self.remeasure_row(index);
         }
@@ -119,6 +123,7 @@ impl TimelineView {
             }
         }
         self.model.refresh_tool_details();
+        let _ = self.sync_selection_snapshot_after_model_change(cx);
         for id in ids {
             if let Some(&index) = self.row_positions.get(id) {
                 self.remeasure_row(index);
@@ -128,20 +133,7 @@ impl TimelineView {
     }
 
     fn sync_reasoning_views(&mut self, cx: &mut Context<Self>) {
-        let open = self.model.open_rows().clone();
-        let mut wanted: Vec<(String, Arc<str>)> = Vec::new();
-        for row in self.model.rows() {
-            let TimelineRow::Tool(tool) = row else {
-                continue;
-            };
-            if tool.kind != ToolRowKind::Reasoning || !open.contains(&tool.item_id) {
-                continue;
-            }
-            let detail = self.model.tool_detail(&tool.item_id);
-            if let Some(section) = detail.as_ref().and_then(|detail| detail.first()) {
-                wanted.push((tool.item_id.clone(), section.text.clone()));
-            }
-        }
+        let wanted = self.collect_wanted_reasoning();
         let wanted_ids: HashSet<String> = wanted.iter().map(|(id, _)| id.clone()).collect();
         for (id, text) in wanted {
             if let Some(view) = self.tool_views.reasoning.get_mut(&id) {
@@ -152,25 +144,7 @@ impl TimelineView {
                 }
                 continue;
             }
-            let entity =
-                cx.new(|cx| MessageTextView::new(text.to_string(), false, cx).without_own_hint());
-            let observe_id = id.clone();
-            let subscription = cx.observe(&entity, move |view: &mut TimelineView, _entity, cx| {
-                view.clear_pending_follow();
-                if let Some(&index) = view.row_positions.get(&observe_id) {
-                    view.remeasure_row(index);
-                }
-                cx.notify();
-            });
-            let event_subscription = self.subscribe_message_text(&entity, cx);
-            self.tool_views.reasoning.insert(
-                id,
-                ReasoningView {
-                    text,
-                    entity,
-                    _subscriptions: [subscription, event_subscription],
-                },
-            );
+            self.insert_reasoning_view(id, text, cx);
         }
         self.tool_views
             .reasoning
@@ -184,6 +158,58 @@ impl TimelineView {
             .reasoning_overflow
             .borrow_mut()
             .retain(|id, _| wanted_ids.contains(id));
+    }
+
+    fn collect_wanted_reasoning(&self) -> Vec<(String, Arc<str>)> {
+        let open = self.model.open_rows();
+        let mut wanted = Vec::new();
+        for row in self.model.rows() {
+            let TimelineRow::Tool(tool) = row else {
+                continue;
+            };
+            if tool.kind != ToolRowKind::Reasoning || !open.contains(&tool.item_id) {
+                continue;
+            }
+            if let Some(section) = self
+                .model
+                .tool_detail(&tool.item_id)
+                .as_ref()
+                .and_then(|detail| detail.first())
+            {
+                wanted.push((tool.item_id.clone(), section.text.clone()));
+            }
+        }
+        wanted
+    }
+
+    fn insert_reasoning_view(&mut self, id: String, text: Arc<str>, cx: &mut Context<Self>) {
+        let host = self.make_message_selection_host(
+            &id,
+            crate::timeline_model::REASONING_BLOCK_OFFSET,
+            cx,
+        );
+        let entity = cx.new(|cx| {
+            MessageTextView::new(text.to_string(), false, cx)
+                .without_own_hint()
+                .with_selection_host(host)
+        });
+        let observe_id = id.clone();
+        let subscription = cx.observe(&entity, move |view: &mut TimelineView, _entity, cx| {
+            view.clear_pending_follow();
+            if let Some(&index) = view.row_positions.get(&observe_id) {
+                view.remeasure_row(index);
+            }
+            cx.notify();
+        });
+        let event_subscription = self.subscribe_message_text(&entity, cx);
+        self.tool_views.reasoning.insert(
+            id,
+            ReasoningView {
+                text,
+                entity,
+                _subscriptions: [subscription, event_subscription],
+            },
+        );
     }
 
     pub(crate) fn ensure_run_status_timer(&mut self, cx: &mut Context<Self>) {
@@ -217,7 +243,7 @@ impl TimelineView {
                         view.tool_views.ticks = view.tool_views.ticks.saturating_add(1);
                     }
                     view.sync_clock(cx);
-                    if view.sync_live_run_labels() {
+                    if view.sync_live_run_labels(cx) {
                         cx.notify();
                     }
                     true

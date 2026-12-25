@@ -1,13 +1,17 @@
 mod by_hand;
 mod child_proc;
 mod options;
+mod options_parse_stderr;
 mod options_parse_values;
 mod permissions;
 mod plan_scripts;
 mod prompt_error;
 mod real_shape;
 mod session_calls;
+mod stderr_script;
+mod transport_faults;
 mod turn_scripts;
+mod two_approvals;
 mod updates;
 
 use std::sync::OnceLock;
@@ -67,6 +71,8 @@ fn main() -> Result<()> {
     if let Some(path) = &options.pid_file {
         write_pid_file(path).map_err(|_| Error::invalid_params().data("pid file failed"))?;
     }
+    stderr_script::maybe_fail_on_start(&options)?;
+    stderr_script::maybe_flood_stderr(&options)?;
     run_agent(options)
 }
 
@@ -85,7 +91,7 @@ fn run_agent(options: ScriptOptions) -> Result<()> {
                     .install_ignore_stop_handler()
                     .map_err(|_| Error::invalid_params().data("signal handler failed"))?;
                 let result = build_agent(options).connect_to(Stdio::new()).await;
-                if ignore_stop {
+                if ignore_stop || transport_faults::should_hold_after_disconnect() {
                     child_proc::hold_ignoring_stop().await;
                 }
                 result
@@ -110,8 +116,9 @@ fn current_session_id() -> &'static str {
 macro_rules! on_requests {
     ($builder:expr, $options:expr, $(($request:ty => $handler:ident)),+ $(,)?) => {{
         let builder = $builder;
+        let options = $options;
         $(
-            let handler_options = $options.clone();
+            let handler_options = options.clone();
             let builder = builder.on_receive_request(
                 async move |request: $request, responder, cx| {
                     $handler(request, responder, cx, &handler_options).await
@@ -303,6 +310,13 @@ async fn handle_prompt(
     let count = next_prompt_count(options);
     CANCEL_RECEIVED.store(false, Ordering::SeqCst);
     wait_for_prompt(options).await?;
+    if options.exit_on_prompt.is_none() || options.exit_on_prompt == Some(count) {
+        stderr_script::maybe_exit_with_stderr_file(
+            options,
+            options.stderr_on_prompt_file.as_deref(),
+        )?;
+    }
+    stderr_script::maybe_flood_stderr(options)?;
     if options.exit_on_prompt == Some(count) {
         if options.turn_script == TurnScript::ExitPermission {
             return handle_exit_permission_prompt(responder, cx, options);
@@ -318,6 +332,9 @@ async fn handle_prompt(
     {
         let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
         send_updates(&cx, &[update])?;
+    }
+    if options.turn_script == TurnScript::TwoApprovals {
+        return two_approvals::handle_two_approvals_prompt(&request, count, responder, cx, options);
     }
     dispatch_turn_script(responder, cx, options)
 }

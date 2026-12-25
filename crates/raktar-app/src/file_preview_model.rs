@@ -1,6 +1,7 @@
 //! Pure file preview view model of spec 16 B14 to B23, B72, E1 to E9 and E18.
 
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use raktar_client::{ClientError, ClientErrorKind};
@@ -9,6 +10,7 @@ use crate::code_tokenizer::{
     CodeLanguage, CodeState, TokenKind, language_from_info, tokenize_line,
 };
 use crate::file_preview_lines::FilePreviewLines;
+use crate::file_preview_selection::{FilePreviewSelection, PreviewPoint};
 
 /// Raw reason text of a failed read. Spec 16 E1.
 pub const REASON_FILE_ACCESS_FAILED: &str = "file-access-failed";
@@ -70,6 +72,10 @@ impl FilePreviewText {
 
     pub fn line(&self, index: usize) -> Option<&str> {
         self.lines.line(&self.contents, index)
+    }
+
+    pub fn line_byte_range(&self, index: usize) -> Option<Range<usize>> {
+        self.lines.line_byte_range(index)
     }
 
     pub fn longest_line_index(&self) -> Option<usize> {
@@ -150,6 +156,7 @@ pub struct FilePreviewTab {
     pub wrap_on: bool,
     pub copied: bool,
     pub pending_scroll_to_line: bool,
+    pub selection: FilePreviewSelection,
 }
 
 impl fmt::Debug for FilePreviewTab {
@@ -163,6 +170,7 @@ impl fmt::Debug for FilePreviewTab {
             .field("wrap_on", &self.wrap_on)
             .field("copied", &self.copied)
             .field("pending_scroll_to_line", &self.pending_scroll_to_line)
+            .field("selection", &self.selection)
             .finish()
     }
 }
@@ -183,6 +191,7 @@ impl FilePreviewTab {
             wrap_on: true,
             copied: false,
             pending_scroll_to_line,
+            selection: FilePreviewSelection::new(),
         }
     }
 
@@ -190,6 +199,7 @@ impl FilePreviewTab {
         self.read_number = read_number;
         self.read_folder = None;
         self.copied = false;
+        self.selection.finish_drag();
     }
 
     pub fn apply_reply(&mut self, read_number: u64, outcome: FilePreviewOutcome) -> bool {
@@ -198,15 +208,72 @@ impl FilePreviewTab {
         }
         match outcome {
             FilePreviewOutcome::Text(text) => {
+                let unchanged = self
+                    .text
+                    .as_deref()
+                    .is_some_and(|old| old.contents == text.contents);
+                if unchanged {
+                    self.selection.clamp_to(&text);
+                } else {
+                    self.selection.clear();
+                }
                 self.text = Some(Box::new(text));
                 self.error = None;
             }
             FilePreviewOutcome::Error(error) => {
                 self.text = None;
                 self.error = Some(error);
+                self.selection.clear();
             }
         }
         true
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.text
+            .as_deref()
+            .and_then(|text| self.selection.selected_text(text))
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selection.has_selection()
+    }
+
+    pub fn begin_selection(
+        &mut self,
+        point: PreviewPoint,
+        click_count: usize,
+        extend: bool,
+    ) -> bool {
+        let Some(text) = self.text.as_deref() else {
+            return self.selection.clear();
+        };
+        self.selection.begin_click(point, click_count, extend, text)
+    }
+
+    pub fn drag_selection(&mut self, point: PreviewPoint) -> bool {
+        let Some(text) = self.text.as_deref() else {
+            return false;
+        };
+        self.selection.drag_to(point, text)
+    }
+
+    pub fn finish_selection(&mut self) -> bool {
+        self.selection.finish_drag()
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        let Some(text) = self.text.as_deref() else {
+            return self.selection.clear();
+        };
+        self.selection.select_all(text)
+    }
+
+    pub fn set_selection_range(&mut self, anchor: PreviewPoint, head: PreviewPoint) -> bool {
+        let Some(text) = self.text.as_deref() else {
+            return self.selection.clear();
+        };
+        self.selection.set_range(anchor, head, text)
     }
 
     pub fn toggle_wrap(&mut self) {
@@ -688,5 +755,34 @@ mod tests {
             .expect("preview")
             .read_number;
         assert!(next > third);
+    }
+
+    #[test]
+    fn b21_b72_a4_16_a4_06_apply_reply_handles_unchanged_changed_and_error_reloads() {
+        let mut tab = FilePreviewTab::new(1, false);
+        let original = FilePreviewText::new("alpha\nbeta".into(), 10, false);
+        assert!(tab.apply_reply(1, FilePreviewOutcome::Text(original.clone())));
+        assert!(tab.begin_selection(PreviewPoint::new(0, 1), 1, false));
+        assert!(tab.drag_selection(PreviewPoint::new(1, 2)));
+        assert!(tab.selection.is_dragging());
+        assert_eq!(tab.selected_text().as_deref(), Some("lpha\nbe"));
+        tab.begin_read(2);
+        assert!(!tab.selection.is_dragging());
+        assert_eq!(tab.selected_text().as_deref(), Some("lpha\nbe"));
+        assert!(tab.apply_reply(2, FilePreviewOutcome::Text(original)));
+        assert!(!tab.selection.is_dragging());
+        assert_eq!(tab.selected_text().as_deref(), Some("lpha\nbe"));
+        tab.begin_read(3);
+        let changed = FilePreviewText::new("different\ntext".into(), 14, false);
+        assert!(tab.apply_reply(3, FilePreviewOutcome::Text(changed)));
+        assert!(!tab.has_selection());
+        assert_eq!(tab.selected_text(), None);
+        assert!(tab.set_selection_range(PreviewPoint::new(0, 0), PreviewPoint::new(0, 4)));
+        assert_eq!(tab.selected_text().as_deref(), Some("diff"));
+        tab.begin_read(4);
+        let err = FilePreviewError::new(REASON_FILE_ACCESS_FAILED, "a.txt", "/work", None);
+        assert!(tab.apply_reply(4, FilePreviewOutcome::Error(err)));
+        assert!(!tab.has_selection());
+        assert_eq!(tab.selected_text(), None);
     }
 }

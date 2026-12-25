@@ -66,6 +66,7 @@ async fn blocked_connection(
         attempt_timing: AttemptTiming::default(),
         subscriptions,
         signal: signal_tx,
+        profile_stamp: watch::channel((0, None)).0,
         alive: true,
         server_ready: true,
     };

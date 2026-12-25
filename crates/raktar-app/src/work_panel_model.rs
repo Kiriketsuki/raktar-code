@@ -5,6 +5,7 @@ use std::fmt;
 
 use crate::file_diff_model::FileDiffTab;
 use crate::file_preview_model::{FilePreviewOutcome, FilePreviewTab};
+use crate::file_preview_selection::PreviewPoint;
 use crate::theme::{
     SIDEBAR_WIDTH, WORK_PANEL_CHAT_MIN_WIDTH, WORK_PANEL_NARROW_MAX_WIDTH,
     WORK_PANEL_NARROW_PERCENT, WORK_PANEL_NARROW_WINDOW_WIDTH, WORK_PANEL_OVERLAY_MAX_WIDTH,
@@ -52,7 +53,7 @@ pub enum WorkPanelTab {
     Preview {
         file_path: String,
         line_target: Option<u32>,
-        preview: FilePreviewTab,
+        preview: Box<FilePreviewTab>,
     },
     Diff(Box<FileDiffTab>),
 }
@@ -79,7 +80,7 @@ impl WorkPanelTab {
         Self::Preview {
             file_path: file_path.into(),
             line_target: None,
-            preview: FilePreviewTab::default(),
+            preview: Box::default(),
         }
     }
 
@@ -87,7 +88,7 @@ impl WorkPanelTab {
         Self::Preview {
             file_path: file_path.into(),
             line_target,
-            preview: FilePreviewTab::new(0, line_target.is_some()),
+            preview: Box::new(FilePreviewTab::new(0, line_target.is_some())),
         }
     }
 
@@ -233,7 +234,7 @@ impl WorkPanelThreadState {
             self.tabs.push(WorkPanelTab::Preview {
                 file_path,
                 line_target,
-                preview: FilePreviewTab::new(read_number, pending_scroll),
+                preview: Box::new(FilePreviewTab::new(read_number, pending_scroll)),
             });
             self.active = self.tabs.len().checked_sub(1);
         }
@@ -484,51 +485,105 @@ impl WorkPanelModel {
         state.active_tab()?.preview_line_target()
     }
 
+    fn active_preview(&self, key: &WorkPanelThreadKey) -> Option<&FilePreviewTab> {
+        let state = self.threads.get(key)?;
+        state.active_tab()?.file_preview()
+    }
+
+    fn active_preview_mut(&mut self, key: &WorkPanelThreadKey) -> Option<&mut FilePreviewTab> {
+        let state = self.threads.get_mut(key)?;
+        let index = state.active?;
+        state.tabs.get_mut(index)?.file_preview_mut()
+    }
+
     pub fn toggle_active_preview_wrap(&mut self, key: &WorkPanelThreadKey) {
-        let Some(state) = self.threads.get_mut(key) else {
-            return;
-        };
-        let Some(index) = state.active else {
-            return;
-        };
-        let Some(WorkPanelTab::Preview { preview, .. }) = state.tabs.get_mut(index) else {
-            return;
-        };
-        preview.toggle_wrap();
+        if let Some(preview) = self.active_preview_mut(key) {
+            preview.toggle_wrap();
+        }
     }
 
     pub fn mark_active_preview_copied(&mut self, key: &WorkPanelThreadKey) {
-        let Some(state) = self.threads.get_mut(key) else {
-            return;
-        };
-        let Some(index) = state.active else {
-            return;
-        };
-        let Some(WorkPanelTab::Preview { preview, .. }) = state.tabs.get_mut(index) else {
-            return;
-        };
-        preview.mark_copied();
+        if let Some(preview) = self.active_preview_mut(key) {
+            preview.mark_copied();
+        }
     }
 
     pub fn expire_active_preview_copied(&mut self, key: &WorkPanelThreadKey) -> bool {
-        let Some(state) = self.threads.get_mut(key) else {
-            return false;
-        };
-        let Some(index) = state.active else {
-            return false;
-        };
-        let Some(WorkPanelTab::Preview { preview, .. }) = state.tabs.get_mut(index) else {
-            return false;
-        };
-        preview.expire_copied()
+        self.active_preview_mut(key)
+            .is_some_and(FilePreviewTab::expire_copied)
     }
 
     pub fn active_preview_copy_text(&self, key: &WorkPanelThreadKey) -> Option<String> {
-        let state = self.threads.get(key)?;
-        let WorkPanelTab::Preview { preview, .. } = state.active_tab()? else {
-            return None;
-        };
-        preview.copy_text().map(str::to_string)
+        self.active_preview(key)?.copy_text().map(str::to_string)
+    }
+
+    pub fn active_preview_selected_text(&self, key: &WorkPanelThreadKey) -> Option<String> {
+        self.active_preview(key)?.selected_text()
+    }
+
+    pub fn active_preview_is_dragging(&self, key: &WorkPanelThreadKey) -> bool {
+        self.active_preview(key)
+            .is_some_and(|preview| preview.selection.is_dragging())
+    }
+
+    pub fn active_preview_wrap_and_lines(&self, key: &WorkPanelThreadKey) -> Option<(bool, usize)> {
+        let preview = self.active_preview(key)?;
+        let lines = preview.text.as_deref().map_or(0, |text| text.line_count());
+        Some((preview.wrap_on, lines))
+    }
+
+    pub fn begin_active_preview_selection(
+        &mut self,
+        key: &WorkPanelThreadKey,
+        point: PreviewPoint,
+        click_count: usize,
+        extend: bool,
+    ) -> bool {
+        self.active_preview_mut(key)
+            .is_some_and(|preview| preview.begin_selection(point, click_count, extend))
+    }
+
+    pub fn drag_active_preview_selection(
+        &mut self,
+        key: &WorkPanelThreadKey,
+        point: PreviewPoint,
+    ) -> bool {
+        self.active_preview_mut(key)
+            .is_some_and(|preview| preview.drag_selection(point))
+    }
+
+    pub fn finish_active_preview_selection(&mut self, key: &WorkPanelThreadKey) -> bool {
+        self.active_preview_mut(key)
+            .is_some_and(FilePreviewTab::finish_selection)
+    }
+
+    pub fn finish_all_preview_drags(&mut self) -> bool {
+        let mut changed = false;
+        for state in self.threads.values_mut() {
+            for tab in state.tabs.iter_mut() {
+                if let WorkPanelTab::Preview { preview, .. } = tab
+                    && preview.finish_selection()
+                {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn select_all_active_preview(&mut self, key: &WorkPanelThreadKey) -> bool {
+        self.active_preview_mut(key)
+            .is_some_and(FilePreviewTab::select_all)
+    }
+
+    pub fn set_active_preview_selection(
+        &mut self,
+        key: &WorkPanelThreadKey,
+        anchor: PreviewPoint,
+        head: PreviewPoint,
+    ) -> bool {
+        self.active_preview_mut(key)
+            .is_some_and(|preview| preview.set_selection_range(anchor, head))
     }
 
     pub fn apply_preview_reply(

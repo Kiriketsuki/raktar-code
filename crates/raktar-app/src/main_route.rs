@@ -7,20 +7,18 @@ use gpui::{
     IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
-use crate::a11y_label::as_accessible_label;
 use crate::add_step;
 use crate::app_lifecycle::{local_state, retry_shell, set_drafts, set_shell_thread};
 use crate::client_ids::{new_draft_id, random_id_source};
 use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::control_look_rule::FocusOrigin;
 use crate::draft_view::{DraftRenderInput, render_draft_view};
-use crate::error_notice::ErrorOrigin;
+use crate::error_notice::{ErrorOrigin, prepare_display_text};
 use crate::home_route::{HomeContent, HomeDraftRequest};
 use crate::home_view::{ClickAction, HomeActions, render_home_content};
 use crate::local_state::open_or_create_project_draft;
-use crate::main_window::{
-    MainWindow, body_text, heading_text, main_content_area, open_error_window,
-};
+use crate::main_window::{MainWindow, main_content_area, open_error_window};
+use crate::main_window_boot::{labeled_body_text, labeled_heading_text};
 use crate::model_choice::{ProviderData, new_draft_choice};
 use crate::notice_view::StandingNoticeView;
 use crate::route_view::{
@@ -32,6 +30,11 @@ use crate::timeline_rows::EarlyMessage;
 use crate::timeline_view::TimelineView;
 
 const RUNTIME_MISSING_MESSAGE: &str = "the app runtime is not available";
+const THREAD_LOAD_FAILED_HEADING_ID: &str = "thread-load-failed-heading";
+const THREAD_LOAD_FAILED_CAUSE_ID: &str = "thread-load-failed-cause";
+const PAGE_NOT_FOUND_HEADING_ID: &str = "page-not-found-heading";
+const PAGE_NOT_FOUND_TEXT_ID: &str = "page-not-found-text";
+const ROUTE_LOADING_LABEL_ID: &str = "route-loading-label";
 
 impl MainWindow {
     pub fn route(&self) -> &Route {
@@ -64,7 +67,7 @@ impl MainWindow {
         self.close_overlay_for_navigation(window, cx);
         self.commit_rename_for_route_change(Some(window), cx);
         let popup_open = self.chooser_popup_open(cx);
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         self.view = self.view.clone().open(route);
         self.finish_route_change(before, popup_open, window, cx);
     }
@@ -75,14 +78,14 @@ impl MainWindow {
         self.close_overlay_for_navigation(window, cx);
         self.commit_rename_for_route_change(Some(window), cx);
         let popup_open = self.chooser_popup_open(cx);
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         self.view = self.view.clone().replace(route);
         self.finish_route_change(before, popup_open, window, cx);
     }
 
     fn finish_route_change(
         &mut self,
-        before: Option<String>,
+        before: Option<crate::local_state::ThreadTextKey>,
         popup_open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -103,9 +106,24 @@ impl MainWindow {
     }
 
     pub fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
-        self.welcome_gate.record_catalog_data();
         self.set_app_shown();
-        let before = self.current_thread_id();
+        self.apply_catalog_data_inner(data, cx);
+    }
+
+    pub(crate) fn apply_catalog_data_from_shell(
+        &mut self,
+        data: CatalogData,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.app_ready() || data.phase == raktar_client::CatalogPhase::Live {
+            self.set_app_shown();
+        }
+        self.apply_catalog_data_inner(data, cx);
+    }
+
+    fn apply_catalog_data_inner(&mut self, data: CatalogData, cx: &mut Context<Self>) {
+        self.welcome_gate.record_catalog_data();
+        let before = self.current_thread_key();
         let before_route = self.view.route().clone();
         let delete_route = self.handle_delete_catalog_update(&data, cx);
         self.view = self.view.clone().apply_catalog(data);
@@ -129,7 +147,7 @@ impl MainWindow {
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before.clone(), cx);
-        if before != self.current_thread_id() {
+        if before != self.current_thread_key() {
             self.sync_composer_for_route(cx);
         }
         self.sync_run_failure_notice(cx);
@@ -138,30 +156,53 @@ impl MainWindow {
     }
 
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
-        self.set_app_shown();
-        let before = self.current_thread_id();
+        if let Some(thread) = data.as_ref()
+            && !crate::thread_data::thread_data_fits_identity(
+                self.state.connection.identity.as_deref(),
+                thread.environment_id.as_deref(),
+            )
+        {
+            return;
+        }
+        if self.state.app_ready() || data.is_some() {
+            self.set_app_shown();
+        }
+        let before = self.current_thread_key();
         let before_route = self.view.route().clone();
-        let deleted_thread_id = data
-            .as_ref()
-            .filter(|thread| {
-                thread.phase == raktar_client::ThreadPhase::Deleted
-                    && !thread.absent
-                    && self.view.route().thread_id() == Some(thread.thread_id.as_str())
-            })
-            .map(|thread| thread.thread_id.clone());
+        let deleted_thread_id = self.active_deleted_thread_id(data.as_ref());
         let delete_route = self.handle_delete_thread_update(data.as_ref(), cx);
         self.sync_rename_for_thread(data.as_ref(), cx);
         self.view = self.view.clone().apply_thread(data);
         if *self.view.route() != before_route {
             crate::control_hint::dismiss_all_window_hints(cx);
         }
+        self.finish_apply_thread_data(before, before_route, deleted_thread_id, delete_route, cx);
+    }
+
+    fn active_deleted_thread_id(&self, data: Option<&ThreadData>) -> Option<String> {
+        data.filter(|thread| {
+            thread.phase == raktar_client::ThreadPhase::Deleted
+                && !thread.absent
+                && self.view.route().thread_id() == Some(thread.thread_id.as_str())
+        })
+        .map(|thread| thread.thread_id.clone())
+    }
+
+    fn finish_apply_thread_data(
+        &mut self,
+        before: Option<crate::local_state::ThreadTextKey>,
+        before_route: Route,
+        deleted_thread_id: Option<String>,
+        delete_route: Option<Route>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(thread_id) = deleted_thread_id {
             let env_id = self.state.connection.identity.clone().unwrap_or_default();
             let key = crate::local_state::ThreadTextKey::new(env_id, thread_id);
             self.prune_discard_undo_for_deleted_thread(&key, cx);
             self.on_queue_thread_deleted(&key, cx);
         }
-        if let Some(gone) = before.as_deref()
+        if let Some(gone) = before.as_ref().map(|key| key.thread_id.as_str())
             && self.view.route() == &Route::Home
         {
             self.drop_queue_removes_for_thread(gone);
@@ -179,7 +220,7 @@ impl MainWindow {
         }
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before.clone(), cx);
-        if before != self.current_thread_id() {
+        if before != self.current_thread_key() {
             self.sync_composer_for_route(cx);
         }
         self.apply_saved_text_recovery(cx);
@@ -218,6 +259,55 @@ impl MainWindow {
             .iter()
             .map(|row| row.item_id().to_string())
             .collect()
+    }
+
+    pub fn timeline_is_following(&self, cx: &App) -> bool {
+        self.timeline.read(cx).model.follow().is_following()
+    }
+
+    pub fn timeline_has_selection(&self, cx: &App) -> bool {
+        self.timeline.read(cx).model.has_selection()
+    }
+
+    pub fn timeline_is_dragging(&self, cx: &App) -> bool {
+        self.timeline.read(cx).model.is_selecting()
+    }
+
+    pub fn timeline_is_edge_scrolling(&self, cx: &App) -> bool {
+        self.timeline.read(cx).selection.edge_scroll_task.is_some()
+    }
+
+    pub fn timeline_render_count(&self, cx: &App) -> usize {
+        self.timeline.read(cx).selection.render_count
+    }
+
+    pub fn timeline_scroll_top_item(&self, cx: &App) -> (usize, f32) {
+        let top = self.timeline.read(cx).list.logical_scroll_top();
+        (top.item_ix, top.offset_in_item.as_f32())
+    }
+
+    pub(crate) fn finish_timeline_selection(&self, cx: &mut App) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.finish_text_selection(cx));
+    }
+
+    pub(crate) fn finish_timeline_selection_if_hidden(&self, cx: &mut App) {
+        let occluded = !self.thread_ready()
+            || !self.open_parts.read(cx).is_empty()
+            || self.settings_screen().read(cx).is_open();
+        if occluded && self.timeline_is_dragging(cx) {
+            self.finish_timeline_selection(cx);
+        }
+    }
+
+    pub(crate) fn thread_frame_flush(&self) -> bool {
+        self.app_shown
+            && matches!(
+                self.view.result(),
+                RouteResult::Loading
+                    | RouteResult::Failed(_)
+                    | RouteResult::Ready(RouteContent::Thread { .. })
+            )
     }
 
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -359,7 +449,7 @@ impl MainWindow {
 
     fn run_home_draft_request(&mut self, request: HomeDraftRequest, cx: &mut Context<Self>) {
         let result = self.open_project_draft(&request.project_id, cx);
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         let before_route = self.view.route().clone();
         self.view = self
             .view
@@ -409,22 +499,30 @@ impl MainWindow {
         Ok(draft.draft_id)
     }
 
-    pub(crate) fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
-        let after = self.current_thread_id();
+    pub(crate) fn sync_thread(
+        &mut self,
+        before: Option<crate::local_state::ThreadTextKey>,
+        cx: &mut Context<Self>,
+    ) {
+        let after = self.current_thread_key();
         if before != after {
+            let before_id = before.as_ref().map(|key| key.thread_id.as_str());
+            let after_id = after.as_ref().map(|key| key.thread_id.clone());
             self.sync_queue_for_route_change(cx);
             self.run_failure.column.forget_thread();
-            self.on_thread_left_for_mode(before.as_deref());
-            self.prune_thread_mode_state(before.as_deref());
-            self.on_active_thread_changed_for_approvals(after.clone(), cx);
-            if let Some(message) = set_shell_thread(cx, after.clone()) {
+            self.on_thread_left_for_mode(before_id);
+            self.prune_thread_mode_state(before_id);
+            self.on_active_thread_changed_for_approvals(after_id.clone(), cx);
+            if let Some(message) = set_shell_thread(cx, after_id.clone()) {
                 open_error_window(cx, ErrorOrigin::Running, message);
             }
-            let route = after;
             self.timeline
-                .update(cx, |timeline, cx| timeline.set_thread_route(route, cx));
+                .update(cx, |timeline, cx| timeline.set_thread_route(after_id, cx));
         }
         let data = self.view.thread().cloned();
+        if !self.thread_ready() {
+            self.finish_timeline_selection(cx);
+        }
         self.prepare_approval_hold_for_thread_data(data.as_ref(), cx);
         self.sync_thread_mode_state();
         self.sync_chooser_popup(cx);
@@ -546,22 +644,18 @@ fn route_with_top_notices(top_notices: Div, body: Div) -> Div {
 }
 
 fn render_thread_failure(theme: &Theme, failure: crate::route_view::ThreadFailure) -> Div {
+    let cause = prepare_display_text(&failure.cause);
     div()
         .flex()
         .flex_col()
         .items_center()
         .gap(px(CONTENT_GAP))
-        .child(
-            as_accessible_label(
-                div().id("thread-load-failed-heading"),
-                texts::THREAD_LOAD_FAILED_HEADING,
-            )
-            .child(heading_text(theme, texts::THREAD_LOAD_FAILED_HEADING)),
-        )
-        .child(
-            as_accessible_label(div().id("thread-load-failed-cause"), failure.cause.clone())
-                .child(body_text(theme, failure.cause)),
-        )
+        .child(labeled_heading_text(
+            theme,
+            THREAD_LOAD_FAILED_HEADING_ID,
+            texts::THREAD_LOAD_FAILED_HEADING,
+        ))
+        .child(labeled_body_text(theme, THREAD_LOAD_FAILED_CAUSE_ID, cause))
 }
 
 fn render_not_found(
@@ -575,15 +669,25 @@ fn render_not_found(
         .flex_col()
         .items_center()
         .gap(px(CONTENT_GAP))
-        .child(heading_text(theme, texts::PAGE_NOT_FOUND_HEADING))
-        .child(body_text(theme, texts::PAGE_NOT_FOUND_TEXT))
+        .child(labeled_heading_text(
+            theme,
+            PAGE_NOT_FOUND_HEADING_ID,
+            texts::PAGE_NOT_FOUND_HEADING,
+        ))
+        .child(labeled_body_text(
+            theme,
+            PAGE_NOT_FOUND_TEXT_ID,
+            texts::PAGE_NOT_FOUND_TEXT,
+        ))
         .child(home_button(theme, home_focus, origin, home_click))
 }
 
 fn plain_route_view(theme: &Theme, text: &'static str) -> Div {
-    div().flex().flex_col().items_center().child(
-        as_accessible_label(div().id("route-loading-label"), text).child(body_text(theme, text)),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(labeled_body_text(theme, ROUTE_LOADING_LABEL_ID, text))
 }
 
 fn home_button(
@@ -613,78 +717,4 @@ fn home_button(
         Some(focus),
         ControlLook::button(theme.palette, origin, true),
     )
-}
-
-impl MainWindow {
-    pub(crate) fn apply_thread_shell_event(
-        &mut self,
-        event: crate::shell_runner::ShellEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use crate::shell_runner::ShellEvent;
-        match event {
-            ShellEvent::SendMessage { command_id, result } => {
-                self.apply_send_result(&command_id, result, cx);
-                true
-            }
-            ShellEvent::ApprovalAnswer { command_id, result } => {
-                self.apply_approval_answer(command_id, result, cx)
-            }
-            ShellEvent::CreateThread { command_id, result } => {
-                self.apply_create_thread_result(&command_id, result, cx);
-                true
-            }
-            ShellEvent::ThreadLookup { thread_id, answer } => {
-                self.apply_thread_lookup(&thread_id, answer, cx);
-                true
-            }
-            ShellEvent::VisitThread { command_id, result } => {
-                self.apply_visit_thread_result(&command_id, result, cx);
-                false
-            }
-            ShellEvent::SetThreadPermissionMode { command_id, result } => {
-                self.apply_mode_command_result(command_id, result, cx);
-                self.sync_queue_tail_only(cx);
-                true
-            }
-            ShellEvent::EditQueuedMessage {
-                command_id,
-                attempt_id,
-                result,
-            } => self.apply_queue_edit_reply(command_id, attempt_id, result, cx),
-            ShellEvent::RemoveQueuedMessage { command_id, result } => {
-                self.apply_queue_remove_reply(command_id, result, cx)
-            }
-            event => self.apply_thread_action_reply_event(event, cx),
-        }
-    }
-
-    fn apply_thread_action_reply_event(
-        &mut self,
-        event: crate::shell_runner::ShellEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use crate::shell_runner::ShellEvent;
-        match event {
-            ShellEvent::StopThread { command_id, result } => {
-                self.apply_stop_reply(command_id, result, cx)
-            }
-            ShellEvent::RenameThread { command_id, result } => {
-                self.apply_rename_result(&command_id, result, cx)
-            }
-            ShellEvent::DeleteThread { command_id, result } => {
-                self.apply_delete_result(&command_id, result, cx)
-            }
-            ShellEvent::ThreadsDeleted(ids) => {
-                self.apply_catalog_threads_deleted(&ids, cx);
-                true
-            }
-            ShellEvent::EmergencyStop {
-                command_id,
-                input,
-                result,
-            } => self.apply_emergency_reply(command_id, input, result, cx),
-            _ => false,
-        }
-    }
 }

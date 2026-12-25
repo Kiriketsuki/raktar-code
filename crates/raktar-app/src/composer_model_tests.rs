@@ -247,6 +247,99 @@ fn b89_unfocused_text_and_paste_take_only_on_free_focus_without_alters() {
 }
 
 #[test]
+fn b34_primary_only_matches_command_on_macos_and_control_elsewhere() {
+    let none = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        control: true,
+        ..none
+    };
+    let cmd = KeyModifiers {
+        platform: true,
+        ..none
+    };
+    let both = KeyModifiers {
+        control: true,
+        platform: true,
+        ..none
+    };
+    assert!(primary_only(ctrl, Platform::Other));
+    assert!(!primary_only(cmd, Platform::Other));
+    assert!(!primary_only(both, Platform::Other));
+    assert!(primary_only(cmd, Platform::MacOs));
+    assert!(!primary_only(ctrl, Platform::MacOs));
+    assert!(!primary_only(both, Platform::MacOs));
+    for (platform, primary) in [(Platform::Other, ctrl), (Platform::MacOs, cmd)] {
+        assert!(!primary_only(
+            KeyModifiers {
+                shift: true,
+                ..primary
+            },
+            platform
+        ));
+        assert!(!primary_only(
+            KeyModifiers {
+                alt: true,
+                ..primary
+            },
+            platform
+        ));
+        assert!(!primary_only(
+            KeyModifiers {
+                function: true,
+                ..primary
+            },
+            platform
+        ));
+    }
+}
+
+#[test]
+fn b89_unfocused_paste_requires_primary_alone_on_each_platform() {
+    let none = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        control: true,
+        ..none
+    };
+    let cmd = KeyModifiers {
+        platform: true,
+        ..none
+    };
+    let both = KeyModifiers {
+        control: true,
+        platform: true,
+        ..none
+    };
+    for (platform, primary, wrong) in [(Platform::Other, ctrl, cmd), (Platform::MacOs, cmd, ctrl)] {
+        assert_eq!(
+            unfocused_key_decision("v", primary, false, platform, FocusPlace::Free, 0),
+            UnfocusedDecision::Paste
+        );
+        let blocked = [
+            KeyModifiers {
+                shift: true,
+                ..primary
+            },
+            KeyModifiers {
+                alt: true,
+                ..primary
+            },
+            KeyModifiers {
+                function: true,
+                ..primary
+            },
+            wrong,
+            both,
+        ];
+        for modifiers in blocked {
+            assert_eq!(
+                unfocused_key_decision("v", modifiers, false, platform, FocusPlace::Free, 0),
+                UnfocusedDecision::Leave
+            );
+        }
+    }
+}
+
+#[test]
 fn b90_activation_focus_keeps_selection_fields_parts_and_sidebar_row() {
     assert!(activation_focus_target(true, ActivationFocus::Free, 0));
     assert!(activation_focus_target(true, ActivationFocus::Control, 0));
@@ -403,6 +496,7 @@ fn b168_live_facts_take_catalog_threads_loaded_messages_queue_and_unknown() {
         "runs": [{"run_id": "r", "queued_message": {"message_id": "m2"}}]
     });
     let thread = ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -445,6 +539,7 @@ fn recovery_catalog(phase: CatalogPhase, thread_ids: &[&str]) -> CatalogData {
 
 fn recovery_thread(thread_id: &str, projection: serde_json::Value) -> ThreadData {
     ThreadData {
+        environment_id: None,
         thread_id: thread_id.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -492,6 +587,15 @@ fn b161_b166_changed_environment_identity_detects_only_real_change() {
     assert_eq!(changed_environment_identity(None, None), None);
     assert_eq!(changed_environment_identity(None, Some("env-1")), None);
     assert_eq!(changed_environment_identity(Some("env-1"), None), None);
+    assert_eq!(changed_environment_identity(Some(""), Some("env-1")), None);
+    assert_eq!(
+        changed_environment_identity(Some("env-1"), Some("   ")),
+        None
+    );
+    assert_eq!(
+        changed_environment_identity(Some(" env-1 "), Some("env-1")),
+        None
+    );
     assert_eq!(
         changed_environment_identity(Some("env-1"), Some("env-1")),
         None

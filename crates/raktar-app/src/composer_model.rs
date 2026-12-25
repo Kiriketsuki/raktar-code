@@ -154,12 +154,20 @@ pub fn primary_down(modifiers: KeyModifiers, platform: Platform) -> bool {
     }
 }
 
-fn extra_modifier_down(modifiers: KeyModifiers, platform: Platform) -> bool {
+pub fn extra_modifier_down(modifiers: KeyModifiers, platform: Platform) -> bool {
     let other_primary = match platform {
         Platform::MacOs => modifiers.control,
         Platform::Other => modifiers.platform,
     };
     other_primary || modifiers.function
+}
+
+/// True only when the platform primary modifier is held with no other modifier.
+pub fn primary_only(modifiers: KeyModifiers, platform: Platform) -> bool {
+    primary_down(modifiers, platform)
+        && !modifiers.shift
+        && !modifiers.alt
+        && !extra_modifier_down(modifiers, platform)
 }
 
 /// Send shortcut, line break and composition rule of spec 08 B26 to B28 and 15 B20 to B25.
@@ -237,19 +245,13 @@ pub fn unfocused_key_decision(
     if open_parts > 0 || focus != FocusPlace::Free {
         return UnfocusedDecision::Leave;
     }
-    let primary = primary_down(modifiers, platform);
-    let other_control = platform == Platform::MacOs && modifiers.control;
-    if key.eq_ignore_ascii_case("v")
-        && primary
-        && !modifiers.alt
-        && !modifiers.shift
-        && !other_control
-    {
+    if key.eq_ignore_ascii_case("v") && primary_only(modifiers, platform) {
         return UnfocusedDecision::Paste;
     }
     if !has_key_char {
         return UnfocusedDecision::Leave;
     }
+    let primary = primary_down(modifiers, platform);
     let blocked = primary || modifiers.control || modifiers.alt || modifiers.function;
     let platform_key = platform == Platform::Other && modifiers.platform;
     if blocked || platform_key {
@@ -460,8 +462,8 @@ pub fn changed_environment_identity<'a>(
     old_identity: Option<&'a str>,
     new_identity: Option<&'a str>,
 ) -> Option<&'a str> {
-    let old = old_identity?;
-    let new = new_identity?;
+    let old = crate::thread_data::non_empty_identity(old_identity)?;
+    let new = crate::thread_data::non_empty_identity(new_identity)?;
     (old != new).then_some(old)
 }
 

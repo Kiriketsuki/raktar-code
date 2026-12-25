@@ -120,6 +120,7 @@ pub struct AddStepModel {
     missing_folder: bool,
     revision: u64,
     busy: bool,
+    dialog_open: bool,
     pending: Option<PendingCreate>,
 }
 
@@ -132,6 +133,7 @@ impl AddStepModel {
             missing_folder: false,
             revision: 0,
             busy: false,
+            dialog_open: false,
             pending: None,
         }
     }
@@ -150,6 +152,27 @@ impl AddStepModel {
 
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    pub fn is_dialog_open(&self) -> bool {
+        self.dialog_open
+    }
+
+    pub fn folder_dialog_enabled(&self) -> bool {
+        self.open && !self.busy && !self.dialog_open
+    }
+
+    pub fn start_folder_dialog(mut self) -> (Self, bool) {
+        if !self.folder_dialog_enabled() {
+            return (self, false);
+        }
+        self.dialog_open = true;
+        (self, true)
+    }
+
+    pub fn finish_folder_dialog(mut self) -> Self {
+        self.dialog_open = false;
+        self
     }
 
     pub fn revision(&self) -> u64 {

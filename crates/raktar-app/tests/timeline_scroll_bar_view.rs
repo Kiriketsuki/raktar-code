@@ -307,6 +307,7 @@ fn thread_data(
         "older_page_token": older_page_token
     });
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision,
         phase: ThreadPhase::Live,
@@ -334,8 +335,8 @@ fn open_thread(
         }
         view.open_route(thread_route(&thread_id), window, cx);
         view.apply_catalog_data(catalog, cx);
-        view.apply_thread_data(Some(data), cx);
         view.apply_shell_event(support::connected_snapshot(ENV_ID), Duration::ZERO, cx);
+        view.apply_thread_data(Some(data), cx);
         view.poll_at(Duration::ZERO, cx);
     });
     settle(visual);

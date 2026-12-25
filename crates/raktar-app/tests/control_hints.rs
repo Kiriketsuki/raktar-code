@@ -212,6 +212,7 @@ fn hint_catalog(include_project: bool) -> CatalogData {
 
 fn live_thread_data() -> ThreadData {
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -372,6 +373,7 @@ fn assert_source_guard_for_sign_buttons() {
                 continue;
             }
             let symbol_count = body.matches("_SYMBOL)").count()
+                + body.matches("_ICON)").count()
                 + SYMBOL_LITERALS
                     .iter()
                     .map(|lit| body.matches(&format!(".child({lit})")).count())

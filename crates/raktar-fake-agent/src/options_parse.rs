@@ -82,6 +82,7 @@ const CLOSE_ARRIVED_FILE_FLAG: &str = "--close-arrived-file";
 const CLOSE_WAIT_FOR_FLAG: &str = "--close-wait-for";
 const CLOSE_WAIT_COUNT_FLAG: &str = "--close-wait-count";
 const CLOSE_REPLIED_FILE_FLAG: &str = "--close-replied-file";
+const ASK_PERMISSION_ON_CLOSE_FLAG: &str = "--ask-permission-on-close";
 const PROMPT_ERROR_MESSAGE_FLAG: &str = "--prompt-error-message";
 const PROMPT_ERROR_CODE_FLAG: &str = "--prompt-error-code";
 const PROMPT_ERROR_DATA_FLAG: &str = "--prompt-error-data";
@@ -91,6 +92,7 @@ const STREAM_FIRST_BLOCK_FLAG: &str = "--stream-first-block";
 const STREAM_SECOND_WAIT_FOR_FLAG: &str = "--stream-second-wait-for";
 const STREAM_END_WAIT_FOR_FLAG: &str = "--stream-end-wait-for";
 const PERMISSION_OUTCOME_FILE_FLAG: &str = "--permission-outcome-file";
+const SECOND_WAIT_FOR_FLAG: &str = "--second-wait-for";
 const BY_HAND_GROWTH_FLAG: &str = "--by-hand-growth-ms";
 
 pub(super) fn apply_arg(
@@ -108,6 +110,9 @@ pub(super) fn apply_arg(
         || apply_close_flag(options, arg, args)?
         || apply_config_flag(options, arg, args)?
         || apply_mode_flag(options, arg, args)?
+        || apply_stream_flag(options, arg, args)?
+        || crate::options_parse_stderr::apply_stderr_flag(options, arg, args)?
+        || crate::stderr_script::apply_secret_passthrough_flag(arg, args)?
         || apply_misc_flag(options, arg, args)?;
     if !handled {
         return Err(format!("unknown argument: {arg}"));
@@ -366,6 +371,7 @@ fn apply_close_flag(
             options.close_replied_file =
                 Some(parse_text_arg(CLOSE_REPLIED_FILE_FLAG, args.next())?);
         }
+        ASK_PERMISSION_ON_CLOSE_FLAG => options.ask_permission_on_close = true,
         _ => return Ok(false),
     }
     Ok(true)
@@ -440,6 +446,32 @@ fn apply_mode_flag(
     Ok(true)
 }
 
+fn apply_stream_flag(
+    options: &mut ScriptOptions,
+    arg: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    match arg {
+        STREAM_PARTS_FLAG => {
+            options.stream_parts = parse_count_arg(STREAM_PARTS_FLAG, args.next())?;
+        }
+        STREAM_PART_BYTES_FLAG => {
+            options.stream_part_bytes = parse_count_arg(STREAM_PART_BYTES_FLAG, args.next())?;
+        }
+        STREAM_FIRST_BLOCK_FLAG => options.stream_first_block = true,
+        STREAM_SECOND_WAIT_FOR_FLAG => {
+            options.stream_second_wait_for =
+                Some(parse_text_arg(STREAM_SECOND_WAIT_FOR_FLAG, args.next())?);
+        }
+        STREAM_END_WAIT_FOR_FLAG => {
+            options.stream_end_wait_for =
+                Some(parse_text_arg(STREAM_END_WAIT_FOR_FLAG, args.next())?);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 fn apply_misc_flag(
     options: &mut ScriptOptions,
     arg: &str,
@@ -456,21 +488,6 @@ fn apply_misc_flag(
         LOG_ENV_FILE_FLAG => {
             options.log_env_file = Some(parse_text_arg(LOG_ENV_FILE_FLAG, args.next())?);
         }
-        STREAM_PARTS_FLAG => {
-            options.stream_parts = parse_count_arg(STREAM_PARTS_FLAG, args.next())?;
-        }
-        STREAM_PART_BYTES_FLAG => {
-            options.stream_part_bytes = parse_count_arg(STREAM_PART_BYTES_FLAG, args.next())?;
-        }
-        STREAM_FIRST_BLOCK_FLAG => options.stream_first_block = true,
-        STREAM_SECOND_WAIT_FOR_FLAG => {
-            options.stream_second_wait_for =
-                Some(parse_text_arg(STREAM_SECOND_WAIT_FOR_FLAG, args.next())?);
-        }
-        STREAM_END_WAIT_FOR_FLAG => {
-            options.stream_end_wait_for =
-                Some(parse_text_arg(STREAM_END_WAIT_FOR_FLAG, args.next())?);
-        }
         REMOVE_MODEL_ON_PROMPT_FLAG => {
             parse_models_arg_into(&mut options.remove_model_on_prompt, args.next())?;
         }
@@ -479,6 +496,9 @@ fn apply_misc_flag(
         }
         BY_HAND_GROWTH_FLAG => {
             options.by_hand_growth = Some(parse_millis_for_flag(BY_HAND_GROWTH_FLAG, args.next())?);
+        }
+        SECOND_WAIT_FOR_FLAG => {
+            options.second_wait_for = Some(parse_text_arg(SECOND_WAIT_FOR_FLAG, args.next())?);
         }
         _ if arg.starts_with(BY_HAND_FLAG_PREFIX) => {
             options.by_hand = Some(parse_by_hand_arg(arg)?);

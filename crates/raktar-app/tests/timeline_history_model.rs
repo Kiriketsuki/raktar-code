@@ -475,6 +475,7 @@ fn empty_page_snapshot(
         "older_page_token": older_page_token,
     });
     ThreadData {
+        environment_id: None,
         thread_id: thread_id.to_string(),
         revision,
         phase: ThreadPhase::Live,

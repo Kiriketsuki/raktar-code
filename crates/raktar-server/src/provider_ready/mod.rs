@@ -3,32 +3,34 @@
 mod check;
 mod config;
 mod events;
+mod records;
 mod requests;
 mod settings_source;
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use raktar_core::{
-    LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND, ProviderCheckResult,
-    RecordProviderCheck, check_cache_lifetime_ms, decode_stored_provider_record,
-};
+use raktar_core::{LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, ProviderCheckResult};
 use raktar_host::HostForceHandle;
-use raktar_messages::{FromValue, LocalAgentSettingsSaved, ProviderRecord, ProviderStatus};
+use raktar_messages::{FromValue, LocalAgentSettingsSaved, ProviderRecord};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
-use uuid::Uuid;
 
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::host_link::{HostLink, HostLinkTasks, spawn_host_link};
-use crate::logging::COMPONENT;
 use crate::store_task::StoreHandle;
-use crate::timestamp::ServerTime;
 
 use events::{handle_ready_event, wait_for_event};
+use records::{
+    cache_is_fresh, commit_checking, commit_disabled, commit_result_for_check, load_start_record,
+    lock_status, log_clock_error, log_task_error, suppress_periodic_failure, update_status,
+};
 use requests::{CheckRequestSource, ReadyTrigger, TriggerInbox};
-use settings_source::{load_local_enabled, load_local_settings};
+use settings_source::{
+    SettingsFingerprint, commit_other_unavailable_providers, fingerprint_for_settings,
+    load_local_settings, load_settings_fingerprint,
+};
 
 pub use config::{
     AGENT_VERSION_MAX_CHARS, MODEL_UPDATE_WAIT_TIMEOUT, PERIODIC_CHECK_INTERVAL,
@@ -40,10 +42,6 @@ const TRIGGER_CAPACITY: usize = 32;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(6);
 const UNKNOWN_PROVIDER_REASON: &str = "unknown-provider";
 const TASK_CLOSED_REASON: &str = "ready-check-closed";
-const CLOCK_ERROR_EVENT: &str = "provider_check_clock_error";
-const COMMIT_ERROR_EVENT: &str = "provider_check_commit_failed";
-const READ_ERROR_EVENT: &str = "provider_check_read_failed";
-const TASK_ERROR_EVENT: &str = "provider_check_task_failed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReadyCheckStatus {
@@ -213,6 +211,7 @@ struct ReadyState {
     consecutive_periodic_failures: u32,
     retry_at: Option<Instant>,
     agent_enabled: bool,
+    last_fingerprint: Option<SettingsFingerprint>,
     check_token: u64,
     running_check: Option<RunningCheck>,
 }
@@ -228,6 +227,7 @@ impl ReadyState {
             consecutive_periodic_failures: 0,
             retry_at: None,
             agent_enabled: true,
+            last_fingerprint: None,
             check_token: 0,
             running_check: None,
         }
@@ -274,6 +274,8 @@ async fn run_ready_task(
     );
     periodic.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
+        #[cfg(feature = "test-support")]
+        crate::test_gates::pause_ready_live_loop(&store.state_home().to_string_lossy()).await;
         let event = wait_for_event(
             &mut state,
             &mut inbox,
@@ -305,7 +307,10 @@ async fn run_initial_check(
     store: &StoreHandle,
     links: &HostLink,
 ) {
-    state.agent_enabled = load_local_enabled(store).await;
+    commit_other_unavailable_providers(&state.config, commands, store).await;
+    let fingerprint = load_settings_fingerprint(store).await;
+    state.agent_enabled = fingerprint.enabled();
+    state.last_fingerprint = Some(fingerprint);
     load_start_record(state, commands, store, state.agent_enabled).await;
     if !state.agent_enabled {
         commit_disabled(state, commands).await;
@@ -325,16 +330,40 @@ async fn handle_live_event(
     match event {
         Ok(live_event) => {
             if live_event.event.event_type == LOCAL_AGENT_SETTINGS_SAVED_EVENT {
-                let enabled = match LocalAgentSettingsSaved::from_value(live_event.event.payload) {
-                    Ok(saved) => saved.settings.enabled,
-                    Err(_) => load_local_enabled(store).await,
-                };
+                let fingerprint =
+                    match LocalAgentSettingsSaved::from_value(live_event.event.payload) {
+                        Ok(saved) => fingerprint_for_settings(store, saved.settings).await,
+                        Err(_) => load_settings_fingerprint(store).await,
+                    };
+                let enabled = fingerprint.enabled();
+                state.last_fingerprint = Some(fingerprint);
                 apply_settings_change(enabled, state, commands, store, links).await;
             }
         }
-        Err(broadcast::error::RecvError::Lagged(_)) => {}
+        Err(broadcast::error::RecvError::Lagged(_)) => {
+            handle_live_lag(state, commands, store, links).await;
+        }
         Err(broadcast::error::RecvError::Closed) => *live_open = false,
     }
+}
+
+fn settings_changed(state: &ReadyState, current: &SettingsFingerprint) -> bool {
+    current.differs_from(state.agent_enabled, state.last_fingerprint.as_ref())
+}
+
+async fn handle_live_lag(
+    state: &mut ReadyState,
+    commands: &CommandHandle,
+    store: &StoreHandle,
+    links: &HostLink,
+) {
+    let current = load_settings_fingerprint(store).await;
+    if !settings_changed(state, &current) {
+        return;
+    }
+    let enabled = current.enabled();
+    state.last_fingerprint = Some(current);
+    apply_settings_change(enabled, state, commands, store, links).await;
 }
 
 async fn handle_periodic_tick(state: &mut ReadyState, store: &StoreHandle, links: &HostLink) {
@@ -357,71 +386,6 @@ async fn sleep_until_optional(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline).await,
         None => std::future::pending::<()>().await,
-    }
-}
-
-async fn load_start_record(
-    state: &mut ReadyState,
-    commands: &CommandHandle,
-    store: &StoreHandle,
-    write_checking: bool,
-) {
-    if store.settings_file_rejected() {
-        return;
-    }
-    let row = match store
-        .read_model_row(PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID)
-        .await
-    {
-        Ok(row) => row,
-        Err(error) => {
-            log_read_error(error.tag());
-            return;
-        }
-    };
-    let existing = row.and_then(|text| decode_stored_provider_record(&text).ok());
-    match existing {
-        Some(record) => state.last_record = Some(record),
-        None if write_checking => {
-            let _ = commit_checking(state, commands).await;
-        }
-        None => {}
-    }
-}
-
-async fn commit_checking(
-    state: &mut ReadyState,
-    commands: &CommandHandle,
-) -> Option<ProviderRecord> {
-    let time = match state.config.clock.now() {
-        Ok(time) => time,
-        Err(error) => {
-            log_clock_error(error.tag());
-            return None;
-        }
-    };
-    let input = record_input(&time, ProviderCheckResult::Checking);
-    match commands.record_provider_check(input).await {
-        Ok(record) => {
-            state.last_record = Some(record.clone());
-            Some(record)
-        }
-        Err(error) => {
-            log_commit_error(error.tag());
-            None
-        }
-    }
-}
-
-fn record_input(time: &ServerTime, result: ProviderCheckResult) -> RecordProviderCheck {
-    RecordProviderCheck {
-        command_id: Uuid::new_v4().to_string(),
-        event_id: Uuid::new_v4().to_string(),
-        stream: String::new(),
-        occurred_at: time.timestamp.clone(),
-        provider_id: LOCAL_PROVIDER_ID.to_string(),
-        checked_at: time.timestamp.clone(),
-        result,
     }
 }
 
@@ -520,67 +484,6 @@ async fn apply_settings_change(
     start_check(state, store, links, CheckKind::Fresh, false, replies);
 }
 
-async fn commit_disabled(state: &mut ReadyState, commands: &CommandHandle) {
-    if state
-        .last_record
-        .as_ref()
-        .is_some_and(|record| record.status == ProviderStatus::Disabled)
-    {
-        return;
-    }
-    let time = match state.config.clock.now() {
-        Ok(time) => time,
-        Err(error) => {
-            log_clock_error(error.tag());
-            return;
-        }
-    };
-    let result = ProviderCheckResult::Disabled;
-    let _ = commit_record(state, commands, &time, &result).await;
-}
-
-fn cache_is_fresh(state: &ReadyState) -> bool {
-    let Some(expires_at) = state.cache_expires_at_ms else {
-        return false;
-    };
-    match state.config.clock.now() {
-        Ok(now) => now.unix_millis < expires_at,
-        Err(_) => false,
-    }
-}
-
-fn suppress_periodic_failure(
-    state: &mut ReadyState,
-    result: &ProviderCheckResult,
-    kind: CheckKind,
-) -> bool {
-    if kind != CheckKind::Periodic || !is_detection_failure(result) {
-        return false;
-    }
-    let was_ready = state
-        .last_record
-        .as_ref()
-        .is_some_and(|record| record.status == ProviderStatus::Ready);
-    if !was_ready || state.consecutive_periodic_failures > 0 {
-        return false;
-    }
-    state.consecutive_periodic_failures = 1;
-    state.cache_expires_at_ms = None;
-    state.retry_at = Some(Instant::now() + state.config.periodic_retry_interval);
-    update_status(&state.status, |status| {
-        status.consecutive_periodic_failures = 1;
-        status.cache_expires_at_ms = None;
-    });
-    true
-}
-
-fn is_detection_failure(result: &ProviderCheckResult) -> bool {
-    matches!(
-        result,
-        ProviderCheckResult::NotFound | ProviderCheckResult::DetectionError { .. }
-    )
-}
-
 async fn handle_check_finished(
     outcome: Result<CheckCompletion, JoinError>,
     state: &mut ReadyState,
@@ -622,108 +525,4 @@ async fn finish_completed_check(
         return;
     }
     commit_result_for_check(state, commands, completion.token, &time, &completion.result).await;
-}
-
-async fn commit_result_for_check(
-    state: &mut ReadyState,
-    commands: &CommandHandle,
-    token: u64,
-    time: &ServerTime,
-    result: &ProviderCheckResult,
-) {
-    if state.check_token != token {
-        return;
-    }
-    let _ = commit_record(state, commands, time, result).await;
-}
-
-async fn commit_record(
-    state: &mut ReadyState,
-    commands: &CommandHandle,
-    time: &ServerTime,
-    result: &ProviderCheckResult,
-) -> bool {
-    let input = record_input(time, result.clone());
-    match commands.record_provider_check(input).await {
-        Ok(record) => {
-            state.last_record = Some(record);
-            state.retry_at = None;
-            state.consecutive_periodic_failures = 0;
-            update_cache(state, result, time.unix_millis);
-            true
-        }
-        Err(error) => {
-            log_commit_error(error.tag());
-            false
-        }
-    }
-}
-
-fn update_cache(state: &mut ReadyState, result: &ProviderCheckResult, now_ms: i64) {
-    let lifetime = check_cache_lifetime_ms(result, state.cache_lifetime_ms);
-    if lifetime > 0 {
-        state.cache_lifetime_ms = lifetime;
-        state.cache_expires_at_ms = Some(now_ms.saturating_add(lifetime));
-    } else {
-        state.cache_lifetime_ms = 0;
-        state.cache_expires_at_ms = None;
-    }
-    let expires_at = state.cache_expires_at_ms;
-    let lifetime_value = state.cache_lifetime_ms;
-    update_status(&state.status, |status| {
-        status.last_check_finished_ms = Some(now_ms);
-        status.consecutive_periodic_failures = 0;
-        status.cache_expires_at_ms = expires_at;
-        status.cache_lifetime_ms = lifetime_value;
-    });
-}
-
-fn update_status(
-    status: &Arc<Mutex<ReadyCheckStatus>>,
-    change: impl FnOnce(&mut ReadyCheckStatus),
-) {
-    let mut guard = lock_status(status);
-    change(&mut guard);
-}
-
-fn lock_status(status: &Arc<Mutex<ReadyCheckStatus>>) -> MutexGuard<'_, ReadyCheckStatus> {
-    match status.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-fn log_clock_error(tag: &str) {
-    tracing::warn!(
-        component = COMPONENT,
-        event = CLOCK_ERROR_EVENT,
-        error_tag = tag,
-        message = "server clock failed during the provider ready check"
-    );
-}
-
-fn log_commit_error(tag: &str) {
-    tracing::warn!(
-        component = COMPONENT,
-        event = COMMIT_ERROR_EVENT,
-        error_tag = tag,
-        message = "provider record commit failed"
-    );
-}
-
-fn log_read_error(tag: &str) {
-    tracing::warn!(
-        component = COMPONENT,
-        event = READ_ERROR_EVENT,
-        error_tag = tag,
-        message = "provider settings read failed"
-    );
-}
-
-fn log_task_error() {
-    tracing::warn!(
-        component = COMPONENT,
-        event = TASK_ERROR_EVENT,
-        message = "provider ready check task failed"
-    );
 }

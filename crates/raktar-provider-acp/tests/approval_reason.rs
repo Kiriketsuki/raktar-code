@@ -185,8 +185,8 @@ fn spec12_b4_extracts_normal_reason_from_permission_ask() {
 }
 
 #[test]
-// Spec 12 B4 and spec 05 B193: inherits input reason from an earlier update of the call.
-fn spec12_b4_b193_inherits_reason_from_earlier_tool_call_update() {
+// Spec 05 B193: inherits input reason from an earlier update of the call.
+fn spec05_b193_inherits_reason_from_earlier_tool_call_update() {
     let messages = vec![
         raw_tool_call_message(json!({
             "sessionUpdate": "tool_call",

@@ -76,8 +76,19 @@ fn b11_b17_r1_7_one_catalog_and_one_thread_subscription_with_no_leak() {
     assert!(again.is_empty());
 }
 
+const TEST_SERVER_VERSION: &str = "1.2.3";
+const TEST_MIGRATION_HEAD: Option<i64> = Some(4);
+
+fn live_profile() -> raktar_client::ProfileStamp {
+    raktar_client::ProfileStamp {
+        server_version: TEST_SERVER_VERSION.to_string(),
+        migration_head: TEST_MIGRATION_HEAD,
+    }
+}
+
 fn open_live_thread(controller: &mut StreamController, now: Instant) {
     let _ = controller.start(now);
+    controller.set_profile(Some(live_profile()));
     let _ = controller.route_changed(Some("t1".to_string()), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Snapshot(snapshot()), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Marker(None), now);
@@ -571,4 +582,48 @@ fn k5_thread_removed_only_emits_when_catalog_view_accepts_update() {
         vec!["t-live".to_string()]
     );
     assert!(controller.take_deleted_threads().is_empty());
+}
+
+#[test]
+fn b161_identity_change_drops_thread_cache_catalog_and_retries_while_same_identity_keeps_them() {
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    controller.set_identity(Some("env-a"));
+    open_live_thread(&mut controller, now);
+    let data = controller.thread_data().expect("live thread data");
+    assert_eq!(data.environment_id.as_deref(), Some("env-a"));
+    let rev_before = controller.thread_revision();
+
+    // Same identity and transient None keep all cached views, catalog stamp and cursors (14 B160, B161).
+    controller.set_identity(None);
+    controller.set_identity(Some("env-a"));
+    assert_eq!(controller.thread_revision(), rev_before);
+    assert_eq!(controller.catalog_data().phase, CatalogPhase::Live);
+    assert!(controller.catalog_stamp().is_some());
+    assert!(controller.thread_data().is_some());
+
+    // A pending retry and a deleted thread state must drop on a new identity.
+    let _ = controller.thread_event(ThreadStreamEvent::Closed, now);
+    let _ = controller.catalog_event(CatalogStreamEvent::Closed, now);
+    controller.set_identity(Some("env-b"));
+    assert_eq!(controller.identity(), Some("env-b"));
+    assert!(controller.thread_data().is_none());
+    assert!(controller.catalog_stamp().is_none());
+    assert_ne!(controller.thread_revision(), rev_before);
+    assert_eq!(controller.catalog_data().phase, CatalogPhase::Empty);
+    assert!(controller.catalog_data().threads.is_empty());
+    assert!(controller.tick(now + STREAM_RETRY_MAX).is_empty());
+
+    // Connection ready on the new identity starts catalog fresh with no old cursor.
+    let actions = controller.connection_ready(now + Duration::from_secs(1));
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, StreamAction::SubscribeCatalog(None)))
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, StreamAction::SubscribeThread { .. }))
+    );
 }

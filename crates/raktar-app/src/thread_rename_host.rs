@@ -636,6 +636,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.drafts.focus_pending = false;
+        self.composer.focus_pending = false;
         self.thread_rename.scrolled_out = false;
         self.thread_rename.scrolled_out_anchor_focus = None;
         if let Some(window) = window {

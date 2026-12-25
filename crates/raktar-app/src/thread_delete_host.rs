@@ -395,6 +395,7 @@ impl MainWindow {
             return;
         }
         self.drafts.focus_pending = false;
+        self.composer.focus_pending = false;
         self.thread_list.row_focus_from_pointer = None;
         self.update_thread_list(cx);
         let current_rows = self.ordered_sidebar_row_keys();

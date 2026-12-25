@@ -97,7 +97,7 @@ fn with_main<R>(
 }
 
 fn catalog() -> CatalogData {
-    let threads = [SMALL_THREAD_ID, LARGE_THREAD_ID]
+    let threads: Vec<ThreadRow> = [SMALL_THREAD_ID, LARGE_THREAD_ID]
         .into_iter()
         .map(|thread_id| ThreadRow {
             thread_id: thread_id.to_string(),
@@ -118,7 +118,7 @@ fn catalog() -> CatalogData {
             updated_at: None,
         }]
         .into(),
-        threads,
+        threads: threads.into(),
     }
 }
 

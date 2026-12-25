@@ -140,7 +140,7 @@ fn thread_route(thread_id: &str) -> Route {
 }
 
 fn catalog_with(thread_ids: &[&str]) -> CatalogData {
-    let threads = thread_ids
+    let threads: Vec<ThreadRow> = thread_ids
         .iter()
         .map(|thread_id| ThreadRow {
             thread_id: (*thread_id).to_string(),
@@ -161,7 +161,7 @@ fn catalog_with(thread_ids: &[&str]) -> CatalogData {
             updated_at: None,
         }]
         .into(),
-        threads,
+        threads: threads.into(),
     }
 }
 

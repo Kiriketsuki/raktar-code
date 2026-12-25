@@ -5,7 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{
@@ -19,11 +18,10 @@ use raktar_app::storage::{
     FileStateStore, LocalStateStore, PREFERENCES_FILE, StorageError, StorageErrorKind,
 };
 use raktar_app::window_placement::Placement;
-use support::state_wait::wait_for_saved_state;
+use support::composer::wait_for;
+use support::state_wait::{check_initial_due_time, wait_for_saved_state};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-const WAIT_LIMIT: Duration = Duration::from_secs(5);
-const WAIT_STEP: Duration = Duration::from_millis(10);
 const START_MS: i64 = 1_000;
 const DUE_MS: i64 = 1_500;
 
@@ -51,17 +49,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
-}
-
-fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while started.elapsed() < WAIT_LIMIT {
-        if condition() {
-            return true;
-        }
-        thread::sleep(WAIT_STEP);
-    }
-    condition()
 }
 
 fn sample_draft() -> Draft {
@@ -781,8 +768,20 @@ fn spec14_e12_windows_open_reader_delays_replace_until_runner_polls_retry() {
     drop(held);
     runner.poll(retry_due - STEP_MS);
     assert_eq!(store.load_state().sidebar.sidebar_open, Some(true));
-    assert!(wait_for_saved_state(&mut runner, drain_ms, || {
+    assert!(wait_for_saved_state(&mut runner, retry_due, || {
         store.load_state().sidebar.sidebar_open == Some(false)
     }));
     runner.shutdown(retry_due + STEP_MS);
+}
+
+#[test]
+#[should_panic(expected = "scheduled write is not due at start_ms=1499: latest_due_ms=1500")]
+fn spec14_b27_wait_for_saved_state_rejects_start_one_ms_before_due() {
+    const EARLY_OFFSET_MS: i64 = 1;
+    let mut runner = StateWriteRunner::memory_only(LocalState::default());
+    runner.set_sidebar_open(false, START_MS);
+    let early_ms = DUE_MS - EARLY_OFFSET_MS;
+    let reason = check_initial_due_time(&runner, early_ms).expect_err("must reject early start");
+    assert!(reason.contains(&early_ms.to_string()) && reason.contains(&DUE_MS.to_string()));
+    let _ = wait_for_saved_state(&mut runner, early_ms, || true);
 }

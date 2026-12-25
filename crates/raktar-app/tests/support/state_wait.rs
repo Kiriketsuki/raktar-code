@@ -9,19 +9,31 @@ use raktar_app::state_writer::StateWriteRunner;
 const SAVED_WAIT_LIMIT: Duration = Duration::from_secs(5);
 const SAVED_WAIT_STEP: Duration = Duration::from_millis(10);
 
-/// Poll the runner at or past its next due write until pending writes end and the condition holds.
+/// Return an error when a scheduled write is due after `start_ms` before the first poll.
+pub fn check_initial_due_time(runner: &StateWriteRunner, start_ms: i64) -> Result<(), String> {
+    if let Some(due_ms) = runner.latest_due_ms()
+        && due_ms > start_ms
+    {
+        return Err(format!(
+            "scheduled write is not due at start_ms={start_ms}: latest_due_ms={due_ms}"
+        ));
+    }
+    Ok(())
+}
+
+/// Poll the runner at `start_ms`, then follow retry deadlines until writes end and the condition holds.
 pub fn wait_for_saved_state(
     runner: &mut StateWriteRunner,
     start_ms: i64,
     mut condition: impl FnMut() -> bool,
 ) -> bool {
+    if let Err(reason) = check_initial_due_time(runner, start_ms) {
+        panic!("{reason}");
+    }
     let started = Instant::now();
     let mut now_ms = start_ms;
+    runner.poll(now_ms);
     loop {
-        if let Some(due_ms) = runner.latest_due_ms() {
-            now_ms = now_ms.max(due_ms);
-        }
-        runner.poll(now_ms);
         if !runner.has_pending_writes() && condition() {
             return true;
         }
@@ -29,6 +41,10 @@ pub fn wait_for_saved_state(
             break;
         }
         thread::sleep(SAVED_WAIT_STEP);
+        if let Some(due_ms) = runner.latest_due_ms() {
+            now_ms = now_ms.max(due_ms);
+        }
+        runner.poll(now_ms);
     }
     if let Some(due_ms) = runner.latest_due_ms() {
         now_ms = now_ms.max(due_ms);

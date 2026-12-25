@@ -38,7 +38,7 @@ use timeline_text::TextSource;
 
 pub(crate) use timeline_drag_text::{
     DragTextProps, MessageSelectionHost, PaintedBlocks, SharedSelection, render_drag_text,
-    render_plain_drag_text,
+    render_highlighted_drag_text, render_plain_drag_text,
 };
 pub use tool_row_host::TimelineEvent;
 

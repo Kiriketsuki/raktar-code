@@ -34,7 +34,7 @@ use crate::theme::{
     Theme, code_font,
 };
 use crate::timeline_row_view::RenderContext;
-use crate::timeline_view::{DragTextProps, render_drag_text, render_plain_drag_text};
+use crate::timeline_view::{render_highlighted_drag_text, render_plain_drag_text};
 
 #[derive(Clone, Default)]
 pub(crate) struct ApprovalDisplay {
@@ -410,14 +410,11 @@ fn text_box(
     } else {
         1
     };
-    let rendered = render_drag_text(
-        DragTextProps {
-            row_id: item_id,
-            block_index,
-            text: Arc::from(cached.display.text.as_str()),
-            base_highlights: cached.display.highlights.clone(),
-            allow_press_start: false,
-        },
+    let rendered = render_highlighted_drag_text(
+        item_id,
+        block_index,
+        &cached.display.text,
+        &cached.display.highlights,
         context,
     );
     if !cached.overflows {

@@ -9,10 +9,9 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, Bounds, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, SharedString, Styled, StyledText, TextLayout,
-    WeakEntity, Window, div, px, rgb,
+    WeakEntity, Window, div, px,
 };
 
-use crate::control_look::apply_selectable_text_cursor;
 use crate::message_text_inline::push_styled_range;
 use crate::theme::Palette;
 use crate::timeline_row_view::RenderContext;
@@ -215,6 +214,25 @@ pub(crate) fn render_plain_drag_text(
     )
 }
 
+pub(crate) fn render_highlighted_drag_text(
+    row_id: &str,
+    block_index: usize,
+    text: &str,
+    highlights: &[(Range<usize>, HighlightStyle)],
+    context: &RenderContext,
+) -> AnyElement {
+    render_drag_text(
+        DragTextProps {
+            row_id,
+            block_index,
+            text: Arc::from(text),
+            base_highlights: highlights.to_vec(),
+            allow_press_start: false,
+        },
+        context,
+    )
+}
+
 pub(crate) fn render_drag_text(props: DragTextProps<'_>, context: &RenderContext) -> AnyElement {
     let selection = context.selection.borrow().range_for_block(
         props.row_id,
@@ -277,7 +295,7 @@ fn attach_drag_press_start(
 ) -> gpui::Div {
     let weak = context.weak.clone();
     let down_row = row_id.to_string();
-    apply_selectable_text_cursor(wrapper.on_mouse_down(
+    wrapper.cursor_text().on_mouse_down(
         MouseButton::Left,
         move |event: &MouseDownEvent, window, cx| {
             let index = match down_layout.index_for_position(event.position) {
@@ -298,7 +316,7 @@ fn attach_drag_press_start(
                 );
             });
         },
-    ))
+    )
 }
 
 pub(crate) fn merge_selection_highlights(

@@ -246,7 +246,7 @@ fn detail_section(
             DragTextProps {
                 row_id,
                 block_index: index,
-                text: Arc::from(label.as_str()),
+                text: label.clone(),
                 base_highlights: Vec::new(),
                 allow_press_start: false,
             },

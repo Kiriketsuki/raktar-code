@@ -137,31 +137,21 @@ fn render_text_piece(
     let layout = styled.layout().clone();
     let block_id = piece.block_id;
     let part_index = piece.part_index;
+    let content = wrap_piece_prepaint(
+        styled,
+        state.selection_host,
+        block_id,
+        piece.byte_offset,
+        piece.text.len(),
+        piece.leaf_text,
+    );
     let mut base = div()
         .id(format!("message-text-part-{block_id}-{part_index}"))
         .debug_selector(move || format!("message-text-part-{block_id}-{part_index}"))
         .max_w_full()
-        .child(styled);
+        .child(content);
     if !label.is_empty() {
         base = as_accessible_label(base, label);
-    }
-    if let Some(host) = state.selection_host.cloned() {
-        let prepaint_layout = layout.clone();
-        let prepaint_text = piece.leaf_text.clone();
-        let piece_offset = piece.byte_offset;
-        let piece_len = piece.text.len();
-        base = base.on_children_prepainted(move |bounds, _window, _cx| {
-            if let Some(child_bounds) = bounds.first().copied() {
-                host.record_piece(
-                    block_id,
-                    piece_offset,
-                    piece_len,
-                    &prepaint_text,
-                    child_bounds,
-                    prepaint_layout.clone(),
-                );
-            }
-        });
     }
     let interactive = attach_piece_selection(
         base,
@@ -270,7 +260,14 @@ fn render_link_piece(
     let focus: Option<&FocusHandle> = state.link_focuses.get(&link_id);
     let highlights = link_selection_highlights(&piece, state);
     let styled = StyledText::new(label.clone()).with_highlights(highlights);
-    let layout = styled.layout().clone();
+    let content = wrap_piece_prepaint(
+        styled,
+        state.selection_host,
+        piece.block_id,
+        piece.byte_offset,
+        piece.text.len(),
+        piece.leaf_text,
+    );
     let mut element = div()
         .id(("message-text-link", link_id))
         .debug_selector(move || format!("message-text-link-{link_id}"))
@@ -282,15 +279,6 @@ fn render_link_piece(
         .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
             this.set_hovered_link(link_id, *hovered, cx);
         }));
-    element = attach_piece_prepaint(
-        element,
-        state.selection_host,
-        piece.block_id,
-        piece.byte_offset,
-        piece.text.len(),
-        piece.leaf_text,
-        layout,
-    );
     if piece.style.code || matches!(piece.target, PreparedLinkTarget::Path { .. }) {
         element = element
             .px(px(theme::LINK_PILL_PADDING_X))
@@ -305,7 +293,7 @@ fn render_link_piece(
         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
             this.activate_link_target(&click_target, cx);
         }))
-        .child(styled);
+        .child(content);
     apply_control_look(
         element,
         focus,
@@ -336,20 +324,21 @@ fn link_selection_highlights(
     highlights
 }
 
-fn attach_piece_prepaint(
-    element: Stateful<Div>,
+fn wrap_piece_prepaint(
+    styled: StyledText,
     host: Option<&MessageSelectionHost>,
     block_id: usize,
     piece_offset: usize,
     piece_len: usize,
     leaf_text: &Arc<str>,
-    layout: gpui::TextLayout,
-) -> Stateful<Div> {
+) -> Div {
+    let layout = styled.layout().clone();
+    let wrapper = div().child(styled);
     let Some(host) = host.cloned() else {
-        return element;
+        return wrapper;
     };
     let prepaint_text = leaf_text.clone();
-    element.on_children_prepainted(move |bounds, _window, _cx| {
+    wrapper.on_children_prepainted(move |bounds, _window, _cx| {
         if let Some(child_bounds) = bounds.first().copied() {
             host.record_piece(
                 block_id,
@@ -396,25 +385,16 @@ pub(crate) fn selectable_text(
 ) -> Stateful<Div> {
     let down_layout = styled.layout().clone();
     let move_layout = styled.layout().clone();
-    let prepaint_layout = styled.layout().clone();
     let down_text = full_text.clone();
     let move_text = full_text.clone();
     let label = SharedString::from(full_text.clone());
+    let content = wrap_piece_prepaint(styled, host, block_id, 0, full_text.len(), &full_text);
     let mut element = div()
         .id(("message-text-selectable", block_id))
         .debug_selector(move || format!("message-text-selectable-{block_id}"));
     if !label.is_empty() {
         element = as_accessible_label(element, label);
     }
-    element = attach_piece_prepaint(
-        element,
-        host,
-        block_id,
-        0,
-        full_text.len(),
-        &full_text,
-        prepaint_layout,
-    );
     let element = element
         .on_mouse_down(
             MouseButton::Left,
@@ -436,7 +416,7 @@ pub(crate) fn selectable_text(
                 this.extend_text_selection(block_id, index, &move_text, cx);
             }),
         )
-        .child(styled);
+        .child(content);
     apply_selectable_text_cursor(element)
 }
 

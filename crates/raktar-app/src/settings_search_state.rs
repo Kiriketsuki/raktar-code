@@ -335,6 +335,8 @@ impl SettingsScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.keyboard_bindings_page
+            .update(cx, |page, cx| page.cancel_recording(cx));
         if std::mem::take(&mut self.search.suppress_trigger_click) {
             return;
         }
@@ -434,6 +436,8 @@ impl SettingsScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.keyboard_bindings_page
+            .update(cx, |page, cx| page.cancel_recording(cx));
         if self.search.overlay_open {
             self.clear_search_parts(cx);
             self.search.overlay_open = false;
@@ -489,6 +493,10 @@ impl SettingsScreen {
             (SettingsPageId::BasicPreferences, ROW_CLOCK_ID) => self.clock_focus.first().cloned(),
             (SettingsPageId::LookSettings, ROW_APPEARANCE_ID) => self.look_focus.first().cloned(),
             (SettingsPageId::ComposerPreferences, ROW_SEND_ID) => self.send_focus.first().cloned(),
+            (SettingsPageId::KeyboardBindings, row_id) => self
+                .keyboard_bindings_page
+                .read(cx)
+                .focus_target_for_row(row_id),
             (SettingsPageId::Providers, row_id) => self
                 .providers_page
                 .read_with(cx, |page, cx| page.focus_target_for_row(row_id, cx)),

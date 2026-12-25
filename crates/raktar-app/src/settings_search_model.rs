@@ -39,7 +39,7 @@ pub fn page_entries(page: SettingsPageId) -> &'static [SettingEntry] {
         SettingsPageId::BasicPreferences => crate::settings_basic_page::SEARCH_ENTRIES,
         SettingsPageId::LookSettings => crate::settings_look_page::SEARCH_ENTRIES,
         SettingsPageId::ComposerPreferences => crate::settings_composer_page::SEARCH_ENTRIES,
-        SettingsPageId::KeyboardBindings => &[],
+        SettingsPageId::KeyboardBindings => crate::keyboard_bindings_page::SEARCH_ENTRIES,
         SettingsPageId::Providers => crate::providers_page::SEARCH_ENTRIES,
     }
 }

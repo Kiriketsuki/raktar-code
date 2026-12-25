@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use raktar_app::keyboard_bindings_texts;
 use raktar_app::settings_model::{SettingsPageId, available_pages};
 use raktar_app::settings_search_model::{
     PageSearchEntries, ROW_SCROLL_EPSILON, SearchOutcome, SearchResult, SettingEntry,
@@ -9,6 +10,7 @@ use raktar_app::settings_search_model::{
     search_settings, searchable_pages,
 };
 use raktar_app::settings_search_texts::{result_aria_label, result_element_id};
+use raktar_app::settings_texts;
 
 const SAMPLE_PAGES: [PageSearchEntries; 2] = [
     PageSearchEntries {
@@ -48,6 +50,7 @@ fn row_ids(outcome: SearchOutcome) -> Vec<&'static str> {
 #[test]
 fn b5_every_available_page_has_valid_unique_search_entries() {
     let available = available_pages();
+    assert_eq!(available.len(), 5);
     let searchable = searchable_pages();
     let available_ids: Vec<SettingsPageId> = available.iter().map(|def| def.id).collect();
     let searchable_ids: Vec<SettingsPageId> = searchable.iter().map(|page| page.page).collect();
@@ -73,7 +76,29 @@ fn b5_every_available_page_has_valid_unique_search_entries() {
             );
         }
     }
-    assert!(page_entries(SettingsPageId::KeyboardBindings).is_empty());
+}
+
+#[test]
+fn b5_keyboard_bindings_page_matches_page_name_action_and_description() {
+    let want = vec![SearchResult {
+        page: SettingsPageId::KeyboardBindings,
+        page_title: settings_texts::PAGE_KEYBOARD_TITLE,
+        row_id: keyboard_bindings_texts::ROW_NEW_THREAD_ID,
+        name: keyboard_bindings_texts::SECTION_NEW_THREAD,
+        description: keyboard_bindings_texts::PAGE_DESCRIPTION,
+    }];
+    assert_eq!(
+        search_available_settings(settings_texts::PAGE_KEYBOARD_TITLE),
+        SearchOutcome::Matches(want.clone())
+    );
+    assert_eq!(
+        search_available_settings(keyboard_bindings_texts::SECTION_NEW_THREAD),
+        SearchOutcome::Matches(want.clone())
+    );
+    assert_eq!(
+        search_available_settings("creating a new thread"),
+        SearchOutcome::Matches(want)
+    );
 }
 
 #[test]

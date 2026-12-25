@@ -3,6 +3,9 @@
 
 mod support;
 
+#[path = "settings_search_window/keyboard_search.rs"]
+mod keyboard_search;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,23 +40,23 @@ const PLACE_TOLERANCE: f32 = 1.0;
 const FOCUS_COLOR_EPSILON: f32 = 0.01;
 const FOCUS_MIN_ALPHA: f32 = 0.9;
 const FOCUS_POS_TOLERANCE: f32 = 2.0;
-const FRAME_DRAW_LIMIT: usize = 4;
-const WIDE_WIDTH: i32 = 1100;
-const WIDE_HEIGHT: i32 = 780;
-const SHORT_WIDTH: i32 = 900;
+pub(super) const FRAME_DRAW_LIMIT: usize = 4;
+pub(super) const WIDE_WIDTH: i32 = 1100;
+pub(super) const WIDE_HEIGHT: i32 = 780;
+pub(super) const SHORT_WIDTH: i32 = 900;
 const SHORT_SCROLL_HEIGHT: i32 = 400;
 const SHORT_FOCUS_HEIGHT: i32 = 420;
 const THRESHOLD_WIDE: i32 = 768;
-const THRESHOLD_NARROW: i32 = 767;
-const THRESHOLD_HEIGHT: i32 = 700;
+pub(super) const THRESHOLD_NARROW: i32 = 767;
+pub(super) const THRESHOLD_HEIGHT: i32 = 700;
 const RESIZE_WIDE_WIDTH: i32 = 1000;
 const RESIZE_NARROW_WIDTH: i32 = 700;
 const RESIZE_HEIGHT: i32 = 700;
 const OUTSIDE_OVERLAY_OFFSET: f32 = 40.0;
 const ROW_CLOCK_ID: &str = "settings-row-clock";
 const ROW_APPEARANCE_ID: &str = "settings-row-appearance";
-const SCREEN_ID: &str = "settings-screen";
-const HEADER_ID: &str = "settings-header";
+pub(super) const SCREEN_ID: &str = "settings-screen";
+pub(super) const HEADER_ID: &str = "settings-header";
 const NAV_ID: &str = "settings-nav";
 const PAGE_BASIC_ID: &str = "settings-page-basic";
 const PAGE_LOOK_ID: &str = "settings-page-look";
@@ -71,7 +74,7 @@ const QUERY_CLOCK: &str = "clock";
 const QUERY_APPEARANCE: &str = "appearance";
 const QUERY_LOOK_LOWER: &str = "look";
 
-struct TempDir {
+pub(super) struct TempDir {
     path: PathBuf,
 }
 
@@ -97,7 +100,7 @@ impl Drop for TempDir {
     }
 }
 
-fn with_main_view<R>(
+pub(super) fn with_main_view<R>(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
     change: impl FnOnce(&mut MainWindow, &mut Window, &mut gpui::Context<MainWindow>) -> R,
@@ -113,7 +116,7 @@ fn with_main_view<R>(
         .expect("update main window")
 }
 
-fn open_app(
+pub(super) fn open_app(
     cx: &mut TestAppContext,
     name: &str,
     width: i32,
@@ -233,7 +236,7 @@ fn connect_local(visual: &mut VisualTestContext, window: AnyWindowHandle) {
     support::draw(visual);
 }
 
-fn open_settings(visual: &mut VisualTestContext) {
+pub(super) fn open_settings(visual: &mut VisualTestContext) {
     click_selector(visual, SIDEBAR_SETTINGS_ID);
     assert!(support::bounds_of(visual, SCREEN_ID).is_some());
 }
@@ -246,26 +249,26 @@ fn reopen_settings(visual: &mut VisualTestContext, window: AnyWindowHandle) {
     assert!(support::bounds_of(visual, SCREEN_ID).is_some());
 }
 
-fn click_selector(visual: &mut VisualTestContext, selector: &str) {
+pub(super) fn click_selector(visual: &mut VisualTestContext, selector: &str) {
     let bounds = support::bounds_of(visual, selector)
         .unwrap_or_else(|| panic!("expected bounds for {selector}"));
     visual.simulate_click(bounds.center(), Modifiers::none());
     support::draw(visual);
 }
 
-fn type_in_search_box(visual: &mut VisualTestContext, query: &str) {
+pub(super) fn type_in_search_box(visual: &mut VisualTestContext, query: &str) {
     click_selector(visual, search_texts::SEARCH_BOX_ID);
     visual.simulate_input(query);
     support::draw(visual);
 }
 
-fn resize_and_draw(visual: &mut VisualTestContext, width: i32, height: i32) {
+pub(super) fn resize_and_draw(visual: &mut VisualTestContext, width: i32, height: i32) {
     visual.simulate_resize(size(px(width as f32), px(height as f32)));
     visual.run_until_parked();
     support::draw(visual);
 }
 
-fn search_query(visual: &mut VisualTestContext, window: AnyWindowHandle) -> String {
+pub(super) fn search_query(visual: &mut VisualTestContext, window: AnyWindowHandle) -> String {
     with_main_view(visual, window, |view, _window, cx| {
         view.settings_screen()
             .read_with(cx, |screen, _| screen.search_query().to_string())
@@ -284,7 +287,10 @@ fn search_field_value(visual: &mut VisualTestContext, window: AnyWindowHandle) -
     })
 }
 
-fn search_field_focused(visual: &mut VisualTestContext, window: AnyWindowHandle) -> bool {
+pub(super) fn search_field_focused(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+) -> bool {
     with_main_view(visual, window, |view, window, cx| {
         view.settings_screen().read_with(cx, |screen, cx| {
             screen
@@ -324,7 +330,11 @@ fn is_focus_mark_border(color: Hsla, palette: Palette) -> bool {
         && color.a > FOCUS_MIN_ALPHA
 }
 
-fn has_focus_mark_quad(visual: &mut VisualTestContext, selector: &str, palette: Palette) -> bool {
+pub(super) fn has_focus_mark_quad(
+    visual: &mut VisualTestContext,
+    selector: &str,
+    palette: Palette,
+) -> bool {
     let bounds = support::bounds_of(visual, selector)
         .unwrap_or_else(|| panic!("expected bounds for {selector}"));
     visual.update(|window, _| {
@@ -343,7 +353,7 @@ fn focused_handle(visual: &mut VisualTestContext) -> Option<FocusHandle> {
     visual.update(|window, cx| window.focused(cx))
 }
 
-fn assert_below_header_in_screen(
+pub(super) fn assert_below_header_in_screen(
     label: &str,
     row: Bounds<Pixels>,
     header: Bounds<Pixels>,

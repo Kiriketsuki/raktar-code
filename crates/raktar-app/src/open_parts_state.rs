@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 const FRAME_OVERLAY_SUFFIX: &str = "-overlay";
 const SETTINGS_SCREEN_PART_ID: &str = "settings-screen";
+const SETTINGS_SEARCH_QUERY_PART_ID: &str = "settings-search-query";
 
 pub(crate) type CloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -63,7 +64,7 @@ impl OpenPartsState {
             }
             if part == SETTINGS_SCREEN_PART_ID {
                 has_settings = true;
-            } else {
+            } else if part != SETTINGS_SEARCH_QUERY_PART_ID {
                 return false;
             }
         }
@@ -134,5 +135,21 @@ mod tests {
         assert!(!state.modal_is_open());
         state.open("dialog-1".to_string(), handler());
         assert!(state.modal_is_open());
+    }
+
+    #[test]
+    fn only_settings_modal_allows_search_query_part_but_not_dialog_or_panel() {
+        let mut state = OpenPartsState::new();
+        assert!(!state.only_settings_modal_is_open());
+        state.open(SETTINGS_SEARCH_QUERY_PART_ID.to_string(), handler());
+        assert!(!state.only_settings_modal_is_open());
+        state.open(SETTINGS_SCREEN_PART_ID.to_string(), handler());
+        assert!(state.only_settings_modal_is_open());
+        state.open("dialog-1".to_string(), handler());
+        assert!(!state.only_settings_modal_is_open());
+        state.close("dialog-1");
+        assert!(state.only_settings_modal_is_open());
+        state.open("settings-search-panel".to_string(), handler());
+        assert!(!state.only_settings_modal_is_open());
     }
 }

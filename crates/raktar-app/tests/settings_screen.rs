@@ -242,10 +242,20 @@ fn a1_a34_b1_b65_settings_opens_from_home_thread_and_draft(cx: &mut TestAppConte
         let footer = visual.debug_bounds("sidebar-footer").expect("footer");
         assert!((control.origin.x.as_f32() - footer.origin.x.as_f32()).abs() < 20.0);
         open_settings(&mut visual);
+        assert!(visual.debug_bounds("settings-close").is_some());
+        assert!(visual.debug_bounds("settings-nav-basic").is_some());
+        assert!(visual.debug_bounds("settings-nav-look").is_some());
+        assert!(visual.debug_bounds("settings-nav-composer").is_some());
+        assert!(visual.debug_bounds("settings-nav-keyboard").is_some());
+        assert!(visual.debug_bounds("settings-nav-providers").is_some());
         let tree = support::a11y_tree(&mut visual);
+        assert!(tree.contains(texts::GROUP_GENERAL_LABEL));
+        assert!(tree.contains(texts::GROUP_AGENTS_LABEL));
         assert!(tree.contains(texts::PAGE_BASIC_TITLE));
         assert!(tree.contains(texts::PAGE_LOOK_TITLE));
         assert!(tree.contains(texts::PAGE_COMPOSER_TITLE));
+        assert!(tree.contains(texts::PAGE_KEYBOARD_TITLE));
+        assert!(tree.contains(texts::PAGE_PROVIDERS_TITLE));
         click(&mut visual, "settings-close");
         assert!(visual.debug_bounds("settings-screen").is_none());
         let after = with_main_view(&mut visual, window, |view, _window, _cx| {

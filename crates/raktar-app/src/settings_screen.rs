@@ -108,7 +108,12 @@ impl SettingsScreen {
             page.set_pending_scroll(providers_pending);
             page
         });
-        let keyboard_bindings_page = cx.new(KeyboardBindingsPage::new);
+        let keyboard_pending = pending_scroll.clone();
+        let keyboard_bindings_page = cx.new(move |cx| {
+            let mut page = KeyboardBindingsPage::new(cx);
+            page.set_pending_scroll(keyboard_pending);
+            page
+        });
         let (page_scroll, nav_scroll, page_bar, nav_bar) = settings_scroll::scroll_parts(cx);
         let search = SettingsSearchState::new(cx);
         Self {

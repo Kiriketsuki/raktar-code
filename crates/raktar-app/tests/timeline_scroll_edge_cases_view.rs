@@ -547,7 +547,7 @@ fn b66_b31_upper_band_drag_loads_once_until_leaving_band(cx: &mut TestAppContext
             Ok(HistoryPageOutcome {
                 items: Vec::new(),
                 has_older_items: true,
-                next_token: Some("p2".to_string()),
+                next_cursor: Some("p2".to_string()),
             }),
             cx,
         ));

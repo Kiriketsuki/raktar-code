@@ -2,12 +2,22 @@
 
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(not(windows))]
+const UNIX_DOUBLE_SLASH_ROOT: &str = "//";
+const ROOT_COMPONENT_KEY: &str = "root";
+const UNIX_NETWORK_ROOT_KEY: &str = "network-root";
+const PARENT_COMPONENT_KEY: &str = "..";
+
 pub(super) enum RelativePath {
     Parts(Vec<String>),
     NamesFolder,
 }
 
 pub(super) fn normalize_lexical(path: &Path) -> PathBuf {
+    #[cfg(not(windows))]
+    if has_unix_double_slash_root(path) {
+        return normalize_unix_double_slash(path);
+    }
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
@@ -17,6 +27,25 @@ pub(super) fn normalize_lexical(path: &Path) -> PathBuf {
             }
             _ => normalized.push(component.as_os_str()),
         }
+    }
+    normalized
+}
+
+#[cfg(not(windows))]
+fn normalize_unix_double_slash(path: &Path) -> PathBuf {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+            Component::ParentDir => {
+                let _ = parts.pop();
+            }
+            Component::Normal(part) => parts.push(part),
+        }
+    }
+    let mut normalized = PathBuf::from(UNIX_DOUBLE_SLASH_ROOT);
+    for part in parts {
+        normalized.push(part);
     }
     normalized
 }
@@ -142,6 +171,11 @@ pub(super) fn relative_path_from_root(root: &Path, target: &Path) -> Option<Stri
 }
 
 fn component_keys(path: &Path) -> Vec<String> {
+    let root_key = if has_unix_double_slash_root(path) {
+        UNIX_NETWORK_ROOT_KEY
+    } else {
+        ROOT_COMPONENT_KEY
+    };
     let mut keys = Vec::new();
     for component in path.components() {
         match component {
@@ -149,16 +183,30 @@ fn component_keys(path: &Path) -> Vec<String> {
                 "p:{}",
                 normalized_key(prefix.as_os_str().to_string_lossy().as_ref())
             )),
-            Component::RootDir => keys.push("root".to_string()),
+            Component::RootDir => keys.push(root_key.to_string()),
             Component::Normal(name) => keys.push(format!(
                 "n:{}",
                 normalized_key(name.to_string_lossy().as_ref())
             )),
-            Component::ParentDir => keys.push("..".to_string()),
+            Component::ParentDir => keys.push(PARENT_COMPONENT_KEY.to_string()),
             Component::CurDir => {}
         }
     }
     keys
+}
+
+fn has_unix_double_slash_root(path: &Path) -> bool {
+    #[cfg(not(windows))]
+    {
+        path.as_os_str()
+            .as_encoded_bytes()
+            .starts_with(UNIX_DOUBLE_SLASH_ROOT.as_bytes())
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        false
+    }
 }
 
 pub(super) fn normalized_key(text: &str) -> String {

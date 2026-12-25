@@ -26,6 +26,14 @@ const WAIT_BOUND: Duration = Duration::from_secs(10);
 const UNREACHABLE_HOST: &str = "192.0.2.1";
 const STALLED_SENTINEL: &str = "raktar-476-stalled-file-sentinel";
 const CONTROL_TEXT: &str = "raktar-476-control-file-text";
+#[cfg(unix)]
+const UNIX_ROOT_FOLDER: &str = "/";
+#[cfg(unix)]
+const UNIX_ROOT_NETWORK_PATH: &str = "//server/share/a.md";
+#[cfg(unix)]
+const UNIX_LOCAL_CONTROL_FILE: &str = "control.txt";
+#[cfg(unix)]
+const UNIX_LOCAL_CONTROL_SENTINEL: &str = "raktar-742-unix-local-control-body";
 
 static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
 
@@ -236,6 +244,96 @@ fn assert_unix_double_slash_zero_calls(
         &[sentinel, "unix-secret-476.txt"],
     );
     assert_eq!(counters.total_calls(), 0);
+}
+
+#[cfg(unix)]
+fn assert_zero_calls(counters: &raktar_server::http::FileContentCounters) {
+    assert_eq!(counters.resolve_calls(), 0);
+    assert_eq!(counters.read_calls(), 0);
+    assert_eq!(counters.identity_calls(), 0);
+    assert_eq!(counters.total_calls(), 0);
+}
+
+#[cfg(unix)]
+fn assert_unix_local_positive_controls(
+    port: u16,
+    folder: &str,
+    control_path: &str,
+    counters: &raktar_server::http::FileContentCounters,
+) {
+    for file_path in [UNIX_LOCAL_CONTROL_FILE, control_path] {
+        counters.reset();
+        let response = post_content(port, SESSION_TOKEN, folder, file_path);
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.json()["payload"]["contents"],
+            UNIX_LOCAL_CONTROL_SENTINEL
+        );
+        assert!(counters.resolve_calls() > 0);
+        assert_eq!(counters.read_calls(), 1);
+        assert_eq!(counters.identity_calls(), 1);
+    }
+}
+
+#[cfg(unix)]
+fn assert_unix_double_slash_refused(
+    port: u16,
+    folder: &str,
+    file_path: &str,
+    leaked: &[&str],
+    counters: &raktar_server::http::FileContentCounters,
+) {
+    let response = post_content(port, SESSION_TOKEN, folder, file_path);
+    assert_refusal(&response, "path-outside-folder", leaked);
+    assert_zero_calls(counters);
+}
+
+// Area 16, A20, B58, B59, E6 (recount row 16-A20-03).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b58_b59_e6_16_a20_03_unix_local_folder_refuses_double_slash_paths() {
+    install_log_capture();
+    let hook = FileContentHook::counting();
+    let counters = hook.counters();
+    let rig = Rig::spawn_with_file_content_hook("bug-742-16-a20-03", test_clock(), hook)
+        .await
+        .ready()
+        .await;
+    rig.state
+        .install_test_session(SESSION_TOKEN, FILES_SCOPE, SESSION_EXPIRY)
+        .await;
+    let project = rig.home.path.join("project");
+    fs::create_dir_all(&project).expect("create project folder");
+    let control_file = project.join(UNIX_LOCAL_CONTROL_FILE);
+    fs::write(&control_file, UNIX_LOCAL_CONTROL_SENTINEL).expect("write control file");
+    let folder = path_text(&project);
+    let control_path = path_text(&control_file);
+    let same_folder_double_slash = format!("/{control_path}");
+    assert!(same_folder_double_slash.starts_with("//"));
+
+    assert_unix_double_slash_refused(
+        rig.port,
+        &folder,
+        &same_folder_double_slash,
+        &[UNIX_LOCAL_CONTROL_SENTINEL, &same_folder_double_slash],
+        &counters,
+    );
+    assert_unix_double_slash_refused(
+        rig.port,
+        UNIX_ROOT_FOLDER,
+        UNIX_ROOT_NETWORK_PATH,
+        &[UNIX_ROOT_NETWORK_PATH, "server/share", "a.md"],
+        &counters,
+    );
+    assert_unix_double_slash_refused(
+        rig.port,
+        UNIX_ROOT_FOLDER,
+        &same_folder_double_slash,
+        &[UNIX_LOCAL_CONTROL_SENTINEL, &same_folder_double_slash],
+        &counters,
+    );
+    assert_unix_local_positive_controls(rig.port, &folder, &control_path, &counters);
+    rig.shutdown().await;
 }
 
 async fn await_stalled_response(

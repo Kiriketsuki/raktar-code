@@ -133,7 +133,7 @@ pub(super) fn plan_request_paths(
         file_path.to_string()
     };
     if is_request_network_path(&network_text) {
-        return plan_network_path(&expanded, &folder, file_path);
+        return plan_network_path(folder_text, &expanded, &folder, file_path);
     }
     let converted = convert_windows_drive_form(&expanded.to_string_lossy());
     let candidate = PathBuf::from(converted);
@@ -296,10 +296,14 @@ pub(super) fn expand_home_marker(
 }
 
 fn plan_network_path(
+    folder_text: &str,
     expanded: &Path,
     folder: &Path,
     reply_path: &str,
 ) -> Result<PathPlan, FileReadFailure> {
+    if !is_request_network_path(folder_text) {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    }
     let target = normalize_lexical(expanded);
     if !path_is_within(&target, folder) {
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));

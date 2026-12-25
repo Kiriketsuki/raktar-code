@@ -49,7 +49,7 @@ pub struct StoreHandle {
     schema_version: i64,
     state_home: PathBuf,
     #[cfg(feature = "test-support")]
-    counters: StoreTaskCounters,
+    pub(crate) counters: StoreTaskCounters,
     #[cfg(feature = "test-support")]
     faults: StoreTaskFaults,
 }
@@ -430,6 +430,8 @@ impl StoreHandle {
         kind: &str,
         key: &str,
     ) -> Result<ReadModelRowSnapshot, StoreTaskError> {
+        #[cfg(feature = "test-support")]
+        self.counters.record_row_snapshot_read();
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::ReadModelRowSnapshot {
@@ -466,13 +468,16 @@ impl StoreHandle {
             .map_err(|_| StoreTaskError::Unavailable)?;
         let result = await_reply(reply_rx).await;
         #[cfg(feature = "test-support")]
-        if let Ok(snapshot) = &result {
-            let count = snapshot
-                .parts
-                .iter()
-                .filter(|row| row.kind == raktar_core::ACTIVITY_ITEM_RECORD_KIND)
-                .count();
-            self.counters.record_snapshot_activity_rows(count);
+        {
+            self.counters.record_row_snapshot_read();
+            if let Ok(snapshot) = &result {
+                let count = snapshot
+                    .parts
+                    .iter()
+                    .filter(|row| row.kind == raktar_core::ACTIVITY_ITEM_RECORD_KIND)
+                    .count();
+                self.counters.record_snapshot_activity_rows(count);
+            }
         }
         result
     }

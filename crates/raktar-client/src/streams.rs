@@ -7,7 +7,9 @@ use raktar_wire::{
 };
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 
+use crate::catalog_view::ProfileStamp;
 use crate::connection::{ClientControl, ConnectionClient};
 use crate::error::ClientError;
 
@@ -59,12 +61,18 @@ pub struct Subscription<T> {
     id: String,
     events: UnboundedReceiver<T>,
     controls: UnboundedSender<ClientControl>,
+    profile_stamp: watch::Receiver<Option<ProfileStamp>>,
     active: bool,
 }
 
 impl<T> Subscription<T> {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Server version and migration head of the connection that owns this subscription.
+    pub fn profile_stamp(&self) -> Option<ProfileStamp> {
+        self.profile_stamp.borrow().clone()
     }
 
     /// Wait for the next stream event.
@@ -115,6 +123,7 @@ pub(crate) struct SubscriptionEntry {
     pub(crate) cursor: Option<u64>,
     pub(crate) stream_text: bool,
     pub(crate) sink: SubscriptionSink,
+    profile_stamp: watch::Sender<Option<ProfileStamp>>,
     snapshot: SnapshotJoiner,
 }
 
@@ -124,12 +133,14 @@ impl SubscriptionEntry {
         cursor: Option<u64>,
         sink: UnboundedSender<CatalogStreamEvent>,
     ) -> Self {
+        let (profile_stamp, _) = watch::channel(None);
         Self {
             id,
             target: StreamTarget::Catalog,
             cursor,
             stream_text: false,
             sink: SubscriptionSink::Catalog(sink),
+            profile_stamp,
             snapshot: SnapshotJoiner::new(),
         }
     }
@@ -141,25 +152,37 @@ impl SubscriptionEntry {
         stream_text: bool,
         sink: UnboundedSender<ThreadStreamEvent>,
     ) -> Self {
+        let (profile_stamp, _) = watch::channel(None);
         Self {
             id,
             target: StreamTarget::Thread { thread_id },
             cursor,
             stream_text,
             sink: SubscriptionSink::Thread(sink),
+            profile_stamp,
             snapshot: SnapshotJoiner::new(),
         }
     }
 
     pub(crate) fn environment(id: String, sink: UnboundedSender<EnvironmentStreamEvent>) -> Self {
+        let (profile_stamp, _) = watch::channel(None);
         Self {
             id,
             target: StreamTarget::Environment,
             cursor: None,
             stream_text: false,
             sink: SubscriptionSink::Environment(sink),
+            profile_stamp,
             snapshot: SnapshotJoiner::new(),
         }
+    }
+
+    pub(crate) fn profile_receiver(&self) -> watch::Receiver<Option<ProfileStamp>> {
+        self.profile_stamp.subscribe()
+    }
+
+    pub(crate) fn set_profile_stamp(&self, stamp: Option<ProfileStamp>) {
+        self.profile_stamp.send_replace(stamp);
     }
 
     pub(crate) fn stream_name(&self) -> &'static str {
@@ -197,6 +220,7 @@ impl ConnectionClient {
         let id = self.next_subscription_id();
         let (sender, events) = unbounded_channel();
         let entry = SubscriptionEntry::catalog(id.clone(), cursor, sender);
+        let profile_stamp = entry.profile_receiver();
         self.controls
             .send(ClientControl::Subscribe(entry))
             .map_err(|_| ClientError::runtime(SUBSCRIPTION_STOPPED_MESSAGE))?;
@@ -204,6 +228,7 @@ impl ConnectionClient {
             id,
             events,
             controls: self.controls.clone(),
+            profile_stamp,
             active: true,
         })
     }
@@ -226,6 +251,7 @@ impl ConnectionClient {
             stream_text,
             sender,
         );
+        let profile_stamp = entry.profile_receiver();
         self.controls
             .send(ClientControl::Subscribe(entry))
             .map_err(|_| ClientError::runtime(SUBSCRIPTION_STOPPED_MESSAGE))?;
@@ -233,6 +259,7 @@ impl ConnectionClient {
             id,
             events,
             controls: self.controls.clone(),
+            profile_stamp,
             active: true,
         })
     }
@@ -243,6 +270,7 @@ impl ConnectionClient {
         let id = self.next_subscription_id();
         let (sender, events) = unbounded_channel();
         let entry = SubscriptionEntry::environment(id.clone(), sender);
+        let profile_stamp = entry.profile_receiver();
         self.controls
             .send(ClientControl::Subscribe(entry))
             .map_err(|_| ClientError::runtime(SUBSCRIPTION_STOPPED_MESSAGE))?;
@@ -250,6 +278,7 @@ impl ConnectionClient {
             id,
             events,
             controls: self.controls.clone(),
+            profile_stamp,
             active: true,
         })
     }

@@ -192,6 +192,7 @@ impl ConnectionLoop {
         let id = entry.id.clone();
         let name = entry.stream_name();
         let request = entry.request();
+        entry.set_profile_stamp(self.current_profile_stamp());
         self.subscriptions.push(entry);
         let result = self.socket_subscribe(&id, name, &request).await;
         if let Err(error) = result {
@@ -226,6 +227,10 @@ impl ConnectionLoop {
         self.set_profile_stamp(None);
         close_all_subscriptions(&mut self.subscriptions);
         self.drop_socket(error);
+    }
+
+    fn current_profile_stamp(&self) -> Option<ProfileStamp> {
+        self.profile_stamp.borrow().1.clone()
     }
 
     fn set_profile_stamp(&self, stamp: Option<ProfileStamp>) {
@@ -357,6 +362,10 @@ impl ConnectionLoop {
     }
 
     async fn send_subscription_frames(&mut self) {
+        let current_profile = self.current_profile_stamp();
+        for entry in &self.subscriptions {
+            entry.set_profile_stamp(current_profile.clone());
+        }
         let frames: Vec<(String, &'static str, SubscribeRequest)> = self
             .subscriptions
             .iter()

@@ -226,9 +226,20 @@ impl StreamController {
     }
 
     pub fn catalog_event(&mut self, event: CatalogStreamEvent, now: Instant) -> Vec<StreamAction> {
+        let profile = self.profile.clone();
+        self.catalog_event_with_profile(event, profile.as_ref(), now)
+    }
+
+    /// Apply one catalog stream event using the profile of the delivering connection.
+    pub fn catalog_event_with_profile(
+        &mut self,
+        event: CatalogStreamEvent,
+        profile: Option<&ProfileStamp>,
+        now: Instant,
+    ) -> Vec<StreamAction> {
         let candidate_deleted = removed_thread_ids(&event);
         let before_cursor = self.catalog.cursor();
-        let (event, closes, item) = map_catalog_stream_event(event, self.profile.as_ref());
+        let (event, closes, item) = map_catalog_stream_event(event, profile);
         if closes {
             self.catalog_subscription_open = false;
             self.catalog_retry.schedule(now);

@@ -228,3 +228,14 @@ fn b15_missing_profile_leaves_no_stamp_and_loads_fresh_snapshot() {
     let actions = controller.connection_ready(t0 + ONE_SECOND);
     assert!(actions.contains(&StreamAction::SubscribeCatalog(None)));
 }
+
+#[test]
+fn b15_a6_valid_stamp_with_missing_profile_on_reconnect_loads_fresh_snapshot() {
+    let t0 = Instant::now();
+    let mut controller = open_stamped_catalog(t0, LIVE_SERVER_VERSION, LIVE_MIGRATION_HEAD);
+    assert!(controller.catalog_stamp().is_some());
+    let _ = controller.connection_lost(t0);
+    controller.set_profile(None);
+    let actions = controller.connection_ready(t0 + ONE_SECOND);
+    assert!(actions.contains(&StreamAction::SubscribeCatalog(None)));
+}

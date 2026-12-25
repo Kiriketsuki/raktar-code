@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use common::{
-    CARD_IDENTITY, accept_websocket, answer_http, peek_request_line, read_envelope, send_envelope,
-    spawn_scripted, start_client, start_real_client, wait_connected,
+    CARD_IDENTITY, accept_websocket, answer_http, block_on, peek_request_line, read_envelope,
+    send_envelope, spawn_scripted, start_client, start_real_client, wait_connected,
 };
 use raktar_client::{
-    CatalogAction, CatalogEvent, CatalogView, ConnectionState, ProfileStamp,
+    CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ConnectionState, ProfileStamp,
     SNAPSHOT_RESUME_MAX_AGE, SnapshotStamp,
 };
 use raktar_wire::{CatalogSnapshot, Envelope, EnvelopeKind};
@@ -239,5 +239,125 @@ fn b15_01_b13_real_server_exposes_live_server_version_and_migration_head() {
     let stamp = client.profile_stamp().expect("live profile stamp");
     assert!(!stamp.server_version.trim().is_empty());
     assert!(stamp.migration_head.is_some());
+    client.shutdown().expect("shutdown client");
+}
+
+fn spawn_disconnect_server(drop_rx: mpsc::Receiver<()>, hold_rx: mpsc::Receiver<()>) -> String {
+    let drop_slot = Arc::new(Mutex::new(Some(drop_rx)));
+    let hold_slot = Arc::new(Mutex::new(Some(hold_rx)));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    spawn_scripted(move |mut stream| {
+        if !peek_request_line(&stream).starts_with(SOCKET_PATH_PREFIX) {
+            answer_http(&mut stream);
+            return;
+        }
+        let count = attempts.fetch_add(1, Ordering::SeqCst);
+        if count == 0 {
+            answer_handshake(stream, FIRST_VERSION, FIRST_MIGRATION, None);
+        } else if count == 1 {
+            let signal = drop_slot.lock().expect("drop lock").take();
+            answer_handshake(stream, FIRST_VERSION, FIRST_MIGRATION, signal);
+        } else {
+            if let Some(rx) = hold_slot.lock().expect("hold lock").take() {
+                let _ = rx.recv_timeout(common::WAIT);
+            }
+            answer_handshake(stream, SECOND_VERSION, SECOND_MIGRATION, None);
+        }
+    })
+}
+
+#[test]
+fn b15_01_b13_profile_stamp_clears_on_disconnect_and_not_ready() {
+    let (drop_tx, drop_rx) = mpsc::channel();
+    let (hold_tx, hold_rx) = mpsc::channel();
+    let base = spawn_disconnect_server(drop_rx, hold_rx);
+    let (client, updates) = start_client(base.clone());
+    wait_connected(&updates);
+    let expected_first = ProfileStamp {
+        server_version: FIRST_VERSION.to_string(),
+        migration_head: FIRST_MIGRATION,
+    };
+    assert_eq!(client.profile_stamp(), Some(expected_first.clone()));
+
+    client.set_server_not_ready().expect("set not ready");
+    wait_state(&updates, ConnectionState::Reconnecting);
+    assert_eq!(client.profile_stamp(), None);
+
+    client.set_server_ready_at(&base).expect("set ready again");
+    wait_connected(&updates);
+    assert_eq!(client.profile_stamp(), Some(expected_first));
+
+    drop_tx.send(()).expect("close socket");
+    wait_state(&updates, ConnectionState::Reconnecting);
+    assert_eq!(client.profile_stamp(), None);
+    let _ = hold_tx.send(());
+    client.shutdown().expect("shutdown client");
+}
+
+fn send_catalog_snapshot_and_close(stream: TcpStream, version: &str, migration: Option<i64>) {
+    let mut ws = accept_websocket(stream);
+    let env_sub = read_envelope(&mut ws);
+    let env_id = env_sub.id.expect("env sub id");
+    send_envelope(
+        &mut ws,
+        &environment_snapshot(&env_id, CARD_IDENTITY, version, migration),
+    );
+    let _ = read_envelope(&mut ws);
+    let cat_sub = read_envelope(&mut ws);
+    assert_eq!(cat_sub.kind, EnvelopeKind::Subscribe);
+    assert_eq!(cat_sub.name, "catalog");
+    let cat_id = cat_sub.id.expect("catalog sub id");
+    let payload = serde_json::to_value(catalog_snapshot(BASE_CURSOR)).expect("catalog value");
+    let frame = Envelope::new(EnvelopeKind::Snapshot, Some(cat_id), "catalog", payload)
+        .expect("catalog frame");
+    send_envelope(&mut ws, &frame);
+    let _ = ws.close(None);
+}
+
+#[test]
+fn b15_01_b13_queued_catalog_subscription_keeps_delivering_connection_profile() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_for_server = Arc::clone(&attempts);
+    let base = spawn_scripted(move |mut stream| {
+        if !peek_request_line(&stream).starts_with(SOCKET_PATH_PREFIX) {
+            answer_http(&mut stream);
+            return;
+        }
+        let count = attempts_for_server.fetch_add(1, Ordering::SeqCst);
+        if count == 0 {
+            send_catalog_snapshot_and_close(stream, FIRST_VERSION, FIRST_MIGRATION);
+        } else {
+            answer_handshake(stream, SECOND_VERSION, SECOND_MIGRATION, None);
+        }
+    });
+
+    let (client, updates) = start_client(base);
+    let mut subscription = client.subscribe_catalog(None).expect("subscribe catalog");
+    wait_connected(&updates);
+    wait_state(&updates, ConnectionState::Reconnecting);
+    wait_connected(&updates);
+    assert_eq!(
+        client.profile_stamp(),
+        Some(ProfileStamp {
+            server_version: SECOND_VERSION.to_string(),
+            migration_head: SECOND_MIGRATION,
+        })
+    );
+    assert_eq!(
+        subscription.profile_stamp(),
+        Some(ProfileStamp {
+            server_version: FIRST_VERSION.to_string(),
+            migration_head: FIRST_MIGRATION,
+        })
+    );
+    let first_event = block_on(async {
+        tokio::time::timeout(common::WAIT, subscription.next())
+            .await
+            .expect("catalog snapshot wait")
+    });
+    assert!(matches!(
+        first_event,
+        Some(CatalogStreamEvent::Snapshot(ref snap)) if snap.cursor == BASE_CURSOR
+    ));
     client.shutdown().expect("shutdown client");
 }

@@ -19,6 +19,7 @@ use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::LocalConnectionShell;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_app::storage::FileStateStore;
+use raktar_app::texts;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{
     CheckRequestInput, ConnectionState, CreateProjectInput, CreateThreadInput,
@@ -188,16 +189,6 @@ fn create_project_and_thread(
                 if command_id == "cmd-links-thread" && result.is_ok()
         )
     });
-    shell
-        .set_thread(Some(THREAD_ID.to_string()))
-        .expect("subscribe thread");
-    wait_event(shell, events, |event| {
-        matches!(
-            event,
-            ShellEvent::Thread(Some(thread))
-                if thread.thread_id == THREAD_ID && thread.phase == ThreadPhase::Live
-        )
-    });
 }
 
 fn real_server_thread_data() -> ThreadData {
@@ -308,7 +299,13 @@ fn b53_b57_b59_a16_e2_real_server_path_reference_opens_preview_and_errors(cx: &m
         view.open_route(route, window, cx);
         view.poll_at(Duration::ZERO, cx);
     });
-    support::draw(&mut visual);
+    wait_until_pumped(
+        &mut visual,
+        window,
+        started,
+        "live empty thread snapshot from real server",
+        |visual| support::a11y_tree(visual).contains(texts::TIMELINE_EMPTY_NOTE),
+    );
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_thread_data(Some(real_server_thread_data()), cx);
     });

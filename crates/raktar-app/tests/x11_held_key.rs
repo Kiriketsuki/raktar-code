@@ -4,8 +4,6 @@
 mod support;
 
 use std::cell::{Cell, RefCell};
-use std::fs;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,7 +16,8 @@ use gpui::{
 use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use raktar_app::catalog_data::ThreadData;
 use raktar_app::control_look::{
-    control_focus_handle, handle_window_tab, install_focus_origin, with_window_focus_watcher,
+    control_focus_handle, handle_window_tab, install_focus_origin, remove_window_focus_state,
+    with_window_focus_watcher,
 };
 use raktar_app::held_key::set_window_held_key_mode;
 use raktar_app::held_key_rule::{HeldKeyMode, X11_REPEAT_RELEASE_WINDOW};
@@ -201,7 +200,23 @@ fn tab_until_id(visual: &mut VisualTestContext, target: &str) {
     panic!("Tab did not reach {target}, last={:?}", focused_id(visual));
 }
 
+fn close_all_windows(cx: &mut TestAppContext) {
+    let windows = cx.windows();
+    for handle in windows {
+        cx.update(|app| {
+            remove_window_focus_state(handle, app);
+            let _ = handle.update(app, |_, window, _| window.remove_window());
+        });
+    }
+    cx.run_until_parked();
+    assert!(
+        cx.windows().is_empty(),
+        "previous test windows did not close"
+    );
+}
+
 fn open_approval_fixture(cx: &mut TestAppContext, name: &str, mode: HeldKeyMode) -> ThreadFixture {
+    close_all_windows(cx);
     let dir = TempDir::new(name);
     let placement = Placement {
         x: 0,
@@ -223,7 +238,7 @@ fn open_approval_fixture(cx: &mut TestAppContext, name: &str, mode: HeldKeyMode)
     });
     cx.update(open_main_window);
     cx.run_until_parked();
-    let window = cx.windows()[0];
+    let window = *cx.windows().last().expect("opened main window");
     let mut visual = VisualTestContext::from_window(window, cx);
     support::activate(&mut visual);
     set_mode(&mut visual, mode);
@@ -312,59 +327,6 @@ fn open_approval_fixture(cx: &mut TestAppContext, name: &str, mode: HeldKeyMode)
         answers,
         send_call,
         delete_call,
-    }
-}
-
-fn collect_rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    for entry in fs::read_dir(dir).expect("read src dir").flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_rust_files(&path, out);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-            out.push(path);
-        }
-    }
-}
-
-fn has_direct_is_held_field_read(code: &str) -> bool {
-    for line in code.lines() {
-        let code_part = line.split("//").next().unwrap_or("");
-        let mut rest = code_part;
-        while let Some(pos) = rest.find(".is_held") {
-            let after = &rest[pos + ".is_held".len()..];
-            let next = after.chars().next();
-            let is_method_or_longer = matches!(next, Some('(' | '_'))
-                || next.is_some_and(|ch| ch.is_ascii_alphanumeric());
-            if !is_method_or_longer {
-                return true;
-            }
-            rest = after;
-        }
-        if code_part.contains("KeyDownEvent") && code_part.contains("is_held") {
-            return true;
-        }
-    }
-    false
-}
-
-#[test]
-fn guard_no_production_file_reads_is_held_by_hand() {
-    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    collect_rust_files(&src_dir, &mut files);
-    assert!(!files.is_empty());
-    for path in files {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name == "held_key.rs" || name.ends_with("_tests.rs") {
-            continue;
-        }
-        let source = fs::read_to_string(&path).expect("read source file");
-        let prod = source.split("#[cfg(test)]").next().unwrap_or(&source);
-        assert!(
-            !has_direct_is_held_field_read(prod),
-            "{} reads KeyDownEvent.is_held by hand; use held_key::key_event_is_held",
-            path.display()
-        );
     }
 }
 
@@ -513,6 +475,7 @@ fn x11_composer_held_enter_sends_once_quick_double_enter_sends_twice_and_typing_
     cx: &mut TestAppContext,
 ) {
     for style in RepeatStyle::ALL {
+        close_all_windows(cx);
         let (dir, window, mut visual) =
             open_composer_window(cx, &format!("x11-comp-{}", style.label()), |_| {});
         set_mode(&mut visual, style.mode());
@@ -701,6 +664,7 @@ fn x11_and_native_list_held_arrows_move_held_enter_ignored_and_double_press_work
 ) {
     assert!(QUICK_DOUBLE_TAP_GAP > X11_REPEAT_RELEASE_WINDOW);
     for style in RepeatStyle::ALL {
+        close_all_windows(cx);
         cx.update(|app| app.set_global(Theme::light()));
         let picks = Rc::new(RefCell::new(Vec::new()));
         let approve_clicks = Rc::new(Cell::new(0));

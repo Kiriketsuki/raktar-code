@@ -193,6 +193,7 @@ pub mod sidebar_discard_texts;
 mod sidebar_focus;
 pub mod sidebar_focus_rule;
 pub mod sidebar_frame;
+pub mod sidebar_scroll;
 pub mod sidebar_view;
 pub mod standing_notice_view;
 pub mod startup_secret;

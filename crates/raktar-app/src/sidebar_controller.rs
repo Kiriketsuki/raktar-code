@@ -68,6 +68,9 @@ impl MainWindow {
             persist_sidebar_open(open, cx);
         }
         self.sync_overlay_change(overlay_before, false, window, cx);
+        if self.frame.view().sidebar == SidebarMode::Nothing {
+            self.cancel_sidebar_scroll_drag(cx);
+        }
         cx.notify();
     }
 
@@ -77,6 +80,7 @@ impl MainWindow {
         }
         let (next, _) = self.frame.clone().close_overlay();
         self.frame = next;
+        self.cancel_sidebar_scroll_drag(cx);
         self.open_parts
             .update(cx, |state, _| state.close(OVERLAY_PART_ID));
     }
@@ -87,6 +91,7 @@ impl MainWindow {
         }
         let (next, _) = self.frame.clone().close_overlay();
         self.frame = next;
+        self.cancel_sidebar_scroll_drag(cx);
         self.open_parts
             .update(cx, |state, _| state.close(OVERLAY_PART_ID));
         self.overlay_focus_return
@@ -160,6 +165,9 @@ impl MainWindow {
             return;
         }
         self.sync_overlay_change(overlay_before, true, window, cx);
+        if self.frame.view().sidebar == SidebarMode::Nothing {
+            self.cancel_sidebar_scroll_drag(cx);
+        }
         cx.notify();
     }
 
@@ -324,8 +332,9 @@ impl MainWindow {
             SidebarMode::Docked => {
                 let list = self.render_sidebar_content(theme, window, cx);
                 let settings = self.sidebar_settings_control(theme, window, cx);
-                row.child(render_sidebar_panel(theme, list, settings))
-                    .child(content)
+                let panel = render_sidebar_panel(theme, list, settings)
+                    .on_key_down(cx.listener(MainWindow::on_sidebar_scroll_key_down));
+                row.child(panel).child(content)
             }
             SidebarMode::Overlay => {
                 let close_press =
@@ -334,13 +343,15 @@ impl MainWindow {
                     });
                 let list = self.render_sidebar_content(theme, window, cx);
                 let settings = self.sidebar_settings_control(theme, window, cx);
-                row.child(content).child(render_sidebar_overlay(
+                let overlay = render_sidebar_overlay(
                     theme,
                     &self.sidebar_overlay_focus,
                     list,
                     close_press,
                     settings,
-                ))
+                )
+                .on_key_down(cx.listener(MainWindow::on_sidebar_scroll_key_down));
+                row.child(content).child(overlay)
             }
             SidebarMode::Nothing => row.child(content),
         }
@@ -373,6 +384,7 @@ impl MainWindow {
         if overlay_after {
             self.open_overlay_part(window, cx);
         } else {
+            self.cancel_sidebar_scroll_drag(cx);
             self.open_parts
                 .update(cx, |state, _| state.close(OVERLAY_PART_ID));
             if from_resize {
@@ -409,6 +421,7 @@ impl MainWindow {
         let (next, changed) = self.frame.clone().close_overlay();
         self.frame = next;
         if changed {
+            self.cancel_sidebar_scroll_drag(cx);
             self.overlay_focus_return
                 .restore_or(&self.sidebar_toggle_focus, window, cx);
             cx.notify();

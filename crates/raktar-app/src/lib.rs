@@ -88,6 +88,7 @@ mod first_send_host;
 pub mod first_send_texts;
 mod focus_return;
 pub mod fold_texts;
+pub mod held_key_rule;
 pub mod home_route;
 pub mod home_view;
 mod item_kinds;

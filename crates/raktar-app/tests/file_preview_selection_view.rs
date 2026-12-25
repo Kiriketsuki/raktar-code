@@ -566,6 +566,7 @@ fn b21_b7_b72_a4_16_a4_06_hide_reopen_and_deactivate_cancel_active_drag(cx: &mut
         read,
         Ok(text_result("docs/long_cancel.txt", &contents, false)),
     );
+    support::draw_requested_frames(&mut visual, REQUESTED_FRAME_LIMIT);
 
     let viewport = visual
         .debug_bounds(FILE_PREVIEW_LINES_ID)
@@ -590,8 +591,7 @@ fn b21_b7_b72_a4_16_a4_06_hide_reopen_and_deactivate_cancel_active_drag(cx: &mut
     support::press(&mut visual, toggle_key());
     support::draw(&mut visual);
     visual.simulate_mouse_up(below_bottom, MouseButton::Left, Modifiers::none());
-    drain_in_flight_frame(&mut visual);
-    support::draw(&mut visual);
+    support::draw_requested_frames(&mut visual, REQUESTED_FRAME_LIMIT);
 
     // Reopening the panel keeps zero active drag and zero requested frames.
     support::press(&mut visual, toggle_key());
@@ -603,6 +603,7 @@ fn b21_b7_b72_a4_16_a4_06_hide_reopen_and_deactivate_cancel_active_drag(cx: &mut
         reopened_read,
         Ok(text_result("docs/long_cancel.txt", &contents, false)),
     );
+    support::draw_requested_frames(&mut visual, REQUESTED_FRAME_LIMIT);
     let (after_reopen, _) = preview_selection(&mut visual, window);
     assert!(!after_reopen.is_dragging());
     assert_no_frame_request(&mut visual);

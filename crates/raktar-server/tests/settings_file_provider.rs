@@ -218,7 +218,8 @@ async fn a48_b168_absent_flags_take_defaults_and_unknown_fields_are_ignored() {
         settings[0].environment_variables[0].value,
         Some(String::new())
     );
-    assert!(decode_local_agent_settings(&settings_text).is_ok());
+    let migrated_text = stored_row(&home, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID);
+    assert!(decode_local_agent_settings(&migrated_text).is_ok());
     assert!(decode_stored_provider_record(&provider_text).is_ok());
     system.shutdown().await;
 }

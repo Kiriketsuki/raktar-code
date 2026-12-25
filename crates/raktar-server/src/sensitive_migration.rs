@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID};
 use raktar_messages::{
-    Event, FromValue, LocalAgentSettings, LocalAgentSettingsSaved, ToValue, VALUE_VERSION, Value,
-    from_text, read, to_text, write,
+    Event, FromValue, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved,
+    ToValue, VALUE_VERSION, Value, from_text, read, to_text, write,
 };
 use raktar_store::{
     ErrorKind as StoreErrorKind, EventFilter, ReadModelChange, Store, StoreError, StoredEdit,
@@ -335,14 +335,11 @@ fn rewrite_rows(
 ) -> Result<Vec<ReadModelChange>, StoreError> {
     let mut changes = Vec::new();
     for row in settings_rows {
-        let Ok(mut settings) = from_text::<LocalAgentSettings>(&row.record_text) else {
+        let Some(record_text) =
+            rewrite_row_preserving_fields(&row.record_text, sensitive_names.get(&row.key))?
+        else {
             continue;
         };
-        if !redact_settings(&mut settings, sensitive_names.get(&row.key)) {
-            continue;
-        }
-        let record_text = to_text(&settings)
-            .map_err(|_| StoreError::new(StoreErrorKind::Io, "migration row encode failed"))?;
         changes.push(ReadModelChange::Put {
             kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),
             key: row.key.clone(),
@@ -354,12 +351,55 @@ fn rewrite_rows(
     Ok(changes)
 }
 
+fn rewrite_row_preserving_fields(
+    record_text: &str,
+    sensitive_names: Option<&BTreeSet<String>>,
+) -> Result<Option<String>, StoreError> {
+    let Ok(decoded) = read(record_text) else {
+        return Ok(None);
+    };
+    if decoded.value_version != VALUE_VERSION {
+        return Ok(None);
+    }
+    let Value::Record(mut fields) = decoded.value else {
+        return Ok(None);
+    };
+    let Some((_, env_value)) = fields.iter_mut().find(|(name, _)| name == "environment") else {
+        return Ok(None);
+    };
+    let Value::List(items) = env_value else {
+        return Ok(None);
+    };
+    let Ok(mut variables) = items
+        .iter()
+        .cloned()
+        .map(LocalAgentEnvironmentVariable::from_value)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return Ok(None);
+    };
+    if !redact_variables(&mut variables, sensitive_names) {
+        return Ok(None);
+    }
+    *env_value = Value::List(variables.iter().map(ToValue::to_value).collect());
+    let encoded = write(&Value::Record(fields), VALUE_VERSION)
+        .map_err(|_| StoreError::new(StoreErrorKind::Io, "migration row encode failed"))?;
+    Ok(Some(encoded))
+}
+
 fn redact_settings(
     settings: &mut LocalAgentSettings,
     sensitive_names: Option<&BTreeSet<String>>,
 ) -> bool {
+    redact_variables(&mut settings.environment, sensitive_names)
+}
+
+fn redact_variables(
+    variables: &mut [LocalAgentEnvironmentVariable],
+    sensitive_names: Option<&BTreeSet<String>>,
+) -> bool {
     let mut changed = false;
-    for variable in &mut settings.environment {
+    for variable in variables {
         let hide = variable.sensitive
             || sensitive_names.is_some_and(|names| names.contains(&variable.name));
         if hide && !variable.value.is_empty() {

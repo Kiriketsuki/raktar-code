@@ -8,6 +8,7 @@ use gpui::{
     Styled, Toggled, Window, actions, div, px, rgb, rgba,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look, with_sign_control_hint};
 use crate::control_look_rule::FocusOrigin;
 use crate::environment_bindings::KeyboardBindings;
@@ -363,21 +364,22 @@ fn tab_close_control(
 }
 
 fn empty_panel_content(theme: &Theme) -> Stateful<Div> {
-    div()
-        .id(WORK_PANEL_EMPTY_ID)
-        .debug_selector(|| WORK_PANEL_EMPTY_ID.to_string())
-        .role(Role::Label)
-        .aria_label(work_panel_texts::EMPTY_STATE_TEXT)
-        .flex()
-        .flex_1()
-        .w_full()
-        .min_h(px(0.0))
-        .items_center()
-        .justify_center()
-        .p(px(WORK_PANEL_BODY_PADDING))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(work_panel_texts::EMPTY_STATE_TEXT)
+    as_accessible_label(
+        div()
+            .id(WORK_PANEL_EMPTY_ID)
+            .debug_selector(|| WORK_PANEL_EMPTY_ID.to_string()),
+        work_panel_texts::EMPTY_STATE_TEXT,
+    )
+    .flex()
+    .flex_1()
+    .w_full()
+    .min_h(px(0.0))
+    .items_center()
+    .justify_center()
+    .p(px(WORK_PANEL_BODY_PADDING))
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(theme.palette.muted_foreground))
+    .child(work_panel_texts::EMPTY_STATE_TEXT)
 }
 
 fn active_tab_container(child: impl IntoElement) -> Stateful<Div> {

@@ -11,6 +11,7 @@ use gpui::{
     Role, ScrollHandle, SharedString, Stateful, StyledText, Window, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::control_look::{
     apply_selectable_text_cursor, control_focus_handle, window_focus_origin,
 };
@@ -740,11 +741,13 @@ pub(crate) fn selectable_text(
     let down_text = full_text.clone();
     let move_text = full_text.clone();
     let label = SharedString::from(full_text);
-    let element = div()
+    let mut element = div()
         .id(("message-text-selectable", block_id))
-        .debug_selector(move || format!("message-text-selectable-{block_id}"))
-        .role(Role::Label)
-        .aria_value(label)
+        .debug_selector(move || format!("message-text-selectable-{block_id}"));
+    if !label.is_empty() {
+        element = as_accessible_label(element, label);
+    }
+    let element = element
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {

@@ -39,7 +39,6 @@ pub fn render_run_failure_notice(
         .id(texts::NOTICE_ID)
         .debug_selector(|| texts::NOTICE_ID.to_string())
         .role(Role::Alert)
-        .aria_label(props.notice.text.clone())
         .flex()
         .flex_row()
         .items_center()
@@ -80,6 +79,7 @@ fn render_failure_text(
             palette: props.theme.palette,
             focus: props.text_focus,
             single_line: true,
+            expose_label: true,
         },
         text_actions,
     )

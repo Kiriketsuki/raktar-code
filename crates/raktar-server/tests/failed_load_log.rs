@@ -9,9 +9,31 @@ use provider_worker_support::{
     agent_settings, args, fake_agent_path, fast_config, save_agent, simple_turn, start_rig,
     stop_rig, turn_request,
 };
-use raktar_messages::{PermissionMode, WorkStyle};
+use raktar_core::{
+    ACTIVITY_ITEM_TYPE_NOTICE, CONVERSATION_LOST_NOTICE_TEXT, DeliveryChoice,
+    THREAD_STATUS_COMPLETED,
+};
+use raktar_messages::{PermissionMode, WorkStyle, to_text};
 use raktar_server::provider_worker::{ProviderTurnStatus, SECRET_MARK};
+use raktar_server::thread_parts::ThreadProjection;
 use tracing_subscriber::fmt::MakeWriter;
+
+const A82_PROJECT_ID: &str = "project-a82";
+const A82_THREAD_ID: &str = "thread-a82";
+const A82_USER: &str = "alice";
+const A82_PASSWORD: &str = "url-load-secret-527";
+const A82_QUERY_TOKEN: &str = "t527";
+const A82_FRAGMENT: &str = "#frag";
+const A82_QUOTED: &str = "quoted person message 527";
+const A82_CLEAN_URL: &str = "https://example.test/session";
+const LOAD_FAILED_EVENT: &str = "provider_worker_conversation_load_failed";
+const A82_FORBIDDEN_PARTS: [&str; 5] = [
+    A82_USER,
+    A82_PASSWORD,
+    A82_QUERY_TOKEN,
+    A82_FRAGMENT,
+    A82_QUOTED,
+];
 
 static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
 
@@ -145,4 +167,116 @@ async fn b212_b118_b120_failed_load_log_cleans_secret_and_quoted_part() {
     assert!(!logs.contains(secret));
     assert!(!logs.contains(quoted));
     stop_rig(rig).await;
+}
+
+// Spec 05 A82, B210, B212.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a82_b212_failed_load_url_password_and_quote_stay_out_of_log_and_timeline() {
+    install_log_capture();
+    let rig = start_rig("provider-load-log-a82", fast_config()).await;
+    let first_args = args(&[
+        "--turn-script",
+        "end-turn",
+        "--load-session",
+        "--session-id",
+        "old-session",
+    ]);
+    save_agent(
+        &rig,
+        "cmd-load-log-a82-first",
+        agent_settings(&fake_agent_path(), &first_args),
+    )
+    .await;
+    turn_support::seed_ready(&rig, A82_PROJECT_ID, A82_THREAD_ID).await;
+    send_a82_turn(&rig, "cmd-send-1", "message-1", "First message").await;
+    let worker_id = rig.workers.snapshot().workers[0].id.clone();
+    assert!(rig.workers.close_worker(&worker_id).await);
+    let raw = format!(
+        "load failed https://{A82_USER}:{A82_PASSWORD}@example.test/session?token={A82_QUERY_TOKEN}{A82_FRAGMENT} \"{A82_QUOTED}\""
+    );
+    let fail_args = args(&[
+        "--turn-script",
+        "end-turn",
+        "--load-session",
+        "--fail-load",
+        "--load-error-message",
+        raw.as_str(),
+        "--session-id",
+        "new-session",
+    ]);
+    save_agent(
+        &rig,
+        "cmd-load-log-a82-fail",
+        agent_settings(&fake_agent_path(), &fail_args),
+    )
+    .await;
+    let (second_run, projection) =
+        send_a82_turn(&rig, "cmd-send-2", "message-2", "Second message").await;
+    assert_a82_timeline(&projection, &second_run);
+    assert_a82_logs();
+    stop_rig(rig).await;
+}
+
+async fn send_a82_turn(
+    rig: &provider_worker_support::WorkerRig,
+    cmd: &str,
+    msg: &str,
+    text: &str,
+) -> (String, ThreadProjection) {
+    let run_id = turn_support::send_run_id(
+        &rig.system.handle(),
+        cmd,
+        A82_THREAD_ID,
+        msg,
+        text,
+        DeliveryChoice::Automatic,
+    )
+    .await;
+    let projection =
+        turn_support::wait_run_status(rig, A82_THREAD_ID, &run_id, THREAD_STATUS_COMPLETED).await;
+    (run_id, projection)
+}
+
+fn assert_a82_timeline(projection: &ThreadProjection, run_id: &str) {
+    let notices: Vec<_> = projection
+        .items
+        .iter()
+        .filter(|item| {
+            item.item_type == ACTIVITY_ITEM_TYPE_NOTICE
+                && turn_support::body_text(item, "text") == Some(CONVERSATION_LOST_NOTICE_TEXT)
+        })
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].run_id.as_deref(), Some(run_id));
+    let message = projection
+        .items
+        .iter()
+        .find(|item| item.item_id == "message-2")
+        .expect("second message item");
+    assert!(notices[0].ordinal < message.ordinal);
+    for item in &projection.items {
+        let encoded = to_text(item).expect("encode item");
+        let debug = format!("{item:?}");
+        for forbidden in A82_FORBIDDEN_PARTS {
+            assert!(!encoded.contains(forbidden));
+            assert!(!debug.contains(forbidden));
+        }
+    }
+}
+
+fn assert_a82_logs() {
+    let logs = captured_logs();
+    let load_lines: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains(LOAD_FAILED_EVENT))
+        .collect();
+    assert!(
+        load_lines.iter().any(|line| line.contains(A82_CLEAN_URL)),
+        "load log lost the cleaned url: {load_lines:?}"
+    );
+    for line in logs.lines() {
+        for forbidden in A82_FORBIDDEN_PARTS {
+            assert!(!line.contains(forbidden), "log holds {forbidden}: {line}");
+        }
+    }
 }

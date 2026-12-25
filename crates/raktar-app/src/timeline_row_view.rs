@@ -10,6 +10,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, TextRun, WeakEntity, Window, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::approval_card_view::render_approval_row;
 use crate::approval_view::ApprovalRenderContext;
 use crate::control_look::{ControlLook, apply_control_look};
@@ -444,11 +445,7 @@ fn note_text(
     } else {
         theme.palette.foreground
     };
-    div()
-        .id(id)
-        .debug_selector(move || selector.clone())
-        .role(Role::Label)
-        .aria_label(text)
+    as_accessible_label(div().id(id).debug_selector(move || selector.clone()), text)
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(color))
         .child(text)
@@ -536,33 +533,36 @@ fn status_mark(theme: &Theme, id: &str, mark: StatusMark) -> AnyElement {
         StatusMark::Cancelled => texts::TIMELINE_STATUS_CANCELLED,
     };
     let selector = id.to_string();
-    div()
-        .id(format!("timeline-status-{id}"))
-        .debug_selector(move || format!("timeline-status-{selector}"))
-        .role(Role::Label)
-        .aria_label(label)
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.danger))
-        .child(label)
-        .into_any_element()
+    as_accessible_label(
+        div()
+            .id(format!("timeline-status-{id}"))
+            .debug_selector(move || format!("timeline-status-{selector}")),
+        label,
+    )
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(theme.palette.danger))
+    .child(label)
+    .into_any_element()
 }
 
 fn time_element(theme: &Theme, id: &str, display: TimeDisplay) -> AnyElement {
     let hint = display.hint;
     let time_id = id.to_string();
-    div()
-        .id(format!("timeline-time-{id}"))
-        .role(Role::Label)
-        .debug_selector(move || format!("timeline-time-{time_id}"))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .aria_description(hint.clone())
-        .tooltip(move |_window, cx| {
-            let text: SharedString = hint.clone().into();
-            cx.new(|_| TimelineHintView { text }).into()
-        })
-        .child(display.time)
-        .into_any_element()
+    as_accessible_label(
+        div()
+            .id(format!("timeline-time-{id}"))
+            .debug_selector(move || format!("timeline-time-{time_id}"))
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.muted_foreground))
+            .aria_description(hint.clone())
+            .tooltip(move |_window, cx| {
+                let text: SharedString = hint.clone().into();
+                cx.new(|_| TimelineHintView { text }).into()
+            }),
+        display.time.clone(),
+    )
+    .child(display.time)
+    .into_any_element()
 }
 
 fn copy_button(
@@ -725,14 +725,15 @@ pub(crate) fn note_line(
     selector: &'static str,
     text: &'static str,
 ) -> gpui::Stateful<Div> {
-    div()
-        .id(selector)
-        .debug_selector(move || selector.to_string())
-        .role(Role::Label)
-        .aria_label(text)
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(text)
+    as_accessible_label(
+        div()
+            .id(selector)
+            .debug_selector(move || selector.to_string()),
+        text,
+    )
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(theme.palette.muted_foreground))
+    .child(text)
 }
 
 pub(crate) fn copy_notice_line(theme: &Theme, reason: &str, close: AnyElement) -> Div {

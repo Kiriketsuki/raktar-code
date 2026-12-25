@@ -32,6 +32,8 @@ $ShortRunPart3MessageLabel = 'Message'
 $ShortRunPart3StopRunLabel = 'Stop the run'
 $ShortRunPart3CloseWindowLabel = 'Close window'
 $ShortRunPart3SettingsLabel = 'Settings'
+$ShortRunPart3SettingsLanguageLabel = 'Interface language'
+$ShortRunPart3SettingsClockLabel = 'Clock format'
 $ShortRunPart3ProvidersLabel = 'Providers'
 $ShortRunPart3RemoveArgumentLabel = 'Remove argument'
 $ShortRunPart3AddArgumentLabel = 'Add argument'
@@ -643,6 +645,12 @@ function Set-ShortRunStep54AgentForm {
     $settingsBtn = Wait-WindowElementByName -Handle $Handle -Name $ShortRunPart3SettingsLabel -ControlTypeName 'Button' -TimeoutSeconds $ShortRunPart3ControlTimeoutSeconds
     if ($null -eq $settingsBtn -or -not (Send-AppElementClick -Handle $Handle -Element $settingsBtn)) { $Issues.Add('could not click Settings'); return }
     if ($null -eq (Wait-WindowElementByName -Handle $Handle -Name $ShortRunPart3CloseSettingsLabel -ControlTypeName 'Button' -TimeoutSeconds $ShortRunPart3ControlTimeoutSeconds)) { $Issues.Add('Settings did not open'); return }
+    foreach ($label in @($ShortRunPart3SettingsLanguageLabel, $ShortRunPart3SettingsClockLabel)) {
+        if ($null -eq (Wait-WindowElementByName -Handle $Handle -Name $label -ControlTypeName 'Text' -TimeoutSeconds $ShortRunPart3ShortTimeoutSeconds)) {
+            $Issues.Add("missing settings label '$label'")
+            return
+        }
+    }
     $providersBtn = Wait-WindowElementByName -Handle $Handle -Name $ShortRunPart3ProvidersLabel -ControlTypeName 'Button' -TimeoutSeconds $ShortRunPart3ControlTimeoutSeconds
     if ($null -eq $providersBtn -or -not (Send-AppElementClick -Handle $Handle -Element $providersBtn)) { $Issues.Add('could not click Providers'); return }
     $rmBtn = Wait-WindowElementByName -Handle $Handle -Name $ShortRunPart3RemoveArgumentLabel -ControlTypeName 'Button' -TimeoutSeconds $ShortRunPart3ControlTimeoutSeconds

@@ -142,6 +142,7 @@ fn pending_request() -> ApprovalRequestRecord {
         state: "pending".to_string(),
         approval_decision: None,
         answer_state: "live".to_string(),
+        reason: None,
         created_at: FIXED_TIME.to_string(),
         resolved_at: None,
     }

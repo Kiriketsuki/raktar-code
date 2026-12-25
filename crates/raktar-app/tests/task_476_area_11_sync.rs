@@ -2,7 +2,9 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, Context, TestAppContext, VisualTestContext, Window, px, size};
+use gpui::{
+    AnyWindowHandle, AppContext, Context, TestAppContext, VisualTestContext, Window, px, size,
+};
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;

@@ -635,6 +635,7 @@ fn old_request_record(state: &str, resolved: bool) -> ApprovalRequestRecord {
         state: state.to_string(),
         approval_decision: resolved.then(|| APPROVAL_DECISION_DECLINE.to_string()),
         answer_state: APPROVAL_ANSWER_STATE_LIVE.to_string(),
+        reason: None,
         created_at: FIXED_TIME.to_string(),
         resolved_at: resolved.then(|| FIXED_TIME.to_string()),
     }

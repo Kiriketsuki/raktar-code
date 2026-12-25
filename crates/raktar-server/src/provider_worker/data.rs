@@ -86,6 +86,7 @@ pub struct ApprovalRequestRecord {
     pub kind: RequestKind,
     pub tool_kind: ToolKind,
     pub prompt: String,
+    pub reason: Option<String>,
     pub changed_paths: ChangedPaths,
     pub against_paths: ChangedPaths,
     pub readable_paths: Vec<String>,

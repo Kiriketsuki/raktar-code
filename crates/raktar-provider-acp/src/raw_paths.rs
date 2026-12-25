@@ -5,7 +5,9 @@
 use agent_client_protocol::v1::schema::{ContentBlock, ToolKind};
 use serde_json::Value;
 
-use crate::approval::{ToolCallData, ToolPathTracker};
+use crate::approval::{
+    ReasonField, ToolCallData, ToolPathTracker, reason_from_call_fields, reason_from_params,
+};
 
 pub(crate) fn record_update(tracker: &mut ToolPathTracker, params: &Value) {
     record_update_with(tracker, params, true);
@@ -51,6 +53,7 @@ pub(crate) fn record_bad_session_update(
 }
 
 pub(crate) fn record_permission(tracker: &mut ToolPathTracker, params: &Value) {
+    let request_reason = reason_from_params(params);
     let Some(tool_call) = params.get("toolCall") else {
         tracker.clear_pending_request();
         return;
@@ -58,11 +61,13 @@ pub(crate) fn record_permission(tracker: &mut ToolPathTracker, params: &Value) {
     let Some(fields) = tool_call.as_object() else {
         let mut overlay = ToolCallData::default();
         overlay.mark_unreadable();
+        overlay.record_request_reason(request_reason);
         tracker.set_pending_request(Some(overlay), true);
         return;
     };
     let mut overlay = ToolCallData::default();
     let damaged = parse_call_fields(&mut overlay, fields, ParseMode::Request);
+    overlay.record_request_reason(request_reason);
     tracker.set_pending_request(Some(overlay), damaged);
 }
 
@@ -118,6 +123,7 @@ fn parse_call_fields(
     mode: ParseMode,
 ) -> bool {
     let mut damaged = parse_title(call, fields, mode) | parse_kind(call, fields, mode);
+    parse_reason(call, fields, mode);
     damaged |= text_field_damaged(fields, "status") | text_field_damaged(fields, "name");
     damaged |= fields
         .get("_meta")
@@ -168,6 +174,15 @@ fn parse_title(
 
 fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
+}
+
+fn parse_reason(call: &mut ToolCallData, fields: &serde_json::Map<String, Value>, mode: ParseMode) {
+    match reason_from_call_fields(fields) {
+        ReasonField::Text(text) => call.record_reason(text),
+        ReasonField::Blank if mode == ParseMode::Request => call.clear_reason(),
+        ReasonField::Null if mode == ParseMode::Update => call.clear_reason(),
+        ReasonField::Blank | ReasonField::Null | ReasonField::Absent => {}
+    }
 }
 
 fn parse_kind(

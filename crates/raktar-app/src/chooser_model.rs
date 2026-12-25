@@ -533,7 +533,8 @@ pub fn chooser_view_model(input: ChooserInput<'_>) -> ChooserViewModel {
     );
     let selection = resolve_context(&input, &stored);
     let resolved = resolved_rows(&input, &stored, selection.as_ref(), available);
-    let provider_ready = available && (started || selection.is_some());
+    let send_selection = model_choice::resolve_model_choice(input.providers, &stored, started);
+    let provider_ready = available && (started || send_selection.is_some());
     let record = resolved.record.as_ref();
     let record_modes = record
         .map(|record| record.permission_modes.as_slice())

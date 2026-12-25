@@ -100,9 +100,12 @@ fn render_text_piece(
             palette,
         );
     }
-    let styled = StyledText::new(SharedString::from(text.clone())).with_highlights(highlights);
+    let label = SharedString::from(text.clone());
+    let styled = StyledText::new(label.clone()).with_highlights(highlights);
     div()
         .id(format!("message-text-part-{block_id}-{part_index}"))
+        .role(Role::Label)
+        .aria_value(label)
         .max_w_full()
         .child(styled)
         .into_any_element()

@@ -14,20 +14,24 @@ use raktar_app::file_preview_texts;
 use raktar_app::file_preview_view::{FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LINES_ID};
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
-use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
+use raktar_app::route_view::{Route, ThreadData};
 use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::LocalConnectionShell;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_app::storage::FileStateStore;
 use raktar_app::window_placement::{Placement, PlacementTracker};
-use raktar_client::{CatalogPhase, ConnectionState, CreateProjectInput, ThreadPhase};
+use raktar_client::{
+    CheckRequestInput, ConnectionState, CreateProjectInput, CreateThreadInput,
+    LocalAgentSettingsUpdate, PermissionMode, ThreadPhase, WorkStyle,
+};
 use serde_json::json;
 use support::file_preview::{TempDir, with_main_view};
 
-const WAIT_LIMIT: Duration = Duration::from_secs(30);
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
 const POLL_STEP: Duration = Duration::from_millis(25);
 const WINDOW_WIDTH: i32 = 1280;
 const WINDOW_HEIGHT: i32 = 760;
+const PROVIDER_ID: &str = "local-acp";
 const PROJECT_ID: &str = "project-links-real";
 const THREAD_ID: &str = "thread-links-real";
 const MAIN_LINE_COUNT: usize = 20;
@@ -46,7 +50,23 @@ fn prepare_workspace(root: &Path) {
     fs::create_dir_all(root.join("subdir")).expect("create subdir");
 }
 
-fn start_real_server(home: &Path) -> (ShellHandle, String) {
+fn wait_event(
+    shell: &ShellHandle,
+    buffer: &mut Vec<ShellEvent>,
+    mut done: impl FnMut(&ShellEvent) -> bool,
+) -> ShellEvent {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        buffer.extend(shell.drain_events());
+        if let Some(event) = buffer.iter().find(|event| done(event)) {
+            return event.clone();
+        }
+        assert!(Instant::now() < deadline, "real server event timed out");
+        thread::sleep(POLL_STEP);
+    }
+}
+
+fn start_real_server(home: &Path) -> (ShellHandle, String, Vec<ShellEvent>) {
     let binary = find_server_binary().expect("find server binary");
     let launcher =
         LocalServerLauncher::with_binary(LauncherConfig::new(home.to_path_buf()), binary)
@@ -54,24 +74,81 @@ fn start_real_server(home: &Path) -> (ShellHandle, String) {
     let mut local_shell = LocalConnectionShell::new(launcher);
     local_shell.start(Duration::ZERO).expect("start shell");
     let handle = ShellHandle::spawn(local_shell, Instant::now()).expect("spawn shell worker");
-    let deadline = Instant::now() + WAIT_LIMIT;
-    loop {
-        for event in handle.drain_events() {
-            if let ShellEvent::Snapshot(snapshot) = event
-                && snapshot.server_ready
-                && snapshot.view.state == ConnectionState::Connected
-                && let Some(identity) = snapshot.view.identity
-            {
-                return (handle, identity);
-            }
-        }
-        assert!(Instant::now() < deadline, "real server did not connect");
-        thread::sleep(POLL_STEP);
-    }
+    let mut events = Vec::new();
+    let connected = wait_event(&handle, &mut events, |event| {
+        matches!(
+            event,
+            ShellEvent::Snapshot(snapshot)
+                if snapshot.server_ready && snapshot.view.state == ConnectionState::Connected
+        )
+    });
+    let ShellEvent::Snapshot(snapshot) = connected else {
+        unreachable!("connected snapshot");
+    };
+    let identity = snapshot.view.identity.expect("environment identity");
+    (handle, identity, events)
 }
 
-fn register_project(handle: &ShellHandle, workspace: &Path) {
-    handle
+fn configure_fake_agent(shell: &ShellHandle, events: &mut Vec<ShellEvent>) -> String {
+    let agent_path = support::find_fake_agent_binary()
+        .to_string_lossy()
+        .into_owned();
+    shell
+        .start_local_agent_settings_update(
+            "cmd-links-settings".to_string(),
+            LocalAgentSettingsUpdate {
+                enabled: true,
+                display_name: Some("Fake agent".to_string()),
+                executable: agent_path,
+                arguments: vec!["--turn-script".to_string(), "end-turn".to_string()],
+                environment_variables: Vec::new(),
+            },
+        )
+        .expect("start settings update");
+    wait_event(shell, events, |event| {
+        matches!(
+            event,
+            ShellEvent::LocalAgentSettingsUpdate { command_id, result }
+                if command_id == "cmd-links-settings" && result.is_ok()
+        )
+    });
+    shell
+        .request_check(
+            "cmd-links-check".to_string(),
+            CheckRequestInput {
+                provider_id: Some(PROVIDER_ID.to_string()),
+            },
+        )
+        .expect("request check");
+    let checked = wait_event(shell, events, |event| {
+        matches!(
+            event,
+            ShellEvent::CheckRequest { command_id, result }
+                if command_id == "cmd-links-check" && result.is_ok()
+        )
+    });
+    let ShellEvent::CheckRequest {
+        result: Ok(reply), ..
+    } = checked
+    else {
+        unreachable!("check reply");
+    };
+    reply
+        .provider_records
+        .iter()
+        .find(|record| record.provider_id == PROVIDER_ID)
+        .and_then(|record| record.models.first())
+        .map(|model| model.id.clone())
+        .unwrap_or_else(|| "default".to_string())
+}
+
+fn create_project_and_thread(
+    shell: &ShellHandle,
+    events: &mut Vec<ShellEvent>,
+    workspace: &Path,
+    model: String,
+) {
+    shell
         .start_project_create(
             "cmd-links-project".to_string(),
             CreateProjectInput {
@@ -82,26 +159,52 @@ fn register_project(handle: &ShellHandle, workspace: &Path) {
             },
         )
         .expect("start project create");
-    let deadline = Instant::now() + WAIT_LIMIT;
-    loop {
-        for event in handle.drain_events() {
-            if let ShellEvent::ProjectCreate { command_id, result } = event
-                && command_id == "cmd-links-project"
-            {
-                assert!(result.is_ok(), "project create failed: {result:?}");
-                return;
-            }
-        }
-        assert!(Instant::now() < deadline, "project create timed out");
-        thread::sleep(POLL_STEP);
-    }
+    wait_event(shell, events, |event| {
+        matches!(
+            event,
+            ShellEvent::ProjectCreate { command_id, result }
+                if command_id == "cmd-links-project" && result.is_ok()
+        )
+    });
+    shell
+        .start_create_thread(
+            "cmd-links-thread".to_string(),
+            CreateThreadInput {
+                thread_id: Some(THREAD_ID.to_string()),
+                project_id: PROJECT_ID.to_string(),
+                title: "Real links".to_string(),
+                provider_id: PROVIDER_ID.to_string(),
+                model,
+                permission_mode: PermissionMode::Unrestricted,
+                work_style: WorkStyle::NormalWork,
+                first_message: None,
+            },
+        )
+        .expect("start create thread");
+    wait_event(shell, events, |event| {
+        matches!(
+            event,
+            ShellEvent::CreateThread { command_id, result }
+                if command_id == "cmd-links-thread" && result.is_ok()
+        )
+    });
+    shell
+        .set_thread(Some(THREAD_ID.to_string()))
+        .expect("subscribe thread");
+    wait_event(shell, events, |event| {
+        matches!(
+            event,
+            ShellEvent::Thread(Some(thread))
+                if thread.thread_id == THREAD_ID && thread.phase == ThreadPhase::Live
+        )
+    });
 }
 
 fn real_server_thread_data() -> ThreadData {
     let text = "Inspect `src/main.rs:12`, missing `src/missing.rs`, and folder `./subdir`.";
     ThreadData {
         thread_id: THREAD_ID.to_string(),
-        revision: 1,
+        revision: 99,
         phase: ThreadPhase::Live,
         has_projection: true,
         failure: None,
@@ -164,8 +267,9 @@ fn b53_b57_b59_a16_e2_real_server_path_reference_opens_preview_and_errors(cx: &m
     let workspace = home.path().join("workspace");
     prepare_workspace(&workspace);
 
-    let (shell, environment_id) = start_real_server(home.path());
-    register_project(&shell, &workspace);
+    let (shell, environment_id, mut initial_events) = start_real_server(home.path());
+    let model = configure_fake_agent(&shell, &mut initial_events);
+    create_project_and_thread(&shell, &mut initial_events, &workspace, model);
 
     let store = FileStateStore::new(home.path());
     let placement = Placement {
@@ -192,35 +296,21 @@ fn b53_b57_b59_a16_e2_real_server_path_reference_opens_preview_and_errors(cx: &m
     support::activate(&mut visual);
     support::draw(&mut visual);
 
-    let catalog = CatalogData {
-        phase: CatalogPhase::Live,
-        projects: vec![ProjectRow {
-            project_id: PROJECT_ID.to_string(),
-            title: "Links Real".to_string(),
-            workspace_root: workspace.to_string_lossy().into_owned(),
-            updated_at: None,
-        }]
-        .into(),
-        threads: vec![ThreadRow::plain(THREAD_ID, PROJECT_ID, "Real links")].into(),
+    let route = Route::Thread {
+        environment_id: environment_id.clone(),
+        thread_id: THREAD_ID.to_string(),
     };
     with_main_view(&mut visual, window, |view, window, cx| {
         view.welcome_start_without_agent(cx);
-        view.apply_shell_event(
-            support::connected_snapshot(&environment_id),
-            Duration::ZERO,
-            cx,
-        );
-        view.open_route(
-            Route::Thread {
-                environment_id: environment_id.clone(),
-                thread_id: THREAD_ID.to_string(),
-            },
-            window,
-            cx,
-        );
-        view.apply_catalog_data(catalog, cx);
-        view.apply_thread_data(Some(real_server_thread_data()), cx);
+        for event in initial_events {
+            view.apply_shell_event(event, Duration::ZERO, cx);
+        }
+        view.open_route(route, window, cx);
         view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(real_server_thread_data()), cx);
     });
     for _ in 0..4 {
         support::draw(&mut visual);

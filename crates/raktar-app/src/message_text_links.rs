@@ -35,6 +35,8 @@ pub struct LinkParseOptions {
     pub allow_windows_drives: bool,
 }
 
+// On Linux cfg!(windows) is false, while on Windows it is true.
+#[allow(clippy::derivable_impls)]
 impl Default for LinkParseOptions {
     fn default() -> Self {
         Self {

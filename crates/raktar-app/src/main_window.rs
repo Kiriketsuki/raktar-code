@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformDisplay, Render,
-    SharedString, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
+    Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations,
+    WindowHandle, WindowOptions, div, point, px, rgb, size,
 };
 
 use crate::add_step_view::AddStepView;
@@ -36,12 +36,14 @@ use crate::local_state::{
     LOCAL_STATE_WRITE_FAILED_NOTICE_ID, LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT,
 };
 use crate::main_window_boot::render_main_content;
+pub(crate) use crate::main_window_boot::{body_text, heading_text, main_content_area};
 use crate::notice_layer::NoticeLayer;
 use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
 use crate::open_parts_state::OpenPartsState;
 use crate::preferences::DevicePreferences;
 use crate::route_view::{RouteContent, RouteResult, RouteView};
+use crate::settings_reset_host::SettingsResetHost;
 use crate::settings_ui::SettingsUi;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{SHELL_POLL_INTERVAL, ShellEvent, ShellHandle, ShellSnapshot};
@@ -50,8 +52,8 @@ use crate::sidebar_frame::SidebarFrame;
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
 use crate::system_clock::SystemClockFormat;
 use crate::theme::{
-    MAIN_CONTENT_PADDING, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, TRAFFIC_LIGHT_INSET_X,
-    TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+    TRAFFIC_LIGHT_INSET_X, TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT,
+    WINDOW_MIN_WIDTH,
 };
 use crate::timeline_view::TimelineView;
 use crate::welcome_gate_host::WelcomeGateHost;
@@ -216,6 +218,7 @@ pub struct MainWindow {
     pub(crate) visits: crate::thread_visit_host::VisitHost,
     pub(crate) open_parts: Entity<OpenPartsState>,
     pub(crate) settings_ui: SettingsUi,
+    pub(crate) settings_reset: SettingsResetHost,
     pub(crate) add_step: Entity<AddStepView>,
     pub(crate) notice_layer: NoticeLayer,
     pub(crate) sidebar_toggle_focus: FocusHandle,
@@ -272,6 +275,7 @@ impl MainWindow {
             sidebar_discard: crate::sidebar_discard_host::SidebarDiscardHost::new(cx),
             visits: crate::thread_visit_host::VisitHost::new(cx),
             settings_ui: SettingsUi::new(cx, p.clone(), r.clone()),
+            settings_reset: SettingsResetHost::new(cx, p.clone()),
             add_step: cx.new(|cx| AddStepView::new(cx, p.clone())),
             composer: new_composer_host(cx, &p),
             open_parts: p,
@@ -329,6 +333,7 @@ impl MainWindow {
         self.install_thread_actions(cx);
         self.install_add_step_events(window, cx);
         self.install_providers_events(window, cx);
+        self.install_settings_reset(window, cx);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);
         });
@@ -518,6 +523,10 @@ impl MainWindow {
                 );
                 true
             }
+            ShellEvent::ServerSettingsReset { command_id, result } => {
+                self.apply_settings_reset_reply(command_id, result.map(|_| ()), cx);
+                true
+            }
             ShellEvent::CheckRequest { command_id, result } => {
                 self.observe_notice_check_result(&command_id, &result, cx);
                 self.apply_providers_event(
@@ -593,6 +602,7 @@ impl Render for MainWindow {
         let root = root.child(content_row).child(self.add_step.clone());
         let root = self.with_thread_action_layers(root, cx);
         let root = self.settings_ui.with_screen(root);
+        let root = self.settings_reset.with_dialog_layer(root, window, cx);
         self.notice_layer.with_layer(root, window, cx)
     }
 }
@@ -674,36 +684,6 @@ fn shell_poll_task(cx: &mut Context<MainWindow>) -> Task<()> {
             }
         }
     })
-}
-
-pub(crate) fn main_content_area(child: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .items_center()
-        .justify_center()
-        .p(px(MAIN_CONTENT_PADDING))
-        .child(child)
-}
-
-pub(crate) fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
-    let text: SharedString = text.into();
-    div()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .child(text)
-}
-
-pub(crate) fn heading_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
-    let text: SharedString = text.into();
-    div()
-        .text_size(px(TEXT_SIZE_HEADING))
-        .text_color(rgb(theme.palette.foreground))
-        .child(text)
 }
 
 pub use crate::error_window::open_error_window;

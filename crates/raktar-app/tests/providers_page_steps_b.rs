@@ -285,7 +285,7 @@ fn capture_actions(visual: &mut VisualTestContext, window: AnyWindowHandle) -> C
             move |_this, _page, action: &ProviderAction, _cx| match action {
                 ProviderAction::Save(req) => saves_copy.borrow_mut().push(req.clone()),
                 ProviderAction::Check(req) => checks_copy.borrow_mut().push(req.clone()),
-                ProviderAction::Notice(_) => {}
+                ProviderAction::Notice(_) | ProviderAction::RequestSettingsReset => {}
             },
         )
     });

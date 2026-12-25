@@ -18,6 +18,12 @@ pub enum NoticeEnd {
     UntilRemoved,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeActionButton {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Notice {
     pub id: String,
@@ -27,6 +33,7 @@ pub struct Notice {
     pub remaining: Duration,
     pub copy_text: Option<String>,
     pub reason: Option<String>,
+    pub action: Option<NoticeActionButton>,
 }
 
 impl fmt::Debug for Notice {
@@ -41,6 +48,7 @@ impl fmt::Debug for Notice {
             .field("has_copy_text", &self.copy_text.is_some())
             .field("has_reason", &self.reason.is_some())
             .field("reason_len", &self.reason.as_ref().map(String::len))
+            .field("has_action", &self.action.is_some())
             .finish()
     }
 }
@@ -69,11 +77,20 @@ impl Notice {
             remaining,
             copy_text: None,
             reason: None,
+            action: None,
         }
     }
 
     pub fn with_copy(mut self, text: impl Into<String>) -> Self {
         self.copy_text = Some(text.into());
+        self
+    }
+
+    pub fn with_action(mut self, id: impl Into<String>, label: impl Into<String>) -> Self {
+        self.action = Some(NoticeActionButton {
+            id: id.into(),
+            label: label.into(),
+        });
         self
     }
 
@@ -95,7 +112,6 @@ impl Notice {
             .as_deref()
             .filter(|reason| !reason.trim().is_empty())
     }
-
     pub const fn is_timed(&self) -> bool {
         matches!(self.end, NoticeEnd::AfterFiveSeconds)
     }

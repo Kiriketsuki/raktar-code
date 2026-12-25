@@ -698,6 +698,34 @@ fn b70_a36_settings_pages_labels(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn b70_a36_providers_rejected_settings_banner_has_single_label(cx: &mut TestAppContext) {
+    let problem_text = "The server rejected the stored settings. Default settings apply.";
+    let EnvironmentViewData::Live(base) = env_data("ready", true, None) else {
+        panic!("expected live environment");
+    };
+    let rejected = EnvironmentViewData::Live(Arc::new(EnvironmentParts {
+        server_settings: Arc::new(json!({
+            "display_name": "",
+            "problem": {
+                "kind": raktar_wire::SETTINGS_FILE_REJECTED,
+                "message": problem_text
+            }
+        })),
+        ..(*base).clone()
+    }));
+    let (_dir, window, mut visual) = open_connected_main(cx, "providers-rejected", rejected);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_catalog_data(CatalogData::default(), cx);
+        view.open_settings(Some(SettingsPageId::Providers), window, cx);
+    });
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert_label_nodes_valid("providers rejected settings banner", &tree);
+    assert_all_expected_labels("providers rejected settings banner", &tree, &[problem_text]);
+}
+
+#[gpui::test]
 fn b70_a36_welcome_gate_add_step_and_error_window_labels(cx: &mut TestAppContext) {
     let (_add_dir, add_window, mut add_visual) =
         open_connected_main(cx, "add-step-labels", env_data("ready", true, None));

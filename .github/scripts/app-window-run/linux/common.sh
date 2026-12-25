@@ -129,6 +129,10 @@ collect_system_info() {
         fc-match 'monospace' || true
         printf 'DejaVu Sans: '
         fc-match 'DejaVu Sans' || true
+        printf 'CJK (:lang=zh): '
+        fc-match ':lang=zh' || true
+        printf 'emoji: '
+        fc-match 'emoji' || true
         printf '=== installed families ===\n'
         fc-list : family | sort -u || true
     } > "$LOG_DIR/fonts.txt" 2>&1

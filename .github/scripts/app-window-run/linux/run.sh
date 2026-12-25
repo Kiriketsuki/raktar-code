@@ -12,6 +12,8 @@ source "$SCRIPT_DIR/run_x11_csd.sh"
 source "$SCRIPT_DIR/run_wayland.sh"
 # shellcheck source=run_wayland_max.sh
 source "$SCRIPT_DIR/run_wayland_max.sh"
+# shellcheck source=run_walk.sh
+source "$SCRIPT_DIR/run_walk.sh"
 
 PROGRAMS_DIR="${APP_WINDOW_RUN_PROGRAMS_DIR:-}"
 if [ -z "$PROGRAMS_DIR" ]; then
@@ -21,7 +23,9 @@ fi
 
 APP_BIN="$PROGRAMS_DIR/raktar"
 SERVER_BIN="$PROGRAMS_DIR/raktar-server"
+FAKE_AGENT_BIN="$PROGRAMS_DIR/raktar-fake-agent"
 CHECK_VIEWS_BIN="$PROGRAMS_DIR/examples/window_picture_check"
+LINUX_WALK_BIN="$PROGRAMS_DIR/examples/linux_walk"
 if [ ! -x "$APP_BIN" ]; then
     printf 'Missing executable: %s\n' "$APP_BIN" >&2
     exit 1
@@ -30,8 +34,16 @@ if [ ! -x "$SERVER_BIN" ]; then
     printf 'Missing executable: %s\n' "$SERVER_BIN" >&2
     exit 1
 fi
+if [ ! -x "$FAKE_AGENT_BIN" ]; then
+    printf 'Missing executable: %s\n' "$FAKE_AGENT_BIN" >&2
+    exit 1
+fi
 if [ ! -x "$CHECK_VIEWS_BIN" ]; then
     printf 'Missing executable: %s\n' "$CHECK_VIEWS_BIN" >&2
+    exit 1
+fi
+if [ ! -x "$LINUX_WALK_BIN" ]; then
+    printf 'Missing executable: %s\n' "$LINUX_WALK_BIN" >&2
     exit 1
 fi
 REAL_SERVER_BIN="$(readlink -f "$SERVER_BIN")"
@@ -75,6 +87,24 @@ if ! run_wayland_session "$APP_BIN"; then
 fi
 summary_add ''
 
+x11_walk_rc=0
+if ! run_x11_walk_session "$APP_BIN"; then
+    x11_walk_rc=1
+fi
+summary_add ''
+
+wayland_walk_rc=0
+if ! run_wayland_walk_session "$APP_BIN"; then
+    wayland_walk_rc=1
+fi
+summary_add ''
+
+scale_rc=0
+if ! run_linux_scale_sessions "$APP_BIN"; then
+    scale_rc=1
+fi
+summary_add ''
+
 secret_rc=0
 if ! scan_logs_for_secrets; then
     secret_rc=1
@@ -96,6 +126,6 @@ fi
 
 cat "$SUMMARY_PATH"
 
-if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_walk_rc" -ne 0 ] || [ "$wayland_walk_rc" -ne 0 ] || [ "$scale_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
     exit 1
 fi

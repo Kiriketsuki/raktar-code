@@ -1,0 +1,419 @@
+//! App launch, close, restart, second-start and polling helpers for linux_walk.
+
+use std::fs;
+use std::path::Path;
+use std::process::Child;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use raktar_app::preferences::ClockFormat;
+
+use crate::backend::{WindowInfo, find_leftover_pids, process_alive};
+use crate::checks::find_bad_log_line;
+use crate::load_png;
+use crate::picture_checks::{
+    check_no_welcome_gate, check_picture_changed, check_settings_open, theme_control_points,
+};
+use crate::store_probe::{
+    StoreSnapshot, check_answer_completed, check_approval_resolved, check_device_preferences_json,
+    check_project_added, check_run_stopped, format_snapshot_summary, read_store_snapshot,
+    read_text_file,
+};
+use crate::walk_steps::{
+    APPROVAL_NO_TEXT, APPROVAL_YES_TEXT, STATE_TIMEOUT, WalkConfig, WalkEnv, WalkReport,
+};
+use crate::window_checks::text_has_marker;
+
+const WINDOW_TIMEOUT: Duration = Duration::from_secs(60);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
+const SECOND_START_TIMEOUT: Duration = Duration::from_secs(15);
+const POLL_STEP: Duration = Duration::from_millis(250);
+
+pub fn launch_and_wait(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    run_tag: &str,
+    path_override: Option<&str>,
+    report: &mut WalkReport,
+) -> Result<(Child, WindowInfo), String> {
+    let stdout = env
+        .log_dir
+        .join(format!("{}-{run_tag}-stdout.log", env.tag));
+    let stderr = env
+        .log_dir
+        .join(format!("{}-{run_tag}-stderr.log", env.tag));
+    let mut child = cfg
+        .backend
+        .spawn_app(
+            &cfg.app_bin,
+            &env.data_home,
+            &stdout,
+            &stderr,
+            path_override,
+        )
+        .map_err(|e| {
+            report.fail(format!("{} {run_tag}: spawn failed: {e}", env.tag));
+            e
+        })?;
+    let pid = child.id();
+    let win = match cfg.backend.wait_for_window(pid, WINDOW_TIMEOUT) {
+        Ok(win) => win,
+        Err(msg) => {
+            report.fail(format!("{} {run_tag}: {msg}", env.tag));
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(msg);
+        }
+    };
+    wait_server_ready(&env.state_home, STATE_TIMEOUT).map_err(|e| {
+        report.fail(format!("{} {run_tag}: {e}", env.tag));
+        e
+    })?;
+    report.note(format!(
+        "- {} {run_tag}: window opened {}x{} at ({},{}), server ready.",
+        env.tag, win.rect.width, win.rect.height, win.rect.x, win.rect.y
+    ));
+    Ok((child, win))
+}
+
+pub fn step5_close_and_verify(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    child: &mut Child,
+    pid: u32,
+    label: &str,
+    report: &mut WalkReport,
+) {
+    let _ = cfg.backend.close_window(win, pid);
+    let exited = wait_child_exit(child, CLOSE_TIMEOUT);
+    match exited {
+        Some(status) if status.success() => {
+            report.note(format!(
+                "- {} {label} closed with exit code 0 (08-A6-01).",
+                env.tag
+            ));
+        }
+        Some(status) => report.fail(format!(
+            "{} {label} exited with {status} on close.",
+            env.tag
+        )),
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            report.fail(format!(
+                "{} {label} did not exit within {CLOSE_TIMEOUT:?}.",
+                env.tag
+            ));
+        }
+    }
+    if let Err(e) = wait_no_leftovers(pid, &env.real_targets) {
+        report.fail(format!(
+            "{} {label} leftover processes after close: {e}",
+            env.tag
+        ));
+    }
+}
+
+fn wait_child_exit(child: &mut Child, timeout: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        thread::sleep(POLL_STEP);
+    }
+    None
+}
+
+fn wait_no_leftovers(app_sid: u32, targets: &[std::path::PathBuf]) -> Result<(), String> {
+    wait_until(
+        "no leftover server or agent",
+        Duration::from_secs(10),
+        || {
+            let left = find_leftover_pids(app_sid, targets);
+            if left.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("leftover pids: {left:?}"))
+            }
+        },
+    )
+}
+
+pub fn step6_restart_and_second_start(cfg: &WalkConfig, env: &WalkEnv, report: &mut WalkReport) {
+    let Ok((mut child1, win1)) = launch_and_wait(cfg, env, "walk2", Some(&env.fake_path), report)
+    else {
+        return;
+    };
+    let pid1 = child1.id();
+    verify_restarted_state(cfg, env, &win1, pid1, report);
+    check_second_start(cfg, env, &win1, pid1, report);
+    step5_close_and_verify(cfg, env, &win1, &mut child1, pid1, "walk2", report);
+}
+
+fn verify_restarted_state(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win1: &WindowInfo,
+    pid1: u32,
+    report: &mut WalkReport,
+) {
+    let restart_png = cfg.out_dir.join(format!("{}-step6-restarted.png", env.tag));
+    let pts = theme_control_points(win1.rect);
+    let _ = cfg.backend.click(
+        win1,
+        pid1,
+        pts.sidebar_first_thread.0,
+        pts.sidebar_first_thread.1,
+    );
+    let pic_ok = wait_until("restarted workspace without welcome", STATE_TIMEOUT, || {
+        cfg.backend.screenshot(&restart_png)?;
+        let img = load_png(&restart_png)?;
+        check_no_welcome_gate(&img, win1.rect)
+    });
+    let state_ok = read_store_snapshot(&env.state_home).and_then(|snap| {
+        check_project_added(&snap, &env.project_dir.to_string_lossy())?;
+        check_answer_completed(&snap)?;
+        check_approval_resolved(&snap, "approve", APPROVAL_YES_TEXT, 3)?;
+        check_approval_resolved(&snap, "decline", APPROVAL_NO_TEXT, 3)?;
+        check_run_stopped(&snap, 4)
+    });
+    let prefs_ok = read_text_file(&env.state_home.join("device-preferences.json"))
+        .and_then(|raw| check_device_preferences_json(&raw, ClockFormat::TwentyFourHour));
+    match (pic_ok, state_ok, prefs_ok) {
+        (Ok(()), Ok(()), Ok(())) => report.note(format!(
+            "- {} step 6a passed: restart kept project, thread, texts and settings without welcome gate (picture + state.db).",
+            env.tag
+        )),
+        (p, s, pr) => report.fail(format!(
+            "{} step 6a restart check failed: pic={p:?} store={s:?} prefs={pr:?}",
+            env.tag
+        )),
+    }
+}
+
+fn check_second_start(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win1: &WindowInfo,
+    pid1: u32,
+    report: &mut WalkReport,
+) {
+    if let Err(e) = cfg.backend.minimize_window(win1, pid1) {
+        report.fail(format!("{} step 6b minimize failed: {e}", env.tag));
+        return;
+    }
+    let _ = wait_until(
+        "first window minimized",
+        Duration::from_secs(5),
+        || match cfg.backend.find_window(pid1)? {
+            Some(info) if info.minimized || !info.focused => Ok(()),
+            other => Err(format!("window state before second start: {other:?}")),
+        },
+    );
+    let out2 = env
+        .log_dir
+        .join(format!("{}-second-start-stdout.log", env.tag));
+    let err2 = env
+        .log_dir
+        .join(format!("{}-second-start-stderr.log", env.tag));
+    let Ok(mut child2) = cfg.backend.spawn_app(
+        &cfg.app_bin,
+        &env.data_home,
+        &out2,
+        &err2,
+        Some(&env.fake_path),
+    ) else {
+        report.fail(format!("{} step 6b second start spawn failed", env.tag));
+        return;
+    };
+    match wait_child_exit(&mut child2, SECOND_START_TIMEOUT) {
+        Some(status) if status.success() => report.note(format!(
+            "- {} step 6b: second start process exited with code 0.",
+            env.tag
+        )),
+        Some(status) => report.fail(format!(
+            "{} step 6b: second start exited with {status}",
+            env.tag
+        )),
+        None => {
+            let _ = child2.kill();
+            let _ = child2.wait();
+            report.fail(format!(
+                "{} step 6b: second app did not exit in time",
+                env.tag
+            ));
+        }
+    }
+    verify_first_window_front(cfg, env, pid1, report);
+}
+
+fn verify_first_window_front(cfg: &WalkConfig, env: &WalkEnv, pid1: u32, report: &mut WalkReport) {
+    let front = wait_until(
+        "first window restored to front",
+        Duration::from_secs(10),
+        || match cfg.backend.find_window(pid1)? {
+            Some(info) if info.focused && !info.minimized => Ok(info),
+            other => Err(format!("first window state after second start: {other:?}")),
+        },
+    );
+    let png = cfg
+        .out_dir
+        .join(format!("{}-step6-second-start.png", env.tag));
+    let _ = cfg.backend.screenshot(&png);
+    if !process_alive(pid1) {
+        report.fail(format!(
+            "{} step 6b: first app process {pid1} died",
+            env.tag
+        ));
+    }
+    match front {
+        Ok(info) => report.note(format!(
+            "- {} step 6b passed: first window restored to front (focused={} minimized={} urgent={}).",
+            env.tag, info.focused, info.minimized, info.urgent
+        )),
+        Err(e) => report.fail(format!(
+            "{} step 6b: first window did not return to front: {e}",
+            env.tag
+        )),
+    }
+}
+
+pub fn wait_settings_modal(
+    cfg: &WalkConfig,
+    win: &WindowInfo,
+    out_png: &Path,
+) -> Result<(), String> {
+    wait_until("settings modal open", STATE_TIMEOUT, || {
+        cfg.backend.screenshot(out_png)?;
+        let img = load_png(out_png)?;
+        let rep = check_settings_open(&img, win.rect)?;
+        if rep.ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "dim={:.2} panel={:.2}",
+                rep.dim_ratio, rep.panel_ratio
+            ))
+        }
+    })
+}
+
+pub fn wait_picture_diff(
+    cfg: &WalkConfig,
+    win: &WindowInfo,
+    before_png: &Path,
+    after_png: &Path,
+    min_pct: f64,
+) -> Result<(), String> {
+    let before = load_png(before_png)?;
+    wait_until("picture changed", STATE_TIMEOUT, || {
+        cfg.backend.screenshot(after_png)?;
+        let after = load_png(after_png)?;
+        check_picture_changed(&before, &after, win.rect, min_pct)?;
+        Ok(())
+    })
+}
+
+pub fn wait_store<F>(
+    state_home: &Path,
+    label: &str,
+    timeout: Duration,
+    check: F,
+) -> Result<(), String>
+where
+    F: Fn(&StoreSnapshot) -> Result<(), String>,
+{
+    wait_until(label, timeout, || {
+        let snap = read_store_snapshot(state_home)?;
+        check(&snap).map_err(|msg| format!("{msg} [{}]", format_snapshot_summary(&snap)))
+    })
+}
+
+pub fn wait_server_ready(state_home: &Path, timeout: Duration) -> Result<(), String> {
+    let logs_dir = state_home.join("logs");
+    wait_until("server ready log", timeout, || {
+        let entries = fs::read_dir(&logs_dir).map_err(|e| format!("read logs dir: {e}"))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && let Ok(text) = fs::read_to_string(&path)
+                && (text.contains("\"event\":\"server_ready\"")
+                    || text.contains("\"message\":\"server is ready\""))
+            {
+                return Ok(());
+            }
+        }
+        Err("no server_ready marker yet".to_string())
+    })
+}
+
+pub fn wait_until<T, F>(label: &str, timeout: Duration, mut check: F) -> Result<T, String>
+where
+    F: FnMut() -> Result<T, String>,
+{
+    let deadline = Instant::now() + timeout;
+    let mut last_err = "never ran".to_string();
+    while Instant::now() < deadline {
+        match check() {
+            Ok(val) => return Ok(val),
+            Err(err) => last_err = err,
+        }
+        thread::sleep(POLL_STEP);
+    }
+    Err(format!("{label} timed out after {timeout:?}: {last_err}"))
+}
+
+pub fn check_logs_clean(env: &WalkEnv, report: &mut WalkReport) {
+    let logs_dir = env.state_home.join("logs");
+    let Ok(entries) = fs::read_dir(&logs_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && let Ok(text) = fs::read_to_string(&path)
+            && let Some(hit) = find_bad_log_line(&text)
+        {
+            report.fail(format!(
+                "{} bad log marker '{}' at {}:{}",
+                env.tag,
+                hit.marker,
+                path.display(),
+                hit.line_number
+            ));
+        }
+    }
+}
+
+pub fn copy_server_logs(env: &WalkEnv) {
+    let src = env.state_home.join("logs");
+    let dst = env.log_dir.join(format!("{}-walk-server", env.tag));
+    let _ = fs::create_dir_all(&dst);
+    if let Ok(entries) = fs::read_dir(&src) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && let Some(name) = path.file_name()
+            {
+                let _ = fs::copy(&path, dst.join(name));
+            }
+        }
+    }
+}
+
+pub fn server_logs_have_marker(state_home: &Path, marker: &str) -> Result<String, String> {
+    let logs_dir = state_home.join("logs");
+    let entries = fs::read_dir(&logs_dir).map_err(|e| format!("read logs dir: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && let Ok(text) = fs::read_to_string(&path)
+            && let Some(line) = text_has_marker(&text, marker)
+        {
+            return Ok(format!("{}:{line}", path.display()));
+        }
+    }
+    Err(format!("marker '{marker}' not found in logs"))
+}

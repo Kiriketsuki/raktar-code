@@ -1,4 +1,4 @@
-use super::ConnectionLoop;
+use super::{AttemptTiming, ConnectionLoop};
 use crate::commands::ConnectionSignal;
 use crate::http::HttpClient;
 use crate::socket::Socket;
@@ -63,6 +63,7 @@ async fn blocked_connection(
         socket: Some(socket),
         attempt: None,
         timing,
+        attempt_timing: AttemptTiming::default(),
         subscriptions,
         signal: signal_tx,
         alive: true,

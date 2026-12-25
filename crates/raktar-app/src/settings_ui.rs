@@ -78,6 +78,7 @@ impl MainWindow {
     ) {
         self.close_overlay_for_navigation(window, cx);
         self.sync_providers_page(cx);
+        self.sync_keyboard_bindings_page(cx);
         let screen = self.settings_ui.screen.clone();
         screen.update(cx, |screen, cx| screen.open(page, window, cx));
         cx.notify();

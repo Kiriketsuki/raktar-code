@@ -519,15 +519,17 @@ impl SettingsScreen {
             self.push_wide_search_focus_entries(&mut entries, cx);
         }
         entries.extend(self.page_focus_entries(preferences));
-        if self.model.page() == SettingsPageId::Providers {
-            let stops = self
+        let extra_stops = match self.model.page() {
+            SettingsPageId::Providers => self
                 .providers_page
-                .read_with(cx, |page, cx| page.tab_stops(cx));
-            entries.extend(stops.into_iter().map(|handle| FocusEntry {
-                handle,
-                scroll: None,
-            }));
-        }
+                .read_with(cx, |page, cx| page.tab_stops(cx)),
+            SettingsPageId::KeyboardBindings => self.keyboard_bindings_page.read(cx).tab_stops(),
+            _ => Vec::new(),
+        };
+        entries.extend(extra_stops.into_iter().map(|handle| FocusEntry {
+            handle,
+            scroll: None,
+        }));
         entries
     }
 

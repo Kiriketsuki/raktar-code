@@ -14,6 +14,7 @@ use crate::control_look::{
 };
 use crate::dialog::{Dialog, DialogEvent, DialogView};
 use crate::focus_return::FocusReturn;
+use crate::keyboard_bindings_page::KeyboardBindingsPage;
 use crate::main_window::{current_theme, heading_text};
 use crate::open_parts_state::{CloseHandler, OpenPartsState};
 use crate::preferences::{DevicePreferences, DeviceSetting};
@@ -43,19 +44,6 @@ const SETTINGS_BACKDROP_ID: &str = "settings-backdrop";
 const SETTINGS_HEADER_ID: &str = "settings-header";
 const SETTINGS_CLOSE_ID: &str = "settings-close";
 
-type PageDraw = fn(
-    &SettingsScreen,
-    &Theme,
-    &DevicePreferences,
-    &Window,
-    &mut Context<SettingsScreen>,
-) -> AnyElement;
-
-struct SettingsPageEntry {
-    def: SettingsPageDef,
-    draw: PageDraw,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScrollTarget {
     Nav(usize),
@@ -78,51 +66,11 @@ fn focus_entries_at(
     })
 }
 
-fn page_entries() -> Vec<SettingsPageEntry> {
-    available_pages()
-        .iter()
-        .copied()
-        .map(|def| SettingsPageEntry {
-            def,
-            draw: page_drawer(def.id),
-        })
-        .collect()
-}
-
-fn page_drawer(id: SettingsPageId) -> PageDraw {
-    match id {
-        SettingsPageId::BasicPreferences => settings_basic_page::render,
-        SettingsPageId::LookSettings => settings_look_page::render,
-        SettingsPageId::ComposerPreferences => settings_composer_page::render,
-        SettingsPageId::KeyboardBindings => render_missing_page,
-        SettingsPageId::Providers => render_providers_page,
-    }
-}
-
-fn render_missing_page(
-    _screen: &SettingsScreen,
-    _theme: &Theme,
-    _preferences: &DevicePreferences,
-    _window: &Window,
-    _cx: &mut Context<SettingsScreen>,
-) -> AnyElement {
-    div().into_any_element()
-}
-
-fn render_providers_page(
-    screen: &SettingsScreen,
-    _theme: &Theme,
-    _preferences: &DevicePreferences,
-    _window: &Window,
-    _cx: &mut Context<SettingsScreen>,
-) -> AnyElement {
-    screen.providers_page.clone().into_any_element()
-}
-
 pub struct SettingsScreen {
     pub(crate) model: SettingsModel,
     pub(crate) dialog: Entity<DialogView>,
     pub(crate) providers_page: Entity<ProvidersPage>,
+    pub(crate) keyboard_bindings_page: Entity<KeyboardBindingsPage>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) close_focus: FocusHandle,
     nav_focus: Vec<FocusHandle>,
@@ -160,12 +108,14 @@ impl SettingsScreen {
             page.set_pending_scroll(providers_pending);
             page
         });
+        let keyboard_bindings_page = cx.new(KeyboardBindingsPage::new);
         let (page_scroll, nav_scroll, page_bar, nav_bar) = settings_scroll::scroll_parts(cx);
         let search = SettingsSearchState::new(cx);
         Self {
             model: SettingsModel::new(),
             dialog,
             providers_page,
+            keyboard_bindings_page,
             focus_handle: cx.focus_handle(),
             close_focus: control_focus_handle(cx),
             nav_focus: focus_list(available_pages().len(), cx),
@@ -194,6 +144,10 @@ impl SettingsScreen {
 
     pub fn providers_page(&self) -> &Entity<ProvidersPage> {
         &self.providers_page
+    }
+
+    pub fn keyboard_bindings_page(&self) -> &Entity<KeyboardBindingsPage> {
+        &self.keyboard_bindings_page
     }
 
     pub fn has_keyboard_focus(&self, window: &Window) -> bool {
@@ -253,24 +207,18 @@ impl SettingsScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let was_providers = self.model.is_open() && self.model.page() == SettingsPageId::Providers;
+        let previous = self.model.is_open().then_some(self.model.page());
         if !self.model.is_open() {
             self.focus_return.remember(window, cx);
         }
         self.model = SettingsModel::new().open(entry);
-        if was_providers && self.model.page() != SettingsPageId::Providers {
-            self.providers_page
-                .update(cx, |page, cx| page.leave_page(cx));
-        }
+        let next = self.model.page();
+        self.transition_page(previous, Some(next), cx);
         self.press_on_dim = false;
         self.reset_search(window, cx);
         self.page_scroll.set_offset(point(px(0.0), px(0.0)));
         self.ensure_subscription(window, cx);
         self.open_part(cx);
-        if self.model.page() == SettingsPageId::Providers {
-            self.providers_page
-                .update(cx, |page, cx| page.open_page(cx));
-        }
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -358,12 +306,9 @@ impl SettingsScreen {
     }
 
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>, restore: bool) {
-        let left_providers = self.model.is_open() && self.model.page() == SettingsPageId::Providers;
+        let previous = self.model.is_open().then_some(self.model.page());
         self.model = self.model.close();
-        if left_providers {
-            self.providers_page
-                .update(cx, |page, cx| page.leave_page(cx));
-        }
+        self.transition_page(previous, None, cx);
         self.press_on_dim = false;
         self.reset_search(window, cx);
         let page_bar = self.page_bar.clone();
@@ -412,18 +357,46 @@ impl SettingsScreen {
         let next = self.model.page();
         self.pending_scroll.clear();
         if previous != next {
-            if previous == SettingsPageId::Providers {
-                self.providers_page
-                    .update(cx, |page, cx| page.leave_page(cx));
-            }
-            if next == SettingsPageId::Providers {
-                self.providers_page
-                    .update(cx, |page, cx| page.open_page(cx));
-            } else {
+            self.transition_page(Some(previous), Some(next), cx);
+            if !matches!(
+                next,
+                SettingsPageId::Providers | SettingsPageId::KeyboardBindings
+            ) {
                 self.page_scroll.set_offset(point(px(0.0), px(0.0)));
             }
         }
         cx.notify();
+    }
+
+    fn transition_page(
+        &mut self,
+        previous: Option<SettingsPageId>,
+        next: Option<SettingsPageId>,
+        cx: &mut Context<Self>,
+    ) {
+        if previous == next {
+            return;
+        }
+        match previous {
+            Some(SettingsPageId::Providers) => {
+                self.providers_page.update(cx, |p, cx| p.leave_page(cx));
+            }
+            Some(SettingsPageId::KeyboardBindings) => {
+                self.keyboard_bindings_page
+                    .update(cx, |p, cx| p.leave_page(cx));
+            }
+            _ => {}
+        }
+        match next {
+            Some(SettingsPageId::Providers) => {
+                self.providers_page.update(cx, |p, cx| p.open_page(cx));
+            }
+            Some(SettingsPageId::KeyboardBindings) => {
+                self.keyboard_bindings_page
+                    .update(cx, |p, cx| p.open_page(cx));
+            }
+            _ => {}
+        }
     }
 
     fn on_capture_key_down(
@@ -433,6 +406,7 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) {
         if self.dialog.read(cx).is_open()
+            || self.keyboard_bindings_page.read(cx).is_recording()
             || !is_plain_tab_key(event)
             || crate::text_field::text_field_composition_open(window, cx)
         {
@@ -580,17 +554,23 @@ impl SettingsScreen {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let page = self.model.page();
-        let body = page_entries()
-            .iter()
-            .find(|entry| entry.def.id == page)
-            .map_or_else(
-                || div().into_any_element(),
-                |entry| (entry.draw)(self, theme, preferences, window, cx),
-            );
-        if page == SettingsPageId::Providers {
-            return body;
-        }
+        let body = match self.model.page() {
+            SettingsPageId::BasicPreferences => {
+                settings_basic_page::render(self, theme, preferences, window, cx)
+            }
+            SettingsPageId::LookSettings => {
+                settings_look_page::render(self, theme, preferences, window, cx)
+            }
+            SettingsPageId::ComposerPreferences => {
+                settings_composer_page::render(self, theme, preferences, window, cx)
+            }
+            SettingsPageId::KeyboardBindings => {
+                return self.keyboard_bindings_page.clone().into_any_element();
+            }
+            SettingsPageId::Providers => {
+                return self.providers_page.clone().into_any_element();
+            }
+        };
         let source = ScrollSource::Handle(self.page_scroll.clone());
         settings_scroll::page_wrapper(body, source, self.page_bar.clone(), cx)
     }

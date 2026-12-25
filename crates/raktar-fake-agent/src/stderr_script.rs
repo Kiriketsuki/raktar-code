@@ -11,14 +11,12 @@ const DEFAULT_PAD_CHAR: char = 'z';
 const STDERR_CHUNK_DELAY: Duration = Duration::from_millis(20);
 const STDERR_WRITE_ERROR: &str = "stderr write failed";
 const STDERR_FILE_ERROR: &str = "stderr file read failed";
+const STDERR_FLOOD_LINE: &[u8] = b"STDERR_FLOOD_MARKER_466 payload line\n";
+const STDERR_FLOOD_CHUNK_REPEATS: usize = 128;
 const TOKEN_FLAG: &str = "--token";
 const TOKEN_FLAG_PREFIX: &str = "--token=";
-const TOKEN_COLON_PREFIX: &str = "--token:";
 const PASSWORD_FLAG: &str = "--password";
 const PASSWORD_FLAG_PREFIX: &str = "--password=";
-const SECRET_COLON_PREFIX: &str = "--secret:";
-const AUTH_TOKEN_FLAG: &str = "--auth:token";
-const USE_TOKEN_FLAG: &str = "--use-token";
 
 pub(crate) fn maybe_fail_on_start(options: &ScriptOptions, raw_args: &[String]) -> Result<()> {
     let code = exit_code(options);
@@ -48,6 +46,53 @@ pub(crate) fn maybe_exit_with_stderr(options: &ScriptOptions, text: Option<&str>
     };
     write_and_flush(text).map_err(stderr_write_error)?;
     std::process::exit(exit_code(options));
+}
+
+pub(crate) fn maybe_exit_with_stderr_file(
+    options: &ScriptOptions,
+    path: Option<&str>,
+) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let bytes = std::fs::read(path).map_err(stderr_file_error)?;
+    write_bytes_and_flush(&bytes).map_err(stderr_write_error)?;
+    std::process::exit(exit_code(options));
+}
+
+pub(crate) fn maybe_flood_stderr(options: &ScriptOptions) -> Result<()> {
+    let Some(total_bytes) = options.stderr_flood_bytes else {
+        return Ok(());
+    };
+    write_flood_stderr(total_bytes).map_err(stderr_write_error)
+}
+
+fn write_flood_stderr(total_bytes: usize) -> std::io::Result<()> {
+    if total_bytes == 0 {
+        return Ok(());
+    }
+    let chunk = build_flood_chunk();
+    let mut stderr = std::io::stderr().lock();
+    let mut written: usize = 0;
+    while written < total_bytes {
+        let remaining = total_bytes.saturating_sub(written);
+        let to_write = if remaining >= chunk.len() {
+            chunk.as_slice()
+        } else {
+            STDERR_FLOOD_LINE
+        };
+        stderr.write_all(to_write)?;
+        written = written.saturating_add(to_write.len());
+    }
+    stderr.flush()
+}
+
+fn build_flood_chunk() -> Vec<u8> {
+    let mut chunk = Vec::with_capacity(STDERR_FLOOD_LINE.len() * STDERR_FLOOD_CHUNK_REPEATS);
+    for _ in 0..STDERR_FLOOD_CHUNK_REPEATS {
+        chunk.extend_from_slice(STDERR_FLOOD_LINE);
+    }
+    chunk
 }
 
 pub(crate) fn exit_code(options: &ScriptOptions) -> i32 {
@@ -140,8 +185,12 @@ fn format_dump_env_args(
 }
 
 fn write_and_flush(text: &str) -> std::io::Result<()> {
+    write_bytes_and_flush(text.as_bytes())
+}
+
+fn write_bytes_and_flush(bytes: &[u8]) -> std::io::Result<()> {
     let mut stderr = std::io::stderr().lock();
-    stderr.write_all(text.as_bytes())?;
+    stderr.write_all(bytes)?;
     stderr.flush()
 }
 
@@ -156,21 +205,11 @@ pub(crate) fn apply_secret_passthrough_flag(
         PASSWORD_FLAG => {
             parse_text_arg(PASSWORD_FLAG, args.next())?;
         }
-        AUTH_TOKEN_FLAG => {
-            parse_text_arg(AUTH_TOKEN_FLAG, args.next())?;
-        }
-        USE_TOKEN_FLAG => {}
         _ if arg.starts_with(TOKEN_FLAG_PREFIX) => {
             ignore_prefixed_text_arg(arg, TOKEN_FLAG_PREFIX)?;
         }
-        _ if arg.starts_with(TOKEN_COLON_PREFIX) => {
-            ignore_prefixed_text_arg(arg, TOKEN_COLON_PREFIX)?;
-        }
         _ if arg.starts_with(PASSWORD_FLAG_PREFIX) => {
             ignore_prefixed_text_arg(arg, PASSWORD_FLAG_PREFIX)?;
-        }
-        _ if arg.starts_with(SECRET_COLON_PREFIX) => {
-            ignore_prefixed_text_arg(arg, SECRET_COLON_PREFIX)?;
         }
         _ => return Ok(false),
     }
@@ -259,14 +298,12 @@ mod tests {
     #[test]
     fn accepts_and_validates_secret_passthrough_flags() {
         let mut args = vec![
-            "--token:YWJj=".to_owned(),
-            "--token:YWJjZA==".to_owned(),
-            "--secret:abc=def".to_owned(),
-            "--auth:token".to_owned(),
-            "COMPOUND_SECRET".to_owned(),
-            "--use-token".to_owned(),
+            "--token".to_owned(),
+            "token-val".to_owned(),
+            "--token=eq-val".to_owned(),
             "--password".to_owned(),
-            "REAL_PW".to_owned(),
+            "pw-val".to_owned(),
+            "--password=eq-pw".to_owned(),
         ]
         .into_iter();
         while let Some(arg) = args.next() {
@@ -278,8 +315,9 @@ mod tests {
             apply_secret_passthrough_flag("--unrelated", &mut empty),
             Ok(false)
         );
-        assert!(apply_secret_passthrough_flag("--token:", &mut empty).is_err());
-        assert!(apply_secret_passthrough_flag("--secret:", &mut empty).is_err());
-        assert!(apply_secret_passthrough_flag("--auth:token", &mut empty).is_err());
+        assert!(apply_secret_passthrough_flag("--token", &mut empty).is_err());
+        assert!(apply_secret_passthrough_flag("--token=", &mut empty).is_err());
+        assert!(apply_secret_passthrough_flag("--password", &mut empty).is_err());
+        assert!(apply_secret_passthrough_flag("--password=", &mut empty).is_err());
     }
 }

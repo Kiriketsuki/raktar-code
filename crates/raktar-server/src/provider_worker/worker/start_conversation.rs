@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use raktar_host::StartProcess;
-use raktar_launch::home_folder_from_env;
 use raktar_messages::FailureItem;
 use raktar_provider_acp::{AcpConnection, AcpError, SessionStart};
 
@@ -19,7 +18,8 @@ use super::{
 };
 use crate::command_task::ProviderInputReply;
 use crate::host_link::{
-    HostProcess, ScrubConfig, environment_variables, log_agent_start_error_output,
+    HostProcess, STEP_CONNECT, STEP_INITIALIZE, STEP_SESSION_NEW, STEP_SPAWN,
+    environment_variables, log_agent_start_failed,
 };
 
 impl WorkerActor {
@@ -50,26 +50,14 @@ impl WorkerActor {
             remove_environment: Vec::new(),
             working_folder: folder.to_string(),
         };
-        let home = home_folder_from_env(|name| std::env::var_os(name)).ok();
-        let home_text = home.as_deref().and_then(|path| path.to_str());
-        let scrub = ScrubConfig::from_launch(
-            &self.provider.environment,
-            &self.provider.arguments,
-            home_text,
-        );
-        let process = match HostProcess::start_with_scrub(
-            &self.links,
-            request,
-            self.config.stop_grace_ms,
-            scrub,
-        )
-        .await
-        {
-            Ok(process) => process,
-            Err(message) => {
-                return Err(self.fail_worker(failure(TAG_AGENT_START_FAILED, &message)));
-            }
-        };
+        let process =
+            match HostProcess::start(&self.links, request, self.config.stop_grace_ms).await {
+                Ok(process) => process,
+                Err(message) => {
+                    log_agent_start_failed(&self.provider.id, STEP_SPAWN, None);
+                    return Err(self.fail_worker(failure(TAG_AGENT_START_FAILED, &message)));
+                }
+            };
         let runtime = self.open_agent_connection(process, program).await?;
         // Store the runtime before initialize so a cancel or close stops the process cleanly.
         self.pending_conversation_open = None;
@@ -94,14 +82,7 @@ impl WorkerActor {
             Ok(connection) => connection,
             Err(error) => {
                 let exit = process.exit_code();
-                if let Some(excerpt) = process.take_error_output_excerpt() {
-                    log_agent_start_error_output(
-                        &self.provider.id,
-                        error.tag(),
-                        exit.flatten(),
-                        &excerpt,
-                    );
-                }
+                process.log_start_failure(&self.provider.id, STEP_CONNECT, exit.flatten());
                 process.stop().await;
                 return Err(self.fail_worker(failed_start(
                     StartStepKind::OpenConversation,
@@ -136,7 +117,10 @@ impl WorkerActor {
             }
             Err(error) => {
                 let exit = match self.agent.take() {
-                    Some(runtime) => self.close_failed_start_runtime(runtime, error.tag()).await,
+                    Some(runtime) => {
+                        self.close_failed_start_runtime(runtime, STEP_INITIALIZE)
+                            .await
+                    }
                     None => None,
                 };
                 Err(self.fail_worker(failed_start(StartStepKind::OpenConversation, &error, exit)))
@@ -178,8 +162,8 @@ impl WorkerActor {
         let Some(agent) = self.agent.as_mut() else {
             return Err(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
         };
-        // Disable error output before the agent receives a session to load or resume.
-        agent.process.disable_error_output();
+        // Disable start failure log before the agent receives a session to load or resume.
+        agent.process.disable_start_failure_log();
         let result = agent
             .connection
             .reactivate_session_detailed(native, Path::new(folder), opens_new_worker)
@@ -207,7 +191,8 @@ impl WorkerActor {
                     } else {
                         StartStepKind::ResumeConversation
                     };
-                    self.handle_session_error(&error, step, exit).await
+                    self.handle_session_error(&error, step, STEP_SESSION_NEW, exit)
+                        .await
                 }
             }
         }
@@ -237,8 +222,13 @@ impl WorkerActor {
                     .agent
                     .as_ref()
                     .and_then(|agent| agent.process.exit_code());
-                self.handle_session_error(&error, StartStepKind::OpenConversation, exit)
-                    .await
+                self.handle_session_error(
+                    &error,
+                    StartStepKind::OpenConversation,
+                    STEP_SESSION_NEW,
+                    exit,
+                )
+                .await
             }
         }
     }
@@ -311,26 +301,24 @@ impl WorkerActor {
         &mut self,
         error: &AcpError,
         step: StartStepKind,
+        log_step: &str,
         exit: Option<Option<i32>>,
     ) -> Result<(), FailureItem> {
         self.conversation.status = ConversationStatus::Error;
         self.publish_conversation();
         if is_fatal_connection_error(error) {
             let exit = match self.agent.take() {
-                Some(runtime) => self.close_failed_start_runtime(runtime, error.tag()).await,
+                Some(runtime) => self.close_failed_start_runtime(runtime, log_step).await,
                 None => exit,
             };
             let failure_item = failed_start(step, error, exit);
             return Err(self.fail_worker(failure_item));
         }
-        if let Some(agent) = self.agent.as_ref()
-            && let Some(excerpt) = agent.process.take_error_output_excerpt()
-        {
-            log_agent_start_error_output(
+        if let Some(agent) = self.agent.as_ref() {
+            agent.process.log_start_failure(
                 &self.provider.id,
-                error.tag(),
+                log_step,
                 agent.process.exit_code().flatten(),
-                &excerpt,
             );
         }
         Err(failed_start(step, error, exit))

@@ -179,6 +179,9 @@ pub struct ScriptOptions {
     pub fail_exit_code: Option<i32>,
     pub stderr_on_prompt: Option<String>,
     pub stderr_on_load: Option<String>,
+    pub(crate) stderr_flood_bytes: Option<usize>,
+    pub(crate) stderr_on_prompt_file: Option<String>,
+    pub(crate) stderr_on_load_file: Option<String>,
 }
 
 impl ScriptOptions {
@@ -385,6 +388,12 @@ mod tests {
             "prompt failed",
             "--stderr-on-load",
             "load failed",
+            "--stderr-flood-bytes",
+            "4096",
+            "--stderr-on-prompt-file",
+            "prompt.err",
+            "--stderr-on-load-file",
+            "load.err",
         ])
         .unwrap();
         assert_eq!(options.fail_stderr, vec!["first", "second"]);
@@ -396,6 +405,9 @@ mod tests {
         assert_eq!(options.fail_exit_code, Some(42));
         assert_eq!(options.stderr_on_prompt.as_deref(), Some("prompt failed"));
         assert_eq!(options.stderr_on_load.as_deref(), Some("load failed"));
+        assert_eq!(options.stderr_flood_bytes, Some(4096));
+        assert_eq!(options.stderr_on_prompt_file.as_deref(), Some("prompt.err"));
+        assert_eq!(options.stderr_on_load_file.as_deref(), Some("load.err"));
     }
 
     #[test]
@@ -414,6 +426,12 @@ mod tests {
                 .fail_stderr_pad_after,
             Some(0)
         );
+        assert_eq!(
+            parse(&["--stderr-flood-bytes", "0"])
+                .unwrap()
+                .stderr_flood_bytes,
+            Some(0)
+        );
     }
 
     #[test]
@@ -427,6 +445,9 @@ mod tests {
             "--fail-exit-code",
             "--stderr-on-prompt",
             "--stderr-on-load",
+            "--stderr-flood-bytes",
+            "--stderr-on-prompt-file",
+            "--stderr-on-load-file",
             "--token",
             "--password",
         ] {
@@ -436,6 +457,8 @@ mod tests {
         assert!(parse(&["--fail-stderr-pad-char", "ab"]).is_err());
         assert!(parse(&["--fail-stderr-pad-after", "-1"]).is_err());
         assert!(parse(&["--fail-stderr-pad-after", "abc"]).is_err());
+        assert!(parse(&["--stderr-flood-bytes", "-1"]).is_err());
+        assert!(parse(&["--stderr-flood-bytes", "abc"]).is_err());
         assert!(parse(&["--fail-exit-code", "bad"]).is_err());
         assert!(parse(&["--token="]).is_err());
         assert!(parse(&["--password="]).is_err());

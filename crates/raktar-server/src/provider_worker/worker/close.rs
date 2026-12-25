@@ -9,7 +9,6 @@ use super::{
     EVENT_CLOSE_TASK_FAILED, EVENT_CLOSE_TIMEOUT, MSG_SETTINGS_CHANGED, TAG_CLOSE_TASK_FAILED,
     TAG_CLOSE_TIMEOUT, TAG_SETTINGS_CHANGED, WorkerActor,
 };
-use crate::host_link::log_agent_start_error_output;
 
 impl WorkerActor {
     pub(super) async fn close_worker(&mut self, reason: CloseReason) {
@@ -89,7 +88,7 @@ impl WorkerActor {
     pub(super) async fn close_failed_start_runtime(
         &mut self,
         runtime: AgentRuntime,
-        cause: &str,
+        step: &str,
     ) -> Option<Option<i32>> {
         self.pending_conversation_open = None;
         let AgentRuntime {
@@ -101,9 +100,7 @@ impl WorkerActor {
         process.begin_stop();
         self.close_connection(connection).await;
         let exit = process.exit_code();
-        if let Some(excerpt) = process.take_error_output_excerpt() {
-            log_agent_start_error_output(&self.provider.id, cause, exit.flatten(), &excerpt);
-        }
+        process.log_start_failure(&self.provider.id, step, exit.flatten());
         process.stop().await;
         exit
     }

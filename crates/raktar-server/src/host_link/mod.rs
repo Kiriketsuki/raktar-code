@@ -8,19 +8,20 @@ use raktar_messages::LocalAgentEnvironmentVariable;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-mod error_output;
 mod io;
-mod redact;
 mod routes;
+mod start_failure;
 #[cfg(test)]
 mod tests;
 
-use error_output::ErrorOutputCollector;
-pub(crate) use error_output::log_agent_start_error_output;
 use io::run_writer;
 pub(crate) use io::{HostInputWriter, HostOutputReader};
-pub(crate) use redact::ScrubConfig;
 use routes::{Routes, RoutesInner, StartGuard, begin_shutdown, close_route, route_event};
+use start_failure::StartFailureLogGate;
+pub(crate) use start_failure::{
+    STEP_CONNECT, STEP_INITIALIZE, STEP_READY_CHECK, STEP_SESSION_NEW, STEP_SETUP, STEP_SPAWN,
+    log_agent_start_failed,
+};
 
 const PROCESS_START_FAILED_MESSAGE: &str = "process start failed";
 
@@ -81,33 +82,22 @@ pub(crate) struct HostProcess {
     input: Option<HostInputWriter>,
     output: Option<HostOutputReader>,
     exit_code: Arc<OnceLock<Option<i32>>>,
-    error_output: Arc<ErrorOutputCollector>,
+    start_failure_log: StartFailureLogGate,
     route_closed: bool,
     stopped: bool,
 }
 
 impl HostProcess {
     /// Start one process and register its event route before an event can be lost.
-    #[cfg(test)]
     pub(crate) async fn start(
         links: &HostLink,
         request: StartProcess,
         grace_ms: u64,
     ) -> Result<Self, String> {
-        Self::start_with_scrub(links, request, grace_ms, ScrubConfig::default()).await
-    }
-
-    /// Start one process with a launch scrub config and register its event route.
-    pub(crate) async fn start_with_scrub(
-        links: &HostLink,
-        request: StartProcess,
-        grace_ms: u64,
-        scrub: ScrubConfig,
-    ) -> Result<Self, String> {
         let (reply, reply_rx) = oneshot::channel();
         let links = links.clone();
         tokio::spawn(async move {
-            let result = start_process(&links, request, grace_ms, scrub).await;
+            let result = start_process(&links, request, grace_ms).await;
             if reply.send(result).is_err() {
                 // The caller is gone. The HostProcess drop stops the process.
             }
@@ -118,12 +108,12 @@ impl HostProcess {
         }
     }
 
-    pub(crate) fn disable_error_output(&self) {
-        self.error_output.disable();
+    pub(crate) fn disable_start_failure_log(&self) {
+        self.start_failure_log.disable();
     }
 
-    pub(crate) fn take_error_output_excerpt(&self) -> Option<String> {
-        self.error_output.take_excerpt()
+    pub(crate) fn log_start_failure(&self, agent: &str, step: &str, exit_code: Option<i32>) {
+        self.start_failure_log.log_once(agent, step, exit_code);
     }
 
     pub(crate) fn take_io(&mut self) -> Option<(HostInputWriter, HostOutputReader)> {
@@ -171,7 +161,6 @@ async fn start_process(
     links: &HostLink,
     request: StartProcess,
     grace_ms: u64,
-    scrub: ScrubConfig,
 ) -> Result<HostProcess, String> {
     let guard = StartGuard::begin(&links.routes);
     match links.handle.call(HostCall::StartProcess(request)).await {
@@ -180,9 +169,7 @@ async fn start_process(
             guard.register(process_id, sender);
             let (input_tx, input_rx) = mpsc::unbounded_channel();
             tokio::spawn(run_writer(links.handle.clone(), process_id, input_rx));
-            let error_output = Arc::new(ErrorOutputCollector::new(scrub));
-            let output =
-                HostOutputReader::new_with_error_output(receiver, Arc::clone(&error_output));
+            let output = HostOutputReader::new(receiver);
             let exit_code = output.exit_code_handle();
             Ok(HostProcess {
                 host: links.handle.clone(),
@@ -192,7 +179,7 @@ async fn start_process(
                 input: Some(HostInputWriter::new(input_tx)),
                 output: Some(output),
                 exit_code,
-                error_output,
+                start_failure_log: StartFailureLogGate::new(),
                 route_closed: false,
                 stopped: false,
             })

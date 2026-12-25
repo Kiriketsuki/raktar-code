@@ -11,18 +11,18 @@ use crate::engine_support::{
     send_payload, subscribe, wait_run_status, wait_snapshot,
 };
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_ERROR, PROVIDER_RECORD_KIND, RUN_RECORD_KIND,
-    THREAD_RECORD_KIND,
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_ERROR, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND,
+    RUN_RECORD_KIND, THREAD_RECORD_KIND,
 };
 use raktar_server::state_home;
 use raktar_store::{EventFilter, Store};
 use raktar_wire::{EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE, SEND_MESSAGE};
 use serde_json::{Value, json};
 
-pub const EVENT_AGENT_START_ERROR_OUTPUT: &str = "agent_start_error_output";
-pub const AGENT_ERROR_OUTPUT_MAX_CHARS: usize = 4_096;
-pub const SECRET_MARK: &str = "[redacted]";
-pub const HOME_MARK: &str = "~";
+pub const EVENT_AGENT_START_FAILED: &str = "agent_start_failed";
+pub const EVENT_HOST_EVENT_DROPPED: &str = "provider_worker_host_event_dropped";
+pub const STEP_INITIALIZE: &str = "initialize";
+pub const STEP_SPAWN: &str = "spawn";
 pub const PROVIDER_STATUS_READY: &str = "ready";
 pub const PROVIDER_STATUS_WARNING: &str = "warning";
 pub const RUN_STATUS_FAILED: &str = "failed";
@@ -41,6 +41,13 @@ const STORE_RECORD_KINDS: [&str; 4] = [
     ACTIVITY_ITEM_RECORD_KIND,
 ];
 
+pub struct CheckedSurfaces<'a> {
+    pub stderr: &'a [String],
+    pub provider_frame: Option<&'a Value>,
+    pub reply_body: Option<&'a str>,
+    pub projection: Option<&'a Value>,
+}
+
 pub fn run_warning_start_failure(
     home: &TempHome,
     command_id: &str,
@@ -58,7 +65,7 @@ pub fn run_warning_start_failure(
         PROVIDER_STATUS_WARNING,
     );
     let output = server.stop_in_order();
-    let entry = first_start_error_log(&output.stderr);
+    let entry = first_start_failure_log(&output.stderr);
     (output.stderr, entry)
 }
 
@@ -90,18 +97,11 @@ pub fn configure_agent_with_env(
         &server.session,
         command_id,
         LOCAL_AGENT_SETTINGS_UPDATE,
-        json!({
-            "enabled": true,
-            "executable": executable,
-            "arguments": arguments,
-            "environment_variables": env_vars,
-        }),
+        json!({ "enabled": true, "executable": executable, "arguments": arguments, "environment_variables": env_vars }),
     );
     assert_eq!(response.status, HTTP_OK);
     wait_for_env_part(env_client, PART_LOCAL_AGENT_SETTINGS, |_| true);
-    let record = wait_for_env_part(env_client, PART_PROVIDER_RECORDS, |value| {
-        value[0]["found"] == true
-    });
+    let record = wait_for_env_part(env_client, PART_PROVIDER_RECORDS, |v| v[0]["found"] == true);
     assert_eq!(record["value"][0]["status"], expected_status);
     record
 }
@@ -115,11 +115,11 @@ pub fn wait_for_env_part(
     loop {
         assert!(Instant::now() < deadline, "timed out waiting for {part}");
         let frame = expect_frame(client);
-        if frame.kind == EnvelopeKind::Update
+        let matches = frame.kind == EnvelopeKind::Update
             && frame.name == ENVIRONMENT_STREAM
             && frame.payload["part"] == part
-            && pred(&frame.payload["value"])
-        {
+            && pred(&frame.payload["value"]);
+        if matches {
             return frame.payload;
         }
     }
@@ -132,24 +132,23 @@ pub fn send_message_expect_failed(
 ) -> (String, String) {
     let (mut thread_ws, pass) = open_socket_with_pass(server.port, &server.session);
     server.process.register_secret(&pass);
-    subscribe(
-        &mut thread_ws,
-        THREAD_SUB_ID,
-        THREAD_STREAM,
-        json!({"thread_id": THREAD_ID, "stream_text": false}),
-    );
+    let sub = json!({"thread_id": THREAD_ID, "stream_text": false});
+    subscribe(&mut thread_ws, THREAD_SUB_ID, THREAD_STREAM, sub);
     wait_snapshot(&mut thread_ws, THREAD_SUB_ID);
+    let payload = send_payload(THREAD_ID, message_id, "Trigger start failure", "automatic");
     let response = command_response(
         server.port,
         &server.session,
         command_id,
         SEND_MESSAGE,
-        send_payload(THREAD_ID, message_id, "Trigger start failure", "automatic"),
+        payload,
     );
     assert_eq!(response.status, HTTP_OK);
     let reply_body = String::from_utf8_lossy(&response.body).into_owned();
-    let run_id = wait_run_status(&mut thread_ws, RUN_STATUS_FAILED);
-    (reply_body, run_id)
+    (
+        reply_body,
+        wait_run_status(&mut thread_ws, RUN_STATUS_FAILED),
+    )
 }
 
 pub fn assert_error_item_exists(projection: &Value, run_id: &str) {
@@ -161,66 +160,117 @@ pub fn assert_error_item_exists(projection: &Value, run_id: &str) {
     assert!(found, "expected an error item for failed run {run_id}");
 }
 
-pub fn assert_excerpt_logged_only_in_stderr(
-    stderr: &[String],
-    provider_frame: &Value,
-    reply_body: &str,
-    projection: &Value,
-    home: &TempHome,
-    expected_exit_code: i64,
-    marker: &str,
-) {
-    let logs = start_error_logs(stderr);
-    assert!(
-        logs.iter().any(|entry| entry["cause"] == "check-failed"),
-        "expected ready check start error log"
-    );
-    assert!(
-        logs.iter()
-            .any(|entry| entry["cause"] == "transport-closed"),
-        "expected worker start error log"
-    );
-    for entry in &logs {
-        assert_eq!(entry["exit_code"], expected_exit_code);
-        let excerpt = entry["excerpt"].as_str().expect("excerpt text");
-        assert!(excerpt.contains(marker));
+const ALLOWED_START_FAILURE_KEYS: [&str; 8] = [
+    "timestamp",
+    "level",
+    "component",
+    "event",
+    "agent",
+    "step",
+    "exit_code",
+    "message",
+];
+
+pub fn assert_start_failure_entry(entry: &Value, expected_step: &str, expected_exit_code: i64) {
+    assert_eq!(entry["event"], EVENT_AGENT_START_FAILED);
+    assert_eq!(entry["agent"], LOCAL_PROVIDER_ID);
+    assert_eq!(entry["step"], expected_step);
+    assert_eq!(entry["exit_code"], expected_exit_code);
+    assert!(entry.get("excerpt").is_none(), "unexpected excerpt field");
+    let keys = entry.as_object().expect("json object");
+    for key in keys.keys() {
+        assert!(
+            ALLOWED_START_FAILURE_KEYS.contains(&key.as_str()),
+            "unexpected field {key:?} on agent_start_failed log"
+        );
     }
-    assert!(!provider_frame.to_string().contains(marker));
-    assert!(!reply_body.contains(marker));
-    assert!(!projection.to_string().contains(marker));
-    assert_store_excludes(home, marker);
 }
 
-pub fn assert_store_excludes(home: &TempHome, marker: &str) {
+pub fn assert_no_agent_text_anywhere(
+    surfaces: &CheckedSurfaces<'_>,
+    home: &TempHome,
+    forbidden: &[&str],
+    home_text: Option<&str>,
+    label: &str,
+) {
+    assert_surfaces_exclude(surfaces, forbidden, home_text, label);
     let store = Store::open(state_home::database_path(&home.path)).expect("open store");
-    for event in store
-        .read_events(&EventFilter::default())
-        .expect("read events")
-    {
-        assert!(!event.payload.contains(marker), "event leaked excerpt");
+    for event in store.read_events(&EventFilter::default()).expect("events") {
+        assert_text_excludes(&event.payload, forbidden, home_text, "event", label);
     }
-    for record in store.command_records().expect("read command records") {
-        if let Some(reply) = record.reply_text.as_deref() {
-            assert!(!reply.contains(marker), "command reply leaked excerpt");
-        }
-        if let Some(error) = record.error.as_deref() {
-            assert!(!error.contains(marker), "command error leaked excerpt");
+    for record in store.command_records().expect("command records") {
+        for text in [record.reply_text, record.error].into_iter().flatten() {
+            assert_text_excludes(&text, forbidden, home_text, "command record", label);
         }
     }
+    assert_read_models_exclude(&store, forbidden, home_text, label);
+}
+
+pub fn assert_settings_secrets_absent(
+    surfaces: &CheckedSurfaces<'_>,
+    home: &TempHome,
+    forbidden: &[&str],
+    label: &str,
+) {
+    assert_surfaces_exclude(surfaces, forbidden, None, label);
+    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
+    assert_read_models_exclude(&store, forbidden, None, label);
+}
+
+fn assert_read_models_exclude(
+    store: &Store,
+    forbidden: &[&str],
+    home_text: Option<&str>,
+    label: &str,
+) {
     for kind in STORE_RECORD_KINDS {
         for row in store.read_model_rows(kind).expect("read model rows") {
-            assert!(!row.record_text.contains(marker), "{kind} leaked excerpt");
+            assert_text_excludes(&row.record_text, forbidden, home_text, kind, label);
         }
+    }
+}
+
+fn assert_surfaces_exclude(
+    surfaces: &CheckedSurfaces<'_>,
+    forbidden: &[&str],
+    home_text: Option<&str>,
+    label: &str,
+) {
+    for line in surfaces.stderr {
+        assert_text_excludes(line, forbidden, home_text, "server stderr", label);
+    }
+    let provider_text = surfaces.provider_frame.map(Value::to_string);
+    let projection_text = surfaces.projection.map(Value::to_string);
+    let pairs = [
+        ("provider record", provider_text.as_deref()),
+        ("http reply", surfaces.reply_body),
+        ("thread projection", projection_text.as_deref()),
+    ];
+    for (name, text) in pairs.into_iter().filter_map(|(n, v)| v.map(|t| (n, t))) {
+        assert_text_excludes(text, forbidden, home_text, name, label);
+    }
+}
+
+fn assert_text_excludes(
+    text: &str,
+    forbidden: &[&str],
+    home_text: Option<&str>,
+    surface: &str,
+    label: &str,
+) {
+    for value in forbidden {
+        assert!(!text.contains(value), "{label}: {surface} leaked {value}");
+    }
+    if let Some(path_text) = home_text {
+        assert!(
+            !contains_home_path(text, path_text),
+            "{label}: {surface} leaked home path"
+        );
     }
 }
 
 pub fn env_var_json(name: &str, value: &str, sensitive: bool) -> Value {
-    json!({
-        "name": name,
-        "value": value,
-        "sensitive": sensitive,
-        "redacted": false,
-    })
+    json!({"name": name, "value": value, "sensitive": sensitive, "redacted": false})
 }
 
 pub fn write_temp_file(home: &TempHome, name: &str, content: &str) -> String {
@@ -229,47 +279,26 @@ pub fn write_temp_file(home: &TempHome, name: &str, content: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-pub fn start_error_logs(stderr: &[String]) -> Vec<Value> {
-    parse_logs(stderr)
-        .into_iter()
-        .filter(|log| log["event"] == EVENT_AGENT_START_ERROR_OUTPUT)
-        .collect()
+pub fn start_failure_logs(stderr: &[String]) -> Vec<Value> {
+    logs_by_event(stderr, EVENT_AGENT_START_FAILED)
 }
 
-pub fn first_start_error_log(stderr: &[String]) -> Value {
-    start_error_logs(stderr)
+pub fn first_start_failure_log(stderr: &[String]) -> Value {
+    start_failure_logs(stderr)
         .into_iter()
         .next()
-        .expect("expected agent_start_error_output log entry")
+        .expect("expected agent_start_failed log entry")
 }
 
-pub fn assert_stderr_excludes(stderr: &[String], forbidden: &[&str], case_label: &str) {
-    for line in stderr {
-        for value in forbidden {
-            assert!(
-                !line.contains(value),
-                "{case_label}: server stderr leaked {value}"
-            );
-        }
-    }
+pub fn host_event_dropped_logs(stderr: &[String]) -> Vec<Value> {
+    logs_by_event(stderr, EVENT_HOST_EVENT_DROPPED)
 }
 
-pub fn assert_home_path_redacted(
-    excerpt: &str,
-    stderr: &[String],
-    home_text: &str,
-    case_label: &str,
-) {
-    assert!(
-        !contains_home_path(excerpt, home_text),
-        "{case_label}: excerpt leaked home path"
-    );
-    for line in stderr {
-        assert!(
-            !contains_home_path(line, home_text),
-            "{case_label}: server stderr leaked home path"
-        );
-    }
+fn logs_by_event(stderr: &[String], event_name: &str) -> Vec<Value> {
+    parse_logs(stderr)
+        .into_iter()
+        .filter(|log| log["event"] == event_name)
+        .collect()
 }
 
 pub fn contains_home_path(line: &str, home_text: &str) -> bool {

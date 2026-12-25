@@ -7,10 +7,6 @@ use futures::io::{AsyncRead, AsyncWrite};
 use raktar_host::{HostCall, HostEvent, HostHandle, HostReply, OutputStream, ProcessId};
 use tokio::sync::mpsc;
 
-use super::error_output::ErrorOutputCollector;
-#[cfg(test)]
-use super::redact::ScrubConfig;
-
 pub(crate) async fn run_writer(
     host: HostHandle,
     process_id: ProcessId,
@@ -69,29 +65,16 @@ pub(crate) struct HostOutputReader {
     offset: usize,
     closed: bool,
     exit_code: Arc<OnceLock<Option<i32>>>,
-    error_output: Arc<ErrorOutputCollector>,
 }
 
 impl HostOutputReader {
-    #[cfg(test)]
     pub(crate) fn new(receiver: mpsc::UnboundedReceiver<HostEvent>) -> Self {
-        Self::new_with_error_output(
-            receiver,
-            Arc::new(ErrorOutputCollector::new(ScrubConfig::default())),
-        )
-    }
-
-    pub(crate) fn new_with_error_output(
-        receiver: mpsc::UnboundedReceiver<HostEvent>,
-        error_output: Arc<ErrorOutputCollector>,
-    ) -> Self {
         Self {
             receiver,
             current: Vec::new(),
             offset: 0,
             closed: false,
             exit_code: Arc::new(OnceLock::new()),
-            error_output,
         }
     }
 
@@ -167,14 +150,14 @@ impl HostOutputReader {
     fn record_output(&mut self, stream: OutputStream, bytes: &[u8]) {
         match stream {
             OutputStream::StandardOutput => self.current.extend_from_slice(bytes),
-            OutputStream::StandardError => self.error_output.push_bytes(bytes),
+            OutputStream::StandardError => {}
         }
     }
 }
 
 impl Drop for HostOutputReader {
     fn drop(&mut self) {
-        // Drain queued error output and exit events before the receiver drops.
+        // Drain queued exit events before the receiver drops.
         self.drain_exited_events();
     }
 }

@@ -6,16 +6,17 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, FocusHandle, Modifiers, MouseButton, MouseDownEvent, Pixels, PlatformInput, Point,
-    TestAppContext, VisualTestContext, Window, div, point, px, size,
+    Context, FocusHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
 use raktar_app::control_look_rule::FocusOrigin;
 use raktar_app::route_view::TopBarContent;
 use raktar_app::theme::Theme;
 use raktar_app::top_bar::{
-    TOP_BAR_THREAD_TITLE_ID, TopBarActions, TopBarFocus, apply_top_bar_double_click,
-    main_window_top_bar_actions, render_top_bar_content, render_top_bar_for_platform,
+    TOP_BAR_FREE_DRAG_ID, TOP_BAR_PROJECT_DRAG_ID, TOP_BAR_THREAD_TITLE_ID, TopBarActions,
+    TopBarFocus, TopBarMiddle, apply_top_bar_double_click, main_window_top_bar_actions,
+    render_top_bar_content, render_top_bar_for_platform,
 };
 use raktar_app::top_bar_rule::{
     TOP_BAR_DOUBLE_CLICK_COUNT, TopBarDoubleClickAction, TopBarPlatform,
@@ -56,14 +57,10 @@ impl Render for Harness {
             .w(px(TOGGLE_WIDTH))
             .h_full()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let content = render_top_bar_content(
-            &theme,
-            &TopBarContent {
-                project_title: Some("Alpha".to_string()),
-                thread_title: Some("Fix header".to_string()),
-            },
-            self.overlay_open,
-        );
+        let content = TopBarContent {
+            project_title: Some("Alpha".to_string()),
+            thread_title: Some("Fix header".to_string()),
+        };
         let drag_count = Rc::clone(&self.drag_count);
         let double_clicks = Rc::clone(&self.double_clicks);
         let actions = TopBarActions {
@@ -81,7 +78,10 @@ impl Render for Harness {
                 true,
                 &focus,
                 leading,
-                content,
+                TopBarMiddle {
+                    content: &content,
+                    title_slot: None,
+                },
                 actions,
             ))
     }
@@ -367,21 +367,20 @@ impl Render for MainActionsHarness {
             close: &self.close,
             origin: FocusOrigin::Pointer,
         };
-        let content = render_top_bar_content(
-            &theme,
-            &TopBarContent {
-                project_title: Some("Alpha".to_string()),
-                thread_title: Some("Fix header".to_string()),
-            },
-            false,
-        );
+        let content = TopBarContent {
+            project_title: Some("Alpha".to_string()),
+            thread_title: Some("Fix header".to_string()),
+        };
         div().size_full().child(render_top_bar_for_platform(
             TopBarPlatform::Linux,
             &theme,
             true,
             &focus,
             div().w(px(TOGGLE_WIDTH)).h_full(),
-            content,
+            TopBarMiddle {
+                content: &content,
+                title_slot: None,
+            },
             main_window_top_bar_actions(false),
         ))
     }
@@ -429,4 +428,91 @@ fn h3c_main_window_free_space_double_click_routes_to_platform_action(cx: &mut Te
     let free = free_space_point(&mut visual);
     let propagate = mouse_down(&mut visual, free, TOP_BAR_DOUBLE_CLICK_COUNT);
     assert_eq!(propagate, cfg!(target_os = "windows"));
+}
+
+fn double_click_full(cx: &mut VisualTestContext, position: Point<Pixels>) -> bool {
+    for count in [SINGLE_CLICK_COUNT, TOP_BAR_DOUBLE_CLICK_COUNT] {
+        let down = MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: count,
+            first_mouse: false,
+        };
+        let propagate = cx
+            .update(|window, cx| window.dispatch_event(PlatformInput::MouseDown(down), cx))
+            .propagate;
+        let up = MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: count,
+        };
+        let _ = cx.update(|window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx));
+        cx.run_until_parked();
+        if count == TOP_BAR_DOUBLE_CLICK_COUNT {
+            return propagate;
+        }
+    }
+    true
+}
+
+#[gpui::test]
+fn b71_both_drag_strips_double_click_dispatch_maximize(cx: &mut TestAppContext) {
+    let (fixture, visual) = setup(cx, TopBarPlatform::Linux, false);
+    let project_drag = visual
+        .debug_bounds(TOP_BAR_PROJECT_DRAG_ID)
+        .expect("project drag strip");
+    let free_drag = visual
+        .debug_bounds(TOP_BAR_FREE_DRAG_ID)
+        .expect("free drag strip");
+    assert!(!mouse_down(
+        visual,
+        project_drag.center(),
+        TOP_BAR_DOUBLE_CLICK_COUNT
+    ));
+    assert!(!mouse_down(
+        visual,
+        free_drag.center(),
+        TOP_BAR_DOUBLE_CLICK_COUNT
+    ));
+    assert_eq!(
+        *fixture.double_clicks.borrow(),
+        vec![
+            TopBarDoubleClickAction::ZoomWindow,
+            TopBarDoubleClickAction::ZoomWindow,
+        ]
+    );
+}
+
+#[gpui::test]
+fn b71_b2_title_double_click_renames_without_maximizing(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "top-bar-title-rename-no-zoom", |_| {});
+    let catalog = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: PROJECT_ID.to_string(),
+            title: "Harbor".to_string(),
+            workspace_root: String::new(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: vec![ThreadRow::plain(THREAD_ID, PROJECT_ID, "Release plan")].into(),
+    };
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+        view.apply_catalog_data(catalog, cx);
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    support::draw(&mut visual);
+    let title = visual
+        .debug_bounds(TOP_BAR_THREAD_TITLE_ID)
+        .expect("thread title");
+    let propagate = double_click_full(&mut visual, title.center());
+    support::draw(&mut visual);
+    assert!(!propagate, "title double click must stop propagation");
+    assert!(with_main_view(&mut visual, window, |view, _, _| {
+        view.is_thread_rename_open()
+    }));
 }

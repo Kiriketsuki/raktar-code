@@ -14,6 +14,7 @@ use crate::approval_texts::{
 };
 
 pub const APPROVAL_ROW_STATUS_WAITING: &str = crate::thread_status::STATUS_WAITING;
+pub const APPROVAL_DECISION_DECLINE: &str = "decline";
 pub const APPROVAL_ANSWER_LIVE: &str = "live";
 /// The slice-1 local server grants every scope to the local desktop session.
 /// The add step uses the same value for its operate checks until scopes arrive here.
@@ -45,12 +46,18 @@ pub struct ApprovalRow {
     pub paths_unknown: bool,
     pub reason: Option<String>,
     pub status: String,
+    pub approval_decision: Option<String>,
+    pub tool_item_id: Option<String>,
     pub pending: Option<PendingApprovalRequest>,
 }
 
 impl ApprovalRow {
     pub fn shows_card(&self) -> bool {
         self.pending.is_some() && self.status == APPROVAL_ROW_STATUS_WAITING
+    }
+
+    pub fn is_declined(&self) -> bool {
+        self.approval_decision.as_deref() == Some(APPROVAL_DECISION_DECLINE)
     }
 }
 

@@ -75,6 +75,7 @@ pub(super) struct SplitPlanInput<'a> {
     pub(super) final_index: Option<usize>,
     pub(super) first_row: Option<&'a str>,
     pub(super) row_ids: &'a HashSet<&'a str>,
+    pub(super) tool_row_ids: &'a HashSet<&'a str>,
     pub(super) open_folds: &'a BTreeSet<String>,
     pub(super) presented_stop: bool,
     pub(super) cut_members: &'a HashSet<String>,
@@ -85,8 +86,13 @@ pub(super) fn build_run_plans(
     input: &SplitPlanInput<'_>,
     item_times: &mut ItemTimeLookup<'_>,
 ) -> (Vec<EndedPlan>, HashSet<String>) {
-    let (segments, standalone) =
-        partition_segments(input.info, input.rows, input.final_index, input.cut_members);
+    let (segments, standalone) = partition_segments(
+        input.info,
+        input.rows,
+        input.final_index,
+        input.cut_members,
+        input.tool_row_ids,
+    );
     let any_hidden = segments.iter().any(|segment| !segment.hidden.is_empty());
     if input.presented_stop || !any_hidden {
         return (Vec::new(), standalone);
@@ -100,6 +106,7 @@ fn partition_segments<'a>(
     rows: &[(usize, &'a TimelineRow)],
     final_index: Option<usize>,
     cut_members: &HashSet<String>,
+    tool_row_ids: &HashSet<&str>,
 ) -> (Vec<RunSegment<'a>>, HashSet<String>) {
     let mut segments = vec![empty_segment(None)];
     let mut standalone = HashSet::new();
@@ -115,7 +122,7 @@ fn partition_segments<'a>(
         if is_agent_row(row) {
             seen_agent = true;
         }
-        let visibility = ended_row_visibility(row, *index, final_index, cut_members);
+        let visibility = ended_row_visibility(row, *index, final_index, cut_members, tool_row_ids);
         if visibility.standalone {
             standalone.insert(row.item_id().to_string());
         }

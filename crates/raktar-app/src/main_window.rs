@@ -53,7 +53,7 @@ use crate::theme::{
     MAIN_CONTENT_PADDING, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, TRAFFIC_LIGHT_INSET_X,
     TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
-use crate::timeline_view::{TimelineEvent, TimelineView};
+use crate::timeline_view::TimelineView;
 use crate::welcome_gate_host::WelcomeGateHost;
 use crate::window_placement::{Placement, PlacementTracker, Rect, initial_placement};
 use crate::window_title::window_title;
@@ -342,27 +342,6 @@ impl MainWindow {
         self.apply_window_title(window);
         // Window shortcuts dispatch from the focused node, so start at the root.
         window.focus(&self.root_focus, cx);
-    }
-
-    fn install_timeline_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let timeline = self.timeline.clone();
-        let timeline_answer = cx.subscribe(
-            &timeline,
-            |view, _timeline, event: &crate::approval_view::ApprovalAnswerStarted, cx| {
-                view.on_other_approval_answer_started(&event.thread_id, &event.request_id, cx);
-            },
-        );
-        self._subscriptions.push(timeline_answer);
-        let timeline_events = cx.subscribe_in(
-            &self.timeline,
-            window,
-            |this, _timeline, event: &TimelineEvent, window, cx| match event {
-                TimelineEvent::OpenDiffFile(path) => {
-                    this.open_work_panel_diff_file(path, window, cx);
-                }
-            },
-        );
-        self._subscriptions.push(timeline_events);
     }
 
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {

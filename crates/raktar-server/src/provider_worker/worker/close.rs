@@ -85,6 +85,26 @@ impl WorkerActor {
         process.stop().await;
     }
 
+    pub(super) async fn close_failed_start_runtime(
+        &mut self,
+        runtime: AgentRuntime,
+        step: &str,
+    ) -> Option<Option<i32>> {
+        self.pending_conversation_open = None;
+        let AgentRuntime {
+            mut process,
+            connection,
+            initialized: _,
+            loaded_conversation: _,
+        } = runtime;
+        process.begin_stop();
+        self.close_connection(connection).await;
+        let exit = process.exit_code();
+        process.log_start_failure(&self.provider.id, step, exit.flatten());
+        process.stop().await;
+        exit
+    }
+
     async fn close_connection(&self, connection: AcpConnection) {
         // The blocking task owns the connection and its driver thread until the thread ends.
         // When the limit passes, this call returns and the caller stops the agent process next.

@@ -3,13 +3,40 @@
 use raktar_wire::{
     KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PAYLOAD_FIELD_BINDING,
     PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_DISPLAY_NAME, PAYLOAD_FIELD_REPLACED_BINDING,
-    SERVER_SETTINGS_SAVE, SessionToken,
+    SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE, SessionToken,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::connection::ConnectionClient;
 use crate::error::ClientError;
 use crate::http::HttpClient;
+
+const BAD_BINDING_RULE: &str = "the binding rule could not be encoded";
+const BAD_BINDING_REPLY: &str = "the keyboard binding reply is not valid";
+const BAD_RESET_REPLY: &str = "the server settings reset reply is not valid";
+
+/// One rejected settings file problem reported by the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsFileProblem {
+    pub kind: String,
+    pub message: String,
+}
+
+/// The server settings view in a reset reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerSettingsView {
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<SettingsFileProblem>,
+}
+
+/// Reply of the server settings reset command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerSettingsResetReply {
+    pub cursor: i64,
+    pub settings: ServerSettingsView,
+}
 
 /// One keyboard binding rule as sent in a command payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +84,22 @@ impl HttpClient {
             Value::Object(payload),
         )
         .await
+    }
+
+    pub async fn reset_server_settings(
+        &self,
+        session_token: &SessionToken,
+        command_id: &str,
+    ) -> Result<ServerSettingsResetReply, ClientError> {
+        let reply = self
+            .send_command(
+                session_token,
+                command_id,
+                SERVER_SETTINGS_RESET,
+                Value::Object(Map::new()),
+            )
+            .await?;
+        parse_reset_reply(reply)
     }
 
     pub async fn save_keyboard_binding(
@@ -113,12 +156,27 @@ impl HttpClient {
     }
 }
 
+impl ConnectionClient {
+    /// Reset a rejected server settings file with spec 15.
+    pub async fn reset_server_settings(
+        &self,
+        command_id: &str,
+    ) -> Result<ServerSettingsResetReply, ClientError> {
+        let reply = self
+            .command(command_id, SERVER_SETTINGS_RESET, Value::Object(Map::new()))
+            .await?;
+        parse_reset_reply(reply)
+    }
+}
+
 fn rule_json(rule: &BindingRule) -> Result<Value, ClientError> {
-    serde_json::to_value(rule)
-        .map_err(|_| ClientError::protocol("the binding rule could not be encoded"))
+    serde_json::to_value(rule).map_err(|_| ClientError::protocol(BAD_BINDING_RULE))
 }
 
 fn parse_binding_reply(value: Value) -> Result<BindingReply, ClientError> {
-    serde_json::from_value(value)
-        .map_err(|_| ClientError::protocol("the keyboard binding reply is not valid"))
+    serde_json::from_value(value).map_err(|_| ClientError::protocol(BAD_BINDING_REPLY))
+}
+
+fn parse_reset_reply(value: Value) -> Result<ServerSettingsResetReply, ClientError> {
+    serde_json::from_value(value).map_err(|_| ClientError::protocol(BAD_RESET_REPLY))
 }

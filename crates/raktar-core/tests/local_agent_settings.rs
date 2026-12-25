@@ -577,3 +577,39 @@ fn b159_b170_driver_config_marks_bad_source_and_distribution_unavailable() {
         assert!(error.contains(bad));
     }
 }
+
+#[test]
+fn r4_2_b159_b170_token_and_credential_url_values_never_echo_in_errors() {
+    let secrets = [
+        ("source", "ghp_AbCdEf1234567890GhIjKlMnOpQrStUvWx", "ghp_"),
+        ("source", "sk_live_Secret99", "sk_live"),
+        (
+            "source",
+            "https://alice:hunter2@proxy.example.com/agent",
+            "hunter2",
+        ),
+        (
+            "distribution_preference",
+            "ghp_AbCdEf1234567890GhIjKlMnOpQrStUvWx",
+            "ghp_",
+        ),
+        (
+            "distribution_preference",
+            "https://alice:hunter2@proxy.example.com/pkg",
+            "hunter2",
+        ),
+    ];
+    for (field, secret_value, marker) in secrets {
+        let text = encode_driver_config_record(field, secret_value);
+        let StoredProviderSettings::Unavailable { error, .. } =
+            decode_stored_provider_settings(&text).expect("must not reject file")
+        else {
+            panic!("bad {field} must mark provider unavailable");
+        };
+        assert!(error.contains(field), "error must name {field}: {error}");
+        assert!(
+            !error.contains(marker) && !error.contains(secret_value),
+            "error must not echo secret value: {error}"
+        );
+    }
+}

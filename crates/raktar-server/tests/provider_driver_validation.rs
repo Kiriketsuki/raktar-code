@@ -11,7 +11,8 @@ use raktar_core::{
     LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, PROVIDER_DRIVER_MAX_CHARS,
 };
 use raktar_messages::{
-    Event, VALUE_VERSION, Value as MessageValue, to_text, write as write_message,
+    Event, VALUE_VERSION, Value as MessageValue, read as read_message, record_field, to_text,
+    write as write_message,
 };
 use raktar_store::{CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind};
 use raktar_wire::{PROVIDER_RECORD_READ, SERVER_SETTINGS_SAVE, SETTINGS_FILE_REJECTED};
@@ -522,4 +523,58 @@ fn a48_b170_unknown_driver_marks_only_provider_unavailable_and_names_driver() {
     assert_eq!(save.status, 200);
     assert_eq!(card_name(port), UPDATED_NAME);
     let _ = process.finish();
+}
+
+fn sensitive_row(driver: &str, accent_color: &str, secret_value: &str) -> String {
+    let env_entry = MessageValue::Record(vec![
+        (
+            "name".to_string(),
+            MessageValue::Text("API_TOKEN".to_string()),
+        ),
+        (
+            "value".to_string(),
+            MessageValue::Text(secret_value.to_string()),
+        ),
+        ("sensitive".to_string(), MessageValue::Bool(true)),
+        ("redacted".to_string(), MessageValue::Bool(false)),
+    ]);
+    encode_record(vec![
+        ("driver", MessageValue::Text(driver.to_string())),
+        ("accent_color", MessageValue::Text(accent_color.to_string())),
+        ("enabled", MessageValue::Bool(true)),
+        ("environment", MessageValue::List(vec![env_entry])),
+    ])
+}
+
+#[test]
+fn b199_b159_sensitive_migration_keeps_bad_driver_and_accent_color() {
+    const MIGRATE_SECRET: &str = "migrate-secret-663-token";
+    let home = TempHome::new("drv-663-migration-keep");
+    ensure_schema(&home);
+    seed_good_display_name(&home);
+    let bad_row = sensitive_row("1bad", "   ", MIGRATE_SECRET);
+    seed_row(
+        &home,
+        LOCAL_AGENT_SETTINGS_KIND,
+        LOCAL_PROVIDER_ID,
+        &bad_row,
+    );
+    let (process, port, _startup_token) = spawn_server(&home);
+    let warning = process.wait_for_stderr_line(WARNING_EVENT, WAIT_TIMEOUT);
+    let parsed: Value = serde_json::from_str(&warning).expect("warning JSON");
+    assert_eq!(parsed["error_tag"], SETTINGS_FILE_REJECTED);
+    assert_ne!(card_name(port), SAVED_NAME);
+    let _ = process.finish();
+
+    let after = stored_row(&home, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID);
+    assert!(!after.contains(MIGRATE_SECRET));
+    let decoded = read_message(&after).expect("decode migrated row");
+    assert_eq!(
+        record_field(&decoded.value, "driver").expect("driver field"),
+        &MessageValue::Text("1bad".to_string())
+    );
+    assert_eq!(
+        record_field(&decoded.value, "accent_color").expect("accent_color field"),
+        &MessageValue::Text("   ".to_string())
+    );
 }

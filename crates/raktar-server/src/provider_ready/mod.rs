@@ -18,7 +18,6 @@ use raktar_messages::{FromValue, LocalAgentSettingsSaved, ProviderRecord, Provid
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
-use uuid::Uuid;
 
 use crate::command_task::{CommandHandle, LiveEvent};
 use crate::host_link::{HostLink, HostLinkTasks, spawn_host_link};
@@ -28,7 +27,9 @@ use crate::timestamp::ServerTime;
 
 use events::{handle_ready_event, wait_for_event};
 use requests::{CheckRequestSource, ReadyTrigger, TriggerInbox};
-use settings_source::{load_local_enabled, load_local_settings, load_other_unavailable_providers};
+use settings_source::{
+    commit_other_unavailable_providers, load_local_enabled, load_local_settings, record_input_for,
+};
 
 pub use config::{
     AGENT_VERSION_MAX_CHARS, MODEL_UPDATE_WAIT_TIMEOUT, PERIODIC_CHECK_INTERVAL,
@@ -305,7 +306,7 @@ async fn run_initial_check(
     store: &StoreHandle,
     links: &HostLink,
 ) {
-    commit_other_unavailable_providers(state, commands, store).await;
+    commit_other_unavailable_providers(&state.config, commands, store).await;
     state.agent_enabled = load_local_enabled(store).await;
     load_start_record(state, commands, store, state.agent_enabled).await;
     if !state.agent_enabled {
@@ -313,31 +314,6 @@ async fn run_initial_check(
         return;
     }
     start_scheduled_check(state, store, links, CheckKind::Fresh);
-}
-
-async fn commit_other_unavailable_providers(
-    state: &ReadyState,
-    commands: &CommandHandle,
-    store: &StoreHandle,
-) {
-    for (provider_id, enabled, message) in load_other_unavailable_providers(store).await {
-        let time = match state.config.clock.now() {
-            Ok(time) => time,
-            Err(error) => {
-                log_clock_error(error.tag());
-                return;
-            }
-        };
-        let result = if enabled {
-            ProviderCheckResult::DetectionError { message }
-        } else {
-            ProviderCheckResult::Disabled
-        };
-        let input = record_input_for(&provider_id, &time, result);
-        if let Err(error) = commands.record_provider_check(input).await {
-            log_commit_error(error.tag());
-        }
-    }
 }
 
 async fn handle_live_event(
@@ -441,22 +417,6 @@ async fn commit_checking(
 
 fn record_input(time: &ServerTime, result: ProviderCheckResult) -> RecordProviderCheck {
     record_input_for(LOCAL_PROVIDER_ID, time, result)
-}
-
-fn record_input_for(
-    provider_id: &str,
-    time: &ServerTime,
-    result: ProviderCheckResult,
-) -> RecordProviderCheck {
-    RecordProviderCheck {
-        command_id: Uuid::new_v4().to_string(),
-        event_id: Uuid::new_v4().to_string(),
-        stream: String::new(),
-        occurred_at: time.timestamp.clone(),
-        provider_id: provider_id.to_string(),
-        checked_at: time.timestamp.clone(),
-        result,
-    }
 }
 
 fn start_scheduled_check(

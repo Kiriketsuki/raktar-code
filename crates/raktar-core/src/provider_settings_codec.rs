@@ -1,5 +1,5 @@
 use crate::local_agent_settings::{normalize_display_name, normalize_environment_variable};
-use crate::text::{cut_utf16, trim_white_space, utf16_length};
+use crate::text::{trim_white_space, utf16_length};
 use crate::{CoreError, SettingsFileRejected};
 use raktar_messages::{
     ErrorKind, FromValue, LocalAgentEnvironmentVariable, LocalAgentSettings, MessageError, ToValue,
@@ -15,7 +15,8 @@ pub const PROVIDER_DRIVER_MAX_CHARS: usize = 64;
 /// Spec 05 input limits: optional accent color is nonblank after trim.
 pub const LOCAL_AGENT_ACCENT_COLOR_MIN_CHARS: usize = 1;
 
-const DRIVER_CONFIG_ERROR_VALUE_MAX_CHARS: usize = 64;
+const SAFE_CONFIG_VALUE_MAX_CHARS: usize = 20;
+const SAFE_CONFIG_MAX_DIGITS: usize = 5;
 const VALID_DRIVER_SOURCES: [&str; 4] = ["registry", "local", "local_command", "local-command"];
 const VALID_DISTRIBUTION_PREFERENCES: [&str; 4] = ["automatic", "binary", "npx", "uvx"];
 const OPTIONAL_DRIVER_TEXT_FIELDS: [&str; 4] = [
@@ -23,6 +24,10 @@ const OPTIONAL_DRIVER_TEXT_FIELDS: [&str; 4] = [
     "agent_id",
     "local_command",
     "auth_method_id",
+];
+const SECRET_PREFIXES: [&str; 17] = [
+    "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "sk-", "sk_", "pk_", "rk_", "api_", "tok_", "pat_",
+    "key_", "xox", "bearer", "token", "secret",
 ];
 
 const FIELD_DRIVER: &str = "driver";
@@ -261,7 +266,8 @@ fn parse_driver_config(value: &Value) -> (String, Vec<String>, Option<String>) {
     match record_field(value, FIELD_DRIVER_CONFIG) {
         Ok(config @ Value::Record(_)) => scan_driver_fields(config, &mut scan),
         Ok(other) => scan.record_error(wrong_kind_error(FIELD_DRIVER_CONFIG, "record", other)),
-        Err(_) => {}
+        Err(error) if error.kind == ErrorKind::MissingField => {}
+        Err(_) => scan.record_error(unreadable_field_error(FIELD_DRIVER_CONFIG)),
     }
     (scan.executable, scan.arguments, scan.error)
 }
@@ -289,7 +295,8 @@ fn scan_executable(record: &Value, scan: &mut DriverConfigScan) {
             }
         }
         Ok(other) => scan.record_error(wrong_kind_error(FIELD_EXECUTABLE, "text", other)),
-        Err(_) => {}
+        Err(error) if error.kind == ErrorKind::MissingField => {}
+        Err(_) => scan.record_error(unreadable_field_error(FIELD_EXECUTABLE)),
     }
 }
 
@@ -300,7 +307,11 @@ fn scan_arguments(record: &Value, scan: &mut DriverConfigScan) {
             scan.record_error(wrong_kind_error(FIELD_ARGUMENTS, "list", other));
             return;
         }
-        Err(_) => return,
+        Err(error) if error.kind == ErrorKind::MissingField => return,
+        Err(_) => {
+            scan.record_error(unreadable_field_error(FIELD_ARGUMENTS));
+            return;
+        }
     };
     let mut parsed = Vec::with_capacity(items.len());
     for item in items {
@@ -322,22 +333,74 @@ fn scan_enum_field(record: &Value, field: &str, allowed: &[&str], scan: &mut Dri
         Ok(Value::Text(text)) => {
             let trimmed = trim_white_space(text);
             if !allowed.contains(&trimmed) {
-                let shown = sanitize_config_value(trimmed);
-                scan.record_error(format!(
-                    "Invalid driver configuration: {field} '{shown}' is not supported."
-                ));
+                scan.record_error(unsupported_enum_error(field, trimmed));
             }
         }
         Ok(other) => scan.record_error(wrong_kind_error(field, "text", other)),
-        Err(_) => {}
+        Err(error) if error.kind == ErrorKind::MissingField => {}
+        Err(_) => scan.record_error(unreadable_field_error(field)),
     }
 }
 
 fn scan_optional_text_field(record: &Value, field: &str, scan: &mut DriverConfigScan) {
     match record_field(record, field) {
-        Ok(Value::Text(_)) | Err(_) => {}
+        Ok(Value::Text(_)) => {}
         Ok(other) => scan.record_error(wrong_kind_error(field, "text", other)),
+        Err(error) if error.kind == ErrorKind::MissingField => {}
+        Err(_) => scan.record_error(unreadable_field_error(field)),
     }
+}
+
+fn unsupported_enum_error(field: &str, value: &str) -> String {
+    if is_safe_config_identifier(value) {
+        format!("Invalid driver configuration: {field} '{value}' is not supported.")
+    } else {
+        format!("Invalid driver configuration: {field} is not supported.")
+    }
+}
+
+fn is_safe_config_identifier(value: &str) -> bool {
+    let length = utf16_length(value);
+    if !(1..=SAFE_CONFIG_VALUE_MAX_CHARS).contains(&length) {
+        return false;
+    }
+    let mut characters = value.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic()
+        || !characters.all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        })
+    {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    if SECRET_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return false;
+    }
+    !looks_like_token(value)
+}
+
+fn looks_like_token(value: &str) -> bool {
+    let digits = value
+        .chars()
+        .filter(|character| character.is_ascii_digit())
+        .count();
+    let has_upper = value
+        .chars()
+        .any(|character| character.is_ascii_uppercase());
+    let has_lower = value
+        .chars()
+        .any(|character| character.is_ascii_lowercase());
+    digits > SAFE_CONFIG_MAX_DIGITS || (digits > 0 && has_upper && has_lower)
+}
+
+fn unreadable_field_error(field: &str) -> String {
+    format!("Invalid driver configuration: {field} could not be read.")
 }
 
 fn wrong_kind_error(field: &str, expected: &str, actual: &Value) -> String {
@@ -355,15 +418,4 @@ fn describe_bad_value(value: &Value) -> String {
         Value::Record(_) => "record".to_string(),
         Value::Variant { .. } => "variant".to_string(),
     }
-}
-
-fn sanitize_config_value(raw: &str) -> String {
-    let cleaned: String = trim_white_space(raw)
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect();
-    if cleaned.is_empty() {
-        return "(empty)".to_string();
-    }
-    cut_utf16(&cleaned, DRIVER_CONFIG_ERROR_VALUE_MAX_CHARS).to_string()
 }

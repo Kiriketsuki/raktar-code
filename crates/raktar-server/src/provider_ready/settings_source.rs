@@ -1,14 +1,21 @@
 //! Load local agent settings and resolve sensitive values for the ready check.
 
 use raktar_core::{
-    LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, StoredProviderSettings,
-    decode_stored_provider_settings,
+    LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, ProviderCheckResult, RecordProviderCheck,
+    StoredProviderSettings, decode_stored_provider_settings,
 };
 use raktar_messages::LocalAgentSettings;
+use uuid::Uuid;
 
+use crate::command_task::CommandHandle;
 use crate::logging::COMPONENT;
 use crate::store_task::StoreHandle;
+use crate::timestamp::ServerTime;
 use crate::value_records::read_value_record;
+
+use super::config::ReadyCheckConfig;
+
+const SETTINGS_FILE_REJECTED_TAG: &str = "settings-file-rejected";
 
 pub(super) async fn load_local_settings(store: &StoreHandle) -> Result<LocalAgentSettings, String> {
     let settings = match load_stored_provider(store).await {
@@ -22,10 +29,49 @@ pub(super) async fn load_local_enabled(store: &StoreHandle) -> bool {
     load_stored_provider(store).await.settings().enabled
 }
 
-/// Spec 05 B159 and spec 15 B170: collect other configured providers marked unavailable.
-pub(super) async fn load_other_unavailable_providers(
+/// Spec 05 B159 and spec 15 B170: record unavailable status for non-local configured providers.
+pub(super) async fn commit_other_unavailable_providers(
+    config: &ReadyCheckConfig,
+    commands: &CommandHandle,
     store: &StoreHandle,
-) -> Vec<(String, bool, String)> {
+) {
+    for (provider_id, enabled, message) in load_other_unavailable_providers(store).await {
+        let time = match config.clock.now() {
+            Ok(time) => time,
+            Err(error) => {
+                super::log_clock_error(error.tag());
+                return;
+            }
+        };
+        let result = if enabled {
+            ProviderCheckResult::DetectionError { message }
+        } else {
+            ProviderCheckResult::Disabled
+        };
+        let input = record_input_for(&provider_id, &time, result);
+        if let Err(error) = commands.record_provider_check(input).await {
+            super::log_commit_error(error.tag());
+        }
+    }
+}
+
+pub(super) fn record_input_for(
+    provider_id: &str,
+    time: &ServerTime,
+    result: ProviderCheckResult,
+) -> RecordProviderCheck {
+    RecordProviderCheck {
+        command_id: Uuid::new_v4().to_string(),
+        event_id: Uuid::new_v4().to_string(),
+        stream: String::new(),
+        occurred_at: time.timestamp.clone(),
+        provider_id: provider_id.to_string(),
+        checked_at: time.timestamp.clone(),
+        result,
+    }
+}
+
+async fn load_other_unavailable_providers(store: &StoreHandle) -> Vec<(String, bool, String)> {
     if store.settings_file_rejected() {
         return Vec::new();
     }
@@ -42,10 +88,12 @@ pub(super) async fn load_other_unavailable_providers(
         if row.key == LOCAL_PROVIDER_ID {
             continue;
         }
-        if let Ok(StoredProviderSettings::Unavailable { settings, error }) =
-            decode_stored_provider_settings(&row.record_text)
-        {
-            unavailable.push((row.key, settings.enabled, error));
+        match decode_stored_provider_settings(&row.record_text) {
+            Ok(StoredProviderSettings::Valid(_)) => {}
+            Ok(StoredProviderSettings::Unavailable { settings, error }) => {
+                unavailable.push((row.key, settings.enabled, error));
+            }
+            Err(_) => log_read_error(SETTINGS_FILE_REJECTED_TAG),
         }
     }
     unavailable
@@ -62,7 +110,7 @@ async fn load_stored_provider(store: &StoreHandle) -> StoredProviderSettings {
         Ok(Some(text)) => match decode_stored_provider_settings(&text) {
             Ok(decoded) => decoded,
             Err(_) => {
-                log_read_error("settings-file-rejected");
+                log_read_error(SETTINGS_FILE_REJECTED_TAG);
                 StoredProviderSettings::Valid(LocalAgentSettings::default())
             }
         },

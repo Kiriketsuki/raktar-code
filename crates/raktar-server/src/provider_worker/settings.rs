@@ -6,6 +6,7 @@ use raktar_core::{
 };
 use raktar_messages::{ConfiguredProviderRecord, FailureItem, LocalAgentSettings};
 
+use crate::logging::COMPONENT;
 use crate::store_task::StoreHandle;
 use crate::value_records::read_value_record;
 
@@ -14,6 +15,8 @@ use super::failure;
 const TAG_UNKNOWN_PROVIDER: &str = "unknown-provider";
 const TAG_PROVIDER_UNAVAILABLE: &str = "provider-unavailable";
 const TAG_PROVIDER_DISABLED: &str = "provider-disabled";
+const TAG_SETTINGS_FILE_REJECTED: &str = "settings-file-rejected";
+const EVENT_PROVIDER_SETTINGS_READ_FAILED: &str = "provider_settings_read_failed";
 const MSG_UNKNOWN_PROVIDER: &str = "the configured provider is unknown";
 const MSG_PROVIDER_UNAVAILABLE: &str = "the configured provider is unavailable";
 const MSG_PROVIDER_DISABLED: &str = "The provider is disabled.";
@@ -43,20 +46,31 @@ async fn load_other_provider_failure(store: &StoreHandle, provider_id: &str) -> 
     if store.settings_file_rejected() {
         return failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER);
     }
-    let Ok(Some(text)) = store
+    let row = match store
         .read_model_row(LOCAL_AGENT_SETTINGS_KIND, provider_id)
         .await
-    else {
+    {
+        Ok(row) => row,
+        Err(error) => {
+            log_provider_settings_error(error.tag());
+            return failure(TAG_PROVIDER_UNAVAILABLE, error.message());
+        }
+    };
+    let Some(text) = row else {
         return failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER);
     };
     match decode_stored_provider_settings(&text) {
+        Ok(StoredProviderSettings::Valid(_)) => failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER),
         Ok(StoredProviderSettings::Unavailable { settings, .. }) if !settings.enabled => {
             failure(TAG_PROVIDER_DISABLED, MSG_PROVIDER_DISABLED)
         }
         Ok(StoredProviderSettings::Unavailable { error, .. }) => {
             failure(TAG_PROVIDER_UNAVAILABLE, &error)
         }
-        _ => failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER),
+        Err(_) => {
+            log_provider_settings_error(TAG_SETTINGS_FILE_REJECTED);
+            failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE)
+        }
     }
 }
 
@@ -64,25 +78,47 @@ async fn load_worker_settings(store: &StoreHandle) -> Result<LocalAgentSettings,
     if store.settings_file_rejected() {
         return Ok(LocalAgentSettings::default());
     }
-    let row = store
+    let row = match store
         .read_model_row(LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID)
         .await
-        .map_err(|error| failure(TAG_PROVIDER_UNAVAILABLE, error.message()))?;
+    {
+        Ok(row) => row,
+        Err(error) => {
+            log_provider_settings_error(error.tag());
+            return Err(failure(TAG_PROVIDER_UNAVAILABLE, error.message()));
+        }
+    };
     let mut settings = match row {
-        Some(text) => match decode_stored_provider_settings(&text) {
-            Ok(StoredProviderSettings::Valid(settings)) => settings,
-            Ok(StoredProviderSettings::Unavailable { settings, .. }) if !settings.enabled => {
-                return Err(failure(TAG_PROVIDER_DISABLED, MSG_PROVIDER_DISABLED));
-            }
-            Ok(StoredProviderSettings::Unavailable { error, .. }) => {
-                return Err(failure(TAG_PROVIDER_UNAVAILABLE, &error));
-            }
-            Err(_) => return Err(failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE)),
-        },
+        Some(text) => decode_local_worker_row(&text)?,
         None => LocalAgentSettings::default(),
     };
     resolve_sensitive_values(store, &mut settings).await?;
     Ok(settings)
+}
+
+fn decode_local_worker_row(text: &str) -> Result<LocalAgentSettings, FailureItem> {
+    match decode_stored_provider_settings(text) {
+        Ok(StoredProviderSettings::Valid(settings)) => Ok(settings),
+        Ok(StoredProviderSettings::Unavailable { settings, .. }) if !settings.enabled => {
+            Err(failure(TAG_PROVIDER_DISABLED, MSG_PROVIDER_DISABLED))
+        }
+        Ok(StoredProviderSettings::Unavailable { error, .. }) => {
+            Err(failure(TAG_PROVIDER_UNAVAILABLE, &error))
+        }
+        Err(_) => {
+            log_provider_settings_error(TAG_SETTINGS_FILE_REJECTED);
+            Err(failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE))
+        }
+    }
+}
+
+fn log_provider_settings_error(tag: &str) {
+    tracing::warn!(
+        component = COMPONENT,
+        event = EVENT_PROVIDER_SETTINGS_READ_FAILED,
+        error_tag = tag,
+        message = "provider settings read failed"
+    );
 }
 
 async fn resolve_sensitive_values(

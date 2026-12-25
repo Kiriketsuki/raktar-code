@@ -109,6 +109,7 @@ impl SettingsScreen {
             return self.render_empty_message(theme);
         }
         let mut list = div()
+            .id(search_texts::SEARCH_RESULTS_ID)
             .debug_selector(|| search_texts::SEARCH_RESULTS_ID.to_string())
             .role(Role::List)
             .aria_label(search_texts::SEARCH_RESULTS_LABEL)

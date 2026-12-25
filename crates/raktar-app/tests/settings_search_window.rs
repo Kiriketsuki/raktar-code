@@ -516,7 +516,7 @@ fn b6_a2_jump_to_out_of_view_row_on_another_page_moves_row_below_head(cx: &mut T
 
 #[gpui::test]
 fn b6_focus_moves_to_selected_setting_stays_in_view_and_shows_key_mark(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_app(cx, "focus-origin", SHORT_WIDTH, SHORT_FOCUS_HEIGHT);
+    let (_dir, _window, mut visual) = open_app(cx, "focus-origin", SHORT_WIDTH, SHORT_FOCUS_HEIGHT);
     open_settings(&mut visual);
     type_in_search_box(&mut visual, QUERY_CLOCK);
     support::press(&mut visual, "enter");

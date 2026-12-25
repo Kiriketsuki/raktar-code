@@ -8,7 +8,7 @@ Built for **rattle, rust, and blood**.
 
 This is early work. Nothing is ready to use yet.
 The desktop app runs on Windows.
-Linux comes in this version, and today it opens no window there yet (#704).
+On Linux it opens its window, and the main steps there still need a check (#704).
 On macOS it comes later, and today it shows no text there yet (#706).
 
 ## Log files

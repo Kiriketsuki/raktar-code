@@ -4720,7 +4720,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "raktar-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "getrandom 0.4.4",
@@ -4745,7 +4745,7 @@ dependencies = [
 
 [[package]]
 name = "raktar-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "raktar-launch",
@@ -4761,14 +4761,14 @@ dependencies = [
 
 [[package]]
 name = "raktar-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "raktar-messages",
 ]
 
 [[package]]
 name = "raktar-fake-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "futures",
@@ -4779,7 +4779,7 @@ dependencies = [
 
 [[package]]
 name = "raktar-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "process-wrap",
@@ -4791,7 +4791,7 @@ dependencies = [
 
 [[package]]
 name = "raktar-launch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hmac",
  "serde",
@@ -4801,11 +4801,11 @@ dependencies = [
 
 [[package]]
 name = "raktar-messages"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "raktar-provider-acp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "futures",
@@ -4814,7 +4814,7 @@ dependencies = [
 
 [[package]]
 name = "raktar-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "futures",
@@ -4840,21 +4840,21 @@ dependencies = [
 
 [[package]]
 name = "raktar-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rusqlite",
 ]
 
 [[package]]
 name = "raktar-win32"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "raktar-wire"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",

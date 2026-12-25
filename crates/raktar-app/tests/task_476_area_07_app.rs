@@ -550,7 +550,7 @@ fn assert_above(label: &str, upper: Bounds<Pixels>, lower: Bounds<Pixels>) {
 
 fn long_agent_env() -> EnvironmentViewData {
     let long = "x".repeat(LONG_AGENT_LEN);
-    let profile = json!({"environment_identity": ENVIRONMENT_ID, "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1});
+    let profile = json!({"environment_identity": ENVIRONMENT_ID, "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": env!("CARGO_PKG_VERSION"), "protocol_version": 1});
     let rec = json!([{"provider_id": "local-acp", "status": "warning", "found": true, "version": long, "sign_in_status": "unauthenticated", "message": long, "checked_at": "2027-01-01T00:00:00Z", "models": [{"id": "default", "name": "Default", "default_flag": true}]}]);
     let agent = LocalAgentSettings {
         provider_id: "local-acp".to_string(),

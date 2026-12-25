@@ -130,8 +130,9 @@ mod tests {
 
     #[test]
     fn b56_header_names_version_and_system() {
-        let line = header_line("0.1.0", "macos");
-        assert!(line.contains("0.1.0"));
+        let version = env!("CARGO_PKG_VERSION");
+        let line = header_line(version, "macos");
+        assert!(line.contains(version));
         assert!(line.contains("macos"));
     }
 

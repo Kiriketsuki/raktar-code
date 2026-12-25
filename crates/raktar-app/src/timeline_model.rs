@@ -619,7 +619,7 @@ impl TimelineModel {
         let Some(record) = approval.pending.clone() else {
             return ApprovalPressOutcome::Ignored;
         };
-        let card = ApprovalCard::build(ApprovalCardInputs {
+        let allowed = ApprovalCard::can_answer(&ApprovalCardInputs {
             row: &approval,
             record: &record,
             has_state_operate: LOCAL_SESSION_CAN_OPERATE,
@@ -628,11 +628,6 @@ impl TimelineModel {
             running_answer: self.answers.running(request_id),
             failed_answer: self.answers.failed_reason(request_id),
         });
-        let allowed = card.actions_visible
-            && match decision {
-                ApprovalDecision::Approve => card.approve_enabled,
-                ApprovalDecision::Decline => card.decline_enabled,
-            };
         if !allowed {
             return ApprovalPressOutcome::Ignored;
         }

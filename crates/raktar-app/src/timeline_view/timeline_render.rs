@@ -43,7 +43,7 @@ impl TimelineView {
                 request_id: approval.request_id.clone(),
                 kind_word: ApprovalKind::from_wire(&approval.kind).kind_word(),
                 detail: ApprovalCard::detail_source(approval).to_string(),
-                reason: approval.reason.clone(),
+                reason: ApprovalCard::reason_source(approval).map(str::to_string),
             };
             if let Some(handle) = focus.get(&format!("approve:{id}")) {
                 actions.push((handle.clone(), stamp.clone()));

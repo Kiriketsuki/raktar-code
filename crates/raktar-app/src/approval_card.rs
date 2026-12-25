@@ -1,6 +1,7 @@
 //! Pure approval card view model and answer state of spec 12.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::Arc;
 
 use raktar_client::{AnswerApprovalRequestInput, ApprovalDecision, ClientError};
@@ -12,6 +13,7 @@ use crate::approval_texts::{
     APPROVAL_PATHS_UNKNOWN_NOTE, APPROVAL_STALE_NOTICE, APPROVAL_UNKNOWN_REQUEST_REASON,
     answer_error_text,
 };
+use crate::local_state::debug_text_len;
 
 pub const APPROVAL_ROW_STATUS_WAITING: &str = crate::thread_status::STATUS_WAITING;
 pub const APPROVAL_DECISION_DECLINE: &str = "decline";
@@ -23,11 +25,28 @@ const KIND_COMMAND: &str = "command";
 const KIND_FILE_CHANGE: &str = "file change";
 const KIND_FILE_READ: &str = "file read";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub fn normalize_reason(reason: Option<&str>) -> Option<&str> {
+    reason.filter(|text| !text.trim().is_empty())
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct PendingApprovalRequest {
     pub request_id: String,
     pub kind: String,
     pub answer_state: String,
+    pub reason: Option<String>,
+}
+
+impl fmt::Debug for PendingApprovalRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PendingApprovalRequest")
+            .field("request_id", &self.request_id)
+            .field("kind", &self.kind)
+            .field("answer_state", &self.answer_state)
+            .field("reason_len", &self.reason.as_deref().map(debug_text_len))
+            .finish()
+    }
 }
 
 impl PendingApprovalRequest {
@@ -36,7 +55,7 @@ impl PendingApprovalRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApprovalRow {
     pub item_id: String,
     pub run_id: Option<String>,
@@ -49,6 +68,25 @@ pub struct ApprovalRow {
     pub approval_decision: Option<String>,
     pub tool_item_id: Option<String>,
     pub pending: Option<PendingApprovalRequest>,
+}
+
+impl fmt::Debug for ApprovalRow {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ApprovalRow")
+            .field("item_id", &self.item_id)
+            .field("run_id", &self.run_id)
+            .field("request_id", &self.request_id)
+            .field("kind", &self.kind)
+            .field("detail_len", &debug_text_len(&self.detail))
+            .field("paths_unknown", &self.paths_unknown)
+            .field("reason_len", &self.reason.as_deref().map(debug_text_len))
+            .field("status", &self.status)
+            .field("approval_decision", &self.approval_decision)
+            .field("tool_item_id", &self.tool_item_id)
+            .field("pending", &self.pending)
+            .finish()
+    }
 }
 
 impl ApprovalRow {
@@ -98,7 +136,7 @@ impl ApprovalKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApprovalCardInputs<'a> {
     pub row: &'a ApprovalRow,
     pub record: &'a PendingApprovalRequest,
@@ -109,7 +147,22 @@ pub struct ApprovalCardInputs<'a> {
     pub failed_answer: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Debug for ApprovalCardInputs<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ApprovalCardInputs")
+            .field("row", &self.row)
+            .field("record", &self.record)
+            .field("has_state_operate", &self.has_state_operate)
+            .field("connection_ready", &self.connection_ready)
+            .field("answer_unavailable", &self.answer_unavailable)
+            .field("running_answer", &self.running_answer)
+            .field("failed_answer_len", &self.failed_answer.map(debug_text_len))
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApprovalCard {
     pub request_id: String,
     pub kind: ApprovalKind,
@@ -127,6 +180,28 @@ pub struct ApprovalCard {
     pub sending: Option<ApprovalDecision>,
 }
 
+impl fmt::Debug for ApprovalCard {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ApprovalCard")
+            .field("request_id", &self.request_id)
+            .field("kind", &self.kind)
+            .field("kind_word", &self.kind_word)
+            .field("kind_name", &self.kind_name)
+            .field("detail", &self.detail)
+            .field("reason", &self.reason)
+            .field("paths_note", &self.paths_note)
+            .field("stale_notice", &self.stale_notice)
+            .field("actions_visible", &self.actions_visible)
+            .field("approve_enabled", &self.approve_enabled)
+            .field("decline_enabled", &self.decline_enabled)
+            .field("answer_error", &self.answer_error)
+            .field("connection_ready", &self.connection_ready)
+            .field("sending", &self.sending)
+            .finish()
+    }
+}
+
 impl ApprovalCard {
     pub fn detail_source(row: &ApprovalRow) -> &str {
         if row.detail.is_empty() {
@@ -136,13 +211,25 @@ impl ApprovalCard {
         }
     }
 
+    pub fn reason_source(row: &ApprovalRow) -> Option<&str> {
+        normalize_reason(row.reason.as_deref()).or_else(|| {
+            row.pending
+                .as_ref()
+                .and_then(|record| normalize_reason(record.reason.as_deref()))
+        })
+    }
+
+    pub fn can_answer(input: &ApprovalCardInputs<'_>) -> bool {
+        input.record.is_live()
+            && !input.answer_unavailable
+            && input.row.status == APPROVAL_ROW_STATUS_WAITING
+            && input.has_state_operate
+            && input.running_answer.is_none()
+    }
+
     pub fn build(input: ApprovalCardInputs<'_>) -> Self {
         let detail = Arc::new(ApprovalText::parse(Self::detail_source(input.row)));
-        let reason = input
-            .row
-            .reason
-            .as_deref()
-            .map(|text| Arc::new(ApprovalText::parse(text)));
+        let reason = Self::reason_source(input.row).map(|text| Arc::new(ApprovalText::parse(text)));
         Self::build_with_texts(input, detail, reason)
     }
 

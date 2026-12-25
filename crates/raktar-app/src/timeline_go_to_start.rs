@@ -78,6 +78,10 @@ impl GoToStartState {
         if !self.active {
             return GoToStartAction::None;
         }
+        let Some(token) = next_token else {
+            self.reset();
+            return GoToStartAction::ScrollToFirstItem;
+        };
         if rows_added {
             self.empty_pages = 0;
         } else {
@@ -87,10 +91,6 @@ impl GoToStartState {
                 return GoToStartAction::None;
             }
         }
-        let Some(token) = next_token else {
-            self.reset();
-            return GoToStartAction::ScrollToFirstItem;
-        };
         if !self.seen_tokens.insert(token.to_string()) {
             self.reset();
             return GoToStartAction::None;
@@ -218,6 +218,24 @@ mod tests {
         assert_eq!(
             state.on_page_arrived(Some("e-cap"), false, false),
             GoToStartAction::None
+        );
+        assert!(!state.is_active());
+
+        // Reaching the final page (next_token = None) on the cap count still scrolls to item 0.
+        assert_eq!(
+            state.start(Some("f0"), false, false),
+            GoToStartAction::RequestNextPage
+        );
+        for step in 1..GO_TO_START_MAX_EMPTY_PAGES {
+            let token = format!("f{step}");
+            assert_eq!(
+                state.on_page_arrived(Some(&token), false, false),
+                GoToStartAction::RequestNextPage
+            );
+        }
+        assert_eq!(
+            state.on_page_arrived(None, false, false),
+            GoToStartAction::ScrollToFirstItem
         );
         assert!(!state.is_active());
     }

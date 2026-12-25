@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, Error as SqliteError, ffi};
+use rusqlite::{Connection, Error as SqliteError, OpenFlags, ffi};
 
 use crate::Store;
 use crate::error::StoreError;
@@ -67,7 +67,8 @@ pub struct PreStartDbSummary {
 
 /// Read schema versions, event rows, and read model rows without running migrations.
 pub fn inspect_pre_start_db(path: &Path) -> Result<PreStartDbSummary, StoreError> {
-    let connection = Connection::open(path).map_err(StoreError::from_rusqlite)?;
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(StoreError::from_rusqlite)?;
     let schema_versions = read_schema_versions(&connection)?;
     let event_rows = read_pre_start_events(&connection)?;
     let read_model_rows = read_pre_start_read_models(&connection)?;
@@ -129,7 +130,8 @@ fn read_pre_start_read_models(
 /// Excludes per-start telemetry rows (`startup_report` and `provider_record`
 /// check timestamps) that every normal server start refreshes.
 pub fn durable_state_snapshot(path: &Path) -> Result<String, StoreError> {
-    let connection = Connection::open(path).map_err(StoreError::from_rusqlite)?;
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(StoreError::from_rusqlite)?;
     let mut lines = read_schema_lines(&connection)?;
     let queries = [
         (
@@ -142,8 +144,7 @@ pub fn durable_state_snapshot(path: &Path) -> Result<String, StoreError> {
         ),
         (
             "projection_state",
-            "SELECT id, position = (SELECT COALESCE(MAX(seq), 0) FROM events) \
-             FROM projection_state ORDER BY id ASC",
+            "SELECT id, position FROM projection_state ORDER BY id ASC",
         ),
         (
             "command_records",
@@ -315,4 +316,53 @@ pub(crate) fn take_commit_sqlite_fault(slot: &mut Option<i32>) -> Result<(), Sto
         Some(TEST_SQLITE_FAILURE_DETAIL.to_string()),
     );
     Err(StoreError::from_rusqlite(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::{durable_state_snapshot, inspect_pre_start_db};
+
+    const MISSING_DB_FILE: &str = "state.db";
+
+    static NEXT_TEST_DIR_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let id = NEXT_TEST_DIR_ID.fetch_add(1, Ordering::Relaxed);
+            let dir = format!(
+                "raktar-store-test-support-{label}-{}-{id}",
+                std::process::id()
+            );
+            let path = std::env::temp_dir().join(dir);
+            fs::create_dir_all(&path).expect("create temp test folder");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn inspect_pre_start_db_fails_without_creating_missing_database() {
+        let folder = TempDir::new("missing-db");
+        let db_path = folder.path.join(MISSING_DB_FILE);
+        assert!(!db_path.exists());
+
+        assert!(inspect_pre_start_db(&db_path).is_err());
+        assert!(!db_path.exists());
+
+        assert!(durable_state_snapshot(&db_path).is_err());
+        assert!(!db_path.exists());
+    }
 }

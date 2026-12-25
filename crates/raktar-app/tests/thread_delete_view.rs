@@ -12,7 +12,7 @@ use gpui::{
     TestAppContext, VisualTestContext,
 };
 use jiff::Timestamp;
-use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
+use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadData, ThreadRow};
 use raktar_app::composer_texts::COPY_MESSAGE_LABEL;
 use raktar_app::control_look::install_focus_origin;
 use raktar_app::local_connection::LocalConnectionView;
@@ -572,7 +572,13 @@ fn b27_non_open_or_navigated_away_delete_changes_no_route(cx: &mut TestAppContex
 #[gpui::test]
 fn b27_e12_navigation_failure_shows_error_and_keeps_deleted(cx: &mut TestAppContext) {
     let seeded = seed_unsent_texts(&[T_NEWEST]);
-    let mut fix = open_fixture_with(cx, "delete-nav-error", three_threads(), move |store| {
+    let mut rows = three_threads();
+    rows[2].presented_run = Some(PresentedRunRow {
+        run_id: "r-fail".to_string(),
+        status: "failed".to_string(),
+        ..PresentedRunRow::default()
+    });
+    let mut fix = open_fixture_with(cx, "delete-nav-error", rows, move |store| {
         store.save_thread_texts(&seeded).expect("seed thread texts");
     });
     assert_eq!(
@@ -580,6 +586,9 @@ fn b27_e12_navigation_failure_shows_error_and_keeps_deleted(cx: &mut TestAppCont
         Some("unsent-t-newest")
     );
     open_route_with_data(&mut fix, T_NEWEST);
+    assert!(with_main(&mut fix.visual, fix.window, |v, _, _| v
+        .run_failure_notice()
+        .is_some()));
     with_main(&mut fix.visual, fix.window, |v, w, cx| {
         v.set_confirm_before_delete(false);
         v.set_next_delete_navigation_error(Some("route failed".to_string()));
@@ -593,17 +602,18 @@ fn b27_e12_navigation_failure_shows_error_and_keeps_deleted(cx: &mut TestAppCont
     wait_state_writes_settled(&mut fix);
     assert!(has_notice(&mut fix, DELETE_NAVIGATION_FAILED_NOTICE_ID));
     assert!(support::bounds_of(&mut fix.visual, &thread_row_id(T_NEWEST)).is_none());
-    let (phase, deleted_missing, oldest_title) =
+    let (phase, deleted_missing, oldest_title, failure_notice) =
         with_main(&mut fix.visual, fix.window, |v, _, _| {
             let cat = v.route_view().catalog();
             (
                 cat.phase,
                 cat.thread(T_NEWEST).is_none(),
                 cat.thread(T_OLDEST).map(|row| row.title.clone()),
+                v.run_failure_notice().is_some(),
             )
         });
     assert_eq!(phase, CatalogPhase::Live);
-    assert!(deleted_missing);
+    assert!(deleted_missing && !failure_notice);
     assert_eq!(oldest_title.as_deref(), Some("Oldest Updated"));
     assert_eq!(saved_unsent(&fix, T_NEWEST), None);
 }
@@ -692,6 +702,14 @@ fn spec_14_b166_saved_unsent_text_cleared_on_live_or_deleted_only(cx: &mut TestA
         Some("unsent-t-middle")
     );
     assert_eq!(saved_unsent(&fix, T_NEWEST), None);
+    assert_eq!(
+        saved_unsent(&fix, T_FOURTH).as_deref(),
+        Some("unsent-t-fourth")
+    );
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.apply_catalog_threads_deleted(&[T_FOURTH.to_string()], cx);
+    });
+    wait_state_writes_settled(&mut fix);
     assert_eq!(saved_unsent(&fix, T_FOURTH), None);
 }
 

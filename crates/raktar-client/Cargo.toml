@@ -16,7 +16,8 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 
 [dev-dependencies]
 raktar-launch = { path = "../raktar-launch" }
-raktar-server = { path = "../raktar-server" }
+raktar-server = { path = "../raktar-server", features = ["test-support"] }
+raktar-store = { path = "../raktar-store" }
 
 [lints]
 workspace = true

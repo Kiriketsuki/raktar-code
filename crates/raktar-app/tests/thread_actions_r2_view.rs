@@ -2,399 +2,21 @@
 
 mod support;
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-use gpui::{
-    AnyWindowHandle, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, point, px,
-    size,
-};
-use jiff::Timestamp;
-use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
-use raktar_app::control_look::{install_focus_origin, window_focus_origin};
+use gpui::{MouseButton, MouseMoveEvent, TestAppContext, point, px, size};
+use raktar_app::control_look::window_focus_origin;
 use raktar_app::control_look_rule::FocusOrigin;
 use raktar_app::draft_rows_view::draft_row_id;
-use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::local_state::{Draft, SavedThreadTexts, ThreadTextEntry, ThreadTextKey};
-use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
-use raktar_app::preferences::DevicePreferences;
-use raktar_app::route_view::Route;
-use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
+use raktar_app::local_state::Draft;
 use raktar_app::sidebar_discard_host::{thread_discard_id, thread_draft_mark_id};
-use raktar_app::storage::{FileStateStore, LocalStateStore};
-use raktar_app::theme::{SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT, Theme};
+use raktar_app::storage::LocalStateStore;
 use raktar_app::thread_actions_texts::DELETE_FAILED_NOTICE_PREFIX;
-use raktar_app::thread_delete_host::DeleteThreadCall;
 use raktar_app::thread_list_view::thread_row_id;
-use raktar_app::thread_rename_host::{RenameThreadCall, TOP_BAR_RENAME_FIELD_ID};
+use raktar_app::thread_rename_host::TOP_BAR_RENAME_FIELD_ID;
 use raktar_app::thread_rename_model::RenameTarget;
-use raktar_app::top_bar::{TOP_BAR_FREE_DRAG_ID, TOP_BAR_FREE_DRAG_MIN_WIDTH};
-use raktar_app::window_placement::{Placement, PlacementTracker};
-use raktar_app::work_panel_view::WORK_PANEL_TOGGLE_ID;
-use raktar_client::{
-    CatalogPhase, ConnectionState, DeleteThreadInput, DeleteThreadReply, RenameThreadInput,
-    ThreadPhase,
-};
-use serde_json::{Value, json};
-use support::composer::{TempDir, with_main_view as with_main};
-
-const ENV_ONE: &str = "env-1";
-const P1: &str = "p1";
-const T1: &str = "t1";
-const T2: &str = "t2";
-const TH_C: &str = "th-c";
-const TITLE1: &str = "Alpha Thread";
-const TITLE2: &str = "Beta Thread";
-const TITLE3: &str = "Gamma Thread";
-const MENU_DEL: &str = "menu-entry-1";
-const DIALOG_OK: &str = "dialog-confirm";
-const BAR_TITLE: &str = "top-bar-thread-title";
-const WIN_W: i32 = 1100;
-const WIN_H: i32 = 700;
-const NARROW_W: f32 = 480.0;
-const SCROLL_DN: f32 = -2000.0;
-const SCROLL_UP: f32 = 2000.0;
-const LONG_COUNT: usize = 32;
-const FRAMES: usize = 3;
-const ZERO: Duration = Duration::ZERO;
-const WRITE_LIMIT: Duration = Duration::from_secs(5);
-const WRITE_STEP: Duration = Duration::from_millis(5);
-const T_BASE: &str = "2027-01-01T00:00:00Z";
-
-#[derive(Default)]
-struct Calls {
-    renames: Mutex<Vec<(String, RenameThreadInput)>>,
-    deletes: Mutex<Vec<(String, DeleteThreadInput)>>,
-}
-
-impl RenameThreadCall for Calls {
-    fn start_rename_thread(&self, id: String, input: RenameThreadInput) {
-        self.renames.lock().expect("renames").push((id, input));
-    }
-}
-
-impl DeleteThreadCall for Calls {
-    fn start_delete_thread(&self, id: String, input: DeleteThreadInput) {
-        self.deletes.lock().expect("deletes").push((id, input));
-    }
-}
-
-struct Fix {
-    dir: TempDir,
-    win: AnyWindowHandle,
-    vis: VisualTestContext,
-    calls: Arc<Calls>,
-}
-
-impl Fix {
-    fn with<R>(
-        &mut self,
-        f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) -> R,
-    ) -> R {
-        with_main(&mut self.vis, self.win, f)
-    }
-    fn draw(&mut self) {
-        for _ in 0..FRAMES {
-            support::draw(&mut self.vis);
-        }
-    }
-    fn bounds(&mut self, id: &str) -> Option<Bounds<Pixels>> {
-        support::bounds_of(&mut self.vis, id)
-    }
-    fn click_pos(&mut self, pos: Point<Pixels>, btn: MouseButton) {
-        send_click(&mut self.vis, pos, btn, 1);
-        self.draw();
-    }
-    fn click_id(&mut self, id: &str, btn: MouseButton) {
-        let pos = self.bounds(id).expect("element bounds").center();
-        self.click_pos(pos, btn);
-    }
-    fn click_row(&mut self, id: &str, btn: MouseButton) {
-        self.click_id(&thread_row_id(id), btn);
-    }
-    fn dbl_title(&mut self) {
-        let pos = self.bounds(BAR_TITLE).expect("bar title").center();
-        send_click(&mut self.vis, pos, MouseButton::Left, 1);
-        send_click(&mut self.vis, pos, MouseButton::Left, 2);
-        self.draw();
-    }
-    fn press(&mut self, key: &'static str) {
-        support::press(&mut self.vis, key);
-        self.draw();
-    }
-    fn open_thread(&mut self, env: &str, id: &str, title: &str, proj: Option<Value>) {
-        self.with(|v, w, cx| {
-            v.open_route(route(env, id), w, cx);
-            v.apply_thread_data(Some(tdata(id, title, proj)), cx);
-        });
-        self.draw();
-    }
-    fn cat(&mut self, rows: Vec<ThreadRow>) {
-        self.with(|v, _, cx| v.apply_catalog_data(catalog(rows), cx));
-        self.draw();
-    }
-    fn reconnect(&mut self, env: &str) {
-        self.with(|v, _, cx| {
-            set_conn(v, None, ConnectionState::Reconnecting, cx);
-            set_conn(v, Some(env), ConnectionState::Connected, cx);
-        });
-    }
-    fn switch_env(&mut self, env: &str) {
-        self.reconnect(env);
-        self.cat(base_rows());
-    }
-    fn start_ren(&mut self, id: &str, target: RenameTarget) {
-        self.with(|v, w, cx| v.start_thread_rename(id, target, w, cx));
-        self.draw();
-    }
-    fn req_del(&mut self, id: &str, confirm: bool) {
-        self.with(|v, w, cx| {
-            v.set_confirm_before_delete(confirm);
-            v.request_thread_delete(id, w, cx);
-        });
-        self.draw();
-    }
-    fn del_reply(&mut self, cmd: String, cursor: i64) {
-        let ev = ShellEvent::DeleteThread {
-            command_id: cmd,
-            result: Ok(DeleteThreadReply { cursor }),
-        };
-        self.with(|v, _, cx| v.apply_shell_event(ev, ZERO, cx));
-        self.draw();
-    }
-    fn scroll(&mut self, dy: f32) {
-        let pos = point(
-            px(SIDEBAR_WIDTH / 2.0),
-            px(TOP_BAR_HEIGHT + SIDEBAR_ROW_HEIGHT * 2.0),
-        );
-        let delta = ScrollDelta::Pixels(point(px(0.0), px(dy)));
-        self.vis.simulate_event(ScrollEvent {
-            position: pos,
-            delta,
-            ..Default::default()
-        });
-        self.draw();
-    }
-    fn flags(&mut self) -> (bool, bool, bool) {
-        self.with(|v, _, cx| {
-            (
-                v.is_row_menu_open(),
-                v.is_thread_rename_open(),
-                v.is_delete_dialog_open(cx),
-            )
-        })
-    }
-    fn renames(&self) -> Vec<(String, RenameThreadInput)> {
-        self.calls.renames.lock().expect("renames").clone()
-    }
-    fn deletes(&self) -> Vec<(String, DeleteThreadInput)> {
-        self.calls.deletes.lock().expect("deletes").clone()
-    }
-    fn row_focused(&mut self, id: &str) -> bool {
-        self.with(|v, w, _| {
-            v.thread_row_focus_handle(id)
-                .is_some_and(|h| h.is_focused(w))
-        })
-    }
-    fn saved(&self, env: &str, id: &str) -> Option<String> {
-        let key = ThreadTextKey::new(env, id);
-        FileStateStore::new(self.dir.path())
-            .load_state()
-            .thread_texts
-            .unsent_text(&key)
-            .map(str::to_string)
-    }
-    fn wait_writes(&mut self) {
-        let deadline = Instant::now() + WRITE_LIMIT;
-        loop {
-            let pending = self.with(|v, _, cx| {
-                v.poll_state_writes_due(cx);
-                v.state_writes_pending(cx)
-            });
-            self.vis.run_until_parked();
-            if !pending {
-                self.draw();
-                return;
-            }
-            assert!(Instant::now() < deadline, "state writes timed out");
-            std::thread::sleep(WRITE_STEP);
-        }
-    }
-    fn assert_drag_clear(&mut self, sel: &str) {
-        let t = self.bounds(sel).expect("target bounds");
-        let d = self.bounds(TOP_BAR_FREE_DRAG_ID).expect("free drag");
-        let hit = t.origin.x.as_f32() < d.right().as_f32()
-            && t.right().as_f32() > d.origin.x.as_f32()
-            && t.origin.y.as_f32() < d.bottom().as_f32()
-            && t.bottom().as_f32() > d.origin.y.as_f32();
-        assert!(!hit, "{sel} overlapped drag: {t:?} vs {d:?}");
-        assert!(
-            d.size.width.as_f32() >= TOP_BAR_FREE_DRAG_MIN_WIDTH,
-            "drag narrow: {d:?}"
-        );
-    }
-}
-
-fn ts(s: &str) -> Timestamp {
-    s.parse().expect("timestamp")
-}
-fn row(id: &str, proj: &str, title: &str, created: Option<&str>) -> ThreadRow {
-    ThreadRow {
-        thread_id: id.into(),
-        project_id: proj.into(),
-        title: title.into(),
-        created_at: created.map(ts),
-        updated_at: created.map(ts),
-        ..ThreadRow::default()
-    }
-}
-fn base_rows() -> Vec<ThreadRow> {
-    vec![
-        row(T1, P1, TITLE1, Some("2027-01-01T00:00:00Z")),
-        row(T2, P1, TITLE2, Some("2027-01-02T00:00:00Z")),
-        row(TH_C, P1, TITLE3, Some("2027-01-03T00:00:00Z")),
-    ]
-}
-fn catalog(rows: Vec<ThreadRow>) -> CatalogData {
-    let p = ProjectRow {
-        project_id: P1.into(),
-        title: "Harbor".into(),
-        workspace_root: String::new(),
-        updated_at: Some(ts(T_BASE)),
-    };
-    CatalogData {
-        phase: CatalogPhase::Live,
-        projects: vec![p].into(),
-        threads: rows.into(),
-    }
-}
-fn route(env: &str, id: &str) -> Route {
-    Route::Thread {
-        environment_id: env.into(),
-        thread_id: id.into(),
-    }
-}
-fn tdata(id: &str, title: &str, proj: Option<Value>) -> ThreadData {
-    ThreadData {
-        thread_id: id.into(),
-        revision: 1,
-        phase: ThreadPhase::Live,
-        has_projection: true,
-        failure: None,
-        absent: false,
-        title: Some(title.into()),
-        note: None,
-        projection: proj.map(Arc::new),
-        item_overrides: None,
-    }
-}
-fn set_conn(
-    v: &mut MainWindow,
-    env: Option<&str>,
-    state: ConnectionState,
-    cx: &mut Context<MainWindow>,
-) {
-    let view = LocalConnectionView {
-        state,
-        identity: env.map(str::to_string),
-        ..LocalConnectionView::initial()
-    };
-    let snap = ShellSnapshot {
-        view,
-        server_ready: true,
-        readiness_seen: true,
-    };
-    v.apply_shell_event(ShellEvent::Snapshot(snap), ZERO, cx);
-}
-fn seed_texts(env: &str, ids: &[&str]) -> SavedThreadTexts {
-    let entry = |id: &str| ThreadTextEntry {
-        text: format!("unsent-{id}"),
-        message_id: None,
-        notice_offered: false,
-        sent_this_run: false,
-    };
-    let map = ids
-        .iter()
-        .map(|id| ((*id).to_string(), vec![entry(id)]))
-        .collect();
-    SavedThreadTexts {
-        environments: BTreeMap::from([(env.to_string(), map)]),
-    }
-}
-fn send_click(vis: &mut VisualTestContext, pos: Point<Pixels>, button: MouseButton, count: usize) {
-    let modifiers = gpui::Modifiers::none();
-    vis.simulate_event(MouseDownEvent {
-        button,
-        position: pos,
-        modifiers,
-        click_count: count,
-        first_mouse: false,
-    });
-    vis.simulate_event(MouseUpEvent {
-        button,
-        position: pos,
-        modifiers,
-        click_count: count,
-    });
-}
-fn open_fix(cx: &mut TestAppContext, name: &str, rows: Vec<ThreadRow>) -> Fix {
-    open_fix_with(cx, name, rows, |_| {})
-}
-fn install_app(cx: &mut TestAppContext, store: FileStateStore) {
-    let pl = Placement {
-        x: 0,
-        y: 0,
-        width: WIN_W,
-        height: WIN_H,
-        maximized: false,
-    };
-    cx.update(|app| {
-        app.set_global(DevicePreferences::defaults());
-        app.set_global(Theme::light());
-        install_focus_origin(app);
-        app.set_global(AppRuntime::new(
-            None::<ShellHandle>,
-            PlacementTracker::new(pl),
-            Some(store),
-            Instant::now(),
-        ));
-        open_main_window(app);
-    });
-    cx.run_until_parked();
-}
-fn open_fix_with(
-    cx: &mut TestAppContext,
-    name: &str,
-    rows: Vec<ThreadRow>,
-    prep: impl FnOnce(&FileStateStore),
-) -> Fix {
-    let dir = TempDir::new(name);
-    let store = FileStateStore::new(dir.path());
-    prep(&store);
-    install_app(cx, store);
-    let win = cx.windows()[0];
-    let mut vis = VisualTestContext::from_window(win, cx);
-    support::activate(&mut vis);
-    let calls = Arc::new(Calls::default());
-    let mut fix = Fix {
-        dir,
-        win,
-        vis,
-        calls: calls.clone(),
-    };
-    fix.with(|v, _, cx| {
-        set_conn(v, Some(ENV_ONE), ConnectionState::Connected, cx);
-        v.welcome_start_without_agent(cx);
-        v.set_rename_call(calls.clone());
-        v.set_delete_call(calls);
-        v.apply_catalog_data(catalog(rows), cx);
-        v.poll_at(ZERO, cx);
-    });
-    fix.draw();
-    fix
-}
+use raktar_app::work_panel_view::{WORK_PANEL_TOGGLE_ID, work_panel_tab_id};
+use raktar_client::{ClientError, ConnectionState, FailureReason};
+use serde_json::json;
+use support::thread_actions_fix::*;
 
 #[gpui::test]
 fn d1_environment_identity_change_closes_menu_rename_and_dialog_and_blocks_cross_env_delete(
@@ -434,19 +56,35 @@ fn d2_lost_connection_delete_resolves_on_reconnect_catalog_and_allows_retry(
     let mut fix = open_fix_with(cx, "r2-d2", base_rows(), move |s| {
         s.save_thread_texts(&seeded).expect("seed")
     });
-    fix.req_del(T1, false);
-    fix.switch_env(ENV_ONE);
-    assert!(
-        fix.with(|v, _, cx| v.notice_ids(cx))
+    let has_err = |f: &mut Fix| {
+        f.with(|v, _, cx| v.notice_ids(cx))
             .iter()
             .any(|id| id.starts_with(DELETE_FAILED_NOTICE_PREFIX))
+    };
+    fix.req_del(T1, false);
+    let c1 = fix.deletes()[0].0.clone();
+    fix.del_res(
+        c1,
+        Err(ClientError::transport(
+            FailureReason::ConnectionBreak,
+            "drop",
+        )),
     );
+    assert!(!has_err(&mut fix));
+    fix.switch_env(ENV_ONE);
+    assert!(has_err(&mut fix));
     fix.req_del(T1, false);
     assert_eq!(fix.deletes().len(), 2);
 
     fix.open_thread(ENV_ONE, T2, TITLE2, None);
     fix.req_del(T2, false);
-    fix.reconnect(ENV_ONE);
+    let c2 = fix.deletes()[2].0.clone();
+    fix.with(|v, _, cx| set_conn(v, None, ConnectionState::Reconnecting, cx));
+    fix.del_res(
+        c2,
+        Err(ClientError::transport(FailureReason::TimeLimit, "timeout")),
+    );
+    fix.with(|v, _, cx| set_conn(v, Some(ENV_ONE), ConnectionState::Connected, cx));
     let rem = vec![base_rows()[0].clone(), base_rows()[2].clone()];
     fix.cat(rem.clone());
     fix.cat(rem);
@@ -515,16 +153,46 @@ fn d5_top_bar_title_and_rename_field_sit_outside_free_drag_and_narrow_keeps_drag
 #[gpui::test]
 fn d6_top_bar_rename_blur_to_any_button_cancels_by_mouse_and_tab(cx: &mut TestAppContext) {
     let mut fix = open_fix(cx, "r2-d6", base_rows());
-    fix.open_thread(ENV_ONE, T1, TITLE1, None);
+    let tool = json!({
+        "item_id": "tool-1", "thread_id": T1, "run_id": "r1", "ordinal": 1,
+        "type": "command", "status": "completed",
+        "body": {"title": "Check", "output": "ok", "created_at": T_BASE}, "updated_at": T_BASE
+    });
+    let proj = json!({"thread": {"thread_id": T1, "title": TITLE1}, "runs": [], "pending_requests": [], "items": [tool]});
+    fix.open_thread(ENV_ONE, T1, TITLE1, Some(proj));
+    fix.with(|v, w, cx| v.open_work_panel_preview("src/lib.rs", None, w, cx));
+    fix.draw();
+
     fix.dbl_title();
-    fix.vis.simulate_input("Mouse Cancel");
-    fix.click_id(WORK_PANEL_TOGGLE_ID, MouseButton::Left);
+    fix.vis.simulate_input("Tool Cancel");
+    fix.click_id("timeline-tool-disclosure-tool-1", MouseButton::Left);
     assert!(!fix.flags().1 && fix.renames().is_empty());
 
     fix.dbl_title();
-    fix.vis.simulate_input("Tab Cancel");
-    fix.press("tab");
+    fix.vis.simulate_input("Tab Click Cancel");
+    let tb = fix.bounds(&work_panel_tab_id(0)).expect("tab bounds");
+    fix.click_pos(
+        point(tb.origin.x + px(12.0), tb.center().y),
+        MouseButton::Left,
+    );
     assert!(!fix.flags().1 && fix.renames().is_empty());
+    let tab_focus = fix.vis.update(|w, cx| w.focused(cx)).expect("tab focus");
+
+    fix.dbl_title();
+    fix.vis.simulate_input("Row Key Cancel");
+    fix.vis.update(|w, cx| w.focus(&tab_focus, cx));
+    fix.draw();
+    assert!(!fix.flags().1 && fix.renames().is_empty());
+
+    fix.dbl_title();
+    fix.vis.simulate_input("Shift Tab Cancel");
+    fix.press("shift-tab");
+    assert!(!fix.flags().1 && fix.renames().is_empty());
+    let focused_el = fix.focused_element_id();
+    assert!(!matches!(
+        focused_el.as_deref(),
+        Some("window-minimize" | "window-maximize" | "window-close")
+    ));
 }
 
 #[gpui::test]
@@ -609,21 +277,37 @@ fn d9_second_rename_commits_first_open_rename(cx: &mut TestAppContext) {
 fn d11_double_click_delete_below_pointer_and_held_key_never_confirm_dialog(
     cx: &mut TestAppContext,
 ) {
-    let mut fix = open_fix(cx, "r2-d11", base_rows());
-    fix.req_del(T1, true);
-    let ok_pos = fix.bounds(DIALOG_OK).expect("ok").center();
+    let rows: Vec<_> = (0..10)
+        .map(|i| {
+            row(
+                &format!("t-{i:02}"),
+                P1,
+                &format!("Row {i:02}"),
+                Some(T_BASE),
+            )
+        })
+        .collect();
+    let mut fix = open_fix(cx, "r2-d11", rows);
+    fix.vis.simulate_resize(size(px(560.0), px(400.0)));
+    fix.draw();
+    fix.req_del("t-00", true);
+    let ok_bounds = fix.bounds(DIALOG_OK).expect("ok bounds");
     fix.press("escape");
-
-    fix.click_row(T1, MouseButton::Right);
-    let del_pos = fix.bounds(MENU_DEL).expect("del").center();
-    send_click(&mut fix.vis, del_pos, MouseButton::Left, 1);
-    send_click(&mut fix.vis, ok_pos, MouseButton::Left, 2);
+    fix.with(|v, w, cx| v.toggle_sidebar(w, cx));
+    fix.draw();
+    let shared = find_overlapping_menu_delete(&mut fix, 10, ok_bounds);
+    send_click(&mut fix.vis, shared, MouseButton::Left, 1);
+    fix.draw();
+    assert!(fix.flags().2 && fix.bounds(DIALOG_OK).expect("ok").contains(&shared));
+    send_click(&mut fix.vis, shared, MouseButton::Left, 2);
+    fix.draw();
+    assert!(fix.flags().2 && fix.deletes().is_empty());
+    fix.press("tab");
     support::key_down(&mut fix.vis, "enter", true);
     support::key_up(&mut fix.vis, "enter");
     fix.draw();
     assert!(fix.flags().2 && fix.deletes().is_empty());
-
-    fix.click_pos(ok_pos, MouseButton::Left);
+    fix.click_pos(shared, MouseButton::Left);
     assert_eq!(fix.deletes().len(), 1);
 }
 
@@ -725,6 +409,19 @@ fn d15_scope_loss_closes_menu_and_closed_menu_never_traps_tab(cx: &mut TestAppCo
     });
     fix.draw();
     assert!(!fix.flags().0);
+    fix.press("tab");
+    assert!(!fix.row_focused(T1));
+
+    fix.with(|v, w, cx| v.set_state_operate(true, w, cx));
+    fix.click_row(T1, MouseButton::Right);
+    fix.with(|v, w, cx| {
+        v.row_menu_view()
+            .update(cx, |m, cx| m.close_without_restore(w, cx));
+        let h = v.thread_row_focus_handle(T1).expect("row handle");
+        w.focus(&h, cx);
+    });
+    fix.draw();
+    assert!(fix.flags().0);
     fix.press("tab");
     assert!(!fix.row_focused(T1));
 }

@@ -518,6 +518,12 @@ fn host_shutdown_drops_late_events_at_debug_level() {
         route_event(&routes, output_event(process_id, b"late\n".to_vec()));
     });
     assert!(info_logs.is_empty());
+    let debug_logs = capture_logs_at(tracing::Level::DEBUG, || {
+        route_event(&routes, output_event(process_id, b"late\n".to_vec()));
+    });
+    assert_eq!(debug_logs.matches(EVENT_HOST_EVENT_DROPPED).count(), 1);
+    assert!(debug_logs.contains("\"level\":\"DEBUG\""));
+    assert!(debug_logs.contains(DROP_NORMAL_END));
 }
 
 #[tokio::test]

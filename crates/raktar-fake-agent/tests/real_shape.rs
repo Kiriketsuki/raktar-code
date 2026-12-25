@@ -68,6 +68,7 @@ impl TempGateFile {
             "raktar-real-shape-gate-{tag}-{}-{seq}.txt",
             std::process::id()
         ));
+        // Ignore a missing file because the gate may not exist yet.
         let _ = fs::remove_file(&path);
         Self(path)
     }
@@ -79,6 +80,7 @@ impl TempGateFile {
 
 impl Drop for TempGateFile {
     fn drop(&mut self) {
+        // Ignore cleanup errors because the test is already ending.
         let _ = fs::remove_file(&self.0);
     }
 }
@@ -101,13 +103,17 @@ struct TurnTrace {
 
 impl Drop for WireClient {
     fn drop(&mut self) {
+        // Drop stdin to signal EOF before stopping the child.
         let _ = self.stdin.take();
         if !self.exited {
+            // Ignore kill errors because the child may have exited.
             let _ = self.child.kill();
+            // Ignore wait errors because Drop cannot report them.
             let _ = self.child.wait();
             self.exited = true;
         }
         if let Some(reader) = self.reader.take() {
+            // Ignore reader thread errors during teardown.
             let _ = reader.join();
         }
     }
@@ -252,6 +258,7 @@ impl WireClient {
     }
 
     fn finish(mut self) {
+        // Drop stdin so the child sees EOF and exits.
         let _ = self.stdin.take();
         loop {
             if let Some(status) = self.child.try_wait().expect("poll fake agent exit") {
@@ -284,6 +291,7 @@ fn spawn_stdout_reader(
                     }
                 }
                 Err(error) => {
+                    // Ignore send errors because the receiver may already be dropped.
                     let _ = sender.send(Err(error));
                     break;
                 }

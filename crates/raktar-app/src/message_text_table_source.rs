@@ -1,167 +1,311 @@
 //! Source normalization so table rows keep cells past the header count.
 
-/// Pad table headers and delimiter rows to the widest row in the table.
-pub fn pad_table_headers(input: &str) -> String {
-    let mut lines: Vec<String> = input.split_inclusive('\n').map(str::to_string).collect();
-    let mut fence = None;
-    let mut index = 0usize;
-    while index < lines.len() {
-        let Some(line) = lines.get(index) else {
-            break;
+use std::ops::Range;
+
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+const HEADER_PAD_CELL: &str = "  |";
+const DELIMITER_PAD_CELL: &str = " --- |";
+const CLOSING_PIPE_PREFIX: &str = " |";
+const LINE_SPACE_CHARS: [char; 2] = [' ', '\t'];
+
+struct TableSpan {
+    range: Range<usize>,
+    columns: usize,
+    max_columns: usize,
+}
+
+struct RowSpan {
+    range: Range<usize>,
+    cell_count: usize,
+    last_cell: Option<Range<usize>>,
+}
+
+struct TextEdit {
+    range: Range<usize>,
+    bound: Range<usize>,
+    replacement: String,
+}
+
+/// Pad table headers and delimiter rows to the widest row in each parsed table.
+pub fn pad_table_headers(input: &str, options: Options) -> String {
+    let edits = collect_table_edits(input, options);
+    if edits.is_empty() {
+        return input.to_string();
+    }
+    apply_edits(input, &edits)
+}
+
+fn collect_table_edits(input: &str, options: Options) -> Vec<TextEdit> {
+    let mut edits = Vec::new();
+    let mut current: Option<TableSpan> = None;
+    let mut row: Option<RowSpan> = None;
+    let mut in_head = false;
+    for (event, range) in Parser::new_ext(input, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Table(alignments)) => {
+                current = Some(TableSpan {
+                    range,
+                    columns: alignments.len(),
+                    max_columns: alignments.len(),
+                });
+                row = None;
+                in_head = false;
+            }
+            Event::Start(Tag::TableHead) => in_head = true,
+            Event::End(TagEnd::TableHead) => in_head = false,
+            Event::Start(Tag::TableRow) if !in_head => {
+                row = Some(RowSpan {
+                    range,
+                    cell_count: 0,
+                    last_cell: None,
+                });
+            }
+            Event::Start(Tag::TableCell) if !in_head => {
+                record_table_cell(&mut row, range);
+            }
+            Event::End(TagEnd::TableRow) if !in_head => {
+                if let (Some(table), Some(active_row)) = (current.as_mut(), row.take()) {
+                    let cells = row_cell_count(input, table, &active_row);
+                    table.max_columns = table.max_columns.max(cells);
+                }
+            }
+            Event::End(TagEnd::Table) => {
+                row = None;
+                if let Some(table) = current.take()
+                    && table.max_columns > table.columns
+                    && let Some(pair) = table_padding_edits(input, &table)
+                {
+                    edits.extend(pair);
+                }
+            }
+            _ => {}
+        }
+    }
+    edits
+}
+
+fn record_table_cell(row: &mut Option<RowSpan>, range: Range<usize>) {
+    let Some(active_row) = row.as_mut() else {
+        return;
+    };
+    active_row.cell_count = active_row.cell_count.saturating_add(1);
+    let inside_row = range.start >= active_row.range.start
+        && range.end <= active_row.range.end
+        && range.start <= range.end;
+    if !inside_row {
+        return;
+    }
+    let advances = match active_row.last_cell.as_ref() {
+        Some(prev) => range.end >= prev.end,
+        None => true,
+    };
+    if advances {
+        active_row.last_cell = Some(range);
+    }
+}
+
+fn row_cell_count(input: &str, table: &TableSpan, row: &RowSpan) -> usize {
+    if row.cell_count < table.columns {
+        return row.cell_count;
+    }
+    let Some((row_start, row_line_end, _)) =
+        line_bounds_within(input, row.range.start, table.range.end)
+    else {
+        return row.cell_count;
+    };
+    let Some(last_cell) = row.last_cell.as_ref() else {
+        return row.cell_count;
+    };
+    if last_cell.start < row_start || last_cell.end > row_line_end {
+        return row.cell_count;
+    }
+    let cell_slice = input.get(last_cell.start..last_cell.end).unwrap_or("");
+    let tail = input.get(last_cell.end..row_line_end).unwrap_or("");
+    let extra = extra_cells_after_last_cell(tail, ends_with_unescaped_pipe(cell_slice));
+    row.cell_count.saturating_add(extra)
+}
+
+fn extra_cells_after_last_cell(tail: &str, cell_ended_with_pipe: bool) -> usize {
+    let after_close = if cell_ended_with_pipe {
+        tail
+    } else {
+        let trimmed = tail.trim_start_matches(LINE_SPACE_CHARS);
+        match trimmed.strip_prefix('|') {
+            Some(rest) => rest,
+            None => return 0,
+        }
+    };
+    count_extra_cells(after_close)
+}
+
+fn count_extra_cells(after_close: &str) -> usize {
+    let trimmed = after_close.trim_matches(LINE_SPACE_CHARS);
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let body = if ends_with_unescaped_pipe(trimmed) {
+        trimmed.strip_suffix('|').unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    count_unescaped_pipes(body) + 1
+}
+
+fn table_padding_edits(input: &str, table: &TableSpan) -> Option<[TextEdit; 2]> {
+    if table.range.start >= table.range.end || table.range.end > input.len() {
+        return None;
+    }
+    let (header_start, header_end, next_line) =
+        line_bounds_within(input, table.range.start, table.range.end)?;
+    let delim_start = next_line?;
+    if delim_start >= table.range.end {
+        return None;
+    }
+    let (_, delim_end, _) = line_bounds_within(input, delim_start, table.range.end)?;
+    let extra = table.max_columns.saturating_sub(table.columns);
+    let header_edit = pad_line_edit(
+        input,
+        header_start,
+        header_end,
+        table.range.clone(),
+        extra,
+        HEADER_PAD_CELL,
+    );
+    let delim_edit = pad_line_edit(
+        input,
+        delim_start,
+        delim_end,
+        table.range.clone(),
+        extra,
+        DELIMITER_PAD_CELL,
+    );
+    if !edit_within_bound(&header_edit, input.len()) || !edit_within_bound(&delim_edit, input.len())
+    {
+        return None;
+    }
+    Some([header_edit, delim_edit])
+}
+
+fn line_bounds_within(
+    input: &str,
+    start: usize,
+    limit: usize,
+) -> Option<(usize, usize, Option<usize>)> {
+    if start > limit || limit > input.len() {
+        return None;
+    }
+    let slice = input.get(start..limit)?;
+    let bytes = slice.as_bytes();
+    for (offset, &byte) in bytes.iter().enumerate() {
+        if byte == b'\n' {
+            let content_end = start + offset;
+            let next_start = start + offset + 1;
+            let next = (next_start <= limit).then_some(next_start);
+            return Some((start, content_end, next));
+        }
+        if byte == b'\r' {
+            let content_end = start + offset;
+            let step = if bytes.get(offset + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            };
+            let next_start = start + offset + step;
+            let next = (next_start <= limit).then_some(next_start);
+            return Some((start, content_end, next));
+        }
+    }
+    Some((start, limit, None))
+}
+
+fn pad_line_edit(
+    input: &str,
+    start: usize,
+    content_end: usize,
+    bound: Range<usize>,
+    extra: usize,
+    cell: &str,
+) -> TextEdit {
+    let line = input.get(start..content_end).unwrap_or("");
+    let trimmed = line.trim_end();
+    let trimmed_end = start + trimmed.len();
+    let needs_closing = !ends_with_unescaped_pipe(trimmed);
+    let capacity = extra * cell.len()
+        + if needs_closing {
+            CLOSING_PIPE_PREFIX.len()
+        } else {
+            0
         };
-        if fence_line(line, &mut fence) {
-            index += 1;
-            continue;
-        }
-        if let Some(columns) = table_start(&lines, index) {
-            let mut max = columns;
-            let mut end = index + 2;
-            while let Some(body) = lines.get(end) {
-                if !is_body_line(body) {
-                    break;
-                }
-                max = max.max(cell_count(body));
-                end += 1;
-            }
-            if max > columns {
-                let extra = max - columns;
-                let header = append_cells(line, extra, "  ");
-                if let Some(slot) = lines.get_mut(index) {
-                    *slot = header;
-                }
-                if let Some(delimiter) = lines.get(index + 1) {
-                    let next = append_cells(delimiter, extra, " --- ");
-                    if let Some(slot) = lines.get_mut(index + 1) {
-                        *slot = next;
-                    }
-                }
-            }
-            index = end;
-            continue;
-        }
-        index += 1;
+    let mut replacement = String::with_capacity(capacity);
+    if needs_closing {
+        replacement.push_str(CLOSING_PIPE_PREFIX);
     }
-    lines.concat()
-}
-
-fn fence_line(line: &str, fence: &mut Option<(char, usize)>) -> bool {
-    let trimmed = line.trim_start();
-    let marker = match trimmed.chars().next() {
-        Some('`') => '`',
-        Some('~') => '~',
-        _ => return fence.is_some(),
-    };
-    let count = trimmed.chars().take_while(|value| *value == marker).count();
-    if count < 3 {
-        return fence.is_some();
+    for _ in 0..extra {
+        replacement.push_str(cell);
     }
-    match fence {
-        Some((open, length)) => {
-            if *open == marker && count >= *length {
-                *fence = None;
-            }
-            true
-        }
-        None => {
-            *fence = Some((marker, count));
-            true
-        }
+    TextEdit {
+        range: trimmed_end..content_end,
+        bound,
+        replacement,
     }
 }
 
-fn table_start(lines: &[String], index: usize) -> Option<usize> {
-    let header = lines.get(index)?;
-    if !header.contains('|') {
-        return None;
-    }
-    let columns = delimiter_columns(lines.get(index + 1)?)?;
-    if columns > 0 && cell_count(header) == columns {
-        Some(columns)
-    } else {
-        None
-    }
-}
-
-fn delimiter_columns(line: &str) -> Option<usize> {
-    let text = line.trim_end_matches(['\r', '\n']);
-    if !text.contains('|') {
-        return None;
-    }
-    let cells = split_cells(text);
-    if cells.is_empty() || !cells.iter().all(|cell| is_delimiter_cell(cell)) {
-        return None;
-    }
-    Some(cells.len())
-}
-
-fn is_delimiter_cell(cell: &str) -> bool {
-    let text = cell.trim();
-    let core = text.strip_prefix(':').unwrap_or(text);
-    let core = core.strip_suffix(':').unwrap_or(core);
-    !core.is_empty() && core.bytes().all(|byte| byte == b'-')
-}
-
-fn split_cells(line: &str) -> Vec<&str> {
-    let text = line.trim_end_matches(['\r', '\n']).trim();
-    let text = text.strip_prefix('|').unwrap_or(text);
-    let text = text.strip_suffix('|').unwrap_or(text);
-    if text.is_empty() {
-        Vec::new()
-    } else {
-        text.split('|').collect()
-    }
-}
-
-fn cell_count(line: &str) -> usize {
-    split_cells(line).len()
-}
-
-fn is_body_line(line: &str) -> bool {
-    let text = line.trim();
-    !text.is_empty() && text.contains('|') && !looks_like_interrupt(text)
-}
-
-fn looks_like_interrupt(text: &str) -> bool {
-    text.starts_with('#')
-        || text.starts_with('>')
-        || text.starts_with("- ")
-        || text.starts_with("* ")
-        || text.starts_with("+ ")
-        || text.starts_with("```")
-        || text.starts_with("~~~")
-        || ordered_marker(text)
-}
-
-fn ordered_marker(text: &str) -> bool {
-    let Some((head, _)) = text.split_once(' ') else {
+fn ends_with_unescaped_pipe(text: &str) -> bool {
+    let Some(before) = text.strip_suffix('|') else {
         return false;
     };
-    let Some(number) = head.strip_suffix('.') else {
-        return false;
-    };
-    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    let slashes = before
+        .bytes()
+        .rev()
+        .take_while(|byte| *byte == b'\\')
+        .count();
+    slashes % 2 == 0
 }
 
-fn append_cells(line: &str, count: usize, cell: &str) -> String {
-    let (body, ending) = split_ending(line);
-    let mut result = body.trim_end().to_string();
-    if !result.ends_with('|') {
-        result.push_str(" |");
+fn count_unescaped_pipes(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut escaped = false;
+    for byte in text.bytes() {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == b'|' {
+            count += 1;
+        }
     }
-    for _ in 0..count {
-        result.push_str(cell);
-        result.push('|');
-    }
-    result.push_str(ending);
-    result
+    count
 }
 
-fn split_ending(line: &str) -> (&str, &str) {
-    if let Some(body) = line.strip_suffix("\r\n") {
-        (body, "\r\n")
-    } else if let Some(body) = line.strip_suffix('\n') {
-        (body, "\n")
-    } else {
-        (line, "")
-    }
+fn edit_within_bound(edit: &TextEdit, input_len: usize) -> bool {
+    edit.bound.start <= edit.bound.end
+        && edit.bound.end <= input_len
+        && edit.range.start >= edit.bound.start
+        && edit.range.end <= edit.bound.end
+        && edit.range.start <= edit.range.end
 }
+
+fn apply_edits(input: &str, edits: &[TextEdit]) -> String {
+    let extra_len: usize = edits.iter().map(|edit| edit.replacement.len()).sum();
+    let mut output = String::with_capacity(input.len() + extra_len);
+    let mut cursor = 0usize;
+    for edit in edits {
+        if !edit_within_bound(edit, input.len()) || edit.range.start < cursor {
+            continue;
+        }
+        if let Some(chunk) = input.get(cursor..edit.range.start) {
+            output.push_str(chunk);
+        }
+        output.push_str(&edit.replacement);
+        cursor = edit.range.end;
+    }
+    if let Some(tail) = input.get(cursor..) {
+        output.push_str(tail);
+    }
+    output
+}
+
+#[cfg(test)]
+#[path = "message_text_table_source_tests.rs"]
+mod tests;

@@ -169,7 +169,6 @@ pub(crate) async fn handle_load_session(
     log_request(options, "session/load");
     log_request(options, &format!("session/load id={}", request.session_id));
     let count = next_load_count(options)?;
-    crate::stderr_script::maybe_exit_with_stderr(options, options.stderr_on_load.as_deref())?;
     crate::stderr_script::maybe_exit_with_stderr_file(
         options,
         options.stderr_on_load_file.as_deref(),
@@ -246,7 +245,6 @@ pub(crate) async fn handle_resume_session(
         options,
         &format!("session/resume id={}", request.session_id),
     );
-    crate::stderr_script::maybe_exit_with_stderr(options, options.stderr_on_load.as_deref())?;
     crate::stderr_script::maybe_exit_with_stderr_file(
         options,
         options.stderr_on_load_file.as_deref(),

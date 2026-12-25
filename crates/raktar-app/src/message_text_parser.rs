@@ -97,16 +97,21 @@ pub fn parse_message_text(input: &str, preserve_line_breaks: bool) -> ParsedText
     parse_message_text_with_options(input, preserve_line_breaks, LinkParseOptions::default())
 }
 
+pub(crate) fn markdown_options() -> Options {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TASKLISTS);
+    options
+}
+
 pub fn parse_message_text_with_options(
     input: &str,
     preserve_line_breaks: bool,
     link_options: LinkParseOptions,
 ) -> ParsedText {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    let normalized = pad_table_headers(input);
+    let options = markdown_options();
+    let normalized = pad_table_headers(input, options);
     let mut events = Parser::new_ext(&normalized, options);
     let mut blocks = parse_blocks(&mut events, preserve_line_breaks, link_options, None, 0);
     apply_path_labels(&mut blocks);

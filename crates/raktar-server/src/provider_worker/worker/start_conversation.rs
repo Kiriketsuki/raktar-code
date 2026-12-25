@@ -166,7 +166,7 @@ impl WorkerActor {
         agent.process.disable_start_failure_log();
         let result = agent
             .connection
-            .reactivate_session_detailed(native, Path::new(folder), opens_new_worker)
+            .reactivate_session(native, Path::new(folder), opens_new_worker)
             .await;
         match result {
             Ok(start) => {
@@ -175,12 +175,11 @@ impl WorkerActor {
                 self.report_capabilities().await;
                 Ok(())
             }
-            Err(failure) => {
+            Err(error) => {
                 let exit = self
                     .agent
                     .as_ref()
                     .and_then(|agent| agent.process.exit_code());
-                let error = failure.error;
                 let log_text = load_error_log_text(&error);
                 self.log_conversation_load_failed(error.tag(), log_text);
                 if can_open_new_after_load_error(&error) {

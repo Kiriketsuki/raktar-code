@@ -40,6 +40,8 @@ use timeline_bar::TimelineScrollTarget;
 use timeline_place::{CapturedPlace, ScrollAnchor};
 use timeline_text::TextSource;
 
+#[cfg(test)]
+pub(crate) use timeline_drag_text::merge_selection_highlights;
 pub(crate) use timeline_drag_text::{
     DragTextProps, MessageSelectionHost, PaintedBlocks, SharedSelection, render_drag_text,
     render_highlighted_drag_text, render_plain_drag_text,
@@ -644,6 +646,7 @@ impl TimelineView {
             window.on_next_frame(move |_window, cx| cx.notify(this));
             return;
         }
+        self.bar_target.finish_pending_reanchor();
         if self.settle_pending_person_scroll(cx) {
             let this = cx.entity_id();
             window.on_next_frame(move |_window, cx| cx.notify(this));

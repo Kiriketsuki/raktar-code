@@ -39,6 +39,13 @@ const DECISION_DECLINE: &str = "decline";
 const REDACTED_DEBUG: &str = "[redacted]";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandOperation {
+    Environment(EnvironmentOperation),
+    Thread(ThreadOperation),
+    RunOrProvider(RunOrProviderOperation),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EnvironmentOperation {
     SaveServerSettings {
         display_name: Option<String>,
     },
@@ -57,20 +64,11 @@ pub(crate) enum CommandOperation {
         workspace_root: String,
         create_folder: bool,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ThreadOperation {
     CreateThread(CreateThreadOperation),
-    SendMessage(SendMessageOperation),
-    EditQueuedMessage(EditQueuedMessageOperation),
-    RemoveQueuedMessage {
-        thread_id: String,
-        run_id: String,
-    },
-    StopThread {
-        thread_id: String,
-    },
-    EmergencyStop {
-        thread_id: String,
-        run_id: Option<String>,
-    },
     SetThreadPermissionMode {
         thread_id: String,
         permission_mode: String,
@@ -91,6 +89,23 @@ pub(crate) enum CommandOperation {
     },
     RetireThread {
         thread_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunOrProviderOperation {
+    SendMessage(SendMessageOperation),
+    EditQueuedMessage(EditQueuedMessageOperation),
+    RemoveQueuedMessage {
+        thread_id: String,
+        run_id: String,
+    },
+    StopThread {
+        thread_id: String,
+    },
+    EmergencyStop {
+        thread_id: String,
+        run_id: Option<String>,
     },
     AnswerApprovalRequest {
         thread_id: String,
@@ -212,7 +227,9 @@ pub(crate) fn parse_operation(
 
 fn parse_server_settings_reset(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     payload_object(payload)?;
-    Ok(CommandOperation::ResetServerSettings)
+    Ok(CommandOperation::Environment(
+        EnvironmentOperation::ResetServerSettings,
+    ))
 }
 
 fn parse_server_settings_save(payload: &Value) -> Result<CommandOperation, CommandParseError> {
@@ -222,7 +239,9 @@ fn parse_server_settings_save(payload: &Value) -> Result<CommandOperation, Comma
         Some(Value::String(display_name)) => Some(display_name.clone()),
         Some(_) => return Err(CommandParseError::InvalidPayload),
     };
-    Ok(CommandOperation::SaveServerSettings { display_name })
+    Ok(CommandOperation::Environment(
+        EnvironmentOperation::SaveServerSettings { display_name },
+    ))
 }
 
 fn parse_keyboard_binding_save(payload: &Value) -> Result<CommandOperation, CommandParseError> {
@@ -232,10 +251,12 @@ fn parse_keyboard_binding_save(payload: &Value) -> Result<CommandOperation, Comm
         .ok_or(CommandParseError::InvalidPayload)?;
     let binding = parse_binding_rule(binding_field)?;
     let replaced_binding = optional_binding_rule(object, PAYLOAD_FIELD_REPLACED_BINDING)?;
-    Ok(CommandOperation::SaveKeyboardBinding {
-        binding,
-        replaced_binding,
-    })
+    Ok(CommandOperation::Environment(
+        EnvironmentOperation::SaveKeyboardBinding {
+            binding,
+            replaced_binding,
+        },
+    ))
 }
 
 fn parse_keyboard_binding_reset(payload: &Value) -> Result<CommandOperation, CommandParseError> {
@@ -246,20 +267,24 @@ fn parse_keyboard_binding_reset(payload: &Value) -> Result<CommandOperation, Com
     let replaced_field = object
         .get(PAYLOAD_FIELD_REPLACED_BINDING)
         .ok_or(CommandParseError::InvalidPayload)?;
-    Ok(CommandOperation::ResetKeyboardBinding {
-        default_binding: parse_binding_rule(default_field)?,
-        replaced_binding: parse_binding_rule(replaced_field)?,
-    })
+    Ok(CommandOperation::Environment(
+        EnvironmentOperation::ResetKeyboardBinding {
+            default_binding: parse_binding_rule(default_field)?,
+            replaced_binding: parse_binding_rule(replaced_field)?,
+        },
+    ))
 }
 
 fn parse_project_create(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::CreateProject {
-        project_id: required_string(object, PAYLOAD_FIELD_PROJECT_ID)?,
-        title: required_string(object, PAYLOAD_FIELD_TITLE)?,
-        workspace_root: required_string(object, PAYLOAD_FIELD_WORKSPACE_ROOT)?,
-        create_folder: optional_bool(object, PAYLOAD_FIELD_CREATE_FOLDER)?.unwrap_or(false),
-    })
+    Ok(CommandOperation::Environment(
+        EnvironmentOperation::CreateProject {
+            project_id: required_string(object, PAYLOAD_FIELD_PROJECT_ID)?,
+            title: required_string(object, PAYLOAD_FIELD_TITLE)?,
+            workspace_root: required_string(object, PAYLOAD_FIELD_WORKSPACE_ROOT)?,
+            create_folder: optional_bool(object, PAYLOAD_FIELD_CREATE_FOLDER)?.unwrap_or(false),
+        },
+    ))
 }
 
 fn parse_create_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
@@ -268,16 +293,18 @@ fn parse_create_thread(payload: &Value) -> Result<CommandOperation, CommandParse
         None | Some(Value::Null) => None,
         Some(value) => Some(parse_create_thread_message(value)?),
     };
-    Ok(CommandOperation::CreateThread(CreateThreadOperation {
-        thread_id: optional_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-        project_id: required_string(object, PAYLOAD_FIELD_PROJECT_ID)?,
-        title: required_string(object, PAYLOAD_FIELD_TITLE)?,
-        provider_id: required_string(object, PAYLOAD_FIELD_PROVIDER_ID)?,
-        model: required_string(object, PAYLOAD_FIELD_MODEL)?,
-        permission_mode: required_string(object, PAYLOAD_FIELD_PERMISSION_MODE)?,
-        work_style: required_string(object, PAYLOAD_FIELD_WORK_STYLE)?,
-        first_message,
-    }))
+    Ok(CommandOperation::Thread(ThreadOperation::CreateThread(
+        CreateThreadOperation {
+            thread_id: optional_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+            project_id: required_string(object, PAYLOAD_FIELD_PROJECT_ID)?,
+            title: required_string(object, PAYLOAD_FIELD_TITLE)?,
+            provider_id: required_string(object, PAYLOAD_FIELD_PROVIDER_ID)?,
+            model: required_string(object, PAYLOAD_FIELD_MODEL)?,
+            permission_mode: required_string(object, PAYLOAD_FIELD_PERMISSION_MODE)?,
+            work_style: required_string(object, PAYLOAD_FIELD_WORK_STYLE)?,
+            first_message,
+        },
+    )))
 }
 
 fn parse_create_thread_message(value: &Value) -> Result<CreateThreadMessage, CommandParseError> {
@@ -291,12 +318,14 @@ fn parse_create_thread_message(value: &Value) -> Result<CreateThreadMessage, Com
 fn parse_send_message(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
     let delivery = parse_delivery(&required_string(object, PAYLOAD_FIELD_DELIVERY)?)?;
-    Ok(CommandOperation::SendMessage(SendMessageOperation {
-        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-        message_id: required_string(object, PAYLOAD_FIELD_MESSAGE_ID)?,
-        text: required_string(object, PAYLOAD_FIELD_TEXT)?,
-        delivery,
-    }))
+    Ok(CommandOperation::RunOrProvider(
+        RunOrProviderOperation::SendMessage(SendMessageOperation {
+            thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+            message_id: required_string(object, PAYLOAD_FIELD_MESSAGE_ID)?,
+            text: required_string(object, PAYLOAD_FIELD_TEXT)?,
+            delivery,
+        }),
+    ))
 }
 
 fn parse_delivery(text: &str) -> Result<DeliveryChoice, CommandParseError> {
@@ -310,83 +339,93 @@ fn parse_delivery(text: &str) -> Result<DeliveryChoice, CommandParseError> {
 
 fn parse_edit_queued_message(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::EditQueuedMessage(
-        EditQueuedMessageOperation {
+    Ok(CommandOperation::RunOrProvider(
+        RunOrProviderOperation::EditQueuedMessage(EditQueuedMessageOperation {
             thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
             run_id: required_string(object, PAYLOAD_FIELD_RUN_ID)?,
             text: required_string(object, PAYLOAD_FIELD_TEXT)?,
-        },
+        }),
     ))
 }
 
 fn parse_remove_queued_message(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::RemoveQueuedMessage {
-        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-        run_id: required_string(object, PAYLOAD_FIELD_RUN_ID)?,
-    })
+    Ok(CommandOperation::RunOrProvider(
+        RunOrProviderOperation::RemoveQueuedMessage {
+            thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+            run_id: required_string(object, PAYLOAD_FIELD_RUN_ID)?,
+        },
+    ))
 }
 
 fn parse_stop_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::StopThread {
-        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-    })
+    Ok(CommandOperation::RunOrProvider(
+        RunOrProviderOperation::StopThread {
+            thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+        },
+    ))
 }
 
 fn parse_emergency_stop(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::EmergencyStop {
-        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-        run_id: optional_string(object, PAYLOAD_FIELD_RUN_ID)?,
-    })
+    Ok(CommandOperation::RunOrProvider(
+        RunOrProviderOperation::EmergencyStop {
+            thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+            run_id: optional_string(object, PAYLOAD_FIELD_RUN_ID)?,
+        },
+    ))
 }
 
 fn parse_set_thread_permission_mode(
     payload: &Value,
 ) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::SetThreadPermissionMode {
-        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-        permission_mode: required_string(object, PAYLOAD_FIELD_PERMISSION_MODE)?,
-    })
+    Ok(CommandOperation::Thread(
+        ThreadOperation::SetThreadPermissionMode {
+            thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+            permission_mode: required_string(object, PAYLOAD_FIELD_PERMISSION_MODE)?,
+        },
+    ))
 }
 
 fn parse_visit_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::VisitThread {
+    Ok(CommandOperation::Thread(ThreadOperation::VisitThread {
         thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
         visit_time: required_string(object, PAYLOAD_FIELD_VISIT_TIME)?,
-    })
+    }))
 }
 
 fn parse_mark_thread_unread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::MarkThreadUnread {
-        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-    })
+    Ok(CommandOperation::Thread(
+        ThreadOperation::MarkThreadUnread {
+            thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+        },
+    ))
 }
 
 fn parse_rename_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::RenameThread {
+    Ok(CommandOperation::Thread(ThreadOperation::RenameThread {
         thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
         title: required_string(object, PAYLOAD_FIELD_TITLE)?,
-    })
+    }))
 }
 
 fn parse_delete_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::DeleteThread {
+    Ok(CommandOperation::Thread(ThreadOperation::DeleteThread {
         thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-    })
+    }))
 }
 
 fn parse_retire_thread(payload: &Value) -> Result<CommandOperation, CommandParseError> {
     let object = payload_object(payload)?;
-    Ok(CommandOperation::RetireThread {
+    Ok(CommandOperation::Thread(ThreadOperation::RetireThread {
         thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-    })
+    }))
 }
 
 fn parse_answer_approval_request(payload: &Value) -> Result<CommandOperation, CommandParseError> {
@@ -395,11 +434,13 @@ fn parse_answer_approval_request(payload: &Value) -> Result<CommandOperation, Co
         Some(Value::String(text)) => parse_approval_decision(text)?,
         _ => return Err(CommandParseError::InvalidPayload),
     };
-    Ok(CommandOperation::AnswerApprovalRequest {
-        thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
-        request_id: required_string(object, PAYLOAD_FIELD_REQUEST_ID)?,
-        decision,
-    })
+    Ok(CommandOperation::RunOrProvider(
+        RunOrProviderOperation::AnswerApprovalRequest {
+            thread_id: required_string(object, PAYLOAD_FIELD_THREAD_ID)?,
+            request_id: required_string(object, PAYLOAD_FIELD_REQUEST_ID)?,
+            decision,
+        },
+    ))
 }
 
 fn parse_approval_decision(text: &str) -> Result<ApprovalDecision, CommandParseError> {
@@ -419,14 +460,14 @@ fn parse_local_agent_settings_update(
     let executable = optional_text(object, PAYLOAD_FIELD_EXECUTABLE)?.unwrap_or_default();
     let arguments = optional_string_list(object, PAYLOAD_FIELD_ARGUMENTS)?;
     let environment = parse_environment_list(object)?;
-    Ok(CommandOperation::UpdateLocalAgentSettings(
-        LocalAgentSettings {
+    Ok(CommandOperation::RunOrProvider(
+        RunOrProviderOperation::UpdateLocalAgentSettings(LocalAgentSettings {
             enabled,
             display_name,
             executable,
             arguments,
             environment,
-        },
+        }),
     ))
 }
 
@@ -467,7 +508,9 @@ fn parse_check_request(payload: &Value) -> Result<CommandOperation, CommandParse
             Some(trimmed)
         }
     };
-    Ok(CommandOperation::CheckRequest { provider_id })
+    Ok(CommandOperation::RunOrProvider(
+        RunOrProviderOperation::CheckRequest { provider_id },
+    ))
 }
 
 fn parse_binding_rule(value: &Value) -> Result<BindingRule, CommandParseError> {

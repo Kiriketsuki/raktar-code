@@ -291,9 +291,15 @@ fn reanchor_and_pending_scroll_rules_stay_exact() {
     assert!(pending_scroll_for_kind(PersonScrollKind::MovedUp, true).stop_follow_now);
     assert!(!pending_scroll_for_kind(PersonScrollKind::MovedUp, false).stop_follow_now);
     assert!(pending_scroll_for_kind(PersonScrollKind::MovedUp, false).decide_follow);
-    assert!(pending_scroll_for_kind(PersonScrollKind::AtEnd, false).decide_follow);
+    assert!(!pending_scroll_for_kind(PersonScrollKind::AtEnd, false).decide_follow);
+    assert!(pending_scroll_for_kind(PersonScrollKind::MovedDown, false).decide_follow);
     assert!(!pending_scroll_for_kind(PersonScrollKind::AtEnd, false).check_older_history);
     assert!(!pending_scroll_for_kind(PersonScrollKind::MovedDown, false).check_older_history);
+
+    let observe = PendingPersonScroll::observe_top_only();
+    assert!(!observe.decide_follow);
+    assert!(!observe.stop_follow_now);
+    assert!(!observe.check_older_history);
 }
 
 // Removing the directional guard (`!moved_down` / `moved_down`) on `TIMELINE_DRAG_END_EPSILON`

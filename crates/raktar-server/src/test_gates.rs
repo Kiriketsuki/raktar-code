@@ -37,6 +37,7 @@ impl CatalogPause {
 
     /// Let the paused subscription continue.
     pub fn release(self) {
+        // A dropped receiver means the paused subscription already ended.
         let _ = self.release.send(());
     }
 }
@@ -72,7 +73,9 @@ pub(crate) async fn pause_catalog_snapshot(point: CatalogPausePoint, subscriptio
     let Some(gate) = gate else {
         return;
     };
+    // A dropped receiver means the test stopped waiting for entry.
     let _ = gate.entered.send(());
+    // A dropped sender means the test released or dropped the pause handle.
     let _ = gate.release.await;
 }
 
@@ -101,6 +104,7 @@ impl ApprovalPause {
 
     /// Let the paused worker continue.
     pub fn release(self) {
+        // A dropped receiver means the paused worker already ended.
         let _ = self.release.send(());
     }
 }
@@ -133,7 +137,9 @@ pub(crate) async fn pause_approval_after_input(thread_id: &str) {
     let Some(gate) = gate else {
         return;
     };
+    // A dropped receiver means the test stopped waiting for entry.
     let _ = gate.entered.send(());
+    // A dropped sender means the test released or dropped the pause handle.
     let _ = gate.release.await;
 }
 
@@ -162,6 +168,7 @@ impl ReadyLivePause {
 
     /// Let the paused ready task continue.
     pub fn release(self) {
+        // A dropped receiver means the paused ready task already ended.
         let _ = self.release.send(());
     }
 }
@@ -194,6 +201,8 @@ pub(crate) async fn pause_ready_live_loop(state_home: &str) {
     let Some(gate) = gate else {
         return;
     };
+    // A dropped receiver means the test stopped waiting for entry.
     let _ = gate.entered.send(());
+    // A dropped sender means the test released or dropped the pause handle.
     let _ = gate.release.await;
 }

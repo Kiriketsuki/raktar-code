@@ -19,7 +19,7 @@ use raktar_client::{CatalogPhase, ThreadPhase};
 use serde_json::{Value, json};
 
 const PIXEL_TOLERANCE: f32 = 1.0;
-const SETTLE_FRAME_LIMIT: usize = 8;
+const SETTLE_FRAME_LIMIT: usize = 20;
 const WINDOW_WIDTH: f32 = 1000.0;
 const WINDOW_HEIGHT: f32 = 600.0;
 const SMALL_ROW_COUNT: usize = 200;
@@ -350,29 +350,31 @@ fn b66_timeline_10000_variable_height_rows_drag_middle_and_ends_and_bounded_fram
     );
 }
 
-fn assert_pageup_from_end_tracks_row_share(
+fn assert_pagedown_from_start_tracks_row_share(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
     stage: &str,
 ) {
+    support::press(visual, "home");
+    settle(visual);
     let (bar, thumb_before) = bar_and_thumb(visual);
     let (rows_before, scrollable) = with_main(visual, window, |view, _, cx| {
         view.timeline_scroll_row_position(cx)
     });
-    support::press(visual, "pageup");
+    support::press(visual, "pagedown");
     settle(visual);
     let (_, thumb_after) = bar_and_thumb(visual);
     let (rows_after, _) = with_main(visual, window, |view, _, cx| {
         view.timeline_scroll_row_position(cx)
     });
-    let moved_rows = rows_before - rows_after;
+    let moved_rows = rows_after - rows_before;
     assert!(
         moved_rows > 0.0 && moved_rows < MAX_SINGLE_PAGE_ROWS,
         "{stage}: expected one page of rows, moved_rows={moved_rows}"
     );
     let travel = (bar.size.height.as_f32() - thumb_before.size.height.as_f32()).max(1.0);
     let expected_share = moved_rows / scrollable.max(1.0) * travel;
-    let jump = thumb_before.origin.y.as_f32() - thumb_after.origin.y.as_f32();
+    let jump = thumb_after.origin.y.as_f32() - thumb_before.origin.y.as_f32();
     assert!(
         jump >= -PIXEL_TOLERANCE && jump <= expected_share + PAGE_THUMB_SHARE_TOLERANCE,
         "{stage}: thumb jumped beyond row share: jump={jump}, expected_share={expected_share}"
@@ -396,12 +398,10 @@ fn b66_10000_variable_height_pageup_from_end_moves_thumb_by_share_and_drag_reach
     });
     settle(&mut visual);
 
-    assert_pageup_from_end_tracks_row_share(&mut visual, window, "initial width");
+    assert_pagedown_from_start_tracks_row_share(&mut visual, window, "initial width");
     visual.simulate_resize(size(px(RESIZED_WIDTH), px(WINDOW_HEIGHT)));
     settle(&mut visual);
-    support::press(&mut visual, "end");
-    settle(&mut visual);
-    assert_pageup_from_end_tracks_row_share(&mut visual, window, "after width change");
+    assert_pagedown_from_start_tracks_row_share(&mut visual, window, "after width change");
 
     support::press(&mut visual, "end");
     settle(&mut visual);

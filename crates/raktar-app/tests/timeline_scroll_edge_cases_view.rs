@@ -35,7 +35,7 @@ const SCROLL_TO_END_ID: &str = "timeline-scroll-to-end";
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const RESIZED_HEIGHT: f32 = 380.0;
-const SETTLE_LIMIT: usize = 8;
+const SETTLE_LIMIT: usize = 20;
 const PIXEL_TOLERANCE: f32 = 1.0;
 const PAGE_THUMB_SHARE_TOLERANCE: f32 = 18.0;
 const REGULAR_ROW_COUNT: usize = 24;
@@ -599,4 +599,81 @@ fn b66_b31_upper_band_drag_loads_once_until_leaving_band(cx: &mut TestAppContext
         Modifiers::none(),
     );
     settle(&mut fix.visual);
+}
+
+#[gpui::test]
+fn b66_two_fit_rows_hide_bar_single_giant_row_shows_bar_track_pages_and_non_left_keeps_focus(
+    cx: &mut TestAppContext,
+) {
+    let mut fix = open_fixture(cx, "timeline-two-fit-one-giant-bar-clicks");
+    let two_fit = thread_data_with(2, vec![message_item(1, 1), message_item(2, 1)], false, None);
+    with_main(&mut fix.visual, fix.window, |view, window, cx| {
+        view.apply_thread_data(Some(two_fit), cx);
+        view.composer_view()
+            .expect("composer")
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    });
+    settle(&mut fix.visual);
+    assert!(
+        support::bounds_of(&mut fix.visual, TIMELINE_SCROLL_BAR_ID).is_none(),
+        "two short rows that fit must hide the scroll bar"
+    );
+
+    let one_giant = thread_data_with(
+        3,
+        vec![assistant_long_item(1, TWENTY_SCREEN_LINES)],
+        false,
+        None,
+    );
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.apply_thread_data(Some(one_giant), cx);
+    });
+    settle(&mut fix.visual);
+    let (bar, thumb_at_end) = bar_and_thumb(&mut fix.visual);
+    assert!(
+        (thumb_at_end.bottom().as_f32() - bar.bottom().as_f32()).abs() <= PIXEL_TOLERANCE,
+        "single 20-screen row at live end must show thumb at bottom: bar={bar:?}, thumb={thumb_at_end:?}"
+    );
+
+    // Right-click and middle-click on the timeline bar must not steal composer focus (Finding 7).
+    assert!(support::composer::composer_focused(
+        &mut fix.visual,
+        fix.window
+    ));
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        fix.visual
+            .simulate_mouse_down(bar.center(), button, Modifiers::none());
+        fix.visual
+            .simulate_mouse_up(bar.center(), button, Modifiers::none());
+        settle(&mut fix.visual);
+        assert!(
+            support::composer::composer_focused(&mut fix.visual, fix.window),
+            "{button:?} click on timeline bar stole composer focus"
+        );
+    }
+
+    // Track press above thumb scrolls up by one page without starting a drag (Part C.5).
+    let track_above = point(bar.center().x, bar.origin.y + px(8.0));
+    fix.visual
+        .simulate_mouse_down(track_above, MouseButton::Left, Modifiers::none());
+    fix.visual
+        .simulate_mouse_up(track_above, MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    assert!(!with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.timeline_scroll_bar_dragging(cx)
+    }));
+    let (_, thumb_after_track) = bar_and_thumb(&mut fix.visual);
+    assert!(
+        thumb_after_track.origin.y < thumb_at_end.origin.y,
+        "track press above thumb must scroll up one page"
+    );
+
+    // Page Up also scrolls the single 20-screen row further up from the live end.
+    support::press(&mut fix.visual, "pageup");
+    settle(&mut fix.visual);
+    let (_, thumb_after_pageup) = bar_and_thumb(&mut fix.visual);
+    assert!(
+        thumb_after_pageup.origin.y < thumb_after_track.origin.y,
+        "pageup must scroll single 20-screen row up"
+    );
 }

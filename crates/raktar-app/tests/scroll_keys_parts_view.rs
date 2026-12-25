@@ -45,12 +45,14 @@ const APPROVAL_APPROVE_ID: &str = "timeline-approval-approve-req-1";
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const SIDEBAR_COUNT: usize = 40;
-const COMPOSER_LONG_MESSAGE_COUNT: usize = 240;
+const COMPOSER_PREFIX_MESSAGES: usize = 15;
+const COMPOSER_TWENTY_SCREEN_LINES: usize = 600;
 const TIMELINE_BEFORE_TOOL_MESSAGES: usize = 36;
 const TIMELINE_AFTER_TOOL_START: usize = 38;
 const TIMELINE_AFTER_TOOL_END: usize = 40;
 const APPROVAL_THREAD_MESSAGES: usize = 20;
 const TOOL_ORDINAL: u64 = 37;
+const SINGLE_MESSAGE_LINE: usize = 1;
 const SHORT_MESSAGE_LINES: usize = 2;
 const MEDIUM_MESSAGE_LINES: usize = 4;
 const MAX_TAB_STEPS: usize = 60;
@@ -177,7 +179,7 @@ fn tool_item() -> Value {
     json!({
         "item_id": "c40",
         "thread_id": THREAD_ONE,
-        "run_id": "r40",
+        "run_id": "r-tool",
         "ordinal": TOOL_ORDINAL,
         "type": "command",
         "status": "completed",
@@ -186,14 +188,19 @@ fn tool_item() -> Value {
     })
 }
 
-fn thread_snapshot(items: Vec<Value>, runs: Vec<Value>) -> ThreadData {
+fn thread_snapshot_with_pending(
+    items: Vec<Value>,
+    runs: Vec<Value>,
+    pending_requests: Vec<Value>,
+    has_older: bool,
+) -> ThreadData {
     let projection = json!({
         "thread": {"thread_id": THREAD_ONE, "title": "Thread 00"},
         "runs": runs,
-        "pending_requests": [],
+        "pending_requests": pending_requests,
         "items": items,
-        "has_older_items": true,
-        "older_page_token": OLDER_PAGE_TOKEN,
+        "has_older_items": has_older,
+        "older_page_token": has_older.then_some(OLDER_PAGE_TOKEN),
     });
     ThreadData {
         thread_id: THREAD_ONE.to_string(),
@@ -207,6 +214,10 @@ fn thread_snapshot(items: Vec<Value>, runs: Vec<Value>) -> ThreadData {
         projection: Some(Arc::new(projection)),
         item_overrides: None,
     }
+}
+
+fn thread_snapshot(items: Vec<Value>, runs: Vec<Value>) -> ThreadData {
+    thread_snapshot_with_pending(items, runs, Vec::new(), true)
 }
 
 fn set_connected(view: &mut MainWindow, cx: &mut Context<MainWindow>) {
@@ -572,20 +583,19 @@ fn assert_sidebar_blocked_during_rename_and_menu(fix: &mut Fixture) {
     );
 }
 
-fn assert_timeline_page_keys(fix: &mut Fixture) {
-    let thumb_before_page = timeline_thumb_top(&mut fix.visual);
-    press_and_settle(&mut fix.visual, "pageup");
-    let thumb_after_page = timeline_thumb_top(&mut fix.visual);
-    assert!(
-        thumb_after_page < thumb_before_page,
-        "expected pageup thumb move: before={thumb_before_page}, after={thumb_after_page}"
-    );
-    let thumb_before_down = timeline_thumb_top(&mut fix.visual);
+fn assert_timeline_page_keys_down_then_up(fix: &mut Fixture) {
+    let before_down = timeline_thumb_top(&mut fix.visual);
     press_and_settle(&mut fix.visual, "pagedown");
-    let thumb_after_down = timeline_thumb_top(&mut fix.visual);
+    let after_down = timeline_thumb_top(&mut fix.visual);
     assert!(
-        thumb_after_down > thumb_before_down,
-        "expected pagedown thumb move: before={thumb_before_down}, after={thumb_after_down}"
+        after_down > before_down,
+        "expected pagedown thumb move: before={before_down}, after={after_down}"
+    );
+    press_and_settle(&mut fix.visual, "pageup");
+    let after_up = timeline_thumb_top(&mut fix.visual);
+    assert!(
+        after_up < after_down,
+        "expected pageup thumb move: before={after_down}, after={after_up}"
     );
 }
 
@@ -600,9 +610,9 @@ fn b67_b75_timeline_focus_keys_scroll_load_history_follow_and_accelerate_when_he
     items.push(tool_item());
     items.extend(
         (TIMELINE_AFTER_TOOL_START..=TIMELINE_AFTER_TOOL_END)
-            .map(|n| message_item(n, MEDIUM_MESSAGE_LINES)),
+            .map(|n| message_item(n, SINGLE_MESSAGE_LINE)),
     );
-    let runs = vec![json!({"run_id": "r40", "ordinal": TOOL_ORDINAL, "status": "running"})];
+    let runs = vec![json!({"run_id": "r-tool", "ordinal": TOOL_ORDINAL, "status": "running"})];
     open_thread(&mut fix, thread_snapshot(items, runs));
 
     assert!(support::bounds_of(&mut fix.visual, TOOL_ROW_ID).is_some());
@@ -625,24 +635,33 @@ fn b67_b75_timeline_focus_keys_scroll_load_history_follow_and_accelerate_when_he
     );
 
     // Scrolling the focused tool row out of view returns focus to the composer (08 B73),
-    // and with an empty composer Page Up, Page Down, Home and End keep scrolling (11 B75).
-    assert_timeline_page_keys(&mut fix);
+    // and with an empty composer Page Down, Page Up, Home and End keep scrolling (11 B75).
     press_and_settle(&mut fix.visual, "pageup");
     assert!(support::bounds_of(&mut fix.visual, TOOL_ROW_ID).is_none());
     assert!(
         support::composer::composer_focused(&mut fix.visual, fix.window),
         "expected composer focus after focused timeline row scrolled out (08 B73)"
     );
-    assert_timeline_page_keys(&mut fix);
+    assert_timeline_page_keys_down_then_up(&mut fix);
     assert_timeline_home_and_end(&mut fix);
 }
 
 #[gpui::test]
 fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers(cx: &mut TestAppContext) {
     let mut fix = open_fixture(cx, "composer-scroll-keys");
-    let items: Vec<Value> = (1..=COMPOSER_LONG_MESSAGE_COUNT)
+    let mut items: Vec<Value> = (1..=COMPOSER_PREFIX_MESSAGES)
         .map(|n| message_item(n, SHORT_MESSAGE_LINES))
         .collect();
+    let long_body = (1..=COMPOSER_TWENTY_SCREEN_LINES)
+        .map(|line| format!("Answer line {line} with enough words to stay tall.  "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    items.push(json!({
+        "item_id": "a16", "thread_id": THREAD_ONE, "run_id": "r16",
+        "ordinal": (COMPOSER_PREFIX_MESSAGES + 1) as u64, "type": "message", "status": "completed",
+        "body": {"role": "assistant", "maker": "agent", "text": long_body, "created_at": "2027-01-15T08:00:00Z"},
+        "updated_at": "2027-01-15T08:00:00Z"
+    }));
     open_thread(&mut fix, thread_snapshot(items, Vec::new()));
 
     with_main(&mut fix.visual, fix.window, |view, window, cx| {
@@ -724,44 +743,17 @@ fn b67_b73_timeline_arrow_then_approve_with_enter_returns_focus_to_composer(
         "created_at": "2027-01-15T08:00:00Z"
     })];
     items.push(json!({
-        "item_id": "request:req-1",
-        "thread_id": THREAD_ONE,
-        "run_id": "r21",
-        "ordinal": 21_u64,
-        "type": "approval_request",
-        "status": "waiting",
+        "item_id": "request:req-1", "thread_id": THREAD_ONE, "run_id": "r21", "ordinal": 21_u64,
+        "type": "approval_request", "status": "waiting",
         "body": {
-            "request_id": "req-1",
-            "kind": "command",
-            "detail": "cargo test",
-            "reason": "Verify tests",
-            "paths_unknown": false,
-            "started_at": "2027-01-15T08:00:00Z"
+            "request_id": "req-1", "kind": "command", "detail": "cargo test",
+            "reason": "Verify tests", "paths_unknown": false, "started_at": "2027-01-15T08:00:00Z"
         },
         "updated_at": "2027-01-15T08:00:00Z"
     }));
-    let projection = json!({
-        "thread": {"thread_id": THREAD_ONE, "title": "Thread 00"},
-        "runs": [],
-        "pending_requests": pending,
-        "items": items,
-        "has_older_items": false,
-        "older_page_token": null,
-    });
     open_thread(
         &mut fix,
-        ThreadData {
-            thread_id: THREAD_ONE.to_string(),
-            revision: 1,
-            phase: ThreadPhase::Live,
-            has_projection: true,
-            failure: None,
-            absent: false,
-            title: Some("Thread 00".to_string()),
-            note: None,
-            projection: Some(Arc::new(projection)),
-            item_overrides: None,
-        },
+        thread_snapshot_with_pending(items, Vec::new(), pending, false),
     );
 
     focus_element_by_tab(&mut fix.visual, APPROVAL_APPROVE_ID);

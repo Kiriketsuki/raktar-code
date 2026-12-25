@@ -28,13 +28,14 @@ use tokio_tungstenite::tungstenite::Message;
 
 const SOCKET_REQUEST_PREFIX: &str = "GET /v1/socket";
 const STARTUP_TOKEN_TEXT: &str = "startup-token";
-const TEST_PING_AFTER: Duration = Duration::from_millis(350);
-const TEST_IDLE_CLOSE: Duration = Duration::from_millis(650);
-const TEST_PING_GUARD: Duration = Duration::from_millis(300);
+const TEST_PING_AFTER: Duration = Duration::from_millis(800);
+const TEST_IDLE_CLOSE: Duration = Duration::from_millis(1_300);
+const TEST_PING_GUARD: Duration = Duration::from_millis(500);
 const DEFAULT_PING_AFTER: Duration = Duration::from_secs(10);
 const DEFAULT_IDLE_CLOSE: Duration = Duration::from_secs(15);
 const DEFAULT_PING_GUARD: Duration = Duration::from_secs(5);
-const PONG_HEARTBEAT: Duration = Duration::from_millis(50);
+const PONG_HEARTBEAT: Duration = Duration::from_millis(100);
+const IDLE_TEST_WAIT: Duration = Duration::from_secs(20);
 const QUIET: Duration = Duration::from_millis(400);
 const COMMAND_ID_IDLE_OTHER: &str = "cmd-idle-other";
 const DISPLAY_NAME_DESK: &str = "Desk";
@@ -181,6 +182,7 @@ struct IdleDropState {
     cmd_seen_tx: Sender<()>,
     cmd_seen_rx: Mutex<Receiver<()>>,
     release_http_rx: Mutex<Receiver<()>>,
+    release_socket_rx: Mutex<Receiver<()>>,
     ping_seen_tx: Sender<()>,
 }
 
@@ -189,6 +191,7 @@ impl IdleDropState {
         cmd_seen_tx: Sender<()>,
         cmd_seen_rx: Receiver<()>,
         release_http_rx: Receiver<()>,
+        release_socket_rx: Receiver<()>,
         ping_seen_tx: Sender<()>,
     ) -> Self {
         Self {
@@ -197,6 +200,7 @@ impl IdleDropState {
             cmd_seen_tx,
             cmd_seen_rx: Mutex::new(cmd_seen_rx),
             release_http_rx: Mutex::new(release_http_rx),
+            release_socket_rx: Mutex::new(release_socket_rx),
             ping_seen_tx,
         }
     }
@@ -221,7 +225,7 @@ fn serve_idle_drop_connection(mut stream: TcpStream, state: Arc<IdleDropState>) 
     let _ = state.cmd_seen_tx.send(());
     let receiver = state.release_http_rx.lock().expect("release http receiver");
     // Hold the HTTP call open until the test cleans up.
-    let _ = receiver.recv_timeout(WAIT);
+    let _ = receiver.recv_timeout(IDLE_TEST_WAIT);
 }
 
 fn serve_idle_drop_socket(stream: TcpStream, state: &IdleDropState) {
@@ -235,7 +239,7 @@ fn serve_idle_drop_socket(stream: TcpStream, state: &IdleDropState) {
     if !keep_socket_alive_until_command(&mut ws, &state.cmd_seen_rx) {
         return;
     }
-    read_until_close_recording_ping(&mut ws, &state.ping_seen_tx);
+    read_first_ping_then_stay_silent(&mut ws, &state.ping_seen_tx, &state.release_socket_rx);
 }
 
 fn keep_socket_alive_until_command(ws: &mut TestWebSocket, cmd_seen: &Mutex<Receiver<()>>) -> bool {
@@ -253,17 +257,26 @@ fn keep_socket_alive_until_command(ws: &mut TestWebSocket, cmd_seen: &Mutex<Rece
     }
 }
 
-fn read_until_close_recording_ping(ws: &mut TestWebSocket, ping_seen: &Sender<()>) {
+// Stop reading after the first ping so the socket library sends no pong.
+fn read_first_ping_then_stay_silent(
+    ws: &mut TestWebSocket,
+    ping_seen: &Sender<()>,
+    release_socket: &Mutex<Receiver<()>>,
+) {
     loop {
         match ws.read() {
             Ok(Message::Ping(_)) => {
                 // The test receiver may already be dropped during cleanup.
                 let _ = ping_seen.send(());
+                break;
             }
             Ok(Message::Close(_)) | Err(_) => return,
             Ok(_) => {}
         }
     }
+    let receiver = release_socket.lock().expect("release socket receiver");
+    // Keep the TCP socket open without flushing any pong until the test ends.
+    let _ = receiver.recv_timeout(IDLE_TEST_WAIT);
 }
 
 fn assert_default_keep_alive_constants() {
@@ -306,11 +319,13 @@ fn a43_b145_other_command_ends_when_idle_close_shuts_connection() {
     assert_default_keep_alive_constants();
     let (cmd_seen_tx, cmd_seen_rx) = mpsc::channel();
     let (release_http_tx, release_http_rx) = mpsc::channel();
+    let (release_socket_tx, release_socket_rx) = mpsc::channel();
     let (ping_seen_tx, ping_seen_rx) = mpsc::channel();
     let state = Arc::new(IdleDropState::new(
         cmd_seen_tx,
         cmd_seen_rx,
         release_http_rx,
+        release_socket_rx,
         ping_seen_tx,
     ));
     let server_state = Arc::clone(&state);
@@ -321,7 +336,7 @@ fn a43_b145_other_command_ends_when_idle_close_shuts_connection() {
     wait_connected(&updates);
     let error = block_on(async {
         tokio::time::timeout(
-            WAIT,
+            IDLE_TEST_WAIT,
             client.command(
                 COMMAND_ID_IDLE_OTHER,
                 SERVER_SETTINGS_SAVE,
@@ -334,12 +349,13 @@ fn a43_b145_other_command_ends_when_idle_close_shuts_connection() {
     });
     assert_idle_drop_error(&error);
     assert!(
-        ping_seen_rx.recv_timeout(WAIT).is_ok(),
+        ping_seen_rx.recv_timeout(IDLE_TEST_WAIT).is_ok(),
         "client did not send a ping before idle close"
     );
     assert_idle_drop_reconnected(&updates, &state);
-    // The server HTTP thread may have already timed out during cleanup.
+    // The server threads may have already timed out during cleanup.
     let _ = release_http_tx.send(());
+    let _ = release_socket_tx.send(());
     client.shutdown().expect("shutdown");
 }
 

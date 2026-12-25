@@ -380,6 +380,7 @@ impl PlacementTracker {
             && let Some((bounds, kind)) = live
         {
             self.settle_live(bounds, kind);
+            self.pending_initial_maximize = false;
         }
         Some(self.placement)
     }

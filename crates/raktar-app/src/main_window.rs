@@ -755,7 +755,6 @@ fn viewport_width(window: &Window) -> i32 {
 mod tests {
     use gpui::{Bounds, point, px, size};
 
-    use super::*;
     use crate::window_frame::free_area_rect_from_bounds;
 
     #[test]

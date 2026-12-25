@@ -652,7 +652,7 @@ fn b7_linux_fullscreen_never_becomes_the_normal_rectangle() {
 }
 
 #[test]
-fn b8_x11_pending_initial_maximize_guards_early_poll_close_and_quit_then_allows_restore() {
+fn b8_x11_pending_initial_maximize_guards_early_close_and_quit_then_allows_restore() {
     let saved_max = placement(36, 21, 1000, 700, true);
     let normal = saved_max.rect();
     let screen = rect(1280, 800);
@@ -660,15 +660,8 @@ fn b8_x11_pending_initial_maximize_guards_early_poll_close_and_quit_then_allows_
         .with_preserve_normal_bounds(true)
         .with_pending_initial_maximize(true);
 
-    // Before the WM confirms maximize, a 500 ms save or early close/quit keeps maximized=true.
+    // Before the WM confirms maximize, early close or quit keeps maximized=true.
     tracker.bounds_changed(normal, false, Duration::from_millis(10));
-    let due_early = tracker
-        .take_due_record_live(
-            Duration::from_millis(510),
-            Some((normal, WindowBoundsKind::Normal)),
-        )
-        .expect("early poll due");
-    assert_eq!(due_early, saved_max);
     assert_eq!(
         tracker.close_record_live(normal, WindowBoundsKind::Normal),
         saved_max
@@ -683,4 +676,40 @@ fn b8_x11_pending_initial_maximize_guards_early_poll_close_and_quit_then_allows_
     tracker.bounds_changed(normal, false, Duration::from_millis(700));
     let restored = tracker.close_record_live(normal, WindowBoundsKind::Normal);
     assert_eq!(restored, placement(36, 21, 1000, 700, false));
+}
+
+#[test]
+fn b8_x11_pending_initial_maximize_ends_after_first_delay_when_wm_never_maximizes() {
+    let saved_max = placement(36, 21, 1000, 700, true);
+    let normal = saved_max.rect();
+    let resized = Rect {
+        x: 80,
+        y: 90,
+        width: 860,
+        height: 580,
+    };
+    let mut tracker = PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
+        .with_preserve_normal_bounds(true)
+        .with_pending_initial_maximize(true);
+
+    // First 500 ms save delay keeps saved maximized state and ends the pending guard.
+    tracker.bounds_changed(normal, false, Duration::from_millis(10));
+    let first_due = tracker
+        .take_due_record_live(
+            Duration::from_millis(510),
+            Some((normal, WindowBoundsKind::Normal)),
+        )
+        .expect("first delay due");
+    assert_eq!(first_due, saved_max);
+    tracker.mark_saved();
+
+    // A later resize by the person must now be saved even though the WM never maximized.
+    tracker.bounds_changed(resized, false, Duration::from_millis(1_000));
+    let next_due = tracker
+        .take_due_record_live(
+            Duration::from_millis(1_500),
+            Some((resized, WindowBoundsKind::Normal)),
+        )
+        .expect("later resize saved");
+    assert_eq!(next_due, placement(80, 90, 860, 580, false));
 }

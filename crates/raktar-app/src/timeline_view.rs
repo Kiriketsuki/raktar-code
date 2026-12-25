@@ -357,7 +357,7 @@ impl TimelineView {
         self.sync_rows_with_policy_and_place(preserve_anchor, previous, cx);
     }
 
-    pub(super) fn sync_rows_with_policy_and_place(
+    fn sync_rows_with_policy_and_place(
         &mut self,
         preserve_anchor: bool,
         previous: CapturedPlace,
@@ -435,7 +435,7 @@ impl TimelineView {
         self.pending_place = None;
     }
 
-    pub(super) fn restore_or_follow(&mut self, previous: CapturedPlace) {
+    fn restore_or_follow(&mut self, previous: CapturedPlace) {
         self.pinned_to_end = false;
         if self.model.follow().is_following() {
             self.pending_place = None;

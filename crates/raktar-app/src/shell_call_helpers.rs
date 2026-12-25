@@ -1,22 +1,24 @@
 //! Helpers for shell worker calls that keep the worker module small.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, ClientError,
     ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply, EmergencyStopInput,
-    EmergencyStopReply, FileContentResult, FileDiffResult, LocalAgentSettingsUpdate,
-    SendMessageInput, SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
-    StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply,
+    EmergencyStopReply, FileContentResult, FileDiffResult, HistoryPageReply,
+    LocalAgentSettingsUpdate, SendMessageInput, SendMessageReply, SetThreadPermissionModeInput,
+    SetThreadPermissionModeReply, StopThreadInput, StopThreadReply, VisitThreadInput,
+    VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
 use crate::command_runner::CommandRunner;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{
-    CheckRequestOutcome, FileContentReply, FileDiffReply, LocalAgentSettingsOutcome, ShellEvent,
+    CheckRequestOutcome, FileContentReply, FileDiffReply, HistoryPageResult,
+    LocalAgentSettingsOutcome, ShellEvent,
 };
 
 const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
@@ -25,6 +27,8 @@ pub(crate) type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 pub(crate) type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
 pub(crate) type FileCalls = CommandRunner<(u64, Result<FileContentResult, ClientError>)>;
 pub(crate) type DiffCalls = CommandRunner<(u64, Result<FileDiffResult, ClientError>)>;
+pub(crate) type HistoryCalls =
+    CommandRunner<(u64, String, String, Result<HistoryPageReply, ClientError>)>;
 pub(crate) type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
 pub(crate) type CreateCalls = CommandRunner<Result<CreateThreadReply, ClientError>>;
 pub(crate) type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
@@ -149,6 +153,53 @@ pub(crate) fn fail_pending_file_diff_reads(
             ShellEvent::FileDiff {
                 read_id,
                 result: FileDiffReply(Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE))),
+            },
+        );
+    }
+}
+
+pub(crate) fn start_history_page_call(
+    shell: &LocalConnectionShell,
+    request_id: u64,
+    thread_id: String,
+    token: String,
+    history_calls: &mut HistoryCalls,
+    pending_history_reads: &mut BTreeMap<u64, (String, String)>,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::HistoryPage {
+                request_id,
+                thread_id,
+                token,
+                result: HistoryPageResult(Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE))),
+            },
+        );
+        return;
+    };
+    pending_history_reads.insert(request_id, (thread_id.clone(), token.clone()));
+    let call_id = request_id.to_string();
+    history_calls.start(call_id, async move {
+        let result = client.read_history_page(&thread_id, Some(&token)).await;
+        (request_id, thread_id, token, result)
+    });
+}
+
+pub(crate) fn fail_pending_history_reads(
+    pending: &mut BTreeMap<u64, (String, String)>,
+    events: &Sender<ShellEvent>,
+) {
+    let entries: Vec<(u64, (String, String))> = std::mem::take(pending).into_iter().collect();
+    for (request_id, (thread_id, token)) in entries {
+        emit(
+            events,
+            ShellEvent::HistoryPage {
+                request_id,
+                thread_id,
+                token,
+                result: HistoryPageResult(Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE))),
             },
         );
     }

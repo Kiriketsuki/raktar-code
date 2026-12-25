@@ -325,10 +325,7 @@ impl TimelineModel {
     }
 
     fn content_items(&self) -> &[Value] {
-        self.content
-            .as_deref()
-            .map(|content| array_field(content, ITEMS_FIELD))
-            .unwrap_or(&[])
+        self.effective_items()
     }
 
     fn refold(&mut self) -> bool {

@@ -8,17 +8,24 @@ use crate::timeline_view_parts::{entry_identity, entry_position, row_id};
 impl TimelineView {
     pub(super) fn scroll_identity(&self) -> Option<(String, Option<usize>, gpui::Pixels)> {
         let top = self.list.logical_scroll_top();
+        let offset = self.header_offset();
+        let (entry_ix, offset_in_item) = if top.item_ix < offset {
+            (0, px(0.0))
+        } else {
+            (top.item_ix - offset, top.offset_in_item)
+        };
         let entries = self.entries.borrow();
         let rows = self.rows.borrow();
-        entry_identity(&entries, &rows, top.item_ix, top.offset_in_item)
+        entry_identity(&entries, &rows, entry_ix, offset_in_item)
     }
 
     pub(super) fn previous_visible_rows(&self) -> Vec<String> {
         let top = self.list.logical_scroll_top();
+        let start = top.item_ix.saturating_sub(self.header_offset());
         let entries = self.entries.borrow();
         let rows = self.rows.borrow();
         let mut ids = Vec::new();
-        for entry in entries.iter().skip(top.item_ix) {
+        for entry in entries.iter().skip(start) {
             let Some(row) = rows.get(entry.row_index) else {
                 continue;
             };
@@ -61,7 +68,12 @@ impl TimelineView {
         }
     }
 
-    fn scroll_to_row(&mut self, row: &str, block: Option<usize>, offset: gpui::Pixels) -> bool {
+    pub(super) fn scroll_to_row(
+        &mut self,
+        row: &str,
+        block: Option<usize>,
+        offset: gpui::Pixels,
+    ) -> bool {
         let index = {
             let entries = self.entries.borrow();
             let rows = self.rows.borrow();
@@ -71,7 +83,7 @@ impl TimelineView {
             return false;
         };
         self.list.scroll_to(ListOffset {
-            item_ix: index,
+            item_ix: index.saturating_add(self.header_offset()),
             offset_in_item: offset,
         });
         true

@@ -10,7 +10,7 @@ use raktar_app::settings_search_model::{
     SearchResult, SettingEntry, has_search_text, page_entries, resolve_search_parts,
     scroll_offset_for_row, search_available_settings, search_settings, searchable_pages,
 };
-use raktar_app::settings_search_texts::{result_aria_label, result_element_id};
+use raktar_app::settings_search_texts::{result_aria_label, result_element_id, search_status_text};
 use raktar_app::settings_texts;
 
 const SAMPLE_PAGES: [PageSearchEntries; 2] = [
@@ -197,6 +197,10 @@ fn a2_result_helpers_format_ids_and_labels() {
         ),
         "Clock format, Basic preferences. Choose how times of day show in the timeline."
     );
+    assert_eq!(search_status_text(None), "");
+    assert_eq!(search_status_text(Some(0)), "No settings match");
+    assert_eq!(search_status_text(Some(1)), "1 matching setting");
+    assert_eq!(search_status_text(Some(3)), "3 matching settings");
 }
 
 #[test]

@@ -402,7 +402,7 @@ fn assert_no_match_and_escape(visual: &mut VisualTestContext, window: AnyWindowH
     type_in_search_box(visual, QUERY_NO_MATCH);
     let empty_tree = support::a11y_tree(visual);
     assert_eq!(
-        count_a11y_nodes(&empty_tree, "Label", search_texts::NO_MATCH_MESSAGE),
+        count_a11y_nodes(&empty_tree, "Status", search_texts::NO_MATCH_MESSAGE),
         1
     );
     assert!(empty_tree.contains(search_texts::NO_MATCH_MESSAGE));

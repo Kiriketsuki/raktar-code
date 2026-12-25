@@ -7,7 +7,6 @@ use gpui::{
     ScrollHandle, Window, div, px, rgb,
 };
 
-use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::settings_controls::render_group_heading;
@@ -18,7 +17,7 @@ use crate::settings_search_model::{SearchOutcome, SearchResult};
 use crate::settings_search_state::{narrow_overlay_max_height, narrow_overlay_width};
 use crate::settings_search_texts as search_texts;
 use crate::theme::{
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, SETTINGS_CONTENT_PADDING,
+    COMPOSER_GAP, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, SETTINGS_CONTENT_PADDING,
     SETTINGS_NAV_ITEM_HEIGHT, SETTINGS_NAV_STRIP_WIDTH, SETTINGS_SEARCH_DESCRIPTION_FONT_SIZE,
     SETTINGS_SEARCH_RESULTS_GAP, TEXT_SIZE_BODY, Theme,
 };
@@ -146,7 +145,13 @@ impl SettingsScreen {
                 list = list.child(self.render_result_row(theme, result, focus, true, window, cx));
             }
         }
-        list.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(self.render_match_status(theme, self.search.results.len()))
+            .child(list)
+            .into_any_element()
     }
 
     fn render_search_nav_header(
@@ -189,6 +194,7 @@ impl SettingsScreen {
             .debug_selector(|| search_texts::SEARCH_TRIGGER_ID.to_string())
             .role(Role::Button)
             .aria_label(search_texts::SEARCH_TRIGGER_LABEL)
+            .aria_expanded(self.search.overlay_open)
             .flex()
             .items_center()
             .justify_center()
@@ -238,6 +244,8 @@ impl SettingsScreen {
         let source = ScrollSource::Handle(self.search.overlay_scroll.clone());
         let key_bar = self.search.overlay_bar.clone();
         let results_box = self.render_overlay_results_area(theme, source, key_bar, window, cx);
+        let status = matches!(self.search.outcome, SearchOutcome::Matches(_))
+            .then(|| self.render_match_status(theme, self.search.results.len()));
         div()
             .id(search_texts::SEARCH_OVERLAY_ID)
             .debug_selector(|| search_texts::SEARCH_OVERLAY_ID.to_string())
@@ -258,6 +266,7 @@ impl SettingsScreen {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(SettingsScreen::on_search_overlay_mouse_down_out))
             .child(self.render_search_box())
+            .children(status)
             .child(results_box)
             .into_any_element()
     }
@@ -344,19 +353,33 @@ impl SettingsScreen {
         list.into_any_element()
     }
 
+    fn render_match_status(&self, theme: &Theme, count: usize) -> AnyElement {
+        let status = search_texts::search_status_text(Some(count));
+        div()
+            .id(search_texts::SEARCH_STATUS_ID)
+            .debug_selector(|| search_texts::SEARCH_STATUS_ID.to_string())
+            .role(Role::Status)
+            .aria_label(status.clone())
+            .px(px(CONTROL_PADDING_X))
+            .py(px(COMPOSER_GAP))
+            .text_size(px(SETTINGS_SEARCH_DESCRIPTION_FONT_SIZE))
+            .text_color(rgb(theme.palette.muted_foreground))
+            .child(status)
+            .into_any_element()
+    }
+
     fn render_empty_message(&self, theme: &Theme) -> AnyElement {
-        as_accessible_label(
-            div()
-                .id(search_texts::SEARCH_EMPTY_ID)
-                .debug_selector(|| search_texts::SEARCH_EMPTY_ID.to_string()),
-            search_texts::NO_MATCH_MESSAGE,
-        )
-        .px(px(CONTROL_PADDING_X))
-        .py(px(CONTROL_PADDING_Y))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(search_texts::NO_MATCH_MESSAGE)
-        .into_any_element()
+        div()
+            .id(search_texts::SEARCH_EMPTY_ID)
+            .debug_selector(|| search_texts::SEARCH_EMPTY_ID.to_string())
+            .role(Role::Status)
+            .aria_label(search_texts::NO_MATCH_MESSAGE)
+            .px(px(CONTROL_PADDING_X))
+            .py(px(CONTROL_PADDING_Y))
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.muted_foreground))
+            .child(search_texts::NO_MATCH_MESSAGE)
+            .into_any_element()
     }
 
     fn render_result_row(

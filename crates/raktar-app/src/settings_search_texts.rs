@@ -11,7 +11,9 @@ pub const SEARCH_TRIGGER_ID: &str = "settings-search-trigger";
 pub const SEARCH_OVERLAY_ID: &str = "settings-search-overlay";
 pub const SEARCH_RESULTS_ID: &str = "settings-search-results";
 pub const SEARCH_EMPTY_ID: &str = "settings-search-empty";
+pub const SEARCH_STATUS_ID: &str = "settings-search-status";
 pub const SEARCH_RESULT_PREFIX: &str = "settings-search-result-";
+const SINGLE_MATCH_STATUS: &str = "1 matching setting";
 
 /// Build the element identifier for one search result row.
 pub fn result_element_id(row_id: &str) -> String {
@@ -21,4 +23,14 @@ pub fn result_element_id(row_id: &str) -> String {
 /// Build the screen-reader label for one search result row.
 pub fn result_aria_label(name: &str, page_title: &str, description: &str) -> String {
     format!("{name}, {page_title}. {description}")
+}
+
+/// Build the live status text for active search results.
+pub fn search_status_text(match_count: Option<usize>) -> String {
+    match match_count {
+        None => String::new(),
+        Some(0) => NO_MATCH_MESSAGE.to_string(),
+        Some(1) => SINGLE_MATCH_STATUS.to_string(),
+        Some(count) => format!("{count} matching settings"),
+    }
 }

@@ -336,3 +336,69 @@ fn l2_drag_off_narrow_search_trigger_does_not_drop_next_activation(cx: &mut Test
     click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
     assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
 }
+
+fn a11y_button_expanded(tree_json: &str, label: &str) -> Option<bool> {
+    let root: serde_json::Value = serde_json::from_str(tree_json).expect("valid a11y tree json");
+    let nodes = root.get("nodes").and_then(serde_json::Value::as_object)?;
+    nodes.values().find_map(|node| {
+        if node
+            .pointer("/aria/role")
+            .and_then(serde_json::Value::as_str)
+            == Some("Button")
+            && node
+                .pointer("/aria/label")
+                .and_then(serde_json::Value::as_str)
+                == Some(label)
+        {
+            node.pointer("/aria/expanded")
+                .and_then(serde_json::Value::as_bool)
+        } else {
+            None
+        }
+    })
+}
+
+fn count_status_nodes(tree_json: &str, label: &str) -> usize {
+    super::count_a11y_nodes(tree_json, "Status", label)
+}
+
+#[gpui::test]
+fn l3_narrow_trigger_aria_expanded_and_single_status_announcements(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual) =
+        open_app(cx, "l3-a11y-status", THRESHOLD_NARROW, THRESHOLD_HEIGHT);
+    open_settings(&mut visual);
+    let closed_tree = support::a11y_tree(&mut visual);
+    assert_eq!(
+        a11y_button_expanded(&closed_tree, search_texts::SEARCH_TRIGGER_LABEL),
+        Some(false)
+    );
+
+    click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
+    let open_tree = support::a11y_tree(&mut visual);
+    assert_eq!(
+        a11y_button_expanded(&open_tree, search_texts::SEARCH_TRIGGER_LABEL),
+        Some(true)
+    );
+
+    visual.simulate_input(QUERY_CLOCK);
+    support::draw(&mut visual);
+    let one_tree = support::a11y_tree(&mut visual);
+    assert_eq!(
+        count_status_nodes(&one_tree, &search_texts::search_status_text(Some(1))),
+        1
+    );
+
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    visual.simulate_input("zzzznoresult");
+    support::draw(&mut visual);
+    let empty_tree = support::a11y_tree(&mut visual);
+    assert_eq!(
+        count_status_nodes(&empty_tree, search_texts::NO_MATCH_MESSAGE),
+        1
+    );
+    assert_eq!(
+        super::count_a11y_nodes(&empty_tree, "Label", search_texts::NO_MATCH_MESSAGE),
+        0
+    );
+}

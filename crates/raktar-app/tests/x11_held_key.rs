@@ -185,7 +185,7 @@ fn focus_composer(fixture: &mut X11Fixture, text: &str) {
     draw_frames(&mut fixture.visual);
 }
 
-fn keystroke(key: &str, with_space_char: bool) -> Keystroke {
+fn keystroke(key: &'static str, with_space_char: bool) -> Keystroke {
     let mut parsed = Keystroke::parse(key).expect("keystroke");
     if with_space_char {
         parsed.key_char = Some(" ".to_string());
@@ -266,7 +266,7 @@ fn dispatch_repeat_pair_across_frames(
     let _ = dispatch_key_down(visual, window, keystroke, false);
 }
 
-fn dispatch_short_press(fixture: &mut X11Fixture, key: &str) {
+fn dispatch_short_press(fixture: &mut X11Fixture, key: &'static str) {
     let ks = keystroke(key, false);
     fixture.set_server(ServerKeyState::Down);
     let _ = dispatch_key_down(&mut fixture.visual, fixture.window, ks.clone(), false);
@@ -275,7 +275,7 @@ fn dispatch_short_press(fixture: &mut X11Fixture, key: &str) {
     draw_frames(&mut fixture.visual);
 }
 
-fn dispatch_mixed_repeats_and_release(fixture: &mut X11Fixture, key: &str) {
+fn dispatch_mixed_repeats_and_release(fixture: &mut X11Fixture, key: &'static str) {
     let ks = keystroke(key, false);
     let _ = dispatch_repeat_pair_same_frame(&mut fixture.visual, fixture.window, ks.clone(), false);
     dispatch_repeat_pair_across_frames(&mut fixture.visual, fixture.window, ks.clone());

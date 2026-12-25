@@ -352,7 +352,7 @@ mod tests {
         }
     }
 
-    fn key_down(key: &str, is_held: bool) -> KeyDownEvent {
+    fn key_down(key: &'static str, is_held: bool) -> KeyDownEvent {
         KeyDownEvent {
             keystroke: Keystroke::parse(key).expect("keystroke"),
             is_held,
@@ -360,7 +360,7 @@ mod tests {
         }
     }
 
-    fn key_up(key: &str) -> KeyUpEvent {
+    fn key_up(key: &'static str) -> KeyUpEvent {
         KeyUpEvent {
             keystroke: Keystroke::parse(key).expect("keystroke"),
         }

@@ -86,6 +86,22 @@ impl SettingsSearchState {
             pending_focus: None,
         }
     }
+
+    pub(crate) fn clear_query_and_results(&mut self) {
+        self.query.clear();
+        self.results.clear();
+        self.result_focus.clear();
+        self.outcome = SearchOutcome::Inactive;
+    }
+
+    pub(crate) fn visible_result_handles(&self) -> &[FocusHandle] {
+        if matches!(self.outcome, SearchOutcome::Matches(_)) {
+            let count = self.results.len().min(self.result_focus.len());
+            self.result_focus.get(..count).unwrap_or(&[])
+        } else {
+            &[]
+        }
+    }
 }
 
 pub(crate) fn narrow_overlay_width(frame_width: f32) -> f32 {
@@ -133,9 +149,7 @@ impl SettingsScreen {
 
     pub(crate) fn reset_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_search_parts(cx);
-        self.search.query.clear();
-        self.search.results.clear();
-        self.search.outcome = SearchOutcome::Inactive;
+        self.search.clear_query_and_results();
         self.search.overlay_open = false;
         self.search.suppress_trigger_click = false;
         self.search.last_narrow = None;
@@ -262,6 +276,13 @@ impl SettingsScreen {
     }
 
     fn apply_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if !has_search_text(&query) {
+            self.search.clear_query_and_results();
+            self.open_parts
+                .update(cx, |state, _| state.close(SETTINGS_SEARCH_QUERY_PART_ID));
+            cx.notify();
+            return;
+        }
         let outcome = search_available_settings(&query);
         let results = match &outcome {
             SearchOutcome::Matches(list) => list.clone(),
@@ -274,12 +295,7 @@ impl SettingsScreen {
         self.search.query = query;
         self.search.results = results;
         self.search.outcome = outcome;
-        if has_search_text(&self.search.query) {
-            self.register_query_part(cx);
-        } else {
-            self.open_parts
-                .update(cx, |state, _| state.close(SETTINGS_SEARCH_QUERY_PART_ID));
-        }
+        self.register_query_part(cx);
         cx.notify();
     }
 
@@ -317,9 +333,7 @@ impl SettingsScreen {
             .result_focus
             .iter()
             .any(|handle| handle.is_focused(window));
-        self.search.query.clear();
-        self.search.results.clear();
-        self.search.outcome = SearchOutcome::Inactive;
+        self.search.clear_query_and_results();
         if let Some(field) = self.search.field.clone() {
             field.update(cx, |field, cx| field.set_value("", window, cx));
             if result_was_focused {
@@ -443,9 +457,7 @@ impl SettingsScreen {
         if self.search.overlay_open {
             self.clear_search_parts(cx);
             self.search.overlay_open = false;
-            self.search.query.clear();
-            self.search.results.clear();
-            self.search.outcome = SearchOutcome::Inactive;
+            self.search.clear_query_and_results();
             let bar = self.search.overlay_bar.clone();
             bar.update(cx, |bar, cx| bar.cancel_drag(cx));
             if let Some(field) = self.search.field.clone() {
@@ -551,7 +563,7 @@ impl SettingsScreen {
                 scroll: None,
             });
         }
-        for (index, handle) in self.search.result_focus.iter().enumerate() {
+        for (index, handle) in self.search.visible_result_handles().iter().enumerate() {
             entries.push(FocusEntry {
                 handle: handle.clone(),
                 scroll: Some(ScrollTarget::Overlay(index)),
@@ -570,7 +582,7 @@ impl SettingsScreen {
         match self.search.outcome {
             SearchOutcome::Inactive => self.push_nav_focus_entries(entries, 0),
             SearchOutcome::Matches(_) => {
-                for handle in &self.search.result_focus {
+                for handle in self.search.visible_result_handles() {
                     entries.push(FocusEntry {
                         handle: handle.clone(),
                         scroll: Some(ScrollTarget::Nav(0)),

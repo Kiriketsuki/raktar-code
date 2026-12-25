@@ -5,6 +5,8 @@ mod support;
 
 #[path = "settings_search_window/keyboard_search.rs"]
 mod keyboard_search;
+#[path = "settings_search_window/review_repairs.rs"]
+mod review_repairs;
 
 use std::fs;
 use std::path::{Path, PathBuf};

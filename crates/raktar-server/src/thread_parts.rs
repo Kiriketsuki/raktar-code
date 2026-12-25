@@ -485,6 +485,8 @@ pub async fn thread_projection(
 
 struct SnapshotPartsMeta {
     approval_places: Vec<(String, i64)>,
+    raw_activity_count: usize,
+    oldest_activity_place: Option<i64>,
 }
 
 async fn finalize_first_page(
@@ -497,7 +499,10 @@ async fn finalize_first_page(
     let total_visible = projection.items.len();
     let kept = select_first_page_items(&projection.items, &projection.runs)?;
     let older_count = total_visible.saturating_sub(kept.len());
-    let has_older_items = kept.len() < total_visible;
+    let raw_limit =
+        usize::try_from(FIRST_PAGE_ROW_READ_LIMIT).map_err(|_| ThreadPartsError::Decode)?;
+    let hit_read_limit = meta.raw_activity_count >= raw_limit;
+    let has_older_items = kept.len() < total_visible || hit_read_limit;
     let final_items = if has_older_items {
         trim_first_page_pairs(
             store,
@@ -511,10 +516,30 @@ async fn finalize_first_page(
     } else {
         kept
     };
-    projection.has_older_items = has_older_items;
-    projection.older_page_token = older_page_token(&final_items, has_older_items);
+    let token =
+        older_page_token_with_fallback(&final_items, has_older_items, meta.oldest_activity_place);
+    projection.has_older_items = token.is_some();
+    projection.older_page_token = token;
     projection.items = final_items;
     Ok(projection)
+}
+
+fn older_page_token_with_fallback(
+    items: &[ActivityItemRecord],
+    has_older_items: bool,
+    oldest_raw_place: Option<i64>,
+) -> Option<PageToken> {
+    if !has_older_items {
+        return None;
+    }
+    items
+        .first()
+        .map(|item| PageToken::from_ordinal(item.ordinal))
+        .or_else(|| {
+            oldest_raw_place
+                .and_then(|place| u64::try_from(place).ok())
+                .map(PageToken::from_ordinal)
+        })
 }
 
 async fn trim_first_page_pairs(
@@ -558,11 +583,19 @@ fn fill_projection_parts(
     parts: Vec<ReadModelRow>,
 ) -> Result<SnapshotPartsMeta, ThreadPartsError> {
     let mut approval_places = Vec::new();
+    let mut raw_activity_count = 0_usize;
+    let mut oldest_activity_place: Option<i64> = None;
     for row in parts {
         if row.kind == APPROVAL_REQUEST_RECORD_KIND
             && let Some(place) = row.place
         {
             approval_places.push((row.key.clone(), place));
+        } else if row.kind == ACTIVITY_ITEM_RECORD_KIND {
+            raw_activity_count = raw_activity_count.saturating_add(1);
+            if let Some(place) = row.place {
+                let oldest = oldest_activity_place.map_or(place, |current| current.min(place));
+                oldest_activity_place = Some(oldest);
+            }
         }
         apply_projection_row(projection, row)?;
     }
@@ -570,7 +603,11 @@ fn fill_projection_parts(
     sort_projection_parts(projection);
     let items = std::mem::take(&mut projection.items);
     projection.items = visible_items(items, &projection.runs);
-    Ok(SnapshotPartsMeta { approval_places })
+    Ok(SnapshotPartsMeta {
+        approval_places,
+        raw_activity_count,
+        oldest_activity_place,
+    })
 }
 
 fn apply_projection_row(

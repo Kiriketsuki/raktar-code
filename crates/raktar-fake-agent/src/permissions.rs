@@ -1,6 +1,5 @@
 use std::sync::atomic::Ordering;
 
-use agent_client_protocol::__private::serde_json::{Value, from_str, from_value, json};
 use agent_client_protocol::v1::schema::{
     Diff, PermissionOption, PermissionOptionKind, PromptResponse, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, Terminal, ToolCallContent, ToolCallId,
@@ -8,6 +7,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Result, UntypedMessage};
+use serde_json::{Value, from_str, from_value, json};
 
 use super::{ALLOW_OPTION_ID, CANCEL_RECEIVED, REJECT_OPTION_ID, SESSION_ID, TOOL_CALL_ID};
 use crate::options::ScriptOptions;
@@ -148,7 +148,7 @@ fn permission_request(
             .get(1)
             .cloned()
             .unwrap_or_default();
-        fields = fields.raw_input(agent_client_protocol::__private::serde_json::json!({
+        fields = fields.raw_input(json!({
             "path": path,
             "newPath": new_path,
         }));

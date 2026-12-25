@@ -12,6 +12,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, Result, UntypedMessage};
+use serde_json::{Value, from_str, json};
 
 use crate::options::{ScriptOptions, TurnScript};
 use crate::permissions::{
@@ -208,10 +209,8 @@ fn handle_full_prompt(
     send_updates(&cx, &updates)?;
     send_raw_early_updates(&cx, options)?;
     if let Some(raw) = &options.raw_permission_tool_call {
-        let tool_call = agent_client_protocol::__private::serde_json::from_str::<
-            agent_client_protocol::__private::serde_json::Value,
-        >(raw)
-        .map_err(|_| Error::invalid_params().data("bad raw permission json"))?;
+        let tool_call = from_str::<Value>(raw)
+            .map_err(|_| Error::invalid_params().data("bad raw permission json"))?;
         request_raw_permission_after(cx, tool_call, responder, options, finish_full_prompt)
     } else {
         request_permission_after(
@@ -231,7 +230,7 @@ fn build_full_tool_call(options: &ScriptOptions) -> ToolCall {
         .unwrap_or_else(|| FULL_TOOL_TITLE.to_owned());
     let mut tool_call = ToolCall::new(TOOL_CALL_ID, title)
         .status(ToolCallStatus::Pending)
-        .raw_input(agent_client_protocol::__private::serde_json::json!({
+        .raw_input(json!({
             "command": FULL_TOOL_COMMAND,
         }));
     if !options.tool_call_no_kind {
@@ -279,10 +278,8 @@ fn build_full_early_updates(options: &ScriptOptions) -> Vec<SessionUpdate> {
 
 fn send_raw_early_updates(cx: &ConnectionTo<Client>, options: &ScriptOptions) -> Result<()> {
     for raw in &options.raw_early_updates {
-        let value = agent_client_protocol::__private::serde_json::from_str::<
-            agent_client_protocol::__private::serde_json::Value,
-        >(raw)
-        .map_err(|_| Error::invalid_params().data("bad raw update json"))?;
+        let value = from_str::<Value>(raw)
+            .map_err(|_| Error::invalid_params().data("bad raw update json"))?;
         cx.send_notification(UntypedMessage::new("session/update", value)?)?;
     }
     Ok(())

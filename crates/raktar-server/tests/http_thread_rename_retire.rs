@@ -10,7 +10,7 @@ use common::ws::WebSocketClient;
 use engine_support::{
     BASE_SECONDS, CATALOG_STREAM, HTTP_BAD_REQUEST, HTTP_CONFLICT, HTTP_FORBIDDEN, HTTP_OK,
     THREAD_STREAM, assert_cursor_only, assert_error, assert_no_internal_errors,
-    assert_unknown_thread, command_payload as cmd_ok, command_response as cmd_raw,
+    assert_unknown_thread, command_payload as command_ok, command_response as command_raw,
     configure_local_agent, history_response, open_socket, process_session, project_payload,
     rig_session, seed_provider, send_payload, spawn_process, spawn_rig, subscribe, thread_payload,
     wait_catalog_update, wait_file_line, wait_run_status, wait_snapshot, workspace_folder,
@@ -46,7 +46,7 @@ const LIVE_RENAMED_TITLE: &str = "Renamed while running";
 const CAT_SUB: &str = "cat-sub";
 const THR_SUB: &str = "thr-sub";
 
-fn tid(id: &str) -> Value {
+fn thread_id(id: &str) -> Value {
     json!({"thread_id": id})
 }
 
@@ -72,9 +72,9 @@ async fn setup_rig_with_thread(name: &str) -> (Rig, String) {
     let root = workspace_folder(&rig.home);
     let session = rig_session(rig.port);
     let proj = project_payload(PROJECT_ID, "Project", &root);
-    cmd_ok(rig.port, &session, "cmd-project", PROJECT_CREATE, proj);
+    command_ok(rig.port, &session, "cmd-project", PROJECT_CREATE, proj);
     let thr = thread_payload(PROJECT_ID, PRIMARY_ID, "Initial title");
-    cmd_ok(rig.port, &session, "cmd-thread", CREATE_THREAD, thr);
+    command_ok(rig.port, &session, "cmd-thread", CREATE_THREAD, thr);
     (rig, session)
 }
 
@@ -82,23 +82,23 @@ fn assert_bad_ids(port: u16, session: &str) {
     let over = "x".repeat(OVER_ID_LIMIT);
     let long_cmds = [
         (RENAME_THREAD, rename_body(PRIMARY_ID, "Ok")),
-        (RETIRE_THREAD, tid(PRIMARY_ID)),
-        (DELETE_THREAD, tid(PRIMARY_ID)),
+        (RETIRE_THREAD, thread_id(PRIMARY_ID)),
+        (DELETE_THREAD, thread_id(PRIMARY_ID)),
     ];
     for (name, body) in long_cmds {
-        let resp = cmd_raw(port, session, &over, name, body);
+        let resp = command_raw(port, session, &over, name, body);
         assert_error(&resp, HTTP_BAD_REQUEST, INVALID_REQUEST_TAG);
     }
     let bad_threads = [
         ("cmd-rn-long", RENAME_THREAD, rename_body(&over, "Ok")),
         ("cmd-rn-blank", RENAME_THREAD, rename_body("   ", "Ok")),
-        ("cmd-rt-long", RETIRE_THREAD, tid(&over)),
-        ("cmd-rt-blank", RETIRE_THREAD, tid("   ")),
-        ("cmd-dl-long", DELETE_THREAD, tid(&over)),
-        ("cmd-dl-blank", DELETE_THREAD, tid("   ")),
+        ("cmd-rt-long", RETIRE_THREAD, thread_id(&over)),
+        ("cmd-rt-blank", RETIRE_THREAD, thread_id("   ")),
+        ("cmd-dl-long", DELETE_THREAD, thread_id(&over)),
+        ("cmd-dl-blank", DELETE_THREAD, thread_id("   ")),
     ];
     for (cmd_id, name, body) in bad_threads {
-        let resp = cmd_raw(port, session, cmd_id, name, body);
+        let resp = command_raw(port, session, cmd_id, name, body);
         assert_error(&resp, HTTP_BAD_REQUEST, INVALID_REQUEST_TAG);
     }
 }
@@ -125,11 +125,11 @@ async fn b24_b25_a1_a3_e4_e7_thread_routes_check_scope_and_bad_ids() {
             send_payload(PRIMARY_ID, "m1", "Hi", "automatic"),
         ),
         ("cmd-rn", RENAME_THREAD, rename_body(PRIMARY_ID, "New")),
-        ("cmd-rt", RETIRE_THREAD, tid(PRIMARY_ID)),
-        ("cmd-dl", DELETE_THREAD, tid(PRIMARY_ID)),
+        ("cmd-rt", RETIRE_THREAD, thread_id(PRIMARY_ID)),
+        ("cmd-dl", DELETE_THREAD, thread_id(PRIMARY_ID)),
     ];
     for (cmd_id, name, body) in cases {
-        let resp = cmd_raw(rig.port, "read-only", cmd_id, name, body);
+        let resp = command_raw(rig.port, "read-only", cmd_id, name, body);
         assert_scope_denied(&resp, STATE_OPERATE_SCOPE, name);
     }
     let after = rig.system.handle().decision_state().await.expect("after");
@@ -139,14 +139,14 @@ async fn b24_b25_a1_a3_e4_e7_thread_routes_check_scope_and_bad_ids() {
 
 fn assert_rename_limits(port: u16, session: &str) {
     let trim = rename_body(PRIMARY_ID, "  Trimmed title  ");
-    let renamed = cmd_ok(port, session, "cmd-rename-trim", RENAME_THREAD, trim);
+    let renamed = command_ok(port, session, "cmd-rename-trim", RENAME_THREAD, trim);
     let cursor = assert_cursor_only(&renamed);
     assert!(cursor > 0);
     let other = rename_body(PRIMARY_ID, "Other title");
-    let repeated = cmd_ok(port, session, "cmd-rename-trim", RENAME_THREAD, other);
+    let repeated = command_ok(port, session, "cmd-rename-trim", RENAME_THREAD, other);
     assert_eq!(repeated, renamed);
 
-    let blank = cmd_raw(
+    let blank = command_raw(
         port,
         session,
         "cmd-rn-blank",
@@ -155,7 +155,7 @@ fn assert_rename_limits(port: u16, session: &str) {
     );
     assert_error(&blank, HTTP_BAD_REQUEST, INVALID_REQUEST_TAG);
     let over = "a".repeat(THREAD_TITLE_MAX_CHARS + 1);
-    let too_long = cmd_raw(
+    let too_long = command_raw(
         port,
         session,
         "cmd-rn-long",
@@ -164,7 +164,7 @@ fn assert_rename_limits(port: u16, session: &str) {
     );
     assert_error(&too_long, HTTP_BAD_REQUEST, INVALID_REQUEST_TAG);
     let at = "b".repeat(THREAD_TITLE_MAX_CHARS);
-    let ok = cmd_ok(
+    let ok = command_ok(
         port,
         session,
         "cmd-rn-limit",
@@ -175,29 +175,29 @@ fn assert_rename_limits(port: u16, session: &str) {
 }
 
 async fn assert_rename_retired_and_deleted(rig: &Rig, session: &str) {
-    cmd_ok(
+    command_ok(
         rig.port,
         session,
         "cmd-retire",
         RETIRE_THREAD,
-        tid(PRIMARY_ID),
+        thread_id(PRIMARY_ID),
     );
     let body = rename_body(PRIMARY_ID, "After retire");
-    let retired_rn = cmd_ok(rig.port, session, "cmd-rn-ret", RENAME_THREAD, body);
+    let retired_rn = command_ok(rig.port, session, "cmd-rn-ret", RENAME_THREAD, body);
     assert!(assert_cursor_only(&retired_rn) > 0);
     let state = rig.system.handle().decision_state().await.expect("state");
     let thread = state.thread(PRIMARY_ID).expect("thread");
     assert_eq!(thread.title, "After retire");
     assert!(thread.retired);
-    cmd_ok(
+    command_ok(
         rig.port,
         session,
         "cmd-delete",
         DELETE_THREAD,
-        tid(PRIMARY_ID),
+        thread_id(PRIMARY_ID),
     );
     let del_body = rename_body(PRIMARY_ID, "After delete");
-    let deleted = cmd_raw(rig.port, session, "cmd-rn-del", RENAME_THREAD, del_body);
+    let deleted = command_raw(rig.port, session, "cmd-rn-del", RENAME_THREAD, del_body);
     assert_unknown_thread(&deleted);
 }
 
@@ -206,7 +206,7 @@ async fn a15_b21_b22_e3_e5_rename_thread_limits_repeat_retired_and_deleted() {
     let (rig, session) = setup_rig_with_thread("engine-rename-rules").await;
     assert_rename_limits(rig.port, &session);
     let missing_body = rename_body("missing", "Valid");
-    let missing = cmd_raw(
+    let missing = command_raw(
         rig.port,
         &session,
         "cmd-rn-missing",
@@ -241,9 +241,9 @@ fn start_live_run(
     request_log: &Path,
 ) -> (WebSocketClient, WebSocketClient) {
     let proj = project_payload(PROJECT_ID, "Live", workspace);
-    cmd_ok(port, session, "cmd-project", PROJECT_CREATE, proj);
+    command_ok(port, session, "cmd-project", PROJECT_CREATE, proj);
     let thr = thread_payload(PROJECT_ID, LIVE_ID, "Live thread");
-    cmd_ok(port, session, "cmd-thread", CREATE_THREAD, thr);
+    command_ok(port, session, "cmd-thread", CREATE_THREAD, thr);
     let mut catalog = open_socket(port, session);
     subscribe(&mut catalog, CAT_SUB, CATALOG_STREAM, json!({}));
     wait_snapshot(&mut catalog, CAT_SUB);
@@ -252,7 +252,7 @@ fn start_live_run(
     subscribe(&mut thread_ws, THR_SUB, THREAD_STREAM, sub);
     wait_snapshot(&mut thread_ws, THR_SUB);
     let msg = send_payload(LIVE_ID, "msg-live", "Run now", "automatic");
-    cmd_ok(port, session, "cmd-send-live", SEND_MESSAGE, msg);
+    command_ok(port, session, "cmd-send-live", SEND_MESSAGE, msg);
     wait_file_line(request_log, SESSION_PROMPT);
     wait_run_status(&mut thread_ws, THREAD_STATUS_RUNNING);
     (catalog, thread_ws)
@@ -270,7 +270,7 @@ fn b22_rename_thread_during_active_run_updates_title_and_catalog() {
     configure_wait_cancel_agent(port, &session, &log_text);
     let (mut catalog, mut thread_ws) = start_live_run(port, &session, &workspace, &request_log);
     let body = rename_body(LIVE_ID, LIVE_RENAMED_TITLE);
-    let renamed = cmd_ok(port, &session, "cmd-rename-live", RENAME_THREAD, body);
+    let renamed = command_ok(port, &session, "cmd-rename-live", RENAME_THREAD, body);
     assert!(assert_cursor_only(&renamed) > 0);
     let update = wait_catalog_update(&mut catalog, |p| {
         let change = &p["change"];
@@ -282,7 +282,13 @@ fn b22_rename_thread_during_active_run_updates_title_and_catalog() {
     assert_eq!(update.payload["change"]["record"]["retired"], false);
     let status = &update.payload["change"]["record"]["presented_run"]["status"];
     assert_eq!(status, THREAD_STATUS_RUNNING);
-    cmd_ok(port, &session, "cmd-stop-live", STOP_THREAD, tid(LIVE_ID));
+    command_ok(
+        port,
+        &session,
+        "cmd-stop-live",
+        STOP_THREAD,
+        thread_id(LIVE_ID),
+    );
     wait_run_status(&mut thread_ws, THREAD_STATUS_INTERRUPTED);
     let output = process.finish();
     assert_no_internal_errors(&output);
@@ -290,21 +296,21 @@ fn b22_rename_thread_during_active_run_updates_title_and_catalog() {
 
 async fn assert_retire_blocked_by_in_flight(rig: &Rig, session: &str) {
     let msg = send_payload(PRIMARY_ID, "msg-1", "First", "automatic");
-    cmd_ok(rig.port, session, "cmd-send-1", SEND_MESSAGE, msg);
-    let blocked = cmd_raw(
+    command_ok(rig.port, session, "cmd-send-1", SEND_MESSAGE, msg);
+    let blocked = command_raw(
         rig.port,
         session,
         "cmd-retire-flight",
         RETIRE_THREAD,
-        tid(PRIMARY_ID),
+        thread_id(PRIMARY_ID),
     );
     let env = assert_retire_blocked(&blocked);
-    let repeat = cmd_raw(
+    let repeat = command_raw(
         rig.port,
         session,
         "cmd-retire-flight",
         RETIRE_THREAD,
-        tid(PRIMARY_ID),
+        thread_id(PRIMARY_ID),
     );
     assert_eq!(repeat.status, HTTP_CONFLICT);
     assert_eq!(repeat.json(), env);
@@ -312,20 +318,20 @@ async fn assert_retire_blocked_by_in_flight(rig: &Rig, session: &str) {
 
 async fn assert_retire_blocked_by_queued(rig: &Rig, session: &str) {
     let msg = send_payload(PRIMARY_ID, "msg-2", "Queued", "queue");
-    cmd_ok(rig.port, session, "cmd-send-2", SEND_MESSAGE, msg);
-    cmd_ok(
+    command_ok(rig.port, session, "cmd-send-2", SEND_MESSAGE, msg);
+    command_ok(
         rig.port,
         session,
         "cmd-stop-1",
         STOP_THREAD,
-        tid(PRIMARY_ID),
+        thread_id(PRIMARY_ID),
     );
-    let blocked = cmd_raw(
+    let blocked = command_raw(
         rig.port,
         session,
         "cmd-retire-queue",
         RETIRE_THREAD,
-        tid(PRIMARY_ID),
+        thread_id(PRIMARY_ID),
     );
     assert_retire_blocked(&blocked);
     let state = rig.system.handle().decision_state().await.expect("state");
@@ -338,18 +344,18 @@ async fn assert_retire_blocked_by_queued(rig: &Rig, session: &str) {
 
 async fn assert_retire_blocked_by_pending_approval(rig: &Rig, session: &str) {
     let thr = thread_payload(PROJECT_ID, APPROVAL_ID, "Approval thread");
-    cmd_ok(rig.port, session, "cmd-thread-approval", CREATE_THREAD, thr);
+    command_ok(rig.port, session, "cmd-thread-approval", CREATE_THREAD, thr);
     rig.system
         .handle()
         .seed_test_unavailable_request(APPROVAL_ID, "req-pending-1")
         .await
         .expect("seed pending approval");
-    let blocked = cmd_raw(
+    let blocked = command_raw(
         rig.port,
         session,
         "cmd-retire-appr",
         RETIRE_THREAD,
-        tid(APPROVAL_ID),
+        thread_id(APPROVAL_ID),
     );
     assert_retire_blocked(&blocked);
     let state = rig.system.handle().decision_state().await.expect("state");
@@ -363,21 +369,21 @@ async fn retire_idle_and_verify_repeat(
     catalog: &mut WebSocketClient,
 ) -> (Value, Option<String>) {
     let thr = thread_payload(PROJECT_ID, IDLE_ID, "Idle thread");
-    cmd_ok(rig.port, session, "cmd-thread-idle", CREATE_THREAD, thr);
-    let retired = cmd_ok(
+    command_ok(rig.port, session, "cmd-thread-idle", CREATE_THREAD, thr);
+    let retired = command_ok(
         rig.port,
         session,
         "cmd-retire-idle",
         RETIRE_THREAD,
-        tid(IDLE_ID),
+        thread_id(IDLE_ID),
     );
     assert!(assert_cursor_only(&retired) > 0);
-    let repeated = cmd_ok(
+    let repeated = command_ok(
         rig.port,
         session,
         "cmd-retire-idle",
         RETIRE_THREAD,
-        tid(IDLE_ID),
+        thread_id(IDLE_ID),
     );
     assert_eq!(repeated, retired);
     wait_catalog_update(catalog, |p| {
@@ -396,12 +402,12 @@ async fn assert_second_retire_and_reactivate(
     retired_at: Option<String>,
     catalog: &mut WebSocketClient,
 ) {
-    let second = cmd_ok(
+    let second = command_ok(
         rig.port,
         session,
         "cmd-retire-idle-2",
         RETIRE_THREAD,
-        tid(IDLE_ID),
+        thread_id(IDLE_ID),
     );
     assert!(assert_cursor_only(&second) >= assert_cursor_only(first_reply));
     let events = rig
@@ -420,7 +426,7 @@ async fn assert_second_retire_and_reactivate(
     assert_eq!(stored, retired_at);
     assert_eq!(history_response(rig.port, session, IDLE_ID).status, HTTP_OK);
     let wake = send_payload(IDLE_ID, "msg-wake", "Wake up", "automatic");
-    cmd_ok(rig.port, session, "cmd-reactivate", SEND_MESSAGE, wake);
+    command_ok(rig.port, session, "cmd-reactivate", SEND_MESSAGE, wake);
     let active = wait_catalog_update(catalog, |p| {
         p["change"]["record"]["id"] == IDLE_ID && p["change"]["location"] == LOC_ACTIVE
     });

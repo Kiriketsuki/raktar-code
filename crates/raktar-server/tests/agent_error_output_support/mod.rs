@@ -10,9 +10,13 @@ use crate::engine_support::{
     FRAME_TIMEOUT, command_response, expect_frame, fake_agent_path, open_socket_with_pass,
     send_payload, subscribe, wait_run_status, wait_snapshot,
 };
+use raktar_core::binding_rules::BINDING_RULE_KIND;
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_ERROR, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND,
-    RUN_RECORD_KIND, THREAD_RECORD_KIND,
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_ERROR, APPROVAL_REQUEST_RECORD_KIND,
+    ATTEMPT_RECORD_KIND, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID,
+    PENDING_REQUEST_MARK_RECORD_KIND, PROJECT_RECORD_KIND, PROVIDER_RECORD_KIND, RUN_RECORD_KIND,
+    STARTUP_REPORT_KIND, THREAD_CAPABILITIES_RECORD_KIND, THREAD_CATALOG_RECORD_KIND,
+    THREAD_CONVERSATION_RECORD_KIND, THREAD_RECORD_KIND,
 };
 use raktar_server::state_home;
 use raktar_store::{EventFilter, Store};
@@ -22,7 +26,6 @@ use serde_json::{Value, json};
 pub const EVENT_AGENT_START_FAILED: &str = "agent_start_failed";
 pub const EVENT_HOST_EVENT_DROPPED: &str = "provider_worker_host_event_dropped";
 pub const STEP_INITIALIZE: &str = "initialize";
-pub const STEP_SPAWN: &str = "spawn";
 pub const PROVIDER_STATUS_READY: &str = "ready";
 pub const PROVIDER_STATUS_WARNING: &str = "warning";
 pub const RUN_STATUS_FAILED: &str = "failed";
@@ -34,11 +37,21 @@ const ENV_SUB_ID: &str = "a34-env-sub";
 const THREAD_SUB_ID: &str = "a34-thread-sub";
 const PART_LOCAL_AGENT_SETTINGS: &str = "local_agent_settings";
 const PART_PROVIDER_RECORDS: &str = "provider_records";
-const STORE_RECORD_KINDS: [&str; 4] = [
+const STORE_RECORD_KINDS: [&str; 14] = [
     PROVIDER_RECORD_KIND,
     THREAD_RECORD_KIND,
     RUN_RECORD_KIND,
     ACTIVITY_ITEM_RECORD_KIND,
+    ATTEMPT_RECORD_KIND,
+    THREAD_CONVERSATION_RECORD_KIND,
+    THREAD_CAPABILITIES_RECORD_KIND,
+    THREAD_CATALOG_RECORD_KIND,
+    APPROVAL_REQUEST_RECORD_KIND,
+    PENDING_REQUEST_MARK_RECORD_KIND,
+    PROJECT_RECORD_KIND,
+    STARTUP_REPORT_KIND,
+    ENVIRONMENT_SETTING_KIND,
+    BINDING_RULE_KIND,
 ];
 
 pub struct CheckedSurfaces<'a> {
@@ -203,7 +216,33 @@ pub fn assert_no_agent_text_anywhere(
             assert_text_excludes(&text, forbidden, home_text, "command record", label);
         }
     }
+    for action in store.actions().expect("follow up actions") {
+        assert_text_excludes(
+            &action.request_body,
+            forbidden,
+            home_text,
+            "follow up action request",
+            label,
+        );
+        if let Some(error) = action.last_error {
+            assert_text_excludes(
+                &error,
+                forbidden,
+                home_text,
+                "follow up action error",
+                label,
+            );
+        }
+    }
     assert_read_models_exclude(&store, forbidden, home_text, label);
+    // Check settings here only because assert_settings_secrets_absent checks unflagged inputs.
+    assert_kind_excludes(
+        &store,
+        LOCAL_AGENT_SETTINGS_KIND,
+        forbidden,
+        home_text,
+        label,
+    );
 }
 
 pub fn assert_settings_secrets_absent(
@@ -224,9 +263,19 @@ fn assert_read_models_exclude(
     label: &str,
 ) {
     for kind in STORE_RECORD_KINDS {
-        for row in store.read_model_rows(kind).expect("read model rows") {
-            assert_text_excludes(&row.record_text, forbidden, home_text, kind, label);
-        }
+        assert_kind_excludes(store, kind, forbidden, home_text, label);
+    }
+}
+
+fn assert_kind_excludes(
+    store: &Store,
+    kind: &str,
+    forbidden: &[&str],
+    home_text: Option<&str>,
+    label: &str,
+) {
+    for row in store.read_model_rows(kind).expect("read model rows") {
+        assert_text_excludes(&row.record_text, forbidden, home_text, kind, label);
     }
 }
 

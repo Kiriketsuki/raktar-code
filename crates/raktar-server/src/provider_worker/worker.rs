@@ -8,6 +8,7 @@ mod start_support;
 mod state;
 mod text;
 mod turn;
+mod turn_end;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use raktar_messages::{
 use raktar_provider_acp::{AcpConnection, AcpError, ActivityStatus, CapabilityReport, TurnEvent};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
+use super::TAG_REQUEST_NOT_FOUND;
 use super::config::{
     PROVIDER_INPUT_RETRY_BASE_DELAY, PROVIDER_INPUT_RETRY_MAX_DELAY, ProviderWorkerConfig,
 };
@@ -54,7 +56,6 @@ const TAG_INTERRUPTED: &str = "interrupted";
 const TAG_TURN_ALREADY_ACTIVE: &str = "turn-already-active";
 const TAG_NO_ACTIVE_TURN: &str = "no-active-turn";
 const TAG_REFUSED_APPROVAL_CANCELLED: &str = "refused-approval-cancelled";
-const TAG_REQUEST_NOT_FOUND: &str = "request-not-found";
 const TAG_STOP_TIMEOUT: &str = "stop-timeout";
 const TAG_WORKER_CLOSED: &str = "worker-closed";
 const TAG_TRANSPORT_CLOSED: &str = "transport-closed";

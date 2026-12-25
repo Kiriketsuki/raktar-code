@@ -6,7 +6,10 @@ use raktar_wire::ErrorTag;
 use super::check_in_flight::{
     CheckRequestOutcome, CheckRunGuard, CheckSlot, InFlightCheckRequests,
 };
-use super::commands::{self, CommandOperation, EditQueuedMessageOperation, SendMessageOperation};
+use super::commands::{
+    self, CommandOperation, EditQueuedMessageOperation, EnvironmentOperation,
+    RunOrProviderOperation, SendMessageOperation, ThreadOperation,
+};
 use super::respond;
 use super::state::HttpState;
 use crate::command_task::{
@@ -21,7 +24,6 @@ const READY_CHECK_UNAVAILABLE_EVENT: &str = "ready-check-unavailable";
 const READY_CHECK_FAILED_EVENT: &str = "ready-check-request-failed";
 const PROVIDER_RECORDS_ENCODE_FAILED: &str = "provider-records-encode-failed";
 const PROVIDER_RECORDS_DECODE_FAILED: &str = "provider-records-decode-failed";
-const UNEXPECTED_COMMAND_EVENT: &str = "internal-error";
 
 struct CommandCall<'a> {
     state: &'a HttpState,
@@ -31,7 +33,23 @@ struct CommandCall<'a> {
     command_id: &'a str,
 }
 
-impl CommandCall<'_> {
+impl<'a> CommandCall<'a> {
+    fn new(
+        state: &'a HttpState,
+        commands: &'a CommandHandle,
+        id: Option<String>,
+        name: &'a str,
+        command_id: &'a str,
+    ) -> Self {
+        Self {
+            state,
+            commands,
+            id,
+            name,
+            command_id,
+        }
+    }
+
     fn reply(self, result: Result<CommandReply, CommandError>) -> Response {
         match result {
             Ok(reply) => commands::outcome_response(self.id, self.name, reply.outcome),
@@ -63,44 +81,25 @@ pub(super) async fn execute_command(
     command_id: &str,
     operation: CommandOperation,
 ) -> Response {
-    let call = CommandCall {
-        state,
-        commands: &commands,
-        id,
-        name,
-        command_id,
-    };
+    let call = CommandCall::new(state, &commands, id, name, command_id);
     match operation {
-        CommandOperation::SaveServerSettings { .. }
-        | CommandOperation::ResetServerSettings
-        | CommandOperation::SaveKeyboardBinding { .. }
-        | CommandOperation::ResetKeyboardBinding { .. }
-        | CommandOperation::CreateProject { .. } => {
-            dispatch_environment_command(call, operation).await
-        }
-        CommandOperation::CreateThread(_)
-        | CommandOperation::SetThreadPermissionMode { .. }
-        | CommandOperation::VisitThread { .. }
-        | CommandOperation::MarkThreadUnread { .. }
-        | CommandOperation::RenameThread { .. }
-        | CommandOperation::DeleteThread { .. }
-        | CommandOperation::RetireThread { .. } => dispatch_thread_command(call, operation).await,
-        _ => dispatch_run_or_provider_command(call, operation).await,
+        CommandOperation::Environment(op) => dispatch_environment_command(call, op).await,
+        CommandOperation::Thread(op) => dispatch_thread_command(call, op).await,
+        CommandOperation::RunOrProvider(op) => dispatch_run_or_provider_command(call, op).await,
     }
 }
 
-async fn dispatch_environment_command(call: CommandCall<'_>, op: CommandOperation) -> Response {
-    use CommandOperation as Op;
+async fn dispatch_environment_command(call: CommandCall<'_>, op: EnvironmentOperation) -> Response {
     let commands = call.commands;
     let cid = call.command_id;
     let result = match op {
-        Op::SaveServerSettings { display_name } => {
+        EnvironmentOperation::SaveServerSettings { display_name } => {
             commands
                 .save_server_settings(cid, display_name.as_deref())
                 .await
         }
-        Op::ResetServerSettings => commands.reset_server_settings(cid).await,
-        Op::SaveKeyboardBinding {
+        EnvironmentOperation::ResetServerSettings => commands.reset_server_settings(cid).await,
+        EnvironmentOperation::SaveKeyboardBinding {
             binding,
             replaced_binding,
         } => {
@@ -108,7 +107,7 @@ async fn dispatch_environment_command(call: CommandCall<'_>, op: CommandOperatio
                 .save_keyboard_binding(cid, binding, replaced_binding)
                 .await
         }
-        Op::ResetKeyboardBinding {
+        EnvironmentOperation::ResetKeyboardBinding {
             default_binding,
             replaced_binding,
         } => {
@@ -116,7 +115,7 @@ async fn dispatch_environment_command(call: CommandCall<'_>, op: CommandOperatio
                 .reset_keyboard_binding(cid, default_binding, replaced_binding)
                 .await
         }
-        Op::CreateProject {
+        EnvironmentOperation::CreateProject {
             project_id,
             title,
             workspace_root,
@@ -126,88 +125,69 @@ async fn dispatch_environment_command(call: CommandCall<'_>, op: CommandOperatio
                 .create_project(cid, &project_id, &title, &workspace_root, create_folder)
                 .await
         }
-        _ => {
-            return call
-                .state
-                .failed(UNEXPECTED_COMMAND_EVENT, call.id, call.name);
-        }
     };
     call.reply(result)
 }
 
-async fn dispatch_thread_command(call: CommandCall<'_>, op: CommandOperation) -> Response {
+async fn dispatch_thread_command(call: CommandCall<'_>, op: ThreadOperation) -> Response {
+    let commands = call.commands;
+    let cid = call.command_id;
     let result = match op {
-        CommandOperation::CreateThread(operation) => return create_thread(call, operation).await,
-        CommandOperation::SetThreadPermissionMode {
+        ThreadOperation::CreateThread(operation) => return create_thread(call, operation).await,
+        ThreadOperation::SetThreadPermissionMode {
             thread_id,
             permission_mode,
         } => {
-            call.commands
-                .set_thread_permission_mode(call.command_id, &thread_id, &permission_mode)
+            commands
+                .set_thread_permission_mode(cid, &thread_id, &permission_mode)
                 .await
         }
-        CommandOperation::VisitThread {
+        ThreadOperation::VisitThread {
             thread_id,
             visit_time,
-        } => {
-            call.commands
-                .visit_thread(call.command_id, &thread_id, &visit_time)
-                .await
+        } => commands.visit_thread(cid, &thread_id, &visit_time).await,
+        ThreadOperation::MarkThreadUnread { thread_id } => {
+            commands.mark_thread_unread(cid, &thread_id).await
         }
-        CommandOperation::MarkThreadUnread { thread_id } => {
-            call.commands
-                .mark_thread_unread(call.command_id, &thread_id)
-                .await
+        ThreadOperation::RenameThread { thread_id, title } => {
+            commands.rename_thread(cid, &thread_id, &title).await
         }
-        CommandOperation::RenameThread { thread_id, title } => {
-            call.commands
-                .rename_thread(call.command_id, &thread_id, &title)
-                .await
+        ThreadOperation::DeleteThread { thread_id } => {
+            commands.delete_thread(cid, &thread_id).await
         }
-        CommandOperation::DeleteThread { thread_id } => {
-            call.commands
-                .delete_thread(call.command_id, &thread_id)
-                .await
-        }
-        CommandOperation::RetireThread { thread_id } => {
-            call.commands
-                .retire_thread(call.command_id, &thread_id)
-                .await
-        }
-        _ => {
-            return call
-                .state
-                .failed(UNEXPECTED_COMMAND_EVENT, call.id, call.name);
+        ThreadOperation::RetireThread { thread_id } => {
+            commands.retire_thread(cid, &thread_id).await
         }
     };
     call.reply(result)
 }
 
-async fn dispatch_run_or_provider_command(call: CommandCall<'_>, op: CommandOperation) -> Response {
+async fn dispatch_run_or_provider_command(
+    call: CommandCall<'_>,
+    op: RunOrProviderOperation,
+) -> Response {
     match op {
-        CommandOperation::SendMessage(operation) => send_message(call, operation).await,
-        CommandOperation::EditQueuedMessage(operation) => {
-            edit_queued_message(call, operation).await
-        }
-        CommandOperation::RemoveQueuedMessage { thread_id, run_id } => {
+        RunOrProviderOperation::SendMessage(op) => send_message(call, op).await,
+        RunOrProviderOperation::EditQueuedMessage(op) => edit_queued_message(call, op).await,
+        RunOrProviderOperation::RemoveQueuedMessage { thread_id, run_id } => {
             let result = call
                 .commands
                 .remove_queued_message(call.command_id, &thread_id, &run_id)
                 .await;
             call.run_reply(result)
         }
-        CommandOperation::StopThread { thread_id } => {
+        RunOrProviderOperation::StopThread { thread_id } => {
             let result = call.commands.stop_thread(call.command_id, &thread_id).await;
             call.run_reply(result)
         }
-        CommandOperation::EmergencyStop { thread_id, run_id } => {
+        RunOrProviderOperation::EmergencyStop { thread_id, run_id } => {
             let result = call
                 .commands
                 .emergency_stop(call.command_id, &thread_id, run_id.as_deref())
                 .await;
             call.run_reply(result)
         }
-        CommandOperation::AnswerApprovalRequest {
+        RunOrProviderOperation::AnswerApprovalRequest {
             thread_id,
             request_id,
             decision,
@@ -218,13 +198,12 @@ async fn dispatch_run_or_provider_command(call: CommandCall<'_>, op: CommandOper
                 .await;
             call.run_reply(result)
         }
-        CommandOperation::UpdateLocalAgentSettings(settings) => {
+        RunOrProviderOperation::UpdateLocalAgentSettings(settings) => {
             update_local_agent_settings(call, settings).await
         }
-        CommandOperation::CheckRequest { provider_id } => check_request(call, provider_id).await,
-        _ => call
-            .state
-            .failed(UNEXPECTED_COMMAND_EVENT, call.id, call.name),
+        RunOrProviderOperation::CheckRequest { provider_id } => {
+            check_request(call, provider_id).await
+        }
     }
 }
 

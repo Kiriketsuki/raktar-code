@@ -516,7 +516,7 @@ const WORK_PANEL_OVERLAY_WIDTH: i32 = 950;
 
 fn work_panel_is_open(visual: &mut VisualTestContext, window: AnyWindowHandle) -> bool {
     with_main_view(visual, window, |view, _, _| {
-        view.current_work_panel_state().open
+        view.current_work_panel_state().is_open()
     })
 }
 

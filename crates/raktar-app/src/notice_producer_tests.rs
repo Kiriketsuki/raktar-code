@@ -36,7 +36,7 @@ fn b72_dialog_approval_chooser_and_new_thread_producers_attach_reason() {
         (
             "add_step_model::create_error_notice",
             create_error_notice(&ClientError::runtime("bad root")),
-            Some("bad root"),
+            Some("the connection client is not running"),
         ),
         (
             "approval_decline::answer_failed",

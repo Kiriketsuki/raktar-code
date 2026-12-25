@@ -362,11 +362,13 @@ fn g6_reused_id_clears_selection_and_outside_release_ends_drag(cx: &mut TestAppC
         Notice::timed("same-id", NoticeKind::Error, "One two three four"),
     );
     support::draw(cx);
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+        "sentinel-before-copy".to_string(),
+    ));
     cx.simulate_keystrokes(&primary_copy_key());
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
-        Some(String::new())
+        Some("sentinel-before-copy".to_string())
     );
 
     // Dragging past the edge and releasing outside ends the drag cleanly.

@@ -213,21 +213,22 @@ mod tests {
         assert!(notice.label().contains(LOCAL_ENVIRONMENT_MISMATCH_NOTE));
         assert_eq!(
             notice.copy_reason().as_deref(),
-            Some(
-                "environment mismatch. This folder belongs to a different local server. Check that no other server is running on this port."
-            )
+            Some(format!("environment mismatch. {LOCAL_ENVIRONMENT_MISMATCH_NOTE}").as_str())
         );
     }
 
     #[test]
     fn b72_connection_notice_copy_reason_only_for_error_with_reason() {
         let model = ConnectionNoticeModel::new();
+        let (model, _) = model.observe(&reconnecting(), Duration::from_secs(0));
         let (_, warn) = model.observe(&reconnecting(), Duration::from_secs(3));
         assert_eq!(warn.expect("warn").copy_reason(), None);
         let failed_plain = update(ConnectionState::Failed, None);
-        let (_, plain) = model.observe(&failed_plain, Duration::from_secs(1));
+        let (_, plain) =
+            ConnectionNoticeModel::new().observe(&failed_plain, Duration::from_secs(1));
         assert_eq!(plain.expect("plain").copy_reason(), None);
-        let (_, mismatch) = model.observe(&failed_mismatch(), Duration::from_secs(1));
+        let (_, mismatch) =
+            ConnectionNoticeModel::new().observe(&failed_mismatch(), Duration::from_secs(1));
         assert!(
             mismatch
                 .expect("mismatch")

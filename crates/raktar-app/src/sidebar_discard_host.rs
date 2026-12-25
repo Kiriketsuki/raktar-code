@@ -26,7 +26,7 @@ use crate::route_view::Route;
 use crate::send_machine::SendState;
 use crate::sidebar_discard_model::{
     DiscardTarget, DiscardUndoState, SidebarFocusAfterDiscard, apply_undo, discard_draft,
-    discard_thread_text, expire_undo, focus_after_discard, prune_deleted_thread, prune_environment,
+    discard_thread_text, expire_undo, focus_after_discard, prune_deleted_thread,
     prune_missing_threads, prune_on_send, thread_can_discard_text, thread_has_draft_mark,
 };
 use crate::sidebar_discard_texts;
@@ -448,16 +448,6 @@ impl MainWindow {
     ) {
         let undo = std::mem::take(&mut self.sidebar_discard.undo);
         self.sidebar_discard.undo = prune_deleted_thread(undo, key);
-        self.sync_discard_undo_timer(cx);
-    }
-
-    pub(crate) fn prune_discard_undo_for_environment(
-        &mut self,
-        old_environment_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let undo = std::mem::take(&mut self.sidebar_discard.undo);
-        self.sidebar_discard.undo = prune_environment(undo, old_environment_id);
         self.sync_discard_undo_timer(cx);
     }
 

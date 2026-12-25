@@ -159,6 +159,7 @@ fn open_approval_fixture(cx: &mut TestAppContext, name: &str) -> ThreadFixture {
     let send_call = Arc::new(RecordingSendCall::new(dir.path()));
     let mode_call = Arc::new(RecordingModeCall::default());
     let data = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

@@ -263,6 +263,7 @@ fn thread_data(runs: Vec<Value>, pending: Vec<Value>, items: Vec<Value>) -> Thre
         "items": items
     });
     ThreadData {
+        environment_id: Some("local".to_string()),
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

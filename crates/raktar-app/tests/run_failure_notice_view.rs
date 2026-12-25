@@ -74,6 +74,7 @@ fn apply_projection(
     value: Value,
 ) {
     let data = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 2,
         phase: ThreadPhase::Live,

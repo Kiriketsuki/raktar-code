@@ -24,6 +24,7 @@ pub(super) enum Polled<T> {
 }
 
 pub(super) struct ThreadLookup {
+    pub(super) environment_id: Option<String>,
     pub(super) subscription: Subscription<ThreadStreamEvent>,
 }
 

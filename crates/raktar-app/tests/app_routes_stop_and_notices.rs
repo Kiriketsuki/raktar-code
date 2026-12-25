@@ -24,8 +24,8 @@ use raktar_app::texts;
 use raktar_client::{CatalogPhase, CreateThreadInput, ThreadPhase};
 use serde_json::{Map, Value};
 use support::composer::{
-    OTHER_THREAD_ID, PROJECT_ID, RecordingSendCall, THREAD_ID, TempDir, connected_snapshot,
-    focus_root, install_runtime, open_window, thread_route, with_main_view,
+    ENVIRONMENT_ID, OTHER_THREAD_ID, PROJECT_ID, RecordingSendCall, THREAD_ID, TempDir,
+    connected_snapshot, focus_root, install_runtime, open_window, thread_route, with_main_view,
 };
 use support::stop::{RecordingStopCall, focus_composer, open_running_thread};
 
@@ -117,6 +117,7 @@ fn thread_detail(
     failure: Option<ThreadFailure>,
 ) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision,
         phase,

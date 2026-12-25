@@ -141,6 +141,7 @@ fn steered_thread(revision: u64, status: &str, completed_at: Option<&str>) -> Th
         "items": items
     });
     ThreadData {
+        environment_id: None,
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Live,

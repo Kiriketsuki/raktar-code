@@ -23,10 +23,15 @@ use crate::theme::{
     ERROR_DIALOG_WIDTH, TEXT_SIZE_BODY,
 };
 
-const ERROR_DIALOG_HEADING_ID: &str = "error-dialog-heading";
-const ERROR_DIALOG_MESSAGE_ID: &str = "error-dialog-message";
-const ERROR_DIALOG_LOG_FOLDER_ID: &str = "error-dialog-log-folder";
+pub const ERROR_DIALOG_HEADING_ID: &str = "error-dialog-heading";
+pub const ERROR_DIALOG_MESSAGE_ID: &str = "error-dialog-message";
+pub const ERROR_DIALOG_LOG_FOLDER_ID: &str = "error-dialog-log-folder";
+pub const ERROR_DIALOG_QUIT_ID: &str = "error-dialog-quit";
+pub const ERROR_MESSAGE_MIN_HEIGHT: f32 = 44.0;
 const ERROR_MESSAGE_SHRINK: f32 = 1.0;
+const ERROR_LOG_FOLDER_SHRINK: f32 = 4.0;
+const ERROR_LOG_FOLDER_MAX_HEIGHT: f32 = 48.0;
+const ZERO_SIZE: f32 = 0.0;
 
 /// Callback invoked when the error dialog quits the app.
 pub type QuitAction = Arc<dyn Fn(&mut App) + Send + Sync + 'static>;
@@ -39,6 +44,7 @@ fn default_quit_action() -> QuitAction {
 pub struct ErrorDialog {
     origin: ErrorOrigin,
     message: String,
+    log_folder: String,
     root_focus: gpui::FocusHandle,
     quit_focus: gpui::FocusHandle,
     on_quit: QuitAction,
@@ -60,10 +66,15 @@ impl ErrorDialog {
         Self {
             origin,
             message,
+            log_folder: log_folder_line(),
             root_focus: cx.focus_handle(),
             quit_focus: control_focus_handle(cx),
             on_quit,
         }
+    }
+
+    pub fn with_log_folder(self, log_folder: String) -> Self {
+        Self { log_folder, ..self }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -85,6 +96,7 @@ impl ErrorDialog {
         window.set_window_title(texts::APP_DISPLAY_NAME);
         window.focus(&self.quit_focus, cx);
     }
+
     fn quit_button(
         &self,
         theme: &crate::theme::Theme,
@@ -95,8 +107,8 @@ impl ErrorDialog {
             cx.listener(|this: &mut ErrorDialog, _: &ClickEvent, _window, cx| (this.on_quit)(cx));
         apply_control_look(
             div()
-                .id("error-dialog-quit")
-                .debug_selector(|| "error-dialog-quit".to_string())
+                .id(ERROR_DIALOG_QUIT_ID)
+                .debug_selector(|| ERROR_DIALOG_QUIT_ID.to_string())
                 .flex_none()
                 .role(Role::Button)
                 .aria_label(texts::QUIT_ARIA_LABEL)
@@ -113,17 +125,42 @@ impl ErrorDialog {
             ControlLook::button(theme.palette, focus_origin, true),
         )
     }
+
+    fn heading_box(&self, theme: &crate::theme::Theme) -> impl IntoElement {
+        labeled_heading_text(
+            theme,
+            ERROR_DIALOG_HEADING_ID,
+            texts::error_heading(self.origin),
+        )
+        .debug_selector(|| ERROR_DIALOG_HEADING_ID.to_string())
+        .flex_none()
+        .max_w_full()
+    }
+
     fn message_box(&self, theme: &crate::theme::Theme) -> impl IntoElement {
+        // Reserve a minimum height so the cause text never collapses behind a wrapping log path.
         labeled_body_text(
             theme,
             ERROR_DIALOG_MESSAGE_ID,
             prepare_display_text(&self.message),
         )
+        .debug_selector(|| ERROR_DIALOG_MESSAGE_ID.to_string())
+        .w_full()
         .flex_shrink(ERROR_MESSAGE_SHRINK)
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .max_w_full()
+        .min_h(px(ERROR_MESSAGE_MIN_HEIGHT))
+        .min_w(px(ZERO_SIZE))
         .overflow_y_scroll()
+    }
+
+    fn log_folder_box(&self, theme: &crate::theme::Theme) -> impl IntoElement {
+        labeled_body_text(theme, ERROR_DIALOG_LOG_FOLDER_ID, self.log_folder.clone())
+            .debug_selector(|| ERROR_DIALOG_LOG_FOLDER_ID.to_string())
+            .w_full()
+            .flex_shrink(ERROR_LOG_FOLDER_SHRINK)
+            .min_h(px(ZERO_SIZE))
+            .min_w(px(ZERO_SIZE))
+            .max_h(px(ERROR_LOG_FOLDER_MAX_HEIGHT))
+            .overflow_y_scroll()
     }
 }
 
@@ -150,21 +187,9 @@ impl Render for ErrorDialog {
             .on_any_mouse_down(|_event, window, _cx| {
                 window.prevent_default();
             })
-            .child(
-                labeled_heading_text(
-                    &theme,
-                    ERROR_DIALOG_HEADING_ID,
-                    texts::error_heading(self.origin),
-                )
-                .flex_none()
-                .max_w_full(),
-            )
+            .child(self.heading_box(&theme))
             .child(self.message_box(&theme))
-            .child(
-                labeled_body_text(&theme, ERROR_DIALOG_LOG_FOLDER_ID, log_folder_line())
-                    .flex_none()
-                    .max_w_full(),
-            )
+            .child(self.log_folder_box(&theme))
             .child(quit);
         with_window_focus_watcher(
             div()

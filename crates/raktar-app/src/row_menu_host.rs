@@ -249,17 +249,6 @@ impl MainWindow {
         }
     }
 
-    pub(crate) fn close_row_menu_for_environment(&mut self, cx: &mut Context<Self>) {
-        let state = std::mem::take(&mut self.row_menu.state);
-        let (next, closed) = state.on_environment_changed();
-        self.row_menu.state = next;
-        self.row_menu.pending_missing_row_index = None;
-        if closed {
-            self.row_menu.pending_close = true;
-            cx.notify();
-        }
-    }
-
     pub(crate) fn sync_row_menu_for_catalog(&mut self, cx: &mut Context<Self>) {
         let open_row_index = self.row_menu.state.open_menu().and_then(|open| {
             let key = thread_row_id(&open.thread_id);

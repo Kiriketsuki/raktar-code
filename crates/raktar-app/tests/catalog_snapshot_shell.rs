@@ -399,7 +399,7 @@ fn b12_b15_01_b13_shell_stamps_first_snapshot_at_once_and_reloads_on_profile_cha
     let mut shell = start_shell(&home, port);
     step_until(&mut shell, "first catalog live", |s, notices| {
         notices.iter().any(|notice| {
-            matches!(notice, StreamNotice::Catalog(data) if data.phase == CatalogPhase::Live)
+            matches!(notice, StreamNotice::Catalog { data, .. } if data.phase == CatalogPhase::Live)
         }) && s.catalog_stamp().is_some()
     });
     assert_eq!(
@@ -433,7 +433,7 @@ fn b15_a6_shell_resumes_catalog_cursor_when_reconnect_profile_matches() {
     let mut shell = start_shell(&home, port);
     step_until(&mut shell, "first live catalog", |s, notices| {
         notices.iter().any(|notice| {
-            matches!(notice, StreamNotice::Catalog(data) if data.phase == CatalogPhase::Live)
+            matches!(notice, StreamNotice::Catalog { data, .. } if data.phase == CatalogPhase::Live)
         }) && s.catalog_stamp().is_some()
     });
     assert_eq!(
@@ -528,7 +528,8 @@ fn wait_catalog_and_environment_live(shell: &mut LocalConnectionShell) {
     let mut env_live = false;
     step_until(shell, "catalog and environment live", |_, notices| {
         for notice in notices {
-            if matches!(notice, StreamNotice::Catalog(data) if data.phase == CatalogPhase::Live) {
+            if matches!(notice, StreamNotice::Catalog { data, .. } if data.phase == CatalogPhase::Live)
+            {
                 catalog_live = true;
             }
             if matches!(

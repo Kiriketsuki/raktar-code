@@ -47,6 +47,7 @@ pub fn run(id: &str, status: &str) -> Value {
 pub fn thread_data(revision: u64, runs: Vec<Value>, items: Vec<Value>) -> ThreadData {
     let projection = json!({"thread": {"thread_id": "t1"}, "runs": runs, "pending_requests": [], "items": items});
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision,
         phase: ThreadPhase::Live,

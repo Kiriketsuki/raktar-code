@@ -90,24 +90,61 @@ pub(crate) fn emit_step_outcome(
     if !effects.is_empty() {
         emit(events, ShellEvent::Effects(effects));
     }
-    emit_stream_notices(shell, events);
+    emit_snapshot_and_notices(shell, last_snapshot, false, events);
+}
+
+/// Emit the connection snapshot before any stream notices in one shared order.
+pub(crate) fn emit_snapshot_and_notices(
+    shell: &mut LocalConnectionShell,
+    last_snapshot: &mut ShellSnapshot,
+    force_snapshot: bool,
+    events: &Sender<ShellEvent>,
+) {
     let next = snapshot(shell);
-    if next != *last_snapshot {
+    if force_snapshot || next != *last_snapshot {
         emit(events, ShellEvent::Snapshot(next.clone()));
         *last_snapshot = next;
     }
+    emit_stream_notices(shell, events);
 }
 
 pub(crate) fn emit_stream_notices(shell: &mut LocalConnectionShell, events: &Sender<ShellEvent>) {
     for notice in shell.take_stream_notices() {
         match notice {
-            StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
-            StreamNotice::ThreadsDeleted(ids) => emit(events, ShellEvent::ThreadsDeleted(ids)),
+            StreamNotice::Catalog {
+                environment_id,
+                data,
+            } => emit(
+                events,
+                ShellEvent::Catalog {
+                    environment_id,
+                    data,
+                },
+            ),
+            StreamNotice::ThreadsDeleted {
+                environment_id,
+                thread_ids,
+            } => emit(
+                events,
+                ShellEvent::ThreadsDeleted {
+                    environment_id,
+                    thread_ids,
+                },
+            ),
             StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
             StreamNotice::Environment(data) => emit(events, ShellEvent::Environment(data)),
-            StreamNotice::ThreadLookup { thread_id, answer } => {
-                emit(events, ShellEvent::ThreadLookup { thread_id, answer })
-            }
+            StreamNotice::ThreadLookup {
+                environment_id,
+                thread_id,
+                answer,
+            } => emit(
+                events,
+                ShellEvent::ThreadLookup {
+                    environment_id,
+                    thread_id,
+                    answer,
+                },
+            ),
         }
     }
 }

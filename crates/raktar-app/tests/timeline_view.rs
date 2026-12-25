@@ -124,6 +124,7 @@ fn thread_data(revision: u64, runs: Vec<Value>, items: Vec<Value>) -> ThreadData
         "items": items
     });
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision,
         phase: ThreadPhase::Live,
@@ -364,7 +365,11 @@ fn z3_draft_and_thread_share_one_column_in_one_window(cx: &mut TestAppContext) {
         .width
         .as_f32();
     assert!(draft_column > 0.0);
-    open_thread(&mut visual, window, a13_data());
+    let data = ThreadData {
+        environment_id: Some("env-1".to_string()),
+        ..a13_data()
+    };
+    open_thread(&mut visual, window, data);
     let thread_column = visual
         .debug_bounds("timeline-row-u1")
         .expect("thread row")

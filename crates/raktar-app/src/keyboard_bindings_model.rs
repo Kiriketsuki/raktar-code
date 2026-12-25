@@ -562,7 +562,12 @@ fn reconcile_row_list(
     let mut old_slots: Vec<Option<BindingRow>> = old_rows.into_iter().map(Some).collect();
     let mut matched: Vec<Option<BindingRow>> = (0..targets.len()).map(|_| None).collect();
 
-    let mut ctx = (&targets, &mut old_slots, &mut matched, completed_row_id);
+    let mut ctx: MatchCtx<'_> = (
+        targets.as_slice(),
+        old_slots.as_mut_slice(),
+        matched.as_mut_slice(),
+        completed_row_id,
+    );
     match_rows(&mut ctx, |row, rule| rules_equal(&row.stored, rule));
     match_rows(&mut ctx, |row, rule| {
         row.stored.action == rule.action && row_preserves_edit(row, completed_row_id)

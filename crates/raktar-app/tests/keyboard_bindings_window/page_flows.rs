@@ -514,20 +514,29 @@ fn verify_saved_shortcuts_in_window(visual: &mut VisualTestContext, window: AnyW
     assert!(draft_id(visual, window).is_some());
 }
 
+// The app syncs the page in its poll after events.
+fn deliver_and_poll(visual: &mut VisualTestContext, window: AnyWindowHandle, event: ShellEvent) {
+    with_main_view(visual, window, |view, _, cx| {
+        view.apply_shell_event(event, Duration::ZERO, cx);
+    });
+    support::draw(visual);
+    with_main_view(visual, window, |view, _, cx| {
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(visual);
+}
+
 fn deliver_save_reply(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
     command_id: String,
     result: Result<BindingReply, ClientError>,
 ) {
-    with_main_view(visual, window, |view, _, cx| {
-        view.apply_shell_event(
-            ShellEvent::KeyboardBindingSave { command_id, result },
-            Duration::ZERO,
-            cx,
-        );
-    });
-    support::draw(visual);
+    deliver_and_poll(
+        visual,
+        window,
+        ShellEvent::KeyboardBindingSave { command_id, result },
+    );
 }
 
 fn deliver_reset_reply(
@@ -536,14 +545,11 @@ fn deliver_reset_reply(
     command_id: String,
     result: Result<BindingReply, ClientError>,
 ) {
-    with_main_view(visual, window, |view, _, cx| {
-        view.apply_shell_event(
-            ShellEvent::KeyboardBindingReset { command_id, result },
-            Duration::ZERO,
-            cx,
-        );
-    });
-    support::draw(visual);
+    deliver_and_poll(
+        visual,
+        window,
+        ShellEvent::KeyboardBindingReset { command_id, result },
+    );
 }
 
 #[gpui::test]

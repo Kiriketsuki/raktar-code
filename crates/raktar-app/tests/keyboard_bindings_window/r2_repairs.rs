@@ -272,58 +272,49 @@ fn click(visual: &mut VisualTestContext, selector: &str) {
 #[track_caller]
 fn click_diag(visual: &mut VisualTestContext, window: AnyWindowHandle, selector: &str) {
     let bounds = support::bounds_of(visual, selector).unwrap_or_else(|| {
-        let diag = bindings_diag(visual, window);
+        let diag = with_main_view(visual, window, |view, window, cx| {
+            let page = view.settings_screen().read(cx).keyboard_bindings_page();
+            let model = page.read(cx).model();
+            let rows: Vec<_> = model
+                .rows()
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{}:{:?}->{:?}(rec={},dirty={})",
+                        r.id,
+                        r.stored.chord,
+                        r.draft_chord,
+                        r.recording,
+                        r.is_dirty()
+                    )
+                })
+                .collect();
+            format!(
+                "busy={},focused={},rows={rows:?}",
+                model.save_in_flight(),
+                window.focused(cx).is_some()
+            )
+        });
         panic!("missing element {selector}; {diag}");
     });
     visual.simulate_click(bounds.center(), Modifiers::none());
     support::draw(visual);
 }
 
-fn bindings_diag(visual: &mut VisualTestContext, window: AnyWindowHandle) -> String {
-    with_main_view(visual, window, |view, window, cx| {
-        let page = view
-            .settings_screen()
-            .read(cx)
-            .keyboard_bindings_page()
-            .clone();
-        let rows: Vec<String> = page
-            .read(cx)
-            .model()
-            .rows()
-            .iter()
-            .map(|r| {
-                format!(
-                    "row(id={},stored={:?},draft={:?},rec={},dirty={})",
-                    r.id,
-                    r.stored.chord,
-                    r.draft_chord,
-                    r.recording,
-                    r.is_dirty()
-                )
-            })
-            .collect();
-        let busy = page.read(cx).model().save_in_flight();
-        let focus = if view.sidebar_toggle_focus().is_focused(window) {
-            "sidebar_toggle".to_string()
-        } else if view.root_focus().is_focused(window) {
-            "root_focus".to_string()
-        } else if let Some(i) = page
-            .read(cx)
-            .tab_stops()
-            .iter()
-            .position(|h| h.is_focused(window))
-        {
-            format!("page_tab_stop[{i}]")
-        } else if window.focused(cx).is_some() {
-            "other".to_string()
-        } else {
-            "none".to_string()
-        };
-        format!(
-            "save_in_flight={busy}, focus={focus}, rows=[{}]",
-            rows.join(", ")
-        )
-    })
+// The app syncs the page in its poll after events.
+fn apply_event_and_poll(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    event: ShellEvent,
+) {
+    with_main_view(visual, window, |view, _, cx| {
+        view.apply_shell_event(event, Duration::ZERO, cx);
+    });
+    support::draw(visual);
+    with_main_view(visual, window, |view, _, cx| {
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(visual);
 }
 
 fn to_reply(rules: Vec<KeyboardBindingRule>) -> BindingReply {
@@ -608,35 +599,27 @@ fn m2_l2_save_reset_and_dedup_return_focus_to_row_shortcut(cx: &mut TestAppConte
         chord: "primary+k".to_string(),
         condition: Some(NEW_THREAD_DEFAULT_CONDITION.to_string()),
     });
-    with_main_view(&mut visual, window, |view, _, cx| {
-        view.apply_shell_event(
-            ShellEvent::KeyboardBindingSave {
-                command_id: save.command_id,
-                result: Ok(to_reply(after_save)),
-            },
-            Duration::ZERO,
-            cx,
-        );
-    });
-    support::draw(&mut visual);
-    support::draw(&mut visual);
+    apply_event_and_poll(
+        &mut visual,
+        window,
+        ShellEvent::KeyboardBindingSave {
+            command_id: save.command_id,
+            result: Ok(to_reply(after_save)),
+        },
+    );
     assert!(any_row_record_focused(&mut visual, window));
 
     // Reset focus return: click Reset on custom row -> reply -> focus returns to row shortcut.
     click(&mut visual, &binding_reset_id(1));
     let reset = calls.resets.lock().expect("resets").pop().expect("reset");
-    with_main_view(&mut visual, window, |view, _, cx| {
-        view.apply_shell_event(
-            ShellEvent::KeyboardBindingReset {
-                command_id: reset.command_id,
-                result: Ok(to_reply(default_binding_rules())),
-            },
-            Duration::ZERO,
-            cx,
-        );
-    });
-    support::draw(&mut visual);
-    support::draw(&mut visual);
+    apply_event_and_poll(
+        &mut visual,
+        window,
+        ShellEvent::KeyboardBindingReset {
+            command_id: reset.command_id,
+            result: Ok(to_reply(default_binding_rules())),
+        },
+    );
     assert!(any_row_record_focused(&mut visual, window));
 
     // L2 dedup fallback: edit row 0 to match row 1 (primary+shift+o), server deduplicates to 1 row.
@@ -657,18 +640,14 @@ fn m2_l2_save_reset_and_dedup_return_focus_to_row_shortcut(cx: &mut TestAppConte
             .iter()
             .any(|r| r.chord == NEW_THREAD_SECONDARY_DEFAULT_CHORD)
     );
-    with_main_view(&mut visual, window, |view, _, cx| {
-        view.apply_shell_event(
-            ShellEvent::KeyboardBindingSave {
-                command_id: dedup.command_id,
-                result: Ok(to_reply(only_second)),
-            },
-            Duration::ZERO,
-            cx,
-        );
-    });
-    support::draw(&mut visual);
-    support::draw(&mut visual);
+    apply_event_and_poll(
+        &mut visual,
+        window,
+        ShellEvent::KeyboardBindingSave {
+            command_id: dedup.command_id,
+            result: Ok(to_reply(only_second)),
+        },
+    );
     assert!(any_row_record_focused(&mut visual, window));
 }
 
@@ -755,34 +734,38 @@ fn cancelled_dedup_save_does_not_steal_focus_after_move_or_page_leave(cx: &mut T
     support::draw(&mut visual);
     let mut only_second = default_binding_rules();
     only_second.retain(|r| !(r.action == NEW_THREAD_ACTION && r.chord == NEW_THREAD_DEFAULT_CHORD));
-    with_main_view(&mut visual, window, |view, _, cx| {
-        view.apply_shell_event(
-            ShellEvent::KeyboardBindingSave {
-                command_id: first_dedup.command_id,
-                result: Ok(to_reply(only_second.clone())),
-            },
-            Duration::ZERO,
-            cx,
-        );
-    });
-    support::draw(&mut visual);
-    support::draw(&mut visual);
+    apply_event_and_poll(
+        &mut visual,
+        window,
+        ShellEvent::KeyboardBindingSave {
+            command_id: first_dedup.command_id,
+            result: Ok(to_reply(only_second.clone())),
+        },
+    );
     let toggle_still_focused = with_main_view(&mut visual, window, |view, window, _| {
         view.sidebar_toggle_focus().is_focused(window)
     });
     assert!(toggle_still_focused);
     assert!(!any_row_record_focused(&mut visual, window));
 
-    // Reset bindings back to defaults via ShellEvent::Environment so KeyboardBindingsPage syncs,
-    // then start another dedup save, leave page before reply, and reopen.
-    with_main_view(&mut visual, window, |view, _, cx| {
-        view.apply_shell_event(
-            ShellEvent::Environment(live_env(default_binding_rules())),
-            Duration::ZERO,
-            cx,
-        );
+    // Restore default bindings via ShellEvent::Environment + poll, then assert two rows return.
+    apply_event_and_poll(
+        &mut visual,
+        window,
+        ShellEvent::Environment(live_env(default_binding_rules())),
+    );
+    let restored: Vec<String> = with_main_view(&mut visual, window, |view, _, cx| {
+        let page = view.settings_screen().read(cx).keyboard_bindings_page();
+        page.read(cx)
+            .model()
+            .rows()
+            .iter()
+            .map(|row| row.stored.chord.clone())
+            .collect()
     });
-    support::draw(&mut visual);
+    assert_eq!(restored.len(), 2);
+    assert_eq!(restored[0], NEW_THREAD_DEFAULT_CHORD);
+
     click_diag(&mut visual, window, &binding_record_id(0));
     support::press(&mut visual, primary_key("shift-o"));
     support::draw(&mut visual);
@@ -792,18 +775,16 @@ fn cancelled_dedup_save_does_not_steal_focus_after_move_or_page_leave(cx: &mut T
         view.open_settings(Some(SettingsPageId::Providers), window, cx);
     });
     support::draw(&mut visual);
+    apply_event_and_poll(
+        &mut visual,
+        window,
+        ShellEvent::KeyboardBindingSave {
+            command_id: second_dedup.command_id,
+            result: Ok(to_reply(only_second)),
+        },
+    );
     with_main_view(&mut visual, window, |view, window, cx| {
-        view.apply_shell_event(
-            ShellEvent::KeyboardBindingSave {
-                command_id: second_dedup.command_id,
-                result: Ok(to_reply(only_second)),
-            },
-            Duration::ZERO,
-            cx,
-        );
         view.open_settings(Some(SettingsPageId::KeyboardBindings), window, cx);
-        let root = view.root_focus().clone();
-        window.focus(&root, cx);
     });
     support::draw(&mut visual);
     support::draw(&mut visual);

@@ -4,8 +4,12 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+#[cfg(test)]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use gpui::Entity;
 use gpui::{
     App, Context, FocusHandle, InteractiveElement, IntoElement, ListState, ParentElement, Render,
     Styled, Window, div,

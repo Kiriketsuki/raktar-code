@@ -245,27 +245,30 @@ The `changed` job runs only for the daily run.
 It has `actions: read` and compares the `main` SHA with the last successful daily run.
 The `package` job runs on `ubuntu-22.04` with `contents: read` only.
 That runner is the oldest Ubuntu runner that GitHub provides, so the binaries need glibc 2.35 or newer.
-It builds `raktar`, `raktar-server` and the `window_picture_check` example in the release profile with `--locked`.
-It checks the lowest required glibc version of `raktar` and `raktar-server` with `readelf`.
-It makes the third-party licence file with `cargo-about` 0.9.3, `about-linux.toml` and `about-linux.hbs`.
+It builds `raktar`, `raktar-server`, `window_picture_check` and `linux_package_proof` in the release profile with `--locked`.
+It checks the lowest required glibc version of `raktar` and `raktar-server` with `readelf` and fails above `GLIBC_2.35`.
+
+The build makes the third-party licence file with `cargo-about` 0.9.3, `about-linux.toml` and `about-linux.hbs`.
 The build stops when a library has an unknown or unaccepted licence.
 The archive holds `raktar`, `raktar-server`, `LICENSE`, `THIRD-PARTY-LICENSES.txt`, `raktar-code.desktop` and `raktar-code.png`.
 The archive has no top folder.
-The file name is `raktar-<version>-linux-x64.tar.gz`.
-The file `raktar-<version>-linux-x64.tar.gz.sha256` stands beside the archive.
-The workflow uploads `window_picture_check` as a separate artifact and never puts it in the archive.
+The file name is `raktar-<version>-linux-x64.tar.gz`, and its `.sha256` file stands beside it.
+The workflow uploads `window_picture_check` and `linux_package_proof` in a separate artifact and never puts them in the archive.
 
-The `prove` job runs in a clean `ubuntu:26.04` container with no Rust toolchain.
-It downloads the archive and `window_picture_check`, checks the SHA-256 hash and unpacks the archive.
-It installs only the runtime libraries that `README.md` names and checks `ldd` on the binaries.
-Then it installs Xvfb and screenshot capture tools, starts `raktar` under Xvfb, waits for the local server ready line and saves one picture.
-It checks the window size, the picture and the logs with `window_picture_check`.
-The job uploads the picture and logs as the `linux-package-proof` artifact.
+Two clean proof jobs run in parallel after `package`, each with no Rust toolchain.
+Each job downloads the archive and helpers, installs only the runtime libraries in `README.md`, checks `ldd`, checks SHA-256 and unpacks.
+Each job runs `linux_package_proof verify-package` to check the exact six archive entries, file permissions and desktop keys.
+
+The `prove` job runs in `ubuntu:26.04` and runs `linux_package_proof run --mode picture`.
+It starts `raktar` under Xvfb, waits for the local server ready line and checks one picture with `window_picture_check`.
+The `prove-glibc-235` job runs in `ubuntu:22.04` (glibc 2.35) and runs `linux_package_proof run --mode startup`.
+It starts `raktar` under Xvfb, waits for the local server ready line, checks a clean exit with no leftover server and checks clean logs.
 
 The artifact names are:
 - `raktar-<version>-linux-x64` holds the `tar.gz` archive and its `.sha256` file.
-- `window-picture-check-<version>-linux-x64` holds `window_picture_check`.
-- `linux-package-proof` holds the picture and logs of the proof job.
+- `linux-package-proof-helpers-<version>-linux-x64` holds `window_picture_check` and `linux_package_proof`.
+- `linux-package-proof` holds the picture and logs of the `ubuntu:26.04` proof job.
+- `linux-package-proof-glibc-235` holds the summary and logs of the `ubuntu:22.04` proof job.
 
 ## App window run
 

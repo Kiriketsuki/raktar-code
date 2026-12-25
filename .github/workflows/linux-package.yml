@@ -4,7 +4,7 @@ name: Linux package
 # The Release workflow calls this workflow on a tag.
 # A daily run builds only when main changed since the last daily package.
 # A run by hand always builds.
-# Both jobs have read rights only.
+# Every job in this workflow has read rights only.
 # The publish job in release.yml has the only write right.
 
 on:
@@ -19,6 +19,12 @@ on:
 
 permissions:
   contents: read
+
+env:
+  APT_RETRIES: 3
+  CURL_RETRIES: 3
+  CURL_RETRY_DELAY: 5
+  MAX_GLIBC_VERSION: "2.35"
 
 concurrency:
   group: linux-package-${{ github.ref }}
@@ -111,7 +117,7 @@ jobs:
           folder="${RUNNER_TEMP}/cargo-about"
           mkdir -p "$folder"
           path="${folder}/${archive}"
-          curl -fsSL --retry 3 --retry-delay 5 --proto '=https' -o "$path" "$url"
+          curl -fsSL --retry "$CURL_RETRIES" --retry-delay "$CURL_RETRY_DELAY" --proto '=https' -o "$path" "$url"
           printf '%s  %s\n' "$CARGO_ABOUT_SHA256" "$path" | sha256sum -c -
           tar -xzf "$path" -C "$folder"
           exe=$(find "$folder" -type f -name 'cargo-about' | head -n 1)
@@ -122,7 +128,7 @@ jobs:
           chmod +x "$exe"
           dirname "$exe" >> "$GITHUB_PATH"
       - name: Build the release programs
-        run: cargo build --release --locked --bin raktar --bin raktar-server --example window_picture_check
+        run: cargo build --release --locked --bin raktar --bin raktar-server --example window_picture_check --example linux_package_proof
       - name: Check the lowest glibc version
         shell: bash
         run: |
@@ -140,9 +146,15 @@ jobs:
             echo "Could not detect glibc version from release binaries" >&2
             exit 1
           fi
-          echo "Lowest glibc version needed: $overall"
+          detected_ver="${overall#GLIBC_}"
+          highest=$(printf '%s\n%s\n' "$MAX_GLIBC_VERSION" "$detected_ver" | sort -V | tail -n 1)
+          if [ "$highest" != "$MAX_GLIBC_VERSION" ]; then
+            echo "Detected glibc ${detected_ver} exceeds ceiling ${MAX_GLIBC_VERSION}" >&2
+            exit 1
+          fi
+          echo "Lowest glibc version needed: $overall (ceiling GLIBC_${MAX_GLIBC_VERSION})"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            printf 'Lowest glibc version needed: %s\n' "$overall" >> "$GITHUB_STEP_SUMMARY"
+            printf 'Lowest glibc version needed: %s (ceiling GLIBC_%s)\n' "$overall" "$MAX_GLIBC_VERSION" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Make the package files
         shell: bash
@@ -154,8 +166,8 @@ jobs:
           rm -rf "$root"
           stage="${root}/stage"
           package_dir="${root}/dist/package"
-          check_dir="${root}/dist/window-picture-check"
-          mkdir -p "$stage" "$package_dir" "$check_dir"
+          helpers_dir="${root}/dist/proof-helpers"
+          mkdir -p "$stage" "$package_dir" "$helpers_dir"
           cp target/release/raktar "${stage}/raktar"
           cp target/release/raktar-server "${stage}/raktar-server"
           chmod 755 "${stage}/raktar" "${stage}/raktar-server"
@@ -187,8 +199,9 @@ jobs:
               printf 'SHA-256: %s\n' "$archive_hash"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-          cp target/release/examples/window_picture_check "${check_dir}/window_picture_check"
-          chmod 755 "${check_dir}/window_picture_check"
+          cp target/release/examples/window_picture_check "${helpers_dir}/window_picture_check"
+          cp target/release/examples/linux_package_proof "${helpers_dir}/linux_package_proof"
+          chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
       - name: Upload the package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -198,11 +211,13 @@ jobs:
             ${{ runner.temp }}/package/dist/package/raktar-${{ steps.version.outputs.version }}-linux-x64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 30
-      - name: Upload the picture check program
+      - name: Upload the proof helper programs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: window-picture-check-${{ steps.version.outputs.version }}-linux-x64
-          path: ${{ runner.temp }}/package/dist/window-picture-check/window_picture_check
+          name: linux-package-proof-helpers-${{ steps.version.outputs.version }}-linux-x64
+          path: |
+            ${{ runner.temp }}/package/dist/proof-helpers/window_picture_check
+            ${{ runner.temp }}/package/dist/proof-helpers/linux_package_proof
           if-no-files-found: error
           retention-days: 7
 
@@ -232,48 +247,19 @@ jobs:
         with:
           name: raktar-${{ needs.package.outputs.version }}-linux-x64
           path: ${{ runner.temp }}/linux-proof/package
-      - name: Download the picture check program
+      - name: Download the proof helper programs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: window-picture-check-${{ needs.package.outputs.version }}-linux-x64
-          path: ${{ runner.temp }}/linux-proof/check
-      - name: Unpack and verify the package
-        shell: bash
-        env:
-          VERSION: ${{ needs.package.outputs.version }}
-        run: |
-          set -euo pipefail
-          pkg_dir="${RUNNER_TEMP}/linux-proof/package"
-          app_dir="${RUNNER_TEMP}/linux-proof/app"
-          check_bin="${RUNNER_TEMP}/linux-proof/check/window_picture_check"
-          archive="raktar-${VERSION}-linux-x64.tar.gz"
-          (cd "$pkg_dir" && sha256sum -c "${archive}.sha256")
-          rm -rf "$app_dir"
-          mkdir -p "$app_dir"
-          tar -xzf "${pkg_dir}/${archive}" -C "$app_dir"
-          for exe in raktar raktar-server; do
-            if [ ! -x "${app_dir}/${exe}" ]; then
-              echo "Missing executable after unpack: ${exe}" >&2
-              exit 1
-            fi
-          done
-          for file in LICENSE THIRD-PARTY-LICENSES.txt raktar-code.desktop raktar-code.png; do
-            if [ ! -s "${app_dir}/${file}" ]; then
-              echo "Missing file after unpack: ${file}" >&2
-              exit 1
-            fi
-          done
-          grep -qx 'StartupWMClass=raktar-code' "${app_dir}/raktar-code.desktop"
-          grep -qx 'Icon=raktar-code' "${app_dir}/raktar-code.desktop"
-          chmod 755 "$check_bin"
+          name: linux-package-proof-helpers-${{ needs.package.outputs.version }}-linux-x64
+          path: ${{ runner.temp }}/linux-proof/helpers
       - name: Install only the README runtime libraries
         shell: bash
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          apt-get -o Acquire::Retries=3 update
-          apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" update
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" install -y --no-install-recommends \
             libxcb1 \
             libxcb-xkb1 \
             libxkbcommon0 \
@@ -286,25 +272,40 @@ jobs:
             libegl-mesa0 \
             libgl1-mesa-dri \
             fonts-dejavu-core
+      - name: Unpack and verify the package
+        shell: bash
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          pkg_dir="${RUNNER_TEMP}/linux-proof/package"
           app_dir="${RUNNER_TEMP}/linux-proof/app"
-          check_bin="${RUNNER_TEMP}/linux-proof/check/window_picture_check"
+          helpers_dir="${RUNNER_TEMP}/linux-proof/helpers"
+          archive="raktar-${VERSION}-linux-x64.tar.gz"
+          (cd "$pkg_dir" && sha256sum -c "${archive}.sha256")
+          rm -rf "$app_dir"
+          mkdir -p "$app_dir"
+          tar -xzf "${pkg_dir}/${archive}" -C "$app_dir"
+          chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
           echo "=== ldd raktar ==="
           ldd "${app_dir}/raktar"
           echo "=== ldd raktar-server ==="
           ldd "${app_dir}/raktar-server"
-          echo "=== ldd window_picture_check ==="
-          ldd "$check_bin"
-          if ldd "${app_dir}/raktar" "${app_dir}/raktar-server" "$check_bin" | grep -q 'not found'; then
+          echo "=== ldd proof helpers ==="
+          ldd "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          if ldd "${app_dir}/raktar" "${app_dir}/raktar-server" \
+            "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof" | grep -q 'not found'; then
             echo "Missing shared library after installing only the README runtime libraries" >&2
             exit 1
           fi
+          "${helpers_dir}/linux_package_proof" verify-package "${pkg_dir}/${archive}" "$app_dir"
       - name: Install Xvfb and screenshot capture tools
         shell: bash
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" install -y --no-install-recommends \
             xvfb \
             openbox \
             x11-utils \
@@ -314,298 +315,126 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          app_dir="${RUNNER_TEMP}/linux-proof/app"
-          app_bin="${app_dir}/raktar"
-          server_bin="${app_dir}/raktar-server"
-          real_server="$(readlink -f "$server_bin")"
-          check_bin="${RUNNER_TEMP}/linux-proof/check/window_picture_check"
-          out_dir="${RUNNER_TEMP}/linux-proof/artifact"
-          log_dir="${out_dir}/logs"
-          data_dir="${RUNNER_TEMP}/linux-proof/xdg-data"
-          runtime_dir="${RUNNER_TEMP}/linux-proof/xdg-runtime"
-          picture_name="linux-package-window.png"
-          picture_path="${out_dir}/${picture_name}"
-          summary_path="${out_dir}/summary.md"
-          x11_display=":99"
-          expected_title="Raktar Code"
-          poll_interval="0.25"
-          window_wait_seconds=60
-          server_wait_seconds=30
-          picture_wait_seconds=25
-          close_wait_seconds=15
-
-          rm -rf "$out_dir" "$data_dir" "$runtime_dir"
-          mkdir -p "$out_dir" "$log_dir" "$data_dir" "$runtime_dir"
-          chmod 700 "$runtime_dir"
-          : > "$summary_path"
-
-          app_pid=""
-          app_sid=""
-          wm_pid=""
-          xvfb_pid=""
-
-          wait_for_exit() {
-            local pid="$1"
-            local seconds="$2"
-            local steps=$((seconds * 4))
-            local elapsed=0
-            while [ "$elapsed" -lt "$steps" ]; do
-              if ! kill -0 "$pid" 2>/dev/null; then
-                return 0
-              fi
-              sleep "$poll_interval"
-              elapsed=$((elapsed + 1))
-            done
-            return 1
-          }
-
-          terminate_pid() {
-            local pid="${1:-}"
-            if [ -z "$pid" ]; then
-              return 0
-            fi
-            if kill -0 "$pid" 2>/dev/null; then
-              kill -TERM "$pid" 2>/dev/null || true
-              if ! wait_for_exit "$pid" 3; then
-                kill -KILL "$pid" 2>/dev/null || true
-                wait_for_exit "$pid" 3 || true
-              fi
-            fi
-            if ! kill -0 "$pid" 2>/dev/null; then
-              wait "$pid" 2>/dev/null || true
-            fi
-          }
-
-          find_leftover_servers() {
-            local sid="${1:-}"
-            local pids="" proc_dir="" pid="" exe="" proc_sid=""
-            for proc_dir in /proc/[0-9]*; do
-              pid="${proc_dir#/proc/}"
-              [ -r "${proc_dir}/stat" ] || continue
-              exe="$(readlink -f "${proc_dir}/exe" 2>/dev/null || true)"
-              if [ "$exe" = "$real_server" ]; then
-                pids="${pids} ${pid}"
-                continue
-              fi
-              if [ -n "$sid" ]; then
-                proc_sid="$(awk -F') ' '{ split($2, f, " "); print f[4] }' "${proc_dir}/stat" 2>/dev/null || true)"
-                if [ "$proc_sid" = "$sid" ] && [ "$pid" != "$sid" ]; then
-                  pids="${pids} ${pid}"
-                fi
-              fi
-            done
-            printf '%s' "${pids# }"
-          }
-
-          cleanup() {
-            terminate_pid "$app_pid"
-            local pid=""
-            for pid in $(find_leftover_servers "$app_sid"); do
-              terminate_pid "$pid"
-            done
-            if [ -d "${data_dir}/raktar-code/logs" ]; then
-              mkdir -p "${log_dir}/server"
-              cp -a "${data_dir}/raktar-code/logs/." "${log_dir}/server/" || true
-            fi
-            terminate_pid "$wm_pid"
-            terminate_pid "$xvfb_pid"
-          }
-          trap cleanup EXIT INT TERM
-
-          Xvfb "$x11_display" -screen 0 1280x800x24 -ac +extension GLX +render -noreset >"${log_dir}/xvfb.log" 2>&1 &
-          xvfb_pid=$!
-          tries=0
-          until DISPLAY="$x11_display" xdpyinfo >/dev/null 2>&1; do
-            tries=$((tries + 1))
-            if [ "$tries" -ge 40 ]; then
-              echo "Xvfb did not become ready" >&2
-              exit 1
-            fi
-            sleep "$poll_interval"
-          done
-
-          env -u WAYLAND_DISPLAY DISPLAY="$x11_display" openbox --sm-disable >"${log_dir}/openbox.log" 2>&1 &
-          wm_pid=$!
-          tries=0
-          until DISPLAY="$x11_display" xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id # 0x'; do
-            tries=$((tries + 1))
-            if [ "$tries" -ge 40 ]; then
-              echo "openbox did not register as window manager" >&2
-              exit 1
-            fi
-            sleep "$poll_interval"
-          done
-
-          env -u WAYLAND_DISPLAY DISPLAY="$x11_display" XDG_DATA_HOME="$data_dir" XDG_RUNTIME_DIR="$runtime_dir" XDG_SESSION_TYPE="x11" setsid "$app_bin" \
-            >"${log_dir}/app-stdout.log" 2>"${log_dir}/app-stderr.log" &
-          app_pid=$!
-          app_sid="$app_pid"
-
-          find_window() {
-            local dec_id="" hex_id="" pid_val="" title_val=""
-            while IFS= read -r dec_id; do
-              [ -n "$dec_id" ] || continue
-              hex_id="$(printf '0x%x' "$dec_id")"
-              pid_val="$(DISPLAY="$x11_display" xprop -id "$hex_id" _NET_WM_PID 2>/dev/null | sed -n 's/^_NET_WM_PID(CARDINAL) = \([0-9][0-9]*\).*/\1/p' || true)"
-              [ "$pid_val" = "$app_pid" ] || continue
-              title_val="$(DISPLAY="$x11_display" xprop -id "$hex_id" _NET_WM_NAME 2>/dev/null | sed -n 's/^_NET_WM_NAME(UTF8_STRING) = "\(.*\)"$/\1/p' || true)"
-              if [ -z "$title_val" ]; then
-                title_val="$(DISPLAY="$x11_display" xprop -id "$hex_id" WM_NAME 2>/dev/null | sed -n 's/^WM_NAME(STRING) = "\(.*\)"$/\1/p' || true)"
-              fi
-              if [ "$title_val" = "$expected_title" ]; then
-                printf '%s' "$hex_id"
-                return 0
-              fi
-            done < <(DISPLAY="$x11_display" xdotool search --onlyvisible --pid "$app_pid" 2>/dev/null || true)
-            return 1
-          }
-
-          win_id=""
-          steps=$((window_wait_seconds * 4))
-          elapsed=0
-          while [ "$elapsed" -lt "$steps" ]; do
-            if ! kill -0 "$app_pid" 2>/dev/null; then
-              wait "$app_pid" || app_rc=$?
-              app_pid=""
-              echo "App exited before opening a window (code ${app_rc:-0})" >&2
-              exit 1
-            fi
-            win_id="$(find_window || true)"
-            if [ -n "$win_id" ]; then
-              break
-            fi
-            sleep "$poll_interval"
-            elapsed=$((elapsed + 1))
-          done
-          if [ -z "$win_id" ]; then
-            echo "Window did not appear within ${window_wait_seconds} seconds" >&2
-            exit 1
-          fi
-
-          geom="$(DISPLAY="$x11_display" xwininfo -id "$win_id" | awk '
-            /Absolute upper-left X:/ { x=$4 }
-            /Absolute upper-left Y:/ { y=$4 }
-            /Width:/ { w=$2 }
-            /Height:/ { h=$2 }
-            END {
-              if (x == "" || y == "" || w == "" || h == "") { exit 1 }
-              print x, y, w, h
-            }
-          ')"
-          read -r wx wy ww wh <<< "$geom"
-          size_result="$("$check_bin" window-size "$ww" "$wh")"
-          echo "Window size check: $size_result"
-
-          ready=false
-          steps=$((server_wait_seconds * 4))
-          elapsed=0
-          while [ "$elapsed" -lt "$steps" ]; do
-            if [ -d "${data_dir}/raktar-code/logs" ] && \
-              grep -q -E '"event":"server_ready"|"message":"server is ready"' "${data_dir}/raktar-code/logs"/server-log-*.log 2>/dev/null; then
-              ready=true
-              break
-            fi
-            sleep "$poll_interval"
-            elapsed=$((elapsed + 1))
-          done
-          if [ "$ready" != "true" ]; then
-            echo "Local server did not report ready within ${server_wait_seconds} seconds" >&2
-            exit 1
-          fi
-
-          picture_ok=false
-          steps=$((picture_wait_seconds * 2))
-          elapsed=0
-          while [ "$elapsed" -lt "$steps" ]; do
-            if ! kill -0 "$app_pid" 2>/dev/null; then
-              wait "$app_pid" || app_rc=$?
-              app_pid=""
-              echo "App exited while waiting for the window picture (code ${app_rc:-0})" >&2
-              exit 1
-            fi
-            rm -f "$picture_path"
-            DISPLAY="$x11_display" scrot "$picture_path" >"${log_dir}/scrot.log" 2>&1 || true
-            if "$check_bin" welcome "$picture_path" "$wx" "$wy" "$ww" "$wh" >"${log_dir}/welcome-button.txt" 2>"${log_dir}/welcome-check.txt"; then
-              picture_ok=true
-              break
-            fi
-            sleep 0.5
-            elapsed=$((elapsed + 1))
-          done
-          welcome_result="$(head -n 1 "${log_dir}/welcome-check.txt" 2>/dev/null || true)"
-          echo "Welcome picture check: $welcome_result"
-          if [ "$picture_ok" != "true" ]; then
-            echo "window_picture_check welcome failed: $welcome_result" >&2
-            exit 1
-          fi
-          colors_result="$("$check_bin" colors "$picture_path" "$wx" "$wy" "$ww" "$wh")"
-          echo "Colors check: $colors_result"
-
-          DISPLAY="$x11_display" xdotool windowactivate --sync "$win_id" >/dev/null 2>&1 || true
-          DISPLAY="$x11_display" xdotool key --clearmodifiers Alt+F4 >/dev/null 2>&1 || true
-          if ! wait_for_exit "$app_pid" 5; then
-            close_x=$((wx + ww - 23))
-            close_y=$((wy + 18))
-            DISPLAY="$x11_display" xdotool mousemove --sync "$close_x" "$close_y" click 1 >/dev/null 2>&1 || true
-          fi
-          if ! wait_for_exit "$app_pid" "$close_wait_seconds"; then
-            echo "App did not exit cleanly after window close" >&2
-            exit 1
-          fi
-          app_rc=0
-          wait "$app_pid" || app_rc=$?
-          app_pid=""
-          if [ "$app_rc" -ne 0 ]; then
-            echo "App exited with code $app_rc after close" >&2
-            exit 1
-          fi
-
-          leftover=""
-          wait_steps=0
-          while [ "$wait_steps" -lt 20 ]; do
-            leftover="$(find_leftover_servers "$app_sid")"
-            [ -z "$leftover" ] && break
-            sleep "$poll_interval"
-            wait_steps=$((wait_steps + 1))
-          done
-          if [ -n "$leftover" ]; then
-            echo "Leftover raktar-server processes after close: $leftover" >&2
-            exit 1
-          fi
-
-          mkdir -p "${log_dir}/server"
-          if [ -d "${data_dir}/raktar-code/logs" ]; then
-            cp -a "${data_dir}/raktar-code/logs/." "${log_dir}/server/"
-          fi
-          log_files=("${log_dir}/app-stdout.log" "${log_dir}/app-stderr.log")
-          for log_file in "${log_dir}/server"/server-log-*.log; do
-            if [ -f "$log_file" ]; then
-              log_files+=("$log_file")
-            fi
-          done
-          logs_result="$("$check_bin" logs "${log_files[@]}")"
-          echo "Logs check: $logs_result"
-
-          {
-            echo "# Linux package proof"
-            echo ""
-            echo "- Window: ${win_id} (${ww}x${wh})"
-            echo "- Local server: ready"
-            echo "- Picture: ${picture_name}"
-            echo "- window-size: ${size_result}"
-            echo "- welcome: ${welcome_result}"
-            echo "- colors: ${colors_result}"
-            echo "- logs: ${logs_result}"
-          } > "$summary_path"
-          cat "$summary_path"
-          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            cat "$summary_path" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          "${RUNNER_TEMP}/linux-proof/helpers/linux_package_proof" run \
+            --mode picture \
+            --app-dir "${RUNNER_TEMP}/linux-proof/app" \
+            --check-bin "${RUNNER_TEMP}/linux-proof/helpers/window_picture_check" \
+            --out-dir "${RUNNER_TEMP}/linux-proof/artifact" \
+            --work-dir "${RUNNER_TEMP}/linux-proof/work"
       - name: Upload the proof picture and logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-package-proof
+          path: ${{ runner.temp }}/linux-proof/artifact
+          if-no-files-found: error
+          retention-days: 7
+
+  prove-glibc-235:
+    name: Prove the Linux package on glibc 2.35
+    needs: package
+    if: ${{ always() && needs.package.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-22.04
+    container:
+      image: ubuntu:22.04
+      options: --shm-size=512m
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Verify no Rust toolchain is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v cargo >/dev/null 2>&1 || command -v rustc >/dev/null 2>&1; then
+            echo "Rust toolchain must not be installed in the proof runner" >&2
+            exit 1
+          fi
+          ldd --version | head -n 1
+          echo "Confirmed: no cargo or rustc on PATH"
+      - name: Download the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: raktar-${{ needs.package.outputs.version }}-linux-x64
+          path: ${{ runner.temp }}/linux-proof/package
+      - name: Download the proof helper programs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-package-proof-helpers-${{ needs.package.outputs.version }}-linux-x64
+          path: ${{ runner.temp }}/linux-proof/helpers
+      - name: Install only the README runtime libraries
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" update
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" install -y --no-install-recommends \
+            libxcb1 \
+            libxcb-xkb1 \
+            libxkbcommon0 \
+            libxkbcommon-x11-0 \
+            libwayland-client0 \
+            libwayland-egl1 \
+            libvulkan1 \
+            libegl1 \
+            mesa-vulkan-drivers \
+            libegl-mesa0 \
+            libgl1-mesa-dri \
+            fonts-dejavu-core
+      - name: Unpack and verify the package
+        shell: bash
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          pkg_dir="${RUNNER_TEMP}/linux-proof/package"
+          app_dir="${RUNNER_TEMP}/linux-proof/app"
+          helpers_dir="${RUNNER_TEMP}/linux-proof/helpers"
+          archive="raktar-${VERSION}-linux-x64.tar.gz"
+          (cd "$pkg_dir" && sha256sum -c "${archive}.sha256")
+          rm -rf "$app_dir"
+          mkdir -p "$app_dir"
+          tar -xzf "${pkg_dir}/${archive}" -C "$app_dir"
+          chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          echo "=== ldd raktar ==="
+          ldd "${app_dir}/raktar"
+          echo "=== ldd raktar-server ==="
+          ldd "${app_dir}/raktar-server"
+          echo "=== ldd proof helpers ==="
+          ldd "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          if ldd "${app_dir}/raktar" "${app_dir}/raktar-server" \
+            "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof" | grep -q 'not found'; then
+            echo "Missing shared library after installing only the README runtime libraries" >&2
+            exit 1
+          fi
+          "${helpers_dir}/linux_package_proof" verify-package "${pkg_dir}/${archive}" "$app_dir"
+      - name: Install Xvfb and window tools
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get -o "Acquire::Retries=${APT_RETRIES}" install -y --no-install-recommends \
+            xvfb \
+            openbox \
+            x11-utils \
+            xdotool
+      - name: Run the packaged app startup proof on glibc 2.35
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/linux-proof/helpers/linux_package_proof" run \
+            --mode startup \
+            --app-dir "${RUNNER_TEMP}/linux-proof/app" \
+            --check-bin "${RUNNER_TEMP}/linux-proof/helpers/window_picture_check" \
+            --out-dir "${RUNNER_TEMP}/linux-proof/artifact" \
+            --work-dir "${RUNNER_TEMP}/linux-proof/work"
+      - name: Upload the glibc 2.35 proof logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-package-proof-glibc-235
           path: ${{ runner.temp }}/linux-proof/artifact
           if-no-files-found: error
           retention-days: 7

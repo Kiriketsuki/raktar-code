@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_server::command_task::CommandSystem;
-use raktar_server::http::{HttpServer, HttpState};
+use raktar_server::http::{FileContentHook, HttpServer, HttpState};
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::runtime::RuntimeState;
 use raktar_server::state_home;
@@ -62,7 +62,7 @@ impl Rig {
     }
 
     pub async fn spawn_in(home: TempHome, clock: Arc<TestClock>) -> Self {
-        Self::spawn_configured(home, clock, None).await
+        Self::spawn_configured(home, clock, None, None).await
     }
 
     pub async fn spawn_with_socket_timing(
@@ -72,13 +72,23 @@ impl Rig {
         finish_limit: Duration,
     ) -> Self {
         let home = TempHome::new(name);
-        Self::spawn_configured(home, clock, Some((keep_alive, finish_limit))).await
+        Self::spawn_configured(home, clock, Some((keep_alive, finish_limit)), None).await
+    }
+
+    pub async fn spawn_with_file_content_hook(
+        name: &str,
+        clock: Arc<TestClock>,
+        hook: FileContentHook,
+    ) -> Self {
+        let home = TempHome::new(name);
+        Self::spawn_configured(home, clock, None, Some(hook)).await
     }
 
     async fn spawn_configured(
         home: TempHome,
         clock: Arc<TestClock>,
         timing: Option<(Duration, Duration)>,
+        file_content_hook: Option<FileContentHook>,
     ) -> Self {
         let identity = load_or_create_environment_identity(&home.path).expect("identity");
         let store = Store::open(state_home::database_path(&home.path)).expect("open store");
@@ -91,6 +101,9 @@ impl Rig {
         );
         if let Some((keep_alive, finish_limit)) = timing {
             state = state.with_socket_timing(keep_alive, finish_limit);
+        }
+        if let Some(hook) = file_content_hook {
+            state = state.with_file_content_hook(hook);
         }
         let listener = tokio::net::TcpListener::bind((HOST, 0))
             .await

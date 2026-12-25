@@ -11,7 +11,9 @@ use raktar_app::route_view::ThreadData;
 use raktar_app::settings_model::SettingsPageId;
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
-use support::composer::{THREAD_ID, composer_focused, open_window, setup_thread, with_main_view};
+use support::composer::{
+    ENVIRONMENT_ID, THREAD_ID, composer_focused, open_window, setup_thread, with_main_view,
+};
 
 const SETTLE_FRAME_LIMIT: usize = 20;
 const TAB_LIMIT: usize = 40;
@@ -91,6 +93,7 @@ fn approval_projection(detail: &str, reason: Option<&str>) -> Value {
 
 fn make_thread_data(revision: u64, projection: Value) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Live,

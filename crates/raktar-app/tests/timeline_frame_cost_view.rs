@@ -201,6 +201,7 @@ fn make_thread_data(thread_id: &str, count: usize, active_run: bool) -> ThreadDa
         "items": items
     });
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -243,6 +244,7 @@ fn link_thread_data(count: usize) -> ThreadData {
         "items": items
     });
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: LINK_THREAD_ID.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -285,6 +287,7 @@ fn selection_thread_data(count: usize) -> ThreadData {
         "items": items
     });
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: SELECT_THREAD_ID.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

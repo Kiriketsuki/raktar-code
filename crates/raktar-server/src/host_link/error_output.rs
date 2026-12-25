@@ -3,29 +3,26 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::redact::{ScrubConfig, name_looks_sensitive};
-use crate::provider_worker::SECRET_MARK;
+use super::redact::ScrubConfig;
 
 pub(crate) const AGENT_ERROR_OUTPUT_MAX_CHARS: usize = 4_096;
 pub(crate) const EVENT_AGENT_START_ERROR_OUTPUT: &str = "agent_start_error_output";
 
-const MIN_TAIL_GUARD_CHARS: usize = 4_096;
-const COMPACT_MARGIN_CHARS: usize = 4_096;
+const PATTERN_MARGIN_CHARS: usize = 4_096;
+const RAW_TRIM_SLACK_CHARS: usize = 1_024;
 const UNKNOWN_EXIT_CODE: &str = "unknown";
 const START_ERROR_LOG_MESSAGE: &str = "agent start failed with error output";
 const REPLACEMENT_CHAR: char = '\u{FFFD}';
-const SENSITIVE_KEYWORDS: [&str; 2] = ["bearer", "basic"];
-const TOKEN_DELIMITERS: [char; 8] = [',', ';', '&', '"', '\'', '>', '}', ']'];
 
 struct CollectorState {
     disabled: bool,
+    front_trimmed: bool,
     pending_utf8: Vec<u8>,
-    buffer: String,
-    redacting_long_token: bool,
+    raw_buffer: String,
     config: ScrubConfig,
 }
 
-/// Collects a bounded tail of agent error output and scrubs secrets before cutting.
+/// Collects a bounded tail of raw error output and scrubs once before cutting.
 pub(crate) struct ErrorOutputCollector {
     enabled: AtomicBool,
     state: Mutex<CollectorState>,
@@ -37,9 +34,9 @@ impl ErrorOutputCollector {
             enabled: AtomicBool::new(true),
             state: Mutex::new(CollectorState {
                 disabled: false,
+                front_trimmed: false,
                 pending_utf8: Vec::new(),
-                buffer: String::new(),
-                redacting_long_token: false,
+                raw_buffer: String::new(),
                 config,
             }),
         }
@@ -54,18 +51,18 @@ impl ErrorOutputCollector {
             return;
         }
         decode_and_append(&mut state, bytes);
-        compact_buffer(&mut state);
+        trim_raw_buffer(&mut state);
     }
 
     pub(crate) fn disable(&self) {
         let mut state = lock_state(&self.state);
         state.disabled = true;
         self.enabled.store(false, Ordering::Release);
+        state.front_trimmed = false;
         state.pending_utf8.clear();
         state.pending_utf8.shrink_to_fit();
-        state.buffer.clear();
-        state.buffer.shrink_to_fit();
-        state.redacting_long_token = false;
+        state.raw_buffer.clear();
+        state.raw_buffer.shrink_to_fit();
     }
 
     pub(crate) fn take_excerpt(&self) -> Option<String> {
@@ -78,16 +75,18 @@ impl ErrorOutputCollector {
         let pending = std::mem::take(&mut state.pending_utf8);
         if !pending.is_empty() {
             let tail = String::from_utf8_lossy(&pending);
-            append_text(&mut state, &tail);
+            state.raw_buffer.push_str(&tail);
         }
         state.pending_utf8.shrink_to_fit();
-        state.redacting_long_token = false;
-        let raw = std::mem::take(&mut state.buffer);
-        state.buffer.shrink_to_fit();
+        let front_trimmed = state.front_trimmed;
+        state.front_trimmed = false;
+        let raw = std::mem::take(&mut state.raw_buffer);
+        state.raw_buffer.shrink_to_fit();
         if raw.is_empty() {
             return None;
         }
-        let scrubbed = state.config.scrub(&raw);
+        // Scrub the full raw tail once so split patterns stay intact.
+        let scrubbed = state.config.scrub_trimmed(&raw, front_trimmed);
         let excerpt = last_n_chars(&scrubbed, AGENT_ERROR_OUTPUT_MAX_CHARS);
         if excerpt.is_empty() {
             None
@@ -136,20 +135,20 @@ fn lock_state(mutex: &Mutex<CollectorState>) -> MutexGuard<'_, CollectorState> {
 
 fn decode_and_append(state: &mut CollectorState, bytes: &[u8]) {
     if state.pending_utf8.is_empty() {
-        decode_slice(state, bytes);
+        decode_slice(&mut state.raw_buffer, &mut state.pending_utf8, bytes);
         return;
     }
     let mut combined = std::mem::take(&mut state.pending_utf8);
     combined.extend_from_slice(bytes);
-    decode_slice(state, &combined);
+    decode_slice(&mut state.raw_buffer, &mut state.pending_utf8, &combined);
 }
 
-fn decode_slice(state: &mut CollectorState, input: &[u8]) {
+fn decode_slice(raw_buffer: &mut String, pending_utf8: &mut Vec<u8>, input: &[u8]) {
     let mut rest = input;
     while !rest.is_empty() {
         match std::str::from_utf8(rest) {
             Ok(valid) => {
-                append_text(state, valid);
+                raw_buffer.push_str(valid);
                 return;
             }
             Err(error) => {
@@ -158,21 +157,21 @@ fn decode_slice(state: &mut CollectorState, input: &[u8]) {
                     && let Ok(valid) = std::str::from_utf8(valid_bytes)
                     && !valid.is_empty()
                 {
-                    append_text(state, valid);
+                    raw_buffer.push_str(valid);
                 }
                 let Some(after_valid) = rest.get(valid_up_to..) else {
                     return;
                 };
                 match error.error_len() {
                     Some(bad_len) => {
-                        append_char(state, REPLACEMENT_CHAR);
+                        raw_buffer.push(REPLACEMENT_CHAR);
                         let Some(next) = after_valid.get(bad_len..) else {
                             return;
                         };
                         rest = next;
                     }
                     None => {
-                        state.pending_utf8.extend_from_slice(after_valid);
+                        pending_utf8.extend_from_slice(after_valid);
                         return;
                     }
                 }
@@ -181,172 +180,33 @@ fn decode_slice(state: &mut CollectorState, input: &[u8]) {
     }
 }
 
-fn is_token_delimiter(ch: char) -> bool {
-    ch.is_ascii_whitespace() || TOKEN_DELIMITERS.contains(&ch)
-}
-
-fn append_text(state: &mut CollectorState, text: &str) {
-    if text.is_empty() {
+fn trim_raw_buffer(state: &mut CollectorState) {
+    let raw_cap = AGENT_ERROR_OUTPUT_MAX_CHARS
+        .saturating_add(PATTERN_MARGIN_CHARS)
+        .saturating_add(state.config.max_exact_chars());
+    let trim_threshold = raw_cap.saturating_add(RAW_TRIM_SLACK_CHARS);
+    if state.raw_buffer.chars().count() <= trim_threshold {
         return;
     }
-    if !state.redacting_long_token {
-        state.buffer.push_str(text);
-        return;
-    }
-    let Some(delim_byte) = text.find(is_token_delimiter) else {
-        return;
-    };
-    state.redacting_long_token = false;
-    if let Some(rest) = text.get(delim_byte..) {
-        state.buffer.push_str(rest);
-    }
-}
-
-fn append_char(state: &mut CollectorState, ch: char) {
-    if state.redacting_long_token {
-        if is_token_delimiter(ch) {
-            state.redacting_long_token = false;
-            state.buffer.push(ch);
-        }
-        return;
-    }
-    state.buffer.push(ch);
-}
-
-fn compact_buffer(state: &mut CollectorState) {
-    let tail_guard = MIN_TAIL_GUARD_CHARS.max(state.config.max_exact_chars());
-    let keep_chars = AGENT_ERROR_OUTPUT_MAX_CHARS.saturating_add(tail_guard);
-    let compact_threshold = keep_chars.saturating_add(COMPACT_MARGIN_CHARS);
-    let char_count = state.buffer.chars().count();
-    if char_count <= compact_threshold {
-        return;
-    }
-    let target_chars = char_count.saturating_sub(tail_guard);
-    let search_start_chars = target_chars.saturating_sub(AGENT_ERROR_OUTPUT_MAX_CHARS);
-    if let Some(split_byte) = find_newline_split(&state.buffer, search_start_chars, target_chars)
-        .or_else(|| find_safe_space_split(&state.buffer, search_start_chars, target_chars))
-    {
-        scrub_head_and_trim(state, split_byte, keep_chars);
-        return;
-    }
-    scrub_all_and_trim(state, keep_chars);
-}
-
-fn char_window_bytes(text: &str, start_char: usize, end_char: usize) -> (usize, usize) {
-    let mut start_byte = text.len();
-    let mut end_byte = text.len();
-    for (idx, (byte_idx, _)) in text.char_indices().enumerate() {
-        if idx == start_char {
-            start_byte = byte_idx;
-        }
-        if idx == end_char {
-            end_byte = byte_idx;
-            break;
-        }
-    }
-    (start_byte, end_byte)
-}
-
-fn find_newline_split(text: &str, start_char: usize, end_char: usize) -> Option<usize> {
-    let (start_byte, end_byte) = char_window_bytes(text, start_char, end_char);
-    let window = text.get(start_byte..end_byte)?;
-    for (rel_byte, ch) in window.char_indices().rev() {
-        if ch == '\n' || ch == '\r' {
-            let abs_byte = start_byte.saturating_add(rel_byte);
-            return Some(abs_byte.saturating_add(ch.len_utf8()));
-        }
-    }
-    None
-}
-
-fn find_safe_space_split(text: &str, start_char: usize, end_char: usize) -> Option<usize> {
-    let (start_byte, end_byte) = char_window_bytes(text, start_char, end_char);
-    let window = text.get(start_byte..end_byte)?;
-    for (rel_byte, ch) in window.char_indices().rev() {
-        if !ch.is_whitespace() {
-            continue;
-        }
-        let abs_byte = start_byte.saturating_add(rel_byte);
-        if is_safe_space_boundary(text, abs_byte) {
-            return Some(abs_byte.saturating_add(ch.len_utf8()));
-        }
-    }
-    None
-}
-
-fn is_safe_space_boundary(text: &str, space_byte: usize) -> bool {
-    let before = text.get(..space_byte).unwrap_or_default().trim_end();
-    if before.is_empty() {
-        return true;
-    }
-    if before.ends_with(':') || before.ends_with('=') {
-        return false;
-    }
-    let last_word = before.split_whitespace().next_back().unwrap_or_default();
-    let tail_word = last_word.rsplit([':', '=']).next().unwrap_or(last_word);
-    if tail_word.starts_with('-') {
-        let flag_name = tail_word.trim_start_matches('-');
-        if name_looks_sensitive(flag_name) {
-            return false;
-        }
-    }
-    let normalized = tail_word
-        .trim_matches(|ch: char| !ch.is_ascii_alphanumeric())
-        .to_ascii_lowercase();
-    !SENSITIVE_KEYWORDS.contains(&normalized.as_str())
-}
-
-fn scrub_head_and_trim(state: &mut CollectorState, split_byte: usize, keep_chars: usize) {
-    let Some((head, tail)) = split_at_opt(&state.buffer, split_byte) else {
-        return;
-    };
-    let scrubbed_head = state.config.scrub(head);
-    let mut rebuilt = String::with_capacity(scrubbed_head.len().saturating_add(tail.len()));
-    rebuilt.push_str(&scrubbed_head);
-    rebuilt.push_str(tail);
-    trim_front_to_chars(&mut rebuilt, keep_chars);
-    state.buffer = rebuilt;
-}
-
-fn split_at_opt(text: &str, byte_index: usize) -> Option<(&str, &str)> {
-    let head = text.get(..byte_index)?;
-    let tail = text.get(byte_index..)?;
-    Some((head, tail))
-}
-
-fn scrub_all_and_trim(state: &mut CollectorState, keep_chars: usize) {
-    let mut scrubbed = state.config.scrub(&state.buffer);
-    if scrubbed.ends_with(SECRET_MARK) {
-        state.redacting_long_token = true;
-    }
-    trim_front_to_chars(&mut scrubbed, keep_chars);
-    state.buffer = scrubbed;
-}
-
-fn trim_front_to_chars(text: &mut String, max_chars: usize) {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return;
-    }
-    let drop_chars = count.saturating_sub(max_chars);
-    let drop_bytes = text
-        .char_indices()
-        .nth(drop_chars)
-        .map_or(text.len(), |(byte_idx, _)| byte_idx);
-    text.drain(..drop_bytes);
+    let drop_bytes = tail_start_byte(&state.raw_buffer, raw_cap);
+    state.raw_buffer.drain(..drop_bytes);
+    state.front_trimmed = true;
 }
 
 fn last_n_chars(text: &str, max_chars: usize) -> String {
+    let start_byte = tail_start_byte(text, max_chars);
+    text.get(start_byte..).unwrap_or_default().to_string()
+}
+
+fn tail_start_byte(text: &str, max_chars: usize) -> usize {
     let count = text.chars().count();
     if count <= max_chars {
-        return text.to_string();
+        return 0;
     }
     let drop_chars = count.saturating_sub(max_chars);
-    let start_byte = text
-        .char_indices()
+    text.char_indices()
         .nth(drop_chars)
-        .map_or(text.len(), |(byte_idx, _)| byte_idx);
-    text.get(start_byte..).unwrap_or_default().to_string()
+        .map_or(text.len(), |(byte_idx, _)| byte_idx)
 }
 
 #[cfg(test)]
@@ -370,6 +230,10 @@ mod tests {
     const TEST_LARGE_WORD_LEN: usize = 20_000;
     const TEST_CHUNK_SIZE: usize = 1_024;
     const TEST_EXIT_CODE: i32 = 2;
+    const TEST_PREFIX_LINE_REPEAT: usize = 450;
+    const TEST_OVERSIZED_TOKEN_REPEAT: usize = 3_000;
+    const TEST_OVERSIZED_QUOTED_REPEAT: usize = 1_500;
+    const TEST_PREFIX_CHAR_COUNT: usize = 12_500;
 
     #[derive(Clone)]
     struct CaptureWriter {
@@ -432,6 +296,13 @@ mod tests {
         }
     }
 
+    fn assert_redacted(excerpt: &str, hidden: &[&str]) {
+        assert!(excerpt.contains(SECRET_MARK));
+        for value in hidden {
+            assert!(!excerpt.contains(value), "leaked {value:?}");
+        }
+    }
+
     #[test]
     fn row_05_a34_01_removes_one_part_split_and_cut_straddling_secret() {
         let (first_half, second_half) = TEST_SECRET.split_at(TEST_SECRET_SPLIT_INDEX);
@@ -484,6 +355,7 @@ mod tests {
         let unbroken = ErrorOutputCollector::new(config_with_secret(TEST_SECRET));
         let word_prefix = "z".repeat(TEST_LARGE_WORD_LEN);
         push_in_chunks(&unbroken, word_prefix.as_bytes());
+        unbroken.push_bytes(b" ");
         unbroken.push_bytes(first_half.as_bytes());
         unbroken.push_bytes(second_half.as_bytes());
         push_in_chunks(&unbroken, tail.as_bytes());
@@ -582,5 +454,89 @@ mod tests {
             serde_json::from_str(unknown_lines.first().expect("line")).expect("valid json");
         assert_eq!(unknown_entry["exit_code"], UNKNOWN_EXIT_CODE);
         assert_eq!(unknown_entry["excerpt"], excerpt);
+    }
+
+    #[test]
+    fn h3_url_query_and_fragment_split_across_chunks_are_stripped() {
+        let prefix = "filler line for url split test\n".repeat(TEST_PREFIX_LINE_REPEAT);
+
+        let url_collector = ErrorOutputCollector::new(ScrubConfig::default());
+        push_in_chunks(&url_collector, prefix.as_bytes());
+        url_collector.push_bytes(b"see https://host.test/path?secret=");
+        url_collector.push_bytes(b"url-secret-466#frag-secret-466 end");
+        let excerpt = url_collector.take_excerpt().expect("url excerpt");
+        assert!(excerpt.contains("https://host.test/path"));
+        assert!(!excerpt.contains("url-secret-466"));
+        assert!(!excerpt.contains("frag-secret-466"));
+        assert!(!excerpt.contains("secret="));
+
+        let invite_collector = ErrorOutputCollector::new(ScrubConfig::default());
+        push_in_chunks(&invite_collector, prefix.as_bytes());
+        invite_collector.push_bytes(b"open https://host.test/join#code=");
+        invite_collector.push_bytes(b"INVITE-CODE-466 end");
+        let excerpt = invite_collector.take_excerpt().expect("invite excerpt");
+        assert_redacted(&excerpt, &["INVITE-CODE-466", "code="]);
+    }
+
+    #[test]
+    fn h3_pattern_prefixed_exact_secret_split_across_chunks_is_fully_removed() {
+        let secret = "sk-alpha-beta-gamma";
+        let prefix = format!("{}\n", "p".repeat(TEST_PREFIX_CHAR_COUNT));
+        let collector = ErrorOutputCollector::new(config_with_secret(secret));
+        push_in_chunks(&collector, prefix.as_bytes());
+        collector.push_bytes(b"err sk-alpha-");
+        collector.push_bytes(b"beta-gamma tail");
+        let excerpt = collector.take_excerpt().expect("prefixed excerpt");
+        assert_redacted(&excerpt, &[secret, "sk-alpha-", "beta-gamma"]);
+        assert!(excerpt.ends_with(" tail"));
+    }
+
+    #[test]
+    fn h3_multiline_secret_and_spaced_field_across_trim_edge_are_removed() {
+        let prefix = "filler line for trim edge test\n".repeat(TEST_PREFIX_LINE_REPEAT);
+        let multiline = "first-secret-line\nsecond-secret-line";
+        let multi_tail = "z".repeat(AGENT_ERROR_OUTPUT_MAX_CHARS - "second-secret-line".len());
+        let multi = ErrorOutputCollector::new(config_with_secret(multiline));
+        push_in_chunks(&multi, prefix.as_bytes());
+        multi.push_bytes(b"first-secret-line\n");
+        multi.push_bytes(b"second-secret-line");
+        push_in_chunks(&multi, multi_tail.as_bytes());
+        let excerpt = multi.take_excerpt().expect("multiline excerpt");
+        assert_redacted(&excerpt, &["first-secret-line", "second-secret-line"]);
+
+        let spaced_tail = "w".repeat(AGENT_ERROR_OUTPUT_MAX_CHARS - "spaced-pw-466".len() - 1);
+        let spaced = ErrorOutputCollector::new(ScrubConfig::default());
+        push_in_chunks(&spaced, prefix.as_bytes());
+        spaced.push_bytes(b"password = ");
+        spaced.push_bytes(b"spaced-pw-466 ");
+        push_in_chunks(&spaced, spaced_tail.as_bytes());
+        let excerpt = spaced.take_excerpt().expect("spaced excerpt");
+        assert_redacted(&excerpt, &["spaced-pw-466"]);
+        assert!(excerpt.ends_with(&spaced_tail));
+    }
+
+    #[test]
+    fn h3_leading_front_trim_masks_tail_of_oversized_secret_and_quoted_value() {
+        let bearer_collector = ErrorOutputCollector::new(ScrubConfig::default());
+        let giant_token = "TOK9".repeat(TEST_OVERSIZED_TOKEN_REPEAT);
+        let bearer_payload = format!("Bearer {giant_token} end");
+        push_in_chunks(&bearer_collector, bearer_payload.as_bytes());
+        let excerpt = bearer_collector.take_excerpt().expect("bearer excerpt");
+        assert_redacted(&excerpt, &["TOK9"]);
+        assert!(excerpt.ends_with(" end"));
+
+        let quoted_collector = ErrorOutputCollector::new(ScrubConfig::default());
+        let giant_quoted = "SECRETQ ".repeat(TEST_OVERSIZED_QUOTED_REPEAT);
+        let quoted_payload = format!("password=\"{giant_quoted}\" end");
+        push_in_chunks(&quoted_collector, quoted_payload.as_bytes());
+        let excerpt = quoted_collector.take_excerpt().expect("quoted excerpt");
+        assert_redacted(&excerpt, &["SECRETQ"]);
+        assert!(excerpt.ends_with(" end"));
+
+        let exact = "exact-head-part\nexact-tail-466";
+        let config = config_with_secret(exact);
+        let trimmed = config.scrub_trimmed("exact-tail-466 end", true);
+        assert_redacted(&trimmed, &["exact-tail-466"]);
+        assert!(trimmed.ends_with(" end"));
     }
 }

@@ -1,41 +1,20 @@
+mod agent_error_output_support;
 mod common;
 mod conversation_support;
 mod engine_support;
 
-use std::fs;
-use std::time::Instant;
-
-use common::ws::WebSocketClient;
-use common::{TempHome, parse_logs};
-use conversation_support::{RunningServer, THREAD_ID, THREAD_STREAM, thread_projection};
-use engine_support::{
-    FRAME_TIMEOUT, command_response, expect_frame, fake_agent_path, open_socket_with_pass,
-    send_payload, subscribe, wait_run_status, wait_snapshot, workspace_folder,
+use agent_error_output_support::{
+    AGENT_ERROR_OUTPUT_MAX_CHARS, HOME_MARK, MODELS_ARG, PROVIDER_STATUS_READY,
+    PROVIDER_STATUS_WARNING, RUN_STATUS_FAILED, SECRET_MARK, assert_error_item_exists,
+    assert_excerpt_logged_only_in_stderr, assert_home_path_redacted, assert_stderr_excludes,
+    configure_agent_with_env, env_var_json, run_warning_start_failure, send_message_expect_failed,
+    start_error_logs, subscribe_environment, write_temp_file,
 };
-use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_ERROR, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND,
-    RUN_RECORD_KIND, THREAD_RECORD_KIND,
-};
+use common::TempHome;
+use conversation_support::{RunningServer, THREAD_ID, thread_projection};
+use engine_support::workspace_folder;
+use raktar_core::LOCAL_PROVIDER_ID;
 use raktar_launch::home_folder_from_env;
-use raktar_server::state_home;
-use raktar_store::{EventFilter, Store};
-use raktar_wire::{EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE, SEND_MESSAGE};
-use serde_json::{Value, json};
-
-const EVENT_AGENT_START_ERROR_OUTPUT: &str = "agent_start_error_output";
-const AGENT_ERROR_OUTPUT_MAX_CHARS: usize = 4_096;
-const SECRET_MARK: &str = "[redacted]";
-const HOME_MARK: &str = "~";
-const ENVIRONMENT_STREAM: &str = "environment";
-const ENV_SUB_ID: &str = "a34-env-sub";
-const THREAD_SUB_ID: &str = "a34-thread-sub";
-const PART_LOCAL_AGENT_SETTINGS: &str = "local_agent_settings";
-const PART_PROVIDER_RECORDS: &str = "provider_records";
-const PROVIDER_STATUS_READY: &str = "ready";
-const PROVIDER_STATUS_WARNING: &str = "warning";
-const RUN_STATUS_FAILED: &str = "failed";
-const MODELS_ARG: &str = "a=Alpha";
-const HTTP_OK: u16 = 200;
 
 const SENSITIVE_VAR_NAME: &str = "SENSITIVE_CRED_466";
 const SENSITIVE_VAR_VALUE: &str = "cred466firsthalf-cred466secondhalf";
@@ -97,12 +76,6 @@ const ARG_SP_TOKEN: &str = "sp-tok-466";
 const ARG_SP_PASSWORD: &str = "sp-pw-466";
 
 const UNIQUE_EXCERPT_MARKER: &str = "UNIQUE_EXCERPT_A34_06_REASON";
-const STORE_RECORD_KINDS: [&str; 4] = [
-    PROVIDER_RECORD_KIND,
-    THREAD_RECORD_KIND,
-    RUN_RECORD_KIND,
-    ACTIVITY_ITEM_RECORD_KIND,
-];
 
 #[test]
 fn a34_01_b118_b190_sensitive_var_removed_in_one_part_two_parts_and_across_cut() {
@@ -148,11 +121,8 @@ fn a34_02_b120_b131_known_forms_and_home_path_marked_in_log() {
     let content = known_forms_stderr_text(&home_sample);
     let home = TempHome::new("a34-02-known-forms");
     let file_path = write_temp_file(&home, STDERR_FILE_FORMS, &content);
-    let server = RunningServer::start(&home);
-    let mut env_client = subscribe_environment(&server);
-    configure_agent_with_env(
-        &server,
-        &mut env_client,
+    let (stderr, entry) = run_warning_start_failure(
+        &home,
         "cmd-a34-02",
         &[
             "--fail-stderr-file",
@@ -161,10 +131,7 @@ fn a34_02_b120_b131_known_forms_and_home_path_marked_in_log() {
             EXIT_CODE_KNOWN_FORMS_ARG,
         ],
         &[],
-        PROVIDER_STATUS_WARNING,
     );
-    let output = server.stop_in_order();
-    let entry = first_start_error_log(&output.stderr);
     assert_eq!(entry["exit_code"], EXIT_CODE_KNOWN_FORMS);
     let excerpt = entry["excerpt"].as_str().expect("excerpt text");
     assert!(excerpt.contains(SECRET_MARK));
@@ -173,17 +140,8 @@ fn a34_02_b120_b131_known_forms_and_home_path_marked_in_log() {
         excerpt.contains("~/projects/demo") || excerpt.contains("~\\projects\\demo"),
         "a34-02: missing home path replacement in excerpt: {excerpt}"
     );
-    assert!(
-        !contains_home_path(excerpt, &home_text),
-        "a34-02: excerpt leaked home path"
-    );
-    assert_stderr_excludes(&output.stderr, &KNOWN_FORM_SECRETS, "a34-02");
-    for line in &output.stderr {
-        assert!(
-            !contains_home_path(line, &home_text),
-            "a34-02: server stderr leaked home path"
-        );
-    }
+    assert_home_path_redacted(excerpt, &stderr, &home_text, "a34-02");
+    assert_stderr_excludes(&stderr, &KNOWN_FORM_SECRETS, "a34-02");
 }
 
 #[test]
@@ -201,8 +159,6 @@ fn a34_04_b119_failures_after_prompt_and_after_loaded_session_log_no_excerpt() {
 #[test]
 fn a34_05_b119_b131_unflagged_var_and_secret_arguments_removed() {
     let home = TempHome::new("a34-05-unflagged-args");
-    let server = RunningServer::start(&home);
-    let mut env_client = subscribe_environment(&server);
     let env_vars = [
         env_var_json(UNFLAGGED_KEY_NAME, UNFLAGGED_KEY_VALUE, false),
         env_var_json(PLAIN_VAR_NAME, PLAIN_VAR_VALUE, false),
@@ -218,22 +174,13 @@ fn a34_05_b119_b131_unflagged_var_and_secret_arguments_removed() {
         "--fail-exit-code",
         EXIT_CODE_ARGS_ARG,
     ];
-    configure_agent_with_env(
-        &server,
-        &mut env_client,
-        "cmd-a34-05",
-        &arguments,
-        &env_vars,
-        PROVIDER_STATUS_WARNING,
-    );
-    let output = server.stop_in_order();
-    let entry = first_start_error_log(&output.stderr);
+    let (stderr, entry) = run_warning_start_failure(&home, "cmd-a34-05", &arguments, &env_vars);
     assert_eq!(entry["exit_code"], EXIT_CODE_ARGS);
     let excerpt = entry["excerpt"].as_str().expect("excerpt text");
     assert!(excerpt.contains(SECRET_MARK));
     assert!(excerpt.contains(PLAIN_VAR_VALUE));
     assert_stderr_excludes(
-        &output.stderr,
+        &stderr,
         &[
             UNFLAGGED_KEY_VALUE,
             ARG_EQ_TOKEN,
@@ -284,24 +231,15 @@ fn a34_06_b119_excerpt_absent_from_error_item_activity_provider_record_and_reply
         &reply_body,
         &projection,
         &home,
+        EXIT_CODE_ABSENT,
+        UNIQUE_EXCERPT_MARKER,
     );
 }
 
 fn assert_sensitive_subcase(label: &str, arguments: &[&str]) {
     let home = TempHome::new(label);
-    let server = RunningServer::start(&home);
-    let mut env_client = subscribe_environment(&server);
     let env_vars = [env_var_json(SENSITIVE_VAR_NAME, SENSITIVE_VAR_VALUE, true)];
-    configure_agent_with_env(
-        &server,
-        &mut env_client,
-        "cmd-a34-01",
-        arguments,
-        &env_vars,
-        PROVIDER_STATUS_WARNING,
-    );
-    let output = server.stop_in_order();
-    let entry = first_start_error_log(&output.stderr);
+    let (stderr, entry) = run_warning_start_failure(&home, "cmd-a34-01", arguments, &env_vars);
     assert_eq!(entry["exit_code"], EXIT_CODE_SENSITIVE, "{label}");
     let excerpt = entry["excerpt"].as_str().expect("excerpt text");
     assert!(
@@ -310,7 +248,7 @@ fn assert_sensitive_subcase(label: &str, arguments: &[&str]) {
     );
     assert!(excerpt.contains(SECRET_MARK), "{label}: missing redaction");
     assert_stderr_excludes(
-        &output.stderr,
+        &stderr,
         &[
             SENSITIVE_VAR_VALUE,
             SENSITIVE_FIRST_HALF,
@@ -322,11 +260,8 @@ fn assert_sensitive_subcase(label: &str, arguments: &[&str]) {
 
 fn assert_multiline_start_failure() {
     let home = TempHome::new("a34-03-multiline");
-    let server = RunningServer::start(&home);
-    let mut env_client = subscribe_environment(&server);
-    configure_agent_with_env(
-        &server,
-        &mut env_client,
+    let (_, entry) = run_warning_start_failure(
+        &home,
         "cmd-a34-03-multiline",
         &[
             "--fail-stderr",
@@ -335,10 +270,7 @@ fn assert_multiline_start_failure() {
             EXIT_CODE_MULTILINE_ARG,
         ],
         &[],
-        PROVIDER_STATUS_WARNING,
     );
-    let output = server.stop_in_order();
-    let entry = first_start_error_log(&output.stderr);
     assert_eq!(entry["agent"], LOCAL_PROVIDER_ID);
     assert!(
         entry["cause"]
@@ -359,11 +291,8 @@ fn assert_boundary_start_failure() {
     );
     let home = TempHome::new("a34-03-boundary");
     let file_path = write_temp_file(&home, STDERR_FILE_BOUNDARY, &content);
-    let server = RunningServer::start(&home);
-    let mut env_client = subscribe_environment(&server);
-    configure_agent_with_env(
-        &server,
-        &mut env_client,
+    let (_, entry) = run_warning_start_failure(
+        &home,
         "cmd-a34-03-boundary",
         &[
             "--fail-stderr-file",
@@ -372,10 +301,7 @@ fn assert_boundary_start_failure() {
             EXIT_CODE_BOUNDARY_ARG,
         ],
         &[],
-        PROVIDER_STATUS_WARNING,
     );
-    let output = server.stop_in_order();
-    let entry = first_start_error_log(&output.stderr);
     assert_eq!(entry["exit_code"], EXIT_CODE_BOUNDARY);
     let excerpt = entry["excerpt"].as_str().expect("excerpt text");
     assert_eq!(excerpt.chars().count(), AGENT_ERROR_OUTPUT_MAX_CHARS);
@@ -479,205 +405,4 @@ fn known_forms_stderr_text(home_sample: &str) -> String {
         home_sample,
     ]
     .join("\n")
-}
-
-fn send_message_expect_failed(
-    server: &RunningServer,
-    command_id: &str,
-    message_id: &str,
-) -> (String, String) {
-    let (mut thread_ws, pass) = open_socket_with_pass(server.port, &server.session);
-    server.process.register_secret(&pass);
-    subscribe(
-        &mut thread_ws,
-        THREAD_SUB_ID,
-        THREAD_STREAM,
-        json!({"thread_id": THREAD_ID, "stream_text": false}),
-    );
-    wait_snapshot(&mut thread_ws, THREAD_SUB_ID);
-    let response = command_response(
-        server.port,
-        &server.session,
-        command_id,
-        SEND_MESSAGE,
-        send_payload(THREAD_ID, message_id, "Trigger start failure", "automatic"),
-    );
-    assert_eq!(response.status, HTTP_OK);
-    let reply_body = String::from_utf8_lossy(&response.body).into_owned();
-    let run_id = wait_run_status(&mut thread_ws, RUN_STATUS_FAILED);
-    (reply_body, run_id)
-}
-
-fn assert_error_item_exists(projection: &Value, run_id: &str) {
-    let found = projection["items"].as_array().is_some_and(|items| {
-        items
-            .iter()
-            .any(|item| item["type"] == ACTIVITY_ITEM_TYPE_ERROR && item["run_id"] == run_id)
-    });
-    assert!(found, "expected an error item for failed run {run_id}");
-}
-
-fn assert_excerpt_logged_only_in_stderr(
-    stderr: &[String],
-    provider_frame: &Value,
-    reply_body: &str,
-    projection: &Value,
-    home: &TempHome,
-) {
-    let logs = start_error_logs(stderr);
-    assert!(
-        logs.iter().any(|entry| entry["cause"] == "check-failed"),
-        "expected ready check start error log"
-    );
-    assert!(
-        logs.iter()
-            .any(|entry| entry["cause"] == "transport-closed"),
-        "expected worker start error log"
-    );
-    for entry in &logs {
-        assert_eq!(entry["exit_code"], EXIT_CODE_ABSENT);
-        let excerpt = entry["excerpt"].as_str().expect("excerpt text");
-        assert!(excerpt.contains(UNIQUE_EXCERPT_MARKER));
-    }
-    assert!(!provider_frame.to_string().contains(UNIQUE_EXCERPT_MARKER));
-    assert!(!reply_body.contains(UNIQUE_EXCERPT_MARKER));
-    assert!(!projection.to_string().contains(UNIQUE_EXCERPT_MARKER));
-    assert_store_excludes(home, UNIQUE_EXCERPT_MARKER);
-}
-
-fn assert_store_excludes(home: &TempHome, marker: &str) {
-    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
-    for event in store
-        .read_events(&EventFilter::default())
-        .expect("read events")
-    {
-        assert!(!event.payload.contains(marker), "event leaked excerpt");
-    }
-    for record in store.command_records().expect("read command records") {
-        if let Some(reply) = record.reply_text.as_deref() {
-            assert!(!reply.contains(marker), "command reply leaked excerpt");
-        }
-        if let Some(error) = record.error.as_deref() {
-            assert!(!error.contains(marker), "command error leaked excerpt");
-        }
-    }
-    for kind in STORE_RECORD_KINDS {
-        for row in store.read_model_rows(kind).expect("read model rows") {
-            assert!(!row.record_text.contains(marker), "{kind} leaked excerpt");
-        }
-    }
-}
-
-fn subscribe_environment(server: &RunningServer) -> WebSocketClient {
-    let (mut client, pass) = open_socket_with_pass(server.port, &server.session);
-    server.process.register_secret(&pass);
-    subscribe(&mut client, ENV_SUB_ID, ENVIRONMENT_STREAM, json!({}));
-    let deadline = Instant::now() + FRAME_TIMEOUT;
-    loop {
-        assert!(Instant::now() < deadline, "environment snapshot timeout");
-        let frame = expect_frame(&mut client);
-        if frame.kind == EnvelopeKind::Snapshot && frame.name == ENVIRONMENT_STREAM {
-            return client;
-        }
-    }
-}
-
-fn configure_agent_with_env(
-    server: &RunningServer,
-    env_client: &mut WebSocketClient,
-    command_id: &str,
-    arguments: &[&str],
-    env_vars: &[Value],
-    expected_status: &str,
-) -> Value {
-    let executable = fake_agent_path().to_string_lossy().into_owned();
-    let response = command_response(
-        server.port,
-        &server.session,
-        command_id,
-        LOCAL_AGENT_SETTINGS_UPDATE,
-        json!({
-            "enabled": true,
-            "executable": executable,
-            "arguments": arguments,
-            "environment_variables": env_vars,
-        }),
-    );
-    assert_eq!(response.status, HTTP_OK);
-    wait_for_env_part(env_client, PART_LOCAL_AGENT_SETTINGS, |_| true);
-    let record = wait_for_env_part(env_client, PART_PROVIDER_RECORDS, |value| {
-        value[0]["found"] == true
-    });
-    assert_eq!(record["value"][0]["status"], expected_status);
-    record
-}
-
-fn wait_for_env_part(
-    client: &mut WebSocketClient,
-    part: &str,
-    pred: impl Fn(&Value) -> bool,
-) -> Value {
-    let deadline = Instant::now() + FRAME_TIMEOUT;
-    loop {
-        assert!(Instant::now() < deadline, "timed out waiting for {part}");
-        let frame = expect_frame(client);
-        if frame.kind == EnvelopeKind::Update
-            && frame.name == ENVIRONMENT_STREAM
-            && frame.payload["part"] == part
-            && pred(&frame.payload["value"])
-        {
-            return frame.payload;
-        }
-    }
-}
-
-fn env_var_json(name: &str, value: &str, sensitive: bool) -> Value {
-    json!({
-        "name": name,
-        "value": value,
-        "sensitive": sensitive,
-        "redacted": false,
-    })
-}
-
-fn write_temp_file(home: &TempHome, name: &str, content: &str) -> String {
-    let path = home.path.join(name);
-    fs::write(&path, content).expect("write stderr fixture");
-    path.to_string_lossy().into_owned()
-}
-
-fn start_error_logs(stderr: &[String]) -> Vec<Value> {
-    parse_logs(stderr)
-        .into_iter()
-        .filter(|log| log["event"] == EVENT_AGENT_START_ERROR_OUTPUT)
-        .collect()
-}
-
-fn first_start_error_log(stderr: &[String]) -> Value {
-    start_error_logs(stderr)
-        .into_iter()
-        .next()
-        .expect("expected agent_start_error_output log entry")
-}
-
-fn assert_stderr_excludes(stderr: &[String], forbidden: &[&str], case_label: &str) {
-    for line in stderr {
-        for value in forbidden {
-            assert!(
-                !line.contains(value),
-                "{case_label}: server stderr leaked {value}"
-            );
-        }
-    }
-}
-
-fn contains_home_path(line: &str, home_text: &str) -> bool {
-    let escaped = home_text.replace('\\', "\\\\");
-    if cfg!(windows) {
-        let lower = line.to_ascii_lowercase();
-        lower.contains(&home_text.to_ascii_lowercase())
-            || lower.contains(&escaped.to_ascii_lowercase())
-    } else {
-        line.contains(home_text) || line.contains(&escaped)
-    }
 }

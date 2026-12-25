@@ -46,6 +46,10 @@ const STEP_SECOND_OPEN: &str = "Second open step";
 const STEP_THIRD_OPEN: &str = "Third open step";
 const STEP_KEEP_ONE: &str = "Keep step one";
 const STEP_KEEP_TWO: &str = "Keep step two";
+const STEP_FOUR_ONE: &str = "Step one done";
+const STEP_FOUR_TWO: &str = "Step two running";
+const STEP_FOUR_THREE: &str = "Step three pending";
+const STEP_FOUR_FOUR: &str = "Step four pending";
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const WAIT_LIMIT: Duration = common::WAIT_TIMEOUT;
@@ -170,6 +174,118 @@ async fn spec05_b25_taken_away_plan_keeps_row_completed_and_last_steps() {
         ]
     );
     stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B25 and 11 B63. A removed four-step plan keeps all four steps and status completed.
+async fn spec05_b25_b63_removed_four_step_plan_keeps_all_four_steps_and_completes() {
+    let rig = start_rig("worker-end-plan-four-removed", fast_config()).await;
+    save_agent(
+        &rig,
+        AGENT_COMMAND_ID,
+        agent_settings(
+            &fake_agent_path(),
+            &args(&["--turn-script", "plan-four-removed"]),
+        ),
+    )
+    .await;
+    turn_support::seed_ready(&rig, PROJECT_ID, THREAD_ID).await;
+    let handle = rig.system.handle();
+    let run_id = turn_support::send_run_id(
+        &handle,
+        "cmd-send-four-removed",
+        THREAD_ID,
+        "message-four-removed",
+        "Send removed four-step plan",
+        DeliveryChoice::Automatic,
+    )
+    .await;
+    let projection =
+        turn_support::wait_run_status(&rig, THREAD_ID, &run_id, THREAD_STATUS_COMPLETED).await;
+    let item = find_plan_item(&projection, &run_id);
+    assert_eq!(item.status, ACTIVITY_ITEM_STATUS_COMPLETED);
+    assert_eq!(
+        plan_steps(item),
+        vec![
+            (STEP_FOUR_ONE, ACTIVITY_ITEM_STATUS_COMPLETED),
+            (STEP_FOUR_TWO, ACTIVITY_ITEM_STATUS_RUNNING),
+            (STEP_FOUR_THREE, ACTIVITY_ITEM_STATUS_PENDING),
+            (STEP_FOUR_FOUR, ACTIVITY_ITEM_STATUS_PENDING),
+        ]
+    );
+    stop_rig(rig).await;
+}
+
+async fn run_single_plan_script(
+    rig_name: &str,
+    script: &str,
+    command_id: &str,
+    message_id: &str,
+    expected_status: &str,
+) {
+    let rig = start_rig(rig_name, fast_config()).await;
+    save_agent(
+        &rig,
+        AGENT_COMMAND_ID,
+        agent_settings(&fake_agent_path(), &args(&["--turn-script", script])),
+    )
+    .await;
+    turn_support::seed_ready(&rig, PROJECT_ID, THREAD_ID).await;
+    let handle = rig.system.handle();
+    let run_id = turn_support::send_run_id(
+        &handle,
+        command_id,
+        THREAD_ID,
+        message_id,
+        "Run scripted plan turn",
+        DeliveryChoice::Automatic,
+    )
+    .await;
+    let projection =
+        turn_support::wait_run_status(&rig, THREAD_ID, &run_id, THREAD_STATUS_COMPLETED).await;
+    let item = find_plan_item(&projection, &run_id);
+    assert_eq!(item.status, expected_status);
+    assert!(plan_steps(item).is_empty());
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B25 and 11 B63. An empty step list after four steps clears steps and stays running.
+async fn spec05_b25_b63_empty_update_after_four_steps_clears_steps_and_runs() {
+    run_single_plan_script(
+        "worker-end-plan-four-empty",
+        "plan-four-then-empty",
+        "cmd-send-four-empty",
+        "message-four-empty",
+        ACTIVITY_ITEM_STATUS_RUNNING,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B25 and 11 B63. Cancelling every step after four steps clears steps and completes.
+async fn spec05_b25_b63_all_cancelled_after_four_steps_clears_steps_and_completes() {
+    run_single_plan_script(
+        "worker-end-plan-four-cancelled",
+        "plan-four-then-cancelled",
+        "cmd-send-four-cancelled",
+        "message-four-cancelled",
+        ACTIVITY_ITEM_STATUS_COMPLETED,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B25 and 11 B63. A first all-cancelled plan update has no steps and status completed.
+async fn spec05_b25_b63_first_all_cancelled_plan_has_empty_steps_and_completes() {
+    run_single_plan_script(
+        "worker-end-plan-first-cancelled",
+        "plan-first-cancelled",
+        "cmd-send-first-cancelled",
+        "message-first-cancelled",
+        ACTIVITY_ITEM_STATUS_COMPLETED,
+    )
+    .await;
 }
 
 async fn run_first_turn_and_check_ready(rig: &WorkerRig, pid_file: &Path) -> u32 {

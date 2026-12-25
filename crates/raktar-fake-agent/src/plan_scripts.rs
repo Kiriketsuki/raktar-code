@@ -3,8 +3,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanRemoved, PlanUpdate, PlanUpdateContent,
-    PromptResponse, SessionUpdate, StopReason,
+    ContentBlock, ContentChunk, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanRemoved,
+    PlanUpdate, PlanUpdateContent, PromptResponse, SessionUpdate, StopReason, TextContent,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, Result, UntypedMessage};
@@ -19,6 +19,11 @@ const SESSION_UPDATE_METHOD: &str = "session/update";
 const PLAN_A84_ID: &str = "plan-a84";
 const PLAN_EMPTY_ID: &str = "plan-empty";
 const PLAN_REMOVED_ID: &str = "plan-removed";
+const PLAN_FOUR_REMOVED_ID: &str = "plan-four-removed";
+const PLAN_FOUR_EMPTY_ID: &str = "plan-four-empty";
+const PLAN_FOUR_CANCELLED_ID: &str = "plan-four-cancelled";
+const PLAN_FIRST_CANCELLED_ID: &str = "plan-first-cancelled";
+const FINAL_ANSWER_TEXT: &str = "Final answer.";
 const STAGE_1_DONE: &str = "stage-1.done";
 const STAGE_2_GO: &str = "stage-2.go";
 const STAGE_2_DONE: &str = "stage-2.done";
@@ -30,6 +35,10 @@ const STEP_SECOND_OPEN: &str = "Second open step";
 const STEP_THIRD_OPEN: &str = "Third open step";
 const STEP_KEEP_ONE: &str = "Keep step one";
 const STEP_KEEP_TWO: &str = "Keep step two";
+const STEP_FOUR_ONE: &str = "Step one done";
+const STEP_FOUR_TWO: &str = "Step two running";
+const STEP_FOUR_THREE: &str = "Step three pending";
+const STEP_FOUR_FOUR: &str = "Step four pending";
 
 pub(crate) fn handle_plan_a84_prompt(
     responder: Responder<PromptResponse>,
@@ -78,6 +87,192 @@ pub(crate) fn handle_plan_removed_prompt(
     ];
     send_updates(&cx, &updates)?;
     responder.respond(PromptResponse::new(StopReason::EndTurn))
+}
+
+pub(crate) fn handle_plan_four_removed_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    let gate_dir = options.plan_gate_dir.clone();
+    let task_cx = cx.clone();
+    cx.spawn(async move { run_plan_four_removed(&task_cx, responder, gate_dir.as_deref()).await })
+}
+
+pub(crate) fn handle_plan_four_then_empty_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    let gate_dir = options.plan_gate_dir.clone();
+    let task_cx = cx.clone();
+    cx.spawn(
+        async move { run_plan_four_then_empty(&task_cx, responder, gate_dir.as_deref()).await },
+    )
+}
+
+pub(crate) fn handle_plan_four_then_cancelled_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    let gate_dir = options.plan_gate_dir.clone();
+    let task_cx = cx.clone();
+    cx.spawn(
+        async move { run_plan_four_then_cancelled(&task_cx, responder, gate_dir.as_deref()).await },
+    )
+}
+
+pub(crate) fn handle_plan_first_cancelled_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+) -> Result<()> {
+    send_updates(&cx, &[final_answer_chunk()])?;
+    cx.send_notification(all_cancelled_raw_update(PLAN_FIRST_CANCELLED_ID)?)?;
+    responder.respond(PromptResponse::new(StopReason::EndTurn))
+}
+
+async fn run_plan_four_removed(
+    cx: &ConnectionTo<Client>,
+    responder: Responder<PromptResponse>,
+    gate_dir: Option<&str>,
+) -> Result<()> {
+    send_updates(
+        cx,
+        &[
+            final_answer_chunk(),
+            four_steps_update(PLAN_FOUR_REMOVED_ID),
+        ],
+    )?;
+    write_stage_done(gate_dir, STAGE_1_DONE)?;
+    if wait_for_gate_or_cancel(gate_dir, STAGE_2_GO).await {
+        return responder.respond(PromptResponse::new(StopReason::Cancelled));
+    }
+    send_updates(
+        cx,
+        &[SessionUpdate::PlanRemoved(PlanRemoved::new(
+            PLAN_FOUR_REMOVED_ID,
+        ))],
+    )?;
+    write_stage_done(gate_dir, STAGE_2_DONE)?;
+    finish_after_gate(responder, gate_dir).await
+}
+
+async fn run_plan_four_then_empty(
+    cx: &ConnectionTo<Client>,
+    responder: Responder<PromptResponse>,
+    gate_dir: Option<&str>,
+) -> Result<()> {
+    send_updates(
+        cx,
+        &[final_answer_chunk(), four_steps_update(PLAN_FOUR_EMPTY_ID)],
+    )?;
+    write_stage_done(gate_dir, STAGE_1_DONE)?;
+    if wait_for_gate_or_cancel(gate_dir, STAGE_2_GO).await {
+        return responder.respond(PromptResponse::new(StopReason::Cancelled));
+    }
+    let empty = SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
+        PLAN_FOUR_EMPTY_ID,
+        Vec::new(),
+    )));
+    send_updates(cx, &[empty])?;
+    write_stage_done(gate_dir, STAGE_2_DONE)?;
+    finish_after_gate(responder, gate_dir).await
+}
+
+async fn run_plan_four_then_cancelled(
+    cx: &ConnectionTo<Client>,
+    responder: Responder<PromptResponse>,
+    gate_dir: Option<&str>,
+) -> Result<()> {
+    send_updates(
+        cx,
+        &[
+            final_answer_chunk(),
+            four_steps_update(PLAN_FOUR_CANCELLED_ID),
+        ],
+    )?;
+    write_stage_done(gate_dir, STAGE_1_DONE)?;
+    if wait_for_gate_or_cancel(gate_dir, STAGE_2_GO).await {
+        return responder.respond(PromptResponse::new(StopReason::Cancelled));
+    }
+    cx.send_notification(all_cancelled_raw_update(PLAN_FOUR_CANCELLED_ID)?)?;
+    write_stage_done(gate_dir, STAGE_2_DONE)?;
+    finish_after_gate(responder, gate_dir).await
+}
+
+async fn finish_after_gate(
+    responder: Responder<PromptResponse>,
+    gate_dir: Option<&str>,
+) -> Result<()> {
+    let reason = if wait_for_gate_or_cancel(gate_dir, STAGE_3_GO).await {
+        StopReason::Cancelled
+    } else {
+        StopReason::EndTurn
+    };
+    responder.respond(PromptResponse::new(reason))
+}
+
+fn final_answer_chunk() -> SessionUpdate {
+    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
+        FINAL_ANSWER_TEXT,
+    ))))
+}
+
+fn all_cancelled_raw_update(plan_id: &str) -> Result<UntypedMessage> {
+    UntypedMessage::new(
+        SESSION_UPDATE_METHOD,
+        json!({
+            "sessionId": current_session_id(),
+            "update": {
+                "sessionUpdate": "plan_update",
+                "plan": {
+                    "type": "items",
+                    "planId": plan_id,
+                    "entries": [
+                        {
+                            "content": STEP_FOUR_ONE,
+                            "priority": "high",
+                            "status": "cancelled",
+                        },
+                        {
+                            "content": STEP_FOUR_TWO,
+                            "priority": "medium",
+                            "status": "cancelled",
+                        },
+                    ],
+                },
+            },
+        }),
+    )
+}
+
+fn four_steps_update(plan_id: &str) -> SessionUpdate {
+    SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
+        plan_id.to_owned(),
+        vec![
+            PlanEntry::new(
+                STEP_FOUR_ONE,
+                PlanEntryPriority::High,
+                PlanEntryStatus::Completed,
+            ),
+            PlanEntry::new(
+                STEP_FOUR_TWO,
+                PlanEntryPriority::High,
+                PlanEntryStatus::InProgress,
+            ),
+            PlanEntry::new(
+                STEP_FOUR_THREE,
+                PlanEntryPriority::Medium,
+                PlanEntryStatus::Pending,
+            ),
+            PlanEntry::new(
+                STEP_FOUR_FOUR,
+                PlanEntryPriority::Low,
+                PlanEntryStatus::Pending,
+            ),
+        ],
+    )))
 }
 
 async fn run_plan_a84(

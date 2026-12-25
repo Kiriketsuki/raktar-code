@@ -78,6 +78,18 @@ pub(crate) fn dispatch_turn_script(
         TurnScript::PlanA84 => plan_scripts::handle_plan_a84_prompt(responder, cx, options),
         TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),
         TurnScript::PlanRemoved => plan_scripts::handle_plan_removed_prompt(responder, cx),
+        TurnScript::PlanFourRemoved => {
+            plan_scripts::handle_plan_four_removed_prompt(responder, cx, options)
+        }
+        TurnScript::PlanFourThenEmpty => {
+            plan_scripts::handle_plan_four_then_empty_prompt(responder, cx, options)
+        }
+        TurnScript::PlanFourThenCancelled => {
+            plan_scripts::handle_plan_four_then_cancelled_prompt(responder, cx, options)
+        }
+        TurnScript::PlanFirstCancelled => {
+            plan_scripts::handle_plan_first_cancelled_prompt(responder, cx)
+        }
     }
 }
 

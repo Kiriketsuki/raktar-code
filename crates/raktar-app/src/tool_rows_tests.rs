@@ -89,6 +89,22 @@ fn g7_long_title_and_step_labels_cut_at_the_named_limit() {
 }
 
 #[test]
+fn b63_b19_empty_steps_plan_row_shows_zero_of_zero_and_cannot_open() {
+    let running = tool_item("p-run", "plan", "running", json!({"steps": []}));
+    let row = tool_row_from_item(&running, KnownItemType::Plan, false, false).expect("row");
+    assert_eq!(row.label, "Plan: 0 of 0 steps done");
+    assert!(!row.has_detail);
+    assert!(row.plan_open);
+    for status in ["completed", "cancelled", "pending"] {
+        let ended = tool_item("p-done", "plan", status, json!({"steps": []}));
+        let row = tool_row_from_item(&ended, KnownItemType::Plan, false, false).expect("row");
+        assert_eq!(row.label, "Plan: 0 of 0 steps done");
+        assert!(!row.has_detail);
+        assert!(!row.plan_open);
+    }
+}
+
+#[test]
 fn b14_b22_b67_reasoning_error_and_notice_rows() {
     let reasoning = tool_item("r1", "reasoning", "running", json!({"text": "**think**"}));
     let row = tool_row_from_item(&reasoning, KnownItemType::Reasoning, false, false).expect("row");

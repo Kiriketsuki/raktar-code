@@ -93,42 +93,55 @@ function Invoke-TimelineLinksPictures {
         Add-Failure "Timeline links pictures: could not attach UI Automation: $($_.Exception.Message)"
         return
     }
-    $hintSaved = $false
-    $previewSaved = $false
+    $steps = @(
+        @{ Key = 'hint'; Pattern = '*safe.example.com*'; Activate = $false; Window = 'timeline-links-hint.png'; Screen = 'screen-timeline-links-hint.png'; Note = 'saved timeline-links-hint.png with web link focused and real address hint.' },
+        @{ Key = 'preview'; Pattern = '*main.rs:12*'; Activate = $true; Window = 'timeline-links-preview.png'; Screen = 'screen-timeline-links-preview.png'; Note = 'saved timeline-links-preview.png after activating path reference src/main.rs:12.' },
+        @{ Key = 'clamp'; Pattern = '*main.rs:999*'; Activate = $true; Window = 'timeline-links-clamp.png'; Screen = 'screen-timeline-links-clamp.png'; Note = 'saved timeline-links-clamp.png after activating path reference src/main.rs:999 past end.' },
+        @{ Key = 'empty'; Pattern = '*empty.txt*'; Activate = $true; Window = 'timeline-links-empty.png'; Screen = 'screen-timeline-links-empty.png'; Note = 'saved timeline-links-empty.png after activating empty file src/empty.txt.' },
+        @{ Key = 'missing'; Pattern = '*missing.rs*'; Activate = $true; Window = 'timeline-links-missing.png'; Screen = 'screen-timeline-links-missing.png'; Note = 'saved timeline-links-missing.png after activating missing file src/missing.rs.' },
+        @{ Key = 'folder'; Pattern = '*subdir*'; Activate = $true; Window = 'timeline-links-folder.png'; Screen = 'screen-timeline-links-folder.png'; Note = 'saved timeline-links-folder.png after activating folder ./subdir.' }
+    )
+    $stageIndex = 0
     $seen = New-Object 'System.Collections.Generic.List[string]'
-    for ($step = 1; $step -le 40; $step++) {
+    for ($step = 1; $step -le 180; $step++) {
+        if ($stageIndex -ge $steps.Count) {
+            break
+        }
         if (-not (Send-Keys -Handle $Handle -Keys '{TAB}')) {
             Add-Failure "Timeline links pictures: step $step did not send Tab."
             break
         }
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds 140
         $focused = Get-RealFocusedElement -ProcessId $ProcessId
         if ($null -eq $focused) {
             continue
         }
         $seen.Add("$($focused.Role): $($focused.Name)")
-        if (-not $hintSaved -and $focused.Name -like '*safe.example.com*') {
-            Start-Sleep -Milliseconds 300
-            Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName 'screen-timeline-links-hint.png' -WindowName 'timeline-links-hint.png'
-            Add-SummaryLine '- Timeline picture (timeline-links-light): saved timeline-links-hint.png with web link focused and real address hint.'
-            $hintSaved = $true
-        } elseif ($hintSaved -and -not $previewSaved -and $focused.Name -like '*main.rs:12*') {
-            Start-Sleep -Milliseconds 200
-            if (Send-Keys -Handle $Handle -Keys '{ENTER}') {
+        $isLink = ($focused.Role -like '*Hyperlink*') -or ($focused.Role -like '*Link*')
+        if (-not $isLink) {
+            continue
+        }
+        $target = $steps[$stageIndex]
+        if ($focused.Name -like $target.Pattern) {
+            if ($target.Activate) {
+                Start-Sleep -Milliseconds 180
+                if (-not (Send-Keys -Handle $Handle -Keys '{ENTER}')) {
+                    Add-Failure "Timeline links pictures: could not press Enter for $($target.Key)."
+                    break
+                }
                 Start-Sleep -Milliseconds 900
-                Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName 'screen-timeline-links-preview.png' -WindowName 'timeline-links-preview.png'
-                Add-SummaryLine '- Timeline picture (timeline-links-light): saved timeline-links-preview.png after activating path reference src/main.rs:12.'
-                $previewSaved = $true
-                break
+            } else {
+                Start-Sleep -Milliseconds 300
             }
+            Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName $target.Screen -WindowName $target.Window
+            Add-SummaryLine "- Timeline picture (timeline-links-light): $($target.Note)"
+            $stageIndex++
         }
     }
     $joined = if ($seen.Count -gt 0) { ($seen | Select-Object -Unique) -join ', ' } else { 'none' }
-    if (-not $hintSaved) {
-        Add-Failure "Timeline links pictures: Tab did not focus the web link (saw: $joined)."
-    }
-    if (-not $previewSaved) {
-        Add-Failure "Timeline links pictures: Tab and Enter did not open the path reference preview (saw: $joined)."
+    for ($missingIdx = $stageIndex; $missingIdx -lt $steps.Count; $missingIdx++) {
+        $missed = $steps[$missingIdx]
+        Add-Failure "Timeline links pictures: did not capture $($missed.Window) for $($missed.Pattern) (saw: $joined)."
     }
 }
 

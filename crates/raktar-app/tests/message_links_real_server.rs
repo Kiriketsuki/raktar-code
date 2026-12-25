@@ -1,5 +1,6 @@
 //! Real-server window test for path references opening the file preview over the real HTTP route.
-//! Covers spec 11 B53, B57, B59, A16 and spec 16 B14, B15, B23, E2.
+//! Covers spec 11 B53, B57, B59, A16 and spec 16 B14, B15, B23, E2,
+//! plus area 16 rows 16-A3-02, 16-A3-03, 16-A3-06, 16-A4-05, 16-A5-07, 16-A5-09, 16-A6-12, 16-A19-04.
 
 mod support;
 
@@ -9,9 +10,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
+use raktar_app::file_preview_model::effective_marked_line;
 use raktar_app::file_preview_texts;
-use raktar_app::file_preview_view::{FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LINES_ID};
+use raktar_app::file_preview_view::{
+    FILE_PREVIEW_COPY_ID, FILE_PREVIEW_EMPTY_ID, FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LAST_LINE_ID,
+    FILE_PREVIEW_LINES_ID, FILE_PREVIEW_MARKED_LINE_ID,
+};
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
 use raktar_app::route_view::{Route, ThreadData};
@@ -35,20 +40,32 @@ const WINDOW_HEIGHT: i32 = 760;
 const PROVIDER_ID: &str = "local-acp";
 const PROJECT_ID: &str = "project-links-real";
 const THREAD_ID: &str = "thread-links-real";
-const MAIN_LINE_COUNT: usize = 20;
+const MAIN_LINE_COUNT: usize = 200;
+const CENTER_TARGET_LINE: u32 = 120;
+const CLAMP_TARGET_LINE: u32 = 999;
+const PREVIEW_CENTER_TOLERANCE: f32 = 36.0;
+const SETTLE_DRAWS: usize = 10;
+const SENSITIVE_FOLDER: &str = "sensitive-values";
+const SENSITIVE_FILE: &str = "v-secret.value";
+const SENSITIVE_CONTENT: &str = "top-secret-value-never-previewed";
 
-fn twenty_line_main_rs() -> String {
+fn numbered_main_rs() -> String {
     (1..=MAIN_LINE_COUNT)
         .map(|line| format!("// line {line}: fn step_{line}() {{}}"))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn prepare_workspace(root: &Path) {
-    let src = root.join("src");
+fn prepare_workspace(root: &Path, home: &Path) {
+    let src = home.join("src");
     fs::create_dir_all(&src).expect("create src");
-    fs::write(src.join("main.rs"), twenty_line_main_rs()).expect("write src/main.rs");
-    fs::create_dir_all(root.join("subdir")).expect("create subdir");
+    fs::write(src.join("main.rs"), numbered_main_rs()).expect("write src/main.rs");
+    fs::write(src.join("empty.txt"), "").expect("write src/empty.txt");
+    fs::create_dir_all(home.join("subdir")).expect("create subdir");
+    fs::write(root.join("outside.txt"), "outside file text\n").expect("write outside.txt");
+    let sensitive_dir = home.join(SENSITIVE_FOLDER);
+    fs::create_dir_all(&sensitive_dir).expect("create sensitive-values");
+    fs::write(sensitive_dir.join(SENSITIVE_FILE), SENSITIVE_CONTENT).expect("write value record");
 }
 
 fn wait_event(
@@ -192,7 +209,11 @@ fn create_project_and_thread(
 }
 
 fn real_server_thread_data() -> ThreadData {
-    let text = "Inspect `src/main.rs:12`, missing `src/missing.rs`, and folder `./subdir`.";
+    let text = format!(
+        "Check `src/main.rs:{CENTER_TARGET_LINE}`, `src/main.rs:{CLAMP_TARGET_LINE}`, \
+         `src/empty.txt`, `src/missing.rs`, `./subdir`, `../outside.txt`, \
+         and `./{SENSITIVE_FOLDER}/{SENSITIVE_FILE}`."
+    );
     ThreadData {
         thread_id: THREAD_ID.to_string(),
         revision: 99,
@@ -232,7 +253,7 @@ fn real_server_thread_data() -> ThreadData {
 
 fn wait_until_pumped(
     visual: &mut VisualTestContext,
-    window: gpui::AnyWindowHandle,
+    window: AnyWindowHandle,
     started: Instant,
     label: &str,
     mut condition: impl FnMut(&mut VisualTestContext) -> bool,
@@ -252,17 +273,241 @@ fn wait_until_pumped(
     }
 }
 
+fn click_link(visual: &mut VisualTestContext, selector: &str) {
+    let bounds = support::bounds_of(visual, selector)
+        .unwrap_or_else(|| panic!("missing link selector {selector}"));
+    visual.simulate_click(bounds.center(), Modifiers::none());
+    support::draw(visual);
+}
+
+fn settle_draws(visual: &mut VisualTestContext) {
+    for _ in 0..SETTLE_DRAWS {
+        support::draw(visual);
+    }
+}
+
+fn assert_16_a3_02_and_06_open_and_center(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    started: Instant,
+) {
+    click_link(visual, "message-text-link-0");
+    wait_until_pumped(
+        visual,
+        window,
+        started,
+        "16-A3-02/16-A3-06 preview loaded",
+        |visual| {
+            visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_some()
+                && visual.debug_bounds(FILE_PREVIEW_MARKED_LINE_ID).is_some()
+        },
+    );
+    settle_draws(visual);
+    let state = with_main_view(visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    assert!(state.is_open());
+    assert_eq!(state.tabs().len(), 1);
+    let active = state.active_tab().expect("active preview tab");
+    assert_eq!(active.title(), "main.rs");
+    assert_eq!(active.preview_line_target(), Some(CENTER_TARGET_LINE));
+    let preview = active.file_preview().expect("preview state");
+    let loaded = preview.text.as_ref().expect("loaded file text");
+    assert!(loaded.contents.contains("// line 120: fn step_120() {}"));
+    let view_bounds = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview lines bounds");
+    let marked_bounds = visual
+        .debug_bounds(FILE_PREVIEW_MARKED_LINE_ID)
+        .expect("marked line 120 bounds");
+    let marked_mid = marked_bounds.origin.y.as_f32() + marked_bounds.size.height.as_f32() / 2.0;
+    let view_mid = view_bounds.origin.y.as_f32() + view_bounds.size.height.as_f32() / 2.0;
+    assert!(
+        (marked_mid - view_mid).abs() <= PREVIEW_CENTER_TOLERANCE,
+        "16-A3-06 line 120 must center: marked={marked_bounds:?} view={view_bounds:?}"
+    );
+    assert!(support::a11y_tree(visual).contains("// line 120: fn step_120() {}"));
+}
+
+fn assert_16_a3_03_and_06_reuse_and_clamp(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    started: Instant,
+) {
+    click_link(visual, "message-text-link-1");
+    wait_until_pumped(
+        visual,
+        window,
+        started,
+        "16-A3-03/16-A3-06 tab reuse and clamp",
+        |visual| {
+            let state = with_main_view(visual, window, |view, _window, _cx| {
+                view.current_work_panel_state()
+            });
+            state
+                .active_tab()
+                .is_some_and(|tab| tab.preview_line_target() == Some(CLAMP_TARGET_LINE))
+                && visual.debug_bounds(FILE_PREVIEW_MARKED_LINE_ID).is_some()
+                && visual.debug_bounds(FILE_PREVIEW_LAST_LINE_ID).is_some()
+        },
+    );
+    settle_draws(visual);
+    let state = with_main_view(visual, window, |view, _window, _cx| {
+        view.current_work_panel_state()
+    });
+    assert_eq!(state.tabs().len(), 1, "16-A3-03 must keep one tab per path");
+    let active = state.active_tab().expect("reused preview tab");
+    assert_eq!(active.title(), "main.rs");
+    assert_eq!(active.preview_line_target(), Some(CLAMP_TARGET_LINE));
+    let loaded = active
+        .file_preview()
+        .and_then(|preview| preview.text.as_ref())
+        .expect("loaded main.rs text");
+    assert_eq!(
+        effective_marked_line(active.preview_line_target(), loaded.line_count()),
+        Some(MAIN_LINE_COUNT as u32)
+    );
+    assert!(support::a11y_tree(visual).contains("// line 200: fn step_200() {}"));
+}
+
+fn assert_16_a4_05_empty_file(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    started: Instant,
+) {
+    click_link(visual, "message-text-link-2");
+    wait_until_pumped(
+        visual,
+        window,
+        started,
+        "16-A4-05 empty file view",
+        |visual| visual.debug_bounds(FILE_PREVIEW_EMPTY_ID).is_some(),
+    );
+    assert!(visual.debug_bounds(FILE_PREVIEW_ERROR_ID).is_none());
+    assert!(visual.debug_bounds(FILE_PREVIEW_COPY_ID).is_none());
+    let tree = support::a11y_tree(visual);
+    assert!(tree.contains(file_preview_texts::EMPTY_FILE_TEXT));
+}
+
+fn assert_16_a5_07_missing_file(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    started: Instant,
+    workspace_folder: &str,
+) {
+    click_link(visual, "message-text-link-3");
+    wait_until_pumped(
+        visual,
+        window,
+        started,
+        "16-A5-07 missing file error view",
+        |visual| {
+            visual.debug_bounds(FILE_PREVIEW_ERROR_ID).is_some()
+                && support::a11y_tree(visual)
+                    .contains(&file_preview_texts::attempted_path_text("src/missing.rs"))
+        },
+    );
+    assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_none());
+    let tree = support::a11y_tree(visual);
+    assert!(tree.contains(file_preview_texts::REASON_FILE_ACCESS_FAILED_TEXT));
+    assert!(tree.contains(&file_preview_texts::attempted_path_text("src/missing.rs")));
+    assert!(tree.contains(&file_preview_texts::folder_path_text(workspace_folder)));
+}
+
+fn assert_16_a5_09_folder_error(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    started: Instant,
+) {
+    click_link(visual, "message-text-link-4");
+    wait_until_pumped(
+        visual,
+        window,
+        started,
+        "16-A5-09 folder error view",
+        |visual| {
+            visual.debug_bounds(FILE_PREVIEW_ERROR_ID).is_some()
+                && support::a11y_tree(visual).contains(file_preview_texts::REASON_NOT_A_FILE_TEXT)
+        },
+    );
+    assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_none());
+    let tree = support::a11y_tree(visual);
+    assert!(tree.contains(file_preview_texts::REASON_NOT_A_FILE_TEXT));
+    assert!(tree.contains(&file_preview_texts::attempted_path_text("./subdir")));
+}
+
+fn assert_16_a6_12_outside_folder(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    started: Instant,
+) {
+    click_link(visual, "message-text-link-5");
+    wait_until_pumped(
+        visual,
+        window,
+        started,
+        "16-A6-12 outside folder error view",
+        |visual| {
+            let state = with_main_view(visual, window, |view, _window, _cx| {
+                view.current_work_panel_state()
+            });
+            state
+                .active_tab()
+                .is_some_and(|tab| tab.title() == "outside.txt")
+                && visual.debug_bounds(FILE_PREVIEW_ERROR_ID).is_some()
+                && support::a11y_tree(visual)
+                    .contains(file_preview_texts::REASON_PATH_OUTSIDE_FOLDER_TEXT)
+        },
+    );
+    let tree = support::a11y_tree(visual);
+    assert!(tree.contains(file_preview_texts::REASON_PATH_OUTSIDE_FOLDER_TEXT));
+    assert!(!tree.contains(file_preview_texts::ATTEMPTED_PATH_PREFIX));
+    assert!(!tree.contains("outside file text"));
+}
+
+fn assert_16_a19_04_value_record(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    started: Instant,
+) {
+    click_link(visual, "message-text-link-6");
+    wait_until_pumped(
+        visual,
+        window,
+        started,
+        "16-A19-04 value record error view",
+        |visual| {
+            let state = with_main_view(visual, window, |view, _window, _cx| {
+                view.current_work_panel_state()
+            });
+            state
+                .active_tab()
+                .is_some_and(|tab| tab.title() == SENSITIVE_FILE)
+                && visual.debug_bounds(FILE_PREVIEW_ERROR_ID).is_some()
+                && support::a11y_tree(visual)
+                    .contains(file_preview_texts::REASON_PATH_OUTSIDE_FOLDER_TEXT)
+        },
+    );
+    let tree = support::a11y_tree(visual);
+    assert!(tree.contains(file_preview_texts::REASON_PATH_OUTSIDE_FOLDER_TEXT));
+    assert!(!tree.contains(file_preview_texts::ATTEMPTED_PATH_PREFIX));
+    assert!(!tree.contains(SENSITIVE_CONTENT));
+}
+
 #[gpui::test]
-fn b53_b57_b59_a16_e2_real_server_path_reference_opens_preview_and_errors(cx: &mut TestAppContext) {
-    let home = TempDir::new("links-real-server");
-    let workspace = home.path().join("workspace");
-    prepare_workspace(&workspace);
+fn b53_b57_b59_11_a16_16_a3_02_16_a3_03_16_a3_06_16_a4_05_16_a5_07_16_a5_09_16_a6_12_16_a19_04_real_server_previews(
+    cx: &mut TestAppContext,
+) {
+    let root = TempDir::new("links-real-server");
+    let home = root.path().join("home");
+    prepare_workspace(root.path(), &home);
+    let workspace_folder = home.to_string_lossy().into_owned();
 
-    let (shell, environment_id, mut initial_events) = start_real_server(home.path());
+    let (shell, environment_id, mut initial_events) = start_real_server(&home);
     let model = configure_fake_agent(&shell, &mut initial_events);
-    create_project_and_thread(&shell, &mut initial_events, &workspace, model);
+    create_project_and_thread(&shell, &mut initial_events, &home, model);
 
-    let store = FileStateStore::new(home.path());
+    let store = FileStateStore::new(&home);
     let placement = Placement {
         x: 0,
         y: 0,
@@ -313,60 +558,13 @@ fn b53_b57_b59_a16_e2_real_server_path_reference_opens_preview_and_errors(cx: &m
         support::draw(&mut visual);
     }
 
-    // 1. Press src/main.rs:12 -> real server reads src/main.rs and preview opens at line 12.
-    let main_ref = support::bounds_of(&mut visual, "message-text-link-0").expect("main.rs link");
-    visual.simulate_click(main_ref.center(), Modifiers::none());
-    support::draw(&mut visual);
-    wait_until_pumped(
-        &mut visual,
-        window,
-        started,
-        "real server file preview",
-        |visual| visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_some(),
-    );
-    let state = with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.current_work_panel_state()
-    });
-    let active = state.active_tab().expect("active preview");
-    assert_eq!(active.title(), "main.rs");
-    assert_eq!(active.preview_line_target(), Some(12));
-    let preview = active.file_preview().expect("preview state");
-    let loaded = preview.text.as_ref().expect("loaded file text");
-    assert!(loaded.contents.contains("// line 12: fn step_12() {}"));
-    assert!(support::a11y_tree(&mut visual).contains("// line 12: fn step_12() {}"));
-
-    // 2. Press src/missing.rs -> real server fails and preview shows the error view.
-    let missing_ref =
-        support::bounds_of(&mut visual, "message-text-link-1").expect("missing.rs link");
-    visual.simulate_click(missing_ref.center(), Modifiers::none());
-    support::draw(&mut visual);
-    wait_until_pumped(
-        &mut visual,
-        window,
-        started,
-        "missing file error view",
-        |visual| visual.debug_bounds(FILE_PREVIEW_ERROR_ID).is_some(),
-    );
-    assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_none());
-    let missing_tree = support::a11y_tree(&mut visual);
-    assert!(missing_tree.contains(file_preview_texts::REASON_FILE_ACCESS_FAILED_TEXT));
-    assert!(missing_tree.contains("src/missing.rs"));
-
-    // 3. Press ./subdir -> real server returns not-a-file (spec 16 E2) and error view shows.
-    let folder_ref = support::bounds_of(&mut visual, "message-text-link-2").expect("subdir link");
-    visual.simulate_click(folder_ref.center(), Modifiers::none());
-    support::draw(&mut visual);
-    wait_until_pumped(
-        &mut visual,
-        window,
-        started,
-        "folder error view",
-        |visual| {
-            visual.debug_bounds(FILE_PREVIEW_ERROR_ID).is_some()
-                && support::a11y_tree(visual).contains(file_preview_texts::REASON_NOT_A_FILE_TEXT)
-        },
-    );
-    assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_none());
+    assert_16_a3_02_and_06_open_and_center(&mut visual, window, started);
+    assert_16_a3_03_and_06_reuse_and_clamp(&mut visual, window, started);
+    assert_16_a4_05_empty_file(&mut visual, window, started);
+    assert_16_a5_07_missing_file(&mut visual, window, started, &workspace_folder);
+    assert_16_a5_09_folder_error(&mut visual, window, started);
+    assert_16_a6_12_outside_folder(&mut visual, window, started);
+    assert_16_a19_04_value_record(&mut visual, window, started);
 
     cx.update(|app| app.quit());
     cx.run_until_parked();

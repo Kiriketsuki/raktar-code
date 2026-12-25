@@ -583,14 +583,4 @@ fn complete_turn(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn sleep_or_cancel_returns_true_and_clears_the_mark() {
-        CANCEL_RECEIVED.store(true, Ordering::SeqCst);
-        let cancelled = sleep_or_cancel(Duration::from_secs(1)).await;
-        assert!(cancelled);
-        assert!(!CANCEL_RECEIVED.load(Ordering::SeqCst));
-    }
-}
+mod tests;

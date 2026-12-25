@@ -10,6 +10,8 @@ use support::{
     folder_args, permission_diff, prompt_ok, run_long_stop_then_wait, run_scenario, run_wait,
     update_text,
 };
+
+const LONG_MIN_LINES: usize = 200;
 #[tokio::test]
 async fn by_hand_answer_streams_the_rich_markdown_text() {
     let folder = TestFolder::new("answer");
@@ -74,7 +76,7 @@ async fn by_hand_long_streams_at_least_two_hundred_lines() {
     assert!(chunks.len() > 1, "the long text must grow in chunks");
     let text = chunks.concat();
     assert!(
-        text.lines().count() >= 200,
+        text.lines().count() >= LONG_MIN_LINES,
         "lines: {}",
         text.lines().count()
     );
@@ -256,7 +258,7 @@ async fn by_hand_long_stops_on_cancel_and_next_wait_keeps_waiting() {
         "long must stream text before stop"
     );
     assert!(
-        outcome.long_text.lines().count() < 200,
+        outcome.long_text.lines().count() < LONG_MIN_LINES,
         "long must stop in the middle, got {} lines",
         outcome.long_text.lines().count()
     );

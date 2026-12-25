@@ -9,6 +9,8 @@ use support::{
     Start, TEST_TIMEOUT, TestFolder, agent_chunks, agent_text, files_in, folder_args, prompt_ok,
     run_prompt_after_deleting_session, run_scenario, run_wait, user_chunks,
 };
+
+const SESSION_LOAD_ERROR_MESSAGE: &str = "by-hand session file not found.";
 #[tokio::test]
 async fn by_hand_remember_reports_no_earlier_message_in_a_new_conversation() {
     let folder = TestFolder::new("remember-new");
@@ -200,7 +202,24 @@ async fn by_hand_plain_prompt_uses_load_error_message_when_session_file_is_missi
         .as_ref()
         .expect_err("missing session file must fail");
     assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
-    assert_eq!(error.message, "by-hand session file not found.");
+    assert_eq!(error.message, SESSION_LOAD_ERROR_MESSAGE);
+}
+
+#[tokio::test]
+async fn by_hand_file_prompt_uses_load_error_message_when_session_file_is_missing() {
+    let folder = TestFolder::new("file-load-error");
+    let log = tokio::time::timeout(
+        TEST_TIMEOUT,
+        run_prompt_after_deleting_session(&folder, "file"),
+    )
+    .await
+    .expect("file prompt timed out");
+    assert_eq!(log.prompt_results.len(), 1);
+    let error = log.prompt_results[0]
+        .as_ref()
+        .expect_err("missing session file must fail");
+    assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+    assert_eq!(error.message, SESSION_LOAD_ERROR_MESSAGE);
 }
 
 #[tokio::test]

@@ -471,14 +471,14 @@ fn b7_linux_preserve_normal_bounds_survives_maximize_race_and_three_starts() {
         height: 700,
     };
     let screen = rect(1280, 800);
-    let mut t1 = PlacementTracker::new_with_mode(
+    let mut first = PlacementTracker::new_with_mode(
         placement(normal.x, normal.y, normal.width, normal.height, false),
         PlacementMode::PositionAndSize,
     )
     .with_preserve_normal_bounds(true);
-    t1.bounds_changed(screen, false, Duration::from_secs(2));
-    t1.bounds_changed(screen, true, Duration::from_millis(2_020));
-    let saved1 = t1.saved_record(t1.close_record(screen, true));
+    first.bounds_changed(screen, false, Duration::from_secs(2));
+    first.bounds_changed(screen, true, Duration::from_millis(2_020));
+    let saved1 = first.saved_record(first.close_record(screen, true));
     assert_eq!(saved1, saved(Some(40), Some(50), 1000, 700, true));
 
     let restored2 = initial_placement_for_mode(
@@ -489,10 +489,10 @@ fn b7_linux_preserve_normal_bounds_survives_maximize_race_and_three_starts() {
         &[screen],
     );
     assert_eq!(restored2, placement(40, 50, 1000, 700, true));
-    let mut t2 = PlacementTracker::new_with_mode(restored2, PlacementMode::PositionAndSize)
+    let mut second = PlacementTracker::new_with_mode(restored2, PlacementMode::PositionAndSize)
         .with_preserve_normal_bounds(true);
-    t2.bounds_changed(screen, true, Duration::from_millis(100));
-    let saved2 = t2.saved_record(t2.close_record(screen, true));
+    second.bounds_changed(screen, true, Duration::from_millis(100));
+    let saved2 = second.saved_record(second.close_record(screen, true));
     assert_eq!(saved2, saved1);
 
     let restored3 = initial_placement_for_mode(
@@ -502,9 +502,9 @@ fn b7_linux_preserve_normal_bounds_survives_maximize_race_and_three_starts() {
         Some(saved2),
         &[screen],
     );
-    let mut t3 = PlacementTracker::new_with_mode(restored3, PlacementMode::PositionAndSize)
+    let mut third = PlacementTracker::new_with_mode(restored3, PlacementMode::PositionAndSize)
         .with_preserve_normal_bounds(true);
-    t3.bounds_changed(normal, false, Duration::from_millis(200));
-    let saved3 = t3.saved_record(t3.close_record(normal, false));
+    third.bounds_changed(normal, false, Duration::from_millis(200));
+    let saved3 = third.saved_record(third.close_record(normal, false));
     assert_eq!(saved3, saved(Some(40), Some(50), 1000, 700, false));
 }

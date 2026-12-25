@@ -15,6 +15,9 @@ use raktar_client::{
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
+use crate::binding_shell_calls::{
+    BindingCallOutcome, BindingShellCommand, run_binding_shell_command,
+};
 use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::promoting_draft_recovery::PromotingAnswer;
@@ -83,6 +86,14 @@ pub enum ShellEvent {
         command_id: String,
         result: CheckRequestOutcome,
     },
+    KeyboardBindingSave {
+        command_id: String,
+        result: BindingCallOutcome,
+    },
+    KeyboardBindingReset {
+        command_id: String,
+        result: BindingCallOutcome,
+    },
     StopThread {
         command_id: String,
         result: Result<StopThreadReply, ClientError>,
@@ -130,7 +141,7 @@ pub enum ShellEvent {
     RetryStarted,
 }
 
-enum ShellCommand {
+pub(crate) enum ShellCommand {
     Sync,
     Retry,
     SetThread(Option<String>),
@@ -167,6 +178,7 @@ enum ShellCommand {
         command_id: String,
         input: CheckRequestInput,
     },
+    KeyboardBinding(BindingShellCommand),
     StopThread {
         command_id: String,
         input: StopThreadInput,
@@ -437,7 +449,7 @@ impl ShellHandle {
         })
     }
 
-    fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
+    pub(crate) fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
             .map_err(|_| ShellWorkerError::Closed)
@@ -691,13 +703,12 @@ fn handle_history_command(
     calls: &mut ShellCalls,
     events: &Sender<ShellEvent>,
 ) {
-    if let ShellCommand::ReadHistoryPage {
-        request_id,
-        thread_id,
-        token,
-    } = command
-    {
-        start_history_page_call(
+    match command {
+        ShellCommand::ReadHistoryPage {
+            request_id,
+            thread_id,
+            token,
+        } => start_history_page_call(
             shell,
             request_id,
             thread_id,
@@ -705,7 +716,15 @@ fn handle_history_command(
             &mut calls.history,
             &mut calls.pending_history_reads,
             events,
-        );
+        ),
+        ShellCommand::KeyboardBinding(cmd) => run_binding_shell_command(
+            cmd,
+            &mut calls.binding_save,
+            &mut calls.binding_reset,
+            shell,
+            events,
+        ),
+        _ => {}
     }
 }
 

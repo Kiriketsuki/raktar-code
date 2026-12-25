@@ -76,6 +76,9 @@ pub(crate) fn trigger_approval_turn(
 ) -> Result<(), String> {
     let before = store.snapshot()?;
     x11.activate_window(win_id)?;
+    if before.runs_created == 0 {
+        select_ask_first_mode(x11, trace, report)?;
+    }
     focus_tag(x11, trace, "composer")?;
     x11.type_text(word)?;
     thread::sleep(Duration::from_millis(TAB_SETTLE_MS));
@@ -287,6 +290,22 @@ fn run_hold_and_tab(
         "target={target_tag}({target_id}) landed_on_target={landed_on_target} approval_presses={approval_presses} send_triggers={send_triggers} ended_delta={ended_delta} runs_delta={runs_delta}"
     ));
     Ok(ended_delta > 0)
+}
+
+fn select_ask_first_mode(
+    x11: &X11Driver,
+    trace: &mut ProofTrace,
+    report: &mut ProofReport,
+) -> Result<(), String> {
+    focus_tag(x11, trace, "mode")?;
+    x11.key("Return")?;
+    thread::sleep(Duration::from_millis(SHORT_HOLD_MS));
+    x11.key("Home")?;
+    thread::sleep(Duration::from_millis(TAB_SETTLE_MS));
+    x11.key("Return")?;
+    thread::sleep(Duration::from_millis(SHORT_HOLD_MS));
+    report.note("Selected Ask first permission mode on draft.");
+    Ok(())
 }
 
 fn open_fresh_draft_with_text(

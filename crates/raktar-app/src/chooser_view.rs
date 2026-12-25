@@ -583,6 +583,9 @@ pub(crate) fn render_composer_row(
         focus_origin,
     } = targets;
     crate::x11_key_proof_log::record_focus_tag("send", &send_focus);
+    if layout.mode_width > 0.0 {
+        crate::x11_key_proof_log::record_focus_tag("mode", &mode_focus);
+    }
     let mut row = composer_row_base();
     let mut chooser_slot = div().relative().child(primary_control(
         theme,
@@ -666,6 +669,7 @@ pub(crate) fn render_below_mode_row(
         focus_origin,
         mode_click,
     } = targets;
+    crate::x11_key_proof_log::record_focus_tag("mode", &mode_focus);
     let mut mode_dom = div().relative().child(mode_view::mode_slot(
         theme,
         view,

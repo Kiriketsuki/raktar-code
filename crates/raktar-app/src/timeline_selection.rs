@@ -47,6 +47,9 @@ impl fmt::Debug for SelectionPoint {
     }
 }
 
+/// Pair of row order index and endpoint reference.
+pub type OrderedEndpoint<'a> = (usize, &'a SelectionPoint);
+
 /// Tracks the click unit used while dragging a selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SelectionGranularity {
@@ -252,7 +255,7 @@ impl TimelineSelection {
     pub fn ordered_endpoints(
         &self,
         row_order: impl Fn(&str) -> Option<usize>,
-    ) -> Option<((usize, &SelectionPoint), (usize, &SelectionPoint))> {
+    ) -> Option<(OrderedEndpoint<'_>, OrderedEndpoint<'_>)> {
         if !self.has_selection() {
             return None;
         }

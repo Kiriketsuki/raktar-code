@@ -600,7 +600,7 @@ fn b164_b184_b187_e25_unrelated_environment_update_before_clear_does_not_retrigg
     assert!(visual.debug_bounds(PROVIDERS_BANNER_SELECTOR).is_some());
 }
 
-fn activate_with_key(visual: &mut VisualTestContext, target: &str, key: &str) {
+fn activate_with_key(visual: &mut VisualTestContext, target: &str, key: &'static str) {
     assert!(tab_until_element(visual, target));
     support::press(visual, key);
     support::draw(visual);

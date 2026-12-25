@@ -3,7 +3,9 @@
 #[cfg(target_os = "linux")]
 use std::io::Read;
 #[cfg(target_os = "linux")]
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+#[cfg(target_os = "linux")]
+use std::sync::mpsc;
 #[cfg(target_os = "linux")]
 use std::thread;
 use std::time::Duration;
@@ -61,6 +63,18 @@ pub const C_POSIX_CLOCK_STYLE: ClockStyle = ClockStyle::TwelveHour;
 pub const LINUX_FALLBACK_CLOCK_STYLE: ClockStyle = ClockStyle::TwelveHour;
 const LOG_TAG_FIELD: &str = "tag";
 const LOG_VAR_FIELD: &str = "var";
+const MIN_LANGUAGE_LEN: usize = 2;
+const MAX_LANGUAGE_LEN: usize = 3;
+const ALPHA_TERRITORY_LEN: usize = 2;
+const NUMERIC_TERRITORY_LEN: usize = 3;
+#[cfg(target_os = "linux")]
+const GNOME_READER_THREAD_NAME: &str = "gnome-clock-stdout";
+#[cfg(target_os = "linux")]
+const GNOME_CLOCK_CHILD_STOP_EVENT: &str = "gnome-clock-child-stop-failed";
+#[cfg(target_os = "linux")]
+const GNOME_CLOCK_KILL_FAILED_TAG: &str = "gnome-clock-kill-failed";
+#[cfg(target_os = "linux")]
+const GNOME_CLOCK_WAIT_FAILED_TAG: &str = "gnome-clock-wait-failed";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClockPatternRead {
@@ -316,12 +330,15 @@ fn parse_locale_parts(base: &str) -> Option<(String, Option<String>)> {
 }
 
 fn is_valid_language(value: &str) -> bool {
-    matches!(value.len(), 2 | 3) && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+    matches!(value.len(), MIN_LANGUAGE_LEN..=MAX_LANGUAGE_LEN)
+        && value.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
 
 fn is_valid_territory(value: &str) -> bool {
-    let two_letters = value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_alphabetic());
-    let three_digits = value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_digit());
+    let two_letters =
+        value.len() == ALPHA_TERRITORY_LEN && value.bytes().all(|byte| byte.is_ascii_alphabetic());
+    let three_digits =
+        value.len() == NUMERIC_TERRITORY_LEN && value.bytes().all(|byte| byte.is_ascii_digit());
     two_letters || three_digits
 }
 
@@ -431,28 +448,70 @@ impl LinuxClockSource for ProcessLinuxClockSource {
 
 #[cfg(target_os = "linux")]
 fn read_gsettings_clock_format(timeout: Duration) -> Option<String> {
-    let mut child = Command::new(GNOME_SETTINGS_PROGRAM)
-        .args([
+    read_gnome_command_output(
+        GNOME_SETTINGS_PROGRAM,
+        &[
             GNOME_SETTINGS_GET_ARG,
             GNOME_INTERFACE_SCHEMA,
             GNOME_CLOCK_FORMAT_KEY,
-        ])
+        ],
+        timeout,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn read_gnome_command_output(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    if timeout.is_zero() {
+        return None;
+    }
+    let started = Instant::now();
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let status = wait_child_with_timeout(&mut child, timeout)?;
+    let Some(stdout) = child.stdout.take() else {
+        terminate_child(&mut child);
+        return None;
+    };
+    let Ok(output_rx) = spawn_gnome_stdout_reader(stdout) else {
+        terminate_child(&mut child);
+        return None;
+    };
+    let wait_budget = timeout.saturating_sub(started.elapsed());
+    let status = wait_child_with_timeout(&mut child, wait_budget)?;
     if !status.success() {
         return None;
     }
-    let stdout = child.stdout.take()?;
-    let mut output = String::new();
-    stdout
-        .take(GNOME_OUTPUT_LIMIT_BYTES)
-        .read_to_string(&mut output)
-        .ok()?;
-    Some(output)
+    let remaining = timeout.saturating_sub(started.elapsed());
+    collect_gnome_stdout(output_rx, remaining)
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_gnome_stdout_reader(stdout: ChildStdout) -> std::io::Result<mpsc::Receiver<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name(GNOME_READER_THREAD_NAME.to_string())
+        .spawn(move || {
+            let mut buffer = Vec::new();
+            let mut reader = stdout.take(GNOME_OUTPUT_LIMIT_BYTES);
+            if reader.read_to_end(&mut buffer).is_ok() && sender.send(buffer).is_err() {
+                // The caller already stopped waiting after a timeout.
+            }
+        })?;
+    Ok(receiver)
+}
+
+#[cfg(target_os = "linux")]
+fn collect_gnome_stdout(output_rx: mpsc::Receiver<Vec<u8>>, remaining: Duration) -> Option<String> {
+    let bytes = if remaining.is_zero() {
+        output_rx.try_recv().ok()?
+    } else {
+        output_rx.recv_timeout(remaining).ok()?
+    };
+    String::from_utf8(bytes).ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -479,8 +538,20 @@ fn wait_child_with_timeout(child: &mut Child, timeout: Duration) -> Option<ExitS
 
 #[cfg(target_os = "linux")]
 fn terminate_child(child: &mut Child) {
-    let _kill_result = child.kill();
-    let _wait_result = child.wait();
+    if child.kill().is_err() {
+        // The process already exited or refused the signal before wait.
+        crate::app_log_writer::log_event(
+            GNOME_CLOCK_CHILD_STOP_EVENT,
+            &[(LOG_TAG_FIELD, GNOME_CLOCK_KILL_FAILED_TAG)],
+        );
+    }
+    if child.wait().is_err() {
+        // Wait failed after kill. The app falls back to the locale.
+        crate::app_log_writer::log_event(
+            GNOME_CLOCK_CHILD_STOP_EVENT,
+            &[(LOG_TAG_FIELD, GNOME_CLOCK_WAIT_FAILED_TAG)],
+        );
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -561,5 +632,107 @@ mod tests {
         for code in LANGUAGES_12H {
             assert!(LANGUAGES_24H.binary_search(&code).is_err());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    const SHORT_GNOME_TEST_TIMEOUT: Duration = Duration::from_millis(150);
+
+    #[cfg(target_os = "linux")]
+    struct SlowGnomeSource {
+        timeout: Duration,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl LinuxClockSource for SlowGnomeSource {
+        fn read_var(&self, name: &str) -> LocaleVarValue {
+            match name {
+                XDG_CURRENT_DESKTOP_VAR => LocaleVarValue::Present("ubuntu:GNOME".to_string()),
+                LC_ALL_VAR => LocaleVarValue::Present("de_DE.UTF-8".to_string()),
+                _ => LocaleVarValue::Missing,
+            }
+        }
+
+        fn read_gnome_clock_format(&self) -> Option<String> {
+            read_gnome_command_output("sleep", &["30"], self.timeout)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_slow_test_child() -> Child {
+        Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn slow test child")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn b238_a79_gnome_command_reads_output_and_handles_failures() {
+        assert!(read_gsettings_clock_format(Duration::ZERO).is_none());
+        let output =
+            read_gnome_command_output("sh", &["-c", "printf \"'12h'\\n\""], GNOME_READ_TIMEOUT);
+        assert_eq!(output.as_deref(), Some("'12h'\n"));
+        assert_eq!(
+            output.as_deref().and_then(parse_gnome_clock_format),
+            Some(ClockStyle::TwelveHour)
+        );
+        assert!(read_gnome_command_output("sh", &["-c", "exit 1"], GNOME_READ_TIMEOUT).is_none());
+        assert!(
+            read_gnome_command_output("nonexistent-gnome-clock-helper", &[], GNOME_READ_TIMEOUT)
+                .is_none()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn b238_a79_slow_gnome_child_times_out_kills_reaps_and_falls_back_to_locale() {
+        let started = Instant::now();
+        let source = SlowGnomeSource {
+            timeout: SHORT_GNOME_TEST_TIMEOUT,
+        };
+        let mut state = SystemClockFormat::new();
+        assert!(
+            state
+                .refresh_with(|| read_linux_clock_format(&source))
+                .is_none()
+        );
+        assert!(started.elapsed() < GNOME_READ_TIMEOUT);
+        assert_eq!(
+            state.style(ClockFormat::SystemDefault),
+            ClockStyle::TwentyFourHour
+        );
+
+        let wait_started = Instant::now();
+        let mut timed_child = spawn_slow_test_child();
+        assert!(wait_child_with_timeout(&mut timed_child, SHORT_GNOME_TEST_TIMEOUT).is_none());
+        assert!(wait_started.elapsed() < GNOME_READ_TIMEOUT);
+        assert!(
+            timed_child
+                .try_wait()
+                .expect("check reaped child")
+                .is_some()
+        );
+
+        let mut killed_child = spawn_slow_test_child();
+        terminate_child(&mut killed_child);
+        assert!(
+            killed_child
+                .try_wait()
+                .expect("check reaped child")
+                .is_some()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn b238_a79_grandchild_holding_stdout_cannot_block_past_timeout() {
+        let started = Instant::now();
+        let output =
+            read_gnome_command_output("sh", &["-c", "sleep 5 & exit 0"], SHORT_GNOME_TEST_TIMEOUT);
+        assert!(output.is_none());
+        assert!(started.elapsed() < GNOME_READ_TIMEOUT);
     }
 }

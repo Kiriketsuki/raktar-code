@@ -117,11 +117,13 @@ pub fn view_place_from_bounds(
     view_place_from_edges(part, row_count, t, b)
 }
 
+type RowSpan = (usize, f32, f32);
+
 fn scan_visible_backward(
     vp_top: f32,
     row_count: usize,
     bounds_at: &mut impl FnMut(usize) -> Option<(f32, f32)>,
-) -> (Option<(usize, f32, f32)>, Option<(usize, f32, f32)>) {
+) -> (Option<RowSpan>, Option<RowSpan>) {
     let mut earliest = None;
     let mut latest = None;
     for ix in (0..row_count).rev() {
@@ -144,7 +146,7 @@ fn scan_visible_forward(
     row_count: usize,
     top_index: usize,
     bounds_at: &mut impl FnMut(usize) -> Option<(f32, f32)>,
-) -> (Option<(usize, f32, f32)>, Option<(usize, f32, f32)>) {
+) -> (Option<RowSpan>, Option<RowSpan>) {
     let mut earliest = None;
     let mut latest = None;
     for ix in top_index..row_count {
@@ -180,7 +182,7 @@ fn fallback_unpainted_place(part_height: f32, row_count: usize, top_index: usize
     }
 }
 
-fn top_edge_position((ix, row_top, row_bottom): (usize, f32, f32), vp_top: f32) -> f32 {
+fn top_edge_position((ix, row_top, row_bottom): RowSpan, vp_top: f32) -> f32 {
     if ix == 0 && vp_top <= row_top + ROW_END_PIXEL_EPSILON {
         return 0.0;
     }
@@ -193,7 +195,7 @@ fn top_edge_position((ix, row_top, row_bottom): (usize, f32, f32), vp_top: f32) 
 }
 
 fn bottom_edge_position(
-    (ix, row_top, row_bottom): (usize, f32, f32),
+    (ix, row_top, row_bottom): RowSpan,
     vp_bottom: f32,
     row_count: usize,
 ) -> f32 {

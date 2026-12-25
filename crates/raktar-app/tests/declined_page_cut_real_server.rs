@@ -46,6 +46,7 @@ const SEED_COMMAND_NAME: &str = "seed-page-cut";
 const SEED_ACCEPTED_AT: i64 = 1;
 const STATE_DB_FILE: &str = "state.db";
 const KIND_RUN: &str = "run";
+const KIND_APPROVAL_REQUEST: &str = "approval_request";
 const KIND_ACTIVITY_ITEM: &str = "activity_item";
 const THREAD_STREAM_PREFIX: &str = "thread:";
 const RKM_HEADER: &str = "rkm1 1";
@@ -297,78 +298,14 @@ fn item_record_text(
     )
 }
 
-fn declined_request_change(
-    request_id: &str,
-    tool_item_id: &str,
-    detail: &str,
-    ordinal: u64,
-    started_at: &str,
-    completed_at: &str,
-) -> ReadModelChange {
-    let id = format!("request:{request_id}");
-    let body = format!(
-        "{{\"request_id\":\"{request_id}\",\"kind\":\"command\",\"detail\":\"{detail}\",\
-         \"started_at\":\"{started_at}\",\"completed_at\":\"{completed_at}\",\
-         \"approval_decision\":\"decline\",\"tool_item_id\":\"{tool_item_id}\"}}"
-    );
-    activity_item_change(
-        &id,
-        ordinal,
-        "approval_request",
-        "cancelled",
-        &body,
-        completed_at,
-    )
-}
-
-fn command_change(
-    item_id: &str,
-    ordinal: u64,
-    title: &str,
-    input: &str,
-    created_at: &str,
-    updated_at: &str,
-) -> ReadModelChange {
-    let body =
-        format!("{{\"title\":\"{title}\",\"input\":\"{input}\",\"created_at\":\"{created_at}\"}}");
-    activity_item_change(item_id, ordinal, "command", "cancelled", &body, updated_at)
-}
-
-fn pair_change_for_ordinal(ordinal: u64) -> Option<ReadModelChange> {
-    match ordinal {
-        ORDINAL_REQ_PAGE_2 => Some(declined_request_change(
-            REQ_PAGE_2_ID,
-            CMD_PAGE_2_ID,
-            "echo page-2",
-            ordinal,
-            STAMP_PAGE_2_START,
-            STAMP_PAGE_2_END,
-        )),
-        ORDINAL_CMD_PAGE_2 => Some(command_change(
-            CMD_PAGE_2_ID,
-            ordinal,
-            "Page two check",
-            "echo page-2",
-            STAMP_PAGE_2_START,
-            STAMP_PAGE_2_END,
-        )),
-        ORDINAL_REQ_PAGE_1 => Some(declined_request_change(
-            REQ_PAGE_1_ID,
-            CMD_PAGE_1_ID,
-            "echo page-1",
-            ordinal,
-            STAMP_PAGE_1_START,
-            STAMP_PAGE_1_END,
-        )),
-        ORDINAL_CMD_PAGE_1 => Some(command_change(
-            CMD_PAGE_1_ID,
-            ordinal,
-            "Page one check",
-            "echo page-1",
-            STAMP_PAGE_1_START,
-            STAMP_PAGE_1_END,
-        )),
-        _ => None,
+fn put_row(kind: &str, key: String, record_text: String, ordinal: u64) -> ReadModelChange {
+    let place = i64::try_from(ordinal).expect("ordinal fits i64");
+    ReadModelChange::Put {
+        kind: kind.to_string(),
+        key,
+        record_text,
+        thread_id: Some(THREAD_ID.to_string()),
+        place: Some(place),
     }
 }
 
@@ -380,51 +317,110 @@ fn activity_item_change(
     body: &str,
     updated_at: &str,
 ) -> ReadModelChange {
-    let place = i64::try_from(ordinal).expect("ordinal fits i64");
-    ReadModelChange::Put {
-        kind: KIND_ACTIVITY_ITEM.to_string(),
-        key: item_id.to_string(),
-        record_text: item_record_text(item_id, ordinal, item_type, status, body, updated_at),
-        thread_id: Some(THREAD_ID.to_string()),
-        place: Some(place),
-    }
+    let text = item_record_text(item_id, ordinal, item_type, status, body, updated_at);
+    put_row(KIND_ACTIVITY_ITEM, item_id.to_string(), text, ordinal)
 }
 
-fn message_change(
+fn declined_request_change(
+    req_id: &str,
+    tool_id: &str,
+    detail: &str,
+    ordinal: u64,
+    start: &str,
+    end: &str,
+) -> ReadModelChange {
+    let id = format!("request:{req_id}");
+    let body = format!(
+        "{{\"request_id\":\"{req_id}\",\"kind\":\"command\",\"detail\":\"{detail}\",\
+         \"started_at\":\"{start}\",\"completed_at\":\"{end}\",\
+         \"approval_decision\":\"decline\",\"tool_item_id\":\"{tool_id}\"}}"
+    );
+    activity_item_change(&id, ordinal, "approval_request", "cancelled", &body, end)
+}
+
+fn command_change(
     item_id: &str,
     ordinal: u64,
-    role: &str,
-    maker: &str,
-    text: &str,
-    stamp: &str,
+    title: &str,
+    input: &str,
+    start: &str,
+    end: &str,
 ) -> ReadModelChange {
-    let body = format!(
-        "{{\"role\":\"{role}\",\"maker\":\"{maker}\",\"text\":\"{text}\",\"created_at\":\"{stamp}\"}}"
-    );
-    activity_item_change(item_id, ordinal, "message", "completed", &body, stamp)
+    let body =
+        format!("{{\"title\":\"{title}\",\"input\":\"{input}\",\"created_at\":\"{start}\"}}");
+    activity_item_change(item_id, ordinal, "command", "cancelled", &body, end)
+}
+
+fn pair_item_change(ordinal: u64) -> Option<ReadModelChange> {
+    let change = match ordinal {
+        ORDINAL_REQ_PAGE_2 => declined_request_change(
+            REQ_PAGE_2_ID,
+            CMD_PAGE_2_ID,
+            "echo page-2",
+            ordinal,
+            STAMP_PAGE_2_START,
+            STAMP_PAGE_2_END,
+        ),
+        ORDINAL_CMD_PAGE_2 => command_change(
+            CMD_PAGE_2_ID,
+            ordinal,
+            "Page two check",
+            "echo page-2",
+            STAMP_PAGE_2_START,
+            STAMP_PAGE_2_END,
+        ),
+        ORDINAL_REQ_PAGE_1 => declined_request_change(
+            REQ_PAGE_1_ID,
+            CMD_PAGE_1_ID,
+            "echo page-1",
+            ordinal,
+            STAMP_PAGE_1_START,
+            STAMP_PAGE_1_END,
+        ),
+        ORDINAL_CMD_PAGE_1 => command_change(
+            CMD_PAGE_1_ID,
+            ordinal,
+            "Page one check",
+            "echo page-1",
+            STAMP_PAGE_1_START,
+            STAMP_PAGE_1_END,
+        ),
+        _ => return None,
+    };
+    Some(change)
 }
 
 fn item_change_for_ordinal(ordinal: u64) -> ReadModelChange {
-    if let Some(change) = pair_change_for_ordinal(ordinal) {
+    if let Some(change) = pair_item_change(ordinal) {
         return change;
     }
     match ordinal {
-        ORDINAL_START => message_change(
-            START_MSG_ID,
-            ordinal,
-            "user",
-            "user",
-            "Start long run.",
-            STAMP_START,
-        ),
-        ORDINAL_END => message_change(
-            END_MSG_ID,
-            ordinal,
-            "assistant",
-            "agent",
-            "Done.",
-            STAMP_END,
-        ),
+        ORDINAL_START => {
+            let body = format!(
+                "{{\"role\":\"user\",\"maker\":\"user\",\"text\":\"Start long run.\",\"created_at\":\"{STAMP_START}\"}}"
+            );
+            activity_item_change(
+                START_MSG_ID,
+                ordinal,
+                "message",
+                "completed",
+                &body,
+                STAMP_START,
+            )
+        }
+        ORDINAL_END => {
+            let body = format!(
+                "{{\"role\":\"assistant\",\"maker\":\"agent\",\"text\":\"Done.\",\"created_at\":\"{STAMP_END}\"}}"
+            );
+            activity_item_change(
+                END_MSG_ID,
+                ordinal,
+                "message",
+                "completed",
+                &body,
+                STAMP_END,
+            )
+        }
         _ => {
             let id = format!("notice-{ordinal:04}");
             let body = format!("{{\"text\":\"Step {ordinal}\"}}");
@@ -433,15 +429,30 @@ fn item_change_for_ordinal(ordinal: u64) -> ReadModelChange {
     }
 }
 
+fn approval_record_change(req_id: &str, ordinal: u64, start: &str, end: &str) -> ReadModelChange {
+    let text = format!(
+        "{RKM_HEADER} {{\"request_id\":\"{req_id}\",\"kind\":\"command\",\
+         \"state\":\"resolved\",\"approval_decision\":\"decline\",\"answer_state\":\"live\",\
+         \"created_at\":\"{start}\",\"resolved_at\":\"{end}\"}}"
+    );
+    put_row(KIND_APPROVAL_REQUEST, req_id.to_string(), text, ordinal)
+}
+
 fn build_seed_changes() -> Vec<ReadModelChange> {
-    let mut changes = Vec::with_capacity(usize::try_from(ORDINAL_END).expect("len") + 1);
-    changes.push(ReadModelChange::Put {
-        kind: KIND_RUN.to_string(),
-        key: RUN_ID.to_string(),
-        record_text: run_record_text(),
-        thread_id: Some(THREAD_ID.to_string()),
-        place: Some(1),
-    });
+    let mut changes = Vec::with_capacity(usize::try_from(ORDINAL_END).expect("len") + 3);
+    changes.push(put_row(KIND_RUN, RUN_ID.to_string(), run_record_text(), 1));
+    changes.push(approval_record_change(
+        REQ_PAGE_2_ID,
+        ORDINAL_REQ_PAGE_2,
+        STAMP_PAGE_2_START,
+        STAMP_PAGE_2_END,
+    ));
+    changes.push(approval_record_change(
+        REQ_PAGE_1_ID,
+        ORDINAL_REQ_PAGE_1,
+        STAMP_PAGE_1_START,
+        STAMP_PAGE_1_END,
+    ));
     for ordinal in ORDINAL_START..=ORDINAL_END {
         changes.push(item_change_for_ordinal(ordinal));
     }

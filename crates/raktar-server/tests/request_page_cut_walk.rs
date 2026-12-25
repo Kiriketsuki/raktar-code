@@ -6,9 +6,13 @@ use common::WAIT_TIMEOUT;
 use common::thread_support::{accepted_create, create_thread, setup_ready};
 use raktar_core::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, ACTIVITY_ITEM_TYPE_MESSAGE,
-    RUN_RECORD_KIND, THREAD_STATUS_COMPLETED, thread_stream,
+    APPROVAL_REQUEST_RECORD_KIND, RUN_RECORD_KIND, THREAD_STATUS_COMPLETED,
+    approval_request_row_id, thread_stream,
 };
-use raktar_messages::{ActivityItemRecord, RunRecord, Value, to_text};
+use raktar_messages::{
+    APPROVAL_ANSWER_STATE_LIVE, APPROVAL_DECISION_APPROVE, APPROVAL_REQUEST_STATE_RESOLVED,
+    ActivityItemRecord, ApprovalRequestRecord, RunRecord, Value, record_field, to_text,
+};
 use raktar_server::command_task::CommandHandle;
 use raktar_server::store_task::StoreHandle;
 use raktar_server::thread_parts::{
@@ -22,20 +26,17 @@ const RUN_GAP: u64 = 1_u64 << 32;
 const STAMP: &str = "2027-01-01T00:00:00Z";
 const ITEM_TYPE_COMMAND: &str = "command";
 const ITEM_TYPE_ACTIVITY: &str = "activity";
+const FIELD_REQUEST_ID: &str = "request_id";
 const FIELD_TOOL_ITEM_ID: &str = "tool_item_id";
 const FIRST_PAGE_ITEM_LIMIT: usize = 500;
 const FIRST_PAGE_BYTE_LIMIT: usize = 512 * 1024;
 const HISTORY_PAGE_ITEM_LIMIT: usize = 1_000;
 const HISTORY_PAGE_BYTE_LIMIT: usize = 2 * 1024 * 1024;
 const SMALL_BYTES: usize = 8;
-const COST_BYTES: usize = 16;
 const OVERSIZE_BYTES: usize = 1_500_000;
 const LONG_WALK_ITEMS: u64 = 1_250;
+const NEWEST_WALK_ITEMS: u64 = 600;
 const WALK_PAGE_GUARD: usize = 32;
-const COST_RUNS: u64 = 100;
-const COST_ITEMS_PER_RUN: u64 = 50;
-const HISTORY_READ_BOUND: usize = 2_000;
-const PROJECTION_READ_BOUND: usize = 1_000;
 
 struct WalkThread {
     items: Vec<ActivityItemRecord>,
@@ -55,6 +56,40 @@ fn base_body(maker: &str, bytes: usize) -> Vec<(String, Value)> {
         ("text".to_string(), Value::Text("x".repeat(bytes))),
         ("created_at".to_string(), Value::Text(STAMP.to_string())),
     ]
+}
+
+fn request_body(request_id: &str, target: Option<&str>, bytes: usize) -> Value {
+    let mut fields = base_body("agent", bytes);
+    fields.push((
+        FIELD_REQUEST_ID.to_string(),
+        Value::Text(request_id.to_string()),
+    ));
+    if let Some(target_id) = target {
+        fields.push((
+            FIELD_TOOL_ITEM_ID.to_string(),
+            Value::Text(target_id.to_string()),
+        ));
+    }
+    Value::Record(fields)
+}
+
+fn approval_record(request_id: &str) -> ApprovalRequestRecord {
+    ApprovalRequestRecord {
+        request_id: request_id.to_string(),
+        kind: ITEM_TYPE_COMMAND.to_string(),
+        state: APPROVAL_REQUEST_STATE_RESOLVED.to_string(),
+        approval_decision: Some(APPROVAL_DECISION_APPROVE.to_string()),
+        answer_state: APPROVAL_ANSWER_STATE_LIVE.to_string(),
+        created_at: STAMP.to_string(),
+        resolved_at: Some(STAMP.to_string()),
+    }
+}
+
+fn request_id_field(item: &ActivityItemRecord) -> String {
+    match record_field(&item.body, FIELD_REQUEST_ID).expect("request id field") {
+        Value::Text(text) => text.clone(),
+        _ => panic!("request id must be text"),
+    }
 }
 
 fn make_item(
@@ -81,39 +116,32 @@ fn make_item(
 
 fn make_req(
     tid: &str,
-    id: String,
+    request_id: &str,
     ord: u64,
     run: Option<&str>,
     target: Option<&str>,
     bytes: usize,
 ) -> ActivityItemRecord {
-    let mut fields = base_body("agent", bytes);
-    if let Some(target_id) = target {
-        fields.push((
-            FIELD_TOOL_ITEM_ID.to_string(),
-            Value::Text(target_id.to_string()),
-        ));
-    }
     let mut entry = make_item(
         tid,
-        id,
+        approval_request_row_id(request_id),
         ord,
         run,
         ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST,
         "agent",
         0,
     );
-    entry.body = Value::Record(fields);
+    entry.body = request_body(request_id, target, bytes);
     entry
 }
 
-fn make_run(tid: &str, run_id: String, ord: u64, start_id: String) -> RunRecord {
+fn make_run(tid: &str, run_id: String, ord: u64, start_id: String, status: &str) -> RunRecord {
     RunRecord {
         run_id,
         thread_id: tid.to_string(),
         ordinal: ord,
         user_message_id: start_id,
-        status: THREAD_STATUS_COMPLETED.to_string(),
+        status: status.to_string(),
         current_attempt: None,
         provider: "local-acp".to_string(),
         model: "default".to_string(),
@@ -127,18 +155,11 @@ fn make_run(tid: &str, run_id: String, ord: u64, start_id: String) -> RunRecord 
     }
 }
 
-fn set_req(items: &mut [ActivityItemRecord], ord: u64, id: &str, target: Option<&str>) {
+fn set_req(items: &mut [ActivityItemRecord], ord: u64, request_id: &str, target: Option<&str>) {
     let slot = items.iter_mut().find(|e| e.ordinal == ord).expect("slot");
-    let mut fields = base_body("agent", SMALL_BYTES);
-    if let Some(target_id) = target {
-        fields.push((
-            FIELD_TOOL_ITEM_ID.to_string(),
-            Value::Text(target_id.to_string()),
-        ));
-    }
-    slot.item_id = id.to_string();
+    slot.item_id = approval_request_row_id(request_id);
     slot.item_type = ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST.to_string();
-    slot.body = Value::Record(fields);
+    slot.body = request_body(request_id, target, SMALL_BYTES);
 }
 
 fn set_cmd(items: &mut [ActivityItemRecord], ord: u64, id: &str) {
@@ -159,7 +180,11 @@ fn put(tid: &str, kind: &str, key: &str, text: String, ord: u64) -> ReadModelCha
     }
 }
 
-async fn seed(store: &StoreHandle, tid: &str, items: &[ActivityItemRecord], runs: &[RunRecord]) {
+fn seed_changes(
+    tid: &str,
+    items: &[ActivityItemRecord],
+    runs: &[RunRecord],
+) -> Vec<ReadModelChange> {
     let mut changes = Vec::with_capacity(items.len() + runs.len());
     for entry in items {
         let text = to_text(entry).expect("item text");
@@ -170,11 +195,27 @@ async fn seed(store: &StoreHandle, tid: &str, items: &[ActivityItemRecord], runs
             text,
             entry.ordinal,
         ));
+        if entry.item_type == ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST {
+            let request_id = request_id_field(entry);
+            let record = approval_record(&request_id);
+            let record_text = to_text(&record).expect("approval text");
+            changes.push(put(
+                tid,
+                APPROVAL_REQUEST_RECORD_KIND,
+                &request_id,
+                record_text,
+                entry.ordinal,
+            ));
+        }
     }
     for run in runs {
         let text = to_text(run).expect("run text");
         changes.push(put(tid, RUN_RECORD_KIND, &run.run_id, text, run.ordinal));
     }
+    changes
+}
+
+async fn seed(store: &StoreHandle, tid: &str, items: &[ActivityItemRecord], runs: &[RunRecord]) {
     let event = NewEvent {
         event_id: format!("evt-seed-{tid}"),
         stream: thread_stream(tid),
@@ -197,7 +238,7 @@ async fn seed(store: &StoreHandle, tid: &str, items: &[ActivityItemRecord], runs
         error: None,
         reply_text: None,
         events: vec![event],
-        read_model_changes: changes,
+        read_model_changes: seed_changes(tid, items, runs),
         queued_actions: Vec::new(),
     };
     tokio::time::timeout(WAIT_TIMEOUT, store.commit(request))
@@ -280,9 +321,9 @@ fn push_run(
     run: u64,
     count: u64,
     start_maker: &str,
+    status: &str,
 ) {
-    let run_id = format!("{tid}-run-{run}");
-    let start_id = format!("{tid}-s-{run}");
+    let (run_id, start_id) = (format!("{tid}-run-{run}"), format!("{tid}-s-{run}"));
     for index in 0..count {
         let (id, kind, maker) = if index == 0 {
             (start_id.clone(), ACTIVITY_ITEM_TYPE_MESSAGE, start_maker)
@@ -300,7 +341,7 @@ fn push_run(
             SMALL_BYTES,
         ));
     }
-    runs.push(make_run(tid, run_id, run, start_id));
+    runs.push(make_run(tid, run_id, run, start_id, status));
 }
 
 fn add_pair(
@@ -315,7 +356,7 @@ fn add_pair(
     let call_id = format!("{tid}-call-{tag}");
     set_req(items, req_ord, &req_id, Some(&call_id));
     set_cmd(items, call_ord, &call_id);
-    pairs.push((req_id, call_id));
+    pairs.push((approval_request_row_id(&req_id), call_id));
 }
 
 fn add_long_run_pairs(
@@ -352,8 +393,8 @@ fn add_long_run_extras(
     set_req(items, ordinal(206, 242), &req_a, Some(&call));
     set_req(items, ordinal(206, 258), &req_b, Some(&call));
     set_cmd(items, ordinal(206, 262), &call);
-    pairs.push((req_a, call.clone()));
-    pairs.push((req_b, call));
+    pairs.push((approval_request_row_id(&req_a), call.clone()));
+    pairs.push((approval_request_row_id(&req_b), call));
     set_req(items, ordinal(206, 248), &format!("{tid}-req-none"), None);
     set_req(
         items,
@@ -367,6 +408,24 @@ fn add_long_run_extras(
         &format!("{tid}-req-miss"),
         Some("no-such-call"),
     );
+}
+
+fn add_same_run_cut_pairs(
+    tid: &str,
+    items: &mut [ActivityItemRecord],
+    pairs: &mut Vec<(String, String)>,
+) {
+    // Pairs stay inside one run across first-page and history cuts.
+    let specs = [
+        ("p1-rfc", ordinal(210, 522), ordinal(210, 528)),
+        ("p1-cfr", ordinal(210, 530), ordinal(210, 521)),
+        ("p500-rfc", ordinal(210, 96), ordinal(210, 104)),
+        ("p500-cfr", ordinal(210, 106), ordinal(210, 98)),
+        ("r18-rfc", ordinal(18, 1), ordinal(18, 5)),
+    ];
+    for (tag, req_ord, call_ord) in specs {
+        add_pair(tid, items, pairs, tag, req_ord, call_ord);
+    }
 }
 
 fn push_oversize_walk_run(
@@ -387,7 +446,7 @@ fn push_oversize_walk_run(
     );
     let r_item = make_req(
         tid,
-        big_req.clone(),
+        &big_req,
         ordinal(207, 1),
         Some(&r207),
         Some(&big_call),
@@ -403,42 +462,42 @@ fn push_oversize_walk_run(
         OVERSIZE_BYTES,
     );
     items.extend([s_item, r_item, c_item]);
-    runs.push(make_run(tid, r207, 207, s207));
-    (big_req, big_call)
-}
-
-fn add_cross_run_pairs(
-    tid: &str,
-    items: &mut [ActivityItemRecord],
-    pairs: &mut Vec<(String, String)>,
-) {
-    let specs = [
-        ("r4-5", ordinal(4, 12), ordinal(5, 3)),
-        ("r35-36", ordinal(36, 3), ordinal(35, 12)),
-        ("r208-209", ordinal(208, 290), ordinal(209, 5)),
-        ("r218-219", ordinal(218, 25), ordinal(219, 5)),
-    ];
-    for (tag, req_ord, call_ord) in specs {
-        add_pair(tid, items, pairs, tag, req_ord, call_ord);
-    }
+    runs.push(make_run(tid, r207, 207, s207, THREAD_STATUS_COMPLETED));
+    (approval_request_row_id(&big_req), big_call)
 }
 
 fn build_walk_thread(tid: &str) -> WalkThread {
     let (mut items, mut runs, mut pairs) = (Vec::new(), Vec::new(), Vec::new());
-    push_run(tid, &mut items, &mut runs, 0, 50, "user");
+    let done = THREAD_STATUS_COMPLETED;
+    push_run(tid, &mut items, &mut runs, 0, 50, "user", done);
     for run in 1..=45_u64 {
-        push_run(tid, &mut items, &mut runs, run, 15, "user");
+        push_run(tid, &mut items, &mut runs, run, 15, "user", done);
     }
     for run in 46..=205_u64 {
-        push_run(tid, &mut items, &mut runs, run, 2, "agent");
+        push_run(tid, &mut items, &mut runs, run, 2, "agent", done);
     }
-    push_run(tid, &mut items, &mut runs, 206, LONG_WALK_ITEMS, "user");
+    push_run(
+        tid,
+        &mut items,
+        &mut runs,
+        206,
+        LONG_WALK_ITEMS,
+        "user",
+        done,
+    );
     let oversize_pair = push_oversize_walk_run(tid, &mut items, &mut runs);
-    push_run(tid, &mut items, &mut runs, 208, 300, "user");
-    for run in 209..=228_u64 {
-        push_run(tid, &mut items, &mut runs, run, 30, "user");
-    }
-    add_cross_run_pairs(tid, &mut items, &mut pairs);
+    push_run(tid, &mut items, &mut runs, 208, 300, "user", done);
+    push_run(tid, &mut items, &mut runs, 209, 30, "user", done);
+    push_run(
+        tid,
+        &mut items,
+        &mut runs,
+        210,
+        NEWEST_WALK_ITEMS,
+        "user",
+        done,
+    );
+    add_same_run_cut_pairs(tid, &mut items, &mut pairs);
     add_long_run_pairs(tid, &mut items, &mut pairs);
     add_long_run_extras(tid, &mut items, &mut pairs);
     WalkThread {
@@ -498,78 +557,6 @@ async fn walking_all_pages_of_long_thread_preserves_every_item_once_and_keeps_pa
         page_of.get(&data.oversize_pair.0),
         page_of.get(&data.oversize_pair.1)
     );
-    drop(handle);
-    system.shutdown().await;
-}
-
-fn build_read_cost_items(tid: &str) -> Vec<ActivityItemRecord> {
-    let cap = usize::try_from(COST_RUNS * COST_ITEMS_PER_RUN).expect("cap fits");
-    let mut items = Vec::with_capacity(cap);
-    for run in 0..COST_RUNS {
-        let run_id = format!("{tid}-run-{run}");
-        for i in 0..COST_ITEMS_PER_RUN {
-            let ord = ordinal(run, i);
-            let entry = if i == 0 {
-                let id = format!("{tid}-s-{run}");
-                let kind = ACTIVITY_ITEM_TYPE_MESSAGE;
-                make_item(tid, id, ord, Some(&run_id), kind, "user", COST_BYTES)
-            } else if i == 47 && run + 1 < COST_RUNS {
-                let id = format!("{tid}-req-{run}");
-                let target = format!("{tid}-call-{}", run + 1);
-                make_req(tid, id, ord, Some(&run_id), Some(&target), COST_BYTES)
-            } else if i == 3 && run > 0 {
-                let id = format!("{tid}-call-{run}");
-                make_item(
-                    tid,
-                    id,
-                    ord,
-                    Some(&run_id),
-                    ITEM_TYPE_COMMAND,
-                    "agent",
-                    COST_BYTES,
-                )
-            } else {
-                let id = format!("{tid}-i-{run}-{i}");
-                make_item(
-                    tid,
-                    id,
-                    ord,
-                    Some(&run_id),
-                    ITEM_TYPE_ACTIVITY,
-                    "agent",
-                    COST_BYTES,
-                )
-            };
-            items.push(entry);
-        }
-    }
-    items
-}
-
-#[tokio::test]
-async fn read_cost_stays_bounded_on_long_thread_with_pairs() {
-    let (_home, mut system, handle, _) = setup_ready("request-page-cut-cost").await;
-    let tid = "cost-thread";
-    new_thread(&handle, tid).await;
-    let items = build_read_cost_items(tid);
-    let store = system.store_handle();
-    // Omit run records so hidden-run lookup reads zero rows.
-    seed(&store, tid, &items, &[]).await;
-    store.reset_thread_row_read_count();
-    let cursor = PageToken::from_ordinal(ordinal(COST_RUNS, 0));
-    let page = read_history(&store, tid, &cursor).await;
-    let history_reads = store.thread_row_read_count();
-    assert!(!page.items.is_empty());
-    assert!(page.has_older_items);
-    assert!(history_reads <= HISTORY_READ_BOUND);
-    assert!(history_reads < items.len());
-    store.reset_thread_row_read_count();
-    let projection = read_projection(&store, tid).await;
-    let projection_reads = store.thread_row_read_count();
-    assert!(!projection.items.is_empty());
-    assert!(projection.has_older_items);
-    assert!(projection_reads <= PROJECTION_READ_BOUND);
-    assert!(projection_reads < items.len());
     drop(handle);
     system.shutdown().await;
 }

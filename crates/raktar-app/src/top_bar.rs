@@ -7,6 +7,7 @@ use gpui::{
     Role, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::control_look::{
     ControlLook, apply_control_look, remove_window_focus_state, with_sign_control_hint,
 };
@@ -358,11 +359,10 @@ fn letter_tile_view(tile: &LetterTile) -> Div {
 
 fn project_name_text(text: &str, color: u32) -> impl IntoElement {
     let label = text.to_string();
-    div()
+    let name = div()
         .id("top-bar-project-name")
-        .debug_selector(|| "top-bar-project-name".to_string())
-        .role(Role::Label)
-        .aria_value(label.clone())
+        .debug_selector(|| "top-bar-project-name".to_string());
+    as_accessible_label(name, label.clone())
         .text_size(px(TOP_BAR_TEXT_SIZE))
         .text_color(rgb(color))
         .child(label)

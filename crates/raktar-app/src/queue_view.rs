@@ -658,18 +658,15 @@ pub fn render_queue_edit_notice(
         props.origin,
         on_close,
     ));
-    let row = notice_row_shell(props.theme, props.notice.text.clone())
-        .child(text_el)
-        .child(actions);
+    let row = notice_row_shell(props.theme).child(text_el).child(actions);
     div().w_full().flex_none().child(row)
 }
 
-fn notice_row_shell(theme: &Theme, aria_label: String) -> Stateful<Div> {
+fn notice_row_shell(theme: &Theme) -> Stateful<Div> {
     div()
         .id(queue_texts::EDIT_NOTICE_ID)
         .debug_selector(|| queue_texts::EDIT_NOTICE_ID.to_string())
         .role(Role::Alert)
-        .aria_label(aria_label)
         .flex()
         .flex_wrap()
         .items_center()
@@ -699,6 +696,7 @@ fn render_queue_notice_text(
             palette: props.theme.palette,
             focus: props.text_focus,
             single_line: false,
+            expose_label: true,
         },
         text_actions,
     )

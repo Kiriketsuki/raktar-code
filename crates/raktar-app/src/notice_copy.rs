@@ -178,7 +178,7 @@ fn attach_text_handlers(
 fn attach_copy_key_handler(
     element: Stateful<Div>,
     has_selection: bool,
-    on_copy: NoticeCopyAction,
+    on_copy: TextUnitAction,
 ) -> Stateful<Div> {
     element.on_key_down(move |event: &KeyDownEvent, window, cx| {
         if has_selection && is_primary_copy_key(event, cx) {

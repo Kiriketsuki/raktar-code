@@ -1,10 +1,10 @@
+mod support;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{
     DRAFT_WRITE_DELAY_MS, Draft, LOCAL_STATE_RETRY_DELAY_MS, LocalState, PromotionTarget,
@@ -21,11 +21,11 @@ use raktar_app::storage::{
     DRAFTS_FILE, FileStateStore, LocalStateStore, StorageError, THREAD_TEXTS_FILE,
 };
 use raktar_app::window_placement::Placement;
+use support::composer::wait_for;
+use support::state_wait::{wait_for_retry_schedule_at, wait_for_saved_state as wait_saved};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-const WAIT_LIMIT: Duration = Duration::from_secs(5);
-const WAIT_STEP: Duration = Duration::from_millis(10);
 const START_MS: i64 = 1_000;
 const EARLY_CLOSE_MS: i64 = 100;
 const DRAFT_SEND_OFFSET_MS: i64 = 100;
@@ -164,17 +164,6 @@ impl RetryHarness {
     }
 }
 
-fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while started.elapsed() < WAIT_LIMIT {
-        if condition() {
-            return true;
-        }
-        thread::sleep(WAIT_STEP);
-    }
-    condition()
-}
-
 fn wait_for_retry_schedule(
     runner: &mut StateWriteRunner,
     attempts: &AtomicUsize,
@@ -183,10 +172,11 @@ fn wait_for_retry_schedule(
 ) {
     runner.poll(due_ms);
     assert!(wait_for(|| attempts.load(Ordering::SeqCst) >= 1));
-    assert!(wait_for(|| {
-        runner.poll(drain_ms);
-        runner.has_pending_writes()
-    }));
+    assert!(wait_for_retry_schedule_at(
+        runner,
+        drain_ms,
+        drain_ms + LOCAL_STATE_RETRY_DELAY_MS,
+    ));
 }
 
 fn sample_draft() -> Draft {
@@ -336,11 +326,11 @@ fn spec14_b27_b28_spec09_b70_b71_discard_draft_waits_300ms_and_persists_removal(
     assert!(!runner.state().drafts.contains_key(DRAFT_ID));
     runner.poll(START_MS + DRAFT_WRITE_DELAY_MS - 1);
     assert_eq!(store.load_state().drafts.get(DRAFT_ID), Some(&draft));
-    runner.poll(START_MS + DRAFT_WRITE_DELAY_MS);
-    assert!(wait_for(|| !store
-        .load_state()
-        .drafts
-        .contains_key(DRAFT_ID)));
+    assert!(wait_saved(
+        &mut runner,
+        START_MS + DRAFT_WRITE_DELAY_MS,
+        || !store.load_state().drafts.contains_key(DRAFT_ID)
+    ));
     runner.shutdown(START_MS + DRAFT_WRITE_DELAY_MS + 1);
     let reloaded = FileStateStore::new(dir.path()).load_state();
     assert!(!reloaded.drafts.contains_key(DRAFT_ID));
@@ -360,11 +350,11 @@ fn spec14_b27_b28_spec09_b70_b71_undo_draft_restores_choices_and_persists() {
         START_MS,
     );
     runner.set_drafts(discarded.state.drafts, START_MS);
-    runner.poll(START_MS + DRAFT_WRITE_DELAY_MS);
-    assert!(wait_for(|| !store
-        .load_state()
-        .drafts
-        .contains_key(DRAFT_ID)));
+    assert!(wait_saved(
+        &mut runner,
+        START_MS + DRAFT_WRITE_DELAY_MS,
+        || !store.load_state().drafts.contains_key(DRAFT_ID)
+    ));
     let undo_ms = START_MS + UNDO_DELAY_MS;
     let restored = apply_undo(runner.state().clone(), discarded.undo, undo_ms);
     assert!(restored.conflicts.is_empty());
@@ -373,10 +363,11 @@ fn spec14_b27_b28_spec09_b70_b71_undo_draft_restores_choices_and_persists() {
     assert_eq!(runner.state().drafts.get(DRAFT_ID), Some(&draft));
     runner.poll(undo_ms + DRAFT_WRITE_DELAY_MS - 1);
     assert!(!store.load_state().drafts.contains_key(DRAFT_ID));
-    runner.poll(undo_ms + DRAFT_WRITE_DELAY_MS);
-    assert!(wait_for(|| {
-        store.load_state().drafts.get(DRAFT_ID) == Some(&draft)
-    }));
+    assert!(wait_saved(
+        &mut runner,
+        undo_ms + DRAFT_WRITE_DELAY_MS,
+        || store.load_state().drafts.get(DRAFT_ID) == Some(&draft)
+    ));
     runner.shutdown(undo_ms + DRAFT_WRITE_DELAY_MS + 1);
     let reloaded = FileStateStore::new(dir.path()).load_state();
     assert_eq!(reloaded.drafts.get(DRAFT_ID), Some(&draft));
@@ -434,12 +425,15 @@ fn spec14_b166_b27_b28_spec09_b72_b71_discard_thread_text_keeps_send_copy() {
         store.load_state().thread_texts.unsent_text(&key),
         Some(UNSENT_TEXT)
     );
-    runner.poll(START_MS + THREAD_TEXT_WRITE_DELAY_MS);
-    assert!(wait_for(|| {
-        let loaded = store.load_state();
-        loaded.thread_texts.unsent_text(&key).is_none()
-            && loaded.thread_texts.send_copy(&key, MSG_ID) == Some(SENT_TEXT)
-    }));
+    assert!(wait_saved(
+        &mut runner,
+        START_MS + THREAD_TEXT_WRITE_DELAY_MS,
+        || {
+            let loaded = store.load_state();
+            loaded.thread_texts.unsent_text(&key).is_none()
+                && loaded.thread_texts.send_copy(&key, MSG_ID) == Some(SENT_TEXT)
+        }
+    ));
     runner.shutdown(START_MS + THREAD_TEXT_WRITE_DELAY_MS + 1);
     let reloaded = FileStateStore::new(dir.path()).load_state();
     assert_eq!(reloaded.thread_texts.unsent_text(&key), None);
@@ -465,10 +459,11 @@ fn spec14_b166_b27_b28_spec09_b72_b71_undo_thread_text_restores_memory_and_disk(
     );
     runner.set_thread_text(&key, String::new(), START_MS);
     assert_eq!(runner.thread_texts_revision(), 1);
-    runner.poll(START_MS + THREAD_TEXT_WRITE_DELAY_MS);
-    assert!(wait_for(|| {
-        store.load_state().thread_texts.unsent_text(&key).is_none()
-    }));
+    assert!(wait_saved(
+        &mut runner,
+        START_MS + THREAD_TEXT_WRITE_DELAY_MS,
+        || store.load_state().thread_texts.unsent_text(&key).is_none()
+    ));
     let undo_ms = START_MS + UNDO_DELAY_MS;
     let restored = apply_undo(runner.state().clone(), discarded.undo, undo_ms);
     assert!(restored.conflicts.is_empty());
@@ -480,10 +475,11 @@ fn spec14_b166_b27_b28_spec09_b72_b71_undo_thread_text_restores_memory_and_disk(
     );
     runner.poll(undo_ms + THREAD_TEXT_WRITE_DELAY_MS - 1);
     assert_eq!(store.load_state().thread_texts.unsent_text(&key), None);
-    runner.poll(undo_ms + THREAD_TEXT_WRITE_DELAY_MS);
-    assert!(wait_for(|| {
-        store.load_state().thread_texts.unsent_text(&key) == Some(UNSENT_TEXT)
-    }));
+    assert!(wait_saved(
+        &mut runner,
+        undo_ms + THREAD_TEXT_WRITE_DELAY_MS,
+        || store.load_state().thread_texts.unsent_text(&key) == Some(UNSENT_TEXT)
+    ));
     runner.shutdown(undo_ms + THREAD_TEXT_WRITE_DELAY_MS + 1);
     let reloaded = FileStateStore::new(dir.path()).load_state();
     assert_eq!(reloaded.thread_texts.unsent_text(&key), Some(UNSENT_TEXT));
@@ -656,10 +652,11 @@ fn spec14_e12_failed_draft_discard_retries_after_500ms_and_persists() {
     runner.poll(drain_ms + LOCAL_STATE_RETRY_DELAY_MS - 1);
     assert_eq!(harness.good.load_state().drafts.get(DRAFT_ID), Some(&draft));
     harness.fail.store(false, Ordering::SeqCst);
-    runner.poll(drain_ms + LOCAL_STATE_RETRY_DELAY_MS);
-    assert!(wait_for(|| {
-        !harness.good.load_state().drafts.contains_key(DRAFT_ID)
-    }));
+    assert!(wait_saved(
+        &mut runner,
+        drain_ms + LOCAL_STATE_RETRY_DELAY_MS,
+        || !harness.good.load_state().drafts.contains_key(DRAFT_ID)
+    ));
     runner.shutdown(drain_ms + LOCAL_STATE_RETRY_DELAY_MS + 1);
 }
 
@@ -697,10 +694,11 @@ fn spec14_e12_failed_draft_undo_retries_after_500ms_and_persists() {
     runner.poll(drain_ms + LOCAL_STATE_RETRY_DELAY_MS - 1);
     assert!(!harness.good.load_state().drafts.contains_key(DRAFT_ID));
     harness.fail.store(false, Ordering::SeqCst);
-    runner.poll(drain_ms + LOCAL_STATE_RETRY_DELAY_MS);
-    assert!(wait_for(|| {
-        harness.good.load_state().drafts.get(DRAFT_ID) == Some(&draft)
-    }));
+    assert!(wait_saved(
+        &mut runner,
+        drain_ms + LOCAL_STATE_RETRY_DELAY_MS,
+        || harness.good.load_state().drafts.get(DRAFT_ID) == Some(&draft)
+    ));
     runner.shutdown(drain_ms + LOCAL_STATE_RETRY_DELAY_MS + 1);
 }
 
@@ -740,8 +738,11 @@ fn spec14_e12_failed_thread_discard_retries_after_500ms_and_persists() {
         Some(UNSENT_TEXT)
     );
     harness.fail.store(false, Ordering::SeqCst);
-    runner.poll(drain_ms + LOCAL_STATE_RETRY_DELAY_MS);
-    assert!(wait_for(|| loaded_unsent(&harness.good, &key).is_none()));
+    assert!(wait_saved(
+        &mut runner,
+        drain_ms + LOCAL_STATE_RETRY_DELAY_MS,
+        || loaded_unsent(&harness.good, &key).is_none()
+    ));
     runner.shutdown(drain_ms + LOCAL_STATE_RETRY_DELAY_MS + 1);
 }
 
@@ -785,9 +786,10 @@ fn spec14_e12_failed_thread_undo_retries_after_500ms_and_persists() {
     runner.poll(drain_ms + LOCAL_STATE_RETRY_DELAY_MS - 1);
     assert_eq!(loaded_unsent(&harness.good, &key), None);
     harness.fail.store(false, Ordering::SeqCst);
-    runner.poll(drain_ms + LOCAL_STATE_RETRY_DELAY_MS);
-    assert!(wait_for(|| {
-        loaded_unsent(&harness.good, &key).as_deref() == Some(UNSENT_TEXT)
-    }));
+    assert!(wait_saved(
+        &mut runner,
+        drain_ms + LOCAL_STATE_RETRY_DELAY_MS,
+        || loaded_unsent(&harness.good, &key).as_deref() == Some(UNSENT_TEXT)
+    ));
     runner.shutdown(drain_ms + LOCAL_STATE_RETRY_DELAY_MS + 1);
 }

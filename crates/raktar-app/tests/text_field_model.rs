@@ -391,24 +391,33 @@ fn r1_4_word_scans_take_linear_steps_on_long_lines() {
     );
 }
 
+fn platform_primary(platform: Platform) -> KeyModifiers {
+    match platform {
+        Platform::MacOs => KeyModifiers {
+            platform: true,
+            ..KeyModifiers::default()
+        },
+        Platform::Other => KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        },
+    }
+}
+
 #[test]
 fn r1_3_mac_and_other_system_keys_map_to_commands() {
-    let primary = KeyModifiers {
-        shift: false,
-        alt: false,
-        primary: true,
-    };
+    let mac = platform_primary(Platform::MacOs);
+    let other = platform_primary(Platform::Other);
     let alt = KeyModifiers {
-        shift: false,
         alt: true,
-        primary: false,
+        ..KeyModifiers::default()
     };
     assert_eq!(
         command_for_key("left", alt, Platform::MacOs),
         Some(MoveCommand::WordLeft)
     );
     assert_eq!(
-        command_for_key("left", primary, Platform::MacOs),
+        command_for_key("left", mac, Platform::MacOs),
         Some(MoveCommand::Home)
     );
     assert_eq!(
@@ -416,7 +425,7 @@ fn r1_3_mac_and_other_system_keys_map_to_commands() {
         Some(MoveCommand::WordBackspace)
     );
     assert_eq!(
-        command_for_key("left", primary, Platform::Other),
+        command_for_key("left", other, Platform::Other),
         Some(MoveCommand::WordLeft)
     );
     assert_eq!(
@@ -424,56 +433,46 @@ fn r1_3_mac_and_other_system_keys_map_to_commands() {
         Some(MoveCommand::Home)
     );
     assert_eq!(
-        command_for_key("backspace", primary, Platform::Other),
+        command_for_key("backspace", other, Platform::Other),
         Some(MoveCommand::WordBackspace)
     );
-    let redo = KeyModifiers {
-        shift: true,
-        ..primary
-    };
     assert_eq!(
-        command_for_key("z", primary, Platform::Other),
+        command_for_key("z", other, Platform::Other),
         Some(MoveCommand::Undo)
     );
     assert_eq!(
-        command_for_key("z", redo, Platform::MacOs),
+        command_for_key("z", KeyModifiers { shift: true, ..mac }, Platform::MacOs),
+        Some(MoveCommand::Redo)
+    );
+    assert_eq!(
+        command_for_key("y", other, Platform::Other),
         Some(MoveCommand::Redo)
     );
 }
 
 #[test]
-fn r1_10_shortcuts_do_not_fire_with_alt() {
-    let primary_alt = KeyModifiers {
-        shift: false,
-        alt: true,
-        primary: true,
-    };
-    for key in ["a", "c", "x", "v"] {
-        for platform in [Platform::MacOs, Platform::Other] {
-            assert_eq!(command_for_key(key, primary_alt, platform), None);
+fn r1_10_shortcuts_need_primary_alone() {
+    for platform in [Platform::MacOs, Platform::Other] {
+        let primary = platform_primary(platform);
+        let alt = KeyModifiers {
+            alt: true,
+            ..primary
+        };
+        let shift = KeyModifiers {
+            shift: true,
+            ..primary
+        };
+        for (key, expected) in [
+            ("a", MoveCommand::SelectAll),
+            ("c", MoveCommand::Copy),
+            ("x", MoveCommand::Cut),
+            ("v", MoveCommand::Paste),
+        ] {
+            assert_eq!(command_for_key(key, primary, platform), Some(expected));
+            assert_eq!(command_for_key(key, alt, platform), None);
+            assert_eq!(command_for_key(key, shift, platform), None);
         }
     }
-    let primary = KeyModifiers {
-        shift: false,
-        alt: false,
-        primary: true,
-    };
-    assert_eq!(
-        command_for_key("a", primary, Platform::Other),
-        Some(MoveCommand::SelectAll)
-    );
-    assert_eq!(
-        command_for_key("c", primary, Platform::Other),
-        Some(MoveCommand::Copy)
-    );
-    assert_eq!(
-        command_for_key("x", primary, Platform::Other),
-        Some(MoveCommand::Cut)
-    );
-    assert_eq!(
-        command_for_key("v", primary, Platform::Other),
-        Some(MoveCommand::Paste)
-    );
 }
 
 #[test]

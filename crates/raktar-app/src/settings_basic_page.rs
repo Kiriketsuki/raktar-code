@@ -6,14 +6,31 @@ use gpui::{AnyElement, ClickEvent, Context, Role, Window, div, px, rgb};
 use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::preferences::{ClockFormat, DevicePreferences, InterfaceLanguage};
 use crate::settings_controls::{render_page_heading, render_radio_option, render_setting_section};
-use crate::settings_model::{CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice};
+use crate::settings_model::{CLOCK_FORMATS, INTERFACE_LANGUAGES, PreferenceChoice, SettingsPageId};
 use crate::settings_screen::SettingsScreen;
+use crate::settings_search_model::SettingEntry;
 use crate::settings_texts as texts;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, SETTINGS_CONTENT_PADDING, TEXT_SIZE_BODY,
     Theme,
 };
+
+pub const ROW_LANGUAGE_ID: &str = "settings-row-language";
+pub const ROW_CLOCK_ID: &str = "settings-row-clock";
+
+const LANGUAGE_ENTRY: SettingEntry = SettingEntry {
+    row_id: ROW_LANGUAGE_ID,
+    name: texts::SETTING_LANGUAGE,
+    description: texts::SETTING_LANGUAGE_DESCRIPTION,
+};
+const CLOCK_ENTRY: SettingEntry = SettingEntry {
+    row_id: ROW_CLOCK_ID,
+    name: texts::SETTING_CLOCK,
+    description: texts::SETTING_CLOCK_DESCRIPTION,
+};
+
+pub const SEARCH_ENTRIES: &[SettingEntry] = &[LANGUAGE_ENTRY, CLOCK_ENTRY];
 
 pub(crate) fn render(
     screen: &SettingsScreen,
@@ -78,7 +95,15 @@ fn render_language_section(
             click,
         ));
     }
-    render_setting_section(theme, texts::SETTING_LANGUAGE, options)
+    render_setting_section(
+        theme,
+        SettingsPageId::BasicPreferences,
+        LANGUAGE_ENTRY,
+        &screen.page_scroll,
+        &screen.page_bar,
+        &screen.pending_scroll,
+        options,
+    )
 }
 
 fn render_clock_section(
@@ -105,7 +130,15 @@ fn render_clock_section(
             click,
         ));
     }
-    render_setting_section(theme, texts::SETTING_CLOCK, options)
+    render_setting_section(
+        theme,
+        SettingsPageId::BasicPreferences,
+        CLOCK_ENTRY,
+        &screen.page_scroll,
+        &screen.page_bar,
+        &screen.pending_scroll,
+        options,
+    )
 }
 
 fn render_restore_control(

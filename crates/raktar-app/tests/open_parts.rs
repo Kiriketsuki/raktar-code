@@ -57,3 +57,59 @@ fn b48_busy_top_part_keeps_its_place_and_consumes_escape() {
     assert_eq!(outcome, EscapeOutcome::NotConsumed);
     assert!(parts.escape_is_free(false));
 }
+
+#[test]
+fn frame_overlays_stay_above_other_frame_overlays_and_below_non_overlays() {
+    let parts = OpenParts::new()
+        .open("settings-screen")
+        .open("settings-search-query")
+        .open("work-panel-overlay")
+        .open("sidebar-overlay");
+    let ids: Vec<&str> = parts.part_ids().collect();
+    assert_eq!(
+        ids,
+        vec![
+            "work-panel-overlay",
+            "sidebar-overlay",
+            "settings-screen",
+            "settings-search-query",
+        ]
+    );
+    assert!(!parts.has_part_above("settings-screen", &["settings-search-query"]));
+    let (parts, first) = parts.escape(false);
+    assert_eq!(
+        first,
+        EscapeOutcome::ClosedTop("settings-search-query".to_string())
+    );
+    let (parts, second) = parts.escape(false);
+    assert_eq!(
+        second,
+        EscapeOutcome::ClosedTop("settings-screen".to_string())
+    );
+    let (parts, third) = parts.escape(false);
+    assert_eq!(
+        third,
+        EscapeOutcome::ClosedTop("sidebar-overlay".to_string())
+    );
+    let (parts, fourth) = parts.escape(false);
+    assert_eq!(
+        fourth,
+        EscapeOutcome::ClosedTop("work-panel-overlay".to_string())
+    );
+    assert!(parts.is_empty());
+}
+
+#[test]
+fn frame_overlay_opened_on_resize_keeps_inner_menu_on_top() {
+    let parts = OpenParts::new()
+        .open("work-panel-menu")
+        .open("work-panel-overlay");
+    let ids: Vec<&str> = parts.part_ids().collect();
+    assert_eq!(ids, vec!["work-panel-overlay", "work-panel-menu"]);
+    let (parts, first) = parts.escape(false);
+    assert_eq!(
+        first,
+        EscapeOutcome::ClosedTop("work-panel-menu".to_string())
+    );
+    assert_eq!(parts.top(), Some("work-panel-overlay"));
+}

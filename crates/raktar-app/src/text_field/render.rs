@@ -28,6 +28,7 @@ use crate::scroll_bar_view::{
 use crate::theme;
 
 const FIELD_DEBUG_SELECTOR: &str = "text-field";
+const FIELD_PLACEHOLDER_SELECTOR: &str = "text-field-placeholder";
 
 struct FieldLook {
     palette: theme::Palette,
@@ -47,13 +48,14 @@ impl Render for TextFieldView {
             let layout = self.layout.borrow();
             field_height(&layout)
         };
-        let (role, description, value, enabled) = {
+        let (role, description, value, enabled, placeholder) = {
             let model = self.model.borrow();
             (
                 field_role(&model),
                 accessibility_description(&model, &self.props),
                 accessibility_value(&model, window),
                 model.mode() != FieldMode::Disabled,
+                placeholder_text(&model, self.props.placeholder.as_ref()),
             )
         };
         let mut stats = self.stats.borrow_mut();
@@ -74,6 +76,7 @@ impl Render for TextFieldView {
             role,
             description,
             value,
+            placeholder,
             look,
         )
     }
@@ -88,6 +91,7 @@ fn field_element(
     role: Role,
     description: Option<String>,
     value: Option<String>,
+    placeholder: Option<SharedString>,
     look: FieldLook,
 ) -> Stateful<Div> {
     let selector = format!("text-field-{:x}", cx.entity_id().as_u64());
@@ -104,27 +108,40 @@ fn field_element(
     if let Some(value) = value {
         element = element.aria_value(value);
     }
-    let element =
-        element
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+    let element = attach_field_events(element, cx);
+    style_field(
+        element,
+        view,
+        shared,
+        total_height,
+        disabled_reason,
+        placeholder,
+        look,
+    )
+}
+
+fn attach_field_events(element: Stateful<Div>, cx: &mut Context<TextFieldView>) -> Stateful<Div> {
+    element
+        .on_key_down(
+            cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.on_key_down(event, window, cx)
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.on_mouse_down(event, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    this.on_mouse_up(event, window, cx)
-                }),
-            )
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                this.on_scroll(event, window, cx)
-            }));
-    style_field(element, view, shared, total_height, disabled_reason, look)
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.on_mouse_down(event, window, cx)
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                this.on_mouse_up(event, window, cx)
+            }),
+        )
+        .on_scroll(
+            cx.listener(|this, event: &ScrollEvent, window, cx| this.on_scroll(event, window, cx)),
+        )
 }
 
 fn style_field(
@@ -133,6 +150,7 @@ fn style_field(
     shared: PaintShared,
     total_height: f32,
     disabled_reason: Option<String>,
+    placeholder: Option<SharedString>,
     look: FieldLook,
 ) -> Stateful<Div> {
     let scroll_overlay = view.scroll_bar.clone().map(|bar| {
@@ -144,6 +162,7 @@ fn style_field(
             .w(px(theme::SCROLL_BAR_HIT_WIDTH))
             .child(bar)
     });
+    let placeholder_child = placeholder.map(|text| placeholder_element(text, look.palette));
     let styled = element
         .relative()
         .w(px(view.props.width))
@@ -156,6 +175,7 @@ fn style_field(
             rgb(look.palette.border)
         })
         .overflow_hidden()
+        .children(placeholder_child)
         .child(field_canvas(shared))
         .children(scroll_overlay);
     apply_control_look(
@@ -169,6 +189,27 @@ fn style_field(
         )
         .with_disabled_reason(disabled_reason),
     )
+}
+
+fn placeholder_text(model: &TextModel, placeholder: Option<&SharedString>) -> Option<SharedString> {
+    let text = placeholder?;
+    let empty_single_line = model.line_count() == 1 && model.is_empty();
+    if empty_single_line && model.composition_range().is_none() {
+        Some(text.clone())
+    } else {
+        None
+    }
+}
+
+fn placeholder_element(text: SharedString, palette: theme::Palette) -> Div {
+    div()
+        .debug_selector(|| FIELD_PLACEHOLDER_SELECTOR.to_string())
+        .absolute()
+        .left(px(theme::TEXT_FIELD_PADDING_X))
+        .top(px(theme::TEXT_FIELD_PADDING_Y))
+        .text_size(px(theme::TEXT_SIZE_BODY))
+        .text_color(rgb(palette.muted_foreground))
+        .child(text)
 }
 
 fn field_canvas(shared: PaintShared) -> Canvas<()> {
@@ -502,4 +543,37 @@ pub(super) struct RowState {
     pub(super) composition: Option<(Position, Position)>,
     pub(super) cursor: Position,
     pub(super) focused: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text_field::model::TextConfig;
+
+    #[test]
+    fn placeholder_text_avoids_copying_and_checks_empty_single_line_without_composition() {
+        let label = SharedString::from("Search settings");
+        let empty = TextModel::new(TextConfig::single_line());
+        assert_eq!(placeholder_text(&empty, None), None);
+        assert_eq!(placeholder_text(&empty, Some(&label)), Some(label.clone()));
+
+        let typed = empty.set_value("clock", 0);
+        assert_eq!(placeholder_text(&typed, Some(&label)), None);
+
+        let multiline_blank = TextModel::new(TextConfig::multi_line()).set_value("\n", 0);
+        assert_eq!(placeholder_text(&multiline_blank, Some(&label)), None);
+
+        let composing = TextModel::new(TextConfig::single_line()).compose_text("a", 0);
+        assert_eq!(placeholder_text(&composing, Some(&label)), None);
+
+        let hidden_secret = TextModel::new(TextConfig::single_line())
+            .with_hidden(true)
+            .set_value("secret-token", 0);
+        assert_eq!(placeholder_text(&hidden_secret, None), None);
+        assert_eq!(placeholder_text(&hidden_secret, Some(&label)), None);
+
+        let hidden_empty = TextModel::new(TextConfig::single_line()).with_hidden(true);
+        assert_eq!(placeholder_text(&hidden_empty, None), None);
+        assert_eq!(placeholder_text(&hidden_empty, Some(&label)), Some(label));
+    }
 }

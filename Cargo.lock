@@ -4421,6 +4421,7 @@ dependencies = [
  "futures",
  "raktar-launch",
  "raktar-server",
+ "raktar-store",
  "raktar-wire",
  "reqwest",
  "serde",

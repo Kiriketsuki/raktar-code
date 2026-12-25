@@ -302,6 +302,7 @@ impl MainWindow {
     ) {
         let before = self.current_thread_id();
         self.set_app_shown();
+        self.commit_rename_for_route_change(None, cx);
         self.composer.preserve_thread_bind = Some(request.key.clone());
         self.view = self.view.clone().replace(Route::Thread {
             environment_id: request.key.environment_id.clone(),

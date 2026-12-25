@@ -1,8 +1,9 @@
 //! Main window wiring for the sidebar frame, overlay, focus and shortcut.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    MouseDownEvent, ParentElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 use crate::app_lifecycle::{fatal_shown, set_sidebar_open};
@@ -15,9 +16,11 @@ use crate::sidebar_view::{
     ToggleSidebar, render_sidebar_control, render_sidebar_overlay, render_sidebar_panel,
     render_sidebar_settings_control,
 };
-use crate::theme::Theme;
+use crate::theme::{TOP_BAR_TEXT_SIZE, Theme};
+use crate::thread_rename_model::RenameTarget;
 use crate::top_bar::{
-    TopBarFocus, main_window_top_bar_actions, render_top_bar_content, render_top_bar_for_platform,
+    TOP_BAR_THREAD_TITLE_ID, TopBarFocus, TopBarMiddle, main_window_top_bar_actions,
+    render_top_bar_for_platform,
 };
 use crate::top_bar_rule::TopBarPlatform;
 
@@ -122,6 +125,10 @@ impl MainWindow {
             cx.stop_propagation();
             return;
         }
+        if self.handle_scrolled_out_rename_escape(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if handle_escape_key(&self.open_parts, event, window, cx) {
             cx.stop_propagation();
             return;
@@ -136,6 +143,7 @@ impl MainWindow {
     }
 
     pub(crate) fn on_overlay_outside_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_top_bar_title_press();
         self.close_overlay_for_navigation(window, cx);
     }
 
@@ -170,6 +178,9 @@ impl MainWindow {
             origin,
         };
         let overlay_open = self.frame.overlay_open();
+        let top_content = self.top_bar_content(cx);
+        let title_slot =
+            self.render_top_bar_thread_title_slot(theme, &top_content, overlay_open, cx);
         let actions = main_window_top_bar_actions(overlay_open);
         render_top_bar_for_platform(
             TopBarPlatform::current(),
@@ -177,7 +188,10 @@ impl MainWindow {
             cfg!(not(target_os = "macos")),
             &focus,
             leading,
-            render_top_bar_content(theme, &self.top_bar_content(cx), overlay_open),
+            TopBarMiddle {
+                content: &top_content,
+                title_slot,
+            },
             actions,
         )
     }
@@ -207,6 +221,56 @@ impl MainWindow {
             click,
         )
         .into_any_element()
+    }
+
+    fn render_top_bar_thread_title_slot(
+        &self,
+        theme: &Theme,
+        content: &crate::route_view::TopBarContent,
+        overlay_open: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(field) = self.render_top_bar_rename_field(cx) {
+            return Some(field);
+        }
+        let thread_id = self.current_thread_id()?;
+        let title = content.thread_title.as_deref()?;
+        let label = title.to_string();
+        let mut element = div()
+            .id(TOP_BAR_THREAD_TITLE_ID)
+            .accessibility_id(TOP_BAR_THREAD_TITLE_ID)
+            .debug_selector(|| TOP_BAR_THREAD_TITLE_ID.to_string())
+            .role(Role::Label)
+            .aria_label(label.clone())
+            .aria_value(label.clone())
+            .flex()
+            .items_center()
+            .h_full()
+            .min_w(px(0.0))
+            .truncate()
+            .text_size(px(TOP_BAR_TEXT_SIZE))
+            .text_color(rgb(theme.palette.foreground))
+            .child(label);
+        if !overlay_open {
+            element = element
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.arm_top_bar_title_press(event.click_count);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if !event.is_keyboard()
+                        && event.click_count() >= 2
+                        && this.take_top_bar_title_double_click()
+                    {
+                        this.start_thread_rename(&thread_id, RenameTarget::TopBar, window, cx);
+                    }
+                }));
+        }
+        Some(element.into_any_element())
     }
 
     pub(crate) fn render_frame_content(

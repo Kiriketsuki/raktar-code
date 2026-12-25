@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::{
     AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, CreateThreadInput,
-    EditQueuedMessageInput, EmergencyStopInput, LocalAgentSettingsUpdate, RemoveQueuedMessageInput,
-    SendMessageInput, SetThreadPermissionModeInput, StopThreadInput, VisitThreadInput,
+    DeleteThreadInput, EditQueuedMessageInput, EmergencyStopInput, LocalAgentSettingsUpdate,
+    RemoveQueuedMessageInput, RenameThreadInput, SendMessageInput, SetThreadPermissionModeInput,
+    StopThreadInput, VisitThreadInput,
 };
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
@@ -309,13 +310,7 @@ pub(crate) fn start_remove_queued_message(
 }
 
 pub(crate) fn start_create_thread(cx: &App, command_id: String, input: CreateThreadInput) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_create_thread(command_id, input).is_ok()
+    with_shell(cx, |shell| shell.start_create_thread(command_id, input))
 }
 
 fn with_shell(
@@ -335,6 +330,14 @@ pub(crate) fn start_thread_visit(cx: &App, command_id: String, input: VisitThrea
 
 pub(crate) fn start_stop_thread(cx: &App, command_id: String, input: StopThreadInput) -> bool {
     with_shell(cx, |shell| shell.start_stop_thread(command_id, input))
+}
+
+pub(crate) fn start_rename_thread(cx: &App, command_id: String, input: RenameThreadInput) -> bool {
+    with_shell(cx, |shell| shell.start_rename_thread(command_id, input))
+}
+
+pub(crate) fn start_delete_thread(cx: &App, command_id: String, input: DeleteThreadInput) -> bool {
+    with_shell(cx, |shell| shell.start_delete_thread(command_id, input))
 }
 
 pub(crate) fn start_emergency_stop(
@@ -508,6 +511,16 @@ pub(crate) fn set_thread_text(cx: &mut App, key: &crate::local_state::ThreadText
     cx.global_mut::<AppRuntime>()
         .state_writer
         .set_thread_text(key, text, now_ms);
+}
+
+pub(crate) fn delete_thread_saved_texts(cx: &mut App, key: &crate::local_state::ThreadTextKey) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    let now_ms = duration_ms(runtime_now(&*cx));
+    cx.global_mut::<AppRuntime>()
+        .state_writer
+        .delete_thread_texts(key, now_ms);
 }
 
 pub(crate) fn write_thread_texts_now(cx: &mut App) {

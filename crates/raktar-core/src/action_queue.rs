@@ -188,19 +188,6 @@ pub fn next_eligible_action(
     (state, next)
 }
 
-pub fn stop_exception(
-    state: ActionQueue,
-    thread_id: &str,
-    now_ms: i64,
-) -> (ActionQueue, Option<QueuedAction>) {
-    let (state, candidate) = next_eligible_action(state, thread_id, now_ms);
-    let stop = match candidate {
-        Some(action) if state.kinds.is_stop(&action.kind) => Some(action),
-        _ => None,
-    };
-    (state, stop)
-}
-
 fn blocked_by_running(state: &ActionQueue, thread_id: &str, kind: &str) -> bool {
     let candidate_is_stop = state.kinds.is_stop(kind);
     let candidate_overrides_start = state.kinds.is_start_override(kind);

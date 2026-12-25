@@ -278,14 +278,18 @@ impl AcpConnection {
                 self.queue_activity_update(&notification.update, changed_files, raw_plan_all_closed)
             }
             TurnSignal::Approval {
-                request,
+                mut request,
                 call_id,
                 changed_files,
             } => {
-                let change = self
-                    .turn
-                    .as_mut()
-                    .and_then(|turn| turn.mapper.apply_changed_files(&call_id, changed_files));
+                let (change, tool_item_id) = match self.turn.as_mut() {
+                    Some(turn) => (
+                        turn.mapper.apply_changed_files(&call_id, changed_files),
+                        turn.mapper.tool_item_id(&call_id),
+                    ),
+                    None => (None, None),
+                };
+                request.tool_item_id = tool_item_id;
                 if let Some(change) = change {
                     self.push_event(TurnEvent::Activity(change));
                 }

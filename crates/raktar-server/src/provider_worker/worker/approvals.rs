@@ -37,6 +37,8 @@ impl WorkerActor {
                 thread_id: self.thread_id.clone(),
                 run_id: turn.request.run_id.clone(),
                 request_id: unique_id.clone(),
+                turn_id: turn.turn_id.clone(),
+                tool_item_id: record.tool_item_id.clone(),
                 kind: policy::request_kind_text(record.kind).to_string(),
                 detail: record.prompt.clone(),
                 paths_unknown: record.paths_unknown,
@@ -103,6 +105,7 @@ impl WorkerActor {
             against_paths: policy::map_changed_paths(&request.against_paths),
             readable_paths: request.readable_paths,
             paths_unknown: request.paths_unknown,
+            tool_item_id: request.tool_item_id,
             status: ApprovalStatus::Pending,
         };
         (record, driver_request_id)

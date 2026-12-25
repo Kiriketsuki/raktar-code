@@ -37,6 +37,7 @@ const ITEM_ROLE_FIELD: &str = "role";
 const ITEM_TYPE_MESSAGE: &str = "message";
 const ITEM_TYPE_REASONING: &str = "reasoning";
 const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
+const STATUS_DECLINED: &str = "declined";
 const ROLE_USER: &str = "user";
 const ROLE_ASSISTANT: &str = "assistant";
 const WORK_STATUSES: [&str; 3] = [STATUS_PREPARING, STATUS_STARTING, STATUS_RUNNING];
@@ -121,6 +122,16 @@ pub fn thinking_row_for(
     approval_waiting: bool,
     now_seconds: i64,
 ) -> Option<ToolRow> {
+    thinking_row_for_state(run, last_item, approval_waiting, false, now_seconds)
+}
+
+fn thinking_row_for_state(
+    run: &Value,
+    last_item: Option<&Value>,
+    approval_waiting: bool,
+    declined: bool,
+    now_seconds: i64,
+) -> Option<ToolRow> {
     if !field(run, STATUS_FIELD).is_some_and(|status| WORK_STATUSES.contains(&status)) {
         return None;
     }
@@ -128,7 +139,7 @@ pub fn thinking_row_for(
         return None;
     }
     if let Some(item) = last_item
-        && !thinking_allowed_after(item)
+        && !thinking_allowed_after(item, declined)
     {
         return None;
     }
@@ -186,14 +197,15 @@ fn is_active_item(item: &Value) -> bool {
         && reasoning_has_text(item)
 }
 
-fn thinking_allowed_after(item: &Value) -> bool {
+fn thinking_allowed_after(item: &Value, declined: bool) -> bool {
     let item_type = field(item, ITEM_TYPE_FIELD).unwrap_or("");
     let status = field(item, STATUS_FIELD).unwrap_or("");
     if is_tool_type(item_type) {
-        return matches!(
-            status,
-            STATUS_FAILED | STATUS_INTERRUPTED | STATUS_CANCELLED
-        );
+        return declined
+            || matches!(
+                status,
+                STATUS_FAILED | STATUS_INTERRUPTED | STATUS_CANCELLED | STATUS_DECLINED
+            );
     }
     match item_type {
         ITEM_TYPE_REASONING => match status {
@@ -326,6 +338,7 @@ pub fn append_thinking_row(
     runs: &[Value],
     ordered_items: &[&Value],
     waiting_approval_runs: &HashSet<String>,
+    declined_tool_rows: &HashSet<String>,
 ) {
     let Some(run) = active_work_run(runs) else {
         return;
@@ -335,7 +348,11 @@ pub fn append_thinking_row(
     };
     let last_item = last_item_for_run(ordered_items, run_id);
     let waiting = waiting_approval_runs.contains(run_id);
-    if let Some(row) = thinking_row_for(run, last_item, waiting, 0) {
+    let declined = last_item.is_some_and(|item| {
+        field(item, STATUS_FIELD) == Some(STATUS_DECLINED)
+            || field(item, ITEM_ID_FIELD).is_some_and(|id| declined_tool_rows.contains(id))
+    });
+    if let Some(row) = thinking_row_for_state(run, last_item, waiting, declined, 0) {
         rows.push(Tool(row));
     }
 }
@@ -662,5 +679,31 @@ mod tests {
         assert_eq!(row.label, texts::STOPPED_BY_PERSON);
         assert_eq!(row.item_id, "run-stop:r1");
         assert_eq!(interrupted_runs(&[stopped]).len(), 1);
+    }
+
+    #[test]
+    fn b76_b78_append_thinking_row_allows_declined_completed_or_declined_call() {
+        let working = run("r1", 1, "running", "t");
+        let cases = [
+            ("completed", HashSet::from(["i1".to_string()])),
+            ("declined", HashSet::new()),
+        ];
+        for (status, declined) in cases {
+            let item = thinking_item("command", status, json!({"title": "cmd"}));
+            let refs = [&item];
+            let mut rows = Vec::new();
+            append_thinking_row(
+                &mut rows,
+                std::slice::from_ref(&working),
+                &refs,
+                &HashSet::new(),
+                &declined,
+            );
+            assert_eq!(rows.len(), 1, "{status}");
+            assert!(
+                matches!(&rows[0], Tool(tool) if tool.kind == ToolRowKind::Thinking),
+                "{status}"
+            );
+        }
     }
 }

@@ -1,4 +1,5 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const SECONDS_PER_MINUTE: u64 = 60;
 const SECONDS_PER_HOUR: u64 = 3_600;
@@ -59,8 +60,21 @@ pub(crate) fn format_unix_seconds(seconds: i64) -> Result<String, ClockError> {
     format_utc(seconds)
 }
 
+static MONOTONIC_ORIGIN: OnceLock<Instant> = OnceLock::new();
+
+pub fn monotonic_now_ms() -> u64 {
+    let origin = *MONOTONIC_ORIGIN.get_or_init(Instant::now);
+    let millis = Instant::now().saturating_duration_since(origin).as_millis();
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
 pub trait Clock: Send + Sync {
     fn now(&self) -> Result<ServerTime, ClockError>;
+
+    /// Monotonic time in milliseconds that never goes back.
+    fn monotonic_ms(&self) -> u64 {
+        monotonic_now_ms()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -117,7 +131,15 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClockError, format_utc};
+    use super::{Clock, ClockError, SystemClock, format_utc};
+
+    #[test]
+    fn system_clock_monotonic_ms_never_decreases() {
+        let clock = SystemClock;
+        let first = clock.monotonic_ms();
+        let second = clock.monotonic_ms();
+        assert!(second >= first);
+    }
 
     #[test]
     fn format_utc_matches_known_timestamps() {

@@ -292,7 +292,9 @@ fn mark_element(mark: ToolStateMark, theme: &Theme) -> Option<AnyElement> {
     let color = match mark {
         ToolStateMark::Running => theme.palette.accent,
         ToolStateMark::Failed => theme.palette.danger,
-        ToolStateMark::Waiting | ToolStateMark::Stopped => theme.palette.muted_foreground,
+        ToolStateMark::Waiting | ToolStateMark::Stopped | ToolStateMark::Declined => {
+            theme.palette.muted_foreground
+        }
     };
     Some(
         div()

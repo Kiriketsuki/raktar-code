@@ -50,6 +50,8 @@ const DETAIL_FIELD: &str = "detail";
 const PATHS_UNKNOWN_FIELD: &str = "paths_unknown";
 const REASON_FIELD: &str = "reason";
 const ANSWER_STATE_FIELD: &str = "answer_state";
+const APPROVAL_DECISION_FIELD: &str = "approval_decision";
+const TOOL_ITEM_ID_FIELD: &str = "tool_item_id";
 
 const ACTIVE_RUN_STATUSES: [&str; 4] = [
     RUN_STATUS_QUEUED,
@@ -122,10 +124,11 @@ pub struct RowContext {
     pending_requests: HashMap<String, PendingApprovalRequest>,
     waiting_approval_runs: HashSet<String>,
     waiting_tool_rows: HashSet<String>,
+    declined_tool_rows: HashSet<String>,
 }
 
 impl RowContext {
-    fn new(runs: &[Value], items: &[Value], pending_requests: &[Value]) -> Self {
+    fn new(runs: &[Value], items: &[&Value], pending_requests: &[Value]) -> Self {
         let waits = approval_waits(items, pending_requests);
         Self {
             queued_runs: queued_run_ids(runs),
@@ -134,6 +137,7 @@ impl RowContext {
             pending_requests: pending_request_map(pending_requests),
             waiting_approval_runs: waits.runs,
             waiting_tool_rows: waits.tool_rows,
+            declined_tool_rows: waits.declined_tool_rows,
         }
     }
 
@@ -145,6 +149,7 @@ impl RowContext {
             &self.last_assistant,
             &self.pending_requests,
             &self.waiting_tool_rows,
+            &self.declined_tool_rows,
         )
     }
 }
@@ -250,11 +255,11 @@ pub fn timeline_rows_with_context(
     early: Option<&EarlyMessage>,
     item_overrides: Option<&ItemOverrides>,
 ) -> (Vec<TimelineRow>, RowContext) {
-    let mut context = RowContext::new(runs, items, pending_requests);
     let (ordered, cut_assistants) = ordered_items(runs, items, item_overrides);
+    let ordered_refs: Vec<&Value> = ordered.iter().map(|(_, item)| *item).collect();
+    let mut context = RowContext::new(runs, &ordered_refs, pending_requests);
     context.last_assistant =
         last_assistant_messages(&ordered, &context.queued_runs, &cut_assistants);
-    let ordered_refs: Vec<&Value> = ordered.iter().map(|(_, item)| *item).collect();
     let mut pass = RowPass::new(runs, &context, &ordered, &ordered_refs);
     let mut rows = Vec::new();
     for (ordinal, item) in &ordered {
@@ -273,6 +278,7 @@ pub fn timeline_rows_with_context(
         runs,
         &ordered_refs,
         &context.waiting_approval_runs,
+        &context.declined_tool_rows,
     );
     (rows, context)
 }
@@ -559,6 +565,7 @@ fn item_row(
     last_assistant: &HashMap<String, String>,
     pending_requests: &HashMap<String, PendingApprovalRequest>,
     waiting_tool_rows: &HashSet<String>,
+    declined_tool_rows: &HashSet<String>,
 ) -> Option<TimelineRow> {
     let kind = KnownItemType::from_wire(text_field(item, TYPE_FIELD).unwrap_or(""))?;
     match kind {
@@ -574,9 +581,10 @@ fn item_row(
             if run_id.is_some_and(|id| queued_runs.contains(id)) {
                 return None;
             }
-            let waiting = text_field(item, ITEM_ID_FIELD)
-                .is_some_and(|item_id| waiting_tool_rows.contains(item_id));
-            return tool_row_from_item(item, kind, waiting).map(TimelineRow::Tool);
+            let item_id = text_field(item, ITEM_ID_FIELD);
+            let waiting = item_id.is_some_and(|id| waiting_tool_rows.contains(id));
+            let declined = item_id.is_some_and(|id| declined_tool_rows.contains(id));
+            return tool_row_from_item(item, kind, waiting, declined).map(TimelineRow::Tool);
         }
     }
     let run_id = text_field(item, RUN_ID_FIELD);
@@ -657,6 +665,12 @@ fn approval_row(
         status: text_field(item, STATUS_FIELD)
             .unwrap_or_default()
             .to_string(),
+        approval_decision: text_field(body, APPROVAL_DECISION_FIELD)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
+        tool_item_id: text_field(body, TOOL_ITEM_ID_FIELD)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
         pending,
     })
 }

@@ -33,6 +33,8 @@ fn row(kind: &str, detail: &str) -> ApprovalRow {
         paths_unknown: false,
         reason: None,
         status: APPROVAL_ROW_STATUS_WAITING.to_string(),
+        approval_decision: None,
+        tool_item_id: None,
         pending: Some(PendingApprovalRequest {
             request_id: "r1".to_string(),
             kind: kind.to_string(),
@@ -568,4 +570,14 @@ fn e7_unknown_reason_uses_server_text_with_visible_names() {
             .iter()
             .any(|part| { matches!(part, ApprovalTextPart::Named(name) if name == "U+202E") })
     );
+}
+
+#[test]
+fn b16_approval_row_is_declined_matches_only_decline_decision() {
+    let mut entry = row("command", "cargo test");
+    assert!(!entry.is_declined());
+    entry.approval_decision = Some("approve".to_string());
+    assert!(!entry.is_declined());
+    entry.approval_decision = Some(APPROVAL_DECISION_DECLINE.to_string());
+    assert!(entry.is_declined());
 }

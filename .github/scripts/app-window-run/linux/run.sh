@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CHECK_VIEWS_PY="$SCRIPT_DIR/check_views.py"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 # shellcheck source=run_x11.sh
@@ -25,6 +26,7 @@ if [ ! -x "$SERVER_BIN" ]; then
     printf 'Missing executable: %s\n' "$SERVER_BIN" >&2
     exit 1
 fi
+REAL_SERVER_BIN="$(readlink -f "$SERVER_BIN")"
 
 OUT_DIR="${APP_WINDOW_RUN_OUT_DIR:-${RUNNER_TEMP:-/tmp}/app-window-run-linux/artifact}"
 WORK_ROOT="${RUNNER_TEMP:-/tmp}/app-window-run-linux/work"
@@ -37,6 +39,8 @@ mkdir -p "$OUT_DIR" "$LOG_DIR" "$WORK_ROOT"
 : > "$SUMMARY_PATH"
 : > "$FAILURES_PATH"
 
+trap cleanup_all EXIT INT TERM
+
 summary_add '# App window run on Linux'
 summary_add ''
 summary_add "- Branch: ${GITHUB_REF_NAME:-local}"
@@ -45,16 +49,28 @@ summary_add ''
 
 collect_system_info "$APP_BIN"
 
+self_rc=0
+if ! run_check_self_test; then
+    self_rc=1
+fi
+summary_add ''
+
 x11_rc=0
-run_x11_session "$APP_BIN" || x11_rc=$?
+if ! run_x11_session "$APP_BIN"; then
+    x11_rc=1
+fi
 summary_add ''
 
 wayland_rc=0
-run_wayland_session "$APP_BIN" || wayland_rc=$?
+if ! run_wayland_session "$APP_BIN"; then
+    wayland_rc=1
+fi
 summary_add ''
 
 secret_rc=0
-scan_logs_for_secrets || secret_rc=$?
+if ! scan_logs_for_secrets; then
+    secret_rc=1
+fi
 
 summary_add '## Result'
 if [ -s "$FAILURES_PATH" ]; then
@@ -72,6 +88,6 @@ fi
 
 cat "$SUMMARY_PATH"
 
-if [ "$x11_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+if [ "$self_rc" -ne 0 ] || [ "$x11_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
     exit 1
 fi

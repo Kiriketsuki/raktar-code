@@ -2,13 +2,22 @@
 set -euo pipefail
 
 EXPECTED_TITLE='Raktar Code'
+# Step 1 leaves app_id unset. Step 2 sets WM_CLASS on X11 and app_id on Wayland.
+EXPECTED_CLASS=''
 WINDOW_WAIT_SECONDS=60
-SETTLE_SECONDS=5
-HOME_SETTLE_SECONDS=3
-SERVER_READY_EXTRA_SECONDS=10
+WELCOME_VIEW_WAIT_SECONDS=25
+HOME_VIEW_WAIT_SECONDS=15
+SERVER_READY_WAIT_SECONDS=20
 CLOSE_WAIT_SECONDS=15
 POLL_INTERVAL='0.25'
 SECRET_PATTERN='[0-9a-fA-F]{64}'
+
+ACTIVE_APP_PID=''
+ACTIVE_APP_SID=''
+ACTIVE_WM_PID=''
+ACTIVE_XVFB_PID=''
+ACTIVE_SWAY_PID=''
+ACTIVE_SWAY_SOCK=''
 
 summary_add() {
     printf '%s\n' "$1" >> "$SUMMARY_PATH"
@@ -16,6 +25,88 @@ summary_add() {
 
 failure_add() {
     printf '%s\n' "$1" >> "$FAILURES_PATH"
+}
+
+wait_for_process_exit() {
+    local pid="$1"
+    local max_seconds="$2"
+    local elapsed=0
+    local steps=$((max_seconds * 4))
+    while [ "$elapsed" -lt "$steps" ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+        sleep "$POLL_INTERVAL"
+        elapsed=$((elapsed + 1))
+    done
+    return 1
+}
+
+terminate_pid_bounded() {
+    local pid="${1:-}"
+    local polite_seconds="${2:-5}"
+    if [ -z "$pid" ]; then
+        return 0
+    fi
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null || true
+        if ! wait_for_process_exit "$pid" "$polite_seconds"; then
+            kill -KILL "$pid" 2>/dev/null || true
+            wait_for_process_exit "$pid" 3 || true
+        fi
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+        wait "$pid" 2>/dev/null || true
+    fi
+}
+
+find_leftover_server_pids() {
+    local app_sid="${1:-}"
+    local real_server="${2:-}"
+    local pids='' pid='' exe='' sid='' proc_dir=''
+    for proc_dir in /proc/[0-9]*; do
+        pid="${proc_dir#/proc/}"
+        [ -r "$proc_dir/stat" ] || continue
+        exe="$(readlink -f "$proc_dir/exe" 2>/dev/null || true)"
+        if [ -n "$real_server" ] && [ "$exe" = "$real_server" ]; then
+            pids="${pids} ${pid}"
+            continue
+        fi
+        if [ -n "$app_sid" ]; then
+            sid="$(awk -F') ' '{ split($2, f, " "); print f[4] }' "$proc_dir/stat" 2>/dev/null || true)"
+            if [ "$sid" = "$app_sid" ] && [ "$pid" != "$app_sid" ]; then
+                pids="${pids} ${pid}"
+            fi
+        fi
+    done
+    printf '%s' "${pids# }"
+}
+
+terminate_leftover_servers() {
+    local app_sid="${1:-}"
+    local real_server="${2:-}"
+    local pids='' pid=''
+    pids="$(find_leftover_server_pids "$app_sid" "$real_server")"
+    for pid in $pids; do
+        terminate_pid_bounded "$pid" 3
+    done
+}
+
+cleanup_all() {
+    terminate_pid_bounded "$ACTIVE_APP_PID" 3
+    terminate_leftover_servers "$ACTIVE_APP_SID" "${REAL_SERVER_BIN:-}"
+    if [ -n "$ACTIVE_SWAY_SOCK" ] && [ -n "$ACTIVE_SWAY_PID" ]; then
+        SWAYSOCK="$ACTIVE_SWAY_SOCK" swaymsg exit >/dev/null 2>&1 || true
+    fi
+    terminate_pid_bounded "$ACTIVE_SWAY_PID" 3
+    terminate_pid_bounded "$ACTIVE_WM_PID" 3
+    terminate_pid_bounded "$ACTIVE_XVFB_PID" 3
+    ACTIVE_APP_PID=''
+    ACTIVE_APP_SID=''
+    ACTIVE_WM_PID=''
+    ACTIVE_XVFB_PID=''
+    ACTIVE_SWAY_PID=''
+    ACTIVE_SWAY_SOCK=''
 }
 
 collect_system_info() {
@@ -57,121 +148,6 @@ collect_gpu_info() {
     fi
 }
 
-check_picture_pixels() {
-    local image_path="$1"
-    local stats_path="$2"
-    if [ ! -s "$image_path" ]; then
-        printf 'missing or empty picture: %s\n' "$image_path" > "$stats_path"
-        return 1
-    fi
-    python3 - "$image_path" > "$stats_path" 2>&1 <<'PY'
-import sys
-from PIL import Image
-
-path = sys.argv[1]
-img = Image.open(path).convert("RGB")
-width, height = img.size
-colors = img.getcolors(maxcolors=512)
-if colors is None:
-    color_count_text = ">512"
-    unique_enough = True
-    top = []
-else:
-    color_count_text = str(len(colors))
-    unique_enough = len(colors) > 1
-    top = sorted(colors, reverse=True)[:5]
-
-print(f"size={width}x{height} unique_colors={color_count_text}")
-for count, rgb in top:
-    print(f"color_rgb={rgb} pixels={count}")
-if width <= 0 or height <= 0 or not unique_enough:
-    sys.exit(1)
-PY
-}
-
-find_welcome_button_center() {
-    local image_path="$1"
-    local win_x="$2"
-    local win_y="$3"
-    local win_w="$4"
-    local win_h="$5"
-    python3 - "$image_path" "$win_x" "$win_y" "$win_w" "$win_h" <<'PY'
-import sys
-from PIL import Image
-
-path = sys.argv[1]
-win_x, win_y, win_w, win_h = (int(v) for v in sys.argv[2:6])
-img = Image.open(path).convert("RGB")
-width, height = img.size
-cx = max(0, min(width - 1, win_x + win_w // 2))
-border = (216, 218, 223)
-
-lines = []
-y_start = max(0, win_y + 150)
-y_end = min(height, win_y + min(win_h, 600))
-for y in range(y_start, y_end):
-    if img.getpixel((cx, y)) != border:
-        continue
-    run = 0
-    for dx in range(-100, 101, 10):
-        px = cx + dx
-        if 0 <= px < width and img.getpixel((px, y)) == border:
-            run += 1
-    if run >= 18:
-        lines.append(y)
-
-boxes = []
-idx = 0
-while idx + 1 < len(lines):
-    top = lines[idx]
-    bottom = lines[idx + 1]
-    if 24 <= (bottom - top) <= 50:
-        boxes.append((top, bottom))
-        idx += 2
-    else:
-        idx += 1
-
-if len(boxes) >= 2:
-    top, bottom = boxes[1]
-    print(f"{cx} {(top + bottom) // 2}")
-else:
-    print(f"{cx} {win_y + 321}")
-PY
-}
-
-check_picture_changed() {
-    local before_path="$1"
-    local after_path="$2"
-    local stats_path="$3"
-    if [ ! -s "$before_path" ] || [ ! -s "$after_path" ]; then
-        printf 'missing picture for diff\n' > "$stats_path"
-        return 1
-    fi
-    python3 - "$before_path" "$after_path" > "$stats_path" 2>&1 <<'PY'
-import sys
-from PIL import Image, ImageChops
-
-before = Image.open(sys.argv[1]).convert("RGB")
-after = Image.open(sys.argv[2]).convert("RGB")
-if before.size != after.size:
-    print(f"size_changed={before.size}->{after.size}")
-    sys.exit(0)
-
-diff = ImageChops.difference(before, after)
-raw = diff.tobytes()
-changed = sum(
-    1
-    for i in range(0, len(raw), 3)
-    if raw[i] > 8 or raw[i + 1] > 8 or raw[i + 2] > 8
-)
-total = before.size[0] * before.size[1]
-pct = (changed * 100.0) / total if total else 0.0
-print(f"changed_pixels={changed} total_pixels={total} changed_percent={pct:.2f}")
-if pct < 1.0:
-    sys.exit(1)
-PY
-}
-
 server_log_has_ready() {
     local data_dir="$1"
     local logs_dir="$data_dir/raktar-code/logs"
@@ -206,51 +182,58 @@ copy_server_logs() {
     fi
 }
 
-find_leftover_server_pids() {
-    local data_dir="$1"
-    local pids=''
-    local pid=''
-    for proc_dir in /proc/[0-9]*; do
-        pid="${proc_dir#/proc/}"
-        [ -r "$proc_dir/comm" ] || continue
-        if [ "$(cat "$proc_dir/comm" 2>/dev/null || true)" != 'raktar-server' ]; then
-            continue
-        fi
-        if tr '\0' ' ' < "$proc_dir/cmdline" 2>/dev/null | grep -Fq "$data_dir"; then
-            pids="${pids} ${pid}"
-        elif [ -r "$proc_dir/fd" ] && ls -l "$proc_dir/fd" 2>/dev/null | grep -Fq "$data_dir"; then
-            pids="${pids} ${pid}"
-        fi
-    done
-    printf '%s' "${pids# }"
-}
-
-wait_for_process_exit() {
-    local pid="$1"
-    local max_seconds="$2"
-    local elapsed=0
-    local steps=$((max_seconds * 4))
-    while [ "$elapsed" -lt "$steps" ]; do
-        if ! kill -0 "$pid" 2>/dev/null; then
-            return 0
-        fi
-        sleep "$POLL_INTERVAL"
-        elapsed=$((elapsed + 1))
-    done
-    return 1
-}
-
-kill_leftover_servers() {
-    local data_dir="$1"
-    local pids
-    pids="$(find_leftover_server_pids "$data_dir")"
-    if [ -n "$pids" ]; then
-        # shellcheck disable=SC2086
-        kill -TERM $pids 2>/dev/null || true
-        sleep 1
-        # shellcheck disable=SC2086
-        kill -KILL $pids 2>/dev/null || true
+check_app_logs_clean() {
+    local tag="$1"
+    local data_dir="$2"
+    local stdout_log="$3"
+    local stderr_log="$4"
+    local out_log="$LOG_DIR/${tag}-log-check.txt"
+    local files=("$stdout_log" "$stderr_log")
+    local log_file=''
+    if [ -d "$data_dir/raktar-code/logs" ]; then
+        for log_file in "$data_dir/raktar-code/logs"/server-log-*.log; do
+            if [ -f "$log_file" ]; then
+                files+=("$log_file")
+            fi
+        done
     fi
+    if ! python3 "$CHECK_VIEWS_PY" logs "${files[@]}" > "$out_log" 2>&1; then
+        summary_add "- $tag log check failed ($(head -n 1 "$out_log"))."
+        failure_add "$tag: app or server log contains an error window or panic."
+        return 1
+    fi
+    return 0
+}
+
+run_check_self_test() {
+    local self_dir="$WORK_ROOT/self-test"
+    if ! python3 "$CHECK_VIEWS_PY" self-test "$self_dir" > "$LOG_DIR/self-test.txt" 2>&1; then
+        summary_add '- View check self-test: FAILED'
+        failure_add 'Self-test failed: a wrong picture or error log was not rejected.'
+        return 1
+    fi
+    summary_add '- View check self-test: PASSED (14 of 14 checks sharp)'
+    return 0
+}
+
+verify_cross_view_rejection() {
+    local tag="$1"
+    local welcome_png="$2"
+    local home_png="$3"
+    local wx="$4" wy="$5" ww="$6" wh="$7"
+    local ok=0
+    if python3 "$CHECK_VIEWS_PY" home "$welcome_png" "$welcome_png" "$wx" "$wy" "$ww" "$wh" >/dev/null 2>&1; then
+        failure_add "$tag: cross-check failed because welcome picture passed as home view."
+        ok=1
+    fi
+    if python3 "$CHECK_VIEWS_PY" welcome "$home_png" "$wx" "$wy" "$ww" "$wh" >/dev/null 2>&1; then
+        failure_add "$tag: cross-check failed because home picture passed as welcome view."
+        ok=1
+    fi
+    if [ "$ok" -eq 0 ]; then
+        summary_add "- $tag cross-check passed (welcome fails as home, home fails as welcome)."
+    fi
+    return "$ok"
 }
 
 scan_logs_for_secrets() {

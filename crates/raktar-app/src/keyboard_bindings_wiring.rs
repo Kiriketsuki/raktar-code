@@ -103,7 +103,7 @@ impl MainWindow {
         let page = self.bindings_page(cx);
         canvas(
             |_, _, _| {},
-            move |_, _, window, cx| {
+            move |_, _, window, _cx| {
                 let page = page.clone();
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && page.read(cx).is_recording() {

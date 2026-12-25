@@ -301,7 +301,7 @@ impl KeyboardBindingsPage {
         &mut self,
         row_id: BindingRowId,
         handle: &FocusHandle,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let sub = cx.on_blur(handle, window, move |this, _window, cx| {
@@ -312,7 +312,7 @@ impl KeyboardBindingsPage {
         self.record_blur_sub = Some((row_id, sub));
     }
 
-    fn sync_record_blur(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn sync_record_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row_id) = self.model.recording_row_id() else {
             self.record_blur_sub = None;
             return;

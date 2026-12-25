@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
-use gpui::{AppContext, Entity, HighlightStyle, Hsla, TestAppContext, VisualTestContext, rgb};
+use gpui::{
+    AppContext, Entity, EntityInputHandler, HighlightStyle, Hsla, TestAppContext,
+    VisualTestContext, rgb,
+};
 
 use crate::code_tokenizer::TokenKind;
 use crate::file_preview_geometry::build_line_highlights;
@@ -10,7 +13,7 @@ use crate::file_preview_model::PreviewToken;
 use crate::message_text_inline::push_styled_range;
 use crate::notice_copy::selection_highlights;
 use crate::open_parts_state::OpenPartsState;
-use crate::text_field::{Position, TextConfig, TextFieldProps, TextFieldView, TextModel};
+use crate::text_field::{TextConfig, TextFieldProps, TextFieldView, TextModel};
 use crate::theme::{self, DARK_PALETTE, LIGHT_PALETTE, Palette, Theme};
 use crate::timeline_view::merge_selection_highlights;
 
@@ -78,16 +81,15 @@ fn file_preview_selection_color(palette: Palette) -> Option<Hsla> {
 fn text_field_selection_color(cx: &mut TestAppContext, active_theme: Theme) -> Option<Hsla> {
     cx.update(|cx| cx.set_global(active_theme));
     let parts = cx.update(|cx| cx.new(|_| OpenPartsState::new()));
-    let model = TextModel::new(TextConfig::single_line())
-        .set_value(SAMPLE_TEXT, 0)
-        .set_selection(
-            Position::new(0, SAMPLE_SELECTION.start),
-            Position::new(0, SAMPLE_SELECTION.end),
-        );
+    let model = TextModel::new(TextConfig::single_line()).set_value(SAMPLE_TEXT, 0);
     let props = TextFieldProps::new("Sample");
     let (field, window): (Entity<TextFieldView>, &mut VisualTestContext) =
         cx.add_window_view(move |window, cx| TextFieldView::new(window, cx, parts, model, props));
     activate(window);
+    draw(window);
+    field.update_in(window, |view, window, cx| {
+        view.set_selected_text_range(SAMPLE_SELECTION, window, cx);
+    });
     draw(window);
     field.read_with(window, |view, _| view.paint_marks().selection_color)
 }

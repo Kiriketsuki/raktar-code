@@ -167,6 +167,43 @@ pub fn bounds_of(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pi
     cx.debug_bounds(key)
 }
 
+const SCROLL_INTO_VIEW_MAX_STEPS: usize = 12;
+const SCROLL_INTO_VIEW_LINES: f32 = 3.0;
+const SCROLL_INTO_VIEW_MARGIN: f32 = 4.0;
+
+/// Scroll a container with wheel events until a control lies in view, then click it.
+pub fn scroll_into_view_and_click(
+    visual: &mut VisualTestContext,
+    container_selector: &str,
+    target_selector: &str,
+) {
+    for _ in 0..SCROLL_INTO_VIEW_MAX_STEPS {
+        let container = bounds_of(visual, container_selector).expect("container bounds");
+        let target = bounds_of(visual, target_selector).expect("control bounds");
+        let delta_y = if target.bottom().as_f32()
+            > container.bottom().as_f32() - SCROLL_INTO_VIEW_MARGIN
+        {
+            -SCROLL_INTO_VIEW_LINES
+        } else if target.origin.y.as_f32() < container.origin.y.as_f32() + SCROLL_INTO_VIEW_MARGIN {
+            SCROLL_INTO_VIEW_LINES
+        } else {
+            break;
+        };
+        let at = container.center();
+        visual.simulate_mouse_move(at, None::<gpui::MouseButton>, gpui::Modifiers::none());
+        draw(visual);
+        visual.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0.0, delta_y)),
+            ..Default::default()
+        });
+        draw(visual);
+    }
+    let bounds = bounds_of(visual, target_selector).expect("control bounds");
+    visual.simulate_click(bounds.center(), gpui::Modifiers::none());
+    draw(visual);
+}
+
 const FAKE_AGENT_BINARY_ENV: &str = "RAKTAR_FAKE_AGENT_BIN";
 const FAKE_AGENT_BINARY_STEM: &str = "raktar-fake-agent";
 const MAX_ANCESTOR_DEPTH: usize = 6;

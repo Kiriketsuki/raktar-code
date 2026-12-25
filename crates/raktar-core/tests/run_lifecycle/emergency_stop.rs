@@ -8,6 +8,8 @@ use raktar_messages::{
     ActivityItemChanged, ApprovalRequestOutcome, FromValue, Value, record_field,
 };
 
+const CORE_PLACEHOLDER_OUTCOME: EmergencyStopOutcome = EmergencyStopOutcome::Released;
+
 fn emergency_command(run_id: Option<&str>) -> EmergencyStop {
     EmergencyStop {
         command_id: "cmd-emergency".to_string(),
@@ -42,7 +44,7 @@ fn b23_b24_b25_b51_b52_emergency_stop_ends_in_flight_and_holds_queued_run() {
     assert_eq!(
         decision.reply,
         RunReply::ThreadEmergencyStopped {
-            outcome: EmergencyStopOutcome::Released
+            outcome: CORE_PLACEHOLDER_OUTCOME
         }
     );
     assert_eq!(decision.queued_actions.len(), 1);
@@ -172,7 +174,7 @@ fn b27_e8_e9_emergency_stop_after_run_end_and_deleted_thread() {
     assert_eq!(
         result.reply,
         RunReply::ThreadEmergencyStopped {
-            outcome: EmergencyStopOutcome::Released
+            outcome: CORE_PLACEHOLDER_OUTCOME
         }
     );
     assert!(result.events.is_empty());

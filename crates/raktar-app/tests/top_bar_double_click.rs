@@ -15,7 +15,7 @@ use raktar_app::route_view::TopBarContent;
 use raktar_app::theme::Theme;
 use raktar_app::top_bar::{
     TOP_BAR_THREAD_TITLE_ID, TopBarActions, TopBarFocus, apply_top_bar_double_click,
-    render_top_bar_content, render_top_bar_for_platform,
+    main_window_top_bar_actions, render_top_bar_content, render_top_bar_for_platform,
 };
 use raktar_app::top_bar_rule::{
     TOP_BAR_DOUBLE_CLICK_COUNT, TopBarDoubleClickAction, TopBarPlatform,
@@ -350,4 +350,83 @@ fn g8_apply_top_bar_double_click_invokes_zoom_on_linux_action(cx: &mut TestAppCo
         apply_top_bar_double_click(TopBarDoubleClickAction::MacOsTitlebarAction, window);
         apply_top_bar_double_click(TopBarDoubleClickAction::ZoomWindow, window);
     });
+}
+
+struct MainActionsHarness {
+    minimize: FocusHandle,
+    maximize: FocusHandle,
+    close: FocusHandle,
+}
+
+impl Render for MainActionsHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::light();
+        let focus = TopBarFocus {
+            minimize: &self.minimize,
+            maximize: &self.maximize,
+            close: &self.close,
+            origin: FocusOrigin::Pointer,
+        };
+        let content = render_top_bar_content(
+            &theme,
+            &TopBarContent {
+                project_title: Some("Alpha".to_string()),
+                thread_title: Some("Fix header".to_string()),
+            },
+            false,
+        );
+        div().size_full().child(render_top_bar_for_platform(
+            TopBarPlatform::Linux,
+            &theme,
+            true,
+            &focus,
+            div().w(px(TOGGLE_WIDTH)).h_full(),
+            content,
+            main_window_top_bar_actions(false),
+        ))
+    }
+}
+
+#[gpui::test]
+#[should_panic(expected = "not implemented")]
+fn h3c_main_window_actions_double_click_press_reaches_zoom(cx: &mut TestAppContext) {
+    let minimize = cx.update(|cx| cx.focus_handle().tab_stop(true));
+    let maximize = cx.update(|cx| cx.focus_handle().tab_stop(true));
+    let close = cx.update(|cx| cx.focus_handle().tab_stop(true));
+    let (_view, visual) = cx.add_window_view(move |_w, _cx| MainActionsHarness {
+        minimize,
+        maximize,
+        close,
+    });
+    support::activate(visual);
+    support::draw(visual);
+    let free = free_space_point(visual);
+    let _ = mouse_down(visual, free, TOP_BAR_DOUBLE_CLICK_COUNT);
+}
+
+#[gpui::test]
+#[cfg_attr(target_os = "linux", should_panic(expected = "not implemented"))]
+fn h3c_main_window_free_space_double_click_routes_to_platform_action(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "top-bar-main-dblclick", |_| {});
+    let catalog = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: PROJECT_ID.to_string(),
+            title: "Harbor".to_string(),
+            workspace_root: String::new(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: vec![ThreadRow::plain(THREAD_ID, PROJECT_ID, "Release plan")].into(),
+    };
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+        view.apply_catalog_data(catalog, cx);
+        view.open_route(thread_route(THREAD_ID), window, cx);
+    });
+    support::draw(&mut visual);
+    let free = free_space_point(&mut visual);
+    let propagate = mouse_down(&mut visual, free, TOP_BAR_DOUBLE_CLICK_COUNT);
+    assert_eq!(propagate, cfg!(target_os = "windows"));
 }

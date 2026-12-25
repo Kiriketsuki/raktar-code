@@ -336,6 +336,27 @@ fn assert_hints_match_labels(visual: &mut VisualTestContext, expected_ids: &[Str
     }
 }
 
+fn split_rust_functions(prod: &str) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for line in prod.lines() {
+        let trimmed = line.trim_start();
+        let starts_fn = trimmed.starts_with("fn ")
+            || trimmed.starts_with("pub fn ")
+            || trimmed.starts_with("pub(crate) fn ")
+            || trimmed.starts_with("pub(super) fn ");
+        if starts_fn && !current.is_empty() {
+            chunks.push(std::mem::take(&mut current));
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
 fn assert_source_guard_for_sign_buttons() {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for entry in fs::read_dir(&src_dir).expect("read src dir").flatten() {
@@ -346,8 +367,7 @@ fn assert_source_guard_for_sign_buttons() {
         }
         let source = fs::read_to_string(&path).expect("read source file");
         let prod = source.split("#[cfg(test)]").next().unwrap_or(&source);
-        for chunk in prod.split("\nfn ").chain(prod.split("\npub fn ").skip(1)) {
-            let body = chunk.split("\npub(").next().unwrap_or(chunk);
+        for body in split_rust_functions(prod) {
             if !body.contains("Role::Button") {
                 continue;
             }
@@ -446,6 +466,7 @@ fn b65_a34_keyboard_focus_opens_immediately_and_pointer_press_opens_none(cx: &mu
 
     let text = tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID);
     assert!(text.starts_with("Hide sidebar"));
+    assert!(support::bounds_of(&mut visual, CONTROL_HINT_SELECTOR).is_some());
     let sidebar_focus = visual.update(|w, cx| w.focused(cx)).expect("sidebar focus");
     assert!(!visual.update(|w, cx| has_pending_control_hint_timer(w, cx)));
 
@@ -551,20 +572,25 @@ fn b65_a34_pointer_hint_closes_when_hovered_control_unmounts(cx: &mut TestAppCon
 
 #[gpui::test]
 fn g2_inactive_window_closes_hints_cancels_timer_and_waits_for_new_input(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_hint_window(cx, "hint-inactive");
-    open_thread_with_work_panel_and_discard(&mut visual, window);
+    // Run on Route::Home so reactivation does not move focus to a composer.
+    let (_dir, _window, mut visual) = open_hint_window(cx, "hint-inactive");
 
     assert!(tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID).starts_with("Hide sidebar"));
+    let sidebar_focus = visual.update(|w, cx| w.focused(cx)).expect("sidebar focus");
     visual.deactivate_window();
     support::draw(&mut visual);
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
 
-    // Reactivating alone must not reopen the hint on the still-focused control.
+    // Sidebar toggle keeps focus on reactivation, and no hint reopens until a new step.
     support::activate(&mut visual);
     support::draw(&mut visual);
+    assert_eq!(
+        visual.update(|w, cx| w.focused(cx)),
+        Some(sidebar_focus),
+        "sidebar toggle must keep focus across reactivation on Home"
+    );
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
 
-    // Pending hover timer must cancel on deactivation and never fire while inactive.
     let toggle = support::bounds_of(&mut visual, SIDEBAR_TOGGLE_ID).expect("sidebar toggle");
     visual.simulate_mouse_move(toggle.center(), None::<MouseButton>, Modifiers::none());
     support::draw(&mut visual);
@@ -575,7 +601,6 @@ fn g2_inactive_window_closes_hints_cancels_timer_and_waits_for_new_input(cx: &mu
     advance(&mut visual, HINT_HOVER_DELAY);
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
 
-    // After reactivation, a new pointer move opens the hint after 600 ms.
     support::activate(&mut visual);
     support::draw(&mut visual);
     assert_eq!(visual.update(|w, cx| active_control_hint_text(w, cx)), None);
@@ -590,11 +615,10 @@ fn g2_inactive_window_closes_hints_cancels_timer_and_waits_for_new_input(cx: &mu
 }
 
 #[gpui::test]
-fn g3_pointer_and_keyboard_focus_allow_other_control_pointer_hint(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_hint_window(cx, "hint-g3");
+fn g3_pointer_focus_allows_other_control_pointer_hint(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_hint_window(cx, "hint-g3-pointer");
     open_thread_with_work_panel_and_discard(&mut visual, window);
 
-    // Click sidebar toggle so it holds pointer focus, then hover work panel toggle.
     let _ = tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID);
     let sidebar_focus = visual.update(|w, cx| w.focused(cx)).expect("sidebar focus");
     let sidebar = support::bounds_of(&mut visual, SIDEBAR_TOGGLE_ID).expect("sidebar toggle");
@@ -615,16 +639,15 @@ fn g3_pointer_and_keyboard_focus_allow_other_control_pointer_hint(cx: &mut TestA
             .as_deref(),
         Some(WORK_PANEL_TOGGLE_ID)
     );
+}
 
-    // Keyboard focus on sidebar toggle, then pointer hover on work panel toggle:
-    // the next frame must not revert the hint back to sidebar toggle.
-    visual.simulate_mouse_move(
-        point(px(600.0), px(400.0)),
-        None::<MouseButton>,
-        Modifiers::none(),
-    );
-    support::draw(&mut visual);
+#[gpui::test]
+fn g3_keyboard_focus_allows_other_control_pointer_hint(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_hint_window(cx, "hint-g3-keyboard");
+    open_thread_with_work_panel_and_discard(&mut visual, window);
+
     let _ = tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID);
+    let panel = support::bounds_of(&mut visual, WORK_PANEL_TOGGLE_ID).expect("work panel toggle");
     visual.simulate_mouse_move(panel.center(), None::<MouseButton>, Modifiers::none());
     advance(&mut visual, HINT_HOVER_DELAY);
     assert_eq!(
@@ -730,6 +753,7 @@ fn b65_a36_hint_stays_in_window_passes_pointer_through_and_screen_reader_reads_o
     assert_eq!(tree.matches(&needle).count(), 1);
 
     let _ = tab_until_hint(&mut visual, SIDEBAR_TOGGLE_ID);
+    assert!(support::bounds_of(&mut visual, CONTROL_HINT_SELECTOR).is_some());
     let new_thread = support::bounds_of(&mut visual, SIDEBAR_NEW_THREAD_ID).expect("new thread");
     visual.simulate_click(new_thread.center(), Modifiers::none());
     support::draw(&mut visual);

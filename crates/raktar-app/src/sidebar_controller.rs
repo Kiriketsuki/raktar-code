@@ -17,8 +17,7 @@ use crate::sidebar_view::{
 };
 use crate::theme::Theme;
 use crate::top_bar::{
-    TopBarActions, TopBarFocus, apply_top_bar_double_click, render_top_bar_content,
-    render_top_bar_for_platform,
+    TopBarFocus, main_window_top_bar_actions, render_top_bar_content, render_top_bar_for_platform,
 };
 use crate::top_bar_rule::TopBarPlatform;
 
@@ -171,20 +170,7 @@ impl MainWindow {
             origin,
         };
         let overlay_open = self.frame.overlay_open();
-        let start_move = !overlay_open;
-        let actions = TopBarActions {
-            overlay_open,
-            drag_press: move |window: &mut Window| {
-                if start_move {
-                    window.start_window_move();
-                }
-            },
-            double_click: move |action, window: &mut Window| {
-                if start_move {
-                    apply_top_bar_double_click(action, window);
-                }
-            },
-        };
+        let actions = main_window_top_bar_actions(overlay_open);
         render_top_bar_for_platform(
             TopBarPlatform::current(),
             theme,

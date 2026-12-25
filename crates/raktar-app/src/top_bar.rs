@@ -122,6 +122,29 @@ where
     }
 }
 
+/// Build the drag and double click handlers used by the main window top bar.
+pub fn main_window_top_bar_actions(
+    overlay_open: bool,
+) -> TopBarActions<
+    impl Fn(&mut Window) + 'static,
+    impl Fn(TopBarDoubleClickAction, &mut Window) + 'static,
+> {
+    let start_move = !overlay_open;
+    TopBarActions {
+        overlay_open,
+        drag_press: move |window: &mut Window| {
+            if start_move {
+                window.start_window_move();
+            }
+        },
+        double_click: move |action, window: &mut Window| {
+            if start_move {
+                apply_top_bar_double_click(action, window);
+            }
+        },
+    }
+}
+
 /// Run the platform action for a double click on free top bar space.
 pub fn apply_top_bar_double_click(action: TopBarDoubleClickAction, window: &mut Window) {
     match action {

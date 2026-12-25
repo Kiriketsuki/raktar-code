@@ -1,4 +1,4 @@
-use gpui::{App, Font, Global, font};
+use gpui::{App, Font, Global, Hsla, font, rgb};
 
 use crate::code_tokenizer::TokenKind;
 use crate::preferences::AppearanceMode;
@@ -388,6 +388,10 @@ pub fn palette_for(cx: &App) -> Palette {
 
 pub fn code_font() -> Font {
     font(CODE_FONT_FAMILY)
+}
+
+pub fn selected_text_background(palette: Palette) -> Hsla {
+    Hsla::from(rgb(palette.accent)).opacity(TEXT_FIELD_SELECTION_OPACITY)
 }
 
 pub const fn code_color(palette: Palette, kind: TokenKind) -> u32 {

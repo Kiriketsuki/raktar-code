@@ -284,8 +284,7 @@ impl PaintShared {
             font_size: view.metrics.font_size,
             color_key: palette.foreground,
             text_color: Hsla::from(rgb(palette.foreground)),
-            selection_color: Hsla::from(rgb(palette.accent))
-                .opacity(theme::TEXT_FIELD_SELECTION_OPACITY),
+            selection_color: theme::selected_text_background(palette),
             mark_color: Hsla::from(rgb(palette.accent)),
             caret_color: Hsla::from(rgb(palette.foreground)),
         }

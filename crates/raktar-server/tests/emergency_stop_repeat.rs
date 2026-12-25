@@ -15,7 +15,7 @@ use common::{TempHome, WAIT_TIMEOUT};
 use provider_worker_support::{
     WorkerRig, agent_settings, fake_agent_path, fast_config, log_lines, save_agent, stop_rig,
 };
-use raktar_core::{THREAD_STATUS_INTERRUPTED, THREAD_STATUS_RUNNING};
+use raktar_core::{MAX_ACTION_ATTEMPTS, THREAD_STATUS_INTERRUPTED, THREAD_STATUS_RUNNING};
 use raktar_server::command_task::CommandSystem;
 use raktar_server::follow_up_task::FollowUpConfig;
 use raktar_server::http::{HttpServer, HttpState};
@@ -33,20 +33,20 @@ const THREAD_ID: &str = "thread-1";
 const HTTP_OK: u16 = 200;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MILLIS_PER_SECOND: i64 = 1_000;
+const CEIL_MILLIS_OFFSET: i64 = MILLIS_PER_SECOND - 1;
 const FIRST_STOP_SECONDS: i64 = BASE_SECONDS;
 const SECOND_STOP_OFFSET_SECONDS: i64 = 10;
 const SECOND_STOP_SECONDS: i64 = FIRST_STOP_SECONDS + SECOND_STOP_OFFSET_SECONDS;
 const FIRST_STOP_TIME: &str = "2027-01-01T00:00:00Z";
 const SECOND_STOP_TIME: &str = "2027-01-01T00:00:10Z";
-const STOP_TIMEOUT: Duration = Duration::from_millis(200);
-const STOP_TIMEOUT_MIN: Duration = Duration::from_millis(180);
+const STOP_TIMEOUT: Duration = Duration::from_millis(150);
+const STOP_TIMEOUT_MIN: Duration = Duration::from_millis(130);
 const CLOSE_SESSION_WAIT: Duration = Duration::from_secs(5);
 const RELEASING_EMERGENCY_WAIT: Duration = Duration::from_millis(250);
 const RELEASED_EMERGENCY_WAIT: Duration = Duration::from_secs(5);
 const FIRST_ATTEMPT: i64 = 1;
 const SINGLE_CANCEL_COUNT: usize = 1;
 const SINGLE_CLOSE_COUNT: usize = 1;
-const MIN_SECOND_STOP_CANCELS: usize = 2;
 const STOP_TIMEOUT_TAG: &str = "stop-timeout";
 const SESSION_CANCEL_METHOD: &str = "session/cancel";
 const SESSION_CLOSE_METHOD: &str = "session/close";
@@ -340,6 +340,37 @@ async fn send_stop_and_wait_timeout(
     (action, started.elapsed())
 }
 
+async fn drive_stop_action_to_failed(
+    rig: &RouteRig,
+    clock: &MutableClock,
+    mut action: ActionRecord,
+) -> ActionRecord {
+    let max_attempts = i64::try_from(MAX_ACTION_ATTEMPTS).expect("max action attempts");
+    while action.status != ActionStatus::Failed {
+        let next_attempt = action.attempt_count + FIRST_ATTEMPT;
+        assert!(next_attempt <= max_attempts, "unexpected stop retries");
+        let next_seconds = (action.available_at + CEIL_MILLIS_OFFSET) / MILLIS_PER_SECOND;
+        assert!(next_seconds < SECOND_STOP_SECONDS);
+        let next_time = format!("2027-01-01T00:00:{:02}Z", next_seconds - FIRST_STOP_SECONDS);
+        clock.set(&next_time, next_seconds);
+        rig.workers
+            .system
+            .follow_up_handle()
+            .wake()
+            .expect("wake follow-up");
+        let action_id = action.action_id.clone();
+        action = turn_support::wait_action(&rig.workers.home, |row| {
+            row.action_id == action_id
+                && row.attempt_count == next_attempt
+                && row.status != ActionStatus::Running
+                && has_stop_timeout_error(row)
+        })
+        .await;
+    }
+    assert_eq!(action.attempt_count, max_attempts);
+    action
+}
+
 async fn assert_worker_ready_and_cleanup(rig: RouteRig) {
     let worker = rig
         .workers
@@ -372,28 +403,29 @@ async fn b20_owner_note_second_stop_after_timeout_sends_again_and_restarts_wait(
     let (first_action, first_elapsed) =
         send_stop_and_wait_timeout(&rig, CMD_STOP_FIRST, &attempt_id).await;
     assert!(first_elapsed >= STOP_TIMEOUT_MIN);
+    wait_log_count(&log, SESSION_CANCEL_METHOD, SINGLE_CANCEL_COUNT).await;
     assert_eq!(
         count_log_line(&log, SESSION_CANCEL_METHOD),
         SINGLE_CANCEL_COUNT
     );
     assert_run_stop_time(&rig.workers, &run_id, FIRST_STOP_TIME).await;
 
+    let first_failed = drive_stop_action_to_failed(&rig, &clock, first_action).await;
+    assert_eq!(first_failed.status, ActionStatus::Failed);
+    let failed_cancels = usize::try_from(MAX_ACTION_ATTEMPTS).expect("max stop cancels");
+    wait_log_count(&log, SESSION_CANCEL_METHOD, failed_cancels).await;
+    assert_eq!(count_log_line(&log, SESSION_CANCEL_METHOD), failed_cancels);
+
     clock.set(SECOND_STOP_TIME, SECOND_STOP_SECONDS);
     let (second_action, second_elapsed) =
         send_stop_and_wait_timeout(&rig, CMD_STOP_SECOND, &attempt_id).await;
-    let first_after = turn_support::wait_action(&rig.workers.home, |action| {
-        action.action_id == first_action.action_id && action.status != ActionStatus::Running
-    })
-    .await;
     assert!(second_elapsed >= STOP_TIMEOUT_MIN);
     assert_eq!(
         second_action.created_at,
         SECOND_STOP_SECONDS * MILLIS_PER_SECOND
     );
     assert!(second_action.available_at > second_action.created_at);
-    let expected_cancels = usize::try_from(first_after.attempt_count + second_action.attempt_count)
-        .expect("cancel count");
-    assert!(expected_cancels >= MIN_SECOND_STOP_CANCELS);
+    let expected_cancels = failed_cancels + SINGLE_CANCEL_COUNT;
     wait_log_count(&log, SESSION_CANCEL_METHOD, expected_cancels).await;
     assert_eq!(
         count_log_line(&log, SESSION_CANCEL_METHOD),

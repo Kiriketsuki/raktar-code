@@ -76,6 +76,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.finish_timeline_selection(cx);
         self.close_overlay_for_navigation(window, cx);
         self.sync_providers_page(cx);
         self.sync_keyboard_bindings_page(cx);

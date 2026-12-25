@@ -21,22 +21,29 @@ use crate::timeline_follow::{FollowEvent, FollowMode, FollowState, KeptPlace, Ke
 use crate::timeline_rows::{
     EarlyMessage, RowContext, TimelineRow, shows_empty_note, timeline_rows_with_context,
 };
+use crate::timeline_selection::TimelineSelection;
 use crate::tool_rows::{DetailSection, ToolDetailCache, sync_tool_details};
 
 mod approvals;
 mod folds;
 mod history;
+mod selection;
 
 use folds::{FoldEvents, fold_events};
 pub use history::HistoryApplyChange;
 use history::TimelineHistoryData;
+pub use selection::{
+    APPROVAL_DETAIL_BLOCK_INDEX, APPROVAL_KIND_BLOCK_INDEX, APPROVAL_REASON_BLOCK_INDEX,
+    EMPTY_RESPONSE_BLOCK_INDEX, FOLD_ABOVE_BLOCK_INDEX, FOLD_LABEL_BLOCK_INDEX,
+    REASONING_BLOCK_OFFSET, TOOL_BODY_BLOCK_INDEX, TOOL_DETAIL_AFTER_BODY_BLOCK_INDEX,
+    TOOL_DETAIL_AFTER_HEADER_BLOCK_INDEX, TOOL_HEADER_BLOCK_INDEX,
+};
 
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
 const RUNS_FIELD: &str = "runs";
 const ITEMS_FIELD: &str = "items";
 const PENDING_REQUESTS_FIELD: &str = "pending_requests";
-const REQUEST_ID_FIELD: &str = "request_id";
 
 pub trait ClipboardPort {
     fn write(&mut self, text: &str) -> Result<(), String>;
@@ -95,6 +102,7 @@ pub struct TimelineModel {
     held_approvals: BTreeSet<String>,
     connection_ready: bool,
     history_data: TimelineHistoryData,
+    selection: TimelineSelection,
     #[cfg(test)]
     full_build_count: usize,
 }
@@ -136,6 +144,7 @@ impl TimelineModel {
             held_approvals: BTreeSet::new(),
             connection_ready: true,
             history_data: TimelineHistoryData::new(),
+            selection: TimelineSelection::new(),
             #[cfg(test)]
             full_build_count: 0,
         }
@@ -271,9 +280,10 @@ impl TimelineModel {
         if !self.open_rows.remove(row_id) {
             self.open_rows.insert(row_id.to_string());
         }
+        self.reconcile_selection_for_row(row_id);
     }
 
-    pub(crate) fn refresh_tool_details(&mut self) {
+    pub fn refresh_tool_details(&mut self) {
         let content_tag = self
             .content
             .as_ref()
@@ -304,7 +314,14 @@ impl TimelineModel {
             runs,
             now.unix_seconds(),
         );
-        crate::run_status_row::refresh_status_labels(&mut self.rows, runs, now.unix_seconds())
+        let changed =
+            crate::run_status_row::refresh_status_labels(&mut self.rows, runs, now.unix_seconds());
+        if let Some(index) = changed
+            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
+        {
+            self.reconcile_selection_for_row(&id);
+        }
+        changed
     }
 
     pub(crate) fn refresh_thinking_labels_at(&mut self, now: PresentTime) -> Option<usize> {
@@ -341,6 +358,11 @@ impl TimelineModel {
                 }
                 _ => {}
             }
+        }
+        if let Some(index) = changed
+            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
+        {
+            self.reconcile_selection_for_row(&id);
         }
         changed
     }
@@ -390,6 +412,7 @@ impl TimelineModel {
         self.copied = None;
         self.early = None;
         self.held_approvals.clear();
+        self.selection.clear();
         let saved = self.thread_id.as_deref().and_then(|id| self.kept.take(id));
         self.open_rows = saved
             .as_ref()
@@ -462,7 +485,7 @@ impl TimelineModel {
         let Some(projection) = data.projection.as_deref() else {
             return;
         };
-        let ids = pending_request_ids(array_field(projection, PENDING_REQUESTS_FIELD));
+        let ids = approvals::pending_request_ids(array_field(projection, PENDING_REQUESTS_FIELD));
         self.answers.observe_pending(&data.thread_id, &ids);
     }
 
@@ -489,7 +512,6 @@ impl TimelineModel {
         self.log_unknown_timeline_items();
         let base = self.build_rows_with_context();
         let rows_changed = self.write_rows(Some(base), events);
-        self.refresh_tool_details();
         self.empty_note = self.compute_empty_note();
         if rows_changed && !first_load {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -525,7 +547,6 @@ impl TimelineModel {
         self.early = early;
         let base = self.build_rows_with_context();
         let rows_changed = self.write_rows(Some(base), FoldEvents::default());
-        self.refresh_tool_details();
         self.empty_note = self.compute_empty_note();
         if rows_changed && !self.rows.is_empty() {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -613,7 +634,7 @@ impl TimelineModel {
         let Some(thread_id) = self.thread_id.clone() else {
             return ApprovalPressOutcome::Ignored;
         };
-        let Some(approval) = approval_row_for(&self.rows, request_id) else {
+        let Some(approval) = approvals::approval_row_for(&self.rows, request_id) else {
             return ApprovalPressOutcome::Ignored;
         };
         let Some(record) = approval.pending.clone() else {
@@ -715,7 +736,6 @@ impl TimelineModel {
     pub(super) fn rebuild_rows_for_approval_hold(&mut self) {
         let base = self.build_rows_with_context();
         let rows_changed = self.write_rows(Some(base), FoldEvents::default());
-        self.refresh_tool_details();
         self.empty_note = self.compute_empty_note();
         if rows_changed && !self.rows.is_empty() {
             self.follow = self.follow.apply(FollowEvent::NewContent);
@@ -739,32 +759,6 @@ fn array_field<'a>(content: &'a Value, field: &str) -> &'a [Value] {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[])
-}
-
-fn pending_request_ids(values: &[Value]) -> Vec<String> {
-    values
-        .iter()
-        .filter_map(|value| {
-            value
-                .get(REQUEST_ID_FIELD)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect()
-}
-
-fn approval_row_for(
-    rows: &[TimelineRow],
-    request_id: &str,
-) -> Option<crate::approval_card::ApprovalRow> {
-    rows.iter().find_map(|row| match row {
-        TimelineRow::Approval(approval)
-            if approval.request_id == request_id && approval.shows_card() =>
-        {
-            Some(approval.clone())
-        }
-        _ => None,
-    })
 }
 
 fn changed_override_ids(old: Option<&ItemOverrides>, new: Option<&ItemOverrides>) -> Vec<String> {

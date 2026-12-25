@@ -150,6 +150,16 @@ pub struct ToolRow {
     pub plan_open: bool,
 }
 
+impl ToolRow {
+    pub fn display_label(&self, open: bool) -> String {
+        if self.kind == ToolRowKind::Reasoning && open {
+            texts::KIND_REASONING.to_string()
+        } else {
+            self.label.clone()
+        }
+    }
+}
+
 // Paths and agent text stay out of Debug output.
 impl std::fmt::Debug for ToolRow {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

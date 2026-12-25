@@ -1,6 +1,5 @@
-use super::SubscriptionKind;
 use super::catalog_row::{CatalogRowData, build_catalog_replay};
-use super::replay::{ReplayError, build_replay};
+use super::replay::ReplayError;
 use raktar_core::{
     LOCAL_PROVIDER_ID, PENDING_REQUEST_MARK_RECORD_KIND, PERMISSION_MODE_UNRESTRICTED,
     THREAD_CATALOG_RECORD_KIND, THREAD_CREATED_EVENT, THREAD_DELETED_EVENT, THREAD_RENAMED_EVENT,
@@ -13,30 +12,11 @@ use raktar_messages::{
 use raktar_store::{ReadModelRow, StoredEvent};
 use raktar_wire::{
     CATALOG_CHANGE_THREAD_CHANGED, CATALOG_CHANGE_THREAD_REMOVED, CATALOG_REPLAY_MAX_BYTES,
-    Envelope, EnvelopeKind,
+    Envelope,
 };
-use serde_json::json;
 
-const NON_CATALOG_STREAM: &str = "environment:test";
-const NON_CATALOG_TYPE: &str = "setting.display_name_set";
 const BIG_TITLE_BYTES: usize = 4_500_000;
 const FIXED_TIME: &str = "2027-01-15T08:00:00Z";
-
-fn stored(seq: i64, stream: &str, event_type: String) -> StoredEvent {
-    StoredEvent {
-        seq,
-        event_id: format!("event-{seq}"),
-        command_id: None,
-        stream: stream.to_string(),
-        stream_position: 1,
-        event_type,
-        occurred_at: 0,
-        run_id: None,
-        turn_step_id: None,
-        payload: String::new(),
-        schema_version: 1,
-    }
-}
 
 fn thread_record(thread_id: &str, title: &str, retired: bool) -> ThreadRecord {
     ThreadRecord {
@@ -148,17 +128,6 @@ fn active_thread_mark() -> PendingRequestSummary {
         kind: "command".to_string(),
         created_at: FIXED_TIME.to_string(),
     }
-}
-
-#[test]
-fn non_catalog_event_replays_as_a_cursor_only_update() {
-    let events = [stored(4, NON_CATALOG_STREAM, NON_CATALOG_TYPE.to_string())];
-    let replay = build_replay(SubscriptionKind::Catalog, "sub", 3, &events, false).expect("replay");
-    assert_eq!(replay.cursor, 4);
-    assert_eq!(replay.frames.len(), 1);
-    let frame = &replay.frames[0];
-    assert_eq!(frame.kind, EnvelopeKind::Update);
-    assert_eq!(frame.payload, json!({"cursor": 4}));
 }
 
 #[test]

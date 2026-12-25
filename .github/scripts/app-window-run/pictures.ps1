@@ -134,6 +134,40 @@ function Send-LogicalClick {
     }
 }
 
+function Send-ScreenDrag {
+    param(
+        [IntPtr]$Handle,
+        [int]$StartX,
+        [int]$StartY,
+        [int]$EndX,
+        [int]$EndY,
+        [int]$Steps = 8
+    )
+    try {
+        [void][AppWindowRunNative]::SetForegroundWindow($Handle)
+        Start-Sleep -Milliseconds 150
+        if ([AppWindowRunNative]::GetForegroundWindow().ToInt64() -ne $Handle.ToInt64()) {
+            return $false
+        }
+        [void][AppWindowRunNative]::SetCursorPos($StartX, $StartY)
+        Start-Sleep -Milliseconds 100
+        [AppWindowRunNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        for ($step = 1; $step -le $Steps; $step++) {
+            $t = $step / [double]$Steps
+            $x = [int][Math]::Round($StartX + ($EndX - $StartX) * $t)
+            $y = [int][Math]::Round($StartY + ($EndY - $StartY) * $t)
+            [void][AppWindowRunNative]::SetCursorPos($x, $y)
+            Start-Sleep -Milliseconds 30
+        }
+        [AppWindowRunNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 200
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 function Send-Keys {
     param([IntPtr]$Handle, [string]$Keys)
     try {

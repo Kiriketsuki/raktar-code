@@ -5,12 +5,22 @@ use raktar_app::route_view::{CatalogData, ProjectRow, RouteView, ThreadRow};
 use raktar_app::stream_controller::{
     STREAM_RETRY_FIRST, STREAM_RETRY_MAX, StreamAction, StreamController,
 };
-use raktar_client::{CatalogPhase, CatalogStreamEvent, ThreadStreamEvent};
+use raktar_client::{CatalogPhase, CatalogStreamEvent, ProfileStamp, ThreadStreamEvent};
 use raktar_wire::{
     CATALOG_CHANGE_THREAD_CHANGED, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate,
     ErrorPayload, ErrorTag, ThreadSnapshot,
 };
 use serde_json::json;
+
+const TEST_SERVER_VERSION: &str = "1.2.3";
+const TEST_MIGRATION_HEAD: Option<i64> = Some(4);
+
+fn test_profile() -> ProfileStamp {
+    ProfileStamp {
+        server_version: TEST_SERVER_VERSION.to_string(),
+        migration_head: TEST_MIGRATION_HEAD,
+    }
+}
 
 fn catalog_snapshot(cursor: u64) -> CatalogSnapshot {
     CatalogSnapshot {
@@ -42,6 +52,7 @@ fn e8_b150_r1_3_catalog_stream_error_stays_and_retries_with_capped_waits() {
     let mut controller = StreamController::new();
     let mut now = Instant::now();
     let _ = controller.start(now);
+    controller.set_profile(Some(test_profile()));
     let _ = controller.catalog_event(CatalogStreamEvent::Snapshot(catalog_snapshot(1)), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Marker(None), now);
     let waits = [250, 500, 1000, 2000, 4000, 8000, 16000, 30000, 30000];
@@ -70,6 +81,7 @@ fn e8_r1_3_catalog_stream_item_resets_the_retry_wait() {
     let now = Instant::now();
     let mut controller = StreamController::new();
     let _ = controller.start(now);
+    controller.set_profile(Some(test_profile()));
     let _ = controller.catalog_event(CatalogStreamEvent::Snapshot(catalog_snapshot(1)), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Marker(None), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Error(window_full()), now);
@@ -162,6 +174,7 @@ fn o6_r1_3_closed_streams_end_without_error_and_retry() {
     let now = Instant::now();
     let mut controller = StreamController::new();
     let _ = controller.start(now);
+    controller.set_profile(Some(test_profile()));
     let _ = controller.route_changed(Some("t1".to_string()), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Snapshot(catalog_snapshot(1)), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Marker(None), now);

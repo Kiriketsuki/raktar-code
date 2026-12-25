@@ -242,6 +242,7 @@ pub mod timeline_layout;
 pub mod timeline_model;
 mod timeline_row_view;
 pub mod timeline_rows;
+pub mod timeline_selection;
 pub mod timeline_view;
 mod timeline_view_parts;
 mod tool_row_detail;

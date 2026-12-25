@@ -21,22 +21,24 @@ use crate::timeline_follow::{FollowEvent, FollowMode, FollowState, KeptPlace, Ke
 use crate::timeline_rows::{
     EarlyMessage, RowContext, TimelineRow, shows_empty_note, timeline_rows_with_context,
 };
+use crate::timeline_selection::TimelineSelection;
 use crate::tool_rows::{DetailSection, ToolDetailCache, sync_tool_details};
 
 mod approvals;
 mod folds;
 mod history;
+mod selection;
 
 use folds::{FoldEvents, fold_events};
 pub use history::HistoryApplyChange;
 use history::TimelineHistoryData;
+pub use selection::REASONING_BLOCK_OFFSET;
 
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
 const RUNS_FIELD: &str = "runs";
 const ITEMS_FIELD: &str = "items";
 const PENDING_REQUESTS_FIELD: &str = "pending_requests";
-const REQUEST_ID_FIELD: &str = "request_id";
 
 pub trait ClipboardPort {
     fn write(&mut self, text: &str) -> Result<(), String>;
@@ -95,6 +97,7 @@ pub struct TimelineModel {
     held_approvals: BTreeSet<String>,
     connection_ready: bool,
     history_data: TimelineHistoryData,
+    selection: TimelineSelection,
     #[cfg(test)]
     full_build_count: usize,
 }
@@ -136,6 +139,7 @@ impl TimelineModel {
             held_approvals: BTreeSet::new(),
             connection_ready: true,
             history_data: TimelineHistoryData::new(),
+            selection: TimelineSelection::new(),
             #[cfg(test)]
             full_build_count: 0,
         }
@@ -390,6 +394,7 @@ impl TimelineModel {
         self.copied = None;
         self.early = None;
         self.held_approvals.clear();
+        self.selection.clear();
         let saved = self.thread_id.as_deref().and_then(|id| self.kept.take(id));
         self.open_rows = saved
             .as_ref()
@@ -462,7 +467,7 @@ impl TimelineModel {
         let Some(projection) = data.projection.as_deref() else {
             return;
         };
-        let ids = pending_request_ids(array_field(projection, PENDING_REQUESTS_FIELD));
+        let ids = approvals::pending_request_ids(array_field(projection, PENDING_REQUESTS_FIELD));
         self.answers.observe_pending(&data.thread_id, &ids);
     }
 
@@ -613,7 +618,7 @@ impl TimelineModel {
         let Some(thread_id) = self.thread_id.clone() else {
             return ApprovalPressOutcome::Ignored;
         };
-        let Some(approval) = approval_row_for(&self.rows, request_id) else {
+        let Some(approval) = approvals::approval_row_for(&self.rows, request_id) else {
             return ApprovalPressOutcome::Ignored;
         };
         let Some(record) = approval.pending.clone() else {
@@ -739,32 +744,6 @@ fn array_field<'a>(content: &'a Value, field: &str) -> &'a [Value] {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[])
-}
-
-fn pending_request_ids(values: &[Value]) -> Vec<String> {
-    values
-        .iter()
-        .filter_map(|value| {
-            value
-                .get(REQUEST_ID_FIELD)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect()
-}
-
-fn approval_row_for(
-    rows: &[TimelineRow],
-    request_id: &str,
-) -> Option<crate::approval_card::ApprovalRow> {
-    rows.iter().find_map(|row| match row {
-        TimelineRow::Approval(approval)
-            if approval.request_id == request_id && approval.shows_card() =>
-        {
-            Some(approval.clone())
-        }
-        _ => None,
-    })
 }
 
 fn changed_override_ids(old: Option<&ItemOverrides>, new: Option<&ItemOverrides>) -> Vec<String> {

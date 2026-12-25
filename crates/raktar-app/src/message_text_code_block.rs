@@ -10,9 +10,10 @@ use gpui::{
 
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
+use crate::message_text_inline::{leaf_highlights, selectable_text};
 use crate::message_text_parser::CodeBlock;
 use crate::message_text_texts as texts;
-use crate::message_text_view::{MessageTextView, RenderState, leaf_highlights, selectable_text};
+use crate::message_text_view::{MessageTextView, RenderState};
 use crate::nested_wheel_view::apply_horizontal_wheel;
 use crate::theme::{self, Palette};
 
@@ -27,9 +28,19 @@ pub(crate) fn render_code_block(
         return div().into_any_element();
     };
     let header = render_code_header(block_id, title.clone(), leaf.text.clone(), state, cx);
-    let highlights = leaf_highlights(leaf, state.model.selection_range(block_id), state.palette);
+    let highlights = leaf_highlights(
+        leaf,
+        state.selection_range(block_id, &leaf.text),
+        state.palette,
+    );
     let styled = StyledText::new(SharedString::from(leaf.text.clone())).with_highlights(highlights);
-    let text_element = selectable_text(styled, leaf.text.clone(), block_id, cx);
+    let text_element = selectable_text(
+        styled,
+        leaf.text.clone(),
+        block_id,
+        state.selection_host,
+        cx,
+    );
     let wrap = state.model.wrap_enabled(block_id);
     let mut body = div()
         .id(("message-text-code-body", block_id))

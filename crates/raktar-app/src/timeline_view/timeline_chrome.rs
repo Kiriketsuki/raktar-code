@@ -47,8 +47,9 @@ impl TimelineView {
         )
     }
 
-    pub(super) fn timeline_inner_container(&self) -> gpui::Div {
+    pub(super) fn timeline_inner_container(&self, weak: &gpui::WeakEntity<Self>) -> gpui::Div {
         let free_focus = self.free_focus.clone();
+        let clear_weak = weak.clone();
         div()
             .debug_selector(|| "timeline-list".to_string())
             .relative()
@@ -61,6 +62,7 @@ impl TimelineView {
                     if let Some(free) = free_focus.as_ref() {
                         window.focus(free, cx);
                     }
+                    let _ = clear_weak.update(cx, |view, cx| view.clear_text_selection(cx));
                     window.prevent_default();
                 }
             })

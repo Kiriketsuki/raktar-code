@@ -33,6 +33,7 @@ use crate::theme::{
     Theme, code_font,
 };
 use crate::timeline_row_view::{RenderContext, measured_text_height_in_font};
+use crate::timeline_view::{DragTextProps, render_drag_text, render_plain_drag_text};
 
 #[derive(Clone, Default)]
 pub(crate) struct ApprovalDisplay {
@@ -290,7 +291,12 @@ fn card_shell(
         .rounded_sm()
         .role(Role::Alert)
         .aria_label(label)
-        .child(kind_line(request_id, card.kind_word, &context.theme))
+        .child(kind_line(
+            &approval.item_id,
+            request_id,
+            card.kind_word,
+            context,
+        ))
         .child(text_box(
             format!("timeline-approval-text-{request_id}"),
             detail,
@@ -352,14 +358,14 @@ fn card_feedback(
     root
 }
 
-fn kind_line(request_id: &str, word: &'static str, theme: &Theme) -> Div {
+fn kind_line(item_id: &str, request_id: &str, word: &'static str, context: &RenderContext) -> Div {
     let selector = request_id.to_string();
     div()
         .debug_selector(move || format!("timeline-approval-kind-{selector}"))
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
+        .text_color(rgb(context.theme.palette.foreground))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(word)
+        .child(render_plain_drag_text(item_id, 0, Arc::from(word), context))
 }
 
 pub(crate) fn styled_text(display: &ApprovalDisplay) -> StyledText {
@@ -379,9 +385,23 @@ fn text_box(
     cx: &mut App,
 ) -> AnyElement {
     let shell = box_shell(selector.clone(), cached, context, code);
-    let styled = styled_text(&cached.display);
+    let block_index = if matches!(slot, TextBoxSlot::Reason) {
+        2
+    } else {
+        1
+    };
+    let rendered = render_drag_text(
+        DragTextProps {
+            row_id: item_id,
+            block_index,
+            text: Arc::from(cached.display.text.as_str()),
+            base_highlights: cached.display.highlights.clone(),
+            allow_press_start: false,
+        },
+        context,
+    );
     if !cached.overflows {
-        return plain_text_box(shell, selector, styled, context, item_id, slot, cx);
+        return plain_text_box(shell, selector, rendered, context, item_id, slot, cx);
     }
     let focus = box_focus(context, item_id, slot, cx);
     let bar = ensure_box_bar(context, item_id, slot, handle, cx);
@@ -410,7 +430,7 @@ fn text_box(
                     div()
                         .debug_selector(move || text_selector.clone())
                         .w_full()
-                        .child(styled),
+                        .child(rendered),
                 ),
         )
         .child(bar);
@@ -425,7 +445,7 @@ fn text_box(
 fn plain_text_box(
     shell: Stateful<Div>,
     selector: String,
-    styled: StyledText,
+    rendered: AnyElement,
     context: &RenderContext,
     item_id: &str,
     slot: TextBoxSlot,
@@ -446,7 +466,7 @@ fn plain_text_box(
                     div()
                         .debug_selector(move || text_selector.clone())
                         .w_full()
-                        .child(styled),
+                        .child(rendered),
                 ),
         )
         .into_any_element()
@@ -675,7 +695,12 @@ fn plain_row_header(approval: &ApprovalRow, context: &RenderContext) -> Div {
         .flex()
         .items_center()
         .gap(px(CONTENT_GAP))
-        .child(kind.kind_word())
+        .child(render_plain_drag_text(
+            &approval.item_id,
+            0,
+            Arc::from(kind.kind_word()),
+            context,
+        ))
         .children(status.map(|text| {
             let selector = request_id.clone();
             as_accessible_label(

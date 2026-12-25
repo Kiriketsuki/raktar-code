@@ -24,9 +24,11 @@ impl TimelineView {
         list
     }
     pub(crate) fn has_text_selection(&self, cx: &gpui::App) -> bool {
-        self.text_sources
-            .values()
-            .any(|source| source.source.read_with(cx, |view, _| view.has_selection()))
+        self.model.has_selection()
+            || self
+                .text_sources
+                .values()
+                .any(|source| source.source.read_with(cx, |view, _| view.has_selection()))
     }
 
     pub(crate) fn early_message_id(&self) -> Option<String> {

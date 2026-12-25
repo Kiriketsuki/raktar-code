@@ -220,6 +220,14 @@ impl MainWindow {
             .collect()
     }
 
+    pub fn timeline_is_following(&self, cx: &App) -> bool {
+        self.timeline.read(cx).model.follow().is_following()
+    }
+
+    pub fn timeline_has_selection(&self, cx: &App) -> bool {
+        self.timeline.read(cx).model.has_selection()
+    }
+
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_route(Route::Home, window, cx);
     }

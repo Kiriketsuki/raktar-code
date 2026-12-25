@@ -1,29 +1,27 @@
 //! GPUI view for parsed message text, code blocks and selection.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, BackgroundExecutor, ClipboardItem, Context, Div, Entity, EventEmitter,
     FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
-    Role, ScrollHandle, SharedString, Stateful, StyledText, Window, div, px, rgb,
+    Role, ScrollHandle, Stateful, Window, div, px, rgb,
 };
 
-use crate::a11y_label::as_accessible_label;
-use crate::control_look::{
-    apply_selectable_text_cursor, control_focus_handle, window_focus_origin,
-};
+use crate::control_look::{control_focus_handle, window_focus_origin};
 use crate::control_look_rule::FocusOrigin;
 use crate::message_text_code_block::render_code_block;
-pub(crate) use crate::message_text_inline::{leaf_highlights, run_highlight};
-use crate::message_text_inline::{render_inline_leaf, render_link_hint};
+#[cfg(test)]
+pub(crate) use crate::message_text_inline::leaf_highlights;
+pub(crate) use crate::message_text_inline::{render_inline_leaf, render_link_hint, run_highlight};
 use crate::message_text_model::{COPY_CONFIRMATION_DURATION, MessageTextModel, ParseRequest};
 use crate::message_text_parser::{Block, ListBlock, parse_message_text};
 use crate::message_text_prepared::{PreparedLinkTarget, PreparedText, prepare_text};
 use crate::message_text_table::{CachedTableWidths, render_table};
 use crate::theme::{self, Palette};
+use crate::timeline_view::MessageSelectionHost;
 use crate::url_opener::open_web_url;
 
 type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
@@ -49,6 +47,7 @@ pub struct MessageTextView {
     link_focuses: BTreeMap<usize, FocusHandle>,
     hovered_link: Option<usize>,
     renders_own_hint: bool,
+    selection_host: Option<MessageSelectionHost>,
     table_scrolls: BTreeMap<usize, ScrollHandle>,
     table_columns: BTreeMap<usize, CachedTableWidths>,
     clock: ElapsedClock,
@@ -74,6 +73,7 @@ impl MessageTextView {
             link_focuses: BTreeMap::new(),
             hovered_link: None,
             renders_own_hint: true,
+            selection_host: None,
             table_scrolls: BTreeMap::new(),
             table_columns: BTreeMap::new(),
             clock,
@@ -92,6 +92,11 @@ impl MessageTextView {
     /// Delegate link hint rendering to a host view such as TimelineView.
     pub fn without_own_hint(mut self) -> Self {
         self.renders_own_hint = false;
+        self
+    }
+
+    pub(crate) fn with_selection_host(mut self, host: MessageSelectionHost) -> Self {
+        self.selection_host = Some(host);
         self
     }
 
@@ -322,6 +327,9 @@ impl MessageTextView {
     }
 
     pub(crate) fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.selection_host.is_some() {
+            return;
+        }
         if event.keystroke.key.eq_ignore_ascii_case("c")
             && event.keystroke.modifiers.secondary(cx)
             && let Some(text) = self.model.selected_text().map(str::to_string)
@@ -349,23 +357,44 @@ impl MessageTextView {
     }
 
     fn on_pointer_move(&mut self, event: &MouseMoveEvent) {
+        if self.selection_host.is_some() {
+            return;
+        }
         if event.pressed_button != Some(MouseButton::Left) {
             self.model.finish_selection();
         }
     }
 
     fn on_pointer_up(&mut self) {
+        if self.selection_host.is_some() {
+            return;
+        }
         self.model.finish_selection();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_text_selection(
         &mut self,
         block_id: usize,
         index: usize,
         text: &str,
+        event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(host) = self.selection_host.as_ref() {
+            host.begin_press(
+                block_id,
+                index,
+                text,
+                event.click_count,
+                event.modifiers.shift,
+                event.position,
+                window,
+                cx,
+            );
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let had_selection = self.model.selection().is_some();
         self.model.begin_selection(block_id, index, text);
@@ -381,7 +410,7 @@ impl MessageTextView {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        if !self.model.is_selecting() {
+        if self.selection_host.is_some() || !self.model.is_selecting() {
             return;
         }
         if self.model.extend_selection(block_id, index, text) {
@@ -405,6 +434,7 @@ impl MessageTextView {
         let mut state = RenderState {
             model: &self.model,
             prepared: self.model.prepared(),
+            selection_host: self.selection_host.as_ref(),
             controls: &self.controls,
             link_focuses: &self.link_focuses,
             tables: &self.table_scrolls,
@@ -517,6 +547,7 @@ impl Render for MessageTextView {
         let mut state = RenderState {
             model: &self.model,
             prepared: self.model.prepared(),
+            selection_host: self.selection_host.as_ref(),
             controls: &self.controls,
             link_focuses: &self.link_focuses,
             tables: &self.table_scrolls,
@@ -556,6 +587,7 @@ impl Render for MessageTextView {
 pub(crate) struct RenderState<'a> {
     pub(crate) model: &'a MessageTextModel,
     pub(crate) prepared: &'a PreparedText,
+    pub(crate) selection_host: Option<&'a MessageSelectionHost>,
     pub(crate) controls: &'a BTreeMap<usize, BlockControls>,
     pub(crate) link_focuses: &'a BTreeMap<usize, FocusHandle>,
     pub(crate) tables: &'a BTreeMap<usize, ScrollHandle>,
@@ -563,6 +595,19 @@ pub(crate) struct RenderState<'a> {
     pub(crate) palette: Palette,
     pub(crate) focus_origin: FocusOrigin,
     pub(crate) now: Duration,
+}
+
+impl RenderState<'_> {
+    pub(crate) fn selection_range(
+        &self,
+        block_id: usize,
+        text: &str,
+    ) -> Option<std::ops::Range<usize>> {
+        match self.selection_host {
+            Some(host) => host.range_for_block(block_id, text),
+            None => self.model.selection_range(block_id),
+        }
+    }
 }
 
 pub(crate) fn take_id(next: &mut usize) -> usize {
@@ -715,59 +760,4 @@ fn render_list(
         .gap(px(theme::MESSAGE_BLOCK_GAP))
         .children(items)
         .into_any_element()
-}
-
-pub(crate) fn render_selectable_inline(
-    block_id: usize,
-    state: &RenderState,
-    cx: &mut Context<MessageTextView>,
-) -> AnyElement {
-    let Some(leaf) = state.prepared.leaf(block_id) else {
-        return div().into_any_element();
-    };
-    let highlights = leaf_highlights(leaf, state.model.selection_range(block_id), state.palette);
-    let styled = StyledText::new(SharedString::from(leaf.text.clone())).with_highlights(highlights);
-    selectable_text(styled, leaf.text.clone(), block_id, cx).into_any_element()
-}
-
-pub(crate) fn selectable_text(
-    styled: StyledText,
-    full_text: Arc<str>,
-    block_id: usize,
-    cx: &mut Context<MessageTextView>,
-) -> Stateful<Div> {
-    let down_layout = styled.layout().clone();
-    let move_layout = styled.layout().clone();
-    let down_text = full_text.clone();
-    let move_text = full_text.clone();
-    let label = SharedString::from(full_text);
-    let mut element = div()
-        .id(("message-text-selectable", block_id))
-        .debug_selector(move || format!("message-text-selectable-{block_id}"));
-    if !label.is_empty() {
-        element = as_accessible_label(element, label);
-    }
-    let element = element
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                let index = match down_layout.index_for_position(event.position) {
-                    Ok(index) | Err(index) => index,
-                };
-                this.begin_text_selection(block_id, index, &down_text, window, cx);
-            }),
-        )
-        .on_mouse_move(
-            cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
-                if event.pressed_button != Some(MouseButton::Left) {
-                    return;
-                }
-                let index = match move_layout.index_for_position(event.position) {
-                    Ok(index) | Err(index) => index,
-                };
-                this.extend_text_selection(block_id, index, &move_text, cx);
-            }),
-        )
-        .child(styled);
-    apply_selectable_text_cursor(element)
 }

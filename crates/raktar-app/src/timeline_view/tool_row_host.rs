@@ -147,8 +147,16 @@ impl TimelineView {
                 }
                 continue;
             }
-            let entity =
-                cx.new(|cx| MessageTextView::new(text.to_string(), false, cx).without_own_hint());
+            let host = self.make_message_selection_host(
+                &id,
+                crate::timeline_model::REASONING_BLOCK_OFFSET,
+                cx,
+            );
+            let entity = cx.new(|cx| {
+                MessageTextView::new(text.to_string(), false, cx)
+                    .without_own_hint()
+                    .with_selection_host(host)
+            });
             let observe_id = id.clone();
             let subscription = cx.observe(&entity, move |view: &mut TimelineView, _entity, cx| {
                 if let Some(&index) = view.row_positions.get(&observe_id) {

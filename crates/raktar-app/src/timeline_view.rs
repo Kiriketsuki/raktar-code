@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use gpui::Entity;
 use gpui::{
-    App, Context, FocusHandle, InteractiveElement, IntoElement, ListState, ParentElement, Render,
-    Styled, Window, div,
+    App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ListState,
+    ParentElement, Render, Styled, Window, div,
 };
 use raktar_client::ThreadNote;
 
@@ -36,6 +36,10 @@ use crate::timeline_view_parts::{
 use timeline_place::{CapturedPlace, ScrollAnchor};
 use timeline_text::TextSource;
 
+pub(crate) use timeline_drag_text::{
+    DragTextProps, MessageSelectionHost, PaintedBlocks, SharedSelection, render_drag_text,
+    render_plain_drag_text,
+};
 pub use tool_row_host::TimelineEvent;
 
 pub struct TimelineView {
@@ -44,6 +48,7 @@ pub struct TimelineView {
     pub(crate) tool_views: crate::tool_row_view::ToolViewState,
     pub(crate) queue_tail: crate::queue_view::TimelineTailState,
     pub(crate) history: timeline_history_host::HistoryViewHost,
+    pub(crate) selection: timeline_selection_host::SelectionHostState,
     pub(crate) list: ListState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
@@ -98,6 +103,7 @@ impl TimelineView {
             tool_views: crate::tool_row_view::ToolViewState::new(),
             queue_tail: crate::queue_view::TimelineTailState::new(),
             history: timeline_history_host::HistoryViewHost::default(),
+            selection: timeline_selection_host::SelectionHostState::new(),
             list,
             rows: Rc::new(RefCell::new(Vec::new())),
             entries: Rc::new(RefCell::new(Vec::new())),
@@ -171,6 +177,7 @@ impl TimelineView {
         self.approval.clear();
         self.tool_views.clear();
         self.queue_tail.clear();
+        self.selection.clear();
         self.hovered = None;
         self.note = None;
         self.history.header = false;
@@ -387,6 +394,7 @@ impl TimelineView {
         let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
         self.approval.retain_ids(&keep_ids);
         self.text_heights.borrow_mut().retain_ids(&keep_ids);
+        self.sync_selection_snapshot_full();
         if preserve_anchor {
             self.pending_place = None;
             self.pinned_to_end = false;
@@ -541,6 +549,7 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current_theme(cx);
+        self.selection.painted.next_frame();
         self.sync_clock(cx);
         self.prepare_tool_rows(cx);
         self.flush_dirty_sources(cx);
@@ -556,7 +565,7 @@ impl Render for TimelineView {
         let context = self.render_context(&theme, column_width, &focus, &weak, window, cx);
         let header = self.history_header_render(&theme, focus_origin, column_width, &weak);
         let list_el = self.render_list_with_header(context, header);
-        let inner = self.timeline_inner_container();
+        let inner = self.timeline_inner_container(&weak);
         let inner = self.add_notice(inner, &theme, focus_origin, notice, &focus, &weak);
         let inner = self.add_body(inner, &theme, list_el);
         let inner = self.add_note(inner, &theme);
@@ -570,7 +579,11 @@ impl Render for TimelineView {
             .flex_col()
             .size_full()
             .track_focus(&self.container_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                this.on_selection_key_down(event, cx);
+            }))
             .child(inner)
+            .child(self.selection_mouse_overlay(cx))
             .on_children_prepainted(move |bounds, _window, cx| {
                 let width = bounds
                     .iter()
@@ -578,6 +591,7 @@ impl Render for TimelineView {
                     .fold(0.0, f32::max);
                 let _ = area_weak.update(cx, |view, cx| {
                     view.settle_anchor_gap(cx);
+                    view.settle_pending_drag_extend(cx);
                     if width > 0.0 {
                         view.observe_area_width(width, cx);
                     }
@@ -605,10 +619,12 @@ mod wheel_boxes_tests;
 mod wheel_horizontal_tests;
 
 mod timeline_chrome;
+mod timeline_drag_text;
 mod timeline_history_host;
 mod timeline_place;
 mod timeline_queue;
 mod timeline_render;
 mod timeline_scroll;
+mod timeline_selection_host;
 mod timeline_text;
 mod tool_row_host;

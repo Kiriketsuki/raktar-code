@@ -30,7 +30,9 @@ use crate::timeline_rows::{
     MessageRow, StatusMark, TimelineRow, TimelineRow::Assistant, TimelineRow::Tool,
     TimelineRow::User,
 };
-use crate::timeline_view::{FocusMap, TimelineView};
+use crate::timeline_view::{
+    DragTextProps, FocusMap, PaintedBlocks, SharedSelection, TimelineView, render_drag_text,
+};
 use crate::timeline_view_parts::{TextBlocks, TextHeights, ensure_focus_in, focus_handle};
 use crate::tool_row_view::render_fold_row;
 use crate::tool_row_view::{ToolRenderState, render_tool_row};
@@ -48,6 +50,8 @@ pub(crate) struct RenderContext {
     pub text_blocks: TextBlocks,
     pub text_heights: TextHeights,
     pub weak: WeakEntity<TimelineView>,
+    pub selection: SharedSelection,
+    pub painted: PaintedBlocks,
     pub approval: ApprovalRenderContext,
     pub tool: ToolRenderState,
 }
@@ -292,12 +296,30 @@ fn assistant_body(
     let id = message.item_id.as_str();
     let mut body = div().w_full().flex().flex_col().gap(px(CONTENT_GAP / 2.0));
     if message.empty_response {
-        body = body.child(note_text(
-            &context.theme,
-            &format!("timeline-empty-response-{id}"),
-            texts::TIMELINE_EMPTY_RESPONSE_NOTE,
-            true,
-        ));
+        let note = render_drag_text(
+            DragTextProps {
+                row_id: id,
+                block_index: 0,
+                text: Arc::from(texts::TIMELINE_EMPTY_RESPONSE_NOTE),
+                base_highlights: Vec::new(),
+                allow_press_start: true,
+            },
+            context,
+        );
+        body = body.child(
+            as_accessible_label(
+                div()
+                    .id(format!("timeline-empty-response-{id}"))
+                    .debug_selector({
+                        let id = id.to_string();
+                        move || format!("timeline-empty-response-{id}")
+                    }),
+                texts::TIMELINE_EMPTY_RESPONSE_NOTE,
+            )
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(context.theme.palette.muted_foreground))
+            .child(note),
+        );
     } else {
         let key = match block_index {
             Some(index) if index > 0 => format!("{id}-{index}"),
@@ -430,25 +452,6 @@ fn block_at(
         .get(id)
         .and_then(|blocks| blocks.get(index))
         .cloned()
-}
-
-fn note_text(
-    theme: &Theme,
-    selector: &str,
-    text: &'static str,
-    muted: bool,
-) -> gpui::Stateful<Div> {
-    let id = selector.to_string();
-    let selector = selector.to_string();
-    let color = if muted {
-        theme.palette.muted_foreground
-    } else {
-        theme.palette.foreground
-    };
-    as_accessible_label(div().id(id).debug_selector(move || selector.clone()), text)
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(color))
-        .child(text)
 }
 
 pub(crate) fn cached_text_height(

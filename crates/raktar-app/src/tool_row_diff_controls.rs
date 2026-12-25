@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, ClickEvent, Div, Font, InteractiveElement, ParentElement, Role, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
-use crate::approval_card_view::{ApprovalDisplay, approval_display, styled_text};
+use crate::approval_card_view::{ApprovalDisplay, approval_display};
 use crate::approval_text::ApprovalText;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::theme::{
@@ -16,6 +17,7 @@ use crate::theme::{
     TIMELINE_TOOL_DETAIL_MAX_HEIGHT, Theme, code_font,
 };
 use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
+use crate::timeline_view::{DragTextProps, render_drag_text};
 use crate::timeline_view_parts::ensure_focus_in;
 use crate::tool_row_detail::DetailSection;
 use crate::tool_row_texts as texts;
@@ -207,6 +209,7 @@ pub(crate) fn changed_files_block_height(
 
 pub(crate) fn detail_body(
     id: &str,
+    mut next_block: usize,
     detail: Option<&ToolDetail>,
     diff_items: &[(String, ApprovalDisplay)],
     context: &RenderContext,
@@ -220,21 +223,48 @@ pub(crate) fn detail_body(
         .gap(px(TIMELINE_TEXT_LINE_HEIGHT));
     if let Some(content) = detail {
         for section in content.iter() {
-            body = body.child(detail_section(section));
+            body = body.child(detail_section(id, &mut next_block, section, context));
         }
     }
     if !diff_items.is_empty() {
-        body = body.child(changed_files_block(id, diff_items, context, cx));
+        body = body.child(changed_files_block(id, next_block, diff_items, context, cx));
     }
     body
 }
 
-fn detail_section(section: &DetailSection) -> Div {
+fn detail_section(
+    row_id: &str,
+    next_block: &mut usize,
+    section: &DetailSection,
+    context: &RenderContext,
+) -> Div {
     let mut block = div().flex().flex_col();
     if let Some(label) = &section.label {
-        block = block.child(div().child(gpui::SharedString::from(label.clone())));
+        let index = *next_block;
+        *next_block = index.saturating_add(1);
+        block = block.child(div().child(render_drag_text(
+            DragTextProps {
+                row_id,
+                block_index: index,
+                text: Arc::from(label.as_str()),
+                base_highlights: Vec::new(),
+                allow_press_start: false,
+            },
+            context,
+        )));
     }
-    let mut text = div().child(gpui::SharedString::from(section.text.clone()));
+    let index = *next_block;
+    *next_block = index.saturating_add(1);
+    let mut text = div().child(render_drag_text(
+        DragTextProps {
+            row_id,
+            block_index: index,
+            text: section.text.clone(),
+            base_highlights: Vec::new(),
+            allow_press_start: false,
+        },
+        context,
+    ));
     if section.code {
         text = text.font(code_font());
     }
@@ -243,6 +273,7 @@ fn detail_section(section: &DetailSection) -> Div {
 
 pub(crate) fn changed_files_block(
     id: &str,
+    start_block: usize,
     items: &[(String, ApprovalDisplay)],
     context: &RenderContext,
     cx: &mut App,
@@ -253,14 +284,25 @@ pub(crate) fn changed_files_block(
         .gap(px(CONTENT_GAP / 2.0))
         .child(div().child(format!("{}:", texts::DETAIL_CHANGED_FILES_LABEL)));
     for (index, (path, display)) in items.iter().enumerate() {
-        block = block.child(diff_file_button(id, index, path, display, context, cx));
+        let block_index = start_block.saturating_add(index);
+        block = block.child(diff_file_button(
+            id,
+            index,
+            block_index,
+            path,
+            display,
+            context,
+            cx,
+        ));
     }
     block
 }
 
+#[allow(clippy::too_many_arguments)]
 fn diff_file_button(
     id: &str,
     index: usize,
+    block_index: usize,
     path: &str,
     display: &ApprovalDisplay,
     context: &RenderContext,
@@ -291,7 +333,7 @@ fn diff_file_button(
         .border_1()
         .border_color(rgb(palette.border))
         .rounded_sm()
-        .child(diff_file_path(display))
+        .child(diff_file_path(id, block_index, display, context))
         .child(diff_file_action(palette.muted_foreground))
         .on_click(move |_event: &ClickEvent, _window, cx| {
             let _ = weak.update(cx, |view, cx| view.open_diff_file(&click_path, cx));
@@ -303,12 +345,26 @@ fn diff_file_button(
     )
 }
 
-fn diff_file_path(display: &ApprovalDisplay) -> Div {
+fn diff_file_path(
+    row_id: &str,
+    block_index: usize,
+    display: &ApprovalDisplay,
+    context: &RenderContext,
+) -> Div {
     div()
         .w_full()
         .min_w(px(0.0))
         .font(code_font())
-        .child(styled_text(display))
+        .child(render_drag_text(
+            DragTextProps {
+                row_id,
+                block_index,
+                text: Arc::from(display.text.as_str()),
+                base_highlights: display.highlights.clone(),
+                allow_press_start: false,
+            },
+            context,
+        ))
 }
 
 fn diff_file_action(color: u32) -> Div {

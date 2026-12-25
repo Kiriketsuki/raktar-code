@@ -23,7 +23,7 @@ use crate::theme::{
 use crate::timeline_folds::FoldRow;
 use crate::timeline_model::TimelineModel;
 use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
-use crate::timeline_view::TimelineView;
+use crate::timeline_view::{TimelineView, render_plain_drag_text};
 use crate::timeline_view_parts::ensure_focus_in;
 use crate::tool_row_detail::detail_height;
 use crate::tool_row_diff_controls::{
@@ -145,11 +145,7 @@ pub(crate) fn render_tool_row(
         ToolRowKind::Notice | ToolRowKind::Error | ToolRowKind::InterruptedRun
     ) && let Some(text) = row.text.as_ref()
     {
-        container = container.child(plain_text_block(
-            &format!("timeline-tool-text-{id}"),
-            text,
-            &context.theme,
-        ));
+        container = container.child(plain_text_block(id, text, context));
     }
     if open {
         let has_diff_files = has_file_change_diffs(row);
@@ -180,7 +176,7 @@ fn row_header(
     let focus = row
         .has_detail
         .then(|| ensure_focus_in(&context.focus, &format!("tool:{id}"), cx));
-    let label = display_label(row, open);
+    let label = row.display_label(open);
     let selector_id = id.to_string();
     let mut header = div()
         .id(format!("timeline-tool-header-{id}"))
@@ -193,7 +189,7 @@ fn row_header(
         .text_color(rgb(context.theme.palette.foreground))
         .children(disclosure_element(row, open, &context.theme))
         .child(icon_element(row, &context.theme))
-        .child(label_element(&label, row.kind, &context.theme))
+        .child(label_element(id, &label, row.kind, context))
         .children(state_mark_element(row, &context.theme))
         .children(time_element(row, context));
     if let Some(handle) = focus {
@@ -264,24 +260,16 @@ fn disclosure_element(row: &ToolRow, open: bool, theme: &Theme) -> Option<AnyEle
     )
 }
 
-fn label_element(text: &str, kind: ToolRowKind, theme: &Theme) -> Div {
+fn label_element(id: &str, text: &str, kind: ToolRowKind, context: &RenderContext) -> Div {
     let mut label = div()
         .flex_1()
         .min_w(px(0.0))
         .truncate()
-        .child(text.to_string());
+        .child(render_plain_drag_text(id, 0, Arc::from(text), context));
     if kind == ToolRowKind::Notice {
-        label = label.text_color(rgb(theme.palette.muted_foreground));
+        label = label.text_color(rgb(context.theme.palette.muted_foreground));
     }
     label
-}
-
-fn display_label(row: &ToolRow, open: bool) -> String {
-    if row.kind == ToolRowKind::Reasoning && open {
-        texts::KIND_REASONING.to_string()
-    } else {
-        row.label.clone()
-    }
 }
 
 fn state_mark_element(row: &ToolRow, theme: &Theme) -> Option<AnyElement> {
@@ -319,21 +307,21 @@ pub(crate) fn render_fold_row(row: &FoldRow, context: &RenderContext, cx: &mut A
         .flex_col()
         .gap(px(CONTENT_GAP / 2.0));
     if let Some(above) = &row.above {
-        container = container.child(fold_above(id, above, &context.theme));
+        container = container.child(fold_above(id, above, context));
     }
     let header = fold_header(row, open, &handle, context, context.weak.clone());
     container.child(header).into_any_element()
 }
 
-fn fold_above(id: &str, above: &str, theme: &Theme) -> Div {
+fn fold_above(id: &str, above: &str, context: &RenderContext) -> Div {
     let selector = format!("timeline-fold-above-{id}");
     div()
         .debug_selector(move || selector.clone())
         .w_full()
         .truncate()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(above.to_string())
+        .text_color(rgb(context.theme.palette.muted_foreground))
+        .child(render_plain_drag_text(id, 0, Arc::from(above), context))
 }
 
 fn fold_header(
@@ -369,7 +357,12 @@ fn fold_header(
                 .flex_1()
                 .min_w(px(0.0))
                 .truncate()
-                .child(row.label.clone()),
+                .child(render_plain_drag_text(
+                    id,
+                    usize::from(row.above.is_some()),
+                    Arc::from(row.label.as_str()),
+                    context,
+                )),
         )
         .children(
             row.state_mark
@@ -436,14 +429,14 @@ fn row_aria_label_for(row: &ToolRow, text: &str) -> String {
     label
 }
 
-fn plain_text_block(selector: &str, text: &Arc<str>, theme: &Theme) -> Div {
-    let selector = selector.to_string();
+fn plain_text_block(id: &str, text: &Arc<str>, context: &RenderContext) -> Div {
+    let selector = format!("timeline-tool-text-{id}");
     div()
         .debug_selector(move || selector.clone())
         .w_full()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .child(SharedString::from(text.clone()))
+        .text_color(rgb(context.theme.palette.foreground))
+        .child(render_plain_drag_text(id, 1, text.clone(), context))
 }
 
 fn detail_shell(id: &str, aria_label: SharedString, context: &RenderContext) -> Stateful<Div> {
@@ -600,7 +593,16 @@ fn planned_or_plain_detail(
     let has_diff_controls = !diff_items.is_empty();
     let diff_height = has_diff_controls.then_some(diff_h);
     let overflows = detail_overflows(context, window, id, detail, diff_height, width);
-    let body = detail_body(id, detail, &diff_items, context, cx);
+    let start_block = if matches!(
+        row.kind,
+        ToolRowKind::Notice | ToolRowKind::Error | ToolRowKind::InterruptedRun
+    ) && row.text.is_some()
+    {
+        2
+    } else {
+        1
+    };
+    let body = detail_body(id, start_block, detail, &diff_items, context, cx);
     let focus_key = format!("tool-detail:{id}");
     let spec = ScrollBoxSpec {
         id,
@@ -783,8 +785,8 @@ mod tests {
             thought: None,
             plan_open: false,
         };
-        assert_eq!(display_label(&row, false), "First sentence.");
-        assert_eq!(display_label(&row, true), texts::KIND_REASONING);
+        assert_eq!(row.display_label(false), "First sentence.");
+        assert_eq!(row.display_label(true), texts::KIND_REASONING);
         assert!(row_aria_label_for(&row, &row.label).contains("First sentence."));
     }
 }

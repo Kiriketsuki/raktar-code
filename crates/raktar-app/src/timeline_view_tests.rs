@@ -565,3 +565,47 @@ fn z3_column_width_uses_the_laid_out_area_and_measures_once(cx: &mut TestAppCont
     assert_eq!(still.0, resized.1);
     assert_eq!(still.1, vec![(0, 3)]);
 }
+
+#[gpui::test]
+fn b62_a14_11_a14_07_long_thread_drag_does_not_rebuild_or_remeasure_every_row(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = open_view(cx);
+    set_thread(&view, cx, "t-long", simple_thread("t-long", 250));
+    cx.simulate_resize(size(px(1000.0), px(700.0)));
+    for _ in 0..6 {
+        draw(cx);
+    }
+    view.update(cx, |view, _| view.remeasure_log.borrow_mut().clear());
+    let (sync_before, flush_before) =
+        view.read_with(cx, |view, _| (view.full_sync_count, view.flush_batches));
+    let upper = cx
+        .debug_bounds("timeline-user-text-u249")
+        .expect("u249 visible");
+    let lower = cx
+        .debug_bounds("timeline-user-text-u250")
+        .expect("u250 visible");
+    let start = gpui::point(upper.origin.x + px(4.0), upper.center().y);
+    let mid = gpui::point(upper.right() - px(4.0), upper.center().y);
+    let end = gpui::point(lower.right() - px(4.0), lower.center().y);
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(mid, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    draw(cx);
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    draw(cx);
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    draw(cx);
+    let (sync_after, flush_after, remeasures, selected) = view.read_with(cx, |view, app| {
+        (
+            view.full_sync_count,
+            view.flush_batches,
+            view.remeasure_log.borrow().clone(),
+            view.selected_text_for_copy(app),
+        )
+    });
+    assert_eq!(sync_after, sync_before);
+    assert_eq!(flush_after, flush_before);
+    assert!(remeasures.is_empty(), "drag must not remeasure rows");
+    let text = selected.expect("selected text across m248 and m249");
+    assert!(text.contains(crate::timeline_selection::BLOCK_SEPARATOR));
+}

@@ -302,6 +302,7 @@ impl TimelineModel {
         self.rows = outcome.rows;
         self.fold_owners = outcome.owners;
         self.rebuild_row_positions();
+        self.reconcile_selection();
         rows_changed
     }
 

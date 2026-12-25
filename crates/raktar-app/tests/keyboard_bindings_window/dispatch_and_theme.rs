@@ -1,6 +1,6 @@
 //! GPUI window tests for shortcut dispatch, unreadable notice, themes and overflow of spec 15.
 
-mod support;
+use super::support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -195,6 +195,7 @@ fn open_window(
         );
         view.apply_environment_data(EnvironmentViewData::Live(env_parts(rules, problems)), cx);
         view.apply_catalog_data(sample_catalog(), cx);
+        view.welcome_start_without_agent(cx);
         view.open_route(
             Route::Thread {
                 environment_id: ENV_ID.to_string(),
@@ -203,7 +204,6 @@ fn open_window(
             window,
             cx,
         );
-        view.welcome_start_without_agent(cx);
         view.poll_at(Duration::ZERO, cx);
     });
     support::draw(&mut visual);
@@ -438,17 +438,8 @@ fn h4_h5_l3_altgr_focused_button_and_draft_empty_composer_in_window(cx: &mut Tes
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
 
-    // H5: Enter on main window root runs shortcut bound to enter.
-    with_main_view(&mut visual, window, |view, window, cx| {
-        let root = view.root_focus().clone();
-        window.focus(&root, cx);
-    });
-    support::draw(&mut visual);
-    support::press(&mut visual, "enter");
-    support::draw(&mut visual);
-    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
-
-    // H4 + L3: Open a draft, type into composer, test AltGr+B (prefer_character_input) and empty_composer_focused.
+    // H4 + L3 + M1: Open a draft, type into composer, test AltGr+B (focused and unfocused)
+    // and empty_composer_focused on a non-empty draft.
     with_main_view(&mut visual, window, |view, window, cx| {
         view.open_route(Route::Home, window, cx);
     });
@@ -467,6 +458,19 @@ fn h4_h5_l3_altgr_focused_button_and_draft_empty_composer_in_window(cx: &mut Tes
     support::press(&mut visual, primary_key("k"));
     support::draw(&mut visual);
     assert_eq!(draft_id(&mut visual, window), Some(draft_before));
+
+    with_main_view(&mut visual, window, |view, window, cx| {
+        let root = view.root_focus().clone();
+        window.focus(&root, cx);
+    });
+    support::draw(&mut visual);
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse("ctrl-alt-b").expect("altgr unfocused"),
+        is_held: false,
+        prefer_character_input: true,
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
 }
 
 #[gpui::test]

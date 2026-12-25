@@ -1,0 +1,14 @@
+{
+  "draft-98e8-1": {
+    "draft_id": "draft-98e8-1",
+    "environment_id": "fca5c6cb-fcbb-4dff-a6d9-d0195a7256da",
+    "project_id": "project-fixture-98e8",
+    "created_at_ms": 1735100000000,
+    "text": "Draft note kept from 98e89cee.",
+    "configured_provider": "local-acp",
+    "model": "sample-model",
+    "permission_mode": "ask_first",
+    "promotion_target": null,
+    "first_message_id": null
+  }
+}

@@ -41,6 +41,114 @@ pub fn newer_schema_history() -> Vec<i64> {
     (1..=newer).collect()
 }
 
+/// Create or populate a database file by running one SQL fixture script.
+pub fn execute_sql_fixture(path: &Path, sql: &str) -> Result<(), StoreError> {
+    let connection = Connection::open(path).map_err(StoreError::from_rusqlite)?;
+    connection
+        .execute_batch(sql)
+        .map_err(StoreError::from_rusqlite)?;
+    Ok(())
+}
+
+/// Read a deterministic text snapshot of schema objects and durable domain rows.
+///
+/// Excludes per-start telemetry rows (`startup_report` and `provider_record`
+/// check timestamps) that every normal server start refreshes.
+pub fn durable_state_snapshot(path: &Path) -> Result<String, StoreError> {
+    let connection = Connection::open(path).map_err(StoreError::from_rusqlite)?;
+    let mut lines = read_schema_lines(&connection)?;
+    let queries = [
+        (
+            "schema_migrations",
+            "SELECT version, name FROM schema_migrations ORDER BY version ASC",
+        ),
+        (
+            "data_migrations",
+            "SELECT name FROM data_migrations ORDER BY name ASC",
+        ),
+        (
+            "read_models",
+            "SELECT kind, \"key\", record_text, thread_id, place FROM read_models \
+             WHERE kind NOT IN ('startup_report', 'provider_record') \
+             ORDER BY kind ASC, \"key\" ASC",
+        ),
+        (
+            "events",
+            "SELECT stream, stream_position, \"type\", run_id, turn_step_id, payload, schema_version \
+             FROM events \
+             WHERE \"type\" NOT IN ('environment.startup_report_changed', 'setting.provider_record_saved') \
+             ORDER BY seq ASC",
+        ),
+        (
+            "follow_up_actions",
+            "SELECT action_id, command_id, thread_id, kind, request_body, status \
+             FROM follow_up_actions ORDER BY action_id ASC",
+        ),
+    ];
+    for (label, query) in queries {
+        lines.push(format!("TABLE {label}"));
+        lines.extend(read_query_rows(&connection, query)?);
+    }
+    Ok(lines.join("\n"))
+}
+
+fn read_schema_lines(connection: &Connection) -> Result<Vec<String>, StoreError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT type, name, COALESCE(sql, '') FROM sqlite_master \
+             WHERE name NOT LIKE 'sqlite_%' ORDER BY type ASC, name ASC",
+        )
+        .map_err(StoreError::from_rusqlite)?;
+    let rows = statement
+        .query_map([], |row| {
+            let kind: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let sql: String = row.get(2)?;
+            Ok(format!("SCHEMA {kind} {name}: {sql}"))
+        })
+        .map_err(StoreError::from_rusqlite)?;
+    collect_rows(rows)
+}
+
+fn read_query_rows(connection: &Connection, query: &str) -> Result<Vec<String>, StoreError> {
+    let mut statement = connection
+        .prepare(query)
+        .map_err(StoreError::from_rusqlite)?;
+    let count = statement.column_count();
+    let rows = statement
+        .query_map([], |row| format_row(row, count))
+        .map_err(StoreError::from_rusqlite)?;
+    collect_rows(rows)
+}
+
+fn format_row(row: &rusqlite::Row<'_>, count: usize) -> Result<String, SqliteError> {
+    let mut parts = Vec::with_capacity(count);
+    for index in 0..count {
+        let text = match row.get_ref(index)? {
+            rusqlite::types::ValueRef::Null => "NULL".to_string(),
+            rusqlite::types::ValueRef::Integer(value) => format!("I:{value}"),
+            rusqlite::types::ValueRef::Real(value) => format!("R:{value}"),
+            rusqlite::types::ValueRef::Text(bytes) => {
+                format!("T:{}", String::from_utf8_lossy(bytes))
+            }
+            rusqlite::types::ValueRef::Blob(bytes) => format!("B:{}", bytes.len()),
+        };
+        parts.push(text);
+    }
+    Ok(parts.join(" | "))
+}
+
+fn collect_rows<I>(rows: I) -> Result<Vec<String>, StoreError>
+where
+    I: Iterator<Item = Result<String, SqliteError>>,
+{
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(StoreError::from_rusqlite)?);
+    }
+    Ok(out)
+}
+
 impl Store {
     /// Cap the database at its current page count so page growth triggers `SQLITE_FULL`.
     pub fn cap_pages_for_test(&mut self) -> Result<i64, StoreError> {

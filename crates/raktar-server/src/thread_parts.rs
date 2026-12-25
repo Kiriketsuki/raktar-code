@@ -599,7 +599,7 @@ fn fill_projection_parts(
         }
         apply_projection_row(projection, row)?;
     }
-    approval_places.sort_by(|left, right| right.1.cmp(&left.1));
+    approval_places.sort_by_key(|(_, place)| std::cmp::Reverse(*place));
     sort_projection_parts(projection);
     let items = std::mem::take(&mut projection.items);
     projection.items = visible_items(items, &projection.runs);

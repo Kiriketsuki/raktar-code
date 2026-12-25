@@ -19,6 +19,7 @@ use raktar_server::command_task::{CommandSystem, SettingsSaveOutcome};
 use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::provider_ready::ReadyCheckHandle;
 use raktar_server::state_home;
+use raktar_server::timestamp::Clock;
 use raktar_server::value_records::read_value_record;
 use raktar_store::{EventFilter, Store, StoreOptions};
 use raktar_wire::{Envelope, EnvelopeKind, LOCAL_AGENT_SETTINGS_UPDATE};
@@ -83,13 +84,14 @@ fn install_log_capture() {
         let subscriber = tracing_subscriber::fmt()
             .json()
             .flatten_event(true)
+            .with_max_level(tracing::Level::TRACE)
             .with_current_span(false)
             .with_span_list(false)
             .with_target(false)
             .with_ansi(false)
             .with_writer(CaptureWriter)
             .finish();
-        let _ = tracing::subscriber::set_global_default(subscriber);
+        tracing::subscriber::set_global_default(subscriber).expect("install log capture");
     });
 }
 
@@ -174,16 +176,17 @@ async fn a55_b195_failed_save_commit_keeps_earlier_secret_for_next_agent_start()
 
     let home = TempHome::new("task476-a55-commit");
     let clock = ready_check_support::AdvanceClock::new();
-    let mut rig = start_ready_rig_with_busy_timeout(home, clock);
+    let mut rig = start_ready_rig_with_busy_timeout(home, clock).await;
     let report = rig.home.path.join("agent-report.txt");
     let first_secret = "a55-first-secret-value";
     let new_secret = "a55-new-secret-value";
 
     let first = settings_with_secret(&report, first_secret);
+    let first_ms = advance_clock_ms(&rig);
     let outcome = save_settings(&rig, "cmd-a55-first", first.clone()).await;
     assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
     wait_report_digest(&report, &digest_hex(first_secret.as_bytes())).await;
-    wait_check_finished(&rig.handle).await;
+    wait_check_finished_at(&rig.handle, first_ms).await;
 
     let blocker = open_write_lock(&rig.home.path);
     assert_locked_saves_fail(&rig, &first, first_secret, new_secret).await;
@@ -192,15 +195,18 @@ async fn a55_b195_failed_save_commit_keeps_earlier_secret_for_next_agent_start()
 
     assert!(files_containing(&rig.home.path, new_secret).is_empty());
     fs::remove_file(&report).expect("clear report");
+    let retry_ms = advance_clock_ms(&rig);
     rig.handle.request_check(None).await.expect("check request");
     wait_report_digest(&report, &digest_hex(first_secret.as_bytes())).await;
-    wait_check_finished(&rig.handle).await;
+    wait_check_finished_at(&rig.handle, retry_ms).await;
     assert_eq!(
         read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, TARGET_ENV).expect("read"),
         Some(first_secret.to_string())
     );
     rig.system.shutdown().await;
     let logs = captured_logs();
+    assert!(logs.contains("store_commit_failed"));
+    assert!(logs.contains("provider_check_exchange_failed"));
     assert!(!logs.contains(first_secret));
     assert!(!logs.contains(new_secret));
 }
@@ -214,7 +220,7 @@ async fn a54_b192_b193_b194_unmark_rename_and_empty_hide_old_secret_from_agent()
 
     let clock = ready_check_support::AdvanceClock::new();
     let home = TempHome::new("task476-a54-agent");
-    let mut rig = start_ready_rig_with_busy_timeout(home, clock);
+    let mut rig = start_ready_rig_with_busy_timeout(home, clock).await;
     let report = rig.home.path.join("agent-report.txt");
     let steps = [
         (
@@ -249,6 +255,7 @@ async fn a54_b192_b193_b194_unmark_rename_and_empty_hide_old_secret_from_agent()
     );
     rig.system.shutdown().await;
     let logs = captured_logs();
+    assert!(logs.contains("provider_check_exchange_failed"));
     for secret in ["a54-mark-secret", "a54-rename-secret", "a54-empty-secret"] {
         assert!(!logs.contains(secret));
     }
@@ -367,6 +374,7 @@ fn assert_http_reply_clean(response: &Response, secret: &str) {
 
 fn assert_process_output_clean(output: &common::ProcessOutput, secrets: &[&str]) {
     let logs = parse_logs(&output.stderr);
+    assert!(!logs.is_empty(), "server stderr wrote no JSON log records");
     for secret in secrets {
         for entry in &logs {
             assert!(!entry.to_string().contains(secret));
@@ -440,10 +448,11 @@ async fn assert_agent_loses_secret(
     step: &str,
 ) {
     let initial = settings_with_named_secret(report, var_name, secret);
+    let set_ms = advance_clock_ms(rig);
     let outcome = save_settings(rig, &format!("cmd-a54-set-{step}"), initial).await;
     assert!(matches!(outcome, SettingsSaveOutcome::Saved(_)));
     wait_report_digest(report, &digest_hex(secret.as_bytes())).await;
-    wait_check_finished(&rig.handle).await;
+    wait_check_finished_at(&rig.handle, set_ms).await;
     fs::remove_file(report).expect("clear report");
 
     let mut next = helper_settings(report);
@@ -456,6 +465,7 @@ async fn assert_agent_loses_secret(
         false,
     ));
     next.environment.push(replacement);
+    let drop_ms = advance_clock_ms(rig);
     let outcome = save_settings(rig, &format!("cmd-a54-drop-{step}"), next).await;
     let SettingsSaveOutcome::Saved(saved) = outcome else {
         panic!("removal save must pass");
@@ -464,7 +474,7 @@ async fn assert_agent_loses_secret(
     assert!(!format!("{saved:?}").contains(secret));
     let expected: Vec<String> = checked_names.split(',').map(|_| digest_hex(b"")).collect();
     wait_report_digest(report, &expected.join(",")).await;
-    wait_check_finished(&rig.handle).await;
+    wait_check_finished_at(&rig.handle, drop_ms).await;
     assert_eq!(
         read_value_record(&rig.home.path, LOCAL_PROVIDER_ID, var_name).expect("read"),
         None
@@ -564,7 +574,7 @@ fn assert_store_and_home_clean(home: &Path, secrets: &[&str]) {
     );
 }
 
-fn start_ready_rig_with_busy_timeout(
+async fn start_ready_rig_with_busy_timeout(
     home: TempHome,
     clock: Arc<ready_check_support::AdvanceClock>,
 ) -> ready_check_support::ReadyRig {
@@ -581,6 +591,7 @@ fn start_ready_rig_with_busy_timeout(
     )
     .expect("command system");
     let handle = system.start_ready_check(ready_check_support::base_config(clock.clone()));
+    wait_check_finished_at(&handle, ready_check_support::BASE_MILLIS).await;
     ready_check_support::ReadyRig {
         home,
         system,
@@ -726,9 +737,18 @@ async fn wait_report_digest(report: &Path, expected: &str) {
     }
 }
 
-async fn wait_check_finished(handle: &ReadyCheckHandle) {
+fn advance_clock_ms(rig: &ready_check_support::ReadyRig) -> i64 {
+    rig.clock.advance_seconds(1);
+    rig.clock.now().expect("clock now").unix_millis
+}
+
+async fn wait_check_finished_at(handle: &ReadyCheckHandle, expected_ms: i64) {
     let deadline = Instant::now() + WAIT_TIMEOUT;
-    while handle.status().last_check_finished_ms.is_none() {
+    while handle
+        .status()
+        .last_check_finished_ms
+        .is_none_or(|finished| finished < expected_ms)
+    {
         assert!(Instant::now() < deadline, "timed out waiting for check");
         tokio::time::sleep(POLL_INTERVAL).await;
     }

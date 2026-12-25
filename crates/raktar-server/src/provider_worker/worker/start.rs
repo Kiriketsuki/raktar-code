@@ -12,6 +12,7 @@ use super::super::data::{
     ConversationStatus, ProviderEvent, ProviderInput, ProviderTurnStatus, TurnContext, TurnRecord,
     WorkerStatus, map_capability_report,
 };
+use super::model_error::model_error_failure;
 use super::start_support::{
     StartStepKind, acp_options, can_open_new_after_load_error, check_folder, failed_start,
     is_fatal_connection_error, load_error_log_text, map_permission_mode, map_work_style,
@@ -472,8 +473,32 @@ impl WorkerActor {
         request: &TurnStartRequest,
         inbox: &mut mpsc::Receiver<WorkerCommand>,
     ) -> DriverStartOutcome {
+        match self.await_driver_start(request, inbox).await {
+            Ok(Err(AcpError::ModelNotAdvertised { model })) => {
+                let item = model_error_failure(
+                    self.commands.as_ref(),
+                    &self.worker_id,
+                    &request.thread_id,
+                    &model,
+                )
+                .await;
+                DriverStartOutcome::Failed(item)
+            }
+            Ok(result) => start_result_outcome(result),
+            Err(early) => early,
+        }
+    }
+
+    async fn await_driver_start(
+        &mut self,
+        request: &TurnStartRequest,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> Result<Result<(), AcpError>, DriverStartOutcome> {
         let Some(agent) = self.agent.as_mut() else {
-            return DriverStartOutcome::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
+            return Err(DriverStartOutcome::Failed(failure(
+                TAG_WORKER_CLOSED,
+                MSG_WORKER_CLOSED,
+            )));
         };
         let turn_request = TurnRequest {
             message: request.user_message.clone(),
@@ -492,14 +517,14 @@ impl WorkerActor {
                 }
             };
             match step {
-                StartStep::Done(result) => return start_result_outcome(result),
+                StartStep::Done(result) => return Ok(result),
                 StartStep::Command(command) => match start_command_outcome(command) {
                     StartCommandOutcome::Continue => {}
                     StartCommandOutcome::Interrupted => {
-                        return DriverStartOutcome::Interrupted;
+                        return Err(DriverStartOutcome::Interrupted);
                     }
                     StartCommandOutcome::Close { reply, reason } => {
-                        return DriverStartOutcome::CloseRequested { reply, reason };
+                        return Err(DriverStartOutcome::CloseRequested { reply, reason });
                     }
                 },
             }

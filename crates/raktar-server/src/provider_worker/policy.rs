@@ -125,4 +125,6 @@ pub(super) fn request_kind_text(kind: RequestKind) -> &'static str {
     }
 }
 
-pub(super) use super::error_text::{clean_error_code, clean_error_message, clean_load_error_log};
+pub(super) use super::error_text::{
+    clean_agent_text, clean_error_code, clean_error_message, clean_load_error_log,
+};

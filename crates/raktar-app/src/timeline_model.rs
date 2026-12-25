@@ -169,6 +169,14 @@ impl TimelineModel {
         self.follow
     }
 
+    pub(crate) fn note_tail_grew(&mut self) {
+        self.follow = self.follow.apply(FollowEvent::NewContent);
+    }
+
+    pub(crate) fn leave_follow_at_end(&mut self) {
+        self.follow = self.follow.apply(FollowEvent::Left);
+    }
+
     pub fn kept_places(&self) -> &KeptPlaces {
         &self.kept
     }
@@ -406,6 +414,10 @@ impl TimelineModel {
     /// Apply one thread data value. It returns true when the row content changed.
     pub fn apply_thread_data(&mut self, data: Option<&ThreadData>) -> bool {
         self.apply_thread_data_change(data).rows_changed()
+    }
+
+    pub fn has_loaded_thread(&self) -> bool {
+        self.content.is_some()
     }
 
     pub(crate) fn apply_thread_data_change(&mut self, data: Option<&ThreadData>) -> TimelineChange {

@@ -93,6 +93,7 @@ pub struct StateWriteRunner {
     done: Option<Receiver<()>>,
     inline_store: Option<SharedStore>,
     memory_only: bool,
+    in_flight_writes: usize,
 }
 
 impl StateWriteRunner {
@@ -147,6 +148,7 @@ impl StateWriteRunner {
             done,
             inline_store,
             memory_only: false,
+            in_flight_writes: 0,
         }
     }
 
@@ -176,6 +178,7 @@ impl StateWriteRunner {
             done: None,
             inline_store: None,
             memory_only: true,
+            in_flight_writes: 0,
         }
     }
 
@@ -211,6 +214,7 @@ impl StateWriteRunner {
             done: None,
             inline_store: Some(store),
             memory_only: false,
+            in_flight_writes: 0,
         }
     }
 
@@ -227,7 +231,7 @@ impl StateWriteRunner {
     }
 
     pub fn has_pending_writes(&self) -> bool {
-        self.schedule.has_pending()
+        self.schedule.has_pending() || self.in_flight_writes > 0
     }
 
     pub fn latest_due_ms(&self) -> Option<i64> {
@@ -592,6 +596,7 @@ impl StateWriteRunner {
 
     fn drain_outcomes(&mut self, now_ms: i64) {
         while let Ok((written, failed)) = self.outcomes.try_recv() {
+            self.in_flight_writes = self.in_flight_writes.saturating_sub(1);
             self.apply_write_outcome(written, failed, now_ms);
         }
     }
@@ -667,6 +672,8 @@ impl StateWriteRunner {
         let command = WriteCommand::Write { task, reply: None };
         if commands.send(command).is_err() {
             self.apply_write_outcome(DueWrites::default(), due, now_ms);
+        } else {
+            self.in_flight_writes = self.in_flight_writes.saturating_add(1);
         }
     }
 

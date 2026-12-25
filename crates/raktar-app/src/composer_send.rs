@@ -131,6 +131,10 @@ impl MainWindow {
     }
 
     pub(crate) fn on_thread_composer_send(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.is_editing_queued_message() {
+            self.on_queue_edit_submit(cx);
+            return;
+        }
         let Some(key) = self.current_thread_key() else {
             return;
         };
@@ -175,6 +179,7 @@ impl MainWindow {
             ModeSendDecision::StartModeCommand(command) => {
                 self.start_mode_command(command, cx);
                 self.sync_chooser_popup(cx);
+                self.sync_queue_tail_only(cx);
             }
             ModeSendDecision::SendMessage => {
                 self.on_mode_command_succeeded_for_send(thread_id, cx);
@@ -295,6 +300,7 @@ impl MainWindow {
             }
             let Some((key, command_id, outcome)) = self.composer.deferred.pop() else {
                 self.prune_machines();
+                self.sync_queue_tail_only(cx);
                 break;
             };
             let composer_empty = self.composer_empty_for_key(cx, &key);
@@ -419,7 +425,9 @@ impl MainWindow {
         self.composer
             .pending_saves
             .insert(message_id.to_string(), key.clone());
-        if self.current_thread_key().as_ref() == Some(key) {
+        if self.current_thread_key().as_ref() == Some(key)
+            && !self.queue.model.is_editing_thread(key)
+        {
             if let Some(composer) = self.drafts.composer.clone() {
                 composer.update(cx, |composer, cx| composer.set_text("", cx));
             }
@@ -556,6 +564,7 @@ impl MainWindow {
             return;
         }
         if self.current_thread_key().as_ref() == Some(key)
+            && !self.queue.model.is_editing_thread(key)
             && let Some(composer) = self.drafts.composer.clone()
         {
             self.composer.text_check = text_check(text);

@@ -620,3 +620,77 @@ fn home_button(
         ControlLook::button(theme.palette, origin, true),
     )
 }
+
+impl MainWindow {
+    pub(crate) fn apply_thread_shell_event(
+        &mut self,
+        event: crate::shell_runner::ShellEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::shell_runner::ShellEvent;
+        match event {
+            ShellEvent::SendMessage { command_id, result } => {
+                self.apply_send_result(&command_id, result, cx);
+                true
+            }
+            ShellEvent::ApprovalAnswer { command_id, result } => {
+                self.apply_approval_answer(command_id, result, cx)
+            }
+            ShellEvent::CreateThread { command_id, result } => {
+                self.apply_create_thread_result(&command_id, result, cx);
+                true
+            }
+            ShellEvent::ThreadLookup { thread_id, answer } => {
+                self.apply_thread_lookup(&thread_id, answer, cx);
+                true
+            }
+            ShellEvent::VisitThread { command_id, result } => {
+                self.apply_visit_thread_result(&command_id, result, cx);
+                false
+            }
+            ShellEvent::SetThreadPermissionMode { command_id, result } => {
+                self.apply_mode_command_result(command_id, result, cx);
+                self.sync_queue_tail_only(cx);
+                true
+            }
+            ShellEvent::EditQueuedMessage {
+                command_id,
+                attempt_id,
+                result,
+            } => self.apply_queue_edit_reply(command_id, attempt_id, result, cx),
+            ShellEvent::RemoveQueuedMessage { command_id, result } => {
+                self.apply_queue_remove_reply(command_id, result, cx)
+            }
+            event => self.apply_thread_action_reply_event(event, cx),
+        }
+    }
+
+    fn apply_thread_action_reply_event(
+        &mut self,
+        event: crate::shell_runner::ShellEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::shell_runner::ShellEvent;
+        match event {
+            ShellEvent::StopThread { command_id, result } => {
+                self.apply_stop_reply(command_id, result, cx)
+            }
+            ShellEvent::RenameThread { command_id, result } => {
+                self.apply_rename_result(&command_id, result, cx)
+            }
+            ShellEvent::DeleteThread { command_id, result } => {
+                self.apply_delete_result(&command_id, result, cx)
+            }
+            ShellEvent::ThreadsDeleted(ids) => {
+                self.apply_catalog_threads_deleted(&ids, cx);
+                true
+            }
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result,
+            } => self.apply_emergency_reply(command_id, input, result, cx),
+            _ => false,
+        }
+    }
+}

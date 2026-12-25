@@ -303,7 +303,6 @@ impl DialogView {
             && matches!(key, "enter" | "space" | " ")
             && (event.is_held || !self.painted_since_open.get())
         {
-            window.prevent_default();
             cx.stop_propagation();
             return;
         }
@@ -566,8 +565,8 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{
-        AppContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent,
-        TestAppContext, VisualTestContext,
+        AppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+        MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext,
     };
 
     use super::{Dialog, DialogEvent, DialogView, REDACTED_DIALOG_TEXT};
@@ -583,30 +582,51 @@ mod tests {
     }
 
     fn send_dialog_key(vis: &mut VisualTestContext, key: &'static str, is_held: bool) {
+        let keystroke = Keystroke::parse(key).expect("keystroke");
         vis.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse(key).expect("keystroke"),
+            keystroke: keystroke.clone(),
             is_held,
             prefer_character_input: false,
         });
+        vis.simulate_event(KeyUpEvent { keystroke });
         vis.run_until_parked();
     }
 
-    fn send_dialog_click(vis: &mut VisualTestContext, pos: gpui::Point<gpui::Pixels>) {
-        let modifiers = gpui::Modifiers::none();
-        vis.simulate_event(MouseDownEvent {
-            button: MouseButton::Left,
-            position: pos,
-            modifiers,
-            click_count: 1,
-            first_mouse: false,
-        });
-        vis.simulate_event(MouseUpEvent {
-            button: MouseButton::Left,
-            position: pos,
-            modifiers,
-            click_count: 1,
-        });
-        vis.run_until_parked();
+    fn dispatch_pre_paint_confirm_inputs(
+        w: &mut gpui::Window,
+        cx: &mut gpui::App,
+        ok_pos: gpui::Point<gpui::Pixels>,
+    ) {
+        let enter = Keystroke::parse("enter").expect("keystroke");
+        let _ = w.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: enter.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        let _ = w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
+        let modifiers = Modifiers::none();
+        let _ = w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: ok_pos,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        let _ = w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: ok_pos,
+                modifiers,
+                click_count: 1,
+            }),
+            cx,
+        );
     }
 
     fn destructive_dialog() -> Dialog {
@@ -647,15 +667,12 @@ mod tests {
                 v.open_focusing_cancel(destructive_dialog(), w, cx);
                 w.focus(&v.confirm_focus, cx);
             });
+            assert!(!dialog.read(cx).painted_since_open.get());
+            dispatch_pre_paint_confirm_inputs(w, cx, ok_pos);
+            assert!(!dialog.read(cx).painted_since_open.get());
+            assert_eq!(confirmed.get(), 0);
         });
-        assert!(!vis.read(|cx| dialog.read(cx).painted_since_open.get()));
-        vis.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse("enter").expect("keystroke"),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        assert!(!vis.read(|cx| dialog.read(cx).painted_since_open.get()));
-        send_dialog_click(vis, ok_pos);
+        vis.run_until_parked();
         assert_eq!(confirmed.get(), 0);
 
         vis.update(|w, cx| {

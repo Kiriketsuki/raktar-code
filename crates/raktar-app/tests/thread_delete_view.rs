@@ -13,11 +13,11 @@ use gpui::{
 };
 use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadData, ThreadRow};
-use raktar_app::composer_texts::COPY_MESSAGE_LABEL;
 use raktar_app::control_look::install_focus_origin;
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::{SavedThreadTexts, ThreadTextEntry, ThreadTextKey};
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
+use raktar_app::notice_copy_rule::COPY_REASON_ARIA_LABEL;
 use raktar_app::preferences::DevicePreferences;
 use raktar_app::route_view::Route;
 use raktar_app::row_menu_model::{ROW_MENU_DELETE_INDEX, row_menu_entries};
@@ -56,7 +56,7 @@ const DIALOG_ID: &str = "shared-dialog";
 const DIALOG_CANCEL_ID: &str = "dialog-cancel";
 const DIALOG_CONFIRM_ID: &str = "dialog-confirm";
 const EMPTY_NOTE_ID: &str = "sidebar-empty-note";
-const NOTICE_COPY_ID: &str = "notice-copy-0";
+const NOTICE_REASON_COPY_ID: &str = "notice-reason-copy-0";
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const ZERO: Duration = Duration::ZERO;
@@ -485,8 +485,15 @@ fn b26_b28_e8_e14_a10_a19_a21_single_command_failure_and_offline(cx: &mut TestAp
     let error = ClientError::server(ErrorPayload::new(ErrorTag::Conflict, "conflict"));
     send_delete_reply(&mut fix, cmd_id, Err(error));
     assert!(has_notice_prefix(&mut fix, DELETE_FAILED_NOTICE_PREFIX));
-    assert!(support::bounds_of(&mut fix.visual, NOTICE_COPY_ID).is_some());
-    assert!(support::a11y_tree(&mut fix.visual).contains(COPY_MESSAGE_LABEL));
+    let copy = support::bounds_of(&mut fix.visual, NOTICE_REASON_COPY_ID).expect("reason copy");
+    assert!(support::a11y_tree(&mut fix.visual).contains(COPY_REASON_ARIA_LABEL));
+    click_at(&mut fix.visual, copy.center(), MouseButton::Left, 1);
+    assert_eq!(
+        fix.visual
+            .read_from_clipboard()
+            .and_then(|item| item.text()),
+        Some("conflict".to_string())
+    );
     assert!(support::bounds_of(&mut fix.visual, &thread_row_id(T_MIDDLE)).is_some());
 
     with_main(&mut fix.visual, fix.window, |v, w, cx| {

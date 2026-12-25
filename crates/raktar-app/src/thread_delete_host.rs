@@ -114,9 +114,11 @@ impl MainWindow {
             self.close_row_menu_for_scope(window, cx);
         }
         self.sync_rename_for_scope(allowed, window, cx);
+        let confirming = self.thread_delete.model.confirming().map(|p| p.key());
         let model = std::mem::take(&mut self.thread_delete.model);
         let (next, effects) = model.on_scope_changed(allowed);
         self.thread_delete.model = next;
+        self.drop_focus_plan_on_dialog_close(confirming, &effects);
         let _ = self.apply_delete_effects(effects, Some(window), cx);
         cx.notify();
     }
@@ -170,19 +172,21 @@ impl MainWindow {
             .unwrap_or(0)
     }
 
-    fn record_delete_focus_plan(
+    fn record_focus_plan_if_started(
         &mut self,
+        effects: &[DeleteEffect],
         environment_id: String,
         thread_id: String,
         row_index: usize,
         by_keyboard: bool,
     ) {
-        if self.thread_delete.model.is_confirming()
-            || self
-                .thread_delete
-                .model
-                .is_own_delete(&environment_id, &thread_id)
-        {
+        let started = effects.iter().any(|effect| {
+            matches!(
+                effect,
+                DeleteEffect::OpenDialog { .. } | DeleteEffect::SendDelete { .. }
+            )
+        });
+        if started {
             let key = ThreadDeleteKey::new(environment_id, thread_id.clone());
             self.thread_delete.pending_focus_plans.insert(
                 key,
@@ -192,6 +196,25 @@ impl MainWindow {
                     by_keyboard,
                 },
             );
+        }
+    }
+
+    fn drop_focus_plan_on_dialog_close(
+        &mut self,
+        confirming: Option<ThreadDeleteKey>,
+        effects: &[DeleteEffect],
+    ) {
+        let closed = effects
+            .iter()
+            .any(|effect| matches!(effect, DeleteEffect::CloseDialog));
+        let sent = effects
+            .iter()
+            .any(|effect| matches!(effect, DeleteEffect::SendDelete { .. }));
+        if closed
+            && !sent
+            && let Some(key) = confirming
+        {
+            self.thread_delete.pending_focus_plans.remove(&key);
         }
     }
 
@@ -228,31 +251,31 @@ impl MainWindow {
             || new_command_id(random_id_source).map_err(|error| error.message().to_string()),
         );
         self.thread_delete.model = next;
-        self.record_delete_focus_plan(environment_id, row.thread_id, row_index, by_keyboard);
+        self.record_focus_plan_if_started(
+            &effects,
+            environment_id,
+            row.thread_id,
+            row_index,
+            by_keyboard,
+        );
         let _ = self.apply_delete_effects(effects, Some(window), cx);
         cx.notify();
     }
 
     fn on_delete_dialog_event(&mut self, event: DialogEvent, cx: &mut Context<Self>) {
+        let confirming = self.thread_delete.model.confirming().map(|p| p.key());
         match event {
             DialogEvent::Cancelled => {
-                if let Some(pending) = self.thread_delete.model.confirming() {
-                    self.thread_delete
-                        .pending_focus_plans
-                        .remove(&pending.key());
-                }
                 let model = std::mem::take(&mut self.thread_delete.model);
                 let (next, effects) = model.cancel_dialog();
                 self.thread_delete.model = next;
+                self.drop_focus_plan_on_dialog_close(confirming, &effects);
                 let _ = self.apply_delete_effects(effects, None, cx);
                 cx.notify();
             }
             DialogEvent::Confirmed => {
-                if let Some(pending) = self.thread_delete.model.confirming()
-                    && let Some(plan) = self
-                        .thread_delete
-                        .pending_focus_plans
-                        .get_mut(&pending.key())
+                if let Some(key) = confirming.as_ref()
+                    && let Some(plan) = self.thread_delete.pending_focus_plans.get_mut(key)
                 {
                     plan.by_keyboard = self
                         .thread_delete
@@ -267,6 +290,7 @@ impl MainWindow {
                     new_command_id(random_id_source).map_err(|error| error.message().to_string())
                 });
                 self.thread_delete.model = next;
+                self.drop_focus_plan_on_dialog_close(confirming, &effects);
                 let _ = self.apply_delete_effects(effects, None, cx);
                 cx.notify();
             }
@@ -288,7 +312,6 @@ impl MainWindow {
                 unknown_thread: is_unknown_thread_refusal(&error),
             },
         };
-        let is_unknown = matches!(outcome, DeleteCommandOutcome::OutcomeUnknown);
         let before = self.current_thread_id();
         let route = self.view.route().clone();
         let catalog = self.view.catalog().clone();
@@ -298,9 +321,7 @@ impl MainWindow {
         let failed = effects
             .iter()
             .any(|effect| matches!(effect, DeleteEffect::ShowError { .. }));
-        if (is_unknown || failed)
-            && let Some(key) = key
-        {
+        if failed && let Some(key) = key {
             self.thread_delete.pending_focus_plans.remove(&key);
         }
         if let Some(replacement) = self.apply_delete_effects(effects, None, cx) {
@@ -315,6 +336,7 @@ impl MainWindow {
         if thread_ids.is_empty() {
             return;
         }
+        let confirming = self.thread_delete.model.confirming().map(|p| p.key());
         let before = self.current_thread_id();
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
         let route = self.view.route().clone();
@@ -323,6 +345,7 @@ impl MainWindow {
         let (next, effects) =
             model.on_threads_deleted(thread_ids, &environment_id, &route, &catalog);
         self.thread_delete.model = next;
+        self.drop_focus_plan_on_dialog_close(confirming, &effects);
         if let Some(replacement) = self.apply_delete_effects(effects, None, cx) {
             let _ = self.apply_delete_replacement_route(replacement, before, cx);
         }
@@ -335,11 +358,13 @@ impl MainWindow {
         catalog: &CatalogData,
         cx: &mut Context<Self>,
     ) -> Option<Route> {
+        let confirming = self.thread_delete.model.confirming().map(|p| p.key());
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
         let route = self.view.route().clone();
         let model = std::mem::take(&mut self.thread_delete.model);
         let (next, effects) = model.on_catalog_changed(catalog, &route, &environment_id);
         self.thread_delete.model = next;
+        self.drop_focus_plan_on_dialog_close(confirming, &effects);
         if catalog.phase == raktar_client::CatalogPhase::Live {
             let gone_keys: Vec<ThreadDeleteKey> = self
                 .thread_delete
@@ -372,6 +397,7 @@ impl MainWindow {
         {
             return None;
         }
+        let confirming = self.thread_delete.model.confirming().map(|p| p.key());
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
         let route = self.view.route().clone();
         let catalog = self.view.catalog().clone();
@@ -379,6 +405,7 @@ impl MainWindow {
         let (next, effects) =
             model.on_thread_deleted_phase(&thread.thread_id, &environment_id, &route, &catalog);
         self.thread_delete.model = next;
+        self.drop_focus_plan_on_dialog_close(confirming, &effects);
         self.apply_delete_effects(effects, None, cx)
     }
 
@@ -398,6 +425,7 @@ impl MainWindow {
         self.commit_rename_for_route_change(None, cx);
         self.close_sidebar_overlay_silently(cx);
         self.view = self.view.clone().replace(route);
+        crate::control_hint::dismiss_all_window_hints(cx);
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
@@ -500,78 +528,6 @@ impl MainWindow {
             }
         }
         focused == self.root_focus
-    }
-
-    pub(crate) fn apply_thread_shell_event(
-        &mut self,
-        event: crate::shell_runner::ShellEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use crate::shell_runner::ShellEvent;
-        match event {
-            ShellEvent::SendMessage { command_id, result } => {
-                self.apply_send_result(&command_id, result, cx);
-                true
-            }
-            ShellEvent::ApprovalAnswer { command_id, result } => {
-                self.apply_approval_answer(command_id, result, cx)
-            }
-            ShellEvent::CreateThread { command_id, result } => {
-                self.apply_create_thread_result(&command_id, result, cx);
-                true
-            }
-            ShellEvent::ThreadLookup { thread_id, answer } => {
-                self.apply_thread_lookup(&thread_id, answer, cx);
-                true
-            }
-            ShellEvent::VisitThread { command_id, result } => {
-                self.apply_visit_thread_result(&command_id, result, cx);
-                false
-            }
-            ShellEvent::SetThreadPermissionMode { command_id, result } => {
-                self.apply_mode_command_result(command_id, result, cx);
-                self.sync_queue_tail_only(cx);
-                true
-            }
-            ShellEvent::EditQueuedMessage {
-                command_id,
-                attempt_id,
-                result,
-            } => self.apply_queue_edit_reply(command_id, attempt_id, result, cx),
-            ShellEvent::RemoveQueuedMessage { command_id, result } => {
-                self.apply_queue_remove_reply(command_id, result, cx)
-            }
-            event => self.apply_thread_action_reply_event(event, cx),
-        }
-    }
-
-    fn apply_thread_action_reply_event(
-        &mut self,
-        event: crate::shell_runner::ShellEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use crate::shell_runner::ShellEvent;
-        match event {
-            ShellEvent::StopThread { command_id, result } => {
-                self.apply_stop_reply(command_id, result, cx)
-            }
-            ShellEvent::RenameThread { command_id, result } => {
-                self.apply_rename_result(&command_id, result, cx)
-            }
-            ShellEvent::DeleteThread { command_id, result } => {
-                self.apply_delete_result(&command_id, result, cx)
-            }
-            ShellEvent::ThreadsDeleted(ids) => {
-                self.apply_catalog_threads_deleted(&ids, cx);
-                true
-            }
-            ShellEvent::EmergencyStop {
-                command_id,
-                input,
-                result,
-            } => self.apply_emergency_reply(command_id, input, result, cx),
-            _ => false,
-        }
     }
 
     pub(crate) fn install_thread_actions(&mut self, cx: &mut Context<Self>) {
@@ -686,6 +642,7 @@ impl MainWindow {
             DeleteEffect::ShowWarning { id, text } => {
                 self.push_notice(Notice::timed(id, NoticeKind::Warning, text), cx);
             }
+            DeleteEffect::DismissNotice { id } => self.dismiss_notice(&id, cx),
             DeleteEffect::ShowError { id, text, reason } => {
                 self.push_notice(delete_error_notice(id, text, reason), cx);
             }

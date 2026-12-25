@@ -5,11 +5,12 @@ mod support;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use gpui::{MouseButton, TestAppContext, point, px, size};
 use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ThreadData};
 use raktar_app::composer_host::CreateThreadCall;
-use raktar_app::control_look::window_focus_origin;
+use raktar_app::control_look::{record_keyboard_focus_step, window_focus_origin};
 use raktar_app::control_look_rule::FocusOrigin;
 use raktar_app::local_state::{Draft, ThreadTextKey};
 use raktar_app::queue_texts::QUEUE_REMOVE_PREFIX;
@@ -17,11 +18,21 @@ use raktar_app::route_view::Route;
 use raktar_app::shell_runner::ShellEvent;
 use raktar_app::sidebar_discard_host::thread_discard_id;
 use raktar_app::storage::LocalStateStore;
+use raktar_app::stream_controller::StreamController;
+use raktar_app::thread_actions_texts::{
+    DELETE_FAILED_NOTICE_PREFIX, DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX,
+};
 use raktar_app::thread_list_view::thread_row_id;
 use raktar_app::thread_rename_model::RenameTarget;
 use raktar_app::work_panel_view::work_panel_tab_id;
-use raktar_client::{CatalogPhase, ClientError, CreateThreadInput, CreateThreadReply, ThreadPhase};
-use raktar_wire::ErrorTag;
+use raktar_client::{
+    CatalogPhase, CatalogStreamEvent, ClientError, CreateThreadInput, CreateThreadReply,
+    FailureReason, ThreadPhase,
+};
+use raktar_wire::{
+    CATALOG_CHANGE_THREAD_REMOVED, CatalogChange, CatalogLocation, CatalogSnapshot, CatalogUpdate,
+    ErrorPayload, ErrorTag,
+};
 use serde_json::{Value, json};
 use support::composer::{composer_text, set_composer_text};
 use support::queue::{
@@ -374,10 +385,12 @@ fn absent_td(id: &str) -> ThreadData {
 fn k2_implicit_route_remote_delete_and_home_to_draft_commit_rename(cx: &mut TestAppContext) {
     let mut fix = open_fix(cx, "r4-k2-a", base_rows());
     fix.open_thread(ENV_ONE, T1, TITLE1, None);
+    // Remove T1 from live catalog first so Deleted detail leaves Route::Thread(T1) (Q3).
+    fix.cat(vec![base_rows()[1].clone(), base_rows()[2].clone()]);
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, T1));
     fix.start_ren(T2, RenameTarget::SidebarRow);
     fix.vis.simulate_input("Remote Commit");
     fix.with(|v, _, cx| v.apply_thread_data(Some(deleted_td(T1)), cx));
-    fix.draw();
     assert!(!fix.flags().1 && fix.renames().len() == 1);
     assert_eq!(fix.renames()[0].1.title, "Remote Commit");
 
@@ -406,7 +419,8 @@ fn k2_implicit_route_remote_delete_and_home_to_draft_commit_rename(cx: &mut Test
                 );
             });
     });
-    fix.cat(base_rows());
+    // Check commit BEFORE draw gives focus to the draft composer (Q3).
+    fix.with(|v, _, cx| v.apply_catalog_data(catalog(base_rows()), cx));
     assert!(matches!(
         fix.with(|v, _, _| v.route().clone()),
         Route::Draft { .. }
@@ -500,4 +514,203 @@ fn k3_deleting_last_thread_after_absent_cleans_shell_queue_and_notices(cx: &mut 
             && v.queue_edit_notice().is_none()
             && v.run_failure_notice().is_none()
     }));
+}
+
+fn has_notice_prefix(fix: &mut Fix, prefix: &str) -> bool {
+    fix.with(|v, _, cx| v.notice_ids(cx))
+        .iter()
+        .any(|id| id.starts_with(prefix))
+}
+
+fn drop_err() -> ClientError {
+    ClientError::transport(FailureReason::ConnectionBreak, "connection lost")
+}
+
+#[gpui::test]
+fn q5_window_archive_keeps_text_during_delete_and_after_unknown(cx: &mut TestAppContext) {
+    let seeded = seed_texts(ENV_ONE, &[T1, T2]);
+    let mut fix = open_fix_with(cx, "r5-q5", base_rows(), move |s| {
+        s.save_thread_texts(&seeded).expect("seed")
+    });
+    fix.open_thread(ENV_ONE, T1, TITLE1, None);
+    fix.req_del(T1, false);
+    let c1 = fix.deletes()[0].0.clone();
+    fix.cat(base_rows()[1..].to_vec());
+    fix.wait_writes();
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, TH_C));
+    assert!(fix.saved(ENV_ONE, T1).is_some());
+    fix.del_res(
+        c1,
+        Err(ClientError::server(ErrorPayload::new(
+            ErrorTag::Conflict,
+            "archived",
+        ))),
+    );
+    assert!(has_notice_prefix(&mut fix, DELETE_FAILED_NOTICE_PREFIX));
+    assert!(fix.saved(ENV_ONE, T1).is_some());
+
+    fix.open_thread(ENV_ONE, T2, TITLE2, None);
+    fix.req_del(T2, false);
+    let c2 = fix.deletes()[1].0.clone();
+    fix.del_res(c2, Err(drop_err()));
+    fix.cat(vec![base_rows()[2].clone()]);
+    fix.wait_writes();
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, TH_C));
+    assert!(fix.saved(ENV_ONE, T2).is_some());
+}
+
+fn send_same_tick_pair(fix: &mut Fix, cmd: String, id: &str, unknown_first: bool) {
+    let unknown = ShellEvent::DeleteThread {
+        command_id: cmd,
+        result: Err(drop_err()),
+    };
+    let deleted = ShellEvent::ThreadsDeleted(vec![id.to_string()]);
+    fix.with(|v, _, cx| {
+        if unknown_first {
+            let _ = v.apply_shell_event(unknown, ZERO, cx);
+            let _ = v.apply_shell_event(deleted, ZERO, cx);
+        } else {
+            let _ = v.apply_shell_event(deleted, ZERO, cx);
+            let _ = v.apply_shell_event(unknown, ZERO, cx);
+        }
+    });
+}
+
+#[gpui::test]
+fn q6_unknown_notice_dismissed_in_both_same_tick_orders_and_later(cx: &mut TestAppContext) {
+    let mut fix = open_fix(cx, "r5-q6", base_rows());
+    // Same tick order A: OutcomeUnknown first, then ThreadsDeleted before draw.
+    fix.req_del(T1, false);
+    let c1 = fix.deletes()[0].0.clone();
+    send_same_tick_pair(&mut fix, c1, T1, true);
+    fix.draw();
+    assert!(!has_notice_prefix(
+        &mut fix,
+        DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX
+    ));
+
+    // Same tick order B: ThreadsDeleted first, then OutcomeUnknown before draw.
+    fix.req_del(T2, false);
+    let c2 = fix.deletes()[1].0.clone();
+    send_same_tick_pair(&mut fix, c2, T2, false);
+    fix.draw();
+    assert!(!has_notice_prefix(
+        &mut fix,
+        DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX
+    ));
+
+    // Sequential ticks: warning appears, then dismisses when thread is known gone.
+    fix.req_del(TH_C, false);
+    let c3 = fix.deletes()[2].0.clone();
+    fix.del_res(c3, Err(drop_err()));
+    assert!(has_notice_prefix(
+        &mut fix,
+        DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX
+    ));
+    let ids = vec![TH_C.to_string()];
+    fix.with(|v, _, cx| {
+        let _ = v.apply_shell_event(ShellEvent::ThreadsDeleted(ids), ZERO, cx);
+    });
+    fix.draw();
+    assert!(!has_notice_prefix(
+        &mut fix,
+        DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX
+    ));
+}
+
+#[gpui::test]
+fn q8_q10_focus_plan_after_unknown_and_dropped_on_unconfirmed_close(cx: &mut TestAppContext) {
+    let mut fix = open_fix(cx, "r5-q8-q10", base_rows());
+    fix.with(|v, w, cx| {
+        let h = v.thread_row_focus_handle(T1).expect("t1 focus");
+        w.focus(&h, cx);
+        record_keyboard_focus_step(w, cx);
+    });
+    fix.draw();
+    fix.req_del(T1, false);
+    let c1 = fix.deletes()[0].0.clone();
+    fix.del_res(c1, Err(drop_err()));
+    fix.cat(base_rows()[1..].to_vec());
+    assert!(fix.row_focused(T2));
+    assert_eq!(
+        fix.with(|_, w, cx| window_focus_origin(w, cx)),
+        FocusOrigin::Keyboard
+    );
+
+    // Q8: unconfirmed dialog closed by remote removal drops its focus plan.
+    fix.req_del(T2, true);
+    assert!(fix.flags().2);
+    fix.cat(vec![base_rows()[2].clone()]);
+    assert!(!fix.flags().2);
+    assert!(!fix.row_focused(TH_C));
+}
+
+#[gpui::test]
+fn q10_apply_thread_data_path_for_last_thread(cx: &mut TestAppContext) {
+    let seeded = seed_texts(ENV_ONE, &[T1]);
+    let only = row(T1, P1, TITLE1, Some(T_BASE));
+    let mut fix = open_fix_with(cx, "r5-q10-last", vec![only], move |s| {
+        s.save_thread_texts(&seeded).expect("seed")
+    });
+    start_t1_queue_edit_notice_and_remove(&mut fix);
+    fix.req_del(T1, false);
+    fix.with(|v, _, cx| v.apply_thread_data(Some(absent_td(T1)), cx));
+    fix.draw();
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, T1));
+    assert!(fix.saved(ENV_ONE, T1).is_some());
+
+    fix.with(|v, _, cx| v.apply_thread_data(Some(deleted_td(T1)), cx));
+    fix.draw();
+    fix.wait_writes();
+    assert_eq!(fix.with(|v, _, cx| v.timeline_thread_id(cx)), None);
+    assert_eq!(fix.saved(ENV_ONE, T1), None);
+    assert!(fix.with(|v, _, _| {
+        v.queued_messages().is_empty()
+            && !v.is_editing_queued_message()
+            && v.queue_edit_notice().is_none()
+    }));
+}
+
+#[gpui::test]
+fn q10_stream_threads_deleted_reaches_main_window(cx: &mut TestAppContext) {
+    let seeded = seed_texts(ENV_ONE, &[T1, T2]);
+    let mut fix = open_fix_with(cx, "r5-q10-stream", base_rows(), move |s| {
+        s.save_thread_texts(&seeded).expect("seed")
+    });
+    let mut stream = StreamController::new();
+    let now = Instant::now();
+    let _ = stream.start(now);
+    let _ = stream.catalog_event(
+        CatalogStreamEvent::Snapshot(CatalogSnapshot {
+            cursor: 1,
+            projects: vec![json!({"id": P1, "title": "Project 1"})],
+            threads: vec![
+                json!({"id": T1, "project_id": P1, "title": TITLE1}),
+                json!({"id": T2, "project_id": P1, "title": TITLE2}),
+            ],
+            retired_threads: Vec::new(),
+        }),
+        now,
+    );
+    let _ = stream.catalog_event(
+        CatalogStreamEvent::Update(CatalogUpdate {
+            cursor: 2,
+            change: Some(CatalogChange {
+                change_type: CATALOG_CHANGE_THREAD_REMOVED.to_string(),
+                location: Some(CatalogLocation::Active),
+                record: None,
+                id: Some(T1.to_string()),
+            }),
+        }),
+        now,
+    );
+    let deleted = stream.take_deleted_threads();
+    assert_eq!(deleted, vec![T1.to_string()]);
+    fix.with(|v, _, cx| {
+        let _ = v.apply_shell_event(ShellEvent::ThreadsDeleted(deleted), ZERO, cx);
+    });
+    fix.draw();
+    fix.wait_writes();
+    assert_eq!(fix.saved(ENV_ONE, T1), None);
+    assert!(fix.saved(ENV_ONE, T2).is_some());
 }

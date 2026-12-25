@@ -14,10 +14,10 @@ use gpui::{
 };
 use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
-use raktar_app::composer_texts::COPY_MESSAGE_LABEL;
 use raktar_app::control_look::install_focus_origin;
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
+use raktar_app::notice_copy_rule::COPY_REASON_ARIA_LABEL;
 use raktar_app::preferences::DevicePreferences;
 use raktar_app::route_view::Route;
 use raktar_app::row_menu_model::{
@@ -57,7 +57,7 @@ const MENU_ENTRY_RENAME_ID: &str = "menu-entry-0";
 const MENU_ENTRY_DELETE_ID: &str = "menu-entry-1";
 const MENU_ENTRY_EXTRA_ID: &str = "menu-entry-2";
 const TOP_BAR_TITLE_ID: &str = "top-bar-thread-title";
-const NOTICE_COPY_ID: &str = "notice-copy-0";
+const NOTICE_REASON_COPY_ID: &str = "notice-reason-copy-0";
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const LONG_LIST_COUNT: usize = 32;
@@ -668,8 +668,14 @@ fn b23_a15_a16_in_flight_warns_and_failure_shows_copyable_error(cx: &mut TestApp
         title_in_catalog(&mut fix, THREAD_TWO).as_deref(),
         Some(TITLE_TWO)
     );
-    assert!(support::bounds_of(&mut fix.visual, NOTICE_COPY_ID).is_some());
-    assert!(support::a11y_tree(&mut fix.visual).contains(COPY_MESSAGE_LABEL));
+    let copy = support::bounds_of(&mut fix.visual, NOTICE_REASON_COPY_ID).expect("reason copy");
+    assert!(support::a11y_tree(&mut fix.visual).contains(COPY_REASON_ARIA_LABEL));
+    click_at(&mut fix.visual, copy.center(), MouseButton::Left, 1);
+    let copied = fix
+        .visual
+        .read_from_clipboard()
+        .and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("conflict"));
 }
 
 #[gpui::test]

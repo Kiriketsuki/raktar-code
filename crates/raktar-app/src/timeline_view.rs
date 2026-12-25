@@ -562,6 +562,7 @@ impl Render for TimelineView {
         let inner = self.add_note(inner, &theme);
         let inner =
             self.add_scroll_control(inner, &theme, focus_origin, show_scroll, &focus, &weak);
+        let inner = self.add_link_hint(inner, &theme, window, cx);
         let area_weak = weak.clone();
         div()
             .relative()
@@ -584,6 +585,8 @@ impl Render for TimelineView {
             })
     }
 }
+
+pub use timeline_chrome::OpenPathReference;
 
 #[cfg(test)]
 #[path = "timeline_view_tests.rs"]

@@ -391,7 +391,11 @@ mod tests {
                 return;
             };
             thread::sleep(SLOW_START_STEP);
-            let _ = first.reply_tx.send(ServerKeyState::Down);
+            let answer = match first.key {
+                TrackedKey::Enter => ServerKeyState::Down,
+                TrackedKey::Space => ServerKeyState::Up,
+            };
+            let _ = first.reply_tx.send(answer);
             if let Ok(second) = rx.recv() {
                 let _ = gate_rx.recv();
                 let _ = second.reply_tx.send(ServerKeyState::Up);

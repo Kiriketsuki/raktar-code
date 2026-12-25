@@ -57,6 +57,9 @@ const ASK_THEN_END_CHUNK: &str = "Asking before the end.";
 const ASK_THEN_END_DELAY: Duration = Duration::from_millis(200);
 const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
 const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
+const STREAM_TWO_FIRST_BLOCK: &str = "First block.\n\n";
+const STREAM_TWO_SECOND_BLOCK: &str = "Second block.\n\nTail";
+const MARKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const AGENT_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
@@ -377,6 +380,7 @@ fn dispatch_turn_script(
         TurnScript::Cancelled => handle_stop_prompt(responder, cx, StopReason::Cancelled),
         TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
+        TurnScript::StreamTwoBlocks => handle_stream_two_blocks(responder, cx, options),
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
         TurnScript::RealShape => real_shape::unexpected_prompt(responder),
     }
@@ -560,6 +564,33 @@ fn handle_stream_text_prompt(
         ))?;
     }
     responder.respond(PromptResponse::new(StopReason::EndTurn))
+}
+
+fn handle_stream_two_blocks(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    send_updates(&cx, &[message_chunk(STREAM_TWO_FIRST_BLOCK)])?;
+    let second_wait = options.stream_second_wait_for.clone();
+    let end_wait = options.stream_end_wait_for.clone();
+    let task_cx = cx.clone();
+    cx.spawn(async move {
+        if let Some(path) = second_wait {
+            wait_for_marker(&path).await;
+        }
+        send_updates(&task_cx, &[message_chunk(STREAM_TWO_SECOND_BLOCK)])?;
+        if let Some(path) = end_wait {
+            wait_for_marker(&path).await;
+        }
+        responder.respond(PromptResponse::new(StopReason::EndTurn))
+    })
+}
+
+async fn wait_for_marker(path: &str) {
+    while !std::path::Path::new(path).exists() {
+        tokio::time::sleep(MARKER_POLL_INTERVAL).await;
+    }
 }
 
 fn handle_stop_prompt(

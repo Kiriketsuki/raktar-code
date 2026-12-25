@@ -2,17 +2,26 @@ mod common;
 mod provider_worker_support;
 mod turn_support;
 
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use provider_worker_support::{
-    WorkerRig, agent_settings, fake_agent_path, save_agent, start_rig, stop_rig,
+    WorkerRig, agent_settings, fake_agent_path, next_event, save_agent, start_rig, stop_rig,
 };
 use raktar_core::{ACTIVITY_ITEM_CHANGED_EVENT, DeliveryChoice};
 use raktar_messages::{ActivityItemChanged, Event, FromValue, from_text};
-use raktar_server::provider_worker::ProviderWorkerConfig;
+use raktar_server::command_task::CommandSystem;
+use raktar_server::follow_up_task::FollowUpConfig;
+use raktar_server::identity::load_or_create_environment_identity;
+use raktar_server::provider_worker::{
+    ActivityBody, ActivityKind, ActivityStatus, ProviderEvent, ProviderWorkerConfig,
+};
+use raktar_server::state_home;
 use raktar_server::thread_parts::ThreadProjection;
 use raktar_server::timestamp::{Clock, ClockError, ServerTime};
-use raktar_store::EventFilter;
+use raktar_store::{EventFilter, Store};
 
 const THREAD_ID: &str = "thread-1";
 const USER_MESSAGE_ID: &str = "message-1";
@@ -40,6 +49,16 @@ const STORE_WRITE_OVERHEAD_BOUND_BYTES: usize = 4_096;
 const FIXED_SECONDS: i64 = 1_798_761_600;
 const FIXED_MILLIS: i64 = 1_798_761_600_000;
 const FIXED_TIME: &str = "2027-01-01T00:00:00Z";
+const BEFORE_JUMP_SECONDS: i64 = 1_798_804_800;
+const BEFORE_JUMP_MILLIS: i64 = 1_798_804_800_000;
+const BEFORE_JUMP_TIME: &str = "2027-01-01T12:00:00Z";
+const AFTER_JUMP_SECONDS: i64 = 1_798_801_200;
+const AFTER_JUMP_MILLIS: i64 = 1_798_801_200_000;
+const AFTER_JUMP_TIME: &str = "2027-01-01T11:00:00Z";
+const JUMP_BACK_WAIT: Duration = Duration::from_millis(450);
+const STREAM_TWO_FIRST_BLOCK: &str = "First block.\n\n";
+const STREAM_TWO_SECOND_STEP: &str = "First block.\n\nSecond block.\n\n";
+const STREAM_TWO_FULL: &str = "First block.\n\nSecond block.\n\nTail";
 
 struct FixedClock;
 
@@ -51,6 +70,128 @@ impl Clock for FixedClock {
             timestamp: FIXED_TIME.to_string(),
         })
     }
+
+    fn monotonic_ms(&self) -> u64 {
+        0
+    }
+}
+
+struct JumpBackClock {
+    jumped_back: Arc<AtomicBool>,
+}
+
+impl Clock for JumpBackClock {
+    fn now(&self) -> Result<ServerTime, ClockError> {
+        if self.jumped_back.load(Ordering::SeqCst) {
+            Ok(ServerTime {
+                unix_seconds: AFTER_JUMP_SECONDS,
+                unix_millis: AFTER_JUMP_MILLIS,
+                timestamp: AFTER_JUMP_TIME.to_string(),
+            })
+        } else {
+            Ok(ServerTime {
+                unix_seconds: BEFORE_JUMP_SECONDS,
+                unix_millis: BEFORE_JUMP_MILLIS,
+                timestamp: BEFORE_JUMP_TIME.to_string(),
+            })
+        }
+    }
+}
+
+async fn start_rig_with_clock(name: &str, clock: Arc<dyn Clock>) -> WorkerRig {
+    let home = common::TempHome::new(name);
+    let workspace = home.path.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("create workspace");
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("store");
+    let follow_up = FollowUpConfig {
+        clock: clock.clone(),
+        ..FollowUpConfig::default()
+    };
+    let mut system =
+        CommandSystem::start_with_follow_up(store, identity, follow_up).expect("command system");
+    let mut config = provider_worker_support::fast_config();
+    config.clock = clock;
+    let workers = system.start_provider_workers(config);
+    WorkerRig {
+        home,
+        system,
+        workers,
+        workspace,
+    }
+}
+
+async fn configure_stream_two_blocks(rig: &WorkerRig, second_file: &Path, end_file: &Path) {
+    let arguments = vec![
+        "--turn-script".to_string(),
+        "stream-two-blocks".to_string(),
+        "--stream-second-wait-for".to_string(),
+        second_file.to_string_lossy().into_owned(),
+        "--stream-end-wait-for".to_string(),
+        end_file.to_string_lossy().into_owned(),
+    ];
+    save_agent(
+        rig,
+        "cmd-agent",
+        agent_settings(&fake_agent_path(), &arguments),
+    )
+    .await;
+    turn_support::seed_ready(rig, "project-1", THREAD_ID).await;
+}
+
+async fn start_stream_two_blocks_turn(rig: &WorkerRig) -> String {
+    let handle = rig.system.handle();
+    let reply = turn_support::send_message(
+        &handle,
+        "cmd-send-jump",
+        THREAD_ID,
+        USER_MESSAGE_ID,
+        "Stream two blocks",
+        DeliveryChoice::Automatic,
+    )
+    .await;
+    let raktar_core::RunReply::MessageSent { run_id, .. } = reply else {
+        panic!("expected MessageSent reply, got {reply:?}");
+    };
+    run_id
+}
+
+async fn wait_running_text(
+    events: &mut tokio::sync::broadcast::Receiver<ProviderEvent>,
+    expected: &str,
+) {
+    next_event(events, |event| match event {
+        ProviderEvent::Activity { item, .. } => {
+            item.kind == ActivityKind::Message
+                && item.status == ActivityStatus::Running
+                && matches!(&item.body, ActivityBody::Text { text } if text == expected)
+        }
+        _ => false,
+    })
+    .await;
+}
+
+async fn wait_assistant_updated_at(rig: &WorkerRig, run_id: &str, expected_text: &str) -> String {
+    let projection = turn_support::wait_projection(rig, THREAD_ID, |projection| {
+        projection.items.iter().any(|item| {
+            item.item_id != USER_MESSAGE_ID
+                && item.run_id.as_deref() == Some(run_id)
+                && item.item_type == raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE
+                && turn_support::body_text(item, TEXT_FIELD) == Some(expected_text)
+        })
+    })
+    .await;
+    projection
+        .items
+        .iter()
+        .find(|item| {
+            item.item_id != USER_MESSAGE_ID
+                && item.run_id.as_deref() == Some(run_id)
+                && item.item_type == raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE
+        })
+        .expect("assistant item at step two")
+        .updated_at
+        .clone()
 }
 
 fn fixed_config() -> ProviderWorkerConfig {
@@ -247,5 +388,42 @@ async fn b140_100kb_in_20000_parts_store_writes_and_bytes() {
         later_bytes <= STORE_LATER_BYTE_BOUND_100KB,
         "a later turn made {later_writes} store writes and {later_bytes} bytes"
     );
+    stop_rig(rig).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B136 and B140: a clock jump back still releases the next step after 400 ms.
+async fn b136_b140_clock_jump_back_still_releases_next_step_after_400_ms() {
+    let jumped_back = Arc::new(AtomicBool::new(false));
+    let clock: Arc<dyn Clock> = Arc::new(JumpBackClock {
+        jumped_back: jumped_back.clone(),
+    });
+    let rig = start_rig_with_clock("text-blocks-clock-jump", clock).await;
+    let second_file = rig.home.path.join("send-second.flag");
+    let end_file = rig.home.path.join("send-end.flag");
+    configure_stream_two_blocks(&rig, &second_file, &end_file).await;
+
+    let mut events = rig.workers.subscribe();
+    let run_id = start_stream_two_blocks_turn(&rig).await;
+    wait_running_text(&mut events, STREAM_TWO_FIRST_BLOCK).await;
+    let first_updated_at = wait_assistant_updated_at(&rig, &run_id, STREAM_TWO_FIRST_BLOCK).await;
+    assert_eq!(first_updated_at, BEFORE_JUMP_TIME);
+    jumped_back.store(true, Ordering::SeqCst);
+    tokio::time::sleep(JUMP_BACK_WAIT).await;
+    std::fs::write(&second_file, b"go").expect("write second marker");
+    wait_running_text(&mut events, STREAM_TWO_SECOND_STEP).await;
+    let second_updated_at = wait_assistant_updated_at(&rig, &run_id, STREAM_TWO_SECOND_STEP).await;
+    assert_eq!(second_updated_at, AFTER_JUMP_TIME);
+
+    std::fs::write(&end_file, b"go").expect("write end marker");
+    let projection = turn_support::wait_run_status(
+        &rig,
+        THREAD_ID,
+        &run_id,
+        raktar_core::THREAD_STATUS_COMPLETED,
+    )
+    .await;
+    let (_, final_text) = assistant_text_for_run(&projection, &run_id, USER_MESSAGE_ID);
+    assert_eq!(final_text, STREAM_TWO_FULL);
     stop_rig(rig).await;
 }

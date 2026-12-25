@@ -31,6 +31,7 @@ pub enum TurnScript {
     AnswerThenExit,
     AskThenEnd,
     StreamText,
+    StreamTwoBlocks,
     OpenItems,
     RealShape,
 }
@@ -55,6 +56,7 @@ impl TurnScript {
             "answer-then-exit" => Ok(Self::AnswerThenExit),
             "ask-then-end" => Ok(Self::AskThenEnd),
             "stream-text" => Ok(Self::StreamText),
+            "stream-two-blocks" => Ok(Self::StreamTwoBlocks),
             "open-items" => Ok(Self::OpenItems),
             "real-shape" => Ok(Self::RealShape),
             other => Err(format!("unknown turn script: {other}")),
@@ -141,6 +143,8 @@ pub struct ScriptOptions {
     pub stream_parts: usize,
     pub stream_part_bytes: usize,
     pub stream_first_block: bool,
+    pub stream_second_wait_for: Option<String>,
+    pub stream_end_wait_for: Option<String>,
     pub permission_outcome_file: Option<String>,
     pub by_hand: Option<String>,
     pub by_hand_growth: Option<Duration>,
@@ -239,6 +243,25 @@ mod tests {
     }
 
     #[test]
+    fn parses_stream_two_blocks_flags() {
+        let options = parse(&[
+            "--turn-script",
+            "stream-two-blocks",
+            "--stream-second-wait-for",
+            "second.flag",
+            "--stream-end-wait-for",
+            "end.flag",
+        ])
+        .unwrap();
+        assert_eq!(options.turn_script, super::TurnScript::StreamTwoBlocks);
+        assert_eq!(
+            options.stream_second_wait_for.as_deref(),
+            Some("second.flag")
+        );
+        assert_eq!(options.stream_end_wait_for.as_deref(), Some("end.flag"));
+    }
+
+    #[test]
     fn rejects_missing_or_empty_values_for_new_flags() {
         for flag in [
             "--prompt-pid-log",
@@ -246,6 +269,8 @@ mod tests {
             "--set-config-wait-for",
             "--log-env-name",
             "--log-env-file",
+            "--stream-second-wait-for",
+            "--stream-end-wait-for",
         ] {
             assert!(parse(&[flag]).is_err(), "{flag} must require a value");
             assert!(parse(&[flag, ""]).is_err(), "{flag} must reject empty text");

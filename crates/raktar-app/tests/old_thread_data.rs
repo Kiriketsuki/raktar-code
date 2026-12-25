@@ -49,15 +49,16 @@ const CMD_PROJECT_B: &str = "cmd-project-b";
 const CMD_THREAD_B: &str = "cmd-thread-b";
 
 struct RelaySetup {
+    // Stop shell, relay, and real servers before TempDir fields drop and remove their folders.
+    shell: Option<ShellHandle>,
+    relay: SwitchRelay,
+    _server_a: RealServer,
+    server_b: RealServer,
     _home_a: composer::TempDir,
     _home_b: composer::TempDir,
     _ws_a: composer::TempDir,
     _ws_b: composer::TempDir,
     _shell_home: composer::TempDir,
-    _server_a: RealServer,
-    server_b: RealServer,
-    relay: SwitchRelay,
-    shell: Option<ShellHandle>,
     env_a: String,
     env_b: String,
 }

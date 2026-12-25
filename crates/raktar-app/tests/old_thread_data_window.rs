@@ -50,19 +50,20 @@ const PROJ_A: &str = "proj-only-a";
 const PROJ_B: &str = "proj-only-b";
 
 struct LiveWindowRig {
+    // Stop visual context, relay, and real servers before TempDir fields drop and remove folders.
+    visual: VisualTestContext,
+    relay: SwitchRelay,
+    _server_a: RealServer,
+    server_b: RealServer,
     _home_a: composer::TempDir,
     _home_b: composer::TempDir,
     _ws_a: composer::TempDir,
     _ws_b: composer::TempDir,
     _shell_home: composer::TempDir,
     app_dir: composer::TempDir,
-    _server_a: RealServer,
-    server_b: RealServer,
-    relay: SwitchRelay,
     env_a: String,
     env_b: String,
     window: AnyWindowHandle,
-    visual: VisualTestContext,
 }
 
 fn read_identity(base_url: &str, secret: StartupSecret) -> String {

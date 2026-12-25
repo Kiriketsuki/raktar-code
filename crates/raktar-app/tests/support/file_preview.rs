@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent,
@@ -38,11 +38,15 @@ pub struct TempDir {
 impl TempDir {
     pub fn new(name: &str) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "raktar-file-preview-{name}-{}-{id}",
+            "raktar-file-preview-{name}-{}-{nanos}-{id}",
             std::process::id()
         ));
-        fs::create_dir_all(&path).expect("create temp dir");
+        fs::create_dir(&path).expect("create fresh temp dir");
         Self { path }
     }
 

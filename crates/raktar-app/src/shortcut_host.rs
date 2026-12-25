@@ -30,8 +30,7 @@ impl MainWindow {
         else {
             return false;
         };
-        let is_held = crate::x11_held_key::key_event_is_held(event, window, cx);
-        let allowed = self.shortcut_action_allowed(action, is_held, cx);
+        let allowed = self.shortcut_action_allowed(action, event.is_held, cx);
         let gate = ShortcutGateInput {
             key: &event.keystroke.key,
             modifiers,
@@ -47,7 +46,7 @@ impl MainWindow {
         if !shortcut_may_run(gate) {
             return false;
         }
-        self.execute_shortcut_action(action, is_held, window, cx);
+        self.execute_shortcut_action(action, event.is_held, window, cx);
         window.prevent_default();
         true
     }

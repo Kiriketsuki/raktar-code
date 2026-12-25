@@ -659,7 +659,6 @@ pub fn install_quit_observer(cx: &mut App) {
 }
 
 fn shutdown_app(cx: &mut App) {
-    crate::x11_held_key::shutdown_x11_held_key(cx);
     if !cx.has_global::<AppRuntime>() {
         return;
     }

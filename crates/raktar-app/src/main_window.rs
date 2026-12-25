@@ -391,7 +391,6 @@ impl MainWindow {
             self.cancel_work_panel_preview_drag(cx);
             self.cancel_keyboard_bindings_recording(cx);
             self.sync_composer_focus_for_approvals(window, cx);
-            crate::x11_held_key::on_window_deactivated(window, cx);
             return;
         }
         let next = match cx.try_global::<SystemClockFormat>() {

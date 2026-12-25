@@ -121,11 +121,10 @@ impl TextFieldView {
             .map(|preferences| preferences.send_shortcut)
             .unwrap_or_default();
         let line_count = self.model.borrow().line_count();
-        let is_held = crate::x11_held_key::key_event_is_held(event, window, cx);
         let action = send_key_action(
             "enter",
             composer_modifiers(event.keystroke.modifiers),
-            is_held,
+            event.is_held,
             composition_open,
             setting,
             line_count,
@@ -137,7 +136,6 @@ impl TextFieldView {
                     TextKey::Enter,
                     event,
                     primary,
-                    is_held,
                     composition_open,
                 )));
             }

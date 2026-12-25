@@ -157,7 +157,6 @@ pub(super) fn key_event(
     key: TextKey,
     event: &KeyDownEvent,
     primary: bool,
-    repeat: bool,
     composition_open: bool,
 ) -> TextKeyEvent {
     let modifiers = event.keystroke.modifiers;
@@ -166,7 +165,7 @@ pub(super) fn key_event(
         shift: modifiers.shift,
         alt: modifiers.alt,
         primary,
-        repeat,
+        repeat: event.is_held,
         composition_open,
     }
 }

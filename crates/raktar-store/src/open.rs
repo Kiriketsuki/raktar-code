@@ -66,6 +66,8 @@ impl Store {
             connection,
             schema_version,
             state_home,
+            #[cfg(any(test, feature = "test-support"))]
+            next_commit_sqlite_code: None,
         })
     }
 

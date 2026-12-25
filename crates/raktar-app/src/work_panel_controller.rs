@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, KeyBinding, KeyDownEvent,
-    Keystroke, MouseDownEvent, ParentElement, ScrollHandle, Stateful, Styled, Window, div, px, rgb,
+    App, ClickEvent, Context, Div, FocusHandle, InteractiveElement, MouseDownEvent, ParentElement,
+    ScrollHandle, Stateful, Styled, Window, div, px, rgb,
 };
 
 use crate::app_lifecycle::fatal_shown;
@@ -14,10 +14,6 @@ use crate::focus_return::FocusReturn;
 use crate::main_window::MainWindow;
 use crate::open_parts_state::CloseHandler;
 use crate::route_view::{Route, RouteContent, RouteResult};
-use crate::shortcuts::{
-    Platform, chord_keybinding_text, effective_close_panel_tab_chord,
-    effective_work_panel_toggle_chord,
-};
 use crate::sidebar_frame::SidebarMode;
 use crate::theme::{CONTROL_PADDING_X, Theme, WORK_PANEL_HEADER_HEIGHT};
 use crate::work_panel_model::{
@@ -26,9 +22,9 @@ use crate::work_panel_model::{
 };
 
 use crate::work_panel_view::{
-    ClosePanelTab, ToggleWorkPanel, WORK_PANEL_CONVERSATION_ID, WORK_PANEL_HEADER_ID,
-    WORK_PANEL_OVERLAY_ID, WorkPanelTabAction, WorkPanelTabFocus, WorkPanelTabHandlers,
-    render_work_panel_overlay, render_work_panel_panel, render_work_panel_toggle,
+    WORK_PANEL_CONVERSATION_ID, WORK_PANEL_HEADER_ID, WORK_PANEL_OVERLAY_ID, WorkPanelTabAction,
+    WorkPanelTabFocus, WorkPanelTabHandlers, render_work_panel_overlay, render_work_panel_panel,
+    render_work_panel_toggle,
 };
 
 const OVERLAY_PART_ID: &str = WORK_PANEL_OVERLAY_ID;
@@ -78,81 +74,9 @@ impl WorkPanelRuntime {
     }
 }
 
-pub(crate) fn bind_work_panel_shortcuts(cx: &mut App) -> Result<(), String> {
-    bind_work_panel_toggle(cx)?;
-    bind_close_panel_tab(cx)?;
+pub(crate) fn bind_work_panel_shortcuts(_cx: &mut App) -> Result<(), String> {
+    // Shortcuts dispatch through the unified condition-aware resolver in shortcut_host.
     Ok(())
-}
-
-fn bind_work_panel_toggle(cx: &mut App) -> Result<(), String> {
-    let already_bound = cx
-        .key_bindings()
-        .borrow()
-        .bindings_for_action(&ToggleWorkPanel)
-        .next()
-        .is_some();
-    if already_bound {
-        return Ok(());
-    }
-    let Some(chord) = effective_work_panel_toggle_chord(None) else {
-        return Ok(());
-    };
-    let text = chord_keybinding_text(&chord, Platform::current());
-    let binding = match KeyBinding::load(&text, Box::new(ToggleWorkPanel), None, false, None, cx) {
-        Ok(binding) => binding,
-        Err(error) => return Err(error.to_string()),
-    };
-    cx.bind_keys([binding]);
-    Ok(())
-}
-
-fn bind_close_panel_tab(cx: &mut App) -> Result<(), String> {
-    let already_bound = cx
-        .key_bindings()
-        .borrow()
-        .bindings_for_action(&ClosePanelTab)
-        .next()
-        .is_some();
-    if already_bound {
-        return Ok(());
-    }
-    let Some(chord) = effective_close_panel_tab_chord(None) else {
-        return Ok(());
-    };
-    let text = chord_keybinding_text(&chord, Platform::current());
-    let binding = match KeyBinding::load(&text, Box::new(ClosePanelTab), None, false, None, cx) {
-        Ok(binding) => binding,
-        Err(error) => return Err(error.to_string()),
-    };
-    cx.bind_keys([binding]);
-    Ok(())
-}
-
-fn keystroke_matches_binding_text(keystroke: &Keystroke, text: &str) -> bool {
-    let mut parts = text.split('-');
-    let Some(key) = parts.next_back() else {
-        return false;
-    };
-    let mut control = false;
-    let mut alt = false;
-    let mut shift = false;
-    let mut platform = false;
-    for part in parts {
-        match part {
-            "ctrl" => control = true,
-            "alt" => alt = true,
-            "shift" => shift = true,
-            "cmd" | "super" | "win" => platform = true,
-            _ => return false,
-        }
-    }
-    let modifiers = &keystroke.modifiers;
-    modifiers.control == control
-        && modifiers.alt == alt
-        && modifiers.shift == shift
-        && modifiers.platform == platform
-        && !modifiers.function
-        && keystroke.key.eq_ignore_ascii_case(key)
 }
 
 impl MainWindow {
@@ -182,7 +106,7 @@ impl MainWindow {
         WorkPanelFrameView::for_window(open, self.sidebar_frame().width(), sidebar_docked)
     }
 
-    fn work_panel_shortcut_allowed(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn work_panel_shortcut_allowed(&self, cx: &Context<Self>) -> bool {
         if !self.app_shown {
             return false;
         }
@@ -195,42 +119,10 @@ impl MainWindow {
         !fatal_shown(cx)
     }
 
-    fn work_panel_close_shortcut_allowed(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn work_panel_close_shortcut_allowed(&self, cx: &Context<Self>) -> bool {
         self.work_panel_shortcut_allowed(cx)
             && self.work_panel_has_project()
             && self.current_work_panel_state().is_open()
-    }
-
-    pub(crate) fn handle_work_panel_shortcut_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let keystroke = &event.keystroke;
-        if self
-            .applied_shortcuts
-            .work_panel_toggle
-            .iter()
-            .any(|text| keystroke_matches_binding_text(keystroke, text))
-        {
-            if !event.is_held && self.work_panel_shortcut_allowed(cx) {
-                self.toggle_work_panel(window, cx);
-            }
-            return true;
-        }
-        if self
-            .applied_shortcuts
-            .close_panel_tab
-            .iter()
-            .any(|text| keystroke_matches_binding_text(keystroke, text))
-        {
-            if !event.is_held && self.work_panel_close_shortcut_allowed(cx) {
-                self.close_active_work_panel_tab(window, cx);
-            }
-            return true;
-        }
-        false
     }
 
     pub fn work_panel_toggle_focus(&self) -> &FocusHandle {

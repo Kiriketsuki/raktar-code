@@ -35,6 +35,7 @@ embed-resource = "3.0.12"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
+raktar-core = { path = "../raktar-core" }
 raktar-store = { path = "../raktar-store", features = ["test-support"] }
 
 [[test]]

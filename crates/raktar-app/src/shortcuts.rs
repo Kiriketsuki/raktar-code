@@ -3,6 +3,7 @@
 use crate::environment_bindings::{
     CLOSE_PANEL_TAB_ACTION, DEFAULT_BINDINGS, KeyboardBindings, NEW_THREAD_ACTION,
     SIDEBAR_SHOW_HIDE_ACTION, WORK_PANEL_SHOW_HIDE_ACTION, effective_chords_for_action,
+    effective_chords_for_loaded_action,
 };
 
 pub const PRIMARY_MODIFIER_MACOS_LABEL: &str = "Command";
@@ -63,21 +64,13 @@ impl Chord {
 }
 
 /// The effective sidebar shortcut of the local environment bindings.
-pub fn effective_sidebar_toggle_chord(bindings: Option<&KeyboardBindings>) -> Chord {
-    effective_sidebar_toggle_chords(bindings)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| Chord::primary(SIDEBAR_TOGGLE_KEY))
+pub fn effective_sidebar_toggle_chord(bindings: Option<&KeyboardBindings>) -> Option<Chord> {
+    effective_sidebar_toggle_chords(bindings).into_iter().next()
 }
 
 /// All effective sidebar shortcuts of the local environment bindings.
 pub fn effective_sidebar_toggle_chords(bindings: Option<&KeyboardBindings>) -> Vec<Chord> {
-    let chords = action_chords(bindings, SIDEBAR_SHOW_HIDE_ACTION);
-    if chords.is_empty() {
-        vec![Chord::primary(SIDEBAR_TOGGLE_KEY)]
-    } else {
-        chords
-    }
+    action_chords(bindings, SIDEBAR_SHOW_HIDE_ACTION)
 }
 
 /// All effective work panel toggle shortcuts of the local environment bindings.
@@ -112,7 +105,7 @@ pub fn effective_new_thread_chords(bindings: Option<&KeyboardBindings>) -> Vec<C
 fn action_chords(bindings: Option<&KeyboardBindings>, action: &str) -> Vec<Chord> {
     match bindings {
         None => effective_chords_for_action(&DEFAULT_BINDINGS, &[], action),
-        Some(bindings) => effective_chords_for_action(&[], &bindings.effective, action),
+        Some(bindings) => effective_chords_for_loaded_action(&bindings.effective, action),
     }
 }
 
@@ -174,7 +167,7 @@ mod tests {
 
     #[test]
     fn b22_a12_effective_sidebar_chord_is_primary_modifier_plus_b() {
-        let chord = effective_sidebar_toggle_chord(None);
+        let chord = effective_sidebar_toggle_chord(None).expect("default sidebar chord");
         assert!(chord.primary);
         assert!(!chord.control && !chord.alt && !chord.shift);
         assert_eq!(chord.key, "b");
@@ -182,7 +175,7 @@ mod tests {
 
     #[test]
     fn b34_a19_shortcut_labels_use_command_on_macos_and_control_elsewhere() {
-        let chord = effective_sidebar_toggle_chord(None);
+        let chord = effective_sidebar_toggle_chord(None).expect("default sidebar chord");
         assert_eq!(shortcut_label(&chord, Platform::MacOs), "Command+B");
         assert_eq!(shortcut_label(&chord, Platform::Other), "Control+B");
         assert_eq!(
@@ -217,7 +210,7 @@ mod tests {
 
     #[test]
     fn b22_a12_keybinding_text_names_the_primary_modifier_per_platform() {
-        let chord = effective_sidebar_toggle_chord(None);
+        let chord = effective_sidebar_toggle_chord(None).expect("default sidebar chord");
         assert_eq!(chord_keybinding_text(&chord, Platform::MacOs), "cmd-b");
         assert_eq!(chord_keybinding_text(&chord, Platform::Other), "ctrl-b");
     }

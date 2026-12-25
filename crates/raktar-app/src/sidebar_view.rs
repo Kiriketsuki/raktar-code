@@ -75,13 +75,13 @@ pub fn render_sidebar_control(
     theme: &Theme,
     view: &SidebarFrameView,
     platform: Platform,
-    chord: &Chord,
+    chord: Option<&Chord>,
     focus: &FocusHandle,
     origin: FocusOrigin,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = sidebar_control_label(view);
-    let shortcut = shortcut_label(chord, platform);
+    let shortcut = chord.map(|chord| shortcut_label(chord, platform));
     let button = with_sign_control_hint(
         div()
             .id(SIDEBAR_TOGGLE_ID)
@@ -98,7 +98,7 @@ pub fn render_sidebar_control(
             .child(texts::SIDEBAR_TOGGLE_SYMBOL),
         SIDEBAR_TOGGLE_ID,
         label,
-        Some(shortcut),
+        shortcut,
         Some(focus),
         true,
     );

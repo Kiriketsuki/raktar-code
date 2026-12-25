@@ -25,17 +25,20 @@ fn bindings(effective: Vec<KeyboardBindingRule>) -> KeyboardBindings {
 
 #[test]
 fn b30_b236_defaults_apply_until_the_server_bindings_are_read() {
-    assert_eq!(effective_sidebar_toggle_chord(None), Chord::primary("b"));
+    assert_eq!(
+        effective_sidebar_toggle_chord(None),
+        Some(Chord::primary("b"))
+    );
     assert_eq!(
         effective_sidebar_toggle_chords(None),
         vec![Chord::primary("b")]
     );
     assert_eq!(
         effective_sidebar_toggle_chord(Some(&KeyboardBindings::default())),
-        Chord::primary("b")
+        None
     );
     let server = bindings(vec![rule("sidebar_show_hide", "primary+k")]);
-    let from_server = effective_sidebar_toggle_chord(Some(&server));
+    let from_server = effective_sidebar_toggle_chord(Some(&server)).expect("server chord");
     assert_eq!(from_server, parse_chord("primary+k").expect("chord"));
     assert_eq!(
         effective_sidebar_toggle_chords(Some(&server)),
@@ -96,7 +99,7 @@ fn b236_unreadable_binding_keeps_default_and_names_only_the_action() {
     ]);
     assert_eq!(
         effective_sidebar_toggle_chord(Some(&server)),
-        Chord::primary("b")
+        Some(Chord::primary("b"))
     );
     assert_eq!(
         unreadable_binding_actions(&server),
@@ -144,11 +147,17 @@ fn b151_b152_chord_text_parses_modifiers_and_rejects_bad_rules() {
     let escaped = parse_chord("escape").expect("escape");
     assert_eq!(escaped.key, "escape");
     assert!(!escaped.primary && !escaped.command && !escaped.control);
+    let minus = parse_chord("primary+-").expect("minus");
+    assert!(minus.primary && minus.key == "-");
+    let minus_word = parse_chord("primary+minus").expect("minus word");
+    assert!(minus_word.primary && minus_word.key == "minus");
+    let plus_word = parse_chord("primary+plus").expect("plus word");
+    assert!(plus_word.primary && plus_word.key == "plus");
     for bad in [
         "",
         "primary+",
+        "primary++",
         "primary+hyper+b",
-        "primary+b-",
         "primary+primary",
         "primary+a b",
     ] {

@@ -32,7 +32,7 @@ The rewrite is clean room. [docs/clean-room.md](docs/clean-room.md) holds the fu
 
 ## Checks
 
-Run these commands before each push on Linux or macOS:
+Run these commands before each push. On Windows the first one has another form, see below.
 
 ```sh
 cargo fmt --check

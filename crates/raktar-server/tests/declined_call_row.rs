@@ -9,18 +9,20 @@ use engine_support::{
     process_session, project_payload, send_payload, spawn_process, subscribe,
 };
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_COMPLETED,
-    ACTIVITY_ITEM_STATUS_INTERRUPTED, ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST,
-    APPROVAL_REQUEST_RECORD_KIND, Command, CreateProject, CreateThread, DecisionState,
-    DeliveryChoice, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult,
-    RecordProviderCheck, SendMessage, TurnEndState, TurnEnded, TurnStarted, WORK_STYLE_NORMAL,
-    apply, approval_request_row_id, decide, decide_send_message, decide_turn_ended,
-    decide_turn_started, record_provider_check, thread_stream,
+    ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_CANCELLED,
+    ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_STATUS_INTERRUPTED, ACTIVITY_ITEM_STATUS_WAITING,
+    ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, APPROVAL_REQUEST_ENDED_EVENT,
+    APPROVAL_REQUEST_PENDING_EVENT, APPROVAL_REQUEST_RECORD_KIND, Command, CreateProject,
+    CreateThread, DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED,
+    ProviderCheckResult, RecordProviderCheck, SendMessage, TurnEndState, TurnEnded, TurnStarted,
+    WORK_STYLE_NORMAL, apply, approval_request_row_id, decide, decide_send_message,
+    decide_turn_ended, decide_turn_started, record_provider_check, thread_stream,
 };
 use raktar_messages::{
     APPROVAL_ANSWER_STATE_LIVE, APPROVAL_DECISION_APPROVE, APPROVAL_DECISION_DECLINE,
-    APPROVAL_REQUEST_STATE_RESOLVED, ActivityItemRecord, ApprovalRequestRecord, Event,
-    ReadModelChange as MessageChange, VALUE_VERSION, Value as MessageValue, to_text,
+    APPROVAL_REQUEST_STATE_PENDING, APPROVAL_REQUEST_STATE_RESOLVED, ActivityItemChanged,
+    ActivityItemRecord, ApprovalRequestEnd, ApprovalRequestOutcome, ApprovalRequestRecord, Event,
+    ReadModelChange as MessageChange, ToValue, VALUE_VERSION, Value as MessageValue, to_text,
 };
 use raktar_server::command_task::CommandSystem;
 use raktar_server::identity::load_or_create_environment_identity;
@@ -41,6 +43,11 @@ const RUN_ID: &str = "run-1";
 const ATTEMPT_ID: &str = "attempt-1";
 const MESSAGE_ID: &str = "message-1";
 const OLD_REQUEST_ID: &str = "old-request-1";
+const OLD_ROW_COMMAND_ID: &str = "cmd-old-row";
+const OLD_REQ_PENDING_EVENT_ID: &str = "evt-old-req-pending";
+const OLD_ROW_PENDING_EVENT_ID: &str = "evt-old-row-pending";
+const OLD_REQ_ENDED_EVENT_ID: &str = "evt-old-req-ended";
+const OLD_ROW_ENDED_EVENT_ID: &str = "evt-old-row-ended";
 const FIXED_TIME: &str = "2027-01-01T00:00:00Z";
 const OLD_DETAIL: &str = "echo old";
 const ITEM_TYPE_COMMAND: &str = "command";
@@ -452,20 +459,21 @@ fn seed_project(store: &mut Store, state: DecisionState) -> DecisionState {
         }),
     )
     .expect("create project");
-    let changes = project
+    let ch = project
         .read_model_changes
         .iter()
         .map(store_change)
         .collect();
+    let stream = format!("project:{PROJECT_ID}");
     commit_seed(
         store,
         "cmd-project",
         "project-create",
         TargetKind::Project,
         PROJECT_ID,
-        &format!("project:{PROJECT_ID}"),
+        &stream,
         &project.events,
-        changes,
+        ch,
     );
     apply_all(state, &project.events)
 }
@@ -500,6 +508,28 @@ fn seed_provider(store: &mut Store, state: DecisionState, identity: &str) -> Dec
     apply_all(state, std::slice::from_ref(&provider.event))
 }
 
+fn commit_thread(
+    store: &mut Store,
+    state: DecisionState,
+    command_id: &str,
+    command_name: &str,
+    events: &[Event],
+    changes: &[MessageChange],
+) -> DecisionState {
+    let store_changes = changes.iter().map(store_change).collect();
+    commit_seed(
+        store,
+        command_id,
+        command_name,
+        TargetKind::Thread,
+        THREAD_ID,
+        &thread_stream(THREAD_ID),
+        events,
+        store_changes,
+    );
+    apply_all(state, events)
+}
+
 fn seed_thread(store: &mut Store, state: DecisionState) -> DecisionState {
     let thread = decide(
         &state,
@@ -517,18 +547,8 @@ fn seed_thread(store: &mut Store, state: DecisionState) -> DecisionState {
         }),
     )
     .expect("create thread");
-    let changes = thread.read_model_changes.iter().map(store_change).collect();
-    commit_seed(
-        store,
-        "cmd-thread",
-        "create-thread",
-        TargetKind::Thread,
-        THREAD_ID,
-        &thread_stream(THREAD_ID),
-        &thread.events,
-        changes,
-    );
-    apply_all(state, &thread.events)
+    let (ev, ch) = (&thread.events, &thread.read_model_changes);
+    commit_thread(store, state, "cmd-thread", "create-thread", ev, ch)
 }
 
 fn seed_message(store: &mut Store, state: DecisionState) -> DecisionState {
@@ -549,21 +569,11 @@ fn seed_message(store: &mut Store, state: DecisionState) -> DecisionState {
         },
     )
     .expect("send message");
-    let changes = sent.read_model_changes.iter().map(store_change).collect();
-    commit_seed(
-        store,
-        "cmd-send",
-        "send-message",
-        TargetKind::Thread,
-        THREAD_ID,
-        &thread_stream(THREAD_ID),
-        &sent.events,
-        changes,
-    );
-    apply_all(state, &sent.events)
+    let (ev, ch) = (&sent.events, &sent.read_model_changes);
+    commit_thread(store, state, "cmd-send", "send-message", ev, ch)
 }
 
-fn seed_turn_started(store: &mut Store, state: DecisionState) -> DecisionState {
+fn seed_turn_started(store: &mut Store, state: DecisionState) -> (DecisionState, u64) {
     let started = decide_turn_started(
         &state,
         &TurnStarted {
@@ -578,22 +588,17 @@ fn seed_turn_started(store: &mut Store, state: DecisionState) -> DecisionState {
         },
     )
     .expect("turn started");
-    let changes = started
-        .read_model_changes
+    let next_pos = started
+        .events
         .iter()
-        .map(store_change)
-        .collect();
-    commit_seed(
-        store,
-        "cmd-start",
-        "turn.started",
-        TargetKind::Thread,
-        THREAD_ID,
-        &thread_stream(THREAD_ID),
-        &started.events,
-        changes,
-    );
-    apply_all(state, &started.events)
+        .map(|event| event.stream_position)
+        .max()
+        .expect("start position")
+        .checked_add(1)
+        .expect("next position");
+    let (ev, ch) = (&started.events, &started.read_model_changes);
+    let next = commit_thread(store, state, "cmd-start", "turn.started", ev, ch);
+    (next, next_pos)
 }
 
 fn seed_turn_ended(store: &mut Store, state: DecisionState) {
@@ -609,17 +614,8 @@ fn seed_turn_ended(store: &mut Store, state: DecisionState) {
         },
     )
     .expect("turn ended");
-    let changes = ended.read_model_changes.iter().map(store_change).collect();
-    commit_seed(
-        store,
-        "cmd-end",
-        "turn.ended",
-        TargetKind::Thread,
-        THREAD_ID,
-        &thread_stream(THREAD_ID),
-        &ended.events,
-        changes,
-    );
+    let (ev, ch) = (&ended.events, &ended.read_model_changes);
+    let _ = commit_thread(store, state, "cmd-end", "turn.ended", ev, ch);
 }
 
 fn seed_completed_thread(store: &mut Store, identity: &str) {
@@ -627,21 +623,26 @@ fn seed_completed_thread(store: &mut Store, identity: &str) {
     let state = seed_provider(store, state, identity);
     let state = seed_thread(store, state);
     let state = seed_message(store, state);
-    let state = seed_turn_started(store, state);
+    let (state, next_pos) = seed_turn_started(store, state);
+    let state = seed_old_request_row(store, state, next_pos);
     seed_turn_ended(store, state);
 }
 
-fn seed_old_row_changes() -> Vec<StoreChange> {
-    let record = ApprovalRequestRecord {
+fn old_request_record(state: &str, resolved: bool) -> ApprovalRequestRecord {
+    ApprovalRequestRecord {
         request_id: OLD_REQUEST_ID.to_string(),
         kind: ITEM_TYPE_COMMAND.to_string(),
-        state: APPROVAL_REQUEST_STATE_RESOLVED.to_string(),
-        approval_decision: Some(APPROVAL_DECISION_DECLINE.to_string()),
+        state: state.to_string(),
+        approval_decision: resolved.then(|| APPROVAL_DECISION_DECLINE.to_string()),
         answer_state: APPROVAL_ANSWER_STATE_LIVE.to_string(),
         created_at: FIXED_TIME.to_string(),
-        resolved_at: Some(FIXED_TIME.to_string()),
-    };
-    let row = old_request_activity_item();
+        resolved_at: resolved.then(|| FIXED_TIME.to_string()),
+    }
+}
+
+fn seed_old_row_changes(ordinal: u64) -> Vec<StoreChange> {
+    let record = old_request_record(APPROVAL_REQUEST_STATE_RESOLVED, true);
+    let row = old_request_activity_item(ordinal, true);
     vec![
         StoreChange::Put {
             kind: APPROVAL_REQUEST_RECORD_KIND.to_string(),
@@ -655,57 +656,119 @@ fn seed_old_row_changes() -> Vec<StoreChange> {
             key: row.item_id.clone(),
             record_text: to_text(&row).expect("encode row"),
             thread_id: Some(THREAD_ID.to_string()),
-            place: Some(2),
+            place: Some(i64::try_from(ordinal).expect("place")),
         },
     ]
 }
 
-fn old_request_activity_item() -> ActivityItemRecord {
+fn text_field(key: &str, value: &str) -> (String, MessageValue) {
+    (key.to_string(), MessageValue::Text(value.to_string()))
+}
+
+fn old_request_activity_item(ordinal: u64, ended: bool) -> ActivityItemRecord {
+    let mut fields = vec![
+        text_field("request_id", OLD_REQUEST_ID),
+        text_field("kind", ITEM_TYPE_COMMAND),
+        text_field("detail", OLD_DETAIL),
+        text_field("started_at", FIXED_TIME),
+    ];
+    if ended {
+        fields.push(text_field("completed_at", FIXED_TIME));
+    }
+    let status = if ended {
+        ACTIVITY_ITEM_STATUS_CANCELLED
+    } else {
+        ACTIVITY_ITEM_STATUS_WAITING
+    };
     ActivityItemRecord {
         item_id: approval_request_row_id(OLD_REQUEST_ID),
         thread_id: THREAD_ID.to_string(),
         run_id: Some(RUN_ID.to_string()),
         attempt_id: Some(ATTEMPT_ID.to_string()),
-        ordinal: 2,
+        ordinal,
         item_type: ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST.to_string(),
-        status: ACTIVITY_ITEM_STATUS_CANCELLED.to_string(),
-        body: MessageValue::Record(vec![
-            (
-                "request_id".to_string(),
-                MessageValue::Text(OLD_REQUEST_ID.to_string()),
-            ),
-            (
-                "kind".to_string(),
-                MessageValue::Text(ITEM_TYPE_COMMAND.to_string()),
-            ),
-            (
-                "detail".to_string(),
-                MessageValue::Text(OLD_DETAIL.to_string()),
-            ),
-            (
-                "started_at".to_string(),
-                MessageValue::Text(FIXED_TIME.to_string()),
-            ),
-            (
-                "completed_at".to_string(),
-                MessageValue::Text(FIXED_TIME.to_string()),
-            ),
-        ]),
+        status: status.to_string(),
+        body: MessageValue::Record(fields),
         updated_at: FIXED_TIME.to_string(),
     }
 }
 
-fn seed_old_request_row(store: &mut Store) {
+fn old_thread_event(
+    event_id: &str,
+    event_type: &str,
+    stream_position: u64,
+    payload: MessageValue,
+) -> Event {
+    Event {
+        event_sequence: 0,
+        event_id: event_id.to_string(),
+        command_id: Some(OLD_ROW_COMMAND_ID.to_string()),
+        stream: thread_stream(THREAD_ID),
+        stream_position,
+        event_type: event_type.to_string(),
+        occurred_at: FIXED_TIME.to_string(),
+        run_id: Some(RUN_ID.to_string()),
+        turn_step_id: None,
+        payload,
+    }
+}
+
+fn row_changed_payload(ordinal: u64, ended: bool) -> MessageValue {
+    ActivityItemChanged {
+        item: old_request_activity_item(ordinal, ended),
+        continues_from: None,
+    }
+    .to_value()
+}
+
+fn old_row_events(next_pos: u64, ordinal: u64) -> Vec<Event> {
+    let pending_req = old_request_record(APPROVAL_REQUEST_STATE_PENDING, false).to_value();
+    let ended_req = ApprovalRequestEnd {
+        request_id: OLD_REQUEST_ID.to_string(),
+        outcome: ApprovalRequestOutcome::Resolved,
+        approval_decision: Some(APPROVAL_DECISION_DECLINE.to_string()),
+    }
+    .to_value();
+    let (p_ev, e_ev, row_ev) = (
+        APPROVAL_REQUEST_PENDING_EVENT,
+        APPROVAL_REQUEST_ENDED_EVENT,
+        ACTIVITY_ITEM_CHANGED_EVENT,
+    );
+    let (r0, r1) = (
+        row_changed_payload(ordinal, false),
+        row_changed_payload(ordinal, true),
+    );
+    [
+        (OLD_REQ_PENDING_EVENT_ID, p_ev, pending_req),
+        (OLD_ROW_PENDING_EVENT_ID, row_ev, r0),
+        (OLD_REQ_ENDED_EVENT_ID, e_ev, ended_req),
+        (OLD_ROW_ENDED_EVENT_ID, row_ev, r1),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (id, kind, p))| {
+        let pos = next_pos
+            .checked_add(u64::try_from(i).expect("idx"))
+            .expect("pos");
+        old_thread_event(id, kind, pos, p)
+    })
+    .collect()
+}
+
+fn seed_old_request_row(store: &mut Store, state: DecisionState, next_pos: u64) -> DecisionState {
+    let ordinal = state.next_item_ordinal(RUN_ID).expect("ordinal");
+    let events = old_row_events(next_pos, ordinal);
     commit_seed(
         store,
-        "cmd-old-row",
+        OLD_ROW_COMMAND_ID,
         "seed-old-row",
         TargetKind::Thread,
         THREAD_ID,
         &thread_stream(THREAD_ID),
-        &[],
-        seed_old_row_changes(),
+        &events,
+        seed_old_row_changes(ordinal),
     );
+    apply_all(state, &events)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -716,7 +779,6 @@ async fn old_request_row_without_new_fields_loads_after_restart() {
     {
         let mut store = Store::open(&path).expect("open seed store");
         seed_completed_thread(&mut store, &identity);
-        seed_old_request_row(&mut store);
     }
     let store = Store::open(&path).expect("reopen store");
     let mut system = CommandSystem::start(store, identity).expect("start system");

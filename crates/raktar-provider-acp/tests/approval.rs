@@ -624,17 +624,19 @@ fn tool_item_ids(events: &[TurnEvent]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn assert_shared_item_id(before: Vec<SessionUpdate>, after: Vec<SessionUpdate>) {
+fn assert_shared_item_id(
+    before: Vec<SessionUpdate>,
+    after: Vec<SessionUpdate>,
+    expected_updates: usize,
+) {
+    let allow = permission_option("allow-1", PermissionOptionKind::AllowOnce);
     let permission = PermissionScript {
         title: "Run tool".to_owned(),
         kind: ToolKind::Execute,
         locations: Vec::new(),
         diff_paths: Vec::new(),
         raw_input: None,
-        options: vec![permission_option(
-            "allow-1",
-            PermissionOptionKind::AllowOnce,
-        )],
+        options: vec![allow],
     };
     let turn = TurnScript::Permission {
         before,
@@ -644,14 +646,14 @@ fn assert_shared_item_id(before: Vec<SessionUpdate>, after: Vec<SessionUpdate>) 
     };
     let script = ScriptOptions {
         turn,
-        ..ScriptOptions::default()
+        ..Default::default()
     };
     let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
         connection.start_turn(normal()).await.expect("start turn");
         answer_first_request(connection, ApprovalDecision::Approve).await
     });
     let ids = tool_item_ids(&events);
-    assert!(!ids.is_empty());
+    assert_eq!(ids.len(), expected_updates);
     let expected = ids[0].1.as_str();
     assert!(ids.iter().all(|(_, id)| id == expected));
     assert_eq!(
@@ -744,7 +746,7 @@ fn tool_call_before_permission_shares_item_id() {
     let call = ToolCall::new("scripted-tool", "Run tool")
         .kind(ToolKind::Execute)
         .status(ToolCallStatus::Pending);
-    assert_shared_item_id(vec![SessionUpdate::ToolCall(call)], Vec::new());
+    assert_shared_item_id(vec![SessionUpdate::ToolCall(call)], Vec::new(), 2);
 }
 
 #[test]
@@ -757,8 +759,8 @@ fn permission_before_first_tool_call_and_update_shares_item_id() {
         .kind(ToolKind::Execute)
         .status(ToolCallStatus::Completed);
     let update = ToolCallUpdate::new(ToolCallId::new("scripted-tool"), fields);
-    assert_shared_item_id(Vec::new(), vec![SessionUpdate::ToolCall(call)]);
-    assert_shared_item_id(Vec::new(), vec![SessionUpdate::ToolCallUpdate(update)]);
+    assert_shared_item_id(Vec::new(), vec![SessionUpdate::ToolCall(call)], 1);
+    assert_shared_item_id(Vec::new(), vec![SessionUpdate::ToolCallUpdate(update)], 1);
 }
 
 #[test]

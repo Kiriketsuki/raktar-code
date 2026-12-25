@@ -183,11 +183,7 @@ fn b71_a37_double_click_on_free_space_dispatches_per_platform(cx: &mut TestAppCo
 
 #[gpui::test]
 fn b71_single_click_on_free_space_calls_drag_only(cx: &mut TestAppContext) {
-    for platform in [
-        TopBarPlatform::Windows,
-        TopBarPlatform::MacOs,
-        TopBarPlatform::Linux,
-    ] {
+    for platform in [TopBarPlatform::Windows, TopBarPlatform::MacOs] {
         let (fixture, visual) = setup(cx, platform, false);
         let free = free_space_point(visual);
         let propagate = mouse_down(visual, free, SINGLE_CLICK_COUNT);
@@ -195,6 +191,31 @@ fn b71_single_click_on_free_space_calls_drag_only(cx: &mut TestAppContext) {
         assert_eq!(fixture.drag_count.get(), 1, "{platform:?}");
         assert!(fixture.double_clicks.borrow().is_empty(), "{platform:?}");
     }
+
+    // Linux starts native window move only once the pointer drags so double click stays intact.
+    let (fixture, visual) = setup(cx, TopBarPlatform::Linux, false);
+    let free = free_space_point(visual);
+    assert!(mouse_down(visual, free, SINGLE_CLICK_COUNT));
+    assert_eq!(fixture.drag_count.get(), 0);
+    visual.simulate_mouse_move(
+        point(free.x - px(4.0), free.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    assert_eq!(fixture.drag_count.get(), 1);
+    assert!(fixture.double_clicks.borrow().is_empty());
+}
+
+#[gpui::test]
+fn b71_linux_full_double_click_maximizes_without_starting_move(cx: &mut TestAppContext) {
+    let (fixture, visual) = setup(cx, TopBarPlatform::Linux, false);
+    let free = free_space_point(visual);
+    assert!(!double_click_full(visual, free));
+    assert_eq!(fixture.drag_count.get(), 0);
+    assert_eq!(
+        *fixture.double_clicks.borrow(),
+        vec![TopBarDoubleClickAction::ZoomWindow]
+    );
 }
 
 #[gpui::test]

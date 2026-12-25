@@ -67,7 +67,7 @@ wayland_find_window_node() {
             and ((.app_id // "") == $cls)
             and (.type? == "con" or .type? == "floating_con")
         )
-        | "\(.id) \(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height)"
+        | "\(.id) \(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height) \(.border // "none")"
     ' | head -n 1 || true
 }
 
@@ -202,7 +202,7 @@ wayland_resize_floating() {
     while [ "$tries" -lt 20 ]; do
         info="$(wayland_find_window_node "$WAYLAND_SWAY_SOCK" "$app_pid")"
         if [ -n "$info" ]; then
-            read -r wid wx wy ww wh <<< "$info"
+            read -r wid wx wy ww wh _ <<< "$info"
             if wayland_size_near "$ww" "$WAYLAND_RESIZE_TARGET_W" && wayland_size_near "$wh" "$WAYLAND_RESIZE_TARGET_H"; then
                 sleep 1.5
                 wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-resized.png" "$LOG_DIR/wayland-grim-resized.log"
@@ -308,7 +308,7 @@ wayland_verify_restart_size() {
         ACTIVE_APP_PID=''
         return 1
     fi
-    read -r wid wx wy ww wh <<< "$win_info"
+    read -r wid wx wy ww wh _ <<< "$win_info"
     wayland_capture_windows "$WAYLAND_SWAY_SOCK" "$LOG_DIR/wayland-restart-windows.txt"
     if wayland_size_near "$ww" "$WAYLAND_RESIZE_TARGET_W" && wayland_size_near "$wh" "$WAYLAND_RESIZE_TARGET_H"; then
         summary_add "- Wayland restart restored saved size ${ww}x${wh}."
@@ -339,10 +339,10 @@ wayland_verify_restart_size() {
 
 wayland_verify_first_launch() {
     local win_info="$1" app_pid="$2" wl_data="$3" wl_runtime="$4"
-    local wid=0 wx=0 wy=0 ww=0 wh=0 cx=0 cy=0 cw=0 ch=0 btn='' bx=0 by=0 ok=0
+    local wid=0 wx=0 wy=0 ww=0 wh=0 border='none' inset=5 cx=0 cy=0 cw=0 ch=0 btn='' bx=0 by=0 ok=0
 
-    read -r wid wx wy ww wh <<< "$win_info"
-    summary_add "- Window opened on Wayland: id=$wid title='$EXPECTED_TITLE' app_id='$EXPECTED_CLASS' rect=${ww}x${wh}"
+    read -r wid wx wy ww wh border <<< "$win_info"
+    summary_add "- Window opened on Wayland: id=$wid title='$EXPECTED_TITLE' app_id='$EXPECTED_CLASS' rect=${ww}x${wh} border=$border"
     if ! "$CHECK_VIEWS_BIN" window-size "$ww" "$wh" >"$LOG_DIR/wayland-size-check.txt" 2>&1; then
         summary_add "- Wayland window size rejected ($(head -n 1 "$LOG_DIR/wayland-size-check.txt"))."
         failure_add "Wayland: window size ${ww}x${wh} looks like an error dialog or undersized window."
@@ -357,10 +357,13 @@ wayland_verify_first_launch() {
         ok=1
     fi
 
-    cx=$((wx + 3))
-    cy=$((wy + 3))
-    cw=$((ww - 6))
-    ch=$((wh - 6))
+    if [ "$border" = 'csd' ]; then
+        inset=9
+    fi
+    cx=$((wx + inset))
+    cy=$((wy + inset))
+    cw=$((ww - inset * 2))
+    ch=$((wh - inset * 2))
     if btn="$(wayland_wait_for_welcome_view "$wl_runtime" "$cx" "$cy" "$cw" "$ch" "$app_pid")"; then
         read -r bx by <<< "$btn"
         summary_add "- Wayland welcome view ready ($(head -n 1 "$LOG_DIR/wayland-welcome-stats.txt"))."

@@ -125,12 +125,27 @@ x11_wait_for_window() {
 
 x11_drag_pointer() {
     local win_id="$1" x0="$2" y0="$3" x1="$4" y1="$5" log_file="$6"
+    local step_x=0 step_y=0 xn="$x0" yn="$y0"
     local xm=$(((x0 + x1) / 2))
     local ym=$(((y0 + y1) / 2))
+    if [ "$x1" -gt "$x0" ]; then
+        step_x=4
+    elif [ "$x1" -lt "$x0" ]; then
+        step_x=-4
+    fi
+    if [ "$y1" -gt "$y0" ]; then
+        step_y=4
+    elif [ "$y1" -lt "$y0" ]; then
+        step_y=-4
+    fi
+    xn=$((x0 + step_x))
+    yn=$((y0 + step_y))
     {
-        printf 'drag (%s,%s) -> (%s,%s) -> (%s,%s)\n' "$x0" "$y0" "$xm" "$ym" "$x1" "$y1"
+        printf 'drag (%s,%s) -> (%s,%s) -> (%s,%s) -> (%s,%s)\n' "$x0" "$y0" "$xn" "$yn" "$xm" "$ym" "$x1" "$y1"
         DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" 2>&1 || true
         DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$x0" "$y0" mousedown 1 2>&1
+        sleep 0.15
+        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$xn" "$yn" 2>&1
         sleep 0.25
         DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$xm" "$ym" 2>&1
         sleep 0.15

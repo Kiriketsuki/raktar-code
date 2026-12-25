@@ -1,6 +1,8 @@
 //! Pure rules for top bar double click actions. Spec 08 B71 and A37.
 
 pub const TOP_BAR_DOUBLE_CLICK_COUNT: usize = 2;
+/// Pointer drag distance before a Linux top bar press starts a native window move.
+pub const TOP_BAR_DRAG_THRESHOLD: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopBarPlatform {
@@ -47,6 +49,16 @@ pub const fn top_bar_double_click_action(
         TopBarPlatform::Linux => TopBarDoubleClickAction::ZoomWindow,
     };
     Some(action)
+}
+
+/// Decide whether a single top bar press starts a move right away or waits for pointer drag.
+pub const fn starts_window_move_on_press(platform: TopBarPlatform) -> bool {
+    !matches!(platform, TopBarPlatform::Linux)
+}
+
+/// Decide whether pointer movement from a top bar press crosses the drag threshold.
+pub fn exceeds_window_drag_threshold(dx: f32, dy: f32) -> bool {
+    dx.abs() >= TOP_BAR_DRAG_THRESHOLD || dy.abs() >= TOP_BAR_DRAG_THRESHOLD
 }
 
 #[cfg(test)]
@@ -105,5 +117,16 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn b71_linux_waits_for_drag_threshold_before_starting_window_move() {
+        assert!(starts_window_move_on_press(TopBarPlatform::Windows));
+        assert!(starts_window_move_on_press(TopBarPlatform::MacOs));
+        assert!(!starts_window_move_on_press(TopBarPlatform::Linux));
+        assert!(!exceeds_window_drag_threshold(0.0, 0.0));
+        assert!(!exceeds_window_drag_threshold(1.9, -1.9));
+        assert!(exceeds_window_drag_threshold(TOP_BAR_DRAG_THRESHOLD, 0.0));
+        assert!(exceeds_window_drag_threshold(0.0, -TOP_BAR_DRAG_THRESHOLD));
     }
 }

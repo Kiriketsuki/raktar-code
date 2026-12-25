@@ -30,6 +30,9 @@ use support::composer;
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 const POLL_STEP: Duration = Duration::from_millis(25);
 const PIXEL_TOLERANCE: f32 = 1.0;
+const MAX_FOLD_OPEN_PASSES: usize = 4;
+const FOLD_PREFIX: &str = "fold:";
+const RUN_STATUS_COMPLETED: &str = "completed";
 const PROVIDER_ID: &str = "local-acp";
 const PROJECT_ID: &str = "project-reason-real";
 const THREAD_ID: &str = "thread-reason-real";
@@ -423,14 +426,48 @@ impl Session {
     }
 
     fn wait_card_done(&mut self, request_id: &str) {
-        let done_id = format!("timeline-approval-done-{request_id}");
-        self.wait_pumped("approved card to finish", |session| {
-            let pending_empty = session
-                .latest_projection
-                .as_ref()
-                .is_some_and(|projection| pending_count(projection) == 0);
-            pending_empty && support::bounds_of(&mut session.visual, &done_id).is_some()
+        let card_id = format!("timeline-approval-card-{request_id}");
+        self.wait_pumped("approved card and run to complete", |session| {
+            let Some(projection) = session.latest_projection.as_ref() else {
+                return false;
+            };
+            pending_count(projection) == 0
+                && first_run_status(projection) == Some(RUN_STATUS_COMPLETED)
+                && support::bounds_of(&mut session.visual, &card_id).is_none()
         });
+        self.open_all_folds();
+        let done_id = format!("timeline-approval-done-{request_id}");
+        assert!(
+            support::bounds_of(&mut self.visual, &done_id).is_some(),
+            "ended approval row {done_id} missing after opening run folds"
+        );
+        assert!(
+            support::bounds_of(
+                &mut self.visual,
+                &format!("timeline-approval-reason-{request_id}")
+            )
+            .is_none(),
+            "ended approval row must not show reason box"
+        );
+    }
+
+    fn open_all_folds(&mut self) {
+        for _ in 0..MAX_FOLD_OPEN_PASSES {
+            let fold_keys =
+                composer::with_main_view(&mut self.visual, self.window, |view, _window, cx| {
+                    view.timeline_row_ids(cx)
+                        .into_iter()
+                        .filter(|id| id.starts_with(FOLD_PREFIX))
+                        .collect::<Vec<_>>()
+                });
+            if fold_keys.is_empty() {
+                break;
+            }
+            composer::with_main_view(&mut self.visual, self.window, |view, _window, cx| {
+                view.open_timeline_folds(&fold_keys, cx);
+            });
+            support::draw(&mut self.visual);
+        }
     }
 
     fn shutdown(self) {
@@ -477,6 +514,15 @@ fn pending_count(projection: &Value) -> usize {
         .get("pending_requests")
         .and_then(Value::as_array)
         .map_or(0, Vec::len)
+}
+
+fn first_run_status(projection: &Value) -> Option<&str> {
+    projection
+        .get("runs")?
+        .as_array()?
+        .first()?
+        .get("status")
+        .and_then(Value::as_str)
 }
 
 fn required_bounds(visual: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {

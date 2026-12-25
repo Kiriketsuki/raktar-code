@@ -56,7 +56,7 @@ const SINGLE_MESSAGE_LINE: usize = 1;
 const SHORT_MESSAGE_LINES: usize = 2;
 const MEDIUM_MESSAGE_LINES: usize = 4;
 const MAX_TAB_STEPS: usize = 60;
-const PAGE_THUMB_SHARE_TOLERANCE: f32 = 18.0;
+const PAGE_THUMB_SHARE_TOLERANCE: f32 = 10.0;
 const SETTLE_LIMIT: usize = 8;
 const PIXEL_TOLERANCE: f32 = 1.0;
 const HOLD_FIRST_STEP_MS: u64 = 200;
@@ -649,7 +649,9 @@ fn b67_b75_timeline_focus_keys_scroll_load_history_follow_and_accelerate_when_he
 }
 
 #[gpui::test]
-fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers(cx: &mut TestAppContext) {
+fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers_on_measured_row(
+    cx: &mut TestAppContext,
+) {
     let mut fix = open_fixture(cx, "composer-scroll-keys");
     let mut items: Vec<Value> = (1..=COMPOSER_PREFIX_MESSAGES)
         .map(|n| message_item(n, SHORT_MESSAGE_LINES))

@@ -732,6 +732,13 @@ fn b66_b31_b33_drag_to_upper_end_loads_one_page_and_view_stays(cx: &mut TestAppC
     );
     let (_, final_thumb) = bar_and_thumb(&mut visual);
     assert_close("thumb y at top", final_thumb.origin.y.as_f32(), top_thumb_y);
+    // Dragging down after prepend reanchors smoothly downward without jumping up to m1.
+    let down_after_prepend = bar.origin.y + px(final_thumb.size.height.as_f32() / 2.0 + 36.0);
+    drag_to_y(&mut visual, thumb.center().x, down_after_prepend);
+    assert!(
+        support::bounds_of(&mut visual, "timeline-row-m1").is_none(),
+        "dragging down after prepend must not jump up to m1"
+    );
     release_outside(&mut visual);
     assert!(!is_dragging(&mut visual, window));
 }

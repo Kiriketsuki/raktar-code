@@ -1,6 +1,6 @@
 //! Timeline scroll bar target backed by remembered row heights and single-step drag.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use gpui::{App, Context, ListOffset, ListState, WeakEntity, Window, px};
 
@@ -25,6 +25,7 @@ pub(super) struct TimelineScrollTarget {
     weak: WeakEntity<TimelineView>,
     heights: RefCell<RowHeightTable>,
     drag: RefCell<Option<TimelineDragModel>>,
+    pending_correction: Cell<Option<(usize, f32)>>,
 }
 
 impl TimelineScrollTarget {
@@ -34,11 +35,13 @@ impl TimelineScrollTarget {
             weak,
             heights: RefCell::new(RowHeightTable::new()),
             drag: RefCell::new(None),
+            pending_correction: Cell::new(None),
         }
     }
 
     pub(super) fn clear_heights(&self) {
         self.heights.borrow_mut().clear();
+        self.pending_correction.set(None);
     }
 
     pub(super) fn sync_row_ids(&self, ids: Vec<String>) {
@@ -47,6 +50,7 @@ impl TimelineScrollTarget {
     }
 
     pub(super) fn reanchor_drag(&self) {
+        self.pending_correction.set(None);
         let place = self.bar_place();
         let table = self.heights.borrow();
         if let Some(drag) = self.drag.borrow_mut().as_mut() {
@@ -59,33 +63,43 @@ impl TimelineScrollTarget {
         if count == 0 {
             return false;
         }
-        let vp_bottom = self.list.viewport_bounds().bottom().as_f32();
+        let viewport = self.list.viewport_bounds();
+        let vp_top = viewport.top().as_f32();
+        let vp_bottom = viewport.bottom().as_f32();
         let top_ix = self.list.logical_scroll_top().item_ix;
         let mut table = self.heights.borrow_mut();
         if table.len() != count {
             return false;
         }
         let mut changed = false;
-        for ix in top_ix..count {
-            let Some(bounds) = self.list.bounds_for_item(ix) else {
-                break;
-            };
-            let height = bounds.size.height.as_f32();
-            changed |= table.record_height(ix, height);
-            if bounds.top().as_f32() >= vp_bottom && height > MIN_OFFSET {
-                break;
+        if top_ix >= count {
+            for ix in (0..count).rev() {
+                let Some(bounds) = self.list.bounds_for_item(ix) else {
+                    break;
+                };
+                let height = bounds.size.height.as_f32();
+                changed |= table.record_height(ix, height);
+                if bounds.bottom().as_f32() <= vp_top && height > MIN_OFFSET {
+                    break;
+                }
+            }
+        } else {
+            for ix in top_ix..count {
+                let Some(bounds) = self.list.bounds_for_item(ix) else {
+                    break;
+                };
+                let height = bounds.size.height.as_f32();
+                changed |= table.record_height(ix, height);
+                if bounds.top().as_f32() >= vp_bottom && height > MIN_OFFSET {
+                    break;
+                }
             }
         }
         changed
     }
 
     pub(super) fn apply_one_time_correction(&self) -> bool {
-        let pending = self
-            .drag
-            .borrow_mut()
-            .as_mut()
-            .and_then(TimelineDragModel::take_pending_correction);
-        let Some((row, part)) = pending else {
+        let Some((row, part)) = self.pending_correction.take() else {
             return false;
         };
         let count = self.list.item_count();
@@ -110,6 +124,7 @@ impl TimelineScrollTarget {
     }
 
     pub(super) fn clear_pending_correction(&self) {
+        self.pending_correction.set(None);
         if let Some(drag) = self.drag.borrow_mut().as_mut() {
             drag.clear_pending_correction();
         }
@@ -140,6 +155,7 @@ impl TimelineScrollTarget {
 
     pub(super) fn cancel(&self) {
         *self.drag.borrow_mut() = None;
+        self.pending_correction.set(None);
     }
 
     pub(super) fn observe_top_distance(&self, distance_from_top: f32) {
@@ -201,13 +217,19 @@ impl ScrollTarget for TimelineScrollTarget {
     }
 
     fn drag_move(&self, pointer_y: f32, _window: &mut Window, cx: &mut App) -> Option<ScrollThumb> {
-        let (target, moved_down, thumb) = {
+        let (target, moved_down, thumb, pending) = {
             let table = self.heights.borrow();
             let mut guard = self.drag.borrow_mut();
             let drag = guard.as_mut()?;
             let (target, moved_down) = drag.move_pointer(pointer_y, &table)?;
-            (target, moved_down, drag.thumb())
+            (
+                target,
+                moved_down,
+                drag.thumb(),
+                drag.take_pending_correction(),
+            )
         };
+        self.pending_correction.set(pending);
         let _ = self.weak.update(cx, |view, cx| {
             view.apply_bar_drag_target(target, moved_down, cx)
         });
@@ -226,7 +248,7 @@ impl ScrollTarget for TimelineScrollTarget {
     }
 
     fn end_drag(&self, _window: Option<&mut Window>, _cx: Option<&mut App>) {
-        self.cancel();
+        *self.drag.borrow_mut() = None;
     }
 
     fn is_dragging(&self) -> bool {

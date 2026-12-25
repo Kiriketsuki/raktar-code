@@ -37,7 +37,7 @@ const WINDOW_HEIGHT: i32 = 700;
 const RESIZED_HEIGHT: f32 = 380.0;
 const SETTLE_LIMIT: usize = 20;
 const PIXEL_TOLERANCE: f32 = 1.0;
-const PAGE_THUMB_SHARE_TOLERANCE: f32 = 18.0;
+const PAGE_THUMB_SHARE_TOLERANCE: f32 = 10.0;
 const REGULAR_ROW_COUNT: usize = 24;
 const TALL_LAST_ROW_LINES: usize = 12;
 const FOLDABLE_ROW_LINES: usize = 40;
@@ -461,8 +461,24 @@ fn b28_new_message_before_layout_drops_pending_follow_and_fold_keeps_pageup_shar
     });
     settle(&mut fix.visual);
 
-    // Move off end, press Page Down without settling, then deliver a new message before layout.
-    support::press(&mut fix.visual, "pageup");
+    // Drag slightly off end (inside measured rows, past 48 px band) so Page Down would reach
+    // the end band, press Page Down without settling, then deliver a new message before layout.
+    let (_, thumb) = bar_and_thumb(&mut fix.visual);
+    let slightly_up = thumb.center().y - px(24.0);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    fix.visual.simulate_mouse_move(
+        point(thumb.center().x, slightly_up),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+    fix.visual.simulate_mouse_up(
+        point(thumb.center().x, slightly_up),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
     settle(&mut fix.visual);
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
     support::press(&mut fix.visual, "pagedown");

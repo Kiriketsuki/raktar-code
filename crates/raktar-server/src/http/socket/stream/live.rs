@@ -60,29 +60,11 @@ pub(super) async fn dispatch_live_event_with_commands(
     state: StreamState,
     live: LiveEvent,
 ) -> (StreamState, bool) {
-    let mut hint = commands.catalog_row_hint(live.sequence);
-    let mut resolved = None;
-    if let Some(refs) = &hint {
-        if !refs.is_empty() {
-            resolved = Some(resolve_live_changes(commands, refs).await);
-        }
-    } else if let Some(kind) = catalog_event_kind(&live.event.event_type) {
-        match catalog_row::catalog_row_ref_for_event(&live.event) {
-            Ok(Some(row_ref)) => {
-                let refs = vec![row_ref];
-                let result = if matches!(kind, CatalogEventKind::ThreadRowChanged) {
-                    resolve_live_changes(commands, &refs).await
-                } else {
-                    resolve_legacy_live_changes(commands, &refs, &live.event).await
-                };
-                hint = Some(refs);
-                resolved = Some(result);
-            }
-            Ok(None) | Err(_) => {
-                hint = Some(Vec::new());
-            }
-        }
-    }
+    let (hint, resolved) = if has_pending_catalog_subscription(&state, &live) {
+        resolve_catalog_live_event(commands, &live).await
+    } else {
+        (None, None)
+    };
     let thread_item_hidden = resolve_thread_item_hidden(commands, &state, &live).await;
     dispatch_live_event_inner(
         state,
@@ -91,6 +73,46 @@ pub(super) async fn dispatch_live_event_with_commands(
         resolved.as_ref(),
         thread_item_hidden,
     )
+}
+
+fn has_pending_catalog_subscription(state: &StreamState, live: &LiveEvent) -> bool {
+    let Ok(sequence) = u64::try_from(live.sequence) else {
+        return false;
+    };
+    state
+        .subscriptions
+        .iter()
+        .any(|sub| sub.kind == SubscriptionKind::Catalog && sequence > sub.cursor)
+}
+
+async fn resolve_catalog_live_event(
+    commands: &CommandHandle,
+    live: &LiveEvent,
+) -> (Option<Vec<CatalogRowRef>>, Option<ResolvedCatalogChanges>) {
+    let hint = commands.catalog_row_hint(live.sequence);
+    if let Some(refs) = hint {
+        let resolved = if refs.is_empty() {
+            None
+        } else {
+            Some(resolve_live_changes(commands, &refs).await)
+        };
+        return (Some(refs), resolved);
+    }
+    let Some(kind) = catalog_event_kind(&live.event.event_type) else {
+        return (None, None);
+    };
+    match catalog_row::catalog_row_ref_for_event(&live.event) {
+        Ok(Some(row_ref)) => {
+            let refs = vec![row_ref];
+            let result = if matches!(kind, CatalogEventKind::ThreadRowChanged) {
+                resolve_live_changes(commands, &refs).await
+            } else {
+                resolve_legacy_live_changes(commands, &refs, &live.event).await
+            };
+            (Some(refs), Some(result))
+        }
+        Ok(None) | Err(_) => (Some(Vec::new()), None),
+    }
 }
 
 async fn resolve_thread_item_hidden(
@@ -162,14 +184,10 @@ fn forward_subscription_live(
                 return LiveStep::Sent(subscription);
             }
             match hint {
-                None => forward_live_update(subscription, sequence, live),
-                Some(refs) => {
-                    if refs.is_empty() {
-                        forward_catalog_cursor_only(subscription, sequence)
-                    } else {
-                        forward_catalog_resolved(subscription, sequence, resolved)
-                    }
+                Some(refs) if !refs.is_empty() => {
+                    forward_catalog_resolved(subscription, sequence, resolved)
                 }
+                _ => forward_catalog_cursor_only(subscription, sequence),
             }
         }
         SubscriptionKind::Thread => {
@@ -644,7 +662,29 @@ pub(super) fn log_lagged(skipped: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::lag_read_filter;
+    use raktar_messages::{Event, Value};
+
+    use super::{has_pending_catalog_subscription, lag_read_filter};
+    use crate::command_task::LiveEvent;
+    use crate::http::socket::stream::{CatalogSubscription, StreamState};
+
+    fn live_at(sequence: i64) -> LiveEvent {
+        LiveEvent {
+            sequence,
+            event: Event {
+                event_sequence: u64::try_from(sequence).unwrap_or(0),
+                event_id: format!("event-{sequence}"),
+                command_id: None,
+                stream: "thread:thread-1".to_string(),
+                stream_position: 1,
+                event_type: "thread.renamed".to_string(),
+                occurred_at: "2027-01-01T00:00:00Z".to_string(),
+                run_id: None,
+                turn_step_id: None,
+                payload: Value::Record(Vec::new()),
+            },
+        }
+    }
 
     #[test]
     fn b188_lag_read_limit_is_the_window_item_limit_plus_one() {
@@ -652,5 +692,28 @@ mod tests {
         assert_eq!(filter.start, 3);
         assert_eq!(filter.end, Some(2_000));
         assert_eq!(filter.limit, Some(1_001));
+    }
+
+    #[test]
+    fn task_515_catalog_row_read_runs_only_for_pending_catalog_subscription() {
+        let mut state = StreamState::new();
+        assert!(!has_pending_catalog_subscription(&state, &live_at(5)));
+
+        state.subscriptions.push(CatalogSubscription::new_thread(
+            "thread-sub".to_string(),
+            0,
+            "thread:thread-1".to_string(),
+        ));
+        state
+            .subscriptions
+            .push(CatalogSubscription::new_environment("env-sub".to_string()));
+        assert!(!has_pending_catalog_subscription(&state, &live_at(5)));
+
+        state
+            .subscriptions
+            .push(CatalogSubscription::new("cat-sub".to_string(), 5));
+        assert!(!has_pending_catalog_subscription(&state, &live_at(5)));
+        assert!(!has_pending_catalog_subscription(&state, &live_at(-1)));
+        assert!(has_pending_catalog_subscription(&state, &live_at(6)));
     }
 }

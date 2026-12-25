@@ -450,10 +450,7 @@ impl MainWindow {
 
     fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
         self.apply_snapshot_with_draft_cleanup(snapshot, cx);
-        if self.state.connection.state != raktar_client::ConnectionState::Connected {
-            self.timeline
-                .update(cx, |timeline, cx| timeline.on_connection_lost(cx));
-        }
+        self.sync_timeline_connection(cx);
         self.fail_mode_commands_on_connection_loss(cx);
         self.apply_saved_text_recovery(cx);
         self.sync_approval_connection(cx);
@@ -479,8 +476,7 @@ impl MainWindow {
             }
             ShellEvent::ProcessEnded => {
                 self.state.process_ended();
-                self.timeline
-                    .update(cx, |timeline, cx| timeline.on_connection_lost(cx));
+                self.timeline_connection_lost(cx);
                 true
             }
             ShellEvent::Effects(effects) => {

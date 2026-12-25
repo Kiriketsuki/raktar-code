@@ -111,6 +111,17 @@ impl MainWindow {
         });
     }
 
+    pub(crate) fn sync_timeline_connection(&mut self, cx: &mut Context<Self>) {
+        if self.state.connection.state != ConnectionState::Connected {
+            self.timeline_connection_lost(cx);
+        }
+    }
+
+    pub(crate) fn timeline_connection_lost(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.on_connection_lost(cx));
+    }
+
     pub fn cancel_editing_queued_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.handle_queue_edit_cancel(window, cx);
     }

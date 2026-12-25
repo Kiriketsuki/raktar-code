@@ -383,7 +383,7 @@ fn is_windows_drive_path(path: &str) -> bool {
         .is_some_and(|third| third == '\\' || third == '/')
 }
 
-/// Format a copied path with the separators of the environment operating system. Spec 16 B32.
+/// Format a copied path with backslashes on Windows and leave other systems unchanged. Spec 16 B32.
 pub fn format_copied_path(path: &str, environment_os: Option<&str>) -> String {
     let use_backslash = match environment_os {
         Some(os) => os.eq_ignore_ascii_case(WINDOWS_OS),
@@ -392,7 +392,7 @@ pub fn format_copied_path(path: &str, environment_os: Option<&str>) -> String {
     if use_backslash {
         path.replace('/', "\\")
     } else {
-        path.replace('\\', "/")
+        path.to_string()
     }
 }
 

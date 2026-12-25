@@ -103,6 +103,7 @@ function Invoke-AppWindowRun {
     Invoke-ChooserNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FolderDialogChooseRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FolderDialogCancelRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-FileDiffPicturesRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ShortRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
 }

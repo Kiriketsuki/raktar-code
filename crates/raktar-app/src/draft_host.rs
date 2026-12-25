@@ -247,6 +247,7 @@ impl MainWindow {
         .map(str::to_string) else {
             return;
         };
+        self.on_queue_environment_identity_changed(&old_identity, cx);
         let had_pending_save = self.clear_composer_work_for_environment(&old_identity, cx);
         let Some(next) =
             local_state(cx).map(|state| delete_environment_saved_data(state, &old_identity))

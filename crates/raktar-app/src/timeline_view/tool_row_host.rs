@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui::{AppContext, Context};
+use gpui::{AppContext, Context, EventEmitter};
 
 use super::TimelineView;
 use crate::message_text_view::MessageTextView;
@@ -12,7 +12,30 @@ use crate::timeline_rows::TimelineRow;
 use crate::tool_row_view::ReasoningView;
 use crate::tool_rows::ToolRowKind;
 
+/// Events emitted from timeline row controls to the main window.
+#[derive(Clone, PartialEq, Eq)]
+pub enum TimelineEvent {
+    OpenDiffFile(String),
+}
+
+impl std::fmt::Debug for TimelineEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OpenDiffFile(path) => formatter
+                .debug_struct("OpenDiffFile")
+                .field("has_path", &!path.is_empty())
+                .finish(),
+        }
+    }
+}
+
+impl EventEmitter<TimelineEvent> for TimelineView {}
+
 impl TimelineView {
+    pub(crate) fn open_diff_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        cx.emit(TimelineEvent::OpenDiffFile(path.to_string()));
+    }
+
     pub(crate) fn prepare_tool_rows(&mut self, cx: &mut Context<Self>) {
         self.sync_reasoning_views(cx);
         let _ = self.sync_live_run_labels();
@@ -49,25 +72,27 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_tool_row(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         self.model.toggle_open_row(item_id);
         self.model.refresh_tool_details();
         if let Some(&index) = self.row_positions.get(item_id) {
             self.remeasure_row(index);
         }
-        if self.model.follow().is_following() && self.entry_count > 0 {
+        if self.model.follow().is_following() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
         }
         cx.notify();
     }
 
     pub(crate) fn toggle_fold_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         let changed = self.model.toggle_fold_key(key);
         if changed {
             self.sync_rows_full(cx);
         }
-        if self.model.follow().is_following() && self.entry_count > 0 {
+        if self.model.follow().is_following() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
         }
         cx.notify();
@@ -81,6 +106,7 @@ impl TimelineView {
     }
 
     pub fn open_tool_rows(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         for id in ids {
             if !self.model.is_row_open(id) {

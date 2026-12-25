@@ -15,7 +15,7 @@ mod tests;
 
 use io::run_writer;
 pub(crate) use io::{HostInputWriter, HostOutputReader};
-use routes::{Routes, RoutesInner, StartGuard, remove_route, route_event};
+use routes::{Routes, RoutesInner, StartGuard, begin_shutdown, close_route, route_event};
 
 const PROCESS_START_FAILED_MESSAGE: &str = "process start failed";
 
@@ -29,6 +29,10 @@ pub(crate) struct HostLink {
 impl HostLink {
     pub(crate) fn force_handle(&self) -> HostForceHandle {
         self.force.clone()
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        begin_shutdown(&self.routes);
     }
 }
 
@@ -72,6 +76,7 @@ pub(crate) struct HostProcess {
     input: Option<HostInputWriter>,
     output: Option<HostOutputReader>,
     exit_code: Arc<OnceLock<Option<i32>>>,
+    route_closed: bool,
     stopped: bool,
 }
 
@@ -106,6 +111,14 @@ impl HostProcess {
         self.exit_code.get().copied()
     }
 
+    pub(crate) fn begin_stop(&mut self) {
+        if self.route_closed {
+            return;
+        }
+        self.route_closed = true;
+        close_route(&self.routes, self.process_id);
+    }
+
     pub(crate) async fn stop(mut self) {
         self.stop_inner().await;
     }
@@ -115,6 +128,7 @@ impl HostProcess {
             return;
         }
         self.stopped = true;
+        self.begin_stop();
         self.input = None;
         self.output = None;
         // The process may already be gone, so this stop needs no reply.
@@ -125,7 +139,6 @@ impl HostProcess {
                 grace_ms: self.grace_ms,
             })
             .await;
-        remove_route(&self.routes, self.process_id);
     }
 }
 
@@ -151,6 +164,7 @@ async fn start_process(
                 input: Some(HostInputWriter::new(input_tx)),
                 output: Some(output),
                 exit_code,
+                route_closed: false,
                 stopped: false,
             })
         }
@@ -165,10 +179,10 @@ impl Drop for HostProcess {
             return;
         }
         self.stopped = true;
+        self.begin_stop();
         self.input = None;
         self.output = None;
         let host = self.host.clone();
-        let routes = Arc::clone(&self.routes);
         let process_id = self.process_id;
         let grace_ms = self.grace_ms;
         tokio::spawn(async move {
@@ -179,7 +193,6 @@ impl Drop for HostProcess {
                     grace_ms,
                 })
                 .await;
-            remove_route(&routes, process_id);
         });
     }
 }

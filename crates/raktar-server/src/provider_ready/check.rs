@@ -135,6 +135,35 @@ fn host_path_value() -> String {
         .unwrap_or_default()
 }
 
+struct ReadyConnection<'a> {
+    process: &'a mut HostProcess,
+    connection: Option<AcpConnection>,
+}
+
+impl<'a> ReadyConnection<'a> {
+    fn new(process: &'a mut HostProcess, connection: AcpConnection) -> Self {
+        Self {
+            process,
+            connection: Some(connection),
+        }
+    }
+
+    async fn close(mut self) {
+        self.process.begin_stop();
+        if let Some(connection) = self.connection.take() {
+            close_connection(connection).await;
+        }
+    }
+}
+
+impl Drop for ReadyConnection<'_> {
+    fn drop(&mut self) {
+        if self.connection.is_some() {
+            self.process.begin_stop();
+        }
+    }
+}
+
 async fn run_exchange(
     process: &mut HostProcess,
     working_folder: &str,
@@ -143,16 +172,30 @@ async fn run_exchange(
     let Some((writer, reader)) = process.take_io() else {
         return ProviderCheckResult::CheckFailed;
     };
-    let mut connection = match AcpConnection::open(writer, reader, acp_options(config)).await {
+    let connection = match AcpConnection::open(writer, reader, acp_options(config)).await {
         Ok(connection) => connection,
         Err(error) => return exchange_error_result(&error),
     };
+    let mut ready = ReadyConnection::new(process, connection);
+    let result = match ready.connection.as_mut() {
+        Some(connection) => run_ready_session(connection, working_folder, config).await,
+        None => ProviderCheckResult::CheckFailed,
+    };
+    ready.close().await;
+    result
+}
+
+async fn run_ready_session(
+    connection: &mut AcpConnection,
+    working_folder: &str,
+    config: &ReadyCheckConfig,
+) -> ProviderCheckResult {
     let timed = tokio::time::timeout(
         config.check_timeout,
-        open_ready_session(&mut connection, working_folder, config),
+        open_ready_session(connection, working_folder, config),
     )
     .await;
-    let result = match timed {
+    match timed {
         Err(_) => ProviderCheckResult::Timeout,
         Ok(Err(AcpError::SignInRequired { methods })) => {
             ProviderCheckResult::SignInRequired { methods }
@@ -160,15 +203,13 @@ async fn run_exchange(
         Ok(Err(error)) => exchange_error_result(&error),
         Ok(Ok(session)) => {
             // Spec 06 B47: the time to delete the test session is outside the 60 seconds.
-            delete_test_session(&connection, &session.session_id).await;
+            delete_test_session(connection, &session.session_id).await;
             ProviderCheckResult::CheckSuccess {
                 agent_version: session.agent_version,
                 models: Some(agent_models(session.models)),
             }
         }
-    };
-    close_connection(connection).await;
-    result
+    }
 }
 
 fn exchange_error_result(error: &AcpError) -> ProviderCheckResult {

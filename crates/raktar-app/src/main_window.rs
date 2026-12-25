@@ -220,6 +220,7 @@ pub struct MainWindow {
     pub(crate) overlay_focus_return: FocusReturn,
     pub(crate) drafts: crate::draft_host::DraftHost,
     pub(crate) composer: crate::composer_host::ComposerHost,
+    pub(crate) queue: crate::queue_host::QueueHost,
     pub(crate) stop: crate::stop_host::StopHost,
     pub(crate) run_failure: crate::run_failure_host::RunFailureHost,
     pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
@@ -277,6 +278,7 @@ impl MainWindow {
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
             composer,
+            queue: crate::queue_host::QueueHost::new(cx),
             stop: crate::stop_host::StopHost::new(cx),
             run_failure: crate::run_failure_host::RunFailureHost::new(cx),
             work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
@@ -318,14 +320,7 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
-        let timeline = self.timeline.clone();
-        let timeline_answer = cx.subscribe(
-            &timeline,
-            |view, _timeline, event: &crate::approval_view::ApprovalAnswerStarted, cx| {
-                view.on_other_approval_answer_started(&event.thread_id, &event.request_id, cx);
-            },
-        );
-        self._subscriptions.push(timeline_answer);
+        self.install_timeline_events(window, cx);
         self.install_drafts(window, cx);
         self.install_chooser_events(cx);
         self.install_add_step_events(window, cx);
@@ -432,6 +427,7 @@ impl MainWindow {
         self.sync_approval_connection(cx);
         self.on_connection_changed_for_approvals(cx);
         self.sync_stop_connection(cx);
+        self.sync_queue_connection(cx);
         self.sync_pending_thread_visits(cx);
         true
     }
@@ -533,7 +529,16 @@ impl MainWindow {
             }
             ShellEvent::SetThreadPermissionMode { command_id, result } => {
                 self.apply_mode_command_result(command_id, result, cx);
+                self.sync_queue_tail_only(cx);
                 true
+            }
+            ShellEvent::EditQueuedMessage {
+                command_id,
+                attempt_id,
+                result,
+            } => self.apply_queue_edit_reply(command_id, attempt_id, result, cx),
+            ShellEvent::RemoveQueuedMessage { command_id, result } => {
+                self.apply_queue_remove_reply(command_id, result, cx)
             }
             ShellEvent::RetryStarted => {
                 self.welcome_gate.end_reload_wait();

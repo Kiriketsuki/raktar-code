@@ -33,6 +33,7 @@ pub enum TurnScript {
     StreamText,
     StreamTwoBlocks,
     OpenItems,
+    FileChange,
     RealShape,
 }
 
@@ -58,6 +59,7 @@ impl TurnScript {
             "stream-text" => Ok(Self::StreamText),
             "stream-two-blocks" => Ok(Self::StreamTwoBlocks),
             "open-items" => Ok(Self::OpenItems),
+            "file-change" => Ok(Self::FileChange),
             "real-shape" => Ok(Self::RealShape),
             other => Err(format!("unknown turn script: {other}")),
         }
@@ -210,7 +212,7 @@ impl ScriptOptions {
 
 #[cfg(test)]
 mod tests {
-    use super::ScriptOptions;
+    use super::{ScriptOptions, TurnScript};
 
     fn parse(args: &[&str]) -> Result<ScriptOptions, String> {
         ScriptOptions::from_args(args.iter().map(|arg| (*arg).to_owned()))
@@ -275,5 +277,28 @@ mod tests {
             assert!(parse(&[flag]).is_err(), "{flag} must require a value");
             assert!(parse(&[flag, ""]).is_err(), "{flag} must reject empty text");
         }
+    }
+
+    #[test]
+    fn from_args_parses_file_change_turn_script() {
+        let args = [
+            "--turn-script",
+            "file-change",
+            "--tool-call-title",
+            "Update src/report.rs",
+            "--tool-call-locations",
+            "src/report.rs",
+        ]
+        .into_iter()
+        .map(str::to_owned);
+
+        let options = ScriptOptions::from_args(args).expect("parse file-change options");
+
+        assert_eq!(options.turn_script, TurnScript::FileChange);
+        assert_eq!(
+            options.tool_call_title.as_deref(),
+            Some("Update src/report.rs")
+        );
+        assert_eq!(options.tool_call_locations, vec!["src/report.rs"]);
     }
 }

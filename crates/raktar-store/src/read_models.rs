@@ -56,6 +56,32 @@ impl Store {
         Ok(ReadModelThreadRowsSnapshot { rows, position })
     }
 
+    /// Read one kind of one thread in a half-open place range, newest place first.
+    pub fn read_model_thread_rows_in_range_snapshot(
+        &self,
+        kind: &str,
+        thread_id: &str,
+        at_least_place: i64,
+        below_place: i64,
+        limit: u32,
+    ) -> Result<ReadModelThreadRowsSnapshot, StoreError> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(StoreError::from_rusqlite)?;
+        let position = projection_position_on(&transaction)?;
+        let rows = read_thread_rows_in_range_on(
+            &transaction,
+            kind,
+            thread_id,
+            at_least_place,
+            below_place,
+            limit,
+        )?;
+        transaction.commit().map_err(StoreError::from_rusqlite)?;
+        Ok(ReadModelThreadRowsSnapshot { rows, position })
+    }
+
     /// Read one row, its thread part rows and the projection position in one transaction.
     pub fn read_model_thread_snapshot(
         &self,
@@ -206,6 +232,25 @@ fn read_thread_rows_on(
         result.push(row.map_err(StoreError::from_rusqlite)?);
     }
     Ok(result)
+}
+
+fn read_thread_rows_in_range_on(
+    connection: &Connection,
+    kind: &str,
+    thread_id: &str,
+    at_least_place: i64,
+    below_place: i64,
+    limit: u32,
+) -> Result<Vec<ReadModelRow>, StoreError> {
+    let sql = format!(
+        "SELECT {ROW_COLUMNS} FROM read_models WHERE kind = ?1 AND thread_id = ?2 AND place >= ?3 AND place < ?4 ORDER BY place DESC LIMIT ?5"
+    );
+    let limit = i64::from(limit);
+    query_thread_part_rows(
+        connection,
+        &sql,
+        params![kind, thread_id, at_least_place, below_place, limit],
+    )
 }
 
 fn read_thread_part_rows_on(

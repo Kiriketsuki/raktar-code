@@ -503,7 +503,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - E9. A thread subscription fails. Messages stay and the failed note shows. The app retries from 250 milliseconds up to 30 seconds. An authorization failure is not retried.
 - E10. The app opens an absent thread. It marks the thread missing once the catalog is live and returns home.
 - E11. Saved local state is missing, unreadable or corrupt. The app starts from defaults with no drafts. `07-projects-workspaces.md` E13 gives the rule for the local settings of the app, which are other data.
-- E12. A save write fails. The change stays in memory. The saved copy can be older next start.
+- E12. A save write of B25, B26 or B166 fails. The change stays in memory. The app tries the save again after a short time. When the same save fails four times in a row, the app shows one error notice. It then tries again every 30 seconds. A save that works ends this count. The saved copy can be older next start. The new tries and the notice are a rule of Raktar Code, not baseline behaviour. The length of the short time is a build choice. For a device setting, `15-settings-and-preferences.md` E1 and E2 hold.
 - E13. The device reports offline. The local connection does not pause in Slice 1. Offline pause waits for later.
 - E14. One route fails while another answers. The connection uses the answering route and shows no failure.
 - E15. One route fails for a time while another refuses the token. The connection retries with the temporary reason.
@@ -556,7 +556,7 @@ This area uses the wire protocol of [02-wire-protocol.md](02-wire-protocol.md) a
 - A9. (B19, B20, B21, B22, E6) Apply snapshot, updates, duplicate, unknown event and two bad deltas. Check cursor and fallback.
 - A10. (B23, E9) Open a slow thread and a failing thread. Check notes and delays.
 - A11. (B24, E7) Delete a thread elsewhere. Check view drops and open view leaves.
-- A12. (B25, B27, B28, E11, E12) Change sidebar state and type a draft, then restart. Check restore, delays, defaults, corrupt state and failed write.
+- A12. (B25, B27, B28, E11, E12) Change sidebar state and type a draft, then restart. Check restore, delays, defaults, corrupt state and failed write. Let each save of a draft fail. Check that no notice shows after the third failure and that one shows after the fourth. Check that the app then tries again every 30 seconds. Let the saves work again. Check that the next try saves the draft with no new change of the person.
 - A13. (B26) Inspect a saved draft after restart. Check fields.
 - A14. (B29, B30) Send a draft and clear an empty draft. Check states and saved copy.
 - A15. (E8) End the catalog stream early. Check kept rows and growing delay.

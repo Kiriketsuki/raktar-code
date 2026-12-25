@@ -160,6 +160,14 @@ impl MainWindow {
             },
         );
         self._subscriptions.push(timeline_events);
+        let timeline_path = cx.subscribe_in(
+            &timeline,
+            window,
+            |view, _timeline, event: &crate::timeline_view::OpenPathReference, window, cx| {
+                view.open_work_panel_preview(&event.path, event.line, window, cx);
+            },
+        );
+        self._subscriptions.push(timeline_path);
     }
 
     pub fn open_work_panel_diff_file(

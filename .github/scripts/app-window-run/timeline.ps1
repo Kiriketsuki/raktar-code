@@ -1,5 +1,8 @@
 $TimelinePictureRelativePath = 'target\debug\examples\timeline_picture.exe'
 $TimelinePictureDataRelativePath = 'crates\raktar-app\examples\timeline_picture.json'
+$TimelineLabelFailedText = 'Failed'
+$TimelineLabelEmptyNoteText = 'The agent gave no response.'
+$TimelineLabelTimeoutSeconds = 5.0
 $TimelineDarkDataRelativePath = 'crates\raktar-app\examples\timeline_picture_dark.json'
 $TimelineApprovalLightDataRelativePath = 'crates\raktar-app\examples\timeline_approval_light.json'
 $TimelineApprovalDarkDataRelativePath = 'crates\raktar-app\examples\timeline_approval_dark.json'
@@ -67,10 +70,61 @@ function Invoke-PictureRun {
     } catch {
         Add-Failure "Timeline picture ($Tag): the picture failed: $($_.Exception.Message)"
     }
+    if ($Tag -eq 'timeline-light') {
+        Test-TimelinePictureLabelNames -Handle $run.Handle -Label 'Timeline light labels'
+    }
     if ($Tag -eq 'timeline-approval-light') {
         Test-RealWindowTabFocus -Handle $run.Handle -ProcessId $run.Process.Id -Label 'thread-approval-card' -PressCount 20 -MinDistinct 3 -RequiredPatterns @('Approve', 'Decline') -ArtifactRoot $ArtifactRoot -WindowImageName 'timeline-approval-tab-focus.png' -ScreenImageName 'screen-timeline-approval-tab-focus.png'
     }
     [void](Invoke-CloseAndReport -Run $run -Label "Timeline picture $Tag")
+}
+
+function Test-TimelinePictureLabelNames {
+    param([IntPtr]$Handle, [string]$Label)
+    Initialize-UiAutomationApi
+    Initialize-HintsWindowUia -Handle $Handle
+    $missing = [System.Collections.Generic.List[string]]::new()
+    foreach ($expected in @($TimelineLabelFailedText, $TimelineLabelEmptyNoteText)) {
+        $found = Wait-WindowElementByName -Handle $Handle -Name $expected -ControlTypeName 'Text' -TimeoutSeconds $TimelineLabelTimeoutSeconds
+        if ($null -eq $found) {
+            $missing.Add($expected)
+        }
+    }
+    if ($missing.Count -eq 0) {
+        Add-SummaryLine "- ${Label}: read '$TimelineLabelFailedText' and '$TimelineLabelEmptyNoteText' from the real window."
+        return
+    }
+    $dump = Get-WindowTreeDump -Handle $Handle
+    Add-Failure "${Label}: missing real-window label names: $($missing -join ', ') | tree: $dump"
+}
+
+function Invoke-TimelineLabelCheckRun {
+    if ($script:PackageProgramsDir) {
+        Add-SummaryLine '- Timeline label check: skipped in package mode.'
+        return
+    }
+    $exe = Join-Path $RepoRoot $TimelinePictureRelativePath
+    $data = Join-Path $RepoRoot $TimelinePictureDataRelativePath
+    if (-not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath $data)) {
+        Add-Failure "Timeline label check: missing example program or data file ($exe)."
+        return
+    }
+    $localAppData = Join-Path $RunRoot 'timeline-label-check\localappdata'
+    New-Item -ItemType Directory -Force -Path $localAppData | Out-Null
+    $picture = Get-Content -LiteralPath $data -Raw | ConvertFrom-Json
+    $windowTitle = "$($picture.project.title) / $($picture.thread.title)"
+    $run = Start-AppRun -Tag 'timeline-label-check' -LocalAppData $localAppData -ExtraEnv @{} -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir -ExecutablePath $exe -Arguments @($data, 'light') -WindowTitle $windowTitle
+    if (-not $run.Visible) {
+        Stop-AppRun -Run $run -Reason 'Timeline label check'
+        Add-Failure "Timeline label check: no visible window with title '$windowTitle' within $WindowWaitSeconds seconds."
+        return
+    }
+    Start-Sleep -Seconds $SettleSeconds
+    try {
+        Test-TimelinePictureLabelNames -Handle $run.Handle -Label 'Short run timeline labels'
+    } finally {
+        [void](Invoke-CloseAndReport -Run $run -Label 'Timeline label check')
+    }
 }
 
 function Invoke-TimelinePictures {

@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px, size};
 use raktar_app::add_step;
 use raktar_app::add_step_view::ADD_STEP_ADD_ID;
 use raktar_app::approval_decline_texts;
 use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadRow};
-use raktar_app::environment_data::{EnvironmentParts, EnvironmentViewData, KeyboardBindings};
+use raktar_app::environment_bindings::KeyboardBindings;
+use raktar_app::environment_data::EnvironmentViewData;
+use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings, LocalAgentVariable};
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::error_window::ErrorDialog;
 use raktar_app::main_window::{AppRuntime, open_main_window};
@@ -21,15 +23,13 @@ use raktar_app::notice_view::{NoticeHost, StandingNoticeView};
 use raktar_app::notices::{Notice, NoticeKind};
 use raktar_app::route_view::ThreadData;
 use raktar_app::settings_model::SettingsPageId;
+use raktar_app::settings_texts;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_app::storage::FileStateStore;
 use raktar_app::texts;
 use raktar_app::theme::Theme;
 use raktar_app::window_placement::{Placement, PlacementTracker};
-use raktar_client::{
-    FileChange, FileChangeKind, FileContentResult, FileDiffResult, LocalAgentSettings,
-    LocalAgentVariable, ThreadPhase,
-};
+use raktar_client::{FileChange, FileChangeKind, FileContentResult, FileDiffResult, ThreadPhase};
 use serde_json::{Value, json};
 use support::composer::{
     ENVIRONMENT_ID, PROJECT_ID, THREAD_ID, TempDir, connected_snapshot, open_window, thread_route,
@@ -557,8 +557,18 @@ fn b70_a36_settings_pages_labels(cx: &mut TestAppContext) {
         let tree = support::a11y_tree(&mut visual);
         assert_label_nodes_valid(page.key(), &tree);
         if page == SettingsPageId::BasicPreferences {
-            assert!(has_label_with_value(&tree, "Theme"));
-            assert!(has_label_with_value(&tree, "Time format"));
+            assert!(has_label_with_value(
+                &tree,
+                settings_texts::SETTING_LANGUAGE
+            ));
+            assert!(has_label_with_value(&tree, settings_texts::SETTING_CLOCK));
+        } else if page == SettingsPageId::LookSettings {
+            assert!(has_label_with_value(
+                &tree,
+                settings_texts::SETTING_APPEARANCE
+            ));
+        } else if page == SettingsPageId::ComposerPreferences {
+            assert!(has_label_with_value(&tree, settings_texts::SETTING_SEND));
         }
     }
 }

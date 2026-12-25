@@ -16,7 +16,7 @@ It also lists the machine-local setup and the build commands.
 | GPUI | 0.3.0 | Declared in `crates/raktar-app/Cargo.toml` |
 | gpui_platform | 0.3.0 | Declared in `crates/raktar-app/Cargo.toml` |
 | embed-resource | 3.0.12 | Declared as a build dependency of `raktar-app` |
-| cargo-about | 0.9.3 | Downloaded by the `Windows package` workflow |
+| cargo-about | 0.9.3 | Downloaded by the `Windows package` and `Linux package` workflows |
 
 The Windows toolchain uses the MSVC host target.
 The repository toolchain file pins channel 1.100.1 and both components.
@@ -112,6 +112,8 @@ The build script `crates/raktar-app/build.rs` uses `embed-resource` 3.0.12.
 It compiles `crates/raktar-app/windows/raktar.rc` for the `raktar` binary.
 The resource holds the icon and the version resource.
 The version text and the four version numbers come from the workspace version in `Cargo.toml`.
+The Linux placeholder icon `crates/raktar-app/linux/raktar-code.png` uses the 256 pixel image from that icon file.
+The Linux desktop entry lives in `crates/raktar-app/linux/raktar-code.desktop`.
 
 ## Linux system libraries
 
@@ -210,12 +212,12 @@ The workflow keeps `raktar-fake-agent.exe` as a file of its own beside the zip a
 The fake agent stays an artifact and never goes on the release page.
 The version comes from the workspace version in `Cargo.toml`.
 A tag must be `v<version>`, or the build stops.
-The `Release` workflow calls the package workflow on a tag.
-Its `release` job waits for the package job, so a failed package stops the release.
+The `Release` workflow calls the package workflows on a tag.
+Its `release` job waits for both package workflows, so a failed package stops the release.
 Its `publish-package` job has `contents: write` only.
-That job puts the zip and the hash file on the release page.
-Other runs keep the package as an artifact of the run.
-A manual run of the `Release` workflow builds the package and makes no release.
+That job puts the Windows zip, the Linux `tar.gz` archive and their `.sha256` files on the release page.
+Other runs keep the packages as artifacts of the run.
+A manual run of the `Release` workflow builds both packages and makes no release.
 
 The artifact names are:
 - `raktar-<version>-windows-x64` holds the zip and its `.sha256` file.
@@ -230,6 +232,40 @@ It sets `APP_WINDOW_RUN_PROGRAMS_DIR` to the unpacked folder.
 The fake agent comes from `target\release\raktar-fake-agent.exe` in that mode.
 In that mode the check skips the pictures from the example programs.
 The check uploads the `app-window-run` artifact.
+
+## Linux package
+
+The `Linux package` workflow lives in `.github/workflows/linux-package.yml`.
+It runs each day at 04:37 UTC, by manual dispatch, and from `Release` on a tag.
+It does not run on each push to `main`.
+The daily run builds only when `main` changed since the last successful daily package.
+A manual run and a tag run always build.
+
+The `changed` job runs only for the daily run.
+It has `actions: read` and compares the `main` SHA with the last successful daily run.
+The `package` job runs on `ubuntu-22.04` with `contents: read` only.
+That runner is the oldest Ubuntu runner that GitHub provides, so the binaries need glibc 2.35 or newer.
+It builds `raktar`, `raktar-server` and the `window_picture_check` example in the release profile with `--locked`.
+It checks the lowest required glibc version of `raktar` and `raktar-server` with `readelf`.
+It makes the third-party licence file with `cargo-about` 0.9.3, `about-linux.toml` and `about-linux.hbs`.
+The build stops when a library has an unknown or unaccepted licence.
+The archive holds `raktar`, `raktar-server`, `LICENSE`, `THIRD-PARTY-LICENSES.txt`, `raktar-code.desktop` and `raktar-code.png`.
+The archive has no top folder.
+The file name is `raktar-<version>-linux-x64.tar.gz`.
+The file `raktar-<version>-linux-x64.tar.gz.sha256` stands beside the archive.
+The workflow uploads `window_picture_check` as a separate artifact and never puts it in the archive.
+
+The `prove` job runs in a clean `ubuntu:22.04` container with no Rust toolchain.
+It downloads the archive and `window_picture_check`, checks the SHA-256 hash and unpacks the archive.
+It installs only the runtime libraries that `README.md` names and checks `ldd` on the binaries.
+Then it installs Xvfb and screenshot capture tools, starts `raktar` under Xvfb, waits for the local server ready line and saves one picture.
+It checks the window size, the picture and the logs with `window_picture_check`.
+The job uploads the picture and logs as the `linux-package-proof` artifact.
+
+The artifact names are:
+- `raktar-<version>-linux-x64` holds the `tar.gz` archive and its `.sha256` file.
+- `window-picture-check-<version>-linux-x64` holds `window_picture_check`.
+- `linux-package-proof` holds the picture and logs of the proof job.
 
 ## App window run
 

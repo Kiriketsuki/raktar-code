@@ -25,6 +25,7 @@ mod model_list;
 mod permission;
 mod project;
 mod provider;
+mod provider_settings_codec;
 mod run_actions;
 mod run_activity;
 mod run_commands;
@@ -70,9 +71,9 @@ pub use emergency_stop::{EmergencyStop, decide_emergency_stop};
 pub use local_agent_settings::{
     ENVIRONMENT_NAME_MAX_CHARS, LOCAL_AGENT_DISPLAY_NAME_MIN_CHARS, LOCAL_AGENT_SETTINGS_KIND,
     LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, LocalAgentSettingsDecision,
-    PROVIDER_ID_MAX_CHARS, SaveLocalAgentSettings, ValueRecordChange, decode_local_agent_settings,
-    is_valid_environment_name, is_valid_provider_id, local_agent_worker_settings_changed,
-    normalize_environment_name, normalize_local_agent_settings,
+    PROVIDER_ID_MAX_CHARS, SaveLocalAgentSettings, ValueRecordChange, is_valid_environment_name,
+    is_valid_provider_id, local_agent_worker_settings_changed, normalize_environment_name,
+    normalize_local_agent_settings,
 };
 pub use model_list::{
     AgentModel, AgentModelOptions, AgentModels, DEFAULT_MODEL_ID, MODEL_ID_MAX_CHARS,
@@ -95,6 +96,12 @@ pub use provider::{
     PROVIDER_RECORD_KIND, PROVIDER_RECORD_SAVED_EVENT, PROVIDER_SIGN_IN_REQUIRED_MESSAGE,
     PROVIDER_TIMEOUT_MESSAGE, ProviderCheckResult, ProviderDecision, RecordProviderCheck,
     check_cache_lifetime_ms, decode_stored_provider_record, record_provider_check,
+};
+pub use provider_settings_codec::{
+    ACP_DRIVER_NAME, LOCAL_AGENT_ACCENT_COLOR_MIN_CHARS, PROVIDER_DRIVER_MAX_CHARS,
+    PROVIDER_DRIVER_MIN_CHARS, StoredProviderSettings, decode_local_agent_settings,
+    decode_stored_provider_settings, encode_local_agent_settings_record, is_valid_provider_driver,
+    normalize_accent_color, normalize_provider_driver,
 };
 pub use raktar_messages::{ProjectRecord, StartupReportRecord, ThreadRecord};
 pub use run_actions::turn_steer_action_id;

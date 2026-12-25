@@ -1,8 +1,10 @@
 use raktar_core::{
-    CoreError, DecisionState, LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT,
-    LOCAL_PROVIDER_ID, SaveLocalAgentSettings, ValueRecordChange, apply,
-    decide_save_local_agent_settings, decode_local_agent_settings, normalize_environment_name,
-    rebuild, reject_settings_file,
+    ACP_DRIVER_NAME, CoreError, DecisionState, LOCAL_AGENT_SETTINGS_KIND,
+    LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID, PROVIDER_DRIVER_MAX_CHARS,
+    SaveLocalAgentSettings, StoredProviderSettings, ValueRecordChange, apply,
+    decide_save_local_agent_settings, decode_local_agent_settings, decode_stored_provider_settings,
+    encode_local_agent_settings_record, is_valid_provider_driver, normalize_environment_name,
+    normalize_provider_driver, rebuild, reject_settings_file,
 };
 use raktar_messages::{
     Event, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved, ToValue,
@@ -75,6 +77,10 @@ fn a15_b40_e11_environment_names_trim_then_check_length_and_characters() {
 fn b168_decode_local_agent_settings_applies_defaults_and_ignores_unknown_fields() {
     let value = Value::Record(vec![
         (
+            "driver".to_string(),
+            Value::Text(ACP_DRIVER_NAME.to_string()),
+        ),
+        (
             "executable".to_string(),
             Value::Text("  agent  ".to_string()),
         ),
@@ -94,16 +100,25 @@ fn b168_decode_local_agent_settings_applies_defaults_and_ignores_unknown_fields(
     assert_eq!(decoded.executable, "agent");
     assert!(decoded.arguments.is_empty());
     assert_eq!(decoded.environment, vec![variable("TOKEN", "", false)]);
-    let number_executable = Value::Record(vec![("executable".to_string(), Value::I64(7))]);
-    let bad_text = write(&number_executable, VALUE_VERSION).expect("write bad");
-    assert!(decode_local_agent_settings(&bad_text).is_err());
-    let missing_name = Value::Record(vec![(
-        "environment".to_string(),
-        Value::List(vec![Value::Record(vec![(
-            "value".to_string(),
-            Value::Text("x".to_string()),
-        )])]),
+    let missing_driver = Value::Record(vec![(
+        "executable".to_string(),
+        Value::Text("agent".to_string()),
     )]);
+    let missing_driver_text = write(&missing_driver, VALUE_VERSION).expect("write missing driver");
+    assert!(decode_stored_provider_settings(&missing_driver_text).is_err());
+    let missing_name = Value::Record(vec![
+        (
+            "driver".to_string(),
+            Value::Text(ACP_DRIVER_NAME.to_string()),
+        ),
+        (
+            "environment".to_string(),
+            Value::List(vec![Value::Record(vec![(
+                "value".to_string(),
+                Value::Text("x".to_string()),
+            )])]),
+        ),
+    ]);
     let missing_name_text = write(&missing_name, VALUE_VERSION).expect("write bad env");
     assert!(decode_local_agent_settings(&missing_name_text).is_err());
 }
@@ -174,7 +189,7 @@ fn b168_absent_display_name_is_valid_and_removes_stored_name() {
             .display_name,
         None
     );
-    let text = to_text(&second.settings).expect("encode settings");
+    let text = encode_local_agent_settings_record(&second.settings).expect("encode settings");
     assert_eq!(
         decode_local_agent_settings(&text)
             .expect("decode settings")
@@ -415,4 +430,186 @@ fn b166_b174_bad_last_display_name_event_rejects_the_file() {
     let state = rebuild(&[text]).expect("rebuild");
     assert!(state.settings_file_rejected());
     assert!(state.local_agent_settings(LOCAL_PROVIDER_ID).is_none());
+}
+
+#[test]
+fn b152_b159_provider_driver_bounds_and_characters() {
+    let at_limit = format!("a{}", "b".repeat(PROVIDER_DRIVER_MAX_CHARS - 1));
+    assert!(is_valid_provider_driver(&at_limit));
+    assert_eq!(
+        normalize_provider_driver(&format!("  {at_limit}  ")).expect("at limit"),
+        at_limit
+    );
+    let over_limit = format!("a{}", "b".repeat(PROVIDER_DRIVER_MAX_CHARS));
+    assert!(!is_valid_provider_driver(&over_limit));
+    assert_eq!(
+        normalize_provider_driver(&over_limit),
+        Err(CoreError::InvalidLocalAgentSettings)
+    );
+    for bad in ["", "   ", "1acp", "_acp", "-acp", "acp bad", "acp/1", "écp"] {
+        assert!(
+            normalize_provider_driver(bad).is_err(),
+            "driver {bad:?} must fail"
+        );
+    }
+    for good in ["acp", "A_1-b", "  acp  "] {
+        assert!(normalize_provider_driver(good).is_ok());
+    }
+}
+
+#[test]
+fn b159_b166_b167_b170_decode_stored_provider_settings_splits_file_and_provider_errors() {
+    let blank_accent = write(
+        &Value::Record(vec![
+            (
+                "driver".to_string(),
+                Value::Text(ACP_DRIVER_NAME.to_string()),
+            ),
+            ("accent_color".to_string(), Value::Text(" \t ".to_string())),
+        ]),
+        VALUE_VERSION,
+    )
+    .expect("encode blank accent");
+    assert!(decode_stored_provider_settings(&blank_accent).is_err());
+
+    let numeric_exec = write(
+        &Value::Record(vec![
+            (
+                "driver".to_string(),
+                Value::Text(ACP_DRIVER_NAME.to_string()),
+            ),
+            ("executable".to_string(), Value::I64(7)),
+        ]),
+        VALUE_VERSION,
+    )
+    .expect("encode numeric exec");
+    let StoredProviderSettings::Unavailable { error, .. } =
+        decode_stored_provider_settings(&numeric_exec).expect("must not reject file")
+    else {
+        panic!("numeric executable must mark provider unavailable");
+    };
+    assert!(error.contains("executable"));
+    assert!(error.contains("7"));
+
+    let unknown_driver = write(
+        &Value::Record(vec![(
+            "driver".to_string(),
+            Value::Text("custom_driver-9".to_string()),
+        )]),
+        VALUE_VERSION,
+    )
+    .expect("encode unknown driver");
+    let StoredProviderSettings::Unavailable { error, .. } =
+        decode_stored_provider_settings(&unknown_driver).expect("must not reject file")
+    else {
+        panic!("unknown driver must mark provider unavailable");
+    };
+    assert!(error.contains("custom_driver-9"));
+}
+
+#[test]
+fn b159_b170_driver_config_accepts_valid_source_and_distribution() {
+    for source in ["registry", "local", "local_command", "local-command"] {
+        for pref in ["automatic", "binary", "npx", "uvx"] {
+            let text = write(
+                &Value::Record(vec![
+                    (
+                        "driver".to_string(),
+                        Value::Text(ACP_DRIVER_NAME.to_string()),
+                    ),
+                    (
+                        "driver_config".to_string(),
+                        Value::Record(vec![
+                            ("source".to_string(), Value::Text(format!(" {source} "))),
+                            (
+                                "distribution_preference".to_string(),
+                                Value::Text(format!(" {pref} ")),
+                            ),
+                            (
+                                "agent_id".to_string(),
+                                Value::Text("  my-agent  ".to_string()),
+                            ),
+                            (
+                                "auth_method_id".to_string(),
+                                Value::Text("  oauth  ".to_string()),
+                            ),
+                        ]),
+                    ),
+                ]),
+                VALUE_VERSION,
+            )
+            .expect("encode valid driver config");
+            assert!(matches!(
+                decode_stored_provider_settings(&text),
+                Ok(StoredProviderSettings::Valid(_))
+            ));
+        }
+    }
+}
+
+fn encode_driver_config_record(field: &str, value: &str) -> String {
+    write(
+        &Value::Record(vec![
+            (
+                "driver".to_string(),
+                Value::Text(ACP_DRIVER_NAME.to_string()),
+            ),
+            (
+                "driver_config".to_string(),
+                Value::Record(vec![(field.to_string(), Value::Text(value.to_string()))]),
+            ),
+        ]),
+        VALUE_VERSION,
+    )
+    .expect("encode driver config")
+}
+
+#[test]
+fn b159_b170_driver_config_marks_bad_source_and_distribution_unavailable() {
+    for (field, bad) in [("source", "remote"), ("distribution_preference", "cargo")] {
+        let text = encode_driver_config_record(field, bad);
+        let StoredProviderSettings::Unavailable { error, .. } =
+            decode_stored_provider_settings(&text).expect("must not reject file")
+        else {
+            panic!("bad {field} must mark provider unavailable");
+        };
+        assert!(error.contains(field));
+        assert!(error.contains(bad));
+    }
+}
+
+#[test]
+fn r4_2_b159_b170_token_and_credential_url_values_never_echo_in_errors() {
+    let secrets = [
+        ("source", "ghp_AbCdEf1234567890GhIjKlMnOpQrStUvWx", "ghp_"),
+        ("source", "sk_live_Secret99", "sk_live"),
+        (
+            "source",
+            "https://alice:hunter2@proxy.example.com/agent",
+            "hunter2",
+        ),
+        (
+            "distribution_preference",
+            "ghp_AbCdEf1234567890GhIjKlMnOpQrStUvWx",
+            "ghp_",
+        ),
+        (
+            "distribution_preference",
+            "https://alice:hunter2@proxy.example.com/pkg",
+            "hunter2",
+        ),
+    ];
+    for (field, secret_value, marker) in secrets {
+        let text = encode_driver_config_record(field, secret_value);
+        let StoredProviderSettings::Unavailable { error, .. } =
+            decode_stored_provider_settings(&text).expect("must not reject file")
+        else {
+            panic!("bad {field} must mark provider unavailable");
+        };
+        assert!(error.contains(field), "error must name {field}: {error}");
+        assert!(
+            !error.contains(marker) && !error.contains(secret_value),
+            "error must not echo secret value: {error}"
+        );
+    }
 }

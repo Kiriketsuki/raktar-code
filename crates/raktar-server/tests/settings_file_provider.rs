@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use common::TempHome;
 use raktar_core::{
-    LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND,
-    decode_local_agent_settings, decode_stored_provider_record,
+    ACP_DRIVER_NAME, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, PROVIDER_RECORD_KIND,
+    decode_local_agent_settings, decode_stored_provider_record, encode_local_agent_settings_record,
 };
 use raktar_messages::{
     LocalAgentEnvironmentVariable, LocalAgentSettings, ProviderRecord, ProviderStatus,
@@ -92,7 +92,8 @@ async fn a19_e8_bad_provider_record_row_does_not_reject_settings_file() {
     ensure_schema(&home);
     let bad_record = "rkm1 1 broken";
     seed_row(&home, PROVIDER_RECORD_KIND, LOCAL_PROVIDER_ID, bad_record);
-    let good_settings_text = to_text(&good_settings()).expect("encode settings");
+    let good_settings_text =
+        encode_local_agent_settings_record(&good_settings()).expect("encode settings");
     seed_row(
         &home,
         LOCAL_AGENT_SETTINGS_KIND,
@@ -127,7 +128,7 @@ async fn a46_e11_bad_local_agent_settings_row_rejects_file_and_keeps_row() {
     );
     let mut bad_settings = good_settings();
     bad_settings.environment[0].name = "1BAD".to_string();
-    let bad_text = to_text(&bad_settings).expect("encode settings");
+    let bad_text = encode_local_agent_settings_record(&bad_settings).expect("encode settings");
     seed_row(
         &home,
         LOCAL_AGENT_SETTINGS_KIND,
@@ -155,6 +156,10 @@ async fn a48_b168_absent_flags_take_defaults_and_unknown_fields_are_ignored() {
     let home = TempHome::new("settings-provider-defaults");
     ensure_schema(&home);
     let record_value = Value::Record(vec![
+        (
+            "driver".to_string(),
+            Value::Text(ACP_DRIVER_NAME.to_string()),
+        ),
         (
             "executable".to_string(),
             Value::Text("  agent  ".to_string()),
@@ -282,7 +287,8 @@ async fn b159_blank_display_name_save_rejected_and_changes_nothing() {
 async fn b160_b166_stored_blank_display_name_rejects_settings_file() {
     let home = TempHome::new("settings-provider-blank-name-row");
     ensure_schema(&home);
-    let bad_text = to_text(&named_settings(Some(" \u{00A0} "))).expect("encode settings");
+    let bad_text = encode_local_agent_settings_record(&named_settings(Some(" \u{00A0} ")))
+        .expect("encode settings");
     seed_row(
         &home,
         LOCAL_AGENT_SETTINGS_KIND,
@@ -310,7 +316,8 @@ async fn b159_stored_long_display_name_is_valid() {
     let home = TempHome::new("settings-provider-long-name");
     ensure_schema(&home);
     let long_name = "N".repeat(512);
-    let long_text = to_text(&named_settings(Some(&long_name))).expect("encode settings");
+    let long_text = encode_local_agent_settings_record(&named_settings(Some(&long_name)))
+        .expect("encode settings");
     seed_row(
         &home,
         LOCAL_AGENT_SETTINGS_KIND,

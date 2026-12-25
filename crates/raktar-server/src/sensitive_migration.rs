@@ -4,7 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID};
+use raktar_core::{
+    LOCAL_AGENT_SETTINGS_KIND, LOCAL_AGENT_SETTINGS_SAVED_EVENT, LOCAL_PROVIDER_ID,
+    encode_local_agent_settings_record,
+};
 use raktar_messages::{
     Event, FromValue, LocalAgentSettings, LocalAgentSettingsSaved, ToValue, VALUE_VERSION, Value,
     from_text, read, to_text, write,
@@ -341,7 +344,7 @@ fn rewrite_rows(
         if !redact_settings(&mut settings, sensitive_names.get(&row.key)) {
             continue;
         }
-        let record_text = to_text(&settings)
+        let record_text = encode_local_agent_settings_record(&settings)
             .map_err(|_| StoreError::new(StoreErrorKind::Io, "migration row encode failed"))?;
         changes.push(ReadModelChange::Put {
             kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),

@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, decode_local_agent_settings};
+use raktar_core::{
+    ACP_DRIVER_NAME, LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, StoredProviderSettings,
+    decode_stored_provider_settings,
+};
 use raktar_messages::{ConfiguredProviderRecord, FailureItem, LocalAgentSettings};
 
 use crate::store_task::StoreHandle;
@@ -8,7 +11,6 @@ use crate::value_records::read_value_record;
 
 use super::failure;
 
-const ACP_DRIVER_NAME: &str = "acp";
 const TAG_UNKNOWN_PROVIDER: &str = "unknown-provider";
 const TAG_PROVIDER_UNAVAILABLE: &str = "provider-unavailable";
 const TAG_PROVIDER_DISABLED: &str = "provider-disabled";
@@ -21,7 +23,7 @@ pub(super) async fn load_provider(
     provider_id: &str,
 ) -> Result<ConfiguredProviderRecord, FailureItem> {
     if provider_id != LOCAL_PROVIDER_ID {
-        return Err(failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER));
+        return Err(load_other_provider_failure(store, provider_id).await);
     }
     let settings = load_worker_settings(store).await?;
     if !settings.enabled {
@@ -37,6 +39,27 @@ pub(super) async fn load_provider(
     })
 }
 
+async fn load_other_provider_failure(store: &StoreHandle, provider_id: &str) -> FailureItem {
+    if store.settings_file_rejected() {
+        return failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER);
+    }
+    let Ok(Some(text)) = store
+        .read_model_row(LOCAL_AGENT_SETTINGS_KIND, provider_id)
+        .await
+    else {
+        return failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER);
+    };
+    match decode_stored_provider_settings(&text) {
+        Ok(StoredProviderSettings::Unavailable { settings, .. }) if !settings.enabled => {
+            failure(TAG_PROVIDER_DISABLED, MSG_PROVIDER_DISABLED)
+        }
+        Ok(StoredProviderSettings::Unavailable { error, .. }) => {
+            failure(TAG_PROVIDER_UNAVAILABLE, &error)
+        }
+        _ => failure(TAG_UNKNOWN_PROVIDER, MSG_UNKNOWN_PROVIDER),
+    }
+}
+
 async fn load_worker_settings(store: &StoreHandle) -> Result<LocalAgentSettings, FailureItem> {
     if store.settings_file_rejected() {
         return Ok(LocalAgentSettings::default());
@@ -46,8 +69,16 @@ async fn load_worker_settings(store: &StoreHandle) -> Result<LocalAgentSettings,
         .await
         .map_err(|error| failure(TAG_PROVIDER_UNAVAILABLE, error.message()))?;
     let mut settings = match row {
-        Some(text) => decode_local_agent_settings(&text)
-            .map_err(|_| failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE))?,
+        Some(text) => match decode_stored_provider_settings(&text) {
+            Ok(StoredProviderSettings::Valid(settings)) => settings,
+            Ok(StoredProviderSettings::Unavailable { settings, .. }) if !settings.enabled => {
+                return Err(failure(TAG_PROVIDER_DISABLED, MSG_PROVIDER_DISABLED));
+            }
+            Ok(StoredProviderSettings::Unavailable { error, .. }) => {
+                return Err(failure(TAG_PROVIDER_UNAVAILABLE, &error));
+            }
+            Err(_) => return Err(failure(TAG_PROVIDER_UNAVAILABLE, MSG_PROVIDER_UNAVAILABLE)),
+        },
         None => LocalAgentSettings::default(),
     };
     resolve_sensitive_values(store, &mut settings).await?;

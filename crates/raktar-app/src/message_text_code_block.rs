@@ -13,6 +13,7 @@ use crate::control_look_rule::FocusOrigin;
 use crate::message_text_parser::CodeBlock;
 use crate::message_text_texts as texts;
 use crate::message_text_view::{MessageTextView, RenderState, leaf_highlights, selectable_text};
+use crate::nested_wheel_view::apply_horizontal_wheel;
 use crate::theme::{self, Palette};
 
 pub(crate) fn render_code_block(
@@ -32,6 +33,7 @@ pub(crate) fn render_code_block(
     let wrap = state.model.wrap_enabled(block_id);
     let mut body = div()
         .id(("message-text-code-body", block_id))
+        .debug_selector(move || format!("message-text-code-body-{block_id}"))
         .flex()
         .flex_col()
         .w_full()
@@ -43,6 +45,9 @@ pub(crate) fn render_code_block(
         .child(text_element);
     if !wrap {
         body = body.items_start().whitespace_nowrap();
+    }
+    if let Some(controls) = state.controls.get(&block_id) {
+        body = apply_horizontal_wheel(body, &controls.scroll);
     }
     div()
         .id(("message-text-code", block_id))

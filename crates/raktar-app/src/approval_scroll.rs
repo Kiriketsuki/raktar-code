@@ -4,15 +4,22 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, AppContext, Div, Entity, FocusHandle, ScrollHandle, SharedString, Stateful, div, px, rgb,
+    App, AppContext, Div, Entity, FocusHandle, Font, ScrollHandle, SharedString, Stateful, Window,
+    div, px, rgb,
 };
 
 use crate::a11y_label::as_accessible_label;
 use crate::approval_card_view::CachedApprovalText;
 use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource};
-use crate::theme::{TEXT_SIZE_BODY, code_font};
-use crate::timeline_row_view::RenderContext;
+use crate::theme::{
+    TEXT_SIZE_BODY, TIMELINE_APPROVAL_TEXT_MAX_HEIGHT, TIMELINE_TEXT_LINE_HEIGHT, code_font,
+};
+use crate::timeline_row_view::{RenderContext, measured_text_height_in_font};
 use crate::timeline_view_parts::ensure_focus_in;
+
+const OVERFLOW_NEWLINES: usize =
+    (TIMELINE_APPROVAL_TEXT_MAX_HEIGHT / TIMELINE_TEXT_LINE_HEIGHT) as usize;
+const OVERFLOW_SAMPLE_BYTES: usize = 4_096;
 
 #[derive(Clone, Copy)]
 pub(crate) enum TextBoxSlot {
@@ -39,6 +46,11 @@ pub(crate) fn box_shell(
 ) -> Stateful<Div> {
     let aria = SharedString::from(cached.display.text.as_str());
     let debug = selector.clone();
+    let background = if code {
+        context.theme.palette.code_background
+    } else {
+        context.theme.palette.background
+    };
     let shell = as_accessible_label(
         div().id(selector).debug_selector(move || debug.clone()),
         aria,
@@ -47,11 +59,40 @@ pub(crate) fn box_shell(
     .w_full()
     .border_1()
     .border_color(rgb(context.theme.palette.border))
-    .bg(rgb(context.theme.palette.code_background))
+    .bg(rgb(background))
     .rounded_sm()
     .text_size(px(TEXT_SIZE_BODY))
     .text_color(rgb(context.theme.palette.foreground));
     if code { shell.font(code_font()) } else { shell }
+}
+
+pub(crate) fn approval_text_overflows(
+    window: &Window,
+    text: &str,
+    width: f32,
+    font: &Font,
+) -> bool {
+    if text.is_empty() || width <= 0.0 {
+        return false;
+    }
+    let newlines = text
+        .bytes()
+        .filter(|&byte| byte == b'\n')
+        .take(OVERFLOW_NEWLINES)
+        .count();
+    if newlines >= OVERFLOW_NEWLINES {
+        return true;
+    }
+    if text.len() > OVERFLOW_SAMPLE_BYTES {
+        let end = text.floor_char_boundary(OVERFLOW_SAMPLE_BYTES);
+        if let Some(sample) = text.get(..end)
+            && measured_text_height_in_font(window, sample, width, font)
+                > TIMELINE_APPROVAL_TEXT_MAX_HEIGHT
+        {
+            return true;
+        }
+    }
+    measured_text_height_in_font(window, text, width, font) > TIMELINE_APPROVAL_TEXT_MAX_HEIGHT
 }
 
 pub(crate) fn box_focus(
@@ -74,6 +115,19 @@ pub(crate) fn clear_card_bars(context: &RenderContext, item_id: &str) {
     if let Some(handles) = map.get_mut(item_id) {
         handles.detail_bar = None;
         handles.reason_bar = None;
+    }
+}
+
+pub(crate) fn clear_reason_box(context: &RenderContext, item_id: &str, cx: &mut App) {
+    remove_box_stop(context, item_id, TextBoxSlot::Reason);
+    let bar = context
+        .approval
+        .scroll
+        .borrow_mut()
+        .get_mut(item_id)
+        .and_then(|handles| handles.reason_bar.take());
+    if let Some(bar) = bar {
+        bar.update(cx, |bar, cx| bar.cancel_drag(cx));
     }
 }
 

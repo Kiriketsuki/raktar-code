@@ -18,8 +18,8 @@ use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
 use crate::approval_scroll::{
-    TextBoxSlot, box_focus, box_shell, clear_card_bars, ensure_box_bar, existing_bar,
-    remove_box_stop,
+    TextBoxSlot, approval_text_overflows, box_focus, box_shell, clear_card_bars, clear_reason_box,
+    ensure_box_bar, existing_bar, remove_box_stop,
 };
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
@@ -32,7 +32,7 @@ use crate::theme::{
     TIMELINE_APPROVAL_TEXT_MAX_HEIGHT, TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y,
     Theme, code_font,
 };
-use crate::timeline_row_view::{RenderContext, measured_text_height_in_font};
+use crate::timeline_row_view::RenderContext;
 
 #[derive(Clone, Default)]
 pub(crate) struct ApprovalDisplay {
@@ -145,12 +145,12 @@ impl ApprovalTextCache {
 fn build_cached_text(source: &str, measure: &TextMeasure<'_>) -> Rc<CachedApprovalText> {
     let parsed = Arc::new(ApprovalText::parse(source));
     let display = approval_display(&parsed, measure.theme);
-    let height =
-        measured_text_height_in_font(measure.window, &display.text, measure.width, measure.font);
+    let overflows =
+        approval_text_overflows(measure.window, &display.text, measure.width, measure.font);
     Rc::new(CachedApprovalText {
         parsed,
         display,
-        overflows: height > TIMELINE_APPROVAL_TEXT_MAX_HEIGHT,
+        overflows,
     })
 }
 
@@ -184,9 +184,7 @@ fn render_card(
         text_width,
         window,
     );
-    let reason = approval
-        .reason
-        .as_deref()
+    let reason = ApprovalCard::reason_source(approval)
         .map(|source| cached_reason(context, &approval.item_id, source, text_width, window));
     let detail_parsed = detail.parsed.clone();
     let reason_parsed = reason.as_ref().map(|value| value.parsed.clone());
@@ -322,6 +320,8 @@ fn card_notes(
     let request_id = approval.request_id.as_str();
     if let Some(reason) = reason {
         root = root.child(reason_block(approval, reason, context, cx));
+    } else {
+        clear_reason_box(context, &approval.item_id, cx);
     }
     if let Some(note) = card.paths_note {
         root = root.child(note_line(

@@ -366,7 +366,12 @@ fn d1_environment_identity_change_closes_dialog_and_clears_delete_state() {
         environment_id: "env-2".to_string(),
         thread_id: "t1".to_string(),
     };
-    let (_model, effects) = model.on_command_finished("cmd-env1", Ok(9), &env2_route, &live);
+    let (_model, effects) = model.on_command_finished(
+        "cmd-env1",
+        DeleteCommandOutcome::Accepted(9),
+        &env2_route,
+        &live,
+    );
     assert!(!has_replace_route(&effects));
 }
 

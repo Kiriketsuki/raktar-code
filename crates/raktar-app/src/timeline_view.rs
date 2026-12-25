@@ -627,16 +627,21 @@ impl TimelineView {
         }
         restored
     }
-    fn on_prepaint_settled(&mut self, width: f32, cx: &mut Context<Self>) {
+    fn on_prepaint_settled(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
         let heights_changed = self.bar_target.record_visible_heights();
         if self.bar_target.apply_one_time_correction() {
-            cx.notify();
+            let this = cx.entity_id();
+            window.on_next_frame(move |_window, cx| cx.notify(this));
             return;
         }
-        self.settle_pending_person_scroll(cx);
+        if self.settle_pending_person_scroll(cx) {
+            let this = cx.entity_id();
+            window.on_next_frame(move |_window, cx| cx.notify(this));
+        }
         self.settle_anchor_gap(cx);
         if heights_changed && !self.is_scrollbar_dragging() {
-            self.notify_scroll_bar(cx);
+            let bar_id = self.scroll_bar.entity_id();
+            window.on_next_frame(move |_window, cx| cx.notify(bar_id));
         }
         if width > 0.0 {
             self.observe_area_width(width, cx);
@@ -678,12 +683,13 @@ impl Render for TimelineView {
             .track_focus(&self.container_focus)
             .on_key_down(cx.listener(Self::on_timeline_key_down))
             .child(inner)
-            .on_children_prepainted(move |bounds, _window, cx| {
+            .on_children_prepainted(move |bounds, window, cx| {
                 let width = bounds
                     .iter()
                     .map(|bounds| bounds.size.width.as_f32())
                     .fold(0.0, f32::max);
-                let _ = area_weak.update(cx, |view, cx| view.on_prepaint_settled(width, cx));
+                let _ =
+                    area_weak.update(cx, |view, cx| view.on_prepaint_settled(width, window, cx));
             })
     }
 }

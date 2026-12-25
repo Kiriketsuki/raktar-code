@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext,
-    point, px,
+    AnyWindowHandle, Bounds, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, TestAppContext, VisualTestContext, point, px,
 };
 use jiff::Timestamp;
 use raktar_app::control_look::install_focus_origin;
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::main_window::{AppRuntime, open_main_window};
+use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::preferences::DevicePreferences;
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
@@ -291,10 +291,25 @@ fn assert_noop_catalog_keeps_follow(fix: &mut Fixture) {
     settle(&mut fix.visual);
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
 
-    support::press(&mut fix.visual, "pagedown");
-    with_main(&mut fix.visual, fix.window, |v, _, cx| {
-        v.apply_catalog_data(catalog_with_other_title("Thread 01 Renamed"), cx);
-    });
+    fix.visual
+        .update_window(fix.window, |root, window, cx| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("pagedown").expect("pagedown"),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main window");
+            view.update(cx, |v, cx| {
+                v.apply_catalog_data(catalog_with_other_title("Thread 01 Renamed"), cx);
+            });
+        })
+        .expect("atomic pagedown and catalog update");
     settle(&mut fix.visual);
     assert!(
         support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none(),
@@ -317,15 +332,26 @@ fn r6_1_mid_scroll_update_keeps_older_history_and_noop_catalog_keeps_follow(
     fix.visual
         .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, bar.origin.y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
     items.push(user_item(51, 2));
-    with_main(&mut fix.visual, fix.window, |v, _, cx| {
-        v.apply_thread_data(Some(thread_data(2, items, true, Some("p1"))), cx);
-    });
+    let next_data = thread_data(2, items, true, Some("p1"));
+    let top_pos = point(thumb.center().x, bar.origin.y);
+    fix.visual
+        .update_window(fix.window, |root, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: top_pos,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }),
+                cx,
+            );
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main window");
+            view.update(cx, |v, cx| v.apply_thread_data(Some(next_data), cx));
+        })
+        .expect("atomic drag top and thread update");
     settle(&mut fix.visual);
     assert_eq!(port.requests().len(), 1);
     fix.visual
@@ -348,20 +374,36 @@ fn r6_2_release_before_prepaint_clears_pending_correction_so_view_does_not_jump(
     let mut fix = open_fixture(cx, "r6-end-drag-clears-correction", data, None);
 
     let (bar, thumb) = bar_and_thumb(&mut fix.visual);
-    let drop_y = bar.origin.y + px(bar.size.height.as_f32() * 0.617);
+    let drop_pos = point(
+        thumb.center().x,
+        bar.origin.y + px(bar.size.height.as_f32() * 0.617),
+    );
     fix.visual
         .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, drop_y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    fix.visual.simulate_mouse_up(
-        point(thumb.center().x, drop_y),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
+    // Dispatch move and release in one update_window so GPUI test mode does not draw
+    // a frame (which would legitimately run the in-drag correction) before release.
+    fix.visual
+        .update_window(fix.window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: drop_pos,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: drop_pos,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .expect("atomic drag move and release");
     settle(&mut fix.visual);
 
     let giant_top = (15..=25)

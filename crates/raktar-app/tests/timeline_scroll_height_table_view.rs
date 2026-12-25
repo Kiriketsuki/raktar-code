@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext,
-    point, px,
+    AnyWindowHandle, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, TestAppContext, VisualTestContext, point,
+    px,
 };
 use jiff::Timestamp;
 use raktar_app::control_look::install_focus_origin;
@@ -596,37 +597,52 @@ fn assert_collapse_drops_pending_follow(fix: &mut Fixture) {
     settle(&mut fix.visual);
     support::press(&mut fix.visual, "end");
     settle(&mut fix.visual);
-    let (_, open_thumb) = bar_and_thumb(&mut fix.visual);
-    let up_y = open_thumb.center().y - px(30.0);
-    fix.visual
-        .simulate_mouse_down(open_thumb.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
-    drag_to(&mut fix.visual, open_thumb.center().x, up_y);
-    fix.visual.simulate_mouse_up(
-        point(open_thumb.center().x, up_y),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
-    assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
-
     focus_element_by_tab(&mut fix.visual, TOOL_HEADER_ID);
+    // 4 Up steps (80 px) move past the 48 px end band while keeping open c25 (~190 px) visible.
+    for _ in 0..4 {
+        support::press(&mut fix.visual, "up");
+        settle(&mut fix.visual);
+    }
+    assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
+    assert!(support::bounds_of(&mut fix.visual, TOOL_HEADER_ID).is_some());
+
     let (_, mid_thumb) = bar_and_thumb(&mut fix.visual);
     fix.visual
         .simulate_mouse_down(mid_thumb.center(), MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
-    let down_y = mid_thumb.center().y + px(3.0);
-    fix.visual.simulate_mouse_move(
-        point(mid_thumb.center().x, down_y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    support::press(&mut fix.visual, "enter");
-    fix.visual.simulate_mouse_up(
-        point(mid_thumb.center().x, down_y),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
+    let down_pos = point(mid_thumb.center().x, mid_thumb.center().y + px(3.0));
+    let enter = Keystroke::parse("enter").expect("enter");
+    // Dispatch drag move, Enter collapse and release in one update_window (no frame between).
+    fix.visual
+        .update_window(fix.window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: down_pos,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: enter.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: down_pos,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .expect("atomic drag move, enter collapse and release");
     settle(&mut fix.visual);
     assert!(support::bounds_of(&mut fix.visual, TOOL_DETAIL_ID).is_none());
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());

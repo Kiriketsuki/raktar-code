@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, Modifiers, MouseButton, Pixels, TestAppContext,
-    VisualTestContext, point, px, size,
+    AnyWindowHandle, Bounds, Context, KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels,
+    PlatformInput, TestAppContext, VisualTestContext, point, px, size,
 };
 use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
@@ -463,11 +463,27 @@ fn b28_new_message_before_layout_drops_pending_follow_and_fold_keeps_pageup_shar
     let (_, thumb) = bar_and_thumb(&mut fix.visual);
     drag_thumb_and_release(&mut fix.visual, thumb, thumb.center().y - px(24.0));
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
-    support::press(&mut fix.visual, "pagedown");
+    // Dispatch Page Down and the incoming message inside one update_window so GPUI test
+    // mode does not flush and draw a frame between them.
     items.push(message_item(REGULAR_ROW_COUNT + 1, 2));
-    with_main(&mut fix.visual, fix.window, |view, _, cx| {
-        view.apply_thread_data(Some(thread_data_with(3, items, false, None)), cx);
-    });
+    let next_data = thread_data_with(3, items, false, None);
+    fix.visual
+        .update_window(fix.window, |root, window, cx| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("pagedown").expect("pagedown"),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main window");
+            view.update(cx, |view, cx| view.apply_thread_data(Some(next_data), cx));
+        })
+        .expect("atomic pagedown and thread update");
     settle(&mut fix.visual);
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
 

@@ -52,11 +52,12 @@ impl TimelineView {
         self.bar_target.metrics()
     }
 
-    pub(super) fn settle_pending_person_scroll(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn settle_pending_person_scroll(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(pending) = self.scroll.pending_scroll.take() else {
-            return;
+            return false;
         };
         let count = self.list_item_count();
+        let mut follow_changed = false;
         if pending.decide_follow {
             let before = (
                 self.model.follow().is_following(),
@@ -69,6 +70,7 @@ impl TimelineView {
                 self.model.follow().shows_scroll_to_end(),
             );
             if after != before {
+                follow_changed = true;
                 cx.notify();
             }
         }
@@ -78,6 +80,7 @@ impl TimelineView {
         } else {
             self.bar_target.observe_top_distance(top_distance);
         }
+        follow_changed
     }
 
     pub(super) fn record_person_scroll(

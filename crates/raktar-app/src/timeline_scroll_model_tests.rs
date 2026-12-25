@@ -206,37 +206,42 @@ fn sim4_lists_drag_monotonically_and_reach_rows() {
     hundred_giant.push(10_000.0);
     hundred_giant.extend(mixed_heights(100, &[30.0, 60.0, 400.0]));
 
-    let cases: [(&str, Vec<f32>, bool); 10] = [
-        ("240 even", vec![50.0; 240], true),
-        ("9x50+1x10000", nine_short_giant, true),
-        ("10000+9x50", giant_nine_short, true),
-        ("20x25+10x400", twenty_ten, true),
-        ("3 rows 1 giant", vec![60.0, 10_000.0, 60.0], true),
-        ("2 giants", vec![10_000.0, 10_000.0], true),
-        ("10x60", vec![60.0; 10], true),
+    // At y = 0 on 20x25+10x400, frozen total is 785.714 px < prefix[21] (900 px),
+    // so w < 1 stays in rows 0..=20 (seeing 0..=21) and w = 1 jumps to 28..=29: 24/30 (80%),
+    // matching sim4.py. From end, all 30/30 (100%) are reached.
+    let cases: [(&str, Vec<f32>, usize, usize); 10] = [
+        ("240 even", vec![50.0; 240], 90, 90),
+        ("9x50+1x10000", nine_short_giant, 90, 90),
+        ("10000+9x50", giant_nine_short, 90, 90),
+        ("20x25+10x400", twenty_ten, 80, 90),
+        ("3 rows 1 giant", vec![60.0, 10_000.0, 60.0], 90, 90),
+        ("2 giants", vec![10_000.0, 10_000.0], 90, 90),
+        ("10x60", vec![60.0; 10], 90, 90),
         (
             "300 mixed",
             mixed_heights(300, &[30.0, 60.0, 120.0, 400.0, 3_000.0]),
-            false,
+            0,
+            0,
         ),
-        ("100+giant+100", hundred_giant, true),
+        ("100+giant+100", hundred_giant, 90, 90),
         (
             "10k mixed",
             mixed_heights(10_000, &[30.0, 60.0, 120.0, 400.0]),
-            false,
+            0,
+            0,
         ),
     ];
-    for (name, heights, check_all_seen) in cases {
+    for (name, heights, min_top_pct, min_end_pct) in cases {
         let count = heights.len();
-        for from_end in [false, true] {
+        for (from_end, min_pct) in [(false, min_top_pct), (true, min_end_pct)] {
             let (max_back, seen) = sweep_drag(heights.clone(), from_end);
             assert!(
                 max_back <= PART * 2.0,
                 "{name} from_end={from_end}: large backward jump {max_back}"
             );
-            if check_all_seen {
+            if min_pct > 0 {
                 assert!(
-                    seen * 10 >= count * 9,
+                    seen * 100 >= count * min_pct,
                     "{name} from_end={from_end}: saw {seen}/{count}"
                 );
             }

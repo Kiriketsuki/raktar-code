@@ -189,13 +189,16 @@ fn reveal_main_window(
     .detach();
 }
 
+type WindowMoveHook = Rc<dyn Fn(&mut Window)>;
+type WindowResizeHook = Rc<dyn Fn(WindowResizeEdge, &mut Window)>;
+
 pub(crate) struct MainWindowInternals {
     applied_title: Option<String>,
     retry_focus: FocusHandle,
     _poll_task: Task<()>,
     pub(crate) top_bar_drag: Rc<Cell<TopBarDragState>>,
-    pub(crate) window_move_hook: Option<Rc<dyn Fn(&mut Window)>>,
-    pub(crate) window_resize_hook: Option<Rc<dyn Fn(WindowResizeEdge, &mut Window)>>,
+    pub(crate) window_move_hook: Option<WindowMoveHook>,
+    pub(crate) window_resize_hook: Option<WindowResizeHook>,
 }
 
 impl MainWindowInternals {

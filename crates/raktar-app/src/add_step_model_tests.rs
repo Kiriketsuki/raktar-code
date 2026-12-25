@@ -363,3 +363,50 @@ fn b8_b9_b45_existing_project_match_and_newest_thread_or_draft() {
     );
     assert_existing_project_actions(&harbor_project());
 }
+
+#[test]
+fn b44_folder_dialog_disables_while_open_and_blocks_second_start() {
+    let step = open_step(PathPlatform::Other);
+    assert!(!step.is_dialog_open());
+    assert!(step.folder_dialog_enabled());
+
+    let (opened, started) = step.start_folder_dialog();
+    assert!(started);
+    assert!(opened.is_dialog_open());
+    assert!(!opened.folder_dialog_enabled());
+
+    let (still_open, second_started) = opened.start_folder_dialog();
+    assert!(!second_started);
+    assert!(still_open.is_dialog_open());
+    assert!(!still_open.folder_dialog_enabled());
+
+    let closed = still_open.close();
+    assert!(!closed.is_open());
+    assert!(closed.is_dialog_open());
+    assert!(!closed.folder_dialog_enabled());
+
+    let reopened = closed.open(env(PathPlatform::Other));
+    assert!(reopened.is_open());
+    assert!(reopened.is_dialog_open());
+    assert!(!reopened.folder_dialog_enabled());
+    assert!(!reopened.clone().start_folder_dialog().1);
+
+    let finished = reopened.finish_folder_dialog();
+    assert!(!finished.is_dialog_open());
+    assert!(finished.folder_dialog_enabled());
+}
+
+#[test]
+fn b44_folder_dialog_stays_disabled_while_create_busy() {
+    let step = open_step(PathPlatform::Other).set_path("/home/person/work");
+    let (busy, SubmitDecision::Start(request)) = step.submit_typed(source()) else {
+        panic!("expected start");
+    };
+    assert!(busy.is_busy());
+    assert!(!busy.folder_dialog_enabled());
+    assert!(!busy.clone().start_folder_dialog().1);
+
+    let (done, _) = busy.apply_create_result(&request.command_id, Err(transport_error()));
+    assert!(!done.is_busy());
+    assert!(done.folder_dialog_enabled());
+}

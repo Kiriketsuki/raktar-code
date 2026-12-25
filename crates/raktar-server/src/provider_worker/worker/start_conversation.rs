@@ -180,9 +180,9 @@ impl WorkerActor {
                     .agent
                     .as_ref()
                     .and_then(|agent| agent.process.exit_code());
-                let log_text = load_error_log_text(&failure.error, failure.agent_text.as_deref());
                 let error = failure.error;
-                self.log_conversation_load_failed(error.tag(), &log_text);
+                let log_text = load_error_log_text(&error);
+                self.log_conversation_load_failed(error.tag(), log_text);
                 if can_open_new_after_load_error(&error) {
                     self.open_new_conversation(folder, replace_existing).await
                 } else {

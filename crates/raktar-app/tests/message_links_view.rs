@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
+    AnyWindowHandle, AppContext, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px,
 };
 use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
-use raktar_app::message_text_view::{MessageTextEvent, MessageTextView};
+use raktar_app::message_text_view::{MessageTextBlockView, MessageTextEvent, MessageTextView};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::FileStateStore;
@@ -110,6 +110,15 @@ fn open_thread_window(
     name: &str,
     assistant_text: &str,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    open_thread_window_with_data(cx, name, thread_with_assistant_message(assistant_text), &[])
+}
+
+fn open_thread_window_with_data(
+    cx: &mut TestAppContext,
+    name: &str,
+    thread: ThreadData,
+    open_rows: &[&str],
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     let store = FileStateStore::new(dir.path());
     let placement = Placement {
@@ -145,6 +154,7 @@ fn open_thread_window(
         .into(),
         threads: vec![ThreadRow::plain("t1", "p1", "Links thread")].into(),
     };
+    let open_ids: Vec<String> = open_rows.iter().map(|id| (*id).to_string()).collect();
     with_main_view(&mut visual, window, |view, window, cx| {
         view.welcome_start_without_agent(cx);
         view.apply_shell_event(support::connected_snapshot("env-1"), Duration::ZERO, cx);
@@ -157,10 +167,13 @@ fn open_thread_window(
             cx,
         );
         view.apply_catalog_data(catalog, cx);
-        view.apply_thread_data(Some(thread_with_assistant_message(assistant_text)), cx);
+        view.apply_thread_data(Some(thread), cx);
+        if !open_ids.is_empty() {
+            view.open_timeline_rows(&open_ids, cx);
+        }
         view.poll_at(Duration::ZERO, cx);
     });
-    for _ in 0..4 {
+    for _ in 0..6 {
         support::draw(&mut visual);
     }
     (dir, window, visual)
@@ -449,7 +462,7 @@ fn thread_with_reasoning_link(reasoning_text: &str) -> ThreadData {
         projection: Some(Arc::new(json!({
             "thread": { "thread_id": "t1", "title": "Reasoning links" },
             "runs": [
-                { "run_id": "r1", "thread_id": "t1", "ordinal": 1, "status": "completed" }
+                { "run_id": "r1", "thread_id": "t1", "ordinal": 1, "status": "running" }
             ],
             "pending_requests": [],
             "items": [
@@ -475,17 +488,11 @@ fn thread_with_reasoning_link(reasoning_text: &str) -> ThreadData {
 #[gpui::test]
 fn b14_b48_b51_f3_reasoning_row_shows_single_link_hint(cx: &mut TestAppContext) {
     let _opened = install_recording_opener(cx);
-    let (_dir, window, mut visual) = open_thread_window(cx, "reasoning-hint", "Plain message.");
     let data = thread_with_reasoning_link(
         "Check [https://safe.example.com](https://real.example.org/thought) first.",
     );
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_thread_data(Some(data), cx);
-        view.open_timeline_rows(&["reason-1".to_string()], cx);
-    });
-    for _ in 0..4 {
-        support::draw(&mut visual);
-    }
+    let (_dir, _window, mut visual) =
+        open_thread_window_with_data(cx, "reasoning-hint", data, &["reason-1"]);
 
     let link = support::bounds_of(&mut visual, "message-text-link-0").expect("reasoning link");
     visual.simulate_mouse_move(link.center(), None::<MouseButton>, Modifiers::none());
@@ -517,20 +524,31 @@ fn b51_f4_hosted_hover_emits_without_notifying_source_observers(cx: &mut TestApp
     let hover_events = Arc::new(Mutex::new(0usize));
     let obs_counter = Arc::clone(&observes);
     let hover_counter = Arc::clone(&hover_events);
-    let (view, visual) = cx.add_window_view(|_window, cx| {
-        MessageTextView::new(
-            "Visit [docs](https://real.example.org/docs) now.",
-            false,
-            cx,
-        )
-        .without_own_hint()
+    let source_slot = Arc::new(Mutex::new(None));
+    let fill_slot = Arc::clone(&source_slot);
+    let (_block_view, visual) = cx.add_window_view(move |_window, cx| {
+        let source = cx.new(|cx| {
+            MessageTextView::new(
+                "Visit [docs](https://real.example.org/docs) now.",
+                false,
+                cx,
+            )
+            .without_own_hint()
+        });
+        *fill_slot.lock().expect("source slot") = Some(source.clone());
+        MessageTextBlockView::new(source, 0, cx)
     });
+    let source = source_slot
+        .lock()
+        .expect("source slot")
+        .clone()
+        .expect("hosted source");
     visual.update(|_window, cx| {
-        cx.observe(&view, move |_entity, _cx| {
+        cx.observe(&source, move |_entity, _cx| {
             *obs_counter.lock().expect("observe lock") += 1;
         })
         .detach();
-        cx.subscribe(&view, move |_entity, event: &MessageTextEvent, _cx| {
+        cx.subscribe(&source, move |_entity, event: &MessageTextEvent, _cx| {
             if matches!(event, MessageTextEvent::HoverChanged) {
                 *hover_counter.lock().expect("hover lock") += 1;
             }

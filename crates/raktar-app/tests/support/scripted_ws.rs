@@ -148,7 +148,7 @@ fn sha1_digest(input: &[u8]) -> [u8; 20] {
     data.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut state: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-    for chunk in data.chunks_exact(64) {
+    for chunk in data.as_chunks::<64>().0 {
         sha1_block(&mut state, chunk);
     }
     let mut out = [0_u8; 20];
@@ -158,7 +158,7 @@ fn sha1_digest(input: &[u8]) -> [u8; 20] {
     out
 }
 
-fn sha1_block(state: &mut [u32; 5], chunk: &[u8]) {
+fn sha1_block(state: &mut [u32; 5], chunk: &[u8; 64]) {
     let mut w = [0_u32; 80];
     for i in 0..16 {
         let bytes = [

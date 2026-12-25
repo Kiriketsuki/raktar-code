@@ -81,3 +81,13 @@ jobs:
       - name: Run tests
         if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
         run: cargo test --workspace --no-fail-fast
+      - name: Run X11 keymap tests under Xvfb
+        if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
+        env:
+          RAKTAR_REQUIRE_X11: "1"
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb
+          fi
+          xvfb-run -a cargo test -p raktar-app --lib x11_real_query_keymap -- --nocapture

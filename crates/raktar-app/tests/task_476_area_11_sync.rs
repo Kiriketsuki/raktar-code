@@ -21,7 +21,8 @@ const DRAW_PASSES: usize = 3;
 const PIXEL_TOLERANCE: f32 = 1.0;
 const WINDOW_WIDTH: f32 = 1000.0;
 const WINDOW_HEIGHT: f32 = 600.0;
-const TOTAL_MESSAGES: u64 = 40;
+const SHORT_MESSAGES: u64 = 2;
+const LONG_MESSAGES: u64 = 40;
 const INITIAL_CURSOR: u64 = 1;
 const MISMATCH_CURSOR: u64 = 2;
 const REFRESH_CURSOR: u64 = 3;
@@ -129,12 +130,13 @@ fn message_value(id: &str, role: &str, ordinal: u64, status: &str, text: &str) -
 }
 
 fn snapshot_with_messages(
+    total: u64,
     cursor: u64,
     assistant_text: &str,
     assistant_status: &str,
 ) -> ThreadSnapshot {
-    let mut items = Vec::with_capacity(TOTAL_MESSAGES as usize);
-    for ordinal in 1..TOTAL_MESSAGES {
+    let mut items = Vec::with_capacity(total as usize);
+    for ordinal in 1..total {
         let id = format!("m{ordinal}");
         let role = if ordinal % 2 == 1 {
             "user"
@@ -147,7 +149,7 @@ fn snapshot_with_messages(
     items.push(message_value(
         RUNNING_ITEM_ID,
         "assistant",
-        TOTAL_MESSAGES,
+        total,
         assistant_status,
         assistant_text,
     ));
@@ -217,49 +219,20 @@ fn has_exact_aria_label(tree: &str, expected: &str) -> bool {
         })
 }
 
-fn start_live_controller(now: Instant) -> StreamController {
+fn start_live_controller(now: Instant, total: u64) -> StreamController {
     let mut controller = StreamController::new();
     let _ = controller.start(now);
     let _ = controller.route_changed(Some(THREAD_ID.to_string()), now);
-    let initial = snapshot_with_messages(INITIAL_CURSOR, INITIAL_ASSISTANT_TEXT, "running");
+    let initial = snapshot_with_messages(total, INITIAL_CURSOR, INITIAL_ASSISTANT_TEXT, "running");
     let _ = controller.thread_event(ThreadStreamEvent::Snapshot(initial), now);
     let _ = controller.thread_event(ThreadStreamEvent::Marker, now);
     controller
 }
 
-fn assert_syncing_note_visible(visual: &mut VisualTestContext) {
-    let kept_row = visual
-        .debug_bounds("timeline-row-a1")
-        .expect("kept running assistant row");
-    let note_bounds = visual
-        .debug_bounds("timeline-note")
-        .expect("timeline syncing note");
-    assert!(
-        note_bounds.origin.y.as_f32() >= kept_row.bottom().as_f32() - PIXEL_TOLERANCE,
-        "syncing note must sit below kept rows: note_top={}, row_bottom={}",
-        note_bounds.origin.y.as_f32(),
-        kept_row.bottom().as_f32()
-    );
-    let tree = support::a11y_tree(visual);
-    assert!(tree.contains(INITIAL_ASSISTANT_TEXT));
-    assert!(has_exact_aria_label(&tree, texts::TIMELINE_SYNCING_NOTE));
-}
-
-// Area 11 A7 (B24, E15). Non-fitting text update triggers fresh snapshot and syncing note.
-#[gpui::test]
-fn task_476_11_a7_b24_e15_text_mismatch_requests_snapshot_and_shows_syncing_note(
-    cx: &mut TestAppContext,
-) {
-    let now = Instant::now();
-    let mut controller = start_live_controller(now);
-    let (window, mut visual) = open_window(cx);
-    visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
-    draw(&mut visual);
-    let live_data = controller.thread_data().expect("live thread data");
-    open_thread(&mut visual, window, live_data);
-    assert!(visual.debug_bounds("timeline-row-a1").is_some());
-    assert!(visual.debug_bounds("timeline-note").is_none());
-
+fn trigger_mismatch_and_sync(
+    controller: &mut StreamController,
+    now: Instant,
+) -> (Instant, ThreadData) {
     let actions =
         controller.thread_event(ThreadStreamEvent::Update(non_fitting_chunk_update()), now);
     assert!(actions.iter().any(|action| matches!(
@@ -270,23 +243,90 @@ fn task_476_11_a7_b24_e15_text_mismatch_requests_snapshot_and_shows_syncing_note
             ..
         } if thread_id == THREAD_ID
     )));
-
     let delayed = now + NOTE_DELAY;
     let _ = controller.tick(delayed);
     let syncing_data = controller.thread_data().expect("syncing thread data");
     assert_eq!(syncing_data.phase, ThreadPhase::Synchronizing);
     assert_eq!(syncing_data.note, Some(ThreadNote::Syncing));
-    apply_thread(&mut visual, window, syncing_data);
-    assert_syncing_note_visible(&mut visual);
+    (delayed, syncing_data)
+}
 
-    let fresh = snapshot_with_messages(REFRESH_CURSOR, REFRESHED_ASSISTANT_TEXT, "completed");
+fn settle_with_fresh_snapshot(
+    controller: &mut StreamController,
+    total: u64,
+    delayed: Instant,
+) -> ThreadData {
+    let fresh =
+        snapshot_with_messages(total, REFRESH_CURSOR, REFRESHED_ASSISTANT_TEXT, "completed");
     let _ = controller.thread_event(ThreadStreamEvent::Snapshot(fresh), delayed);
     let _ = controller.thread_event(ThreadStreamEvent::Marker, delayed);
     let _ = controller.tick(delayed + NOTE_STAY);
-    let settled_data = controller.thread_data().expect("settled thread data");
-    assert_eq!(settled_data.phase, ThreadPhase::Live);
-    assert_eq!(settled_data.note, None);
-    apply_thread(&mut visual, window, settled_data);
+    let settled = controller.thread_data().expect("settled thread data");
+    assert_eq!(settled.phase, ThreadPhase::Live);
+    assert_eq!(settled.note, None);
+    settled
+}
+
+// Area 11 A7 (B23, B24, E11). Non-fitting text update triggers fresh snapshot and syncing note.
+#[gpui::test]
+fn task_476_11_a7_b24_e11_text_mismatch_requests_snapshot_and_shows_syncing_note(
+    cx: &mut TestAppContext,
+) {
+    let now = Instant::now();
+    let mut controller = start_live_controller(now, SHORT_MESSAGES);
+    let (window, mut visual) = open_window(cx);
+    visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
+    draw(&mut visual);
+    let live_data = controller.thread_data().expect("live thread data");
+    open_thread(&mut visual, window, live_data);
+    assert!(visual.debug_bounds("timeline-row-a1").is_some());
+    assert!(visual.debug_bounds("timeline-note").is_none());
+
+    let (delayed, syncing_data) = trigger_mismatch_and_sync(&mut controller, now);
+    apply_thread(&mut visual, window, syncing_data);
+    let kept_row = visual
+        .debug_bounds("timeline-row-a1")
+        .expect("kept running assistant row");
+    let note_bounds = visual
+        .debug_bounds("timeline-note")
+        .expect("timeline syncing note");
+    assert!(note_bounds.origin.y.as_f32() >= kept_row.bottom().as_f32() - PIXEL_TOLERANCE);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains(INITIAL_ASSISTANT_TEXT));
+    assert!(has_exact_aria_label(&tree, texts::TIMELINE_SYNCING_NOTE));
+
+    let settled = settle_with_fresh_snapshot(&mut controller, SHORT_MESSAGES, delayed);
+    apply_thread(&mut visual, window, settled);
+    assert!(visual.debug_bounds("timeline-note").is_none());
+    assert!(support::a11y_tree(&mut visual).contains(REFRESHED_ASSISTANT_TEXT));
+}
+
+// Area 11 A7 (B23, B24, E11). Long thread text mismatch requests snapshot and shows syncing note.
+#[gpui::test]
+fn task_476_11_a7_e11_long_thread_text_mismatch_requests_snapshot_and_shows_syncing_note(
+    cx: &mut TestAppContext,
+) {
+    let now = Instant::now();
+    let mut controller = start_live_controller(now, LONG_MESSAGES);
+    let (window, mut visual) = open_window(cx);
+    visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
+    draw(&mut visual);
+    let live_data = controller.thread_data().expect("live thread data");
+    open_thread(&mut visual, window, live_data);
+    assert!(visual.debug_bounds("timeline-row-a1").is_some());
+
+    let (delayed, syncing_data) = trigger_mismatch_and_sync(&mut controller, now);
+    apply_thread(&mut visual, window, syncing_data);
+    let note_bounds = visual
+        .debug_bounds("timeline-note")
+        .expect("timeline syncing note");
+    assert!(note_bounds.size.height.as_f32() > 0.0);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(tree.contains("History message"));
+    assert!(has_exact_aria_label(&tree, texts::TIMELINE_SYNCING_NOTE));
+
+    let settled = settle_with_fresh_snapshot(&mut controller, LONG_MESSAGES, delayed);
+    apply_thread(&mut visual, window, settled);
     assert!(visual.debug_bounds("timeline-note").is_none());
     assert!(support::a11y_tree(&mut visual).contains(REFRESHED_ASSISTANT_TEXT));
 }

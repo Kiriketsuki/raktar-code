@@ -221,7 +221,7 @@ impl MainWindow {
     pub(crate) fn install_welcome_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parts = self.open_parts.clone();
         let path = self.welcome_gate.settings_path.clone();
-        let width = welcome_path_field_width(window);
+        let width = welcome_path_field_width(window, cx);
         let model = TextModel::new(TextConfig::single_line().mode(FieldMode::ReadOnly))
             .set_value_at_start(&path, 0);
         let props = TextFieldProps::new(gate_texts::SETTINGS_PATH_LABEL).width(width);
@@ -408,7 +408,7 @@ impl MainWindow {
             return;
         }
         let path = self.welcome_gate.settings_path.clone();
-        let width = welcome_path_field_width(window);
+        let width = welcome_path_field_width(window, cx);
         if let Some(field) = self.welcome_gate.settings_path_field.clone() {
             field.update(cx, |field, cx| {
                 if field.value() != path {
@@ -648,8 +648,11 @@ fn welcome_focus_target(output: &WelcomeOutput) -> Option<WelcomeFocusTarget> {
     }
 }
 
-fn welcome_path_field_width(window: &Window) -> f32 {
-    let available = window.viewport_size().width.as_f32() - 2.0 * MAIN_CONTENT_PADDING;
+fn welcome_path_field_width(window: &Window, cx: &App) -> f32 {
+    let available = crate::window_frame::content_viewport_size_for_window(window, cx)
+        .width
+        .as_f32()
+        - 2.0 * MAIN_CONTENT_PADDING;
     available.clamp(WELCOME_PATH_MIN_WIDTH, WELCOME_COLUMN_MAX_WIDTH)
 }
 

@@ -1,0 +1,419 @@
+//! GPUI window frame wrapper using the pure Linux frame rules. Spec 08 B74, B75, A5 and A39.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Bounds, CursorStyle, Decorations, Div, Global, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, PlatformDisplay, ResizeEdge, Size, Stateful,
+    Styled, Window, div, point, px, rgb, size, transparent_black,
+};
+
+use crate::theme::Theme;
+use crate::window_frame_rule::{
+    CLIENT_FRAME_BORDER_WIDTH, FrameDecorations, FrameTiling, ResizeCursor, ResizeFrame,
+    ResizeFrameKind, TargetOs, WindowButtonsLayout, WindowResizeEdge, WindowSystem,
+    default_window_buttons_layout, resize_cursor, resize_frame, runtime_window_system,
+    window_buttons_layout,
+};
+use crate::window_placement::{
+    Placement, PlacementMode, Rect, SavedPlacement, initial_placement_for_mode,
+};
+
+pub const WINDOW_FRAME_OUTER_ID: &str = "window-frame-outer";
+pub const RESIZE_TOP_ID: &str = "window-resize-top";
+pub const RESIZE_BOTTOM_ID: &str = "window-resize-bottom";
+pub const RESIZE_LEFT_ID: &str = "window-resize-left";
+pub const RESIZE_RIGHT_ID: &str = "window-resize-right";
+pub const RESIZE_TOP_LEFT_ID: &str = "window-resize-top-left";
+pub const RESIZE_TOP_RIGHT_ID: &str = "window-resize-top-right";
+pub const RESIZE_BOTTOM_LEFT_ID: &str = "window-resize-bottom-left";
+pub const RESIZE_BOTTOM_RIGHT_ID: &str = "window-resize-bottom-right";
+
+const RESIZE_TOP_LEFT_SIDE_ID: &str = "window-resize-top-left-side";
+const RESIZE_TOP_RIGHT_SIDE_ID: &str = "window-resize-top-right-side";
+const RESIZE_BOTTOM_LEFT_SIDE_ID: &str = "window-resize-bottom-left-side";
+const RESIZE_BOTTOM_RIGHT_SIDE_ID: &str = "window-resize-bottom-right-side";
+const NO_INSET: f32 = 0.0;
+
+struct WindowSystemOverride(Option<WindowSystem>);
+
+impl Global for WindowSystemOverride {}
+
+/// Override the detected window system in tests so Linux X11 and Wayland paths run on any host.
+pub fn set_window_system_override(cx: &mut App, system: Option<WindowSystem>) {
+    cx.set_global(WindowSystemOverride(system));
+    cx.refresh_windows();
+}
+
+/// Convert GPUI decorations and tiling state to the pure frame type.
+pub fn frame_decorations_of(decorations: Decorations) -> FrameDecorations {
+    match decorations {
+        Decorations::Server => FrameDecorations::Server,
+        Decorations::Client { tiling } => FrameDecorations::Client {
+            tiling: FrameTiling {
+                top: tiling.top,
+                left: tiling.left,
+                right: tiling.right,
+                bottom: tiling.bottom,
+            },
+        },
+    }
+}
+
+/// Resolve the active window system, allowing tests to override the compositor.
+pub fn window_system_for_app(cx: &App) -> Option<WindowSystem> {
+    if let Some(override_state) = cx.try_global::<WindowSystemOverride>()
+        && let Some(system) = override_state.0
+    {
+        return Some(system);
+    }
+    runtime_window_system(TargetOs::current(), cx.compositor_name())
+}
+
+/// Choose the placement mode for the active window system. Spec 08 B76.
+pub fn placement_mode_for_app(cx: &App) -> PlacementMode {
+    match window_system_for_app(cx) {
+        Some(WindowSystem::Wayland) => PlacementMode::SizeOnly,
+        _ => PlacementMode::PositionAndSize,
+    }
+}
+
+/// Resolve initial window placement against the connected displays.
+pub fn resolve_initial_placement(
+    cx: &App,
+    mode: PlacementMode,
+    saved: Option<SavedPlacement>,
+) -> Placement {
+    let displays: Vec<Rect> = cx
+        .displays()
+        .iter()
+        .map(|display| display_rect(display.as_ref()))
+        .collect();
+    let primary = cx.primary_display();
+    let main_display = primary.as_ref().map(|d| display_rect(d.as_ref()));
+    let free_area = primary
+        .as_ref()
+        .map(|d| free_area_rect_from_bounds(d.visible_bounds()));
+    initial_placement_for_mode(mode, free_area, main_display, saved, &displays)
+}
+
+pub fn bounds_from_placement(placement: Placement) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(placement.x as f32), px(placement.y as f32)),
+        size(px(placement.width as f32), px(placement.height as f32)),
+    )
+}
+
+fn display_rect(display: &dyn PlatformDisplay) -> Rect {
+    let bounds = display.bounds();
+    Rect {
+        x: bounds.origin.x.as_f32().round() as i32,
+        y: bounds.origin.y.as_f32().round() as i32,
+        width: bounds.size.width.as_f32().round() as i32,
+        height: bounds.size.height.as_f32().round() as i32,
+    }
+}
+
+pub(crate) fn free_area_rect_from_bounds(bounds: Bounds<Pixels>) -> Rect {
+    let left = bounds.origin.x.as_f32().ceil() as i32;
+    let top = bounds.origin.y.as_f32().ceil() as i32;
+    let right = (bounds.origin.x.as_f32() + bounds.size.width.as_f32()).floor() as i32;
+    let bottom = (bounds.origin.y.as_f32() + bounds.size.height.as_f32()).floor() as i32;
+    Rect {
+        x: left,
+        y: top,
+        width: right.saturating_sub(left).max(0),
+        height: bottom.saturating_sub(top).max(0),
+    }
+}
+
+/// Resolve the top bar button layout for the given window.
+pub fn buttons_layout_for_window(window: &Window, cx: &App) -> WindowButtonsLayout {
+    match window_system_for_app(cx) {
+        Some(system) => {
+            window_buttons_layout(system, frame_decorations_of(window.window_decorations()))
+        }
+        None => default_window_buttons_layout(TargetOs::current()),
+    }
+}
+
+/// Compute the active resize frame for the given window.
+pub fn resize_frame_for_window(window: &Window, cx: &App) -> ResizeFrame {
+    let Some(system) = window_system_for_app(cx) else {
+        return ResizeFrame::NONE;
+    };
+    resize_frame(
+        system,
+        frame_decorations_of(window.window_decorations()),
+        window.is_maximized(),
+    )
+}
+
+/// Sync the GPUI client inset when the active frame requests one.
+pub fn sync_client_inset(window: &mut Window, frame: ResizeFrame) {
+    let target = frame.client_inset();
+    if target > NO_INSET {
+        if window.client_inset() != Some(px(target)) {
+            window.set_client_inset(px(target));
+        }
+    } else if window
+        .client_inset()
+        .is_some_and(|value| value > px(NO_INSET))
+    {
+        window.set_client_inset(px(NO_INSET));
+    }
+}
+
+/// Return the inner viewport size left after the resize frame insets and borders.
+pub fn content_viewport_size(window: &Window, frame: ResizeFrame) -> Size<Pixels> {
+    let viewport = window.viewport_size();
+    let width = (viewport.width.as_f32() - frame.content_horizontal_inset()).max(NO_INSET);
+    let height = (viewport.height.as_f32() - frame.content_vertical_inset()).max(NO_INSET);
+    size(px(width), px(height))
+}
+
+/// Return the inner viewport size for a window using its active resize frame.
+pub fn content_viewport_size_for_window(window: &Window, cx: &App) -> Size<Pixels> {
+    let frame = resize_frame_for_window(window, cx);
+    content_viewport_size(window, frame)
+}
+
+/// Start a native window resize along the chosen edge or corner.
+pub fn start_window_resize(edge: WindowResizeEdge, window: &mut Window) {
+    let gpui_edge = match edge {
+        WindowResizeEdge::Top => ResizeEdge::Top,
+        WindowResizeEdge::TopRight => ResizeEdge::TopRight,
+        WindowResizeEdge::Right => ResizeEdge::Right,
+        WindowResizeEdge::BottomRight => ResizeEdge::BottomRight,
+        WindowResizeEdge::Bottom => ResizeEdge::Bottom,
+        WindowResizeEdge::BottomLeft => ResizeEdge::BottomLeft,
+        WindowResizeEdge::Left => ResizeEdge::Left,
+        WindowResizeEdge::TopLeft => ResizeEdge::TopLeft,
+    };
+    window.start_window_resize(gpui_edge);
+}
+
+/// Wrap the root view with resize handles in the outer padding only.
+pub fn wrap_window_frame(
+    inner: impl IntoElement,
+    theme: &Theme,
+    frame: ResizeFrame,
+    on_resize: impl Fn(WindowResizeEdge, &mut Window) + Clone + 'static,
+) -> AnyElement {
+    if !frame.has_any_edge() {
+        return inner.into_any_element();
+    }
+    let background: Hsla = match frame.kind {
+        ResizeFrameKind::WaylandServerFrame => rgb(theme.palette.background).into(),
+        ResizeFrameKind::ClientInset | ResizeFrameKind::None => transparent_black(),
+    };
+    let inner_box = div()
+        .size_full()
+        .overflow_hidden()
+        .border_color(rgb(theme.palette.border))
+        .when(frame.top, |d| d.border_t(px(CLIENT_FRAME_BORDER_WIDTH)))
+        .when(frame.bottom, |d| d.border_b(px(CLIENT_FRAME_BORDER_WIDTH)))
+        .when(frame.left, |d| d.border_l(px(CLIENT_FRAME_BORDER_WIDTH)))
+        .when(frame.right, |d| d.border_r(px(CLIENT_FRAME_BORDER_WIDTH)))
+        .child(inner);
+    let outer = div()
+        .id(WINDOW_FRAME_OUTER_ID)
+        .debug_selector(|| WINDOW_FRAME_OUTER_ID.to_string())
+        .relative()
+        .size_full()
+        .bg(background)
+        .pt(px(frame.top_inset()))
+        .pb(px(frame.bottom_inset()))
+        .pl(px(frame.left_inset()))
+        .pr(px(frame.right_inset()))
+        .child(inner_box);
+    let outer = add_straight_edges(outer, frame, on_resize.clone());
+    add_corners(outer, frame, on_resize).into_any_element()
+}
+
+fn add_straight_edges(
+    outer: Stateful<Div>,
+    frame: ResizeFrame,
+    on_resize: impl Fn(WindowResizeEdge, &mut Window) + Clone + 'static,
+) -> Stateful<Div> {
+    let outer = add_horizontal_edges(outer, frame, on_resize.clone());
+    add_vertical_edges(outer, frame, on_resize)
+}
+
+fn add_horizontal_edges(
+    mut outer: Stateful<Div>,
+    frame: ResizeFrame,
+    on_resize: impl Fn(WindowResizeEdge, &mut Window) + Clone + 'static,
+) -> Stateful<Div> {
+    let edge = px(frame.edge_width);
+    let left_pad = edge_pad(frame.left, frame.corner_width);
+    let right_pad = edge_pad(frame.right, frame.corner_width);
+    if frame.top {
+        outer = outer.child(
+            resize_handle_base(RESIZE_TOP_ID, WindowResizeEdge::Top, on_resize.clone())
+                .top(px(NO_INSET))
+                .left(left_pad)
+                .right(right_pad)
+                .h(edge),
+        );
+    }
+    if frame.bottom {
+        outer = outer.child(
+            resize_handle_base(RESIZE_BOTTOM_ID, WindowResizeEdge::Bottom, on_resize)
+                .bottom(px(NO_INSET))
+                .left(left_pad)
+                .right(right_pad)
+                .h(edge),
+        );
+    }
+    outer
+}
+
+fn add_vertical_edges(
+    mut outer: Stateful<Div>,
+    frame: ResizeFrame,
+    on_resize: impl Fn(WindowResizeEdge, &mut Window) + Clone + 'static,
+) -> Stateful<Div> {
+    let edge = px(frame.edge_width);
+    let top_pad = edge_pad(frame.top, frame.corner_width);
+    let bottom_pad = edge_pad(frame.bottom, frame.corner_width);
+    if frame.left {
+        outer = outer.child(
+            resize_handle_base(RESIZE_LEFT_ID, WindowResizeEdge::Left, on_resize.clone())
+                .left(px(NO_INSET))
+                .top(top_pad)
+                .bottom(bottom_pad)
+                .w(edge),
+        );
+    }
+    if frame.right {
+        outer = outer.child(
+            resize_handle_base(RESIZE_RIGHT_ID, WindowResizeEdge::Right, on_resize)
+                .right(px(NO_INSET))
+                .top(top_pad)
+                .bottom(bottom_pad)
+                .w(edge),
+        );
+    }
+    outer
+}
+
+fn edge_pad(adjacent_active: bool, corner_width: f32) -> Pixels {
+    px(if adjacent_active {
+        corner_width
+    } else {
+        NO_INSET
+    })
+}
+
+struct CornerSpec {
+    active: bool,
+    main_id: &'static str,
+    side_id: &'static str,
+    edge: WindowResizeEdge,
+    is_top: bool,
+    is_left: bool,
+}
+
+fn add_corners(
+    mut outer: Stateful<Div>,
+    frame: ResizeFrame,
+    on_resize: impl Fn(WindowResizeEdge, &mut Window) + Clone + 'static,
+) -> Stateful<Div> {
+    let corners = [
+        CornerSpec {
+            active: frame.top && frame.left,
+            main_id: RESIZE_TOP_LEFT_ID,
+            side_id: RESIZE_TOP_LEFT_SIDE_ID,
+            edge: WindowResizeEdge::TopLeft,
+            is_top: true,
+            is_left: true,
+        },
+        CornerSpec {
+            active: frame.top && frame.right,
+            main_id: RESIZE_TOP_RIGHT_ID,
+            side_id: RESIZE_TOP_RIGHT_SIDE_ID,
+            edge: WindowResizeEdge::TopRight,
+            is_top: true,
+            is_left: false,
+        },
+        CornerSpec {
+            active: frame.bottom && frame.left,
+            main_id: RESIZE_BOTTOM_LEFT_ID,
+            side_id: RESIZE_BOTTOM_LEFT_SIDE_ID,
+            edge: WindowResizeEdge::BottomLeft,
+            is_top: false,
+            is_left: true,
+        },
+        CornerSpec {
+            active: frame.bottom && frame.right,
+            main_id: RESIZE_BOTTOM_RIGHT_ID,
+            side_id: RESIZE_BOTTOM_RIGHT_SIDE_ID,
+            edge: WindowResizeEdge::BottomRight,
+            is_top: false,
+            is_left: false,
+        },
+    ];
+    for spec in corners {
+        if spec.active {
+            let (horizontal, vertical) = corner_legs(spec, frame, on_resize.clone());
+            outer = outer.child(horizontal).child(vertical);
+        }
+    }
+    outer
+}
+
+fn corner_legs(
+    spec: CornerSpec,
+    frame: ResizeFrame,
+    on_resize: impl Fn(WindowResizeEdge, &mut Window) + Clone + 'static,
+) -> (Stateful<Div>, Stateful<Div>) {
+    let edge_px = px(frame.edge_width);
+    let corner_px = px(frame.corner_width);
+    let leg_height = px((frame.corner_width - frame.edge_width).max(NO_INSET));
+    let mut horizontal = resize_handle_base(spec.main_id, spec.edge, on_resize.clone())
+        .w(corner_px)
+        .h(edge_px);
+    let mut vertical = resize_handle_base(spec.side_id, spec.edge, on_resize)
+        .w(edge_px)
+        .h(leg_height);
+    if spec.is_top {
+        horizontal = horizontal.top(px(NO_INSET));
+        vertical = vertical.top(edge_px);
+    } else {
+        horizontal = horizontal.bottom(px(NO_INSET));
+        vertical = vertical.bottom(edge_px);
+    }
+    if spec.is_left {
+        horizontal = horizontal.left(px(NO_INSET));
+        vertical = vertical.left(px(NO_INSET));
+    } else {
+        horizontal = horizontal.right(px(NO_INSET));
+        vertical = vertical.right(px(NO_INSET));
+    }
+    (horizontal, vertical)
+}
+
+fn resize_handle_base(
+    id: &'static str,
+    edge: WindowResizeEdge,
+    on_resize: impl Fn(WindowResizeEdge, &mut Window) + Clone + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .absolute()
+        .cursor(gpui_cursor_style(edge))
+        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+            on_resize(edge, window);
+            cx.stop_propagation();
+        })
+}
+
+fn gpui_cursor_style(edge: WindowResizeEdge) -> CursorStyle {
+    match resize_cursor(edge) {
+        ResizeCursor::UpDown => CursorStyle::ResizeUpDown,
+        ResizeCursor::LeftRight => CursorStyle::ResizeLeftRight,
+        ResizeCursor::UpLeftDownRight => CursorStyle::ResizeUpLeftDownRight,
+        ResizeCursor::UpRightDownLeft => CursorStyle::ResizeUpRightDownLeft,
+    }
+}

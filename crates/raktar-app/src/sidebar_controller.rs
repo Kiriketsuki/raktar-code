@@ -24,6 +24,7 @@ use crate::top_bar::{
     render_top_bar_for_platform,
 };
 use crate::top_bar_rule::TopBarPlatform;
+use crate::window_frame::buttons_layout_for_window;
 
 const OVERLAY_PART_ID: &str = "sidebar-overlay";
 
@@ -167,7 +168,9 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let origin = window_focus_origin(window, cx);
-        let leading = self.top_bar_leading_control(theme, origin, cx);
+        let buttons = buttons_layout_for_window(window, cx);
+        let leading =
+            self.top_bar_leading_control(theme, origin, buttons.reserve_macos_traffic_lights, cx);
         let focus = TopBarFocus {
             minimize: &self.minimize_focus,
             maximize: &self.maximize_focus,
@@ -182,7 +185,7 @@ impl MainWindow {
         render_top_bar_for_platform(
             TopBarPlatform::current(),
             theme,
-            cfg!(not(target_os = "macos")),
+            buttons.show_own_buttons,
             &focus,
             leading,
             TopBarMiddle {
@@ -197,6 +200,7 @@ impl MainWindow {
         &self,
         theme: &Theme,
         origin: crate::control_look_rule::FocusOrigin,
+        reserve_macos_traffic_lights: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = self.frame.view();
@@ -215,6 +219,7 @@ impl MainWindow {
             chord.as_ref(),
             &self.sidebar_toggle_focus,
             origin,
+            reserve_macos_traffic_lights,
             click,
         )
         .into_any_element()

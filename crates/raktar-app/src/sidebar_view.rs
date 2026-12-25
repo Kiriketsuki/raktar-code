@@ -71,6 +71,7 @@ pub fn sidebar_control_tooltip(
     texts::sidebar_tooltip_text(label, &shortcut_label(chord, platform))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_sidebar_control(
     theme: &Theme,
     view: &SidebarFrameView,
@@ -78,6 +79,7 @@ pub fn render_sidebar_control(
     chord: Option<&Chord>,
     focus: &FocusHandle,
     origin: FocusOrigin,
+    reserve_macos_traffic_lights: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = sidebar_control_label(view);
@@ -107,7 +109,7 @@ pub fn render_sidebar_control(
         Some(focus),
         ControlLook::borderless_button(theme.palette, origin, true),
     );
-    if cfg!(target_os = "macos") {
+    if reserve_macos_traffic_lights {
         control = control.ml(px(MACOS_TRAFFIC_LIGHTS_WIDTH));
     }
     control

@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformDisplay, Render,
-    Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations,
+    App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, Styled, Subscription, Task,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
     WindowHandle, WindowOptions, div, point, px, rgb, size,
 };
 
@@ -51,20 +51,26 @@ use crate::sidebar_controller::bind_sidebar_shortcut;
 use crate::sidebar_frame::SidebarFrame;
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
 use crate::system_clock::SystemClockFormat;
+use crate::texts::APP_ID;
 use crate::theme::{
     TRAFFIC_LIGHT_INSET_X, TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT,
     WINDOW_MIN_WIDTH,
 };
 use crate::timeline_view::TimelineView;
 use crate::welcome_gate_host::WelcomeGateHost;
-use crate::window_placement::{Placement, PlacementTracker, Rect, initial_placement};
+use crate::window_frame::{
+    bounds_from_placement, content_viewport_size_for_window, placement_mode_for_app,
+    resize_frame_for_window, resolve_initial_placement, start_window_resize, sync_client_inset,
+    wrap_window_frame,
+};
+use crate::window_placement::{Placement, PlacementMode, PlacementTracker};
 use crate::window_title::window_title;
 
 const SETTLE_POLL_MARGIN_MS: i64 = 1_000;
 
 /// Start the local server, then create the hidden main window. Spec 08 B1 to B5.
 pub fn start_app(cx: &mut App) {
-    let Some((state_home, store, placement)) = prepare_state(cx) else {
+    let Some((state_home, store, placement, mode)) = prepare_state(cx) else {
         return;
     };
     let Some((handle, origin)) = start_local_shell(cx, state_home) else {
@@ -72,7 +78,7 @@ pub fn start_app(cx: &mut App) {
     };
     cx.set_global(AppRuntime::new(
         Some(handle),
-        PlacementTracker::new(placement),
+        PlacementTracker::new_with_mode(placement, mode),
         Some(store),
         origin,
     ));
@@ -88,7 +94,7 @@ pub fn reopen_main_window(cx: &mut App) {
     }
 }
 
-fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement)> {
+fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement, PlacementMode)> {
     let state_home = app_data_dir();
     let preferences = match state_home.as_ref() {
         Ok(folder) => FileStateStore::new(folder.clone()).load_preferences(),
@@ -105,8 +111,9 @@ fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement)> {
         }
     };
     let store = FileStateStore::new(state_home.clone());
-    let placement = resolve_initial_placement(cx, store.load_window_placement());
-    Some((state_home, store, placement))
+    let mode = placement_mode_for_app(cx);
+    let placement = resolve_initial_placement(cx, mode, store.load_saved_window_placement());
+    Some((state_home, store, placement, mode))
 }
 
 fn start_local_shell(cx: &mut App, state_home: PathBuf) -> Option<(ShellHandle, Instant)> {
@@ -142,7 +149,8 @@ pub fn open_main_window(cx: &mut App) {
         open_error_window(cx, ErrorOrigin::Startup, message);
         return;
     }
-    let placement = current_placement(cx).unwrap_or_else(|| resolve_initial_placement(cx, None));
+    let placement = current_placement(cx)
+        .unwrap_or_else(|| resolve_initial_placement(cx, placement_mode_for_app(cx), None));
     let title = window_title(None, None);
     let options = main_window_options(placement, title);
     let opened = cx.open_window(options, |window, cx| {
@@ -176,8 +184,19 @@ fn main_window_options(placement: Placement, title: String) -> WindowOptions {
             px(WINDOW_MIN_WIDTH as f32),
             px(WINDOW_MIN_HEIGHT as f32),
         )),
+        window_background: main_window_background(),
         window_decorations: Some(WindowDecorations::Client),
+        app_id: Some(APP_ID.to_string()),
         ..Default::default()
+    }
+}
+
+const fn main_window_background() -> WindowBackgroundAppearance {
+    if cfg!(target_os = "linux") {
+        // Transparent background lets X11 client inset edges stay invisible around the frame.
+        WindowBackgroundAppearance::Transparent
+    } else {
+        WindowBackgroundAppearance::Opaque
     }
 }
 
@@ -325,9 +344,14 @@ impl MainWindow {
     }
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.frame = self.frame.clone().resized(viewport_width(window));
+        self.frame = self.frame.clone().resized(viewport_width(window, cx));
         self.notice_layer.install(window, cx);
         self.install_welcome_gate(window, cx);
+        let appearance = cx.observe_window_appearance(window, |_view, window, cx| {
+            window.refresh();
+            cx.notify();
+        });
+        self._subscriptions.push(appearance);
         let preferences = cx.observe_global::<DevicePreferences>(|view, cx| {
             view.timeline
                 .update(cx, |timeline, cx| timeline.refresh_clock(cx));
@@ -580,7 +604,7 @@ impl MainWindow {
     }
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.resize_sidebar_frame(viewport_width(window), window, cx);
+        self.resize_sidebar_frame(viewport_width(window, cx), window, cx);
         self.sync_work_panel_overlay_on_resize(window, cx);
         let (bounds, maximized) = window_bounds_of(window);
         let now = runtime_now(&*cx);
@@ -639,11 +663,14 @@ impl Render for MainWindow {
         } else {
             self.render_frame_content(&theme, main_area, window, cx)
         };
+        let frame = resize_frame_for_window(window, cx);
+        sync_client_inset(window, frame);
         let root = root.child(content_row).child(self.add_step.clone());
         let root = self.with_thread_action_layers(root, cx);
         let root = self.settings_ui.with_screen(root);
         let root = self.settings_reset.with_dialog_layer(root, window, cx);
-        self.notice_layer.with_layer(root, window, cx)
+        let layered = self.notice_layer.with_layer(root, window, cx);
+        wrap_window_frame(layered, &theme, frame, start_window_resize)
     }
 }
 
@@ -657,6 +684,7 @@ impl MainWindow {
         with_window_focus_watcher(
             div()
                 .id("main-window-root")
+                .debug_selector(|| "main-window-root".to_string())
                 .relative()
                 .flex()
                 .flex_col()
@@ -735,57 +763,19 @@ pub(crate) fn current_theme(cx: &App) -> Theme {
         .unwrap_or_else(Theme::light)
 }
 
-fn resolve_initial_placement(cx: &App, saved: Option<Placement>) -> Placement {
-    let displays: Vec<Rect> = cx
-        .displays()
-        .iter()
-        .map(|display| display_rect(display.as_ref()))
-        .collect();
-    let primary = cx.primary_display();
-    let main_display = primary.as_ref().map(|d| display_rect(d.as_ref()));
-    let free_area = primary
-        .as_ref()
-        .map(|d| free_area_rect_from_bounds(d.visible_bounds()));
-    initial_placement(free_area, main_display, saved, &displays)
-}
-
-fn display_rect(display: &dyn PlatformDisplay) -> Rect {
-    let bounds = display.bounds();
-    Rect {
-        x: bounds.origin.x.as_f32().round() as i32,
-        y: bounds.origin.y.as_f32().round() as i32,
-        width: bounds.size.width.as_f32().round() as i32,
-        height: bounds.size.height.as_f32().round() as i32,
-    }
-}
-
-fn free_area_rect_from_bounds(bounds: Bounds<Pixels>) -> Rect {
-    let left = bounds.origin.x.as_f32().ceil() as i32;
-    let top = bounds.origin.y.as_f32().ceil() as i32;
-    let right = (bounds.origin.x.as_f32() + bounds.size.width.as_f32()).floor() as i32;
-    let bottom = (bounds.origin.y.as_f32() + bounds.size.height.as_f32()).floor() as i32;
-    Rect {
-        x: left,
-        y: top,
-        width: right.saturating_sub(left).max(0),
-        height: bottom.saturating_sub(top).max(0),
-    }
-}
-
-fn viewport_width(window: &Window) -> i32 {
-    window.viewport_size().width.as_f32().round() as i32
-}
-
-fn bounds_from_placement(placement: Placement) -> Bounds<Pixels> {
-    Bounds::new(
-        point(px(placement.x as f32), px(placement.y as f32)),
-        size(px(placement.width as f32), px(placement.height as f32)),
-    )
+fn viewport_width(window: &Window, cx: &App) -> i32 {
+    content_viewport_size_for_window(window, cx)
+        .width
+        .as_f32()
+        .round() as i32
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::Bounds;
+
     use super::*;
+    use crate::window_frame::free_area_rect_from_bounds;
 
     #[test]
     fn b6_a3_free_area_rounding_never_grows_the_window_past_the_display() {

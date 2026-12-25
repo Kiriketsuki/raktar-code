@@ -1,3 +1,5 @@
+mod support;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use raktar_app::storage::{
     FileStateStore, LocalStateStore, PREFERENCES_FILE, StorageError, StorageErrorKind,
 };
 use raktar_app::window_placement::Placement;
+use support::state_wait::wait_for_saved_state;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
@@ -105,10 +108,11 @@ fn spec14_b25_b27_sidebar_write_waits_500_ms_after_the_last_change() {
     assert!(!dir.path().join("sidebar.json").exists());
     runner.poll(START_MS + 200 + 500 - 1);
     assert!(!dir.path().join("sidebar.json").exists());
-    runner.poll(START_MS + 200 + 500);
-    assert!(wait_for(|| {
-        store.load_state().sidebar.sidebar_open == Some(true)
-    }));
+    assert!(wait_for_saved_state(
+        &mut runner,
+        START_MS + 200 + 500,
+        || store.load_state().sidebar.sidebar_open == Some(true)
+    ));
     runner.shutdown(START_MS + 1_000);
 }
 
@@ -268,8 +272,7 @@ fn spec14_e12_failed_write_retries_after_the_delay_and_reaches_disk() {
     runner.poll(600 + 500 - 1);
     assert_eq!(good.load_state().sidebar.sidebar_open, None);
     fail.store(false, Ordering::SeqCst);
-    runner.poll(600 + 500);
-    assert!(wait_for(|| {
+    assert!(wait_for_saved_state(&mut runner, 600 + 500, || {
         good.load_state().sidebar.sidebar_open == Some(false)
     }));
     runner.shutdown(2_000);
@@ -348,8 +351,7 @@ fn spec14_e12_slow_retry_after_notice_saves_without_close() {
     fail.store(false, Ordering::SeqCst);
     runner.poll(slow_due - 1);
     assert_eq!(good.load_state().sidebar.sidebar_open, None);
-    runner.poll(slow_due);
-    assert!(wait_for(|| {
+    assert!(wait_for_saved_state(&mut runner, slow_due, || {
         good.load_state().sidebar.sidebar_open == Some(false)
     }));
     runner.shutdown(slow_due + 1_000);
@@ -375,9 +377,7 @@ fn spec14_e12_two_edits_in_one_failure_row_give_one_notice_and_success_resets() 
     assert!(!runner.take_write_failure_notices().any());
     fail.store(false, Ordering::SeqCst);
     let retry_due = runner.latest_due_ms().expect("slow retry due");
-    runner.poll(retry_due);
-    assert!(wait_for(|| {
-        runner.poll(retry_due);
+    assert!(wait_for_saved_state(&mut runner, retry_due, || {
         good.load_state().sidebar.sidebar_open == Some(true)
     }));
     fail.store(true, Ordering::SeqCst);
@@ -742,7 +742,47 @@ fn e13_unreadable_preferences_block_writes_until_a_read_succeeds() {
     runner.save_preferences_now(dark, DeviceSetting::AppearanceMode);
     assert!(wait_for(|| {
         runner.poll(0);
-        store.load_preferences() == dark
+        !runner.has_pending_preferences() && store.load_preferences() == dark
     }));
     runner.shutdown(1_000);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn spec14_e12_windows_open_reader_delays_replace_until_runner_polls_retry() {
+    use raktar_app::local_state::LOCAL_STATE_RETRY_DELAY_MS;
+    use raktar_app::storage::SIDEBAR_FILE;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const WINDOWS_SHARE_READ: u32 = 1;
+    const DRAIN_OFFSET_MS: i64 = 100;
+    const STEP_MS: i64 = 1;
+    let dir = TempDir::new("windows-open-reader");
+    let store = FileStateStore::new(dir.path());
+    store
+        .save_sidebar(&SidebarState::new().set_sidebar_open(true))
+        .expect("seed sidebar");
+    let mut runner = StateWriteRunner::new(store.load_state(), store.clone());
+    runner.set_sidebar_open(false, START_MS);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(WINDOWS_SHARE_READ)
+        .open(dir.path().join(SIDEBAR_FILE))
+        .expect("hold saved file open");
+    runner.poll(DUE_MS);
+    let drain_ms = DUE_MS + DRAIN_OFFSET_MS;
+    assert!(wait_for(|| {
+        runner.poll(drain_ms);
+        runner.latest_due_ms().is_some()
+    }));
+    let retry_due = runner.latest_due_ms().expect("retry deadline");
+    assert_eq!(retry_due, drain_ms + LOCAL_STATE_RETRY_DELAY_MS);
+    assert_eq!(store.load_state().sidebar.sidebar_open, Some(true));
+    drop(held);
+    runner.poll(retry_due - STEP_MS);
+    assert_eq!(store.load_state().sidebar.sidebar_open, Some(true));
+    assert!(wait_for_saved_state(&mut runner, drain_ms, || {
+        store.load_state().sidebar.sidebar_open == Some(false)
+    }));
+    runner.shutdown(retry_due + STEP_MS);
 }

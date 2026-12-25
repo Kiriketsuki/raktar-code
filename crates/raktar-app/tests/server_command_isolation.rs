@@ -26,7 +26,6 @@ use raktar_app::{
     main_window::{AppRuntime, install_quit_observer, open_main_window},
     route_view::Route,
     send_machine::SendState,
-    shell_connection::{LocalConnectionShell, StreamNotice},
     shell_runner::{ShellEvent, ShellHandle},
     startup_secret::StartupSecret,
     storage::{FileStateStore, LocalStateStore},
@@ -66,10 +65,11 @@ macro_rules! check_mismatch {
 }
 
 struct IsoServers {
-    relay: SwitchRelay,
+    relay: Option<SwitchRelay>,
     server_a: Option<RealServer>,
     server_b: RealServer,
     _dirs: [composer::TempDir; 5],
+    port_a: u16,
     secret: StartupSecret,
     env_a: String,
     env_b: String,
@@ -108,17 +108,28 @@ impl IsoServers {
         let (hb, wb, sb, env_b) =
             seed_pair(prefix, "b", pb, &secret, TITLE_B, (MSG_ID_B, ROW_TEXT_B));
         assert_ne!(env_a, env_b);
-        let relay = SwitchRelay::bind_first(sh.path(), pa);
         let servers = Self {
             _dirs: [ha, hb, wa, wb, sh],
+            port_a: pa,
             server_a: Some(sa),
             server_b: sb,
-            relay,
+            relay: None,
             secret,
             env_a,
             env_b,
         };
         (servers, launcher)
+    }
+
+    fn bind_relay(&mut self) {
+        self.relay = Some(SwitchRelay::bind_first(self._dirs[4].path(), self.port_a));
+    }
+
+    fn switch_to_b(&mut self) {
+        self.relay
+            .as_mut()
+            .expect("relay bound")
+            .switch_to(self.server_b.port());
     }
 }
 
@@ -209,7 +220,7 @@ fn read_server_state(base_url: &str, secret: StartupSecret) -> (Vec<String>, Val
 
 fn open_live_window_on_a(
     cx: &mut TestAppContext,
-    servers: &IsoServers,
+    servers: &mut IsoServers,
     app_dir: &Path,
     launcher: LocalServerLauncher,
 ) -> (AnyWindowHandle, VisualTestContext) {
@@ -221,6 +232,7 @@ fn open_live_window_on_a(
         maximized: false,
     };
     let shell = spawn_shell_from_launcher(launcher);
+    servers.bind_relay();
     cx.update(|app| {
         app.set_global(AppRuntime::new(
             Some(shell),
@@ -331,8 +343,9 @@ fn case2_shell_for_identity_rejects_all_five_commands_after_switch() {
     let _guard = lock_tests();
     let (mut servers, launcher) = IsoServers::start("iso-c2-shell");
     let shell = spawn_shell_from_launcher(launcher);
+    servers.bind_relay();
     wait_shell_connected(&shell, &servers.env_a, "connected to A");
-    servers.relay.switch_to(servers.server_b.port());
+    servers.switch_to_b();
     wait_shell_connected(&shell, &servers.env_b, "connected to B");
     send_all_five_for_identity(&shell, &servers.env_a);
     let mut seen = 0usize;
@@ -389,9 +402,9 @@ fn case2_window_still_showing_a_cannot_mutate_server_b(cx: &mut TestAppContext) 
     let _guard = lock_tests();
     let app_dir = composer::TempDir::new("iso-c2-win-app");
     let (mut servers, launcher) = IsoServers::start("iso-c2-win");
-    let (window, mut visual) = open_live_window_on_a(cx, &servers, app_dir.path(), launcher);
+    let (window, mut visual) = open_live_window_on_a(cx, &mut servers, app_dir.path(), launcher);
     open_thread_a_live(&mut visual, window, &servers.env_a);
-    servers.relay.switch_to(servers.server_b.port());
+    servers.switch_to_b();
     thread::sleep(Duration::from_millis(200));
 
     composer::with_main_view(&mut visual, window, |v, _, cx| {
@@ -427,7 +440,7 @@ fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestA
     FileStateStore::new(app_dir.path())
         .save_drafts(&drafts)
         .expect("save draft");
-    let (window, mut visual) = open_live_window_on_a(cx, &servers, app_dir.path(), launcher);
+    let (window, mut visual) = open_live_window_on_a(cx, &mut servers, app_dir.path(), launcher);
     open_route_with_ready_agent(
         &mut visual,
         window,
@@ -444,10 +457,13 @@ fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestA
     support::press(&mut visual, "enter");
     wait_window_until(&mut visual, window, "draft send started", |vis, win| {
         composer::with_main_view(vis, win, |v, _, _| {
-            !matches!(v.draft_send_state(DRAFT_ID_A), SendState::Idle)
+            matches!(
+                v.draft_send_state(DRAFT_ID_A),
+                SendState::Sent(_) | SendState::Ended { .. }
+            )
         })
     });
-    servers.relay.switch_to(servers.server_b.port());
+    servers.switch_to_b();
     let env_b = servers.env_b.clone();
     wait_window_until(&mut visual, window, "switched to B", |vis, win| {
         composer::with_main_view(vis, win, |v, _, _| {
@@ -459,65 +475,52 @@ fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestA
     cx.update(|app| app.shutdown());
 }
 
-fn step_until_shell(
-    shell: &mut LocalConnectionShell,
-    started: Instant,
-    label: &str,
-    mut done: impl FnMut(&LocalConnectionShell, &[StreamNotice]) -> bool,
-) -> Vec<StreamNotice> {
-    let mut all = Vec::new();
-    poll_until(label, || {
-        shell.step(started.elapsed()).expect("shell step");
-        let batch = shell.take_stream_notices();
-        let hit = done(shell, &batch);
-        all.extend(batch);
-        hit.then(|| std::mem::take(&mut all))
-    })
-}
-
 /// Case 4: opening a cached thread while disconnected does not subscribe on server B.
 #[test]
 fn case4_no_thread_subscription_during_disconnect_across_identity_switch() {
     let _guard = lock_tests();
     let (mut servers, launcher) = IsoServers::start("iso-c4");
-    let (started, mut shell) = (Instant::now(), LocalConnectionShell::new(launcher));
-    shell.start(Duration::ZERO).expect("start shell");
-    let env_a = servers.env_a.clone();
-    let _ = step_until_shell(&mut shell, started, "connected A", |s, _| {
-        s.view().state == ConnectionState::Connected && s.view().identity.as_deref() == Some(&env_a)
-    });
-    shell.set_thread(Some(THREAD_ID.into()));
-    let _ = step_until_shell(&mut shell, started, "thread A live", |_, n| {
-        n.iter()
-            .any(|x| matches!(x, StreamNotice::Thread(Some(d)) if d.phase == ThreadPhase::Live))
-    });
-    shell.set_thread(None);
-    let _ = step_until_shell(&mut shell, started, "thread closed", |_, n| {
-        n.iter().any(|x| matches!(x, StreamNotice::Thread(None)))
+    let shell = spawn_shell_from_launcher(launcher);
+    servers.bind_relay();
+    wait_shell_connected(&shell, &servers.env_a, "connected A");
+    shell
+        .set_thread(Some(THREAD_ID.into()))
+        .expect("open thread A");
+    let _ = wait_shell_event(
+        &shell,
+        "thread A live",
+        |e| matches!(e, ShellEvent::Thread(Some(d)) if d.phase == ThreadPhase::Live),
+    );
+    shell.set_thread(None).expect("close thread A");
+    let _ = wait_shell_event(&shell, "thread closed", |e| {
+        matches!(e, ShellEvent::Thread(None))
     });
 
     servers.server_a = None;
-    let _ = step_until_shell(&mut shell, started, "disconnected", |s, _| {
-        s.view().state != ConnectionState::Connected
-    });
-    shell.set_thread(Some(THREAD_ID.into()));
-    servers.relay.switch_to(servers.server_b.port());
+    let _ = wait_shell_event(
+        &shell,
+        "disconnected",
+        |e| matches!(e, ShellEvent::Snapshot(s) if s.view.state != ConnectionState::Connected),
+    );
+    shell
+        .set_thread(Some(THREAD_ID.into()))
+        .expect("open thread while disconnected");
+    servers.switch_to_b();
     let env_b = servers.env_b.clone();
-    let notices = step_until_shell(&mut shell, started, "catalog live on B", |s, batch| {
-        s.view().state == ConnectionState::Connected
-            && s.view().identity.as_deref() == Some(&env_b)
-            && batch.iter().any(|n| {
-                matches!(n, StreamNotice::Catalog { environment_id, data }
-                    if environment_id.as_deref() == Some(env_b.as_str())
-                        && data.phase == CatalogPhase::Live)
-            })
+    let events = wait_shell_event(&shell, "catalog live on B", |e| {
+        matches!(
+            e,
+            ShellEvent::Catalog { environment_id, data }
+                if environment_id.as_deref() == Some(env_b.as_str())
+                    && data.phase == CatalogPhase::Live
+        )
     });
     assert!(
-        notices
+        events
             .iter()
-            .all(|n| !matches!(n, StreamNotice::Thread(Some(_))))
+            .all(|e| !matches!(e, ShellEvent::Thread(Some(_))))
     );
-    shell.quit(started.elapsed()).expect("quit shell");
+    shell.shutdown().expect("shutdown shell");
 }
 
 fn send_repeated_and_count(

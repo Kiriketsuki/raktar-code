@@ -15,10 +15,12 @@ use crate::notice_view::NoticeActionActivated;
 use crate::notices::{Notice, NoticeKind};
 use crate::open_parts_state::OpenPartsState;
 use crate::settings_reset_model::{
-    ResetDialogContent, ResetDialogState, SettingsProblemBanner, SettingsResetAction,
-    SettingsResetEvent, SettingsResetModel, read_settings_file_problem,
+    BindingProblemNoticeModel, ResetDialogContent, ResetDialogState, SettingsProblemBanner,
+    SettingsResetAction, SettingsResetEvent, SettingsResetModel, read_settings_file_problem,
 };
-use crate::settings_reset_texts::{SETTINGS_REJECTED_NOTICE_ID, SETTINGS_RESET_ACTION_ID};
+use crate::settings_reset_texts::{
+    KEYBOARD_BINDING_PROBLEM_NOTICE_ID, SETTINGS_REJECTED_NOTICE_ID, SETTINGS_RESET_ACTION_ID,
+};
 
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
 
@@ -37,6 +39,7 @@ type IdSourceFn = Box<dyn FnMut() -> Result<String, IdError>>;
 
 pub struct SettingsResetHost {
     pub(crate) model: SettingsResetModel,
+    pub(crate) binding_problem: BindingProblemNoticeModel,
     pub(crate) dialog: Entity<DialogView>,
     pub(crate) reset_call: Option<Arc<dyn SettingsResetCall>>,
     id_source: Option<IdSourceFn>,
@@ -48,6 +51,7 @@ impl SettingsResetHost {
         let dialog = cx.new(|cx| DialogView::new(cx, open_parts));
         Self {
             model: SettingsResetModel::new(),
+            binding_problem: BindingProblemNoticeModel::new(),
             dialog,
             reset_call: None,
             id_source: None,
@@ -185,6 +189,30 @@ impl MainWindow {
         };
         let problem = read_settings_file_problem(&parts.server_settings);
         self.apply_settings_reset_event(SettingsResetEvent::EnvironmentLive { problem }, None, cx);
+    }
+
+    pub(crate) fn sync_binding_problem_notice(&mut self, cx: &mut Context<Self>) {
+        let EnvironmentViewData::Live(parts) = &self.environment else {
+            return;
+        };
+        let first = parts
+            .keyboard_bindings
+            .problems
+            .first()
+            .map(|problem| problem.message.clone());
+        let model = std::mem::take(&mut self.settings_reset.binding_problem);
+        let (next, notice_text) = model.apply_live_problems(first);
+        self.settings_reset.binding_problem = next;
+        if let Some(text) = notice_text {
+            self.push_notice(
+                Notice::timed(
+                    KEYBOARD_BINDING_PROBLEM_NOTICE_ID,
+                    NoticeKind::Warning,
+                    text,
+                ),
+                cx,
+            );
+        }
     }
 
     pub(crate) fn on_settings_reset_notice_dismissed(&mut self, id: &str, cx: &mut Context<Self>) {

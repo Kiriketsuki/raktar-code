@@ -56,9 +56,13 @@ impl MainWindow {
             return;
         }
         let sync_reset = should_sync_settings_reset(&self.environment, &data);
+        let sync_binding_problem = should_sync_binding_problems(&self.environment, &data);
         self.environment = data;
         if sync_reset {
             self.sync_settings_reset_environment(cx);
+        }
+        if sync_binding_problem {
+            self.sync_binding_problem_notice(cx);
         }
         self.sync_chooser_popup(cx);
         self.sync_shortcuts(cx);
@@ -91,6 +95,19 @@ fn should_sync_settings_reset(previous: &EnvironmentViewData, next: &Environment
     match (previous, next) {
         (EnvironmentViewData::Live(prev_parts), EnvironmentViewData::Live(next_parts)) => {
             prev_parts.server_settings != next_parts.server_settings
+        }
+        (_, EnvironmentViewData::Live(_)) => true,
+        (_, EnvironmentViewData::NotReadYet | EnvironmentViewData::NotLive(_)) => false,
+    }
+}
+
+fn should_sync_binding_problems(
+    previous: &EnvironmentViewData,
+    next: &EnvironmentViewData,
+) -> bool {
+    match (previous, next) {
+        (EnvironmentViewData::Live(prev_parts), EnvironmentViewData::Live(next_parts)) => {
+            prev_parts.keyboard_bindings.problems != next_parts.keyboard_bindings.problems
         }
         (_, EnvironmentViewData::Live(_)) => true,
         (_, EnvironmentViewData::NotReadYet | EnvironmentViewData::NotLive(_)) => false,

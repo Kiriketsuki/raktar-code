@@ -3,6 +3,7 @@
 use raktar_client::{ClientError, ClientErrorKind, CommandRefusal};
 use raktar_wire::{ErrorReason, ErrorTag, SETTINGS_FILE_NOT_REJECTED, Scope};
 
+pub const KEYBOARD_BINDING_PROBLEM_NOTICE_ID: &str = "keyboard-binding-problem";
 pub const SETTINGS_REJECTED_NOTICE_ID: &str = "settings-file-rejected";
 pub const SETTINGS_RESET_ACTION_ID: &str = "settings-file-reset";
 pub const SETTINGS_RESET_SUCCESS_NOTICE_ID: &str = "settings-file-reset-success";

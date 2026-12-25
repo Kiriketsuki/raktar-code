@@ -370,6 +370,37 @@ impl SettingsResetModel {
     }
 }
 
+/// Pure state machine for the keyboard binding problem notice of spec 15 B159.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BindingProblemNoticeModel {
+    last_shown_message: Option<String>,
+}
+
+impl BindingProblemNoticeModel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn apply_live_problems(mut self, first_message: Option<String>) -> (Self, Option<String>) {
+        let normalized = first_message
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
+        match normalized {
+            Some(message) => {
+                if self.last_shown_message.as_deref() == Some(message.as_str()) {
+                    return (self, None);
+                }
+                self.last_shown_message = Some(message.clone());
+                (self, Some(message))
+            }
+            None => {
+                self.last_shown_message = None;
+                (self, None)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "settings_reset_model_tests.rs"]
 mod tests;

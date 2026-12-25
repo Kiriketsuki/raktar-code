@@ -576,3 +576,24 @@ fn b185_b186_narrow_short_viewport_bounds_stay_inside_window() {
     assert_near(notice_tiny_w, 0.0);
     assert_near(notice_tiny_h, 0.0);
 }
+
+#[test]
+fn a43_b159_binding_problem_notice_shows_first_message_once_and_skips_reconnect() {
+    let first = "Rule 1 for new_thread has an unreadable chord.".to_string();
+    let second = "Rule 2 for stop_work has an unreadable condition.".to_string();
+
+    let (model, shown) = BindingProblemNoticeModel::new().apply_live_problems(Some(first.clone()));
+    assert_eq!(shown.as_deref(), Some(first.as_str()));
+
+    let (model, reconnect) = model.apply_live_problems(Some(first.clone()));
+    assert_eq!(reconnect, None);
+
+    let (model, changed) = model.apply_live_problems(Some(second.clone()));
+    assert_eq!(changed.as_deref(), Some(second.as_str()));
+
+    let (model, cleared) = model.apply_live_problems(None);
+    assert_eq!(cleared, None);
+
+    let (_model, shown_again) = model.apply_live_problems(Some(first.clone()));
+    assert_eq!(shown_again.as_deref(), Some(first.as_str()));
+}

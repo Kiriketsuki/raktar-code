@@ -14,20 +14,21 @@ use gpui::{
 };
 use raktar_app::client_ids::IdError;
 use raktar_app::dialog::{Dialog, DialogView};
-use raktar_app::environment_bindings::KeyboardBindings;
+use raktar_app::environment_bindings::{KeyboardBindingProblem, KeyboardBindings};
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::EnvironmentParts;
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
+use raktar_app::notices::NoticeKind;
 use raktar_app::preferences::DevicePreferences;
 use raktar_app::route_view::CatalogData;
 use raktar_app::settings_model::SettingsPageId;
 use raktar_app::settings_reset_host::SettingsResetCall;
 use raktar_app::settings_reset_model::ResetDialogState;
 use raktar_app::settings_reset_texts::{
-    RESET_ALREADY_CLEAR_NOTICE, RESET_CONTROL_ARIA_LABEL, RESET_CONTROL_LABEL,
-    RESET_DIALOG_BUSY_LABEL, RESET_DIALOG_TEXT, RESET_DIALOG_TITLE, RESET_SUCCESS_NOTICE,
-    SETTINGS_REJECTED_NOTICE_ID, SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID,
+    KEYBOARD_BINDING_PROBLEM_NOTICE_ID, RESET_ALREADY_CLEAR_NOTICE, RESET_CONTROL_ARIA_LABEL,
+    RESET_CONTROL_LABEL, RESET_DIALOG_BUSY_LABEL, RESET_DIALOG_TEXT, RESET_DIALOG_TITLE,
+    RESET_SUCCESS_NOTICE, SETTINGS_REJECTED_NOTICE_ID, SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID,
     SETTINGS_RESET_FAILED_NOTICE_ID, SETTINGS_RESET_ID_FAILED_NOTICE_ID,
     SETTINGS_RESET_SUCCESS_NOTICE_ID,
 };
@@ -290,8 +291,11 @@ fn a45_b164_settings_notice_shows_once_skips_reconnect_removes_on_clear_and_reap
 ) {
     let (_dir, window, mut visual, _call) = open_window(cx, "b164", NORMAL_WIDTH, NORMAL_HEIGHT);
     deliver_live_environment(&mut visual, window, Some(PROBLEM_TEXT));
-    let ids = with_main_view(&mut visual, window, |view, _, cx| view.notice_ids(cx));
+    let (ids, kinds) = with_main_view(&mut visual, window, |view, _, cx| {
+        (view.notice_ids(cx), view.notice_kinds(cx))
+    });
     assert_eq!(ids, vec![SETTINGS_REJECTED_NOTICE_ID.to_string()]);
+    assert_eq!(kinds, vec![NoticeKind::Warning]);
     assert!(visual.debug_bounds(NOTICE_ACTION_SELECTOR).is_some());
 
     deliver_not_live_environment(&mut visual, window, Some(PROBLEM_TEXT));
@@ -432,6 +436,7 @@ fn a51_b184_b187_e25_e26_external_clear_conflict_and_failure_keep_notice_and_dia
             .settings_reset_dialog_state()),
         ResetDialogState::Open
     );
+    deliver_not_live_environment(&mut visual, window, Some(PROBLEM_TEXT));
     deliver_live_environment(&mut visual, window, None);
     assert!(visual.debug_bounds(DIALOG_SELECTOR).is_none());
 }
@@ -640,4 +645,59 @@ fn b60_enter_and_space_activate_notice_providers_and_dialog_controls(cx: &mut Te
     assert!(visual.debug_bounds(DIALOG_SELECTOR).is_some());
     activate_with_key(&mut visual, DIALOG_CONFIRM_SELECTOR, "space");
     assert_eq!(call.commands().len(), 2);
+}
+
+fn binding_problem_parts(messages: &[&str]) -> Arc<EnvironmentParts> {
+    let problems = messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| KeyboardBindingProblem {
+            kind: "unreadable-rule".to_string(),
+            place: index + 1,
+            message: (*message).to_string(),
+        })
+        .collect();
+    Arc::new(EnvironmentParts {
+        environment_profile: Arc::new(json!({ "display_name": "Local" })),
+        server_settings: Arc::new(json!({ "display_name": "" })),
+        keyboard_bindings: Arc::new(KeyboardBindings {
+            effective: Vec::new(),
+            problems,
+        }),
+        provider_records: Arc::new(json!([])),
+        local_agent_settings: Arc::new(Vec::new()),
+        startup_report: Arc::new(None),
+    })
+}
+
+#[gpui::test]
+fn a43_b159_binding_problem_notice_shows_first_message_once_and_skips_reconnect(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual, _call) = open_window(cx, "a43", NORMAL_WIDTH, NORMAL_HEIGHT);
+    let first = "Rule 1 for new_thread has an unreadable chord.";
+    let second = "Rule 2 for stop_work has an unreadable condition.";
+    let parts = binding_problem_parts(&[first, second]);
+
+    deliver_live_parts(&mut visual, window, Arc::clone(&parts));
+    let (ids, texts, kinds) = with_main_view(&mut visual, window, |v, _, cx| {
+        (v.notice_ids(cx), v.notice_texts(cx), v.notice_kinds(cx))
+    });
+    assert_eq!(ids, vec![KEYBOARD_BINDING_PROBLEM_NOTICE_ID.to_string()]);
+    assert_eq!(texts, vec![first.to_string()]);
+    assert_eq!(kinds, vec![NoticeKind::Warning]);
+
+    click(&mut visual, NOTICE_CLOSE_SELECTOR);
+    assert!(with_main_view(&mut visual, window, |v, _, cx| v.notice_ids(cx)).is_empty());
+
+    let not_live = EnvironmentViewData::NotLive(Arc::clone(&parts));
+    with_main_view(&mut visual, window, |v, _, cx| {
+        v.apply_environment_data(not_live, cx);
+    });
+    deliver_live_parts(&mut visual, window, parts);
+    assert!(with_main_view(&mut visual, window, |v, _, cx| v.notice_ids(cx)).is_empty());
+
+    deliver_live_parts(&mut visual, window, binding_problem_parts(&[second]));
+    let texts = with_main_view(&mut visual, window, |v, _, cx| v.notice_texts(cx));
+    assert_eq!(texts, vec![second.to_string()]);
 }

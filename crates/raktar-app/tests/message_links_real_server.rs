@@ -286,6 +286,23 @@ fn settle_draws(visual: &mut VisualTestContext) {
     }
 }
 
+fn a11y_contains_text(tree: &str, needle: &str) -> bool {
+    let root: serde_json::Value = serde_json::from_str(tree).expect("a11y json");
+    let Some(nodes) = root.get("nodes").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    nodes.values().any(|node| {
+        let Some(aria) = node.get("aria") else {
+            return false;
+        };
+        ["label", "value", "description"].iter().any(|field| {
+            aria.get(*field)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|text| text.contains(needle))
+        })
+    })
+}
+
 fn assert_16_a3_02_and_06_open_and_center(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
@@ -409,9 +426,18 @@ fn assert_16_a5_07_missing_file(
     );
     assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_none());
     let tree = support::a11y_tree(visual);
-    assert!(tree.contains(file_preview_texts::REASON_FILE_ACCESS_FAILED_TEXT));
-    assert!(tree.contains(&file_preview_texts::attempted_path_text("src/missing.rs")));
-    assert!(tree.contains(&file_preview_texts::folder_path_text(workspace_folder)));
+    assert!(a11y_contains_text(
+        &tree,
+        file_preview_texts::REASON_FILE_ACCESS_FAILED_TEXT
+    ));
+    assert!(a11y_contains_text(
+        &tree,
+        &file_preview_texts::attempted_path_text("src/missing.rs")
+    ));
+    assert!(a11y_contains_text(
+        &tree,
+        &file_preview_texts::folder_path_text(workspace_folder)
+    ));
 }
 
 fn assert_16_a5_09_folder_error(

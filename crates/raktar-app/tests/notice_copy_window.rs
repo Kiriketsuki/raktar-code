@@ -135,12 +135,15 @@ fn open_connected_thread_window(
     (dir, window, visual)
 }
 
-fn floating_notice_row_edge_point(visual: &mut VisualTestContext) -> Point<Pixels> {
-    let row = visual.debug_bounds("notice-item-0").expect("notice row");
-    let text = visual.debug_bounds("notice-text-0").expect("notice text");
-    let copy = visual
-        .debug_bounds("notice-reason-copy-0")
-        .expect("reason copy");
+fn floating_notice_points(
+    visual: &mut VisualTestContext,
+    row_sel: &'static str,
+    text_sel: &'static str,
+    copy_sel: &'static str,
+) -> [Point<Pixels>; 3] {
+    let row = visual.debug_bounds(row_sel).expect("notice row");
+    let text = visual.debug_bounds(text_sel).expect("notice text");
+    let copy = visual.debug_bounds(copy_sel).expect("reason copy");
     let edge = point(
         px((text.right().as_f32() + copy.origin.x.as_f32()) * 0.5),
         row.center().y,
@@ -149,7 +152,14 @@ fn floating_notice_row_edge_point(visual: &mut VisualTestContext) -> Point<Pixel
         edge.x > text.right() && edge.x < copy.origin.x,
         "expected free row gap between text={text:?} and copy={copy:?}"
     );
-    edge
+    [edge, copy.center(), text.center()]
+}
+
+fn point_in_bounds(bounds: Bounds<Pixels>, pt: Point<Pixels>) -> bool {
+    pt.x >= bounds.origin.x
+        && pt.x <= bounds.right()
+        && pt.y >= bounds.origin.y
+        && pt.y <= bounds.bottom()
 }
 
 fn rects_overlap(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
@@ -289,22 +299,21 @@ fn h1_connection_notice_wraps_cleanly_at_400x360_in_copy_and_copied_states(
     assert_layout_fits_small_window(&mut visual, STANDING_TEXT_ID, &parts, "Conn+Copied");
 }
 
-fn overlay_dim_notice_edge_point(visual: &mut VisualTestContext) -> Point<Pixels> {
-    let row = visual.debug_bounds("notice-item-0").expect("notice row");
-    let close = visual.debug_bounds("notice-close-0").expect("close");
-    let dim = visual
-        .debug_bounds("sidebar-overlay-dim")
-        .expect("overlay dim");
-    let edge = point(close.center().x, row.origin.y + px(2.0));
-    assert!(
-        edge.x > dim.origin.x && edge.x < dim.right(),
-        "expected notice edge over overlay dim: edge={edge:?} dim={dim:?}"
-    );
-    assert!(
-        edge.y >= row.origin.y && edge.y < close.origin.y,
-        "expected free row edge above close: edge={edge:?} row={row:?} close={close:?}"
-    );
-    edge
+fn sidebar_overlay_open(visual: &mut VisualTestContext, window: AnyWindowHandle) -> bool {
+    with_main_view(visual, window, |view, _, _| {
+        view.sidebar_frame().overlay_open()
+    })
+}
+
+fn assert_points_over_sidebar_rows(visual: &mut VisualTestContext, points: [Point<Pixels>; 3]) {
+    let row_t1 = visual.debug_bounds("thread-row:t1").expect("row t1");
+    let row_t2 = visual.debug_bounds("thread-row:t2").expect("row t2");
+    for pt in points {
+        assert!(
+            point_in_bounds(row_t1, pt) || point_in_bounds(row_t2, pt),
+            "expected {pt:?} over sidebar overlay rows {row_t1:?} or {row_t2:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -312,43 +321,45 @@ fn h2_floating_notice_row_edge_copy_and_text_block_overlay_until_dismissed(
     cx: &mut TestAppContext,
 ) {
     let (_dir, window, mut visual) = open_connected_thread_window(cx, "notice-occlude-overlay");
-    visual.simulate_resize(size(px(500.0), px(640.0)));
+    visual.simulate_resize(size(px(740.0), px(640.0)));
     support::draw(&mut visual);
     with_main_view(&mut visual, window, |view, window, cx| {
         view.toggle_sidebar(window, cx);
         view.push_notice(
+            Notice::timed("occ-1", NoticeKind::Error, "Save failed: disk full")
+                .with_reason("disk full"),
+            cx,
+        );
+        view.push_notice(
             Notice::timed(
-                "occ-1",
-                NoticeKind::Error,
-                "Save failed: disk full on the local drive and no spare space remains",
-            )
-            .with_reason("disk full"),
+                "occ-spacer",
+                NoticeKind::Info,
+                "Spacer line one\nSpacer line two",
+            ),
             cx,
         );
     });
     support::draw(&mut visual);
-    let edge = overlay_dim_notice_edge_point(&mut visual);
-    let copy = visual.debug_bounds("notice-reason-copy-0").expect("copy");
-    let text = visual.debug_bounds("notice-text-0").expect("text");
-    for pt in [edge, copy.center(), text.center()] {
+    let points = floating_notice_points(
+        &mut visual,
+        "notice-item-1",
+        "notice-text-1",
+        "notice-reason-copy-1",
+    );
+    assert_points_over_sidebar_rows(&mut visual, points);
+    for pt in points {
         visual.simulate_click(pt, Modifiers::none());
         support::draw(&mut visual);
-        assert!(visual.debug_bounds("notice-item-0").is_some());
-        assert!(with_main_view(&mut visual, window, |v, _, _| {
-            v.sidebar_frame().overlay_open()
-        }));
+        assert!(visual.debug_bounds("notice-item-1").is_some());
+        assert!(sidebar_overlay_open(&mut visual, window));
     }
-    let close = visual.debug_bounds("notice-close-0").expect("close");
+    let close = visual.debug_bounds("notice-close-1").expect("close");
     visual.simulate_click(close.center(), Modifiers::none());
     support::draw(&mut visual);
-    assert!(with_main_view(&mut visual, window, |v, _, _| {
-        v.sidebar_frame().overlay_open()
-    }));
-    visual.simulate_click(edge, Modifiers::none());
+    assert!(sidebar_overlay_open(&mut visual, window));
+    visual.simulate_click(points[0], Modifiers::none());
     support::draw(&mut visual);
-    assert!(!with_main_view(&mut visual, window, |v, _, _| {
-        v.sidebar_frame().overlay_open()
-    }));
+    assert!(!sidebar_overlay_open(&mut visual, window));
 }
 
 #[gpui::test]
@@ -364,11 +375,21 @@ fn h2_floating_notice_row_edge_copy_and_text_block_add_step_until_dismissed(
         );
     });
     support::draw(&mut visual);
-    assert!(visual.debug_bounds("add-step-panel").is_some());
-    let edge = floating_notice_row_edge_point(&mut visual);
-    let copy = visual.debug_bounds("notice-reason-copy-0").expect("copy");
-    let text = visual.debug_bounds("notice-text-0").expect("text");
-    for pt in [edge, copy.center(), text.center()] {
+    let backdrop = visual.debug_bounds("add-step").expect("add step backdrop");
+    let panel = visual
+        .debug_bounds("add-step-panel")
+        .expect("add step panel");
+    let points = floating_notice_points(
+        &mut visual,
+        "notice-item-0",
+        "notice-text-0",
+        "notice-reason-copy-0",
+    );
+    for pt in points {
+        assert!(
+            point_in_bounds(backdrop, pt) && !point_in_bounds(panel, pt),
+            "expected {pt:?} over add-step dim {backdrop:?} outside {panel:?}"
+        );
         visual.simulate_click(pt, Modifiers::none());
         support::draw(&mut visual);
         assert!(
@@ -380,7 +401,7 @@ fn h2_floating_notice_row_edge_copy_and_text_block_add_step_until_dismissed(
     visual.simulate_click(close.center(), Modifiers::none());
     support::draw(&mut visual);
     assert!(visual.debug_bounds("add-step-panel").is_some());
-    visual.simulate_click(edge, Modifiers::none());
+    visual.simulate_click(points[0], Modifiers::none());
     support::draw(&mut visual);
     assert!(
         visual.debug_bounds("add-step-panel").is_none(),

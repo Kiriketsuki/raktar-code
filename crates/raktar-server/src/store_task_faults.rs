@@ -1,6 +1,85 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use raktar_store::{Store, StoreError};
+use tokio::sync::oneshot;
+
+use crate::logging::COMPONENT;
+use crate::store_task::{StoreHandle, StoreTaskError};
+
+pub(crate) enum StoreTestAction {
+    CapPages {
+        reply: oneshot::Sender<Result<i64, StoreError>>,
+    },
+    SetMaxPageCount {
+        pages: i64,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    FailNextCommitWithSqliteCode {
+        code: i32,
+        reply: oneshot::Sender<()>,
+    },
+}
+
+impl StoreHandle {
+    pub async fn cap_pages_for_test(&self) -> Result<i64, StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.send_test_action(StoreTestAction::CapPages { reply })
+            .await?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
+    pub async fn set_max_page_count_for_test(&self, pages: i64) -> Result<(), StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.send_test_action(StoreTestAction::SetMaxPageCount { pages, reply })
+            .await?;
+        match reply_rx.await {
+            Ok(result) => result.map_err(StoreTaskError::Store),
+            Err(_) => Err(StoreTaskError::Unavailable),
+        }
+    }
+
+    pub async fn fail_next_commit_with_sqlite_code(&self, code: i32) -> Result<(), StoreTaskError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.send_test_action(StoreTestAction::FailNextCommitWithSqliteCode { code, reply })
+            .await?;
+        reply_rx.await.map_err(|_| StoreTaskError::Unavailable)
+    }
+}
+
+pub(crate) fn handle_test_action(store: &mut Store, action: StoreTestAction) {
+    match action {
+        StoreTestAction::CapPages { reply } => {
+            send_test_reply(reply, store.cap_pages_for_test(), "cap pages");
+        }
+        StoreTestAction::SetMaxPageCount { pages, reply } => {
+            send_test_reply(
+                reply,
+                store.set_max_page_count_for_test(pages),
+                "set max page count",
+            );
+        }
+        StoreTestAction::FailNextCommitWithSqliteCode { code, reply } => {
+            store.fail_next_commit_with_sqlite_code(code);
+            send_test_reply(reply, (), "arm sqlite commit fault");
+        }
+    }
+}
+
+fn send_test_reply<T>(reply: oneshot::Sender<T>, value: T, operation: &'static str) {
+    if reply.send(value).is_err() {
+        tracing::debug!(
+            component = COMPONENT,
+            event = "store_test_reply_dropped",
+            operation = operation,
+            message = "store test action receiver dropped"
+        );
+    }
+}
+
 /// Injects deterministic store failures for tests behind the test-support feature.
 #[derive(Clone, Default)]
 pub(crate) struct StoreTaskFaults {

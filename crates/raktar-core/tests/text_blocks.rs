@@ -334,3 +334,179 @@ fn a43_stream_steps_match_the_spec() {
     let (_, release) = quiet(stream, 2_100);
     assert_release(release, Some("One.\n\nThree"));
 }
+
+const ONE_MB_PART_COUNT: usize = 200_000;
+const SAMPLE_CHECK_INTERVAL: usize = 40_000;
+
+fn push_one_megabyte(prefix: &str, part: &str, now_ms: u64) -> TextStream {
+    let (mut stream, _) = push(TextStream::default(), prefix, 0);
+    assert_eq!(stream.bytes_scanned(), prefix.len() as u64);
+    for index in 0..ONE_MB_PART_COUNT {
+        let before = stream.bytes_scanned();
+        let (next, _) = push(stream, part, now_ms);
+        if index % SAMPLE_CHECK_INTERVAL == 0 {
+            assert_eq!(next.bytes_scanned() - before, part.len() as u64);
+        }
+        stream = next;
+    }
+    assert_eq!(stream.bytes_scanned(), stream.full_text().len() as u64);
+    stream
+}
+
+#[test]
+// Issue 478 and Spec 05 B133 and B139: incremental scan reads only each new part and resets on replace.
+fn b133_b139_incremental_scan_reads_only_new_part_for_1mb_and_resets_on_replace() {
+    let multiline = push_one_megabyte("```\n", "aaaa\n", 0);
+    assert_eq!(
+        multiline.bytes_scanned(),
+        multiline.full_text().len() as u64
+    );
+
+    let single_line = push_one_megabyte("```\n", "aaaaa", 0);
+    assert_eq!(
+        single_line.bytes_scanned(),
+        single_line.full_text().len() as u64
+    );
+
+    let after_release = push_one_megabyte("Start.\n\n```\n", "aaaa\n", 500);
+    assert_eq!(after_release.shown_text(), "Start.\n\n");
+    let before_replace = after_release.bytes_scanned();
+    let replacement = "Replaced.\n\nNext";
+    let (replaced, release) = snapshot(after_release, replacement, 1_000);
+    assert_release(release, Some("Replaced.\n\n"));
+    assert_eq!(
+        replaced.bytes_scanned() - before_replace,
+        replacement.len() as u64
+    );
+}
+
+#[test]
+// Issue 478 and Spec 05 B134: backtick info string with a backtick opens no code block, tilde can.
+fn b134_backtick_fence_with_backtick_in_rest_opens_no_code_block_but_tilde_fence_can() {
+    let (_, release) = snapshot(
+        TextStream::default(),
+        "Intro.\n```code``` and more text\n\nNext",
+        0,
+    );
+    assert_release(release, Some("Intro.\n```code``` and more text\n\n"));
+
+    let (_, release) = snapshot(TextStream::default(), "Intro.\n```rust `bad`\n\nNext", 0);
+    assert_release(release, Some("Intro.\n```rust `bad`\n\n"));
+
+    let (next, release) = snapshot(TextStream::default(), "Intro.\n~~~`code`~~~\n\nInside\n", 0);
+    assert_release(release, None);
+    let (_, release) = snapshot(next, "Intro.\n~~~`code`~~~\n\nInside\n~~~\nDone", 500);
+    assert_release(release, Some("Intro.\n~~~`code`~~~\n\nInside\n~~~\n"));
+
+    let (next, release) = push(TextStream::default(), "Intro.\n```", 0);
+    assert_release(release, None);
+    let (_, release) = push(next, "code``` and more\n\nNext", 500);
+    assert_release(release, Some("Intro.\n```code``` and more\n\n"));
+}
+
+fn assert_incremental_matches_replace(text: &str) {
+    let mut pushed = TextStream::default();
+    let mut replaced = TextStream::default();
+    let mut end = 0usize;
+    for (step_index, character) in text.chars().enumerate() {
+        let next_end = end + character.len_utf8();
+        let chunk = &text[end..next_end];
+        let prefix = &text[..next_end];
+        let now_ms = u64::try_from(step_index).expect("step fits") * TEXT_STEP_INTERVAL_MS;
+        let (next_pushed, push_release) = push(pushed, chunk, now_ms);
+        let (next_replaced, replace_release) = snapshot(replaced, prefix, now_ms);
+        assert_eq!(
+            push_release, replace_release,
+            "release mismatch at {prefix:?}"
+        );
+        assert_eq!(
+            next_pushed.shown_text(),
+            next_replaced.shown_text(),
+            "shown_text mismatch at {prefix:?}"
+        );
+        assert_eq!(
+            next_pushed.full_text(),
+            next_replaced.full_text(),
+            "full_text mismatch at {prefix:?}"
+        );
+        assert_eq!(
+            next_pushed.quiet_deadline_ms(),
+            next_replaced.quiet_deadline_ms(),
+            "quiet_deadline_ms mismatch at {prefix:?}"
+        );
+        pushed = next_pushed;
+        replaced = next_replaced;
+        end = next_end;
+    }
+}
+
+fn assert_bold_and_heading_outcomes() {
+    for waiting in [
+        "**Plan**",
+        "**Plan**:",
+        "__Plan__",
+        "**Plan** :",
+        "***a**",
+        "*****",
+        "_____",
+    ] {
+        let (_, release) = snapshot(
+            TextStream::default(),
+            &format!("Intro.\n\n{waiting}\n\n"),
+            0,
+        );
+        assert_release(release, Some("Intro.\n\n"));
+    }
+    for releasing in [
+        "****",
+        "**a**b**",
+        "**a**::",
+        "****a**",
+        "**a****",
+        "______",
+        "####### Not",
+    ] {
+        let text = format!("Intro.\n\n{releasing}\n\n");
+        let (_, release) = snapshot(TextStream::default(), &text, 0);
+        assert_release(release, Some(text.as_str()));
+    }
+}
+
+#[test]
+// Issue 478 and Spec 05 B134 and B135: incremental push matches replace across markdown cases.
+fn b134_b135_incremental_push_matches_replace_across_markdown_cases() {
+    let cases = [
+        "One.\r\n\r\nTwo",
+        "One.\rTwo.\n\nThree",
+        "One.\r\r\n\r\nTwo",
+        "Intro.\r\n## Plan\r\n\r\nStep.\r\n\r\nNext",
+        "Intro.\r\n```\r\nline\r\n```\r\nDone",
+        "# Top\n\nBody\n\nNext",
+        "Intro.\n## Plan\nStep",
+        "Intro.\n####### Not heading\n\nNext",
+        "Intro.\n\n**Plan**\n\nStep.\n\nNext",
+        "Intro.\n\n**Plan**:\n\nStep.\n\nNext",
+        "Intro.\n\n__Plan__\n\nStep.\n\nNext",
+        "Intro.\n\n**Plan** :\n\nStep.\n\nNext",
+        "Intro.\n\n***a**\n\nStep.\n\nNext",
+        "Intro.\n\n****\n\nStep.\n\nNext",
+        "Intro.\n\n*****\n\nStep.\n\nNext",
+        "Intro.\n\n**a**b**\n\nStep.\n\nNext",
+        "Intro.\n\n**a**::\n\nStep.\n\nNext",
+        "Intro.\n\n****a**\n\nStep.\n\nNext",
+        "Intro.\n\n**a****\n\nStep.\n\nNext",
+        "Intro.\n\n______\n\nStep.\n\nNext",
+        "Intro.\n\n_____\n\nStep.\n\nNext",
+        "Intro.\n- a\n* b\n1. c\n12) d\n-no\n\nNext",
+        "Intro.\n````\n```\ninside\n```\n````\nDone",
+        "Intro.\n~~~~\n~~~\ninside\n~~~\n~~~~\nDone",
+        "Intro.\n```code``` text\n\nNext",
+        "Intro.\n~~~`code`\n\ninside\n~~~\nDone",
+        "Intro.\n\n**日本語**:\n\nDone 😀\n\nEnd",
+        "Intro.\n\n```rust\nlet x = \"😀\";\n```\nNext",
+    ];
+    for case in cases {
+        assert_incremental_matches_replace(case);
+    }
+    assert_bold_and_heading_outcomes();
+}

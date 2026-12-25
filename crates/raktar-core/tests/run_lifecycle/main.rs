@@ -332,6 +332,7 @@ fn pending_command(
         detail: "Run the tests".to_string(),
         paths_unknown: false,
         reason: None,
+        tool_item_id: None,
     }
 }
 

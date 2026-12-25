@@ -63,20 +63,7 @@ impl MainWindow {
         let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().open(route);
-        if self.route_is_missing_draft(cx) {
-            self.replace_route(Route::Home, window, cx);
-            return;
-        }
-        self.maybe_start_home_draft(cx);
-        self.sync_thread_visit(Some(window.is_window_active()), cx);
-        self.sync_work_panel_overlay(Some(&mut *window), cx);
-        self.sync_thread(before, cx);
-        self.sync_run_failure_notice(cx);
-        self.sync_composer_for_route(cx);
-        if popup_open {
-            self.focus_after_popup_route_change(window, cx);
-        }
-        cx.notify();
+        self.finish_route_change(before, popup_open, window, cx);
     }
 
     pub fn replace_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -85,9 +72,18 @@ impl MainWindow {
         let popup_open = self.chooser_popup_open(cx);
         let before = self.current_thread_id();
         self.view = self.view.clone().replace(route);
+        self.finish_route_change(before, popup_open, window, cx);
+    }
+
+    fn finish_route_change(
+        &mut self,
+        before: Option<String>,
+        popup_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.route_is_missing_draft(cx) {
-            self.replace_route(Route::Home, window, cx);
-            return;
+            self.view = self.view.clone().replace(Route::Home);
         }
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(Some(window.is_window_active()), cx);
@@ -107,10 +103,14 @@ impl MainWindow {
         let before = self.current_thread_id();
         self.view = self.view.clone().apply_catalog(data);
         self.prune_discard_undo_for_catalog(cx);
+        self.prune_queue_removes_for_catalog();
         self.maybe_start_home_draft(cx);
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
-        self.sync_thread(before, cx);
+        self.sync_thread(before.clone(), cx);
+        if before != self.current_thread_id() {
+            self.sync_composer_for_route(cx);
+        }
         self.sync_run_failure_notice(cx);
         self.apply_saved_text_recovery(cx);
         cx.notify();
@@ -129,10 +129,19 @@ impl MainWindow {
         self.view = self.view.clone().apply_thread(data);
         if let Some(thread_id) = deleted_thread_id {
             self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
+            self.drop_queue_removes_for_thread(&thread_id);
+        }
+        if let Some(gone) = before.as_deref()
+            && self.view.route() == &Route::Home
+        {
+            self.drop_queue_removes_for_thread(gone);
         }
         self.maybe_start_home_draft(cx);
         self.sync_work_panel_overlay(None, cx);
-        self.sync_thread(before, cx);
+        self.sync_thread(before.clone(), cx);
+        if before != self.current_thread_id() {
+            self.sync_composer_for_route(cx);
+        }
         self.apply_saved_text_recovery(cx);
         self.check_abandoned_messages(cx);
         cx.notify();
@@ -213,31 +222,37 @@ impl MainWindow {
     ) -> Div {
         self.apply_draft_composer_requests(window, cx);
         self.apply_thread_composer_requests(window, cx);
+        self.apply_queue_focus_requests(window, cx);
         let thread_composer = self.thread_composer_element(theme, window, cx);
         let window_width = window.viewport_size().width.as_f32();
         let area_width = if self.composer.area_width > 0.0 {
-            self.composer.area_width
+            self.composer.area_width.min(window_width)
         } else {
             window_width
         };
         let focus_origin = window_focus_origin(window, cx);
         let column_width = crate::timeline_layout::column_layout(window_width, area_width).width;
-        let stop_line = self.stop_line().cloned().map(|line| {
-            let run_id = line.run_id.clone();
-            let focus = self.stop.emergency_focus.clone();
-            let click = cx.listener(move |this: &mut MainWindow, _: &ClickEvent, _window, cx| {
-                this.handle_emergency_stop_click(run_id.clone(), cx);
-            });
-            crate::stop_line_view::render_stop_line(
-                theme,
-                &line,
-                column_width,
-                &focus,
-                focus_origin,
-                click,
-            )
-            .into_any_element()
-        });
+        let stop_line = if self.timeline_shows_queue() {
+            None
+        } else {
+            self.stop_line().cloned().map(|line| {
+                let run_id = line.run_id.clone();
+                let focus = self.stop.emergency_focus.clone();
+                let click =
+                    cx.listener(move |this: &mut MainWindow, _: &ClickEvent, _window, cx| {
+                        this.handle_emergency_stop_click(run_id.clone(), cx);
+                    });
+                crate::stop_line_view::render_stop_line(
+                    theme,
+                    &line,
+                    column_width,
+                    &focus,
+                    focus_origin,
+                    click,
+                )
+                .into_any_element()
+            })
+        };
         let home_click = cx
             .listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| this.go_home(window, cx));
         let add_click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
@@ -342,6 +357,7 @@ impl MainWindow {
     pub(crate) fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
         let after = self.current_thread_id();
         if before != after {
+            self.sync_queue_for_route_change(cx);
             self.run_failure.column.forget_thread();
             self.on_thread_left_for_mode(before.as_deref());
             self.prune_thread_mode_state(before.as_deref());
@@ -357,10 +373,8 @@ impl MainWindow {
         self.prepare_approval_hold_for_thread_data(data.as_ref(), cx);
         self.sync_thread_mode_state();
         self.sync_chooser_popup(cx);
-        self.timeline
-            .update(cx, |timeline, cx| timeline.apply_thread_data(data, cx));
+        self.sync_queue_and_timeline(data, cx);
         self.notify_decline_pending_updated(cx);
-        self.sync_stop_state(cx);
         self.sync_run_failure_notice(cx);
     }
 }

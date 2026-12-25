@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels,
-    PlatformInput, TestAppContext, VisualTestContext, point, px, size,
+    AnyWindowHandle, AppContext, Bounds, Context, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    Pixels, PlatformInput, TestAppContext, VisualTestContext, point, px, size,
 };
 use jiff::Timestamp;
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};

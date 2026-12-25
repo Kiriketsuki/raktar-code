@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, TestAppContext, VisualTestContext, point,
-    px,
+    AnyWindowHandle, AppContext, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, TestAppContext,
+    VisualTestContext, point, px,
 };
 use jiff::Timestamp;
 use raktar_app::control_look::install_focus_origin;

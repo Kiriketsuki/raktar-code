@@ -391,8 +391,9 @@ impl Render for ProvidersPage {
         let source = ScrollSource::Handle(self.page_scroll.clone());
         let bar = self.page_bar.clone();
         let on_key = cx.listener(
-            move |_this: &mut ProvidersPage, event: &KeyDownEvent, window, cx| {
+            move |this: &mut ProvidersPage, event: &KeyDownEvent, window, cx| {
                 if handle_scroll_key(&source, &bar, event, window, cx) {
+                    this.pending_scroll.clear();
                     cx.stop_propagation();
                 }
             },
@@ -408,7 +409,8 @@ impl ProvidersPage {
         self.sync_fields(window, cx, content_width);
         let theme = current_theme(cx);
         let origin = window_focus_origin(window, cx);
-        let mut content = providers_scroll_box(&self.page_scroll, &theme);
+        let mut content = providers_scroll_box(&self.page_scroll, &theme)
+            .on_scroll(cx.listener(|this, _, _, _| this.pending_scroll.clear()));
         if let Some(note) = self.model.connection_note() {
             content = content.child(note_element(theme.palette, CONNECTION_NOTE_ID, note, false));
         } else {

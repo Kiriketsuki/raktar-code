@@ -388,8 +388,10 @@ impl Render for KeyboardBindingsPage {
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
-            .on_key_down(cx.listener(move |_this, event: &KeyDownEvent, window, cx| {
+            .on_scroll(cx.listener(|this, _, _, _| this.pending_scroll.clear()))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if handle_scroll_key(&source, &bar, event, window, cx) {
+                    this.pending_scroll.clear();
                     cx.stop_propagation();
                 }
             }))

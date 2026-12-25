@@ -274,3 +274,37 @@ fn m5_resize_across_768_with_dialog_open_keeps_escape_order_and_no_hidden_query(
 
     assert_restore_dialog_resize_escape(&mut visual, window);
 }
+
+const PROVIDERS_CHECK_ID: &str = "providers-check";
+const QUERY_VARIABLES: &str = "variables";
+
+#[gpui::test]
+fn m6_disconnected_providers_jump_expires_and_never_fires_on_reconnect(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_app(cx, "m6-expire-jump", SHORT_WIDTH, SHORT_NAV_HEIGHT);
+    open_settings(&mut visual);
+    type_in_search_box(&mut visual, QUERY_VARIABLES);
+    let var_result = search_texts::result_element_id(raktar_app::providers_page::ROW_VARIABLES_ID);
+    click_selector(&mut visual, &var_result);
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+    assert!(support::bounds_of(&mut visual, PROVIDERS_CHECK_ID).is_none());
+
+    // Clear search with Escape and stay on Providers while still disconnected.
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+
+    // Reconnect later: the expired jump must not scroll down to Environment variables.
+    super::connect_local(&mut visual, window);
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+    let header = support::bounds_of(&mut visual, super::HEADER_ID).expect("header bounds");
+    let screen = support::bounds_of(&mut visual, super::SCREEN_ID).expect("screen bounds");
+    let check = support::bounds_of(&mut visual, PROVIDERS_CHECK_ID).expect("providers check");
+    super::assert_below_header_in_screen(PROVIDERS_CHECK_ID, check, header, screen);
+
+    // Searching and selecting while connected still jumps to Environment variables.
+    type_in_search_box(&mut visual, QUERY_VARIABLES);
+    click_selector(&mut visual, &var_result);
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+    let row = support::bounds_of(&mut visual, raktar_app::providers_page::ROW_VARIABLES_ID)
+        .expect("variables row");
+    super::assert_below_header_in_screen("providers-variables", row, header, screen);
+}

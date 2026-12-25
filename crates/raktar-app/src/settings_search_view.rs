@@ -38,6 +38,8 @@ impl SettingsScreen {
         let column = self.render_nav_scroll_column(theme, narrow, scroll, window, cx);
         let source = ScrollSource::Handle(scroll.clone());
         let key_bar = self.nav_bar.clone();
+        let key_pending = self.nav_pending_scroll.clone();
+        let wheel_pending = self.nav_pending_scroll.clone();
         let scroll_area = div()
             .relative()
             .flex()
@@ -45,9 +47,11 @@ impl SettingsScreen {
             .flex_1()
             .w_full()
             .min_h(px(0.0))
+            .on_scroll(move |_, _, _| wheel_pending.clear())
             .on_key_down(cx.listener(
                 move |_this: &mut SettingsScreen, event: &KeyDownEvent, window, cx| {
                     if handle_scroll_key(&source, &key_bar, event, window, cx) {
+                        key_pending.clear();
                         cx.stop_propagation();
                     }
                 },

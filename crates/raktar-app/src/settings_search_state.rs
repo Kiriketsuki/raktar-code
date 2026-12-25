@@ -39,7 +39,7 @@ const OVERLAY_RIGHT_MARGIN: f32 = 8.0;
 const OVERLAY_VERTICAL_MARGIN: f32 = 8.0;
 const MIN_WIDTH_PX: f32 = 1.0;
 
-struct PendingSearchFocus {
+pub(crate) struct PendingSearchFocus {
     page: SettingsPageId,
     row_id: &'static str,
     by_keyboard: bool,
@@ -59,7 +59,7 @@ pub(crate) struct SettingsSearchState {
     last_narrow: Option<bool>,
     pub(crate) overlay_scroll: ScrollHandle,
     pub(crate) overlay_bar: Entity<ScrollBarView>,
-    pending_focus: Option<PendingSearchFocus>,
+    pub(crate) pending_focus: Option<PendingSearchFocus>,
 }
 
 impl SettingsSearchState {
@@ -289,7 +289,9 @@ impl SettingsScreen {
     }
 
     fn apply_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.pending_scroll.clear();
         self.nav_pending_scroll.clear();
+        self.search.pending_focus = None;
         if !has_search_text(&query) {
             self.search.clear_query_and_results();
             self.sync_current_search_parts(cx);
@@ -367,7 +369,9 @@ impl SettingsScreen {
             .iter()
             .any(|handle| handle.is_focused(window));
         self.search.clear_query_and_results();
+        self.pending_scroll.clear();
         self.nav_pending_scroll.clear();
+        self.search.pending_focus = None;
         if let Some(field) = self.search.field.clone() {
             field.update(cx, |field, cx| field.set_value("", window, cx));
             if result_was_focused {
@@ -441,6 +445,8 @@ impl SettingsScreen {
         if !self.search.overlay_open {
             return;
         }
+        self.pending_scroll.clear();
+        self.search.pending_focus = None;
         let bar = self.search.overlay_bar.clone();
         bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         self.search.overlay_open = false;

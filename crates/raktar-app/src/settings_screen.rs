@@ -363,6 +363,7 @@ impl SettingsScreen {
         self.model = self.model.select(page);
         let next = self.model.page();
         self.pending_scroll.clear();
+        self.search.pending_focus = None;
         if previous != next {
             self.transition_page(Some(previous), Some(next), cx);
             if !matches!(
@@ -580,7 +581,13 @@ impl SettingsScreen {
             }
         };
         let source = ScrollSource::Handle(self.page_scroll.clone());
-        settings_scroll::page_wrapper(body, source, self.page_bar.clone(), cx)
+        settings_scroll::page_wrapper(
+            body,
+            source,
+            self.page_bar.clone(),
+            self.pending_scroll.clone(),
+            cx,
+        )
     }
 
     fn render_close_button(
@@ -731,6 +738,9 @@ impl Render for SettingsScreen {
         let frame = SettingsFrame::for_window(w, h);
         let narrow = is_narrow_navigation(w);
         self.sync_search_for_render(narrow, frame, window, cx);
+        self.pending_scroll
+            .expire_after_layout_of(self.model.page(), window, cx);
+        self.nav_pending_scroll.expire_after_nav_layout(window, cx);
         self.render_layer(&theme, &prefs, frame, narrow, window, cx)
     }
 }

@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, KeyDownEvent, Role, ScrollHandle, Styled, canvas,
-    div, point, px, rgb,
+    AnyElement, App, Context, Entity, IntoElement, KeyDownEvent, Role, ScrollHandle, Styled,
+    Window, canvas, div, point, px, rgb,
 };
 
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
@@ -25,10 +25,16 @@ pub(crate) enum ScrollRowKey {
     NavPage(SettingsPageId),
 }
 
-/// Holds one pending scroll request until the target row paints.
+#[derive(Default)]
+struct PendingScrollState {
+    next_generation: u64,
+    active: Option<(u64, ScrollRowKey)>,
+}
+
+/// Holds one pending scroll request until the target row paints or its first layout ends.
 #[derive(Clone, Default)]
 pub(crate) struct PendingRowScroll {
-    target: Rc<RefCell<Option<ScrollRowKey>>>,
+    state: Rc<RefCell<PendingScrollState>>,
 }
 
 impl PendingRowScroll {
@@ -41,21 +47,57 @@ impl PendingRowScroll {
     }
 
     pub(crate) fn request_key(&self, key: ScrollRowKey) {
-        *self.target.borrow_mut() = Some(key);
+        let mut state = self.state.borrow_mut();
+        state.next_generation = state.next_generation.wrapping_add(1);
+        let generation = state.next_generation;
+        state.active = Some((generation, key));
     }
 
     pub(crate) fn clear(&self) {
-        *self.target.borrow_mut() = None;
+        self.state.borrow_mut().active = None;
     }
 
     pub(crate) fn take_if_key(&self, key: ScrollRowKey) -> bool {
-        let mut target = self.target.borrow_mut();
-        if *target == Some(key) {
-            *target = None;
+        let mut state = self.state.borrow_mut();
+        if state.active.is_some_and(|(_, current)| current == key) {
+            state.active = None;
             true
         } else {
             false
         }
+    }
+
+    pub(crate) fn clear_if_generation(&self, generation: u64) {
+        let mut state = self.state.borrow_mut();
+        if state
+            .active
+            .is_some_and(|(active_gen, _)| active_gen == generation)
+        {
+            state.active = None;
+        }
+    }
+
+    pub(crate) fn expire_after_layout_of(
+        &self,
+        page: SettingsPageId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let generation = match self.state.borrow().active {
+            Some((generation, ScrollRowKey::Page(target, _))) if target == page => generation,
+            _ => return,
+        };
+        let pending = self.clone();
+        window.defer(cx, move |_, _| pending.clear_if_generation(generation));
+    }
+
+    pub(crate) fn expire_after_nav_layout(&self, window: &mut Window, cx: &mut App) {
+        let generation = match self.state.borrow().active {
+            Some((generation, ScrollRowKey::NavResult(_) | ScrollRowKey::NavPage(_))) => generation,
+            _ => return,
+        };
+        let pending = self.clone();
+        window.defer(cx, move |_, _| pending.clear_if_generation(generation));
     }
 }
 
@@ -145,9 +187,11 @@ pub(crate) fn page_wrapper(
     body: AnyElement,
     source: ScrollSource,
     bar: Entity<ScrollBarView>,
+    pending: PendingRowScroll,
     cx: &mut Context<SettingsScreen>,
 ) -> AnyElement {
     let key_bar = bar.clone();
+    let key_pending = pending.clone();
     div()
         .relative()
         .flex()
@@ -155,9 +199,11 @@ pub(crate) fn page_wrapper(
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
+        .on_scroll(move |_, _, _| pending.clear())
         .on_key_down(cx.listener(
             move |_this: &mut SettingsScreen, event: &KeyDownEvent, window, cx| {
                 if handle_scroll_key(&source, &key_bar, event, window, cx) {
+                    key_pending.clear();
                     cx.stop_propagation();
                 }
             },
@@ -183,4 +229,24 @@ pub(crate) fn nav_wrapper(theme: &Theme, width: f32, column: impl IntoElement) -
         .border_color(rgb(theme.palette.border))
         .child(column)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_row_scroll_expires_by_generation_without_clearing_newer_request() {
+        let pending = PendingRowScroll::new();
+        pending.request(SettingsPageId::Providers, "row-a");
+        let first_gen = pending.state.borrow().next_generation;
+        pending.clear_if_generation(first_gen);
+        assert!(!pending.take_if_key(ScrollRowKey::Page(SettingsPageId::Providers, "row-a")));
+
+        pending.request(SettingsPageId::Providers, "row-a");
+        let old_gen = pending.state.borrow().next_generation;
+        pending.request(SettingsPageId::Providers, "row-b");
+        pending.clear_if_generation(old_gen);
+        assert!(pending.take_if_key(ScrollRowKey::Page(SettingsPageId::Providers, "row-b")));
+    }
 }

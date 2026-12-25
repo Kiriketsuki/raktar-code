@@ -9,8 +9,8 @@ use provider_worker_support::{
     WorkerRig, agent_settings, args, fake_agent_path, fast_config, save_agent, start_rig, stop_rig,
 };
 use raktar_core::{
-    ACTIVITY_ITEM_TYPE_ERROR, DeliveryChoice, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED,
-    thread_stream,
+    ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_NOTICE, DeliveryChoice, THREAD_STATUS_COMPLETED,
+    THREAD_STATUS_FAILED, thread_stream,
 };
 use raktar_server::command_task::{CommandOutcome, CommandSystem};
 use raktar_server::follow_up_task::FollowUpConfig;
@@ -237,6 +237,13 @@ async fn failed_new_conversation_after_failed_load_keeps_the_old_id() {
         item.item_type == ACTIVITY_ITEM_TYPE_ERROR
             && item.run_id.as_deref() == Some(second_run.as_str())
     }));
+    assert!(
+        !projection
+            .items
+            .iter()
+            .any(|item| item.item_type == ACTIVITY_ITEM_TYPE_NOTICE),
+        "no lost conversation notice when session/new fails"
+    );
     let record = conversation_record(&rig.home).expect("old conversation record");
     assert!(record.contains("old-session"));
     assert!(!record.contains("new-session"));
@@ -252,7 +259,15 @@ async fn failed_new_conversation_after_failed_load_keeps_the_old_id() {
         DeliveryChoice::Automatic,
     )
     .await;
-    turn_support::wait_run_status(&rig, THREAD_ID, &third_run, THREAD_STATUS_FAILED).await;
+    let projection =
+        turn_support::wait_run_status(&rig, THREAD_ID, &third_run, THREAD_STATUS_FAILED).await;
+    assert!(
+        !projection
+            .items
+            .iter()
+            .any(|item| item.item_type == ACTIVITY_ITEM_TYPE_NOTICE),
+        "no lost conversation notice when session/new fails"
+    );
     assert_eq!(log_count(&request_log, "session/load id=old-session"), 2);
     assert_eq!(log_count(&request_log, "session/prompt"), 1);
     assert!(

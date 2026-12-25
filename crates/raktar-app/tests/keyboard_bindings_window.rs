@@ -8,13 +8,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
-use raktar_app::app_lifecycle::install_quit_observer;
+use gpui::{AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::binding_dispatch::default_binding_rules;
 use raktar_app::catalog_data::{ProjectRow, ThreadRow};
 use raktar_app::environment_bindings::{
     KeyboardBindingRule, KeyboardBindings, NEW_THREAD_ACTION, NEW_THREAD_DEFAULT_CHORD,
-    NEW_THREAD_DEFAULT_CONDITION,
+    NEW_THREAD_DEFAULT_CONDITION, SIDEBAR_SHOW_HIDE_ACTION, STOP_WORK_ACTION,
 };
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::EnvironmentParts;
@@ -29,7 +28,7 @@ use raktar_app::keyboard_bindings_page::{
 use raktar_app::keyboard_bindings_texts as texts;
 use raktar_app::keyboard_bindings_wiring::BindingCall;
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
+use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
 use raktar_app::route_view::{CatalogData, Route};
 use raktar_app::settings_texts;
@@ -38,6 +37,7 @@ use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::shortcuts::Platform;
 use raktar_app::sidebar_view::SIDEBAR_PANEL_ID;
 use raktar_app::storage::FileStateStore;
+use raktar_app::theme::Theme;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{BindingReply, BindingRule, ClientError, ConnectionState, FailureReason};
 use raktar_wire::{ErrorPayload, ErrorTag, PAYLOAD_FIELD_REASON};
@@ -160,8 +160,8 @@ fn connected_snapshot() -> ShellSnapshot {
 fn disconnected_snapshot() -> ShellSnapshot {
     ShellSnapshot {
         view: LocalConnectionView {
-            state: ConnectionState::Disconnected,
-            reason: Some("lost".to_string()),
+            state: ConnectionState::Reconnecting,
+            reason: Some(FailureReason::NetworkFailure),
             identity: Some(ENV_ID.to_string()),
             startup_notice: None,
             caches: Default::default(),
@@ -220,6 +220,8 @@ fn open_connected(
         maximized: false,
     };
     cx.update(|app| {
+        app.set_global(DevicePreferences::defaults());
+        app.set_global(Theme::light());
         app.set_global(AppRuntime::new(
             None::<ShellHandle>,
             PlacementTracker::new(placement),
@@ -260,11 +262,14 @@ fn open_connected(
 }
 
 fn click(visual: &mut VisualTestContext, selector: &str) {
-    let bounds = visual
-        .debug_bounds(selector)
+    let bounds = support::bounds_of(visual, selector)
         .unwrap_or_else(|| panic!("missing element {selector}"));
     visual.simulate_click(bounds.center(), Modifiers::none());
     support::draw(visual);
+}
+
+fn has_selector(visual: &mut VisualTestContext, selector: &str) -> bool {
+    support::bounds_of(visual, selector).is_some()
 }
 
 fn open_keyboard_page(visual: &mut VisualTestContext, window: AnyWindowHandle) {
@@ -323,7 +328,7 @@ fn error_with_reason(tag: ErrorTag, reason: &str, message: &str) -> ClientError 
         PAYLOAD_FIELD_REASON.to_string(),
         Value::String(reason.to_string()),
     );
-    let payload = ErrorPayload::with_details(tag, message, details);
+    let payload = ErrorPayload::new(tag, message).with_details(details);
     ClientError::server(payload)
 }
 
@@ -331,30 +336,30 @@ fn error_with_reason(tag: ErrorTag, reason: &str, message: &str) -> ClientError 
 fn b217_b31_b32_a12_a37_open_page_lists_new_thread_rows_and_conditions(cx: &mut TestAppContext) {
     let (_dir, window, mut visual, _calls) = open_connected(cx, "open-page");
     open_keyboard_page(&mut visual, window);
-    assert!(visual.debug_bounds("settings-nav-basic").is_some());
-    assert!(visual.debug_bounds("settings-nav-look").is_some());
-    assert!(visual.debug_bounds("settings-nav-composer").is_some());
-    assert!(visual.debug_bounds("settings-nav-keyboard").is_some());
-    assert!(visual.debug_bounds("settings-nav-providers").is_some());
-    assert!(visual.debug_bounds(KEYBOARD_BINDINGS_PAGE_ID).is_some());
-    assert!(visual.debug_bounds(&binding_row_id(0)).is_some());
-    assert!(visual.debug_bounds(&binding_row_id(1)).is_some());
-    assert!(visual.debug_bounds(&binding_row_id(2)).is_none());
-    assert!(visual.debug_bounds(&binding_condition_id(0)).is_some());
-    assert!(visual.debug_bounds(&binding_save_id(0)).is_none());
+    assert!(has_selector(&mut visual, "settings-nav-basic"));
+    assert!(has_selector(&mut visual, "settings-nav-look"));
+    assert!(has_selector(&mut visual, "settings-nav-composer"));
+    assert!(has_selector(&mut visual, "settings-nav-keyboard"));
+    assert!(has_selector(&mut visual, "settings-nav-providers"));
+    assert!(has_selector(&mut visual, KEYBOARD_BINDINGS_PAGE_ID));
+    assert!(has_selector(&mut visual, &binding_row_id(0)));
+    assert!(has_selector(&mut visual, &binding_row_id(1)));
+    assert!(!has_selector(&mut visual, &binding_row_id(2)));
+    assert!(has_selector(&mut visual, &binding_condition_id(0)));
+    assert!(!has_selector(&mut visual, &binding_save_id(0)));
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(settings_texts::PAGE_KEYBOARD_TITLE));
-    assert!(tree.contains(texts::ACTION_NEW_THREAD));
-    assert!(tree.contains(texts::CONDITION_TERMINAL_NOT_FOCUSED));
-    assert!(!tree.contains(texts::ACTION_SIDEBAR_SHOW_HIDE));
-    assert!(!tree.contains(texts::ACTION_STOP_WORK));
+    assert!(tree.contains(texts::action_label(NEW_THREAD_ACTION)));
+    assert!(tree.contains(&texts::condition_label(Some(NEW_THREAD_DEFAULT_CONDITION))));
+    assert!(!tree.contains(texts::action_label(SIDEBAR_SHOW_HIDE_ACTION)));
+    assert!(!tree.contains(texts::action_label(STOP_WORK_ACTION)));
 }
 
 #[gpui::test]
 fn b219_a66_recording_rules_in_window(cx: &mut TestAppContext) {
     let (_dir, window, mut visual, _calls) = open_connected(cx, "recording");
     open_keyboard_page(&mut visual, window);
-    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    assert!(has_selector(&mut visual, SIDEBAR_PANEL_ID));
 
     click(&mut visual, &binding_record_id(0));
     assert!(support::a11y_tree(&mut visual).contains(texts::RECORD_PROMPT));
@@ -366,14 +371,14 @@ fn b219_a66_recording_rules_in_window(cx: &mut TestAppContext) {
     assert!(support::a11y_tree(&mut visual).contains(texts::RECORD_PROMPT));
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
-    assert!(visual.debug_bounds("settings-screen").is_some());
-    assert!(visual.debug_bounds(&binding_save_id(0)).is_none());
+    assert!(has_selector(&mut visual, "settings-screen"));
+    assert!(!has_selector(&mut visual, &binding_save_id(0)));
 
     click(&mut visual, &binding_record_id(0));
     support::press(&mut visual, primary_key("b"));
     support::draw(&mut visual);
-    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
-    assert!(visual.debug_bounds(&binding_save_id(0)).is_some());
+    assert!(has_selector(&mut visual, SIDEBAR_PANEL_ID));
+    assert!(has_selector(&mut visual, &binding_save_id(0)));
 
     click(&mut visual, &binding_record_id(0));
     support::press(&mut visual, "tab");
@@ -391,9 +396,9 @@ fn b35_e8_a19_clear_shows_disabled_save_and_sends_no_call(cx: &mut TestAppContex
     let (_dir, window, mut visual, calls) = open_connected(cx, "empty-save");
     open_keyboard_page(&mut visual, window);
     click(&mut visual, &binding_clear_id(0));
-    assert!(visual.debug_bounds(&binding_save_id(0)).is_some());
+    assert!(has_selector(&mut visual, &binding_save_id(0)));
     let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains(texts::EMPTY_CHORD_LABEL));
+    assert!(tree.contains(texts::EMPTY_CHORD_TEXT));
     assert!(tree.contains(DISABLED_DESCRIPTION));
     click(&mut visual, &binding_save_id(0));
     assert!(calls.saves().is_empty());
@@ -406,9 +411,9 @@ fn b37_b38_e4_a14_conflict_warning_names_active_binding_and_allows_save(cx: &mut
     click(&mut visual, &binding_record_id(0));
     support::press(&mut visual, primary_key("b"));
     support::draw(&mut visual);
-    assert!(visual.debug_bounds(&binding_conflict_id(0)).is_some());
+    assert!(has_selector(&mut visual, &binding_conflict_id(0)));
     let tree = support::a11y_tree(&mut visual);
-    assert!(tree.contains(texts::ACTION_SIDEBAR_SHOW_HIDE));
+    assert!(tree.contains(texts::action_label(SIDEBAR_SHOW_HIDE_ACTION)));
     click(&mut visual, &binding_save_id(0));
     assert_eq!(calls.saves().len(), 1);
 }
@@ -532,7 +537,7 @@ fn b35_e3_e21_e22_a17_a38_a40_refused_save_keeps_draft_and_old_shortcut(cx: &mut
     assert!(visual.debug_bounds("notice-item-0").is_some());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(&primary_label("K")));
-    assert!(visual.debug_bounds(&binding_save_id(0)).is_some());
+    assert!(has_selector(&mut visual, &binding_save_id(0)));
 
     click(&mut visual, &binding_record_id(0));
     support::press(&mut visual, primary_key("j"));
@@ -611,13 +616,13 @@ fn reconnect_and_check_escape_and_read_only(
     click(visual, &binding_record_id(0));
     support::press(visual, primary_key("k"));
     support::draw(visual);
-    assert!(visual.debug_bounds(&binding_save_id(0)).is_some());
+    assert!(has_selector(visual, &binding_save_id(0)));
     support::press(visual, "escape");
     support::draw(visual);
     assert!(visual.debug_bounds("settings-screen").is_none());
 
     open_keyboard_page(visual, window);
-    assert!(visual.debug_bounds(&binding_save_id(0)).is_none());
+    assert!(!has_selector(visual, &binding_save_id(0)));
 
     click(visual, &binding_record_id(0));
     support::press(visual, primary_key("k"));

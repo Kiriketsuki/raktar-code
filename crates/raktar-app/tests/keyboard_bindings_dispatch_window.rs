@@ -8,8 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
-use raktar_app::app_lifecycle::install_quit_observer;
+use gpui::{AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::binding_dispatch::default_binding_rules;
 use raktar_app::catalog_data::{ProjectRow, ThreadRow};
 use raktar_app::environment_bindings::{
@@ -20,7 +19,7 @@ use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::EnvironmentParts;
 use raktar_app::keyboard_bindings_page::{KEYBOARD_BINDINGS_PAGE_ID, binding_row_id};
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
+use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
 use raktar_app::route_view::{CatalogData, Route};
 use raktar_app::settings_model::SettingsPageId;
@@ -28,6 +27,7 @@ use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::shortcuts::Platform;
 use raktar_app::sidebar_view::SIDEBAR_PANEL_ID;
 use raktar_app::storage::FileStateStore;
+use raktar_app::theme::Theme;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_app::work_panel_view::WORK_PANEL_PANEL_ID;
 use raktar_client::ConnectionState;
@@ -167,6 +167,8 @@ fn open_window(
         maximized: false,
     };
     cx.update(|app| {
+        app.set_global(DevicePreferences::defaults());
+        app.set_global(Theme::light());
         app.set_global(AppRuntime::new(
             None::<ShellHandle>,
             PlacementTracker::new(placement),
@@ -367,13 +369,13 @@ fn light_dark_theme_and_overflow_scrolling_on_keyboard_bindings_page(cx: &mut Te
             .debug_bounds("scroll-bar-keyboard-bindings-page")
             .is_some()
     );
-    assert!(visual.debug_bounds(&binding_row_id(0)).is_some());
-    assert!(visual.debug_bounds(&binding_row_id(13)).is_some());
+    assert!(support::bounds_of(&mut visual, &binding_row_id(0)).is_some());
+    assert!(support::bounds_of(&mut visual, &binding_row_id(13)).is_some());
 
     visual.update(|_, app| {
         app.set_global(DevicePreferences::defaults().with_appearance_mode(AppearanceMode::Dark));
     });
     support::draw(&mut visual);
     assert!(visual.debug_bounds(KEYBOARD_BINDINGS_PAGE_ID).is_some());
-    assert!(visual.debug_bounds(&binding_row_id(0)).is_some());
+    assert!(support::bounds_of(&mut visual, &binding_row_id(0)).is_some());
 }

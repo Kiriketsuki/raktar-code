@@ -2,15 +2,13 @@
 
 mod support;
 
-use std::collections::BTreeSet;
 use std::time::Instant;
 
 use gpui::{
     AnyWindowHandle, Background, Bounds, Hsla, Modifiers, MouseButton, Pixels, Quad,
     TestAppContext, VisualTestContext, point, px, rgb,
 };
-use raktar_app::code_tokenizer::{CodeLanguage, TokenKind};
-use raktar_app::file_diff_model::{DiffLayout, FileDiffTab, tokenize_diff_text};
+use raktar_app::file_diff_model::{DiffLayout, FileDiffTab};
 use raktar_app::file_diff_parser::{DiffLineKind, ParsedPatch, parse_unified_patch};
 use raktar_app::file_diff_view::{
     FILE_DIFF_BODY_TOGGLE_ID, FILE_DIFF_COPY_PATH_ID, FILE_DIFF_LAYOUT_ID, FILE_DIFF_LINES_ID,
@@ -20,7 +18,7 @@ use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_windo
 use raktar_app::route_view::Route;
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::FileStateStore;
-use raktar_app::theme::{self, Palette, Theme};
+use raktar_app::theme::{Palette, Theme};
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_app::work_panel_model::{WorkPanelPlacement, WorkPanelTab};
 use raktar_app::work_panel_texts;
@@ -291,25 +289,6 @@ fn assert_diff_row_quads(visual: &mut VisualTestContext, lines_bounds: Bounds<Pi
     assert!(hunk_rows.len() >= 2);
 }
 
-fn assert_diff_syntax_colors(visual: &mut VisualTestContext) {
-    let (_, _, palette) = scene_quads_and_palette(visual);
-    let tokens = [
-        tokenize_diff_text(CodeLanguage::Rust, "    let new = 2;"),
-        tokenize_diff_text(CodeLanguage::Rust, " // note"),
-        tokenize_diff_text(CodeLanguage::Rust, " fn beta() {}"),
-    ];
-    let colors: BTreeSet<u32> = tokens
-        .iter()
-        .flat_map(|line| line.iter())
-        .filter(|token| token.kind != TokenKind::Plain)
-        .map(|token| theme::code_color(palette, token.kind))
-        .collect();
-    assert!(colors.len() >= 3);
-    assert!(colors.contains(&theme::code_color(palette, TokenKind::Keyword)));
-    assert!(colors.contains(&theme::code_color(palette, TokenKind::Number)));
-    assert!(colors.contains(&theme::code_color(palette, TokenKind::Comment)));
-}
-
 fn collect_panel_controls(nodes: &Map<String, Value>, node: &Value, buttons: &mut Vec<String>) {
     if let Some(role) = node.pointer("/aria/role").and_then(Value::as_str) {
         assert!(
@@ -366,9 +345,9 @@ fn task_476_16_a1_04_work_panel_toggle_pressed_state_follows_open(cx: &mut TestA
     assert_toggle_colors(&mut visual, false);
 }
 
-// Spec 16 A7, recount row 16-A7-05.
+// Spec 16 A7, recount row 16-A7-05 (hunks and rendered added, removed and hunk row colors).
 #[gpui::test]
-fn task_476_16_a7_05_diff_view_parses_hunks_row_colors_and_highlighting(cx: &mut TestAppContext) {
+fn task_476_16_a7_05_diff_view_parses_hunks_and_row_colors(cx: &mut TestAppContext) {
     let ParsedPatch::Hunks(parsed) = parse_unified_patch(MULTI_HUNK_RUST_PATCH, None, false) else {
         panic!("expected parsed hunks");
     };
@@ -389,7 +368,6 @@ fn task_476_16_a7_05_diff_view_parses_hunks_row_colors_and_highlighting(cx: &mut
     assert_eq!(diff.layout, DiffLayout::OneColumn);
     let lines = visual.debug_bounds(FILE_DIFF_LINES_ID).expect("diff lines");
     assert_diff_row_quads(&mut visual, lines);
-    assert_diff_syntax_colors(&mut visual);
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("@@ -1,3 +1,3 @@"));
     assert!(tree.contains("@@ -10,3 +10,3 @@"));

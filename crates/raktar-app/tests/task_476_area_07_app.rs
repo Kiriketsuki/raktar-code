@@ -10,10 +10,7 @@ use gpui::{
     AnyWindowHandle, App, Background, Bounds, Context, Modifiers, Pixels, Quad, ScrollDelta,
     ScrollEvent, TestAppContext, VisualTestContext, Window, point, rgb,
 };
-use raktar_app::add_step_model::{
-    AddStepModel, AddStepRefusal, ProjectCreateCall, ProjectCreateRequest,
-};
-use raktar_app::add_step_texts::{create_error_words, local_refusal_words, no_project_notice_text};
+use raktar_app::add_step_model::{AddStepModel, ProjectCreateCall, ProjectCreateRequest};
 use raktar_app::add_step_view::{
     ADD_STEP_ADD_ID, ADD_STEP_FOLDER_ID, ADD_STEP_ROOT_ID, AddStepView, FolderDialogCallback,
     FolderDialogOutcome, FolderDialogPort,
@@ -50,6 +47,11 @@ use support::composer::{
     self, ENVIRONMENT_ID, PROJECT_ID, THREAD_ID, TempDir, with_main_view as with_main,
 };
 
+const NOTICE_LEAD: &str = "No project was added";
+const WINDOWS_PATH_REASON: &str = "a Windows path is not valid for this environment";
+const TRAILING_SPACE_REASON: &str = "the folder name ends in white space";
+const NOT_CONNECTED_REASON: &str = "the environment is not connected";
+const NO_SCOPE_REASON: &str = "This connection cannot add projects.";
 const PROJECT_TITLE: &str = "Harbor Notes";
 const PROJECT_SIGNS: &str = "HN";
 const THREAD_TITLE: &str = "Release plan";
@@ -267,7 +269,7 @@ fn assert_dialog_notice(
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
     chosen: &str,
-    refusal: AddStepRefusal,
+    expected_reason: &str,
     call: &Arc<RecordingCall>,
 ) {
     let dialog = StandInDialog::new(FolderDialogOutcome::Chosen(chosen.to_string()));
@@ -282,8 +284,9 @@ fn assert_dialog_notice(
     draw(visual);
     let model = step_model(visual, window);
     assert!(model.is_open() && model.path() == chosen && call.requests().is_empty());
-    let expected = no_project_notice_text(&local_refusal_words(&refusal));
-    assert!(support::a11y_tree(visual).contains(&expected));
+    let tree = support::a11y_tree(visual);
+    assert!(tree.contains(NOTICE_LEAD), "missing lead in {tree}");
+    assert!(tree.contains(expected_reason), "missing {expected_reason}");
 }
 
 fn refusal_error(reason: ErrorReason) -> ClientError {
@@ -299,26 +302,14 @@ fn refusal_error(reason: ErrorReason) -> ClientError {
 #[gpui::test]
 fn task_476_07_a4_01_a20_01_windows_path_shows_error_notice(cx: &mut TestAppContext) {
     let (_d, w, mut v, call) = setup_add_step(cx, "a4-01", true);
-    assert_dialog_notice(
-        &mut v,
-        w,
-        "C:\\work\\folder",
-        AddStepRefusal::WindowsPath,
-        &call,
-    );
+    assert_dialog_notice(&mut v, w, "C:\\work\\folder", WINDOWS_PATH_REASON, &call);
 }
 
 // Area 07 A4, A20 (07-A4-02, 07-A20-01). Trailing whitespace path refusal shows its notice.
 #[gpui::test]
 fn task_476_07_a4_02_a20_01_trailing_space_path_shows_error_notice(cx: &mut TestAppContext) {
     let (_d, w, mut v, call) = setup_add_step(cx, "a4-02", true);
-    assert_dialog_notice(
-        &mut v,
-        w,
-        "/home/name ",
-        AddStepRefusal::TrailingSpace,
-        &call,
-    );
+    assert_dialog_notice(&mut v, w, "/home/name ", TRAILING_SPACE_REASON, &call);
 }
 
 // Area 07 A20 (07-A20-02). Server refusals E6 to E10 show notices and keep step open.
@@ -327,21 +318,35 @@ fn task_476_07_a20_02_server_refusals_show_error_notices_and_keep_step_open(
     cx: &mut TestAppContext,
 ) {
     let (_d, w, mut v, call) = setup_add_step(cx, "a20-02", true);
-    let reasons = [
-        ErrorReason::Other("project-folder-not-directory".to_string()),
-        ErrorReason::Other("project-folder-create-failed".to_string()),
-        ErrorReason::ProjectWorkspaceRootTaken,
-        ErrorReason::Other("project-wsl-share".to_string()),
-        ErrorReason::Other("project-worktree-metadata".to_string()),
+    let cases = [
+        (
+            ErrorReason::Other("project-folder-not-directory".to_string()),
+            "the path is not a folder",
+        ),
+        (
+            ErrorReason::Other("project-folder-create-failed".to_string()),
+            "the folder could not be created",
+        ),
+        (
+            ErrorReason::ProjectWorkspaceRootTaken,
+            "another active project uses this folder",
+        ),
+        (
+            ErrorReason::Other("project-wsl-share".to_string()),
+            "WSL network shares are not supported",
+        ),
+        (
+            ErrorReason::Other("project-worktree-metadata".to_string()),
+            "this folder holds only worktree metadata",
+        ),
     ];
-    for (idx, reason) in reasons.into_iter().enumerate() {
+    for (idx, (reason, expected_reason)) in cases.into_iter().enumerate() {
         let path = format!("/home/person/refused-{idx}");
         set_path(&mut v, w, &path);
         click(&mut v, ADD_STEP_ADD_ID);
         assert!(wait_ui(&mut v, w, |_, _| call.requests().len() > idx));
         let cmd_id = call.requests()[idx].command_id.clone();
         let err = refusal_error(reason);
-        let expected = no_project_notice_text(&create_error_words(&err));
         with_main(&mut v, w, |view, _, cx| {
             view.add_step()
                 .update(cx, |s, cx| s.apply_project_result(&cmd_id, Err(err), cx));
@@ -349,7 +354,9 @@ fn task_476_07_a20_02_server_refusals_show_error_notices_and_keep_step_open(
         draw(&mut v);
         let model = step_model(&mut v, w);
         assert!(model.is_open() && model.path() == path);
-        assert!(support::a11y_tree(&mut v).contains(&expected));
+        let tree = support::a11y_tree(&mut v);
+        assert!(tree.contains(NOTICE_LEAD));
+        assert!(tree.contains(expected_reason));
     }
 }
 
@@ -368,7 +375,7 @@ fn task_476_07_a20_03_disconnected_folder_dialog_shows_error_notice(cx: &mut Tes
         &mut v,
         w,
         "/home/person/disconnected",
-        AddStepRefusal::NotConnected,
+        NOT_CONNECTED_REASON,
         &call,
     );
 }
@@ -384,13 +391,7 @@ fn task_476_07_a20_04_read_only_folder_dialog_shows_error_notice(cx: &mut TestAp
             s.set_environment(env);
         });
     });
-    assert_dialog_notice(
-        &mut v,
-        w,
-        "/home/person/read-only",
-        AddStepRefusal::NoScope,
-        &call,
-    );
+    assert_dialog_notice(&mut v, w, "/home/person/read-only", NO_SCOPE_REASON, &call);
 }
 
 // Area 07 A18 (07-A18-03). Clicking the Add button creates the project and opens its draft.

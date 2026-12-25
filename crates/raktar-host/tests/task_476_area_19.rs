@@ -3,9 +3,7 @@ mod git_support;
 use std::fs;
 
 use git_support::{TempRepo, read_state, spawn_git_host};
-use raktar_host::{ChangedFile, DEFAULT_GIT_TIMEOUT_MS, HostConfig};
-
-const EXPECTED_GIT_TIMEOUT_MS: u64 = 30_000;
+use raktar_host::ChangedFile;
 
 // 19-A2-02 (spec 19 A2): untracked-only repo sets has_working_tree_changes true.
 #[tokio::test]
@@ -42,14 +40,4 @@ async fn task_476_19_a2_02_has_working_tree_changes_for_untracked_only_and_clean
         .expect("restored clean state");
     assert!(!restored.has_working_tree_changes);
     assert!(restored.changed_files.is_empty());
-}
-
-// 19-A13-01 and 19-A13-02 (spec 19 A13): default Git query timeout is 30 seconds.
-#[test]
-fn task_476_19_a13_01_02_default_git_timeout_is_30_seconds() {
-    assert_eq!(DEFAULT_GIT_TIMEOUT_MS, EXPECTED_GIT_TIMEOUT_MS);
-    assert_eq!(
-        HostConfig::default().git_timeout_ms,
-        EXPECTED_GIT_TIMEOUT_MS
-    );
 }

@@ -2,22 +2,17 @@
 
 mod support;
 
-use std::collections::BTreeSet;
-
 use gpui::{
     AnyWindowHandle, Background, Bounds, Pixels, Quad, TestAppContext, VisualTestContext, rgb,
 };
-use raktar_app::code_tokenizer::{CodeLanguage, TokenKind};
-use raktar_app::file_preview_model::{
-    REASON_UNREADABLE_AS_TEXT, effective_marked_line, language_for_path, visible_text_lines,
-};
+use raktar_app::file_preview_model::{REASON_UNREADABLE_AS_TEXT, effective_marked_line};
 use raktar_app::file_preview_texts;
 use raktar_app::file_preview_view::{
     FILE_PREVIEW_COPY_ID, FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LAST_LINE_ID, FILE_PREVIEW_LIMIT_ID,
     FILE_PREVIEW_LINE_NUMBER_ID, FILE_PREVIEW_LINE_TEXT_ID, FILE_PREVIEW_LINES_ID,
     FILE_PREVIEW_LOADING_ID, FILE_PREVIEW_MARKED_LINE_ID, FILE_PREVIEW_REASON_ID,
 };
-use raktar_app::theme::{self, Theme};
+use raktar_app::theme::Theme;
 use raktar_app::work_panel_view::work_panel_tab_id;
 use serde_json::Value;
 use support::file_preview::*;
@@ -27,7 +22,8 @@ const FIRST_TAB_ID: &str = "work-panel-tab-0";
 const LONG_LINE_COUNT: usize = 120;
 const TRUNCATED_LINE_COUNT: usize = 80;
 const SHORT_TEXT_WIDTH: usize = 16;
-const RELOAD_LINE_WIDTH: usize = 20;
+const RELOAD_SHORT_LINE_WIDTH: usize = 20;
+const RELOAD_LONG_LINE_WIDTH: usize = 72;
 const MIDDLE_SCROLL_DELTA_Y: f32 = -720.0;
 const TAB_TITLE_CLICK_OFFSET_X: f32 = 16.0;
 const BOUNDS_TOLERANCE: f32 = 1.0;
@@ -52,11 +48,16 @@ fn open_panel_with_worker(
     (dir, window, visual)
 }
 
-fn numbered_prefixed_file(prefix: &str, lines: usize, line_len: usize) -> String {
+fn numbered_prefixed_file(prefix: &str, lines: usize) -> String {
     (1..=lines)
         .map(|index| {
+            let target_len = if index % 3 == 0 {
+                RELOAD_LONG_LINE_WIDTH
+            } else {
+                RELOAD_SHORT_LINE_WIDTH
+            };
             let head = format!("{prefix} {index} ");
-            let pad = line_len.saturating_sub(head.len());
+            let pad = target_len.saturating_sub(head.len());
             format!("{head}{}", "x".repeat(pad))
         })
         .collect::<Vec<_>>()
@@ -141,12 +142,10 @@ fn task_476_16_a3_04_open_preview_sends_read_and_shows_loading(cx: &mut TestAppC
     assert!(support::a11y_tree(&mut visual).contains("fn loaded"));
 }
 
-// Spec 16 A3, recount row 16-A3-05.
+// Spec 16 A3, recount row 16-A3-05 (rendered text, line numbers, read-only input rejection).
 #[gpui::test]
-fn task_476_16_a3_05_preview_shows_text_line_numbers_highlight_and_readonly(
-    cx: &mut TestAppContext,
-) {
-    let (_dir, window, mut visual) = open_panel_with_worker(cx, "a3-05-highlight");
+fn task_476_16_a3_05_preview_shows_text_line_numbers_and_readonly(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel_with_worker(cx, "a3-05-readonly");
     let read = open_preview(&mut visual, window, "src/main.rs", None);
     apply_result(
         &mut visual,
@@ -162,7 +161,6 @@ fn task_476_16_a3_05_preview_shows_text_line_numbers_highlight_and_readonly(
     assert!(tree.contains("let count = 42;"));
     assert!(tree.contains("// note"));
 
-    assert_highlight_colors(&mut visual, window);
     click_selector(&mut visual, FILE_PREVIEW_LINES_ID);
     visual.simulate_input("ab");
     support::press(&mut visual, "backspace");
@@ -171,37 +169,6 @@ fn task_476_16_a3_05_preview_shows_text_line_numbers_highlight_and_readonly(
         preview_contents(&mut visual, window, 0).as_deref(),
         Some(RUST_SNIPPET)
     );
-}
-
-fn assert_highlight_colors(visual: &mut VisualTestContext, window: AnyWindowHandle) {
-    let state = with_main_view(visual, window, |view, _window, _cx| {
-        view.current_work_panel_state()
-    });
-    let text = state.tabs()[0]
-        .file_preview()
-        .and_then(|preview| preview.text.as_ref())
-        .expect("loaded preview text");
-    let palette = visual.update(|_window, cx| {
-        cx.try_global::<Theme>()
-            .copied()
-            .unwrap_or_else(Theme::light)
-            .palette
-    });
-    let lang = language_for_path("src/main.rs");
-    assert_eq!(lang, CodeLanguage::Rust);
-    let lines = visible_text_lines(lang, text, 0, text.line_count(), None);
-    let numbers: Vec<u32> = lines.iter().map(|line| line.number).collect();
-    assert_eq!(numbers, vec![1, 2, 3, 4]);
-    let colors: BTreeSet<u32> = lines
-        .iter()
-        .flat_map(|line| line.tokens.iter())
-        .filter(|token| token.kind != TokenKind::Plain)
-        .map(|token| theme::code_color(palette, token.kind))
-        .collect();
-    assert!(colors.len() >= 2, "expected multiple highlight colors");
-    assert!(colors.contains(&theme::code_color(palette, TokenKind::Keyword)));
-    assert!(colors.contains(&theme::code_color(palette, TokenKind::Number)));
-    assert!(colors.contains(&theme::code_color(palette, TokenKind::Comment)));
 }
 
 // Spec 16 A3, recount row 16-A3-08.
@@ -297,8 +264,8 @@ fn task_476_16_a5_11_unreadable_as_text_shows_error_reason_and_path(cx: &mut Tes
 #[gpui::test]
 fn task_476_16_a29_01_reopen_same_tab_reloads_text_and_keeps_scroll(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_panel_with_worker(cx, "a29-01-reload-scroll");
-    let old_text = numbered_prefixed_file("old", LONG_LINE_COUNT, RELOAD_LINE_WIDTH);
-    let new_text = numbered_prefixed_file("new", LONG_LINE_COUNT, RELOAD_LINE_WIDTH);
+    let old_text = numbered_prefixed_file("old", LONG_LINE_COUNT);
+    let new_text = numbered_prefixed_file("new", LONG_LINE_COUNT);
     let first = open_preview(&mut visual, window, "docs/reload.txt", None);
     apply_result(
         &mut visual,

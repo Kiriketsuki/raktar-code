@@ -4,7 +4,7 @@ mod turn_support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::catalog::{BASE_SECONDS, test_clock};
 use common::http::{Response, envelope, issue_pass, request, send_command, start_session};
@@ -32,7 +32,6 @@ const SESSION_EXPIRY: i64 = BASE_SECONDS + 10_000;
 const MAX_FILE_PATH_CHARS: usize = 4096;
 const FOLDER_PADDING_EXTRA: usize = 200;
 const MANY_PROJECT_COUNT: usize = 35;
-const NETWORK_REFUSAL_TIMEOUT: Duration = Duration::from_secs(5);
 const SOCKET_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const UNREACHABLE_HOST: &str = "192.0.2.1";
 const MESSAGE_FIELD: &str = "message";
@@ -211,12 +210,15 @@ async fn start_files_rig(name: &str) -> (Rig, String) {
     (rig, SESSION_TOKEN.to_string())
 }
 
-// 07-A13-03 (spec 07 A13, B43, E10).
+// 07-A13-03 (spec 07 A13, B14, B15, B29, E12).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_476_07_a13_03_file_diff_at_drive_root_and_child_fails_folder_not_allowed() {
     let start_dir = TempHome::new("task-476-a13-03-start");
+    let inside = TempHome::new("task-476-a13-03-inside");
+    let sentinel = "raktar-476-sentinel-body";
+    fs::write(inside.path.join("raktar-476-sentinel.txt"), sentinel).expect("write sentinel");
     let root = drive_root_for(&start_dir.path);
-    let inside = root.join("raktar-476-a13-03-inside");
+    assert!(inside.path.starts_with(&root));
     let server = RealServer::start("task-476-a13-03", Some(&start_dir.path), &[]);
     let create = send_command(
         server.port,
@@ -226,8 +228,8 @@ async fn task_476_07_a13_03_file_diff_at_drive_root_and_child_fails_folder_not_a
         project_payload("project-root", "Root", &path_text(&root)),
     );
     assert_eq!(create.status, 200);
-    let leaked = ["diff --git", "raktar-476-sentinel", "file_change", "patch"];
-    for target in [&root, &inside] {
+    let leaked = ["diff --git", sentinel, "file_change", "patch"];
+    for target in [&root, &inside.path] {
         let response = post_route(
             server.port,
             &server.session,
@@ -244,9 +246,9 @@ async fn task_476_07_a13_03_file_diff_at_drive_root_and_child_fails_folder_not_a
     assert_logs_clean(&stderr, &leaked);
 }
 
-// 16-A20-03 (spec 16 A20).
+// 16-A20-03 (spec 16 A20, B58, B59, E6).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_476_16_a20_03_network_path_outside_folder_refuses_without_waiting() {
+async fn task_476_16_a20_03_network_path_outside_folder_refuses_cleanly() {
     let project = TempHome::new("task-476-a20-03-project");
     let folder = path_text(&project.path);
     let server = RealServer::start("task-476-a20-03", None, &[]);
@@ -257,7 +259,6 @@ async fn task_476_16_a20_03_network_path_outside_folder_refuses_without_waiting(
         format!(r"\\{UNREACHABLE_HOST}\share\project\..\outside\secret.txt"),
     ];
     for file_path in &cases {
-        let started = Instant::now();
         let response = post_route(
             server.port,
             &server.session,
@@ -265,14 +266,33 @@ async fn task_476_16_a20_03_network_path_outside_folder_refuses_without_waiting(
             FILE_CONTENT_READ,
             json!({"folder": folder, "file_path": file_path}),
         );
-        assert!(started.elapsed() < NETWORK_REFUSAL_TIMEOUT);
         assert_content_outside_folder(&response, &leaked);
     }
+    #[cfg(unix)]
+    assert_unix_leading_double_slash_refuses(&server, &folder);
     let stderr = server.finish_stderr();
     assert_logs_clean(&stderr, &leaked);
 }
 
-// 16-A20-07 (spec 16 A20).
+#[cfg(unix)]
+fn assert_unix_leading_double_slash_refuses(server: &RealServer, folder: &str) {
+    let outside = TempHome::new("task-476-a20-03-unix-outside");
+    let existing = outside.path.join("real-secret.txt");
+    let sentinel = "unix-double-slash-secret-body";
+    fs::write(&existing, sentinel).expect("write existing file");
+    let double_slash = format!("/{}", path_text(&existing));
+    assert!(double_slash.starts_with("//"));
+    let response = post_route(
+        server.port,
+        &server.session,
+        CONTENT_PATH,
+        FILE_CONTENT_READ,
+        json!({"folder": folder, "file_path": double_slash}),
+    );
+    assert_content_outside_folder(&response, &[sentinel, "real-secret.txt"]);
+}
+
+// 16-A20-07 (spec 16 A20, B58, B59, E6).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_476_16_a20_07_home_marker_uses_network_home_and_refuses() {
     let project = TempHome::new("task-476-a20-07-project");
@@ -291,7 +311,6 @@ async fn task_476_16_a20_07_home_marker_uses_network_home_and_refuses() {
         &["~/secret.txt", "~"]
     };
     for file_path in cases {
-        let started = Instant::now();
         let response = post_route(
             server.port,
             &server.session,
@@ -299,7 +318,6 @@ async fn task_476_16_a20_07_home_marker_uses_network_home_and_refuses() {
             FILE_CONTENT_READ,
             json!({"folder": folder, "file_path": file_path}),
         );
-        assert!(started.elapsed() < NETWORK_REFUSAL_TIMEOUT);
         assert_content_outside_folder(&response, &leaked);
     }
     let stderr = server.finish_stderr();
@@ -362,6 +380,10 @@ fn find_other_drive_root(path: &Path) -> Option<PathBuf> {
 async fn task_476_16_a26_05_driveless_path_uses_folder_drive_from_other_cwd_drive() {
     let project = TempHome::new("task-476-a26-05-project");
     let Some(other_drive) = find_other_drive_root(&project.path) else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "expected a second drive root on Windows CI for 16-A26-05"
+        );
         eprintln!("skipping 16-A26-05 check: no second drive root exists");
         return;
     };

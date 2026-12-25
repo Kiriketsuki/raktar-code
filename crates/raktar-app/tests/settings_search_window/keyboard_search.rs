@@ -341,7 +341,11 @@ fn route_and_draft_state(
     with_main_view(visual, window, |view, _, _| {
         (
             view.route().clone(),
-            view.route_history().entries().to_vec(),
+            view.route_history()
+                .entries()
+                .into_iter()
+                .cloned()
+                .collect(),
             view.draft_rows_revision(),
         )
     })

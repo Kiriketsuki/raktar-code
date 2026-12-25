@@ -234,6 +234,7 @@ impl MainWindow {
         else {
             return;
         };
+        let prior_confirming = self.thread_delete.model.confirming().map(|p| p.key());
         let row_index = self.sidebar_row_index(&row.thread_id);
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
         let can_operate = self.can_operate_threads();
@@ -251,6 +252,12 @@ impl MainWindow {
             || new_command_id(random_id_source).map_err(|error| error.message().to_string()),
         );
         self.thread_delete.model = next;
+        let next_confirming = self.thread_delete.model.confirming().map(|p| p.key());
+        if let Some(prior) = prior_confirming
+            && next_confirming.as_ref() != Some(&prior)
+        {
+            self.thread_delete.pending_focus_plans.remove(&prior);
+        }
         self.record_focus_plan_if_started(
             &effects,
             environment_id,
@@ -312,6 +319,7 @@ impl MainWindow {
                 unknown_thread: is_unknown_thread_refusal(&error),
             },
         };
+        let is_unknown = matches!(outcome, DeleteCommandOutcome::OutcomeUnknown);
         let before = self.current_thread_id();
         let route = self.view.route().clone();
         let catalog = self.view.catalog().clone();
@@ -321,7 +329,9 @@ impl MainWindow {
         let failed = effects
             .iter()
             .any(|effect| matches!(effect, DeleteEffect::ShowError { .. }));
-        if failed && let Some(key) = key {
+        if (is_unknown || failed)
+            && let Some(key) = key
+        {
             self.thread_delete.pending_focus_plans.remove(&key);
         }
         if let Some(replacement) = self.apply_delete_effects(effects, None, cx) {
@@ -391,10 +401,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Option<Route> {
         let thread = data?;
-        if thread.phase != ThreadPhase::Deleted
-            || thread.absent
-            || self.view.route().thread_id() != Some(thread.thread_id.as_str())
-        {
+        if thread.phase != ThreadPhase::Deleted || thread.absent {
             return None;
         }
         let confirming = self.thread_delete.model.confirming().map(|p| p.key());

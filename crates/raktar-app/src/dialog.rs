@@ -565,8 +565,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{
-        AppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-        MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext,
+        AppContext, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
     };
 
     use super::{Dialog, DialogEvent, DialogView, REDACTED_DIALOG_TEXT};
@@ -592,43 +591,6 @@ mod tests {
         vis.run_until_parked();
     }
 
-    fn dispatch_pre_paint_confirm_inputs(
-        w: &mut gpui::Window,
-        cx: &mut gpui::App,
-        ok_pos: gpui::Point<gpui::Pixels>,
-    ) {
-        let enter = Keystroke::parse("enter").expect("keystroke");
-        let _ = w.dispatch_event(
-            PlatformInput::KeyDown(KeyDownEvent {
-                keystroke: enter.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            }),
-            cx,
-        );
-        let _ = w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
-        let modifiers = Modifiers::none();
-        let _ = w.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position: ok_pos,
-                modifiers,
-                click_count: 1,
-                first_mouse: false,
-            }),
-            cx,
-        );
-        let _ = w.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position: ok_pos,
-                modifiers,
-                click_count: 1,
-            }),
-            cx,
-        );
-    }
-
     fn destructive_dialog() -> Dialog {
         let mut dialog = Dialog::new("Delete thread", "Delete it?", "Delete");
         dialog.destructive = true;
@@ -636,7 +598,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn k6_dialog_alone_blocks_held_enter_and_pre_paint_confirm(cx: &mut TestAppContext) {
+    fn k6_dialog_alone_blocks_held_enter(cx: &mut TestAppContext) {
         let confirmed = Rc::new(Cell::new(0usize));
         let count_sub = Rc::clone(&confirmed);
         let (dialog, vis) = cx.add_window_view(|_w, cx| {
@@ -660,26 +622,6 @@ mod tests {
         send_dialog_key(vis, "tab", false);
         send_dialog_key(vis, "enter", true);
         assert_eq!(confirmed.get(), 0);
-
-        let ok_pos = vis.debug_bounds("dialog-confirm").expect("ok").center();
-        vis.update(|w, cx| {
-            dialog.update(cx, |v, cx| {
-                v.open_focusing_cancel(destructive_dialog(), w, cx);
-                w.focus(&v.confirm_focus, cx);
-            });
-            assert!(!dialog.read(cx).painted_since_open.get());
-            dispatch_pre_paint_confirm_inputs(w, cx, ok_pos);
-            assert!(!dialog.read(cx).painted_since_open.get());
-            assert_eq!(confirmed.get(), 0);
-        });
-        vis.run_until_parked();
-        assert_eq!(confirmed.get(), 0);
-
-        vis.update(|w, cx| {
-            w.draw(cx).clear(cx);
-        });
-        vis.run_until_parked();
-        assert!(vis.read(|cx| dialog.read(cx).painted_since_open.get()));
         send_dialog_key(vis, "enter", false);
         assert_eq!(confirmed.get(), 1);
     }

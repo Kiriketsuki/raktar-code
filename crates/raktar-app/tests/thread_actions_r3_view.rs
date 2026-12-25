@@ -546,7 +546,7 @@ fn q5_window_archive_keeps_text_during_delete_and_after_unknown(cx: &mut TestApp
             "archived",
         ))),
     );
-    assert!(has_notice_prefix(&mut fix, DELETE_FAILED_NOTICE_PREFIX));
+    assert!(!has_notice_prefix(&mut fix, DELETE_FAILED_NOTICE_PREFIX));
     assert!(fix.saved(ENV_ONE, T1).is_some());
 
     fix.open_thread(ENV_ONE, T2, TITLE2, None);
@@ -619,30 +619,83 @@ fn q6_unknown_notice_dismissed_in_both_same_tick_orders_and_later(cx: &mut TestA
 }
 
 #[gpui::test]
-fn q8_q10_focus_plan_after_unknown_and_dropped_on_unconfirmed_close(cx: &mut TestAppContext) {
-    let mut fix = open_fix(cx, "r5-q8-q10", base_rows());
-    fix.with(|v, w, cx| {
-        let h = v.thread_row_focus_handle(T1).expect("t1 focus");
-        w.focus(&h, cx);
-        record_keyboard_focus_step(w, cx);
-    });
-    fix.draw();
+fn q8_q10_s1_s6_s7_focus_plan_dropped_on_unknown_close_and_dialog_replace(cx: &mut TestAppContext) {
+    let mut fix = open_fix(cx, "r6-s1-s6-s7", base_rows());
+    let focus_root = |f: &mut Fix| {
+        f.with(|v, w, cx| {
+            let h = v.root_focus().clone();
+            w.focus(&h, cx);
+            record_keyboard_focus_step(w, cx);
+        });
+        f.draw();
+    };
+    // S1 + S6 part 1: unknown answer drops focus plan so later removal keeps root focus.
+    focus_root(&mut fix);
     fix.req_del(T1, false);
     let c1 = fix.deletes()[0].0.clone();
     fix.del_res(c1, Err(drop_err()));
     fix.cat(base_rows()[1..].to_vec());
-    assert!(fix.row_focused(T2));
-    assert_eq!(
-        fix.with(|_, w, cx| window_focus_origin(w, cx)),
-        FocusOrigin::Keyboard
-    );
+    assert!(!fix.row_focused(T2));
+    assert!(fix.with(|v, w, _| v.root_focus().is_focused(w)));
 
-    // Q8: unconfirmed dialog closed by remote removal drops its focus plan.
+    // S6 part 2: focus on root before dialog opens so B73 lost-control rule does not hide Q8.
+    fix.cat(base_rows());
+    focus_root(&mut fix);
     fix.req_del(T2, true);
     assert!(fix.flags().2);
-    fix.cat(vec![base_rows()[2].clone()]);
+    fix.cat(vec![base_rows()[0].clone(), base_rows()[2].clone()]);
+    assert!(!fix.flags().2 && !fix.row_focused(TH_C) && !fix.row_focused(T1));
+
+    // S7: replacing an open confirm dialog with another thread drops the first thread plan.
+    fix.cat(base_rows());
+    focus_root(&mut fix);
+    fix.req_del(T1, true);
+    fix.req_del(T2, true);
+    fix.press("escape");
     assert!(!fix.flags().2);
-    assert!(!fix.row_focused(TH_C));
+    fix.cat(base_rows()[1..].to_vec());
+    assert!(!fix.row_focused(T2));
+    assert!(fix.with(|v, w, _| v.root_focus().is_focused(w)));
+}
+
+#[gpui::test]
+fn s2_deleted_phase_after_catalog_clears_text_and_unknown_notice_on_other_route(
+    cx: &mut TestAppContext,
+) {
+    let seeded = seed_texts(ENV_ONE, &[T1]);
+    let mut fix = open_fix_with(cx, "r6-s2", base_rows(), move |s| {
+        s.save_thread_texts(&seeded).expect("seed")
+    });
+    fix.open_thread(ENV_ONE, T1, TITLE1, None);
+    fix.req_del(T1, false);
+    let c1 = fix.deletes()[0].0.clone();
+    fix.del_res(c1, Err(drop_err()));
+    assert!(has_notice_prefix(
+        &mut fix,
+        DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX
+    ));
+    assert!(fix.saved(ENV_ONE, T1).is_some());
+
+    // Live catalog without T1 routes to TH_C while keeping saved text and unknown notice.
+    fix.cat(base_rows()[1..].to_vec());
+    fix.wait_writes();
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, TH_C));
+    assert!(fix.saved(ENV_ONE, T1).is_some());
+    assert!(has_notice_prefix(
+        &mut fix,
+        DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX
+    ));
+
+    // Phase Deleted arrives after route already moved to TH_C: text and notice both clear.
+    fix.with(|v, _, cx| v.apply_thread_data(Some(deleted_td(T1)), cx));
+    fix.draw();
+    fix.wait_writes();
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, TH_C));
+    assert_eq!(fix.saved(ENV_ONE, T1), None);
+    assert!(!has_notice_prefix(
+        &mut fix,
+        DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX
+    ));
 }
 
 #[gpui::test]

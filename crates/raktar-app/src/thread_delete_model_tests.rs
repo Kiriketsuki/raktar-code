@@ -525,7 +525,7 @@ fn d14_b27_missing_times_equal_times_and_own_project_exclusion() {
 }
 
 #[test]
-fn q5_archive_during_delete_and_after_unknown_keeps_text_and_shows_later_refusal() {
+fn q5_s3_archive_during_delete_and_after_unknown_keeps_text_and_ignores_late_error() {
     let (both, only_t2) = k1_two_rows();
     let r1 = thread_route("t1");
     let (model, _) = delete_req(ThreadDeleteModel::new(), "t1", true, true, false, "cmd-a");
@@ -533,16 +533,26 @@ fn q5_archive_during_delete_and_after_unknown_keeps_text_and_shows_later_refusal
     assert!(arch_eff.contains(&DeleteEffect::ReplaceRoute(thread_route("t2"))));
     assert_eq!(clear_text_count(&arch_eff), 0);
 
+    // S3: late refusal or unknown answer after row left catalog shows no notice and keeps text.
     let refused = DeleteCommandOutcome::Refused {
         reason: "archived conflict".to_string(),
         unknown_thread: false,
     };
     let (_model, ref_eff) =
         model.on_command_finished("cmd-a", refused, &thread_route("t2"), &only_t2);
-    assert!(ref_eff.iter().any(
-        |e| matches!(e, DeleteEffect::ShowError { reason, .. } if reason == "archived conflict")
-    ));
-    assert_eq!(clear_text_count(&ref_eff), 0);
+    assert!(ref_eff.is_empty());
+
+    // Accepted after row left catalog still clears saved text because known_deleted was false.
+    let (model, _) = delete_req(ThreadDeleteModel::new(), "t1", true, true, false, "cmd-ok");
+    let (model, _) = model.on_catalog_changed(&only_t2, &r1, "env-1");
+    let (_model, acc_eff) = model.on_command_finished(
+        "cmd-ok",
+        DeleteCommandOutcome::Accepted(7),
+        &thread_route("t2"),
+        &only_t2,
+    );
+    assert_eq!(clear_text_count(&acc_eff), 1);
+    assert!(!has_replace_route(&acc_eff));
 
     let (model, _) = delete_req(ThreadDeleteModel::new(), "t1", true, true, false, "cmd-b");
     let (model, _) =

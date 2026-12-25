@@ -662,6 +662,7 @@ fn b23_a15_a16_in_flight_warns_and_failure_shows_copyable_error(cx: &mut TestApp
     assert!(has_notice(&mut fix, RENAME_IN_FLIGHT_NOTICE_ID));
 
     let error = ClientError::server(ErrorPayload::new(ErrorTag::Conflict, "conflict"));
+    let expected = raktar_app::thread_actions_texts::thread_action_error_reason(&error, true);
     send_rename_result(&mut fix, command_id, Err(error));
     assert!(has_notice(&mut fix, RENAME_FAILED_NOTICE_PREFIX));
     assert_eq!(
@@ -671,11 +672,10 @@ fn b23_a15_a16_in_flight_warns_and_failure_shows_copyable_error(cx: &mut TestApp
     let copy = support::bounds_of(&mut fix.visual, NOTICE_REASON_COPY_ID).expect("reason copy");
     assert!(support::a11y_tree(&mut fix.visual).contains(COPY_REASON_ARIA_LABEL));
     click_at(&mut fix.visual, copy.center(), MouseButton::Left, 1);
-    let copied = fix
-        .visual
-        .read_from_clipboard()
-        .and_then(|item| item.text());
-    assert_eq!(copied.as_deref(), Some("conflict"));
+    assert_eq!(
+        fix.visual.read_from_clipboard().and_then(|i| i.text()),
+        Some(expected)
+    );
 }
 
 #[gpui::test]

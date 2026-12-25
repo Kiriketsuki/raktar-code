@@ -65,9 +65,9 @@ struct InFlightDelete {
     key: ThreadDeleteKey,
     project_id: String,
     after_unknown: bool,
-    gone_during_call: bool,
+    row_gone: bool,
+    known_deleted: bool,
     route_handled: bool,
-    cleared_saved_text: bool,
 }
 
 /// Outcome of a delete thread command returned by the client.
@@ -489,8 +489,8 @@ impl ThreadDeleteModel {
         effects: &mut Vec<DeleteEffect>,
     ) {
         if let Some(entry) = self.in_flight.get_mut(key) {
-            entry.gone_during_call = true;
-            entry.cleared_saved_text = true;
+            entry.row_gone = true;
+            entry.known_deleted = true;
             if !entry.route_handled && route_matches_thread(current_route, &entry.key) {
                 entry.route_handled = true;
                 effects.push(DeleteEffect::ReplaceRoute(next_route_after_delete(
@@ -561,9 +561,9 @@ impl ThreadDeleteModel {
                         key,
                         project_id,
                         after_unknown,
-                        gone_during_call: false,
+                        row_gone: false,
+                        known_deleted: false,
                         route_handled: false,
-                        cleared_saved_text: false,
                     },
                 );
                 effects.push(DeleteEffect::SendDelete {
@@ -595,7 +595,7 @@ impl ThreadDeleteModel {
         self.unknown_own_deletes.remove(key);
         let mut effects = Vec::new();
         self.dismiss_unknown_notice_if_shown(key, &mut effects);
-        if !entry.cleared_saved_text {
+        if !entry.known_deleted {
             self.emit_clear_saved_text_once(key, &mut effects);
         }
         if !entry.route_handled && route_matches_thread(current_route, &entry.key) {
@@ -613,7 +613,7 @@ impl ThreadDeleteModel {
         let Some(entry) = self.in_flight.remove(key) else {
             return (self, Vec::new());
         };
-        if entry.gone_during_call {
+        if entry.row_gone {
             return (self, Vec::new());
         }
         self.unknown_own_deletes
@@ -648,7 +648,7 @@ impl ThreadDeleteModel {
             return (self, Vec::new());
         };
         self.unknown_own_deletes.remove(key);
-        if entry.gone_during_call {
+        if entry.row_gone {
             return (self, Vec::new());
         }
         (
@@ -676,17 +676,17 @@ impl ThreadDeleteModel {
             .cloned()
             .collect();
         for key in missing_in_flight {
-            if let Some(entry) = self.in_flight.get_mut(&key)
-                && !entry.route_handled
-                && route_matches_thread(current_route, &entry.key)
-            {
-                entry.route_handled = true;
-                effects.push(DeleteEffect::ReplaceRoute(next_route_after_delete(
-                    &entry.key.thread_id,
-                    &entry.key.environment_id,
-                    &entry.project_id,
-                    catalog,
-                )));
+            if let Some(entry) = self.in_flight.get_mut(&key) {
+                entry.row_gone = true;
+                if !entry.route_handled && route_matches_thread(current_route, &entry.key) {
+                    entry.route_handled = true;
+                    effects.push(DeleteEffect::ReplaceRoute(next_route_after_delete(
+                        &entry.key.thread_id,
+                        &entry.key.environment_id,
+                        &entry.project_id,
+                        catalog,
+                    )));
+                }
             }
         }
         let missing_unknown: Vec<ThreadDeleteKey> = self

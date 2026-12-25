@@ -27,7 +27,7 @@ use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::theme::Theme;
 use raktar_app::thread_actions_texts::{
     DELETE_DISCONNECTED_NOTICE_ID, DELETE_FAILED_NOTICE_PREFIX, DELETE_NAVIGATION_FAILED_NOTICE_ID,
-    NO_OPERATE_SCOPE_REASON,
+    NO_OPERATE_SCOPE_REASON, thread_action_error_reason,
 };
 use raktar_app::thread_delete_host::DeleteThreadCall;
 use raktar_app::thread_list_view::thread_row_id;
@@ -483,6 +483,7 @@ fn b26_b28_e8_e14_a10_a19_a21_single_command_failure_and_offline(cx: &mut TestAp
 
     let cmd_id = fix.delete_call.snapshot()[0].0.clone();
     let error = ClientError::server(ErrorPayload::new(ErrorTag::Conflict, "conflict"));
+    let expected = thread_action_error_reason(&error, false);
     send_delete_reply(&mut fix, cmd_id, Err(error));
     assert!(has_notice_prefix(&mut fix, DELETE_FAILED_NOTICE_PREFIX));
     let copy = support::bounds_of(&mut fix.visual, NOTICE_REASON_COPY_ID).expect("reason copy");
@@ -492,7 +493,7 @@ fn b26_b28_e8_e14_a10_a19_a21_single_command_failure_and_offline(cx: &mut TestAp
         fix.visual
             .read_from_clipboard()
             .and_then(|item| item.text()),
-        Some("conflict".to_string())
+        Some(expected)
     );
     assert!(support::bounds_of(&mut fix.visual, &thread_row_id(T_MIDDLE)).is_some());
 

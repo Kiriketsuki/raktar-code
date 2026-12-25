@@ -9,7 +9,7 @@ use raktar_core::{RequestKind, ToolKind};
 use raktar_messages::{
     ApprovalDecision, PermissionMode, RequestAnswer, RequestAnswerReply, WorkStyle,
 };
-use raktar_server::provider_worker::{ApprovalStatus, ProviderEvent, ProviderTurnStatus};
+use raktar_server::provider_worker::{ProviderEvent, ProviderTurnStatus};
 
 struct ApprovalCase {
     args: Vec<String>,
@@ -81,6 +81,40 @@ async fn answer_card(
     record.request_id
 }
 
+fn assert_case_result(
+    rig: &WorkerRig,
+    index: usize,
+    case: &ApprovalCase,
+    outcome: &TurnEndResult,
+    approvals_before: usize,
+) {
+    assert_eq!(
+        outcome.status,
+        ProviderTurnStatus::Completed,
+        "case {index}"
+    );
+    assert!(outcome.error.is_none(), "case {index}");
+    assert!(
+        has_text(&outcome.items, case.expected),
+        "case {index} expected {:?}",
+        case.expected
+    );
+    let snapshot = rig.workers.snapshot();
+    if case.expect_pending {
+        assert!(
+            outcome.resolved,
+            "case {index} expected approval resolved event"
+        );
+        assert!(snapshot.approvals.is_empty(), "case {index}");
+    } else {
+        assert_eq!(
+            snapshot.approvals.len(),
+            approvals_before,
+            "case {index} must create no approval request"
+        );
+    }
+}
+
 async fn run_case(rig: &WorkerRig, index: usize, case: ApprovalCase) {
     let binary = fake_agent_path();
     let full_args = case_args(&case);
@@ -104,29 +138,8 @@ async fn run_case(rig: &WorkerRig, index: usize, case: ApprovalCase) {
     } else {
         None
     };
-    let (status, error, items) = wait_turn_end(&mut events, &turn_id).await;
-    assert_eq!(status, ProviderTurnStatus::Completed, "case {index}");
-    assert!(error.is_none(), "case {index}");
-    assert!(
-        has_text(&items, case.expected),
-        "case {index} expected {:?}",
-        case.expected
-    );
-    let snapshot = rig.workers.snapshot();
-    if let Some(request_id) = pending_id {
-        let record = snapshot
-            .approvals
-            .iter()
-            .find(|record| record.request_id == request_id)
-            .expect("approval record");
-        assert_eq!(record.status, ApprovalStatus::Resolved, "case {index}");
-    } else {
-        assert_eq!(
-            snapshot.approvals.len(),
-            approvals_before,
-            "case {index} must create no approval request"
-        );
-    }
+    let outcome = wait_turn_end_and_approval(&mut events, &turn_id, pending_id.as_deref()).await;
+    assert_case_result(rig, index, &case, &outcome, approvals_before);
 }
 
 fn accept_case(locations: Vec<String>, tool_kind: ToolKind, expect_pending: bool) -> ApprovalCase {

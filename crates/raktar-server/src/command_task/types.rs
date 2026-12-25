@@ -176,6 +176,7 @@ pub struct FollowUpResult {
 pub enum ProviderInputReply {
     Accepted,
     Refused,
+    CommitFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

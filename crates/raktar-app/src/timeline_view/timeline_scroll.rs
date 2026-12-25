@@ -31,7 +31,6 @@ impl TimelineView {
         });
         list
     }
-
     pub(super) fn clear_held_place(&mut self) {
         self.pending_place = None;
         self.pinned_to_end = false;
@@ -146,9 +145,11 @@ impl TimelineView {
     }
 
     pub(crate) fn has_text_selection(&self, cx: &App) -> bool {
-        self.text_sources
-            .values()
-            .any(|source| source.source.read_with(cx, |view, _| view.has_selection()))
+        self.model.has_selection()
+            || self
+                .text_sources
+                .values()
+                .any(|source| source.source.read_with(cx, |view, _| view.has_selection()))
     }
 
     pub(crate) fn early_message_id(&self) -> Option<String> {

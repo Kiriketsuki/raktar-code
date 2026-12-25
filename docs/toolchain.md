@@ -1,6 +1,6 @@
 # Raktar Code Toolchain
 
-This page lists the Windows toolchain for Raktar Code.
+This page lists the toolchain for Raktar Code on Windows and Linux.
 It also lists the machine-local setup and the build commands.
 
 ## Tools
@@ -23,7 +23,8 @@ The repository toolchain file pins channel 1.100.1 and both components.
 On a Windows host with a GNU default, the directory override selects the MSVC host.
 A Linux or macOS host uses the same channel with its own host.
 GPUI 0.3.0 provides the UI and window types.
-gpui_platform 0.3.0 selects the Win32 and Direct3D 11 backend.
+gpui_platform 0.3.0 selects the Win32 and Direct3D 11 backend on Windows.
+On Linux it selects the X11 or Wayland backend with wgpu.
 
 ## Machine-local setup
 
@@ -112,6 +113,28 @@ It compiles `crates/raktar-app/windows/raktar.rc` for the `raktar` binary.
 The resource holds the icon and the version resource.
 The version text and the four version numbers come from the workspace version in `Cargo.toml`.
 
+## Linux system libraries
+
+Building `raktar-app` on Debian or Ubuntu needs these development packages:
+
+- `pkg-config`
+- `libfontconfig-dev`
+- `libfreetype-dev`
+- `libxcb1-dev`
+- `libxkbcommon-dev`
+- `libxkbcommon-x11-dev`
+
+Running the desktop app on Linux needs these runtime packages:
+
+- `libxcb1` and `libxcb-xkb1`
+- `libxkbcommon0` and `libxkbcommon-x11-0`
+- `libwayland-client0` and `libwayland-egl1` for Wayland sessions
+- `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers`, `libegl-mesa0` or `libgl1-mesa-dri`
+- One sans-serif and monospace font package, such as `fonts-dejavu-core`
+
+GPUI asks for `.SystemUIFont`, which maps to `IBM Plex Sans` on Linux and falls back to `DejaVu Sans`.
+Code views ask for `monospace` in `crates/raktar-app/src/theme.rs`, which fontconfig maps to `DejaVu Sans Mono` with `fonts-dejavu-core`.
+
 ## CI
 
 The `Rust` workflow runs on pull requests to `main` and on pushes to `main`.
@@ -138,8 +161,8 @@ cargo clippy -p raktar-server --bin raktar-server -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-The `ubuntu-latest` image has the system libraries that GPUI needs.
-The job installs no extra package.
+The `rust-linux` job installs the Linux build packages through `.github/actions/linux-build-deps` before the Rust checks.
+The `Repeat Rust test` and `App window run` Linux jobs use the same action.
 The `rust-linux` job runs the checks and tests of `raktar-app`.
 The job covers the `cfg(unix)` code and tests.
 In `rust-linux`, the lint and test steps still run after a failed format check or lint.
@@ -210,7 +233,7 @@ The check uploads the `app-window-run` artifact.
 
 ## App window run
 
-The `App window run` workflow starts the real app in a window on a `windows-latest` runner.
+The `App window run` workflow starts the real app in a window on a `windows-latest` or `ubuntu-latest` runner.
 Start it from the Actions tab, or run `gh workflow run app-window-run.yml --ref <branch>`.
 Use the branch of a pull request to get a picture for that pull request.
 The summary names the branch and the head SHA.
@@ -263,6 +286,11 @@ Use the `short_run` input to choose `on`, `off` or `only`.
 The default is `on`.
 Use the `profile` input to choose `debug` or `release`.
 The default is `debug`.
+Use the `system` input to choose `windows`, `linux` or `both`.
+The default is `windows`.
+The Linux job runs the app in a real window on X11 and on Wayland.
+It uses `Xvfb` with `openbox` on X11, and headless `sway` on Wayland, with Mesa software drivers and `fonts-dejavu-core`.
+Run `gh workflow run app-window-run.yml --ref <branch> -f system=linux` to run the Linux window check alone.
 Run `gh workflow run app-window-run.yml --ref <branch> -f short_run=only -f profile=release` to check the release GUI binary with no console window.
 Steps that need a real agent stand as not possible here.
 Steps that need an eye for colour or glyph checks stand as picture only.

@@ -37,6 +37,10 @@ const ARG_TURN_FULL: &str = "full";
 const ARG_PERMISSION_KIND: &str = "--permission-kind";
 #[cfg(unix)]
 const ARG_PERMISSION_LOCATIONS: &str = "--permission-locations";
+#[cfg(unix)]
+const ARG_PROMPT_WAIT_FOR: &str = "--prompt-wait-for";
+#[cfg(unix)]
+const PROMPT_GATE_FILE: &str = "a69-prompt.go";
 const ARG_RAW_EARLY_UPDATE: &str = "--raw-early-update";
 const ARG_RAW_PERMISSION_TOOL_CALL: &str = "--raw-permission-tool-call";
 #[cfg(windows)]
@@ -155,19 +159,45 @@ async fn run_decline_case(
 }
 
 #[cfg(unix)]
+async fn finish_declined_turn(
+    rig: &WorkerRig,
+    events: &mut tokio::sync::broadcast::Receiver<ProviderEvent>,
+    turn_id: &str,
+) -> ApprovalRequestRecord {
+    let event = next_event(events, |event| {
+        matches!(event, ProviderEvent::ApprovalRequested(_))
+    })
+    .await;
+    let ProviderEvent::ApprovalRequested(record) = event else {
+        panic!("expected approval request");
+    };
+    let reply = rig
+        .workers
+        .answer_request(RequestAnswer {
+            request_id: record.request_id.clone(),
+            decision: ApprovalDecision::Decline,
+        })
+        .await;
+    assert_eq!(reply, RequestAnswerReply::Answered);
+    let outcome =
+        wait_turn_end_and_approval(events, turn_id, Some(record.request_id.as_str())).await;
+    assert_eq!(outcome.status, ProviderTurnStatus::Completed);
+    assert!(outcome.error.is_none());
+    assert!(outcome.resolved);
+    assert!(has_text(&outcome.items, REJECT_CHOICE_TEXT));
+    assert!(rig.workers.snapshot().approvals.is_empty());
+    record
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 // Spec 05 A69 and B192. Ask when the project folder cannot be read.
 async fn spec05_a69_10_unreadable_project_folder_asks_under_accept_edits() {
     let rig = start_rig("proof-a69-10", fast_config()).await;
     let target = rig.workspace.join(INSIDE_FILE);
     std::fs::write(&target, SAMPLE_TEXT).expect("write target file");
-    let mut guard = FolderModeGuard::lock(rig.workspace.clone()).expect("lock project folder");
-    if std::fs::read_dir(&rig.workspace).is_ok() {
-        eprintln!("skipping unreadable folder test: folder is still readable");
-        guard.restore().expect("restore project folder");
-        stop_rig(rig).await;
-        return;
-    }
+    let gate = rig.home.path.join(PROMPT_GATE_FILE);
+    let gate_text = gate.to_string_lossy().into_owned();
     let location = target.to_string_lossy().into_owned();
     let agent_args = args(&[
         ARG_TURN_SCRIPT,
@@ -176,8 +206,33 @@ async fn spec05_a69_10_unreadable_project_folder_asks_under_accept_edits() {
         KIND_EDIT,
         ARG_PERMISSION_LOCATIONS,
         &location,
+        ARG_PROMPT_WAIT_FOR,
+        &gate_text,
     ]);
-    let record = run_decline_case(&rig, "a69-10", agent_args).await;
+    save_agent(
+        &rig,
+        "cmd-a69-10",
+        agent_settings(&fake_agent_path(), &agent_args),
+    )
+    .await;
+    let request = turn_request(
+        "thread-a69-10",
+        &rig.workspace,
+        PermissionMode::AcceptEdits,
+        WorkStyle::Normal,
+    );
+    let mut events = rig.workers.subscribe();
+    let (turn_id, _) = start_accepted(&rig, &mut events, request).await;
+    let mut guard = FolderModeGuard::lock(rig.workspace.clone()).expect("lock project folder");
+    if std::fs::read_dir(&rig.workspace).is_ok() {
+        eprintln!("skipping unreadable folder test: folder is still readable");
+        guard.restore().expect("restore project folder");
+        std::fs::write(&gate, SAMPLE_TEXT).expect("release prompt gate");
+        stop_rig(rig).await;
+        return;
+    }
+    std::fs::write(&gate, SAMPLE_TEXT).expect("release prompt gate");
+    let record = finish_declined_turn(&rig, &mut events, &turn_id).await;
     assert_eq!(record.kind, RequestKind::FileChange);
     assert_eq!(record.tool_kind, ToolKind::Edit);
     guard.restore().expect("restore project folder");

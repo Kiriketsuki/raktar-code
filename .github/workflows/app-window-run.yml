@@ -86,16 +86,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Linux build and window run packages
+      - name: Install Linux system libraries
+        uses: ./.github/actions/linux-build-deps
+      - name: Install Linux window run packages
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxcb1-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             libwayland-client0 \
             libwayland-egl1 \
             libvulkan1 \
@@ -110,7 +110,6 @@ jobs:
             xvfb \
             openbox \
             x11-utils \
-            wmctrl \
             xdotool \
             scrot \
             sway \

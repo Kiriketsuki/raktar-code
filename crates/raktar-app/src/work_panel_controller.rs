@@ -123,6 +123,7 @@ impl MainWindow {
         self.work_panel_shortcut_allowed(cx)
             && self.work_panel_has_project()
             && self.current_work_panel_state().is_open()
+            && self.current_work_panel_state().active_index().is_some()
     }
 
     pub fn work_panel_toggle_focus(&self) -> &FocusHandle {

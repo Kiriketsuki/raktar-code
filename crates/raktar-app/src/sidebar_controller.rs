@@ -110,6 +110,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.handle_main_window_tab(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_scrolled_out_rename_escape(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -118,7 +122,7 @@ impl MainWindow {
             cx.stop_propagation();
             return;
         }
-        if self.handle_main_window_tab(event, window, cx) {
+        if self.handle_app_shortcut_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }

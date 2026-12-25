@@ -1,4 +1,4 @@
-//! Unified shortcut dispatch and unreadable binding notice wiring of spec 15.
+//! Unified bubble-phase shortcut dispatch of spec 08 and spec 15.
 
 use gpui::{Context, KeyDownEvent, Window};
 use raktar_client::ConnectionState;
@@ -10,10 +10,7 @@ use crate::binding_dispatch::{
 };
 use crate::composer_model::TextCheck;
 use crate::control_look::is_registered_button_focus;
-use crate::environment_data::EnvironmentViewData;
-use crate::key_routing::{
-    KeyActor, KeyPressInfo, KeyRouteDecision, KeyRouteInput, route_key_press,
-};
+use crate::key_routing::{ShortcutGateInput, shortcut_may_run};
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
 use crate::route_view::Route;
@@ -21,61 +18,37 @@ use crate::shortcuts::Platform;
 use crate::sidebar_view::ToggleSidebar;
 
 impl MainWindow {
-    pub(crate) fn route_capture_key_down(
+    pub(crate) fn handle_app_shortcut_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let recording = self.is_keyboard_bindings_recording(cx);
-        let composition_open = crate::text_field::text_field_composition_open(window, cx);
-        let actor = self.classify_key_actor(window, cx);
-        let open_part_handles_escape = self.open_parts.read(cx).top().is_some();
         let modifiers = key_modifiers_from_event(event);
         let platform = Platform::current();
-        let matched = self.match_shortcut_action(event, modifiers, platform, window, cx);
-        let shortcut_allowed =
-            matched.is_some_and(|action| self.shortcut_action_allowed(action, event.is_held, cx));
-        let decision = route_key_press(KeyRouteInput {
-            recording,
-            composition_open,
-            actor,
-            open_part_handles_escape,
-            key: KeyPressInfo {
-                key: &event.keystroke.key,
-                modifiers,
-                prefer_character_input: event.prefer_character_input,
-                is_held: event.is_held,
-                platform,
-            },
-            matched_shortcut: matched,
-            shortcut_allowed,
-        });
-        self.apply_key_route_decision(decision, event, window, cx)
-    }
-
-    fn apply_key_route_decision(
-        &mut self,
-        decision: KeyRouteDecision,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match decision {
-            KeyRouteDecision::Record => {
-                let _ = self.handle_keyboard_bindings_recording_key(event, window, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-                true
-            }
-            KeyRouteDecision::RunShortcut(action) => {
-                self.execute_shortcut_action(action, event.is_held, window, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-                true
-            }
-            KeyRouteDecision::PassToControl => false,
+        let Some(action) = self.match_shortcut_action(event, modifiers, platform, window, cx)
+        else {
+            return false;
+        };
+        let allowed = self.shortcut_action_allowed(action, event.is_held, cx);
+        let gate = ShortcutGateInput {
+            key: &event.keystroke.key,
+            modifiers,
+            prefer_character_input: event.prefer_character_input,
+            action,
+            action_allowed: allowed,
+            composition_open: crate::text_field::text_field_composition_open(window, cx),
+            text_field_focused: crate::text_field::any_text_field_focused(window, cx),
+            unfocused_composer_takes_text: self.unfocused_composer_takes_text(window, cx),
+            control_focused: self.control_has_focus(window, cx),
+            open_part_focused: !self.open_parts.read(cx).is_empty(),
+        };
+        if !shortcut_may_run(gate) {
+            return false;
         }
+        self.execute_shortcut_action(action, event.is_held, window, cx);
+        window.prevent_default();
+        true
     }
 
     fn match_shortcut_action(
@@ -93,8 +66,29 @@ impl MainWindow {
         ShortcutAction::from_name(&rule.action)
     }
 
+    fn unfocused_composer_takes_text(&self, window: &Window, cx: &Context<Self>) -> bool {
+        if !matches!(
+            self.view.route(),
+            Route::Draft { .. } | Route::Thread { .. }
+        ) {
+            return false;
+        }
+        self.drafts.composer.as_ref().is_some_and(|composer| {
+            composer
+                .read(cx)
+                .field()
+                .read_with(cx, |field, cx| field.takes_unfocused_input(window, cx))
+        })
+    }
+
+    fn control_has_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
+        window.focused(cx).is_some_and(|handle| {
+            is_registered_button_focus(&handle, window, cx) || handle.tab_stop
+        })
+    }
+
     pub(crate) fn sidebar_toggle_allowed(&self, cx: &Context<Self>) -> bool {
-        if !self.app_shown || fatal_shown(cx) {
+        if !self.app_shown || !self.frame.has_sidebar() || fatal_shown(cx) {
             return false;
         }
         let parts = self.open_parts.read(cx);
@@ -170,54 +164,6 @@ impl MainWindow {
         }
     }
 
-    fn classify_key_actor(&self, window: &Window, cx: &Context<Self>) -> KeyActor {
-        if self
-            .composer
-            .popup
-            .as_ref()
-            .is_some_and(|p| p.read(cx).is_open())
-        {
-            return KeyActor::Chooser;
-        }
-        if self.row_menu.is_open() {
-            return KeyActor::RowMenu;
-        }
-        let settings_open = self.settings_ui.screen.read(cx).is_open();
-        let settings_dialog = self.settings_ui.screen.read(cx).dialog_is_open(cx);
-        let other_modal = self.open_parts.read(cx).modal_is_open()
-            && !self.open_parts.read(cx).only_settings_modal_is_open();
-        if settings_dialog || other_modal {
-            return KeyActor::Dialog;
-        }
-        if crate::text_field::any_text_field_focused(window, cx) {
-            if self.thread_rename.is_open() {
-                return KeyActor::RenameField;
-            }
-            return if settings_open {
-                KeyActor::ProviderField
-            } else {
-                KeyActor::Composer
-            };
-        }
-        if self.notice_copy_focus.is_focused(window)
-            || self
-                .timeline
-                .read_with(cx, |timeline, cx| timeline.has_text_selection(cx))
-        {
-            return KeyActor::CopyableText;
-        }
-        if let Some(focused) = window.focused(cx)
-            && (is_registered_button_focus(&focused, window, cx) || focused.tab_stop)
-        {
-            return KeyActor::FocusedButton;
-        }
-        if settings_open {
-            KeyActor::OpenSettings
-        } else {
-            KeyActor::MainWindow
-        }
-    }
-
     pub(crate) fn binding_condition_context(
         &self,
         window: &Window,
@@ -240,18 +186,6 @@ impl MainWindow {
             preview_focused,
             editable_field_focused: composer_focused || other_text_field,
             empty_composer_focused: composer_focused && text_check == TextCheck::Empty,
-        }
-    }
-
-    pub(crate) fn observe_binding_problem_notice(&mut self, cx: &mut Context<Self>) {
-        let EnvironmentViewData::Live(parts) = &self.environment else {
-            return;
-        };
-        if let Some(notice) = self
-            .binding_problem_notice
-            .observe_live(&parts.keyboard_bindings.problems)
-        {
-            self.push_notice(notice, cx);
         }
     }
 }

@@ -237,6 +237,7 @@ impl MessageTextView {
             && let Some(text) = self.model.selected_text().map(str::to_string)
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.stop_propagation();
         }
     }
 

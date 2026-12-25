@@ -103,6 +103,7 @@ pub fn render_selectable_notice_text(
     actions: SelectableNoticeTextActions,
 ) -> Stateful<Div> {
     let highlights = selection_highlights(&props.text, props.selection, props.palette);
+    let has_selection = !highlights.is_empty();
     let aria_text = SharedString::from(props.text);
     let styled = StyledText::new(aria_text.clone()).with_highlights(highlights);
     let debug_id = props.debug_id;
@@ -115,7 +116,7 @@ pub fn render_selectable_notice_text(
     if props.expose_label && !aria_text.is_empty() {
         element = as_accessible_label(element, aria_text);
     }
-    element = attach_text_handlers(element, styled, props.focus.clone(), actions);
+    element = attach_text_handlers(element, styled, props.focus.clone(), has_selection, actions);
     if props.single_line {
         element = element.overflow_hidden().whitespace_nowrap();
     }
@@ -126,6 +127,7 @@ fn attach_text_handlers(
     element: Stateful<Div>,
     styled: StyledText,
     focus: FocusHandle,
+    has_selection: bool,
     actions: SelectableNoticeTextActions,
 ) -> Stateful<Div> {
     let down_layout = styled.layout().clone();
@@ -161,10 +163,12 @@ fn attach_text_handlers(
             on_finish_out(window, cx)
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key.eq_ignore_ascii_case("c")
+            if has_selection
+                && event.keystroke.key.eq_ignore_ascii_case("c")
                 && event.keystroke.modifiers.secondary(cx)
             {
                 (actions.on_copy)(window, cx);
+                cx.stop_propagation();
             }
         })
         .child(styled)

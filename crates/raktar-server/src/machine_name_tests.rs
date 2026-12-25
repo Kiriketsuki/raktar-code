@@ -1,18 +1,28 @@
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use super::{
     DEFAULT_MACHINE_NAME, EXTERNAL_QUERY_TIMEOUT, MachineNameLookup, MachinePlatform, QueryOutcome,
-    WslInfo, detect_wsl, parse_machine_info_pretty_hostname, resolve_machine_name,
+    WslInfo, collect_query_stdout, detect_wsl, parse_machine_info_pretty_hostname,
+    resolve_machine_name, resolve_machine_name_with_clock, run_command_with_timeout, stop_child,
     wait_with_budget,
 };
 
 const FIVE_SECONDS: Duration = Duration::from_secs(5);
 const SIX_SECONDS: Duration = Duration::from_secs(6);
+const FOUR_SECONDS: Duration = Duration::from_secs(4);
+const THREE_SECONDS: Duration = Duration::from_secs(3);
 const TWO_SECONDS: Duration = Duration::from_secs(2);
 const STEP_ONE_SECOND: Duration = Duration::from_secs(1);
+const SHORT_COMMAND_TIMEOUT: Duration = Duration::from_millis(80);
+const SLOW_COMMAND_BOUND: Duration = Duration::from_secs(5);
+
+#[cfg(windows)]
+const TEST_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct FakeLookup {
     platform: MachinePlatform,
@@ -22,10 +32,12 @@ struct FakeLookup {
     hostnamectl: QueryOutcome,
     hostnamectl_delay: Duration,
     system_host: QueryOutcome,
+    system_host_delay: Duration,
     wsl: WslInfo,
     start_folder: Option<PathBuf>,
     hostnamectl_calls: AtomicUsize,
-    last_timeout: std::sync::Mutex<Option<Duration>>,
+    clock: Arc<Mutex<Duration>>,
+    recorded_timeouts: Mutex<Vec<Duration>>,
 }
 
 impl FakeLookup {
@@ -38,19 +50,53 @@ impl FakeLookup {
             hostnamectl: QueryOutcome::Empty,
             hostnamectl_delay: Duration::ZERO,
             system_host: QueryOutcome::Empty,
+            system_host_delay: Duration::ZERO,
             wsl: WslInfo::NotWsl,
             start_folder: None,
             hostnamectl_calls: AtomicUsize::new(0),
-            last_timeout: std::sync::Mutex::new(None),
+            clock: Arc::new(Mutex::new(Duration::ZERO)),
+            recorded_timeouts: Mutex::new(Vec::new()),
         }
     }
 
-    fn record_timeout(&self, timeout: Duration) {
-        *self.last_timeout.lock().expect("timeout lock") = Some(timeout);
+    fn elapsed(&self) -> Duration {
+        *self.clock.lock().expect("clock lock")
     }
 
-    fn recorded_timeout(&self) -> Option<Duration> {
-        *self.last_timeout.lock().expect("timeout lock")
+    fn advance(&self, step: Duration) {
+        let mut guard = self.clock.lock().expect("clock lock");
+        *guard += step;
+    }
+
+    fn record_timeout(&self, timeout: Duration) {
+        self.recorded_timeouts
+            .lock()
+            .expect("timeout lock")
+            .push(timeout);
+    }
+
+    fn recorded_timeouts(&self) -> Vec<Duration> {
+        self.recorded_timeouts.lock().expect("timeout lock").clone()
+    }
+
+    fn run_timed(
+        &self,
+        delay: Duration,
+        timeout: Duration,
+        outcome: &QueryOutcome,
+    ) -> QueryOutcome {
+        self.record_timeout(timeout);
+        if delay.is_zero() {
+            return outcome.clone();
+        }
+        if timeout.is_zero() {
+            return QueryOutcome::TimedOut;
+        }
+        self.advance(delay.min(timeout));
+        if delay > timeout {
+            return QueryOutcome::TimedOut;
+        }
+        outcome.clone()
     }
 }
 
@@ -60,11 +106,7 @@ impl MachineNameLookup for FakeLookup {
     }
 
     fn macos_computer_name(&self, timeout: Duration) -> QueryOutcome {
-        self.record_timeout(timeout);
-        if self.macos_delay > timeout {
-            return QueryOutcome::TimedOut;
-        }
-        self.macos_computer.clone()
+        self.run_timed(self.macos_delay, timeout, &self.macos_computer)
     }
 
     fn linux_machine_info(&self) -> Option<String> {
@@ -73,15 +115,11 @@ impl MachineNameLookup for FakeLookup {
 
     fn linux_hostnamectl_pretty(&self, timeout: Duration) -> QueryOutcome {
         self.hostnamectl_calls.fetch_add(1, Ordering::SeqCst);
-        self.record_timeout(timeout);
-        if self.hostnamectl_delay > timeout {
-            return QueryOutcome::TimedOut;
-        }
-        self.hostnamectl.clone()
+        self.run_timed(self.hostnamectl_delay, timeout, &self.hostnamectl)
     }
 
-    fn system_host_name(&self, _timeout: Duration) -> QueryOutcome {
-        self.system_host.clone()
+    fn system_host_name(&self, timeout: Duration) -> QueryOutcome {
+        self.run_timed(self.system_host_delay, timeout, &self.system_host)
     }
 
     fn wsl_info(&self) -> WslInfo {
@@ -93,14 +131,29 @@ impl MachineNameLookup for FakeLookup {
     }
 }
 
+fn resolve_with_fake_clock(lookup: &FakeLookup) -> String {
+    let clock = Arc::clone(&lookup.clock);
+    resolve_machine_name_with_clock(lookup, move || *clock.lock().expect("clock lock"))
+}
+
+#[cfg(windows)]
+fn slow_command() -> (&'static str, &'static [&'static str]) {
+    ("ping", &["-n", "30", "127.0.0.1"])
+}
+
+#[cfg(not(windows))]
+fn slow_command() -> (&'static str, &'static [&'static str]) {
+    ("sleep", &["30"])
+}
+
 #[test]
 fn b49_macos_uses_computer_name() {
     let mut lookup = FakeLookup::new(MachinePlatform::MacOs);
     lookup.macos_computer = QueryOutcome::Value("  Studio Mac  \n".to_string());
     lookup.system_host = QueryOutcome::Value("studio.local".to_string());
 
-    assert_eq!(resolve_machine_name(&lookup), "Studio Mac");
-    assert_eq!(lookup.recorded_timeout(), Some(FIVE_SECONDS));
+    assert_eq!(resolve_with_fake_clock(&lookup), "Studio Mac");
+    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS]);
 }
 
 #[test]
@@ -109,8 +162,8 @@ fn b49_macos_falls_back_to_system_host_name_when_computer_name_missing() {
     lookup.macos_computer = QueryOutcome::Failed;
     lookup.system_host = QueryOutcome::Value("studio-host".to_string());
 
-    assert_eq!(resolve_machine_name(&lookup), "studio-host");
-    assert_eq!(lookup.recorded_timeout(), Some(FIVE_SECONDS));
+    assert_eq!(resolve_with_fake_clock(&lookup), "studio-host");
+    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS, FIVE_SECONDS]);
 }
 
 #[test]
@@ -120,8 +173,43 @@ fn b49_macos_slow_computer_name_query_hits_five_second_limit_and_falls_back() {
     lookup.macos_delay = SIX_SECONDS;
     lookup.system_host = QueryOutcome::Value("mac-fallback".to_string());
 
-    assert_eq!(resolve_machine_name(&lookup), "mac-fallback");
-    assert_eq!(lookup.recorded_timeout(), Some(FIVE_SECONDS));
+    assert_eq!(resolve_with_fake_clock(&lookup), "mac-fallback");
+    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
+    assert_eq!(
+        lookup.recorded_timeouts(),
+        vec![FIVE_SECONDS, Duration::ZERO]
+    );
+}
+
+#[test]
+fn b49_two_slow_macos_queries_share_one_five_second_budget() {
+    let mut lookup = FakeLookup::new(MachinePlatform::MacOs);
+    lookup.macos_computer = QueryOutcome::Empty;
+    lookup.macos_delay = THREE_SECONDS;
+    lookup.system_host = QueryOutcome::Value("Late Host".to_string());
+    lookup.system_host_delay = FOUR_SECONDS;
+    lookup.start_folder = Some(PathBuf::from("workspaces").join("fallback-mac"));
+
+    assert_eq!(resolve_with_fake_clock(&lookup), "fallback-mac");
+    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
+    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS, TWO_SECONDS]);
+}
+
+#[test]
+fn b49_exhausted_budget_does_not_exceed_five_seconds_on_second_query() {
+    let mut lookup = FakeLookup::new(MachinePlatform::MacOs);
+    lookup.macos_computer = QueryOutcome::Value("Late Mac".to_string());
+    lookup.macos_delay = SIX_SECONDS;
+    lookup.system_host = QueryOutcome::Value("Late Host".to_string());
+    lookup.system_host_delay = SIX_SECONDS;
+    lookup.start_folder = Some(PathBuf::from("workspaces").join("budget-cap"));
+
+    assert_eq!(resolve_with_fake_clock(&lookup), "budget-cap");
+    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
+    assert_eq!(
+        lookup.recorded_timeouts(),
+        vec![FIVE_SECONDS, Duration::ZERO]
+    );
 }
 
 #[test]
@@ -169,9 +257,9 @@ fn b49_linux_uses_hostnamectl_when_machine_info_has_no_pretty_name() {
     lookup.hostnamectl = QueryOutcome::Value("Field Laptop\n".to_string());
     lookup.system_host = QueryOutcome::Value("field-host".to_string());
 
-    assert_eq!(resolve_machine_name(&lookup), "Field Laptop");
+    assert_eq!(resolve_with_fake_clock(&lookup), "Field Laptop");
     assert_eq!(lookup.hostnamectl_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(lookup.recorded_timeout(), Some(FIVE_SECONDS));
+    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS]);
 }
 
 #[test]
@@ -181,9 +269,27 @@ fn b49_linux_slow_hostnamectl_query_hits_five_second_limit_and_falls_back() {
     lookup.hostnamectl_delay = SIX_SECONDS;
     lookup.system_host = QueryOutcome::Value("linux-fallback".to_string());
 
-    assert_eq!(resolve_machine_name(&lookup), "linux-fallback");
+    assert_eq!(resolve_with_fake_clock(&lookup), "linux-fallback");
     assert_eq!(lookup.hostnamectl_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(lookup.recorded_timeout(), Some(FIVE_SECONDS));
+    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
+    assert_eq!(
+        lookup.recorded_timeouts(),
+        vec![FIVE_SECONDS, Duration::ZERO]
+    );
+}
+
+#[test]
+fn b49_two_slow_linux_queries_share_one_five_second_budget() {
+    let mut lookup = FakeLookup::new(MachinePlatform::Linux);
+    lookup.hostnamectl = QueryOutcome::Failed;
+    lookup.hostnamectl_delay = THREE_SECONDS;
+    lookup.system_host = QueryOutcome::Value("Late Linux Host".to_string());
+    lookup.system_host_delay = FOUR_SECONDS;
+    lookup.start_folder = Some(PathBuf::from("workspaces").join("fallback-linux"));
+
+    assert_eq!(resolve_with_fake_clock(&lookup), "fallback-linux");
+    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
+    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS, TWO_SECONDS]);
 }
 
 #[test]
@@ -245,6 +351,20 @@ fn b49_wsl_blank_distribution_name_uses_plain_wsl_mark() {
     };
 
     assert_eq!(resolve_machine_name(&lookup), "WORKSTATION (WSL)");
+}
+
+#[test]
+fn b49_wsl_marks_linux_pretty_host_name_when_both_are_present() {
+    let mut lookup = FakeLookup::new(MachinePlatform::Linux);
+    lookup.machine_info = Some("PRETTY_HOSTNAME=\"Work Linux Box\"\n".to_string());
+    lookup.wsl = WslInfo::Wsl {
+        distribution: Some("Ubuntu".to_string()),
+    };
+
+    assert_eq!(
+        resolve_machine_name(&lookup),
+        "Work Linux Box (WSL: Ubuntu)"
+    );
 }
 
 #[test]
@@ -327,4 +447,49 @@ fn b49_wait_with_budget_stops_slow_query_at_five_second_limit_with_fake_clock() 
     );
     assert_eq!(fast, Some("ready"));
     assert_eq!(fast_elapsed.get(), TWO_SECONDS);
+}
+
+#[test]
+fn b49_collect_query_stdout_respects_remaining_budget() {
+    let (_sender, receiver) = mpsc::channel::<Vec<u8>>();
+    assert_eq!(
+        collect_query_stdout(receiver, Duration::ZERO),
+        QueryOutcome::TimedOut
+    );
+
+    let (ready_sender, ready_receiver) = mpsc::channel::<Vec<u8>>();
+    ready_sender
+        .send(b"  ready-box \n".to_vec())
+        .expect("send ready output");
+    assert_eq!(
+        collect_query_stdout(ready_receiver, Duration::ZERO),
+        QueryOutcome::Value("ready-box".to_string())
+    );
+}
+
+#[test]
+fn b49_run_command_with_timeout_stops_slow_command_and_reaps_child() {
+    let (program, args) = slow_command();
+    let started = Instant::now();
+    let outcome = run_command_with_timeout(program, args, SHORT_COMMAND_TIMEOUT);
+    assert_eq!(outcome, QueryOutcome::TimedOut);
+    assert!(started.elapsed() < SLOW_COMMAND_BOUND);
+
+    let zero_outcome = run_command_with_timeout(program, args, Duration::ZERO);
+    assert_eq!(zero_outcome, QueryOutcome::TimedOut);
+
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(TEST_CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().expect("spawn slow command");
+    stop_child(&mut child);
+    assert!(child.try_wait().expect("check reaped child").is_some());
 }

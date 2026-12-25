@@ -64,6 +64,7 @@ pub fn build_environment_profile_with_display_name(
 }
 
 pub(crate) fn build_profile_from_parts(
+    state_home: &Path,
     environment_identity: String,
     display_name: Option<&str>,
     migration_head: Option<i64>,
@@ -72,7 +73,7 @@ pub(crate) fn build_profile_from_parts(
         environment_identity,
         display_name,
         migration_head,
-        cached_machine_name(),
+        machine_name_for_state_home(state_home),
     )
 }
 

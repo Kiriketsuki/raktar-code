@@ -16,6 +16,9 @@ use raktar_client::{
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
+use crate::binding_shell_calls::{
+    BindingCallOutcome, BindingShellCommand, run_binding_shell_command,
+};
 use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::promoting_draft_recovery::PromotingAnswer;
@@ -29,10 +32,11 @@ use crate::shell_call_helpers::{
     start_remove_queued_message_call, start_rename_call, start_send_call,
     start_server_settings_reset_call, start_stop_call, start_visit_call,
 };
-use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
+use crate::shell_connection::{LocalConnectionShell, ShellConnectionError};
 pub use crate::shell_types::{
     FileContentReply, FileDiffReply, HistoryPageResult, ShellSnapshot, ShellWorkerError,
 };
+use crate::shell_types::{emit, emit_step_outcome, emit_stream_notices, snapshot};
 use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -88,6 +92,14 @@ pub enum ShellEvent {
         command_id: String,
         result: CheckRequestOutcome,
     },
+    KeyboardBindingSave {
+        command_id: String,
+        result: BindingCallOutcome,
+    },
+    KeyboardBindingReset {
+        command_id: String,
+        result: BindingCallOutcome,
+    },
     StopThread {
         command_id: String,
         result: Result<StopThreadReply, ClientError>,
@@ -135,7 +147,7 @@ pub enum ShellEvent {
     RetryStarted,
 }
 
-enum ShellCommand {
+pub(crate) enum ShellCommand {
     Sync,
     Retry,
     SetThread(Option<String>),
@@ -175,6 +187,7 @@ enum ShellCommand {
         command_id: String,
         input: CheckRequestInput,
     },
+    KeyboardBinding(BindingShellCommand),
     StopThread {
         command_id: String,
         input: StopThreadInput,
@@ -449,7 +462,7 @@ impl ShellHandle {
         })
     }
 
-    fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
+    pub(crate) fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
         self.commands
             .send(command)
             .map_err(|_| ShellWorkerError::Closed)
@@ -717,13 +730,12 @@ fn handle_history_command(
     calls: &mut ShellCalls,
     events: &Sender<ShellEvent>,
 ) {
-    if let ShellCommand::ReadHistoryPage {
-        request_id,
-        thread_id,
-        token,
-    } = command
-    {
-        start_history_page_call(
+    match command {
+        ShellCommand::ReadHistoryPage {
+            request_id,
+            thread_id,
+            token,
+        } => start_history_page_call(
             shell,
             request_id,
             thread_id,
@@ -731,57 +743,14 @@ fn handle_history_command(
             &mut calls.history,
             &mut calls.pending_history_reads,
             events,
-        );
+        ),
+        ShellCommand::KeyboardBinding(cmd) => run_binding_shell_command(
+            cmd,
+            &mut calls.binding_save,
+            &mut calls.binding_reset,
+            shell,
+            events,
+        ),
+        _ => {}
     }
-}
-
-fn emit_step_outcome(
-    shell: &mut LocalConnectionShell,
-    last_snapshot: &mut ShellSnapshot,
-    effects: Vec<SupervisionEffect>,
-    process_ended: bool,
-    events: &Sender<ShellEvent>,
-) {
-    for report in shell.take_migration_reports() {
-        emit(events, ShellEvent::Migration(report));
-    }
-    if process_ended {
-        emit(events, ShellEvent::ProcessEnded);
-    }
-    if !effects.is_empty() {
-        emit(events, ShellEvent::Effects(effects));
-    }
-    emit_stream_notices(shell, events);
-    let next = snapshot(shell);
-    if next != *last_snapshot {
-        emit(events, ShellEvent::Snapshot(next.clone()));
-        *last_snapshot = next;
-    }
-}
-
-fn emit_stream_notices(shell: &mut LocalConnectionShell, events: &Sender<ShellEvent>) {
-    for notice in shell.take_stream_notices() {
-        match notice {
-            StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
-            StreamNotice::ThreadsDeleted(ids) => emit(events, ShellEvent::ThreadsDeleted(ids)),
-            StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
-            StreamNotice::Environment(data) => emit(events, ShellEvent::Environment(data)),
-            StreamNotice::ThreadLookup { thread_id, answer } => {
-                emit(events, ShellEvent::ThreadLookup { thread_id, answer })
-            }
-        }
-    }
-}
-
-fn snapshot(shell: &LocalConnectionShell) -> ShellSnapshot {
-    ShellSnapshot {
-        view: shell.view().clone(),
-        server_ready: shell.launcher().readiness_report().is_some(),
-        readiness_seen: shell.readiness_seen(),
-    }
-}
-
-fn emit(events: &Sender<ShellEvent>, event: ShellEvent) {
-    // A closed receiver only means the app dropped its handle.
-    let _ = events.send(event);
 }

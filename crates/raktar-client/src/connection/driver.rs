@@ -23,7 +23,7 @@ use crate::streams::{
 };
 use crate::supervisor::{ConnectionState, ConnectionUpdate, Supervisor, SupervisorEffect};
 
-use super::attempt::{AttemptResult, SharedTokenSource, spawn_attempt};
+use super::attempt::{AttemptResult, AttemptTiming, SharedTokenSource, spawn_attempt};
 use super::{ClientControl, ConnectionConfig, ConnectionLoop};
 
 const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
@@ -41,6 +41,7 @@ enum LoopEvent {
 impl ConnectionLoop {
     pub(super) fn new(
         config: ConnectionConfig,
+        attempt_timing: AttemptTiming,
         http: HttpClient,
         updates: Sender<ConnectionUpdate>,
         controls: UnboundedReceiver<ClientControl>,
@@ -69,6 +70,7 @@ impl ConnectionLoop {
             socket: None,
             attempt: None,
             timing,
+            attempt_timing,
             subscriptions: Vec::new(),
             signal,
             alive: true,
@@ -85,6 +87,7 @@ impl ConnectionLoop {
                 Arc::clone(&self.startup_token_source),
                 None,
                 Arc::clone(&self.kept_identity),
+                self.attempt_timing,
             ));
         }
         while self.alive {
@@ -249,6 +252,7 @@ impl ConnectionLoop {
             Arc::clone(&self.startup_token_source),
             self.session.clone(),
             Arc::clone(&self.kept_identity),
+            self.attempt_timing,
         ));
     }
 

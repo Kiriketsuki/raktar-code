@@ -16,6 +16,7 @@ pub const PAGE_PROVIDERS_TITLE: &str = "Providers";
 pub const PAGE_BASIC_ICON: &str = "≡";
 pub const PAGE_LOOK_ICON: &str = "◐";
 pub const PAGE_COMPOSER_ICON: &str = "↵";
+pub const PAGE_KEYBOARD_ICON: &str = "⌘";
 pub const PAGE_PROVIDERS_ICON: &str = "⚙";
 pub const SETTING_LANGUAGE: &str = "Interface language";
 pub const SETTING_CLOCK: &str = "Clock format";

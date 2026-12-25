@@ -235,7 +235,8 @@ fn b155_b156_update_replaces_only_the_keyboard_bindings() {
     let (_, after, acts) = update_live(c, t, KeyboardBindings, value);
     assert!(acts.is_empty());
     assert_eq!(after.keyboard_bindings.effective[0].chord, "primary+k");
-    let chord = effective_sidebar_toggle_chord(Some(after.keyboard_bindings.as_ref()));
+    let chord =
+        effective_sidebar_toggle_chord(Some(after.keyboard_bindings.as_ref())).expect("chord");
     assert!(chord.primary && chord.key == "k");
 }
 
@@ -291,7 +292,7 @@ fn b159_b160_lost_connection_keeps_data_and_last_bindings_and_new_snapshot_repla
     c = next;
     assert!(acts.is_empty() && c.view().phase() == EnvironmentPhase::NotLive);
     assert!(Arc::ptr_eq(&live, &view_parts(&c)));
-    let held = effective_sidebar_toggle_chord(c.view().keyboard_bindings());
+    let held = effective_sidebar_toggle_chord(c.view().keyboard_bindings()).expect("held chord");
     assert!(held.primary && held.key == "k");
     let later = now + Duration::from_secs(3600);
     let (next, acts) = c.tick(later);
@@ -307,7 +308,8 @@ fn b159_b160_lost_connection_keeps_data_and_last_bindings_and_new_snapshot_repla
     let fresh = view_parts(&c);
     assert_eq!(fresh.environment_profile["display_name"], "Fresh");
     assert_eq!(fresh.provider_records[0]["provider_id"], "other");
-    let chord = effective_sidebar_toggle_chord(Some(fresh.keyboard_bindings.as_ref()));
+    let chord =
+        effective_sidebar_toggle_chord(Some(fresh.keyboard_bindings.as_ref())).expect("chord");
     assert!(chord.primary && chord.key == "b");
 }
 
@@ -394,7 +396,8 @@ fn b236_unreadable_binding_logs_action_only_and_keeps_default() {
         "log line: {line}"
     );
     let parts = view_parts(&c);
-    let chord = effective_sidebar_toggle_chord(Some(parts.keyboard_bindings.as_ref()));
+    let chord =
+        effective_sidebar_toggle_chord(Some(parts.keyboard_bindings.as_ref())).expect("chord");
     assert!(chord.primary && chord.key == "b");
 }
 
@@ -544,8 +547,10 @@ fn y3_bad_binding_rules_keep_the_snapshot_live_and_defaults() {
     assert_eq!(c.view().phase(), EnvironmentPhase::Live);
     let parts = view_parts(&c);
     let chords = effective_sidebar_toggle_chords(Some(parts.keyboard_bindings.as_ref()));
-    assert_eq!(chords.len(), 1);
-    assert!(chords[0].primary && chords[0].key == "b");
+    assert!(chords.is_empty());
+    let new_thread =
+        raktar_app::shortcuts::effective_new_thread_chords(Some(parts.keyboard_bindings.as_ref()));
+    assert_eq!(new_thread.len(), 2);
     let logs: Vec<String> = actions
         .iter()
         .filter_map(|action| match action {

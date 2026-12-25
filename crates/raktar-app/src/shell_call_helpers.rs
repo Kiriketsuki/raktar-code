@@ -6,10 +6,11 @@ use std::sync::mpsc::Sender;
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, ClientError,
-    ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
-    EditQueuedMessageInput, EditQueuedMessageReply, EmergencyStopInput, EmergencyStopReply,
-    FileContentResult, FileDiffResult, HistoryPageReply, LocalAgentSettingsUpdate,
-    RemoveQueuedMessageInput, RemoveQueuedMessageReply, SendMessageInput, SendMessageReply,
+    ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply, DeleteThreadInput,
+    DeleteThreadReply, EditQueuedMessageInput, EditQueuedMessageReply, EmergencyStopInput,
+    EmergencyStopReply, FileContentResult, FileDiffResult, HistoryPageReply,
+    LocalAgentSettingsUpdate, RemoveQueuedMessageInput, RemoveQueuedMessageReply,
+    RenameThreadInput, RenameThreadReply, SendMessageInput, SendMessageReply,
     ServerSettingsResetReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
     StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply,
 };
@@ -40,6 +41,8 @@ pub(crate) type ModeCalls = CommandRunner<Result<SetThreadPermissionModeReply, C
 pub(crate) type EditQueueCalls = CommandRunner<(u64, Result<EditQueuedMessageReply, ClientError>)>;
 pub(crate) type RemoveQueueCalls = CommandRunner<Result<RemoveQueuedMessageReply, ClientError>>;
 pub(crate) type StopCalls = CommandRunner<Result<StopThreadReply, ClientError>>;
+pub(crate) type RenameCalls = CommandRunner<Result<RenameThreadReply, ClientError>>;
+pub(crate) type DeleteCalls = CommandRunner<Result<DeleteThreadReply, ClientError>>;
 pub(crate) type EmergencyCalls =
     CommandRunner<(EmergencyStopInput, Result<EmergencyStopReply, ClientError>)>;
 
@@ -53,6 +56,8 @@ pub(crate) struct ShellCalls {
     pub(crate) reset_settings: ResetSettingsCalls,
     pub(crate) check: CheckCalls,
     pub(crate) stop: StopCalls,
+    pub(crate) rename: RenameCalls,
+    pub(crate) delete: DeleteCalls,
     pub(crate) emergency: EmergencyCalls,
     pub(crate) file: FileCalls,
     pub(crate) diff: DiffCalls,
@@ -77,6 +82,8 @@ impl ShellCalls {
             reset_settings: CommandRunner::new(),
             check: CommandRunner::new(),
             stop: CommandRunner::new(),
+            rename: CommandRunner::new(),
+            delete: CommandRunner::new(),
             emergency: CommandRunner::new(),
             file: CommandRunner::new(),
             diff: CommandRunner::new(),
@@ -100,6 +107,8 @@ impl ShellCalls {
         self.reset_settings.clear();
         self.check.clear();
         self.stop.clear();
+        self.rename.clear();
+        self.delete.clear();
         self.emergency.clear();
         self.file.clear();
         self.diff.clear();
@@ -149,6 +158,12 @@ fn poll_command_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     }
     for (command_id, result) in calls.stop.poll_ready() {
         emit(events, ShellEvent::StopThread { command_id, result });
+    }
+    for (command_id, result) in calls.rename.poll_ready() {
+        emit(events, ShellEvent::RenameThread { command_id, result });
+    }
+    for (command_id, result) in calls.delete.poll_ready() {
+        emit(events, ShellEvent::DeleteThread { command_id, result });
     }
     for (command_id, (input, result)) in calls.emergency.poll_ready() {
         emit(
@@ -526,6 +541,52 @@ pub(crate) fn start_stop_call(
     let call_id = command_id.clone();
     stop_calls.start(command_id, async move {
         client.stop_thread(&call_id, input).await
+    });
+}
+
+pub(crate) fn start_rename_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: RenameThreadInput,
+    rename_calls: &mut RenameCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::RenameThread {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    rename_calls.start(command_id, async move {
+        client.rename_thread(&call_id, input).await
+    });
+}
+
+pub(crate) fn start_delete_call(
+    shell: &LocalConnectionShell,
+    command_id: String,
+    input: DeleteThreadInput,
+    delete_calls: &mut DeleteCalls,
+    events: &Sender<ShellEvent>,
+) {
+    let Some(client) = shell.client() else {
+        emit(
+            events,
+            ShellEvent::DeleteThread {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+        return;
+    };
+    let call_id = command_id.clone();
+    delete_calls.start(command_id, async move {
+        client.delete_thread(&call_id, input).await
     });
 }
 

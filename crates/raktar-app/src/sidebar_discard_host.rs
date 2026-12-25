@@ -228,6 +228,12 @@ impl MainWindow {
         let Some(thread_id) = row_key.strip_prefix("thread-row:") else {
             return false;
         };
+        if self.thread_rename.is_editing(
+            thread_id,
+            crate::thread_rename_model::RenameTarget::SidebarRow,
+        ) {
+            return false;
+        }
         self.thread_list
             .rows
             .iter()
@@ -435,17 +441,13 @@ impl MainWindow {
         self.sync_discard_undo_timer(cx);
     }
 
-    pub(crate) fn prune_discard_undo_for_deleted_thread(
+    pub fn prune_discard_undo_for_deleted_thread(
         &mut self,
-        thread_id: &str,
+        key: &ThreadTextKey,
         cx: &mut Context<Self>,
     ) {
-        let Some(env_id) = self.state.connection.identity.clone() else {
-            return;
-        };
-        let key = ThreadTextKey::new(env_id, thread_id.to_string());
         let undo = std::mem::take(&mut self.sidebar_discard.undo);
-        self.sidebar_discard.undo = prune_deleted_thread(undo, &key);
+        self.sidebar_discard.undo = prune_deleted_thread(undo, key);
         self.sync_discard_undo_timer(cx);
     }
 
@@ -529,7 +531,7 @@ impl MainWindow {
         handle
     }
 
-    fn ordered_sidebar_row_keys(&self) -> Vec<String> {
+    pub(crate) fn ordered_sidebar_row_keys(&self) -> Vec<String> {
         self.thread_list
             .drafts
             .row_keys()
@@ -548,7 +550,7 @@ impl MainWindow {
         }
     }
 
-    fn focus_after_keyboard_discard(
+    pub(crate) fn focus_after_keyboard_discard(
         &mut self,
         rows_before: &[String],
         discarded_row_key: &str,

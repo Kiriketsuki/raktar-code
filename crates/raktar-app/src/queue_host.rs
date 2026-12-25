@@ -327,6 +327,18 @@ impl MainWindow {
         self.queue.rows.clear();
     }
 
+    pub(crate) fn on_queue_thread_deleted(&mut self, key: &ThreadTextKey, cx: &mut Context<Self>) {
+        let actions = self.queue.model.on_thread_deleted(key);
+        self.prune_remove_focus_handles();
+        if self.current_thread_key().as_ref() == Some(key) {
+            self.queue.pending_focus.clear();
+            self.queue.pending_composer_focus = false;
+            self.queue.rows.clear();
+        }
+        self.apply_queue_actions(actions, cx);
+        self.sync_queue_tail_only(cx);
+    }
+
     pub(crate) fn drop_queue_removes_for_thread(&mut self, thread_id: &str) {
         self.queue.model.drop_thread_removes(thread_id);
         self.prune_remove_focus_handles();

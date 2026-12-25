@@ -23,6 +23,8 @@ use crate::settings_reset_model::{SettingsResetAction, SettingsResetEvent, Setti
 use crate::settings_reset_texts::{SETTINGS_REJECTED_NOTICE_TEXT, reset_failed_reason};
 use crate::stop_host::{stop_failure_notice, stop_notice_to_notice};
 use crate::stop_model::StopNotice;
+use crate::thread_delete_host::delete_error_notice;
+use crate::thread_rename_host::rename_error_notice;
 use raktar_wire::{ErrorPayload, ErrorTag};
 
 fn assert_reason_table(cases: &[(&str, Notice, Option<&str>)]) {
@@ -286,6 +288,30 @@ fn b72_e26_settings_reset_producers_attach_safe_reason() {
             "settings_reset::reset_ok",
             reset_status_notice(ok_actions),
             None,
+        ),
+    ]);
+}
+
+#[test]
+fn b72_rename_and_delete_error_producers_attach_reason() {
+    assert_reason_table(&[
+        (
+            "thread_rename_host::rename_error_notice",
+            rename_error_notice(
+                "rename-failed:t1".to_string(),
+                "Could not rename the thread: server busy".to_string(),
+                "server busy".to_string(),
+            ),
+            Some("server busy"),
+        ),
+        (
+            "thread_delete_host::delete_error_notice",
+            delete_error_notice(
+                "delete-failed:t1".to_string(),
+                "Could not delete the thread: permission denied".to_string(),
+                "permission denied".to_string(),
+            ),
+            Some("permission denied"),
         ),
     ]);
 }

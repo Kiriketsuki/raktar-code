@@ -43,6 +43,8 @@ struct WindowFocusState {
     pending_fallback: Option<FocusHandle>,
     approval_actions: Vec<(FocusHandle, ApprovalActionStamp)>,
     composer_focus: Option<FocusHandle>,
+    pointer_press_on_button: bool,
+    button_focus_handles: Vec<FocusHandle>,
 }
 
 impl WindowFocusState {
@@ -73,63 +75,48 @@ pub struct ControlLook {
     pub origin: FocusOrigin,
     pub enabled: bool,
     pub bordered: bool,
+    pub acts_as_button: bool,
     pub disabled_reason: Option<SharedString>,
 }
 
 impl ControlLook {
-    pub const fn button(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
+    const fn make(
+        palette: Palette,
+        kind: ControlKind,
+        origin: FocusOrigin,
+        enabled: bool,
+        bordered: bool,
+        acts_as_button: bool,
+    ) -> Self {
         Self {
             palette,
-            kind: ControlKind::Button,
+            kind,
             origin,
             enabled,
-            bordered: true,
+            bordered,
+            acts_as_button,
             disabled_reason: None,
         }
+    }
+
+    pub const fn button(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
+        Self::make(palette, ControlKind::Button, origin, enabled, true, true)
     }
 
     pub const fn borderless_button(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::Button,
-            origin,
-            enabled,
-            bordered: false,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::Button, origin, enabled, false, true)
     }
 
     pub const fn hidden_button(palette: Palette, origin: FocusOrigin) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::HiddenButton,
-            origin,
-            enabled: true,
-            bordered: true,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::HiddenButton, origin, true, true, true)
     }
 
     pub const fn row(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::Row,
-            origin,
-            enabled,
-            bordered: false,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::Row, origin, enabled, false, false)
     }
 
     pub const fn link(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::Link,
-            origin,
-            enabled,
-            bordered: false,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::Link, origin, enabled, false, false)
     }
 
     pub const fn text_field(
@@ -143,25 +130,16 @@ impl ControlLook {
         } else {
             ControlKind::TextField
         };
-        Self {
-            palette,
-            kind,
-            origin,
-            enabled,
-            bordered: true,
-            disabled_reason: None,
-        }
+        Self::make(palette, kind, origin, enabled, true, false)
     }
 
     pub const fn scroll_box(palette: Palette, origin: FocusOrigin) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::ScrollBox,
-            origin,
-            enabled: true,
-            bordered: true,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::ScrollBox, origin, true, true, false)
+    }
+
+    pub const fn as_button(mut self) -> Self {
+        self.acts_as_button = true;
+        self
     }
 
     pub fn with_disabled_reason(mut self, reason: Option<impl Into<SharedString>>) -> Self {
@@ -183,6 +161,7 @@ pub fn install_focus_origin(cx: &mut App) {
     }
     let subscription = cx.intercept_keystrokes(|_event, window, cx| {
         clear_pending_focus_return(window, cx);
+        set_pointer_press_on_button(false, window, cx);
         record_focus_input(FocusInputKind::Key, window, cx);
     });
     cx.set_global(FocusOriginGlobal {
@@ -279,6 +258,25 @@ pub(crate) fn window_composer_focus(window: &Window, cx: &App) -> Option<FocusHa
         .and_then(|win| win.composer_focus.clone())
 }
 
+/// True when the most recent pointer press in this window landed on a button control.
+pub(crate) fn last_pointer_press_was_button(window: &Window, cx: &App) -> bool {
+    let key = window.window_handle();
+    cx.try_global::<FocusOriginGlobal>()
+        .and_then(|global| global.windows.get(&key))
+        .is_some_and(|win| win.pointer_press_on_button)
+}
+
+fn set_pointer_press_on_button(on_button: bool, window: &Window, cx: &mut App) {
+    ensure_focus_global(cx);
+    let key = window.window_handle();
+    let win = cx
+        .global_mut::<FocusOriginGlobal>()
+        .windows
+        .entry(key)
+        .or_default();
+    win.pointer_press_on_button = on_button;
+}
+
 /// Check whether a focused control currently shows its focus mark under B61.
 pub fn focus_mark_visible(
     handle: &FocusHandle,
@@ -364,6 +362,15 @@ pub fn sync_focus_origin(window: &mut Window, cx: &mut App) {
 
 /// Mark the current focused handle of this window as reached by a keyboard navigation step.
 pub fn record_keyboard_focus_step(window: &mut Window, cx: &mut App) {
+    record_focus_step(window, cx, true);
+}
+
+/// Mark the current focused handle of this window as reached by a pointer action (J5).
+pub(crate) fn record_pointer_focus_step(window: &mut Window, cx: &mut App) {
+    record_focus_step(window, cx, false);
+}
+
+fn record_focus_step(window: &mut Window, cx: &mut App, by_keyboard: bool) {
     ensure_focus_global(cx);
     let key = window.window_handle();
     let focused = window.focused(cx);
@@ -377,7 +384,13 @@ pub fn record_keyboard_focus_step(window: &mut Window, cx: &mut App) {
             win.last_handle = focused.clone();
             focused.as_ref().map(|_| win.next_focus_id())
         };
-        win.state = win.state.on_keyboard_step(id);
+        win.state = if by_keyboard {
+            win.state.on_keyboard_step(id)
+        } else {
+            win.state
+                .on_input(FocusInputKind::PointerPress)
+                .on_focus_change(id)
+        };
         win.clear_pending();
         win.state.origin() != before
     };
@@ -500,11 +513,14 @@ pub fn with_window_focus_watcher(root: Stateful<Div>) -> Stateful<Div> {
 /// Zero-size window watcher that tracks pointer presses and focus changes, even over overlays.
 pub fn focus_origin_watcher() -> AnyElement {
     canvas(
-        |_, _, _| {},
+        |_, window, cx| {
+            clear_registered_button_focus_handles(window, cx);
+        },
         |_, _, window, cx| {
             window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     clear_pending_focus_return(window, cx);
+                    set_pointer_press_on_button(false, window, cx);
                     record_focus_input(FocusInputKind::PointerPress, window, cx);
                 }
             });
@@ -518,6 +534,16 @@ pub fn focus_origin_watcher() -> AnyElement {
     .absolute()
     .size(px(0.0))
     .into_any_element()
+}
+
+fn clear_registered_button_focus_handles(window: &Window, cx: &mut App) {
+    if cx.try_global::<FocusOriginGlobal>().is_none() {
+        return;
+    }
+    let key = window.window_handle();
+    if let Some(win) = cx.global_mut::<FocusOriginGlobal>().windows.get_mut(&key) {
+        win.button_focus_handles.clear();
+    }
 }
 
 /// Apply the shared focus mark, pointer hover, disabled look, screen-reader state and cursor.
@@ -541,10 +567,16 @@ pub fn apply_control_look(
             .text_color(rgb(look.palette.muted_foreground));
     }
     let control_handle = focus.cloned();
+    let is_button =
+        look.acts_as_button || matches!(look.kind, ControlKind::Button | ControlKind::HiddenButton);
     if let Some(handle) = focus {
         element = element.track_focus(handle);
+        if is_button {
+            element = element.child(register_button_focus_marker(handle.clone()));
+        }
     }
     element = element.capture_any_mouse_down(move |_, window, cx| {
+        set_pointer_press_on_button(is_button, window, cx);
         record_pointer_press_on_control(control_handle.as_ref(), window, cx);
     });
     if plan.hover_fill {
@@ -597,6 +629,39 @@ fn borderless_focus_mark_overlay(handle: FocusHandle, mark_color: u32) -> AnyEle
     .absolute()
     .inset_0()
     .into_any_element()
+}
+
+fn register_button_focus_marker(handle: FocusHandle) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, cx| {
+            register_button_focus_handle(handle.clone(), window, cx);
+        },
+    )
+    .absolute()
+    .size(px(0.0))
+    .into_any_element()
+}
+
+fn register_button_focus_handle(handle: FocusHandle, window: &Window, cx: &mut App) {
+    ensure_focus_global(cx);
+    let key = window.window_handle();
+    let win = cx
+        .global_mut::<FocusOriginGlobal>()
+        .windows
+        .entry(key)
+        .or_default();
+    if !win.button_focus_handles.contains(&handle) {
+        win.button_focus_handles.push(handle);
+    }
+}
+
+/// Whether `handle` belongs to any rendered button styled with `apply_control_look` (11 B3).
+pub(crate) fn is_registered_button_focus(handle: &FocusHandle, window: &Window, cx: &App) -> bool {
+    let key = window.window_handle();
+    cx.try_global::<FocusOriginGlobal>()
+        .and_then(|global| global.windows.get(&key))
+        .is_some_and(|win| win.button_focus_handles.contains(handle))
 }
 
 /// Set the text cursor on selectable text elements. Spec 08 B64.
@@ -685,32 +750,5 @@ fn ensure_focus_global(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::LIGHT_PALETTE;
-
-    #[test]
-    fn k2_borderless_focus_mark_uses_two_pixel_inset_shadow_with_no_border() {
-        let style = focus_mark_style(StyleRefinement::default(), LIGHT_PALETTE.focus_mark, false);
-        assert!(style.border_color.is_none());
-        let shadows = style.box_shadow.expect("inset shadow");
-        assert_eq!(shadows.len(), 1);
-        assert!(shadows[0].inset);
-        assert_eq!(shadows[0].spread_radius, px(FOCUS_MARK_BORDERLESS_SPREAD));
-        assert_eq!(shadows[0].blur_radius, px(0.0));
-        assert_eq!(shadows[0].color, Hsla::from(rgb(LIGHT_PALETTE.focus_mark)));
-    }
-
-    #[test]
-    fn k2_bordered_focus_mark_sets_border_color_and_one_pixel_inset_shadow() {
-        let style = focus_mark_style(StyleRefinement::default(), LIGHT_PALETTE.focus_mark, true);
-        assert_eq!(
-            style.border_color,
-            Some(Hsla::from(rgb(LIGHT_PALETTE.focus_mark)))
-        );
-        let shadows = style.box_shadow.expect("inset shadow");
-        assert_eq!(shadows.len(), 1);
-        assert!(shadows[0].inset);
-        assert_eq!(shadows[0].spread_radius, px(FOCUS_MARK_RING_SPREAD));
-    }
-}
+#[path = "control_look_tests.rs"]
+mod tests;

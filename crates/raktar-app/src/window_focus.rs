@@ -15,7 +15,7 @@ use crate::work_panel_model::WorkPanelPlacement;
 use crate::work_panel_view::WORK_PANEL_OVERLAY_ID;
 
 impl MainWindow {
-    pub(crate) fn record_current_focus(&mut self, window: &Window, cx: &Context<Self>) {
+    pub(crate) fn record_current_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(focused) = window.focused(cx) else {
             return;
         };
@@ -25,6 +25,7 @@ impl MainWindow {
         if !focused.is_rendered(window) {
             return;
         }
+        self.check_scrolled_out_rename_focus(&focused, window, cx);
         self.last_focus_area = self.classify_focus_area(&focused, window, cx);
         self.last_focused_handle = Some(focused);
     }
@@ -74,6 +75,10 @@ impl MainWindow {
     }
 
     pub(crate) fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.restore_thread_action_focus(window, cx) {
+            self.finish_focus_recovery(window, cx);
+            return;
+        }
         let sidebar_rows = self.sidebar_interactive_count();
         let settings_open = self.settings_ui.screen.read(cx).is_open();
         let reset_dialog_open = self.settings_reset.is_dialog_open(cx);
@@ -161,6 +166,9 @@ impl MainWindow {
             let notice_stops = self.notice_layer.tab_stops(cx);
             let (stops, container) = self.settings_reset.dialog_tab_stops(cx);
             Self::cycle_dialog_tab_stops(stops, container, notice_stops, backwards, window, cx);
+            return true;
+        }
+        if self.handle_thread_action_tab(backwards, window, cx) {
             return true;
         }
         if self.settings_ui.screen.read(cx).is_open() {

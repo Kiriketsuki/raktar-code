@@ -10,12 +10,14 @@ use std::time::Duration;
 
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::draft_rows_view::draft_row_id;
-use raktar_app::local_state::{Draft, LocalState, PromotionTarget};
+use raktar_app::local_state::{
+    Draft, LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT, LocalState, PromotionTarget,
+};
 use raktar_app::local_time::PresentTime;
 use raktar_app::route_view::Route;
 use raktar_app::sidebar_discard_host::{SIDEBAR_DISCARD_UNDO_ID, draft_discard_id};
 use raktar_app::state_writer::StateWriteRunner;
-use raktar_app::storage::{DRAFTS_FILE, FileStateStore, LocalStateStore};
+use raktar_app::storage::{DRAFTS_FILE, FileStateStore, LocalStateStore, TEMP_FILE_SUFFIX};
 use raktar_app::system_clock::AppClock;
 use support::composer::*;
 
@@ -281,4 +283,35 @@ fn b29_b72_discard_and_undo_removes_then_restores_draft_in_file(cx: &mut TestApp
             .is_some_and(|draft| draft.text == DISCARD_TEXT)
     });
     assert!(restored, "undo restores the discarded draft to drafts.json");
+}
+
+#[gpui::test]
+fn e12_failed_clear_save_keeps_previous_file_and_clears_after_retry(cx: &mut TestAppContext) {
+    let seeded = bare_draft(DRAFT_ID, INITIAL_TEXT);
+    let (dir, window, mut visual) =
+        open_seeded_draft_window(cx, "e12-clear-fail", seeded, Some(DRAFT_ID));
+    let blocker = dir.path().join(format!("{DRAFTS_FILE}{TEMP_FILE_SUFFIX}"));
+    fs::create_dir_all(&blocker).expect("block draft temp");
+
+    clear_composer(&mut visual, window);
+
+    let noticed = wait_for(|| {
+        settle_poll(&mut visual, window);
+        support::a11y_tree(&mut visual).contains(LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT)
+    });
+    assert!(noticed, "save failure notice appears");
+    assert_eq!(composer_text(&mut visual, window).as_deref(), Some(""));
+    assert_eq!(
+        read_drafts_file(dir.path())
+            .get(DRAFT_ID)
+            .map(|draft| draft.text.as_str()),
+        Some(INITIAL_TEXT)
+    );
+
+    fs::remove_dir(&blocker).expect("free draft temp");
+    let cleared = wait_for(|| {
+        settle_poll(&mut visual, window);
+        !read_drafts_file(dir.path()).contains_key(DRAFT_ID)
+    });
+    assert!(cleared, "retry removes the cleared draft after disk frees");
 }

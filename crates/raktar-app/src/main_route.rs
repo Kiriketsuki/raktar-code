@@ -247,6 +247,55 @@ impl MainWindow {
             .collect()
     }
 
+    pub fn timeline_is_following(&self, cx: &App) -> bool {
+        self.timeline.read(cx).model.follow().is_following()
+    }
+
+    pub fn timeline_has_selection(&self, cx: &App) -> bool {
+        self.timeline.read(cx).model.has_selection()
+    }
+
+    pub fn timeline_is_dragging(&self, cx: &App) -> bool {
+        self.timeline.read(cx).model.is_selecting()
+    }
+
+    pub fn timeline_is_edge_scrolling(&self, cx: &App) -> bool {
+        self.timeline.read(cx).selection.edge_scroll_task.is_some()
+    }
+
+    pub fn timeline_render_count(&self, cx: &App) -> usize {
+        self.timeline.read(cx).selection.render_count
+    }
+
+    pub fn timeline_scroll_top_item(&self, cx: &App) -> (usize, f32) {
+        let top = self.timeline.read(cx).list.logical_scroll_top();
+        (top.item_ix, top.offset_in_item.as_f32())
+    }
+
+    pub(crate) fn finish_timeline_selection(&self, cx: &mut App) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.finish_text_selection(cx));
+    }
+
+    pub(crate) fn finish_timeline_selection_if_hidden(&self, cx: &mut App) {
+        let occluded = !self.thread_ready()
+            || !self.open_parts.read(cx).is_empty()
+            || self.settings_screen().read(cx).is_open();
+        if occluded && self.timeline_is_dragging(cx) {
+            self.finish_timeline_selection(cx);
+        }
+    }
+
+    pub(crate) fn thread_frame_flush(&self) -> bool {
+        self.app_shown
+            && matches!(
+                self.view.result(),
+                RouteResult::Loading
+                    | RouteResult::Failed(_)
+                    | RouteResult::Ready(RouteContent::Thread { .. })
+            )
+    }
+
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_route(Route::Home, window, cx);
     }
@@ -457,6 +506,9 @@ impl MainWindow {
                 .update(cx, |timeline, cx| timeline.set_thread_route(after_id, cx));
         }
         let data = self.view.thread().cloned();
+        if !self.thread_ready() {
+            self.finish_timeline_selection(cx);
+        }
         self.prepare_approval_hold_for_thread_data(data.as_ref(), cx);
         self.sync_thread_mode_state();
         self.sync_chooser_popup(cx);

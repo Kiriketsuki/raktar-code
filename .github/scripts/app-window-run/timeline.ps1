@@ -74,6 +74,7 @@ function Invoke-PictureRun {
     }
     if ($Tag -eq 'timeline-light') {
         Test-TimelinePictureLabelNames -Handle $run.Handle -Label 'Timeline light labels'
+        Invoke-TimelineSelectionPicture -Handle $run.Handle -ArtifactRoot $ArtifactRoot
     }
     if ($Tag -eq 'timeline-approval-light') {
         Test-RealWindowTabFocus -Handle $run.Handle -ProcessId $run.Process.Id -Label 'thread-approval-card' -PressCount 20 -MinDistinct 3 -RequiredPatterns @('Approve', 'Decline') -ArtifactRoot $ArtifactRoot -WindowImageName 'timeline-approval-tab-focus.png' -ScreenImageName 'screen-timeline-approval-tab-focus.png'
@@ -149,6 +150,34 @@ function Invoke-TimelineLinksPictures {
         $missed = $steps[$missingIdx]
         Add-Failure "Timeline links pictures: did not capture $($missed.Window) for $($missed.Pattern) (saw: $joined)."
     }
+}
+
+function Invoke-TimelineSelectionPicture {
+    param([IntPtr]$Handle, [string]$ArtifactRoot)
+    $first = Wait-WindowElementByName -Handle $Handle -Name 'The next section is still arriving.' -ControlTypeName 'Text' -TimeoutSeconds $TimelineLabelTimeoutSeconds
+    $second = Wait-WindowElementByName -Handle $Handle -Name 'The build stopped on a missing input.' -ControlTypeName 'Text' -TimeoutSeconds $TimelineLabelTimeoutSeconds
+    if ($null -eq $first -or $null -eq $second) {
+        Add-SummaryLine '- Timeline selection picture: skipped because target message elements were not found.'
+        return
+    }
+    $r1 = $first.Current.BoundingRectangle
+    $r2 = $second.Current.BoundingRectangle
+    if ($r1.IsEmpty -or $r2.IsEmpty -or $r1.Width -le 0 -or $r2.Width -le 0) {
+        Add-SummaryLine '- Timeline selection picture: skipped because target bounds were empty.'
+        return
+    }
+    $startX = [int][Math]::Round($r1.Left + 4)
+    $startY = [int][Math]::Round($r1.Top + ($r1.Height / 2.0))
+    $endX = [int][Math]::Round($r2.Right - 4)
+    $endY = [int][Math]::Round($r2.Top + ($r2.Height / 2.0))
+    $dragged = Send-ScreenDrag -Handle $Handle -StartX $startX -StartY $startY -EndX $endX -EndY $endY
+    if (-not $dragged) {
+        Add-SummaryLine '- Timeline selection picture: skipped because the runner did not send the drag.'
+        return
+    }
+    Start-Sleep -Milliseconds 300
+    Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName 'screen-timeline-selection-two-messages.png' -WindowName 'timeline-selection-two-messages.png'
+    Add-SummaryLine '- Timeline picture (timeline-light): saved timeline-selection-two-messages.png.'
 }
 
 function Test-TimelinePictureLabelNames {

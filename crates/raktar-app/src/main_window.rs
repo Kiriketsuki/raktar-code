@@ -373,6 +373,7 @@ impl MainWindow {
         crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
+            self.finish_timeline_selection(cx);
             self.cancel_work_panel_preview_drag(cx);
             self.cancel_keyboard_bindings_recording(cx);
             self.sync_composer_focus_for_approvals(window, cx);
@@ -598,6 +599,7 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sync_focus_origin(window, cx);
+        self.finish_timeline_selection_if_hidden(cx);
         self.flush_pending_thread_action_ui(window, cx);
         update_window_composer_focus(window, self.active_composer_focus(cx), cx);
         self.record_current_focus(window, cx);
@@ -676,16 +678,6 @@ impl MainWindow {
             && matches!(
                 self.view.result(),
                 RouteResult::Ready(RouteContent::Thread { .. })
-            )
-    }
-
-    fn thread_frame_flush(&self) -> bool {
-        self.app_shown
-            && matches!(
-                self.view.result(),
-                RouteResult::Loading
-                    | RouteResult::Failed(_)
-                    | RouteResult::Ready(RouteContent::Thread { .. })
             )
     }
 }

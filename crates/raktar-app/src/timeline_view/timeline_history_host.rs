@@ -330,6 +330,11 @@ impl TimelineView {
         self.maybe_auto_load_older_at(distance, cx);
     }
 
+    pub(super) fn maybe_auto_load_older_current(&mut self, cx: &mut Context<Self>) {
+        let list = self.list.clone();
+        self.maybe_auto_load_older(&list, cx);
+    }
+
     pub(super) fn maybe_auto_load_older_at(&mut self, distance: f32, cx: &mut Context<Self>) {
         if self.is_scrollbar_dragging() && !self.bar_target.should_auto_load_at(distance) {
             return;
@@ -366,6 +371,7 @@ impl TimelineView {
             HistoryApplyChange::RowsPrepended => {
                 self.clear_pending_person_scroll();
                 self.sync_rows_preserving_place(cx);
+                self.resume_edge_scroll_if_outside(cx);
             }
         }
         self.advance_go_to_start_after_page(request_token, outcome, cx);

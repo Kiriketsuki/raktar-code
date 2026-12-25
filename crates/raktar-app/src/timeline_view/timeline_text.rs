@@ -63,8 +63,12 @@ impl TimelineView {
             }
             return;
         }
-        let source =
-            cx.new(|cx| MessageTextView::new(text.to_string(), preserve, cx).without_own_hint());
+        let host = self.make_message_selection_host(id, 0, cx);
+        let source = cx.new(|cx| {
+            MessageTextView::new(text.to_string(), preserve, cx)
+                .without_own_hint()
+                .with_selection_host(host)
+        });
         let key = id.to_string();
         let subscription = cx.observe(&source, move |view: &mut TimelineView, _source, cx| {
             view.on_text_source_changed(&key, cx);

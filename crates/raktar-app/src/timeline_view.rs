@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ListState, ParentElement,
-    Render, Styled, Window, div,
+    App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ListState,
+    ParentElement, Render, Styled, Window, div,
 };
 use raktar_client::ThreadNote;
 
@@ -40,6 +40,10 @@ use timeline_bar::TimelineScrollTarget;
 use timeline_place::{CapturedPlace, ScrollAnchor};
 use timeline_text::TextSource;
 
+pub(crate) use timeline_drag_text::{
+    DragTextProps, MessageSelectionHost, PaintedBlocks, SharedSelection, render_drag_text,
+    render_highlighted_drag_text, render_plain_drag_text,
+};
 pub use tool_row_host::TimelineEvent;
 
 pub(super) struct ScrollRuntimeState {
@@ -64,6 +68,7 @@ pub struct TimelineView {
     pub(crate) tool_views: crate::tool_row_view::ToolViewState,
     pub(crate) queue_tail: crate::queue_view::TimelineTailState,
     pub(crate) history: timeline_history_host::HistoryViewHost,
+    pub(crate) selection: timeline_selection_host::SelectionHostState,
     pub(crate) list: ListState,
     scroll_bar: Entity<ScrollBarView>,
     bar_target: Rc<TimelineScrollTarget>,
@@ -121,6 +126,7 @@ impl TimelineView {
             tool_views: crate::tool_row_view::ToolViewState::new(),
             queue_tail: crate::queue_view::TimelineTailState::new(),
             history: timeline_history_host::HistoryViewHost::default(),
+            selection: timeline_selection_host::SelectionHostState::new(),
             list,
             scroll_bar,
             bar_target,
@@ -219,6 +225,7 @@ impl TimelineView {
         self.approval.clear();
         self.tool_views.clear();
         self.queue_tail.clear();
+        self.selection.clear();
         self.hovered = None;
         self.note = None;
         self.history.header = false;
@@ -260,7 +267,8 @@ impl TimelineView {
             if let Some(index) = change.changed_row {
                 self.update_changed_row(index, cx);
             }
-            self.sync_live_run_labels()
+            let selection_changed = self.sync_selection_snapshot_after_model_change(cx);
+            self.sync_live_run_labels(cx) || selection_changed
         };
         self.ensure_run_status_timer(cx);
         if change.rows_changed() || live_changed || note_changed || history_changed {
@@ -274,7 +282,7 @@ impl TimelineView {
 
     pub(crate) fn refresh_clock(&mut self, cx: &mut Context<Self>) {
         self.sync_clock(cx);
-        let _ = self.sync_live_run_labels();
+        let _ = self.sync_live_run_labels(cx);
         self.ensure_run_status_timer(cx);
         cx.notify();
     }
@@ -479,6 +487,7 @@ impl TimelineView {
         let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
         self.approval.retain_ids(&keep_ids);
         self.text_heights.borrow_mut().retain_ids(&keep_ids);
+        self.sync_selection_snapshot_full(cx);
         if preserve_anchor {
             self.pending_place = None;
             self.pinned_to_end = false;
@@ -558,6 +567,7 @@ impl TimelineView {
             }
         }
         self.ensure_row_source(index, &next_row, cx);
+        let _ = self.sync_selection_snapshot_after_model_change(cx);
         self.remeasure_row(index);
         if self.should_follow_end() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
@@ -648,6 +658,7 @@ impl TimelineView {
             window.on_next_frame(move |_window, cx| cx.notify(this));
         }
         self.settle_anchor_gap(cx);
+        self.settle_pending_drag_extend(cx);
         if heights_changed && !self.is_scrollbar_dragging() {
             let bar_id = self.scroll_bar.entity_id();
             window.on_next_frame(move |_window, cx| cx.notify(bar_id));
@@ -661,6 +672,9 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current_theme(cx);
+        self.ensure_selection_activation(window, cx);
+        self.selection.render_count = self.selection.render_count.saturating_add(1);
+        self.selection.painted.next_frame();
         self.sync_clock(cx);
         self.prepare_tool_rows(cx);
         self.flush_dirty_sources(cx);
@@ -676,7 +690,7 @@ impl Render for TimelineView {
         let context = self.render_context(&theme, column_width, &focus, &weak, window, cx);
         let header = self.history_header_render(&theme, focus_origin, column_width, &weak);
         let list_el = self.render_list_with_header(context, header);
-        let inner = self.timeline_inner_container();
+        let inner = self.timeline_inner_container(&weak);
         let inner = self.add_notice(inner, &theme, focus_origin, notice, &focus, &weak);
         let inner = self.add_body(inner, &theme, list_el);
         let inner = self.add_note(inner, &theme);
@@ -690,8 +704,12 @@ impl Render for TimelineView {
             .flex_col()
             .size_full()
             .track_focus(&self.container_focus)
-            .on_key_down(cx.listener(Self::on_timeline_key_down))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.on_selection_key_down(event, cx);
+                this.on_timeline_key_down(event, window, cx);
+            }))
             .child(inner)
+            .child(self.selection_mouse_overlay(cx))
             .on_children_prepainted(move |bounds, window, cx| {
                 let width = bounds
                     .iter()
@@ -723,10 +741,12 @@ mod wheel_horizontal_tests;
 
 mod timeline_bar;
 mod timeline_chrome;
+mod timeline_drag_text;
 mod timeline_history_host;
 mod timeline_place;
 mod timeline_queue;
 mod timeline_render;
 mod timeline_scroll;
+mod timeline_selection_host;
 mod timeline_text;
 mod tool_row_host;

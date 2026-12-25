@@ -15,19 +15,21 @@ use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::message_text_view::MessageTextView;
 use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource, handle_scroll_key};
-use crate::theme::code_font;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_MESSAGE_PADDING_X,
-    TIMELINE_TEXT_LINE_HEIGHT, TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
+    TIMELINE_TOOL_DETAIL_MAX_HEIGHT, TIMELINE_TOOL_ICON_WIDTH, Theme,
 };
 use crate::timeline_folds::FoldRow;
-use crate::timeline_model::TimelineModel;
-use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
-use crate::timeline_view::TimelineView;
+use crate::timeline_model::{
+    FOLD_ABOVE_BLOCK_INDEX, FOLD_LABEL_BLOCK_INDEX, TOOL_BODY_BLOCK_INDEX,
+    TOOL_DETAIL_AFTER_BODY_BLOCK_INDEX, TOOL_DETAIL_AFTER_HEADER_BLOCK_INDEX,
+    TOOL_HEADER_BLOCK_INDEX, TimelineModel,
+};
+use crate::timeline_row_view::RenderContext;
+use crate::timeline_view::{TimelineView, render_plain_drag_text};
 use crate::timeline_view_parts::ensure_focus_in;
-use crate::tool_row_detail::detail_height;
 use crate::tool_row_diff_controls::{
-    DiffControlsCache, cached_diff_controls, detail_body, has_file_change_diffs,
+    DiffControlsCache, cached_diff_controls, detail_body, detail_overflows, has_file_change_diffs,
 };
 use crate::tool_row_texts as texts;
 use crate::tool_rows::{ToolDetail, ToolRow, ToolRowKind, ToolStateMark};
@@ -145,11 +147,7 @@ pub(crate) fn render_tool_row(
         ToolRowKind::Notice | ToolRowKind::Error | ToolRowKind::InterruptedRun
     ) && let Some(text) = row.text.as_ref()
     {
-        container = container.child(plain_text_block(
-            &format!("timeline-tool-text-{id}"),
-            text,
-            &context.theme,
-        ));
+        container = container.child(plain_text_block(id, text, context));
     }
     if open {
         let has_diff_files = has_file_change_diffs(row);
@@ -180,7 +178,7 @@ fn row_header(
     let focus = row
         .has_detail
         .then(|| ensure_focus_in(&context.focus, &format!("tool:{id}"), cx));
-    let label = display_label(row, open);
+    let label = row.display_label(open);
     let selector_id = id.to_string();
     let mut header = div()
         .id(format!("timeline-tool-header-{id}"))
@@ -193,7 +191,7 @@ fn row_header(
         .text_color(rgb(context.theme.palette.foreground))
         .children(disclosure_element(row, open, &context.theme))
         .child(icon_element(row, &context.theme))
-        .child(label_element(&label, row.kind, &context.theme))
+        .child(label_element(id, &label, row.kind, context))
         .children(state_mark_element(row, &context.theme))
         .children(time_element(row, context));
     if let Some(handle) = focus {
@@ -264,24 +262,21 @@ fn disclosure_element(row: &ToolRow, open: bool, theme: &Theme) -> Option<AnyEle
     )
 }
 
-fn label_element(text: &str, kind: ToolRowKind, theme: &Theme) -> Div {
+fn label_element(id: &str, text: &str, kind: ToolRowKind, context: &RenderContext) -> Div {
     let mut label = div()
         .flex_1()
         .min_w(px(0.0))
         .truncate()
-        .child(text.to_string());
+        .child(render_plain_drag_text(
+            id,
+            TOOL_HEADER_BLOCK_INDEX,
+            Arc::from(text),
+            context,
+        ));
     if kind == ToolRowKind::Notice {
-        label = label.text_color(rgb(theme.palette.muted_foreground));
+        label = label.text_color(rgb(context.theme.palette.muted_foreground));
     }
     label
-}
-
-fn display_label(row: &ToolRow, open: bool) -> String {
-    if row.kind == ToolRowKind::Reasoning && open {
-        texts::KIND_REASONING.to_string()
-    } else {
-        row.label.clone()
-    }
 }
 
 fn state_mark_element(row: &ToolRow, theme: &Theme) -> Option<AnyElement> {
@@ -319,21 +314,26 @@ pub(crate) fn render_fold_row(row: &FoldRow, context: &RenderContext, cx: &mut A
         .flex_col()
         .gap(px(CONTENT_GAP / 2.0));
     if let Some(above) = &row.above {
-        container = container.child(fold_above(id, above, &context.theme));
+        container = container.child(fold_above(id, above, context));
     }
     let header = fold_header(row, open, &handle, context, context.weak.clone());
     container.child(header).into_any_element()
 }
 
-fn fold_above(id: &str, above: &str, theme: &Theme) -> Div {
+fn fold_above(id: &str, above: &str, context: &RenderContext) -> Div {
     let selector = format!("timeline-fold-above-{id}");
     div()
         .debug_selector(move || selector.clone())
         .w_full()
         .truncate()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .child(above.to_string())
+        .text_color(rgb(context.theme.palette.muted_foreground))
+        .child(render_plain_drag_text(
+            id,
+            FOLD_ABOVE_BLOCK_INDEX,
+            Arc::from(above),
+            context,
+        ))
 }
 
 fn fold_header(
@@ -369,7 +369,16 @@ fn fold_header(
                 .flex_1()
                 .min_w(px(0.0))
                 .truncate()
-                .child(row.label.clone()),
+                .child(render_plain_drag_text(
+                    id,
+                    if row.above.is_some() {
+                        FOLD_LABEL_BLOCK_INDEX
+                    } else {
+                        FOLD_ABOVE_BLOCK_INDEX
+                    },
+                    Arc::from(row.label.as_str()),
+                    context,
+                )),
         )
         .children(
             row.state_mark
@@ -436,14 +445,19 @@ fn row_aria_label_for(row: &ToolRow, text: &str) -> String {
     label
 }
 
-fn plain_text_block(selector: &str, text: &Arc<str>, theme: &Theme) -> Div {
-    let selector = selector.to_string();
+fn plain_text_block(id: &str, text: &Arc<str>, context: &RenderContext) -> Div {
+    let selector = format!("timeline-tool-text-{id}");
     div()
         .debug_selector(move || selector.clone())
         .w_full()
         .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .child(SharedString::from(text.clone()))
+        .text_color(rgb(context.theme.palette.foreground))
+        .child(render_plain_drag_text(
+            id,
+            TOOL_BODY_BLOCK_INDEX,
+            text.clone(),
+            context,
+        ))
 }
 
 fn detail_shell(id: &str, aria_label: SharedString, context: &RenderContext) -> Stateful<Div> {
@@ -600,7 +614,16 @@ fn planned_or_plain_detail(
     let has_diff_controls = !diff_items.is_empty();
     let diff_height = has_diff_controls.then_some(diff_h);
     let overflows = detail_overflows(context, window, id, detail, diff_height, width);
-    let body = detail_body(id, detail, &diff_items, context, cx);
+    let start_block = if matches!(
+        row.kind,
+        ToolRowKind::Notice | ToolRowKind::Error | ToolRowKind::InterruptedRun
+    ) && row.text.is_some()
+    {
+        TOOL_DETAIL_AFTER_BODY_BLOCK_INDEX
+    } else {
+        TOOL_DETAIL_AFTER_HEADER_BLOCK_INDEX
+    };
+    let body = detail_body(id, start_block, detail, &diff_items, context, cx);
     let focus_key = format!("tool-detail:{id}");
     let spec = ScrollBoxSpec {
         id,
@@ -611,54 +634,6 @@ fn planned_or_plain_detail(
         handle: &handle,
     };
     render_scroll_box(spec, body, context, cx)
-}
-
-fn detail_overflows(
-    context: &RenderContext,
-    window: &Window,
-    id: &str,
-    detail: Option<&ToolDetail>,
-    diff_h: Option<f32>,
-    width: f32,
-) -> bool {
-    let detail_h = detail.map_or(0.0, |content| {
-        cached_detail_height(context, window, id, content, width)
-    });
-    let gap = if detail.is_some() && diff_h.is_some() {
-        TIMELINE_TEXT_LINE_HEIGHT
-    } else {
-        0.0
-    };
-    detail_h + gap + diff_h.unwrap_or(0.0) > TIMELINE_TOOL_DETAIL_MAX_HEIGHT
-}
-
-// Counts the same texts, fonts and gaps as `detail_section` draws.
-fn cached_detail_height(
-    context: &RenderContext,
-    window: &Window,
-    item_id: &str,
-    detail: &ToolDetail,
-    width: f32,
-) -> f32 {
-    let font = window.text_style().font();
-    let scale_factor = window.scale_factor();
-    let measure = || {
-        detail_height(detail, TIMELINE_TEXT_LINE_HEIGHT, |text, code| {
-            if code {
-                measured_text_height_in_font(window, text, width, &code_font())
-            } else {
-                measured_text_height(window, text, width)
-            }
-        })
-    };
-    context.text_heights.borrow_mut().detail_height(
-        item_id,
-        detail,
-        width,
-        &font,
-        scale_factor,
-        measure,
-    )
 }
 
 fn reasoning_detail(row: &ToolRow, context: &RenderContext, cx: &mut App) -> AnyElement {
@@ -783,8 +758,8 @@ mod tests {
             thought: None,
             plan_open: false,
         };
-        assert_eq!(display_label(&row, false), "First sentence.");
-        assert_eq!(display_label(&row, true), texts::KIND_REASONING);
+        assert_eq!(row.display_label(false), "First sentence.");
+        assert_eq!(row.display_label(true), texts::KIND_REASONING);
         assert!(row_aria_label_for(&row, &row.label).contains("First sentence."));
     }
 }

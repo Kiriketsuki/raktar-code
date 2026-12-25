@@ -224,22 +224,57 @@ pub fn thread_projection(port: u16, session: &str, thread_id: &str) -> Value {
     wait_thread_snapshot(&mut client)
 }
 
-pub fn wait_run_running(port: u16, session: &str, thread_id: &str) -> Value {
-    let deadline = Instant::now() + FRAME_TIMEOUT;
+pub fn poll_thread_projection<F>(
+    port: u16,
+    session: &str,
+    thread_id: &str,
+    timeout: Duration,
+    label: &str,
+    mut pred: F,
+) -> Value
+where
+    F: FnMut(&Value) -> bool,
+{
+    let mut client = open_socket(port, session);
+    let deadline = Instant::now() + timeout;
+    let mut attempt: u64 = 0;
     loop {
-        let projection = thread_projection(port, session, thread_id);
-        if projection["runs"]
-            .as_array()
-            .is_some_and(|runs| runs.iter().any(|run| run["status"] == "running"))
-        {
+        let sub_id = format!("projection-poll-{attempt}");
+        attempt += 1;
+        subscribe(
+            &mut client,
+            &sub_id,
+            THREAD_STREAM,
+            json!({"thread_id": thread_id, "stream_text": false}),
+        );
+        let projection = wait_thread_snapshot_for(&mut client, &sub_id);
+        client.send_envelope(
+            EnvelopeKind::Unsubscribe,
+            Some(&sub_id),
+            THREAD_STREAM,
+            json!({}),
+        );
+        if pred(&projection) {
             return projection;
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for a running run"
-        );
+        assert!(Instant::now() < deadline, "timed out waiting for {label}");
         std::thread::sleep(RUN_POLL);
     }
+}
+
+pub fn wait_run_running(port: u16, session: &str, thread_id: &str) -> Value {
+    poll_thread_projection(
+        port,
+        session,
+        thread_id,
+        FRAME_TIMEOUT,
+        "a running run",
+        |projection| {
+            projection["runs"]
+                .as_array()
+                .is_some_and(|runs| runs.iter().any(|run| run["status"] == "running"))
+        },
+    )
 }
 
 pub fn wait_thread_snapshot(client: &mut WebSocketClient) -> Value {
@@ -248,6 +283,20 @@ pub fn wait_thread_snapshot(client: &mut WebSocketClient) -> Value {
         assert!(Instant::now() < deadline, "thread snapshot timeout");
         let frame = expect_frame(client);
         if frame.kind == EnvelopeKind::Snapshot && frame.name == THREAD_STREAM {
+            return frame.payload["projection"].clone();
+        }
+    }
+}
+
+fn wait_thread_snapshot_for(client: &mut WebSocketClient, sub_id: &str) -> Value {
+    let deadline = Instant::now() + FRAME_TIMEOUT;
+    loop {
+        assert!(Instant::now() < deadline, "thread snapshot timeout");
+        let frame = expect_frame(client);
+        if frame.kind == EnvelopeKind::Snapshot
+            && frame.name == THREAD_STREAM
+            && frame.id.as_deref() == Some(sub_id)
+        {
             return frame.payload["projection"].clone();
         }
     }

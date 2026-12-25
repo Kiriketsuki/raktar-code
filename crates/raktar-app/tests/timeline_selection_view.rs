@@ -471,10 +471,30 @@ fn b62_a14_11_a14_07_drag_across_link_and_selection_stays_on_growth_and_wrap(
         "drag across link must include link text, got {first_copy:?}"
     );
 
-    // Toggle code block wrap and append new text below; selection stays intact.
+    // Select inside the code block, toggle wrap, and assert the selection stays intact.
+    let code_body =
+        support::bounds_of(&mut visual, "message-text-code-body-1").expect("code block body");
+    let code_start = point(code_body.origin.x + px(12.0), code_body.center().y);
+    let code_end = point(code_body.origin.x + px(160.0), code_body.center().y);
+    visual.simulate_mouse_down(code_start, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(code_end, Some(MouseButton::Left), Modifiers::none());
+    visual.simulate_mouse_up(code_end, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+    let before_wrap = copy_clipboard(&mut visual).expect("copy inside code block before wrap");
+    assert!(
+        before_wrap.contains("let value") || before_wrap.contains("value"),
+        "expected code block text selected before wrap toggle, got {before_wrap:?}"
+    );
+
     let wrap = support::bounds_of(&mut visual, "message-text-wrap-1").expect("wrap button");
     visual.simulate_click(wrap.center(), Modifiers::none());
     support::draw(&mut visual);
+    let after_wrap = copy_clipboard(&mut visual).expect("copy inside code block after wrap");
+    assert_eq!(
+        after_wrap, before_wrap,
+        "code block selection must survive toggling wrap"
+    );
+
     // Re-select across the link then grow content below without clicking away.
     visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());

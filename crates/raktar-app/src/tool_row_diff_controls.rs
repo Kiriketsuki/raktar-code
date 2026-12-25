@@ -19,7 +19,7 @@ use crate::theme::{
 use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
 use crate::timeline_view::{DragTextProps, render_drag_text};
 use crate::timeline_view_parts::ensure_focus_in;
-use crate::tool_row_detail::DetailSection;
+use crate::tool_row_detail::{DetailSection, detail_height};
 use crate::tool_row_texts as texts;
 use crate::tool_rows::{ToolDetail, ToolRow, ToolRowKind};
 
@@ -30,6 +30,54 @@ const DIFF_ACTION_LINE_HEIGHT: f32 = 16.0;
 const DIFF_PATH_MIN_WIDTH: f32 = 60.0;
 
 pub(crate) type DiffDisplays = Rc<Vec<(String, ApprovalDisplay)>>;
+
+pub(crate) fn detail_overflows(
+    context: &RenderContext,
+    window: &Window,
+    id: &str,
+    detail: Option<&ToolDetail>,
+    diff_h: Option<f32>,
+    width: f32,
+) -> bool {
+    let detail_h = detail.map_or(0.0, |content| {
+        cached_detail_height(context, window, id, content, width)
+    });
+    let gap = if detail.is_some() && diff_h.is_some() {
+        TIMELINE_TEXT_LINE_HEIGHT
+    } else {
+        0.0
+    };
+    detail_h + gap + diff_h.unwrap_or(0.0) > TIMELINE_TOOL_DETAIL_MAX_HEIGHT
+}
+
+// Counts the same texts, fonts and gaps as `detail_section` draws.
+fn cached_detail_height(
+    context: &RenderContext,
+    window: &Window,
+    item_id: &str,
+    detail: &ToolDetail,
+    width: f32,
+) -> f32 {
+    let font = window.text_style().font();
+    let scale_factor = window.scale_factor();
+    let measure = || {
+        detail_height(detail, TIMELINE_TEXT_LINE_HEIGHT, |text, code| {
+            if code {
+                measured_text_height_in_font(window, text, width, &code_font())
+            } else {
+                measured_text_height(window, text, width)
+            }
+        })
+    };
+    context.text_heights.borrow_mut().detail_height(
+        item_id,
+        detail,
+        width,
+        &font,
+        scale_factor,
+        measure,
+    )
+}
 
 pub(crate) struct DiffHeightKey<'a> {
     pub(crate) width: f32,

@@ -258,8 +258,8 @@ fn render_link_piece(
     let hint = SharedString::from(piece.target.hint().clone());
     let label = SharedString::from(piece.text.clone());
     let focus: Option<&FocusHandle> = state.link_focuses.get(&link_id);
-    let highlights = link_selection_highlights(&piece, state);
-    let styled = StyledText::new(label.clone()).with_highlights(highlights);
+    let styled =
+        StyledText::new(label.clone()).with_highlights(link_selection_highlights(&piece, state));
     let content = wrap_piece_prepaint(
         styled,
         state.selection_host,
@@ -268,7 +268,8 @@ fn render_link_piece(
         piece.text.len(),
         piece.leaf_text,
     );
-    let mut element = div()
+    let click_target = piece.target.clone();
+    let element = div()
         .id(("message-text-link", link_id))
         .debug_selector(move || format!("message-text-link-{link_id}"))
         .role(Role::Link)
@@ -278,7 +279,25 @@ fn render_link_piece(
         .underline()
         .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
             this.set_hovered_link(link_id, *hovered, cx);
-        }));
+        }))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            this.activate_link_target(&click_target, cx);
+        }))
+        .child(content);
+    let element = style_link_element(element, &piece, state);
+    apply_control_look(
+        element,
+        focus,
+        ControlLook::link(state.palette, state.focus_origin, true),
+    )
+    .into_any_element()
+}
+
+fn style_link_element(
+    mut element: Stateful<Div>,
+    piece: &LinkPieceRef<'_>,
+    state: &RenderState,
+) -> Stateful<Div> {
     if piece.style.code || matches!(piece.target, PreparedLinkTarget::Path { .. }) {
         element = element
             .px(px(theme::LINK_PILL_PADDING_X))
@@ -288,18 +307,7 @@ fn render_link_piece(
     if piece.style.code {
         element = element.font(theme::code_font());
     }
-    let click_target = piece.target.clone();
-    element = element
-        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-            this.activate_link_target(&click_target, cx);
-        }))
-        .child(content);
-    apply_control_look(
-        element,
-        focus,
-        ControlLook::link(state.palette, state.focus_origin, true),
-    )
-    .into_any_element()
+    element
 }
 
 fn link_selection_highlights(
@@ -338,14 +346,15 @@ fn wrap_piece_prepaint(
         return wrapper;
     };
     let prepaint_text = leaf_text.clone();
-    wrapper.on_children_prepainted(move |bounds, _window, _cx| {
+    wrapper.on_children_prepainted(move |bounds, window, _cx| {
         if let Some(child_bounds) = bounds.first().copied() {
+            let visible = child_bounds.intersect(&window.content_mask().bounds);
             host.record_piece(
                 block_id,
                 piece_offset,
                 piece_len,
                 &prepaint_text,
-                child_bounds,
+                visible,
                 layout.clone(),
             );
         }

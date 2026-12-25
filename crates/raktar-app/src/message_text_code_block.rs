@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FocusHandle, Role, SharedString, Stateful,
-    StyledText, Toggled, Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Context, Div, FocusHandle, MouseButton, Role, SharedString,
+    Stateful, StyledText, Toggled, Window, div, px, rgb,
 };
 
 use crate::control_look::{ControlLook, apply_control_look};
@@ -28,6 +28,28 @@ pub(crate) fn render_code_block(
         return div().into_any_element();
     };
     let header = render_code_header(block_id, title.clone(), leaf.text.clone(), state, cx);
+    let body = render_code_body(block_id, leaf, state, cx);
+    div()
+        .id(("message-text-code", block_id))
+        .role(Role::Code)
+        .aria_label(title)
+        .flex()
+        .flex_col()
+        .w_full()
+        .border_1()
+        .border_color(rgb(state.palette.border))
+        .bg(rgb(state.palette.code_background))
+        .child(header)
+        .child(body)
+        .into_any_element()
+}
+
+fn render_code_body(
+    block_id: usize,
+    leaf: &crate::message_text_prepared::PreparedLeaf,
+    state: &RenderState,
+    cx: &mut Context<MessageTextView>,
+) -> Stateful<Div> {
     let highlights = leaf_highlights(
         leaf,
         state.selection_range(block_id, &leaf.text),
@@ -60,19 +82,7 @@ pub(crate) fn render_code_block(
     if let Some(controls) = state.controls.get(&block_id) {
         body = apply_horizontal_wheel(body, &controls.scroll);
     }
-    div()
-        .id(("message-text-code", block_id))
-        .role(Role::Code)
-        .aria_label(title)
-        .flex()
-        .flex_col()
-        .w_full()
-        .border_1()
-        .border_color(rgb(state.palette.border))
-        .bg(rgb(state.palette.code_background))
-        .child(header)
-        .child(body)
-        .into_any_element()
+    body
 }
 
 fn render_code_header(
@@ -160,6 +170,7 @@ fn control_button(
         .py(px(theme::CONTROL_PADDING_Y))
         .border_1()
         .border_color(rgb(palette.border))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .child(visible);
     if let Some(toggled) = toggled {

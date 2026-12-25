@@ -4,15 +4,16 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, AppContext, Div, Entity, FocusHandle, Font, ScrollHandle, SharedString, Stateful, Window,
-    div, px, rgb,
+    AnyElement, App, AppContext, Div, Entity, FocusHandle, Font, KeyDownEvent, ScrollHandle,
+    SharedString, Stateful, Window, div, px, rgb,
 };
 
 use crate::a11y_label::as_accessible_label;
 use crate::approval_card_view::CachedApprovalText;
-use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource};
+use crate::control_look::{ControlLook, apply_control_look};
+use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::theme::{
-    CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_APPROVAL_TEXT_MAX_HEIGHT,
+    CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_APPROVAL_TEXT_MAX_HEIGHT,
     TIMELINE_TEXT_LINE_HEIGHT, code_font,
 };
 use crate::timeline_row_view::{RenderContext, measured_text_height_in_font};
@@ -198,4 +199,54 @@ pub(crate) fn reason_scroll_handle(context: &RenderContext, item_id: &str) -> Sc
     let mut map = context.approval.scroll.borrow_mut();
     let handles = map.entry(item_id.to_string()).or_default();
     handles.reason.get_or_insert_with(ScrollHandle::new).clone()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn overflow_text_box(
+    shell: Stateful<Div>,
+    selector: String,
+    rendered: AnyElement,
+    handle: &ScrollHandle,
+    context: &RenderContext,
+    item_id: &str,
+    slot: TextBoxSlot,
+    cx: &mut App,
+) -> AnyElement {
+    let focus = box_focus(context, item_id, slot, cx);
+    let bar = ensure_box_bar(context, item_id, slot, handle, cx);
+    let source = ScrollSource::Handle(handle.clone());
+    let key_bar = bar.clone();
+    let text_selector = format!("{selector}-text");
+    let element = shell
+        .h(px(TIMELINE_APPROVAL_TEXT_MAX_HEIGHT))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if handle_scroll_key(&source, &key_bar, event, window, cx) {
+                cx.stop_propagation();
+            }
+        })
+        // Stop wheel propagation so an overflowing box does not also scroll the timeline list.
+        .on_scroll(|_event, _window, cx| cx.stop_propagation())
+        .child(
+            div()
+                .id(format!("{selector}-scroll"))
+                .size_full()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(handle)
+                .px(px(CONTROL_PADDING_X))
+                .py(px(CONTROL_PADDING_Y))
+                .child(
+                    div()
+                        .debug_selector(move || text_selector.clone())
+                        .w_full()
+                        .child(rendered),
+                ),
+        )
+        .child(bar);
+    apply_control_look(
+        element,
+        Some(&focus),
+        ControlLook::scroll_box(context.theme.palette, context.focus_origin),
+    )
+    .into_any_element()
 }

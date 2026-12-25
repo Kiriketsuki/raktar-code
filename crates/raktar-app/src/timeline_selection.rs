@@ -6,6 +6,10 @@ use std::time::Duration;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+#[path = "timeline_selection_geometry.rs"]
+mod geometry;
+pub use geometry::{BlockHit, HitBlockSide, PaintedBlockRect, edge_scroll_delta, hit_test_blocks};
+
 pub const BLOCK_SEPARATOR: &str = "\n\n";
 pub const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 pub const EDGE_SCROLL_MIN_STEP_PX: f32 = 4.0;
@@ -335,6 +339,38 @@ impl TimelineSelection {
         )
     }
 
+    /// Returns true if anchor, head, or drag origin references `row_id`.
+    pub fn references_row(&self, row_id: &str) -> bool {
+        self.anchor
+            .as_ref()
+            .is_some_and(|point| point.row_id == row_id)
+            || self
+                .head
+                .as_ref()
+                .is_some_and(|point| point.row_id == row_id)
+            || self.origin_row_id.as_deref() == Some(row_id)
+    }
+
+    /// Returns the distinct row IDs referenced by anchor, head, or drag origin.
+    pub fn referenced_row_ids(&self) -> Vec<String> {
+        let mut ids = Vec::with_capacity(3);
+        let mut push_unique = |id: &str| {
+            if !ids.iter().any(|existing| existing == id) {
+                ids.push(id.to_owned());
+            }
+        };
+        if let Some(anchor) = self.anchor.as_ref() {
+            push_unique(&anchor.row_id);
+        }
+        if let Some(head) = self.head.as_ref() {
+            push_unique(&head.row_id);
+        }
+        if let Some(origin) = self.origin_row_id.as_deref() {
+            push_unique(origin);
+        }
+        ids
+    }
+
     /// Clears the selection if either endpoint row no longer exists.
     pub fn reconcile_rows(&mut self, row_exists: impl Fn(&str) -> bool) -> bool {
         let missing_anchor = self
@@ -350,6 +386,90 @@ impl TimelineSelection {
             return true;
         }
         false
+    }
+
+    /// Reconciles selection endpoints against current block texts of the endpoint rows.
+    /// Clears if an endpoint row or block disappeared, clamps offsets and granularity origins
+    /// to valid UTF-8 character boundaries, and clears collapsed non-dragging selections.
+    pub fn reconcile_endpoints<'a>(
+        &mut self,
+        block_text: impl Fn(&str, usize) -> Option<&'a str>,
+    ) -> bool {
+        if self.anchor.is_none() && self.head.is_none() {
+            return false;
+        }
+        let Some(anchor_clamped) = clamp_endpoint(self.anchor.as_ref(), &block_text) else {
+            self.clear();
+            return true;
+        };
+        let Some(head_clamped) = clamp_endpoint(self.head.as_ref(), &block_text) else {
+            self.clear();
+            return true;
+        };
+        let mut changed = anchor_clamped || head_clamped;
+        if let Some(anchor) = self.anchor.as_mut()
+            && let Some(text) = block_text(&anchor.row_id, anchor.block_index)
+        {
+            anchor.byte_offset = clamp_char_boundary(text, anchor.byte_offset);
+        }
+        if let Some(head) = self.head.as_mut()
+            && let Some(text) = block_text(&head.row_id, head.block_index)
+        {
+            head.byte_offset = clamp_char_boundary(text, head.byte_offset);
+        }
+        changed |= self.reconcile_granularity(&block_text);
+        if !self.dragging && self.anchor == self.head && self.anchor.is_some() {
+            self.clear();
+            return true;
+        }
+        changed
+    }
+
+    fn reconcile_granularity<'a>(
+        &mut self,
+        block_text: &impl Fn(&str, usize) -> Option<&'a str>,
+    ) -> bool {
+        let (Some(orig_row), Some(orig_block)) =
+            (self.origin_row_id.as_deref(), self.origin_block_index)
+        else {
+            return false;
+        };
+        let Some(text) = block_text(orig_row, orig_block) else {
+            let had = !matches!(self.granularity, SelectionGranularity::Char);
+            self.granularity = SelectionGranularity::Char;
+            self.origin_row_id = None;
+            self.origin_block_index = None;
+            return had;
+        };
+        match self.granularity {
+            SelectionGranularity::Char => false,
+            SelectionGranularity::Word {
+                origin_start,
+                origin_end,
+            } => {
+                let next_start = clamp_char_boundary(text, origin_start);
+                let next_end = clamp_char_boundary(text, origin_end);
+                if next_start != origin_start || next_end != origin_end {
+                    self.granularity = SelectionGranularity::Word {
+                        origin_start: next_start,
+                        origin_end: next_end,
+                    };
+                    true
+                } else {
+                    false
+                }
+            }
+            SelectionGranularity::Block { origin_len } => {
+                if text.len() != origin_len {
+                    self.granularity = SelectionGranularity::Block {
+                        origin_len: text.len(),
+                    };
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     fn set_origin(&mut self, row_id: &str, block_index: usize) {
@@ -418,107 +538,6 @@ impl TimelineSelection {
     }
 }
 
-/// Describes the painted bounds of one selectable block or inline piece.
-#[derive(Clone, PartialEq)]
-pub struct PaintedBlockRect {
-    pub row_id: String,
-    pub row_order: usize,
-    pub block_index: usize,
-    pub piece_offset: usize,
-    pub top: f32,
-    pub bottom: f32,
-    pub left: f32,
-    pub right: f32,
-}
-
-impl fmt::Debug for PaintedBlockRect {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PaintedBlockRect")
-            .field("row_id", &self.row_id)
-            .field("row_order", &self.row_order)
-            .field("block_index", &self.block_index)
-            .field("piece_offset", &self.piece_offset)
-            .field("top", &self.top)
-            .field("bottom", &self.bottom)
-            .field("left", &self.left)
-            .field("right", &self.right)
-            .finish()
-    }
-}
-
-/// Tells where the pointer landed relative to a matched block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HitBlockSide {
-    Before,
-    Inside,
-    After,
-}
-
-/// Names the block chosen by pointer hit testing.
-#[derive(Clone, PartialEq, Eq)]
-pub struct BlockHit {
-    pub row_id: String,
-    pub block_index: usize,
-    pub piece_offset: usize,
-    pub side: HitBlockSide,
-}
-
-impl fmt::Debug for BlockHit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BlockHit")
-            .field("row_id", &self.row_id)
-            .field("block_index", &self.block_index)
-            .field("piece_offset", &self.piece_offset)
-            .field("side", &self.side)
-            .finish()
-    }
-}
-
-/// Maps a pointer position to the nearest painted block.
-pub fn hit_test_blocks(
-    rects: &[PaintedBlockRect],
-    pointer_x: f32,
-    pointer_y: f32,
-) -> Option<BlockHit> {
-    let first_raw = rects.first()?;
-    let mut ordered: Vec<&PaintedBlockRect> = rects.iter().collect();
-    ordered.sort_by_key(|rect| (rect.row_order, rect.block_index, rect.piece_offset));
-
-    if let Some(hit) = match_vertical_band(&ordered, pointer_x, pointer_y) {
-        return Some(hit);
-    }
-
-    let min_top = rects
-        .iter()
-        .fold(first_raw.top, |acc, rect| acc.min(rect.top));
-    let max_bottom = rects
-        .iter()
-        .fold(first_raw.bottom, |acc, rect| acc.max(rect.bottom));
-
-    if pointer_y < min_top {
-        return ordered
-            .first()
-            .map(|rect| make_hit(rect, HitBlockSide::Before));
-    }
-    if pointer_y > max_bottom {
-        return ordered
-            .last()
-            .map(|rect| make_hit(rect, HitBlockSide::After));
-    }
-
-    let gap_match = ordered
-        .iter()
-        .rev()
-        .find(|rect| rect.bottom <= pointer_y)
-        .copied();
-    match gap_match {
-        Some(rect) => Some(make_hit(rect, HitBlockSide::After)),
-        None => ordered
-            .first()
-            .map(|rect| make_hit(rect, HitBlockSide::Before)),
-    }
-}
-
 /// Clamps a byte index down to the nearest UTF-8 character boundary.
 pub fn clamp_char_boundary(text: &str, index: usize) -> usize {
     let mut clamped = index.min(text.len());
@@ -568,22 +587,16 @@ pub fn word_bounds_at(text: &str, byte_offset: usize) -> (usize, usize) {
     (run_start, end)
 }
 
-/// Computes the vertical edge scroll step while dragging outside the viewport.
-pub fn edge_scroll_delta(pointer_y: f32, viewport_top: f32, viewport_bottom: f32) -> f32 {
-    if viewport_bottom <= viewport_top || !pointer_y.is_finite() {
-        return 0.0;
-    }
-    if pointer_y < viewport_top {
-        let outside = (viewport_top - pointer_y).min(EDGE_SCROLL_MAX_OUTSIDE_PX);
-        let step =
-            (EDGE_SCROLL_MIN_STEP_PX + outside * EDGE_SCROLL_SCALE).min(EDGE_SCROLL_MAX_STEP_PX);
-        -step
-    } else if pointer_y > viewport_bottom {
-        let outside = (pointer_y - viewport_bottom).min(EDGE_SCROLL_MAX_OUTSIDE_PX);
-        (EDGE_SCROLL_MIN_STEP_PX + outside * EDGE_SCROLL_SCALE).min(EDGE_SCROLL_MAX_STEP_PX)
-    } else {
-        0.0
-    }
+fn clamp_endpoint<'a>(
+    point: Option<&SelectionPoint>,
+    block_text: &impl Fn(&str, usize) -> Option<&'a str>,
+) -> Option<bool> {
+    let Some(point) = point else {
+        return Some(false);
+    };
+    let text = block_text(&point.row_id, point.block_index)?;
+    let clamped = clamp_char_boundary(text, point.byte_offset);
+    Some(clamped != point.byte_offset)
 }
 
 fn clamped_block_range(
@@ -647,50 +660,6 @@ fn scan_run_end(text: &str, probe_start: usize, probe_class: u8) -> usize {
             .saturating_add(grapheme.len());
     }
     end
-}
-
-fn horizontal_distance(rect: &PaintedBlockRect, pointer_x: f32) -> f32 {
-    if pointer_x < rect.left {
-        rect.left - pointer_x
-    } else if pointer_x > rect.right {
-        pointer_x - rect.right
-    } else {
-        0.0
-    }
-}
-
-fn match_vertical_band(
-    ordered: &[&PaintedBlockRect],
-    pointer_x: f32,
-    pointer_y: f32,
-) -> Option<BlockHit> {
-    let vertical_matches: Vec<&PaintedBlockRect> = ordered
-        .iter()
-        .copied()
-        .filter(|rect| pointer_y >= rect.top && pointer_y <= rect.bottom)
-        .collect();
-    if let Some(exact) = vertical_matches
-        .iter()
-        .copied()
-        .find(|rect| pointer_x >= rect.left && pointer_x <= rect.right)
-    {
-        return Some(make_hit(exact, HitBlockSide::Inside));
-    }
-    vertical_matches
-        .into_iter()
-        .min_by(|a, b| {
-            horizontal_distance(a, pointer_x).total_cmp(&horizontal_distance(b, pointer_x))
-        })
-        .map(|rect| make_hit(rect, HitBlockSide::Inside))
-}
-
-fn make_hit(rect: &PaintedBlockRect, side: HitBlockSide) -> BlockHit {
-    BlockHit {
-        row_id: rect.row_id.clone(),
-        block_index: rect.block_index,
-        piece_offset: rect.piece_offset,
-        side,
-    }
 }
 
 #[cfg(test)]

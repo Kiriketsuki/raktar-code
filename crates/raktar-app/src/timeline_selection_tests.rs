@@ -591,3 +591,49 @@ fn b62_a14_11_a14_07_long_thread_only_reads_selected_rows() {
     );
     assert_eq!(selected.as_deref(), Some(expected.as_str()));
 }
+
+#[test]
+fn b62_a14_11_a14_07_reconcile_endpoints_clamps_and_clears_missing_blocks() {
+    let mut sel = TimelineSelection::new();
+    let original = "Hello café world";
+    sel.begin_press("a1", 0, 0, original, 1, false);
+    sel.extend_drag("a1", 0, original.len(), original, |_| Some(0));
+    sel.finish_drag();
+    assert!(sel.references_row("a1"));
+    assert!(!sel.references_row("other"));
+
+    // Shrinking text clamps head to a valid UTF-8 boundary without clearing.
+    let shorter = "Hello caf";
+    assert!(
+        sel.reconcile_endpoints(|row, block| { (row == "a1" && block == 0).then_some(shorter) })
+    );
+    assert!(sel.has_selection());
+    assert_eq!(sel.head().map(|p| p.byte_offset), Some(shorter.len()));
+
+    // Shrinking past both anchor and head collapses them and clears selection.
+    sel.begin_press("a1", 0, 6, original, 1, false);
+    sel.extend_drag("a1", 0, original.len(), original, |_| Some(0));
+    sel.finish_drag();
+    assert!(sel.reconcile_endpoints(|row, block| { (row == "a1" && block == 0).then_some("Hi") }));
+    assert!(!sel.has_selection());
+    assert!(sel.anchor().is_none());
+
+    // Missing block clears selection and ends an active drag.
+    sel.begin_press("tool-1", 2, 0, "compiled ok", 1, false);
+    sel.extend_drag("tool-1", 2, 8, "compiled ok", |_| Some(0));
+    assert!(sel.is_dragging());
+    assert!(sel.reconcile_endpoints(|row, block| {
+        (row == "tool-1" && block == 0).then_some("cargo check")
+    }));
+    assert!(!sel.has_selection());
+    assert!(!sel.is_dragging());
+    assert!(sel.anchor().is_none());
+
+    // Word granularity origin offsets also clamp safely when the block shrinks.
+    let word_text = "alpha beta gamma";
+    sel.begin_press("a1", 0, 6, word_text, 2, false);
+    assert!(
+        sel.reconcile_endpoints(|row, block| { (row == "a1" && block == 0).then_some("alpha") })
+    );
+    assert!(!sel.has_selection());
+}

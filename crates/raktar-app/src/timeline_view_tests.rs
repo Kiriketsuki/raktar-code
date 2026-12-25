@@ -566,6 +566,58 @@ fn z3_column_width_uses_the_laid_out_area_and_measures_once(cx: &mut TestAppCont
     assert_eq!(still.1, vec![(0, 3)]);
 }
 
+fn mixed_long_thread(thread_id: &str, count: usize) -> ThreadData {
+    let long_user: String = (1..=60)
+        .map(|line| format!("Folded line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let wrapped_reply =
+        "Wrapped sentence across multiple lines in a long timeline thread. ".repeat(6);
+    let mut runs = Vec::new();
+    let mut items = Vec::new();
+    for index in 1..=count {
+        let ordinal = index as u64;
+        let run_id = format!("r{index}");
+        runs.push(json!({"run_id": run_id, "ordinal": ordinal, "status": "completed"}));
+        let item = if index <= count.saturating_sub(2) && index % 25 == 0 {
+            json!({
+                "item_id": format!("u{index}"),
+                "thread_id": thread_id,
+                "run_id": run_id,
+                "ordinal": ordinal,
+                "type": "message",
+                "status": "completed",
+                "body": {"role": "user", "maker": "user", "text": long_user, "created_at": "t"},
+                "updated_at": "t"
+            })
+        } else if index <= count.saturating_sub(2) && index % 10 == 0 {
+            json!({
+                "item_id": format!("u{index}"),
+                "thread_id": thread_id,
+                "run_id": run_id,
+                "ordinal": ordinal,
+                "type": "message",
+                "status": "completed",
+                "body": {"role": "assistant", "maker": "agent", "text": wrapped_reply, "created_at": "t"},
+                "updated_at": "t"
+            })
+        } else {
+            json!({
+                "item_id": format!("u{index}"),
+                "thread_id": thread_id,
+                "run_id": run_id,
+                "ordinal": ordinal,
+                "type": "message",
+                "status": "completed",
+                "body": {"role": "user", "maker": "user", "text": format!("row {index}"), "created_at": "t"},
+                "updated_at": "t"
+            })
+        };
+        items.push(item);
+    }
+    thread_data(thread_id, 1, runs, items)
+}
+
 #[gpui::test]
 fn b62_a14_11_a14_07_long_thread_drag_does_not_rebuild_or_remeasure_every_row(
     cx: &mut TestAppContext,
@@ -573,11 +625,12 @@ fn b62_a14_11_a14_07_long_thread_drag_does_not_rebuild_or_remeasure_every_row(
     let (view, cx) = open_view(cx);
     cx.simulate_resize(size(px(1000.0), px(700.0)));
     draw(cx);
-    set_thread(&view, cx, "t-long", simple_thread("t-long", 250));
+    set_thread(&view, cx, "t-long", mixed_long_thread("t-long", 250));
     entries_until(&view, cx, 250);
     settle_sources(&view, cx, 250);
     draw(cx);
     view.update(cx, |view, _| view.remeasure_log.borrow_mut().clear());
+    crate::timeline_row_view::reset_measure_count();
     let (sync_before, flush_before) =
         view.read_with(cx, |view, _| (view.full_sync_count, view.flush_batches));
     let upper = cx
@@ -607,6 +660,11 @@ fn b62_a14_11_a14_07_long_thread_drag_does_not_rebuild_or_remeasure_every_row(
     assert_eq!(sync_after, sync_before);
     assert_eq!(flush_after, flush_before);
     assert!(remeasures.is_empty(), "drag must not remeasure rows");
+    assert_eq!(
+        crate::timeline_row_view::measure_count(),
+        0,
+        "drag pointer moves must not trigger text height re-measurement"
+    );
     let text = selected.expect("selected text across u249 and u250");
     assert!(text.contains(crate::timeline_selection::BLOCK_SEPARATOR));
 }

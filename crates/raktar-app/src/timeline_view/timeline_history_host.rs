@@ -351,6 +351,7 @@ impl TimelineView {
             }
             HistoryApplyChange::RowsPrepended => {
                 self.sync_rows_preserving_place(cx);
+                self.resume_edge_scroll_if_outside(cx);
                 cx.notify();
                 true
             }

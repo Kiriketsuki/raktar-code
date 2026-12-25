@@ -132,6 +132,7 @@ impl TimelineModel {
             return Some(TimelineChange::default());
         }
         self.refresh_tool_details();
+        self.reconcile_selection_for_row(id);
         self.follow = self.follow.apply(FollowEvent::NewContent);
         Some(TimelineChange {
             rows_reset: false,
@@ -167,6 +168,7 @@ impl TimelineModel {
         if self.open_rows.contains(id) {
             self.refresh_tool_details();
         }
+        self.reconcile_selection_for_row(id);
         self.follow = self.follow.apply(FollowEvent::NewContent);
         Some(TimelineChange {
             rows_reset: false,

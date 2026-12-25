@@ -32,7 +32,12 @@ mod selection;
 use folds::{FoldEvents, fold_events};
 pub use history::HistoryApplyChange;
 use history::TimelineHistoryData;
-pub use selection::REASONING_BLOCK_OFFSET;
+pub use selection::{
+    APPROVAL_DETAIL_BLOCK_INDEX, APPROVAL_KIND_BLOCK_INDEX, APPROVAL_REASON_BLOCK_INDEX,
+    EMPTY_RESPONSE_BLOCK_INDEX, FOLD_ABOVE_BLOCK_INDEX, FOLD_LABEL_BLOCK_INDEX,
+    REASONING_BLOCK_OFFSET, TOOL_BODY_BLOCK_INDEX, TOOL_DETAIL_AFTER_BODY_BLOCK_INDEX,
+    TOOL_DETAIL_AFTER_HEADER_BLOCK_INDEX, TOOL_HEADER_BLOCK_INDEX,
+};
 
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
@@ -275,6 +280,7 @@ impl TimelineModel {
         if !self.open_rows.remove(row_id) {
             self.open_rows.insert(row_id.to_string());
         }
+        self.reconcile_selection_for_row(row_id);
     }
 
     pub(crate) fn refresh_tool_details(&mut self) {

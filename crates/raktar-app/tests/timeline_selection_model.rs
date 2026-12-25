@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use raktar_app::route_view::ThreadData;
+use raktar_app::route_view::{ItemOverride, ItemOverrides, ThreadData};
 use raktar_app::timeline_history::HistoryPageOutcome;
-use raktar_app::timeline_model::TimelineModel;
+use raktar_app::timeline_model::{APPROVAL_REASON_BLOCK_INDEX, TimelineModel};
 use raktar_app::timeline_selection::BLOCK_SEPARATOR;
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
@@ -188,4 +188,187 @@ fn b62_a14_11_a14_07_model_selection_survives_growth_below_and_older_history_abo
         model.selection_range_for_block("m10", 0, text),
         Some(start..end)
     );
+}
+
+#[test]
+fn b62_a14_11_a14_07_model_reconciles_closed_tool_answered_approval_and_shrunk_stream() {
+    let mut model = TimelineModel::new();
+    model.open_thread(Some("t1".to_string()));
+    let runs = vec![json!({ "run_id": "r1", "ordinal": 1, "status": "running" })];
+    let pending = vec![json!({
+        "request_id": "req-1",
+        "kind": "command",
+        "answer_state": "live"
+    })];
+    let approval_with_reason = json!({
+        "item_id": "app-1",
+        "thread_id": "t1",
+        "run_id": "r1",
+        "ordinal": 2,
+        "type": "approval_request",
+        "status": "waiting",
+        "body": {
+            "request_id": "req-1",
+            "kind": "command",
+            "detail": "cargo test",
+            "reason": "Run unit checks"
+        },
+        "updated_at": "2026-12-25T07:00:03Z"
+    });
+    let items = vec![
+        tool_item("tool-1", 1, "cargo check"),
+        approval_with_reason,
+        msg_item(
+            "a1",
+            "assistant",
+            3,
+            "running",
+            "Hello world\n\nSecond block",
+        ),
+    ];
+    let data = build_thread_data(1, runs.clone(), pending, items.clone(), false, None);
+    assert!(model.apply_thread_data(Some(&data)));
+
+    // Case 1: closing an open tool row clears selection in its vanished detail block.
+    model.toggle_open_row("tool-1");
+    let tool_blocks = model.row_selectable_blocks(
+        model
+            .rows()
+            .iter()
+            .find(|r| r.item_id() == "tool-1")
+            .expect("tool row"),
+    );
+    let (detail_idx, detail_text) = tool_blocks.last().expect("tool detail block").clone();
+    assert!(detail_idx > 0);
+    assert!(model.begin_selection("tool-1", detail_idx, 0, &detail_text, 1, false));
+    assert!(model.extend_selection("tool-1", detail_idx, detail_text.len(), &detail_text));
+    model.finish_selection();
+    assert!(model.has_selection());
+    model.toggle_open_row("tool-1");
+    assert!(
+        !model.has_selection(),
+        "closing tool row must clear detail selection"
+    );
+    assert_eq!(model.selected_text(), None);
+    model.toggle_open_row("tool-1");
+    assert!(
+        !model.has_selection(),
+        "reopening tool row must not resurrect stale selection"
+    );
+
+    // Case 2: answering an approval card drops its reason block and clears selection.
+    assert!(model.begin_selection(
+        "app-1",
+        APPROVAL_REASON_BLOCK_INDEX,
+        0,
+        "Run unit checks",
+        1,
+        false
+    ));
+    assert!(model.extend_selection("app-1", APPROVAL_REASON_BLOCK_INDEX, 8, "Run unit checks"));
+    model.finish_selection();
+    assert!(model.has_selection());
+    let answered = json!({
+        "item_id": "app-1",
+        "thread_id": "t1",
+        "run_id": "r1",
+        "ordinal": 2,
+        "type": "approval_request",
+        "status": "completed",
+        "body": {
+            "request_id": "req-1",
+            "kind": "command",
+            "detail": "cargo test",
+            "reason": "Run unit checks"
+        },
+        "updated_at": "2026-12-25T07:00:04Z"
+    });
+    let data_answered = build_thread_data(
+        2,
+        runs.clone(),
+        vec![],
+        vec![items[0].clone(), answered, items[2].clone()],
+        false,
+        None,
+    );
+    assert!(model.apply_thread_data(Some(&data_answered)));
+    assert!(
+        !model.has_selection(),
+        "ended approval card must clear reason selection"
+    );
+    assert_eq!(model.selected_text(), None);
+
+    // Case 3a: streaming override shrinks block 0 past both endpoints and clears selection.
+    assert!(model.begin_selection("a1", 0, 6, "Hello world", 1, false));
+    assert!(model.extend_selection("a1", 0, 11, "Hello world"));
+    model.finish_selection();
+    let mut shrink_overrides = ItemOverrides::new();
+    shrink_overrides.insert(Arc::new(ItemOverride {
+        item_id: "a1".to_string(),
+        item: msg_item("a1", "assistant", 3, "running", "Hi"),
+    }));
+    let mut data_shrunk = data_answered.clone();
+    data_shrunk.revision = 3;
+    data_shrunk.item_overrides = Some(Arc::new(shrink_overrides));
+    assert!(model.apply_thread_data(Some(&data_shrunk)));
+    assert!(
+        !model.has_selection(),
+        "shrinking past both endpoints must clear selection"
+    );
+    assert_eq!(model.selected_text(), None);
+
+    // Case 3b: streaming override shrinks tail only and clamps head to valid UTF-8 boundary.
+    let mut restore_overrides = ItemOverrides::new();
+    restore_overrides.insert(Arc::new(ItemOverride {
+        item_id: "a1".to_string(),
+        item: msg_item(
+            "a1",
+            "assistant",
+            3,
+            "running",
+            "Hello world\n\nSecond block",
+        ),
+    }));
+    let mut data_restored = data_answered.clone();
+    data_restored.revision = 4;
+    data_restored.item_overrides = Some(Arc::new(restore_overrides));
+    assert!(model.apply_thread_data(Some(&data_restored)));
+    assert!(model.begin_selection("a1", 0, 0, "Hello world", 1, false));
+    assert!(model.extend_selection("a1", 0, 11, "Hello world"));
+    model.finish_selection();
+    let mut clamp_overrides = ItemOverrides::new();
+    clamp_overrides.insert(Arc::new(ItemOverride {
+        item_id: "a1".to_string(),
+        item: msg_item("a1", "assistant", 3, "running", "Hello\n\nSecond block"),
+    }));
+    let mut data_clamped = data_answered.clone();
+    data_clamped.revision = 5;
+    data_clamped.item_overrides = Some(Arc::new(clamp_overrides));
+    assert!(model.apply_thread_data(Some(&data_clamped)));
+    assert_eq!(model.selected_text().as_deref(), Some("Hello"));
+
+    // Case 3c: streaming override merges blocks so block 1 vanishes and selection clears.
+    assert!(model.begin_selection("a1", 1, 0, "Second block", 1, false));
+    assert!(model.extend_selection("a1", 1, 6, "Second block"));
+    model.finish_selection();
+    let mut merge_overrides = ItemOverrides::new();
+    merge_overrides.insert(Arc::new(ItemOverride {
+        item_id: "a1".to_string(),
+        item: msg_item(
+            "a1",
+            "assistant",
+            3,
+            "running",
+            "```text\nMerged single block\n```",
+        ),
+    }));
+    let mut data_merged = data_answered;
+    data_merged.revision = 6;
+    data_merged.item_overrides = Some(Arc::new(merge_overrides));
+    assert!(model.apply_thread_data(Some(&data_merged)));
+    assert!(
+        !model.has_selection(),
+        "vanished block must clear selection"
+    );
+    assert_eq!(model.selected_text(), None);
 }

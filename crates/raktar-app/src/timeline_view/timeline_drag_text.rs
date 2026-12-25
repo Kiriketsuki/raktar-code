@@ -68,8 +68,13 @@ impl PaintedBlocks {
     }
 
     pub(crate) fn next_frame(&self) -> u64 {
-        let next = self.frame_id.get().wrapping_add(1);
+        let prev = self.frame_id.get();
+        let next = prev.wrapping_add(1);
         self.frame_id.set(next);
+        let mut map = self.entries.borrow_mut();
+        if map.len() > PAINTED_CACHE_PRUNE_LIMIT {
+            map.retain(|_, entry| entry.frame_id == prev);
+        }
         next
     }
 
@@ -99,9 +104,6 @@ impl PaintedBlocks {
         }
         let frame_id = self.frame_id.get();
         let mut map = self.entries.borrow_mut();
-        if map.len() > PAINTED_CACHE_PRUNE_LIMIT {
-            map.retain(|_, entry| entry.frame_id == frame_id);
-        }
         map.insert(
             (row_id.to_string(), block_index, piece_offset),
             PaintedBlockEntry {
@@ -248,34 +250,20 @@ pub(crate) fn render_drag_text(props: DragTextProps<'_>, context: &RenderContext
     let styled =
         StyledText::new(SharedString::from(props.text.clone())).with_highlights(highlights);
     let layout = styled.layout().clone();
-    let prepaint_layout = layout.clone();
-    let painted = context.painted.clone();
-    let row_id = props.row_id.to_string();
-    let block_index = props.block_index;
-    let prepaint_text = props.text.clone();
-    let wrapper =
-        div()
-            .w_full()
-            .child(styled)
-            .on_children_prepainted(move |bounds, _window, _cx| {
-                if let Some(child_bounds) = bounds.first().copied() {
-                    painted.record(
-                        &row_id,
-                        block_index,
-                        0,
-                        prepaint_text.len(),
-                        &prepaint_text,
-                        child_bounds,
-                        Some(prepaint_layout.clone()),
-                    );
-                }
-            });
+    let wrapper = attach_prepaint_record(
+        div().w_full().child(styled),
+        context.painted.clone(),
+        props.row_id,
+        props.block_index,
+        props.text.clone(),
+        layout.clone(),
+    );
     if props.allow_press_start {
         attach_drag_press_start(
             wrapper,
             layout,
             props.row_id,
-            block_index,
+            props.block_index,
             props.text,
             context,
         )
@@ -283,6 +271,31 @@ pub(crate) fn render_drag_text(props: DragTextProps<'_>, context: &RenderContext
     } else {
         wrapper.into_any_element()
     }
+}
+
+fn attach_prepaint_record(
+    wrapper: gpui::Div,
+    painted: PaintedBlocks,
+    row_id: &str,
+    block_index: usize,
+    prepaint_text: Arc<str>,
+    prepaint_layout: TextLayout,
+) -> gpui::Div {
+    let row_id = row_id.to_string();
+    wrapper.on_children_prepainted(move |bounds, window, _cx| {
+        if let Some(child_bounds) = bounds.first().copied() {
+            let visible = child_bounds.intersect(&window.content_mask().bounds);
+            painted.record(
+                &row_id,
+                block_index,
+                0,
+                prepaint_text.len(),
+                &prepaint_text,
+                visible,
+                Some(prepaint_layout.clone()),
+            );
+        }
+    })
 }
 
 fn attach_drag_press_start(

@@ -5,14 +5,13 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DispatchPhase, IntoElement, KeyDownEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Task, Window, canvas, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Subscription, Task, Window, canvas, px,
 };
 
 use super::TimelineView;
 use super::timeline_drag_text::{
     MessageSelectionHost, PaintedBlockEntry, PaintedBlocks, SelectionSnapshot, SharedSelection,
 };
-use crate::timeline_history::HistoryPhase;
 use crate::timeline_rows::TimelineRow;
 use crate::timeline_selection::{
     BlockHit, EDGE_SCROLL_INTERVAL, HitBlockSide, PaintedBlockRect, edge_scroll_delta,
@@ -30,6 +29,8 @@ pub(crate) struct SelectionHostState {
     pub(crate) pending_drag_extend: bool,
     pub(crate) edge_scroll_task: Option<Task<()>>,
     pub(crate) edge_scroll_generation: u64,
+    pub(crate) activation: Option<Subscription>,
+    pub(crate) render_count: usize,
 }
 
 impl SelectionHostState {
@@ -42,6 +43,8 @@ impl SelectionHostState {
             pending_drag_extend: false,
             edge_scroll_task: None,
             edge_scroll_generation: 0,
+            activation: None,
+            render_count: 0,
         }
     }
 
@@ -76,14 +79,55 @@ impl TimelineView {
         }
     }
 
-    pub(super) fn sync_selection_snapshot_full(&mut self) {
+    pub(super) fn ensure_selection_activation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection.activation.is_none() {
+            self.selection.activation =
+                Some(cx.observe_window_activation(window, |view, window, cx| {
+                    if !window.is_window_active() {
+                        view.finish_text_selection(cx);
+                    }
+                }));
+        }
+    }
+
+    pub(super) fn sync_selection_snapshot_full(&mut self, cx: &mut Context<Self>) {
+        let had_selection = self.selection.snapshot.borrow().selection.has_selection();
         let positions = Rc::new(self.row_positions.clone());
         let mut snap = self.selection.snapshot.borrow_mut();
         snap.selection = self.model.selection().clone();
         snap.row_positions = positions;
         drop(snap);
-        self.selection.dragging.set(self.model.is_selecting());
+        self.sync_drag_flags();
         self.selection.painted.retain_rows(&self.row_positions);
+        if had_selection && !self.model.has_selection() {
+            self.notify_visible_selection_blocks(cx);
+        }
+    }
+
+    pub(super) fn sync_selection_snapshot_after_model_change(&mut self, cx: &mut Context<Self>) {
+        let old_anchor = self.selection.snapshot.borrow().selection.anchor().cloned();
+        let old_head = self.selection.snapshot.borrow().selection.head().cloned();
+        let changed = old_anchor.as_ref() != self.model.selection().anchor()
+            || old_head.as_ref() != self.model.selection().head();
+        self.selection.snapshot.borrow_mut().selection = self.model.selection().clone();
+        self.sync_drag_flags();
+        if changed {
+            self.notify_visible_selection_blocks(cx);
+        }
+    }
+
+    fn sync_drag_flags(&mut self) {
+        let selecting = self.model.is_selecting();
+        self.selection.dragging.set(selecting);
+        if !selecting {
+            self.selection.drag_pointer = None;
+            self.selection.pending_drag_extend = false;
+            self.selection.stop_edge_scroll();
+        }
     }
 
     fn sync_selection_snapshot_only(&mut self) {
@@ -115,7 +159,7 @@ impl TimelineView {
                 let release_weak = up_weak.clone();
                 let release_flag = Rc::clone(&up_flag);
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
-                    if phase == DispatchPhase::Bubble
+                    if phase == DispatchPhase::Capture
                         && event.button == MouseButton::Left
                         && release_flag.get()
                     {
@@ -343,6 +387,24 @@ impl TimelineView {
         }
     }
 
+    pub(super) fn resume_edge_scroll_if_outside(&mut self, cx: &mut Context<Self>) {
+        if !self.model.is_selecting() {
+            return;
+        }
+        let Some(position) = self.selection.drag_pointer else {
+            return;
+        };
+        let viewport = self.list.viewport_bounds();
+        let delta = edge_scroll_delta(
+            position.y.as_f32(),
+            viewport.top().as_f32(),
+            viewport.bottom().as_f32(),
+        );
+        if delta < 0.0 {
+            self.ensure_edge_scroll_task(cx);
+        }
+    }
+
     fn step_edge_scroll_up(
         &mut self,
         delta: f32,
@@ -358,21 +420,17 @@ impl TimelineView {
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         self.model.person_scrolled(f32::INFINITY);
+        if at_top {
+            self.maybe_auto_load_older_current(cx);
+            self.extend_to_timeline_start(cx);
+            self.selection.stop_edge_scroll();
+            return false;
+        }
         self.list.scroll_by(px(delta));
         self.maybe_auto_load_older_current(cx);
         let _ = self.extend_selection_to_point(position, cx);
         self.selection.pending_drag_extend = true;
         cx.notify();
-        if at_top
-            && !matches!(
-                self.model.history_phase(),
-                HistoryPhase::Ready { .. } | HistoryPhase::Loading { .. }
-            )
-        {
-            self.extend_to_timeline_start(cx);
-            self.selection.stop_edge_scroll();
-            return false;
-        }
         true
     }
 
@@ -467,6 +525,29 @@ impl TimelineView {
                 if let Some(reasoning) = self.tool_views.reasoning.get(id) {
                     reasoning.entity.update(cx, |_, cx| cx.notify());
                 }
+            }
+        }
+        cx.notify();
+    }
+
+    fn notify_visible_selection_blocks(&self, cx: &mut Context<Self>) {
+        let rows = self.rows.borrow();
+        let header = self.header_offset();
+        for row_idx in 0..rows.len() {
+            if !self.is_row_in_viewport(row_idx, header) {
+                continue;
+            }
+            let Some(row) = rows.get(row_idx) else {
+                continue;
+            };
+            let id = row.item_id();
+            if let Some(source) = self.text_sources.get(id) {
+                for block in &source.blocks {
+                    block.update(cx, |_, cx| cx.notify());
+                }
+            }
+            if let Some(reasoning) = self.tool_views.reasoning.get(id) {
+                reasoning.entity.update(cx, |_, cx| cx.notify());
             }
         }
         cx.notify();

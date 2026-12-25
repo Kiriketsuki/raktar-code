@@ -394,7 +394,7 @@ impl TimelineView {
         let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
         self.approval.retain_ids(&keep_ids);
         self.text_heights.borrow_mut().retain_ids(&keep_ids);
-        self.sync_selection_snapshot_full();
+        self.sync_selection_snapshot_full(cx);
         if preserve_anchor {
             self.pending_place = None;
             self.pinned_to_end = false;
@@ -472,6 +472,7 @@ impl TimelineView {
             }
         }
         self.ensure_row_source(index, &next_row, cx);
+        self.sync_selection_snapshot_after_model_change(cx);
         self.remeasure_row(index);
         if self.model.follow().is_following() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
@@ -549,6 +550,8 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current_theme(cx);
+        self.ensure_selection_activation(window, cx);
+        self.selection.render_count = self.selection.render_count.saturating_add(1);
         self.selection.painted.next_frame();
         self.sync_clock(cx);
         self.prepare_tool_rows(cx);

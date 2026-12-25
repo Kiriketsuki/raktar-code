@@ -296,30 +296,7 @@ fn assistant_body(
     let id = message.item_id.as_str();
     let mut body = div().w_full().flex().flex_col().gap(px(CONTENT_GAP / 2.0));
     if message.empty_response {
-        let note = render_drag_text(
-            DragTextProps {
-                row_id: id,
-                block_index: 0,
-                text: Arc::from(texts::TIMELINE_EMPTY_RESPONSE_NOTE),
-                base_highlights: Vec::new(),
-                allow_press_start: true,
-            },
-            context,
-        );
-        body = body.child(
-            as_accessible_label(
-                div()
-                    .id(format!("timeline-empty-response-{id}"))
-                    .debug_selector({
-                        let id = id.to_string();
-                        move || format!("timeline-empty-response-{id}")
-                    }),
-                texts::TIMELINE_EMPTY_RESPONSE_NOTE,
-            )
-            .text_size(px(TEXT_SIZE_BODY))
-            .text_color(rgb(context.theme.palette.muted_foreground))
-            .child(note),
-        );
+        body = body.child(empty_response_body(id, context));
     } else {
         let key = match block_index {
             Some(index) if index > 0 => format!("{id}-{index}"),
@@ -330,10 +307,7 @@ fn assistant_body(
             .flex()
             .flex_col()
             .w_full();
-        let block = match block_index {
-            Some(index) => block_at(context, id, index),
-            None => None,
-        };
+        let block = block_index.and_then(|index| block_at(context, id, index));
         let text_body = match block {
             Some(block) => text_body.child(block.clone()),
             None => text_body,
@@ -344,6 +318,29 @@ fn assistant_body(
         body = body.child(assistant_footer(message, context, active, copy_focus));
     }
     body
+}
+
+fn empty_response_body(id: &str, context: &RenderContext) -> gpui::Stateful<Div> {
+    let note = render_drag_text(
+        DragTextProps {
+            row_id: id,
+            block_index: crate::timeline_model::EMPTY_RESPONSE_BLOCK_INDEX,
+            text: Arc::from(texts::TIMELINE_EMPTY_RESPONSE_NOTE),
+            base_highlights: Vec::new(),
+            allow_press_start: true,
+        },
+        context,
+    );
+    let selector = id.to_string();
+    as_accessible_label(
+        div()
+            .id(format!("timeline-empty-response-{id}"))
+            .debug_selector(move || format!("timeline-empty-response-{selector}")),
+        texts::TIMELINE_EMPTY_RESPONSE_NOTE,
+    )
+    .text_size(px(TEXT_SIZE_BODY))
+    .text_color(rgb(context.theme.palette.muted_foreground))
+    .child(note)
 }
 
 fn assistant_footer(

@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, FocusHandle, Font, FontStyle, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, StyledText, Window, div, px, rgb,
+    InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, Window, div, px, rgb,
 };
 
 use raktar_client::ApprovalDecision;
@@ -18,20 +18,20 @@ use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
 use crate::approval_scroll::{
-    REASON_INNER_MAX_HEIGHT, TextBoxSlot, approval_text_overflows, box_focus, box_shell,
-    clear_card_bars, clear_reason_box, detail_scroll_handle, ensure_box_bar, existing_bar,
-    reason_scroll_handle, remove_box_stop,
+    REASON_INNER_MAX_HEIGHT, TextBoxSlot, approval_text_overflows, box_shell, clear_reason_box,
+    detail_scroll_handle, existing_bar, overflow_text_box, reason_scroll_handle, remove_box_stop,
 };
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
 use crate::control_look::{ControlLook, apply_control_look, control_focus_handle};
-use crate::scroll_bar_view::{ScrollSource, handle_scroll_key};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MESSAGE_BLOCK_GAP, TEXT_SIZE_BODY,
-    TIMELINE_APPROVAL_TEXT_MAX_HEIGHT, TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y,
-    Theme, code_font,
+    TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y, Theme, code_font,
+};
+use crate::timeline_model::{
+    APPROVAL_DETAIL_BLOCK_INDEX, APPROVAL_KIND_BLOCK_INDEX, APPROVAL_REASON_BLOCK_INDEX,
 };
 use crate::timeline_row_view::RenderContext;
 use crate::timeline_view::{render_highlighted_drag_text, render_plain_drag_text};
@@ -293,7 +293,17 @@ fn card_shell(
 ) -> Stateful<Div> {
     let request_id = approval.request_id.as_str();
     let selector = request_id.to_string();
-    let label = card.kind_label();
+    let kind = kind_line(&approval.item_id, request_id, card.kind_word, context);
+    let detail_el = text_box(
+        format!("timeline-approval-text-{request_id}"),
+        detail,
+        handle,
+        context,
+        true,
+        &approval.item_id,
+        TextBoxSlot::Detail,
+        cx,
+    );
     let mut root = div()
         .id(format!("timeline-approval-card-{request_id}"))
         .debug_selector(move || format!("timeline-approval-card-{selector}"))
@@ -308,23 +318,9 @@ fn card_shell(
         .border_color(rgb(context.theme.palette.border))
         .rounded_sm()
         .role(Role::Alert)
-        .aria_label(label)
-        .child(kind_line(
-            &approval.item_id,
-            request_id,
-            card.kind_word,
-            context,
-        ))
-        .child(text_box(
-            format!("timeline-approval-text-{request_id}"),
-            detail,
-            handle,
-            context,
-            true,
-            &approval.item_id,
-            TextBoxSlot::Detail,
-            cx,
-        ));
+        .aria_label(card.kind_label())
+        .child(kind)
+        .child(detail_el);
     if detail.overflows {
         root = root.child(note_line(
             format!("timeline-approval-hint-{request_id}"),
@@ -385,7 +381,12 @@ fn kind_line(item_id: &str, request_id: &str, word: &'static str, context: &Rend
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(context.theme.palette.foreground))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(render_plain_drag_text(item_id, 0, Arc::from(word), context))
+        .child(render_plain_drag_text(
+            item_id,
+            APPROVAL_KIND_BLOCK_INDEX,
+            Arc::from(word),
+            context,
+        ))
 }
 
 pub(crate) fn styled_text(display: &ApprovalDisplay) -> StyledText {
@@ -406,9 +407,9 @@ fn text_box(
 ) -> AnyElement {
     let shell = box_shell(selector.clone(), cached, context, code);
     let block_index = if matches!(slot, TextBoxSlot::Reason) {
-        2
+        APPROVAL_REASON_BLOCK_INDEX
     } else {
-        1
+        APPROVAL_DETAIL_BLOCK_INDEX
     };
     let rendered = render_highlighted_drag_text(
         item_id,
@@ -420,43 +421,9 @@ fn text_box(
     if !cached.overflows {
         return plain_text_box(shell, selector, rendered, context, item_id, slot, cx);
     }
-    let focus = box_focus(context, item_id, slot, cx);
-    let bar = ensure_box_bar(context, item_id, slot, handle, cx);
-    let source = ScrollSource::Handle(handle.clone());
-    let key_bar = bar.clone();
-    let text_selector = format!("{selector}-text");
-    let element = shell
-        .h(px(TIMELINE_APPROVAL_TEXT_MAX_HEIGHT))
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if handle_scroll_key(&source, &key_bar, event, window, cx) {
-                cx.stop_propagation();
-            }
-        })
-        // Stop wheel propagation so an overflowing box does not also scroll the timeline list.
-        .on_scroll(|_event, _window, cx| cx.stop_propagation())
-        .child(
-            div()
-                .id(format!("{selector}-scroll"))
-                .size_full()
-                .overflow_y_scroll()
-                .restrict_scroll_to_axis()
-                .track_scroll(handle)
-                .px(px(CONTROL_PADDING_X))
-                .py(px(CONTROL_PADDING_Y))
-                .child(
-                    div()
-                        .debug_selector(move || text_selector.clone())
-                        .w_full()
-                        .child(rendered),
-                ),
-        )
-        .child(bar);
-    apply_control_look(
-        element,
-        Some(&focus),
-        ControlLook::scroll_box(context.theme.palette, context.focus_origin),
+    overflow_text_box(
+        shell, selector, rendered, handle, context, item_id, slot, cx,
     )
-    .into_any_element()
 }
 
 fn plain_text_box(
@@ -714,7 +681,7 @@ fn plain_row_header(approval: &ApprovalRow, context: &RenderContext) -> Div {
         .gap(px(CONTENT_GAP))
         .child(render_plain_drag_text(
             &approval.item_id,
-            0,
+            APPROVAL_KIND_BLOCK_INDEX,
             Arc::from(kind.kind_word()),
             context,
         ))

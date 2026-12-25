@@ -1,5 +1,6 @@
 //! Pure timeline selection state and block extraction on `TimelineModel`.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::approval_card::{ApprovalCard, ApprovalKind};
@@ -13,6 +14,16 @@ use crate::tool_rows::{ToolRow, ToolRowKind};
 
 use super::TimelineModel;
 
+pub const EMPTY_RESPONSE_BLOCK_INDEX: usize = 0;
+pub const FOLD_ABOVE_BLOCK_INDEX: usize = 0;
+pub const FOLD_LABEL_BLOCK_INDEX: usize = 1;
+pub const APPROVAL_KIND_BLOCK_INDEX: usize = 0;
+pub const APPROVAL_DETAIL_BLOCK_INDEX: usize = 1;
+pub const APPROVAL_REASON_BLOCK_INDEX: usize = 2;
+pub const TOOL_HEADER_BLOCK_INDEX: usize = 0;
+pub const TOOL_BODY_BLOCK_INDEX: usize = 1;
+pub const TOOL_DETAIL_AFTER_HEADER_BLOCK_INDEX: usize = 1;
+pub const TOOL_DETAIL_AFTER_BODY_BLOCK_INDEX: usize = 2;
 pub const REASONING_BLOCK_OFFSET: usize = 1;
 
 impl TimelineModel {
@@ -124,23 +135,45 @@ impl TimelineModel {
     }
 
     pub(super) fn reconcile_selection(&mut self) {
-        let positions = &self.row_positions;
-        let _ = self
-            .selection
-            .reconcile_rows(|id| positions.contains_key(id));
+        let referenced = self.selection.referenced_row_ids();
+        if referenced.is_empty() {
+            return;
+        }
+        let mut block_map: HashMap<String, Vec<(usize, String)>> =
+            HashMap::with_capacity(referenced.len());
+        for id in referenced {
+            if let Some(&row_index) = self.row_positions.get(&id)
+                && let Some(row) = self.rows.get(row_index)
+            {
+                block_map.insert(id, self.row_selectable_blocks(row));
+            }
+        }
+        let _ = self.selection.reconcile_endpoints(|row_id, block_index| {
+            block_map
+                .get(row_id)?
+                .iter()
+                .find(|(index, _)| *index == block_index)
+                .map(|(_, text)| text.as_str())
+        });
+    }
+
+    pub(super) fn reconcile_selection_for_row(&mut self, row_id: &str) {
+        if self.selection.references_row(row_id) {
+            self.reconcile_selection();
+        }
     }
 
     fn tool_blocks(&self, tool: &ToolRow) -> Vec<(usize, String)> {
         let open = tool.has_detail && self.open_rows.contains(&tool.item_id);
-        let mut blocks = vec![(0, tool.display_label(open))];
-        let mut next = 1usize;
+        let mut blocks = vec![(TOOL_HEADER_BLOCK_INDEX, tool.display_label(open))];
+        let mut next = TOOL_DETAIL_AFTER_HEADER_BLOCK_INDEX;
         if matches!(
             tool.kind,
             ToolRowKind::Notice | ToolRowKind::Error | ToolRowKind::InterruptedRun
         ) && let Some(text) = tool.text.as_ref()
         {
-            blocks.push((next, text.to_string()));
-            next = next.saturating_add(1);
+            blocks.push((TOOL_BODY_BLOCK_INDEX, text.to_string()));
+            next = TOOL_DETAIL_AFTER_BODY_BLOCK_INDEX;
         }
         if !open {
             return blocks;
@@ -196,7 +229,10 @@ fn message_blocks(
     empty_response: bool,
 ) -> Vec<(usize, String)> {
     if empty_response {
-        return vec![(0, texts::TIMELINE_EMPTY_RESPONSE_NOTE.to_string())];
+        return vec![(
+            EMPTY_RESPONSE_BLOCK_INDEX,
+            texts::TIMELINE_EMPTY_RESPONSE_NOTE.to_string(),
+        )];
     }
     if text.is_empty() {
         return Vec::new();
@@ -215,8 +251,11 @@ fn prepared_blocks(text: &str, preserve_line_breaks: bool) -> Vec<(usize, String
 
 fn fold_blocks(above: Option<&str>, label: &str) -> Vec<(usize, String)> {
     match above {
-        Some(above) => vec![(0, above.to_string()), (1, label.to_string())],
-        None => vec![(0, label.to_string())],
+        Some(above) => vec![
+            (FOLD_ABOVE_BLOCK_INDEX, above.to_string()),
+            (FOLD_LABEL_BLOCK_INDEX, label.to_string()),
+        ],
+        None => vec![(FOLD_ABOVE_BLOCK_INDEX, label.to_string())],
     }
 }
 
@@ -225,12 +264,18 @@ fn approval_blocks(approval: &crate::approval_card::ApprovalRow) -> Vec<(usize, 
         .kind_word()
         .to_string();
     let detail = ApprovalText::parse(ApprovalCard::detail_source(approval)).display_text();
-    let mut blocks = vec![(0, kind), (1, detail)];
+    let mut blocks = vec![
+        (APPROVAL_KIND_BLOCK_INDEX, kind),
+        (APPROVAL_DETAIL_BLOCK_INDEX, detail),
+    ];
     if approval.shows_card()
         && approval.pending.is_some()
         && let Some(reason) = ApprovalCard::reason_source(approval)
     {
-        blocks.push((2, ApprovalText::parse(reason).display_text()));
+        blocks.push((
+            APPROVAL_REASON_BLOCK_INDEX,
+            ApprovalText::parse(reason).display_text(),
+        ));
     }
     blocks
 }

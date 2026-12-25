@@ -464,6 +464,23 @@ pub fn check_clipboard_contains(actual: &str, expected: &str) -> Result<(), Stri
     Ok(())
 }
 
+pub fn check_draft_text_json(raw: &str, expected: &str) -> Result<(), String> {
+    let val: Value = serde_json::from_str(raw).map_err(|e| format!("parse drafts.json: {e}"))?;
+    let map = val
+        .get("data")
+        .and_then(Value::as_object)
+        .or_else(|| val.as_object())
+        .ok_or_else(|| "drafts.json root is not an object".to_string())?;
+    let found = map
+        .values()
+        .any(|entry| entry.get("text").and_then(Value::as_str) == Some(expected));
+    if found {
+        Ok(())
+    } else {
+        Err(format!("draft text '{expected}' not found in drafts.json"))
+    }
+}
+
 pub fn read_text_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))
 }

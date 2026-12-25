@@ -17,9 +17,9 @@ use crate::rkm_parse::parse_rkm_record;
 use crate::store_probe::{
     AgentSettingsFact, ApprovalFact, MessageFact, ProjectFact, ProviderRecordFact, RunFact,
     StoreSnapshot, ThreadFact, check_agent_ready, check_answer_completed, check_approval_resolved,
-    check_clipboard_contains, check_device_preferences_json, check_pending_approval,
-    check_permission_mode, check_project_added, check_run_stopped, check_run_waiting,
-    check_url_opener_capture,
+    check_clipboard_contains, check_device_preferences_json, check_draft_text_json,
+    check_pending_approval, check_permission_mode, check_project_added, check_run_stopped,
+    check_run_waiting, check_url_opener_capture,
 };
 use crate::walk_scale::{capture_rect_for_scale, click_point_for_scale};
 use crate::window_checks::LIGHT_PANEL;
@@ -175,6 +175,11 @@ fn preferences_url_and_clipboard_checks_reject_wrong_values() {
     assert!(check_clipboard_contains("hello world", "world").is_ok());
     assert!(check_clipboard_contains("hello", "missing").is_err());
     assert!(check_clipboard_contains("hello", "").is_err());
+
+    let drafts_ok = r#"{"version":1,"data":{"d1":{"text":"answer"}}}"#;
+    let drafts_bad = r#"{"version":1,"data":{"d1":{"text":"wer"}}}"#;
+    assert!(check_draft_text_json(drafts_ok, "answer").is_ok());
+    assert!(check_draft_text_json(drafts_bad, "answer").is_err());
 }
 
 #[test]

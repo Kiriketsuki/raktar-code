@@ -14,8 +14,9 @@ use crate::picture_checks::{
 };
 use crate::store_probe::{
     check_agent_ready, check_answer_completed, check_approval_resolved,
-    check_device_preferences_json, check_pending_approval, check_permission_mode,
-    check_project_added, check_run_stopped, check_run_waiting, read_text_file,
+    check_device_preferences_json, check_draft_text_json, check_pending_approval,
+    check_permission_mode, check_project_added, check_run_stopped, check_run_waiting,
+    read_text_file,
 };
 use crate::walk_lifecycle::{
     check_logs_clean, copy_server_logs, launch_and_wait, step5_close_and_verify,
@@ -318,11 +319,11 @@ fn step1_add_project(
         }
     };
     let project_str = env.project_dir.to_string_lossy().into_owned();
+    let panel_png = cfg
+        .out_dir
+        .join(format!("{}-step1-add-dialog.png", env.tag));
     let seq = (|| -> Result<(), String> {
         cfg.backend.click(win, pid, ax, ay)?;
-        let panel_png = cfg
-            .out_dir
-            .join(format!("{}-step1-add-dialog.png", env.tag));
         wait_picture_diff(cfg, win, &home_png, &panel_png, 5.0)?;
         cfg.backend.send_key(win, pid, Key::CtrlA)?;
         cfg.backend.type_text(win, pid, &project_str)?;
@@ -342,7 +343,13 @@ fn step1_add_project(
     let after_png = cfg
         .out_dir
         .join(format!("{}-step1-project-added.png", env.tag));
-    let _ = cfg.backend.screenshot(&after_png);
+    if let Err(e) = wait_picture_diff(cfg, win, &panel_png, &after_png, 5.0) {
+        report.fail(format!(
+            "{} step 1 dialog close picture failed: {e}",
+            env.tag
+        ));
+        return false;
+    }
     report.note(format!(
         "- {} step 1 passed: project added by typed path (picture + state.db).",
         env.tag
@@ -360,12 +367,11 @@ fn step2_send_answer(
     let before_png = cfg
         .out_dir
         .join(format!("{}-step1-project-added.png", env.tag));
-    let seq = (|| -> Result<(), String> {
-        cfg.backend.type_text(win, pid, "answer")?;
-        cfg.backend.send_key(win, pid, Key::Return)?;
-        Ok(())
-    })();
-    if let Err(e) = seq {
+    if let Err(e) = type_draft_text(cfg, env, win, pid, "answer") {
+        report.fail(format!("{} step 2 type failed: {e}", env.tag));
+        return false;
+    }
+    if let Err(e) = cfg.backend.send_key(win, pid, Key::Return) {
         report.fail(format!("{} step 2 send failed: {e}", env.tag));
         return false;
     }
@@ -684,4 +690,28 @@ fn prepare_after_exit_clipboard(
             env.tag
         )),
     }
+}
+
+fn type_draft_text(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    expected: &str,
+) -> Result<(), String> {
+    let drafts_path = env.state_home.join("drafts.json");
+    let mut last_err = String::new();
+    for _ in 0..3 {
+        cfg.backend.send_key(win, pid, Key::CtrlA)?;
+        cfg.backend.send_key(win, pid, Key::BackSpace)?;
+        cfg.backend.type_text(win, pid, expected)?;
+        match wait_until("draft text saved", Duration::from_secs(4), || {
+            let raw = read_text_file(&drafts_path)?;
+            check_draft_text_json(&raw, expected)
+        }) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
 }

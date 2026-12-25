@@ -4,13 +4,18 @@ use gpui::prelude::*;
 use gpui::{App, Context, Div, Entity, Stateful, Subscription, Window, div, px};
 
 use crate::main_window::MainWindow;
-use crate::notice_view::{NoticeDismissed, NoticeHost};
+use crate::notice_view::{NoticeActionActivated, NoticeDismissed, NoticeHost};
 use crate::notices::Notice;
+
+enum NoticeLayerOp {
+    Push(Notice),
+    Remove(String),
+}
 
 pub struct NoticeLayer {
     host: Option<Entity<NoticeHost>>,
-    pending: Vec<Notice>,
-    _subscription: Option<Subscription>,
+    pending: Vec<NoticeLayerOp>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl NoticeLayer {
@@ -18,21 +23,32 @@ impl NoticeLayer {
         Self {
             host: None,
             pending: Vec::new(),
-            _subscription: None,
+            _subscriptions: Vec::new(),
         }
     }
 
     pub(crate) fn install(&mut self, window: &mut Window, cx: &mut Context<MainWindow>) {
         let host = cx.new(|cx| NoticeHost::new(window, cx));
-        let subscription = cx.subscribe(&host, |this, _host, event: &NoticeDismissed, cx| {
+        let dismissed = cx.subscribe(&host, |this, _host, event: &NoticeDismissed, cx| {
             this.on_notice_dismissed(event, cx);
         });
+        let activated = cx.subscribe_in(
+            &host,
+            window,
+            |this, _host, event: &NoticeActionActivated, window, cx| {
+                this.on_notice_action(event, window, cx);
+            },
+        );
         self.host = Some(host);
-        self._subscription = Some(subscription);
+        self._subscriptions = vec![dismissed, activated];
     }
 
     pub(crate) fn push(&mut self, notice: Notice) {
-        self.pending.push(notice);
+        self.pending.push(NoticeLayerOp::Push(notice));
+    }
+
+    pub(crate) fn remove(&mut self, id: impl Into<String>) {
+        self.pending.push(NoticeLayerOp::Remove(id.into()));
     }
 
     pub(crate) fn ids(&self, cx: &App) -> Vec<String> {
@@ -85,8 +101,15 @@ impl NoticeLayer {
             return root;
         };
         let pending = std::mem::take(&mut self.pending);
-        for notice in pending {
-            host.update(cx, |host, cx| host.push(notice, window, cx));
+        for op in pending {
+            match op {
+                NoticeLayerOp::Push(notice) => {
+                    host.update(cx, |host, cx| host.push(notice, window, cx));
+                }
+                NoticeLayerOp::Remove(id) => {
+                    host.update(cx, |host, cx| host.remove(&id, cx));
+                }
+            }
         }
         root.child(
             div()
@@ -102,6 +125,11 @@ impl NoticeLayer {
 impl MainWindow {
     pub fn push_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
         self.notice_layer.push(notice);
+        cx.notify();
+    }
+
+    pub fn remove_notice(&mut self, id: impl Into<String>, cx: &mut Context<Self>) {
+        self.notice_layer.remove(id);
         cx.notify();
     }
 

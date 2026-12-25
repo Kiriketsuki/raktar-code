@@ -1,13 +1,20 @@
+mod common;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use raktar_client::{BindingProblem, BindingReply, BindingRule, HttpClient};
+use common::start_real_client;
+use raktar_client::{
+    BindingProblem, BindingReply, BindingRule, ClientErrorKind, HttpClient,
+    ServerSettingsResetReply, ServerSettingsView,
+};
 use raktar_wire::{
-    Envelope, EnvelopeKind, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, SERVER_SETTINGS_SAVE,
-    SessionToken, decode_http, encode_http,
+    Envelope, EnvelopeKind, ErrorReason, ErrorTag, KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE,
+    SERVER_SETTINGS_RESET, SERVER_SETTINGS_SAVE, SETTINGS_FILE_NOT_REJECTED, SessionToken,
+    decode_http, encode_http,
 };
 use serde_json::{Value, json};
 
@@ -20,6 +27,12 @@ const THREAD_OTHER_CHORD: &str = "primary+m";
 const OTHER_ACTION: &str = "other";
 const OTHER_CHORD: &str = "primary+o";
 const PROBLEM_MESSAGE: &str = "binding rule for action stop_work is not readable: chord.";
+const SESSION_TOKEN_VALUE: &str = "session-token";
+const RESET_SERVER_LABEL: &str = "settings-reset-not-rejected";
+const RESET_CMD_OK: &str = "cmd-5";
+const RESET_CMD_BAD: &str = "cmd-6";
+const RESET_CMD_REFUSED: &str = "cmd-7";
+const RESET_CURSOR: i64 = 4;
 
 struct Exchange {
     name: &'static str,
@@ -225,4 +238,63 @@ fn client_keyboard_binding_reset_sends_and_reads_new_reply_form() {
         }
     );
     wait_exchanges(&done_rx, 1, handle);
+}
+
+#[test]
+fn b175_b181_client_server_settings_reset_sends_empty_object_and_reads_reply() {
+    let reply = json!({"cursor": RESET_CURSOR, "settings": {"display_name": ""}});
+    let exchange = Exchange {
+        name: SERVER_SETTINGS_RESET,
+        payload: json!({}),
+        reply,
+    };
+    let (base, done_rx, handle) = spawn_scripted_server(vec![exchange]);
+    let result = block_on(async {
+        let client = HttpClient::new(&base).expect("http client");
+        let session = SessionToken::new(SESSION_TOKEN_VALUE);
+        client.reset_server_settings(&session, RESET_CMD_OK).await
+    });
+    assert_eq!(
+        result.expect("server settings reset"),
+        ServerSettingsResetReply {
+            cursor: RESET_CURSOR,
+            settings: ServerSettingsView {
+                display_name: String::new(),
+                problem: None,
+            },
+        }
+    );
+    wait_exchanges(&done_rx, 1, handle);
+}
+
+#[test]
+fn e26_client_server_settings_reset_rejects_malformed_reply() {
+    let exchange = Exchange {
+        name: SERVER_SETTINGS_RESET,
+        payload: json!({}),
+        reply: json!({"cursor": "bad"}),
+    };
+    let (base, done_rx, handle) = spawn_scripted_server(vec![exchange]);
+    let result = block_on(async {
+        let client = HttpClient::new(&base).expect("http client");
+        let session = SessionToken::new(SESSION_TOKEN_VALUE);
+        client.reset_server_settings(&session, RESET_CMD_BAD).await
+    });
+    let error = result.expect_err("malformed reset reply must fail");
+    assert_eq!(error.kind(), &ClientErrorKind::Protocol);
+    wait_exchanges(&done_rx, 1, handle);
+}
+
+#[test]
+fn a50_e25_connection_client_server_settings_reset_returns_not_rejected_against_real_server() {
+    let (_server, client) = start_real_client(RESET_SERVER_LABEL);
+    let error = block_on(client.reset_server_settings(RESET_CMD_REFUSED))
+        .expect_err("reset without rejected file must fail");
+    let refusal = error.refusal().expect("server refusal");
+    assert_eq!(refusal.tag, ErrorTag::Conflict);
+    assert_eq!(
+        refusal.reason,
+        Some(ErrorReason::Other(SETTINGS_FILE_NOT_REJECTED.to_string()))
+    );
+    client.shutdown().expect("shutdown");
 }

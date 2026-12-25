@@ -92,6 +92,7 @@ pub enum ProviderAction {
     Save(SaveRequest),
     Check(CheckRequest),
     Notice(Notice),
+    RequestSettingsReset,
 }
 
 struct SaveInFlight {

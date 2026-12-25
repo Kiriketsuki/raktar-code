@@ -593,6 +593,7 @@ impl MainWindow {
         event: &crate::notice_view::NoticeDismissed,
         cx: &mut gpui::Context<Self>,
     ) {
+        self.on_settings_reset_notice_dismissed(&event.id, cx);
         let Some((key, message_id)) = self.composer.notice_copies.remove(&event.id) else {
             return;
         };

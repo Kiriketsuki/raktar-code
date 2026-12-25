@@ -10,8 +10,8 @@ use raktar_client::{
     EditQueuedMessageInput, EditQueuedMessageReply, EmergencyStopInput, EmergencyStopReply,
     FileContentResult, FileDiffResult, HistoryPageReply, LocalAgentSettingsUpdate,
     RemoveQueuedMessageInput, RemoveQueuedMessageReply, SendMessageInput, SendMessageReply,
-    SetThreadPermissionModeInput, SetThreadPermissionModeReply, StopThreadInput, StopThreadReply,
-    VisitThreadInput, VisitThreadReply,
+    ServerSettingsResetReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
+    StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -34,6 +34,7 @@ pub(crate) type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>
 pub(crate) type CreateCalls = CommandRunner<Result<CreateThreadReply, ClientError>>;
 pub(crate) type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
 pub(crate) type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
+pub(crate) type ResetSettingsCalls = CommandRunner<Result<ServerSettingsResetReply, ClientError>>;
 pub(crate) type CheckCalls = CommandRunner<CheckRequestOutcome>;
 pub(crate) type ModeCalls = CommandRunner<Result<SetThreadPermissionModeReply, ClientError>>;
 pub(crate) type EditQueueCalls = CommandRunner<(u64, Result<EditQueuedMessageReply, ClientError>)>;
@@ -49,6 +50,7 @@ pub(crate) struct ShellCalls {
     pub(crate) create: CreateCalls,
     pub(crate) visit: VisitCalls,
     pub(crate) settings: SettingsCalls,
+    pub(crate) reset_settings: ResetSettingsCalls,
     pub(crate) check: CheckCalls,
     pub(crate) stop: StopCalls,
     pub(crate) emergency: EmergencyCalls,
@@ -72,6 +74,7 @@ impl ShellCalls {
             create: CommandRunner::new(),
             visit: CommandRunner::new(),
             settings: CommandRunner::new(),
+            reset_settings: CommandRunner::new(),
             check: CommandRunner::new(),
             stop: CommandRunner::new(),
             emergency: CommandRunner::new(),
@@ -94,6 +97,7 @@ impl ShellCalls {
         self.create.clear();
         self.visit.clear();
         self.settings.clear();
+        self.reset_settings.clear();
         self.check.clear();
         self.stop.clear();
         self.emergency.clear();
@@ -132,6 +136,12 @@ fn poll_command_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
         emit(
             events,
             ShellEvent::LocalAgentSettingsUpdate { command_id, result },
+        );
+    }
+    for (command_id, result) in calls.reset_settings.poll_ready() {
+        emit(
+            events,
+            ShellEvent::ServerSettingsReset { command_id, result },
         );
     }
     for (command_id, result) in calls.check.poll_ready() {
@@ -560,6 +570,28 @@ pub(crate) fn start_local_agent_settings_update(
         emit(
             events,
             ShellEvent::LocalAgentSettingsUpdate {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
+}
+
+pub(crate) fn start_server_settings_reset_call(
+    calls: &mut ResetSettingsCalls,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            client.reset_server_settings(&call_id).await
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::ServerSettingsReset {
                 command_id,
                 result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
             },

@@ -56,6 +56,7 @@ impl MainWindow {
             return;
         }
         self.environment = data;
+        self.sync_settings_reset_environment(cx);
         self.sync_chooser_popup(cx);
         self.sync_shortcuts(cx);
         cx.notify();

@@ -385,6 +385,10 @@ pub(crate) fn start_local_agent_settings_update(
     })
 }
 
+pub(crate) fn start_server_settings_reset(cx: &App, command_id: String) -> bool {
+    with_shell(cx, |shell| shell.start_server_settings_reset(command_id))
+}
+
 pub(crate) fn request_check(cx: &App, command_id: String, input: CheckRequestInput) -> bool {
     with_shell(cx, |shell| shell.request_check(command_id, input))
 }

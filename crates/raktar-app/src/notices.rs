@@ -18,6 +18,12 @@ pub enum NoticeEnd {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeActionButton {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub id: String,
     pub kind: NoticeKind,
@@ -25,6 +31,7 @@ pub struct Notice {
     pub end: NoticeEnd,
     pub remaining: Duration,
     pub copy_text: Option<String>,
+    pub action: Option<NoticeActionButton>,
 }
 
 impl Notice {
@@ -50,11 +57,20 @@ impl Notice {
             end,
             remaining,
             copy_text: None,
+            action: None,
         }
     }
 
     pub fn with_copy(mut self, text: impl Into<String>) -> Self {
         self.copy_text = Some(text.into());
+        self
+    }
+
+    pub fn with_action(mut self, id: impl Into<String>, label: impl Into<String>) -> Self {
+        self.action = Some(NoticeActionButton {
+            id: id.into(),
+            label: label.into(),
+        });
         self
     }
 

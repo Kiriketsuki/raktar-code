@@ -76,11 +76,13 @@ impl MainWindow {
     pub(crate) fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sidebar_rows = self.sidebar_interactive_count();
         let settings_open = self.settings_ui.screen.read(cx).is_open();
-        let settings_dialog_open = settings_open
-            && self
-                .settings_ui
-                .screen
-                .read_with(cx, |screen, cx| screen.dialog_is_open(cx));
+        let reset_dialog_open = self.settings_reset.is_dialog_open(cx);
+        let settings_dialog_open = reset_dialog_open
+            || (settings_open
+                && self
+                    .settings_ui
+                    .screen
+                    .read_with(cx, |screen, cx| screen.dialog_is_open(cx)));
         let add_step_open = self.add_step.read(cx).is_open();
         let availability = RecoveryAvailability {
             sidebar_rows,
@@ -119,6 +121,18 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.settings_reset.is_dialog_open(cx) {
+            let notice_stops = self.notice_layer.tab_stops(cx);
+            let (mut stops, container) = self.settings_reset.dialog_tab_stops(cx);
+            stops.extend(notice_stops);
+            if stops.is_empty() {
+                window.focus(&container, cx);
+                record_keyboard_focus_step(window, cx);
+            } else {
+                let _ = cycle_focus_handles(&stops, backwards, window, cx);
+            }
+            return true;
+        }
         if self.settings_ui.screen.read(cx).is_open() {
             let notice_stops = self.notice_layer.tab_stops(cx);
             let screen = self.settings_ui.screen.clone();
@@ -200,6 +214,9 @@ impl MainWindow {
         window: &Window,
         cx: &Context<Self>,
     ) -> FocusArea {
+        if self.settings_reset.is_dialog_open(cx) {
+            return FocusArea::SettingsDialog;
+        }
         if self.settings_ui.screen.read(cx).is_open() {
             let dialog_open = self
                 .settings_ui
@@ -293,6 +310,9 @@ impl MainWindow {
             RecoveryTarget::WorkPanelFallback => self.focus_work_panel_fallback(window, cx),
             RecoveryTarget::TopBarFallback => self.focus_top_bar_fallback(window, cx),
             RecoveryTarget::SettingsDialogFallback => {
+                if self.settings_reset.focus_dialog_fallback(window, cx) {
+                    return true;
+                }
                 let screen = self.settings_ui.screen.clone();
                 screen.update(cx, |screen, cx| screen.focus_dialog_fallback(window, cx))
             }

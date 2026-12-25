@@ -2,7 +2,8 @@ use crate::control_look::{
     ControlLook, apply_control_look, control_focus_handle, window_focus_origin,
 };
 use crate::control_look_rule::FocusOrigin;
-use crate::notices::{Notice, NoticeKind, NoticeList, NoticePause};
+use crate::notices::{Notice, NoticeActionButton, NoticeKind, NoticeList, NoticePause};
+use crate::settings_reset_model::notice_box_bounds;
 use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT};
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
@@ -17,14 +18,19 @@ use std::time::Duration;
 type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
 type NoticeAction = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+const NOTICE_TEXT_SHRINK: f32 = 1.0;
+
 struct NoticeItem {
     id: String,
     close_focus: FocusHandle,
     copy_focus: Option<FocusHandle>,
+    action_focus: Option<FocusHandle>,
     _focus_in: Subscription,
     _focus_out: Subscription,
     _copy_focus_in: Option<Subscription>,
     _copy_focus_out: Option<Subscription>,
+    _action_focus_in: Option<Subscription>,
+    _action_focus_out: Option<Subscription>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +38,14 @@ pub struct NoticeDismissed {
     pub id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeActionActivated {
+    pub notice_id: String,
+    pub action_id: String,
+}
+
 impl EventEmitter<NoticeDismissed> for NoticeHost {}
+impl EventEmitter<NoticeActionActivated> for NoticeHost {}
 
 pub struct NoticeHost {
     list: NoticeList,
@@ -70,6 +83,9 @@ impl NoticeHost {
     pub fn tab_stops(&self) -> Vec<FocusHandle> {
         let mut stops = Vec::new();
         for item in &self.items {
+            if let Some(action) = &item.action_focus {
+                stops.push(action.clone());
+            }
             if let Some(copy) = &item.copy_focus {
                 stops.push(copy.clone());
             }
@@ -96,6 +112,13 @@ impl NoticeHost {
         self.prune_items();
         self.schedule_timer(cx);
         cx.emit(NoticeDismissed { id: id.to_string() });
+        cx.notify();
+    }
+
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.list = self.list.clone().remove(id);
+        self.prune_items();
+        self.schedule_timer(cx);
         cx.notify();
     }
 
@@ -173,30 +196,26 @@ impl NoticeHost {
 
     fn ensure_item(&mut self, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.items.iter().position(|item| item.id == notice.id) {
-            let item = self.items.remove(index);
+            let mut item = self.items.remove(index);
+            if notice.action.is_some() && item.action_focus.is_none() {
+                let (handle, focus_in, focus_out) = Self::bind_pause_focus(&notice.id, window, cx);
+                item.action_focus = Some(handle);
+                item._action_focus_in = Some(focus_in);
+                item._action_focus_out = Some(focus_out);
+            }
             self.items.insert(0, item);
             return;
         }
-        let close_focus = control_focus_handle(cx);
-        let enter_id = notice.id.clone();
-        let focus_in = cx.on_focus_in(&close_focus, window, move |this, _window, cx| {
-            this.set_pause(enter_id.clone(), true, true, cx);
-        });
-        let leave_id = notice.id.clone();
-        let focus_out = cx.on_blur(&close_focus, window, move |this, _window, cx| {
-            this.set_pause(leave_id.clone(), false, true, cx);
-        });
+        let (close_focus, focus_in, focus_out) = Self::bind_pause_focus(&notice.id, window, cx);
         let (copy_focus, copy_focus_in, copy_focus_out) = if notice.copy_text.is_some() {
-            let handle = control_focus_handle(cx);
-            let enter_id = notice.id.clone();
-            let focus_in = cx.on_focus_in(&handle, window, move |this, _window, cx| {
-                this.set_pause(enter_id.clone(), true, true, cx);
-            });
-            let leave_id = notice.id.clone();
-            let focus_out = cx.on_blur(&handle, window, move |this, _window, cx| {
-                this.set_pause(leave_id.clone(), false, true, cx);
-            });
-            (Some(handle), Some(focus_in), Some(focus_out))
+            let (handle, enter, leave) = Self::bind_pause_focus(&notice.id, window, cx);
+            (Some(handle), Some(enter), Some(leave))
+        } else {
+            (None, None, None)
+        };
+        let (action_focus, action_focus_in, action_focus_out) = if notice.action.is_some() {
+            let (handle, enter, leave) = Self::bind_pause_focus(&notice.id, window, cx);
+            (Some(handle), Some(enter), Some(leave))
         } else {
             (None, None, None)
         };
@@ -206,12 +225,70 @@ impl NoticeHost {
                 id: notice.id.clone(),
                 close_focus,
                 copy_focus,
+                action_focus,
                 _focus_in: focus_in,
                 _focus_out: focus_out,
                 _copy_focus_in: copy_focus_in,
                 _copy_focus_out: copy_focus_out,
+                _action_focus_in: action_focus_in,
+                _action_focus_out: action_focus_out,
             },
         );
+    }
+
+    fn bind_pause_focus(
+        notice_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (FocusHandle, Subscription, Subscription) {
+        let handle = control_focus_handle(cx);
+        let enter_id = notice_id.to_string();
+        let focus_in = cx.on_focus_in(&handle, window, move |this, _window, cx| {
+            this.set_pause(enter_id.clone(), true, true, cx);
+        });
+        let leave_id = notice_id.to_string();
+        let focus_out = cx.on_blur(&handle, window, move |this, _window, cx| {
+            this.set_pause(leave_id.clone(), false, true, cx);
+        });
+        (handle, focus_in, focus_out)
+    }
+
+    fn render_action(
+        index: usize,
+        notice_id: &str,
+        action: &NoticeActionButton,
+        focus: &FocusHandle,
+        palette: Palette,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let emit_notice_id = notice_id.to_string();
+        let emit_action_id = action.id.clone();
+        let label = action.label.clone();
+        let element = div()
+            .id(format!("notice-action-{notice_id}"))
+            .flex_none()
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .debug_selector(move || format!("notice-action-{index}"))
+            .px(px(theme::CONTROL_PADDING_X))
+            .py(px(theme::CONTROL_PADDING_Y))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .rounded_sm()
+            .text_color(rgb(palette.foreground))
+            .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                cx.emit(NoticeActionActivated {
+                    notice_id: emit_notice_id.clone(),
+                    action_id: emit_action_id.clone(),
+                });
+            }))
+            .child(label);
+        apply_control_look(
+            element,
+            Some(focus),
+            ControlLook::button(palette, origin, true),
+        )
     }
 
     fn render_close(
@@ -245,10 +322,11 @@ impl NoticeHost {
         item: &NoticeItem,
         palette: Palette,
         origin: FocusOrigin,
+        max_height: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = notice.id.clone();
-        let mut row = div()
+        let box_view = div()
             .id(format!("notice-row-{}", notice.id))
             .role(notice_role(notice.kind))
             .aria_label(notice.text.clone())
@@ -257,30 +335,111 @@ impl NoticeHost {
                 this.set_pause(id.clone(), *hovered, false, cx);
             }))
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .gap(px(theme::CONTENT_GAP))
+            .bg(rgb(palette.panel))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .rounded_sm()
+            .px(px(theme::CONTROL_PADDING_X))
+            .py(px(theme::CONTROL_PADDING_Y))
+            .text_color(rgb(palette.foreground));
+        if let (Some(action), Some(action_focus)) =
+            (notice.action.as_ref(), item.action_focus.as_ref())
+        {
+            return Self::render_action_notice(
+                box_view,
+                index,
+                notice,
+                item,
+                action,
+                action_focus,
+                palette,
+                origin,
+                max_height,
+                cx,
+            );
+        }
+        let mut row = box_view
             .flex()
             .justify_between()
             .items_center()
-            .gap(px(theme::CONTENT_GAP))
-            .bg(rgb(palette.panel))
-            .text_color(rgb(palette.foreground))
             .child(div().flex_1().min_w(px(0.0)).child(notice.text.clone()));
         if let (Some(copy_text), Some(copy_focus)) =
             (notice.copy_text.clone(), item.copy_focus.as_ref())
         {
-            let copy = div()
-                .id(format!("notice-copy-{}", notice.id))
-                .flex_none()
-                .role(Role::Button)
-                .aria_label(crate::composer_texts::COPY_MESSAGE_ARIA_LABEL)
-                .debug_selector(move || format!("notice-copy-{index}"))
-                .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                }))
-                .child(crate::composer_texts::COPY_MESSAGE_LABEL);
-            let look = ControlLook::borderless_button(palette, origin, true);
-            row = row.child(apply_control_look(copy, Some(copy_focus), look));
+            row = row.child(Self::render_copy(
+                index, &notice.id, copy_text, copy_focus, palette, origin, cx,
+            ));
         }
         row.child(Self::render_close(index, item, palette, origin, cx))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_action_notice(
+        box_view: Stateful<Div>,
+        index: usize,
+        notice: &Notice,
+        item: &NoticeItem,
+        action: &NoticeActionButton,
+        action_focus: &FocusHandle,
+        palette: Palette,
+        origin: FocusOrigin,
+        max_height: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let text_box = div()
+            .id(format!("notice-text-{}", notice.id))
+            .flex_shrink(NOTICE_TEXT_SHRINK)
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .child(notice.text.clone());
+        let controls = div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap(px(theme::CONTENT_GAP))
+            .child(Self::render_action(
+                index,
+                &notice.id,
+                action,
+                action_focus,
+                palette,
+                origin,
+                cx,
+            ))
+            .child(Self::render_close(index, item, palette, origin, cx));
+        box_view
+            .flex()
+            .flex_col()
+            .max_h(px(max_height))
+            .child(text_box)
+            .child(controls)
+    }
+
+    fn render_copy(
+        index: usize,
+        notice_id: &str,
+        copy_text: String,
+        copy_focus: &FocusHandle,
+        palette: Palette,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let copy = div()
+            .id(format!("notice-copy-{notice_id}"))
+            .flex_none()
+            .role(Role::Button)
+            .aria_label(crate::composer_texts::COPY_MESSAGE_ARIA_LABEL)
+            .debug_selector(move || format!("notice-copy-{index}"))
+            .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+            }))
+            .child(crate::composer_texts::COPY_MESSAGE_LABEL);
+        let look = ControlLook::borderless_button(palette, origin, true);
+        apply_control_look(copy, Some(copy_focus), look)
     }
 }
 
@@ -288,6 +447,15 @@ impl Render for NoticeHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette_for(cx);
         let origin = window_focus_origin(window, cx);
+        let viewport = window.viewport_size();
+        let (width, max_height) = notice_box_bounds(
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+            theme::NOTICE_MAX_WIDTH,
+            theme::NOTICE_TOP,
+            theme::NOTICE_RIGHT_GAP,
+            theme::CONTENT_GAP,
+        );
         let rows: Vec<AnyElement> = self
             .list
             .notices()
@@ -295,7 +463,8 @@ impl Render for NoticeHost {
             .zip(self.items.iter())
             .enumerate()
             .map(|(index, (notice, item))| {
-                Self::render_notice(index, notice, item, palette, origin, cx).into_any_element()
+                Self::render_notice(index, notice, item, palette, origin, max_height, cx)
+                    .into_any_element()
             })
             .collect();
         div()
@@ -308,9 +477,12 @@ impl Render for NoticeHost {
                     .absolute()
                     .top(px(theme::NOTICE_TOP))
                     .right(px(theme::NOTICE_RIGHT_GAP))
-                    .w(px(theme::NOTICE_MAX_WIDTH))
+                    .w(px(width))
+                    .max_h(px(max_height))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
+                    .gap(px(theme::CONTENT_GAP))
                     .children(rows),
             )
             .into_any_element()

@@ -7,7 +7,8 @@ mod support;
 use support::{
     ASK_TOOL_ID, Answer, Start, TEST_TIMEOUT, TestFolder, WAIT_TOOL_ID, agent_chunks, agent_text,
     assert_contains_all, command_from_input, fast_args, find_tool_call, find_tool_update,
-    folder_args, permission_diff, prompt_ok, run_scenario, run_wait, update_text,
+    folder_args, permission_diff, prompt_ok, run_long_stop_then_wait, run_scenario, run_wait,
+    update_text,
 };
 #[tokio::test]
 async fn by_hand_answer_streams_the_rich_markdown_text() {
@@ -237,5 +238,34 @@ async fn by_hand_unknown_text_answers_plainly_and_lists_six_words() {
     assert!(
         !text.starts_with('*'),
         "plain answer has no markdown: {text}"
+    );
+}
+
+#[tokio::test]
+async fn by_hand_long_stops_on_cancel_and_next_wait_keeps_waiting() {
+    let folder = TestFolder::new("long-stop-then-wait");
+    let outcome = tokio::time::timeout(TEST_TIMEOUT, run_long_stop_then_wait(&folder))
+        .await
+        .expect("long stop then wait timed out");
+    assert_eq!(
+        prompt_ok(&outcome.log, 0).stop_reason,
+        StopReason::Cancelled
+    );
+    assert!(
+        !outcome.long_text.is_empty(),
+        "long must stream text before stop"
+    );
+    assert!(
+        outcome.long_text.lines().count() < 200,
+        "long must stop in the middle, got {} lines",
+        outcome.long_text.lines().count()
+    );
+    assert!(
+        outcome.wait_stayed_open,
+        "wait must not end before its own stop"
+    );
+    assert_eq!(
+        prompt_ok(&outcome.log, 1).stop_reason,
+        StopReason::Cancelled
     );
 }

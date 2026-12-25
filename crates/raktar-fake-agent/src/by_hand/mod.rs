@@ -203,7 +203,7 @@ fn handle_plain(context: PromptContext) -> Result<()> {
         Err(_) => {
             return responder.respond_with_error(Error::new(
                 ErrorCode::INTERNAL_ERROR,
-                SESSION_SAVE_ERROR_MESSAGE,
+                SESSION_LOAD_ERROR_MESSAGE,
             ));
         }
     };
@@ -230,6 +230,11 @@ fn remember_reply(state: &session::SessionState) -> String {
     }
 }
 
+struct StreamOutcome {
+    text: String,
+    stop_reason: StopReason,
+}
+
 fn spawn_stream(context: PromptContext) -> Result<()> {
     let PromptContext { word, turn, growth } = context;
     let (text, default_growth, chunk_count) = match word {
@@ -247,15 +252,10 @@ fn spawn_stream(context: PromptContext) -> Result<()> {
     let chunks = answer::split_chunks(&text, chunk_count);
     let growth = growth.unwrap_or(default_growth);
     let spawn_cx = turn.cx.clone();
-    spawn_cx.spawn(run_stream(turn, text, chunks, growth))
+    spawn_cx.spawn(run_stream(turn, chunks, growth))
 }
 
-async fn run_stream(
-    turn: TurnContext,
-    text: String,
-    chunks: Vec<String>,
-    growth: Duration,
-) -> Result<()> {
+async fn run_stream(turn: TurnContext, chunks: Vec<String>, growth: Duration) -> Result<()> {
     let TurnContext {
         cx,
         session_id,
@@ -263,14 +263,17 @@ async fn run_stream(
         folder,
         responder,
     } = turn;
-    stream_chunks(&cx, &session_id, &chunks, growth).await?;
+    let outcome = stream_chunks(&cx, &session_id, &chunks, growth).await?;
+    if outcome.text.is_empty() && outcome.stop_reason == StopReason::Cancelled {
+        return responder.respond(PromptResponse::new(StopReason::Cancelled));
+    }
     complete_turn(
         responder,
         &folder,
         &session_id,
         &user_text,
-        Some(&text),
-        StopReason::EndTurn,
+        &outcome.text,
+        outcome.stop_reason,
     )
 }
 
@@ -279,14 +282,50 @@ async fn stream_chunks(
     session_id: &str,
     chunks: &[String],
     growth: Duration,
-) -> Result<()> {
+) -> Result<StreamOutcome> {
     let count = u32::try_from(chunks.len()).unwrap_or(u32::MAX).max(1);
     let step = growth / count;
+    let mut sent = String::new();
     for chunk in chunks {
+        if CANCEL_RECEIVED.swap(false, Ordering::SeqCst) {
+            return Ok(StreamOutcome {
+                text: sent,
+                stop_reason: StopReason::Cancelled,
+            });
+        }
         send_message(cx, session_id, chunk)?;
-        tokio::time::sleep(step).await;
+        sent.push_str(chunk);
+        if sleep_or_cancel(step).await {
+            return Ok(StreamOutcome {
+                text: sent,
+                stop_reason: StopReason::Cancelled,
+            });
+        }
     }
-    Ok(())
+    let stop_reason = if CANCEL_RECEIVED.swap(false, Ordering::SeqCst) {
+        StopReason::Cancelled
+    } else {
+        StopReason::EndTurn
+    };
+    Ok(StreamOutcome {
+        text: sent,
+        stop_reason,
+    })
+}
+
+async fn sleep_or_cancel(step: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + step;
+    loop {
+        if CANCEL_RECEIVED.swap(false, Ordering::SeqCst) {
+            return true;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let wait = (deadline - now).min(WAIT_POLL);
+        tokio::time::sleep(wait).await;
+    }
 }
 
 fn spawn_ask(context: PromptContext) -> Result<()> {
@@ -347,14 +386,7 @@ async fn run_ask(turn: TurnContext, request: RequestPermissionRequest) -> Result
     } else {
         StopReason::EndTurn
     };
-    complete_turn(
-        responder,
-        &folder,
-        &session_id,
-        &user_text,
-        Some(reply),
-        reason,
-    )
+    complete_turn(responder, &folder, &session_id, &user_text, reply, reason)
 }
 
 fn finish_ask_tool(cx: &ConnectionTo<Client>, session_id: &str, allowed: bool) -> Result<()> {
@@ -400,7 +432,7 @@ fn spawn_file(context: PromptContext) -> Result<()> {
         Err(_) => {
             return turn.responder.respond_with_error(Error::new(
                 ErrorCode::INTERNAL_ERROR,
-                SESSION_SAVE_ERROR_MESSAGE,
+                SESSION_LOAD_ERROR_MESSAGE,
             ));
         }
     };
@@ -482,14 +514,7 @@ async fn run_file(
     } else {
         StopReason::EndTurn
     };
-    complete_turn(
-        responder,
-        &folder,
-        &session_id,
-        &user_text,
-        Some(&reply),
-        reason,
-    )
+    complete_turn(responder, &folder, &session_id, &user_text, &reply, reason)
 }
 
 fn spawn_wait(context: PromptContext) -> Result<()> {
@@ -508,10 +533,9 @@ fn spawn_wait(context: PromptContext) -> Result<()> {
 }
 
 async fn run_wait(turn: TurnContext) -> Result<()> {
-    while !CANCEL_RECEIVED.load(Ordering::SeqCst) {
+    while !CANCEL_RECEIVED.swap(false, Ordering::SeqCst) {
         tokio::time::sleep(WAIT_POLL).await;
     }
-    CANCEL_RECEIVED.store(false, Ordering::SeqCst);
     let TurnContext {
         session_id,
         user_text,
@@ -524,7 +548,7 @@ async fn run_wait(turn: TurnContext) -> Result<()> {
         &folder,
         &session_id,
         &user_text,
-        None,
+        WAIT_CHUNK,
         StopReason::Cancelled,
     )
 }
@@ -533,13 +557,11 @@ fn save_turn(
     folder: &str,
     session_id: &str,
     user_text: &str,
-    agent_text: Option<&str>,
+    agent_text: &str,
 ) -> std::io::Result<()> {
     let mut state = session::load(folder, session_id)?;
     state.push_user(user_text);
-    if let Some(agent_text) = agent_text {
-        state.push_agent(agent_text);
-    }
+    state.push_agent(agent_text);
     session::save(folder, &state)
 }
 
@@ -548,7 +570,7 @@ fn complete_turn(
     folder: &str,
     session_id: &str,
     user_text: &str,
-    agent_text: Option<&str>,
+    agent_text: &str,
     stop_reason: StopReason,
 ) -> Result<()> {
     if save_turn(folder, session_id, user_text, agent_text).is_err() {
@@ -558,4 +580,17 @@ fn complete_turn(
         ));
     }
     responder.respond(PromptResponse::new(stop_reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sleep_or_cancel_returns_true_and_clears_the_mark() {
+        CANCEL_RECEIVED.store(true, Ordering::SeqCst);
+        let cancelled = sleep_or_cancel(Duration::from_secs(1)).await;
+        assert!(cancelled);
+        assert!(!CANCEL_RECEIVED.load(Ordering::SeqCst));
+    }
 }

@@ -6,7 +6,8 @@ use agent_client_protocol::v1::schema::StopReason;
 mod support;
 
 use support::{
-    Start, TEST_TIMEOUT, TestFolder, agent_text, files_in, folder_args, prompt_ok, run_scenario,
+    Start, TEST_TIMEOUT, TestFolder, agent_chunks, agent_text, files_in, folder_args, prompt_ok,
+    run_prompt_after_deleting_session, run_scenario, run_wait, user_chunks,
 };
 #[tokio::test]
 async fn by_hand_remember_reports_no_earlier_message_in_a_new_conversation() {
@@ -183,4 +184,46 @@ async fn by_hand_deleted_folder_does_not_repeat_session_id() {
     .expect("second session timed out");
     assert_ne!(first.session_id, second.session_id);
     assert_eq!(files_in(sessions.path()).len(), 1);
+}
+
+#[tokio::test]
+async fn by_hand_plain_prompt_uses_load_error_message_when_session_file_is_missing() {
+    let folder = TestFolder::new("plain-load-error");
+    let log = tokio::time::timeout(
+        TEST_TIMEOUT,
+        run_prompt_after_deleting_session(&folder, "remember"),
+    )
+    .await
+    .expect("plain prompt timed out");
+    assert_eq!(log.prompt_results.len(), 1);
+    let error = log.prompt_results[0]
+        .as_ref()
+        .expect_err("missing session file must fail");
+    assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+    assert_eq!(error.message, "by-hand session file not found.");
+}
+
+#[tokio::test]
+async fn by_hand_wait_saves_agent_text_for_later_load() {
+    let folder = TestFolder::new("wait-memory");
+    let first = tokio::time::timeout(TEST_TIMEOUT, run_wait(&folder))
+        .await
+        .expect("wait timed out");
+    assert_eq!(prompt_ok(&first, 0).stop_reason, StopReason::Cancelled);
+    let session_id = first.session_id.clone().expect("session id");
+    let second = tokio::time::timeout(
+        TEST_TIMEOUT,
+        run_scenario(
+            &folder_args(&folder),
+            folder.path(),
+            Start::Load(session_id),
+            &[],
+            None,
+        ),
+    )
+    .await
+    .expect("reload after wait timed out");
+    assert!(second.load_error.is_none());
+    assert_eq!(user_chunks(&second), vec!["wait"]);
+    assert_eq!(agent_chunks(&second), vec!["Waiting for the stop."]);
 }

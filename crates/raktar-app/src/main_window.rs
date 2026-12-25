@@ -18,8 +18,8 @@ pub use crate::app_lifecycle::install_quit_observer;
 use crate::app_lifecycle::{
     bounds_changed, current_placement, drain_shell_events, duration_ms, fatal_shown,
     flush_state_on_close, has_shell, latest_state_write_due_ms, poll_placement, poll_state_writer,
-    retry_shell, runtime_now, save_placement_on_close, saved_sidebar_open, snapshot_error,
-    take_local_state_write_failures, window_bounds_of,
+    retry_shell, runtime_now, save_placement_on_close, saved_sidebar_open, set_main_window_handle,
+    snapshot_error, take_local_state_write_failures,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
@@ -64,7 +64,8 @@ use crate::top_bar_rule::TopBarDragState;
 use crate::welcome_gate_host::WelcomeGateHost;
 use crate::window_frame::{
     bounds_from_placement, placement_mode_for_app, preserves_normal_bounds_on_maximize,
-    resize_frame_for_window, resolve_initial_placement, start_window_resize, with_resize_overlay,
+    resize_frame_for_window, resolve_initial_placement, start_window_resize, window_bounds_of,
+    with_resize_overlay,
 };
 use crate::window_placement::{Placement, PlacementMode, PlacementTracker};
 use crate::window_title::window_title;
@@ -337,6 +338,7 @@ impl MainWindow {
     }
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        set_main_window_handle(cx, Some(window.window_handle()));
         self.frame = self.frame.clone().resized(viewport_width(window));
         self.notice_layer.install(window, cx);
         self.install_welcome_gate(window, cx);

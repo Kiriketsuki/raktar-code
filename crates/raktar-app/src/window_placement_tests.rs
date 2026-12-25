@@ -463,7 +463,55 @@ fn b76_wayland_saved_file_centers_saved_size_in_free_area_on_x11() {
 }
 
 #[test]
-fn b7_linux_preserve_normal_bounds_survives_maximize_race_and_three_starts() {
+fn b7_linux_maximize_with_three_bounds_events_before_state_keeps_settled_rect() {
+    let normal = Rect {
+        x: 36,
+        y: 21,
+        width: 1000,
+        height: 700,
+    };
+    let wide_at_old_origin = Rect {
+        x: 36,
+        y: 21,
+        width: 1280,
+        height: 800,
+    };
+    let screen = rect(1280, 800);
+    let mut tracker = PlacementTracker::new_with_mode(
+        placement(normal.x, normal.y, normal.width, normal.height, false),
+        PlacementMode::PositionAndSize,
+    )
+    .with_preserve_normal_bounds(true);
+    // Three bounds events arrive before the WM sets the maximized state.
+    tracker.bounds_changed(wide_at_old_origin, false, Duration::from_millis(2_000));
+    tracker.bounds_changed(screen, false, Duration::from_millis(2_005));
+    tracker.bounds_changed(screen, false, Duration::from_millis(2_010));
+    assert_eq!(
+        tracker.placement(),
+        placement(36, 21, 1000, 700, false),
+        "bounds events alone must not change the settled normal rectangle"
+    );
+    assert_eq!(
+        tracker.take_due_record_live(
+            Duration::from_millis(2_509),
+            Some((screen, WindowBoundsKind::Maximized)),
+        ),
+        None
+    );
+    let settled = tracker
+        .take_due_record_live(
+            Duration::from_millis(2_510),
+            Some((screen, WindowBoundsKind::Maximized)),
+        )
+        .expect("due after 500 ms");
+    assert_eq!(settled, placement(36, 21, 1000, 700, true));
+    tracker.mark_saved();
+    let closed = tracker.close_record_live(screen, WindowBoundsKind::Maximized);
+    assert_eq!(closed, placement(36, 21, 1000, 700, true));
+}
+
+#[test]
+fn b7_linux_maximize_restore_maximize_close_keeps_normal_size() {
     let normal = Rect {
         x: 40,
         y: 50,
@@ -471,43 +519,134 @@ fn b7_linux_preserve_normal_bounds_survives_maximize_race_and_three_starts() {
         height: 700,
     };
     let screen = rect(1280, 800);
-    let mut first = PlacementTracker::new_with_mode(
+    let mut tracker = PlacementTracker::new_with_mode(
         placement(normal.x, normal.y, normal.width, normal.height, false),
         PlacementMode::PositionAndSize,
     )
     .with_preserve_normal_bounds(true);
-    first.bounds_changed(screen, false, Duration::from_secs(2));
-    first.bounds_changed(screen, true, Duration::from_millis(2_020));
-    let closed1 = first.close_record(screen, true);
-    let saved1 = first.saved_record(closed1);
-    assert_eq!(saved1, saved(Some(40), Some(50), 1000, 700, true));
 
-    let restored2 = initial_placement_for_mode(
+    tracker.bounds_changed(screen, false, Duration::from_millis(100));
+    let max1 = tracker
+        .take_due_record_live(
+            Duration::from_millis(600),
+            Some((screen, WindowBoundsKind::Maximized)),
+        )
+        .expect("max1 settled");
+    assert_eq!(max1, placement(40, 50, 1000, 700, true));
+    tracker.mark_saved();
+
+    tracker.bounds_changed(normal, false, Duration::from_millis(1_000));
+    let restored = tracker
+        .take_due_record_live(
+            Duration::from_millis(1_500),
+            Some((normal, WindowBoundsKind::Normal)),
+        )
+        .expect("restored settled");
+    assert_eq!(restored, placement(40, 50, 1000, 700, false));
+    tracker.mark_saved();
+
+    tracker.bounds_changed(screen, false, Duration::from_millis(2_000));
+    tracker.bounds_changed(screen, true, Duration::from_millis(2_010));
+    let closed = tracker.close_record_live(screen, WindowBoundsKind::Maximized);
+    assert_eq!(closed, placement(40, 50, 1000, 700, true));
+}
+
+#[test]
+fn b7_linux_real_resize_then_close_or_quit_within_500ms_saves_new_size() {
+    let start = placement(40, 50, 1000, 700, false);
+    let resized = Rect {
+        x: 60,
+        y: 70,
+        width: 900,
+        height: 620,
+    };
+    let mut close_tracker = PlacementTracker::new_with_mode(start, PlacementMode::PositionAndSize)
+        .with_preserve_normal_bounds(true);
+    close_tracker.bounds_changed(resized, false, Duration::from_millis(100));
+    assert_eq!(
+        close_tracker.take_due_record_live(
+            Duration::from_millis(400),
+            Some((resized, WindowBoundsKind::Normal)),
+        ),
+        None
+    );
+    let closed = close_tracker.close_record_live(resized, WindowBoundsKind::Normal);
+    assert_eq!(closed, placement(60, 70, 900, 620, false));
+
+    let mut quit_tracker = PlacementTracker::new_with_mode(start, PlacementMode::PositionAndSize)
+        .with_preserve_normal_bounds(true);
+    quit_tracker.bounds_changed(resized, false, Duration::from_millis(100));
+    let flushed = quit_tracker
+        .flush_on_quit_live(Some((resized, WindowBoundsKind::Normal)))
+        .expect("pending quit flush");
+    assert_eq!(flushed, placement(60, 70, 900, 620, false));
+}
+
+#[test]
+fn b7_linux_start_maximized_then_restore_gives_old_size() {
+    let screen = rect(1280, 800);
+    let old_normal = Rect {
+        x: 40,
+        y: 50,
+        width: 1000,
+        height: 700,
+    };
+    let saved_max = saved(Some(40), Some(50), 1000, 700, true);
+    let restored_start = initial_placement_for_mode(
         PlacementMode::PositionAndSize,
         Some(screen),
         Some(screen),
-        Some(saved1),
+        Some(saved_max),
         &[screen],
     );
-    assert_eq!(restored2, placement(40, 50, 1000, 700, true));
-    let mut second = PlacementTracker::new_with_mode(restored2, PlacementMode::PositionAndSize)
-        .with_preserve_normal_bounds(true);
-    second.bounds_changed(screen, true, Duration::from_millis(100));
-    let closed2 = second.close_record(screen, true);
-    let saved2 = second.saved_record(closed2);
-    assert_eq!(saved2, saved1);
+    assert_eq!(restored_start, placement(40, 50, 1000, 700, true));
 
-    let restored3 = initial_placement_for_mode(
-        PlacementMode::PositionAndSize,
-        Some(screen),
-        Some(screen),
-        Some(saved2),
-        &[screen],
+    let mut tracker =
+        PlacementTracker::new_with_mode(restored_start, PlacementMode::PositionAndSize)
+            .with_preserve_normal_bounds(true);
+    // Startup geometry events before the WM reports maximized must not replace the saved normal rect.
+    tracker.bounds_changed(screen, false, Duration::from_millis(20));
+    tracker.bounds_changed(screen, true, Duration::from_millis(40));
+    let still_max = tracker
+        .take_due_record_live(
+            Duration::from_millis(540),
+            Some((screen, WindowBoundsKind::Maximized)),
+        )
+        .expect("settled maximized");
+    assert_eq!(still_max, placement(40, 50, 1000, 700, true));
+    tracker.mark_saved();
+
+    // Closing while still maximized preserves the old normal size for the next start.
+    assert_eq!(
+        tracker.close_record_live(screen, WindowBoundsKind::Maximized),
+        placement(40, 50, 1000, 700, true)
     );
-    let mut third = PlacementTracker::new_with_mode(restored3, PlacementMode::PositionAndSize)
+
+    // Restoring back to normal reports the old size and clears maximized.
+    tracker.bounds_changed(old_normal, false, Duration::from_millis(1_000));
+    let after_restore = tracker
+        .take_due_record_live(
+            Duration::from_millis(1_500),
+            Some((old_normal, WindowBoundsKind::Normal)),
+        )
+        .expect("restored normal");
+    assert_eq!(after_restore, placement(40, 50, 1000, 700, false));
+}
+
+#[test]
+fn b7_linux_fullscreen_never_becomes_the_normal_rectangle() {
+    let normal = placement(40, 50, 1000, 700, false);
+    let screen = rect(1280, 800);
+    let mut tracker = PlacementTracker::new_with_mode(normal, PlacementMode::PositionAndSize)
         .with_preserve_normal_bounds(true);
-    third.bounds_changed(normal, false, Duration::from_millis(200));
-    let closed3 = third.close_record(normal, false);
-    let saved3 = third.saved_record(closed3);
-    assert_eq!(saved3, saved(Some(40), Some(50), 1000, 700, false));
+    tracker.bounds_changed(screen, false, Duration::from_millis(100));
+    let due = tracker
+        .take_due_record_live(
+            Duration::from_millis(600),
+            Some((screen, WindowBoundsKind::Fullscreen)),
+        )
+        .expect("due fullscreen");
+    assert_eq!(due, normal);
+    let closed = tracker.close_record_live(screen, WindowBoundsKind::Fullscreen);
+    assert_eq!(closed, normal);
 }

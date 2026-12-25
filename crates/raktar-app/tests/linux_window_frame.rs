@@ -30,8 +30,8 @@ use raktar_app::window_frame::{
 };
 use raktar_app::window_frame_rule::{RESIZE_EDGE_WIDTH, WindowSystem};
 use raktar_app::window_placement::{
-    Placement, PlacementMode, PlacementTracker, Rect, SavedPlacement, initial_placement,
-    initial_placement_for_mode,
+    Placement, PlacementMode, PlacementTracker, Rect, SavedPlacement, WindowBoundsKind,
+    initial_placement, initial_placement_for_mode,
 };
 use raktar_client::CatalogPhase;
 
@@ -334,12 +334,18 @@ fn b76_a40_wayland_placement_loads_old_file_restores_size_and_writes_size_only(
 }
 
 #[test]
-fn f1_linux_maximized_preserves_normal_bounds_when_resize_precedes_maximize() {
+fn f1_linux_settled_normal_rect_survives_multi_event_maximize_and_fullscreen() {
     let normal = Rect {
-        x: 40,
-        y: 50,
+        x: 36,
+        y: 21,
         width: 1000,
         height: 700,
+    };
+    let resize_first = Rect {
+        x: 36,
+        y: 21,
+        width: 1280,
+        height: 800,
     };
     let maximized = Rect {
         x: 0,
@@ -358,20 +364,107 @@ fn f1_linux_maximized_preserves_normal_bounds_when_resize_precedes_maximize() {
         PlacementMode::PositionAndSize,
     )
     .with_preserve_normal_bounds(true);
-    // On X11 ConfigureNotify can report the maximized geometry before _NET_WM_STATE updates.
-    tracker.bounds_changed(maximized, false, Duration::from_secs(2));
-    tracker.bounds_changed(maximized, true, Duration::from_millis(2_020));
-    let saved = tracker.close_record(maximized, true);
+    // X11 can emit multiple ConfigureNotify events before _NET_WM_STATE updates.
+    tracker.bounds_changed(resize_first, false, Duration::from_secs(2));
+    tracker.bounds_changed(maximized, false, Duration::from_millis(2_005));
+    tracker.bounds_changed(maximized, false, Duration::from_millis(2_010));
+    let due = tracker
+        .take_due_record_live(
+            Duration::from_millis(2_510),
+            Some((maximized, WindowBoundsKind::Maximized)),
+        )
+        .expect("settled maximized");
+    let expected = Placement {
+        x: normal.x,
+        y: normal.y,
+        width: normal.width,
+        height: normal.height,
+        maximized: true,
+    };
+    assert_eq!(due, expected);
     assert_eq!(
-        saved,
+        tracker.close_record_live(maximized, WindowBoundsKind::Maximized),
+        expected
+    );
+
+    // Fullscreen never replaces the settled normal rectangle.
+    let mut fs_tracker = PlacementTracker::new_with_mode(
         Placement {
             x: normal.x,
             y: normal.y,
             width: normal.width,
             height: normal.height,
-            maximized: true,
-        }
+            maximized: false,
+        },
+        PlacementMode::PositionAndSize,
+    )
+    .with_preserve_normal_bounds(true);
+    fs_tracker.bounds_changed(maximized, false, Duration::from_secs(1));
+    assert_eq!(
+        fs_tracker.take_due_record_live(
+            Duration::from_millis(1_500),
+            Some((maximized, WindowBoundsKind::Fullscreen)),
+        ),
+        Some(Placement {
+            x: normal.x,
+            y: normal.y,
+            width: normal.width,
+            height: normal.height,
+            maximized: false,
+        })
     );
+}
+
+#[gpui::test]
+fn f1_linux_live_poll_and_close_within_delay_save_real_resize(cx: &mut TestAppContext) {
+    let dir = TempDir::new("x11-live-placement");
+    let store = FileStateStore::new(dir.0.clone());
+    let start = Placement {
+        x: 0,
+        y: 0,
+        width: 1100,
+        height: 780,
+        maximized: false,
+    };
+    cx.update(|app| {
+        set_window_system_override(app, Some(WindowSystem::X11));
+        let tracker = PlacementTracker::new_with_mode(start, PlacementMode::PositionAndSize)
+            .with_preserve_normal_bounds(true);
+        app.set_global(AppRuntime::new(
+            None::<raktar_app::shell_runner::ShellHandle>,
+            tracker,
+            Some(store),
+            Instant::now(),
+        ));
+    });
+    cx.update(open_main_window);
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(940.0), px(620.0)));
+    // Poll outside a window borrow so live_main_window_bounds reads the window directly.
+    let main = visual
+        .update_window(window, |root, _, _| {
+            root.downcast::<MainWindow>().expect("main window entity")
+        })
+        .expect("read main window entity");
+    cx.update(|app| {
+        main.update(app, |view, cx| {
+            view.poll_at(Duration::from_secs(5), cx);
+        });
+    });
+    let after_poll = FileStateStore::new(dir.0.clone())
+        .load_saved_window_placement()
+        .expect("saved after poll");
+    assert_eq!((after_poll.width, after_poll.height), (940, 620));
+
+    // A second real resize followed by an immediate close within 500 ms saves the new size.
+    visual.simulate_resize(size(px(880.0), px(590.0)));
+    assert!(visual.simulate_close());
+    let after_close = FileStateStore::new(dir.0.clone())
+        .load_saved_window_placement()
+        .expect("saved after close");
+    assert_eq!((after_close.width, after_close.height), (880, 590));
 }
 
 #[test]

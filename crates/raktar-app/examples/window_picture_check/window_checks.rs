@@ -152,13 +152,13 @@ fn find_top_bar_right_edge(crop: &RgbImage) -> Option<(u32, u32)> {
     let y_limit = BAR_SCAN_MAX_INSET.min(crop.height().saturating_sub(1));
     let bar_top = (0..=y_limit).find(|&y| {
         crop.pixel(mid_x, y)
-            .is_some_and(|p| p.is_close(LIGHT_PANEL, PANEL_TOLERANCE))
+            .is_some_and(|p| p.is_close(LIGHT_PANEL, COLOR_TOLERANCE))
     })?;
     let sample_y = (bar_top + TOP_BAR_HEIGHT_PX / 2).min(crop.height().saturating_sub(1));
     let min_x = crop.width().saturating_sub(BAR_SCAN_MAX_INSET + 1);
     let bar_right = (min_x..crop.width()).rev().find(|&x| {
         crop.pixel(x, sample_y)
-            .is_some_and(|p| p.is_close(LIGHT_PANEL, PANEL_TOLERANCE))
+            .is_some_and(|p| p.is_close(LIGHT_PANEL, COLOR_TOLERANCE))
     })?;
     Some((bar_top, bar_right))
 }
@@ -224,13 +224,13 @@ pub fn check_bar_touches_edges(
     let mid_y = (TOP_BAR_HEIGHT_PX / 2).min(crop.height().saturating_sub(1));
     let top_panel = crop
         .pixel(mid_x, 0)
-        .is_some_and(|p| p.is_close(LIGHT_PANEL, PANEL_TOLERANCE));
+        .is_some_and(|p| p.is_close(LIGHT_PANEL, COLOR_TOLERANCE));
     let left_panel = crop
         .pixel(0, mid_y)
-        .is_some_and(|p| p.is_close(LIGHT_PANEL, PANEL_TOLERANCE));
+        .is_some_and(|p| p.is_close(LIGHT_PANEL, COLOR_TOLERANCE));
     let right_panel = crop
         .pixel(crop.width().saturating_sub(1), mid_y)
-        .is_some_and(|p| p.is_close(LIGHT_PANEL, PANEL_TOLERANCE));
+        .is_some_and(|p| p.is_close(LIGHT_PANEL, COLOR_TOLERANCE));
     Ok(BarEdgesReport {
         ok: top_panel && left_panel && right_panel,
         top_panel,

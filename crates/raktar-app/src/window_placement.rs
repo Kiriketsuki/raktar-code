@@ -272,14 +272,20 @@ fn fits_display(rect: &Rect, display: &Rect) -> bool {
     rect.x >= left && rect.y >= top && rect.right() <= right && rect.bottom() <= bottom
 }
 
+/// Live window state used when settling the normal rectangle on Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowBoundsKind {
+    Normal,
+    Maximized,
+    Fullscreen,
+}
+
 /// Pure save scheduler and current placement of one main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlacementTracker {
     placement: Placement,
     mode: PlacementMode,
     preserve_normal_bounds: bool,
-    normal_bounds: Rect,
-    previous_normal: Option<(Rect, Duration)>,
     dirty: bool,
     due_at: Option<Duration>,
 }
@@ -294,17 +300,19 @@ impl PlacementTracker {
             placement,
             mode,
             preserve_normal_bounds: false,
-            normal_bounds: placement.rect(),
-            previous_normal: None,
             dirty: false,
             due_at: None,
         }
     }
 
-    /// Keep the last unmaximized bounds across maximize events on Linux. Spec 08 B7.
+    /// Keep the settled normal rectangle across maximize and fullscreen states on Linux. Spec 08 B7.
     pub fn with_preserve_normal_bounds(mut self, preserve: bool) -> Self {
         self.preserve_normal_bounds = preserve;
         self
+    }
+
+    pub fn preserves_normal_bounds(&self) -> bool {
+        self.preserve_normal_bounds
     }
 
     pub fn mode(&self) -> PlacementMode {
@@ -323,19 +331,40 @@ impl PlacementTracker {
         self.dirty
     }
 
+    pub fn is_save_due(&self, now: Duration) -> bool {
+        self.dirty && self.due_at.is_some_and(|due| now >= due)
+    }
+
     /// Record new bounds and start the 500 millisecond save delay of B7.
+    /// When preserving normal bounds on Linux, bounds events only arm the delay.
     pub fn bounds_changed(&mut self, bounds: Rect, maximized: bool, now: Duration) {
-        self.placement = self.resolve_tracked_placement(bounds, maximized, Some(now));
+        if !self.preserve_normal_bounds {
+            self.placement = placement_from_bounds(bounds, maximized);
+        }
         self.dirty = true;
         self.due_at = Some(now.saturating_add(PLACEMENT_SAVE_DELAY));
     }
 
     /// Return the placement record when the save delay has ended.
     pub fn take_due_record(&mut self, now: Duration) -> Option<Placement> {
-        if !self.dirty || now < self.due_at? {
+        self.take_due_record_live(now, None)
+    }
+
+    /// Settle from the live window state once the save delay ends and return the record to write.
+    pub fn take_due_record_live(
+        &mut self,
+        now: Duration,
+        live: Option<(Rect, WindowBoundsKind)>,
+    ) -> Option<Placement> {
+        if !self.is_save_due(now) {
             return None;
         }
         self.due_at = None;
+        if self.preserve_normal_bounds
+            && let Some((bounds, kind)) = live
+        {
+            self.settle_live(bounds, kind);
+        }
         Some(self.placement)
     }
 
@@ -354,49 +383,58 @@ impl PlacementTracker {
 
     /// Record the bounds of a closing window and return the record to write at once.
     pub fn close_record(&mut self, bounds: Rect, maximized: bool) -> Placement {
-        self.placement = self.resolve_tracked_placement(bounds, maximized, None);
+        let kind = if maximized {
+            WindowBoundsKind::Maximized
+        } else {
+            WindowBoundsKind::Normal
+        };
+        self.close_record_live(bounds, kind)
+    }
+
+    /// Settle the live state of a closing window and return the record to write at once.
+    pub fn close_record_live(&mut self, bounds: Rect, kind: WindowBoundsKind) -> Placement {
         self.dirty = true;
         self.due_at = None;
-        self.placement
+        self.settle_live(bounds, kind)
     }
 
     /// Return the pending record to write when the app quits. Spec 08 B7 and E15.
     pub fn flush_on_quit(&mut self) -> Option<Placement> {
-        self.due_at = None;
-        if self.dirty {
-            Some(self.placement)
-        } else {
-            None
-        }
+        self.flush_on_quit_live(None)
     }
 
-    fn resolve_tracked_placement(
+    /// Settle from the live window state and return the pending record on quit. Spec 08 B7 and E15.
+    pub fn flush_on_quit_live(
         &mut self,
-        bounds: Rect,
-        maximized: bool,
-        now: Option<Duration>,
-    ) -> Placement {
+        live: Option<(Rect, WindowBoundsKind)>,
+    ) -> Option<Placement> {
+        self.due_at = None;
+        if !self.dirty {
+            return None;
+        }
+        if self.preserve_normal_bounds
+            && let Some((bounds, kind)) = live
+        {
+            self.settle_live(bounds, kind);
+        }
+        Some(self.placement)
+    }
+
+    fn settle_live(&mut self, bounds: Rect, kind: WindowBoundsKind) -> Placement {
         if !self.preserve_normal_bounds {
-            self.normal_bounds = bounds;
-            self.previous_normal = None;
-            return placement_from_bounds(bounds, maximized);
+            self.placement = placement_from_bounds(bounds, kind == WindowBoundsKind::Maximized);
+            return self.placement;
         }
-        if maximized {
-            if !self.placement.maximized
-                && let Some((previous, changed_at)) = self.previous_normal
-                && bounds == self.normal_bounds
-                && now.is_none_or(|t| t.saturating_sub(changed_at) <= PLACEMENT_SAVE_DELAY)
-            {
-                self.normal_bounds = previous;
+        match kind {
+            WindowBoundsKind::Normal => {
+                self.placement = placement_from_bounds(bounds, false);
             }
-            self.previous_normal = None;
-            return placement_from_bounds(self.normal_bounds, true);
+            WindowBoundsKind::Maximized => {
+                self.placement.maximized = true;
+            }
+            WindowBoundsKind::Fullscreen => {}
         }
-        if bounds != self.normal_bounds {
-            self.previous_normal = Some((self.normal_bounds, now.unwrap_or(Duration::ZERO)));
-            self.normal_bounds = bounds;
-        }
-        placement_from_bounds(bounds, false)
+        self.placement
     }
 }
 

@@ -4,7 +4,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Decorations, Div, Global, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, PlatformDisplay, ResizeEdge, Stateful, Styled,
-    Window, div, point, px, rgb, size,
+    Window, WindowBounds, div, point, px, rgb, size,
 };
 
 use crate::theme::Theme;
@@ -14,7 +14,7 @@ use crate::window_frame_rule::{
     resize_cursor, resize_frame, runtime_window_system, window_buttons_layout,
 };
 use crate::window_placement::{
-    Placement, PlacementMode, Rect, SavedPlacement, initial_placement_for_mode,
+    Placement, PlacementMode, Rect, SavedPlacement, WindowBoundsKind, initial_placement_for_mode,
 };
 
 pub const WINDOW_FRAME_OVERLAY_ID: &str = "window-frame-overlay";
@@ -108,6 +108,38 @@ pub fn bounds_from_placement(placement: Placement) -> Bounds<Pixels> {
         point(px(placement.x as f32), px(placement.y as f32)),
         size(px(placement.width as f32), px(placement.height as f32)),
     )
+}
+
+pub(crate) fn window_bounds_of(window: &Window) -> (Rect, bool) {
+    let (rect, kind) = window_bounds_state(window);
+    (rect, kind == WindowBoundsKind::Maximized)
+}
+
+pub(crate) fn window_bounds_state(window: &Window) -> (Rect, WindowBoundsKind) {
+    let bounds = window.window_bounds();
+    let rect = window_rect(match bounds {
+        WindowBounds::Windowed(bounds)
+        | WindowBounds::Maximized(bounds)
+        | WindowBounds::Fullscreen(bounds) => bounds,
+    });
+    // Check is_fullscreen first because GPUI on X11 reports Windowed while fullscreen.
+    let kind = if window.is_fullscreen() || matches!(bounds, WindowBounds::Fullscreen(_)) {
+        WindowBoundsKind::Fullscreen
+    } else if matches!(bounds, WindowBounds::Maximized(_)) {
+        WindowBoundsKind::Maximized
+    } else {
+        WindowBoundsKind::Normal
+    };
+    (rect, kind)
+}
+
+fn window_rect(bounds: Bounds<Pixels>) -> Rect {
+    Rect {
+        x: bounds.origin.x.as_f32().round() as i32,
+        y: bounds.origin.y.as_f32().round() as i32,
+        width: bounds.size.width.as_f32().round() as i32,
+        height: bounds.size.height.as_f32().round() as i32,
+    }
 }
 
 fn display_rect(display: &dyn PlatformDisplay) -> Option<Rect> {

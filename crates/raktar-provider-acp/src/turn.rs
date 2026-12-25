@@ -66,6 +66,7 @@ pub(crate) enum TurnSignal {
     Update {
         notification: Box<SessionNotification>,
         changed_files: Vec<String>,
+        raw_plan_all_closed: Option<bool>,
     },
     Approval {
         request: ApprovalRequest,

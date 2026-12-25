@@ -111,9 +111,9 @@ impl Render for ErrorDialog {
                 .id("error-dialog-root")
                 .size_full()
                 .track_focus(&self.root_focus)
-                .on_key_down(cx.listener(ErrorDialog::on_key_down))
-                .child(body),
+                .on_key_down(cx.listener(ErrorDialog::on_key_down)),
         )
+        .child(body)
     }
 }
 

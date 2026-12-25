@@ -39,6 +39,8 @@ pub mod store_task;
 #[cfg(feature = "test-support")]
 mod store_task_counters;
 #[cfg(feature = "test-support")]
+mod store_task_faults;
+#[cfg(feature = "test-support")]
 pub mod test_actions;
 #[cfg(feature = "test-support")]
 pub mod test_gates;

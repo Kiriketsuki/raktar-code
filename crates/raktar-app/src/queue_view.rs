@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::prelude::*;
@@ -14,6 +15,10 @@ use crate::control_look::{ControlLook, apply_control_look, control_focus_handle}
 use crate::control_look_rule::FocusOrigin;
 use crate::home_view::ClickAction;
 use crate::main_window::MainWindow;
+use crate::notice_copy::{
+    NOTICE_TEXT_MIN_WIDTH, NoticeCopyControlProps, SelectableNoticeTextActions,
+    SelectableNoticeTextProps, render_notice_copy_control, render_selectable_notice_text,
+};
 use crate::queue_edit_model::{QueueEditButtonState, QueueEditNotice};
 use crate::queue_model::QueuedMessageRow;
 use crate::queue_texts;
@@ -617,38 +622,45 @@ pub(crate) fn render_queue_save_button(
     apply_control_look(button, Some(focus), look)
 }
 
+/// Props for rendering the standing refused-edit notice under the top bar. Spec 13 E19.
+pub struct QueueEditNoticeProps<'a> {
+    pub theme: &'a Theme,
+    pub notice: &'a QueueEditNotice,
+    pub close_focus: &'a FocusHandle,
+    pub copy_focus: &'a FocusHandle,
+    pub text_focus: &'a FocusHandle,
+    pub origin: FocusOrigin,
+    pub copied: bool,
+    pub selection: Option<Range<usize>>,
+}
+
 /// Render the standing notice under the top bar for a refused queue update. Spec 13 E19.
 pub fn render_queue_edit_notice(
-    theme: &Theme,
-    notice: &QueueEditNotice,
-    close_focus: &FocusHandle,
-    copy_focus: &FocusHandle,
-    origin: FocusOrigin,
-    on_close: impl Fn(&mut Window, &mut App) + 'static,
-    on_copy: impl Fn(&mut Window, &mut App) + 'static,
+    props: QueueEditNoticeProps<'_>,
+    text_actions: SelectableNoticeTextActions,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let copy = notice_button(
-        theme,
-        queue_texts::EDIT_NOTICE_COPY_ID,
-        queue_texts::EDIT_NOTICE_COPY_LABEL,
-        queue_texts::EDIT_NOTICE_COPY_ARIA_LABEL,
-        copy_focus,
-        origin,
-        on_copy,
-    );
-    let close = notice_button(
-        theme,
-        queue_texts::EDIT_NOTICE_CLOSE_ID,
-        queue_texts::EDIT_NOTICE_CLOSE_LABEL,
-        queue_texts::EDIT_NOTICE_CLOSE_ARIA_LABEL,
-        close_focus,
-        origin,
+    let text_el = render_queue_notice_text(&props, text_actions);
+    let mut actions = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .flex_none()
+        .max_w_full()
+        .gap(px(CONTENT_GAP));
+    if props.notice.reason.is_some() {
+        actions = actions.child(render_queue_notice_copy(&props, on_copy));
+    }
+    actions = actions.child(notice_close_button(
+        props.theme,
+        props.close_focus,
+        props.origin,
         on_close,
-    );
-    let row = notice_row_shell(theme, notice.text.clone())
-        .child(notice_text_element(&notice.display))
-        .child(copy)
-        .child(close);
+    ));
+    let row = notice_row_shell(props.theme, props.notice.text.clone())
+        .child(text_el)
+        .child(actions);
     div().w_full().flex_none().child(row)
 }
 
@@ -659,7 +671,7 @@ fn notice_row_shell(theme: &Theme, aria_label: String) -> Stateful<Div> {
         .role(Role::Alert)
         .aria_label(aria_label)
         .flex()
-        .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .w_full()
@@ -674,32 +686,55 @@ fn notice_row_shell(theme: &Theme, aria_label: String) -> Stateful<Div> {
         .text_color(rgb(theme.palette.foreground))
 }
 
-fn notice_text_element(display: &str) -> Stateful<Div> {
-    div()
-        .id(queue_texts::EDIT_NOTICE_TEXT_ID)
-        .debug_selector(|| queue_texts::EDIT_NOTICE_TEXT_ID.to_string())
-        .flex_1()
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(display.to_string())
+fn render_queue_notice_text(
+    props: &QueueEditNoticeProps<'_>,
+    text_actions: SelectableNoticeTextActions,
+) -> Stateful<Div> {
+    render_selectable_notice_text(
+        SelectableNoticeTextProps {
+            id: queue_texts::EDIT_NOTICE_TEXT_ID.to_string(),
+            debug_id: queue_texts::EDIT_NOTICE_TEXT_ID.to_string(),
+            text: props.notice.display.clone(),
+            selection: props.selection.clone(),
+            palette: props.theme.palette,
+            focus: props.text_focus,
+            single_line: false,
+        },
+        text_actions,
+    )
+    .min_w(px(NOTICE_TEXT_MIN_WIDTH))
 }
 
-fn notice_button(
+fn render_queue_notice_copy(
+    props: &QueueEditNoticeProps<'_>,
+    on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let copy_props = NoticeCopyControlProps {
+        id: queue_texts::EDIT_NOTICE_COPY_ID.to_string(),
+        debug_id: queue_texts::EDIT_NOTICE_COPY_ID.to_string(),
+        aria_label: queue_texts::EDIT_NOTICE_COPY_ARIA_LABEL,
+        copied: props.copied,
+        focus: props.copy_focus,
+        palette: props.theme.palette,
+        origin: props.origin,
+        bordered: true,
+    };
+    render_notice_copy_control(copy_props, on_copy)
+}
+
+fn notice_close_button(
     theme: &Theme,
-    id: &'static str,
-    label: &'static str,
-    aria: &'static str,
     focus: &FocusHandle,
     origin: FocusOrigin,
-    action: impl Fn(&mut Window, &mut App) + 'static,
+    action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let button = div()
-        .id(id)
-        .debug_selector(move || id.to_string())
+        .id(queue_texts::EDIT_NOTICE_CLOSE_ID)
+        .debug_selector(|| queue_texts::EDIT_NOTICE_CLOSE_ID.to_string())
         .role(Role::Button)
-        .aria_label(aria)
+        .aria_label(queue_texts::EDIT_NOTICE_CLOSE_ARIA_LABEL)
         .flex_none()
+        .whitespace_nowrap()
         .flex()
         .items_center()
         .justify_center()
@@ -710,8 +745,8 @@ fn notice_button(
         .rounded_sm()
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
-        .on_click(move |_event: &ClickEvent, window: &mut Window, cx: &mut App| action(window, cx))
-        .child(label);
+        .on_click(action)
+        .child(queue_texts::EDIT_NOTICE_CLOSE_LABEL);
     apply_control_look(
         button,
         Some(focus),

@@ -10,6 +10,11 @@ use gpui::{
     Styled, Subscription, Window, canvas, outline, point, px, rgb,
 };
 
+use crate::control_hint::{
+    handle_window_hint_key, hint_frame_reset_element, hint_overlay_element,
+    prune_closed_window_hint_states, remove_window_hint_state,
+};
+pub use crate::control_hint::{with_control_hint, with_sign_control_hint};
 use crate::control_look_rule::{
     ControlCursor, ControlKind, FocusInputKind, FocusOrigin, FocusOriginState, PendingFocusReturn,
     control_look_plan, next_focus_index, shows_focus_mark,
@@ -191,6 +196,7 @@ pub fn remove_window_focus_state(window: AnyWindowHandle, cx: &mut App) {
     if cx.try_global::<FocusOriginGlobal>().is_some() {
         cx.global_mut::<FocusOriginGlobal>().windows.remove(&window);
     }
+    remove_window_hint_state(window, cx);
 }
 
 /// Remove focus tracking entries for any windows that are no longer open.
@@ -202,6 +208,7 @@ pub fn prune_closed_window_focus_states(cx: &mut App) {
     cx.global_mut::<FocusOriginGlobal>()
         .windows
         .retain(|handle, _| live.contains(handle));
+    prune_closed_window_hint_states(cx);
 }
 
 /// Count how many windows currently have tracked focus state.
@@ -479,11 +486,14 @@ pub fn guard_held_activate_key(event: &KeyDownEvent, window: &mut Window, cx: &m
     false
 }
 
-/// Attach the window-root held-key capture guard and pointer/focus watcher in one place.
+/// Attach the window-root held-key capture guard, hint layer and focus watcher in one place.
 pub fn with_window_focus_watcher(root: Stateful<Div>) -> Stateful<Div> {
     root.capture_key_down(|event, window, cx| {
+        handle_window_hint_key(event, window, cx);
         let _ = guard_held_activate_key(event, window, cx);
     })
+    .child(hint_frame_reset_element())
+    .child(hint_overlay_element())
     .child(focus_origin_watcher())
 }
 

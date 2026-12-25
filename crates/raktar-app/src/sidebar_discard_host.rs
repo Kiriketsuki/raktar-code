@@ -15,7 +15,7 @@ use crate::app_lifecycle::{local_state, set_drafts, set_thread_text, with_thread
 use crate::composer_model::text_check;
 use crate::control_look::{
     ControlLook, apply_control_look, control_focus_handle, record_keyboard_focus_step,
-    window_focus_origin,
+    window_focus_origin, with_sign_control_hint,
 };
 use crate::control_look_rule::FocusOrigin;
 use crate::draft_rows_view::draft_row_id;
@@ -30,7 +30,6 @@ use crate::sidebar_discard_model::{
     prune_missing_threads, prune_on_send, thread_can_discard_text, thread_has_draft_mark,
 };
 use crate::sidebar_discard_texts;
-use crate::sidebar_view::sidebar_tooltip_entity;
 use crate::system_clock::current_timestamp;
 use crate::theme::{
     CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_DISCARD_SIZE, SIDEBAR_STATUS_FONT_SIZE,
@@ -653,27 +652,32 @@ fn render_discard_button_shell(
     click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let debug_id = spec.control_id.clone();
-    let tooltip_text = spec.label.to_string();
-    let button = div()
-        .id(spec.control_id)
-        .debug_selector(move || debug_id.clone())
-        .role(Role::Button)
-        .aria_label(spec.label)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(SIDEBAR_DISCARD_SIZE))
-        .h(px(SIDEBAR_DISCARD_SIZE))
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(theme.palette.border))
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.muted_foreground))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(click)
-        .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_text.clone(), cx).into())
-        .child(sidebar_discard_texts::DISCARD_SYMBOL);
+    let hint_id = spec.control_id.clone();
+    let button = with_sign_control_hint(
+        div()
+            .id(spec.control_id)
+            .debug_selector(move || debug_id.clone())
+            .role(Role::Button)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(SIDEBAR_DISCARD_SIZE))
+            .h(px(SIDEBAR_DISCARD_SIZE))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(theme.palette.border))
+            .text_size(px(TEXT_SIZE_BODY))
+            .text_color(rgb(theme.palette.muted_foreground))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(click)
+            .child(sidebar_discard_texts::DISCARD_SYMBOL),
+        hint_id,
+        spec.label,
+        None,
+        Some(handle),
+        true,
+    );
     apply_control_look(
         button,
         Some(handle),

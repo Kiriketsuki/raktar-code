@@ -20,10 +20,20 @@ use tracing_subscriber::fmt::MakeWriter;
 
 const A82_PROJECT_ID: &str = "project-a82";
 const A82_THREAD_ID: &str = "thread-a82";
+const A82_USER: &str = "alice";
 const A82_PASSWORD: &str = "url-load-secret-527";
+const A82_QUERY_TOKEN: &str = "t527";
+const A82_FRAGMENT: &str = "#frag";
 const A82_QUOTED: &str = "quoted person message 527";
 const A82_CLEAN_URL: &str = "https://example.test/session";
 const LOAD_FAILED_EVENT: &str = "provider_worker_conversation_load_failed";
+const A82_FORBIDDEN_PARTS: [&str; 5] = [
+    A82_USER,
+    A82_PASSWORD,
+    A82_QUERY_TOKEN,
+    A82_FRAGMENT,
+    A82_QUOTED,
+];
 
 static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
 
@@ -182,7 +192,7 @@ async fn a82_b212_failed_load_url_password_and_quote_stay_out_of_log_and_timelin
     let worker_id = rig.workers.snapshot().workers[0].id.clone();
     assert!(rig.workers.close_worker(&worker_id).await);
     let raw = format!(
-        "load failed https://alice:{A82_PASSWORD}@example.test/session?token=t527#frag \"{A82_QUOTED}\""
+        "load failed https://{A82_USER}:{A82_PASSWORD}@example.test/session?token={A82_QUERY_TOKEN}{A82_FRAGMENT} \"{A82_QUOTED}\""
     );
     let fail_args = args(&[
         "--turn-script",
@@ -247,10 +257,10 @@ fn assert_a82_timeline(projection: &ThreadProjection, run_id: &str) {
     for item in &projection.items {
         let encoded = to_text(item).expect("encode item");
         let debug = format!("{item:?}");
-        assert!(!encoded.contains(A82_PASSWORD));
-        assert!(!encoded.contains(A82_QUOTED));
-        assert!(!debug.contains(A82_PASSWORD));
-        assert!(!debug.contains(A82_QUOTED));
+        for forbidden in A82_FORBIDDEN_PARTS {
+            assert!(!encoded.contains(forbidden));
+            assert!(!debug.contains(forbidden));
+        }
     }
 }
 
@@ -265,7 +275,8 @@ fn assert_a82_logs() {
         "load log lost the cleaned url: {load_lines:?}"
     );
     for line in logs.lines() {
-        assert!(!line.contains(A82_PASSWORD), "log holds password: {line}");
-        assert!(!line.contains(A82_QUOTED), "log holds quoted text: {line}");
+        for forbidden in A82_FORBIDDEN_PARTS {
+            assert!(!line.contains(forbidden), "log holds {forbidden}: {line}");
+        }
     }
 }

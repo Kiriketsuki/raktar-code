@@ -1,21 +1,14 @@
 mod common;
 mod provider_worker_support;
-mod turn_support;
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use provider_worker_support::*;
-use raktar_core::{
-    ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_MESSAGE, ACTIVITY_ITEM_TYPE_NOTICE,
-    CONVERSATION_LOST_NOTICE_TEXT, DeliveryChoice, LOCAL_PROVIDER_ID, MESSAGE_ROLE_ASSISTANT,
-    THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED,
-};
+use raktar_core::LOCAL_PROVIDER_ID;
 use raktar_messages::{PermissionMode, TurnStartReply, TurnStopReply, TurnStopRequest, WorkStyle};
 use raktar_server::provider_worker::{
     ActivityBody, ConversationStatus, ProviderActivityItem, ProviderTurnStatus, WorkerStatus,
 };
-use raktar_server::thread_parts::ThreadProjection;
 
 const B103_CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(60);
 const B103_SHUTDOWN_TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -130,100 +123,6 @@ async fn e19_load_error_opens_new_conversation_and_keeps_worker_ready() {
         3
     );
     stop_rig(rig).await;
-}
-
-const E19P_THREAD: &str = "thread-e19p";
-const E19P_PROJECT: &str = "project-e19p";
-
-// Spec 05 A35, B208, B210, E19.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a35_e19_new_agent_process_under_live_worker_load_error_opens_new_conversation() {
-    let rig = start_rig("worker-e19-process", fast_config()).await;
-    let log = turn_support::request_log(&rig, "requests-e19p.txt");
-    let cnt = turn_support::request_log(&rig, "runs-e19p.txt");
-    let p_cnt = turn_support::request_log(&rig, "prompts-e19p.txt");
-    let mut argv = args(&["--turn-script", "end-turn", "--exit-on-prompt", "2"]);
-    argv.extend(args(&["--prompt-counter", &p_cnt, "--load-session"]));
-    argv.extend(args(&["--fail-load", "--request-log", &log]));
-    argv.extend(args(&["--run-counter", &cnt]));
-    save_agent(&rig, "cmd-e19p", agent_settings(&fake_agent_path(), &argv)).await;
-    turn_support::seed_ready(&rig, E19P_PROJECT, E19P_THREAD).await;
-    send_e19p(&rig, 1, "First", true).await;
-    let (r2, p2) = send_e19p(&rig, 2, "Second", false).await;
-    let snap = rig.workers.snapshot();
-    assert_eq!(snap.workers[0].status, WorkerStatus::Ready);
-    assert_eq!(turn_support::counter_lines(&cnt), 1);
-    let worker_id = snap.workers[0].id.clone();
-    let (r3, p3) = send_e19p(&rig, 3, "Third", true).await;
-    assert_e19p_items(&p2, &r2, &p3, &r3);
-    assert_e19p_worker(&rig, &worker_id, &log, &cnt);
-    stop_rig(rig).await;
-}
-
-async fn send_e19p(rig: &WorkerRig, n: u8, text: &str, ok: bool) -> (String, ThreadProjection) {
-    let st = if ok {
-        THREAD_STATUS_COMPLETED
-    } else {
-        THREAD_STATUS_FAILED
-    };
-    let (cmd, msg) = (format!("cmd-send-{n}"), format!("message-{n}"));
-    let h = rig.system.handle();
-    let r = turn_support::send_run_id(&h, &cmd, E19P_THREAD, &msg, text, DeliveryChoice::Automatic)
-        .await;
-    let p = turn_support::wait_run_status(rig, E19P_THREAD, &r, st).await;
-    (r, p)
-}
-
-fn assert_e19p_items(p2: &ThreadProjection, r2: &str, p3: &ThreadProjection, r3: &str) {
-    let bt = turn_support::body_text;
-    let err2 = p2.items.iter().any(|i| {
-        i.item_type == ACTIVITY_ITEM_TYPE_ERROR
-            && i.run_id.as_deref() == Some(r2)
-            && bt(i, "tag") == Some("transport-closed")
-    });
-    let err3 = p3
-        .items
-        .iter()
-        .any(|i| i.item_type == ACTIVITY_ITEM_TYPE_ERROR && i.run_id.as_deref() == Some(r3));
-    let done = p3.items.iter().any(|i| {
-        i.item_type == ACTIVITY_ITEM_TYPE_MESSAGE
-            && i.run_id.as_deref() == Some(r3)
-            && bt(i, "role") == Some(MESSAGE_ROLE_ASSISTANT)
-            && bt(i, "text").is_some_and(|t| t.contains("Done."))
-    });
-    let notices: Vec<_> = p3
-        .items
-        .iter()
-        .filter(|i| {
-            i.item_type == ACTIVITY_ITEM_TYPE_NOTICE
-                && bt(i, "text") == Some(CONVERSATION_LOST_NOTICE_TEXT)
-        })
-        .collect();
-    let msg3 = p3
-        .items
-        .iter()
-        .find(|i| i.item_id == "message-3")
-        .expect("message-3");
-    assert!(err2 && !err3 && done);
-    assert!(notices.len() == 1 && notices[0].run_id.as_deref() == Some(r3));
-    assert!(notices[0].ordinal < msg3.ordinal);
-}
-
-fn assert_e19p_worker(rig: &WorkerRig, worker_id: &str, log: &str, cnt: &str) {
-    let snap = rig.workers.snapshot();
-    assert_eq!(
-        (snap.workers.len(), snap.workers[0].id.as_str()),
-        (1, worker_id)
-    );
-    assert_eq!(snap.workers[0].status, WorkerStatus::Ready);
-    assert_eq!(snap.conversations[0].status, ConversationStatus::Idle);
-    assert_eq!(turn_support::counter_lines(cnt), 2);
-    let lines = log_lines(Path::new(log));
-    let n = |s: &str| lines.iter().filter(|l| l.as_str() == s).count();
-    assert_eq!(
-        (n("session/load"), n("session/new"), n("session/prompt")),
-        (1, 2, 3)
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

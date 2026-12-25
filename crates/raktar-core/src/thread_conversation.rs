@@ -84,8 +84,7 @@ fn validate_input(input: &RecordThreadConversation) -> Result<(), CoreError> {
             return Err(CoreError::Thread(ThreadError::InvalidId));
         }
     }
-    if input.native_conversation_id.is_empty()
-        || !id_within_limit(&input.native_conversation_id)
+    if !id_within_limit(&input.native_conversation_id)
         || utf16_length(&input.native_conversation_id) > ID_MAX_LENGTH
     {
         return Err(CoreError::Thread(ThreadError::InvalidId));

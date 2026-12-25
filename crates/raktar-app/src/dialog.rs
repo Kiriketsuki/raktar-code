@@ -301,7 +301,8 @@ impl DialogView {
         let key = event.keystroke.key.as_str();
         if !event.keystroke.modifiers.modified()
             && matches!(key, "enter" | "space" | " ")
-            && (event.is_held || !self.painted_since_open.get())
+            && (crate::held_key::key_event_is_held(event, window, cx)
+                || !self.painted_since_open.get())
         {
             cx.stop_propagation();
             return;

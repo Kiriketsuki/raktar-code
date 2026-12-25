@@ -1,5 +1,6 @@
 use gpui::{
-    Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window, px,
+    App, Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window,
+    px,
 };
 
 use super::text::Position;
@@ -156,6 +157,8 @@ pub(super) fn key_event(
     event: &KeyDownEvent,
     primary: bool,
     composition_open: bool,
+    window: &Window,
+    cx: &App,
 ) -> TextKeyEvent {
     let modifiers = event.keystroke.modifiers;
     TextKeyEvent {
@@ -163,7 +166,7 @@ pub(super) fn key_event(
         shift: modifiers.shift,
         alt: modifiers.alt,
         primary,
-        repeat: event.is_held,
+        repeat: crate::held_key::key_event_is_held(event, window, cx),
         composition_open,
     }
 }

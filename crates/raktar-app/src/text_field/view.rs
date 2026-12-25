@@ -685,6 +685,8 @@ impl TextFieldView {
             event,
             primary,
             composition_open,
+            window,
+            cx,
         )));
         if composition_open {
             return;
@@ -719,6 +721,8 @@ impl TextFieldView {
             event,
             primary,
             composition_open,
+            window,
+            cx,
         )));
         cx.stop_propagation();
     }
@@ -744,6 +748,8 @@ impl TextFieldView {
             event,
             primary,
             false,
+            window,
+            cx,
         )));
         if !self.props.composer_mode {
             cx.stop_propagation();

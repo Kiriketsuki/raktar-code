@@ -260,6 +260,7 @@ impl MainWindow {
             composer.read_with(cx, |composer, cx| composer.is_composing(cx))
         });
         let modifiers = event.keystroke.modifiers;
+        let is_held = crate::held_key::key_event_is_held(event, window, cx);
         StopKeyEvent {
             key: event.keystroke.key.to_string(),
             modifiers: StopModifiers {
@@ -269,13 +270,9 @@ impl MainWindow {
                 platform: modifiers.platform,
                 function: modifiers.function,
             },
-            repeat: event.is_held,
+            repeat: is_held,
             composition_open: composing,
-            open_parts_free: crate::open_parts_state::escape_is_free(
-                &self.open_parts,
-                event.is_held,
-                cx,
-            ),
+            open_parts_free: crate::open_parts_state::escape_is_free(&self.open_parts, is_held, cx),
             focus: self.stop_focus_place(window, cx),
             settings_screen_open: self
                 .settings_screen()

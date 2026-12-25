@@ -208,13 +208,14 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let keystroke = &event.keystroke;
+        let is_held = crate::held_key::key_event_is_held(event, window, cx);
         if self
             .applied_shortcuts
             .work_panel_toggle
             .iter()
             .any(|text| keystroke_matches_binding_text(keystroke, text))
         {
-            if !event.is_held && self.work_panel_shortcut_allowed(cx) {
+            if !is_held && self.work_panel_shortcut_allowed(cx) {
                 self.toggle_work_panel(window, cx);
             }
             return true;
@@ -225,7 +226,7 @@ impl MainWindow {
             .iter()
             .any(|text| keystroke_matches_binding_text(keystroke, text))
         {
-            if !event.is_held && self.work_panel_close_shortcut_allowed(cx) {
+            if !is_held && self.work_panel_close_shortcut_allowed(cx) {
                 self.close_active_work_panel_tab(window, cx);
             }
             return true;

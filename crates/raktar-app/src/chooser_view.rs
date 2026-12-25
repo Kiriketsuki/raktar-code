@@ -320,7 +320,9 @@ impl ChooserPopupView {
         let Some(key) = key_from_text(event.keystroke.key.as_str()) else {
             return;
         };
-        if event.is_held && matches!(key, ChooserKey::Enter | ChooserKey::Space) {
+        if crate::held_key::key_event_is_held(event, window, cx)
+            && matches!(key, ChooserKey::Enter | ChooserKey::Space)
+        {
             cx.stop_propagation();
             return;
         }

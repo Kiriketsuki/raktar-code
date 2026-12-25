@@ -19,6 +19,10 @@ use crate::control_look_rule::{
     ControlCursor, ControlKind, FocusInputKind, FocusOrigin, FocusOriginState, PendingFocusReturn,
     control_look_plan, next_focus_index, shows_focus_mark,
 };
+use crate::held_key::{
+    handle_window_held_key_down, handle_window_held_key_up, key_event_is_held,
+    prune_closed_window_held_key_states, remove_window_held_key_state, sync_window_held_key_active,
+};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::theme::{
     DISABLED_CONTROL_OPACITY, FOCUS_MARK_BORDERLESS_SPREAD, FOCUS_MARK_RING_SPREAD, Palette,
@@ -176,6 +180,7 @@ pub fn remove_window_focus_state(window: AnyWindowHandle, cx: &mut App) {
         cx.global_mut::<FocusOriginGlobal>().windows.remove(&window);
     }
     remove_window_hint_state(window, cx);
+    remove_window_held_key_state(window, cx);
 }
 
 /// Remove focus tracking entries for any windows that are no longer open.
@@ -188,6 +193,7 @@ pub fn prune_closed_window_focus_states(cx: &mut App) {
         .windows
         .retain(|handle, _| live.contains(handle));
     prune_closed_window_hint_states(cx);
+    prune_closed_window_held_key_states(cx);
 }
 
 /// Count how many windows currently have tracked focus state.
@@ -482,16 +488,18 @@ pub fn restore_pending_focus_if_returned(window: &mut Window, cx: &mut App) -> b
     true
 }
 
-fn is_held_activate_key(event: &KeyDownEvent) -> bool {
-    event.is_held
+fn is_held_activate_key(event: &KeyDownEvent, window: &Window, cx: &App) -> bool {
+    key_event_is_held(event, window, cx)
         && !event.keystroke.modifiers.modified()
-        && matches!(event.keystroke.key.as_str(), "enter" | "space" | " ")
+        && crate::held_key_rule::is_activate_key(event.keystroke.key.as_str())
 }
 
 /// W1 safety guard: a held Enter or Space with no modifier never arms on_click on any control
 /// outside a text field, while text fields keep repeats and IME composition intact.
 pub fn guard_held_activate_key(event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
-    if is_held_activate_key(event) && !crate::text_field::any_text_field_focused(window, cx) {
+    if is_held_activate_key(event, window, cx)
+        && !crate::text_field::any_text_field_focused(window, cx)
+    {
         window.prevent_default();
         cx.stop_propagation();
         return true;
@@ -502,8 +510,12 @@ pub fn guard_held_activate_key(event: &KeyDownEvent, window: &mut Window, cx: &m
 /// Attach the window-root held-key capture guard, hint layer and focus watcher in one place.
 pub fn with_window_focus_watcher(root: Stateful<Div>) -> Stateful<Div> {
     root.capture_key_down(|event, window, cx| {
+        let _ = handle_window_held_key_down(event, window, cx);
         handle_window_hint_key(event, window, cx);
         let _ = guard_held_activate_key(event, window, cx);
+    })
+    .capture_key_up(|event, window, cx| {
+        let _ = handle_window_held_key_up(event, window, cx);
     })
     .child(hint_frame_reset_element())
     .child(hint_overlay_element())
@@ -515,6 +527,7 @@ pub fn focus_origin_watcher() -> AnyElement {
     canvas(
         |_, window, cx| {
             clear_registered_button_focus_handles(window, cx);
+            sync_window_held_key_active(window, cx);
         },
         |_, _, window, cx| {
             window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {

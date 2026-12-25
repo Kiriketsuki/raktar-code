@@ -32,12 +32,18 @@ The rewrite is clean room. [docs/clean-room.md](docs/clean-room.md) holds the fu
 
 ## Checks
 
-Run these commands before each push:
+Run these commands before each push on Linux or macOS:
 
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+```
+
+On Windows, check formatting one crate at a time because one workspace call hits the Windows command line limit:
+
+```powershell
+Get-ChildItem -Directory crates | ForEach-Object { cargo fmt -p $_.Name -- --check; if ($LASTEXITCODE -ne 0) { throw "Format check failed in $($_.Name)" } }
 ```
 
 [docs/toolchain.md](docs/toolchain.md) describes the toolchain and the host setup. On a Windows host with a GNU default, run `rustup override set 1.100.1-x86_64-pc-windows-msvc` once in each new worktree. Many jobs share the development host, so keep parallel build jobs low.

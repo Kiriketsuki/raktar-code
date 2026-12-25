@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, ClipboardItem, KeyBinding, Modifiers, MouseButton, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, actions, point, px,
+    AnyWindowHandle, AppContext, ClipboardItem, Modifiers, MouseButton, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px,
 };
 use raktar_app::binding_dispatch::default_binding_rules;
 use raktar_app::catalog_data::{PresentedRunRow, ProjectRow, ThreadRow};
@@ -49,8 +49,6 @@ const ENV_ID: &str = "env-1";
 const PROJECT_ID: &str = "p1";
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
-
-actions!(r2_welcome_probe, [WelcomeKeyPassProbe]);
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
 
@@ -371,14 +369,17 @@ fn h2_scrolled_out_rename_escape_cancels_rename_without_stopping_agent(cx: &mut 
 
 #[gpui::test]
 fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut TestAppContext) {
-    // M1: Welcome Gate has no sidebar, so primary+b passes through to the next GPUI handler.
+    // M1: Welcome Gate has no sidebar, so primary+b passes past on_root_key_down to keystroke observers.
     let probe_hits = Arc::new(AtomicUsize::new(0));
     let probe_ref = Arc::clone(&probe_hits);
-    cx.update(|app| {
-        app.bind_keys([KeyBinding::new(primary_key("b"), WelcomeKeyPassProbe, None)]);
-        app.on_action(move |_: &WelcomeKeyPassProbe, _| {
-            probe_ref.fetch_add(1, Ordering::Relaxed);
-        });
+    let _probe_sub = cx.update(|app| {
+        app.observe_keystrokes(move |event, _window, cx| {
+            if event.keystroke.key.eq_ignore_ascii_case("b")
+                && event.keystroke.modifiers.secondary(cx)
+            {
+                probe_ref.fetch_add(1, Ordering::Relaxed);
+            }
+        })
     });
     let (_d1, w1, mut v1, _, _) = open_fixture(
         cx,
@@ -392,7 +393,7 @@ fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut Tes
     assert!(v1.debug_bounds(SIDEBAR_PANEL_ID).is_none());
     assert_eq!(probe_hits.load(Ordering::Relaxed), 1);
 
-    // Leaving the Welcome Gate enables the sidebar, so primary+b now toggles and stops passing on.
+    // Leaving the Welcome Gate enables the sidebar, so primary+b now toggles and stops propagation.
     with_main_view(&mut v1, w1, |view, _, cx| {
         view.welcome_start_without_agent(cx);
     });
@@ -402,6 +403,7 @@ fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut Tes
     support::draw(&mut v1);
     assert!(v1.debug_bounds(SIDEBAR_PANEL_ID).is_none());
     assert_eq!(probe_hits.load(Ordering::Relaxed), 1);
+    drop(_probe_sub);
 
     // R2 L1 / R3 M1 + A5 / R3 L1:
     // Empty work panel lets close_panel_tab (bound to primary+v) pass on to unfocused composer paste.
@@ -706,9 +708,14 @@ fn l2_l3_loading_thread_plain_shortcut_and_cancelled_dedup_focus(cx: &mut TestAp
     assert!(toggle_still_focused);
     assert!(!any_row_record_focused(&mut v2, w2));
 
-    // Reset bindings back to defaults, start another dedup save, leave page before reply, then reopen.
+    // Reset bindings back to defaults via ShellEvent::Environment so KeyboardBindingsPage syncs,
+    // then start another dedup save, leave page before reply, and reopen.
     with_main_view(&mut v2, w2, |view, _, cx| {
-        view.apply_environment_data(live_env(default_binding_rules()), cx);
+        view.apply_shell_event(
+            ShellEvent::Environment(live_env(default_binding_rules())),
+            Duration::ZERO,
+            cx,
+        );
     });
     support::draw(&mut v2);
     click(&mut v2, &binding_record_id(0));

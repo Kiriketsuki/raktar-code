@@ -24,6 +24,7 @@ pub mod http;
 pub mod identity;
 mod lock;
 pub mod logging;
+pub mod machine_name;
 pub mod owner;
 pub mod profile;
 mod project_folder;

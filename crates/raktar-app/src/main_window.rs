@@ -20,7 +20,6 @@ use crate::app_lifecycle::{
     take_local_state_write_failures, window_bounds_of,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
-use crate::binding_problem_notice::BindingProblemNoticeTracker;
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::control_look::{
@@ -236,7 +235,6 @@ pub struct MainWindow {
     pub(crate) notice_view: Option<Entity<StandingNoticeView>>,
     pub(crate) environment: EnvironmentViewData,
     pub(crate) applied_shortcuts: AppliedShortcuts,
-    pub(crate) binding_problem_notice: BindingProblemNoticeTracker,
     pub(crate) binding_call:
         Option<std::sync::Arc<dyn crate::keyboard_bindings_wiring::BindingCall>>,
     applied_title: Option<String>,
@@ -297,7 +295,6 @@ impl MainWindow {
             notice_view: None,
             environment: EnvironmentViewData::NotReadYet,
             applied_shortcuts: initial_shortcuts(cx),
-            binding_problem_notice: BindingProblemNoticeTracker::new(),
             binding_call: None,
             applied_title: None,
             minimize_focus: control_focus_handle(cx),
@@ -526,6 +523,16 @@ impl MainWindow {
                 token,
                 result,
             } => self.apply_history_page_result(request_id, thread_id, token, result, cx),
+            event => self.apply_settings_or_thread_event(event, cx),
+        }
+    }
+
+    fn apply_settings_or_thread_event(
+        &mut self,
+        event: ShellEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match event {
             ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
                 self.apply_providers_event(
                     crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },
@@ -650,11 +657,9 @@ impl MainWindow {
                 this.on_overlay_outside_press(window, cx)
             }),
         )
-        .capture_any_mouse_down(cx.listener(|this: &mut MainWindow, _, _, cx| {
-            this.cancel_keyboard_bindings_recording(cx);
-        }))
         .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
         .on_key_down(cx.listener(MainWindow::on_root_key_down))
+        .child(self.recording_mouse_watcher(cx))
         .child(top_bar)
     }
 

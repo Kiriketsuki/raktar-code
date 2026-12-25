@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use gpui::{App, Context, Entity, KeyDownEvent, Window};
+use gpui::{
+    AnyElement, App, Context, DispatchPhase, Entity, IntoElement, KeyDownEvent, MouseDownEvent,
+    Styled, Window, canvas, px,
+};
 use raktar_client::{BindingReply, ClientError};
 
 use crate::app_lifecycle::has_shell;
@@ -94,6 +97,26 @@ impl MainWindow {
     pub(crate) fn cancel_keyboard_bindings_recording(&mut self, cx: &mut Context<Self>) {
         let page = self.bindings_page(cx);
         page.update(cx, |page, cx| page.cancel_recording(cx));
+    }
+
+    pub(crate) fn recording_mouse_watcher(&self, cx: &Context<Self>) -> AnyElement {
+        let page = self.bindings_page(cx);
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                let page = page.clone();
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && page.read(cx).is_recording() {
+                        page.update(cx, |page, cx| page.cancel_recording(cx));
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size(px(0.0))
+        .into_any_element()
     }
 
     pub(crate) fn handle_keyboard_bindings_recording_key(

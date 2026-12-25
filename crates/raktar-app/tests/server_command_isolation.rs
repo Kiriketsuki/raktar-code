@@ -475,6 +475,15 @@ fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestA
     cx.update(|app| app.shutdown());
 }
 
+fn wait_thread_phase(shell: &ShellHandle, env: &str, phase: ThreadPhase, label: &str) {
+    let target = env.to_string();
+    let _ = wait_shell_event(
+        shell,
+        label,
+        |e| matches!(e, ShellEvent::Thread(Some(d)) if d.environment_id.as_deref() == Some(target.as_str()) && d.phase == phase),
+    );
+}
+
 /// Case 4: opening a cached thread while disconnected does not subscribe on server B.
 #[test]
 fn case4_no_thread_subscription_during_disconnect_across_identity_switch() {
@@ -483,18 +492,10 @@ fn case4_no_thread_subscription_during_disconnect_across_identity_switch() {
     let shell = spawn_shell_from_launcher(launcher);
     servers.bind_relay();
     wait_shell_connected(&shell, &servers.env_a, "connected A");
-    shell
-        .set_thread(Some(THREAD_ID.into()))
-        .expect("open thread A");
-    let _ = wait_shell_event(
-        &shell,
-        "thread A live",
-        |e| matches!(e, ShellEvent::Thread(Some(d)) if d.phase == ThreadPhase::Live),
-    );
-    shell.set_thread(None).expect("close thread A");
-    let _ = wait_shell_event(&shell, "thread closed", |e| {
-        matches!(e, ShellEvent::Thread(None))
-    });
+    shell.set_thread(Some(THREAD_ID.into())).expect("open A");
+    wait_thread_phase(&shell, &servers.env_a, ThreadPhase::Live, "thread A live");
+    shell.set_thread(None).expect("close A");
+    let _ = wait_shell_event(&shell, "closed", |e| matches!(e, ShellEvent::Thread(None)));
 
     servers.server_a = None;
     let _ = wait_shell_event(
@@ -502,18 +503,14 @@ fn case4_no_thread_subscription_during_disconnect_across_identity_switch() {
         "disconnected",
         |e| matches!(e, ShellEvent::Snapshot(s) if s.view.state != ConnectionState::Connected),
     );
-    shell
-        .set_thread(Some(THREAD_ID.into()))
-        .expect("open thread while disconnected");
+    shell.set_thread(Some(THREAD_ID.into())).expect("reopen");
+    wait_thread_phase(&shell, &servers.env_a, ThreadPhase::Held, "held A cache");
     servers.switch_to_b();
     let env_b = servers.env_b.clone();
     let events = wait_shell_event(&shell, "catalog live on B", |e| {
-        matches!(
-            e,
-            ShellEvent::Catalog { environment_id, data }
-                if environment_id.as_deref() == Some(env_b.as_str())
-                    && data.phase == CatalogPhase::Live
-        )
+        matches!(e, ShellEvent::Catalog { environment_id, data }
+            if environment_id.as_deref() == Some(env_b.as_str())
+                && data.phase == CatalogPhase::Live)
     });
     assert!(
         events

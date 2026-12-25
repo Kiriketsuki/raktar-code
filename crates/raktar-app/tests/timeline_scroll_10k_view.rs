@@ -394,8 +394,8 @@ fn b66_10000_variable_height_pageup_from_end_moves_thumb_by_share_and_drag_reach
     );
     let bottom = px(composer_top(&mut visual));
     let near_end_visible = (NEAR_END_MIN_ROW..=LARGE_ROW_COUNT).any(|index| {
-        visual
-            .debug_bounds(&format!("timeline-row-u{index}"))
+        let selector = format!("timeline-row-u{index}");
+        support::bounds_of(&mut visual, &selector)
             .is_some_and(|bounds| bounds.bottom() > px(TOP_BAR_HEIGHT) && bounds.origin.y < bottom)
     });
     assert!(near_end_visible, "expected 95% drag near end of 10k rows");

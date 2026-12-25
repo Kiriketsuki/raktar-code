@@ -721,9 +721,6 @@ fn b66_b31_b33_drag_to_upper_end_loads_one_page_and_view_stays(cx: &mut TestAppC
         requests[0].request_id
     ));
     settle(&mut visual);
-    let inside_top_band = bar.origin.y + px(24.0);
-    drag_to_y(&mut visual, thumb.center().x, inside_top_band);
-    drag_to_y(&mut visual, thumb.center().x, bar.origin.y);
     drag_to_y(&mut visual, thumb.center().x, px(WIGGLE_TOP_Y));
     drag_to_y(&mut visual, thumb.center().x, px(AT_TOP_Y));
     assert_eq!(port.requests().len(), 1);

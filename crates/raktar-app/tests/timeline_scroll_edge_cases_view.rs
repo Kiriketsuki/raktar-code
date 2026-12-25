@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -20,6 +20,7 @@ use raktar_app::route_view::Route;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
 use raktar_app::theme::Theme;
+use raktar_app::timeline_history::{HistoryLoadPort, HistoryLoadRequest, HistoryPageOutcome};
 use raktar_app::timeline_view::TIMELINE_SCROLL_BAR_ID;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{CatalogPhase, ConnectionState, ThreadPhase};
@@ -36,10 +37,32 @@ const WINDOW_HEIGHT: i32 = 700;
 const RESIZED_HEIGHT: f32 = 380.0;
 const SETTLE_LIMIT: usize = 8;
 const PIXEL_TOLERANCE: f32 = 1.0;
+const PAGE_THUMB_SHARE_TOLERANCE: f32 = 18.0;
 const REGULAR_ROW_COUNT: usize = 24;
 const TALL_LAST_ROW_LINES: usize = 12;
+const FOLDABLE_ROW_LINES: usize = 40;
+const TWENTY_SCREEN_LINES: usize = 600;
 const SMALL_UP_STEPS: usize = 5;
+const TOP_BAND_NUDGE_PX: f32 = 4.0;
 const ZERO: Duration = Duration::ZERO;
+
+#[derive(Clone, Default)]
+struct RecordingPort {
+    requests: Arc<Mutex<Vec<HistoryLoadRequest>>>,
+}
+
+impl RecordingPort {
+    fn requests(&self) -> Vec<HistoryLoadRequest> {
+        self.requests.lock().expect("requests lock").clone()
+    }
+}
+
+impl HistoryLoadPort for RecordingPort {
+    fn start_history_load(&mut self, request: HistoryLoadRequest) -> Result<(), String> {
+        self.requests.lock().expect("requests lock").push(request);
+        Ok(())
+    }
+}
 
 struct Fixture {
     _dir: TempDir,
@@ -298,4 +321,282 @@ fn b28_pagedown_and_drag_near_tall_last_row_resume_follow_after_layout(cx: &mut 
         support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none(),
         "expected thumb drag near end of tall last row to resume follow"
     );
+}
+
+fn assistant_long_item(ordinal: usize, line_count: usize) -> Value {
+    let text = (1..=line_count)
+        .map(|line| format!("Answer paragraph line {line} with enough text to stay tall.  "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({
+        "item_id": format!("a{ordinal}"),
+        "thread_id": THREAD_ONE,
+        "run_id": format!("r{ordinal}"),
+        "ordinal": ordinal as u64,
+        "type": "message",
+        "status": "completed",
+        "body": {
+            "role": "assistant",
+            "maker": "agent",
+            "text": text,
+            "created_at": "2027-01-15T08:00:00Z"
+        },
+        "updated_at": "2027-01-15T08:00:00Z"
+    })
+}
+
+fn thread_data_with(
+    revision: u64,
+    items: Vec<Value>,
+    has_older: bool,
+    token: Option<&str>,
+) -> ThreadData {
+    let projection = json!({
+        "thread": {"thread_id": THREAD_ONE, "title": "Thread 00"},
+        "runs": [],
+        "pending_requests": [],
+        "items": items,
+        "has_older_items": has_older,
+        "older_page_token": token,
+    });
+    ThreadData {
+        thread_id: THREAD_ONE.to_string(),
+        revision,
+        phase: ThreadPhase::Live,
+        has_projection: true,
+        failure: None,
+        absent: false,
+        title: Some("Thread 00".to_string()),
+        note: None,
+        projection: Some(Arc::new(projection)),
+        item_overrides: None,
+    }
+}
+
+#[gpui::test]
+fn b66_three_rows_with_twenty_screen_row_moves_thumb_by_first_row_part(cx: &mut TestAppContext) {
+    let mut fix = open_fixture(cx, "timeline-three-rows-20-screens");
+    let data = thread_data_with(
+        2,
+        vec![
+            message_item(1, 2),
+            assistant_long_item(2, TWENTY_SCREEN_LINES),
+            message_item(3, 2),
+        ],
+        false,
+        None,
+    );
+    with_main(&mut fix.visual, fix.window, |view, window, cx| {
+        view.apply_thread_data(Some(data), cx);
+        view.composer_view()
+            .expect("composer")
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    });
+    settle(&mut fix.visual);
+
+    support::press(&mut fix.visual, "home");
+    settle(&mut fix.visual);
+    let (bar, thumb_top) = bar_and_thumb(&mut fix.visual);
+    assert!(
+        (thumb_top.origin.y.as_f32() - bar.origin.y.as_f32()).abs() <= PIXEL_TOLERANCE,
+        "expected thumb at top: bar={bar:?}, thumb={thumb_top:?}"
+    );
+
+    let mut previous_y = thumb_top.origin.y.as_f32();
+    for step in 0..4 {
+        support::press(&mut fix.visual, "pagedown");
+        settle(&mut fix.visual);
+        let (_, next_thumb) = bar_and_thumb(&mut fix.visual);
+        assert!(
+            next_thumb.origin.y.as_f32() > previous_y,
+            "step {step}: expected thumb to advance inside 20-screen row: prev={previous_y}, next={}",
+            next_thumb.origin.y.as_f32()
+        );
+        previous_y = next_thumb.origin.y.as_f32();
+    }
+
+    let (_, cur_thumb) = bar_and_thumb(&mut fix.visual);
+    let mid_y = bar.origin.y + px(bar.size.height.as_f32() * 0.6);
+    fix.visual
+        .simulate_mouse_down(cur_thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    fix.visual.simulate_mouse_move(
+        point(cur_thumb.center().x, mid_y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+    let (_, dragged) = bar_and_thumb(&mut fix.visual);
+    assert!(dragged.origin.y.as_f32() > previous_y);
+    fix.visual.simulate_mouse_up(
+        point(cur_thumb.center().x, mid_y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+}
+
+#[gpui::test]
+fn b28_new_message_before_layout_drops_pending_follow_and_fold_keeps_pageup_share(
+    cx: &mut TestAppContext,
+) {
+    let mut fix = open_fixture(cx, "timeline-drop-pending-and-fold");
+    let mut items: Vec<Value> = (1..=REGULAR_ROW_COUNT)
+        .map(|n| {
+            message_item(
+                n,
+                if n == REGULAR_ROW_COUNT {
+                    FOLDABLE_ROW_LINES
+                } else {
+                    3
+                },
+            )
+        })
+        .collect();
+    with_main(&mut fix.visual, fix.window, |view, window, cx| {
+        view.apply_thread_data(Some(thread_data_with(2, items.clone(), false, None)), cx);
+        view.composer_view()
+            .expect("composer")
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    });
+    settle(&mut fix.visual);
+
+    // Move off end, press Page Down without settling, then deliver a new message before layout.
+    support::press(&mut fix.visual, "pageup");
+    settle(&mut fix.visual);
+    assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
+    support::press(&mut fix.visual, "pagedown");
+    items.push(message_item(REGULAR_ROW_COUNT + 1, 2));
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.apply_thread_data(Some(thread_data_with(3, items, false, None)), cx);
+    });
+    settle(&mut fix.visual);
+    assert!(
+        support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some(),
+        "new message before layout must drop pending follow check"
+    );
+
+    // Toggle a folded row open, jump to End, and verify Page Up still tracks its row share.
+    support::press(&mut fix.visual, "end");
+    settle(&mut fix.visual);
+    let fold_selector = format!("timeline-fold-m{REGULAR_ROW_COUNT}");
+    let fold_bounds = support::bounds_of(&mut fix.visual, &fold_selector).expect("fold button");
+    fix.visual
+        .simulate_mouse_down(fold_bounds.center(), MouseButton::Left, Modifiers::none());
+    fix.visual
+        .simulate_mouse_up(fold_bounds.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    with_main(&mut fix.visual, fix.window, |view, window, cx| {
+        view.composer_view()
+            .expect("composer")
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    });
+    settle(&mut fix.visual);
+
+    let (bar, thumb_before) = bar_and_thumb(&mut fix.visual);
+    let (rows_before, scrollable) = with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.timeline_scroll_row_position(cx)
+    });
+    support::press(&mut fix.visual, "pageup");
+    settle(&mut fix.visual);
+    let (_, thumb_after) = bar_and_thumb(&mut fix.visual);
+    let (rows_after, _) = with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.timeline_scroll_row_position(cx)
+    });
+    let travel = (bar.size.height.as_f32() - thumb_before.size.height.as_f32()).max(1.0);
+    let expected = (rows_before - rows_after).max(0.0) / scrollable.max(1.0) * travel;
+    let actual = thumb_before.origin.y.as_f32() - thumb_after.origin.y.as_f32();
+    assert!(
+        (actual - expected).abs() <= PAGE_THUMB_SHARE_TOLERANCE,
+        "after opening fold, thumb jumped off share: actual={actual}, expected={expected}"
+    );
+}
+
+// Removing the `self.bar_target.should_auto_load_at(distance)` guard in
+// `crates/raktar-app/src/timeline_view/timeline_history_host.rs` (`maybe_auto_load_older`)
+// makes this test fail when dragging slightly inside the 96 px top band after a 0-row page.
+#[gpui::test]
+fn b66_b31_upper_band_drag_loads_once_until_leaving_band(cx: &mut TestAppContext) {
+    let mut fix = open_fixture(cx, "timeline-upper-band-rearm");
+    let port = RecordingPort::default();
+    let installed = port.clone();
+    let items: Vec<Value> = (1..=30).map(|n| message_item(n, 3)).collect();
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.set_timeline_history_port(Box::new(installed), cx);
+        view.apply_thread_data(Some(thread_data_with(2, items, true, Some("p1"))), cx);
+    });
+    settle(&mut fix.visual);
+
+    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    fix.visual.simulate_mouse_move(
+        point(thumb.center().x, bar.origin.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+    assert_eq!(port.requests().len(), 1);
+    let req_id = port.requests()[0].request_id;
+    with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        assert!(view.finish_timeline_history_load(
+            req_id,
+            THREAD_ONE,
+            "p1",
+            Ok(HistoryPageOutcome {
+                items: Vec::new(),
+                has_older_items: true,
+                next_token: Some("p2".to_string()),
+            }),
+            cx,
+        ));
+    });
+    settle(&mut fix.visual);
+
+    // Move past grab while staying inside the 96 px top band, then back to top.
+    let inside_band_y = bar.origin.y + px(thumb.size.height.as_f32() / 2.0 + TOP_BAND_NUDGE_PX);
+    fix.visual.simulate_mouse_move(
+        point(thumb.center().x, inside_band_y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+    fix.visual.simulate_mouse_move(
+        point(thumb.center().x, bar.origin.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+    assert_eq!(
+        port.requests().len(),
+        1,
+        "dragging inside the 96 px top band must not fire a second load"
+    );
+
+    // Leave the top band, then return to top: re-arm allows the second load.
+    let mid_y = bar.origin.y + px(bar.size.height.as_f32() / 2.0);
+    fix.visual.simulate_mouse_move(
+        point(thumb.center().x, mid_y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+    fix.visual.simulate_mouse_move(
+        point(thumb.center().x, bar.origin.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
+    assert_eq!(
+        port.requests().len(),
+        2,
+        "leaving the top band and returning must re-arm auto-load"
+    );
+    fix.visual.simulate_mouse_up(
+        point(thumb.center().x, bar.origin.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    settle(&mut fix.visual);
 }

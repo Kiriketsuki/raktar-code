@@ -640,14 +640,19 @@ fn a23_home_cancels_on_snapshot_reset_manual_load_token_cycle_and_keeps_on_bare_
     settle(&mut fix.visual);
     assert!(!going_to_start(&mut fix));
 
-    // Manual Load older history loads only one page and does not chain.
+    // Manual Load older history while Home is active cancels Home and stops chaining.
+    // Removing GoToStartCancelReason::ManualLoad in timeline_view/timeline_history_host.rs
+    // (press_load_older_history) makes this assertion fail.
+    press_and_settle(&mut fix.visual, "home");
+    assert_eq!(fix.port.requests().len(), 2);
+    assert!(going_to_start(&mut fix));
     with_main(&mut fix.visual, fix.window, |view, _, cx| {
         view.press_timeline_load_older_history(cx);
     });
     settle(&mut fix.visual);
-    assert_eq!(fix.port.requests().len(), 2);
-    let manual_req = fix.port.requests()[1].clone();
-    assert!(deliver_page(&mut fix, &manual_req, 21..=30, Some("p2")));
+    assert!(!going_to_start(&mut fix));
+    let in_flight = fix.port.requests()[1].clone();
+    assert!(deliver_page(&mut fix, &in_flight, 21..=30, Some("p2")));
     assert_eq!(fix.port.requests().len(), 2);
 
     // Home stops when a server cycles tokens (p2 -> p3 -> p2).

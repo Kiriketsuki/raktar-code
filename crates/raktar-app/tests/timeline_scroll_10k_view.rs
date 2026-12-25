@@ -34,7 +34,9 @@ const FRAME_TIME_FLOOR_MS: f64 = 1.0;
 const FRAME_TIME_RATIO_LIMIT: f64 = 10.0;
 const NEAR_END_MIN_ROW: usize = 8_000;
 const DRAG_NEAR_END_FRACTION: f32 = 0.95;
-const TEN_K_PAGE_THUMB_MAX_PX: f32 = 16.0;
+const RESIZED_WIDTH: f32 = 880.0;
+const MAX_SINGLE_PAGE_ROWS: f32 = 100.0;
+const PAGE_THUMB_SHARE_TOLERANCE: f32 = 2.0;
 const OUTSIDE_X: f32 = 2000.0;
 const OUTSIDE_Y: f32 = 2000.0;
 const TIMELINE_THUMB_ID: &str = "scroll-bar-timeline-thumb";
@@ -348,6 +350,35 @@ fn b66_timeline_10000_variable_height_rows_drag_middle_and_ends_and_bounded_fram
     );
 }
 
+fn assert_pageup_from_end_tracks_row_share(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    stage: &str,
+) {
+    let (bar, thumb_before) = bar_and_thumb(visual);
+    let (rows_before, scrollable) = with_main(visual, window, |view, _, cx| {
+        view.timeline_scroll_row_position(cx)
+    });
+    support::press(visual, "pageup");
+    settle(visual);
+    let (_, thumb_after) = bar_and_thumb(visual);
+    let (rows_after, _) = with_main(visual, window, |view, _, cx| {
+        view.timeline_scroll_row_position(cx)
+    });
+    let moved_rows = rows_before - rows_after;
+    assert!(
+        moved_rows > 0.0 && moved_rows < MAX_SINGLE_PAGE_ROWS,
+        "{stage}: expected one page of rows, moved_rows={moved_rows}"
+    );
+    let travel = (bar.size.height.as_f32() - thumb_before.size.height.as_f32()).max(1.0);
+    let expected_share = moved_rows / scrollable.max(1.0) * travel;
+    let jump = thumb_before.origin.y.as_f32() - thumb_after.origin.y.as_f32();
+    assert!(
+        jump >= -PIXEL_TOLERANCE && jump <= expected_share + PAGE_THUMB_SHARE_TOLERANCE,
+        "{stage}: thumb jumped beyond row share: jump={jump}, expected_share={expected_share}"
+    );
+}
+
 #[gpui::test]
 fn b66_10000_variable_height_pageup_from_end_moves_thumb_by_share_and_drag_reaches_95_percent(
     cx: &mut TestAppContext,
@@ -365,19 +396,16 @@ fn b66_10000_variable_height_pageup_from_end_moves_thumb_by_share_and_drag_reach
     });
     settle(&mut visual);
 
-    let (bar, thumb_before) = bar_and_thumb(&mut visual);
-    support::press(&mut visual, "pageup");
+    assert_pageup_from_end_tracks_row_share(&mut visual, window, "initial width");
+    visual.simulate_resize(size(px(RESIZED_WIDTH), px(WINDOW_HEIGHT)));
     settle(&mut visual);
-    let (_, thumb_after) = bar_and_thumb(&mut visual);
-    let jump = thumb_before.origin.y.as_f32() - thumb_after.origin.y.as_f32();
-    assert!(
-        jump > 0.0 && jump <= TEN_K_PAGE_THUMB_MAX_PX,
-        "expected bounded thumb move for one pageup in 10k rows: jump={jump}"
-    );
+    support::press(&mut visual, "end");
+    settle(&mut visual);
+    assert_pageup_from_end_tracks_row_share(&mut visual, window, "after width change");
 
     support::press(&mut visual, "end");
     settle(&mut visual);
-    let (_, end_thumb) = bar_and_thumb(&mut visual);
+    let (bar, end_thumb) = bar_and_thumb(&mut visual);
     let thumb_h = end_thumb.size.height.as_f32();
     let travel = (bar.size.height.as_f32() - thumb_h).max(0.0);
     visual.simulate_mouse_down(end_thumb.center(), MouseButton::Left, Modifiers::default());

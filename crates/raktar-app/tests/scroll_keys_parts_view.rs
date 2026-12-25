@@ -46,9 +46,11 @@ const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const SIDEBAR_COUNT: usize = 40;
 const COMPOSER_LONG_MESSAGE_COUNT: usize = 240;
-const TIMELINE_WITH_TOOL_MESSAGES: usize = 39;
+const TIMELINE_BEFORE_TOOL_MESSAGES: usize = 36;
+const TIMELINE_AFTER_TOOL_START: usize = 38;
+const TIMELINE_AFTER_TOOL_END: usize = 40;
 const APPROVAL_THREAD_MESSAGES: usize = 20;
-const TOOL_ORDINAL: u64 = 40;
+const TOOL_ORDINAL: u64 = 37;
 const SHORT_MESSAGE_LINES: usize = 2;
 const MEDIUM_MESSAGE_LINES: usize = 4;
 const MAX_TAB_STEPS: usize = 60;
@@ -430,22 +432,22 @@ fn held_row_step_pair(
     (first_delta, last_delta)
 }
 
-fn held_thumb_step_pair(fix: &mut Fixture, key: &'static str) -> ((f32, f32), (f32, f32)) {
+fn held_thumb_step_pair(fix: &mut Fixture, key: &'static str) -> ((f32, f32), (f32, f32), f32) {
     assert!(
         HOLD_FIRST_STEP_MS + (HOLD_REPEAT_COUNT as u64) * HOLD_REPEAT_STEP_MS
             >= SCROLL_HOLD_ACCEL_DELAY_MS + SCROLL_HOLD_RAMP_MS
     );
-    let offset_of = |fix: &mut Fixture| {
+    let rows_of = |fix: &mut Fixture| {
         with_main(&mut fix.visual, fix.window, |view, _, cx| {
-            view.timeline_scroll_offset_px(cx)
+            view.timeline_scroll_row_position(cx)
         })
     };
     let before_first = timeline_thumb_top(&mut fix.visual);
-    let before_first_px = offset_of(fix);
+    let (before_first_rows, scrollable_rows) = rows_of(fix);
     support::key_down(&mut fix.visual, key, false);
     settle(&mut fix.visual);
     let first_thumb = (timeline_thumb_top(&mut fix.visual) - before_first).abs();
-    let first_px = (offset_of(fix) - before_first_px).abs();
+    let first_rows = (rows_of(fix).0 - before_first_rows).abs();
 
     fix.visual
         .executor()
@@ -454,21 +456,25 @@ fn held_thumb_step_pair(fix: &mut Fixture, key: &'static str) -> ((f32, f32), (f
     settle(&mut fix.visual);
 
     let mut last_thumb = first_thumb;
-    let mut last_px = first_px;
+    let mut last_rows = first_rows;
     for _ in 0..HOLD_REPEAT_COUNT {
         let before = timeline_thumb_top(&mut fix.visual);
-        let before_px = offset_of(fix);
+        let before_rows = rows_of(fix).0;
         fix.visual
             .executor()
             .advance_clock(Duration::from_millis(HOLD_REPEAT_STEP_MS));
         support::key_down(&mut fix.visual, key, true);
         settle(&mut fix.visual);
         last_thumb = (timeline_thumb_top(&mut fix.visual) - before).abs();
-        last_px = (offset_of(fix) - before_px).abs();
+        last_rows = (rows_of(fix).0 - before_rows).abs();
     }
     support::key_up(&mut fix.visual, key);
     settle(&mut fix.visual);
-    ((first_thumb, last_thumb), (first_px, last_px))
+    (
+        (first_thumb, last_thumb),
+        (first_rows, last_rows),
+        scrollable_rows,
+    )
 }
 
 fn assert_timeline_home_and_end(fix: &mut Fixture) {
@@ -588,23 +594,23 @@ fn b67_b75_timeline_focus_keys_scroll_load_history_follow_and_accelerate_when_he
     cx: &mut TestAppContext,
 ) {
     let mut fix = open_fixture(cx, "timeline-scroll-keys");
-    let mut items: Vec<Value> = (1..=TIMELINE_WITH_TOOL_MESSAGES)
+    let mut items: Vec<Value> = (1..=TIMELINE_BEFORE_TOOL_MESSAGES)
         .map(|n| message_item(n, MEDIUM_MESSAGE_LINES))
         .collect();
     items.push(tool_item());
+    items.extend(
+        (TIMELINE_AFTER_TOOL_START..=TIMELINE_AFTER_TOOL_END)
+            .map(|n| message_item(n, MEDIUM_MESSAGE_LINES)),
+    );
     let runs = vec![json!({"run_id": "r40", "ordinal": TOOL_ORDINAL, "status": "running"})];
     open_thread(&mut fix, thread_snapshot(items, runs));
 
     assert!(support::bounds_of(&mut fix.visual, TOOL_ROW_ID).is_some());
     focus_element_by_tab(&mut fix.visual, TOOL_HEADER_ID);
-    let composer_focused = with_main(&mut fix.visual, fix.window, |view, window, cx| {
-        view.composer_view()
-            .expect("composer")
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window)
-    });
-    assert!(!composer_focused);
+    assert!(!support::composer::composer_focused(
+        &mut fix.visual,
+        fix.window
+    ));
 
     let before_up = timeline_tops(&mut fix.visual);
     press_and_settle(&mut fix.visual, "up");
@@ -618,6 +624,15 @@ fn b67_b75_timeline_focus_keys_scroll_load_history_follow_and_accelerate_when_he
         "expected held up acceleration: first={first_step}, held={held_step}"
     );
 
+    // Scrolling the focused tool row out of view returns focus to the composer (08 B73),
+    // and with an empty composer Page Up, Page Down, Home and End keep scrolling (11 B75).
+    assert_timeline_page_keys(&mut fix);
+    press_and_settle(&mut fix.visual, "pageup");
+    assert!(support::bounds_of(&mut fix.visual, TOOL_ROW_ID).is_none());
+    assert!(
+        support::composer::composer_focused(&mut fix.visual, fix.window),
+        "expected composer focus after focused timeline row scrolled out (08 B73)"
+    );
     assert_timeline_page_keys(&mut fix);
     assert_timeline_home_and_end(&mut fix);
 }
@@ -658,22 +673,20 @@ fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers(cx: &mut TestAp
     let bar = support::bounds_of(&mut fix.visual, TIMELINE_BAR_ID).expect("bar");
     let thumb = support::bounds_of(&mut fix.visual, TIMELINE_THUMB_ID).expect("thumb");
     let travel = (bar.size.height.as_f32() - thumb.size.height.as_f32()).max(1.0);
-    let end_offset = with_main(&mut fix.visual, fix.window, |view, _, cx| {
-        view.timeline_scroll_offset_px(cx)
-    });
-    let ((first_thumb, held_thumb), (first_px, held_px)) = held_thumb_step_pair(&mut fix, "pageup");
-    let expected_share = first_px / end_offset.max(1.0) * travel;
+    let ((first_thumb, held_thumb), (first_rows, held_rows), scrollable_rows) =
+        held_thumb_step_pair(&mut fix, "pageup");
+    let expected_share = first_rows / scrollable_rows.max(1.0) * travel;
     assert!(
-        first_thumb <= expected_share + PAGE_THUMB_SHARE_TOLERANCE,
-        "first pageup thumb jumped beyond share: first_thumb={first_thumb}, share={expected_share}"
+        (first_thumb - expected_share).abs() <= PAGE_THUMB_SHARE_TOLERANCE,
+        "first pageup thumb off row share: first_thumb={first_thumb}, share={expected_share}"
     );
     assert!(
-        first_px > 0.0,
-        "expected pageup scroll: first_px={first_px}"
+        first_rows > 0.0,
+        "expected pageup row scroll: first_rows={first_rows}"
     );
     assert!(
-        held_px > first_px,
-        "expected held pageup scroll acceleration: first_px={first_px}, held_px={held_px}"
+        held_rows > first_rows,
+        "expected held pageup row acceleration: first_rows={first_rows}, held_rows={held_rows}"
     );
     assert!(
         held_thumb > first_thumb,

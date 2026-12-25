@@ -287,6 +287,7 @@ fn verify_scaled_restart(
                     win.rect.width, win.rect.height
                 ));
             }
+            wait_scaled_restart_painted(cfg, &win, tag);
             close_and_verify_scale_exit(cfg, &win, &mut child, pid, real_server, tag, out);
         }
         Err(msg) => {
@@ -295,6 +296,26 @@ fn verify_scaled_restart(
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+fn wait_scaled_restart_painted(cfg: &ScaleConfig, win: &WindowInfo, tag: &str) {
+    let restart_png = cfg.out_dir.join(format!("{tag}-restart.png"));
+    let pic_rect = capture_rect_for_scale(
+        cfg.backend.kind(),
+        win.rect,
+        cfg.scale_percent,
+        cfg.backend.uses_physical_rect(),
+    );
+    let paint_deadline = Instant::now() + VIEW_TIMEOUT;
+    while Instant::now() < paint_deadline {
+        if cfg.backend.screenshot(&restart_png).is_ok()
+            && let Ok(img) = load_png(&restart_png)
+            && check_scaled_sharpness(&img, pic_rect, cfg.scale_percent).is_ok_and(|rep| rep.ok)
+        {
+            break;
+        }
+        thread::sleep(POLL_STEP);
     }
 }
 

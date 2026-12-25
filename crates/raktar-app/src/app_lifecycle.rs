@@ -663,11 +663,12 @@ fn shutdown_app(cx: &mut App) {
         // Quit cannot report a failed worker join to the person.
     }
     if let Some(record) = runtime.placement.flush_on_quit() {
-        let saved = match runtime.store.as_ref() {
-            Some(store) => store.save_window_placement(&record),
+        let saved = runtime.placement.saved_record(record);
+        let written = match runtime.store.as_ref() {
+            Some(store) => store.save_saved_window_placement(&saved),
             None => Ok(()),
         };
-        if let Err(_error) = saved {
+        if let Err(_error) = written {
             // No window remains to report a failed placement write during quit.
         } else {
             runtime.placement.mark_saved();
@@ -685,8 +686,9 @@ pub(crate) fn poll_placement(now: Duration, cx: &mut App) {
     let Some(record) = runtime.placement.take_due_record(now) else {
         return;
     };
+    let saved = runtime.placement.saved_record(record);
     match runtime.store.as_ref() {
-        Some(store) => match store.save_window_placement(&record) {
+        Some(store) => match store.save_saved_window_placement(&saved) {
             Ok(()) => runtime.placement.mark_saved(),
             Err(_error) => runtime.placement.retry_after_failure(now),
         },
@@ -748,8 +750,9 @@ pub(crate) fn save_placement_on_close(window: &mut Window, cx: &mut App) {
     let (bounds, maximized) = window_bounds_of(window);
     let runtime = cx.global_mut::<AppRuntime>();
     let record = runtime.placement.close_record(bounds, maximized);
+    let saved = runtime.placement.saved_record(record);
     if let Some(store) = runtime.store.as_ref() {
-        match store.save_window_placement(&record) {
+        match store.save_saved_window_placement(&saved) {
             Ok(()) => runtime.placement.mark_saved(),
             Err(_error) => runtime
                 .placement

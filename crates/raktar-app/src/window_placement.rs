@@ -37,6 +37,58 @@ impl Placement {
     }
 }
 
+/// Which placement fields the platform lets the app choose and read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementMode {
+    PositionAndSize,
+    SizeOnly,
+}
+
+/// Stored window placement record with optional coordinates for Wayland.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedPlacement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
+}
+
+impl SavedPlacement {
+    pub fn is_valid(&self) -> bool {
+        self.width >= WINDOW_MIN_WIDTH
+            && self.height >= WINDOW_MIN_HEIGHT
+            && self.x.is_some() == self.y.is_some()
+    }
+
+    pub fn from_placement(placement: Placement, mode: PlacementMode) -> Self {
+        let (x, y) = match mode {
+            PlacementMode::PositionAndSize => (Some(placement.x), Some(placement.y)),
+            PlacementMode::SizeOnly => (None, None),
+        };
+        Self {
+            x,
+            y,
+            width: placement.width,
+            height: placement.height,
+            maximized: placement.maximized,
+        }
+    }
+
+    pub fn into_placement(self) -> Placement {
+        Placement {
+            x: self.x.unwrap_or(0),
+            y: self.y.unwrap_or(0),
+            width: self.width,
+            height: self.height,
+            maximized: self.maximized,
+        }
+    }
+}
+
 /// A plain rectangle in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -74,10 +126,66 @@ pub fn initial_placement(
     saved: Option<Placement>,
     displays: &[Rect],
 ) -> Placement {
-    let restored = saved
-        .filter(Placement::is_valid)
-        .filter(|placement| fits_one_display(&placement.rect(), displays));
-    restored.unwrap_or_else(|| first_start_placement(free_area, main_display))
+    let saved = saved
+        .map(|placement| SavedPlacement::from_placement(placement, PlacementMode::PositionAndSize));
+    initial_placement_for_mode(
+        PlacementMode::PositionAndSize,
+        free_area,
+        main_display,
+        saved,
+        displays,
+    )
+}
+
+/// Placement of the main window on start for the active placement mode.
+pub fn initial_placement_for_mode(
+    mode: PlacementMode,
+    free_area: Option<Rect>,
+    main_display: Option<Rect>,
+    saved: Option<SavedPlacement>,
+    displays: &[Rect],
+) -> Placement {
+    match mode {
+        PlacementMode::PositionAndSize => {
+            let restored = saved
+                .filter(SavedPlacement::is_valid)
+                .filter(|record| record.x.is_some() && record.y.is_some())
+                .map(SavedPlacement::into_placement)
+                .filter(|placement| fits_one_display(&placement.rect(), displays));
+            restored.unwrap_or_else(|| first_start_placement(free_area, main_display))
+        }
+        PlacementMode::SizeOnly => {
+            let restored = saved
+                .filter(SavedPlacement::is_valid)
+                .filter(|record| size_fits_one_display(record.width, record.height, displays))
+                .map(|record| Placement {
+                    x: 0,
+                    y: 0,
+                    width: record.width,
+                    height: record.height,
+                    maximized: record.maximized,
+                });
+            restored.unwrap_or_else(|| {
+                let primary = main_display.or_else(|| displays.first().copied());
+                let first = first_start_placement(free_area, primary);
+                Placement {
+                    x: 0,
+                    y: 0,
+                    width: first.width,
+                    height: first.height,
+                    maximized: false,
+                }
+            })
+        }
+    }
+}
+
+/// Whether the window size fits one display with the edge allowance of B8.
+pub fn size_fits_one_display(width: i32, height: i32, displays: &[Rect]) -> bool {
+    displays.iter().any(|display| {
+        width <= display.width.saturating_add(DISPLAY_EDGE_ALLOWANCE)
+            && height <= display.height.saturating_add(DISPLAY_EDGE_ALLOWANCE)
+    })
 }
 
 fn first_start_placement(free_area: Option<Rect>, main_display: Option<Rect>) -> Placement {
@@ -121,17 +229,31 @@ fn fits_display(rect: &Rect, display: &Rect) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlacementTracker {
     placement: Placement,
+    mode: PlacementMode,
     dirty: bool,
     due_at: Option<Duration>,
 }
 
 impl PlacementTracker {
     pub fn new(placement: Placement) -> Self {
+        Self::new_with_mode(placement, PlacementMode::PositionAndSize)
+    }
+
+    pub fn new_with_mode(placement: Placement, mode: PlacementMode) -> Self {
         Self {
             placement,
+            mode,
             dirty: false,
             due_at: None,
         }
+    }
+
+    pub fn mode(&self) -> PlacementMode {
+        self.mode
+    }
+
+    pub fn saved_record(&self, placement: Placement) -> SavedPlacement {
+        SavedPlacement::from_placement(placement, self.mode)
     }
 
     pub fn placement(&self) -> Placement {
@@ -221,6 +343,40 @@ mod tests {
             height,
             maximized,
         }
+    }
+
+    fn rect(width: i32, height: i32) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
+    fn saved(
+        x: Option<i32>,
+        y: Option<i32>,
+        width: i32,
+        height: i32,
+        maximized: bool,
+    ) -> SavedPlacement {
+        SavedPlacement {
+            x,
+            y,
+            width,
+            height,
+            maximized,
+        }
+    }
+
+    fn restore_mode(
+        mode: PlacementMode,
+        area: Option<Rect>,
+        saved_record: Option<SavedPlacement>,
+        displays: &[Rect],
+    ) -> Placement {
+        initial_placement_for_mode(mode, area, area, saved_record, displays)
     }
 
     fn first_start(area: Rect) -> Placement {
@@ -454,6 +610,131 @@ mod tests {
         assert_eq!(
             initial_placement(Some(free), Some(small), Some(saved), &[small]),
             placement(133, 0, 1100, 728, false)
+        );
+    }
+
+    #[test]
+    fn b76_a40_wayland_restores_size_and_maximized_ignoring_saved_position() {
+        let laptop = rect(1280, 800);
+        let with_position = saved(Some(90), Some(10), 1260, 790, false);
+        assert_eq!(
+            restore_mode(
+                PlacementMode::PositionAndSize,
+                Some(laptop),
+                Some(with_position),
+                &[laptop]
+            ),
+            placement(90, 10, 1100, 780, false)
+        );
+        assert_eq!(
+            restore_mode(
+                PlacementMode::SizeOnly,
+                Some(laptop),
+                Some(with_position),
+                &[laptop]
+            ),
+            placement(0, 0, 1260, 790, false)
+        );
+        let maximized_size_only = saved(None, None, 1260, 790, true);
+        assert_eq!(
+            restore_mode(
+                PlacementMode::SizeOnly,
+                Some(laptop),
+                Some(maximized_size_only),
+                &[laptop]
+            ),
+            placement(0, 0, 1260, 790, true)
+        );
+    }
+
+    #[test]
+    fn b76_a40_wayland_rejects_oversized_or_invalid_and_uses_first_display_when_primary_missing() {
+        let laptop = rect(1280, 800);
+        let oversized = saved(None, None, 1600, 1000, false);
+        assert_eq!(
+            restore_mode(PlacementMode::SizeOnly, None, Some(oversized), &[laptop]),
+            placement(0, 0, 1100, 780, false)
+        );
+        let too_small = saved(None, None, 399, 600, true);
+        assert_eq!(
+            restore_mode(PlacementMode::SizeOnly, None, Some(too_small), &[laptop]),
+            placement(0, 0, 1100, 780, false)
+        );
+        let small = rect(1024, 720);
+        assert_eq!(
+            restore_mode(PlacementMode::SizeOnly, None, None, &[small]),
+            placement(0, 0, 1024, 720, false)
+        );
+    }
+
+    #[test]
+    fn b76_stored_data_loads_frozen_v0_1_0_json_and_writes_size_only_on_wayland() {
+        let frozen_v0_1_0 = r#"{"x":90,"y":10,"width":1260,"height":790,"maximized":false}"#;
+        let loaded: SavedPlacement =
+            serde_json::from_str(frozen_v0_1_0).expect("parse v0.1.0 placement");
+        assert!(loaded.is_valid());
+        assert_eq!(loaded, saved(Some(90), Some(10), 1260, 790, false));
+        let (wide, laptop) = (display(), rect(1280, 800));
+        assert_eq!(
+            restore_mode(
+                PlacementMode::PositionAndSize,
+                Some(wide),
+                Some(loaded),
+                &[wide]
+            ),
+            placement(90, 10, 1260, 790, false)
+        );
+        assert_eq!(
+            restore_mode(
+                PlacementMode::SizeOnly,
+                Some(laptop),
+                Some(loaded),
+                &[laptop]
+            ),
+            placement(0, 0, 1260, 790, false)
+        );
+        let size_only = SavedPlacement::from_placement(
+            placement(90, 10, 1260, 790, true),
+            PlacementMode::SizeOnly,
+        );
+        let serialized = serde_json::to_string(&size_only).expect("serialize size-only placement");
+        assert!(!serialized.contains("\"x\"") && !serialized.contains("\"y\""));
+        let round_tripped: SavedPlacement =
+            serde_json::from_str(&serialized).expect("parse size-only placement");
+        assert_eq!(round_tripped, size_only);
+        assert!(round_tripped.is_valid());
+        assert_eq!(
+            restore_mode(
+                PlacementMode::PositionAndSize,
+                Some(wide),
+                Some(round_tripped),
+                &[wide]
+            ),
+            first_start(wide)
+        );
+        let only_x: SavedPlacement =
+            serde_json::from_str(r#"{"x":90,"width":1260,"height":790,"maximized":false}"#)
+                .expect("parse x-only placement");
+        let only_y: SavedPlacement =
+            serde_json::from_str(r#"{"y":10,"width":1260,"height":790,"maximized":false}"#)
+                .expect("parse y-only placement");
+        assert!(!only_x.is_valid() && !only_y.is_valid());
+        let unknown = r#"{"x":90,"y":10,"width":1260,"height":790,"maximized":false,"extra":1}"#;
+        assert!(serde_json::from_str::<SavedPlacement>(unknown).is_err());
+        let wayland_tracker = PlacementTracker::new_with_mode(
+            placement(10, 20, 900, 700, true),
+            PlacementMode::SizeOnly,
+        );
+        assert_eq!(wayland_tracker.mode(), PlacementMode::SizeOnly);
+        assert_eq!(
+            wayland_tracker.saved_record(placement(10, 20, 900, 700, true)),
+            saved(None, None, 900, 700, true)
+        );
+        let default_tracker = PlacementTracker::new(placement(10, 20, 900, 700, false));
+        assert_eq!(default_tracker.mode(), PlacementMode::PositionAndSize);
+        assert_eq!(
+            default_tracker.saved_record(placement(10, 20, 900, 700, false)),
+            saved(Some(10), Some(20), 900, 700, false)
         );
     }
 }

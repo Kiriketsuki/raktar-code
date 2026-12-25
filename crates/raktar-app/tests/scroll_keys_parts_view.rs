@@ -292,14 +292,16 @@ fn open_thread(fix: &mut Fixture, data: ThreadData) {
 
 fn timeline_tops(visual: &mut VisualTestContext) -> BTreeMap<String, f32> {
     let mut tops = BTreeMap::new();
-    for i in 1..=COMPOSER_LONG_MESSAGE_COUNT {
+    for i in 1..=TIMELINE_AFTER_TOOL_END {
         let key = format!("timeline-row-m{i}");
         if let Some(bounds) = support::bounds_of(visual, &key) {
             tops.insert(key, bounds.origin.y.as_f32());
         }
     }
-    if let Some(bounds) = support::bounds_of(visual, TOOL_ROW_ID) {
-        tops.insert(TOOL_ROW_ID.to_string(), bounds.origin.y.as_f32());
+    for key in [TOOL_ROW_ID, "timeline-row-a16"] {
+        if let Some(bounds) = support::bounds_of(visual, key) {
+            tops.insert(key.to_string(), bounds.origin.y.as_f32());
+        }
     }
     tops
 }

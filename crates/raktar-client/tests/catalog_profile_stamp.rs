@@ -15,7 +15,7 @@ use raktar_client::{
     CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ConnectionState, ProfileStamp,
     SNAPSHOT_RESUME_MAX_AGE, SnapshotStamp,
 };
-use raktar_wire::{CatalogSnapshot, Envelope, EnvelopeKind};
+use raktar_wire::{CatalogSnapshot, Envelope, EnvelopeKind, EnvironmentPart, EnvironmentUpdate};
 use serde_json::{Value, json};
 
 const FIRST_VERSION: &str = "2.4.1";
@@ -359,5 +359,107 @@ fn b15_01_b13_queued_catalog_subscription_keeps_delivering_connection_profile() 
         first_event,
         Some(CatalogStreamEvent::Snapshot(ref snap)) if snap.cursor == BASE_CURSOR
     ));
+    client.shutdown().expect("shutdown client");
+}
+
+fn live_profile_json(version: &str, migration: Option<i64>) -> Value {
+    let mut profile = json!({
+        "environment_identity": CARD_IDENTITY,
+        "display_name": "Workstation",
+        "server_version": version,
+        "protocol_version": 1,
+    });
+    if let Some(head) = migration {
+        profile["migration_head"] = json!(head);
+    }
+    profile
+}
+
+fn run_same_connection_update_socket(stream: TcpStream, drop_rx: mpsc::Receiver<()>) {
+    let mut ws = accept_websocket(stream);
+    let env_sub = read_envelope(&mut ws);
+    let env_id = env_sub.id.expect("handshake id");
+    send_envelope(
+        &mut ws,
+        &environment_snapshot(&env_id, CARD_IDENTITY, FIRST_VERSION, FIRST_MIGRATION),
+    );
+    let _ = read_envelope(&mut ws);
+    let (mut cat_seen, mut live_env_id) = (false, None);
+    while !cat_seen || live_env_id.is_none() {
+        let frame = read_envelope(&mut ws);
+        if frame.kind == EnvelopeKind::Subscribe && frame.name == "catalog" {
+            cat_seen = true;
+        } else if frame.kind == EnvelopeKind::Subscribe && frame.name == "environment" {
+            let id = frame.id.expect("live env id");
+            send_envelope(
+                &mut ws,
+                &environment_snapshot(&id, CARD_IDENTITY, FIRST_VERSION, FIRST_MIGRATION),
+            );
+            live_env_id = Some(id);
+        }
+    }
+    let update = EnvironmentUpdate {
+        part: EnvironmentPart::EnvironmentProfile,
+        value: live_profile_json(FIRST_VERSION, SECOND_MIGRATION),
+    };
+    let frame = Envelope::new(
+        EnvelopeKind::Update,
+        live_env_id,
+        "environment",
+        serde_json::to_value(update).expect("update value"),
+    )
+    .expect("update frame");
+    send_envelope(&mut ws, &frame);
+    let _ = drop_rx.recv_timeout(common::WAIT);
+    let _ = ws.close(None);
+}
+
+#[test]
+fn b15_01_b13_live_profile_update_updates_open_subscription_without_crossing_connections() {
+    let (drop_tx, drop_rx) = mpsc::channel();
+    let drop_slot = Arc::new(Mutex::new(Some(drop_rx)));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let base = spawn_scripted(move |mut stream| {
+        if !peek_request_line(&stream).starts_with(SOCKET_PATH_PREFIX) {
+            answer_http(&mut stream);
+            return;
+        }
+        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            let rx = drop_slot
+                .lock()
+                .expect("drop lock")
+                .take()
+                .expect("drop rx");
+            run_same_connection_update_socket(stream, rx);
+        } else {
+            answer_handshake(stream, SECOND_VERSION, FIRST_MIGRATION, None);
+        }
+    });
+
+    let (client, updates) = start_client(base);
+    wait_connected(&updates);
+    let catalog_sub = client.subscribe_catalog(None).expect("subscribe catalog");
+    let mut env_sub = client.subscribe_environment().expect("subscribe env");
+    let _ = block_on(async { tokio::time::timeout(common::WAIT, env_sub.next()).await })
+        .expect("env snapshot");
+    let _ = block_on(async { tokio::time::timeout(common::WAIT, env_sub.next()).await })
+        .expect("env update");
+    let updated_on_conn1 = ProfileStamp {
+        server_version: FIRST_VERSION.to_string(),
+        migration_head: SECOND_MIGRATION,
+    };
+    assert_eq!(catalog_sub.profile_stamp(), Some(updated_on_conn1.clone()));
+
+    drop_tx.send(()).expect("drop conn1");
+    wait_state(&updates, ConnectionState::Reconnecting);
+    wait_connected(&updates);
+    assert_eq!(
+        client.profile_stamp(),
+        Some(ProfileStamp {
+            server_version: SECOND_VERSION.to_string(),
+            migration_head: FIRST_MIGRATION,
+        })
+    );
+    assert_eq!(catalog_sub.profile_stamp(), Some(updated_on_conn1));
     client.shutdown().expect("shutdown client");
 }

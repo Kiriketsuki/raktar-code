@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use raktar_wire::{Envelope, EnvelopeKind, SubscribeRequest};
+use raktar_wire::{
+    ENVIRONMENT_STREAM, Envelope, EnvelopeKind, EnvironmentPart, EnvironmentUpdate,
+    SubscribeRequest,
+};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
@@ -31,6 +34,7 @@ const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
 const ATTEMPT_STOPPED_MESSAGE: &str = "the connection attempt stopped";
 const PING_TIME_LIMIT_MESSAGE: &str = "the socket ping reached its time limit";
 const SOCKET_WRITE_TIME_LIMIT_MESSAGE: &str = "the socket write reached its time limit";
+const ENVIRONMENT_PROFILE_FIELD: &str = "environment_profile";
 
 enum LoopEvent {
     Control(Option<ClientControl>),
@@ -238,6 +242,13 @@ impl ConnectionLoop {
         self.profile_stamp.send_replace((next_generation, stamp));
     }
 
+    fn update_live_profile_stamp(&self, stamp: Option<ProfileStamp>) {
+        self.set_profile_stamp(stamp.clone());
+        for entry in &self.subscriptions {
+            entry.set_profile_stamp(stamp.clone());
+        }
+    }
+
     fn on_retry(&mut self) {
         let previous = self.supervisor.state();
         let (next, effect) = self.supervisor.clone().on_manual_retry(Instant::now());
@@ -428,6 +439,9 @@ impl ConnectionLoop {
         match result {
             Ok(SocketMessage::Envelope(envelope)) => {
                 self.supervisor = self.supervisor.clone().on_frame(Instant::now());
+                if let Some(next_stamp) = profile_stamp_from_envelope(&envelope) {
+                    self.update_live_profile_stamp(next_stamp);
+                }
                 route_envelope(&mut self.subscriptions, envelope);
             }
             Ok(SocketMessage::Ping) | Ok(SocketMessage::Pong) => {
@@ -496,6 +510,28 @@ impl ConnectionLoop {
             self.socket = None;
             self.drop_socket_and_subscriptions(error);
         }
+    }
+}
+
+fn profile_stamp_from_envelope(envelope: &Envelope) -> Option<Option<ProfileStamp>> {
+    if envelope.name != ENVIRONMENT_STREAM {
+        return None;
+    }
+    match envelope.kind {
+        EnvelopeKind::Snapshot => {
+            let profile = envelope.payload.get(ENVIRONMENT_PROFILE_FIELD)?;
+            Some(ProfileStamp::from_environment_profile(profile))
+        }
+        EnvelopeKind::Update => {
+            let update =
+                serde_json::from_value::<EnvironmentUpdate>(envelope.payload.clone()).ok()?;
+            if update.part == EnvironmentPart::EnvironmentProfile {
+                Some(ProfileStamp::from_environment_profile(&update.value))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 

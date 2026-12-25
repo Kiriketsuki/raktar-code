@@ -503,26 +503,12 @@ impl LocalConnectionShell {
         if events.is_empty() {
             return;
         }
-        let snapshot_profile = self.catalog_snapshot_profile(delivery_profile);
         for event in events {
             self.apply_to_controller(|controller| {
-                controller.catalog_event_with_profile(event, snapshot_profile.as_ref(), now)
+                controller.catalog_event_with_profile(event, delivery_profile.as_ref(), now)
             });
         }
         self.sync_client_profile();
-    }
-
-    fn catalog_snapshot_profile(
-        &self,
-        delivery_profile: Option<ProfileStamp>,
-    ) -> Option<ProfileStamp> {
-        if let Some(link) = self.environment.as_ref()
-            && let EnvironmentViewData::Live(parts) = link.current_view()
-            && self.catalog_subscription.is_some()
-        {
-            return ProfileStamp::from_environment_profile(&parts.environment_profile);
-        }
-        delivery_profile
     }
 
     fn drain_thread_events(&mut self, now: Instant) {

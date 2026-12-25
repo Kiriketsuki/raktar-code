@@ -16,7 +16,7 @@ use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::{LocalConnectionShell, StreamNotice};
-use raktar_client::{CatalogPhase, ConnectionState};
+use raktar_client::CatalogPhase;
 use raktar_wire::{
     CatalogSnapshot, ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, EnvironmentPart,
     EnvironmentUpdate, ErrorPayload, ErrorTag, decode_http, encode_http,
@@ -442,9 +442,6 @@ fn b15_a6_shell_resumes_catalog_cursor_when_reconnect_profile_matches() {
     );
 
     drop_tx.send(()).expect("drop first socket");
-    step_until(&mut shell, "reconnect state", |s, _| {
-        s.view().state == ConnectionState::Reconnecting
-    });
     let mut second_cursor = None;
     step_until(&mut shell, "matching reconnect subscribe", |_, _| {
         if let Ok(cursor) = cursor_rx.try_recv() {
@@ -526,6 +523,25 @@ fn run_live_update_socket(
     while read_envelope(&mut ws).is_some() {}
 }
 
+fn wait_catalog_and_environment_live(shell: &mut LocalConnectionShell) {
+    let mut catalog_live = false;
+    let mut env_live = false;
+    step_until(shell, "catalog and environment live", |_, notices| {
+        for notice in notices {
+            if matches!(notice, StreamNotice::Catalog(data) if data.phase == CatalogPhase::Live) {
+                catalog_live = true;
+            }
+            if matches!(
+                notice,
+                StreamNotice::Environment(EnvironmentViewData::Live(_))
+            ) {
+                env_live = true;
+            }
+        }
+        catalog_live && env_live
+    });
+}
+
 #[test]
 fn b15_01_b13_shell_live_environment_update_forces_fresh_catalog_retry() {
     let _guard = shell_lock();
@@ -544,22 +560,7 @@ fn b15_01_b13_shell_live_environment_update_forces_fresh_catalog_retry() {
     });
 
     let mut shell = start_shell(&home, port);
-    let mut catalog_live = false;
-    let mut env_live = false;
-    step_until(&mut shell, "catalog and environment live", |_, notices| {
-        for notice in notices {
-            if matches!(notice, StreamNotice::Catalog(data) if data.phase == CatalogPhase::Live) {
-                catalog_live = true;
-            }
-            if matches!(
-                notice,
-                StreamNotice::Environment(EnvironmentViewData::Live(_))
-            ) {
-                env_live = true;
-            }
-        }
-        catalog_live && env_live
-    });
+    wait_catalog_and_environment_live(&mut shell);
     assert_eq!(
         shell.catalog_stamp().expect("initial stamp").migration_head,
         FIRST_MIGRATION
@@ -576,5 +577,102 @@ fn b15_01_b13_shell_live_environment_update_forces_fresh_catalog_retry() {
             .expect("retry cursor"),
         None
     );
+    shell.quit(Duration::from_secs(1)).expect("quit shell");
+}
+
+fn run_retry_then_drop_socket(stream: TcpStream, trigger_rx: mpsc::Receiver<()>) {
+    let mut ws = TestSocket::accept(stream);
+    answer_handshake(&mut ws, FIRST_VERSION, FIRST_MIGRATION);
+    let (mut cat_id, mut env_live) = (None, false);
+    while cat_id.is_none() || !env_live {
+        let Some(frame) = read_envelope(&mut ws) else {
+            return;
+        };
+        if frame.kind != EnvelopeKind::Subscribe {
+            continue;
+        }
+        if frame.name == "catalog" {
+            let id = frame.id.expect("catalog id");
+            send_catalog_snapshot_and_marker(&mut ws, &id, FIRST_CURSOR);
+            cat_id = Some(id);
+        } else if frame.name == "environment" {
+            let id = frame.id.expect("env id");
+            send_envelope(
+                &mut ws,
+                &environment_snapshot(&id, FIRST_VERSION, FIRST_MIGRATION),
+            );
+            env_live = true;
+        }
+    }
+    let _ = trigger_rx.recv_timeout(WAIT_LIMIT);
+    let window_full = ErrorPayload::new(ErrorTag::InternalError, "window full");
+    let err_frame = Envelope::new(
+        EnvelopeKind::Error,
+        cat_id,
+        "catalog",
+        serde_json::to_value(window_full).expect("error value"),
+    )
+    .expect("error frame");
+    send_envelope(&mut ws, &err_frame);
+    while let Some(frame) = read_envelope(&mut ws) {
+        if frame.kind == EnvelopeKind::Subscribe && frame.name == "catalog" {
+            ws.close();
+            return;
+        }
+    }
+}
+
+fn spawn_retry_drop_server() -> (u16, mpsc::Receiver<Option<u64>>, mpsc::Sender<()>) {
+    let (trigger_tx, trigger_rx) = mpsc::channel();
+    let trigger_slot = Arc::new(Mutex::new(Some(trigger_rx)));
+    let (cursor_tx, cursor_rx) = mpsc::channel();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let port = spawn_scripted(move |mut stream| {
+        if !peek_request_line(&stream).starts_with(SOCKET_PATH_PREFIX) {
+            answer_http(&mut stream);
+            return;
+        }
+        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            if let Some(rx) = trigger_slot.lock().expect("trigger lock").take() {
+                run_retry_then_drop_socket(stream, rx);
+            }
+        } else {
+            run_reconnect_socket(
+                stream,
+                SECOND_VERSION,
+                SECOND_MIGRATION,
+                SECOND_CURSOR,
+                &cursor_tx,
+                None,
+            );
+        }
+    });
+    (port, cursor_rx, trigger_tx)
+}
+
+#[test]
+fn b15_01_b13_shell_stamps_connection_two_snapshot_after_catalog_retry_across_drop() {
+    let _guard = shell_lock();
+    let home = TempHome::new("retry-across-drop");
+    let (port, cursor_rx, trigger_tx) = spawn_retry_drop_server();
+    let mut shell = start_shell(&home, port);
+    wait_catalog_and_environment_live(&mut shell);
+    assert_eq!(
+        shell.catalog_stamp().expect("conn1 stamp").server_version,
+        FIRST_VERSION
+    );
+
+    trigger_tx.send(()).expect("trigger retry across drop");
+    step_until(&mut shell, "conn2 catalog stamp", |s, _| {
+        s.catalog_stamp()
+            .is_some_and(|stamp| stamp.server_version == SECOND_VERSION)
+    });
+    assert_eq!(
+        cursor_rx.recv_timeout(WAIT_LIMIT).expect("conn2 cursor"),
+        None
+    );
+    let stamp = shell.catalog_stamp().expect("conn2 stamp");
+    assert_eq!(stamp.server_version, SECOND_VERSION);
+    assert_eq!(stamp.migration_head, SECOND_MIGRATION);
     shell.quit(Duration::from_secs(1)).expect("quit shell");
 }

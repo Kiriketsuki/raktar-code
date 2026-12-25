@@ -443,7 +443,7 @@ pub fn check_url_opener_capture(raw: &str, expected_url: &str) -> Result<(), Str
             return Err(format!("non-web address escaped to opener: {line}"));
         }
     }
-    if !lines.iter().any(|line| *line == expected_url) {
+    if !lines.contains(&expected_url) {
         return Err(format!(
             "expected url '{expected_url}' not in opener capture: {lines:?}"
         ));

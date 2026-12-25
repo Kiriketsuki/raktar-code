@@ -185,3 +185,31 @@ fn binding_kind_words(kind: &ClientErrorKind) -> Option<&'static str> {
         ClientErrorKind::Server(_) => None,
     }
 }
+
+pub fn binding_row_id(index: usize) -> String {
+    format!("keyboard-binding-row-{index}")
+}
+
+pub fn binding_record_id(index: usize) -> String {
+    format!("keyboard-binding-record-{index}")
+}
+
+pub fn binding_clear_id(index: usize) -> String {
+    format!("keyboard-binding-clear-{index}")
+}
+
+pub fn binding_save_id(index: usize) -> String {
+    format!("keyboard-binding-save-{index}")
+}
+
+pub fn binding_reset_id(index: usize) -> String {
+    format!("keyboard-binding-reset-{index}")
+}
+
+pub fn binding_conflict_id(index: usize) -> String {
+    format!("keyboard-binding-conflict-{index}")
+}
+
+pub fn binding_condition_id(index: usize) -> String {
+    format!("keyboard-binding-condition-{index}")
+}

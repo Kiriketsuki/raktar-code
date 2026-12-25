@@ -123,6 +123,16 @@ pub fn render_selectable_notice_text(
     apply_selectable_text_cursor(element)
 }
 
+pub(crate) fn is_primary_copy_key(event: &KeyDownEvent, cx: &gpui::App) -> bool {
+    let modifiers = event.keystroke.modifiers;
+    event.keystroke.key.eq_ignore_ascii_case("c")
+        && modifiers.secondary(cx)
+        && !modifiers.shift
+        && !modifiers.alt
+        && !modifiers.function
+        && (modifiers.control ^ modifiers.platform)
+}
+
 fn attach_text_handlers(
     element: Stateful<Div>,
     styled: StyledText,
@@ -134,7 +144,7 @@ fn attach_text_handlers(
     let move_layout = styled.layout().clone();
     let on_finish_move = Rc::clone(&actions.on_finish);
     let on_finish_out = Rc::clone(&actions.on_finish);
-    element
+    let element = element
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, window, cx| {
@@ -161,17 +171,21 @@ fn attach_text_handlers(
         })
         .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
             on_finish_out(window, cx)
-        })
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if has_selection
-                && event.keystroke.key.eq_ignore_ascii_case("c")
-                && event.keystroke.modifiers.secondary(cx)
-            {
-                (actions.on_copy)(window, cx);
-                cx.stop_propagation();
-            }
-        })
-        .child(styled)
+        });
+    attach_copy_key_handler(element, has_selection, actions.on_copy).child(styled)
+}
+
+fn attach_copy_key_handler(
+    element: Stateful<Div>,
+    has_selection: bool,
+    on_copy: NoticeCopyAction,
+) -> Stateful<Div> {
+    element.on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if has_selection && is_primary_copy_key(event, cx) {
+            on_copy(window, cx);
+            cx.stop_propagation();
+        }
+    })
 }
 
 fn selection_highlights(

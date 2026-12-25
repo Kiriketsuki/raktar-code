@@ -12,8 +12,9 @@ use raktar_client::ConnectionState;
 use crate::a11y_label::as_accessible_label;
 use crate::client_ids::random_id_source;
 use crate::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, record_pending_check_return,
-    restore_pending_focus_if_returned, sync_focus_origin, window_focus_origin, with_control_hint,
+    ControlLook, apply_control_look, control_focus_handle, has_pending_focus_return_for,
+    record_pending_check_return, restore_pending_focus_if_returned, sync_focus_origin,
+    window_focus_origin, with_control_hint,
 };
 use crate::control_look_rule::FocusOrigin;
 use crate::environment_bindings::parse_chord;
@@ -50,33 +51,10 @@ const SAVE_HINT: &str = "Select to save the shortcut";
 const RESET_HINT: &str = "Select to reset to the default shortcut";
 const ROW_STEP_ONE: usize = 1;
 
-pub fn binding_row_id(index: usize) -> String {
-    format!("keyboard-binding-row-{index}")
-}
-
-pub fn binding_record_id(index: usize) -> String {
-    format!("keyboard-binding-record-{index}")
-}
-
-pub fn binding_clear_id(index: usize) -> String {
-    format!("keyboard-binding-clear-{index}")
-}
-
-pub fn binding_save_id(index: usize) -> String {
-    format!("keyboard-binding-save-{index}")
-}
-
-pub fn binding_reset_id(index: usize) -> String {
-    format!("keyboard-binding-reset-{index}")
-}
-
-pub fn binding_conflict_id(index: usize) -> String {
-    format!("keyboard-binding-conflict-{index}")
-}
-
-pub fn binding_condition_id(index: usize) -> String {
-    format!("keyboard-binding-condition-{index}")
-}
+pub use crate::keyboard_bindings_texts::{
+    binding_clear_id, binding_condition_id, binding_conflict_id, binding_record_id,
+    binding_reset_id, binding_row_id, binding_save_id,
+};
 
 struct RowFocusHandles {
     record: FocusHandle,
@@ -116,8 +94,8 @@ pub struct KeyboardBindingsPage {
     page_bar: Entity<ScrollBarView>,
     row_focus: HashMap<BindingRowId, RowFocusHandles>,
     record_blur_sub: Option<(BindingRowId, Subscription)>,
-    pending_return_row: Option<(BindingRowId, String)>,
-    pending_focus_fallback: Option<FocusHandle>,
+    pending_return_row: Option<(BindingRowId, String, FocusHandle)>,
+    pending_focus_fallback: Option<(FocusHandle, FocusHandle)>,
     last_environment: Option<EnvironmentViewData>,
     last_connected: Option<bool>,
     last_name: Option<String>,
@@ -177,6 +155,8 @@ impl KeyboardBindingsPage {
             return;
         }
         self.open = false;
+        self.pending_return_row = None;
+        self.pending_focus_fallback = None;
         let bar = self.page_bar.clone();
         bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         self.apply_event(KeyboardBindingsEvent::Leave, cx);
@@ -325,9 +305,9 @@ impl KeyboardBindingsPage {
         }
     }
 
-    fn remember_pending_return(&mut self, row_id: BindingRowId) {
+    fn remember_pending_return(&mut self, row_id: BindingRowId, target: FocusHandle) {
         if let Some(row) = self.model.row(row_id) {
-            self.pending_return_row = Some((row_id, row.draft_chord.clone()));
+            self.pending_return_row = Some((row_id, row.draft_chord.clone(), target));
         }
     }
 
@@ -335,7 +315,7 @@ impl KeyboardBindingsPage {
         if self.model.save_in_flight() {
             return;
         }
-        let Some((old_id, chord)) = self.pending_return_row.take() else {
+        let Some((old_id, chord, original)) = self.pending_return_row.take() else {
             return;
         };
         if self.row_focus.contains_key(&old_id) {
@@ -352,7 +332,7 @@ impl KeyboardBindingsPage {
             .and_then(|row| self.row_focus.get(&row.id))
             .map(|handles| handles.record.clone())
         {
-            self.pending_focus_fallback = Some(handle);
+            self.pending_focus_fallback = Some((original, handle));
         }
     }
 
@@ -370,10 +350,12 @@ impl KeyboardBindingsPage {
 impl Render for KeyboardBindingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_record_blur(window, cx);
-        if let Some(fallback) = self.pending_focus_fallback.take() {
+        sync_focus_origin(window, cx);
+        if let Some((original, fallback)) = self.pending_focus_fallback.take()
+            && has_pending_focus_return_for(&original, window, cx)
+        {
             record_pending_check_return(fallback, window, cx);
         }
-        sync_focus_origin(window, cx);
         window.defer(cx, |window, cx| {
             let _ = restore_pending_focus_if_returned(window, cx);
         });
@@ -787,7 +769,7 @@ fn handle_binding_button_click(
         match *event {
             KeyboardBindingsEvent::ClearChord(_) => window.focus(target, cx),
             KeyboardBindingsEvent::SaveRow(id) | KeyboardBindingsEvent::ResetRow(id) => {
-                this.remember_pending_return(id);
+                this.remember_pending_return(id, target.clone());
                 record_pending_check_return(target.clone(), window, cx);
             }
             _ => {}

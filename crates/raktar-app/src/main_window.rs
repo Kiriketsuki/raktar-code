@@ -201,6 +201,22 @@ fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainW
     .detach();
 }
 
+struct MainWindowInternals {
+    applied_title: Option<String>,
+    retry_focus: FocusHandle,
+    _poll_task: Task<()>,
+}
+
+impl MainWindowInternals {
+    fn new(cx: &mut Context<MainWindow>) -> Self {
+        Self {
+            applied_title: None,
+            retry_focus: control_focus_handle(cx),
+            _poll_task: shell_poll_task(cx),
+        }
+    }
+}
+
 /// Main window view. Its content is a pure view model plus the top bar strip.
 pub struct MainWindow {
     pub(crate) state: MainViewState,
@@ -237,18 +253,16 @@ pub struct MainWindow {
     pub(crate) applied_shortcuts: AppliedShortcuts,
     pub(crate) binding_call:
         Option<std::sync::Arc<dyn crate::keyboard_bindings_wiring::BindingCall>>,
-    applied_title: Option<String>,
+    internals: MainWindowInternals,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
     pub(crate) close_focus: FocusHandle,
-    retry_focus: FocusHandle,
     pub(crate) home_focus: FocusHandle,
     pub(crate) notice_focus: FocusHandle,
     pub(crate) notice_copy_focus: FocusHandle,
     pub(crate) root_focus: FocusHandle,
     pub(crate) last_focus_area: FocusArea,
     pub(crate) last_focused_handle: Option<FocusHandle>,
-    _poll_task: Task<()>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -296,18 +310,16 @@ impl MainWindow {
             environment: EnvironmentViewData::NotReadYet,
             applied_shortcuts: initial_shortcuts(cx),
             binding_call: None,
-            applied_title: None,
+            internals: MainWindowInternals::new(cx),
             minimize_focus: control_focus_handle(cx),
             maximize_focus: control_focus_handle(cx),
             close_focus: control_focus_handle(cx),
-            retry_focus: control_focus_handle(cx),
             home_focus: control_focus_handle(cx),
             notice_focus: control_focus_handle(cx),
             notice_copy_focus: control_focus_handle(cx),
             root_focus: r,
             last_focus_area: FocusArea::Other,
             last_focused_handle: None,
-            _poll_task: shell_poll_task(cx),
             _subscriptions: Vec::new(),
         }
     }
@@ -351,7 +363,7 @@ impl MainWindow {
         if let Some(message) = snapshot_error(cx) {
             open_error_window(cx, ErrorOrigin::Running, message);
         }
-        self.applied_title = None;
+        self.internals.applied_title = None;
         self.apply_window_title(window);
         // Window shortcuts dispatch from the focused node, so start at the root.
         window.focus(&self.root_focus, cx);
@@ -580,9 +592,9 @@ impl MainWindow {
 
     fn apply_window_title(&mut self, window: &mut Window) {
         let title = self.view.window_title();
-        if self.applied_title.as_deref() != Some(title.as_str()) {
+        if self.internals.applied_title.as_deref() != Some(title.as_str()) {
             window.set_window_title(&title);
-            self.applied_title = Some(title);
+            self.internals.applied_title = Some(title);
         }
     }
 }
@@ -606,7 +618,7 @@ impl Render for MainWindow {
             render_main_content(
                 &theme,
                 content,
-                &self.retry_focus,
+                &self.internals.retry_focus,
                 window_focus_origin(window, cx),
                 retry_click,
             )

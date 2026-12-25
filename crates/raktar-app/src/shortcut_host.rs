@@ -13,7 +13,7 @@ use crate::control_look::is_registered_button_focus;
 use crate::key_routing::{ShortcutGateInput, shortcut_may_run};
 use crate::main_window::MainWindow;
 use crate::new_thread::{NewThread, new_thread_allowed, new_thread_project_id};
-use crate::route_view::Route;
+use crate::route_view::{Route, RouteContent, RouteResult};
 use crate::shortcuts::Platform;
 use crate::sidebar_view::ToggleSidebar;
 
@@ -68,16 +68,15 @@ impl MainWindow {
 
     fn unfocused_composer_takes_text(&self, window: &Window, cx: &Context<Self>) -> bool {
         if !matches!(
-            self.view.route(),
-            Route::Draft { .. } | Route::Thread { .. }
+            self.view.result(),
+            RouteResult::Ready(RouteContent::Draft { .. } | RouteContent::Thread { .. })
         ) {
             return false;
         }
         self.drafts.composer.as_ref().is_some_and(|composer| {
-            composer
-                .read(cx)
-                .field()
-                .read_with(cx, |field, cx| field.takes_unfocused_input(window, cx))
+            composer.read(cx).field().read_with(cx, |field, cx| {
+                field.focus_handle().is_rendered(window) && field.takes_unfocused_input(window, cx)
+            })
         })
     }
 

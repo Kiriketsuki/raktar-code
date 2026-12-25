@@ -14,8 +14,8 @@ use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::shortcuts::Platform;
 use crate::sidebar_frame::{ControlPlace, SidebarFrame, SidebarMode};
 use crate::sidebar_view::{
-    ToggleSidebar, render_sidebar_control, render_sidebar_overlay, render_sidebar_panel,
-    render_sidebar_settings_control,
+    SidebarControlProps, ToggleSidebar, render_sidebar_control, render_sidebar_overlay,
+    render_sidebar_panel, render_sidebar_settings_control,
 };
 use crate::theme::{TOP_BAR_TEXT_SIZE, Theme};
 use crate::thread_rename_model::RenameTarget;
@@ -213,13 +213,15 @@ impl MainWindow {
             this.toggle_sidebar(window, cx);
         });
         render_sidebar_control(
-            theme,
-            &view,
-            platform,
-            chord.as_ref(),
-            &self.sidebar_toggle_focus,
-            origin,
-            reserve_macos_traffic_lights,
+            SidebarControlProps {
+                theme,
+                view: &view,
+                platform,
+                chord: chord.as_ref(),
+                focus: &self.sidebar_toggle_focus,
+                origin,
+                reserve_macos_traffic_lights,
+            },
             click,
         )
         .into_any_element()

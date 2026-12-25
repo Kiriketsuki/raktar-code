@@ -160,9 +160,12 @@ fn b74_a5_x11_server_hides_buttons_without_gap_and_updates_live_on_decoration_ch
     );
 
     // Switch to Client decorations while open: buttons and resize frame appear without restart.
-    visual.simulate_decorations_change(Decorations::Client {
-        tiling: Tiling::default(),
-    });
+    visual.simulate_window_decorations_change(
+        window,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
     support::draw(&mut visual);
     assert_buttons_visible(&mut visual, true);
     assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_some());
@@ -171,7 +174,7 @@ fn b74_a5_x11_server_hides_buttons_without_gap_and_updates_live_on_decoration_ch
     }
 
     // Switch back to Server decorations while open: buttons and resize frame disappear.
-    visual.simulate_decorations_change(Decorations::Server);
+    visual.simulate_window_decorations_change(window, Decorations::Server);
     support::draw(&mut visual);
     assert_buttons_visible(&mut visual, false);
     assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_none());
@@ -181,15 +184,18 @@ fn b74_a5_x11_server_hides_buttons_without_gap_and_updates_live_on_decoration_ch
 fn b74_b75_a5_wayland_always_shows_buttons_and_resize_edges_on_server_and_client(
     cx: &mut TestAppContext,
 ) {
-    let (_dir, _window, mut visual) =
+    let (_dir, window, mut visual) =
         open_window_for_system(cx, "wayland-buttons", WindowSystem::Wayland, true);
     assert_buttons_visible(&mut visual, true);
     assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_some());
     assert!(visual.debug_bounds(RESIZE_BOTTOM_RIGHT_ID).is_some());
 
-    visual.simulate_decorations_change(Decorations::Client {
-        tiling: Tiling::default(),
-    });
+    visual.simulate_window_decorations_change(
+        window,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
     support::draw(&mut visual);
     assert_buttons_visible(&mut visual, true);
     assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_some());
@@ -198,11 +204,14 @@ fn b74_b75_a5_wayland_always_shows_buttons_and_resize_edges_on_server_and_client
 
 #[gpui::test]
 fn b75_a39_resize_handles_sit_outside_root_and_tiled_edges_remove_handles(cx: &mut TestAppContext) {
-    let (_dir, _window, mut visual) =
+    let (_dir, window, mut visual) =
         open_window_for_system(cx, "x11-edges", WindowSystem::X11, true);
-    visual.simulate_decorations_change(Decorations::Client {
-        tiling: Tiling::default(),
-    });
+    visual.simulate_window_decorations_change(
+        window,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
     support::draw(&mut visual);
     let root = visual
         .debug_bounds("main-window-root")
@@ -214,18 +223,21 @@ fn b75_a39_resize_handles_sit_outside_root_and_tiled_edges_remove_handles(cx: &m
         .debug_bounds(RESIZE_BOTTOM_RIGHT_ID)
         .expect("bottom right corner");
     assert!(
-        right_edge.origin.x >= root.right() - PLACE_TOLERANCE,
+        right_edge.origin.x >= root.right() - px(PLACE_TOLERANCE),
         "right handle overlaps root: right_edge={right_edge:?} root={root:?}"
     );
     assert!(
-        corner.origin.y >= root.bottom() - PLACE_TOLERANCE,
+        corner.origin.y >= root.bottom() - px(PLACE_TOLERANCE),
         "corner handle overlaps root: corner={corner:?} root={root:?}"
     );
 
     // Tiling all edges removes every resize edge so the close button reaches the outer corner.
-    visual.simulate_decorations_change(Decorations::Client {
-        tiling: Tiling::tiled(),
-    });
+    visual.simulate_window_decorations_change(
+        window,
+        Decorations::Client {
+            tiling: Tiling::tiled(),
+        },
+    );
     support::draw(&mut visual);
     assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_none());
     for id in ALL_RESIZE_IDS {
@@ -280,7 +292,7 @@ fn b76_a40_wayland_placement_loads_old_file_restores_size_and_writes_size_only(
     cx.update(open_main_window);
     cx.run_until_parked();
     let window = cx.windows()[0];
-    let visual = VisualTestContext::from_window(window, cx);
+    let mut visual = VisualTestContext::from_window(window, cx);
     visual.simulate_resize(size(px(960.0), px(640.0)));
     assert!(visual.simulate_close());
 

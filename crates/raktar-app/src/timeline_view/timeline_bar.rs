@@ -1,16 +1,17 @@
-//! Timeline scroll bar target backed by row-based geometry and locked drag state.
+//! Timeline scroll bar target backed by ViewPlace and bracketed closed-loop drag.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use gpui::{App, Context, ListOffset, ListState, WeakEntity, Window, px};
 
 use super::TimelineView;
-use crate::scroll_bar_model::ScrollThumb;
+use crate::scroll_bar_model::{self, ScrollThumb};
 use crate::scroll_bar_view::{ScrollMetrics, ScrollTarget};
+use crate::theme::{SCROLL_KEY_LINE_HEIGHT, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_history::HISTORY_AUTO_LOAD_BAND;
 use crate::timeline_scroll_model::{
-    TIMELINE_DRAG_END_EPSILON, TimelineDragModel, TimelineDragTarget, ViewPlace,
+    TIMELINE_DRAG_MIN_VIEW_MOVE_PX, TimelineDragModel, TimelineDragTarget, ViewPlace,
     drag_target_scroll_kind, view_place_from_bounds,
 };
 
@@ -41,11 +42,38 @@ pub(super) fn list_scroll_metrics(list: &ListState) -> ScrollMetrics {
     }
 }
 
+fn nearest_known_row_height(list: &ListState, target_ix: usize, count: usize) -> f32 {
+    if let Some(bounds) = list.bounds_for_item(target_ix) {
+        let height = bounds.size.height.as_f32();
+        if height > MIN_OFFSET {
+            return height;
+        }
+    }
+    let top_ix = list.logical_scroll_top().item_ix;
+    let mut best: Option<(usize, f32)> = None;
+    for ix in top_ix..count {
+        let Some(bounds) = list.bounds_for_item(ix) else {
+            break;
+        };
+        let height = bounds.size.height.as_f32();
+        if height <= MIN_OFFSET {
+            continue;
+        }
+        let dist = ix.abs_diff(target_ix);
+        if best.is_none_or(|(best_dist, _)| dist < best_dist) {
+            best = Some((dist, height));
+        }
+    }
+    best.map_or(TIMELINE_ROW_HEIGHT_HINT, |(_, height)| height)
+}
+
 pub(super) struct TimelineScrollTarget {
     list: ListState,
     weak: WeakEntity<TimelineView>,
     drag: RefCell<Option<TimelineDragModel>>,
     start_anchor: RefCell<Option<ListOffset>>,
+    last_step_origin: RefCell<Option<(ListOffset, f32)>>,
+    settle_scheduled: Cell<bool>,
 }
 
 impl TimelineScrollTarget {
@@ -55,13 +83,15 @@ impl TimelineScrollTarget {
             weak,
             drag: RefCell::new(None),
             start_anchor: RefCell::new(None),
+            last_step_origin: RefCell::new(None),
+            settle_scheduled: Cell::new(false),
         }
     }
 
     pub(super) fn note_prepended(&self, added_entries: usize) {
         if let Some(drag) = self.drag.borrow_mut().as_mut() {
             drag.note_prepended(added_entries);
-            if added_entries > 0 && drag.current_offset() <= TIMELINE_DRAG_END_EPSILON {
+            if added_entries > 0 && drag.is_at_start() {
                 *self.start_anchor.borrow_mut() = Some(self.list.logical_scroll_top());
             }
         }
@@ -70,7 +100,7 @@ impl TimelineScrollTarget {
     pub(super) fn capture_drag_start_anchor(&self) {
         if let Some(drag) = *self.drag.borrow()
             && drag.prepended_entries() > 0
-            && drag.current_offset() <= TIMELINE_DRAG_END_EPSILON
+            && drag.is_at_start()
         {
             *self.start_anchor.borrow_mut() = Some(self.list.logical_scroll_top());
         }
@@ -90,9 +120,53 @@ impl TimelineScrollTarget {
             .unwrap_or(fallback)
     }
 
+    pub(super) fn take_settle_schedule(&self) -> bool {
+        let settling = self
+            .drag
+            .borrow()
+            .is_some_and(TimelineDragModel::is_settling);
+        if !settling || self.settle_scheduled.get() {
+            return false;
+        }
+        self.settle_scheduled.set(true);
+        true
+    }
+
+    pub(super) fn step_after_layout(&self) -> Option<(TimelineDragTarget, bool)> {
+        self.settle_scheduled.set(false);
+        let place = list_view_place(&self.list);
+        let now_offset = self.list.logical_scroll_top();
+        let moved_less_than_one_px =
+            self.last_step_origin
+                .borrow()
+                .is_some_and(|(prev_off, prev_top)| {
+                    let same_row_small = now_offset.item_ix == prev_off.item_ix
+                        && (now_offset.offset_in_item - prev_off.offset_in_item)
+                            .as_f32()
+                            .abs()
+                            < TIMELINE_DRAG_MIN_VIEW_MOVE_PX;
+                    let row_h =
+                        nearest_known_row_height(&self.list, now_offset.item_ix, place.row_count);
+                    let top_small =
+                        (place.top - prev_top).abs() * row_h < TIMELINE_DRAG_MIN_VIEW_MOVE_PX;
+                    same_row_small || top_small
+                });
+        let step = {
+            let mut guard = self.drag.borrow_mut();
+            let drag = guard.as_mut()?;
+            drag.step_after_layout(place, moved_less_than_one_px)
+        };
+        if step.is_some() {
+            *self.last_step_origin.borrow_mut() = Some((now_offset, place.top));
+        }
+        step
+    }
+
     pub(super) fn cancel(&self) {
         *self.drag.borrow_mut() = None;
         *self.start_anchor.borrow_mut() = None;
+        *self.last_step_origin.borrow_mut() = None;
+        self.settle_scheduled.set(false);
     }
 
     pub(super) fn should_auto_load_at(&self, distance_from_top: f32) -> bool {
@@ -120,6 +194,8 @@ impl ScrollTarget for TimelineScrollTarget {
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
         *self.start_anchor.borrow_mut() = None;
+        *self.last_step_origin.borrow_mut() = None;
+        self.settle_scheduled.set(false);
         Some(thumb)
     }
 
@@ -130,26 +206,28 @@ impl ScrollTarget for TimelineScrollTarget {
         cx: &mut App,
     ) -> Option<ScrollThumb> {
         let place = list_view_place(&self.list);
-        let (drag, target) = TimelineDragModel::begin_track_press(place, pointer_y)?;
-        let moved_down = drag.current_offset() >= place.offset;
-        let thumb = drag.thumb();
-        *self.drag.borrow_mut() = Some(drag);
-        *self.start_anchor.borrow_mut() = None;
-        let _ = self.weak.update(cx, |view, cx| {
-            view.cancel_go_to_start(GoToStartCancelReason::Track);
-            view.apply_bar_drag_target(target, moved_down, cx)
-        });
+        let thumb = scroll_bar_model::thumb(place.part_height, place.content_height, place.offset)?;
+        let page = (place.part_height - SCROLL_KEY_LINE_HEIGHT).max(MIN_OFFSET);
+        if page <= MIN_OFFSET {
+            return None;
+        }
+        let delta = if pointer_y < thumb.top { -page } else { page };
+        let _ = self
+            .weak
+            .update(cx, |view, cx| view.apply_track_page_scroll(delta, cx));
         Some(thumb)
     }
 
     fn drag_move(&self, pointer_y: f32, _window: &mut Window, cx: &mut App) -> Option<ScrollThumb> {
-        // Release the drag borrow before updating the timeline view.
+        let place = list_view_place(&self.list);
+        let now_offset = self.list.logical_scroll_top();
         let (target, moved_down, thumb) = {
             let mut guard = self.drag.borrow_mut();
             let drag = guard.as_mut()?;
-            let (target, moved_down) = drag.move_pointer(pointer_y)?;
+            let (target, moved_down) = drag.move_pointer(pointer_y, place)?;
             (target, moved_down, drag.thumb())
         };
+        *self.last_step_origin.borrow_mut() = Some((now_offset, place.top));
         let _ = self.weak.update(cx, |view, cx| {
             view.apply_bar_drag_target(target, moved_down, cx)
         });
@@ -195,6 +273,15 @@ impl TimelineView {
         (self.model.follow().is_following() || self.pinned_to_end) && !self.is_scrollbar_dragging()
     }
 
+    pub(super) fn step_drag_settle(&mut self, cx: &mut Context<Self>) {
+        if !self.is_scrollbar_dragging() {
+            return;
+        }
+        if let Some((target, moved_down)) = self.bar_target.step_after_layout() {
+            self.apply_bar_drag_target(target, moved_down, cx);
+        }
+    }
+
     pub(super) fn apply_bar_drag_target(
         &mut self,
         target: TimelineDragTarget,
@@ -220,15 +307,10 @@ impl TimelineView {
             } => {
                 if count > 0 {
                     let clamped_ix = item_ix.min(count.saturating_sub(1));
-                    let offset_in_item = self
-                        .list
-                        .bounds_for_item(clamped_ix)
-                        .map_or(MIN_OFFSET, |bounds| {
-                            (row_fraction * bounds.size.height.as_f32()).max(MIN_OFFSET)
-                        });
+                    let row_height = nearest_known_row_height(&self.list, clamped_ix, count);
                     self.list.scroll_to(ListOffset {
                         item_ix: clamped_ix,
-                        offset_in_item: px(offset_in_item),
+                        offset_in_item: px((row_fraction * row_height).max(MIN_OFFSET)),
                     });
                 }
             }

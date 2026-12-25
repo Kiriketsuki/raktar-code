@@ -10,6 +10,7 @@ use crate::scroll_keys_model::{
     ScrollFocus, ScrollKeyStep, part_scroll_key_step, scale_scroll_step,
 };
 use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
+use crate::timeline_follow::FollowMode;
 use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
 use crate::timeline_scroll_model::{
     PersonScrollKind, TimelineFollowUpdate, follow_update_for_scroll, should_auto_load_older,
@@ -75,7 +76,9 @@ impl TimelineView {
             self.cancel_go_to_start(reason);
         }
         self.clear_held_place();
-        match follow_update_for_scroll(kind) {
+        let was_released_at_end =
+            self.model.follow().mode() == FollowMode::Released { at_end: true };
+        match follow_update_for_scroll(kind, was_released_at_end) {
             TimelineFollowUpdate::JumpToEnd => {
                 self.scroll.pending_follow_check = false;
                 self.model.jump_to_end();
@@ -95,6 +98,17 @@ impl TimelineView {
             self.notify_scroll_bar(cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn apply_track_page_scroll(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.cancel_go_to_start(GoToStartCancelReason::Track);
+        self.list.scroll_by(px(delta));
+        let kind = if delta < 0.0 {
+            PersonScrollKind::MovedUp
+        } else {
+            PersonScrollKind::MovedDown
+        };
+        self.record_person_scroll(kind, true, cx);
     }
 
     pub(super) fn notify_scroll_bar(&self, cx: &mut Context<Self>) {

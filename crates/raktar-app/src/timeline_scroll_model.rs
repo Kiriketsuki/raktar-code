@@ -1,19 +1,23 @@
-//! Pure row-based timeline scroll bar geometry, drag mapping and key step rules.
+//! Pure row-based timeline scroll bar place, bracketed drag loop and follow rules.
 
-use crate::scroll_bar_model::{self, ScrollBarDrag, ScrollThumb};
+use crate::scroll_bar_model::{self, ScrollThumb};
 
 /// Minimum pointer delta in logical pixels before a drag step runs.
 pub const TIMELINE_DRAG_POINTER_EPSILON: f32 = 0.001;
-/// Minimum offset delta in logical pixels before a drag emits a target.
+/// Minimum thumb delta in logical pixels before a drag emits a target.
 pub const TIMELINE_DRAG_OFFSET_EPSILON: f32 = 0.01;
-/// Distance from a drag boundary that snaps to top or end.
+/// Distance from a track end in logical pixels that snaps to start or end.
 pub const TIMELINE_DRAG_END_EPSILON: f32 = 0.5;
 /// Pixel tolerance used to detect exact top or bottom alignment.
 pub const ROW_END_PIXEL_EPSILON: f32 = 0.5;
-/// Lower bound on visible row share so very tall single rows stay finite.
+/// Maximum post-layout correction steps for one pointer move during drag.
+pub const TIMELINE_DRAG_MAX_SETTLE_STEPS: u8 = 16;
+/// Minimum view pixel change before stopping drag settling early.
+pub const TIMELINE_DRAG_MIN_VIEW_MOVE_PX: f32 = 1.0;
+
 const MIN_VISIBLE_SHARE: f32 = 1e-4;
-/// Minimum above + below row span before showing the scroll bar.
 const PLACE_EPSILON: f32 = 1e-4;
+const FRACTION_DENOM_EPSILON: f32 = 1e-6;
 
 /// Row-based view place computed purely from top edge t, bottom edge b and count N.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -242,9 +246,13 @@ pub enum TimelineFollowUpdate {
 }
 
 /// Maps a non-wheel person scroll action into its follow rule.
-pub const fn follow_update_for_scroll(kind: PersonScrollKind) -> TimelineFollowUpdate {
+pub const fn follow_update_for_scroll(
+    kind: PersonScrollKind,
+    was_released_at_end: bool,
+) -> TimelineFollowUpdate {
     match kind {
         PersonScrollKind::JumpToEnd | PersonScrollKind::AtEnd => TimelineFollowUpdate::JumpToEnd,
+        PersonScrollKind::MovedUp if was_released_at_end => TimelineFollowUpdate::DeferAfterLayout,
         PersonScrollKind::MovedUp | PersonScrollKind::AtTop | PersonScrollKind::GoToStart => {
             TimelineFollowUpdate::StopFollow
         }
@@ -278,104 +286,60 @@ pub const fn drag_target_scroll_kind(
     }
 }
 
-fn clamp_offset(offset: f32, max: f32) -> f32 {
-    if offset.is_nan() || offset <= 0.0 {
-        0.0
-    } else if offset >= max {
-        max
-    } else {
-        offset
-    }
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DragBracket {
+    lo: f32,
+    hi: f32,
+    steps: u8,
+    moved_down: bool,
 }
 
-fn target_for_offset(
-    offset: f32,
-    start_max: f32,
-    start_scrollable_rows: f32,
-    prepended_entries: usize,
-) -> TimelineDragTarget {
-    if offset <= TIMELINE_DRAG_END_EPSILON {
-        return TimelineDragTarget::StartOfDrag { prepended_entries };
-    }
-    if start_max > 0.0 && offset >= start_max - TIMELINE_DRAG_END_EPSILON {
-        return TimelineDragTarget::End;
-    }
-    let fraction = if start_max > 0.0 {
-        (offset / start_max).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let row_pos = (prepended_entries as f32 + fraction * start_scrollable_rows).max(0.0);
-    let floor = row_pos.floor();
-    TimelineDragTarget::Row {
-        item_ix: floor as usize,
-        row_fraction: (row_pos - floor).clamp(0.0, 1.0),
-    }
-}
-
-/// Drag state that keeps thumb geometry locked to drag start and maps to row positions.
+/// Closed-loop drag state that keeps thumb size locked and brackets real view place.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimelineDragModel {
-    drag: ScrollBarDrag,
-    start_max: f32,
-    start_scrollable_rows: f32,
-    current_offset: f32,
+    part_height: f32,
+    thumb_height: f32,
+    travel: f32,
+    grab: f32,
+    thumb_top: f32,
+    wanted_fraction: f32,
     last_pointer_y: f32,
     prepended_entries: usize,
     upper_rearm_needed: bool,
+    settle: Option<DragBracket>,
 }
 
 impl TimelineDragModel {
     pub fn begin_thumb_grab(place: ViewPlace, pointer_y: f32) -> Option<Self> {
-        let drag = ScrollBarDrag::grab(
-            place.part_height,
-            place.content_height,
-            place.offset,
-            pointer_y,
-        )?;
-        let start_max = (place.content_height - place.part_height).max(0.0);
+        let thumb = scroll_bar_model::thumb(place.part_height, place.content_height, place.offset)?;
+        if !pointer_y.is_finite() {
+            return None;
+        }
+        let clamped_y = pointer_y.clamp(0.0, place.part_height);
+        if !thumb.contains(clamped_y) {
+            return None;
+        }
+        let travel = (place.part_height - thumb.height).max(0.0);
+        let grab = (clamped_y - thumb.top).clamp(0.0, thumb.height);
         Some(Self {
-            drag,
-            start_max,
-            start_scrollable_rows: place.scrollable_rows(),
-            current_offset: clamp_offset(place.offset, start_max),
+            part_height: place.part_height,
+            thumb_height: thumb.height,
+            travel,
+            grab,
+            thumb_top: thumb.top,
+            wanted_fraction: place.fraction,
             last_pointer_y: pointer_y,
             prepended_entries: 0,
             upper_rearm_needed: false,
+            settle: None,
         })
     }
 
-    pub fn begin_track_press(
-        place: ViewPlace,
+    pub fn move_pointer(
+        &mut self,
         pointer_y: f32,
-    ) -> Option<(Self, TimelineDragTarget)> {
-        let offset = scroll_bar_model::offset_for_track_press(
-            place.part_height,
-            place.content_height,
-            pointer_y,
-        )?;
-        let drag = ScrollBarDrag::after_track_press(
-            place.part_height,
-            place.content_height,
-            offset,
-            pointer_y,
-        )?;
-        let start_max = (place.content_height - place.part_height).max(0.0);
-        let current_offset = clamp_offset(offset, start_max);
-        let state = Self {
-            drag,
-            start_max,
-            start_scrollable_rows: place.scrollable_rows(),
-            current_offset,
-            last_pointer_y: pointer_y,
-            prepended_entries: 0,
-            upper_rearm_needed: false,
-        };
-        let target = target_for_offset(current_offset, start_max, state.start_scrollable_rows, 0);
-        Some((state, target))
-    }
-
-    pub fn move_pointer(&mut self, pointer_y: f32) -> Option<(TimelineDragTarget, bool)> {
+        place: ViewPlace,
+    ) -> Option<(TimelineDragTarget, bool)> {
         if !pointer_y.is_finite() {
             return None;
         }
@@ -383,27 +347,118 @@ impl TimelineDragModel {
             return None;
         }
         self.last_pointer_y = pointer_y;
-        let next_offset = self.drag.offset_for_pointer(pointer_y);
-        if (next_offset - self.current_offset).abs() <= TIMELINE_DRAG_OFFSET_EPSILON {
+        let clamped_y = pointer_y.clamp(0.0, self.part_height);
+        let next_top = (clamped_y - self.grab).clamp(0.0, self.travel);
+        if (next_top - self.thumb_top).abs() <= TIMELINE_DRAG_OFFSET_EPSILON {
             return None;
         }
-        let moved_down = next_offset > self.current_offset;
-        self.current_offset = next_offset;
-        let target = target_for_offset(
-            self.current_offset,
-            self.start_max,
-            self.start_scrollable_rows,
-            self.prepended_entries,
-        );
-        Some((target, moved_down))
+        let moved_down = next_top > self.thumb_top;
+        self.thumb_top = next_top;
+        self.wanted_fraction = if self.travel > 0.0 {
+            (next_top / self.travel).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if next_top <= TIMELINE_DRAG_END_EPSILON {
+            self.settle = None;
+            return Some((
+                TimelineDragTarget::StartOfDrag {
+                    prepended_entries: self.prepended_entries,
+                },
+                moved_down,
+            ));
+        }
+        if self.travel > 0.0 && next_top >= self.travel - TIMELINE_DRAG_END_EPSILON {
+            self.settle = None;
+            return Some((TimelineDragTarget::End, moved_down));
+        }
+        self.settle = Some(DragBracket {
+            lo: 0.0,
+            hi: place.row_count as f32,
+            steps: 0,
+            moved_down,
+        });
+        self.advance_bracket(place, false)
     }
 
-    pub fn thumb(self) -> ScrollThumb {
-        self.drag.thumb_at(self.current_offset)
+    pub fn step_after_layout(
+        &mut self,
+        place: ViewPlace,
+        view_moved_less_than_one_px: bool,
+    ) -> Option<(TimelineDragTarget, bool)> {
+        self.advance_bracket(place, view_moved_less_than_one_px)
+    }
+
+    fn advance_bracket(
+        &mut self,
+        place: ViewPlace,
+        stopped_moving: bool,
+    ) -> Option<(TimelineDragTarget, bool)> {
+        let mut bracket = self.settle?;
+        if stopped_moving || bracket.steps >= TIMELINE_DRAG_MAX_SETTLE_STEPS || place.row_count == 0
+        {
+            self.settle = None;
+            return None;
+        }
+        let track_eps = if self.travel > 0.0 {
+            1.0 / self.travel
+        } else {
+            1.0
+        };
+        let w = self.wanted_fraction;
+        let f = place.fraction;
+        if (f - w).abs() <= track_eps {
+            self.settle = None;
+            return None;
+        }
+        let n = place.row_count as f32;
+        if f < w {
+            bracket.lo = bracket.lo.max(place.top);
+        } else {
+            bracket.hi = bracket.hi.min(place.top);
+        }
+        let mut next_t = if w > f {
+            let denom = (1.0 - f).max(FRACTION_DENOM_EPSILON);
+            place.top + (w - f) / denom * (n - place.bottom).max(0.0)
+        } else {
+            let denom = f.max(FRACTION_DENOM_EPSILON);
+            place.top * w / denom
+        };
+        if bracket.steps % 2 == 1 || !(next_t > bracket.lo && next_t < bracket.hi) {
+            next_t = (bracket.lo + bracket.hi) * 0.5;
+        }
+        let clamped_t = next_t.clamp(0.0, n);
+        bracket.steps = bracket.steps.saturating_add(1);
+        self.settle = (bracket.steps < TIMELINE_DRAG_MAX_SETTLE_STEPS).then_some(bracket);
+        let floor = clamped_t.floor();
+        let target = if floor as usize >= place.row_count {
+            TimelineDragTarget::End
+        } else {
+            TimelineDragTarget::Row {
+                item_ix: floor as usize,
+                row_fraction: (clamped_t - floor).clamp(0.0, 1.0),
+            }
+        };
+        Some((target, bracket.moved_down))
+    }
+
+    pub const fn thumb(self) -> ScrollThumb {
+        ScrollThumb {
+            top: self.thumb_top,
+            height: self.thumb_height,
+        }
     }
 
     pub const fn part_height(self) -> f32 {
-        self.drag.part_height()
+        self.part_height
+    }
+
+    pub const fn is_settling(self) -> bool {
+        self.settle.is_some()
+    }
+
+    pub const fn is_at_start(self) -> bool {
+        self.thumb_top <= TIMELINE_DRAG_END_EPSILON
     }
 
     /// Allows one older history load per entry into the upper load band.
@@ -424,10 +479,9 @@ impl TimelineDragModel {
 
     pub fn note_prepended(&mut self, added_entries: usize) {
         self.prepended_entries = self.prepended_entries.saturating_add(added_entries);
-    }
-
-    pub const fn current_offset(self) -> f32 {
-        self.current_offset
+        if added_entries > 0 {
+            self.settle = None;
+        }
     }
 
     pub const fn prepended_entries(self) -> usize {
@@ -441,6 +495,95 @@ mod tests {
     use crate::theme::SCROLL_THUMB_MIN_HEIGHT;
 
     const PART: f32 = 500.0;
+    const SIM_PART: f32 = 500.0;
+
+    fn prefix_sums(heights: &[f32]) -> Vec<f32> {
+        let mut p = Vec::with_capacity(heights.len() + 1);
+        p.push(0.0);
+        for &h in heights {
+            p.push(p.last().copied().unwrap_or(0.0) + h);
+        }
+        p
+    }
+
+    fn sim_pos(prefix: &[f32], y: f32) -> f32 {
+        let n = prefix.len() - 1;
+        if y <= 0.0 {
+            return 0.0;
+        }
+        let total = prefix[n];
+        if y >= total {
+            return n as f32;
+        }
+        let ix = prefix.partition_point(|&v| v <= y).saturating_sub(1);
+        let h = prefix[ix + 1] - prefix[ix];
+        ix as f32 + if h > 0.0 { (y - prefix[ix]) / h } else { 0.0 }
+    }
+
+    fn sim_place(prefix: &[f32], y: f32) -> ViewPlace {
+        let n = prefix.len() - 1;
+        let max_y = (prefix[n] - SIM_PART).max(0.0);
+        let y = y.clamp(0.0, max_y);
+        let t = sim_pos(prefix, y);
+        let b = sim_pos(prefix, y + SIM_PART);
+        view_place_from_edges(SIM_PART, n, t, b)
+    }
+
+    fn sim_apply(prefix: &[f32], target: TimelineDragTarget) -> f32 {
+        let n = prefix.len() - 1;
+        let max_y = (prefix[n] - SIM_PART).max(0.0);
+        match target {
+            TimelineDragTarget::StartOfDrag { prepended_entries } => {
+                prefix[prepended_entries.min(n)].min(max_y)
+            }
+            TimelineDragTarget::End => max_y,
+            TimelineDragTarget::Row {
+                item_ix,
+                row_fraction,
+            } => {
+                let ix = item_ix.min(n.saturating_sub(1));
+                let y = prefix[ix] + row_fraction * (prefix[ix + 1] - prefix[ix]);
+                y.clamp(0.0, max_y)
+            }
+        }
+    }
+
+    fn sim_drag_to(prefix: &[f32], start_y: f32, wanted_w: f32) -> (f32, u8) {
+        let start_place = sim_place(prefix, start_y);
+        let thumb = scroll_bar_model::thumb(
+            start_place.part_height,
+            start_place.content_height,
+            start_place.offset,
+        )
+        .expect("thumb");
+        let grab_y = thumb.top + thumb.height / 2.0;
+        let mut drag = TimelineDragModel::begin_thumb_grab(start_place, grab_y).expect("grab");
+        let travel = (SIM_PART - thumb.height).max(0.0);
+        let pointer_y = wanted_w.clamp(0.0, 1.0) * travel + thumb.height / 2.0;
+        let mut y = start_y;
+        let Some((target, _)) = drag.move_pointer(pointer_y, start_place) else {
+            return (y, 0);
+        };
+        let mut next_y = sim_apply(prefix, target);
+        let mut steps = 1_u8;
+        let mut moved_small = (next_y - y).abs() < TIMELINE_DRAG_MIN_VIEW_MOVE_PX;
+        y = next_y;
+        while drag.is_settling() {
+            let place = sim_place(prefix, y);
+            let Some((step_target, _)) = drag.step_after_layout(place, moved_small) else {
+                break;
+            };
+            next_y = sim_apply(prefix, step_target);
+            moved_small = (next_y - y).abs() < TIMELINE_DRAG_MIN_VIEW_MOVE_PX;
+            y = next_y;
+            steps = steps.saturating_add(1);
+            assert!(
+                steps <= TIMELINE_DRAG_MAX_SETTLE_STEPS,
+                "exceeded max settle steps at w={wanted_w}, y={y}"
+            );
+        }
+        (y, steps)
+    }
 
     #[test]
     fn view_place_handles_fit_rows_single_tall_row_backward_scan_and_zero_last_row() {
@@ -480,47 +623,62 @@ mod tests {
     }
 
     #[test]
-    fn view_place_handles_three_rows_with_twenty_screen_middle_row() {
-        let top = view_place_from_edges(PART, 3, 0.0, 1.044);
-        let mid_early = view_place_from_edges(PART, 3, 1.20, 1.25);
-        let mid_late = view_place_from_edges(PART, 3, 1.80, 1.85);
-        let end = view_place_from_edges(PART, 3, 1.956, 3.0);
-        assert_eq!(top.fraction, 0.0);
-        assert!(mid_early.fraction > top.fraction);
-        assert!(mid_late.fraction > mid_early.fraction);
-        assert!(end.fraction > mid_late.fraction);
-        assert_eq!(end.fraction, 1.0);
-    }
+    fn bracketed_drag_settles_reaches_rows_and_stays_monotonic_across_variable_lists() {
+        let mut nine_short_one_giant = vec![50.0; 9];
+        nine_short_one_giant.push(10_000.0);
 
-    #[test]
-    fn drag_keeps_thumb_under_pointer_and_shifts_rows_on_prepend() {
-        let place = view_place_from_edges(PART, 10_000, 9_993.0, 10_000.0);
-        let thumb = scroll_bar_model::thumb(place.part_height, place.content_height, place.offset)
-            .expect("thumb");
-        let mut drag = TimelineDragModel::begin_thumb_grab(place, thumb.top + thumb.height / 2.0)
-            .expect("grab");
-        let (mid_target, moved_down) = drag.move_pointer(PART / 2.0).expect("move middle");
-        assert!(!moved_down);
-        match mid_target {
-            TimelineDragTarget::Row { item_ix, .. } => {
-                assert!((4_500..=5_500).contains(&item_ix), "item_ix={item_ix}");
+        let mut twenty_tiny_ten_tall = vec![25.0; 20];
+        twenty_tiny_ten_tall.extend(vec![400.0; 10]);
+
+        let choices = [30.0_f32, 60.0, 120.0, 400.0, 3_000.0];
+        let mut seed = 1_u64;
+        let ten_k_mixed: Vec<f32> = (0..10_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                choices[((seed >> 33) as usize) % choices.len()]
+            })
+            .collect();
+
+        let targets = [0.0_f32, 0.25, 0.5, 0.75, 0.99, 1.0];
+        for (name, heights) in [
+            ("9x50+1x10000", nine_short_one_giant.as_slice()),
+            ("20x25+10x400", twenty_tiny_ten_tall.as_slice()),
+            ("10000-mixed", ten_k_mixed.as_slice()),
+        ] {
+            let prefix = prefix_sums(heights);
+            let max_y = (prefix[heights.len()] - SIM_PART).max(0.0);
+            for start_y in [0.0, max_y / 3.0, max_y] {
+                let mut prev_y = -1.0_f32;
+                for w in targets {
+                    let (y, steps) = sim_drag_to(&prefix, start_y, w);
+                    assert!(
+                        steps <= TIMELINE_DRAG_MAX_SETTLE_STEPS,
+                        "{name} start={start_y} w={w}: steps={steps}"
+                    );
+                    assert!(
+                        y >= prev_y - 1.0,
+                        "{name} start={start_y} w={w} regressed: prev={prev_y}, y={y}"
+                    );
+                    prev_y = y;
+                }
             }
-            other => panic!("expected row target, got {other:?}"),
+            if heights.len() <= 30 {
+                let mut reached = vec![false; heights.len()];
+                for step in 0..=440 {
+                    let (y, steps) = sim_drag_to(&prefix, 0.0, step as f32 / 440.0);
+                    assert!(steps <= TIMELINE_DRAG_MAX_SETTLE_STEPS);
+                    let first = sim_pos(&prefix, y).floor() as usize;
+                    let last = (sim_pos(&prefix, y + SIM_PART).ceil() as usize).min(heights.len());
+                    for flag in &mut reached[first..last] {
+                        *flag = true;
+                    }
+                }
+                assert!(
+                    reached.iter().all(|&seen| seen),
+                    "{name}: unreachable rows in sweep"
+                );
+            }
         }
-        let thumb_mid = drag.thumb();
-
-        drag.note_prepended(25);
-        assert_eq!(drag.thumb(), thumb_mid);
-        let (top_target, _) = drag.move_pointer(0.0).expect("move top");
-        assert_eq!(
-            top_target,
-            TimelineDragTarget::StartOfDrag {
-                prepended_entries: 25
-            }
-        );
-        let (end_target, moved_down_end) = drag.move_pointer(PART).expect("move end");
-        assert!(moved_down_end);
-        assert_eq!(end_target, TimelineDragTarget::End);
     }
 
     #[test]
@@ -541,25 +699,23 @@ mod tests {
     #[test]
     fn follow_update_rules_match_spec() {
         assert_eq!(
-            follow_update_for_scroll(PersonScrollKind::JumpToEnd),
+            follow_update_for_scroll(PersonScrollKind::JumpToEnd, false),
             TimelineFollowUpdate::JumpToEnd
         );
         assert_eq!(
-            follow_update_for_scroll(PersonScrollKind::AtEnd),
+            follow_update_for_scroll(PersonScrollKind::AtEnd, true),
             TimelineFollowUpdate::JumpToEnd
         );
-        for kind in [
-            PersonScrollKind::MovedUp,
-            PersonScrollKind::AtTop,
-            PersonScrollKind::GoToStart,
-        ] {
-            assert_eq!(
-                follow_update_for_scroll(kind),
-                TimelineFollowUpdate::StopFollow
-            );
-        }
         assert_eq!(
-            follow_update_for_scroll(PersonScrollKind::MovedDown),
+            follow_update_for_scroll(PersonScrollKind::MovedUp, false),
+            TimelineFollowUpdate::StopFollow
+        );
+        assert_eq!(
+            follow_update_for_scroll(PersonScrollKind::MovedUp, true),
+            TimelineFollowUpdate::DeferAfterLayout
+        );
+        assert_eq!(
+            follow_update_for_scroll(PersonScrollKind::MovedDown, false),
             TimelineFollowUpdate::DeferAfterLayout
         );
     }

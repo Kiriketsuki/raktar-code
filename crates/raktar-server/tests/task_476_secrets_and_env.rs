@@ -254,32 +254,39 @@ async fn a54_b192_b193_b194_unmark_rename_and_empty_hide_old_secret_from_agent()
     }
 }
 
-fn a54_stream_cases() -> [(
-    &'static str,
-    &'static str,
-    JsonValue,
-    Option<(&'static str, bool)>,
-); 4] {
+struct StreamRemovalCase {
+    label: &'static str,
+    secret: &'static str,
+    next_vars: JsonValue,
+    expected_var: Option<(&'static str, bool)>,
+}
+
+fn a54_stream_cases() -> [StreamRemovalCase; 4] {
     [
-        ("remove", "a54-stream-remove-secret", json!([]), None),
-        (
-            "unmark",
-            "a54-stream-unmark-secret",
-            json!([{"name": SECRET_VAR, "value": "", "sensitive": false, "redacted": true}]),
-            Some((SECRET_VAR, false)),
-        ),
-        (
-            "rename",
-            "a54-stream-rename-secret",
-            json!([{"name": "RENAMED_VAR", "value": "", "sensitive": true, "redacted": true}]),
-            Some(("RENAMED_VAR", true)),
-        ),
-        (
-            "empty",
-            "a54-stream-empty-secret",
-            json!([{"name": SECRET_VAR, "value": "", "sensitive": true, "redacted": false}]),
-            Some((SECRET_VAR, true)),
-        ),
+        StreamRemovalCase {
+            label: "remove",
+            secret: "a54-stream-remove-secret",
+            next_vars: json!([]),
+            expected_var: None,
+        },
+        StreamRemovalCase {
+            label: "unmark",
+            secret: "a54-stream-unmark-secret",
+            next_vars: json!([{"name": SECRET_VAR, "value": "", "sensitive": false, "redacted": true}]),
+            expected_var: Some((SECRET_VAR, false)),
+        },
+        StreamRemovalCase {
+            label: "rename",
+            secret: "a54-stream-rename-secret",
+            next_vars: json!([{"name": "RENAMED_VAR", "value": "", "sensitive": true, "redacted": true}]),
+            expected_var: Some(("RENAMED_VAR", true)),
+        },
+        StreamRemovalCase {
+            label: "empty",
+            secret: "a54-stream-empty-secret",
+            next_vars: json!([{"name": SECRET_VAR, "value": "", "sensitive": true, "redacted": false}]),
+            expected_var: Some((SECRET_VAR, true)),
+        },
     ]
 }
 
@@ -301,19 +308,11 @@ fn a54_b192_b193_b194_live_stream_updates_carry_no_secret_value() {
     );
 
     let cases = a54_stream_cases();
-    for (label, secret, next_vars, expected_var) in &cases {
-        assert_http_stream_removal_hides_secret(
-            port,
-            &session,
-            &mut client,
-            label,
-            secret,
-            next_vars,
-            *expected_var,
-        );
+    for case in &cases {
+        assert_http_stream_removal_hides_secret(port, &session, &mut client, case);
     }
     let output = process.stop_in_order_expect_zero(WAIT_TIMEOUT);
-    let secrets: Vec<&str> = cases.iter().map(|case| case.1).collect();
+    let secrets: Vec<&str> = cases.iter().map(|case| case.secret).collect();
     assert_process_output_clean(&output, &secrets);
     assert_store_and_home_clean(&home.path, &secrets);
 }
@@ -476,19 +475,16 @@ fn assert_http_stream_removal_hides_secret(
     port: u16,
     session: &str,
     client: &mut WebSocketClient,
-    label: &str,
-    secret: &str,
-    next_vars: &JsonValue,
-    expected_var: Option<(&str, bool)>,
+    case: &StreamRemovalCase,
 ) {
     let set_reply = save_local_agent_http(
         port,
         session,
-        &format!("cmd-stream-set-{label}"),
-        json!([{"name": SECRET_VAR, "value": secret, "sensitive": true, "redacted": false}]),
+        &format!("cmd-stream-set-{}", case.label),
+        json!([{"name": SECRET_VAR, "value": case.secret, "sensitive": true, "redacted": false}]),
     );
-    assert_http_reply_clean(&set_reply, secret);
-    let set_frame = wait_local_agent_update_without_secret(client, secret);
+    assert_http_reply_clean(&set_reply, case.secret);
+    let set_frame = wait_local_agent_update_without_secret(client, case.secret);
     let set_vars = set_frame.payload["value"][0]["environment_variables"]
         .as_array()
         .expect("set vars");
@@ -500,15 +496,15 @@ fn assert_http_stream_removal_hides_secret(
     let drop_reply = save_local_agent_http(
         port,
         session,
-        &format!("cmd-stream-drop-{label}"),
-        next_vars.clone(),
+        &format!("cmd-stream-drop-{}", case.label),
+        case.next_vars.clone(),
     );
-    assert_http_reply_clean(&drop_reply, secret);
-    let drop_frame = wait_local_agent_update_without_secret(client, secret);
+    assert_http_reply_clean(&drop_reply, case.secret);
+    let drop_frame = wait_local_agent_update_without_secret(client, case.secret);
     let drop_vars = drop_frame.payload["value"][0]["environment_variables"]
         .as_array()
         .expect("drop vars");
-    assert_removed_variable_shape(drop_vars, expected_var);
+    assert_removed_variable_shape(drop_vars, case.expected_var);
 }
 
 fn assert_removed_variable_shape(vars: &[JsonValue], expected_var: Option<(&str, bool)>) {

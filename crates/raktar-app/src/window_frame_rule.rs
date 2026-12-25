@@ -5,7 +5,6 @@ pub const RESIZE_CORNER_WIDTH: f32 = 12.0;
 pub const FRAME_BORDER_WIDTH: f32 = 1.0;
 
 const NO_EDGE: f32 = 0.0;
-const HALF_FACTOR: f32 = 0.5;
 const COMPOSITOR_X11: &str = "X11";
 const COMPOSITOR_WAYLAND: &str = "Wayland";
 
@@ -228,78 +227,6 @@ pub const fn resize_cursor(edge: WindowResizeEdge) -> ResizeCursor {
     }
 }
 
-/// Find the resize edge at a window point, leaving the inner content area free.
-pub fn resize_edge_at(
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    frame: ResizeFrame,
-) -> Option<WindowResizeEdge> {
-    if !frame.has_any_edge() || frame.edge_width <= NO_EDGE {
-        return None;
-    }
-    if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() {
-        return None;
-    }
-    if width <= NO_EDGE
-        || height <= NO_EDGE
-        || x < NO_EDGE
-        || y < NO_EDGE
-        || x > width
-        || y > height
-    {
-        return None;
-    }
-    let edge = frame
-        .edge_width
-        .min(width * HALF_FACTOR)
-        .min(height * HALF_FACTOR);
-    let corner = frame
-        .corner_width
-        .max(edge)
-        .min(width * HALF_FACTOR)
-        .min(height * HALF_FACTOR);
-    match_resize_edge(x, y, width, height, frame, edge, corner)
-}
-
-fn match_resize_edge(
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    frame: ResizeFrame,
-    edge: f32,
-    corner: f32,
-) -> Option<WindowResizeEdge> {
-    let on_top = frame.top && y < edge;
-    let on_bottom = frame.bottom && y >= height - edge;
-    let on_left = frame.left && x < edge;
-    let on_right = frame.right && x >= width - edge;
-    if !on_top && !on_bottom && !on_left && !on_right {
-        return None;
-    }
-    let near_top = frame.top && y < corner;
-    let near_bottom = frame.bottom && y >= height - corner;
-    let near_left = frame.left && x < corner;
-    let near_right = frame.right && x >= width - corner;
-    match (on_top, on_bottom, on_left, on_right) {
-        (true, _, _, _) if near_left => Some(WindowResizeEdge::TopLeft),
-        (true, _, _, _) if near_right => Some(WindowResizeEdge::TopRight),
-        (true, _, _, _) => Some(WindowResizeEdge::Top),
-        (_, true, _, _) if near_left => Some(WindowResizeEdge::BottomLeft),
-        (_, true, _, _) if near_right => Some(WindowResizeEdge::BottomRight),
-        (_, true, _, _) => Some(WindowResizeEdge::Bottom),
-        (_, _, true, _) if near_top => Some(WindowResizeEdge::TopLeft),
-        (_, _, true, _) if near_bottom => Some(WindowResizeEdge::BottomLeft),
-        (_, _, true, _) => Some(WindowResizeEdge::Left),
-        (_, _, _, true) if near_top => Some(WindowResizeEdge::TopRight),
-        (_, _, _, true) if near_bottom => Some(WindowResizeEdge::BottomRight),
-        (_, _, _, true) => Some(WindowResizeEdge::Right),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,45 +356,6 @@ mod tests {
         );
         assert_eq!(wl_server.kind, ResizeFrameKind::Overlay);
         assert!(wl_server.top && wl_server.bottom && wl_server.left && wl_server.right);
-    }
-
-    #[test]
-    fn b75_a39_resize_edge_at_maps_edges_corners_and_leaves_inner_content_free() {
-        let frame = resize_frame(WindowSystem::X11, UNTILE, false, false);
-        assert_eq!(
-            resize_edge_at(1.0, 1.0, 800.0, 600.0, frame),
-            Some(WindowResizeEdge::TopLeft)
-        );
-        assert_eq!(
-            resize_edge_at(799.0, 1.0, 800.0, 600.0, frame),
-            Some(WindowResizeEdge::TopRight)
-        );
-        assert_eq!(
-            resize_edge_at(1.0, 599.0, 800.0, 600.0, frame),
-            Some(WindowResizeEdge::BottomLeft)
-        );
-        assert_eq!(
-            resize_edge_at(799.0, 599.0, 800.0, 600.0, frame),
-            Some(WindowResizeEdge::BottomRight)
-        );
-        assert_eq!(
-            resize_edge_at(400.0, 2.0, 800.0, 600.0, frame),
-            Some(WindowResizeEdge::Top)
-        );
-        assert_eq!(
-            resize_edge_at(400.0, 598.0, 800.0, 600.0, frame),
-            Some(WindowResizeEdge::Bottom)
-        );
-        assert_eq!(
-            resize_edge_at(2.0, 300.0, 800.0, 600.0, frame),
-            Some(WindowResizeEdge::Left)
-        );
-        assert_eq!(
-            resize_edge_at(798.0, 300.0, 800.0, 600.0, frame),
-            Some(WindowResizeEdge::Right)
-        );
-        assert_eq!(resize_edge_at(795.0, 300.0, 800.0, 600.0, frame), None);
-        assert_eq!(resize_edge_at(f32::NAN, 2.0, 800.0, 600.0, frame), None);
     }
 
     #[test]

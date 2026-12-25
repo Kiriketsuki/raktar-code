@@ -15,17 +15,17 @@ use crate::add_step_view::AddStepView;
 pub use crate::app_lifecycle::AppRuntime;
 pub use crate::app_lifecycle::install_quit_observer;
 use crate::app_lifecycle::{
-    bounds_changed, current_placement, drain_shell_events, duration_ms, fatal_shown,
-    flush_state_on_close, has_shell, latest_state_write_due_ms, poll_placement, poll_state_writer,
-    retry_shell, runtime_now, save_placement_on_close, saved_sidebar_open, set_main_window_handle,
+    bounds_changed, close_main_window_cleanup, current_placement, drain_shell_events, duration_ms,
+    fatal_shown, has_shell, latest_state_write_due_ms, poll_placement, poll_state_writer,
+    retry_shell, runtime_now, saved_sidebar_open, set_main_window_handle,
     set_pending_initial_maximize, snapshot_error, take_local_state_write_failures,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
 use crate::control_look::{
-    control_focus_handle, install_focus_origin, remove_window_focus_state, sync_focus_origin,
-    update_window_composer_focus, window_focus_origin, with_window_focus_watcher,
+    control_focus_handle, install_focus_origin, sync_focus_origin, update_window_composer_focus,
+    window_focus_origin, with_window_focus_watcher,
 };
 use crate::control_look_rule::FocusArea;
 use crate::environment_data::EnvironmentViewData;
@@ -54,14 +54,14 @@ use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
 use crate::system_clock::SystemClockFormat;
 use crate::theme::{Theme, WINDOW_DEFAULT_WIDTH};
 use crate::timeline_view::TimelineView;
-use crate::top_bar::top_bar_drag_watcher;
 use crate::top_bar_rule::TopBarDragState;
 use crate::welcome_gate_host::WelcomeGateHost;
 use crate::window_frame::{
     defer_x11_maximize_for_app, main_window_options, placement_mode_for_app,
     preserves_normal_bounds_on_maximize, resize_frame_for_window, resolve_initial_placement,
-    start_window_resize, window_bounds_of, with_resize_overlay,
+    window_bounds_of,
 };
+use crate::window_frame_rule::WindowResizeEdge;
 use crate::window_placement::{Placement, PlacementMode, PlacementTracker};
 use crate::window_title::window_title;
 
@@ -189,18 +189,29 @@ fn reveal_main_window(
     .detach();
 }
 
-struct MainWindowInternals {
+pub(crate) struct MainWindowInternals {
     applied_title: Option<String>,
     retry_focus: FocusHandle,
     _poll_task: Task<()>,
+    pub(crate) top_bar_drag: Rc<Cell<TopBarDragState>>,
+    pub(crate) window_move_hook: Option<Rc<dyn Fn(&mut Window)>>,
+    pub(crate) window_resize_hook: Option<Rc<dyn Fn(WindowResizeEdge, &mut Window)>>,
 }
 
 impl MainWindowInternals {
-    fn new(cx: &mut Context<MainWindow>) -> Self {
+    fn new(cx: &mut Context<MainWindow>, open_parts: &Entity<OpenPartsState>) -> Self {
+        let top_bar_drag = Rc::new(Cell::new(TopBarDragState::new()));
+        let drag_reset = Rc::clone(&top_bar_drag);
+        open_parts.update(cx, |state, _| {
+            state.set_on_open(Box::new(move || drag_reset.set(TopBarDragState::new())));
+        });
         Self {
             applied_title: None,
             retry_focus: control_focus_handle(cx),
             _poll_task: shell_poll_task(cx),
+            top_bar_drag,
+            window_move_hook: None,
+            window_resize_hook: None,
         }
     }
 }
@@ -241,7 +252,7 @@ pub struct MainWindow {
     pub(crate) applied_shortcuts: AppliedShortcuts,
     pub(crate) binding_call:
         Option<std::sync::Arc<dyn crate::keyboard_bindings_wiring::BindingCall>>,
-    internals: MainWindowInternals,
+    pub(crate) internals: MainWindowInternals,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
     pub(crate) close_focus: FocusHandle,
@@ -251,7 +262,6 @@ pub struct MainWindow {
     pub(crate) root_focus: FocusHandle,
     pub(crate) last_focus_area: FocusArea,
     pub(crate) last_focused_handle: Option<FocusHandle>,
-    pub(crate) top_bar_drag: Rc<Cell<TopBarDragState>>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -265,6 +275,7 @@ impl MainWindow {
     }
 
     fn from_parts(cx: &mut Context<Self>, r: FocusHandle, p: Entity<OpenPartsState>) -> Self {
+        let internals = MainWindowInternals::new(cx, &p);
         Self {
             state: MainViewState::new(),
             welcome_gate: WelcomeGateHost::new(cx),
@@ -299,7 +310,7 @@ impl MainWindow {
             environment: EnvironmentViewData::NotReadYet,
             applied_shortcuts: initial_shortcuts(cx),
             binding_call: None,
-            internals: MainWindowInternals::new(cx),
+            internals,
             minimize_focus: control_focus_handle(cx),
             maximize_focus: control_focus_handle(cx),
             close_focus: control_focus_handle(cx),
@@ -309,7 +320,6 @@ impl MainWindow {
             root_focus: r,
             last_focus_area: FocusArea::Other,
             last_focused_handle: None,
-            top_bar_drag: Rc::new(Cell::new(TopBarDragState::new())),
             _subscriptions: Vec::new(),
         }
     }
@@ -351,9 +361,7 @@ impl MainWindow {
         });
         self._subscriptions.push(activation);
         window.on_window_should_close(cx, |window, cx| {
-            remove_window_focus_state(window.window_handle(), cx);
-            save_placement_on_close(window, cx);
-            flush_state_on_close(cx);
+            close_main_window_cleanup(window, cx);
             true
         });
         if let Some(message) = snapshot_error(cx) {
@@ -369,7 +377,7 @@ impl MainWindow {
         crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
-            self.top_bar_drag.set(TopBarDragState::new());
+            self.internals.top_bar_drag.set(TopBarDragState::new());
             self.finish_timeline_selection(cx);
             self.cancel_work_panel_preview_drag(cx);
             self.cancel_keyboard_bindings_recording(cx);
@@ -639,15 +647,15 @@ impl Render for MainWindow {
             self.render_frame_content(&theme, main_area, window, cx)
         };
         let frame = resize_frame_for_window(window, cx);
-        if self.has_open_overlay(cx) {
-            self.top_bar_drag.set(TopBarDragState::new());
+        if self.top_bar_overlay_open() {
+            self.internals.top_bar_drag.set(TopBarDragState::new());
         }
         let root = root.child(content_row).child(self.add_step.clone());
         let root = self.with_thread_action_layers(root, cx);
         let root = self.settings_ui.with_screen(root);
         let root = self.settings_reset.with_dialog_layer(root, window, cx);
         let layered = self.notice_layer.with_layer(root, window, cx);
-        with_resize_overlay(layered, &theme, frame, start_window_resize)
+        self.apply_resize_overlay(layered, &theme, frame)
     }
 }
 
@@ -682,22 +690,6 @@ impl MainWindow {
         .child(self.recording_mouse_watcher(cx))
         .child(self.top_bar_drag_watcher(cx))
         .child(top_bar)
-    }
-
-    fn has_open_overlay(&self, cx: &App) -> bool {
-        self.frame.overlay_open() || !self.open_parts.read(cx).is_empty()
-    }
-
-    fn top_bar_drag_watcher(&self, cx: &Context<Self>) -> gpui::AnyElement {
-        let weak = cx.weak_entity();
-        top_bar_drag_watcher(
-            Rc::clone(&self.top_bar_drag),
-            move |cx| {
-                weak.read_with(cx, |view, cx| view.has_open_overlay(cx))
-                    .unwrap_or(true)
-            },
-            |window| window.start_window_move(),
-        )
     }
 
     pub(crate) fn thread_ready(&self) -> bool {

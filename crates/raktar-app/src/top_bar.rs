@@ -10,9 +10,8 @@ use gpui::{
 };
 
 use crate::a11y_label::as_accessible_label;
-use crate::control_look::{
-    ControlLook, apply_control_look, remove_window_focus_state, with_sign_control_hint,
-};
+use crate::app_lifecycle::close_main_window_cleanup;
+use crate::control_look::{ControlLook, apply_control_look, with_sign_control_hint};
 use crate::control_look_rule::FocusOrigin;
 use crate::letter_tile::{LetterTile, letter_tile};
 use crate::route_view::TopBarContent;
@@ -26,6 +25,7 @@ use crate::top_bar_rule::{
     TOP_BAR_DOUBLE_CLICK_COUNT, TopBarDoubleClickAction, TopBarDragState, TopBarPlatform,
     starts_window_move_on_press, top_bar_double_click_action,
 };
+use crate::window_frame::is_windows_window_system;
 
 pub const TOP_BAR_THREAD_TITLE_ID: &str = "top-bar-thread-title";
 const TOP_BAR_DRAG_ID: &str = "top-bar-drag";
@@ -536,7 +536,7 @@ fn control_button(
             .text_size(px(WINDOW_CONTROL_FONT_SIZE))
             .text_color(rgb(theme.palette.foreground))
             .on_click(move |event, window, cx| {
-                if applies_control_click(cfg!(target_os = "windows"), event.is_keyboard()) {
+                if applies_control_click(is_windows_window_system(cx), event.is_keyboard()) {
                     apply_control_action(action, window, cx);
                 }
             })
@@ -563,7 +563,7 @@ fn apply_control_action(action: WindowControlAction, window: &mut Window, cx: &m
         WindowControlAction::Minimize => window.minimize_window(),
         WindowControlAction::Maximize => window.zoom_window(),
         WindowControlAction::Close => {
-            remove_window_focus_state(window.window_handle(), cx);
+            close_main_window_cleanup(window, cx);
             window.remove_window();
         }
     }

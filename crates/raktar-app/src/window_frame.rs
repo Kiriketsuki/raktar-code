@@ -12,6 +12,7 @@ use crate::texts::APP_ID;
 use crate::theme::{
     TRAFFIC_LIGHT_INSET_X, TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
+use crate::top_bar_rule::TopBarPlatform;
 use crate::window_frame_rule::{
     FRAME_BORDER_WIDTH, FrameDecorations, FrameTiling, ResizeCursor, ResizeFrame, TargetOs,
     WindowButtonsLayout, WindowResizeEdge, WindowSystem, default_window_buttons_layout,
@@ -82,15 +83,25 @@ pub fn placement_mode_for_app(cx: &App) -> PlacementMode {
 
 /// Whether the active platform needs normal bounds preserved across maximize events.
 pub fn preserves_normal_bounds_on_maximize(cx: &App) -> bool {
-    matches!(
-        window_system_for_app(cx),
-        Some(WindowSystem::X11 | WindowSystem::Wayland)
-    )
+    window_system_for_app(cx) == Some(WindowSystem::X11)
 }
 
 /// Whether X11 must map the saved normal bounds first and call zoom_window after reveal.
 pub fn defer_x11_maximize_for_app(cx: &App, maximized: bool) -> bool {
     maximized && window_system_for_app(cx) == Some(WindowSystem::X11)
+}
+
+pub(crate) fn is_windows_window_system(cx: &App) -> bool {
+    window_system_for_app(cx) == Some(WindowSystem::Windows)
+}
+
+pub(crate) fn top_bar_platform_for_app(cx: &App) -> TopBarPlatform {
+    match window_system_for_app(cx) {
+        Some(WindowSystem::Windows) => TopBarPlatform::Windows,
+        Some(WindowSystem::MacOs) => TopBarPlatform::MacOs,
+        Some(WindowSystem::X11 | WindowSystem::Wayland) => TopBarPlatform::Linux,
+        None => TopBarPlatform::current(),
+    }
 }
 
 /// Resolve initial window placement against the connected displays.
@@ -157,22 +168,32 @@ pub(crate) fn window_bounds_of(window: &Window) -> (Rect, bool) {
     (rect, kind == WindowBoundsKind::Maximized)
 }
 
-pub(crate) fn window_bounds_state(window: &Window) -> (Rect, WindowBoundsKind) {
+pub fn window_bounds_state(window: &Window) -> (Rect, WindowBoundsKind) {
     let bounds = window.window_bounds();
     let rect = window_rect(match bounds {
         WindowBounds::Windowed(bounds)
         | WindowBounds::Maximized(bounds)
         | WindowBounds::Fullscreen(bounds) => bounds,
     });
-    // Check is_fullscreen first because GPUI on X11 reports Windowed while fullscreen.
-    let kind = if window.is_fullscreen() || matches!(bounds, WindowBounds::Fullscreen(_)) {
+    let kind = window_bounds_kind(bounds, window.is_fullscreen(), window.is_visible());
+    (rect, kind)
+}
+
+fn window_bounds_kind(
+    bounds: WindowBounds,
+    is_fullscreen: bool,
+    is_visible: bool,
+) -> WindowBoundsKind {
+    // Check fullscreen and visibility because X11 reports Windowed while fullscreen or hidden.
+    if is_fullscreen || matches!(bounds, WindowBounds::Fullscreen(_)) {
         WindowBoundsKind::Fullscreen
     } else if matches!(bounds, WindowBounds::Maximized(_)) {
         WindowBoundsKind::Maximized
+    } else if !is_visible {
+        WindowBoundsKind::Fullscreen
     } else {
         WindowBoundsKind::Normal
-    };
-    (rect, kind)
+    }
 }
 
 fn window_rect(bounds: Bounds<Pixels>) -> Rect {
@@ -464,6 +485,7 @@ fn resize_handle_base(
         .id(id)
         .debug_selector(move || id.to_string())
         .absolute()
+        .block_mouse_except_scroll()
         .cursor(gpui_cursor_style(edge))
         .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
             on_resize(edge, window);
@@ -494,5 +516,26 @@ mod tests {
         assert_eq!(display_rect_from_bounds(zero_bounds), None);
         assert_eq!(free_area_rect_from_bounds(nan_bounds), None);
         assert_eq!(free_area_rect_from_bounds(inf_bounds), None);
+    }
+
+    #[test]
+    fn hidden_x11_window_keeps_settled_state_like_fullscreen() {
+        let b = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0)));
+        assert_eq!(
+            window_bounds_kind(WindowBounds::Windowed(b), false, false),
+            WindowBoundsKind::Fullscreen
+        );
+        assert_eq!(
+            window_bounds_kind(WindowBounds::Windowed(b), true, true),
+            WindowBoundsKind::Fullscreen
+        );
+        assert_eq!(
+            window_bounds_kind(WindowBounds::Maximized(b), false, false),
+            WindowBoundsKind::Maximized
+        );
+        assert_eq!(
+            window_bounds_kind(WindowBounds::Windowed(b), false, true),
+            WindowBoundsKind::Normal
+        );
     }
 }

@@ -7,29 +7,23 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, AppContext, Context, Decorations, FocusHandle, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, Tiling, VisualTestContext, Window,
-    WindowBounds, div, point, px, size,
+    AnyWindowHandle, AppContext, Context, Decorations, Modifiers, MouseButton, TestAppContext,
+    Tiling, VisualTestContext, Window, WindowBounds, point, px, size,
 };
 use raktar_app::catalog_data::CatalogData;
-use raktar_app::control_look_rule::FocusOrigin;
+use raktar_app::control_hint::{active_control_hint_id, has_pending_control_hint_timer};
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
-use raktar_app::route_view::TopBarContent;
 use raktar_app::storage::{FileStateStore, LocalStateStore, WINDOW_PLACEMENT_FILE};
-use raktar_app::theme::{TOP_BAR_HEIGHT, Theme};
-use raktar_app::top_bar::{
-    TOP_BAR_FREE_DRAG_ID, TopBarActions, TopBarFocus, TopBarMiddle, render_top_bar_for_platform,
-    top_bar_drag_watcher,
-};
-use raktar_app::top_bar_rule::{TopBarDoubleClickAction, TopBarDragState, TopBarPlatform};
+use raktar_app::theme::TOP_BAR_HEIGHT;
+use raktar_app::top_bar::TOP_BAR_FREE_DRAG_ID;
 use raktar_app::window_frame::{
     RESIZE_BOTTOM_LEFT_ID, RESIZE_BOTTOM_RIGHT_ID, RESIZE_RIGHT_ID, RESIZE_TOP_ID,
     RESIZE_TOP_LEFT_ID, RESIZE_TOP_RIGHT_ID, WINDOW_FRAME_OVERLAY_ID, bounds_from_placement,
-    defer_x11_maximize_for_app, main_window_options, set_window_system_override,
+    defer_x11_maximize_for_app, main_window_options, preserves_normal_bounds_on_maximize,
+    set_window_system_override,
 };
-use raktar_app::window_frame_rule::{RESIZE_EDGE_WIDTH, WindowSystem};
+use raktar_app::window_frame_rule::{RESIZE_EDGE_WIDTH, WindowResizeEdge, WindowSystem};
 use raktar_app::window_placement::{
     Placement, PlacementMode, PlacementTracker, Rect, SavedPlacement, WindowBoundsKind,
     initial_placement, initial_placement_for_mode,
@@ -222,6 +216,11 @@ fn b75_a39_inner_resize_overlay_keeps_viewport_size_and_tiled_edges_remove_handl
 ) {
     let (_dir, window, mut visual) =
         open_window_for_system(cx, "x11-edges", WindowSystem::X11, true);
+    let pressed_edges = Rc::new(RefCell::new(Vec::new()));
+    let edges_ref = Rc::clone(&pressed_edges);
+    with_main(&mut visual, window, |view, _, _| {
+        view.set_window_resize_hook(move |edge, _| edges_ref.borrow_mut().push(edge));
+    });
     visual.simulate_window_decorations_change(
         window,
         Decorations::Client {
@@ -247,13 +246,47 @@ fn b75_a39_inner_resize_overlay_keeps_viewport_size_and_tiled_edges_remove_handl
     assert!((right_edge.right() - root.right()).as_f32().abs() <= PLACE_TOLERANCE);
     assert!((corner.bottom() - root.bottom()).as_f32().abs() <= PLACE_TOLERANCE);
 
-    // An open dialog must stay below the resize overlay.
+    // Real pointer presses on the right edge and lower-right corner trigger window resize.
+    visual.simulate_mouse_down(right_edge.center(), MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_up(right_edge.center(), MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_down(corner.center(), MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_up(corner.center(), MouseButton::Left, Modifiers::none());
+    assert_eq!(
+        *pressed_edges.borrow(),
+        vec![WindowResizeEdge::Right, WindowResizeEdge::BottomRight]
+    );
+
+    // Outer 4 px of window-close blocks hover; center of window-close hovers normally.
+    let close_untiled = visual
+        .debug_bounds("window-close")
+        .expect("untiled close button");
+    let outer_corner = point(
+        close_untiled.right() - px(2.0),
+        close_untiled.origin.y + px(2.0),
+    );
+    visual.simulate_mouse_move(outer_corner, None, Modifiers::none());
+    let (hover_outer, hint_outer) = visual.update(|w, cx| {
+        (
+            has_pending_control_hint_timer(w, cx),
+            active_control_hint_id(w, cx),
+        )
+    });
+    assert!(
+        !hover_outer && hint_outer.is_none(),
+        "outer 4 px must block hover"
+    );
+    visual.simulate_mouse_move(close_untiled.center(), None, Modifiers::none());
+    let hover_center = visual.update(|w, cx| has_pending_control_hint_timer(w, cx));
+    assert!(hover_center, "inner area of window-close must hover");
+
+    // An open dialog must stay below the resize overlay and still allow real edge presses.
     with_main(&mut visual, window, |view, window, cx| {
         view.add_step().update(cx, |step, cx| step.open(window, cx));
     });
     support::draw(&mut visual);
-    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_some());
-    assert!(visual.debug_bounds(RESIZE_BOTTOM_RIGHT_ID).is_some());
+    visual.simulate_mouse_down(corner.center(), MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_up(corner.center(), MouseButton::Left, Modifiers::none());
+    assert_eq!(pressed_edges.borrow().len(), 3);
 
     // Tiling all edges removes every resize edge so the close button reaches the outer corner.
     visual.simulate_window_decorations_change(
@@ -278,6 +311,16 @@ fn b75_a39_inner_resize_overlay_keeps_viewport_size_and_tiled_edges_remove_handl
     assert!(
         right_gap <= PLACE_TOLERANCE && top_gap <= PLACE_TOLERANCE,
         "close button not at outer corner: close={close:?} root={root_tiled:?}"
+    );
+    visual.simulate_mouse_down(
+        point(close.right() - px(1.0), close.origin.y + px(1.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(
+        pressed_edges.borrow().len(),
+        3,
+        "tiled corner must not start resize"
     );
 }
 
@@ -384,7 +427,11 @@ fn f1_linux_settled_normal_rect_survives_multi_event_maximize_and_fullscreen() {
     };
     assert_eq!(due, expected);
     assert_eq!(
-        tracker.close_record_live(maximized, WindowBoundsKind::Maximized),
+        tracker.close_record_live(
+            maximized,
+            WindowBoundsKind::Maximized,
+            Duration::from_millis(2_600)
+        ),
         expected
     );
 
@@ -477,17 +524,22 @@ fn b8_x11_deferred_maximize_rule_options_and_early_close_guard(cx: &mut TestAppC
         height: 700,
         maximized: true,
     };
-    let (defer_x11_max, defer_x11_normal, defer_wl_max) = cx.update(|app| {
-        set_window_system_override(app, Some(WindowSystem::X11));
-        let x11_max = defer_x11_maximize_for_app(app, true);
-        let x11_normal = defer_x11_maximize_for_app(app, false);
-        set_window_system_override(app, Some(WindowSystem::Wayland));
-        let wl_max = defer_x11_maximize_for_app(app, true);
-        (x11_max, x11_normal, wl_max)
-    });
+    let (defer_x11_max, defer_x11_normal, defer_wl_max, preserve_x11, preserve_wl) =
+        cx.update(|app| {
+            set_window_system_override(app, Some(WindowSystem::X11));
+            let x11_max = defer_x11_maximize_for_app(app, true);
+            let x11_normal = defer_x11_maximize_for_app(app, false);
+            let p_x11 = preserves_normal_bounds_on_maximize(app);
+            set_window_system_override(app, Some(WindowSystem::Wayland));
+            let wl_max = defer_x11_maximize_for_app(app, true);
+            let p_wl = preserves_normal_bounds_on_maximize(app);
+            (x11_max, x11_normal, wl_max, p_x11, p_wl)
+        });
     assert!(defer_x11_max);
     assert!(!defer_x11_normal);
     assert!(!defer_wl_max);
+    assert!(preserve_x11);
+    assert!(!preserve_wl);
 
     let normal_bounds = bounds_from_placement(saved_max);
     let x11_opts = main_window_options(saved_max, "Raktar Code".to_string(), defer_x11_max);
@@ -505,8 +557,85 @@ fn b8_x11_deferred_maximize_rule_options_and_early_close_guard(cx: &mut TestAppC
         .with_preserve_normal_bounds(true)
         .with_pending_initial_maximize(defer_x11_max);
     assert_eq!(
-        tracker.close_record_live(saved_max.rect(), WindowBoundsKind::Normal),
+        tracker.close_record_live(
+            saved_max.rect(),
+            WindowBoundsKind::Normal,
+            Duration::from_millis(100),
+        ),
         saved_max
+    );
+}
+
+#[gpui::test]
+fn r2_1_close_button_saves_resized_placement_within_500ms(cx: &mut TestAppContext) {
+    let (dir, window, mut visual) =
+        open_window_for_system(cx, "close-btn-save", WindowSystem::X11, true);
+    visual.simulate_window_decorations_change(
+        window,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
+    visual.simulate_resize(size(px(870.0), px(580.0)));
+    support::draw(&mut visual);
+    let close = visual.debug_bounds("window-close").expect("close button");
+    visual.simulate_click(close.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty(), "window-close must remove window");
+    let saved = FileStateStore::new(dir.0.clone())
+        .load_saved_window_placement()
+        .expect("window-close must save placement immediately");
+    assert_eq!((saved.width, saved.height), (870, 580));
+}
+
+#[gpui::test]
+fn r2_2_top_bar_drag_works_with_settings_open_and_clears_when_part_opens(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) =
+        open_window_for_system(cx, "settings-top-bar-drag", WindowSystem::X11, true);
+    let move_count = Rc::new(Cell::new(0usize));
+    let move_ref = Rc::clone(&move_count);
+    with_main(&mut visual, window, |view, window, cx| {
+        view.set_window_move_hook(move |_| move_ref.set(move_ref.get() + 1));
+        view.open_settings(None, window, cx);
+    });
+    support::draw(&mut visual);
+    let bar = visual
+        .debug_bounds(TOP_BAR_FREE_DRAG_ID)
+        .expect("free drag");
+
+    // Dragging the top bar while Settings is open starts a window move.
+    visual.simulate_mouse_down(bar.center(), MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(
+        point(bar.center().x + px(12.0), bar.center().y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        point(bar.center().x + px(12.0), bar.center().y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(move_count.get(), 1, "settings open must allow top-bar drag");
+
+    // Opening a part while a press is armed clears the drag state.
+    visual.simulate_mouse_down(bar.center(), MouseButton::Left, Modifiers::none());
+    with_main(&mut visual, window, |view, window, cx| {
+        view.add_step().update(cx, |step, cx| step.open(window, cx));
+    });
+    visual.simulate_mouse_move(
+        point(bar.center().x + px(16.0), bar.center().y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        point(bar.center().x + px(16.0), bar.center().y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(
+        move_count.get(),
+        1,
+        "opening a part must clear armed top-bar drag"
     );
 }
 
@@ -554,153 +683,4 @@ fn f5_saved_size_without_place_falls_back_to_b6_with_larger_second_display() {
             maximized: false,
         }
     );
-}
-
-struct TopBarDragProbe {
-    minimize: FocusHandle,
-    maximize: FocusHandle,
-    close: FocusHandle,
-    overlay_open: Rc<Cell<bool>>,
-    drag_state: Rc<Cell<TopBarDragState>>,
-    drag_count: Rc<Cell<usize>>,
-    double_clicks: Rc<RefCell<Vec<TopBarDoubleClickAction>>>,
-}
-
-impl Render for TopBarDragProbe {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::light();
-        let focus = TopBarFocus {
-            minimize: &self.minimize,
-            maximize: &self.maximize,
-            close: &self.close,
-            origin: FocusOrigin::Pointer,
-        };
-        let drag_count = Rc::clone(&self.drag_count);
-        let move_count = Rc::clone(&self.drag_count);
-        let double_clicks = Rc::clone(&self.double_clicks);
-        let overlay = Rc::clone(&self.overlay_open);
-        let overlay_open = overlay.get();
-        if overlay_open {
-            self.drag_state.set(TopBarDragState::new());
-        }
-        let actions = TopBarActions {
-            overlay_open,
-            drag_state: Some(Rc::clone(&self.drag_state)),
-            drag_press: move |_: &mut Window| drag_count.set(drag_count.get() + 1),
-            double_click: move |action, _: &mut Window| double_clicks.borrow_mut().push(action),
-        };
-        let content = TopBarContent {
-            project_title: None,
-            thread_title: None,
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(top_bar_drag_watcher(
-                Rc::clone(&self.drag_state),
-                move |_| overlay.get(),
-                move |_: &mut Window| move_count.set(move_count.get() + 1),
-            ))
-            .child(render_top_bar_for_platform(
-                TopBarPlatform::Linux,
-                &theme,
-                true,
-                &focus,
-                div()
-                    .id("probe-control")
-                    .debug_selector(|| "probe-control".to_string())
-                    .w(px(40.0))
-                    .h_full()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                TopBarMiddle {
-                    content: &content,
-                    title_slot: None,
-                },
-                actions,
-            ))
-            .child(
-                div()
-                    .id("probe-content")
-                    .debug_selector(|| "probe-content".to_string())
-                    .flex_1()
-                    .w_full(),
-            )
-    }
-}
-
-#[gpui::test]
-fn f2_top_bar_drag_clears_on_content_release_dialog_open_and_handles_fast_downward_drag(
-    cx: &mut TestAppContext,
-) {
-    let drag_count = Rc::new(Cell::new(0));
-    let drag_ref = Rc::clone(&drag_count);
-    let overlay_open = Rc::new(Cell::new(false));
-    let overlay_ref = Rc::clone(&overlay_open);
-    let (_view, visual) = cx.add_window_view(move |_w, cx| TopBarDragProbe {
-        minimize: cx.focus_handle(),
-        maximize: cx.focus_handle(),
-        close: cx.focus_handle(),
-        overlay_open: overlay_ref,
-        drag_state: Rc::new(Cell::new(TopBarDragState::new())),
-        drag_count: drag_ref,
-        double_clicks: Rc::new(RefCell::new(Vec::new())),
-    });
-    support::draw(visual);
-    let bar = visual.debug_bounds(TOP_BAR_FREE_DRAG_ID).expect("bar");
-    let control = visual.debug_bounds("probe-control").expect("control");
-    let content = visual.debug_bounds("probe-content").expect("content");
-
-    // Press on bar, release in content, then drag from a control across the bar: must not move.
-    let down = |p| {
-        PlatformInput::MouseDown(MouseDownEvent {
-            position: p,
-            button: MouseButton::Left,
-            modifiers: Modifiers::none(),
-            click_count: 1,
-            first_mouse: false,
-        })
-    };
-    let up = |p| {
-        PlatformInput::MouseUp(MouseUpEvent {
-            position: p,
-            button: MouseButton::Left,
-            modifiers: Modifiers::none(),
-            click_count: 1,
-        })
-    };
-    let _ = visual.update(|w, cx| w.dispatch_event(down(bar.center()), cx));
-    let _ = visual.update(|w, cx| w.dispatch_event(up(content.center()), cx));
-    let _ = visual.update(|w, cx| w.dispatch_event(down(control.center()), cx));
-    visual.simulate_mouse_move(
-        point(bar.center().x + px(12.0), bar.center().y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    assert_eq!(drag_count.get(), 0, "stale drag must not fire");
-
-    // Fast downward drag out of the bar into content must start window move.
-    let _ = visual.update(|w, cx| w.dispatch_event(down(bar.center()), cx));
-    visual.simulate_mouse_move(
-        point(bar.center().x, content.center().y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    assert_eq!(drag_count.get(), 1, "fast downward drag must move");
-
-    // A dialog opening during the press cancels it so dragging later does not move.
-    let _ = visual.update(|w, cx| w.dispatch_event(down(bar.center()), cx));
-    overlay_open.set(true);
-    visual.simulate_mouse_move(
-        point(bar.center().x + px(8.0), bar.center().y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    overlay_open.set(false);
-    visual.simulate_mouse_move(
-        point(bar.center().x + px(24.0), bar.center().y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    assert_eq!(drag_count.get(), 1, "dialog during press must cancel drag");
 }

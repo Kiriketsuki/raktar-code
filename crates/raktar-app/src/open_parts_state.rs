@@ -16,6 +16,7 @@ pub(crate) type CloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 pub struct OpenPartsState {
     parts: OpenParts,
     close_handlers: BTreeMap<String, CloseHandler>,
+    on_open: Option<Box<dyn Fn()>>,
 }
 
 impl OpenPartsState {
@@ -23,14 +24,24 @@ impl OpenPartsState {
         Self::default()
     }
 
+    pub(crate) fn set_on_open(&mut self, handler: Box<dyn Fn()>) {
+        self.on_open = Some(handler);
+    }
+
     pub(crate) fn open(&mut self, id: String, close: CloseHandler) {
         self.close_handlers.insert(id.clone(), close);
         self.parts = self.parts.clone().open(id);
+        if let Some(on_open) = self.on_open.as_ref() {
+            on_open();
+        }
     }
 
     pub(crate) fn open_above(&mut self, id: String, anchor: &str, close: CloseHandler) {
         self.close_handlers.insert(id.clone(), close);
         self.parts = self.parts.clone().open_above(id, anchor);
+        if let Some(on_open) = self.on_open.as_ref() {
+            on_open();
+        }
     }
 
     pub fn has_part_above(&self, anchor: &str, ignored: &[&str]) -> bool {

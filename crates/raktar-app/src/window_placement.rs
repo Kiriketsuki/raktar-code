@@ -286,7 +286,7 @@ pub struct PlacementTracker {
     placement: Placement,
     mode: PlacementMode,
     preserve_normal_bounds: bool,
-    pending_initial_maximize: bool,
+    pending_initial_maximize_until: Option<Duration>,
     dirty: bool,
     due_at: Option<Duration>,
 }
@@ -301,26 +301,27 @@ impl PlacementTracker {
             placement,
             mode,
             preserve_normal_bounds: false,
-            pending_initial_maximize: false,
+            pending_initial_maximize_until: None,
             dirty: false,
             due_at: None,
         }
     }
 
-    /// Keep the settled normal rectangle across maximize and fullscreen states on Linux. Spec 08 B7.
+    /// Keep the settled normal rectangle across maximize and fullscreen states on X11. Spec 08 B7.
     pub fn with_preserve_normal_bounds(mut self, preserve: bool) -> Self {
         self.preserve_normal_bounds = preserve;
         self
     }
 
-    /// Guard a deferred X11 startup maximize until the WM confirms maximized state. Spec 08 B8.
+    /// Guard a deferred X11 startup maximize until the WM confirms it or the first delay passes.
     pub fn with_pending_initial_maximize(mut self, pending: bool) -> Self {
-        self.pending_initial_maximize = pending;
+        self.set_pending_initial_maximize(pending, Duration::ZERO);
         self
     }
 
-    pub fn set_pending_initial_maximize(&mut self, pending: bool) {
-        self.pending_initial_maximize = pending;
+    pub fn set_pending_initial_maximize(&mut self, pending: bool, now: Duration) {
+        self.pending_initial_maximize_until =
+            pending.then(|| now.saturating_add(PLACEMENT_SAVE_DELAY));
     }
 
     pub fn preserves_normal_bounds(&self) -> bool {
@@ -348,11 +349,15 @@ impl PlacementTracker {
     }
 
     /// Record new bounds and start the 500 millisecond save delay of B7.
-    /// When preserving normal bounds on Linux, bounds events only arm the delay.
+    /// When preserving normal bounds on X11, bounds events only arm the delay.
     pub fn bounds_changed(&mut self, bounds: Rect, maximized: bool, now: Duration) {
         if self.preserve_normal_bounds {
-            if maximized {
-                self.pending_initial_maximize = false;
+            if maximized
+                || self
+                    .pending_initial_maximize_until
+                    .is_some_and(|until| now >= until)
+            {
+                self.pending_initial_maximize_until = None;
             }
         } else {
             self.placement = placement_from_bounds(bounds, maximized);
@@ -376,11 +381,11 @@ impl PlacementTracker {
             return None;
         }
         self.due_at = None;
+        self.pending_initial_maximize_until = None;
         if self.preserve_normal_bounds
             && let Some((bounds, kind)) = live
         {
-            self.settle_live(bounds, kind);
-            self.pending_initial_maximize = false;
+            self.settle_live(bounds, kind, Some(now));
         }
         Some(self.placement)
     }
@@ -405,25 +410,31 @@ impl PlacementTracker {
         } else {
             WindowBoundsKind::Normal
         };
-        self.close_record_live(bounds, kind)
+        self.close_record_live(bounds, kind, Duration::ZERO)
     }
 
     /// Settle the live state of a closing window and return the record to write at once.
-    pub fn close_record_live(&mut self, bounds: Rect, kind: WindowBoundsKind) -> Placement {
+    pub fn close_record_live(
+        &mut self,
+        bounds: Rect,
+        kind: WindowBoundsKind,
+        now: Duration,
+    ) -> Placement {
         self.dirty = true;
         self.due_at = None;
-        self.settle_live(bounds, kind)
+        self.settle_live(bounds, kind, Some(now))
     }
 
     /// Return the pending record to write when the app quits. Spec 08 B7 and E15.
     pub fn flush_on_quit(&mut self) -> Option<Placement> {
-        self.flush_on_quit_live(None)
+        self.flush_on_quit_live(None, Duration::ZERO)
     }
 
     /// Settle from the live window state and return the pending record on quit. Spec 08 B7 and E15.
     pub fn flush_on_quit_live(
         &mut self,
         live: Option<(Rect, WindowBoundsKind)>,
+        now: Duration,
     ) -> Option<Placement> {
         self.due_at = None;
         if !self.dirty {
@@ -432,24 +443,36 @@ impl PlacementTracker {
         if self.preserve_normal_bounds
             && let Some((bounds, kind)) = live
         {
-            self.settle_live(bounds, kind);
+            self.settle_live(bounds, kind, Some(now));
         }
         Some(self.placement)
     }
 
-    fn settle_live(&mut self, bounds: Rect, kind: WindowBoundsKind) -> Placement {
+    fn settle_live(
+        &mut self,
+        bounds: Rect,
+        kind: WindowBoundsKind,
+        now: Option<Duration>,
+    ) -> Placement {
+        if let (Some(until), Some(now)) = (self.pending_initial_maximize_until, now)
+            && now >= until
+        {
+            self.pending_initial_maximize_until = None;
+        }
         if !self.preserve_normal_bounds {
             self.placement = placement_from_bounds(bounds, kind == WindowBoundsKind::Maximized);
             return self.placement;
         }
         match kind {
             WindowBoundsKind::Normal => {
-                if !self.pending_initial_maximize {
+                if self.pending_initial_maximize_until.is_none() || bounds != self.placement.rect()
+                {
+                    self.pending_initial_maximize_until = None;
                     self.placement = placement_from_bounds(bounds, false);
                 }
             }
             WindowBoundsKind::Maximized => {
-                self.pending_initial_maximize = false;
+                self.pending_initial_maximize_until = None;
                 self.placement.maximized = true;
             }
             WindowBoundsKind::Fullscreen => {}

@@ -347,6 +347,11 @@ wayland_verify_first_launch() {
         failure_add "Wayland: window size ${ww}x${wh} looks like an error dialog or undersized window."
         return 1
     fi
+    if ! wayland_size_near "$ww" 1100 || ! wayland_size_near "$wh" 780; then
+        summary_add "- Wayland first window size mismatch: got ${ww}x${wh}, expected 1100x780."
+        failure_add "Wayland: first window size ${ww}x${wh} differed from default 1100x780 by more than ${WAYLAND_SIZE_TOLERANCE}px."
+        ok=1
+    fi
 
     if wait_for_server_ready "$wl_data" "$SERVER_READY_WAIT_SECONDS"; then
         summary_add '- Local server reported ready in Wayland run.'

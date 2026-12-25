@@ -506,7 +506,11 @@ fn b7_linux_maximize_with_three_bounds_events_before_state_keeps_settled_rect() 
         .expect("due after 500 ms");
     assert_eq!(settled, placement(36, 21, 1000, 700, true));
     tracker.mark_saved();
-    let closed = tracker.close_record_live(screen, WindowBoundsKind::Maximized);
+    let closed = tracker.close_record_live(
+        screen,
+        WindowBoundsKind::Maximized,
+        Duration::from_millis(2_600),
+    );
     assert_eq!(closed, placement(36, 21, 1000, 700, true));
 }
 
@@ -547,7 +551,11 @@ fn b7_linux_maximize_restore_maximize_close_keeps_normal_size() {
 
     tracker.bounds_changed(screen, false, Duration::from_millis(2_000));
     tracker.bounds_changed(screen, true, Duration::from_millis(2_010));
-    let closed = tracker.close_record_live(screen, WindowBoundsKind::Maximized);
+    let closed = tracker.close_record_live(
+        screen,
+        WindowBoundsKind::Maximized,
+        Duration::from_millis(2_020),
+    );
     assert_eq!(closed, placement(40, 50, 1000, 700, true));
 }
 
@@ -570,14 +578,21 @@ fn b7_linux_real_resize_then_close_or_quit_within_500ms_saves_new_size() {
         ),
         None
     );
-    let closed = close_tracker.close_record_live(resized, WindowBoundsKind::Normal);
+    let closed = close_tracker.close_record_live(
+        resized,
+        WindowBoundsKind::Normal,
+        Duration::from_millis(450),
+    );
     assert_eq!(closed, placement(60, 70, 900, 620, false));
 
     let mut quit_tracker = PlacementTracker::new_with_mode(start, PlacementMode::PositionAndSize)
         .with_preserve_normal_bounds(true);
     quit_tracker.bounds_changed(resized, false, Duration::from_millis(100));
     let flushed = quit_tracker
-        .flush_on_quit_live(Some((resized, WindowBoundsKind::Normal)))
+        .flush_on_quit_live(
+            Some((resized, WindowBoundsKind::Normal)),
+            Duration::from_millis(450),
+        )
         .expect("pending quit flush");
     assert_eq!(flushed, placement(60, 70, 900, 620, false));
 }
@@ -618,7 +633,11 @@ fn b7_linux_start_maximized_then_restore_gives_old_size() {
 
     // Closing while still maximized preserves the old normal size for the next start.
     assert_eq!(
-        tracker.close_record_live(screen, WindowBoundsKind::Maximized),
+        tracker.close_record_live(
+            screen,
+            WindowBoundsKind::Maximized,
+            Duration::from_millis(600)
+        ),
         placement(40, 50, 1000, 700, true)
     );
 
@@ -634,7 +653,7 @@ fn b7_linux_start_maximized_then_restore_gives_old_size() {
 }
 
 #[test]
-fn b7_linux_fullscreen_never_becomes_the_normal_rectangle() {
+fn b7_linux_fullscreen_or_hidden_keeps_settled_rectangle_and_state() {
     let normal = placement(40, 50, 1000, 700, false);
     let screen = rect(1280, 800);
     let mut tracker = PlacementTracker::new_with_mode(normal, PlacementMode::PositionAndSize)
@@ -647,39 +666,61 @@ fn b7_linux_fullscreen_never_becomes_the_normal_rectangle() {
         )
         .expect("due fullscreen");
     assert_eq!(due, normal);
-    let closed = tracker.close_record_live(screen, WindowBoundsKind::Fullscreen);
+    let closed = tracker.close_record_live(
+        screen,
+        WindowBoundsKind::Fullscreen,
+        Duration::from_millis(700),
+    );
     assert_eq!(closed, normal);
+
+    // A maximized window minimized (hidden) keeps both normal rectangle and maximized=true.
+    let maximized = placement(40, 50, 1000, 700, true);
+    let mut min_tracker =
+        PlacementTracker::new_with_mode(maximized, PlacementMode::PositionAndSize)
+            .with_preserve_normal_bounds(true);
+    min_tracker.bounds_changed(screen, false, Duration::from_millis(100));
+    assert_eq!(
+        min_tracker.take_due_record_live(
+            Duration::from_millis(600),
+            Some((screen, WindowBoundsKind::Fullscreen)),
+        ),
+        Some(maximized)
+    );
 }
 
 #[test]
-fn b8_x11_pending_initial_maximize_guards_early_close_and_quit_then_allows_restore() {
+fn b8_x11_pending_initial_maximize_guards_early_same_bounds_and_allows_restore() {
     let saved_max = placement(36, 21, 1000, 700, true);
     let normal = saved_max.rect();
     let screen = rect(1280, 800);
-    let mut tracker = PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
+
+    // Early close or quit with unchanged bounds keeps maximized=true.
+    let mut early = PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
         .with_preserve_normal_bounds(true)
         .with_pending_initial_maximize(true);
-
-    // Before the WM confirms maximize, early close or quit keeps maximized=true.
-    tracker.bounds_changed(normal, false, Duration::from_millis(10));
+    early.bounds_changed(normal, false, Duration::from_millis(10));
     assert_eq!(
-        tracker.close_record_live(normal, WindowBoundsKind::Normal),
+        early.close_record_live(normal, WindowBoundsKind::Normal, Duration::from_millis(100)),
         saved_max
     );
     assert_eq!(
-        tracker.flush_on_quit_live(Some((normal, WindowBoundsKind::Normal))),
+        early.flush_on_quit_live(
+            Some((normal, WindowBoundsKind::Normal)),
+            Duration::from_millis(100),
+        ),
         Some(saved_max)
     );
-
-    // Once the WM reports maximized, a subsequent restore clears maximized and keeps old size.
-    tracker.bounds_changed(screen, true, Duration::from_millis(600));
-    tracker.bounds_changed(normal, false, Duration::from_millis(700));
-    let restored = tracker.close_record_live(normal, WindowBoundsKind::Normal);
-    assert_eq!(restored, placement(36, 21, 1000, 700, false));
+    // Once WM reports maximized, restore clears maximized and keeps old size.
+    early.bounds_changed(screen, true, Duration::from_millis(200));
+    early.bounds_changed(normal, false, Duration::from_millis(250));
+    assert_eq!(
+        early.close_record_live(normal, WindowBoundsKind::Normal, Duration::from_millis(300)),
+        placement(36, 21, 1000, 700, false)
+    );
 }
 
 #[test]
-fn b8_x11_pending_initial_maximize_ends_after_first_delay_when_wm_never_maximizes() {
+fn b8_x11_pending_initial_maximize_allows_different_bounds_and_expires_on_first_delay() {
     let saved_max = placement(36, 21, 1000, 700, true);
     let normal = saved_max.rect();
     let resized = Rect {
@@ -688,28 +729,53 @@ fn b8_x11_pending_initial_maximize_ends_after_first_delay_when_wm_never_maximize
         width: 860,
         height: 580,
     };
-    let mut tracker = PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
-        .with_preserve_normal_bounds(true)
-        .with_pending_initial_maximize(true);
 
-    // First 500 ms save delay keeps saved maximized state and ends the pending guard.
-    tracker.bounds_changed(normal, false, Duration::from_millis(10));
-    let first_due = tracker
-        .take_due_record_live(
+    // Different normal bounds are never held back, even before 500 ms on close or quit.
+    let mut resized_close =
+        PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
+            .with_preserve_normal_bounds(true)
+            .with_pending_initial_maximize(true);
+    assert_eq!(
+        resized_close.close_record_live(
+            resized,
+            WindowBoundsKind::Normal,
+            Duration::from_millis(100)
+        ),
+        placement(80, 90, 860, 580, false)
+    );
+    let mut resized_quit =
+        PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
+            .with_preserve_normal_bounds(true)
+            .with_pending_initial_maximize(true);
+    resized_quit.bounds_changed(resized, false, Duration::from_millis(10));
+    assert_eq!(
+        resized_quit.flush_on_quit_live(
+            Some((resized, WindowBoundsKind::Normal)),
+            Duration::from_millis(100),
+        ),
+        Some(placement(80, 90, 860, 580, false))
+    );
+
+    // First delay ends pending_initial_maximize BEFORE settle_live.
+    let mut first_delay =
+        PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
+            .with_preserve_normal_bounds(true)
+            .with_pending_initial_maximize(true);
+    first_delay.bounds_changed(normal, false, Duration::from_millis(10));
+    assert_eq!(
+        first_delay.take_due_record_live(
             Duration::from_millis(510),
             Some((normal, WindowBoundsKind::Normal)),
-        )
-        .expect("first delay due");
-    assert_eq!(first_due, saved_max);
-    tracker.mark_saved();
+        ),
+        Some(placement(36, 21, 1000, 700, false))
+    );
 
-    // A later resize by the person must now be saved even though the WM never maximized.
-    tracker.bounds_changed(resized, false, Duration::from_millis(1_000));
-    let next_due = tracker
-        .take_due_record_live(
-            Duration::from_millis(1_500),
-            Some((resized, WindowBoundsKind::Normal)),
-        )
-        .expect("later resize saved");
-    assert_eq!(next_due, placement(80, 90, 860, 580, false));
+    // Startup deadline expires after 500 ms even when no bounds event ever arrived.
+    let mut no_event = PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
+        .with_preserve_normal_bounds(true)
+        .with_pending_initial_maximize(true);
+    assert_eq!(
+        no_event.close_record_live(normal, WindowBoundsKind::Normal, Duration::from_millis(600)),
+        placement(36, 21, 1000, 700, false)
+    );
 }

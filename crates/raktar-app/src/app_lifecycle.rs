@@ -12,6 +12,7 @@ use raktar_client::{
     StopThreadInput, VisitThreadInput,
 };
 
+use crate::control_look::remove_window_focus_state;
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
 use crate::local_state::{Draft, LocalState, SavedThreadTexts};
 use crate::model_choice::LastModelChoice;
@@ -148,11 +149,13 @@ pub(crate) fn set_main_window_handle(cx: &mut App, handle: Option<AnyWindowHandl
 }
 
 pub(crate) fn set_pending_initial_maximize(cx: &mut App, pending: bool) {
-    if cx.has_global::<AppRuntime>() {
-        cx.global_mut::<AppRuntime>()
-            .placement
-            .set_pending_initial_maximize(pending);
+    if !cx.has_global::<AppRuntime>() {
+        return;
     }
+    let now = runtime_now(&*cx);
+    cx.global_mut::<AppRuntime>()
+        .placement
+        .set_pending_initial_maximize(pending, now);
 }
 
 pub(crate) fn has_shell(cx: &App) -> bool {
@@ -672,10 +675,11 @@ fn shutdown_app(cx: &mut App) {
     {
         // Quit cannot report a failed worker join to the person.
     }
-    if let Some(record) = runtime.placement.flush_on_quit_live(live) {
+    let now = runtime.started.elapsed();
+    if let Some(record) = runtime.placement.flush_on_quit_live(live, now) {
         save_placement_record(runtime, record, None);
     }
-    let now_ms = duration_ms(runtime.started.elapsed());
+    let now_ms = duration_ms(now);
     runtime.state_writer.shutdown(now_ms);
 }
 
@@ -745,25 +749,18 @@ pub(crate) fn save_preferences_now(
         .save_preferences_now(preferences, changed);
 }
 
-pub(crate) fn save_placement_on_close(window: &mut Window, cx: &mut App) {
+pub(crate) fn close_main_window_cleanup(window: &mut Window, cx: &mut App) {
+    remove_window_focus_state(window.window_handle(), cx);
     if !cx.has_global::<AppRuntime>() {
         return;
     }
     let (bounds, kind) = window_bounds_state(window);
     let runtime = cx.global_mut::<AppRuntime>();
     runtime.main_window = None;
-    let record = runtime.placement.close_record_live(bounds, kind);
-    let retry_at = runtime.started.elapsed();
-    save_placement_record(runtime, record, Some(retry_at));
-}
-
-pub(crate) fn flush_state_on_close(cx: &mut App) {
-    if !cx.has_global::<AppRuntime>() {
-        return;
-    }
-    let runtime = cx.global_mut::<AppRuntime>();
-    let now_ms = duration_ms(runtime.started.elapsed());
-    runtime.state_writer.flush_now(now_ms);
+    let now = runtime.started.elapsed();
+    let record = runtime.placement.close_record_live(bounds, kind, now);
+    save_placement_record(runtime, record, Some(now));
+    runtime.state_writer.flush_now(duration_ms(now));
 }
 
 pub(crate) fn duration_ms(now: Duration) -> i64 {

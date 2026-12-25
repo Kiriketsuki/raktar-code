@@ -268,7 +268,13 @@ x11_csd_verify_maximized_restart() {
                 failure_add "X11 CSD restart: unmaximize did not restore pre-maximized size ${expected_w}x${expected_h} (got ${ww}x${wh})."
                 ok=1
             fi
+        else
+            failure_add 'X11 CSD restart: could not read window geometry after unmaximize.'
+            ok=1
         fi
+    else
+        failure_add 'X11 CSD restart: could not read window geometry after reopen.'
+        ok=1
     fi
     x11_csd_close_and_wait_server "$win_id" "$ACTIVE_APP_PID" "$ACTIVE_APP_SID" 'X11 CSD restart' 'no' || ok=1
     check_app_logs_clean 'X11 CSD restart' "$csd_data" "$LOG_DIR/x11-csd-restart-stdout.log" "$LOG_DIR/x11-csd-restart-stderr.log" || ok=1

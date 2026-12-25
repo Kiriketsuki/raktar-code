@@ -108,26 +108,7 @@ fn field_element(
     if let Some(value) = value {
         element = element.aria_value(value);
     }
-    let element =
-        element
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                this.on_key_down(event, window, cx)
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.on_mouse_down(event, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    this.on_mouse_up(event, window, cx)
-                }),
-            )
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                this.on_scroll(event, window, cx)
-            }));
+    let element = attach_field_events(element, cx);
     style_field(
         element,
         view,
@@ -137,6 +118,30 @@ fn field_element(
         placeholder,
         look,
     )
+}
+
+fn attach_field_events(element: Stateful<Div>, cx: &mut Context<TextFieldView>) -> Stateful<Div> {
+    element
+        .on_key_down(
+            cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.on_key_down(event, window, cx)
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.on_mouse_down(event, window, cx)
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                this.on_mouse_up(event, window, cx)
+            }),
+        )
+        .on_scroll(
+            cx.listener(|this, event: &ScrollEvent, window, cx| this.on_scroll(event, window, cx)),
+        )
 }
 
 fn style_field(

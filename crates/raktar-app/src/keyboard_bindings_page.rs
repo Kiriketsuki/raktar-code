@@ -552,7 +552,6 @@ impl KeyboardBindingsPage {
         palette: Palette,
     ) -> Vec<ButtonSpec<'a>> {
         let number = index.saturating_add(ROW_STEP_ONE);
-        let save_label = self.model.row_save_label(row.id);
         let reset_label = self.model.row_reset_label(row.id);
         let mut specs = vec![
             self.record_spec(index, row, action_name, &handles.record, palette),
@@ -568,18 +567,9 @@ impl KeyboardBindingsPage {
                 KeyboardBindingsEvent::ClearChord(row.id),
             ),
         ];
-        if self.model.row_shows_save(row) {
-            specs.push(self.action_spec(
-                binding_save_id(index),
-                save_label,
-                format!("{save_label} {action_name} shortcut {number}"),
-                SAVE_HINT,
-                self.model.row_can_save(row),
-                &handles.save,
-                &handles.record,
-                palette,
-                KeyboardBindingsEvent::SaveRow(row.id),
-            ));
+        if let Some(save) = self.save_button_spec(index, number, row, action_name, handles, palette)
+        {
+            specs.push(save);
         }
         specs.push(self.action_spec(
             binding_reset_id(index),
@@ -593,6 +583,32 @@ impl KeyboardBindingsPage {
             KeyboardBindingsEvent::ResetRow(row.id),
         ));
         specs
+    }
+
+    fn save_button_spec<'a>(
+        &self,
+        index: usize,
+        number: usize,
+        row: &BindingRow,
+        action_name: &'static str,
+        handles: &'a RowFocusHandles,
+        palette: Palette,
+    ) -> Option<ButtonSpec<'a>> {
+        if !self.model.row_shows_save(row) {
+            return None;
+        }
+        let label = self.model.row_save_label(row.id);
+        Some(self.action_spec(
+            binding_save_id(index),
+            label,
+            format!("{label} {action_name} shortcut {number}"),
+            SAVE_HINT,
+            self.model.row_can_save(row),
+            &handles.save,
+            &handles.record,
+            palette,
+            KeyboardBindingsEvent::SaveRow(row.id),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]

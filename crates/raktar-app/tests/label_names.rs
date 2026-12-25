@@ -31,6 +31,7 @@ use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_app::storage::FileStateStore;
 use raktar_app::texts;
 use raktar_app::theme::Theme;
+use raktar_app::thread_actions_texts;
 use raktar_app::tool_row_texts;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{FileChange, FileChangeKind, FileContentResult, FileDiffResult, ThreadPhase};
@@ -466,6 +467,7 @@ fn b70_a36_main_window_thread_marks_and_notes_labels(cx: &mut TestAppContext) {
         "main window thread marks and notes",
         &tree,
         &[
+            "Release plan",
             texts::TIMELINE_STATUS_FAILED,
             texts::TIMELINE_STATUS_INTERRUPTED,
             texts::TIMELINE_STATUS_CANCELLED,
@@ -476,6 +478,34 @@ fn b70_a36_main_window_thread_marks_and_notes_labels(cx: &mut TestAppContext) {
             approval_texts::APPROVAL_PATHS_UNKNOWN_NOTE,
             approval_decline_texts::COMPOSER_APPROVAL_NOTE_ONE,
         ],
+    );
+}
+
+#[gpui::test]
+fn b70_a36_delete_dialog_and_top_bar_title_labels(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) =
+        open_connected_main(cx, "delete-dialog-labels", env_data("ready", true, None));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_catalog_data(sample_catalog(false), cx);
+        view.open_route(thread_route(THREAD_ID), window, cx);
+        view.apply_thread_data(
+            Some(thread_data_with_projection(empty_thread_projection())),
+            cx,
+        );
+        view.request_thread_delete(THREAD_ID, window, cx);
+    });
+    support::draw(&mut visual);
+    let dialog_open = with_main_view(&mut visual, window, |view, _, cx| {
+        view.is_delete_dialog_open(cx)
+    });
+    assert!(dialog_open, "delete dialog should be open");
+    let tree = support::a11y_tree(&mut visual);
+    assert!(assert_label_nodes_valid("delete dialog", &tree) > 0);
+    let expected_body = thread_actions_texts::delete_dialog_text("Release plan");
+    assert_all_expected_labels(
+        "delete dialog",
+        &tree,
+        &["Release plan", expected_body.as_str()],
     );
 }
 

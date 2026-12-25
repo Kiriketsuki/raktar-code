@@ -224,25 +224,18 @@ fn close_providers_and_enter_home(
     pid: u32,
     report: &mut WalkReport,
 ) -> bool {
-    if let Err(e) = cfg.backend.send_key(win, pid, Key::Escape) {
-        report.fail(format!("{} close Providers settings failed: {e}", env.tag));
+    if let Err(e) = close_settings_modal(cfg, env, win, pid, "walk-welcome-ready") {
+        report.fail(format!("{} {e}", env.tag));
         return false;
     }
     let ready_png = cfg
         .out_dir
         .join(format!("{}-walk-welcome-ready.png", env.tag));
-    if let Err(e) = wait_until("settings closed", STATE_TIMEOUT, || {
-        cfg.backend.screenshot(&ready_png)?;
-        let img = load_png(&ready_png)?;
-        if check_settings_open(&img, win.rect)?.ok {
-            return Err("settings modal still open".to_string());
-        }
-        Ok(())
-    }) {
-        report.fail(format!("{} {e}", env.tag));
-        return false;
-    }
-    if let Err(e) = cfg.backend.send_key(win, pid, Key::Return) {
+    let already_home = load_png(&ready_png)
+        .ok()
+        .and_then(|img| find_add_project_button(&img, win.rect).ok())
+        .is_some_and(|rep| rep.ok);
+    if !already_home && let Err(e) = cfg.backend.send_key(win, pid, Key::Return) {
         report.fail(format!("{} press Start primary failed: {e}", env.tag));
         return false;
     }
@@ -251,6 +244,31 @@ fn close_providers_and_enter_home(
         env.tag
     ));
     true
+}
+
+fn close_settings_modal(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    shot_stem: &str,
+) -> Result<(), String> {
+    let closed_png = cfg.out_dir.join(format!("{}-{shot_stem}.png", env.tag));
+    for _ in 0..3 {
+        cfg.backend.send_key(win, pid, Key::Escape)?;
+        let done = wait_until("settings closed", Duration::from_secs(4), || {
+            cfg.backend.screenshot(&closed_png)?;
+            let img = load_png(&closed_png)?;
+            if check_settings_open(&img, win.rect)?.ok {
+                return Err("settings modal still open".to_string());
+            }
+            Ok(())
+        });
+        if done.is_ok() {
+            return Ok(());
+        }
+    }
+    Err("settings modal stayed open after repeated Escape presses".to_string())
 }
 
 fn fill_providers_form(
@@ -604,18 +622,7 @@ fn close_settings_after_change(
     pid: u32,
     report: &mut WalkReport,
 ) {
-    let _ = cfg.backend.send_key(win, pid, Key::Escape);
-    let closed_png = cfg
-        .out_dir
-        .join(format!("{}-step4-settings-closed.png", env.tag));
-    if let Err(e) = wait_until("settings closed after change", STATE_TIMEOUT, || {
-        cfg.backend.screenshot(&closed_png)?;
-        let img = load_png(&closed_png)?;
-        if check_settings_open(&img, win.rect)?.ok {
-            return Err("settings still open".to_string());
-        }
-        Ok(())
-    }) {
+    if let Err(e) = close_settings_modal(cfg, env, win, pid, "step4-settings-closed") {
         report.fail(format!("{} step 4 close Settings failed: {e}", env.tag));
         return;
     }

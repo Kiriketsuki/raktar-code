@@ -10,6 +10,8 @@ use crate::image::{Rgb, RgbImage, WindowRect, count_colors, measure_window_diff}
 use crate::window_checks::LIGHT_PANEL;
 
 const COLOR_TOLERANCE: u8 = 4;
+const FRACTIONAL_BORDER_TOLERANCE: u8 = 20;
+const NON_BLACK_THRESHOLD: u8 = 12;
 const ACCENT_TOLERANCE: u8 = 24;
 const DIM_MAX_CHANNEL: u8 = 180;
 const DARK_INK_MAX_CHANNEL: u8 = 120;
@@ -167,9 +169,14 @@ pub fn find_welcome_button_scaled(
     let y_end = scaled_u32(BUTTON_SCAN_BOTTOM_1X, scale).min(crop.height());
     let half_span = (f64::from(BUTTON_HALF_SPAN_1X) * scale).round() as i32;
     let step = ((f64::from(BUTTON_SAMPLE_STEP_1X) * scale).round() as i32).max(1);
+    let tolerance = if scale_percent.is_multiple_of(100) {
+        COLOR_TOLERANCE
+    } else {
+        FRACTIONAL_BORDER_TOLERANCE
+    };
     let mut lines = Vec::new();
     for y in y_start..y_end {
-        if has_scaled_border_line(&crop, cx, y, half_span, step) {
+        if has_scaled_border_line(&crop, cx, y, half_span, step, tolerance) {
             lines.push(y);
         }
     }
@@ -185,20 +192,58 @@ pub fn find_welcome_button_scaled(
     Ok((left + cx, top + (btn_top + btn_bottom) / 2))
 }
 
-fn has_scaled_border_line(crop: &RgbImage, cx: u32, y: u32, half_span: i32, step: i32) -> bool {
+fn has_scaled_border_line(
+    crop: &RgbImage,
+    cx: u32,
+    y: u32,
+    half_span: i32,
+    step: i32,
+    tolerance: u8,
+) -> bool {
     let mut hits = 0usize;
     let mut dx = -half_span;
     while dx <= half_span {
         if let Ok(x) = u32::try_from(cx as i32 + dx)
-            && crop
-                .pixel(x, y)
-                .is_some_and(|p| p.is_close(LIGHT_BORDER, COLOR_TOLERANCE))
+            && crop.pixel(x, y).is_some_and(|p| {
+                p.is_close(LIGHT_BORDER, tolerance)
+                    && !p.is_close(LIGHT_BACKGROUND, COLOR_TOLERANCE)
+                    && !p.is_close(LIGHT_PANEL, COLOR_TOLERANCE)
+            })
         {
             hits += 1;
         }
         dx += step;
     }
     hits >= BUTTON_MIN_HITS
+}
+
+/// Find the bounding rectangle of the non-black window on a headless black compositor canvas.
+pub fn find_non_black_window_rect(image: &RgbImage) -> Result<WindowRect, String> {
+    let (mut min_x, mut min_y) = (image.width(), image.height());
+    let (mut max_x, mut max_y) = (0u32, 0u32);
+    let mut found = false;
+    for y in (0..image.height()).step_by(2) {
+        for x in (0..image.width()).step_by(2) {
+            if image.pixel(x, y).is_some_and(|p| {
+                p.r > NON_BLACK_THRESHOLD || p.g > NON_BLACK_THRESHOLD || p.b > NON_BLACK_THRESHOLD
+            }) {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+                found = true;
+            }
+        }
+    }
+    if !found || max_x <= min_x || max_y <= min_y {
+        return Err("no non-black window pixels found on screen".to_string());
+    }
+    Ok(WindowRect {
+        x: min_x as i32,
+        y: min_y as i32,
+        width: (max_x - min_x + 2).min(image.width() - min_x),
+        height: (max_y - min_y + 2).min(image.height() - min_y),
+    })
 }
 
 fn pair_lines(lines: &[u32], min_h: u32, max_h: u32) -> Vec<(u32, u32)> {

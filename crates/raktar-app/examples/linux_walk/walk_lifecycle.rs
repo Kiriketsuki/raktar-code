@@ -261,7 +261,15 @@ fn verify_first_window_front(cfg: &WalkConfig, env: &WalkEnv, pid1: u32, report:
     let png = cfg
         .out_dir
         .join(format!("{}-step6-second-start.png", env.tag));
-    let _ = cfg.backend.screenshot(&png);
+    if let Ok(ref info) = front {
+        let _ = wait_until("restored window painted", Duration::from_secs(5), || {
+            cfg.backend.screenshot(&png)?;
+            let img = load_png(&png)?;
+            check_no_welcome_gate(&img, info.rect)
+        });
+    } else {
+        let _ = cfg.backend.screenshot(&png);
+    }
     if !process_alive(pid1) {
         report.fail(format!(
             "{} step 6b: first app process {pid1} died",

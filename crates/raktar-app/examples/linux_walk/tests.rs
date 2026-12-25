@@ -9,8 +9,8 @@ use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR};
 use crate::image::{Rgb, RgbImage, WindowRect};
 use crate::picture_checks::{
     LIGHT_ACCENT, check_home_scaled, check_no_welcome_gate, check_picture_changed,
-    check_scaled_sharpness, check_settings_open, find_timeline_link_point,
-    find_welcome_button_scaled, theme_control_points,
+    check_scaled_sharpness, check_settings_open, find_non_black_window_rect,
+    find_timeline_link_point, find_welcome_button_scaled, theme_control_points,
 };
 use crate::rkm_parse::parse_rkm_record;
 use crate::store_probe::{
@@ -290,9 +290,22 @@ fn scaled_welcome_home_and_sharpness_checks_reject_wrong_pictures() {
             height: 780,
         },
         150,
+        false,
     );
     assert_eq!(wl_capture.width, 1650);
     assert_eq!(wl_capture.height, 1170);
+    let phys_capture = capture_rect_for_scale(
+        BackendKind::Wayland,
+        WindowRect {
+            x: 100,
+            y: 50,
+            width: 1650,
+            height: 1170,
+        },
+        150,
+        true,
+    );
+    assert_eq!(phys_capture.width, 1650);
     assert_eq!(
         click_point_for_scale(BackendKind::Wayland, 900, 600, 150),
         (600, 400)
@@ -301,6 +314,16 @@ fn scaled_welcome_home_and_sharpness_checks_reject_wrong_pictures() {
         click_point_for_scale(BackendKind::X11, 900, 600, 150),
         (900, 600)
     );
+
+    let all_black = solid_image(400, 300, Rgb { r: 0, g: 0, b: 0 });
+    assert!(find_non_black_window_rect(&all_black).is_err());
+    let mut canvas = all_black;
+    paint_rect(&mut canvas, 40, 20, 200, 160, LIGHT_BACKGROUND);
+    let found_rect = find_non_black_window_rect(&canvas).expect("window rect");
+    assert_eq!(found_rect.x, 40);
+    assert_eq!(found_rect.y, 20);
+    assert_eq!(found_rect.width, 200);
+    assert_eq!(found_rect.height, 160);
 }
 
 #[test]

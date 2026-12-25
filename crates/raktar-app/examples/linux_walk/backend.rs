@@ -11,11 +11,14 @@ use raktar_app::texts::{APP_DISPLAY_NAME, APP_ID};
 use serde_json::Value;
 
 use crate::image::WindowRect;
+use crate::load_png;
+use crate::picture_checks::find_non_black_window_rect;
 
 const POLL_MS: u64 = 200;
 const WTYPE_SETTLE_MS: &str = "180";
 const WTYPE_POST_MS: &str = "80";
 const WLRCTL_RESET_DELTA: &str = "-5000";
+const SETSID_ABS_PATH: &str = "/usr/bin/setsid";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackendKind {
@@ -85,6 +88,11 @@ impl DisplayBackend {
         self.cfg.kind
     }
 
+    /// True when find_window returns physical screenshot coordinates (X11 or labwc grim scan).
+    pub fn uses_physical_rect(&self) -> bool {
+        self.cfg.kind == BackendKind::X11 || self.cfg.sway_sock.is_none()
+    }
+
     pub fn spawn_app(
         &self,
         app_bin: &Path,
@@ -95,7 +103,12 @@ impl DisplayBackend {
     ) -> Result<Child, String> {
         let out = fs::File::create(stdout_log).map_err(|e| format!("create stdout log: {e}"))?;
         let err = fs::File::create(stderr_log).map_err(|e| format!("create stderr log: {e}"))?;
-        let mut cmd = Command::new("setsid");
+        let setsid_bin = if Path::new(SETSID_ABS_PATH).is_file() {
+            SETSID_ABS_PATH
+        } else {
+            "setsid"
+        };
+        let mut cmd = Command::new(setsid_bin);
         cmd.arg(app_bin)
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env("XDG_DATA_HOME", data_home)
@@ -267,14 +280,72 @@ impl DisplayBackend {
     }
 
     fn find_wayland_window(&self, pid: u32) -> Result<Option<WindowInfo>, String> {
-        let out = self
-            .tool_cmd("swaymsg")
-            .args(["-t", "get_tree"])
-            .output()
-            .map_err(|e| format!("swaymsg get_tree: {e}"))?;
-        let val: Value =
-            serde_json::from_slice(&out.stdout).map_err(|e| format!("parse sway tree: {e}"))?;
-        Ok(find_sway_node(&val, pid, APP_ID))
+        if self.cfg.sway_sock.is_some() {
+            let out = self
+                .tool_cmd("swaymsg")
+                .args(["-t", "get_tree"])
+                .output()
+                .map_err(|e| format!("swaymsg get_tree: {e}"))?;
+            let val: Value =
+                serde_json::from_slice(&out.stdout).map_err(|e| format!("parse sway tree: {e}"))?;
+            return Ok(find_sway_node(&val, pid, APP_ID));
+        }
+        self.find_labwc_window()
+    }
+
+    fn find_labwc_window(&self) -> Result<Option<WindowInfo>, String> {
+        let app_filter = format!("app_id:{APP_ID}");
+        let exists = self
+            .tool_cmd("wlrctl")
+            .args(["toplevel", "find", &app_filter])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !exists {
+            return Ok(None);
+        }
+        let focused = self
+            .tool_cmd("wlrctl")
+            .args(["toplevel", "find", &app_filter, "state:focused"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let minimized = self
+            .tool_cmd("wlrctl")
+            .args(["toplevel", "find", &app_filter, "state:minimized"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let probe_png = self
+            .cfg
+            .runtime_dir
+            .as_deref()
+            .unwrap_or_else(|| Path::new("/tmp"))
+            .join("probe-window.png");
+        let rect = if !minimized
+            && self.screenshot(&probe_png).is_ok()
+            && let Ok(img) = load_png(&probe_png)
+            && let Ok(found) = find_non_black_window_rect(&img)
+        {
+            found
+        } else {
+            WindowRect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            }
+        };
+        if !minimized && rect.width == 0 {
+            return Ok(None);
+        }
+        Ok(Some(WindowInfo {
+            id: APP_ID.to_string(),
+            rect,
+            focused,
+            urgent: false,
+            minimized,
+        }))
     }
 
     pub fn screenshot(&self, path: &Path) -> Result<(), String> {
@@ -306,10 +377,17 @@ impl DisplayBackend {
                     .status();
             }
             BackendKind::Wayland => {
-                let _ = self
-                    .tool_cmd("swaymsg")
-                    .arg(format!("[pid={pid}] focus"))
-                    .status();
+                if self.cfg.sway_sock.is_some() {
+                    let _ = self
+                        .tool_cmd("swaymsg")
+                        .arg(format!("[pid={pid}] focus"))
+                        .status();
+                } else {
+                    let _ = self
+                        .tool_cmd("wlrctl")
+                        .args(["toplevel", "focus", &format!("app_id:{APP_ID}")])
+                        .status();
+                }
             }
         }
         Ok(())
@@ -328,13 +406,24 @@ impl DisplayBackend {
                 }
             }
             BackendKind::Wayland => {
-                let status = self
-                    .tool_cmd("swaymsg")
-                    .arg(format!("[pid={pid}] move scratchpad"))
-                    .status()
-                    .map_err(|e| format!("swaymsg scratchpad: {e}"))?;
-                if !status.success() {
-                    return Err(format!("swaymsg scratchpad failed: {status}"));
+                if self.cfg.sway_sock.is_some() {
+                    let status = self
+                        .tool_cmd("swaymsg")
+                        .arg(format!("[pid={pid}] move scratchpad"))
+                        .status()
+                        .map_err(|e| format!("swaymsg scratchpad: {e}"))?;
+                    if !status.success() {
+                        return Err(format!("swaymsg scratchpad failed: {status}"));
+                    }
+                } else {
+                    let status = self
+                        .tool_cmd("wlrctl")
+                        .args(["toplevel", "minimize", &format!("app_id:{APP_ID}")])
+                        .status()
+                        .map_err(|e| format!("wlrctl minimize: {e}"))?;
+                    if !status.success() {
+                        return Err(format!("wlrctl minimize failed: {status}"));
+                    }
                 }
             }
         }
@@ -554,10 +643,17 @@ impl DisplayBackend {
         match self.cfg.kind {
             BackendKind::X11 => self.send_key(win, pid, Key::AltF4),
             BackendKind::Wayland => {
-                let _ = self
-                    .tool_cmd("swaymsg")
-                    .arg(format!("[pid={pid}] kill"))
-                    .status();
+                if self.cfg.sway_sock.is_some() {
+                    let _ = self
+                        .tool_cmd("swaymsg")
+                        .arg(format!("[pid={pid}] kill"))
+                        .status();
+                } else {
+                    let _ = self
+                        .tool_cmd("wlrctl")
+                        .args(["toplevel", "close", &format!("app_id:{APP_ID}")])
+                        .status();
+                }
                 Ok(())
             }
         }

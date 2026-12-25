@@ -72,7 +72,12 @@ pub fn run_scale_check(cfg: &ScaleConfig) -> ScaleOutcome {
             return out;
         }
     };
-    let pic_rect = capture_rect_for_scale(cfg.backend.kind(), win.rect, cfg.scale_percent);
+    let pic_rect = capture_rect_for_scale(
+        cfg.backend.kind(),
+        win.rect,
+        cfg.scale_percent,
+        cfg.backend.uses_physical_rect(),
+    );
     out.summary.push(format!(
         "- {tag}: window rect={}x{} at ({},{}) capture_rect={}x{}",
         win.rect.width, win.rect.height, win.rect.x, win.rect.y, pic_rect.width, pic_rect.height
@@ -264,7 +269,11 @@ fn verify_scaled_restart(
     let pid = child.id();
     match cfg.backend.wait_for_window(pid, WINDOW_TIMEOUT) {
         Ok(win) => {
-            let (exp_w, exp_h) = expected_window_size(cfg.backend.kind(), cfg.scale_percent);
+            let (exp_w, exp_h) = expected_window_size(
+                cfg.backend.kind(),
+                cfg.scale_percent,
+                cfg.backend.uses_physical_rect(),
+            );
             let dw = (win.rect.width as i32 - exp_w).abs();
             let dh = (win.rect.height as i32 - exp_h).abs();
             if dw <= PLACEMENT_TOLERANCE_PX && dh <= PLACEMENT_TOLERANCE_PX {
@@ -293,18 +302,17 @@ pub fn capture_rect_for_scale(
     kind: BackendKind,
     rect: WindowRect,
     scale_percent: u32,
+    already_physical: bool,
 ) -> WindowRect {
-    match kind {
-        BackendKind::X11 => rect,
-        BackendKind::Wayland => {
-            let s = f64::from(scale_percent) / 100.0;
-            WindowRect {
-                x: (f64::from(rect.x) * s).round() as i32,
-                y: (f64::from(rect.y) * s).round() as i32,
-                width: (f64::from(rect.width) * s).round() as u32,
-                height: (f64::from(rect.height) * s).round() as u32,
-            }
-        }
+    if already_physical || kind == BackendKind::X11 {
+        return rect;
+    }
+    let s = f64::from(scale_percent) / 100.0;
+    WindowRect {
+        x: (f64::from(rect.x) * s).round() as i32,
+        y: (f64::from(rect.y) * s).round() as i32,
+        width: (f64::from(rect.width) * s).round() as u32,
+        height: (f64::from(rect.height) * s).round() as u32,
     }
 }
 
@@ -326,17 +334,19 @@ pub fn click_point_for_scale(
     }
 }
 
-fn expected_window_size(kind: BackendKind, scale_percent: u32) -> (i32, i32) {
-    match kind {
-        BackendKind::Wayland => (WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT),
-        BackendKind::X11 => {
-            let s = f64::from(scale_percent) / 100.0;
-            (
-                (f64::from(WINDOW_DEFAULT_WIDTH) * s).round() as i32,
-                (f64::from(WINDOW_DEFAULT_HEIGHT) * s).round() as i32,
-            )
-        }
+fn expected_window_size(
+    kind: BackendKind,
+    scale_percent: u32,
+    already_physical: bool,
+) -> (i32, i32) {
+    if !already_physical && kind == BackendKind::Wayland {
+        return (WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT);
     }
+    let s = f64::from(scale_percent) / 100.0;
+    (
+        (f64::from(WINDOW_DEFAULT_WIDTH) * s).round() as i32,
+        (f64::from(WINDOW_DEFAULT_HEIGHT) * s).round() as i32,
+    )
 }
 
 fn wait_no_leftovers(app_sid: u32, targets: &[PathBuf]) -> bool {

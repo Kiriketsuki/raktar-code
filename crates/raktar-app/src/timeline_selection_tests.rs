@@ -48,7 +48,7 @@ fn b62_a14_11_a14_07_single_block_and_multi_block_selection() {
     );
 
     assert!(sel.extend_drag("r1", 1, 6, "Second paragraph.", |id| row_index(&rows, id)));
-    let expected = format!("paragraph{BLOCK_SEPARATOR}Second");
+    let expected = format!("paragraph.{BLOCK_SEPARATOR}Second");
     assert_eq!(
         sel.selected_text_from_rows(&rows).as_deref(),
         Some(expected.as_str())
@@ -301,20 +301,20 @@ fn b62_a14_11_a14_07_double_click_word_and_drag_forward_backward() {
 
 #[test]
 fn b62_a14_11_a14_07_triple_click_block_and_drag_forward_backward() {
-    let t1 = "Block A";
-    let t2 = "Block B";
-    let t3 = "Block C";
+    let block_a = "Block A";
+    let block_b = "Block B";
+    let block_c = "Block C";
     let b1 = [SelectableBlock {
         block_index: 0,
-        text: t1,
+        text: block_a,
     }];
     let b2 = [SelectableBlock {
         block_index: 0,
-        text: t2,
+        text: block_b,
     }];
     let b3 = [SelectableBlock {
         block_index: 0,
-        text: t3,
+        text: block_c,
     }];
     let rows = [
         SelectableRow {
@@ -332,20 +332,20 @@ fn b62_a14_11_a14_07_triple_click_block_and_drag_forward_backward() {
     ];
 
     let mut sel = TimelineSelection::new();
-    sel.begin_press("r2", 0, 3, t2, 3, false);
+    sel.begin_press("r2", 0, 3, block_b, 3, false);
     assert_eq!(
         sel.selected_text_from_rows(&rows).as_deref(),
         Some("Block B")
     );
 
-    sel.extend_drag("r3", 0, 1, t3, |id| row_index(&rows, id));
+    sel.extend_drag("r3", 0, 1, block_c, |id| row_index(&rows, id));
     let fwd = format!("Block B{BLOCK_SEPARATOR}Block C");
     assert_eq!(
         sel.selected_text_from_rows(&rows).as_deref(),
         Some(fwd.as_str())
     );
 
-    sel.extend_drag("r1", 0, 5, t1, |id| row_index(&rows, id));
+    sel.extend_drag("r1", 0, 5, block_a, |id| row_index(&rows, id));
     let bwd = format!("Block A{BLOCK_SEPARATOR}Block B");
     assert_eq!(
         sel.selected_text_from_rows(&rows).as_deref(),

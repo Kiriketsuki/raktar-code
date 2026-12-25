@@ -571,11 +571,12 @@ fn b62_a14_11_a14_07_long_thread_drag_does_not_rebuild_or_remeasure_every_row(
     cx: &mut TestAppContext,
 ) {
     let (view, cx) = open_view(cx);
-    set_thread(&view, cx, "t-long", simple_thread("t-long", 250));
     cx.simulate_resize(size(px(1000.0), px(700.0)));
-    for _ in 0..6 {
-        draw(cx);
-    }
+    draw(cx);
+    set_thread(&view, cx, "t-long", simple_thread("t-long", 250));
+    entries_until(&view, cx, 250);
+    settle_sources(&view, cx, 250);
+    draw(cx);
     view.update(cx, |view, _| view.remeasure_log.borrow_mut().clear());
     let (sync_before, flush_before) =
         view.read_with(cx, |view, _| (view.full_sync_count, view.flush_batches));
@@ -606,6 +607,6 @@ fn b62_a14_11_a14_07_long_thread_drag_does_not_rebuild_or_remeasure_every_row(
     assert_eq!(sync_after, sync_before);
     assert_eq!(flush_after, flush_before);
     assert!(remeasures.is_empty(), "drag must not remeasure rows");
-    let text = selected.expect("selected text across m248 and m249");
+    let text = selected.expect("selected text across u249 and u250");
     assert!(text.contains(crate::timeline_selection::BLOCK_SEPARATOR));
 }

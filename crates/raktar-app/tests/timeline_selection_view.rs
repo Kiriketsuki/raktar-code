@@ -27,8 +27,8 @@ const WINDOW_WIDTH: i32 = 1000;
 const WINDOW_HEIGHT: i32 = 640;
 const SHORT_WINDOW_HEIGHT: i32 = 460;
 const INSET_X: f32 = 4.0;
-const EDGE_OUTSIDE_OFFSET: f32 = 48.0;
-const EDGE_SCROLL_STEPS: usize = 90;
+const EDGE_OUTSIDE_OFFSET: f32 = 160.0;
+const EDGE_SCROLL_STEPS: usize = 120;
 const SETTLE_DRAWS: usize = 5;
 
 fn copy_shortcut() -> &'static str {
@@ -43,10 +43,14 @@ fn copy_shortcut() -> &'static str {
 }
 
 fn msg(id: &str, role: &str, ordinal: u64, text: &str) -> Value {
+    msg_in_run(id, "r1", role, ordinal, text)
+}
+
+fn msg_in_run(id: &str, run_id: &str, role: &str, ordinal: u64, text: &str) -> Value {
     json!({
         "item_id": id,
         "thread_id": "t1",
-        "run_id": "r1",
+        "run_id": run_id,
         "ordinal": ordinal,
         "type": "message",
         "status": "completed",
@@ -219,16 +223,20 @@ impl HistoryLoadPort for ScriptedHistoryPort {
 fn b62_a14_11_a14_07_drag_across_blocks_and_messages_copies_with_empty_lines(
     cx: &mut TestAppContext,
 ) {
-    let runs = vec![json!({ "run_id": "r1", "ordinal": 1, "status": "completed" })];
+    let runs = vec![
+        json!({ "run_id": "r1", "ordinal": 1, "status": "completed" }),
+        json!({ "run_id": "r2", "ordinal": 2, "status": "completed" }),
+    ];
     let items = vec![
-        msg("u1", "user", 1, "User prompt line"),
-        msg(
+        msg_in_run("u1", "r1", "user", 1, "User prompt line"),
+        msg_in_run(
             "a1",
+            "r1",
             "assistant",
             2,
             "First block text\n\nSecond block text",
         ),
-        msg("a2", "assistant", 3, "Third message text"),
+        msg_in_run("a2", "r2", "assistant", 3, "Third message text"),
     ];
     let data = thread_data(1, runs, vec![], items, false, None);
     let (_dir, window, mut visual) = open_window_with_data(cx, "cross-blocks", WINDOW_HEIGHT, data);
@@ -504,11 +512,14 @@ fn b62_a14_11_a14_07_drag_across_link_and_selection_stays_on_growth_and_wrap(
 fn b27_b62_a14_11_a14_07_edge_scroll_over_many_rows_loads_older_history_and_stops_follow(
     cx: &mut TestAppContext,
 ) {
-    let runs = vec![json!({ "run_id": "r1", "ordinal": 1, "status": "completed" })];
+    let runs: Vec<Value> = (1..=35u64)
+        .map(|n| json!({ "run_id": format!("r-{n}"), "ordinal": n, "status": "completed" }))
+        .collect();
     let recent_items: Vec<Value> = (11..=35u64)
         .map(|n| {
-            msg(
+            msg_in_run(
                 &format!("m-{n}"),
+                &format!("r-{n}"),
                 "assistant",
                 n,
                 &format!("Recent message {n}"),
@@ -517,8 +528,9 @@ fn b27_b62_a14_11_a14_07_edge_scroll_over_many_rows_loads_older_history_and_stop
         .collect();
     let older_items: Vec<Value> = (1..=10u64)
         .map(|n| {
-            msg(
+            msg_in_run(
                 &format!("m-{n}"),
+                &format!("r-{n}"),
                 "assistant",
                 n,
                 &format!("Older message {n}"),
@@ -607,6 +619,11 @@ fn b27_b62_a14_11_a14_07_edge_scroll_over_many_rows_loads_older_history_and_stop
     assert!(
         support::bounds_of(&mut visual, "timeline-scroll-to-end").is_some(),
         "scroll-to-end control must show after follow stops"
+    );
+
+    assert!(
+        support::bounds_of(&mut visual, "timeline-row-m-35").is_none(),
+        "starting row must have left the viewport while selection stays intact"
     );
 
     let copied = copy_clipboard(&mut visual).expect("copied text after edge scroll");

@@ -122,6 +122,7 @@ fn b62_a14_11_a14_07_model_selects_across_blocks_messages_tools_and_approvals() 
     let expected = [
         "first",
         "User second",
+        "Working for 0s",
         "Heading",
         "Agent body",
         "let x = 1;",

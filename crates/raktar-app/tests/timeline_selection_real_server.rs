@@ -14,6 +14,7 @@ use gpui::{
 };
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::main_window::{AppRuntime, open_main_window};
+use raktar_app::message_text_model::PARSE_MIN_INTERVAL;
 use raktar_app::route_view::Route;
 use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::LocalConnectionShell;
@@ -385,6 +386,8 @@ fn b62_a14_11_a14_07_real_server_select_across_three_agent_messages_and_copy(
     };
     assert_eq!(assistant_ids.len(), TURN_COUNT);
     for _ in 0..SETTLE_DRAWS {
+        visual.executor().advance_clock(PARSE_MIN_INTERVAL);
+        visual.run_until_parked();
         support::draw(&mut visual);
     }
 

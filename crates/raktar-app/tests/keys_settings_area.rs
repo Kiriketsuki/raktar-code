@@ -64,8 +64,17 @@ const fn borderless_row(selector: &'static str) -> Stop {
     }
 }
 
-const BASIC_DEFAULT_STOPS: [Stop; 11] = [
+const fn text_field_stop(selector: &'static str) -> Stop {
+    Stop {
+        selector,
+        kind: ControlKind::TextField,
+        bordered: true,
+    }
+}
+
+const BASIC_DEFAULT_STOPS: [Stop; 12] = [
     bordered_button("settings-close"),
+    text_field_stop("settings-search-box"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),
@@ -78,8 +87,9 @@ const BASIC_DEFAULT_STOPS: [Stop; 11] = [
     bordered_button("settings-clock-24"),
 ];
 
-const BASIC_DIRTY_STOPS: [Stop; 12] = [
+const BASIC_DIRTY_STOPS: [Stop; 13] = [
     bordered_button("settings-close"),
+    text_field_stop("settings-search-box"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),
@@ -93,8 +103,9 @@ const BASIC_DIRTY_STOPS: [Stop; 12] = [
     bordered_button("settings-restore-defaults"),
 ];
 
-const LOOK_STOPS: [Stop; 9] = [
+const LOOK_STOPS: [Stop; 10] = [
     bordered_button("settings-close"),
+    text_field_stop("settings-search-box"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),
@@ -105,8 +116,9 @@ const LOOK_STOPS: [Stop; 9] = [
     bordered_button("settings-appearance-dark"),
 ];
 
-const COMPOSER_STOPS: [Stop; 9] = [
+const COMPOSER_STOPS: [Stop; 10] = [
     bordered_button("settings-close"),
+    text_field_stop("settings-search-box"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),
@@ -117,8 +129,9 @@ const COMPOSER_STOPS: [Stop; 9] = [
     bordered_button("settings-send-always"),
 ];
 
-const SETTINGS_NAV_AND_CLOSE: [Stop; 6] = [
+const SETTINGS_NAV_AND_CLOSE: [Stop; 7] = [
     bordered_button("settings-close"),
+    text_field_stop("settings-search-box"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),

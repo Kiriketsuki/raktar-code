@@ -28,7 +28,8 @@ use records::{
 };
 use requests::{CheckRequestSource, ReadyTrigger, TriggerInbox};
 use settings_source::{
-    SettingsFingerprint, fingerprint_for_settings, load_local_settings, load_settings_fingerprint,
+    SettingsFingerprint, commit_other_unavailable_providers, fingerprint_for_settings,
+    load_local_settings, load_settings_fingerprint,
 };
 
 pub use config::{
@@ -306,6 +307,7 @@ async fn run_initial_check(
     store: &StoreHandle,
     links: &HostLink,
 ) {
+    commit_other_unavailable_providers(&state.config, commands, store).await;
     let fingerprint = load_settings_fingerprint(store).await;
     state.agent_enabled = fingerprint.enabled();
     state.last_fingerprint = Some(fingerprint);

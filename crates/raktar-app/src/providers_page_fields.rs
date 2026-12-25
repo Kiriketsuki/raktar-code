@@ -426,19 +426,17 @@ fn sync_field_entity(
     window: &mut Window,
     cx: &mut Context<ProvidersPage>,
 ) {
-    let value = value.to_string();
-    let label = label.to_string();
     field.update(cx, |field, cx| {
         if (field.width() - width).abs() > 0.01 {
             field.set_width_quiet(width, cx);
         }
         let clear_history =
             fresh_history && value.is_empty() && (field.undo_depth() > 0 || field.redo_depth() > 0);
-        if field.value().as_str() != value || clear_history {
+        if !field.value_equals(value) || clear_history {
             if fresh_history {
-                field.set_value(&value, window, cx);
+                field.set_value(value, window, cx);
             } else {
-                field.restore_value(&value, window, cx);
+                field.restore_value(value, window, cx);
             }
         }
         if field.mode() != mode {
@@ -451,7 +449,7 @@ fn sync_field_entity(
             field.set_invalid(invalid, cx);
         }
         if field.label() != label {
-            field.set_label(label, cx);
+            field.set_label(label.to_string(), cx);
         }
     });
 }

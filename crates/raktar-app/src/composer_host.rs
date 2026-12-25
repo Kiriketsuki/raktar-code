@@ -364,22 +364,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !matches!(
-            self.view.route(),
-            Route::Draft { .. } | Route::Thread { .. }
-        ) {
+        if !self.unfocused_composer_takes_text(window, cx) {
             return false;
         }
-        let Some(composer) = self.drafts.composer.clone() else {
-            return false;
-        };
-        let composer_handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));
-        let focus = match window.focused(cx) {
-            None => FocusPlace::Free,
-            Some(handle) if handle == composer_handle => FocusPlace::Composer,
-            Some(handle) if handle == self.root_focus => FocusPlace::Free,
-            Some(_) => FocusPlace::Control,
-        };
         let modifiers = composer_modifiers(event.keystroke.modifiers);
         let key = event.keystroke.key.as_str();
         let has_char = event.keystroke.key_char.is_some();
@@ -389,7 +376,7 @@ impl MainWindow {
             modifiers,
             has_char,
             Platform::current(),
-            focus,
+            FocusPlace::Free,
             open_parts,
         ) != UnfocusedDecision::Paste
         {

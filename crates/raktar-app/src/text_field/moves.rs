@@ -5,14 +5,8 @@ use super::text::{
 };
 use super::undo::EditKind;
 
+pub use crate::composer_model::{KeyModifiers, extra_modifier_down, primary_down, primary_only};
 pub use crate::shortcuts::Platform;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct KeyModifiers {
-    pub shift: bool,
-    pub alt: bool,
-    pub primary: bool,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoveCommand {
@@ -45,14 +39,15 @@ pub fn command_for_key(
     modifiers: KeyModifiers,
     platform: Platform,
 ) -> Option<MoveCommand> {
+    let primary = primary_down(modifiers, platform);
     arrow_command(key, modifiers, platform)
         .or_else(|| delete_command(key, modifiers, platform))
-        .or_else(|| edge_command(key, modifiers.primary))
+        .or_else(|| edge_command(key, primary))
         .or_else(|| shortcut_command(key, modifiers, platform))
 }
 
 fn arrow_command(key: &str, modifiers: KeyModifiers, platform: Platform) -> Option<MoveCommand> {
-    let primary = modifiers.primary;
+    let primary = primary_down(modifiers, platform);
     let alt = modifiers.alt;
     let word = (alt && platform == Platform::MacOs) || (primary && platform == Platform::Other);
     let mac_line = primary && platform == Platform::MacOs;
@@ -83,7 +78,7 @@ fn edge_command(key: &str, primary: bool) -> Option<MoveCommand> {
 }
 
 fn delete_command(key: &str, modifiers: KeyModifiers, platform: Platform) -> Option<MoveCommand> {
-    let primary = modifiers.primary;
+    let primary = primary_down(modifiers, platform);
     let alt = modifiers.alt;
     let mac_line = primary && platform == Platform::MacOs;
     let word = (alt && platform == Platform::MacOs) || (primary && platform == Platform::Other);
@@ -100,19 +95,22 @@ fn delete_command(key: &str, modifiers: KeyModifiers, platform: Platform) -> Opt
 }
 
 fn shortcut_command(key: &str, modifiers: KeyModifiers, platform: Platform) -> Option<MoveCommand> {
-    let primary = modifiers.primary;
-    let alt = modifiers.alt;
-    match key {
-        "a" if primary && !alt => Some(MoveCommand::SelectAll),
-        "c" if primary && !alt => Some(MoveCommand::Copy),
-        "x" if primary && !alt => Some(MoveCommand::Cut),
-        "v" if primary && !alt => Some(MoveCommand::Paste),
-        "z" if primary && !alt => Some(if modifiers.shift {
-            MoveCommand::Redo
-        } else {
-            MoveCommand::Undo
-        }),
-        "y" if primary && platform == Platform::Other && !alt => Some(MoveCommand::Redo),
+    let primary_alone = primary_only(modifiers, platform);
+    let primary_shift = primary_down(modifiers, platform)
+        && modifiers.shift
+        && !modifiers.alt
+        && !extra_modifier_down(modifiers, platform);
+    let [byte] = key.as_bytes() else {
+        return None;
+    };
+    match byte.to_ascii_lowercase() {
+        b'a' if primary_alone => Some(MoveCommand::SelectAll),
+        b'c' if primary_alone => Some(MoveCommand::Copy),
+        b'x' if primary_alone => Some(MoveCommand::Cut),
+        b'v' if primary_alone => Some(MoveCommand::Paste),
+        b'z' if primary_alone => Some(MoveCommand::Undo),
+        b'z' if primary_shift => Some(MoveCommand::Redo),
+        b'y' if primary_alone && platform == Platform::Other => Some(MoveCommand::Redo),
         _ => None,
     }
 }

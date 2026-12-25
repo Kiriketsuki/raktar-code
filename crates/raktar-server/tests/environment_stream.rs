@@ -1,19 +1,24 @@
 mod common;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::http::{issue_pass, send_command, start_session};
+use common::http::{issue_pass, request, send_command, start_session};
 use common::rig::{Rig, TestClock, token_for_seconds};
 use common::ws::{Handshake, WebSocketClient, WsRead, connect};
 use common::{QUIET_WAIT, TempHome, read_identity};
 use raktar_core::{
-    DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID, PROVIDER_NOT_CONFIGURED_MESSAGE,
-    PROVIDER_RECORD_SAVED_EVENT, ProviderCheckResult, RecordProviderCheck, StartupReportRecord,
+    DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, ENVIRONMENT_SETTING_KIND, LOCAL_PROVIDER_ID,
+    PROVIDER_NOT_CONFIGURED_MESSAGE, PROVIDER_RECORD_SAVED_EVENT, ProviderCheckResult,
+    RecordProviderCheck, StartupReportRecord,
 };
 use raktar_messages::{Event, LocalAgentEnvironmentVariable, LocalAgentSettings, Value};
 use raktar_server::command_task::{LiveEvent, SettingsSaveOutcome};
-use raktar_server::profile::build_environment_profile_with_display_name;
+use raktar_server::machine_name::{MachineNameLookup, MachinePlatform, QueryOutcome, WslInfo};
+use raktar_server::profile::{
+    build_environment_profile_with_display_name, install_machine_name_override,
+};
 use raktar_server::state_home;
 use raktar_store::Store;
 use raktar_wire::{
@@ -468,5 +473,126 @@ async fn b163_b181_b184_b188_reset_sends_server_settings_update_with_no_problem(
     assert_eq!(part, "provider_records");
     assert_eq!(value, json!([]));
     expect_timeout(&mut client);
+    rig.shutdown().await;
+}
+
+const STREAM_CARD_PATH: &str = "/v1/environment/card";
+const STREAM_WSL_HOST: &str = "studio-wsl";
+const STREAM_WSL_DISTRO: &str = "Debian";
+const STREAM_EXPECTED_MACHINE_NAME: &str = "studio-wsl (WSL: Debian)";
+const STREAM_SAVED_DISPLAY_NAME: &str = "Desk Primary";
+
+struct FakeStreamMachineLookup;
+
+impl MachineNameLookup for FakeStreamMachineLookup {
+    fn platform(&self) -> MachinePlatform {
+        MachinePlatform::Linux
+    }
+
+    fn macos_computer_name(&self, _timeout: Duration) -> QueryOutcome {
+        QueryOutcome::Empty
+    }
+
+    fn linux_machine_info(&self) -> Option<String> {
+        None
+    }
+
+    fn linux_hostnamectl_pretty(&self, _timeout: Duration) -> QueryOutcome {
+        QueryOutcome::Empty
+    }
+
+    fn system_host_name(&self, _timeout: Duration) -> QueryOutcome {
+        QueryOutcome::Value(STREAM_WSL_HOST.to_string())
+    }
+
+    fn wsl_info(&self) -> WslInfo {
+        WslInfo::Wsl {
+            distribution: Some(STREAM_WSL_DISTRO.to_string()),
+        }
+    }
+
+    fn start_folder(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+fn card_display_name(port: u16) -> String {
+    let response = request(port, "GET", STREAM_CARD_PATH, &[], None);
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["display_name"]
+        .as_str()
+        .expect("card display name")
+        .to_string()
+}
+
+fn assert_display_name_updates(
+    client: &mut WebSocketClient,
+    expected_setting: &str,
+    expected_profile: &str,
+) {
+    let (first_part, first_value) = expect_update(client);
+    assert_eq!(first_part, "server_settings");
+    assert_eq!(first_value["display_name"], expected_setting);
+    let (second_part, second_value) = expect_update(client);
+    assert_eq!(second_part, "environment_profile");
+    assert_eq!(second_value["display_name"], expected_profile);
+}
+
+fn save_stream_display_name(
+    port: u16,
+    session: &str,
+    command_id: &str,
+    display_name: &str,
+) -> common::http::Response {
+    send_command(
+        port,
+        session,
+        command_id,
+        SERVER_SETTINGS_SAVE,
+        json!({"display_name": display_name}),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b13_b49_b41_b42_b43_b44_environment_stream_matches_card_machine_name() {
+    let rig = spawn_rig("environment-stream-machine-name").await;
+    let _guard = install_machine_name_override(&rig.home.path, Arc::new(FakeStreamMachineLookup));
+    let session = session_token(rig.port);
+    let mut client = open_socket(rig.port, &session);
+    subscribe_environment(&mut client, json!({}));
+
+    let snapshot = expect_snapshot(&mut client);
+    assert_eq!(snapshot["server_settings"]["display_name"], "");
+    assert_eq!(
+        snapshot["environment_profile"]["display_name"],
+        STREAM_EXPECTED_MACHINE_NAME
+    );
+    assert_eq!(card_display_name(rig.port), STREAM_EXPECTED_MACHINE_NAME);
+
+    let padded = format!("  {STREAM_SAVED_DISPLAY_NAME}  ");
+    assert_eq!(
+        save_stream_display_name(rig.port, &session, "cmd-stream-save", &padded).status,
+        200
+    );
+    assert_display_name_updates(
+        &mut client,
+        STREAM_SAVED_DISPLAY_NAME,
+        STREAM_SAVED_DISPLAY_NAME,
+    );
+    assert_eq!(card_display_name(rig.port), STREAM_SAVED_DISPLAY_NAME);
+
+    let too_long = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    let rejected = save_stream_display_name(rig.port, &session, "cmd-stream-too-long", &too_long);
+    assert_eq!(rejected.status, 400);
+    assert_eq!(rejected.json()["payload"]["tag"], "invalid-request");
+    expect_timeout(&mut client);
+    assert_eq!(card_display_name(rig.port), STREAM_SAVED_DISPLAY_NAME);
+
+    assert_eq!(
+        save_stream_display_name(rig.port, &session, "cmd-stream-clear", "   ").status,
+        200
+    );
+    assert_display_name_updates(&mut client, "", STREAM_EXPECTED_MACHINE_NAME);
+    assert_eq!(card_display_name(rig.port), STREAM_EXPECTED_MACHINE_NAME);
     rig.shutdown().await;
 }

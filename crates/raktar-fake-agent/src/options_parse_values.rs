@@ -123,6 +123,17 @@ pub(crate) fn parse_count_arg(flag: &str, value: Option<String>) -> Result<usize
         .map_err(|_| format!("invalid count value: {value}"))
 }
 
+pub(crate) fn parse_positive_count_arg(flag: &str, value: Option<String>) -> Result<usize, String> {
+    let value = parse_text_arg(flag, value)?;
+    let count = value
+        .parse::<usize>()
+        .map_err(|_| format!("invalid count value: {value}"))?;
+    if count == 0 {
+        return Err(format!("{flag} must be positive"));
+    }
+    Ok(count)
+}
+
 pub(crate) fn parse_text_arg(flag: &str, value: Option<String>) -> Result<String, String> {
     let Some(value) = value else {
         return Err(format!("missing value for {flag}"));

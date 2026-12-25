@@ -10,6 +10,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, list, point, px, rgb, uniform_list,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::code_tokenizer::CodeLanguage;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
@@ -204,7 +205,7 @@ fn col_fill<E: Styled>(el: E) -> E {
 }
 
 fn labeled(id: &'static str, aria: impl Into<SharedString>) -> Stateful<Div> {
-    selected(id).role(Role::Label).aria_label(aria.into())
+    as_accessible_label(selected(id), aria)
 }
 
 fn centered_note(theme: &Theme, id: &'static str, text: &'static str) -> AnyElement {
@@ -714,10 +715,8 @@ fn raw_row(ctx: RowCtx, text: &str) -> AnyElement {
 
 fn banner_row(ctx: RowCtx, id: (&'static str, usize), text: &str, bg: u32) -> AnyElement {
     let label = SharedString::from(text.to_string());
-    let text_el = wrap_el(div().id(("file-diff-banner-text", ctx.index)), ctx.wrap)
-        .role(Role::Label)
-        .aria_label(label.clone())
-        .child(label);
+    let cell = wrap_el(div().id(("file-diff-banner-text", ctx.index)), ctx.wrap);
+    let text_el = as_accessible_label(cell, label.clone()).child(label);
     finish_row(
         row_shell(id, bg, ctx.theme.palette.muted_foreground)
             .items_start()
@@ -750,10 +749,11 @@ fn sign_cell(sign: &'static str, color: u32) -> Div {
 
 fn code_cell(ctx: RowCtx, id: (&'static str, usize), text: &str) -> Stateful<Div> {
     let (label, styled) = highlighted_text(&ctx.theme, ctx.lang, text);
-    wrap_el(div().id(id), ctx.wrap)
-        .role(Role::Label)
-        .aria_label(label)
-        .child(styled)
+    let mut cell = wrap_el(div().id(id), ctx.wrap);
+    if !label.is_empty() {
+        cell = as_accessible_label(cell, label);
+    }
+    cell.child(styled)
 }
 
 fn wrap_el(el: Stateful<Div>, wrap: bool) -> Stateful<Div> {

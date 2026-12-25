@@ -2,10 +2,11 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Role,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::app_lifecycle::{fatal_shown, set_sidebar_open};
 use crate::control_look::window_focus_origin;
 use crate::main_window::{MainWindow, main_content_area};
@@ -244,21 +245,21 @@ impl MainWindow {
         let thread_id = self.current_thread_id()?;
         let title = content.thread_title.as_deref()?;
         let label = title.to_string();
-        let mut element = div()
-            .id(TOP_BAR_THREAD_TITLE_ID)
-            .accessibility_id(TOP_BAR_THREAD_TITLE_ID)
-            .debug_selector(|| TOP_BAR_THREAD_TITLE_ID.to_string())
-            .role(Role::Label)
-            .aria_label(label.clone())
-            .aria_value(label.clone())
-            .flex()
-            .items_center()
-            .h_full()
-            .min_w(px(0.0))
-            .truncate()
-            .text_size(px(TOP_BAR_TEXT_SIZE))
-            .text_color(rgb(theme.palette.foreground))
-            .child(label);
+        let mut element = as_accessible_label(
+            div()
+                .id(TOP_BAR_THREAD_TITLE_ID)
+                .accessibility_id(TOP_BAR_THREAD_TITLE_ID)
+                .debug_selector(|| TOP_BAR_THREAD_TITLE_ID.to_string()),
+            label.clone(),
+        )
+        .flex()
+        .items_center()
+        .h_full()
+        .min_w(px(0.0))
+        .truncate()
+        .text_size(px(TOP_BAR_TEXT_SIZE))
+        .text_color(rgb(theme.palette.foreground))
+        .child(label);
         if !overlay_open {
             element = element
                 .occlude()

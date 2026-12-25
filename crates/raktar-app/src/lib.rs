@@ -10,6 +10,7 @@
 
 //! Desktop shell modules for the local server launch and saved local state.
 
+pub mod a11y_label;
 pub mod add_step;
 pub mod add_step_model;
 pub mod add_step_texts;

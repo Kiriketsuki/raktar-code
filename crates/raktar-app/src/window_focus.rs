@@ -36,8 +36,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.handle_keyboard_bindings_recording_key(event, window, cx) {
-            cx.stop_propagation();
+        if self.route_capture_key_down(event, window, cx) {
             return;
         }
         if !is_plain_tab_key(event) || text_field_composition_open(window, cx) {

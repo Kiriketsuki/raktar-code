@@ -96,6 +96,7 @@ pub mod fold_texts;
 pub mod home_route;
 pub mod home_view;
 mod item_kinds;
+pub mod key_routing;
 pub mod keyboard_bindings_conflict;
 pub mod keyboard_bindings_model;
 pub mod keyboard_bindings_page;

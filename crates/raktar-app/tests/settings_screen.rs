@@ -525,12 +525,13 @@ fn b221_b222_a68_settings_focus_restore_and_sidebar_shortcut_behind(cx: &mut Tes
     };
     support::press(&mut visual, toggle);
     support::draw(&mut visual);
-    // U3b (spec 15 A68): while a modal part is open, the sidebar toggle action does nothing.
-    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    // Spec 15 B222 and A68: while Settings is open in a wide window, the sidebar shortcut toggles behind it.
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
     assert!(visual.debug_bounds("settings-screen").is_some());
     support::press(&mut visual, toggle);
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    assert!(visual.debug_bounds("settings-screen").is_some());
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     assert!(visual.debug_bounds("settings-screen").is_none());

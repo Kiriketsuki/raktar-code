@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::a11y_label::as_accessible_label;
-use crate::app_lifecycle::{fatal_shown, set_sidebar_open};
+use crate::app_lifecycle::set_sidebar_open;
 use crate::control_look::window_focus_origin;
 use crate::main_window::{MainWindow, main_content_area};
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
@@ -56,10 +56,7 @@ impl MainWindow {
     }
 
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .open_parts
-            .read_with(cx, |state, _| state.modal_is_open())
-        {
+        if !self.sidebar_toggle_allowed(cx) {
             return;
         }
         let overlay_before = self.frame.overlay_open();
@@ -101,12 +98,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.app_shown
-            || fatal_shown(cx)
-            || self
-                .open_parts
-                .read_with(cx, |state, _| state.modal_is_open())
-        {
+        if !self.sidebar_toggle_allowed(cx) {
             return;
         }
         self.toggle_sidebar(window, cx);
@@ -123,10 +115,6 @@ impl MainWindow {
             return;
         }
         if handle_escape_key(&self.open_parts, event, window, cx) {
-            cx.stop_propagation();
-            return;
-        }
-        if self.handle_app_shortcut_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }

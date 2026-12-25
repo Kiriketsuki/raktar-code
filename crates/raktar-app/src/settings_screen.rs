@@ -95,6 +95,26 @@ pub struct SettingsScreen {
 }
 
 impl SettingsScreen {
+    fn new_pages(
+        cx: &mut Context<Self>,
+        open_parts: &Entity<OpenPartsState>,
+        pending_scroll: &PendingRowScroll,
+    ) -> (Entity<ProvidersPage>, Entity<KeyboardBindingsPage>) {
+        let (page_parts, providers_pending) = (open_parts.clone(), pending_scroll.clone());
+        let providers = cx.new(move |cx| {
+            let mut page = ProvidersPage::new(cx, page_parts);
+            page.set_pending_scroll(providers_pending, cx);
+            page
+        });
+        let keyboard_pending = pending_scroll.clone();
+        let keyboard = cx.new(move |cx| {
+            let mut page = KeyboardBindingsPage::new(cx);
+            page.set_pending_scroll(keyboard_pending, cx);
+            page
+        });
+        (providers, keyboard)
+    }
+
     pub fn new(
         cx: &mut Context<Self>,
         open_parts: Entity<OpenPartsState>,
@@ -102,24 +122,12 @@ impl SettingsScreen {
     ) -> Self {
         let dialog_parts = open_parts.clone();
         let dialog = cx.new(move |cx| DialogView::new(cx, dialog_parts));
-        let page_parts = open_parts.clone();
-        let pending_scroll = PendingRowScroll::new();
-        let nav_pending_scroll = PendingRowScroll::new();
-        let providers_pending = pending_scroll.clone();
-        let providers_page = cx.new(move |cx| {
-            let mut page = ProvidersPage::new(cx, page_parts);
-            page.set_pending_scroll(providers_pending, cx);
-            page
-        });
-        let keyboard_pending = pending_scroll.clone();
-        let keyboard_bindings_page = cx.new(move |cx| {
-            let mut page = KeyboardBindingsPage::new(cx);
-            page.set_pending_scroll(keyboard_pending, cx);
-            page
-        });
+        let (pending_scroll, nav_pending_scroll) =
+            (PendingRowScroll::new(), PendingRowScroll::new());
+        let (providers_page, keyboard_bindings_page) =
+            Self::new_pages(cx, &open_parts, &pending_scroll);
         let (page_scroll, nav_scroll, page_bar, nav_bar) =
             settings_scroll::scroll_parts(cx, &pending_scroll, &nav_pending_scroll);
-        let search = SettingsSearchState::new(cx);
         Self {
             model: SettingsModel::new(),
             dialog,
@@ -139,7 +147,7 @@ impl SettingsScreen {
             nav_bar,
             pending_scroll,
             nav_pending_scroll,
-            search,
+            search: SettingsSearchState::new(cx),
             fallback_focus,
             focus_return: FocusReturn::new(),
             open_parts,

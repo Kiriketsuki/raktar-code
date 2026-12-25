@@ -1,26 +1,36 @@
 mod support;
 
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, AppContext, Context, Decorations, TestAppContext, Tiling, VisualTestContext,
-    Window, px, size,
+    AnyWindowHandle, AppContext, Context, Decorations, FocusHandle, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, Tiling, VisualTestContext, Window,
+    div, point, px, size,
 };
 use raktar_app::catalog_data::CatalogData;
+use raktar_app::control_look_rule::FocusOrigin;
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
+use raktar_app::route_view::TopBarContent;
 use raktar_app::storage::{FileStateStore, LocalStateStore, WINDOW_PLACEMENT_FILE};
-use raktar_app::theme::TOP_BAR_HEIGHT;
-use raktar_app::top_bar::TOP_BAR_FREE_DRAG_ID;
+use raktar_app::theme::{TOP_BAR_HEIGHT, Theme};
+use raktar_app::top_bar::{
+    TOP_BAR_FREE_DRAG_ID, TopBarActions, TopBarFocus, TopBarMiddle, render_top_bar_for_platform,
+};
+use raktar_app::top_bar_rule::{TopBarDoubleClickAction, TopBarPlatform};
 use raktar_app::window_frame::{
     RESIZE_BOTTOM_LEFT_ID, RESIZE_BOTTOM_RIGHT_ID, RESIZE_RIGHT_ID, RESIZE_TOP_ID,
     RESIZE_TOP_LEFT_ID, RESIZE_TOP_RIGHT_ID, WINDOW_FRAME_OUTER_ID, set_window_system_override,
 };
 use raktar_app::window_frame_rule::WindowSystem;
 use raktar_app::window_placement::{
-    PlacementMode, PlacementTracker, Rect, initial_placement, initial_placement_for_mode,
+    Placement, PlacementMode, PlacementTracker, Rect, SavedPlacement, initial_placement,
+    initial_placement_for_mode,
 };
 use raktar_client::CatalogPhase;
 
@@ -310,4 +320,205 @@ fn b76_a40_wayland_placement_loads_old_file_restores_size_and_writes_size_only(
         (saved.x, saved.y, saved.width, saved.height),
         (None, None, 960, 640)
     );
+}
+
+#[test]
+fn f1_linux_maximized_preserves_normal_bounds_when_resize_precedes_maximize() {
+    let normal = Rect {
+        x: 40,
+        y: 50,
+        width: 1000,
+        height: 700,
+    };
+    let maximized = Rect {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 800,
+    };
+    let mut tracker = PlacementTracker::new_with_mode(
+        Placement {
+            x: normal.x,
+            y: normal.y,
+            width: normal.width,
+            height: normal.height,
+            maximized: false,
+        },
+        PlacementMode::PositionAndSize,
+    );
+    // On X11 ConfigureNotify can report the maximized geometry before _NET_WM_STATE updates.
+    tracker.bounds_changed(maximized, false, Duration::from_secs(2));
+    tracker.bounds_changed(maximized, true, Duration::from_millis(2_020));
+    let saved = tracker.close_record(maximized, true);
+    assert_eq!(
+        saved,
+        Placement {
+            x: normal.x,
+            y: normal.y,
+            width: normal.width,
+            height: normal.height,
+            maximized: true,
+        }
+    );
+}
+
+#[test]
+fn f5_saved_size_without_place_falls_back_to_b6_with_larger_second_display() {
+    let main = Rect {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 800,
+    };
+    let free = Rect {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 760,
+    };
+    let second = Rect {
+        x: 1280,
+        y: 0,
+        width: 2560,
+        height: 1440,
+    };
+    let saved = SavedPlacement {
+        x: None,
+        y: None,
+        width: 1800,
+        height: 1000,
+        maximized: false,
+    };
+    let placed = initial_placement_for_mode(
+        PlacementMode::PositionAndSize,
+        Some(free),
+        Some(main),
+        Some(saved),
+        &[main, second],
+    );
+    assert_eq!(
+        placed,
+        Placement {
+            x: 90,
+            y: 0,
+            width: 1100,
+            height: 760,
+            maximized: false,
+        }
+    );
+}
+
+struct TopBarDragProbe {
+    minimize: FocusHandle,
+    maximize: FocusHandle,
+    close: FocusHandle,
+    drag_count: Rc<Cell<usize>>,
+    double_clicks: Rc<RefCell<Vec<TopBarDoubleClickAction>>>,
+}
+
+impl Render for TopBarDragProbe {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::light();
+        let focus = TopBarFocus {
+            minimize: &self.minimize,
+            maximize: &self.maximize,
+            close: &self.close,
+            origin: FocusOrigin::Pointer,
+        };
+        let drag_count = Rc::clone(&self.drag_count);
+        let double_clicks = Rc::clone(&self.double_clicks);
+        let actions = TopBarActions {
+            overlay_open: false,
+            drag_press: move |_: &mut Window| drag_count.set(drag_count.get() + 1),
+            double_click: move |action, _: &mut Window| double_clicks.borrow_mut().push(action),
+        };
+        let content = TopBarContent {
+            project_title: None,
+            thread_title: None,
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(render_top_bar_for_platform(
+                TopBarPlatform::Linux,
+                &theme,
+                true,
+                &focus,
+                div()
+                    .id("probe-control")
+                    .debug_selector(|| "probe-control".to_string())
+                    .w(px(40.0))
+                    .h_full()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                TopBarMiddle {
+                    content: &content,
+                    title_slot: None,
+                },
+                actions,
+            ))
+            .child(
+                div()
+                    .id("probe-content")
+                    .debug_selector(|| "probe-content".to_string())
+                    .flex_1()
+                    .w_full(),
+            )
+    }
+}
+
+#[gpui::test]
+fn f2_top_bar_drag_clears_on_content_release_and_handles_fast_downward_drag(
+    cx: &mut TestAppContext,
+) {
+    let drag_count = Rc::new(Cell::new(0));
+    let drag_ref = Rc::clone(&drag_count);
+    let (_view, visual) = cx.add_window_view(move |_w, cx| TopBarDragProbe {
+        minimize: cx.focus_handle(),
+        maximize: cx.focus_handle(),
+        close: cx.focus_handle(),
+        drag_count: drag_ref,
+        double_clicks: Rc::new(RefCell::new(Vec::new())),
+    });
+    support::draw(visual);
+    let bar = visual.debug_bounds(TOP_BAR_FREE_DRAG_ID).expect("bar");
+    let control = visual.debug_bounds("probe-control").expect("control");
+    let content = visual.debug_bounds("probe-content").expect("content");
+
+    // Press on bar, release in content, then drag from a control across the bar: must not move.
+    let down = |p| {
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: p,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        })
+    };
+    let up = |p| {
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: p,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        })
+    };
+    let _ = visual.update(|w, cx| w.dispatch_event(down(bar.center()), cx));
+    let _ = visual.update(|w, cx| w.dispatch_event(up(content.center()), cx));
+    let _ = visual.update(|w, cx| w.dispatch_event(down(control.center()), cx));
+    visual.simulate_mouse_move(
+        point(bar.center().x + px(12.0), bar.center().y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    assert_eq!(drag_count.get(), 0, "stale drag must not fire");
+
+    // Fast downward drag out of the bar into content must start window move.
+    let _ = visual.update(|w, cx| w.dispatch_event(down(bar.center()), cx));
+    visual.simulate_mouse_move(
+        point(bar.center().x, content.center().y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    assert_eq!(drag_count.get(), 1, "fast downward drag must move");
 }

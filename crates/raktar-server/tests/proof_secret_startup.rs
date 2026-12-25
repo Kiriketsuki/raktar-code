@@ -19,6 +19,7 @@ const TAG_MALFORMED: &str = "malformed-launch-message";
 const TAG_NON_LOOPBACK: &str = "non-loopback-bind-host";
 const TAG_OWNED: &str = "owned-state-home";
 const UNKNOWN_FIELD_KEY: &str = "extra_field";
+const LOOPBACK_HOST: &str = "127.0.0.1";
 const BAD_BIND_HOST_ANY: &str = "0.0.0.0";
 const BAD_BIND_HOST_TEST_NET: &str = "192.0.2.1";
 const SAMPLE_HOME_NAME: &str = "state-home";
@@ -124,10 +125,10 @@ fn check_malformed_failures(secret: &str, token: &str) {
     let truncated = format!("{{\"startup_secret\":\"{secret}\"\n");
     run_failure_case(&truncated, EXIT_STARTUP_FAILURE, TAG_MALFORMED, &[secret]);
 
-    let port = free_loopback_port("127.0.0.1");
+    let port = free_loopback_port(LOOPBACK_HOST);
     let unknown_field = json!({
         "home_path": home.path.to_string_lossy(),
-        "bind_host": "127.0.0.1",
+        "bind_host": LOOPBACK_HOST,
         "port": port,
         "startup_secret": secret,
         "startup_token": token,
@@ -145,7 +146,7 @@ fn check_malformed_failures(secret: &str, token: &str) {
 fn check_non_loopback_failures(secret: &str, token: &str) {
     let home = TempHome::new("spec01-a12-06-bad-host");
     for host in [BAD_BIND_HOST_ANY, BAD_BIND_HOST_TEST_NET] {
-        let port = free_loopback_port("127.0.0.1");
+        let port = free_loopback_port(LOOPBACK_HOST);
         let line = launch_line(&home.path, host, port, secret, token);
         run_failure_case(
             &line,
@@ -158,10 +159,10 @@ fn check_non_loopback_failures(secret: &str, token: &str) {
 
 fn check_locked_home_failure(secret: &str, token: &str) {
     let home = TempHome::new("spec01-a12-06-locked");
-    let port = free_loopback_port("127.0.0.1");
-    let mut owner = spawn_ready(&home.path, "127.0.0.1", port);
+    let port = free_loopback_port(LOOPBACK_HOST);
+    let mut owner = spawn_ready(&home.path, LOOPBACK_HOST, port);
     let owner_port = owner.port();
-    let line = launch_line(&home.path, "127.0.0.1", owner_port, secret, token);
+    let line = launch_line(&home.path, LOOPBACK_HOST, owner_port, secret, token);
     run_failure_case(&line, EXIT_OWNED_STATE_HOME, TAG_OWNED, &[secret, token]);
     assert!(owner.is_running(), "owner server must stay running");
     owner.stop_in_order_expect_zero(WAIT_TIMEOUT);

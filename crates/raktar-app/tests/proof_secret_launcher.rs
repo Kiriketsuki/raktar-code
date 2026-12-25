@@ -22,6 +22,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const HEADER_END: &[u8] = b"\r\n\r\n";
 const READ_CHUNK_BYTES: usize = 8 * 1024;
+const LOOPBACK_HOST: &str = "127.0.0.1";
 const HTTP_STATUS_OK: u16 = 200;
 const OWNER_RECORD_FILE: &str = "owner-runtime.json";
 const IDENTITY_FILE: &str = "environment-identity";
@@ -140,7 +141,7 @@ fn start_session(port: u16, startup_token: &str) -> String {
 }
 
 fn post_json(port: u16, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to local server");
+    let mut stream = TcpStream::connect((LOOPBACK_HOST, port)).expect("connect to local server");
     stream
         .set_read_timeout(Some(HTTP_TIMEOUT))
         .expect("set read timeout");
@@ -148,7 +149,7 @@ fn post_json(port: u16, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
         .set_write_timeout(Some(HTTP_TIMEOUT))
         .expect("set write timeout");
     let head = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "POST {path} HTTP/1.1\r\nHost: {LOOPBACK_HOST}:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).expect("write head");

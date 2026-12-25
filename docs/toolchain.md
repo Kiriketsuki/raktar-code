@@ -289,7 +289,7 @@ The default is `debug`.
 Use the `system` input to choose `windows`, `linux` or `both`.
 The default is `windows`.
 The Linux job runs the app in a real window on X11 and on Wayland.
-It uses `Xvfb` with `openbox` on X11, and headless `sway` on Wayland, with Mesa software drivers and `fonts-dejavu-core`.
+It runs `openbox` and composited `xfwm4` under `Xvfb`, and headless `sway` on Wayland, with Mesa software drivers and `fonts-dejavu-core`.
 Run `gh workflow run app-window-run.yml --ref <branch> -f system=linux` to run the Linux window check alone.
 Run `gh workflow run app-window-run.yml --ref <branch> -f short_run=only -f profile=release` to check the release GUI binary with no console window.
 Steps that need a real agent stand as not possible here.

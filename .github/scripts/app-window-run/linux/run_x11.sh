@@ -74,8 +74,9 @@ x11_wait_for_wm() {
     return 1
 }
 
-x11_capture_windows() {
+x11_capture_windows_to() {
     local win_id="${1:-}"
+    local out_file="$2"
     {
         printf '=== xprop -root _NET_CLIENT_LIST _NET_SUPPORTED ===\n'
         DISPLAY="$X11_DISPLAY" xprop -root _NET_CLIENT_LIST _NET_SUPPORTED 2>&1 || true
@@ -85,7 +86,7 @@ x11_capture_windows() {
         fi
         printf '=== xwininfo -root -tree ===\n'
         DISPLAY="$X11_DISPLAY" xwininfo -root -tree 2>&1 || true
-    } > "$LOG_DIR/x11-windows.txt"
+    } > "$out_file"
 }
 
 x11_window_geometry() {
@@ -120,6 +121,28 @@ x11_wait_for_window() {
         elapsed=$((elapsed + 1))
     done
     return 1
+}
+
+x11_drag_pointer() {
+    local win_id="$1" x0="$2" y0="$3" x1="$4" y1="$5" log_file="$6"
+    local xm=$(((x0 + x1) / 2))
+    local ym=$(((y0 + y1) / 2))
+    {
+        printf 'drag (%s,%s) -> (%s,%s) -> (%s,%s)\n' "$x0" "$y0" "$xm" "$ym" "$x1" "$y1"
+        DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" 2>&1 || true
+        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$x0" "$y0" mousedown 1 2>&1
+        sleep 0.25
+        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$xm" "$ym" 2>&1
+        sleep 0.15
+        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$x1" "$y1" 2>&1
+        sleep 0.20
+        DISPLAY="$X11_DISPLAY" xdotool mouseup 1 2>&1
+    } >> "$log_file" 2>&1
+}
+
+x11_window_is_maximized() {
+    local win_id="$1"
+    x11_read_prop "$win_id" _NET_WM_STATE | grep -q '_NET_WM_STATE_MAXIMIZED'
 }
 
 x11_wait_for_welcome_view() {
@@ -165,47 +188,212 @@ x11_click_and_wait_home() {
     return 1
 }
 
+x11_check_move_and_maximize() {
+    local win_id="$1" wx="$2" wy="$3" ww="$4" wh="$5"
+    local dx=40 drag_x=0 drag_y=0 geom='' nx=0 ny=0 nw=0 nh=0 ok=0
+
+    if [ "$wx" -ge 50 ]; then
+        dx=-40
+    fi
+    drag_x=$((wx + ww / 2))
+    drag_y=$((wy + 18))
+    : > "$LOG_DIR/x11-move-max.log"
+    x11_drag_pointer "$win_id" "$drag_x" "$drag_y" $((drag_x + dx)) "$drag_y" "$LOG_DIR/x11-move-max.log"
+    sleep 0.5
+    if geom="$(x11_window_geometry "$win_id")"; then
+        read -r nx ny nw nh <<< "$geom"
+        if [ "$nx" -ne "$wx" ] || [ "$ny" -ne "$wy" ]; then
+            summary_add "- X11 openbox top-bar drag moved window from ($wx,$wy) to ($nx,$ny)."
+            wx="$nx"
+            wy="$ny"
+            ww="$nw"
+            wh="$nh"
+        else
+            summary_add "- X11 openbox top-bar drag did not move window from ($wx,$wy)."
+            failure_add 'X11 openbox: top-bar free-space drag did not move the window.'
+            ok=1
+        fi
+    else
+        failure_add 'X11 openbox: could not read window geometry after move.'
+        return 1
+    fi
+
+    drag_x=$((wx + ww / 2))
+    drag_y=$((wy + 18))
+    {
+        printf 'double_click=(%s,%s)\n' "$drag_x" "$drag_y"
+        DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" 2>&1 || true
+        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$drag_x" "$drag_y" click --repeat 2 --delay 80 1 2>&1
+    } >> "$LOG_DIR/x11-move-max.log" 2>&1
+    sleep 0.8
+    if x11_window_is_maximized "$win_id"; then
+        summary_add '- X11 openbox top-bar double click maximized the window.'
+        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$drag_x" "$drag_y" click --repeat 2 --delay 80 1 >>"$LOG_DIR/x11-move-max.log" 2>&1 || true
+        sleep 0.6
+    else
+        summary_add '- X11 openbox top-bar double click did not maximize the window.'
+        failure_add 'X11 openbox: top-bar double click did not maximize the window.'
+        ok=1
+    fi
+    return "$ok"
+}
+
+x11_check_folder_dialog_failure() {
+    local win_id="$1" x11_data="$2" app_pid="$3"
+    local geom='' wx=0 wy=0 ww=0 wh=0 btn='' ax=0 ay=0 fx=0 fy=0 tries=0
+
+    if ! geom="$(x11_window_geometry "$win_id")"; then
+        failure_add 'X11 openbox: could not read geometry before folder dialog check.'
+        return 1
+    fi
+    read -r wx wy ww wh <<< "$geom"
+    DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-home-add.png" >"$LOG_DIR/x11-scrot-add.log" 2>&1 || true
+    if ! btn="$("$CHECK_VIEWS_BIN" add-project-button "$OUT_DIR/x11-home-add.png" "$wx" "$wy" "$ww" "$wh" 2>"$LOG_DIR/x11-add-btn.txt")"; then
+        summary_add "- X11 openbox Add project button not found ($(head -n 1 "$LOG_DIR/x11-add-btn.txt" 2>/dev/null || printf 'no stats'))."
+        failure_add 'X11 openbox: could not locate Add project button on empty home.'
+        return 1
+    fi
+    read -r ax ay <<< "$btn"
+    DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" >/dev/null 2>&1 || true
+    DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$ax" "$ay" click 1 >/dev/null 2>&1 || true
+
+    tries=0
+    btn=''
+    while [ "$tries" -lt 20 ]; do
+        if ! kill -0 "$app_pid" 2>/dev/null; then
+            return 1
+        fi
+        DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-add-step.png" >"$LOG_DIR/x11-scrot-add.log" 2>&1 || true
+        if btn="$("$CHECK_VIEWS_BIN" choose-folder-button "$OUT_DIR/x11-add-step.png" "$wx" "$wy" "$ww" "$wh" 2>"$LOG_DIR/x11-folder-btn.txt")"; then
+            break
+        fi
+        sleep 0.4
+        tries=$((tries + 1))
+    done
+    if [ -z "$btn" ]; then
+        summary_add "- X11 openbox Choose folder button did not appear ($(head -n 1 "$LOG_DIR/x11-folder-btn.txt" 2>/dev/null || printf 'no stats'))."
+        failure_add 'X11 openbox: Add project dialog with Choose folder button did not open.'
+        return 1
+    fi
+    read -r fx fy <<< "$btn"
+    DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$fx" "$fy" click 1 >/dev/null 2>&1 || true
+
+    tries=0
+    local notice_ok=1
+    while [ "$tries" -lt 20 ]; do
+        if ! kill -0 "$app_pid" 2>/dev/null; then
+            return 1
+        fi
+        DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-folder-notice.png" >"$LOG_DIR/x11-scrot-notice.log" 2>&1 || true
+        if "$CHECK_VIEWS_BIN" notice-present "$OUT_DIR/x11-add-step.png" "$OUT_DIR/x11-folder-notice.png" "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/x11-notice-stats.txt" 2>&1; then
+            notice_ok=0
+            break
+        fi
+        sleep 0.4
+        tries=$((tries + 1))
+    done
+    if [ "$notice_ok" -ne 0 ]; then
+        summary_add "- X11 openbox folder dialog failure notice did not appear ($(head -n 1 "$LOG_DIR/x11-notice-stats.txt" 2>/dev/null || printf 'no stats'))."
+        failure_add 'X11 openbox: unavailable folder dialog did not show an error notice.'
+        return 1
+    fi
+    summary_add "- X11 openbox folder dialog notice shown ($(head -n 1 "$LOG_DIR/x11-notice-stats.txt"))."
+
+    local log_files=()
+    local f=''
+    if [ -d "$x11_data/raktar-code/logs" ]; then
+        for f in "$x11_data/raktar-code/logs"/server-log-*.log; do
+            [ -f "$f" ] && log_files+=("$f")
+        done
+    fi
+    if [ "${#log_files[@]}" -eq 0 ] || ! "$CHECK_VIEWS_BIN" log-has-marker 'event=folder_dialog_failed' "${log_files[@]}" >"$LOG_DIR/x11-folder-log-marker.txt" 2>&1; then
+        summary_add '- X11 openbox folder dialog failure log event missing.'
+        failure_add 'X11 openbox: unavailable folder dialog did not write event=folder_dialog_failed.'
+        return 1
+    fi
+    summary_add "- X11 openbox folder dialog log event verified ($(head -n 1 "$LOG_DIR/x11-folder-log-marker.txt"))."
+    DISPLAY="$X11_DISPLAY" xdotool key --clearmodifiers Escape >/dev/null 2>&1 || true
+    sleep 0.3
+    return 0
+}
+
 x11_verify_and_close() {
     local win_id="$1" app_pid="$2" x11_data="$3"
     local geom='' wx=0 wy=0 ww=0 wh=0 btn='' bx=0 by=0 app_rc=0 ok=0
+    local frame_line='' frame_top=0
 
-    summary_add "- Window opened on X11: id=$win_id title='$EXPECTED_TITLE' class='$EXPECTED_CLASS'"
+    summary_add "- Window opened on X11 openbox: id=$win_id title='$EXPECTED_TITLE' class='$EXPECTED_CLASS'"
     if ! geom="$(x11_window_geometry "$win_id")"; then
-        failure_add 'X11: could not read window geometry via xwininfo.'
+        failure_add 'X11 openbox: could not read window geometry via xwininfo.'
         return 1
     fi
     read -r wx wy ww wh <<< "$geom"
     if ! "$CHECK_VIEWS_BIN" window-size "$ww" "$wh" >"$LOG_DIR/x11-size-check.txt" 2>&1; then
-        summary_add "- X11 window size rejected ($(head -n 1 "$LOG_DIR/x11-size-check.txt"))."
-        failure_add "X11: window size ${ww}x${wh} looks like an error dialog or undersized window."
+        summary_add "- X11 openbox window size rejected ($(head -n 1 "$LOG_DIR/x11-size-check.txt"))."
+        failure_add "X11 openbox: window size ${ww}x${wh} looks like an error dialog or undersized window."
         return 1
     fi
 
-    if wait_for_server_ready "$x11_data" "$SERVER_READY_WAIT_SECONDS"; then
-        summary_add '- Local server reported ready in X11 run.'
+    frame_line="$(x11_read_prop "$win_id" _NET_FRAME_EXTENTS)"
+    frame_top='0'
+    if [ -n "$frame_line" ]; then
+        frame_top="$(printf '%s\n' "$frame_line" | awk -F'= ' '{ gsub(/,/, "", $2); split($2, a, " "); print a[3] }')"
+    fi
+    if [ "${frame_top:-0}" -gt 0 ]; then
+        summary_add "- X11 openbox server frame extents confirmed ($frame_line)."
     else
-        summary_add '- Local server did not report ready in X11 run.'
-        failure_add 'X11: local server did not report ready.'
+        summary_add "- X11 openbox server frame extents missing ($frame_line)."
+        failure_add 'X11 openbox: window manager frame extents top was not greater than zero.'
+        ok=1
+    fi
+
+    if wait_for_server_ready "$x11_data" "$SERVER_READY_WAIT_SECONDS"; then
+        summary_add '- Local server reported ready in X11 openbox run.'
+    else
+        summary_add '- Local server did not report ready in X11 openbox run.'
+        failure_add 'X11 openbox: local server did not report ready.'
         ok=1
     fi
 
     if btn="$(x11_wait_for_welcome_view "$wx" "$wy" "$ww" "$wh" "$app_pid")"; then
         read -r bx by <<< "$btn"
-        summary_add "- X11 welcome view ready ($(head -n 1 "$LOG_DIR/x11-welcome-stats.txt"))."
+        summary_add "- X11 openbox welcome view ready ($(head -n 1 "$LOG_DIR/x11-welcome-stats.txt"))."
     else
-        summary_add "- X11 welcome view did not appear ($(head -n 1 "$LOG_DIR/x11-welcome-stats.txt" 2>/dev/null || printf 'no stats'))."
-        failure_add 'X11: welcome view with two buttons did not appear.'
+        summary_add "- X11 openbox welcome view did not appear ($(head -n 1 "$LOG_DIR/x11-welcome-stats.txt" 2>/dev/null || printf 'no stats'))."
+        failure_add 'X11 openbox: welcome view with two buttons did not appear.'
         ok=1
     fi
 
-    x11_capture_windows "$win_id"
+    if "$CHECK_VIEWS_BIN" no-black-border "$OUT_DIR/x11-welcome.png" "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/x11-border-check.txt" 2>&1; then
+        summary_add "- X11 openbox no-black-border check passed ($(head -n 1 "$LOG_DIR/x11-border-check.txt"))."
+    else
+        summary_add "- X11 openbox no-black-border check failed ($(head -n 1 "$LOG_DIR/x11-border-check.txt" 2>/dev/null || printf 'no stats'))."
+        failure_add 'X11 openbox: black border appeared around the window without a compositor.'
+        ok=1
+    fi
+
+    if "$CHECK_VIEWS_BIN" top-bar-buttons "$OUT_DIR/x11-welcome.png" absent "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/x11-buttons-welcome.txt" 2>&1; then
+        summary_add "- X11 openbox top-bar buttons absent on welcome ($(head -n 1 "$LOG_DIR/x11-buttons-welcome.txt"))."
+    else
+        summary_add "- X11 openbox top-bar buttons check failed on welcome ($(head -n 1 "$LOG_DIR/x11-buttons-welcome.txt" 2>/dev/null || printf 'no stats'))."
+        failure_add 'X11 openbox: app drew duplicate top-bar window buttons under server decorations.'
+        ok=1
+    fi
+
+    x11_capture_windows_to "$win_id" "$LOG_DIR/x11-windows.txt"
     if [ "$ok" -eq 0 ]; then
         if x11_click_and_wait_home "$win_id" "$bx" "$by" "$wx" "$wy" "$ww" "$wh" "$app_pid"; then
-            summary_add "- X11 click at ($bx, $by) opened home view ($(head -n 1 "$LOG_DIR/x11-home-stats.txt"))."
-            verify_cross_view_rejection 'X11' "$OUT_DIR/x11-welcome.png" "$OUT_DIR/x11-home.png" "$wx" "$wy" "$ww" "$wh" || ok=1
+            summary_add "- X11 openbox click at ($bx, $by) opened home view ($(head -n 1 "$LOG_DIR/x11-home-stats.txt"))."
+            verify_cross_view_rejection 'X11 openbox' "$OUT_DIR/x11-welcome.png" "$OUT_DIR/x11-home.png" "$wx" "$wy" "$ww" "$wh" || ok=1
+            if ! "$CHECK_VIEWS_BIN" top-bar-buttons "$OUT_DIR/x11-home.png" absent "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/x11-buttons-home.txt" 2>&1; then
+                failure_add 'X11 openbox: app drew duplicate top-bar window buttons on home view.'
+                ok=1
+            fi
+            x11_check_move_and_maximize "$win_id" "$wx" "$wy" "$ww" "$wh" || ok=1
+            x11_check_folder_dialog_failure "$win_id" "$x11_data" "$app_pid" || ok=1
         else
-            summary_add "- X11 home view check failed ($(head -n 1 "$LOG_DIR/x11-home-stats.txt" 2>/dev/null || printf 'no stats'))."
-            failure_add 'X11: click on Start without an agent did not open the home view.'
+            summary_add "- X11 openbox home view check failed ($(head -n 1 "$LOG_DIR/x11-home-stats.txt" 2>/dev/null || printf 'no stats'))."
+            failure_add 'X11 openbox: click on Start without an agent did not open the home view.'
             ok=1
         fi
     fi
@@ -215,25 +403,17 @@ x11_verify_and_close() {
         DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" 2>&1 || true
         DISPLAY="$X11_DISPLAY" xdotool key --clearmodifiers Alt+F4 2>&1 || true
     } > "$LOG_DIR/x11-close.log" 2>&1
-    if ! wait_for_process_exit "$app_pid" 5; then
-        local close_x=$((wx + ww - 23))
-        local close_y=$((wy + 18))
-        {
-            printf '=== click close button at (%s, %s) ===\n' "$close_x" "$close_y"
-            DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$close_x" "$close_y" click 1 2>&1 || true
-        } >> "$LOG_DIR/x11-close.log" 2>&1
-    fi
     if wait_for_process_exit "$app_pid" "$CLOSE_WAIT_SECONDS"; then
         wait "$app_pid" || app_rc=$?
         ACTIVE_APP_PID=''
-        summary_add "- X11 app closed with exit code $app_rc."
+        summary_add "- X11 openbox app closed with exit code $app_rc."
         if [ "$app_rc" -ne 0 ]; then
-            failure_add "X11: app exited with code $app_rc after close."
+            failure_add "X11 openbox: app exited with code $app_rc after close."
             ok=1
         fi
     else
-        summary_add '- X11 app did not close cleanly within the limit.'
-        failure_add 'X11: app did not exit cleanly on window close.'
+        summary_add '- X11 openbox app did not close cleanly within the limit.'
+        failure_add 'X11 openbox: app did not exit cleanly on window close.'
         terminate_pid_bounded "$app_pid" 3
         ACTIVE_APP_PID=''
         ok=1
@@ -248,28 +428,28 @@ run_x11_session() {
 
     X11_DISPLAY=':99'
     mkdir -p "$x11_data"
-    summary_add '## X11 run'
+    summary_add '## X11 openbox run (server decorations)'
 
     Xvfb "$X11_DISPLAY" -screen 0 1280x800x24 -ac +extension GLX +render -noreset >"$LOG_DIR/x11-xvfb.log" 2>&1 &
     ACTIVE_XVFB_PID=$!
     if ! x11_wait_for_display; then
         summary_add '- Xvfb did not become ready.'
-        failure_add 'X11: Xvfb did not start.'
+        failure_add 'X11 openbox: Xvfb did not start.'
         cleanup_all
         return 1
     fi
 
-    ( unset WAYLAND_DISPLAY; export DISPLAY="$X11_DISPLAY"; exec openbox --sm-disable ) >"$LOG_DIR/x11-openbox.log" 2>&1 &
+    ( unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS; export DISPLAY="$X11_DISPLAY"; exec openbox --sm-disable ) >"$LOG_DIR/x11-openbox.log" 2>&1 &
     ACTIVE_WM_PID=$!
     if ! x11_wait_for_wm; then
         summary_add '- openbox did not register as window manager in time.'
-        failure_add 'X11: openbox did not register as window manager.'
+        failure_add 'X11 openbox: openbox did not register as window manager.'
         cleanup_all
         return 1
     fi
 
-    ( unset WAYLAND_DISPLAY; export DISPLAY="$X11_DISPLAY"; collect_gpu_info 'x11' )
-    ( unset WAYLAND_DISPLAY; export DISPLAY="$X11_DISPLAY" XDG_DATA_HOME="$x11_data" XDG_SESSION_TYPE='x11'; exec setsid "$app_bin" ) \
+    ( unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS; export DISPLAY="$X11_DISPLAY"; collect_gpu_info 'x11' )
+    ( unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS; export DISPLAY="$X11_DISPLAY" XDG_DATA_HOME="$x11_data" XDG_SESSION_TYPE='x11'; exec setsid "$app_bin" ) \
         >"$LOG_DIR/x11-app-stdout.log" 2>"$LOG_DIR/x11-app-stderr.log" &
     ACTIVE_APP_PID=$!
     ACTIVE_APP_SID="$ACTIVE_APP_PID"
@@ -280,16 +460,16 @@ run_x11_session() {
             ok=1
         fi
     else
-        x11_capture_windows ''
+        x11_capture_windows_to '' "$LOG_DIR/x11-windows.txt"
         DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-welcome.png" >"$LOG_DIR/x11-scrot.log" 2>&1 || true
         if [ "$wait_rc" -eq 2 ]; then
             wait "$ACTIVE_APP_PID" || app_rc=$?
             ACTIVE_APP_PID=''
-            summary_add "- X11 app exited before opening a window (code $app_rc)."
-            failure_add "X11: app exited with code $app_rc before opening a window."
+            summary_add "- X11 openbox app exited before opening a window (code $app_rc)."
+            failure_add "X11 openbox: app exited with code $app_rc before opening a window."
         else
-            summary_add "- X11 window did not appear within $WINDOW_WAIT_SECONDS seconds."
-            failure_add "X11: no window appeared within $WINDOW_WAIT_SECONDS seconds."
+            summary_add "- X11 openbox window did not appear within $WINDOW_WAIT_SECONDS seconds."
+            failure_add "X11 openbox: no window appeared within $WINDOW_WAIT_SECONDS seconds."
             terminate_pid_bounded "$ACTIVE_APP_PID" 3
             ACTIVE_APP_PID=''
         fi
@@ -304,13 +484,13 @@ run_x11_session() {
         server_wait=$((server_wait + 1))
     done
     if [ -n "$leftover" ]; then
-        summary_add "- X11 leftover raktar-server pids: $leftover"
-        failure_add "X11: raktar-server stayed alive after close ($leftover)."
+        summary_add "- X11 openbox leftover raktar-server pids: $leftover"
+        failure_add "X11 openbox: raktar-server stayed alive after close ($leftover)."
         terminate_leftover_servers "$ACTIVE_APP_SID" "$REAL_SERVER_BIN"
         ok=1
     fi
 
-    if ! check_app_logs_clean 'X11' "$x11_data" "$LOG_DIR/x11-app-stdout.log" "$LOG_DIR/x11-app-stderr.log"; then
+    if ! check_app_logs_clean 'X11 openbox' "$x11_data" "$LOG_DIR/x11-app-stdout.log" "$LOG_DIR/x11-app-stderr.log"; then
         ok=1
     fi
     copy_server_logs 'x11' "$x11_data"

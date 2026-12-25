@@ -283,6 +283,8 @@ pub mod welcome_gate_model;
 pub mod welcome_gate_texts;
 pub mod welcome_gate_view;
 mod window_focus;
+pub mod window_frame;
+pub mod window_frame_rule;
 pub mod window_placement;
 pub mod window_title;
 pub(crate) mod work_panel_controller;

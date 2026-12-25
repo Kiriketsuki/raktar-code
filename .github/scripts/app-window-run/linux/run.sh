@@ -6,8 +6,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 # shellcheck source=run_x11.sh
 source "$SCRIPT_DIR/run_x11.sh"
+# shellcheck source=run_x11_csd.sh
+source "$SCRIPT_DIR/run_x11_csd.sh"
 # shellcheck source=run_wayland.sh
 source "$SCRIPT_DIR/run_wayland.sh"
+# shellcheck source=run_wayland_max.sh
+source "$SCRIPT_DIR/run_wayland_max.sh"
 
 PROGRAMS_DIR="${APP_WINDOW_RUN_PROGRAMS_DIR:-}"
 if [ -z "$PROGRAMS_DIR" ]; then
@@ -59,6 +63,12 @@ if ! run_x11_session "$APP_BIN"; then
 fi
 summary_add ''
 
+x11_csd_rc=0
+if ! run_x11_csd_session "$APP_BIN"; then
+    x11_csd_rc=1
+fi
+summary_add ''
+
 wayland_rc=0
 if ! run_wayland_session "$APP_BIN"; then
     wayland_rc=1
@@ -86,6 +96,6 @@ fi
 
 cat "$SUMMARY_PATH"
 
-if [ "$x11_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
     exit 1
 fi

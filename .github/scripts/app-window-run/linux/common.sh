@@ -2,8 +2,8 @@
 set -euo pipefail
 
 EXPECTED_TITLE='Raktar Code'
-# Step 1 leaves app_id unset. Step 2 sets WM_CLASS on X11 and app_id on Wayland.
-EXPECTED_CLASS=''
+# Matches texts::APP_ID for X11 WM_CLASS and Wayland app_id.
+EXPECTED_CLASS='raktar-code'
 WINDOW_WAIT_SECONDS=60
 WELCOME_VIEW_WAIT_SECONDS=25
 HOME_VIEW_WAIT_SECONDS=15

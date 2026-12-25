@@ -8,6 +8,7 @@ use raktar_client::{ConnectionState, FailureReason};
 use crate::error_notice::ErrorOrigin;
 
 pub const APP_DISPLAY_NAME: &str = "Raktar Code";
+pub const APP_ID: &str = "raktar-code";
 pub const APP_ICON_MARK: &str = "R";
 pub const APP_ICON_LABEL: &str = "Raktar Code icon";
 pub const WINDOW_MINIMIZE_SYMBOL: &str = "−";

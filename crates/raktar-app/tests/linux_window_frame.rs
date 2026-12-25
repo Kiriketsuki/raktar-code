@@ -265,6 +265,7 @@ fn b75_a39_inner_resize_overlay_keeps_viewport_size_and_tiled_edges_remove_handl
         close_untiled.origin.y + px(2.0),
     );
     visual.simulate_mouse_move(outer_corner, None, Modifiers::none());
+    support::draw(&mut visual);
     let (hover_outer, hint_outer) = visual.update(|w, cx| {
         (
             has_pending_control_hint_timer(w, cx),
@@ -276,6 +277,7 @@ fn b75_a39_inner_resize_overlay_keeps_viewport_size_and_tiled_edges_remove_handl
         "outer 4 px must block hover"
     );
     visual.simulate_mouse_move(close_untiled.center(), None, Modifiers::none());
+    support::draw(&mut visual);
     let hover_center = visual.update(|w, cx| has_pending_control_hint_timer(w, cx));
     assert!(hover_center, "inner area of window-close must hover");
 

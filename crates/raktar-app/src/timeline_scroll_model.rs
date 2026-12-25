@@ -276,6 +276,17 @@ pub struct PendingPersonScroll {
     pub check_older_history: bool,
 }
 
+impl PendingPersonScroll {
+    /// Schedules only the post-layout top-distance check while dragging.
+    pub const fn observe_top_only() -> Self {
+        Self {
+            decide_follow: false,
+            stop_follow_now: false,
+            check_older_history: false,
+        }
+    }
+}
+
 /// Maps a non-wheel person scroll kind into its post-layout decision flags.
 pub const fn pending_scroll_for_kind(
     kind: PersonScrollKind,
@@ -297,8 +308,14 @@ pub const fn pending_scroll_for_kind(
             stop_follow_now: is_following,
             check_older_history: true,
         },
-        PersonScrollKind::MovedDown | PersonScrollKind::AtEnd => PendingPersonScroll {
+        PersonScrollKind::MovedDown => PendingPersonScroll {
             decide_follow: true,
+            stop_follow_now: false,
+            check_older_history: false,
+        },
+        // Dragging to the track end has distance 0 by definition, so follow is decided at once.
+        PersonScrollKind::AtEnd => PendingPersonScroll {
+            decide_follow: false,
             stop_follow_now: false,
             check_older_history: false,
         },

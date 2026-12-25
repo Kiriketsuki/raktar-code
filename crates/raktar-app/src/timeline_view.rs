@@ -648,6 +648,7 @@ impl TimelineView {
             window.on_next_frame(move |_window, cx| cx.notify(this));
             return;
         }
+        self.bar_target.finish_pending_reanchor();
         if self.settle_pending_person_scroll(cx) {
             let this = cx.entity_id();
             window.on_next_frame(move |_window, cx| cx.notify(this));

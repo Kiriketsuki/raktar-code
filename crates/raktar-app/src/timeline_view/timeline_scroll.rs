@@ -10,7 +10,9 @@ use crate::scroll_keys_model::{
 };
 use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
-use crate::timeline_scroll_model::{PersonScrollKind, pending_scroll_for_kind};
+use crate::timeline_scroll_model::{
+    PendingPersonScroll, PersonScrollKind, pending_scroll_for_kind,
+};
 use crate::timeline_view_parts::{distance_from_end, distance_from_top};
 
 // Keeps Home and End valid when the viewport height is not yet measured.
@@ -39,6 +41,18 @@ impl TimelineView {
 
     pub(super) fn clear_pending_person_scroll(&mut self) {
         self.scroll.pending_scroll = None;
+    }
+
+    pub(super) fn clear_pending_scroll_for_prepend(&mut self) {
+        self.scroll.pending_scroll = self
+            .is_scrollbar_dragging()
+            .then(PendingPersonScroll::observe_top_only);
+    }
+
+    pub(super) fn ensure_pending_top_observation(&mut self) {
+        if self.is_scrollbar_dragging() && self.scroll.pending_scroll.is_none() {
+            self.scroll.pending_scroll = Some(PendingPersonScroll::observe_top_only());
+        }
     }
 
     pub(super) fn clear_pending_follow(&mut self) {
@@ -98,7 +112,10 @@ impl TimelineView {
             self.model.jump_to_end();
         } else {
             let decision = pending_scroll_for_kind(kind, self.model.follow().is_following());
-            if decision.stop_follow_now {
+            if kind == PersonScrollKind::AtEnd {
+                // Track end has distance 0 by definition, so follow does not wait for layout.
+                self.model.person_scrolled(0.0);
+            } else if decision.stop_follow_now {
                 self.model.person_scrolled(f32::INFINITY);
             }
             if decision.decide_follow

@@ -26,6 +26,7 @@ pub(super) struct TimelineScrollTarget {
     heights: RefCell<RowHeightTable>,
     drag: RefCell<Option<TimelineDragModel>>,
     pending_correction: Cell<Option<(usize, f32)>>,
+    reanchor_after_layout: Cell<bool>,
 }
 
 impl TimelineScrollTarget {
@@ -36,12 +37,14 @@ impl TimelineScrollTarget {
             heights: RefCell::new(RowHeightTable::new()),
             drag: RefCell::new(None),
             pending_correction: Cell::new(None),
+            reanchor_after_layout: Cell::new(false),
         }
     }
 
     pub(super) fn clear_heights(&self) {
         self.heights.borrow_mut().clear();
         self.pending_correction.set(None);
+        self.reanchor_after_layout.set(false);
     }
 
     pub(super) fn sync_row_ids(&self, ids: Vec<String>) {
@@ -51,6 +54,19 @@ impl TimelineScrollTarget {
 
     pub(super) fn reanchor_drag(&self) {
         self.pending_correction.set(None);
+        if self.is_dragging() {
+            self.reanchor_after_layout.set(true);
+        }
+        self.reanchor_drag_now();
+    }
+
+    pub(super) fn finish_pending_reanchor(&self) {
+        if self.reanchor_after_layout.get() && self.is_dragging() {
+            self.reanchor_drag_now();
+        }
+    }
+
+    fn reanchor_drag_now(&self) {
         let place = self.bar_place();
         let table = self.heights.borrow();
         if let Some(drag) = self.drag.borrow_mut().as_mut() {
@@ -160,6 +176,7 @@ impl TimelineScrollTarget {
     pub(super) fn cancel(&self) {
         *self.drag.borrow_mut() = None;
         self.pending_correction.set(None);
+        self.reanchor_after_layout.set(false);
     }
 
     pub(super) fn observe_top_distance(&self, distance_from_top: f32) {
@@ -234,6 +251,7 @@ impl ScrollTarget for TimelineScrollTarget {
             )
         };
         self.pending_correction.set(pending);
+        self.reanchor_after_layout.set(false);
         let _ = self.weak.update(cx, |view, cx| {
             view.apply_bar_drag_target(target, moved_down, cx)
         });
@@ -251,8 +269,11 @@ impl ScrollTarget for TimelineScrollTarget {
             .map(TimelineDragModel::part_height)
     }
 
-    fn end_drag(&self, _window: Option<&mut Window>, _cx: Option<&mut App>) {
+    fn end_drag(&self, _window: Option<&mut Window>, cx: Option<&mut App>) {
         self.cancel();
+        if let Some(cx) = cx {
+            let _ = self.weak.update(cx, |view, cx| view.on_bar_drag_ended(cx));
+        }
     }
 
     fn is_dragging(&self) -> bool {
@@ -280,6 +301,13 @@ impl TimelineView {
 
     pub(super) fn should_hold_end(&self) -> bool {
         (self.model.follow().is_following() || self.pinned_to_end) && !self.is_scrollbar_dragging()
+    }
+
+    pub(super) fn on_bar_drag_ended(&mut self, cx: &mut Context<Self>) {
+        if self.model.follow().is_following() && self.list_item_count() > 0 {
+            self.list.scroll_to_end();
+            cx.notify();
+        }
     }
 
     pub(super) fn sync_bar_row_ids(&self) {

@@ -11,7 +11,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::local_state::{
-    Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry, prune_empty_drafts,
+    Draft, LocalState, SavedThreadTexts, SidebarState, ThreadTextEntry, drafts_for_storage,
+    prune_empty_drafts,
 };
 use crate::model_choice::LastModelChoice;
 use crate::preferences::DevicePreferences;
@@ -237,7 +238,8 @@ impl LocalStateStore for FileStateStore {
     }
 
     fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError> {
-        self.write_document(DRAFTS_FILE, drafts)
+        let kept = drafts_for_storage(drafts);
+        self.write_document(DRAFTS_FILE, &kept)
     }
 
     fn save_thread_texts(&self, thread_texts: &SavedThreadTexts) -> Result<(), StorageError> {

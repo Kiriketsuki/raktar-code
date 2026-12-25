@@ -29,6 +29,7 @@ const INVISIBLE_REASON: &str =
     "Check \u{202E}order\u{200B} with Bearer secret-659 and https://user:pass@example.com/a?tok=1";
 const EXPECTED_CLEAN_REASON: &str =
     "Check \u{202E}order\u{200B} with Bearer [redacted] and https://example.com/a";
+const FORBIDDEN_REASON_SECRETS: [&str; 3] = ["secret-659", "user:pass", "tok=1"];
 
 fn agent_payload(executable: &str, tool_call: &Value) -> Value {
     let raw = tool_call.to_string();
@@ -246,8 +247,21 @@ fn run_reason_case(name: &str, tool_call: Value, expected_reason: Option<&str>) 
     );
     assert_eq!(answered.status, 200);
     wait_run_completed(&mut session.thread_client);
-    let _ = session.process.finish();
+    assert_output_excludes_secrets(session.process.finish());
     assert_stored_reason(&session.home.path, &pending.request_id, expected_reason);
+}
+
+fn assert_output_excludes_secrets(output: common::ProcessOutput) {
+    for (stream, lines) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+        for line in lines {
+            for secret in FORBIDDEN_REASON_SECRETS {
+                assert!(
+                    !line.contains(secret),
+                    "server {stream} leaked {secret}: {line}"
+                );
+            }
+        }
+    }
 }
 
 fn assert_wire_reason(object: &Value, expected: Option<&str>) {

@@ -92,26 +92,28 @@ fn captured_logs() -> String {
     }
 }
 
+async fn save_b212_agent(
+    rig: &provider_worker_support::WorkerRig,
+    command_id: &str,
+    extra_args: &[&str],
+    session_id: &str,
+) {
+    let mut agent_args = vec!["--turn-script", "end-turn", "--load-session"];
+    agent_args.extend_from_slice(extra_args);
+    agent_args.extend_from_slice(&["--session-id", session_id]);
+    save_agent(
+        rig,
+        command_id,
+        agent_settings(&fake_agent_path(), &args(&agent_args)),
+    )
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b212_failed_load_log_writes_fixed_words_and_no_agent_text() {
     install_log_capture();
     let rig = start_rig("provider-load-log-503", fast_config()).await;
-    let binary = fake_agent_path();
-    save_agent(
-        &rig,
-        "cmd-load-log-first",
-        agent_settings(
-            &binary,
-            &args(&[
-                "--turn-script",
-                "end-turn",
-                "--load-session",
-                "--session-id",
-                "old-session",
-            ]),
-        ),
-    )
-    .await;
+    save_b212_agent(&rig, "cmd-load-log-first", &[], "old-session").await;
     let request = turn_request(
         "thread-load-log-503",
         &rig.workspace,
@@ -126,24 +128,8 @@ async fn b212_failed_load_log_writes_fixed_words_and_no_agent_text() {
     let secret = "bearer-load-log-secret-503";
     let quoted = "person message load log 503";
     let raw = format!("{B212_RARE_MARKER}\nBearer {secret} \"{quoted}\"");
-    save_agent(
-        &rig,
-        "cmd-load-log-fail",
-        agent_settings(
-            &binary,
-            &args(&[
-                "--turn-script",
-                "end-turn",
-                "--load-session",
-                "--fail-load",
-                "--load-error-message",
-                raw.as_str(),
-                "--session-id",
-                "new-session",
-            ]),
-        ),
-    )
-    .await;
+    let fail_args = ["--fail-load", "--load-error-message", raw.as_str()];
+    save_b212_agent(&rig, "cmd-load-log-fail", &fail_args, "new-session").await;
     let (status, error, _) = simple_turn(&rig, request).await;
     assert_eq!(status, ProviderTurnStatus::Completed);
     assert!(error.is_none());

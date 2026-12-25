@@ -26,10 +26,6 @@ use raktar_store::{
 
 const COMMAND_TARGET_KIND: TargetKind = TargetKind::Project;
 const PROVIDER_RECORD_CHECK_COMMAND_NAME: &str = "provider-record-check";
-const INVALID_LOCAL_AGENT_SETTINGS_REASON: &str = "invalid-local-agent-settings";
-const INVALID_LOCAL_AGENT_SETTINGS_MESSAGE: &str = "local agent settings are invalid";
-const INVALID_PROVIDER_ID_REASON: &str = "invalid-provider-id";
-const INVALID_PROVIDER_ID_MESSAGE: &str = "provider id is invalid";
 
 pub(super) async fn save_local_agent_settings(
     state: DecisionState,
@@ -423,20 +419,7 @@ fn core_error_to_command(error: CoreError) -> CommandError {
 }
 
 fn rejection_for_core(error: &CoreError) -> Rejection {
-    match error {
-        CoreError::SettingsFileRejected(_) => Rejection::new(
-            raktar_wire::SETTINGS_FILE_REJECTED,
-            crate::settings_file::SETTINGS_FILE_REJECTED_MESSAGE,
-        ),
-        CoreError::InvalidLocalAgentSettings => Rejection::new(
-            INVALID_LOCAL_AGENT_SETTINGS_REASON,
-            INVALID_LOCAL_AGENT_SETTINGS_MESSAGE,
-        ),
-        CoreError::InvalidProviderId => {
-            Rejection::new(INVALID_PROVIDER_ID_REASON, INVALID_PROVIDER_ID_MESSAGE)
-        }
-        _ => Rejection::new(super::CORE_REJECTION_TAG, "command failed a core check"),
-    }
+    super::core_error::rejection_for_provider_core(error)
 }
 
 fn encode_local_agent_reply(settings: &LocalAgentSettings) -> Result<String, CommandError> {

@@ -2,12 +2,14 @@
 
 use std::path::Path;
 
+use raktar_app::error_window::ERROR_MESSAGE_MIN_HEIGHT;
 use raktar_app::theme::{ERROR_DIALOG_PADDING, LIGHT_PALETTE, WINDOW_MIN_HEIGHT};
 
 use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, check_window_size};
 use crate::image::{CheckError, ColorCount, Rgb, RgbImage, WindowRect, count_colors};
 use crate::{EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE_ERROR, exit_for_bool, load_png, parse_rect};
 
+const BASE_DPI: f64 = 96.0;
 const COLOR_TOLERANCE: u8 = 3;
 pub(crate) const ERROR_DIALOG_MIN_WIDTH_PX: u32 = 200;
 pub(crate) const ERROR_DIALOG_MIN_HEIGHT_PX: u32 = 100;
@@ -64,6 +66,140 @@ pub fn run_error_dialog_size(args: &[String]) -> u8 {
     let report = check_error_dialog_size(width, height);
     println!("{}", report.format_line());
     exit_for_bool(report.ok)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxBounds {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowFrameBounds {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ErrorMessageBoundsReport {
+    pub ok: bool,
+    pub height_ok: bool,
+    pub inside_window: bool,
+    pub logical_height: f64,
+    pub min_logical_height: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl ErrorMessageBoundsReport {
+    pub fn format_line(self) -> String {
+        format!(
+            "error_message_bounds_ok={} height_ok={} inside_window={} size={:.0}x{:.0} logical_height={:.1} min_height={:.1}",
+            bool_label(self.ok),
+            bool_label(self.height_ok),
+            bool_label(self.inside_window),
+            self.width,
+            self.height,
+            self.logical_height,
+            self.min_logical_height
+        )
+    }
+}
+
+pub fn check_error_message_bounds(
+    msg: BoxBounds,
+    window: WindowFrameBounds,
+    dpi: u32,
+) -> Result<ErrorMessageBoundsReport, String> {
+    let all_finite = [
+        msg.left,
+        msg.top,
+        msg.width,
+        msg.height,
+        window.left,
+        window.top,
+        window.right,
+        window.bottom,
+    ]
+    .iter()
+    .all(|v| v.is_finite());
+    if !all_finite {
+        return Err("bounds must be finite numbers".to_string());
+    }
+    if dpi == 0 {
+        return Err("dpi must be greater than zero".to_string());
+    }
+    if window.right <= window.left || window.bottom <= window.top {
+        return Err("window frame bounds must have positive size".to_string());
+    }
+    let scale = f64::from(dpi) / BASE_DPI;
+    let logical_height = msg.height / scale;
+    let min_logical_height = f64::from(ERROR_MESSAGE_MIN_HEIGHT);
+    let height_ok = msg.width > 0.0 && msg.height > 0.0 && logical_height >= min_logical_height;
+    let msg_right = msg.left + msg.width;
+    let msg_bottom = msg.top + msg.height;
+    let inside_window = msg.left >= window.left
+        && msg.top >= window.top
+        && msg_right <= window.right
+        && msg_bottom <= window.bottom;
+    Ok(ErrorMessageBoundsReport {
+        ok: height_ok && inside_window,
+        height_ok,
+        inside_window,
+        logical_height,
+        min_logical_height,
+        width: msg.width,
+        height: msg.height,
+    })
+}
+
+pub fn run_error_message_bounds(args: &[String]) -> u8 {
+    let [ml, mt, mw, mh, wl, wt, wr, wb, dpi_arg] = args else {
+        eprintln!(
+            "usage: window_picture_check error-dialog-message-bounds <msg_left> <msg_top> <msg_w> <msg_h> <win_left> <win_top> <win_right> <win_bottom> <dpi>"
+        );
+        return EXIT_USAGE_ERROR;
+    };
+    let (Ok(left), Ok(top), Ok(width), Ok(height), Ok(wl), Ok(wt), Ok(wr), Ok(wb), Ok(dpi)) = (
+        ml.parse::<f64>(),
+        mt.parse::<f64>(),
+        mw.parse::<f64>(),
+        mh.parse::<f64>(),
+        wl.parse::<f64>(),
+        wt.parse::<f64>(),
+        wr.parse::<f64>(),
+        wb.parse::<f64>(),
+        dpi_arg.parse::<u32>(),
+    ) else {
+        eprintln!("invalid error-dialog-message-bounds numeric argument");
+        return EXIT_USAGE_ERROR;
+    };
+    let msg = BoxBounds {
+        left,
+        top,
+        width,
+        height,
+    };
+    let window = WindowFrameBounds {
+        left: wl,
+        top: wt,
+        right: wr,
+        bottom: wb,
+    };
+    match check_error_message_bounds(msg, window, dpi) {
+        Ok(report) => {
+            println!("{}", report.format_line());
+            exit_for_bool(report.ok)
+        }
+        Err(message) => {
+            eprintln!("check_error={message}");
+            EXIT_CHECK_FAILED
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,5 +1,6 @@
 //! Unit tests for error dialog size and picture checks. Spec 08 B5, E3, A2.
 
+use raktar_app::error_window::ERROR_MESSAGE_MIN_HEIGHT;
 use raktar_app::theme::{
     ERROR_DIALOG_HEIGHT, ERROR_DIALOG_WIDTH, LIGHT_PALETTE, WINDOW_DEFAULT_HEIGHT,
     WINDOW_DEFAULT_WIDTH,
@@ -7,8 +8,9 @@ use raktar_app::theme::{
 
 use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER};
 use crate::error_dialog_check::{
-    ERROR_DIALOG_MIN_HEIGHT_PX, ERROR_DIALOG_MIN_WIDTH_PX, LIGHT_FOCUS_MARK,
-    QUIT_BUTTON_MAX_HEIGHT, QUIT_BUTTON_MIN_HEIGHT, check_error_dialog, check_error_dialog_size,
+    BoxBounds, ERROR_DIALOG_MIN_HEIGHT_PX, ERROR_DIALOG_MIN_WIDTH_PX, LIGHT_FOCUS_MARK,
+    QUIT_BUTTON_MAX_HEIGHT, QUIT_BUTTON_MIN_HEIGHT, WindowFrameBounds, check_error_dialog,
+    check_error_dialog_size, check_error_message_bounds,
 };
 use crate::image::{Rgb, RgbImage, WindowRect};
 use crate::{EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE_ERROR, run_cli};
@@ -31,6 +33,22 @@ const BUTTON_INK_HALF_W: u32 = 8;
 const BUTTON_INK_HALF_H: u32 = 2;
 const SIZE_WIDTH_MAX_OK: u32 = (ERROR_DIALOG_WIDTH as u32) + 40;
 const SIZE_HEIGHT_MAX_OK: u32 = (ERROR_DIALOG_HEIGHT as u32) + 60;
+const DPI_100: u32 = 96;
+const DPI_150: u32 = 144;
+const SCALE_150: f64 = 1.5;
+const ONE_PX: f64 = 1.0;
+const ZERO_PX: f64 = 0.0;
+const CRUSHED_MESSAGE_HEIGHT_PX: f64 = 4.0;
+const MSG_BOX_LEFT: f64 = 450.0;
+const MSG_BOX_TOP: f64 = 370.0;
+const MSG_BOX_WIDTH: f64 = 468.0;
+const WIN_FRAME: WindowFrameBounds = WindowFrameBounds {
+    left: DIALOG_X as f64,
+    top: DIALOG_Y as f64,
+    right: (DIALOG_X as f64) + (ERROR_DIALOG_WIDTH as f64),
+    bottom: (DIALOG_Y as f64) + (ERROR_DIALOG_HEIGHT as f64),
+};
+const OUTSIDE_SHIFT_PX: f64 = 5.0;
 const LIGHT_FOREGROUND: Rgb = Rgb::from_hex(LIGHT_PALETTE.foreground);
 const WRONG_BG: Rgb = Rgb {
     r: 120,
@@ -306,4 +324,139 @@ fn b5_e3_a2_error_dialog_cli_codes() {
         MAIN_RECT.height.to_string(),
     ];
     assert_eq!(run_cli(&bad_size), EXIT_CHECK_FAILED);
+
+    let ok_msg = vec![
+        "error-dialog-message-bounds".to_string(),
+        MSG_BOX_LEFT.to_string(),
+        MSG_BOX_TOP.to_string(),
+        MSG_BOX_WIDTH.to_string(),
+        ERROR_MESSAGE_MIN_HEIGHT.to_string(),
+        WIN_FRAME.left.to_string(),
+        WIN_FRAME.top.to_string(),
+        WIN_FRAME.right.to_string(),
+        WIN_FRAME.bottom.to_string(),
+        DPI_100.to_string(),
+    ];
+    assert_eq!(run_cli(&ok_msg), EXIT_OK);
+
+    let crushed_msg = vec![
+        "error-dialog-message-bounds".to_string(),
+        MSG_BOX_LEFT.to_string(),
+        MSG_BOX_TOP.to_string(),
+        MSG_BOX_WIDTH.to_string(),
+        CRUSHED_MESSAGE_HEIGHT_PX.to_string(),
+        WIN_FRAME.left.to_string(),
+        WIN_FRAME.top.to_string(),
+        WIN_FRAME.right.to_string(),
+        WIN_FRAME.bottom.to_string(),
+        DPI_100.to_string(),
+    ];
+    assert_eq!(run_cli(&crushed_msg), EXIT_CHECK_FAILED);
+
+    let bad_msg_args = vec!["error-dialog-message-bounds".to_string(), "1".to_string()];
+    assert_eq!(run_cli(&bad_msg_args), EXIT_USAGE_ERROR);
+}
+
+#[test]
+fn b5_e3_a2_error_message_bounds_rejects_4px_crushed_height_and_accepts_minimum() {
+    let min_h = f64::from(ERROR_MESSAGE_MIN_HEIGHT);
+    let crushed = BoxBounds {
+        left: MSG_BOX_LEFT,
+        top: MSG_BOX_TOP,
+        width: MSG_BOX_WIDTH,
+        height: CRUSHED_MESSAGE_HEIGHT_PX,
+    };
+    let report = check_error_message_bounds(crushed, WIN_FRAME, DPI_100).expect("4px check");
+    assert!(!report.ok);
+    assert!(!report.height_ok);
+    assert!(report.inside_window);
+
+    let just_below = BoxBounds {
+        height: min_h - ONE_PX,
+        ..crushed
+    };
+    assert!(
+        !check_error_message_bounds(just_below, WIN_FRAME, DPI_100)
+            .expect("below min")
+            .ok
+    );
+
+    let exact_min = BoxBounds {
+        height: min_h,
+        ..crushed
+    };
+    let ok = check_error_message_bounds(exact_min, WIN_FRAME, DPI_100).expect("exact min");
+    assert!(ok.ok);
+    assert!(ok.height_ok);
+    assert!(ok.inside_window);
+
+    let scaled_win = WindowFrameBounds {
+        left: WIN_FRAME.left,
+        top: WIN_FRAME.top,
+        right: WIN_FRAME.left + f64::from(ERROR_DIALOG_WIDTH) * SCALE_150,
+        bottom: WIN_FRAME.top + f64::from(ERROR_DIALOG_HEIGHT) * SCALE_150,
+    };
+    let scaled_min = BoxBounds {
+        height: min_h * SCALE_150,
+        ..crushed
+    };
+    assert!(
+        check_error_message_bounds(scaled_min, scaled_win, DPI_150)
+            .expect("150% dpi")
+            .ok
+    );
+    assert!(
+        !check_error_message_bounds(exact_min, scaled_win, DPI_150)
+            .expect("150% dpi too short")
+            .ok
+    );
+}
+
+#[test]
+fn b5_e3_a2_error_message_bounds_rejects_outside_window_and_invalid_inputs() {
+    let min_h = f64::from(ERROR_MESSAGE_MIN_HEIGHT);
+    let outside_cases = [
+        BoxBounds {
+            left: WIN_FRAME.left - OUTSIDE_SHIFT_PX,
+            top: MSG_BOX_TOP,
+            width: MSG_BOX_WIDTH,
+            height: min_h,
+        },
+        BoxBounds {
+            left: MSG_BOX_LEFT,
+            top: WIN_FRAME.top - OUTSIDE_SHIFT_PX,
+            width: MSG_BOX_WIDTH,
+            height: min_h,
+        },
+        BoxBounds {
+            left: WIN_FRAME.right - MSG_BOX_WIDTH + OUTSIDE_SHIFT_PX,
+            top: MSG_BOX_TOP,
+            width: MSG_BOX_WIDTH,
+            height: min_h,
+        },
+        BoxBounds {
+            left: MSG_BOX_LEFT,
+            top: WIN_FRAME.bottom - min_h + OUTSIDE_SHIFT_PX,
+            width: MSG_BOX_WIDTH,
+            height: min_h,
+        },
+    ];
+    for outside in outside_cases {
+        let report = check_error_message_bounds(outside, WIN_FRAME, DPI_100).expect("outside");
+        assert!(!report.ok);
+        assert!(!report.inside_window);
+    }
+
+    let zero_width = BoxBounds {
+        left: MSG_BOX_LEFT,
+        top: MSG_BOX_TOP,
+        width: ZERO_PX,
+        height: min_h,
+    };
+    assert!(
+        !check_error_message_bounds(zero_width, WIN_FRAME, DPI_100)
+            .expect("zero width")
+            .ok
+    );
+    assert!(check_error_message_bounds(zero_width, WIN_FRAME, 0).is_err());
 }

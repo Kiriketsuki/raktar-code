@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 pub(crate) fn run_cli(args: &[String]) -> u8 {
     let Some((subcommand, rest)) = args.split_first() else {
         eprintln!(
-            "usage: window_picture_check <colors|window-size|logs|welcome|home|error-dialog|error-dialog-size|fatal-startup-logs|drag-points|drag-verdict|top-bar-buttons|no-black-border|add-project-button|choose-folder-button|notice-present|log-has-marker> ..."
+            "usage: window_picture_check <colors|window-size|logs|welcome|home|error-dialog|error-dialog-size|error-dialog-message-bounds|fatal-startup-logs|drag-points|drag-verdict|top-bar-buttons|no-black-border|add-project-button|choose-folder-button|notice-present|log-has-marker> ..."
         );
         return EXIT_USAGE_ERROR;
     };
@@ -49,6 +49,7 @@ pub(crate) fn run_cli(args: &[String]) -> u8 {
         "home" => run_home(rest),
         "error-dialog" => error_dialog_check::run_error_dialog(rest),
         "error-dialog-size" => error_dialog_check::run_error_dialog_size(rest),
+        "error-dialog-message-bounds" => error_dialog_check::run_error_message_bounds(rest),
         "fatal-startup-logs" => fatal_and_drag_checks::run_fatal_startup_logs(rest),
         "drag-points" => fatal_and_drag_checks::run_drag_points(rest),
         "drag-verdict" => fatal_and_drag_checks::run_drag_verdict(rest),

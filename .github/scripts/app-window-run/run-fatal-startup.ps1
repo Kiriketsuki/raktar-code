@@ -68,23 +68,35 @@ function Invoke-FatalStartupRun {
         $quitButton = Wait-WindowElementByName -Handle $run.Handle -Name 'Quit Raktar Code' -ControlTypeName 'Button' -TimeoutSeconds 10.0
         $heading = Find-WindowElementByName -Handle $run.Handle -Name 'The app could not start'
         $missingMsgNodes = @(Find-WindowElementsMatching -Handle $run.Handle -NameContains 'RAKTAR_SERVER_BIN')
-        $visibleMsgNodes = @($missingMsgNodes | Where-Object { Test-ElementHasValidBounds -Element $_ })
-        $msgBoundsText = 'none'
-        if ($missingMsgNodes.Count -gt 0) {
-            $msgBounds = Get-ElementBounds -Element $missingMsgNodes[0]
-            if ($null -ne $msgBounds) {
-                $msgBoundsText = "$([int][Math]::Round($msgBounds.Width))x$([int][Math]::Round($msgBounds.Height))"
-            }
+        $msgBounds = if ($missingMsgNodes.Count -gt 0) { Get-ElementBounds -Element $missingMsgNodes[0] } else { $null }
+        $msgBoundsCheck = $null
+        if ($null -ne $msgBounds) {
+            $clientRight = $metrics.PhysicalClientX + $metrics.ClientWidth
+            $clientBottom = $metrics.PhysicalClientY + $metrics.ClientHeight
+            $msgBoundsCheck = Invoke-WindowPictureCheck -Arguments @(
+                'error-dialog-message-bounds',
+                [string]$msgBounds.Left,
+                [string]$msgBounds.Top,
+                [string]$msgBounds.Width,
+                [string]$msgBounds.Height,
+                [string]$metrics.PhysicalClientX,
+                [string]$metrics.PhysicalClientY,
+                [string]$clientRight,
+                [string]$clientBottom,
+                [string]$metrics.Dpi
+            )
         }
+        $msgBoundsOk = ($null -ne $msgBoundsCheck) -and ($msgBoundsCheck.ExitCode -eq 0)
+        $msgBoundsText = if ($null -ne $msgBoundsCheck) { $msgBoundsCheck.Output } else { 'missing' }
         $welcomeBtn = Find-WindowElementById -Handle $run.Handle -AutomationId 'welcome-start-primary'
         $sidebarToggle = Find-WindowElementById -Handle $run.Handle -AutomationId 'sidebar-toggle'
         $noMainControls = ($null -eq $welcomeBtn) -and ($null -eq $sidebarToggle)
-        Add-SummaryLine "- Fatal startup dialog controls (08 B5, E3, A2): heading=$($null -ne $heading), missing_server_message_node=$($missingMsgNodes.Count -gt 0), missing_server_message_visible=$($visibleMsgNodes.Count -gt 0), missing_server_message_bounds=$msgBoundsText, quit_button=$($null -ne $quitButton), no_main_controls=$noMainControls."
+        Add-SummaryLine "- Fatal startup dialog controls (08 B5, E3, A2): heading=$($null -ne $heading), missing_server_message_node=$($missingMsgNodes.Count -gt 0), message_bounds=($msgBoundsText), quit_button=$($null -ne $quitButton), no_main_controls=$noMainControls."
         if ($null -eq $heading) {
             Add-Failure 'Fatal startup error (A2): error heading was not found in the error window.'
         }
-        if ($visibleMsgNodes.Count -eq 0) {
-            Add-Failure "Fatal startup error (A2): missing server error message is absent or has zero visible bounds (nodes=$($missingMsgNodes.Count))."
+        if (-not $msgBoundsOk) {
+            Add-Failure "Fatal startup error (A2): missing server error message bounds check failed ($msgBoundsText)."
         }
         if (-not $noMainControls) {
             Add-Failure 'Fatal startup error (A2): main window controls appeared during fatal startup.'

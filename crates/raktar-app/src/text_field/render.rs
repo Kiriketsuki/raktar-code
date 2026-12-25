@@ -135,6 +135,15 @@ fn style_field(
     disabled_reason: Option<String>,
     look: FieldLook,
 ) -> Stateful<Div> {
+    let scroll_overlay = view.scroll_bar.clone().map(|bar| {
+        div()
+            .absolute()
+            .right_0()
+            .top(px(theme::TEXT_FIELD_PADDING_Y))
+            .bottom(px(theme::TEXT_FIELD_PADDING_Y))
+            .w(px(theme::SCROLL_BAR_HIT_WIDTH))
+            .child(bar)
+    });
     let styled = element
         .relative()
         .w(px(view.props.width))
@@ -148,7 +157,7 @@ fn style_field(
         })
         .overflow_hidden()
         .child(field_canvas(shared))
-        .children(view.scroll_bar.clone());
+        .children(scroll_overlay);
     apply_control_look(
         styled,
         Some(&view.focus_handle),

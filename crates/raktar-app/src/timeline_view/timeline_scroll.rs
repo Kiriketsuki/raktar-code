@@ -84,10 +84,10 @@ impl TimelineView {
     }
 
     pub(super) fn settle_pending_follow(&mut self, cx: &mut Context<Self>) {
-        if !self.pending_follow_check {
+        if !self.scroll.pending_follow_check {
             return;
         }
-        self.pending_follow_check = false;
+        self.scroll.pending_follow_check = false;
         let before = (
             self.model.follow().is_following(),
             self.model.follow().shows_scroll_to_end(),
@@ -115,11 +115,11 @@ impl TimelineView {
         self.clear_held_place();
         let distance = match kind {
             PersonScrollKind::MovedDown => {
-                self.pending_follow_check = true;
+                self.scroll.pending_follow_check = true;
                 self.distance_from_end_estimated_only()
             }
             _ => {
-                self.pending_follow_check = false;
+                self.scroll.pending_follow_check = false;
                 self.distance_from_end_current()
             }
         };
@@ -207,7 +207,7 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) {
         if scroll_focus(window, cx) != ScrollFocus::Part {
-            self.scroll_hold.reset();
+            self.scroll.hold.reset();
             return;
         }
         let modifiers = KeyModifiers {
@@ -234,7 +234,7 @@ impl TimelineView {
         if metrics.content_height <= metrics.part_height
             && !self.can_short_content_key(key, modifiers)
         {
-            self.scroll_hold.reset();
+            self.scroll.hold.reset();
             return false;
         }
         let step_height = if matches!(key, "home" | "end") && metrics.part_height <= 0.0 {
@@ -244,11 +244,11 @@ impl TimelineView {
         };
         let Some(step) = part_scroll_key_step(key, step_height, ScrollFocus::Part, modifiers)
         else {
-            self.scroll_hold.reset();
+            self.scroll.hold.reset();
             return false;
         };
         let now_ms = u64::try_from(self.now(cx).as_millis()).unwrap_or(u64::MAX);
-        let multiplier = self.scroll_hold.multiplier(key, is_held, now_ms);
+        let multiplier = self.scroll.hold.multiplier(key, is_held, now_ms);
         self.apply_scroll_step(scale_scroll_step(step, multiplier), cx);
         true
     }
@@ -259,7 +259,7 @@ impl TimelineView {
         }
         match key {
             "home" => self.model.history_phase().is_visible(),
-            "end" => !self.model.follow().is_following() || self.go_to_start.is_active(),
+            "end" => !self.model.follow().is_following() || self.scroll.go_to_start.is_active(),
             _ => false,
         }
     }
@@ -288,9 +288,10 @@ impl TimelineView {
         self.scroll_to_start_item();
         self.record_person_scroll(PersonScrollKind::GoToStart, false, cx);
         let phase = self.model.history_phase();
-        let action = self
-            .go_to_start
-            .start(phase.token(), phase.is_loading(), phase.is_failed());
+        let action =
+            self.scroll
+                .go_to_start
+                .start(phase.token(), phase.is_loading(), phase.is_failed());
         match action {
             GoToStartAction::RequestNextPage => self.request_next_history_page_for_home(cx),
             GoToStartAction::ScrollToFirstItem => self.scroll_to_start_item(),

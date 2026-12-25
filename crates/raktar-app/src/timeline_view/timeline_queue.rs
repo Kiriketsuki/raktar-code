@@ -31,7 +31,8 @@ impl TimelineView {
         let change = self.model.apply_thread_data_change(data.as_ref());
         let history_changed = *self.model.history_phase() != before_history;
         if history_changed {
-            self.go_to_start
+            self.scroll
+                .go_to_start
                 .cancel(GoToStartCancelReason::SnapshotReset);
         }
         if tail_grew && !change.first_load {
@@ -136,7 +137,7 @@ impl TimelineView {
             new_total if old_tail != new_tail => {
                 // Keep uniform height hints on unrendered tail rows so scroll math stays stable.
                 self.list
-                    .reset_with_uniform_height(new_total, px(self.row_height_hint));
+                    .reset_with_uniform_height(new_total, px(self.scroll.row_height_hint));
             }
             _ if new_tail > 0 => {
                 self.remeasure_entries(base_count..new_entries);

@@ -275,12 +275,12 @@ impl TimelineView {
         let old_total = self.list_item_count();
         let new_total = entry_count.saturating_add(usize::from(next_header));
         self.history.header = next_header;
-        self.row_height_hint = self.compute_row_height_hint();
+        self.scroll.row_height_hint = self.compute_row_height_hint();
         match (old_total, new_total) {
             (_, 0) => self.list.reset(0),
             (old, total) if old != total => {
                 self.list
-                    .reset_with_uniform_height(total, px(self.row_height_hint));
+                    .reset_with_uniform_height(total, px(self.scroll.row_height_hint));
             }
             (_, _) => {
                 if next_header {
@@ -331,7 +331,9 @@ impl TimelineView {
     }
 
     pub fn press_load_older_history(&mut self, cx: &mut Context<Self>) {
-        self.go_to_start.cancel(GoToStartCancelReason::ManualLoad);
+        self.scroll
+            .go_to_start
+            .cancel(GoToStartCancelReason::ManualLoad);
         let Some(request) = self.model.request_older_history() else {
             return;
         };
@@ -392,17 +394,20 @@ impl TimelineView {
         outcome: HistoryApplyChange,
         cx: &mut Context<Self>,
     ) {
-        if !self.go_to_start.is_active() {
+        if !self.scroll.go_to_start.is_active() {
             return;
         }
         let phase = self.model.history_phase();
         if phase.is_failed() {
-            self.go_to_start.cancel(GoToStartCancelReason::PageFailed);
+            self.scroll
+                .go_to_start
+                .cancel(GoToStartCancelReason::PageFailed);
             self.scroll_to_start_item();
             return;
         }
         let rows_added = outcome == HistoryApplyChange::RowsPrepended;
         match self
+            .scroll
             .go_to_start
             .on_page_arrived(phase.token(), phase.is_loading(), rows_added)
         {

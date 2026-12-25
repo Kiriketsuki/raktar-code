@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use gpui::prelude::*;
-use gpui::{Context, Div, Entity, FocusHandle, Role, Stateful, WeakEntity, Window, div, px, rgb};
+use gpui::{Context, Div, Entity, FocusHandle, Window};
 use raktar_client::{CreateThreadInput, SendMessageInput};
 
 use crate::agent_notice::AgentNoticeState;
@@ -23,7 +22,6 @@ use crate::composer_view::ComposerView;
 use crate::control_look::control_focus_handle;
 use crate::local_state::{LocalState, ThreadTextKey, set_draft_text as set_draft_text_in_state};
 use crate::main_window::MainWindow;
-use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
 use crate::permission_mode_view::{SetPermissionModeCall, ThreadModeState};
 use crate::promoting_draft_recovery::{
@@ -33,7 +31,7 @@ use crate::route_view::Route;
 use crate::saved_text::{SavedTextEffect, resolve_saved_text_on_start};
 use crate::send_machine::{NoticeCause, SendMachine, SendOutcome};
 use crate::shortcuts::Platform;
-use crate::theme::{CONTENT_GAP, TEXT_SIZE_BODY, Theme};
+use crate::theme::Theme;
 use crate::timeline_layout::column_layout;
 use crate::timeline_rows::EarlyMessage;
 
@@ -154,15 +152,8 @@ impl ComposerHost {
     }
 }
 
-pub struct ThreadComposerInput {
-    pub composer: Entity<ComposerView>,
-    pub composer_width: f32,
-    pub limit_notice: Option<String>,
-    pub approval_note: Option<String>,
-    pub banner: Option<Entity<StandingNoticeView>>,
-    pub row: Div,
-    pub on_area_width: WeakEntity<MainWindow>,
-}
+pub use crate::composer_view::ThreadComposerInput;
+pub(crate) use crate::composer_view::{render_limit_notice, render_thread_composer};
 
 impl MainWindow {
     pub(crate) fn route_has_composer(&self) -> bool {
@@ -760,54 +751,4 @@ fn composer_modifiers(modifiers: gpui::Modifiers) -> KeyModifiers {
         platform: modifiers.platform,
         function: modifiers.function,
     }
-}
-
-pub(crate) fn render_limit_notice(theme: &Theme, text: String) -> Stateful<Div> {
-    div()
-        .id(composer_texts::COMPOSER_LIMIT_NOTICE_ID)
-        .debug_selector(|| composer_texts::COMPOSER_LIMIT_NOTICE_ID.to_string())
-        .role(Role::Alert)
-        .aria_label(text.clone())
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.danger))
-        .child(text)
-}
-
-fn render_thread_composer(theme: &Theme, input: ThreadComposerInput) -> Div {
-    let mut column = div()
-        .flex()
-        .flex_col()
-        .w(px(input.composer_width))
-        .gap(px(CONTENT_GAP))
-        .flex_none();
-    if let Some(banner) = input.banner {
-        column = column.child(div().w_full().child(banner));
-    }
-    if let Some(text) = input.limit_notice {
-        column = column.child(render_limit_notice(theme, text));
-    }
-    if let Some(text) = input.approval_note {
-        column = column.child(crate::approval_note_view::render_approval_note(theme, text));
-    }
-    column = column.child(input.composer).child(input.row);
-    let area_target = input.on_area_width;
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .flex_none()
-        .items_center()
-        .child(div().w_full().h(px(0.0)))
-        .child(column)
-        .child(div().w_full().h(px(CONTENT_GAP)))
-        .on_children_prepainted(move |bounds, _window, cx| {
-            let width = bounds
-                .first()
-                .map(|bounds| bounds.size.width.as_f32())
-                .unwrap_or(0.0);
-            if width > 0.0 {
-                let _ =
-                    area_target.update(cx, |view, cx| view.observe_thread_area_width(width, cx));
-            }
-        })
 }

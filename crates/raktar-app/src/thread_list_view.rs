@@ -577,6 +577,9 @@ impl MainWindow {
         self.thread_list.rows = Arc::new(model_rows);
         self.thread_list.tick = tick;
         self.thread_list.list_key = Some(key);
+        if self.sidebar_list_len() == 0 {
+            self.cancel_sidebar_scroll_drag(cx);
+        }
         self.restore_thread_list_scroll(anchor);
         tick
     }

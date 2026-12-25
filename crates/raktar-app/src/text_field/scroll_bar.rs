@@ -3,10 +3,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{App, Context, Entity, Window};
+use gpui::{App, Context, Entity, FocusHandle, Subscription, Window};
 
+use super::focus::{
+    clear_non_composer_focus, clear_text_field_focus, set_composition_state,
+    set_non_composer_focus, set_text_field_focus,
+};
 use super::layout::FieldLayout;
-use super::view::TextFieldView;
+use super::view::{TextEvent, TextFieldView};
 use crate::scroll_bar_model::{ScrollBarDrag, ScrollThumb, offset_for_track_press};
 use crate::scroll_bar_view::{ScrollBarView, ScrollMetrics, ScrollSource, ScrollTarget};
 
@@ -149,6 +153,41 @@ pub(super) fn notify_field_scroll_bar(
         let app: &mut App = cx;
         app.notify(bar.entity_id());
     }
+}
+
+pub(super) fn cancel_field_scroll_bar(
+    bar: &Option<Entity<ScrollBarView>>,
+    cx: &mut Context<TextFieldView>,
+) {
+    if let Some(bar) = bar {
+        bar.update(cx, |bar, cx| bar.cancel_drag(cx));
+    }
+}
+
+pub(super) fn register_focus_subscriptions(
+    focus_handle: &FocusHandle,
+    non_composer: bool,
+    window: &mut Window,
+    cx: &mut Context<TextFieldView>,
+) -> (Subscription, Subscription) {
+    let focus_in_handle = focus_handle.clone();
+    let focus_in = cx.on_focus_in(focus_handle, window, move |_view, _window, cx| {
+        set_text_field_focus(cx, focus_in_handle.clone());
+        if non_composer {
+            set_non_composer_focus(cx, focus_in_handle.clone());
+        }
+        cx.emit(TextEvent::FocusIn);
+    });
+    let focus_out_handle = focus_handle.clone();
+    let focus_out = cx.on_blur(focus_handle, window, move |view, window, cx| {
+        clear_text_field_focus(cx, &focus_out_handle);
+        if non_composer {
+            clear_non_composer_focus(cx, &focus_out_handle);
+        }
+        set_composition_state(cx, &focus_out_handle, false);
+        view.blur_commit(window, cx);
+    });
+    (focus_in, focus_out)
 }
 
 #[cfg(test)]

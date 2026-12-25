@@ -103,8 +103,8 @@ function Save-NoticeCopyPictures {
     Send-ScreenClick -Handle $Handle -X $center.X -Y $center.Y
     $matched = Wait-UntilCondition -Condition {
         (Get-Clipboard -Raw -ErrorAction SilentlyContinue) -eq $expected
-    } -TimeoutSeconds 2.0 -PollMilliseconds 60
-    [void](Wait-WindowElementByName -Handle $Handle -Name 'Copied' -ControlTypeName 'Button' -TimeoutSeconds 2.0)
+    } -TimeoutSeconds 1.2 -PollMilliseconds 40
+    [void](Wait-WindowElementByName -Handle $Handle -Name 'Copied' -ControlTypeName 'Button' -TimeoutSeconds 0.6)
     Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName "screen-notice-copy-after-$Palette.png" -WindowName "notice-copy-after-$Palette.png"
     Add-SummaryLine "- Notice copy after ($Palette): saved notice-copy-after-$Palette.png."
     if (-not $matched) {

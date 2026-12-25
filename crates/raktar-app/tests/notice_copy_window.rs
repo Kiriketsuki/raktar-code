@@ -289,6 +289,24 @@ fn h1_connection_notice_wraps_cleanly_at_400x360_in_copy_and_copied_states(
     assert_layout_fits_small_window(&mut visual, STANDING_TEXT_ID, &parts, "Conn+Copied");
 }
 
+fn overlay_dim_notice_edge_point(visual: &mut VisualTestContext) -> Point<Pixels> {
+    let row = visual.debug_bounds("notice-item-0").expect("notice row");
+    let close = visual.debug_bounds("notice-close-0").expect("close");
+    let dim = visual
+        .debug_bounds("sidebar-overlay-dim")
+        .expect("overlay dim");
+    let edge = point(close.center().x, row.origin.y + px(2.0));
+    assert!(
+        edge.x > dim.origin.x && edge.x < dim.right(),
+        "expected notice edge over overlay dim: edge={edge:?} dim={dim:?}"
+    );
+    assert!(
+        edge.y >= row.origin.y && edge.y < close.origin.y,
+        "expected free row edge above close: edge={edge:?} row={row:?} close={close:?}"
+    );
+    edge
+}
+
 #[gpui::test]
 fn h2_floating_notice_row_edge_copy_and_text_block_overlay_until_dismissed(
     cx: &mut TestAppContext,
@@ -299,18 +317,23 @@ fn h2_floating_notice_row_edge_copy_and_text_block_overlay_until_dismissed(
     with_main_view(&mut visual, window, |view, window, cx| {
         view.toggle_sidebar(window, cx);
         view.push_notice(
-            Notice::timed("occ-1", NoticeKind::Error, "Save failed: disk full")
-                .with_reason("disk full"),
+            Notice::timed(
+                "occ-1",
+                NoticeKind::Error,
+                "Save failed: disk full on the local drive and no spare space remains",
+            )
+            .with_reason("disk full"),
             cx,
         );
     });
     support::draw(&mut visual);
-    let edge = floating_notice_row_edge_point(&mut visual);
+    let edge = overlay_dim_notice_edge_point(&mut visual);
     let copy = visual.debug_bounds("notice-reason-copy-0").expect("copy");
     let text = visual.debug_bounds("notice-text-0").expect("text");
     for pt in [edge, copy.center(), text.center()] {
         visual.simulate_click(pt, Modifiers::none());
         support::draw(&mut visual);
+        assert!(visual.debug_bounds("notice-item-0").is_some());
         assert!(with_main_view(&mut visual, window, |v, _, _| {
             v.sidebar_frame().overlay_open()
         }));
@@ -318,6 +341,9 @@ fn h2_floating_notice_row_edge_copy_and_text_block_overlay_until_dismissed(
     let close = visual.debug_bounds("notice-close-0").expect("close");
     visual.simulate_click(close.center(), Modifiers::none());
     support::draw(&mut visual);
+    assert!(with_main_view(&mut visual, window, |v, _, _| {
+        v.sidebar_frame().overlay_open()
+    }));
     visual.simulate_click(edge, Modifiers::none());
     support::draw(&mut visual);
     assert!(!with_main_view(&mut visual, window, |v, _, _| {

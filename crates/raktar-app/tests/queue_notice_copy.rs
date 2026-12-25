@@ -26,6 +26,7 @@ const MIN_READABLE_TEXT_WIDTH: f32 = 160.0;
 const OVERLAP_TOLERANCE: f32 = 0.5;
 const COMPOSER_SEND_ID: &str = "composer-send";
 const EDIT_Q1_ID: &str = "queue-edit-q1";
+const ROLE_BUTTON: &str = "Button";
 
 fn advance(cx: &mut VisualTestContext, duration: Duration) {
     cx.executor().advance_clock(duration);
@@ -106,7 +107,7 @@ fn count_button_labels(tree: &str, expected: &str) -> usize {
         .values()
         .filter(|node| {
             let aria = node.get("aria");
-            aria.and_then(|a| a.get("role")).and_then(Value::as_str) == Some("button")
+            aria.and_then(|a| a.get("role")).and_then(Value::as_str) == Some(ROLE_BUTTON)
                 && aria.and_then(|a| a.get("label")).and_then(Value::as_str) == Some(expected)
         })
         .count()

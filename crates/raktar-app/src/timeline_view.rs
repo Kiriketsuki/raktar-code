@@ -240,6 +240,7 @@ impl TimelineView {
     pub(crate) fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.sync_clock(cx);
         let next_note = data.as_ref().and_then(|value| value.note);
+        let note_visibility_changed = self.note.is_some() != next_note.is_some();
         let note_changed = self.note != next_note;
         self.note = next_note;
         let before_history = self.model.history_phase().clone();
@@ -263,6 +264,7 @@ impl TimelineView {
             let selection_changed = self.sync_selection_snapshot_after_model_change(cx);
             self.sync_live_run_labels(cx) || selection_changed
         };
+        self.hold_end_for_note_change(note_visibility_changed);
         self.ensure_run_status_timer(cx);
         if change.rows_changed() || live_changed || note_changed || history_changed {
             cx.notify();

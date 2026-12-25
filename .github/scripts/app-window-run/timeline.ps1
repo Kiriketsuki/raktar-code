@@ -22,6 +22,7 @@ $TimelineQueueListDataRelativePath = 'crates\raktar-app\examples\timeline_queue_
 $TimelineQueueEditDataRelativePath = 'crates\raktar-app\examples\timeline_queue_edit.json'
 $TimelineQueueNoticeDataRelativePath = 'crates\raktar-app\examples\timeline_queue_notice.json'
 $TimelineHistoryLightDataRelativePath = 'crates\raktar-app\examples\timeline_history_light.json'
+$TimelineNoteLightDataRelativePath = 'crates\raktar-app\examples\timeline_note_light.json'
 $FirstSendWaitingDataRelativePath = 'crates\raktar-app\examples\first_send_waiting.json'
 
 function Invoke-PictureRun {
@@ -272,6 +273,7 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'light' -Tag 'queue-notice-light' -WindowName 'queue-notice-light.png' -ScreenName 'queue-notice-screen-light.png' -DataRelativePath $TimelineQueueNoticeDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'queue-notice-dark' -WindowName 'queue-notice-dark.png' -ScreenName 'queue-notice-screen-dark.png' -DataRelativePath $TimelineQueueNoticeDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-HistoryPictureRun -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-note-light' -WindowName 'timeline-note-light.png' -ScreenName 'timeline-note-screen-light.png' -DataRelativePath $TimelineNoteLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-HintsAndNoticesPictures -ArtifactRoot $ArtifactRoot
 }

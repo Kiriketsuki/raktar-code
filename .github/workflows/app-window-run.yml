@@ -109,10 +109,14 @@ jobs:
             fonts-dejavu-core \
             xvfb \
             openbox \
+            xfwm4 \
             x11-utils \
             xdotool \
             scrot \
             sway \
+            labwc \
+            wlr-randr \
+            wlrctl \
             grim \
             wtype \
             jq

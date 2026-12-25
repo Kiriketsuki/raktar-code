@@ -1,5 +1,7 @@
 //! Main window wiring for the sidebar frame, overlay, focus and shortcut.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
@@ -14,16 +16,19 @@ use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
 use crate::shortcuts::Platform;
 use crate::sidebar_frame::{ControlPlace, SidebarFrame, SidebarMode};
 use crate::sidebar_view::{
-    ToggleSidebar, render_sidebar_control, render_sidebar_overlay, render_sidebar_panel,
-    render_sidebar_settings_control,
+    SidebarControlProps, ToggleSidebar, render_sidebar_control, render_sidebar_overlay,
+    render_sidebar_panel, render_sidebar_settings_control,
 };
 use crate::theme::{TOP_BAR_TEXT_SIZE, Theme};
 use crate::thread_rename_model::RenameTarget;
 use crate::top_bar::{
     TOP_BAR_THREAD_TITLE_ID, TopBarFocus, TopBarMiddle, main_window_top_bar_actions,
-    render_top_bar_for_platform,
+    render_top_bar_for_platform, top_bar_drag_watcher,
 };
-use crate::top_bar_rule::TopBarPlatform;
+use crate::window_frame::{
+    buttons_layout_for_window, start_window_resize, top_bar_platform_for_app, with_resize_overlay,
+};
+use crate::window_frame_rule::{ResizeFrame, WindowResizeEdge};
 
 const OVERLAY_PART_ID: &str = "sidebar-overlay";
 
@@ -167,22 +172,25 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let origin = window_focus_origin(window, cx);
-        let leading = self.top_bar_leading_control(theme, origin, cx);
+        let buttons = buttons_layout_for_window(window, cx);
+        let leading =
+            self.top_bar_leading_control(theme, origin, buttons.reserve_macos_traffic_lights, cx);
         let focus = TopBarFocus {
             minimize: &self.minimize_focus,
             maximize: &self.maximize_focus,
             close: &self.close_focus,
             origin,
         };
-        let overlay_open = self.frame.overlay_open();
+        let overlay_open = self.top_bar_overlay_open();
         let top_content = self.top_bar_content(cx);
         let title_slot =
             self.render_top_bar_thread_title_slot(theme, &top_content, overlay_open, cx);
-        let actions = main_window_top_bar_actions(overlay_open);
+        let actions =
+            main_window_top_bar_actions(overlay_open, Rc::clone(&self.internals.top_bar_drag));
         render_top_bar_for_platform(
-            TopBarPlatform::current(),
+            top_bar_platform_for_app(cx),
             theme,
-            cfg!(not(target_os = "macos")),
+            buttons.show_own_buttons,
             &focus,
             leading,
             TopBarMiddle {
@@ -193,10 +201,61 @@ impl MainWindow {
         )
     }
 
+    pub(crate) fn top_bar_overlay_open(&self) -> bool {
+        self.frame.overlay_open()
+    }
+
+    pub fn set_window_move_hook(&mut self, hook: impl Fn(&mut Window) + 'static) {
+        self.internals.window_move_hook = Some(Rc::new(hook));
+    }
+
+    pub fn set_window_resize_hook(
+        &mut self,
+        hook: impl Fn(WindowResizeEdge, &mut Window) + 'static,
+    ) {
+        self.internals.window_resize_hook = Some(Rc::new(hook));
+    }
+
+    pub(crate) fn top_bar_drag_watcher(&self, cx: &Context<Self>) -> AnyElement {
+        let weak = cx.weak_entity();
+        let move_hook = self.internals.window_move_hook.clone();
+        top_bar_drag_watcher(
+            Rc::clone(&self.internals.top_bar_drag),
+            move |cx| {
+                weak.read_with(cx, |view, _| view.top_bar_overlay_open())
+                    .unwrap_or(true)
+            },
+            move |window| {
+                if let Some(hook) = move_hook.as_ref() {
+                    hook(window);
+                } else {
+                    window.start_window_move();
+                }
+            },
+        )
+    }
+
+    pub(crate) fn apply_resize_overlay(
+        &self,
+        layered: impl IntoElement,
+        theme: &Theme,
+        frame: ResizeFrame,
+    ) -> AnyElement {
+        let resize_hook = self.internals.window_resize_hook.clone();
+        with_resize_overlay(layered, theme, frame, move |edge, window| {
+            if let Some(hook) = resize_hook.as_ref() {
+                hook(edge, window);
+            } else {
+                start_window_resize(edge, window);
+            }
+        })
+    }
+
     fn top_bar_leading_control(
         &self,
         theme: &Theme,
         origin: crate::control_look_rule::FocusOrigin,
+        reserve_macos_traffic_lights: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = self.frame.view();
@@ -209,12 +268,15 @@ impl MainWindow {
             this.toggle_sidebar(window, cx);
         });
         render_sidebar_control(
-            theme,
-            &view,
-            platform,
-            chord.as_ref(),
-            &self.sidebar_toggle_focus,
-            origin,
+            SidebarControlProps {
+                theme,
+                view: &view,
+                platform,
+                chord: chord.as_ref(),
+                focus: &self.sidebar_toggle_focus,
+                origin,
+                reserve_macos_traffic_lights,
+            },
             click,
         )
         .into_any_element()

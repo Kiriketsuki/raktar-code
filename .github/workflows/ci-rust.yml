@@ -53,8 +53,28 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Run tests after a failed lint check so one run shows every failure.
       - name: Run tests
+        id: test
         if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
         run: cargo test --workspace --no-fail-fast
+      - name: Print Windows socket counts after test failure
+        if: ${{ failure() && steps.test.outcome == 'failure' }}
+        shell: pwsh
+        run: |
+          netsh int ipv4 show dynamicport tcp
+          netsh int ipv6 show dynamicport tcp
+          $conns = @(Get-NetTCPConnection -ErrorAction SilentlyContinue)
+          Write-Host "Total TCP connections: $($conns.Count)"
+          $conns | Group-Object State | Sort-Object Name | Format-Table Name, Count -AutoSize
+          $lb = @($conns | Where-Object { $_.LocalAddress -eq '127.0.0.1' -or $_.LocalAddress -eq '::1' })
+          Write-Host "Loopback TCP connections: $($lb.Count)"
+          $lb | Group-Object State | Sort-Object Name | Format-Table Name, Count -AutoSize
+          Write-Host "Top owning processes:"
+          $conns | Group-Object OwningProcess | Sort-Object Count -Descending | Select-Object -First 10 | ForEach-Object {
+            $procId = [int]$_.Name
+            $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+            $pname = if ($proc) { $proc.ProcessName } else { 'gone' }
+            Write-Host "  pid=$procId name=$pname count=$($_.Count)"
+          }
   rust-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 45

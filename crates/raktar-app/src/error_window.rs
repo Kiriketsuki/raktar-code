@@ -203,6 +203,7 @@ pub fn open_error_window_with_quit(
             title: Some(texts::APP_DISPLAY_NAME.into()),
             ..Default::default()
         }),
+        app_id: Some(texts::APP_ID.to_string()),
         ..Default::default()
     };
     let dialog_quit = Arc::clone(&on_quit);

@@ -19,6 +19,7 @@ use crate::add_step_texts::{
     ADD_STEP_HEADING,
 };
 use crate::add_step_worker::{AddStepWorker, AddStepWorkerEvent};
+use crate::app_log_writer::log_event;
 use crate::catalog_data::ProjectRow;
 use crate::client_ids::random_id_source;
 use crate::control_look::{
@@ -47,6 +48,9 @@ pub const ADD_STEP_ADD_ID: &str = "add-step-add";
 pub const ADD_STEP_CHECK_DELAY: Duration = Duration::from_millis(300);
 const ADD_STEP_BORDER_WIDTH: f32 = 1.0;
 const ADD_STEP_FIELD_MIN_WIDTH: f32 = 120.0;
+const LOG_FOLDER_DIALOG_FAILED: &str = "folder_dialog_failed";
+const LOG_REASON_FIELD: &str = "reason";
+const LOG_REASON_UNAVAILABLE: &str = "unavailable";
 
 #[derive(Debug, Clone)]
 pub(crate) struct EnvironmentStamp {
@@ -415,9 +419,12 @@ impl AddStepView {
     }
 
     fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.model.is_open() || self.model.is_busy() {
+        let (next, started) = self.model.clone().start_folder_dialog();
+        if !started {
             return;
         }
+        self.model = next;
+        cx.notify();
         let start = self.model.folder_dialog_start();
         let weak = cx.entity().downgrade();
         let on_result: FolderDialogCallback = Box::new(move |outcome, window, cx| {
@@ -434,13 +441,22 @@ impl AddStepView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.model = self.model.clone().finish_folder_dialog();
         match outcome {
-            FolderDialogOutcome::Chosen(path) => self.submit_folder_chosen(&path, window, cx),
-            FolderDialogOutcome::Cancelled => {}
+            FolderDialogOutcome::Chosen(path) if self.model.is_open() => {
+                self.submit_folder_chosen(&path, window, cx);
+            }
+            FolderDialogOutcome::Chosen(_) | FolderDialogOutcome::Cancelled => cx.notify(),
             FolderDialogOutcome::Failed(_message) => {
-                cx.emit(AddStepEvent::Notice(local_refusal_notice(
-                    &AddStepRefusal::DialogFailed,
-                )));
+                log_event(
+                    LOG_FOLDER_DIALOG_FAILED,
+                    &[(LOG_REASON_FIELD, LOG_REASON_UNAVAILABLE)],
+                );
+                if self.model.is_open() {
+                    cx.emit(AddStepEvent::Notice(local_refusal_notice(
+                        &AddStepRefusal::DialogFailed,
+                    )));
+                }
                 cx.notify();
             }
         }
@@ -516,10 +532,10 @@ impl AddStepView {
                 handles.push(field.focus_handle().clone());
             }
         }
-        if self.model.add_visible() && self.model.add_enabled() {
+        if self.model.add_enabled() {
             handles.push(self.add_focus.clone());
         }
-        if !self.model.is_busy() {
+        if self.model.folder_dialog_enabled() {
             handles.push(self.folder_focus.clone());
         }
         handles.push(self.back_focus.clone());
@@ -571,17 +587,6 @@ impl Render for AddStepView {
         let palette = palette_for(cx);
         let origin = window_focus_origin(window, cx);
         self.sync_field_width(window, cx, palette);
-        let outside_click =
-            cx.listener(|this: &mut AddStepView, _: &MouseDownEvent, window, cx| {
-                this.close(window, cx);
-            });
-        let tab_capture =
-            cx.listener(|this: &mut AddStepView, event: &KeyDownEvent, window, cx| {
-                this.on_capture_key(event, window, cx);
-            });
-        let panel_key = cx.listener(|this: &mut AddStepView, event: &KeyDownEvent, window, cx| {
-            this.on_key(event, window, cx);
-        });
         let panel = render_panel(self, palette, origin, cx);
         div()
             .id(ADD_STEP_ROOT_ID)
@@ -593,7 +598,10 @@ impl Render for AddStepView {
             .flex()
             .items_center()
             .justify_center()
-            .on_mouse_down(MouseButton::Left, outside_click)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| this.close(window, cx)),
+            )
             .child(
                 div()
                     .id(ADD_STEP_PANEL_ID)
@@ -603,8 +611,10 @@ impl Render for AddStepView {
                     .aria_label(ADD_STEP_HEADING)
                     .occlude()
                     .track_focus(&self.panel_focus)
-                    .capture_key_down(tab_capture)
-                    .on_key_down(panel_key)
+                    .capture_key_down(
+                        cx.listener(|this, e: &KeyDownEvent, w, cx| this.on_capture_key(e, w, cx)),
+                    )
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| this.on_key(e, w, cx)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(panel),
             )
@@ -665,19 +675,15 @@ fn render_field_row(
         field_row = field_row.child(field);
     }
     if view.model.add_visible() {
-        let add_label = view.model.add_label();
-        let add_click = cx.listener(|this: &mut AddStepView, _: &ClickEvent, window, cx| {
-            this.submit_typed(window, cx);
-        });
         field_row = field_row.child(control_button(
             palette,
             origin,
             ADD_STEP_ADD_ID,
-            add_label,
-            add_description(view),
+            view.model.add_label(),
+            view.model.disabled_reason().map(str::to_string),
             view.model.add_enabled(),
             &view.add_focus,
-            add_click,
+            cx.listener(|this, _: &ClickEvent, window, cx| this.submit_typed(window, cx)),
         ));
     }
     field_row
@@ -693,12 +699,6 @@ fn render_button_row(
         .model
         .is_busy()
         .then(|| ADD_PROJECT_BUSY_LABEL.to_string());
-    let back_click = cx.listener(|this: &mut AddStepView, _: &ClickEvent, window, cx| {
-        this.close(window, cx);
-    });
-    let folder_click = cx.listener(|this: &mut AddStepView, _: &ClickEvent, window, cx| {
-        this.open_folder_dialog(window, cx);
-    });
     div()
         .flex()
         .flex_row()
@@ -709,9 +709,9 @@ fn render_button_row(
             ADD_STEP_FOLDER_ID,
             ADD_STEP_FOLDER_LABEL,
             folder_description,
-            !view.model.is_busy(),
+            view.model.folder_dialog_enabled(),
             &view.folder_focus,
-            folder_click,
+            cx.listener(|this, _: &ClickEvent, window, cx| this.open_folder_dialog(window, cx)),
         ))
         .child(control_button(
             palette,
@@ -721,14 +721,8 @@ fn render_button_row(
             None,
             true,
             &view.back_focus,
-            back_click,
+            cx.listener(|this, _: &ClickEvent, window, cx| this.close(window, cx)),
         ))
-}
-
-fn add_description(view: &AddStepView) -> Option<String> {
-    (!view.model.add_enabled())
-        .then(|| view.model.disabled_reason().map(str::to_string))
-        .flatten()
 }
 
 fn add_step_field_width(

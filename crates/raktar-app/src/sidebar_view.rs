@@ -71,17 +71,24 @@ pub fn sidebar_control_tooltip(
     texts::sidebar_tooltip_text(label, &shortcut_label(chord, platform))
 }
 
+pub struct SidebarControlProps<'a> {
+    pub theme: &'a Theme,
+    pub view: &'a SidebarFrameView,
+    pub platform: Platform,
+    pub chord: Option<&'a Chord>,
+    pub focus: &'a FocusHandle,
+    pub origin: FocusOrigin,
+    pub reserve_macos_traffic_lights: bool,
+}
+
 pub fn render_sidebar_control(
-    theme: &Theme,
-    view: &SidebarFrameView,
-    platform: Platform,
-    chord: Option<&Chord>,
-    focus: &FocusHandle,
-    origin: FocusOrigin,
+    props: SidebarControlProps<'_>,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let label = sidebar_control_label(view);
-    let shortcut = chord.map(|chord| shortcut_label(chord, platform));
+    let label = sidebar_control_label(props.view);
+    let shortcut = props
+        .chord
+        .map(|chord| shortcut_label(chord, props.platform));
     let button = with_sign_control_hint(
         div()
             .id(SIDEBAR_TOGGLE_ID)
@@ -93,21 +100,21 @@ pub fn render_sidebar_control(
             .w(px(WINDOW_CONTROL_WIDTH))
             .role(Role::Button)
             .text_size(px(TEXT_SIZE_BODY))
-            .text_color(rgb(theme.palette.foreground))
+            .text_color(rgb(props.theme.palette.foreground))
             .on_click(click)
             .child(texts::SIDEBAR_TOGGLE_SYMBOL),
         SIDEBAR_TOGGLE_ID,
         label,
         shortcut,
-        Some(focus),
+        Some(props.focus),
         true,
     );
     let mut control = apply_control_look(
         button,
-        Some(focus),
-        ControlLook::borderless_button(theme.palette, origin, true),
+        Some(props.focus),
+        ControlLook::borderless_button(props.theme.palette, props.origin, true),
     );
-    if cfg!(target_os = "macos") {
+    if props.reserve_macos_traffic_lights {
         control = control.ml(px(MACOS_TRAFFIC_LIGHTS_WIDTH));
     }
     control

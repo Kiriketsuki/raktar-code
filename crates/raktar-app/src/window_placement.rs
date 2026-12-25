@@ -37,6 +37,58 @@ impl Placement {
     }
 }
 
+/// Which placement fields the platform lets the app choose and read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementMode {
+    PositionAndSize,
+    SizeOnly,
+}
+
+/// Stored window placement record with optional coordinates for Wayland.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedPlacement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
+}
+
+impl SavedPlacement {
+    pub fn is_valid(&self) -> bool {
+        self.width >= WINDOW_MIN_WIDTH
+            && self.height >= WINDOW_MIN_HEIGHT
+            && self.x.is_some() == self.y.is_some()
+    }
+
+    pub fn from_placement(placement: Placement, mode: PlacementMode) -> Self {
+        let (x, y) = match mode {
+            PlacementMode::PositionAndSize => (Some(placement.x), Some(placement.y)),
+            PlacementMode::SizeOnly => (None, None),
+        };
+        Self {
+            x,
+            y,
+            width: placement.width,
+            height: placement.height,
+            maximized: placement.maximized,
+        }
+    }
+
+    pub fn into_placement(self) -> Placement {
+        Placement {
+            x: self.x.unwrap_or(0),
+            y: self.y.unwrap_or(0),
+            width: self.width,
+            height: self.height,
+            maximized: self.maximized,
+        }
+    }
+}
+
 /// A plain rectangle in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -74,10 +126,113 @@ pub fn initial_placement(
     saved: Option<Placement>,
     displays: &[Rect],
 ) -> Placement {
-    let restored = saved
-        .filter(Placement::is_valid)
-        .filter(|placement| fits_one_display(&placement.rect(), displays));
-    restored.unwrap_or_else(|| first_start_placement(free_area, main_display))
+    let saved = saved
+        .map(|placement| SavedPlacement::from_placement(placement, PlacementMode::PositionAndSize));
+    initial_placement_for_mode(
+        PlacementMode::PositionAndSize,
+        free_area,
+        main_display,
+        saved,
+        displays,
+    )
+}
+
+/// Placement of the main window on start for the active placement mode.
+pub fn initial_placement_for_mode(
+    mode: PlacementMode,
+    free_area: Option<Rect>,
+    main_display: Option<Rect>,
+    saved: Option<SavedPlacement>,
+    displays: &[Rect],
+) -> Placement {
+    match mode {
+        PlacementMode::PositionAndSize => {
+            let restored = saved.filter(SavedPlacement::is_valid).and_then(|record| {
+                restore_position_and_size(record, free_area, main_display, displays)
+            });
+            restored.unwrap_or_else(|| first_start_placement(free_area, main_display))
+        }
+        PlacementMode::SizeOnly => {
+            let restored = saved
+                .filter(SavedPlacement::is_valid)
+                .filter(|record| size_fits_one_display(record.width, record.height, displays))
+                .map(|record| Placement {
+                    x: 0,
+                    y: 0,
+                    width: record.width,
+                    height: record.height,
+                    maximized: record.maximized,
+                });
+            restored.unwrap_or_else(|| {
+                let primary = main_display.or_else(|| displays.first().copied());
+                let first = first_start_placement(free_area, primary);
+                Placement {
+                    x: 0,
+                    y: 0,
+                    width: first.width,
+                    height: first.height,
+                    maximized: false,
+                }
+            })
+        }
+    }
+}
+
+fn restore_position_and_size(
+    record: SavedPlacement,
+    free_area: Option<Rect>,
+    main_display: Option<Rect>,
+    displays: &[Rect],
+) -> Option<Placement> {
+    if record.x.is_some() && record.y.is_some() {
+        let placement = record.into_placement();
+        return fits_one_display(&placement.rect(), displays).then_some(placement);
+    }
+    let area = free_area
+        .filter(Rect::has_size)
+        .or_else(|| main_display.filter(Rect::has_size))?;
+    let centered = center_saved_size(
+        record.width,
+        record.height,
+        record.maximized,
+        Some(area),
+        main_display,
+    );
+    fits_display(&centered.rect(), &area).then_some(centered)
+}
+
+fn center_saved_size(
+    width: i32,
+    height: i32,
+    maximized: bool,
+    free_area: Option<Rect>,
+    main_display: Option<Rect>,
+) -> Placement {
+    let area = free_area
+        .filter(Rect::has_size)
+        .or_else(|| main_display.filter(Rect::has_size));
+    let (x, y) = match area {
+        Some(area) => (
+            area.x.saturating_add(center_offset(area.width, width)),
+            area.y.saturating_add(center_offset(area.height, height)),
+        ),
+        None => (0, 0),
+    };
+    Placement {
+        x,
+        y,
+        width,
+        height,
+        maximized,
+    }
+}
+
+/// Whether the window size fits one display with the edge allowance of B8.
+pub fn size_fits_one_display(width: i32, height: i32, displays: &[Rect]) -> bool {
+    displays.iter().any(|display| {
+        width <= display.width.saturating_add(DISPLAY_EDGE_ALLOWANCE)
+            && height <= display.height.saturating_add(DISPLAY_EDGE_ALLOWANCE)
+    })
 }
 
 fn first_start_placement(free_area: Option<Rect>, main_display: Option<Rect>) -> Placement {
@@ -117,21 +272,68 @@ fn fits_display(rect: &Rect, display: &Rect) -> bool {
     rect.x >= left && rect.y >= top && rect.right() <= right && rect.bottom() <= bottom
 }
 
+/// Live window state used when settling the normal rectangle on Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowBoundsKind {
+    Normal,
+    Maximized,
+    Fullscreen,
+}
+
 /// Pure save scheduler and current placement of one main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlacementTracker {
     placement: Placement,
+    mode: PlacementMode,
+    preserve_normal_bounds: bool,
+    pending_initial_maximize_until: Option<Duration>,
     dirty: bool,
     due_at: Option<Duration>,
 }
 
 impl PlacementTracker {
     pub fn new(placement: Placement) -> Self {
+        Self::new_with_mode(placement, PlacementMode::PositionAndSize)
+    }
+
+    pub fn new_with_mode(placement: Placement, mode: PlacementMode) -> Self {
         Self {
             placement,
+            mode,
+            preserve_normal_bounds: false,
+            pending_initial_maximize_until: None,
             dirty: false,
             due_at: None,
         }
+    }
+
+    /// Keep the settled normal rectangle across maximize and fullscreen states on X11. Spec 08 B7.
+    pub fn with_preserve_normal_bounds(mut self, preserve: bool) -> Self {
+        self.preserve_normal_bounds = preserve;
+        self
+    }
+
+    /// Guard a deferred X11 startup maximize until the WM confirms it or the first delay passes.
+    pub fn with_pending_initial_maximize(mut self, pending: bool) -> Self {
+        self.set_pending_initial_maximize(pending, Duration::ZERO);
+        self
+    }
+
+    pub fn set_pending_initial_maximize(&mut self, pending: bool, now: Duration) {
+        self.pending_initial_maximize_until =
+            pending.then(|| now.saturating_add(PLACEMENT_SAVE_DELAY));
+    }
+
+    pub fn preserves_normal_bounds(&self) -> bool {
+        self.preserve_normal_bounds
+    }
+
+    pub fn mode(&self) -> PlacementMode {
+        self.mode
+    }
+
+    pub fn saved_record(&self, placement: Placement) -> SavedPlacement {
+        SavedPlacement::from_placement(placement, self.mode)
     }
 
     pub fn placement(&self) -> Placement {
@@ -142,19 +344,49 @@ impl PlacementTracker {
         self.dirty
     }
 
+    pub fn is_save_due(&self, now: Duration) -> bool {
+        self.dirty && self.due_at.is_some_and(|due| now >= due)
+    }
+
     /// Record new bounds and start the 500 millisecond save delay of B7.
+    /// When preserving normal bounds on X11, bounds events only arm the delay.
     pub fn bounds_changed(&mut self, bounds: Rect, maximized: bool, now: Duration) {
-        self.placement = placement_from_bounds(bounds, maximized);
+        if self.preserve_normal_bounds {
+            if maximized
+                || self
+                    .pending_initial_maximize_until
+                    .is_some_and(|until| now >= until)
+            {
+                self.pending_initial_maximize_until = None;
+            }
+        } else {
+            self.placement = placement_from_bounds(bounds, maximized);
+        }
         self.dirty = true;
         self.due_at = Some(now.saturating_add(PLACEMENT_SAVE_DELAY));
     }
 
     /// Return the placement record when the save delay has ended.
     pub fn take_due_record(&mut self, now: Duration) -> Option<Placement> {
-        if !self.dirty || now < self.due_at? {
+        self.take_due_record_live(now, None)
+    }
+
+    /// Settle from the live window state once the save delay ends and return the record to write.
+    pub fn take_due_record_live(
+        &mut self,
+        now: Duration,
+        live: Option<(Rect, WindowBoundsKind)>,
+    ) -> Option<Placement> {
+        if !self.is_save_due(now) {
             return None;
         }
         self.due_at = None;
+        self.pending_initial_maximize_until = None;
+        if self.preserve_normal_bounds
+            && let Some((bounds, kind)) = live
+        {
+            self.settle_live(bounds, kind, Some(now));
+        }
         Some(self.placement)
     }
 
@@ -173,20 +405,79 @@ impl PlacementTracker {
 
     /// Record the bounds of a closing window and return the record to write at once.
     pub fn close_record(&mut self, bounds: Rect, maximized: bool) -> Placement {
-        self.placement = placement_from_bounds(bounds, maximized);
+        let kind = if maximized {
+            WindowBoundsKind::Maximized
+        } else {
+            WindowBoundsKind::Normal
+        };
+        self.close_record_live(bounds, kind, Duration::ZERO)
+    }
+
+    /// Settle the live state of a closing window and return the record to write at once.
+    pub fn close_record_live(
+        &mut self,
+        bounds: Rect,
+        kind: WindowBoundsKind,
+        now: Duration,
+    ) -> Placement {
         self.dirty = true;
         self.due_at = None;
-        self.placement
+        self.settle_live(bounds, kind, Some(now))
     }
 
     /// Return the pending record to write when the app quits. Spec 08 B7 and E15.
     pub fn flush_on_quit(&mut self) -> Option<Placement> {
+        self.flush_on_quit_live(None, Duration::ZERO)
+    }
+
+    /// Settle from the live window state and return the pending record on quit. Spec 08 B7 and E15.
+    pub fn flush_on_quit_live(
+        &mut self,
+        live: Option<(Rect, WindowBoundsKind)>,
+        now: Duration,
+    ) -> Option<Placement> {
         self.due_at = None;
-        if self.dirty {
-            Some(self.placement)
-        } else {
-            None
+        if !self.dirty {
+            return None;
         }
+        if self.preserve_normal_bounds
+            && let Some((bounds, kind)) = live
+        {
+            self.settle_live(bounds, kind, Some(now));
+        }
+        Some(self.placement)
+    }
+
+    fn settle_live(
+        &mut self,
+        bounds: Rect,
+        kind: WindowBoundsKind,
+        now: Option<Duration>,
+    ) -> Placement {
+        if let (Some(until), Some(now)) = (self.pending_initial_maximize_until, now)
+            && now >= until
+        {
+            self.pending_initial_maximize_until = None;
+        }
+        if !self.preserve_normal_bounds {
+            self.placement = placement_from_bounds(bounds, kind == WindowBoundsKind::Maximized);
+            return self.placement;
+        }
+        match kind {
+            WindowBoundsKind::Normal => {
+                if self.pending_initial_maximize_until.is_none() || bounds != self.placement.rect()
+                {
+                    self.pending_initial_maximize_until = None;
+                    self.placement = placement_from_bounds(bounds, false);
+                }
+            }
+            WindowBoundsKind::Maximized => {
+                self.pending_initial_maximize_until = None;
+                self.placement.maximized = true;
+            }
+            WindowBoundsKind::Fullscreen => {}
+        }
+        self.placement
     }
 }
 
@@ -201,259 +492,5 @@ fn placement_from_bounds(bounds: Rect, maximized: bool) -> Placement {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn display() -> Rect {
-        Rect {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        }
-    }
-
-    fn placement(x: i32, y: i32, width: i32, height: i32, maximized: bool) -> Placement {
-        Placement {
-            x,
-            y,
-            width,
-            height,
-            maximized,
-        }
-    }
-
-    fn first_start(area: Rect) -> Placement {
-        initial_placement(Some(area), Some(display()), None, &[])
-    }
-
-    fn restore(saved: Option<Placement>, displays: &[Rect]) -> Placement {
-        initial_placement(Some(display()), Some(display()), saved, displays)
-    }
-
-    #[test]
-    fn b6_a3_e1_default_and_minimum_sizes_match_the_spec() {
-        let default = first_start(display());
-        assert_eq!(
-            (default.x, default.y, default.width, default.height),
-            (410, 150, 1100, 780)
-        );
-        assert_eq!((WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT), (400, 360));
-        assert!(!default.maximized);
-        assert_eq!(
-            initial_placement(None, None, None, &[]),
-            placement(0, 0, 1100, 780, false)
-        );
-    }
-
-    #[test]
-    fn b7_save_waits_500_ms_and_a_new_change_restarts_the_delay() {
-        let mut tracker = PlacementTracker::new(first_start(display()));
-        let bounds = |x, width| Rect {
-            x,
-            y: 100,
-            width,
-            height: 700,
-        };
-        tracker.bounds_changed(bounds(10, 900), false, Duration::from_secs(1));
-        assert!(tracker.has_pending_save());
-        assert_eq!(tracker.take_due_record(Duration::from_millis(1499)), None);
-        let due = tracker
-            .take_due_record(Duration::from_millis(1500))
-            .expect("due record");
-        assert_eq!(due, placement(10, 100, 900, 700, false));
-        tracker.mark_saved();
-        assert!(!tracker.has_pending_save());
-        assert_eq!(tracker.take_due_record(Duration::from_secs(10)), None);
-        tracker.bounds_changed(bounds(20, 500), false, Duration::from_millis(100));
-        tracker.bounds_changed(bounds(30, 600), true, Duration::from_millis(300));
-        assert_eq!(tracker.take_due_record(Duration::from_millis(700)), None);
-        assert_eq!(
-            tracker.take_due_record(Duration::from_millis(800)),
-            Some(placement(30, 100, 600, 700, true))
-        );
-    }
-
-    #[test]
-    fn b7_e15_a20_flush_on_quit_and_close_use_the_latest_bounds() {
-        let mut tracker = PlacementTracker::new(first_start(display()));
-        tracker.bounds_changed(
-            Rect {
-                x: 50,
-                y: 60,
-                width: 700,
-                height: 600,
-            },
-            false,
-            Duration::from_millis(100),
-        );
-        assert_eq!(
-            tracker.flush_on_quit(),
-            Some(placement(50, 60, 700, 600, false))
-        );
-        tracker.mark_saved();
-        assert_eq!(tracker.flush_on_quit(), None);
-        let saved = tracker.close_record(
-            Rect {
-                x: 80,
-                y: 90,
-                width: 800,
-                height: 650,
-            },
-            true,
-        );
-        assert_eq!(saved, placement(80, 90, 800, 650, true));
-        assert_eq!(tracker.take_due_record(Duration::from_secs(5)), None);
-    }
-
-    #[test]
-    fn b8_a4_e1_restore_checks_display_fit_edge_allowance_and_maximized() {
-        let displays = [
-            display(),
-            Rect {
-                x: 1920,
-                y: 0,
-                width: 1280,
-                height: 1024,
-            },
-        ];
-        let inside = placement(1920 - 1, 0, 800, 600, false);
-        assert_eq!(restore(Some(inside), &displays), inside);
-        let outside = placement(1920 - 2, 0, 800, 600, false);
-        assert_eq!(restore(Some(outside), &displays), first_start(display()));
-        let maximized = placement(100, 120, 900, 700, true);
-        let restored = restore(Some(maximized), &[display()]);
-        assert!(restored.maximized);
-        assert_eq!((restored.x, restored.y), (100, 120));
-        assert_eq!((restored.width, restored.height), (900, 700));
-        let default = first_start(display());
-        assert_eq!(restore(None, &[display()]), default);
-        assert_eq!(
-            restore(Some(placement(5000, 5000, 800, 600, false)), &[display()]),
-            default
-        );
-        assert_eq!(
-            restore(Some(placement(0, 0, 399, 600, false)), &[display()]),
-            default
-        );
-    }
-
-    #[test]
-    fn b8_a4_restores_placement_on_a_display_left_of_the_primary_display() {
-        let primary = display();
-        let left_display = Rect {
-            x: -1920,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-        let displays = [primary, left_display];
-        let fits = placement(-1400, 100, 800, 600, false);
-        assert_eq!(
-            initial_placement(Some(primary), Some(primary), Some(fits), &displays),
-            fits
-        );
-        let crosses_left_edge = placement(-1922, 100, 800, 600, false);
-        assert_eq!(
-            initial_placement(
-                Some(primary),
-                Some(primary),
-                Some(crosses_left_edge),
-                &displays
-            ),
-            first_start(primary)
-        );
-    }
-
-    #[test]
-    fn e1_a_record_below_the_minimum_size_is_invalid() {
-        assert!(!placement(0, 0, 399, 400, false).is_valid());
-        assert!(!placement(0, 0, 500, 359, false).is_valid());
-        assert!(placement(0, 0, 400, 360, false).is_valid());
-    }
-
-    #[test]
-    fn b6_a3_free_area_cuts_the_window_and_centers_it() {
-        let cases = [
-            (1366, 728, (133, 0, 1100, 728)),
-            (1024, 728, (0, 0, 1024, 728)),
-        ];
-        for (width, height, expected) in cases {
-            let area = Rect {
-                x: 0,
-                y: 0,
-                width,
-                height,
-            };
-            let placed = first_start(area);
-            assert_eq!((placed.x, placed.y, placed.width, placed.height), expected);
-            assert!(placed.x.saturating_add(placed.width) <= area.right());
-            assert!(placed.y.saturating_add(placed.height) <= area.bottom());
-        }
-    }
-
-    #[test]
-    fn b6_a3_free_area_below_minimum_keeps_minimum_at_top_left() {
-        let area = Rect {
-            x: 10,
-            y: 20,
-            width: 320,
-            height: 240,
-        };
-        assert_eq!(first_start(area), placement(10, 20, 400, 360, false));
-    }
-
-    #[test]
-    fn b6_e1_missing_or_zero_free_area_uses_whole_display() {
-        let main = Rect {
-            x: 0,
-            y: 0,
-            width: 1366,
-            height: 768,
-        };
-        let expected = placement(133, 0, 1100, 768, false);
-        assert_eq!(initial_placement(None, Some(main), None, &[]), expected);
-        let zero = Rect {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-        };
-        assert_eq!(
-            initial_placement(Some(zero), Some(main), None, &[]),
-            expected
-        );
-    }
-
-    #[test]
-    fn b6_e1_negative_origin_free_area_centers_within_it() {
-        let area = Rect {
-            x: -1366,
-            y: 0,
-            width: 1366,
-            height: 728,
-        };
-        assert_eq!(first_start(area), placement(-1233, 0, 1100, 728, false));
-    }
-
-    #[test]
-    fn b8_e1_saved_larger_display_placement_opens_like_first_start() {
-        let small = Rect {
-            x: 0,
-            y: 0,
-            width: 1366,
-            height: 768,
-        };
-        let free = Rect {
-            x: 0,
-            y: 0,
-            width: 1366,
-            height: 728,
-        };
-        let saved = placement(0, 0, 1600, 1000, false);
-        assert_eq!(
-            initial_placement(Some(free), Some(small), Some(saved), &[small]),
-            placement(133, 0, 1100, 728, false)
-        );
-    }
-}
+#[path = "window_placement_tests.rs"]
+mod tests;

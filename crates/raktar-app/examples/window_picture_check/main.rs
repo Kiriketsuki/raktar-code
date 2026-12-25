@@ -4,6 +4,10 @@ mod checks;
 mod image;
 #[cfg(test)]
 mod tests;
+mod window_checks;
+mod window_checks_cli;
+#[cfg(test)]
+mod window_checks_tests;
 
 use std::fs::{self, File};
 use std::io::BufReader;
@@ -26,7 +30,9 @@ fn main() -> ExitCode {
 
 pub(crate) fn run_cli(args: &[String]) -> u8 {
     let Some((subcommand, rest)) = args.split_first() else {
-        eprintln!("usage: window_picture_check <colors|window-size|logs|welcome|home> ...");
+        eprintln!(
+            "usage: window_picture_check <colors|window-size|logs|welcome|home|top-bar-buttons|no-black-border|add-project-button|choose-folder-button|notice-present|log-has-marker> ..."
+        );
         return EXIT_USAGE_ERROR;
     };
     match subcommand.as_str() {
@@ -35,6 +41,14 @@ pub(crate) fn run_cli(args: &[String]) -> u8 {
         "logs" => run_logs(rest),
         "welcome" => run_welcome(rest),
         "home" => run_home(rest),
+        "top-bar-buttons" => window_checks_cli::run_top_bar_buttons(rest),
+        "bar-touches-edges" => window_checks_cli::run_bar_touches_edges(rest),
+        "no-black-border" => window_checks_cli::run_no_black_border(rest),
+        "add-project-button" => window_checks_cli::run_add_project_button(rest),
+        "choose-folder-button" => window_checks_cli::run_choose_folder_button(rest),
+        "notice-present" => window_checks_cli::run_notice_present(rest),
+        "saved-placement" => window_checks_cli::run_saved_placement(rest),
+        "log-has-marker" => window_checks_cli::run_log_has_marker(rest),
         other => {
             eprintln!("unknown subcommand: {other}");
             EXIT_USAGE_ERROR
@@ -194,7 +208,7 @@ fn run_home(args: &[String]) -> u8 {
     }
 }
 
-fn parse_rect(args: &[String]) -> Result<WindowRect, String> {
+pub(crate) fn parse_rect(args: &[String]) -> Result<WindowRect, String> {
     let [x_arg, y_arg, w_arg, h_arg] = args else {
         return Err("expected four window bounds: <wx> <wy> <ww> <wh>".to_string());
     };
@@ -216,7 +230,7 @@ fn parse_u32(text: &str, name: &str) -> Result<u32, String> {
         .map_err(|_| format!("invalid {name}: {text}"))
 }
 
-fn load_png(path: &Path) -> Result<RgbImage, String> {
+pub(crate) fn load_png(path: &Path) -> Result<RgbImage, String> {
     let meta =
         fs::metadata(path).map_err(|err| format!("missing picture {}: {err}", path.display()))?;
     if meta.len() == 0 {
@@ -263,6 +277,6 @@ pub(crate) fn decode_png<R: std::io::BufRead + std::io::Seek>(
     }
 }
 
-const fn exit_for_bool(ok: bool) -> u8 {
+pub(crate) const fn exit_for_bool(ok: bool) -> u8 {
     if ok { EXIT_OK } else { EXIT_CHECK_FAILED }
 }

@@ -16,7 +16,7 @@ use crate::local_state::{
 };
 use crate::model_choice::LastModelChoice;
 use crate::preferences::DevicePreferences;
-use crate::window_placement::Placement;
+use crate::window_placement::{Placement, PlacementMode, SavedPlacement};
 
 pub const APP_FOLDER_NAME: &str = "raktar-code";
 pub const SIDEBAR_FILE: &str = "sidebar.json";
@@ -111,6 +111,11 @@ pub trait LocalStateStore {
         Ok(self.load_preferences())
     }
     fn load_window_placement(&self) -> Option<Placement>;
+    fn load_saved_window_placement(&self) -> Option<SavedPlacement> {
+        self.load_window_placement().map(|placement| {
+            SavedPlacement::from_placement(placement, PlacementMode::PositionAndSize)
+        })
+    }
     fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError>;
     fn save_drafts(&self, drafts: &BTreeMap<String, Draft>) -> Result<(), StorageError>;
     fn save_thread_texts(&self, thread_texts: &SavedThreadTexts) -> Result<(), StorageError>;
@@ -118,6 +123,9 @@ pub trait LocalStateStore {
     fn save_last_choice(&self, choice: Option<&LastModelChoice>) -> Result<(), StorageError>;
     fn save_preferences(&self, preferences: &DevicePreferences) -> Result<(), StorageError>;
     fn save_window_placement(&self, placement: &Placement) -> Result<(), StorageError>;
+    fn save_saved_window_placement(&self, placement: &SavedPlacement) -> Result<(), StorageError> {
+        self.save_window_placement(&placement.into_placement())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -226,11 +234,16 @@ impl LocalStateStore for FileStateStore {
         FileStateStore::read_preferences_checked(self)
     }
 
-    fn load_window_placement(&self) -> Option<Placement> {
-        match read_document::<Placement>(&self.path(WINDOW_PLACEMENT_FILE)) {
-            Ok(Some(placement)) if placement.is_valid() => Some(placement),
+    fn load_saved_window_placement(&self) -> Option<SavedPlacement> {
+        match read_document::<SavedPlacement>(&self.path(WINDOW_PLACEMENT_FILE)) {
+            Ok(Some(saved)) if saved.is_valid() => Some(saved),
             Ok(Some(_)) | Ok(None) | Err(_) => None,
         }
+    }
+
+    fn load_window_placement(&self) -> Option<Placement> {
+        self.load_saved_window_placement()
+            .map(SavedPlacement::into_placement)
     }
 
     fn save_sidebar(&self, sidebar: &SidebarState) -> Result<(), StorageError> {
@@ -262,6 +275,10 @@ impl LocalStateStore for FileStateStore {
     }
 
     fn save_window_placement(&self, placement: &Placement) -> Result<(), StorageError> {
+        self.write_document(WINDOW_PLACEMENT_FILE, placement)
+    }
+
+    fn save_saved_window_placement(&self, placement: &SavedPlacement) -> Result<(), StorageError> {
         self.write_document(WINDOW_PLACEMENT_FILE, placement)
     }
 }
@@ -500,5 +517,100 @@ mod tests {
             io::ErrorKind::PermissionDenied,
             "denied"
         )));
+    }
+
+    struct TempFolder(PathBuf);
+
+    impl TempFolder {
+        fn new(name: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "raktar-storage-{name}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temp folder");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn loads_frozen_v0_1_0_window_placement_bytes() {
+        let dir = TempFolder::new("v0-1-0-placement");
+        let frozen_v0_1_0 = r#"{"x":90,"y":10,"width":1260,"height":790,"maximized":false}"#;
+        fs::write(dir.0.join(WINDOW_PLACEMENT_FILE), frozen_v0_1_0).expect("write v0.1.0 file");
+        let store = FileStateStore::new(&dir.0);
+        assert_eq!(
+            store.load_saved_window_placement(),
+            Some(SavedPlacement {
+                x: Some(90),
+                y: Some(10),
+                width: 1260,
+                height: 790,
+                maximized: false,
+            })
+        );
+        assert_eq!(
+            store.load_window_placement(),
+            Some(Placement {
+                x: 90,
+                y: 10,
+                width: 1260,
+                height: 790,
+                maximized: false,
+            })
+        );
+    }
+
+    #[test]
+    fn saves_and_loads_size_only_window_placement_without_coordinates() {
+        let dir = TempFolder::new("size-only-placement");
+        let store = FileStateStore::new(&dir.0);
+        let saved = SavedPlacement::from_placement(
+            Placement {
+                x: 90,
+                y: 10,
+                width: 1260,
+                height: 790,
+                maximized: true,
+            },
+            PlacementMode::SizeOnly,
+        );
+        store
+            .save_saved_window_placement(&saved)
+            .expect("save size-only placement");
+        let raw =
+            fs::read_to_string(dir.0.join(WINDOW_PLACEMENT_FILE)).expect("read placement file");
+        assert!(!raw.contains("\"x\""));
+        assert!(!raw.contains("\"y\""));
+        assert_eq!(store.load_saved_window_placement(), Some(saved));
+        assert_eq!(
+            store.load_window_placement(),
+            Some(Placement {
+                x: 0,
+                y: 0,
+                width: 1260,
+                height: 790,
+                maximized: true,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_half_position_window_placement_file() {
+        let dir = TempFolder::new("half-position-placement");
+        let only_x = r#"{"x":90,"width":1260,"height":790,"maximized":false}"#;
+        fs::write(dir.0.join(WINDOW_PLACEMENT_FILE), only_x).expect("write half placement file");
+        let store = FileStateStore::new(&dir.0);
+        assert_eq!(store.load_saved_window_placement(), None);
+        assert_eq!(store.load_window_placement(), None);
     }
 }

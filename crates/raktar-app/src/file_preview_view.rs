@@ -1,27 +1,32 @@
 //! GPUI view for the file preview of spec 16 B17 to B23.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Div, FocusHandle, Font, HighlightStyle,
-    InteractiveElement, IntoElement, ListAlignment, ListHorizontalSizingBehavior, ListOffset,
-    ListState, ParentElement, Pixels, Role, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledText, Toggled, UniformListScrollHandle, Window, div,
-    list, px, rgb, uniform_list,
+    AnyElement, App, Bounds, ClickEvent, Div, FocusHandle, Font, InteractiveElement, IntoElement,
+    KeyDownEvent, ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Role, ScrollStrategy, Stateful,
+    StatefulInteractiveElement, Styled, Toggled, UniformListScrollHandle, Window, div, list, point,
+    px, rgb, uniform_list,
 };
 
 use crate::a11y_label::as_accessible_label;
 use crate::code_tokenizer::CodeLanguage;
-use crate::control_look::{ControlLook, apply_control_look, apply_selectable_text_cursor};
+use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
+use crate::file_preview_geometry::VisiblePreviewLayouts;
 use crate::file_preview_model::{
-    FilePreviewError, FilePreviewTab, FilePreviewText, PreviewLine, effective_marked_line,
-    language_for_path, visible_text_lines,
+    FilePreviewError, FilePreviewTab, FilePreviewText, effective_marked_line, language_for_path,
+    visible_text_lines,
 };
+use crate::file_preview_rows::{
+    RowRenderContext, preview_pointer_watcher, render_line_row, render_line_rows,
+};
+use crate::file_preview_selection::{FilePreviewSelection, PreviewPoint};
 use crate::file_preview_texts;
 use crate::theme::{
-    self, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme, code_color,
+    self, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme,
 };
 
 pub const FILE_PREVIEW_ID: &str = "file-preview";
@@ -39,14 +44,14 @@ pub const FILE_PREVIEW_LAST_LINE_ID: &str = "file-preview-last-line";
 pub const FILE_PREVIEW_LINE_TEXT_ID: &str = "file-preview-line-text";
 pub const FILE_PREVIEW_LINE_NUMBER_ID: &str = "file-preview-line-number";
 
-const FILE_PREVIEW_LINE_HEIGHT: f32 = 18.0;
-const FILE_PREVIEW_LINE_NUMBER_WIDTH: f32 = 40.0;
-const FILE_PREVIEW_GUTTER_GAP: f32 = 12.0;
+pub(crate) const FILE_PREVIEW_LINE_HEIGHT: f32 = 18.0;
 const FILE_PREVIEW_ERROR_PADDING: f32 = 12.0;
 const FILE_PREVIEW_TARGET_CENTER_ROWS: usize = 10;
 const FILE_PREVIEW_OVERDRAW: f32 = 80.0;
 const FILE_PREVIEW_TARGET_FRAMES_LIMIT: u8 = 8;
 const FILE_PREVIEW_TARGET_TOLERANCE: f32 = 1.0;
+const FILE_PREVIEW_SCROLL_EPSILON: f32 = 0.5;
+const LIST_VIEWPORT_CHILD_INDEX: usize = 1;
 
 #[derive(Clone, Copy)]
 struct ScrollSnapshot {
@@ -63,6 +68,16 @@ struct PendingTarget {
 
 /// Click closure of one preview control.
 pub type PreviewClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// Selection press on a resolved line point.
+pub type PreviewPointPress = Rc<dyn Fn(PreviewPoint, usize, bool, &mut Window, &mut App)>;
+/// Selection press on a window position inside the preview lines area.
+pub type PreviewPositionPress = Rc<dyn Fn(Point<Pixels>, usize, bool, &mut Window, &mut App)>;
+/// Pointer move callback during active preview selection drag.
+pub type PreviewPointerMove = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
+/// Unit callback for preview selection lifecycle events.
+pub type PreviewUnitAction = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Copy-selection callback returning true when text was copied.
+pub type PreviewBoolAction = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 pub fn preview_line_font() -> Font {
     theme::code_font()
@@ -73,6 +88,7 @@ pub struct FilePreviewLists {
     wrapped: ListState,
     plain: UniformListScrollHandle,
     pending_target: Rc<Cell<Option<PendingTarget>>>,
+    visible: Rc<RefCell<VisiblePreviewLayouts>>,
     synced_read: u64,
     synced_lines: usize,
     synced_wrap: bool,
@@ -84,9 +100,39 @@ impl FilePreviewLists {
             wrapped: ListState::new(0, ListAlignment::Top, px(FILE_PREVIEW_OVERDRAW)),
             plain: UniformListScrollHandle::new(),
             pending_target: Rc::new(Cell::new(None)),
+            visible: Rc::new(RefCell::new(VisiblePreviewLayouts::default())),
             synced_read: 0,
             synced_lines: 0,
             synced_wrap: true,
+        }
+    }
+
+    pub(crate) fn visible_layouts(&self) -> &Rc<RefCell<VisiblePreviewLayouts>> {
+        &self.visible
+    }
+
+    pub(crate) fn cancel_pending_target(&self) {
+        self.pending_target.set(None);
+    }
+
+    pub(crate) fn scroll_vertical(&self, wrap_on: bool, delta: f32) -> bool {
+        if !delta.is_finite() || delta == 0.0 {
+            return false;
+        }
+        if wrap_on {
+            self.wrapped.scroll_by(px(delta));
+            true
+        } else {
+            let base = &self.plain.0.borrow().base_handle;
+            let current = base.offset();
+            let max_y = base.max_offset().y.as_f32().max(0.0);
+            let current_offset = (-current.y.as_f32()).clamp(0.0, max_y);
+            let next_offset = (current_offset + delta).clamp(0.0, max_y);
+            if (next_offset - current_offset).abs() <= FILE_PREVIEW_SCROLL_EPSILON {
+                return false;
+            }
+            base.set_offset(point(current.x, px(-next_offset)));
+            true
         }
     }
 
@@ -139,7 +185,15 @@ pub struct FilePreviewHandlers {
     pub copy_click: PreviewClick,
     pub wrap_focus: FocusHandle,
     pub copy_focus: FocusHandle,
+    pub text_focus: FocusHandle,
     pub lists: FilePreviewLists,
+    pub on_line_mouse_down: PreviewPointPress,
+    pub on_area_mouse_down: PreviewPositionPress,
+    pub on_drag_move: PreviewPointerMove,
+    pub on_drag_end: PreviewUnitAction,
+    pub on_prepainted: PreviewUnitAction,
+    pub on_copy_selection: PreviewBoolAction,
+    pub on_select_all: PreviewUnitAction,
 }
 
 pub fn render_file_preview(
@@ -157,9 +211,14 @@ pub fn render_file_preview(
     } else {
         render_loading(theme)
     };
+    let copy_selection = handlers.on_copy_selection.clone();
+    let select_all = handlers.on_select_all.clone();
     div()
         .id(FILE_PREVIEW_ID)
         .debug_selector(|| FILE_PREVIEW_ID.to_string())
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            handle_preview_key_down(event, &copy_selection, &select_all, window, cx);
+        })
         .flex()
         .flex_col()
         .flex_1()
@@ -168,6 +227,27 @@ pub fn render_file_preview(
         .gap(px(CONTENT_GAP))
         .child(content)
         .into_any_element()
+}
+
+fn handle_preview_key_down(
+    event: &KeyDownEvent,
+    copy_selection: &PreviewBoolAction,
+    select_all: &PreviewUnitAction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let modifiers = event.keystroke.modifiers;
+    if !modifiers.secondary(cx) || modifiers.alt || modifiers.shift {
+        return;
+    }
+    if event.keystroke.key.eq_ignore_ascii_case("c") {
+        if copy_selection(window, cx) {
+            cx.stop_propagation();
+        }
+    } else if event.keystroke.key.eq_ignore_ascii_case("a") {
+        select_all(window, cx);
+        cx.stop_propagation();
+    }
 }
 
 fn render_loading(theme: &Theme) -> AnyElement {
@@ -374,30 +454,95 @@ fn render_lines(
     let marked = effective_marked_line(line_target, total_lines);
     let language = language_for_path(file_path);
     let body = if preview.wrap_on {
-        render_wrapped_lines(theme, text, language, marked, total_lines, handlers)
+        render_wrapped_lines(
+            theme,
+            text,
+            language,
+            marked,
+            total_lines,
+            preview.selection,
+            handlers,
+        )
     } else {
-        render_plain_lines(theme, text, language, marked, total_lines, handlers)
+        render_plain_lines(
+            theme,
+            text,
+            language,
+            marked,
+            total_lines,
+            preview.selection,
+            handlers,
+        )
     };
-    div()
-        .id(FILE_PREVIEW_LINES_ID)
-        .debug_selector(|| FILE_PREVIEW_LINES_ID.to_string())
-        .role(Role::Code)
-        .aria_label(file_path.to_string())
+    wrap_preview_lines_area(file_path, body, handlers)
+}
+
+fn wrap_preview_lines_area(
+    file_path: &str,
+    body: AnyElement,
+    handlers: &FilePreviewHandlers,
+) -> AnyElement {
+    let watcher = preview_pointer_watcher(handlers);
+    let area_down = handlers.on_area_mouse_down.clone();
+    let prepaint_layouts = handlers.lists.visible_layouts().clone();
+    let on_prepainted = handlers.on_prepainted.clone();
+    let inner = div()
+        .relative()
         .flex()
         .flex_col()
         .flex_1()
         .w_full()
         .min_h(px(0.0))
-        .child(body)
+        .on_children_prepainted(move |bounds, window, cx| {
+            let mut layouts = prepaint_layouts.borrow_mut();
+            if let Some(&viewport) = bounds.get(LIST_VIEWPORT_CHILD_INDEX) {
+                layouts.set_viewport(viewport);
+            }
+            layouts.sort_lines();
+            let active_drag = layouts.drag_pointer().is_some();
+            drop(layouts);
+            if active_drag {
+                on_prepainted(window, cx);
+            }
+        })
+        .child(watcher)
+        .child(body);
+    div()
+        .id(FILE_PREVIEW_LINES_ID)
+        .debug_selector(|| FILE_PREVIEW_LINES_ID.to_string())
+        .role(Role::Code)
+        .aria_label(file_path.to_string())
+        .track_focus(&handlers.text_focus)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .on_mouse_down(
+            MouseButton::Left,
+            move |event: &MouseDownEvent, window, cx| {
+                area_down(
+                    event.position,
+                    event.click_count,
+                    event.modifiers.shift,
+                    window,
+                    cx,
+                );
+                cx.stop_propagation();
+            },
+        )
+        .child(inner)
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_wrapped_lines(
     theme: &Theme,
     text: &FilePreviewText,
     language: CodeLanguage,
     marked: Option<u32>,
     total_lines: usize,
+    selection: FilePreviewSelection,
     handlers: &FilePreviewHandlers,
 ) -> AnyElement {
     let state = handlers.lists.wrapped.clone();
@@ -405,19 +550,41 @@ fn render_wrapped_lines(
     let pending_target = handlers.lists.pending_target.clone();
     let check_target = pending_target.clone();
     let text_rows = text.clone();
+    let visible = handlers.lists.visible_layouts().clone();
+    let on_line_down = handlers.on_line_mouse_down.clone();
     let theme = *theme;
     let body = list(state, move |index, _window, _cx| {
         let line = visible_text_lines(language, &text_rows, index, 1, marked)
             .into_iter()
             .next();
         match line {
-            Some(line) => render_line_row(&theme, &line, true, total_lines),
+            Some(line) => {
+                let row_ctx = RowRenderContext {
+                    theme: &theme,
+                    text: &text_rows,
+                    wrap_on: true,
+                    total_lines,
+                    selection,
+                    visible: &visible,
+                    on_line_down: &on_line_down,
+                };
+                render_line_row(&row_ctx, &line)
+            }
             None => div().into_any_element(),
         }
     })
     .flex_1()
     .w_full()
     .into_any_element();
+    attach_pending_target_watcher(body, check_state, pending_target, check_target)
+}
+
+fn attach_pending_target_watcher(
+    body: AnyElement,
+    check_state: ListState,
+    pending_target: Rc<Cell<Option<PendingTarget>>>,
+    check_target: Rc<Cell<Option<PendingTarget>>>,
+) -> AnyElement {
     let wrapper = div().flex().flex_col().flex_1().w_full().min_h(px(0.0));
     let wrapper = if pending_target.get().is_some() {
         wrapper.on_children_prepainted(move |_bounds, window, _cx| {
@@ -501,16 +668,20 @@ fn scroll_unchanged(previous: ScrollSnapshot, current: ScrollSnapshot) -> bool {
         && (previous.item_y - current.item_y).abs() <= FILE_PREVIEW_TARGET_TOLERANCE
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_plain_lines(
     theme: &Theme,
     text: &FilePreviewText,
     language: CodeLanguage,
     marked: Option<u32>,
     total_lines: usize,
+    selection: FilePreviewSelection,
     handlers: &FilePreviewHandlers,
 ) -> AnyElement {
     let handle = handlers.lists.plain.clone();
     let text_rows = text.clone();
+    let visible = handlers.lists.visible_layouts().clone();
+    let on_line_down = handlers.on_line_mouse_down.clone();
     let theme = *theme;
     let longest_line = text.longest_line_index();
     uniform_list(
@@ -518,7 +689,16 @@ fn render_plain_lines(
         total_lines,
         move |range, _window, _cx| {
             let lines = visible_text_lines(language, &text_rows, range.start, range.len(), marked);
-            render_line_rows(&theme, &lines, false, total_lines)
+            let row_ctx = RowRenderContext {
+                theme: &theme,
+                text: &text_rows,
+                wrap_on: false,
+                total_lines,
+                selection,
+                visible: &visible,
+                on_line_down: &on_line_down,
+            };
+            render_line_rows(&row_ctx, &lines)
         },
     )
     .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
@@ -527,99 +707,4 @@ fn render_plain_lines(
     .h_full()
     .w_full()
     .into_any_element()
-}
-
-fn render_line_rows(
-    theme: &Theme,
-    lines: &[PreviewLine],
-    wrap_on: bool,
-    total_lines: usize,
-) -> Vec<AnyElement> {
-    lines
-        .iter()
-        .map(|line| render_line_row(theme, line, wrap_on, total_lines))
-        .collect()
-}
-
-fn render_line_row(
-    theme: &Theme,
-    line: &PreviewLine,
-    wrap_on: bool,
-    total_lines: usize,
-) -> AnyElement {
-    let palette = theme.palette;
-    let mut text = String::new();
-    let mut highlights = Vec::new();
-    for token in &line.tokens {
-        let start = text.len();
-        text.push_str(&token.text);
-        let end = text.len();
-        highlights.push((
-            start..end,
-            HighlightStyle {
-                color: Some(rgb(code_color(palette, token.kind)).into()),
-                ..HighlightStyle::default()
-            },
-        ));
-    }
-    let label = SharedString::from(text);
-    let styled = StyledText::new(label.clone()).with_highlights(highlights);
-    let row_bg = if line.marked {
-        palette.selection_background
-    } else {
-        palette.code_background
-    };
-    let text_element = div()
-        .id(("file-preview-line-text", line.number as usize))
-        .debug_selector(|| FILE_PREVIEW_LINE_TEXT_ID.to_string());
-    let text_element = if wrap_on {
-        text_element.flex_1().min_w(px(0.0))
-    } else {
-        text_element.flex_none().whitespace_nowrap()
-    };
-    let text_element = apply_selectable_text_cursor(text_element);
-    let text_element = if label.is_empty() {
-        text_element
-    } else {
-        as_accessible_label(text_element, label)
-    }
-    .child(styled);
-    let row = div()
-        .id(("file-preview-line", line.number as usize))
-        .flex()
-        .flex_row()
-        .items_start()
-        .min_h(px(FILE_PREVIEW_LINE_HEIGHT))
-        .bg(rgb(row_bg))
-        .font(preview_line_font())
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(palette.foreground))
-        .child(
-            div()
-                .id(("file-preview-line-number", line.number as usize))
-                .debug_selector(|| FILE_PREVIEW_LINE_NUMBER_ID.to_string())
-                .w(px(FILE_PREVIEW_LINE_NUMBER_WIDTH))
-                .flex_none()
-                .flex()
-                .justify_end()
-                .pr(px(FILE_PREVIEW_GUTTER_GAP))
-                .text_color(rgb(palette.muted_foreground))
-                .child(format!("{}", line.number)),
-        )
-        .child(text_element);
-    let row = if wrap_on {
-        row.w_full()
-    } else {
-        row.flex_none()
-    };
-    let is_last = line.number as usize == total_lines;
-    if line.marked {
-        row.debug_selector(|| FILE_PREVIEW_MARKED_LINE_ID.to_string())
-            .into_any_element()
-    } else if is_last {
-        row.debug_selector(|| FILE_PREVIEW_LAST_LINE_ID.to_string())
-            .into_any_element()
-    } else {
-        row.into_any_element()
-    }
 }

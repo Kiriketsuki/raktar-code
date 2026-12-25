@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, ClickEvent, ClipboardItem, Context, FocusHandle, Window};
+use gpui::{App, Bounds, ClickEvent, ClipboardItem, Context, FocusHandle, Pixels, Point, Window};
 
 use raktar_client::{ClientError, FileContentResult};
 
@@ -12,16 +12,22 @@ use crate::file_preview_model::{
     FilePreviewError, FilePreviewOutcome, FilePreviewText, REASON_FILE_ACCESS_FAILED,
     effective_marked_line, file_preview_error_from_client_error,
 };
-use crate::file_preview_view::{FilePreviewHandlers, FilePreviewLists};
+use crate::file_preview_selection::{PreviewPoint, drag_scroll_delta};
+use crate::file_preview_view::{
+    FilePreviewHandlers, FilePreviewLists, PreviewBoolAction, PreviewPointPress,
+    PreviewPointerMove, PreviewPositionPress, PreviewUnitAction,
+};
 use crate::main_window::MainWindow;
 use crate::shell_runner::FileContentReply;
 use crate::work_panel_model::{WorkPanelTabKey, WorkPanelThreadKey};
 
 const PREVIEW_COPY_FEEDBACK: Duration = Duration::from_secs(2);
+const ZERO_SCROLL_DELTA: f32 = 0.0;
 
 struct FilePreviewControls {
     wrap: FocusHandle,
     copy: FocusHandle,
+    text: FocusHandle,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -73,6 +79,7 @@ impl FilePreviewRuntime {
                 .or_insert_with(|| FilePreviewControls {
                     wrap: crate::control_look::control_focus_handle(cx),
                     copy: crate::control_look::control_focus_handle(cx),
+                    text: cx.focus_handle(),
                 });
             self.lists.entry(key.clone()).or_default();
         }
@@ -92,9 +99,17 @@ impl FilePreviewRuntime {
     }
 
     pub(super) fn has_focus(&self, key: &WorkPanelTabKey, window: &Window) -> bool {
-        self.controls
-            .get(key)
-            .is_some_and(|c| c.wrap.is_focused(window) || c.copy.is_focused(window))
+        self.controls.get(key).is_some_and(|c| {
+            c.wrap.is_focused(window) || c.copy.is_focused(window) || c.text.is_focused(window)
+        })
+    }
+
+    pub(super) fn text_focus_for(&self, key: &WorkPanelTabKey) -> Option<FocusHandle> {
+        self.controls.get(key).map(|c| c.text.clone())
+    }
+
+    pub(super) fn lists_for(&self, key: &WorkPanelTabKey) -> Option<FilePreviewLists> {
+        self.lists.get(key).cloned()
     }
 
     pub(super) fn sync_lists(
@@ -140,14 +155,110 @@ impl FilePreviewRuntime {
                 let _ = copy_weak.update(cx, |view, cx| view.copy_work_panel_preview_contents(cx));
             },
         );
+        let selection_callbacks = preview_selection_callbacks(cx);
         Some(FilePreviewHandlers {
             wrap_click,
             copy_click,
             wrap_focus: controls.wrap.clone(),
             copy_focus: controls.copy.clone(),
+            text_focus: controls.text.clone(),
             lists,
+            on_line_mouse_down: selection_callbacks.on_line_mouse_down,
+            on_area_mouse_down: selection_callbacks.on_area_mouse_down,
+            on_drag_move: selection_callbacks.on_drag_move,
+            on_drag_end: selection_callbacks.on_drag_end,
+            on_prepainted: selection_callbacks.on_prepainted,
+            on_copy_selection: selection_callbacks.on_copy_selection,
+            on_select_all: selection_callbacks.on_select_all,
         })
     }
+}
+
+struct PreviewSelectionCallbacks {
+    on_line_mouse_down: PreviewPointPress,
+    on_area_mouse_down: PreviewPositionPress,
+    on_drag_move: PreviewPointerMove,
+    on_drag_end: PreviewUnitAction,
+    on_prepainted: PreviewUnitAction,
+    on_copy_selection: PreviewBoolAction,
+    on_select_all: PreviewUnitAction,
+}
+
+fn preview_selection_callbacks(cx: &mut Context<MainWindow>) -> PreviewSelectionCallbacks {
+    let weak = cx.entity().downgrade();
+    let (on_line_mouse_down, on_area_mouse_down, on_drag_move) =
+        preview_pointer_callbacks(weak.clone());
+    let end_weak = weak.clone();
+    let prepaint_weak = weak.clone();
+    let copy_weak = weak.clone();
+    let all_weak = weak;
+    PreviewSelectionCallbacks {
+        on_line_mouse_down,
+        on_area_mouse_down,
+        on_drag_move,
+        on_drag_end: Rc::new(move |_window, cx| {
+            let _ = end_weak.update(cx, |view, cx| view.finish_work_panel_preview_selection(cx));
+        }),
+        on_prepainted: Rc::new(move |window, cx| {
+            let deferred_weak = prepaint_weak.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = deferred_weak.update(cx, |view, cx| {
+                    view.step_work_panel_preview_drag_scroll(window, cx);
+                });
+            });
+        }),
+        on_copy_selection: Rc::new(move |_window, cx| {
+            copy_weak
+                .update(cx, |view, cx| view.copy_work_panel_preview_selection(cx))
+                .unwrap_or(false)
+        }),
+        on_select_all: Rc::new(move |_window, cx| {
+            let _ = all_weak.update(cx, |view, cx| view.select_all_work_panel_preview(cx));
+        }),
+    }
+}
+
+fn preview_pointer_callbacks(
+    weak: gpui::WeakEntity<MainWindow>,
+) -> (PreviewPointPress, PreviewPositionPress, PreviewPointerMove) {
+    let down_weak = weak.clone();
+    let area_weak = weak.clone();
+    let on_line_mouse_down: PreviewPointPress = Rc::new(
+        move |point: PreviewPoint,
+              click_count: usize,
+              extend: bool,
+              window: &mut Window,
+              cx: &mut App| {
+            let _ = down_weak.update(cx, |view, cx| {
+                view.begin_work_panel_preview_selection(point, click_count, extend, window, cx);
+            });
+        },
+    );
+    let on_area_mouse_down: PreviewPositionPress = Rc::new(
+        move |position: Point<Pixels>,
+              click_count: usize,
+              extend: bool,
+              window: &mut Window,
+              cx: &mut App| {
+            let _ = area_weak.update(cx, |view, cx| {
+                view.begin_work_panel_preview_selection_at(
+                    position,
+                    click_count,
+                    extend,
+                    window,
+                    cx,
+                );
+            });
+        },
+    );
+    let on_drag_move: PreviewPointerMove = Rc::new(
+        move |position: Point<Pixels>, window: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |view, cx| {
+                view.drag_work_panel_preview_selection(position, window, cx);
+            });
+        },
+    );
+    (on_line_mouse_down, on_area_mouse_down, on_drag_move)
 }
 
 impl MainWindow {
@@ -368,5 +479,215 @@ impl MainWindow {
         let thread = catalog.thread(thread_id)?;
         let project = catalog.project(&thread.project_id)?;
         Some(project.workspace_root.clone())
+    }
+
+    fn active_preview_tab_key(&self) -> Option<WorkPanelTabKey> {
+        let state = self.current_work_panel_state();
+        let tab = state.active_tab()?;
+        tab.file_preview()?;
+        Some(tab.key())
+    }
+
+    pub fn work_panel_preview_text_focus(&self) -> Option<FocusHandle> {
+        let tab_key = self.active_preview_tab_key()?;
+        self.work_panel.preview.text_focus_for(&tab_key)
+    }
+
+    pub fn preview_visible_line_bounds(&self, line_index: usize) -> Option<Bounds<Pixels>> {
+        let tab_key = self.active_preview_tab_key()?;
+        let lists = self.work_panel.preview.lists_for(&tab_key)?;
+        lists.visible_layouts().borrow().line_bounds(line_index)
+    }
+
+    pub fn set_work_panel_preview_selection(
+        &mut self,
+        anchor: PreviewPoint,
+        head: PreviewPoint,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.current_work_panel_thread_key() else {
+            return;
+        };
+        if self
+            .work_panel
+            .model
+            .set_active_preview_selection(&key, anchor, head)
+        {
+            cx.notify();
+        }
+    }
+
+    fn begin_work_panel_preview_selection(
+        &mut self,
+        point: PreviewPoint,
+        click_count: usize,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.current_work_panel_thread_key() else {
+            return;
+        };
+        if let Some(tab_key) = self.active_preview_tab_key() {
+            if let Some(focus) = self.work_panel.preview.text_focus_for(&tab_key) {
+                window.focus(&focus, cx);
+            }
+            if let Some(lists) = self.work_panel.preview.lists_for(&tab_key) {
+                lists.cancel_pending_target();
+                lists.visible_layouts().borrow_mut().set_drag_pointer(None);
+            }
+        }
+        if self.work_panel.model.begin_active_preview_selection(
+            &key,
+            point,
+            click_count.max(1),
+            extend,
+        ) {
+            cx.notify();
+        }
+    }
+
+    fn begin_work_panel_preview_selection_at(
+        &mut self,
+        position: Point<Pixels>,
+        click_count: usize,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_key) = self.active_preview_tab_key() else {
+            return;
+        };
+        let Some(lists) = self.work_panel.preview.lists_for(&tab_key) else {
+            return;
+        };
+        let point = {
+            let layouts = lists.visible_layouts().borrow();
+            if !layouts.is_in_text_area(position) {
+                return;
+            }
+            layouts.point_for_position(position)
+        };
+        if let Some(point) = point {
+            self.begin_work_panel_preview_selection(point, click_count, extend, window, cx);
+        }
+    }
+
+    fn drag_work_panel_preview_selection(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_preview_drag_position(Some(position), window, cx);
+    }
+
+    fn step_work_panel_preview_drag_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_preview_drag_position(None, window, cx);
+    }
+
+    fn apply_preview_drag_position(
+        &mut self,
+        incoming: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.current_work_panel_thread_key() else {
+            return;
+        };
+        let Some(tab_key) = self.active_preview_tab_key() else {
+            return;
+        };
+        let Some(lists) = self.work_panel.preview.lists_for(&tab_key) else {
+            return;
+        };
+        if !self.work_panel.model.active_preview_is_dragging(&key) {
+            lists.visible_layouts().borrow_mut().set_drag_pointer(None);
+            return;
+        }
+        let Some((wrap_on, total_lines)) =
+            self.work_panel.model.active_preview_wrap_and_lines(&key)
+        else {
+            return;
+        };
+        let (target, scroll_delta) = {
+            let mut layouts = lists.visible_layouts().borrow_mut();
+            let Some(position) = incoming.or_else(|| layouts.drag_pointer()) else {
+                return;
+            };
+            if incoming.is_some() {
+                layouts.set_drag_pointer(Some(position));
+            }
+            (
+                layouts.point_for_position(position),
+                edge_scroll_delta(&layouts, position, total_lines),
+            )
+        };
+        let mut changed = target.is_some_and(|point| {
+            self.work_panel
+                .model
+                .drag_active_preview_selection(&key, point)
+        });
+        if scroll_delta != ZERO_SCROLL_DELTA && lists.scroll_vertical(wrap_on, scroll_delta) {
+            window.request_animation_frame();
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn finish_work_panel_preview_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab_key) = self.active_preview_tab_key()
+            && let Some(lists) = self.work_panel.preview.lists_for(&tab_key)
+        {
+            lists.visible_layouts().borrow_mut().set_drag_pointer(None);
+        }
+        let Some(key) = self.current_work_panel_thread_key() else {
+            return;
+        };
+        if self.work_panel.model.finish_active_preview_selection(&key) {
+            cx.notify();
+        }
+    }
+
+    fn copy_work_panel_preview_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.current_work_panel_thread_key() else {
+            return false;
+        };
+        let Some(text) = self.work_panel.model.active_preview_selected_text(&key) else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
+    }
+
+    fn select_all_work_panel_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.current_work_panel_thread_key() else {
+            return;
+        };
+        if self.work_panel.model.select_all_active_preview(&key) {
+            cx.notify();
+        }
+    }
+}
+
+fn edge_scroll_delta(
+    layouts: &crate::file_preview_geometry::VisiblePreviewLayouts,
+    position: Point<Pixels>,
+    total_lines: usize,
+) -> f32 {
+    let Some(viewport) = layouts.viewport() else {
+        return ZERO_SCROLL_DELTA;
+    };
+    let delta = drag_scroll_delta(
+        position.y.as_f32(),
+        viewport.origin.y.as_f32(),
+        viewport.bottom().as_f32(),
+    );
+    if delta != ZERO_SCROLL_DELTA && layouts.can_scroll_vertical(delta, total_lines) {
+        delta
+    } else {
+        ZERO_SCROLL_DELTA
     }
 }

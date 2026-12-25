@@ -263,9 +263,9 @@ fn b65_f1_open_file_change_with_256_paths_caches_parses_and_measures(cx: &mut Te
             vec![item],
         ),
     );
-    view.update(cx, |view, cx| view.toggle_tool_row("fc-256", cx));
     crate::approval_text::reset_parse_count();
     crate::timeline_row_view::reset_measure_count();
+    view.update(cx, |view, cx| view.toggle_tool_row("fc-256", cx));
     draw(cx);
     assert_eq!(crate::approval_text::parse_count(), MAX_CHANGED_FILES);
     let first_measures = crate::timeline_row_view::measure_count();

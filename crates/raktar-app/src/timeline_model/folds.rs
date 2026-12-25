@@ -16,6 +16,13 @@ pub(super) struct FoldEvents {
     close_fold_key: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LabelRefreshCount {
+    pub(crate) changed: Option<usize>,
+    pub(crate) rows_visited: usize,
+    pub(crate) run_lookups: usize,
+}
+
 impl TimelineModel {
     pub fn open_folds(&self) -> &BTreeSet<String> {
         &self.open_folds
@@ -235,12 +242,7 @@ impl TimelineModel {
     }
 
     fn active_run_id(&self) -> Option<String> {
-        let content = self.content.clone()?;
-        let runs = array_field(&content, RUNS_FIELD);
-        let run = crate::run_status_row::active_work_run(runs)?;
-        run.get(RUN_ID_FIELD)
-            .and_then(Value::as_str)
-            .map(str::to_string)
+        self.active_run.as_ref().map(|active| active.run_id.clone())
     }
 
     fn in_active_end_group(&self, base_index: usize, active_id: &str) -> bool {
@@ -281,6 +283,7 @@ impl TimelineModel {
                 .as_deref()
                 .map(|content| array_field(content, RUNS_FIELD))
                 .unwrap_or(&[]);
+            self.active_run = crate::run_status_row::ActiveRunFacts::from_runs(runs);
             let items = self
                 .content
                 .as_deref()
@@ -343,25 +346,28 @@ impl TimelineModel {
     pub(crate) fn refresh_status_labels_at_counted(
         &mut self,
         now: PresentTime,
-    ) -> (Option<usize>, usize) {
+    ) -> LabelRefreshCount {
         if self.base_status_indices.is_empty() && self.status_indices.is_empty() {
-            return (None, 0);
+            return LabelRefreshCount::default();
         }
-        let Some(content) = self.content.clone() else {
-            return (None, 0);
+        let Some(active) = self.active_run.as_ref() else {
+            return LabelRefreshCount {
+                changed: None,
+                rows_visited: 0,
+                run_lookups: 1,
+            };
         };
-        let runs = array_field(&content, RUNS_FIELD);
         let now_s = now.unix_seconds();
-        let _ = crate::run_status_row::refresh_status_labels_at_indices(
+        let _ = crate::run_status_row::refresh_status_labels_with_active(
             &mut self.base_rows,
             &self.base_status_indices,
-            runs,
+            active,
             now_s,
         );
-        let (changed, visited) = crate::run_status_row::refresh_status_labels_at_indices(
+        let (changed, rows_visited) = crate::run_status_row::refresh_status_labels_with_active(
             &mut self.rows,
             &self.status_indices,
-            runs,
+            active,
             now_s,
         );
         if let Some(index) = changed
@@ -369,48 +375,50 @@ impl TimelineModel {
         {
             self.reconcile_selection_for_row(&id);
         }
-        (changed, visited)
+        LabelRefreshCount {
+            changed,
+            rows_visited,
+            run_lookups: 1,
+        }
     }
 
     pub(crate) fn refresh_thinking_labels_at_counted(
         &mut self,
         now: PresentTime,
-    ) -> (Option<usize>, usize) {
+    ) -> LabelRefreshCount {
         if self.base_thinking_indices.is_empty() && self.thinking_indices.is_empty() {
-            return (None, 0);
+            return LabelRefreshCount::default();
         }
-        let Some(content) = self.content.clone() else {
-            return (None, 0);
+        let Some(active) = self.active_run.as_ref() else {
+            return LabelRefreshCount {
+                changed: None,
+                rows_visited: 0,
+                run_lookups: 1,
+            };
         };
-        let runs = array_field(&content, RUNS_FIELD);
         let now_s = now.unix_seconds();
-        let _ = crate::run_status_row::refresh_thinking_labels_at_indices(
+        let _ = crate::run_status_row::refresh_thinking_labels_with_active(
             &mut self.base_rows,
             &self.base_thinking_indices,
-            runs,
+            active,
             now_s,
         );
-        let Some(run) = crate::run_status_row::active_work_run(runs) else {
-            return (None, 0);
-        };
-        let label = crate::run_status_row::thinking_label(crate::run_status_row::provider_state(
-            run, now_s,
-        ));
-        let (mut changed, mut visited) = (None, 0usize);
-        for &index in &self.thinking_indices {
-            if let Some(row) = self.rows.get_mut(index) {
-                visited = visited.saturating_add(1);
-                if crate::run_status_row::apply_thinking_label(row, label) {
-                    changed = Some(index);
-                }
-            }
-        }
+        let (changed, rows_visited) = crate::run_status_row::refresh_thinking_labels_with_active(
+            &mut self.rows,
+            &self.thinking_indices,
+            active,
+            now_s,
+        );
         if let Some(index) = changed
             && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
         {
             self.reconcile_selection_for_row(&id);
         }
-        (changed, visited)
+        LabelRefreshCount {
+            changed,
+            rows_visited,
+            run_lookups: 1,
+        }
     }
 
     fn rebuild_base_positions(&mut self) {

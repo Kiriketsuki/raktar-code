@@ -68,7 +68,7 @@ impl TimelineView {
             clock: Rc::new(self.model.clock_config()),
             expanded: self.expanded.clone(),
             focus: focus.clone(),
-            hovered: self.hovered.clone(),
+            hovered: self.chrome.hovered.clone(),
             copied: self.model.copied_item(now).map(str::to_string),
             text_blocks: self.text_blocks.clone(),
             text_heights: self.text_heights.clone(),

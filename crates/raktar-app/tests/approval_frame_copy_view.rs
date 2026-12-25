@@ -310,6 +310,20 @@ fn b29_b30_b31_b34_copies_only_changed_field_then_zero_again(cx: &mut TestAppCon
     );
 }
 
+fn assert_unchanged_card_returns_focus_to_approve(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+) {
+    tab_until_selector(visual, SELECTOR_APPROVE);
+    open_overlay(visual, window);
+    close_overlay(visual);
+    assert_eq!(
+        focused_element_id(visual).as_deref(),
+        Some(SELECTOR_APPROVE),
+        "unchanged card must return focus to Approve"
+    );
+}
+
 #[gpui::test]
 fn b28_b73_focus_return_guard_on_deep_one_mib_changes_and_reason_toggle(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window(cx, "frame-copy-focus-guard", |_| {});
@@ -321,15 +335,7 @@ fn b28_b73_focus_return_guard_on_deep_one_mib_changes_and_reason_toggle(cx: &mut
         approval_projection(&detail, Some(&reason)),
     );
     settle(&mut visual);
-
-    tab_until_selector(&mut visual, SELECTOR_APPROVE);
-    open_overlay(&mut visual, window);
-    close_overlay(&mut visual);
-    assert_eq!(
-        focused_element_id(&mut visual).as_deref(),
-        Some(SELECTOR_APPROVE),
-        "unchanged card must return focus to Approve"
-    );
+    assert_unchanged_card_returns_focus_to_approve(&mut visual, window);
 
     let changed_detail = flip_one_byte_deep(&detail);
     assert_focus_blocked_after_change(

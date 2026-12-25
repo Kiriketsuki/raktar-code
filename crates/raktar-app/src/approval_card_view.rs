@@ -1,14 +1,12 @@
 //! GPUI rendering of approval cards and ended request rows of spec 12.
 
-use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FocusHandle, Font, FontStyle, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledText, Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, px, rgb,
 };
 
 use raktar_client::ApprovalDecision;
@@ -18,20 +16,17 @@ use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
 use crate::approval_scroll::{
-    REASON_INNER_MAX_HEIGHT, TextBoxSlot, approval_text_overflows, box_shell, clear_card_bars,
-    clear_reason_box, detail_scroll_handle, existing_bar, overflow_text_box, reason_scroll_handle,
-    remove_box_stop,
+    TextBoxSlot, box_shell, clear_card_bars, clear_reason_box, detail_scroll_handle, existing_bar,
+    overflow_text_box, reason_scroll_handle, remove_box_stop,
 };
-use crate::approval_text::{ApprovalText, ApprovalTextPart};
+use crate::approval_text::ApprovalText;
 use crate::approval_texts;
-use crate::approval_view::ApprovalCopyCounter;
 use crate::control_look::{ControlLook, apply_control_look, control_focus_handle};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MESSAGE_BLOCK_GAP, TEXT_SIZE_BODY,
-    TIMELINE_APPROVAL_TEXT_MAX_HEIGHT, TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y,
-    Theme, code_font,
+    TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y, code_font,
 };
 use crate::timeline_model::{
     APPROVAL_DETAIL_BLOCK_INDEX, APPROVAL_KIND_BLOCK_INDEX, APPROVAL_REASON_BLOCK_INDEX,
@@ -39,163 +34,12 @@ use crate::timeline_model::{
 use crate::timeline_row_view::RenderContext;
 use crate::timeline_view::{render_highlighted_drag_text, render_plain_drag_text};
 
-#[derive(Clone)]
-pub(crate) struct ApprovalDisplay {
-    pub text: Arc<str>,
-    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
-}
+mod text_cache;
 
-impl Default for ApprovalDisplay {
-    fn default() -> Self {
-        Self {
-            text: Arc::from(""),
-            highlights: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum TextSlot {
-    Detail,
-    Reason,
-}
-
-pub(crate) struct CachedApprovalText {
-    pub parsed: Arc<ApprovalText>,
-    pub display: ApprovalDisplay,
-    pub overflows: bool,
-}
-
-struct CachedSlot {
-    rows_generation: u64,
-    source: String,
-    width_bits: u32,
-    theme: Theme,
-    font: Font,
-    value: Rc<CachedApprovalText>,
-}
-
-struct TextMeasure<'a> {
-    width: f32,
-    theme: &'a Theme,
-    font: &'a Font,
-    window: &'a Window,
-    rows_generation: u64,
-    copied_bytes: &'a ApprovalCopyCounter,
-}
-
-#[derive(Default)]
-struct ItemTextCache {
-    detail: Option<CachedSlot>,
-    reason: Option<CachedSlot>,
-}
-
-#[derive(Default)]
-pub(crate) struct ApprovalTextCache {
-    items: HashMap<String, ItemTextCache>,
-}
-
-impl ApprovalTextCache {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.items.clear();
-    }
-
-    pub(crate) fn retain_ids(&mut self, keep: &HashSet<String>) {
-        self.items.retain(|id, _| keep.contains(id));
-    }
-
-    pub(crate) fn clear_reason(&mut self, item_id: &str) {
-        if let Some(item) = self.items.get_mut(item_id) {
-            item.reason = None;
-        }
-    }
-
-    fn text(
-        &mut self,
-        item_id: &str,
-        slot: TextSlot,
-        source: &str,
-        measure: TextMeasure<'_>,
-    ) -> Rc<CachedApprovalText> {
-        if let Some(value) = self.cached(item_id, slot, source, &measure) {
-            return value;
-        }
-        let value = build_cached_text(source, slot, &measure);
-        let added = source.len().saturating_add(value.display.text.len());
-        measure.copied_bytes.add(added);
-        let entry = CachedSlot {
-            rows_generation: measure.rows_generation,
-            source: source.to_string(),
-            width_bits: measure.width.to_bits(),
-            theme: *measure.theme,
-            font: measure.font.clone(),
-            value: value.clone(),
-        };
-        let item = self.items.entry(item_id.to_string()).or_default();
-        match slot {
-            TextSlot::Detail => item.detail = Some(entry),
-            TextSlot::Reason => item.reason = Some(entry),
-        }
-        value
-    }
-
-    fn cached(
-        &mut self,
-        item_id: &str,
-        slot: TextSlot,
-        source: &str,
-        measure: &TextMeasure<'_>,
-    ) -> Option<Rc<CachedApprovalText>> {
-        let item = self.items.get_mut(item_id)?;
-        let entry = match slot {
-            TextSlot::Detail => item.detail.as_mut(),
-            TextSlot::Reason => item.reason.as_mut(),
-        }?;
-        let same_layout = entry.width_bits == measure.width.to_bits()
-            && entry.theme == *measure.theme
-            && entry.font == *measure.font;
-        if !same_layout {
-            return None;
-        }
-        if entry.rows_generation == measure.rows_generation {
-            return Some(entry.value.clone());
-        }
-        if entry.source == source {
-            entry.rows_generation = measure.rows_generation;
-            return Some(entry.value.clone());
-        }
-        None
-    }
-}
-
-fn build_cached_text(
-    source: &str,
-    slot: TextSlot,
-    measure: &TextMeasure<'_>,
-) -> Rc<CachedApprovalText> {
-    let parsed = Arc::new(ApprovalText::parse(source));
-    let display = approval_display(&parsed, measure.theme);
-    let max_height = match slot {
-        TextSlot::Detail => TIMELINE_APPROVAL_TEXT_MAX_HEIGHT,
-        TextSlot::Reason => REASON_INNER_MAX_HEIGHT,
-    };
-    let overflows = approval_text_overflows(
-        measure.window,
-        &display.text,
-        measure.width,
-        measure.font,
-        max_height,
-    );
-    Rc::new(CachedApprovalText {
-        parsed,
-        display,
-        overflows,
-    })
-}
+pub(crate) use text_cache::{
+    ApprovalDisplay, ApprovalTextCache, CachedApprovalText, approval_display, styled_text,
+};
+use text_cache::{TextMeasure, TextSlot};
 
 pub(crate) fn render_approval_row(
     approval: &ApprovalRow,
@@ -403,11 +247,6 @@ fn kind_line(item_id: &str, request_id: &str, word: &'static str, context: &Rend
             Arc::from(word),
             context,
         ))
-}
-
-pub(crate) fn styled_text(display: &ApprovalDisplay) -> StyledText {
-    StyledText::new(SharedString::from(display.text.clone()))
-        .with_highlights(display.highlights.clone())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -730,60 +569,6 @@ fn status_text(status: &str) -> Option<&'static str> {
         "cancelled" => Some(texts::TIMELINE_STATUS_CANCELLED),
         _ => None,
     }
-}
-
-pub(crate) fn approval_display(parsed: &ApprovalText, theme: &Theme) -> ApprovalDisplay {
-    let mut text = String::new();
-    let mut highlights = Vec::new();
-    for (index, part) in parsed.parts.iter().enumerate() {
-        if parsed.cut_after_part == Some(index) {
-            push_hidden(&mut text, &mut highlights, parsed.hidden_code_units, theme);
-        }
-        match part {
-            ApprovalTextPart::Plain(segment) => text.push_str(segment),
-            ApprovalTextPart::Named(name) => push_named(&mut text, &mut highlights, name, theme),
-        }
-    }
-    if parsed.cut_after_part == Some(parsed.parts.len()) {
-        push_hidden(&mut text, &mut highlights, parsed.hidden_code_units, theme);
-    }
-    ApprovalDisplay {
-        text: Arc::from(text),
-        highlights,
-    }
-}
-
-fn push_named(
-    text: &mut String,
-    highlights: &mut Vec<(Range<usize>, HighlightStyle)>,
-    name: &str,
-    theme: &Theme,
-) {
-    let start = text.len();
-    text.push_str(name);
-    let highlight = HighlightStyle {
-        color: Some(rgb(theme.palette.accent).into()),
-        background_color: Some(rgb(theme.palette.code_background).into()),
-        font_weight: Some(FontWeight::BOLD),
-        ..HighlightStyle::default()
-    };
-    highlights.push((start..text.len(), highlight));
-}
-
-fn push_hidden(
-    text: &mut String,
-    highlights: &mut Vec<(Range<usize>, HighlightStyle)>,
-    count: usize,
-    theme: &Theme,
-) {
-    let start = text.len();
-    text.push_str(&approval_texts::hidden_units_text(count));
-    let highlight = HighlightStyle {
-        color: Some(rgb(theme.palette.muted_foreground).into()),
-        font_style: Some(FontStyle::Italic),
-        ..HighlightStyle::default()
-    };
-    highlights.push((start..text.len(), highlight));
 }
 
 fn text_content_width(column_width: f32) -> f32 {

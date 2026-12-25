@@ -88,6 +88,7 @@ pub struct TimelineModel {
     base_thinking_indices: Vec<usize>,
     thinking_indices: Vec<usize>,
     approval_card_indices: Vec<usize>,
+    active_run: Option<crate::run_status_row::ActiveRunFacts>,
     row_context: RowContext,
     empty_note: bool,
     follow: FollowState,
@@ -135,6 +136,7 @@ impl TimelineModel {
             base_thinking_indices: Vec::new(),
             thinking_indices: Vec::new(),
             approval_card_indices: Vec::new(),
+            active_run: None,
             row_context: RowContext::default(),
             empty_note: false,
             follow: FollowState::new(),
@@ -362,6 +364,7 @@ impl TimelineModel {
         self.base_thinking_indices.clear();
         self.thinking_indices.clear();
         self.approval_card_indices.clear();
+        self.active_run = None;
         self.tool_details.clear();
         self.row_context = RowContext::default();
         self.empty_note = false;

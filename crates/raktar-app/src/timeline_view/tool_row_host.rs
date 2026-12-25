@@ -60,16 +60,17 @@ impl TimelineView {
     pub(crate) fn sync_live_run_labels(&mut self, cx: &mut Context<Self>) -> bool {
         let present = self.model.present();
         let mut changed = false;
-        let (status_changed, status_visited) = self.model.refresh_status_labels_at_counted(present);
-        self.frame_work.add_rows_visited(status_visited);
-        if let Some(index) = status_changed {
+        let status = self.model.refresh_status_labels_at_counted(present);
+        self.frame_work.add_rows_visited(status.rows_visited);
+        self.frame_work.add_run_lookups(status.run_lookups);
+        if let Some(index) = status.changed {
             self.sync_row_at(index);
             changed = true;
         }
-        let (thinking_changed, thinking_visited) =
-            self.model.refresh_thinking_labels_at_counted(present);
-        self.frame_work.add_rows_visited(thinking_visited);
-        if let Some(index) = thinking_changed {
+        let thinking = self.model.refresh_thinking_labels_at_counted(present);
+        self.frame_work.add_rows_visited(thinking.rows_visited);
+        self.frame_work.add_run_lookups(thinking.run_lookups);
+        if let Some(index) = thinking.changed {
             self.sync_row_at(index);
             changed = true;
         }

@@ -24,15 +24,23 @@ const SMALL_ROW_COUNT: usize = 100;
 const LARGE_ROW_COUNT: usize = 10_000;
 const MAX_VISIBLE_ROWS_RENDERED: usize = 100;
 const MAX_ACTIVE_ROWS_VISITED: usize = 4;
+const MAX_ACTIVE_RUN_LOOKUPS: usize = 2;
 const MAX_LINK_SOURCES_WHEN_FOCUSED: usize = 2;
+const MIDDLE_RENDERED_ROW_TOLERANCE: usize = 4;
+const MIDDLE_TRACK_FRACTION: f32 = 0.5;
+const DRAG_START_OFFSET_PX: f32 = 8.0;
+const DRAG_END_OFFSET_PX: f32 = 80.0;
+const CLEAR_CLICK_INSET_PX: f32 = 4.0;
 const TAB_PRESS_LIMIT: usize = 40;
 const ENV_ID: &str = "env-1";
 const SMALL_THREAD_ID: &str = "t-small";
 const LARGE_THREAD_ID: &str = "t-large";
 const SMALL_ACTIVE_THREAD_ID: &str = "t-small-active";
 const LARGE_ACTIVE_THREAD_ID: &str = "t-large-active";
-const LINK_THREAD_ID: &str = "t-link";
-const SELECT_THREAD_ID: &str = "t-select";
+const LINK_SMALL_THREAD_ID: &str = "t-link-small";
+const LINK_LARGE_THREAD_ID: &str = "t-link-large";
+const SELECT_SMALL_THREAD_ID: &str = "t-select-small";
+const SELECT_LARGE_THREAD_ID: &str = "t-select-large";
 const TIMELINE_THUMB_ID: &str = "scroll-bar-timeline-thumb";
 const THOUGHT_HEADER_ID: &str = "timeline-tool-header-th1";
 const THOUGHT_DETAIL_ID: &str = "timeline-tool-detail-th1";
@@ -116,8 +124,10 @@ fn catalog() -> CatalogData {
         LARGE_THREAD_ID,
         SMALL_ACTIVE_THREAD_ID,
         LARGE_ACTIVE_THREAD_ID,
-        LINK_THREAD_ID,
-        SELECT_THREAD_ID,
+        LINK_SMALL_THREAD_ID,
+        LINK_LARGE_THREAD_ID,
+        SELECT_SMALL_THREAD_ID,
+        SELECT_LARGE_THREAD_ID,
     ]
     .into_iter()
     .map(|thread_id| ThreadRow {
@@ -161,39 +171,7 @@ fn message_item(thread_id: &str, id: &str, run_id: &str, ordinal: u64, text: &st
     })
 }
 
-fn make_thread_data(thread_id: &str, count: usize, active_run: bool) -> ThreadData {
-    let mut items: Vec<Value> = (1..=count)
-        .map(|ordinal| {
-            let id = format!("u{ordinal}");
-            let text = format!("Row message line {ordinal}");
-            message_item(thread_id, &id, "r0", ordinal as u64, &text)
-        })
-        .collect();
-    let runs = if active_run {
-        let base = count as u64;
-        items.push(message_item(thread_id, "u-start", "r1", base + 1, "Start"));
-        items.push(json!({
-            "item_id": "th1",
-            "thread_id": thread_id,
-            "run_id": "r1",
-            "ordinal": base + 2,
-            "type": "reasoning",
-            "status": "completed",
-            "body": {"text": "Thinking through the change."},
-            "updated_at": ACTIVE_START
-        }));
-        items.push(message_item(thread_id, "u-after", "r1", base + 3, "Follow"));
-        vec![json!({
-            "run_id": "r1",
-            "ordinal": 2_u64,
-            "status": "running",
-            "started_at": ACTIVE_START,
-            "requested_at": ACTIVE_START,
-            "user_message_id": "u-start"
-        })]
-    } else {
-        Vec::new()
-    };
+fn build_thread_data(thread_id: &str, runs: Vec<Value>, items: Vec<Value>) -> ThreadData {
     let projection = json!({
         "thread": {"thread_id": thread_id, "title": thread_id},
         "runs": runs,
@@ -215,16 +193,68 @@ fn make_thread_data(thread_id: &str, count: usize, active_run: bool) -> ThreadDa
     }
 }
 
-fn link_thread_data(count: usize) -> ThreadData {
+fn active_run_tail(thread_id: &str, count: usize, items: &mut Vec<Value>) -> Vec<Value> {
+    let base = count as u64;
+    items.push(message_item(thread_id, "u-start", "r1", base + 1, "Start"));
+    items.push(json!({
+        "item_id": "th1",
+        "thread_id": thread_id,
+        "run_id": "r1",
+        "ordinal": base + 2,
+        "type": "reasoning",
+        "status": "completed",
+        "body": {"text": "Thinking through the change."},
+        "updated_at": ACTIVE_START
+    }));
+    items.push(message_item(thread_id, "u-after", "r1", base + 3, "Follow"));
+    let mut runs: Vec<Value> = (1..=count)
+        .map(|ordinal| {
+            json!({
+                "run_id": format!("r-past-{ordinal}"),
+                "ordinal": ordinal as u64,
+                "status": "completed",
+                "started_at": TIMESTAMP,
+                "requested_at": TIMESTAMP
+            })
+        })
+        .collect();
+    runs.push(json!({
+        "run_id": "r1",
+        "ordinal": base + 1,
+        "status": "running",
+        "started_at": ACTIVE_START,
+        "requested_at": ACTIVE_START,
+        "user_message_id": "u-start"
+    }));
+    runs
+}
+
+fn make_thread_data(thread_id: &str, count: usize, active_run: bool) -> ThreadData {
+    let mut items: Vec<Value> = (1..=count)
+        .map(|ordinal| {
+            let id = format!("u{ordinal}");
+            let text = format!("Row message line {ordinal}");
+            message_item(thread_id, &id, "r0", ordinal as u64, &text)
+        })
+        .collect();
+    let runs = if active_run {
+        active_run_tail(thread_id, count, &mut items)
+    } else {
+        Vec::new()
+    };
+    build_thread_data(thread_id, runs, items)
+}
+
+fn link_thread_data(thread_id: &str, count: usize) -> ThreadData {
     let mut items: Vec<Value> = (1..count)
         .map(|ordinal| {
             let id = format!("u{ordinal}");
-            message_item(LINK_THREAD_ID, &id, "r0", ordinal as u64, "Plain line")
+            message_item(thread_id, &id, "r0", ordinal as u64, "Plain line")
         })
         .collect();
     items.push(json!({
         "item_id": format!("a{count}"),
-        "thread_id": LINK_THREAD_ID,
+        "thread_id": thread_id,
         "run_id": "r0",
         "ordinal": count as u64,
         "type": "message",
@@ -237,37 +267,19 @@ fn link_thread_data(count: usize) -> ThreadData {
         },
         "updated_at": TIMESTAMP
     }));
-    let projection = json!({
-        "thread": {"thread_id": LINK_THREAD_ID, "title": LINK_THREAD_ID},
-        "runs": [],
-        "pending_requests": [],
-        "items": items
-    });
-    ThreadData {
-        environment_id: Some(ENV_ID.to_string()),
-        thread_id: LINK_THREAD_ID.to_string(),
-        revision: 1,
-        phase: ThreadPhase::Live,
-        has_projection: true,
-        failure: None,
-        absent: false,
-        title: Some(LINK_THREAD_ID.to_string()),
-        note: None,
-        projection: Some(Arc::new(projection)),
-        item_overrides: None,
-    }
+    build_thread_data(thread_id, Vec::new(), items)
 }
 
-fn selection_thread_data(count: usize) -> ThreadData {
+fn selection_thread_data(thread_id: &str, count: usize) -> ThreadData {
     let mut items: Vec<Value> = (1..count)
         .map(|ordinal| {
             let id = format!("u{ordinal}");
-            message_item(SELECT_THREAD_ID, &id, "r0", ordinal as u64, "Plain line")
+            message_item(thread_id, &id, "r0", ordinal as u64, "Plain line")
         })
         .collect();
     items.push(json!({
         "item_id": format!("a{count}"),
-        "thread_id": SELECT_THREAD_ID,
+        "thread_id": thread_id,
         "run_id": "r0",
         "ordinal": count as u64,
         "type": "message",
@@ -280,25 +292,7 @@ fn selection_thread_data(count: usize) -> ThreadData {
         },
         "updated_at": TIMESTAMP
     }));
-    let projection = json!({
-        "thread": {"thread_id": SELECT_THREAD_ID, "title": SELECT_THREAD_ID},
-        "runs": [],
-        "pending_requests": [],
-        "items": items
-    });
-    ThreadData {
-        environment_id: Some(ENV_ID.to_string()),
-        thread_id: SELECT_THREAD_ID.to_string(),
-        revision: 1,
-        phase: ThreadPhase::Live,
-        has_projection: true,
-        failure: None,
-        absent: false,
-        title: Some(SELECT_THREAD_ID.to_string()),
-        note: None,
-        projection: Some(Arc::new(projection)),
-        item_overrides: None,
-    }
+    build_thread_data(thread_id, Vec::new(), items)
 }
 
 fn open_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, data: ThreadData) {
@@ -344,9 +338,22 @@ fn bar_and_thumb(visual: &mut VisualTestContext) -> (Bounds<Pixels>, Bounds<Pixe
     (bar, thumb)
 }
 
+fn assert_row_positions_shared(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    label: &str,
+) {
+    let shared = with_main(visual, window, |view, _, cx| {
+        view.timeline_row_positions_shared(cx)
+    });
+    assert!(shared, "{label}: row_positions must be shared");
+}
+
 fn assert_idle_work_same(label: &str, small: TimelineFrameWork, large: TimelineFrameWork) {
     assert_eq!(small.rows_visited, 0, "{label}: small rows_visited");
     assert_eq!(large.rows_visited, 0, "{label}: large rows_visited");
+    assert_eq!(small.run_lookups, 0, "{label}: small run_lookups");
+    assert_eq!(large.run_lookups, 0, "{label}: large run_lookups");
     assert_eq!(
         small.link_sources_checked, 0,
         "{label}: small link_sources_checked"
@@ -355,8 +362,6 @@ fn assert_idle_work_same(label: &str, small: TimelineFrameWork, large: TimelineF
         large.link_sources_checked, 0,
         "{label}: large link_sources_checked"
     );
-    assert_eq!(small.row_positions_copied, 0, "{label}: small copied");
-    assert_eq!(large.row_positions_copied, 0, "{label}: large copied");
     assert!(
         small.rows_rendered > 0,
         "{label}: expected visible rows to render"
@@ -383,6 +388,7 @@ fn measure_ends(
         window,
         make_thread_data(thread_id, row_count, false),
     );
+    assert_row_positions_shared(visual, window, thread_id);
     let end = draw_steady_frame(visual, window);
     focus_composer(visual, window);
     support::press(visual, "home");
@@ -408,6 +414,7 @@ fn frame_work_matches_between_100_and_10000_rows_at_ends_and_active_run(cx: &mut
     );
     open_thought_row(&mut visual);
     let small_active = draw_steady_frame(&mut visual, window);
+    assert_row_positions_shared(&mut visual, window, "small active");
 
     open_thread(
         &mut visual,
@@ -416,9 +423,13 @@ fn frame_work_matches_between_100_and_10000_rows_at_ends_and_active_run(cx: &mut
     );
     open_thought_row(&mut visual);
     let large_active = draw_steady_frame(&mut visual, window);
+    assert_row_positions_shared(&mut visual, window, "large active");
 
     assert_eq!(small_active.rows_visited, large_active.rows_visited);
     assert!(large_active.rows_visited <= MAX_ACTIVE_ROWS_VISITED);
+    assert!(small_active.run_lookups > 0);
+    assert_eq!(small_active.run_lookups, large_active.run_lookups);
+    assert!(large_active.run_lookups <= MAX_ACTIVE_RUN_LOOKUPS);
     assert_eq!(small_active.rows_rendered, large_active.rows_rendered);
     assert!(large_active.rows_rendered < MAX_VISIBLE_ROWS_RENDERED);
     assert_eq!(
@@ -426,7 +437,6 @@ fn frame_work_matches_between_100_and_10000_rows_at_ends_and_active_run(cx: &mut
         large_active.link_sources_checked
     );
     assert!(large_active.link_sources_checked < MAX_VISIBLE_ROWS_RENDERED);
-    assert_eq!(large_active.row_positions_copied, 0);
 }
 
 fn check_link_hover_and_focus(visual: &mut VisualTestContext, window: AnyWindowHandle) {
@@ -457,11 +467,11 @@ fn check_link_hover_and_focus(visual: &mut VisualTestContext, window: AnyWindowH
     assert!(focused_work.link_sources_checked <= MAX_LINK_SOURCES_WHEN_FOCUSED);
 }
 
-fn check_selection_clear(visual: &mut VisualTestContext, window: AnyWindowHandle) {
-    let selector = format!("timeline-assistant-text-a{SMALL_ROW_COUNT}");
+fn check_selection_clear(visual: &mut VisualTestContext, window: AnyWindowHandle, count: usize) {
+    let selector = format!("timeline-assistant-text-a{count}");
     let row = support::bounds_of(visual, &selector).expect("assistant text bounds");
-    let start = point(row.origin.x + px(8.0), row.center().y);
-    let end = point(row.origin.x + px(80.0), row.center().y);
+    let start = point(row.origin.x + px(DRAG_START_OFFSET_PX), row.center().y);
+    let end = point(row.origin.x + px(DRAG_END_OFFSET_PX), row.center().y);
     visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
     visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
@@ -475,7 +485,7 @@ fn check_selection_clear(visual: &mut VisualTestContext, window: AnyWindowHandle
         .debug_bounds("timeline-list")
         .expect("timeline list bounds");
     visual.simulate_click(
-        point(list.origin.x + px(4.0), row.center().y),
+        point(list.origin.x + px(CLEAR_CLICK_INSET_PX), row.center().y),
         Modifiers::none(),
     );
     settle(visual);
@@ -483,8 +493,27 @@ fn check_selection_clear(visual: &mut VisualTestContext, window: AnyWindowHandle
         view.timeline_has_selection(cx)
     });
     assert!(!after_clear, "expected click outside to clear selection");
-    let after_work = draw_steady_frame(visual, window);
-    assert_eq!(after_work.row_positions_copied, 0);
+    let _ = draw_steady_frame(visual, window);
+    assert_row_positions_shared(visual, window, "selection clear");
+}
+
+fn drag_thumb_to_middle(visual: &mut VisualTestContext) {
+    let (bar, thumb) = bar_and_thumb(visual);
+    visual.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(visual);
+    let mid_y = bar.origin.y + px(bar.size.height.as_f32() * MIDDLE_TRACK_FRACTION);
+    visual.simulate_mouse_move(
+        point(thumb.center().x, mid_y),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    settle(visual);
+    visual.simulate_mouse_up(
+        point(px(OUTSIDE_X), px(OUTSIDE_Y)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    settle(visual);
 }
 
 #[gpui::test]
@@ -502,36 +531,32 @@ fn frame_work_in_middle_link_hints_and_selection_clear(cx: &mut TestAppContext) 
         window,
         make_thread_data(LARGE_THREAD_ID, LARGE_ROW_COUNT, false),
     );
-    let (bar, thumb) = bar_and_thumb(&mut visual);
-    visual.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut visual);
-    let mid_y = bar.origin.y + px(bar.size.height.as_f32() / 2.0);
-    visual.simulate_mouse_move(
-        point(thumb.center().x, mid_y),
-        Some(MouseButton::Left),
-        Modifiers::default(),
-    );
-    settle(&mut visual);
-    visual.simulate_mouse_up(
-        point(px(OUTSIDE_X), px(OUTSIDE_Y)),
-        MouseButton::Left,
-        Modifiers::default(),
-    );
-    settle(&mut visual);
+    drag_thumb_to_middle(&mut visual);
     let large_mid = draw_steady_frame(&mut visual, window);
     assert_eq!(large_mid.rows_visited, 0);
+    assert_eq!(large_mid.run_lookups, 0);
     assert_eq!(large_mid.link_sources_checked, 0);
-    assert_eq!(large_mid.row_positions_copied, 0);
+    assert_row_positions_shared(&mut visual, window, "large middle");
     assert!(large_mid.rows_rendered < MAX_VISIBLE_ROWS_RENDERED);
     assert!(
-        large_mid.rows_rendered.abs_diff(small_end.rows_rendered) <= 4,
+        large_mid.rows_rendered.abs_diff(small_end.rows_rendered) <= MIDDLE_RENDERED_ROW_TOLERANCE,
         "middle rows_rendered={} vs small_end={}",
         large_mid.rows_rendered,
         small_end.rows_rendered
     );
 
-    open_thread(&mut visual, window, link_thread_data(SMALL_ROW_COUNT));
-    check_link_hover_and_focus(&mut visual, window);
-    open_thread(&mut visual, window, selection_thread_data(SMALL_ROW_COUNT));
-    check_selection_clear(&mut visual, window);
+    for (thread_id, count) in [
+        (LINK_SMALL_THREAD_ID, SMALL_ROW_COUNT),
+        (LINK_LARGE_THREAD_ID, LARGE_ROW_COUNT),
+    ] {
+        open_thread(&mut visual, window, link_thread_data(thread_id, count));
+        check_link_hover_and_focus(&mut visual, window);
+    }
+    for (thread_id, count) in [
+        (SELECT_SMALL_THREAD_ID, SMALL_ROW_COUNT),
+        (SELECT_LARGE_THREAD_ID, LARGE_ROW_COUNT),
+    ] {
+        open_thread(&mut visual, window, selection_thread_data(thread_id, count));
+        check_selection_clear(&mut visual, window, count);
+    }
 }

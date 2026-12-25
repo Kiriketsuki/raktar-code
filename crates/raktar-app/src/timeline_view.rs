@@ -1,7 +1,7 @@
 //! GPUI view state and scrolling of the conversation timeline of spec 11.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 #[cfg(test)]
@@ -31,14 +31,14 @@ use crate::timeline_rows::{EarlyMessage, TimelineRow};
 use crate::timeline_scroll_model::{PendingPersonScroll, PersonScrollKind};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
-    GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_entries_and_ranges, clock_style,
-    distance_from_end, place_from_top, prune_focus, restore_parsed_place, restore_place, row_id,
+    GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, clock_style, distance_from_end,
+    place_from_top,
 };
 
 pub use frame_work::TimelineFrameWork;
 pub use timeline_bar::TIMELINE_SCROLL_BAR_ID;
 use timeline_bar::TimelineScrollTarget;
-use timeline_place::{CapturedPlace, ScrollAnchor};
+use timeline_place::ScrollAnchor;
 use timeline_text::TextSource;
 
 #[cfg(test)]
@@ -65,6 +65,25 @@ impl Default for ScrollRuntimeState {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ChromeState {
+    pub(super) hovered: Option<String>,
+    pub(super) note: Option<ThreadNote>,
+    pub(super) hovered_link_sources:
+        Vec<gpui::WeakEntity<crate::message_text_view::MessageTextView>>,
+    pub(super) focused_link_source:
+        RefCell<Option<gpui::WeakEntity<crate::message_text_view::MessageTextView>>>,
+}
+
+impl ChromeState {
+    fn clear(&mut self) {
+        self.hovered = None;
+        self.note = None;
+        self.hovered_link_sources.clear();
+        *self.focused_link_source.borrow_mut() = None;
+    }
+}
+
 pub struct TimelineView {
     pub(crate) model: TimelineModel,
     pub(crate) approval: ApprovalViewState,
@@ -86,10 +105,7 @@ pub struct TimelineView {
     // Count of timeline row entries plus queue tail entries, excluding the history header slot.
     pub(crate) entry_count: usize,
     text_sources: HashMap<String, TextSource>,
-    pub(super) hovered_link_sources:
-        Vec<gpui::WeakEntity<crate::message_text_view::MessageTextView>>,
-    pub(super) focused_link_source:
-        RefCell<Option<gpui::WeakEntity<crate::message_text_view::MessageTextView>>>,
+    pub(super) chrome: ChromeState,
     text_blocks: TextBlocks,
     text_heights: TextHeights,
     dirty_sources: BTreeSet<String>,
@@ -98,8 +114,6 @@ pub struct TimelineView {
     container_focus: FocusHandle,
     free_focus: Option<FocusHandle>,
     pub(crate) focus: FocusMap,
-    hovered: Option<String>,
-    note: Option<ThreadNote>,
     started: Instant,
     last_column_width: f32,
     area_width: f32,
@@ -127,7 +141,6 @@ impl TimelineView {
     }
 
     fn new_inner(free_focus: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
-        let started = cx.background_executor().now();
         let (list, bar_target, scroll_bar) = Self::new_scroll_parts(cx);
         Self {
             model: TimelineModel::new(),
@@ -149,8 +162,7 @@ impl TimelineView {
             expanded: Rc::new(BTreeSet::new()),
             entry_count: 0,
             text_sources: HashMap::new(),
-            hovered_link_sources: Vec::new(),
-            focused_link_source: RefCell::new(None),
+            chrome: ChromeState::default(),
             text_blocks: Rc::new(RefCell::new(HashMap::new())),
             text_heights: Rc::new(RefCell::new(TextHeightCache::new())),
             dirty_sources: BTreeSet::new(),
@@ -159,9 +171,7 @@ impl TimelineView {
             container_focus: cx.focus_handle(),
             free_focus,
             focus: Rc::new(RefCell::new(HashMap::new())),
-            hovered: None,
-            note: None,
-            started,
+            started: cx.background_executor().now(),
             last_column_width: 0.0,
             area_width: 0.0,
             #[cfg(test)]
@@ -232,8 +242,7 @@ impl TimelineView {
         self.expanded = Rc::new(BTreeSet::new());
         self.entry_count = 0;
         self.text_sources.clear();
-        self.hovered_link_sources.clear();
-        *self.focused_link_source.borrow_mut() = None;
+        self.chrome.clear();
         self.text_blocks = Rc::new(RefCell::new(HashMap::new()));
         self.text_heights.borrow_mut().clear();
         self.dirty_sources.clear();
@@ -242,8 +251,6 @@ impl TimelineView {
         self.tool_views.clear();
         self.queue_tail.clear();
         self.selection.clear();
-        self.hovered = None;
-        self.note = None;
         self.history.header = false;
         self.clear_pending_anchor_gap();
         self.list.reset(0);
@@ -254,9 +261,9 @@ impl TimelineView {
     pub(crate) fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.sync_clock(cx);
         let next_note = data.as_ref().and_then(|value| value.note);
-        let note_visibility_changed = self.note.is_some() != next_note.is_some();
-        let note_changed = self.note != next_note;
-        self.note = next_note;
+        let note_visibility_changed = self.chrome.note.is_some() != next_note.is_some();
+        let note_changed = self.chrome.note != next_note;
+        self.chrome.note = next_note;
         let before_history = self.model.history_phase().clone();
         let change = self.model.apply_thread_data_change(data.as_ref());
         let history_changed = *self.model.history_phase() != before_history;
@@ -333,13 +340,13 @@ impl TimelineView {
     pub(crate) fn set_hovered(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
         let next = if hovered {
             Some(id.to_string())
-        } else if self.hovered.as_deref() == Some(id) {
+        } else if self.chrome.hovered.as_deref() == Some(id) {
             None
         } else {
-            self.hovered.clone()
+            self.chrome.hovered.clone()
         };
-        if next != self.hovered {
-            self.hovered = next;
+        if next != self.chrome.hovered {
+            self.chrome.hovered = next;
             cx.notify();
         }
     }
@@ -454,211 +461,6 @@ impl TimelineView {
         self.model.leave_thread(&first_row, block_index, offset);
     }
 
-    pub(crate) fn sync_rows_full(&mut self, cx: &mut Context<Self>) {
-        self.sync_rows_with_policy(false, cx);
-    }
-
-    pub(super) fn sync_rows_with_policy(&mut self, preserve_anchor: bool, cx: &mut Context<Self>) {
-        let previous = self.capture_place();
-        self.sync_rows_with_policy_and_place(preserve_anchor, previous, cx);
-    }
-
-    fn sync_rows_with_policy_and_place(
-        &mut self,
-        preserve_anchor: bool,
-        previous: CapturedPlace,
-        cx: &mut Context<Self>,
-    ) {
-        self.clear_pending_follow();
-        #[cfg(test)]
-        {
-            self.full_sync_count = self.full_sync_count.saturating_add(1);
-        }
-        let header_gap = if preserve_anchor {
-            self.capture_header_gap()
-        } else {
-            None
-        };
-        let (next_entries, next_ranges) = self.rebuild_row_entries(cx);
-        self.rows_generation = self.rows_generation.wrapping_add(1);
-        let new = next_entries
-            .len()
-            .saturating_add(self.queue_tail.entry_count());
-        if new == 0 || self.model.shows_empty_note() {
-            self.scroll_bar.update(cx, |bar, cx| bar.cancel_drag(cx));
-            self.bar_target.cancel();
-        }
-        self.reset_list_for_entries(new);
-        *self.entries.borrow_mut() = next_entries;
-        self.entry_ranges = next_ranges;
-        self.expanded = Rc::new(self.model.expanded_rows().clone());
-        self.entry_count = new;
-        prune_focus(&self.focus, &self.row_positions);
-        let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
-        self.approval.retain_ids(&keep_ids);
-        self.text_heights.borrow_mut().retain_ids(&keep_ids);
-        self.sync_selection_snapshot_full(cx);
-        if preserve_anchor {
-            self.pending_place = None;
-            self.pinned_to_end = false;
-            let anchor = previous.anchor.and_then(ScrollAnchor::into_item_anchor);
-            self.restore_previous_place(CapturedPlace {
-                anchor,
-                visible: previous.visible,
-            });
-            self.apply_header_gap(header_gap);
-        } else {
-            self.clear_pending_anchor_gap();
-            self.restore_or_follow(previous);
-        }
-        self.sync_bar_row_ids();
-    }
-
-    fn rebuild_row_entries(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> (Vec<TimelineEntry>, Vec<Range<usize>>) {
-        let next_rows = self.model.rows().to_vec();
-        let mut positions = HashMap::with_capacity(next_rows.len());
-        for (index, row) in next_rows.iter().enumerate() {
-            positions.insert(row_id(row), index);
-        }
-        self.row_positions = Rc::new(positions);
-        *self.rows.borrow_mut() = next_rows;
-        self.sync_text_sources_full(cx);
-        let block_counts: HashMap<String, usize> = self
-            .text_sources
-            .iter()
-            .map(|(id, state)| (id.clone(), state.block_count))
-            .collect();
-        let rows = self.rows.borrow();
-        build_entries_and_ranges(&rows, &block_counts)
-    }
-
-    pub(super) fn resolve_parsed_place(&mut self, id: &str) {
-        let Some(place) = self.pending_place.clone() else {
-            return;
-        };
-        if place.first_row != id {
-            return;
-        }
-        let entries = self.entries.borrow();
-        let rows = self.rows.borrow();
-        restore_parsed_place(&self.list, &entries, &rows, self.header_offset(), &place);
-        drop(rows);
-        drop(entries);
-        self.pending_place = None;
-    }
-
-    fn restore_or_follow(&mut self, previous: CapturedPlace) {
-        self.pinned_to_end = false;
-        if self.should_follow_end() {
-            self.pending_place = None;
-            if self.list_item_count() > 0 {
-                self.list.scroll_to_end();
-            }
-        } else if let Some(place) = self.pending_place.clone() {
-            if self.try_restore_place(&place) {
-                self.pending_place = None;
-            }
-        } else {
-            self.restore_previous_place(previous);
-        }
-    }
-
-    pub(super) fn update_changed_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(next_row) = self.model.rows().get(index).cloned() else {
-            return;
-        };
-        self.clear_pending_follow();
-        {
-            let mut rows = self.rows.borrow_mut();
-            if let Some(slot) = rows.get_mut(index) {
-                *slot = next_row.clone();
-            }
-        }
-        self.rows_generation = self.rows_generation.wrapping_add(1);
-        self.ensure_row_source(index, &next_row, cx);
-        let _ = self.sync_selection_snapshot_after_model_change(cx);
-        self.remeasure_row(index);
-        if self.should_follow_end() && self.list_item_count() > 0 {
-            self.list.scroll_to_end();
-        }
-        if let Some(place) = self.pending_place.clone()
-            && self.try_restore_place(&place)
-        {
-            self.pending_place = None;
-        }
-    }
-
-    pub(super) fn sync_row_at(&mut self, index: usize) {
-        let Some(next_row) = self.model.rows().get(index).cloned() else {
-            return;
-        };
-        {
-            let mut rows = self.rows.borrow_mut();
-            if let Some(slot) = rows.get_mut(index) {
-                *slot = next_row;
-            }
-        }
-        self.rows_generation = self.rows_generation.wrapping_add(1);
-        self.remeasure_row(index);
-    }
-
-    pub(super) fn remeasure_row(&self, index: usize) {
-        let Some(range) = self.entry_ranges.get(index).cloned() else {
-            return;
-        };
-        if range.start < range.end {
-            self.remeasure_entries(range);
-        }
-    }
-
-    pub(super) fn remeasure_header(&self) {
-        self.bar_target.clear_pending_correction();
-        self.list.remeasure_items(0..1);
-    }
-
-    pub(super) fn remeasure_entries(&self, range: Range<usize>) {
-        self.bar_target.clear_pending_correction();
-        #[cfg(test)]
-        {
-            self.remeasure_log
-                .borrow_mut()
-                .push((range.start, range.end));
-        }
-        let header = self.header_offset();
-        self.list
-            .remeasure_items(range.start.saturating_add(header)..range.end.saturating_add(header));
-    }
-
-    pub(super) fn try_restore_place(&mut self, place: &KeptPlace) -> bool {
-        if let Some(done) = self.try_restore_tail_place(place) {
-            return done;
-        }
-        let thread_loaded = self.model.has_loaded_thread();
-        let header = self.header_offset();
-        let (restored, pin_end) = {
-            let entries = self.entries.borrow();
-            let rows = self.rows.borrow();
-            if restore_place(&self.list, &entries, &rows, thread_loaded, header, place) {
-                let missing = !rows.iter().any(|row| row_id(row) == place.first_row);
-                (true, place.at_end && missing)
-            } else if !thread_loaded || self.text_sources.contains_key(&place.first_row) {
-                (false, false)
-            } else {
-                (
-                    restore_parsed_place(&self.list, &entries, &rows, header, place),
-                    false,
-                )
-            }
-        };
-        if pin_end {
-            self.pinned_to_end = true;
-            self.clear_pending_anchor_gap();
-        }
-        restored
-    }
     fn on_prepaint_settled(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
         let heights_changed = self.bar_target.record_visible_heights();
         if self.bar_target.apply_one_time_correction() {
@@ -698,6 +500,13 @@ impl TimelineView {
             .saturating_add(self.approval.frame_copied_bytes());
         work.total_approval_text_bytes_copied = self.approval.total_copied_bytes();
         work
+    }
+
+    pub fn row_positions_shared(&self) -> bool {
+        Rc::ptr_eq(
+            &self.row_positions,
+            &self.selection.snapshot.borrow().row_positions,
+        )
     }
 }
 
@@ -778,5 +587,7 @@ mod timeline_queue;
 mod timeline_render;
 mod timeline_scroll;
 mod timeline_selection_host;
+mod timeline_selection_scroll;
+mod timeline_sync;
 mod timeline_text;
 mod tool_row_host;

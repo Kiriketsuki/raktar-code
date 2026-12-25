@@ -45,12 +45,12 @@ impl TimelineView {
                 MessageTextEvent::HoverChanged => {
                     let id = source.entity_id();
                     let hovered = source.read(cx).has_hovered_link();
-                    view.hovered_link_sources.retain(|weak| {
+                    view.chrome.hovered_link_sources.retain(|weak| {
                         weak.upgrade()
                             .is_some_and(|entity| entity.entity_id() != id)
                     });
                     if hovered {
-                        view.hovered_link_sources.push(source.downgrade());
+                        view.chrome.hovered_link_sources.push(source.downgrade());
                     }
                     cx.notify();
                 }
@@ -127,7 +127,7 @@ impl TimelineView {
     }
 
     pub(super) fn add_note(&self, mut root: gpui::Div, theme: &Theme) -> gpui::Div {
-        if let Some(text) = self.note.map(note_text) {
+        if let Some(text) = self.chrome.note.map(note_text) {
             root = root.child(note_row(note_line(theme, "timeline-note", text)));
         }
         root
@@ -193,7 +193,7 @@ impl TimelineView {
     }
 
     fn active_link_hint(&self, window: &Window, cx: &App) -> Option<String> {
-        for weak in &self.hovered_link_sources {
+        for weak in &self.chrome.hovered_link_sources {
             if let Some(source) = weak.upgrade() {
                 self.frame_work.add_link_sources_checked(1);
                 if let Some(hint) = source.read(cx).active_link_hint(window) {
@@ -210,7 +210,7 @@ impl TimelineView {
     }
 
     fn focused_link_hint(&self, window: &Window, cx: &App) -> Option<String> {
-        let cached = self.focused_link_source.borrow().clone();
+        let cached = self.chrome.focused_link_source.borrow().clone();
         if let Some(weak) = cached
             && let Some(source) = weak.upgrade()
         {
@@ -227,7 +227,7 @@ impl TimelineView {
             if let Some(state) = self.text_sources.get(row.item_id()) {
                 self.frame_work.add_link_sources_checked(1);
                 if let Some(hint) = state.source.read(cx).active_link_hint(window) {
-                    *self.focused_link_source.borrow_mut() = Some(state.source.downgrade());
+                    *self.chrome.focused_link_source.borrow_mut() = Some(state.source.downgrade());
                     return Some(hint);
                 }
             }
@@ -235,11 +235,11 @@ impl TimelineView {
         for reasoning in self.tool_views.reasoning.values() {
             self.frame_work.add_link_sources_checked(1);
             if let Some(hint) = reasoning.entity.read(cx).active_link_hint(window) {
-                *self.focused_link_source.borrow_mut() = Some(reasoning.entity.downgrade());
+                *self.chrome.focused_link_source.borrow_mut() = Some(reasoning.entity.downgrade());
                 return Some(hint);
             }
         }
-        *self.focused_link_source.borrow_mut() = None;
+        *self.chrome.focused_link_source.borrow_mut() = None;
         None
     }
 }

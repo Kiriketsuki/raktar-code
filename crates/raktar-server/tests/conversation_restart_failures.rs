@@ -23,6 +23,7 @@ const REQUEST_LOG_FILE: &str = "requests.txt";
 const FAILED_STATUS: &str = "failed";
 const WARNING_STATUS: &str = "warning";
 const NOTICE_ITEM_TYPE: &str = "notice";
+const ERROR_ITEM_TYPE: &str = "error";
 
 fn read_conversation_record(home: &TempHome) -> Option<String> {
     let store = Store::open(state_home::database_path(&home.path)).expect("read store");
@@ -61,7 +62,9 @@ fn error_items_for_run<'a>(
         .map(|items| {
             items
                 .iter()
-                .filter(|item| item["type"] == "error" && item["run_id"].as_str() == Some(run_id))
+                .filter(|item| {
+                    item["type"] == ERROR_ITEM_TYPE && item["run_id"].as_str() == Some(run_id)
+                })
                 .collect()
         })
         .unwrap_or_default()

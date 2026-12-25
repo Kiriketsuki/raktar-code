@@ -39,8 +39,8 @@ const STATUS_CANCELLED: &str = "cancelled";
 const STATUS_COMPLETED: &str = "completed";
 
 struct Harness {
-    _home: TempHome,
     _guard: ShellGuard,
+    _home: TempHome,
     shell: SharedShell,
     log_path: PathBuf,
     gate_path: PathBuf,
@@ -85,8 +85,8 @@ fn start_harness(cx: &mut TestAppContext, name: &str) -> (Harness, String) {
     );
     let (window, visual) = open_fresh_window(cx, home.path());
     let mut harness = Harness {
-        _home: home,
         _guard: guard,
+        _home: home,
         shell,
         log_path,
         gate_path,
@@ -171,7 +171,7 @@ impl Harness {
             if done(self) {
                 return;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            assert!(Instant::now() < deadline, "{}", self.timeout_message(label));
             thread::sleep(POLL_STEP);
         }
     }
@@ -188,9 +188,14 @@ impl Harness {
             if done(self) {
                 return;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            assert!(Instant::now() < deadline, "{}", self.timeout_message(label));
             thread::sleep(POLL_STEP);
         }
+    }
+
+    fn timeout_message(&self, label: &str) -> String {
+        let lines = self.log_lines();
+        format!("timed out waiting for {label}, agent log: {lines:?}")
     }
 
     fn send_start_and_wait_first_card(&mut self) -> String {

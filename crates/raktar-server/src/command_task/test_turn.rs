@@ -7,7 +7,8 @@ use raktar_core::{
     TurnEndState, TurnEnded, WORK_STYLE_NORMAL, apply, decide_turn_ended, thread_stream,
 };
 use raktar_messages::{
-    ApprovalRequestRecord, AttemptRecord, Event, RunRecord, ThreadRecord, ToValue,
+    APPROVAL_ANSWER_STATE_UNAVAILABLE, APPROVAL_REQUEST_STATE_PENDING, ApprovalRequestRecord,
+    AttemptRecord, Event, RunRecord, ThreadRecord, ToValue,
 };
 
 const TEST_TIME: &str = "2027-01-01T00:00:00Z";
@@ -131,9 +132,9 @@ pub(super) fn seed_test_unavailable_request(
     let record = ApprovalRequestRecord {
         request_id: request_id.to_string(),
         kind: "command".to_string(),
-        state: "pending".to_string(),
+        state: APPROVAL_REQUEST_STATE_PENDING.to_string(),
         approval_decision: None,
-        answer_state: "unavailable".to_string(),
+        answer_state: APPROVAL_ANSWER_STATE_UNAVAILABLE.to_string(),
         reason: None,
         created_at: TEST_TIME.to_string(),
         resolved_at: None,

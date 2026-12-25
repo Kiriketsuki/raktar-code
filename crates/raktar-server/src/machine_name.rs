@@ -192,9 +192,11 @@ fn resolve_macos_name(lookup: &dyn MachineNameLookup) -> Option<String> {
 }
 
 fn resolve_linux_name(lookup: &dyn MachineNameLookup) -> Option<String> {
-    let base_name =
-        resolve_linux_pretty_name(lookup).or_else(|| resolve_system_host_name(lookup))?;
-    Some(apply_wsl_mark(base_name, lookup.wsl_info()))
+    if let Some(pretty_name) = resolve_linux_pretty_name(lookup) {
+        return Some(pretty_name);
+    }
+    let host_name = resolve_system_host_name(lookup)?;
+    Some(apply_wsl_mark(host_name, lookup.wsl_info()))
 }
 
 fn resolve_linux_pretty_name(lookup: &dyn MachineNameLookup) -> Option<String> {

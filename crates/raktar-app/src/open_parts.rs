@@ -29,6 +29,29 @@ impl OpenParts {
         next
     }
 
+    pub fn open_above(self, part: impl Into<String>, anchor: &str) -> Self {
+        let id = part.into();
+        let mut next = self.remove(&id);
+        let entry = OpenPart { id, busy: false };
+        if let Some(pos) = next.stack.iter().position(|item| item.id == anchor) {
+            next.stack.insert(pos + 1, entry);
+        } else {
+            next.stack.push(entry);
+        }
+        next
+    }
+
+    pub fn has_part_above(&self, anchor: &str, ignored: &[&str], ignored_suffix: &str) -> bool {
+        let Some(pos) = self.stack.iter().position(|item| item.id == anchor) else {
+            return false;
+        };
+        self.stack
+            .get(pos + 1..)
+            .unwrap_or(&[])
+            .iter()
+            .any(|item| !item.id.ends_with(ignored_suffix) && !ignored.contains(&item.id.as_str()))
+    }
+
     pub fn remove(self, part: &str) -> Self {
         let stack = self
             .stack

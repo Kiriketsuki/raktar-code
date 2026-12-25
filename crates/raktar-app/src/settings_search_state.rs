@@ -17,10 +17,11 @@ use crate::settings_basic_page::{ROW_CLOCK_ID, ROW_LANGUAGE_ID};
 use crate::settings_composer_page::ROW_SEND_ID;
 use crate::settings_look_page::ROW_APPEARANCE_ID;
 use crate::settings_model::{SettingsFrame, SettingsGroup, SettingsPageId, pages_in_group};
-use crate::settings_screen::{FocusEntry, ScrollTarget, SettingsScreen};
+use crate::settings_screen::{FocusEntry, SETTINGS_PART_ID, ScrollTarget, SettingsScreen};
 use crate::settings_scroll::ScrollRowKey;
 use crate::settings_search_model::{
-    SearchOutcome, SearchResult, has_search_text, search_available_settings,
+    SearchOutcome, SearchPartsInput, SearchPartsPlan, SearchResult, has_search_text,
+    resolve_search_parts, search_available_settings,
 };
 use crate::settings_search_texts as search_texts;
 use crate::text_field::{TextConfig, TextEvent, TextFieldProps, TextFieldView, TextKey, TextModel};
@@ -31,6 +32,7 @@ use crate::theme::{
 
 const SETTINGS_SEARCH_PANEL_PART_ID: &str = "settings-search-panel";
 const SETTINGS_SEARCH_QUERY_PART_ID: &str = "settings-search-query";
+const SEARCH_PART_IDS: &[&str] = &[SETTINGS_SEARCH_PANEL_PART_ID, SETTINGS_SEARCH_QUERY_PART_ID];
 const SETTINGS_SEARCH_OVERLAY_BAR_ID: &str = "scroll-bar-settings-search-overlay";
 const WIDTH_EPSILON: f32 = 0.01;
 const OVERLAY_RIGHT_MARGIN: f32 = 8.0;
@@ -179,21 +181,26 @@ impl SettingsScreen {
         self.ensure_search_field(width, window, cx);
         let previous = self.search.last_narrow;
         self.search.last_narrow = Some(narrow);
-        if previous == Some(true) && !narrow {
-            if self.search.overlay_open {
-                self.close_narrow_overlay_for_widen(cx);
-            }
-            if has_search_text(&self.search.query) && !self.dialog.read(cx).is_open() {
-                self.register_query_part(cx);
-            }
-        } else if previous == Some(false)
-            && narrow
-            && has_search_text(&self.search.query)
-            && !self.search.overlay_open
-            && !self.dialog.read(cx).is_open()
-        {
-            self.open_narrow_overlay_for_shrink(cx);
+        let part_above = self
+            .open_parts
+            .read(cx)
+            .has_part_above(SETTINGS_PART_ID, SEARCH_PART_IDS);
+        let plan = resolve_search_parts(SearchPartsInput {
+            previous_narrow: previous,
+            narrow,
+            has_text: has_search_text(&self.search.query),
+            overlay_open: self.search.overlay_open,
+            part_above_settings: part_above,
+        });
+        if self.search.overlay_open && !plan.overlay_open {
+            self.search.suppress_trigger_click = false;
+            let bar = self.search.overlay_bar.clone();
+            bar.update(cx, |bar, cx| bar.cancel_drag(cx));
+        } else if !self.search.overlay_open && plan.overlay_open {
+            self.search.overlay_focus_return = FocusReturn::new();
         }
+        self.search.overlay_open = plan.overlay_open;
+        self.sync_search_open_parts(plan, cx);
         if self.search.pending_focus.is_some() {
             let weak = cx.entity().downgrade();
             window.defer(cx, move |window, cx| {
@@ -204,20 +211,24 @@ impl SettingsScreen {
         }
     }
 
-    fn close_narrow_overlay_for_widen(&mut self, cx: &mut Context<Self>) {
-        self.search.overlay_open = false;
-        self.search.suppress_trigger_click = false;
-        let bar = self.search.overlay_bar.clone();
-        bar.update(cx, |bar, cx| bar.cancel_drag(cx));
-        self.open_parts
-            .update(cx, |state, _| state.close(SETTINGS_SEARCH_PANEL_PART_ID));
-    }
-
-    fn open_narrow_overlay_for_shrink(&mut self, cx: &mut Context<Self>) {
-        self.search.overlay_focus_return = FocusReturn::new();
-        self.search.overlay_open = true;
-        self.register_narrow_panel_part(cx);
-        self.register_query_part(cx);
+    fn sync_search_open_parts(&self, plan: SearchPartsPlan, cx: &mut Context<Self>) {
+        if plan.panel_part {
+            self.register_narrow_panel_part(cx);
+        } else {
+            self.open_parts
+                .update(cx, |state, _| state.close(SETTINGS_SEARCH_PANEL_PART_ID));
+        }
+        if plan.query_part {
+            let anchor = if plan.panel_part {
+                SETTINGS_SEARCH_PANEL_PART_ID
+            } else {
+                SETTINGS_PART_ID
+            };
+            self.register_query_part(anchor, cx);
+        } else {
+            self.open_parts
+                .update(cx, |state, _| state.close(SETTINGS_SEARCH_QUERY_PART_ID));
+        }
     }
 
     fn ensure_search_field(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -281,8 +292,7 @@ impl SettingsScreen {
         self.nav_pending_scroll.clear();
         if !has_search_text(&query) {
             self.search.clear_query_and_results();
-            self.open_parts
-                .update(cx, |state, _| state.close(SETTINGS_SEARCH_QUERY_PART_ID));
+            self.sync_current_search_parts(cx);
             cx.notify();
             return;
         }
@@ -298,11 +308,27 @@ impl SettingsScreen {
         self.search.query = query;
         self.search.results = results;
         self.search.outcome = outcome;
-        self.register_query_part(cx);
+        self.sync_current_search_parts(cx);
         cx.notify();
     }
 
-    fn register_query_part(&self, cx: &mut Context<Self>) {
+    fn sync_current_search_parts(&self, cx: &mut Context<Self>) {
+        let narrow = self.search.last_narrow.unwrap_or(false);
+        let part_above = self
+            .open_parts
+            .read(cx)
+            .has_part_above(SETTINGS_PART_ID, SEARCH_PART_IDS);
+        let plan = resolve_search_parts(SearchPartsInput {
+            previous_narrow: Some(narrow),
+            narrow,
+            has_text: has_search_text(&self.search.query),
+            overlay_open: self.search.overlay_open,
+            part_above_settings: part_above,
+        });
+        self.sync_search_open_parts(plan, cx);
+    }
+
+    fn register_query_part(&self, anchor: &str, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
         let handler: CloseHandler = Box::new(move |window, cx| {
             let updated = weak.update(cx, |view, cx| view.clear_search_from_escape(window, cx));
@@ -311,7 +337,7 @@ impl SettingsScreen {
             }
         });
         self.open_parts.update(cx, |state, _| {
-            state.open(SETTINGS_SEARCH_QUERY_PART_ID.to_string(), handler)
+            state.open_above(SETTINGS_SEARCH_QUERY_PART_ID.to_string(), anchor, handler)
         });
     }
 
@@ -326,7 +352,11 @@ impl SettingsScreen {
             }
         });
         self.open_parts.update(cx, |state, _| {
-            state.open(SETTINGS_SEARCH_PANEL_PART_ID.to_string(), handler)
+            state.open_above(
+                SETTINGS_SEARCH_PANEL_PART_ID.to_string(),
+                SETTINGS_PART_ID,
+                handler,
+            )
         });
     }
 
@@ -374,10 +404,7 @@ impl SettingsScreen {
         }
         self.search.overlay_focus_return.remember(window, cx);
         self.search.overlay_open = true;
-        self.register_narrow_panel_part(cx);
-        if has_search_text(&self.search.query) {
-            self.register_query_part(cx);
-        }
+        self.sync_current_search_parts(cx);
         let vp = window.viewport_size();
         let frame = SettingsFrame::for_window(vp.width.as_f32(), vp.height.as_f32());
         self.ensure_search_field(overlay_field_width(frame.width), window, cx);

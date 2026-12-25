@@ -144,3 +144,133 @@ fn m4_tab_through_wide_results_and_pages_scrolls_focused_row_into_view(cx: &mut 
     }
     assert_row_inside_nav_scroll(&mut visual, NAV_PROVIDERS_ID);
 }
+
+const DIALOG_CONFIRM_ID: &str = "dialog-confirm";
+const RESTORE_BUTTON_ID: &str = "settings-restore-defaults";
+const PROVIDERS_RESET_BUTTON_ID: &str = "providers-settings-reset-button";
+const QUERY_EXECUTABLE: &str = "executable";
+const RESIZE_WIDE_WIDTH: i32 = 1000;
+
+fn connect_rejected_settings_env(visual: &mut VisualTestContext, window: gpui::AnyWindowHandle) {
+    let snapshot = raktar_app::shell_runner::ShellSnapshot {
+        view: raktar_app::local_connection::LocalConnectionView {
+            state: raktar_client::ConnectionState::Connected,
+            reason: None,
+            identity: Some("env-1".to_string()),
+            startup_notice: None,
+            caches: Default::default(),
+        },
+        server_ready: true,
+        readiness_seen: true,
+    };
+    let env = raktar_app::environment_data::EnvironmentViewData::Live(std::sync::Arc::new(
+        raktar_app::environment_parts::EnvironmentParts {
+            environment_profile: std::sync::Arc::new(serde_json::json!({
+                "environment_identity": "env-1",
+                "display_name": "Work"
+            })),
+            server_settings: std::sync::Arc::new(serde_json::json!({
+                "display_name": "Work",
+                "problem": {
+                    "kind": raktar_wire::SETTINGS_FILE_REJECTED,
+                    "message": "Invalid settings file"
+                }
+            })),
+            keyboard_bindings: std::sync::Arc::new(
+                raktar_app::environment_bindings::KeyboardBindings::default(),
+            ),
+            provider_records: std::sync::Arc::new(serde_json::json!([])),
+            local_agent_settings: std::sync::Arc::new(Vec::new()),
+            startup_report: std::sync::Arc::new(None),
+        },
+    ));
+    super::with_main_view(visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            raktar_app::shell_runner::ShellEvent::Snapshot(snapshot),
+            std::time::Duration::ZERO,
+            cx,
+        );
+        view.apply_environment_data(env, cx);
+        view.poll_at(std::time::Duration::ZERO, cx);
+    });
+    support::draw(visual);
+}
+
+fn assert_restore_dialog_resize_escape(
+    visual: &mut VisualTestContext,
+    window: gpui::AnyWindowHandle,
+) {
+    visual.update(|_, app| {
+        app.set_global(
+            raktar_app::preferences::DevicePreferences::defaults()
+                .with_appearance_mode(raktar_app::preferences::AppearanceMode::Dark),
+        );
+    });
+    resize_and_draw(visual, RESIZE_WIDE_WIDTH, THRESHOLD_HEIGHT);
+    super::reopen_settings(visual, window);
+    type_in_search_box(visual, QUERY_CLOCK);
+    click_selector(visual, RESTORE_BUTTON_ID);
+    assert!(support::bounds_of(visual, DIALOG_CONFIRM_ID).is_some());
+
+    // Resize narrow with dialog open: overlay stays closed, no hidden query steals Escape.
+    resize_and_draw(visual, THRESHOLD_NARROW, THRESHOLD_HEIGHT);
+    assert!(support::bounds_of(visual, search_texts::SEARCH_OVERLAY_ID).is_none());
+    support::press(visual, "escape");
+    support::draw(visual);
+    assert!(support::bounds_of(visual, DIALOG_CONFIRM_ID).is_none());
+    assert!(support::bounds_of(visual, super::SCREEN_ID).is_some());
+    support::press(visual, "escape");
+    support::draw(visual);
+    assert!(support::bounds_of(visual, super::SCREEN_ID).is_none());
+
+    // Resize narrow then wide while dialog stays open: Escape closes dialog before query.
+    resize_and_draw(visual, RESIZE_WIDE_WIDTH, THRESHOLD_HEIGHT);
+    super::reopen_settings(visual, window);
+    type_in_search_box(visual, QUERY_CLOCK);
+    click_selector(visual, RESTORE_BUTTON_ID);
+    resize_and_draw(visual, THRESHOLD_NARROW, THRESHOLD_HEIGHT);
+    resize_and_draw(visual, RESIZE_WIDE_WIDTH, THRESHOLD_HEIGHT);
+    support::press(visual, "escape");
+    support::draw(visual);
+    assert!(support::bounds_of(visual, DIALOG_CONFIRM_ID).is_none());
+    assert_eq!(super::search_query(visual, window), QUERY_CLOCK);
+}
+
+#[gpui::test]
+fn m5_resize_across_768_with_dialog_open_keeps_escape_order_and_no_hidden_query(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual) =
+        open_app(cx, "m5-resize-dialog", RESIZE_WIDE_WIDTH, THRESHOLD_HEIGHT);
+    connect_rejected_settings_env(&mut visual, window);
+    open_settings(&mut visual);
+    type_in_search_box(&mut visual, QUERY_EXECUTABLE);
+    let exec_result =
+        search_texts::result_element_id(raktar_app::providers_page::ROW_EXECUTABLE_ID);
+    click_selector(&mut visual, &exec_result);
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+    click_selector(&mut visual, PROVIDERS_RESET_BUTTON_ID);
+    assert!(support::bounds_of(&mut visual, DIALOG_CONFIRM_ID).is_some());
+
+    // Resize below 768 px while external reset dialog is open: overlay stays closed, text stays.
+    resize_and_draw(&mut visual, THRESHOLD_NARROW, THRESHOLD_HEIGHT);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_none());
+    assert_eq!(super::search_query(&mut visual, window), QUERY_EXECUTABLE);
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(support::bounds_of(&mut visual, DIALOG_CONFIRM_ID).is_none());
+    assert!(support::bounds_of(&mut visual, super::SCREEN_ID).is_some());
+
+    // Icon opens the kept search text later.
+    click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
+    assert_eq!(super::search_query(&mut visual, window), QUERY_EXECUTABLE);
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+
+    assert_restore_dialog_resize_escape(&mut visual, window);
+}

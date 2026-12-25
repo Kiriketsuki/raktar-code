@@ -3,11 +3,12 @@
 use std::collections::HashSet;
 
 use raktar_app::keyboard_bindings_texts;
+use raktar_app::open_parts::{EscapeOutcome, OpenParts};
 use raktar_app::settings_model::{SettingsPageId, available_pages};
 use raktar_app::settings_search_model::{
-    PageSearchEntries, ROW_SCROLL_EPSILON, SearchOutcome, SearchResult, SettingEntry,
-    has_search_text, page_entries, scroll_offset_for_row, search_available_settings,
-    search_settings, searchable_pages,
+    PageSearchEntries, ROW_SCROLL_EPSILON, SearchOutcome, SearchPartsInput, SearchPartsPlan,
+    SearchResult, SettingEntry, has_search_text, page_entries, resolve_search_parts,
+    scroll_offset_for_row, search_available_settings, search_settings, searchable_pages,
 };
 use raktar_app::settings_search_texts::{result_aria_label, result_element_id};
 use raktar_app::settings_texts;
@@ -283,4 +284,99 @@ fn b6_scroll_offset_rejects_non_finite_inputs() {
             None
         );
     }
+}
+
+const fn parts_case(
+    previous_narrow: Option<bool>,
+    narrow: bool,
+    has_text: bool,
+    overlay_open: bool,
+    part_above_settings: bool,
+    want_overlay: bool,
+    want_panel: bool,
+    want_query: bool,
+) -> (SearchPartsInput, SearchPartsPlan) {
+    (
+        SearchPartsInput {
+            previous_narrow,
+            narrow,
+            has_text,
+            overlay_open,
+            part_above_settings,
+        },
+        SearchPartsPlan {
+            overlay_open: want_overlay,
+            panel_part: want_panel,
+            query_part: want_query,
+        },
+    )
+}
+
+const SEARCH_PARTS_TABLE: [(SearchPartsInput, SearchPartsPlan); 12] = [
+    parts_case(Some(false), false, false, false, false, false, false, false),
+    parts_case(Some(false), false, true, false, false, false, false, true),
+    parts_case(Some(true), false, true, true, true, false, false, true),
+    parts_case(Some(false), true, false, false, false, false, false, false),
+    parts_case(Some(false), true, true, false, false, true, true, true),
+    parts_case(Some(false), true, true, false, true, false, false, false),
+    parts_case(Some(true), true, false, false, false, false, false, false),
+    parts_case(Some(true), true, true, false, false, false, false, false),
+    parts_case(Some(true), true, true, false, true, false, false, false),
+    parts_case(Some(true), true, false, true, false, true, true, false),
+    parts_case(Some(true), true, true, true, false, true, true, true),
+    parts_case(None, true, true, true, true, true, true, true),
+];
+
+#[test]
+fn m5_search_parts_rule_table_covers_width_text_overlay_and_part_above() {
+    for (input, want) in SEARCH_PARTS_TABLE {
+        assert_eq!(resolve_search_parts(input), want, "input={input:?}");
+    }
+}
+
+#[test]
+fn m5_open_above_keeps_dialog_on_top_and_preserves_escape_order() {
+    let parts = OpenParts::new()
+        .open("settings-screen")
+        .open("reset-dialog")
+        .open_above("settings-search-panel", "settings-screen")
+        .open_above("settings-search-query", "settings-search-panel");
+    assert!(parts.has_part_above(
+        "settings-screen",
+        &["settings-search-panel", "settings-search-query"],
+        "-overlay",
+    ));
+    let ids: Vec<&str> = parts.part_ids().collect();
+    assert_eq!(
+        ids,
+        vec![
+            "settings-screen",
+            "settings-search-panel",
+            "settings-search-query",
+            "reset-dialog",
+        ]
+    );
+    let (parts, first) = parts.escape(false);
+    assert_eq!(first, EscapeOutcome::ClosedTop("reset-dialog".to_string()));
+    assert!(!parts.has_part_above(
+        "settings-screen",
+        &["settings-search-panel", "settings-search-query"],
+        "-overlay",
+    ));
+    let (parts, second) = parts.escape(false);
+    assert_eq!(
+        second,
+        EscapeOutcome::ClosedTop("settings-search-query".to_string())
+    );
+    let (parts, third) = parts.escape(false);
+    assert_eq!(
+        third,
+        EscapeOutcome::ClosedTop("settings-search-panel".to_string())
+    );
+    let (parts, fourth) = parts.escape(false);
+    assert_eq!(
+        fourth,
+        EscapeOutcome::ClosedTop("settings-screen".to_string())
+    );
+    assert!(parts.is_empty());
 }

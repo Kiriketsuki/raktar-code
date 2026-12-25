@@ -59,6 +59,44 @@ pub fn has_search_text(query: &str) -> bool {
     !query.is_empty()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchPartsInput {
+    pub previous_narrow: Option<bool>,
+    pub narrow: bool,
+    pub has_text: bool,
+    pub overlay_open: bool,
+    pub part_above_settings: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchPartsPlan {
+    pub overlay_open: bool,
+    pub panel_part: bool,
+    pub query_part: bool,
+}
+
+/// Decide whether the narrow search overlay and search open-parts entries stay active.
+pub fn resolve_search_parts(input: SearchPartsInput) -> SearchPartsPlan {
+    let overlay_open = if !input.narrow {
+        false
+    } else if input.previous_narrow == Some(false)
+        && input.has_text
+        && !input.overlay_open
+        && !input.part_above_settings
+    {
+        true
+    } else {
+        input.overlay_open
+    };
+    let panel_part = input.narrow && overlay_open;
+    let query_part = input.has_text && (!input.narrow || overlay_open);
+    SearchPartsPlan {
+        overlay_open,
+        panel_part,
+        query_part,
+    }
+}
+
 pub fn search_settings(pages: &[PageSearchEntries], query: &str) -> SearchOutcome {
     let trimmed = query.trim();
     if trimmed.is_empty() {

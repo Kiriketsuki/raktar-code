@@ -38,7 +38,7 @@ use crate::theme::{
     TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
 };
 
-const SETTINGS_PART_ID: &str = "settings-screen";
+pub(crate) const SETTINGS_PART_ID: &str = "settings-screen";
 const SETTINGS_SCREEN_ID: &str = "settings-screen";
 const SETTINGS_BACKDROP_ID: &str = "settings-backdrop";
 const SETTINGS_HEADER_ID: &str = "settings-header";

@@ -29,6 +29,16 @@ impl OpenPartsState {
         self.parts = self.parts.clone().open(id);
     }
 
+    pub(crate) fn open_above(&mut self, id: String, anchor: &str, close: CloseHandler) {
+        self.close_handlers.insert(id.clone(), close);
+        self.parts = self.parts.clone().open_above(id, anchor);
+    }
+
+    pub fn has_part_above(&self, anchor: &str, ignored: &[&str]) -> bool {
+        self.parts
+            .has_part_above(anchor, ignored, FRAME_OVERLAY_SUFFIX)
+    }
+
     pub(crate) fn close(&mut self, id: &str) {
         self.close_handlers.remove(id);
         self.parts = self.parts.clone().remove(id);

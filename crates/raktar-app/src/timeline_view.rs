@@ -591,6 +591,10 @@ mod tests;
 #[path = "timeline_view_tool_tests.rs"]
 mod tool_tests;
 
+#[cfg(test)]
+#[path = "timeline_wheel_boxes_tests.rs"]
+mod wheel_boxes_tests;
+
 mod timeline_chrome;
 mod timeline_history_host;
 mod timeline_place;

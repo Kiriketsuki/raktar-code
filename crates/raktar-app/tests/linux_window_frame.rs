@@ -11,7 +11,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyWindowHandle, AppContext, Context, Decorations, FocusHandle, Modifiers, MouseButton,
     MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, Tiling, VisualTestContext, Window,
-    div, point, px, size,
+    WindowBounds, div, point, px, size,
 };
 use raktar_app::catalog_data::CatalogData;
 use raktar_app::control_look_rule::FocusOrigin;
@@ -26,7 +26,8 @@ use raktar_app::top_bar::{
 use raktar_app::top_bar_rule::{TopBarDoubleClickAction, TopBarDragState, TopBarPlatform};
 use raktar_app::window_frame::{
     RESIZE_BOTTOM_LEFT_ID, RESIZE_BOTTOM_RIGHT_ID, RESIZE_RIGHT_ID, RESIZE_TOP_ID,
-    RESIZE_TOP_LEFT_ID, RESIZE_TOP_RIGHT_ID, WINDOW_FRAME_OVERLAY_ID, set_window_system_override,
+    RESIZE_TOP_LEFT_ID, RESIZE_TOP_RIGHT_ID, WINDOW_FRAME_OVERLAY_ID, bounds_from_placement,
+    defer_x11_maximize_for_app, main_window_options, set_window_system_override,
 };
 use raktar_app::window_frame_rule::{RESIZE_EDGE_WIDTH, WindowSystem};
 use raktar_app::window_placement::{
@@ -468,11 +469,7 @@ fn f1_linux_live_poll_and_close_within_delay_save_real_resize(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn b8_x11_deferred_maximize_preserves_saved_maximized_state_on_early_close(
-    cx: &mut TestAppContext,
-) {
-    let dir = TempDir::new("x11-deferred-max-early-close");
-    let store = FileStateStore::new(dir.0.clone());
+fn b8_x11_deferred_maximize_rule_options_and_early_close_guard(cx: &mut TestAppContext) {
     let saved_max = Placement {
         x: 36,
         y: 21,
@@ -480,35 +477,36 @@ fn b8_x11_deferred_maximize_preserves_saved_maximized_state_on_early_close(
         height: 700,
         maximized: true,
     };
-    cx.update(|app| {
+    let (defer_x11_max, defer_x11_normal, defer_wl_max) = cx.update(|app| {
         set_window_system_override(app, Some(WindowSystem::X11));
-        let tracker = PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
-            .with_preserve_normal_bounds(true);
-        app.set_global(AppRuntime::new(
-            None::<raktar_app::shell_runner::ShellHandle>,
-            tracker,
-            Some(store),
-            Instant::now(),
-        ));
+        let x11_max = defer_x11_maximize_for_app(app, true);
+        let x11_normal = defer_x11_maximize_for_app(app, false);
+        set_window_system_override(app, Some(WindowSystem::Wayland));
+        let wl_max = defer_x11_maximize_for_app(app, true);
+        (x11_max, x11_normal, wl_max)
     });
-    cx.update(open_main_window);
-    cx.run_until_parked();
-    let window = cx.windows()[0];
-    let mut visual = VisualTestContext::from_window(window, cx);
-    // Closing before the WM sends _NET_WM_STATE_MAXIMIZED must not overwrite maximized=true.
-    assert!(visual.simulate_close());
-    let persisted = FileStateStore::new(dir.0.clone())
-        .load_saved_window_placement()
-        .expect("saved placement after early close");
+    assert!(defer_x11_max);
+    assert!(!defer_x11_normal);
+    assert!(!defer_wl_max);
+
+    let normal_bounds = bounds_from_placement(saved_max);
+    let x11_opts = main_window_options(saved_max, "Raktar Code".to_string(), defer_x11_max);
     assert_eq!(
-        (
-            persisted.x,
-            persisted.y,
-            persisted.width,
-            persisted.height,
-            persisted.maximized
-        ),
-        (Some(36), Some(21), 1000, 700, true)
+        x11_opts.window_bounds,
+        Some(WindowBounds::Windowed(normal_bounds))
+    );
+    let wl_opts = main_window_options(saved_max, "Raktar Code".to_string(), defer_wl_max);
+    assert_eq!(
+        wl_opts.window_bounds,
+        Some(WindowBounds::Maximized(normal_bounds))
+    );
+
+    let mut tracker = PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
+        .with_preserve_normal_bounds(true)
+        .with_pending_initial_maximize(defer_x11_max);
+    assert_eq!(
+        tracker.close_record_live(saved_max.rect(), WindowBoundsKind::Normal),
+        saved_max
     );
 }
 

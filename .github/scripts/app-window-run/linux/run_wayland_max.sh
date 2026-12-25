@@ -37,17 +37,21 @@ wl_max_log_cmd() {
     return "$rc"
 }
 
+wl_max_move_to() {
+    local wl_runtime="$1" wl_sock="$2" x="$3" y="$4" log_file="$5"
+    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer move -5000 -5000 || true
+    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer move "$x" "$y" || true
+}
+
 wl_max_click_at() {
     local wl_runtime="$1" wl_sock="$2" x="$3" y="$4" log_file="$5"
-    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer move -- -2000 -2000 || true
-    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer move "$x" "$y" || true
+    wl_max_move_to "$wl_runtime" "$wl_sock" "$x" "$y" "$log_file"
     wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer click || true
 }
 
 wl_max_double_click_at() {
     local wl_runtime="$1" wl_sock="$2" x="$3" y="$4" log_file="$5"
-    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer move -- -2000 -2000 || true
-    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer move "$x" "$y" || true
+    wl_max_move_to "$wl_runtime" "$wl_sock" "$x" "$y" "$log_file"
     wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer click || true
     sleep 0.08
     wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer click || true

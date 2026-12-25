@@ -119,7 +119,7 @@ pub fn bounds_from_placement(placement: Placement) -> Bounds<Pixels> {
     )
 }
 
-pub(crate) fn main_window_options(
+pub fn main_window_options(
     placement: Placement,
     title: String,
     defer_x11_maximize: bool,

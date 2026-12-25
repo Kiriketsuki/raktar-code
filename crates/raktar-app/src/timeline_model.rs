@@ -728,7 +728,7 @@ impl TimelineModel {
     }
 
     fn compute_empty_note(&self) -> bool {
-        if self.rows.is_empty() && self.content.is_none() {
+        if self.history_phase().is_visible() {
             return false;
         }
         let Some(content) = self.content.as_deref() else {

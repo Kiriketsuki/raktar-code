@@ -39,6 +39,7 @@ fn row(kind: &str, detail: &str) -> ApprovalRow {
             request_id: "r1".to_string(),
             kind: kind.to_string(),
             answer_state: APPROVAL_ANSWER_LIVE.to_string(),
+            reason: None,
         }),
     }
 }
@@ -580,4 +581,76 @@ fn b16_approval_row_is_declined_matches_only_decline_decision() {
     assert!(!entry.is_declined());
     entry.approval_decision = Some(APPROVAL_DECISION_DECLINE.to_string());
     assert!(entry.is_declined());
+}
+
+#[test]
+fn b4_b21_blank_reasons_are_treated_as_absent() {
+    for blank in ["", "   \t\n "] {
+        let mut entry = row("command", "cargo test");
+        entry.reason = Some(blank.to_string());
+        assert_eq!(ApprovalCard::reason_source(&entry), None);
+        let record = entry.pending.clone().expect("record");
+        let card = ApprovalCard::build(inputs(&entry, &record));
+        assert_eq!(card.reason, None);
+    }
+}
+
+#[test]
+fn b4_reason_source_reads_only_row_reason() {
+    let mut entry = row("command", "cargo test");
+    if let Some(pending) = entry.pending.as_mut() {
+        pending.reason = Some("from pending".to_string());
+    }
+    let record = entry.pending.clone().expect("record");
+    assert_eq!(ApprovalCard::reason_source(&entry), None);
+    let card = ApprovalCard::build(inputs(&entry, &record));
+    assert_eq!(card.reason, None);
+
+    entry.reason = Some("   \n".to_string());
+    assert_eq!(ApprovalCard::reason_source(&entry), None);
+
+    entry.reason = Some("from row".to_string());
+    assert_eq!(ApprovalCard::reason_source(&entry), Some("from row"));
+    let card = ApprovalCard::build(inputs(&entry, &record));
+    assert_eq!(
+        card.reason.as_ref().map(|text| text.plain_text()),
+        Some("from row".to_string())
+    );
+}
+
+#[test]
+fn b34_debug_redacts_detail_and_reason_across_approval_types() {
+    let detail_secret = "detail-secret-659";
+    let reason_secret = "reason-secret-659";
+    let mut entry = row("command", detail_secret);
+    entry.reason = Some(reason_secret.to_string());
+    if let Some(pending) = entry.pending.as_mut() {
+        pending.reason = Some(reason_secret.to_string());
+    }
+    let record = entry.pending.clone().expect("record");
+    let input = inputs(&entry, &record);
+    let record_debug = format!("{record:?}");
+    let row_debug = format!("{entry:?}");
+    let input_debug = format!("{input:?}");
+    let card = ApprovalCard::build(input);
+    let card_debug = format!("{card:?}");
+    let stamp = crate::control_look::ApprovalActionStamp {
+        item_id: entry.item_id.clone(),
+        request_id: entry.request_id.clone(),
+        kind_word: card.kind_word,
+        detail: detail_secret.to_string(),
+        reason: Some(reason_secret.to_string()),
+    };
+    let stamp_debug = format!("{stamp:?}");
+
+    for text in [
+        record_debug,
+        row_debug,
+        input_debug,
+        card_debug,
+        stamp_debug,
+    ] {
+        assert!(!text.contains(detail_secret));
+        assert!(!text.contains(reason_secret));
+    }
 }

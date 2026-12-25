@@ -170,6 +170,18 @@ pub struct ScriptOptions {
     pub permission_outcome_file: Option<String>,
     pub by_hand: Option<String>,
     pub by_hand_growth: Option<Duration>,
+    pub fail_stderr: Vec<String>,
+    pub fail_stderr_file: Option<String>,
+    pub fail_stderr_split_env: Option<String>,
+    pub fail_stderr_pad_after: Option<usize>,
+    pub fail_stderr_pad_char: Option<char>,
+    pub fail_stderr_dump_env_args: bool,
+    pub fail_exit_code: Option<i32>,
+    pub stderr_on_prompt: Option<String>,
+    pub stderr_on_load: Option<String>,
+    pub(crate) stderr_flood_bytes: Option<usize>,
+    pub(crate) stderr_on_prompt_file: Option<String>,
+    pub(crate) stderr_on_load_file: Option<String>,
 }
 
 impl ScriptOptions {
@@ -352,5 +364,111 @@ mod tests {
             parse(&["--exit-on-load-count", "-1"]).is_err(),
             "--exit-on-load-count must reject negative values"
         );
+    }
+
+    #[test]
+    fn parses_stderr_script_flags() {
+        let options = parse(&[
+            "--fail-stderr",
+            "first",
+            "--fail-stderr",
+            "second",
+            "--fail-stderr-file",
+            "error.txt",
+            "--fail-stderr-split-env",
+            "TEST_ENV",
+            "--fail-stderr-pad-after",
+            "12",
+            "--fail-stderr-pad-char",
+            "é",
+            "--fail-stderr-dump-env-args",
+            "--fail-exit-code",
+            "42",
+            "--stderr-on-prompt",
+            "prompt failed",
+            "--stderr-on-load",
+            "load failed",
+            "--stderr-flood-bytes",
+            "4096",
+            "--stderr-on-prompt-file",
+            "prompt.err",
+            "--stderr-on-load-file",
+            "load.err",
+        ])
+        .unwrap();
+        assert_eq!(options.fail_stderr, vec!["first", "second"]);
+        assert_eq!(options.fail_stderr_file.as_deref(), Some("error.txt"));
+        assert_eq!(options.fail_stderr_split_env.as_deref(), Some("TEST_ENV"));
+        assert_eq!(options.fail_stderr_pad_after, Some(12));
+        assert_eq!(options.fail_stderr_pad_char, Some('é'));
+        assert!(options.fail_stderr_dump_env_args);
+        assert_eq!(options.fail_exit_code, Some(42));
+        assert_eq!(options.stderr_on_prompt.as_deref(), Some("prompt failed"));
+        assert_eq!(options.stderr_on_load.as_deref(), Some("load failed"));
+        assert_eq!(options.stderr_flood_bytes, Some(4096));
+        assert_eq!(options.stderr_on_prompt_file.as_deref(), Some("prompt.err"));
+        assert_eq!(options.stderr_on_load_file.as_deref(), Some("load.err"));
+    }
+
+    #[test]
+    fn parses_negative_and_zero_fail_exit_code() {
+        assert_eq!(
+            parse(&["--fail-exit-code", "0"]).unwrap().fail_exit_code,
+            Some(0)
+        );
+        assert_eq!(
+            parse(&["--fail-exit-code", "-2"]).unwrap().fail_exit_code,
+            Some(-2)
+        );
+        assert_eq!(
+            parse(&["--fail-stderr-pad-after", "0"])
+                .unwrap()
+                .fail_stderr_pad_after,
+            Some(0)
+        );
+        assert_eq!(
+            parse(&["--stderr-flood-bytes", "0"])
+                .unwrap()
+                .stderr_flood_bytes,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_stderr_script_values() {
+        for flag in [
+            "--fail-stderr",
+            "--fail-stderr-file",
+            "--fail-stderr-split-env",
+            "--fail-stderr-pad-after",
+            "--fail-stderr-pad-char",
+            "--fail-exit-code",
+            "--stderr-on-prompt",
+            "--stderr-on-load",
+            "--stderr-flood-bytes",
+            "--stderr-on-prompt-file",
+            "--stderr-on-load-file",
+            "--token",
+            "--password",
+        ] {
+            assert!(parse(&[flag]).is_err(), "{flag} must require a value");
+            assert!(parse(&[flag, ""]).is_err(), "{flag} must reject empty text");
+        }
+        assert!(parse(&["--fail-stderr-pad-char", "ab"]).is_err());
+        assert!(parse(&["--fail-stderr-pad-after", "-1"]).is_err());
+        assert!(parse(&["--fail-stderr-pad-after", "abc"]).is_err());
+        assert!(parse(&["--stderr-flood-bytes", "-1"]).is_err());
+        assert!(parse(&["--stderr-flood-bytes", "abc"]).is_err());
+        assert!(parse(&["--fail-exit-code", "bad"]).is_err());
+        assert!(parse(&["--token="]).is_err());
+        assert!(parse(&["--password="]).is_err());
+    }
+
+    #[test]
+    fn accepts_passthrough_secret_flags() {
+        assert!(parse(&["--token=val"]).is_ok());
+        assert!(parse(&["--token", "val"]).is_ok());
+        assert!(parse(&["--password=val"]).is_ok());
+        assert!(parse(&["--password", "val"]).is_ok());
     }
 }

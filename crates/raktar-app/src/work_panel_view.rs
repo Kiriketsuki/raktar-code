@@ -318,7 +318,7 @@ fn tab_view(
     apply_control_look(
         element,
         Some(&focus.tab),
-        ControlLook::row(palette, origin, true),
+        ControlLook::row(palette, origin, true).as_button(),
     )
 }
 

@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FocusHandle, HoverListenerMode, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Role, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
-    px, rgb, uniform_list,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Role, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window,
+    canvas, div, px, rgb, uniform_list,
 };
 use jiff::Timestamp;
 
@@ -37,6 +37,7 @@ use crate::thread_list_model::{
     EVERY_SECOND, ThreadList, ThreadListInput, ThreadListKey, ThreadListRow, ThreadListTick,
     build_thread_list,
 };
+use crate::thread_rename_model::RenameTarget;
 
 pub const SIDEBAR_NEW_THREAD_ID: &str = "sidebar-new-thread";
 const THREAD_ROWS_LIST_ID: &str = "thread-list-rows";
@@ -262,6 +263,17 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(field) = self.render_sidebar_rename_row(&row.thread_id, window, cx) {
+            return div()
+                .id(format!("thread-row-rename:{}", row.thread_id))
+                .flex()
+                .items_center()
+                .h(px(SIDEBAR_ROW_HEIGHT))
+                .w_full()
+                .px(px(SIDEBAR_ROW_PADDING_X))
+                .child(field)
+                .into_any_element();
+        }
         let theme = crate::main_window::current_theme(cx);
         let row_key = thread_row_id(&row.thread_id);
         let handle = self.sidebar_row_focus(row_key.clone(), window, cx);
@@ -305,10 +317,10 @@ impl MainWindow {
     ) -> Stateful<Div> {
         let hover_key = row_key.to_string();
         let press_row = row_key.to_string();
-        let click_thread = row.thread_id.clone();
         let hover_bg = theme.palette.hover_background;
-        div()
+        let wrapper = div()
             .id(format!("thread-row-wrap:{}", row.thread_id))
+            .relative()
             .flex()
             .items_center()
             .h(px(SIDEBAR_ROW_HEIGHT))
@@ -325,10 +337,51 @@ impl MainWindow {
                     this.thread_list.row_focus_from_pointer = Some(press_row.clone());
                     cx.notify();
                 }),
+            );
+        self.attach_thread_row_actions(wrapper, &row.thread_id, cx)
+    }
+
+    fn attach_thread_row_actions(
+        &self,
+        wrapper: Stateful<Div>,
+        thread_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let click_thread = thread_id.to_string();
+        let right_thread = thread_id.to_string();
+        let key_thread = thread_id.to_string();
+        let bounds_thread = thread_id.to_string();
+        let bounds_store = self.row_menu.row_bounds_store();
+        wrapper
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_row_menu_at_pointer(right_thread.clone(), event.position, window, cx);
+                }),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_sidebar_thread(click_thread.clone(), window, cx);
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if !event.is_keyboard() && event.click_count() >= 2 {
+                    this.start_thread_rename(&click_thread, RenameTarget::SidebarRow, window, cx);
+                } else {
+                    this.open_sidebar_thread(click_thread.clone(), window, cx);
+                }
             }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                this.handle_thread_row_key_down(&key_thread, event, window, cx);
+            }))
+            .child(
+                canvas(
+                    move |bounds, _window, _cx| {
+                        bounds_store
+                            .borrow_mut()
+                            .insert(bounds_thread.clone(), bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
     }
 
     fn thread_row_element(
@@ -350,7 +403,8 @@ impl MainWindow {
             SIDEBAR_ROW_PADDING_X
         };
         let element = div()
-            .id(row_id)
+            .id(row_id.clone())
+            .accessibility_id(row_id)
             .debug_selector(move || debug_id.clone())
             .role(Role::Button)
             .aria_label(row.screen_reader_name.clone())
@@ -365,9 +419,13 @@ impl MainWindow {
             .pr(px(right_pad))
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_sidebar_thread(click_thread.clone(), window, cx);
+                if !event.is_keyboard() && event.click_count() >= 2 {
+                    this.start_thread_rename(&click_thread, RenameTarget::SidebarRow, window, cx);
+                } else {
+                    this.open_sidebar_thread(click_thread.clone(), window, cx);
+                }
             }));
         apply_control_look(
             element,

@@ -35,6 +35,18 @@ impl NoticeLayer {
         self.pending.push(notice);
     }
 
+    pub(crate) fn dismiss(&mut self, id: &str, cx: &mut Context<MainWindow>) {
+        self.pending.retain(|notice| notice.id != id);
+        if let Some(host) = self.host.clone() {
+            let present = host.read_with(cx, |host, _| {
+                host.notices().iter().any(|notice| notice.id == id)
+            });
+            if present {
+                host.update(cx, |host, cx| host.dismiss(id, cx));
+            }
+        }
+    }
+
     pub(crate) fn ids(&self, cx: &App) -> Vec<String> {
         let Some(host) = &self.host else {
             return Vec::new();
@@ -108,6 +120,11 @@ impl NoticeLayer {
 impl MainWindow {
     pub fn push_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
         self.notice_layer.push(notice);
+        cx.notify();
+    }
+
+    pub fn dismiss_notice(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.notice_layer.dismiss(id, cx);
         cx.notify();
     }
 

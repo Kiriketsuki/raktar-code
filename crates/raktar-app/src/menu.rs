@@ -3,7 +3,7 @@ use crate::open_parts_state::OpenPartsState;
 use crate::panel_model::{PanelModel, select_at, step};
 use crate::shared_texts::MENU_LABEL;
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, Role, Subscription, Window};
+use gpui::{Context, Entity, EventEmitter, FocusHandle, Role, Subscription, Window};
 
 pub use crate::list_panel::ListEvent as MenuEvent;
 
@@ -12,6 +12,7 @@ pub struct MenuEntry {
     pub label: String,
     pub enabled: bool,
     pub destructive: bool,
+    pub disabled_reason: Option<String>,
 }
 
 impl MenuEntry {
@@ -20,11 +21,17 @@ impl MenuEntry {
             label: label.into(),
             enabled: true,
             destructive: false,
+            disabled_reason: None,
         }
     }
 
     pub fn disabled(mut self) -> Self {
         self.enabled = false;
+        self
+    }
+
+    pub fn with_disabled_reason(mut self, reason: impl Into<String>) -> Self {
+        self.disabled_reason = Some(reason.into());
         self
     }
 
@@ -123,6 +130,10 @@ impl PanelModel for Menu {
     fn destructive(entry: &MenuEntry) -> bool {
         entry.destructive
     }
+
+    fn disabled_reason(entry: &MenuEntry) -> Option<&str> {
+        entry.disabled_reason.as_deref()
+    }
 }
 
 pub struct MenuView {
@@ -169,6 +180,18 @@ impl MenuView {
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel_close(window, cx);
+    }
+
+    pub fn close_without_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_close_without_restore(window, cx);
+    }
+
+    pub(crate) fn last_select_by_keyboard(&self) -> bool {
+        self.panel.last_select_by_keyboard()
+    }
+
+    pub(crate) fn focus_handle(&self) -> FocusHandle {
+        self.panel.focus_handle().clone()
     }
 }
 

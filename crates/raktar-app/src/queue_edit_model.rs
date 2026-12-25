@@ -374,6 +374,14 @@ impl QueueEditModel {
                 self.phase = EditPhase::Editing(updating.edit);
                 Vec::new()
             }
+            QueueEditOutcome::ThreadDeleted => {
+                self.notice = None;
+                self.removing
+                    .retain(|_, entry| entry.key != updating.edit.key);
+                vec![QueueEditAction::ClearComposer {
+                    key: updating.edit.key,
+                }]
+            }
             QueueEditOutcome::Refused { reason, left_queue } => {
                 if updating.left_queue || left_queue {
                     self.notice = None;

@@ -524,3 +524,51 @@ fn v9_identity_change_drops_closed_thread_views() {
         } if thread_id == "t1"
     )));
 }
+
+#[test]
+fn k5_thread_removed_only_emits_when_catalog_view_accepts_update() {
+    use raktar_wire::{
+        CATALOG_CHANGE_THREAD_REMOVED, CatalogChange, CatalogLocation, CatalogSnapshot,
+        CatalogUpdate,
+    };
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    let _ = controller.start(now);
+    let removed = |cursor: u64, id: &str| {
+        CatalogStreamEvent::Update(CatalogUpdate {
+            cursor,
+            change: Some(CatalogChange {
+                change_type: CATALOG_CHANGE_THREAD_REMOVED.to_string(),
+                location: Some(CatalogLocation::Active),
+                record: None,
+                id: Some(id.to_string()),
+            }),
+        })
+    };
+
+    // Ignored while waiting for snapshot (14 B13).
+    let _ = controller.catalog_event(removed(5, "t-before-snap"), now);
+    assert!(controller.take_deleted_threads().is_empty());
+
+    let _ = controller.catalog_event(
+        CatalogStreamEvent::Snapshot(CatalogSnapshot {
+            cursor: 10,
+            projects: Vec::new(),
+            threads: vec![json!({"id": "t-live", "project_id": "p1", "title": "Live"})],
+            retired_threads: Vec::new(),
+        }),
+        now,
+    );
+    // Ignored for old or equal cursors.
+    let _ = controller.catalog_event(removed(9, "t-old"), now);
+    let _ = controller.catalog_event(removed(10, "t-same"), now);
+    assert!(controller.take_deleted_threads().is_empty());
+
+    // Accepted for strictly newer cursor.
+    let _ = controller.catalog_event(removed(11, "t-live"), now);
+    assert_eq!(
+        controller.take_deleted_threads(),
+        vec!["t-live".to_string()]
+    );
+    assert!(controller.take_deleted_threads().is_empty());
+}

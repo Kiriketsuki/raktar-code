@@ -80,6 +80,7 @@ pub struct QueueEditButtonState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueEditOutcome {
     Accepted,
+    ThreadDeleted,
     Refused { reason: String, left_queue: bool },
     LostAnswer { reason: String },
 }
@@ -100,6 +101,9 @@ pub fn map_edit_reply_error(error: &ClientError, connected: bool) -> QueueEditOu
         return QueueEditOutcome::LostAnswer {
             reason: error_reason_text(error),
         };
+    }
+    if error_means_unknown_thread(error) {
+        return QueueEditOutcome::ThreadDeleted;
     }
     QueueEditOutcome::Refused {
         reason: error_reason_text(error),
@@ -273,6 +277,12 @@ fn is_lost_answer(error: &ClientError, connected: bool) -> bool {
         )
 }
 
+fn error_means_unknown_thread(error: &ClientError) -> bool {
+    error
+        .refusal()
+        .is_some_and(|refusal| refusal.reason == Some(ErrorReason::UnknownThread))
+}
+
 fn error_means_left_queue(error: &ClientError) -> bool {
     let Some(refusal) = error.refusal() else {
         return false;
@@ -291,5 +301,60 @@ fn error_reason_text(error: &ClientError) -> String {
         error.tag().to_string()
     } else {
         message.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use raktar_wire::ErrorPayload;
+    use serde_json::{Map, json};
+
+    use super::*;
+    use crate::queue_edit_model::QueueEditModel;
+    use crate::queue_model::QueuedMessageRow;
+
+    #[test]
+    fn k7_unknown_thread_edit_reply_ends_edit_without_b50_or_saved_text() {
+        let mut details = Map::new();
+        details.insert("reason".to_string(), json!("unknown-thread"));
+        let unknown_thread = ClientError::server(
+            ErrorPayload::new(ErrorTag::NotFound, "thread missing").with_details(details),
+        );
+        assert_eq!(
+            map_edit_reply_error(&unknown_thread, true),
+            QueueEditOutcome::ThreadDeleted
+        );
+
+        let mut run_details = Map::new();
+        run_details.insert("reason".to_string(), json!("unknown-run"));
+        let unknown_run = ClientError::server(
+            ErrorPayload::new(ErrorTag::NotFound, "run missing").with_details(run_details),
+        );
+        assert_eq!(
+            map_edit_reply_error(&unknown_run, true),
+            QueueEditOutcome::Refused {
+                reason: "run missing".to_string(),
+                left_queue: true,
+            }
+        );
+
+        let mut model = QueueEditModel::new();
+        let key = ThreadTextKey::new("env-1", "t1");
+        let row = QueuedMessageRow {
+            run_id: "r1".to_string(),
+            ordinal: 1,
+            message_id: "m1".to_string(),
+            maker: "user".to_string(),
+            text: "Original".to_string(),
+            created_at: None,
+            on_hold: false,
+        };
+        let _ = model.start_edit(key.clone(), &row);
+        model.on_text_changed("Typed while deleted");
+        let _ = model.submit_edit(true, true, || Ok("cmd-1".to_string()));
+        let actions = model.on_edit_reply("cmd-1", 1, QueueEditOutcome::ThreadDeleted, "");
+        assert!(!model.is_editing());
+        assert!(model.standing_notice("t1").is_none());
+        assert_eq!(actions, vec![QueueEditAction::ClearComposer { key }]);
     }
 }

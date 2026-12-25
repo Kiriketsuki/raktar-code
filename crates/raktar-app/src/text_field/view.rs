@@ -402,6 +402,14 @@ impl TextFieldView {
         self.store_model(next, false, window, cx);
     }
 
+    /// Sets a new value and selects all of it for inline rename (spec 09 B20, 11 B2).
+    pub fn set_value_selected(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now_ms(cx);
+        let current = self.take_model();
+        let next = current.set_value(text, now).select_all();
+        self.store_model(next, false, window, cx);
+    }
+
     /// Set a new value with a fresh undo history and no window notification.
     pub fn set_value_quiet(&mut self, text: &str, cx: &mut Context<Self>) {
         let now = self.now_ms(cx);

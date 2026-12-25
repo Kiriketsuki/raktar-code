@@ -775,3 +775,19 @@ fn debug_output_redacts_all_user_and_queued_text() {
     assert!(!actions_debug.contains(SECRET_USER_TEXT));
     assert!(!actions_debug.contains(SECRET_QUEUE_TEXT));
 }
+
+#[test]
+fn q10_k4_deleted_thread_in_other_environment_keeps_edit_and_remove() {
+    let mut model = QueueEditModel::new();
+    let env1 = thread_key();
+    let env2 = ThreadTextKey::new("env-2", THREAD_ID);
+    let rows = [row("r1", "One", false), row("r2", "Two", false)];
+    let mut id = 0;
+    let _ = model.start_edit(env1.clone(), &rows[0]);
+    let _ = model.request_remove(&env1, "r2", &rows, false, true, || next_id(&mut id));
+    assert!(model.on_thread_deleted(&env2).is_empty());
+    assert!(model.is_editing() && model.is_removing("r2"));
+    let cleared = model.on_thread_deleted(&env1);
+    assert_eq!(cleared, vec![QueueEditAction::ClearComposer { key: env1 }]);
+    assert!(!model.is_editing() && !model.is_removing("r2"));
+}

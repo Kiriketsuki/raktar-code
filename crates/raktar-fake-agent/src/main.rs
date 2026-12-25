@@ -179,7 +179,8 @@ mod session_calls;
 use session_calls::{
     append_line, handle_close_session, handle_delete_session, handle_file_change_prompt,
     handle_load_session, handle_open_items_prompt, handle_resume_session, handle_set_config,
-    handle_set_mode, record_prompt_markers, wait_for_handshake, wait_for_prompt,
+    handle_set_mode, handle_stream_two_blocks, record_prompt_markers, wait_for_handshake,
+    wait_for_prompt,
 };
 
 async fn handle_initialize(
@@ -367,6 +368,7 @@ fn dispatch_turn_script(
         TurnScript::Cancelled => handle_stop_prompt(responder, cx, StopReason::Cancelled),
         TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
+        TurnScript::StreamTwoBlocks => handle_stream_two_blocks(responder, cx, options),
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
         TurnScript::FileChange => handle_file_change_prompt(responder, cx, options),
         TurnScript::RealShape => real_shape::unexpected_prompt(responder),
@@ -396,7 +398,6 @@ fn handle_reasoning_prompt(
     ];
     handle_simple_prompt(responder, cx, &updates, StopReason::EndTurn)
 }
-
 fn next_prompt_count(options: &ScriptOptions) -> usize {
     let Some(path) = &options.prompt_counter else {
         return PROMPT_COUNT.fetch_add(1, Ordering::SeqCst) + 1;

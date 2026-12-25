@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED,
-    ACTIVITY_ITEM_TYPE_MESSAGE, ActivityItemUpdate, ID_MAX_LENGTH, MESSAGE_MAKER_AGENT,
-    MESSAGE_ROLE_ASSISTANT, stored_activity_item_id, utf16_length,
+    ACTIVITY_ITEM_STATUS_RUNNING, ACTIVITY_ITEM_TYPE_MESSAGE, ACTIVITY_ITEM_TYPE_REASONING,
+    ActivityItemUpdate, ID_MAX_LENGTH, MESSAGE_MAKER_AGENT, MESSAGE_ROLE_ASSISTANT,
+    stored_activity_item_id, utf16_length,
 };
 use raktar_messages::{ActivityItemRecord, FromValue, Value, record_field};
 
@@ -249,6 +250,86 @@ fn b140_continues_from_only_for_a_text_step() {
     )
     .expect("same running text");
     assert_eq!(item_payload(&same_running).continues_from, None);
+}
+
+fn message_update(
+    status: &str,
+    text: &str,
+    occurred_at: &str,
+    previous: Option<ActivityItemRecord>,
+) -> ActivityItemUpdate {
+    update(
+        PROVIDER_ITEM_ID,
+        status,
+        message_body(text, TIME_2),
+        occurred_at,
+        previous,
+    )
+}
+
+fn reasoning_update(
+    item_id: &str,
+    status: &str,
+    text: &str,
+    occurred_at: &str,
+    previous: Option<ActivityItemRecord>,
+) -> ActivityItemUpdate {
+    let body = Value::Record(vec![
+        ("text".to_string(), Value::Text(text.to_string())),
+        ("created_at".to_string(), Value::Text(TIME_2.to_string())),
+    ]);
+    let mut item = update(item_id, status, body, occurred_at, previous);
+    item.item_type = ACTIVITY_ITEM_TYPE_REASONING.to_string();
+    item
+}
+
+#[test]
+fn b32_b140_completed_step_without_text_change_sends_no_continues_from() {
+    let state = running_state();
+    let msg_in = message_update(ACTIVITY_ITEM_STATUS_RUNNING, "Hello", TIME_2, None);
+    let msg_start = decide_activity_item_changed(&state, &msg_in).expect("running message");
+    let msg_running = item_row(&msg_start, PROVIDER_ITEM_ID);
+    let state = apply_run(state, &msg_start);
+
+    let same_in = message_update(
+        ACTIVITY_ITEM_STATUS_COMPLETED,
+        "Hello",
+        TIME_3,
+        Some(msg_running.clone()),
+    );
+    let msg_same = decide_activity_item_changed(&state, &same_in).expect("unchanged message");
+    assert_eq!(item_payload(&msg_same).continues_from, None);
+
+    let grown_in = message_update(
+        ACTIVITY_ITEM_STATUS_COMPLETED,
+        "Hello!",
+        TIME_3,
+        Some(msg_running),
+    );
+    let msg_grown = decide_activity_item_changed(&state, &grown_in).expect("grown message");
+    assert_eq!(item_payload(&msg_grown).continues_from, Some(5));
+
+    let reasoning_id = "turn-1:reasoning-1";
+    let start_in = reasoning_update(
+        reasoning_id,
+        ACTIVITY_ITEM_STATUS_RUNNING,
+        "Thinking",
+        TIME_2,
+        None,
+    );
+    let start = decide_activity_item_changed(&state, &start_in).expect("running reasoning");
+    let running = item_row(&start, reasoning_id);
+    let state = apply_run(state, &start);
+
+    let done_in = reasoning_update(
+        reasoning_id,
+        ACTIVITY_ITEM_STATUS_COMPLETED,
+        "Thinking",
+        TIME_3,
+        Some(running),
+    );
+    let done = decide_activity_item_changed(&state, &done_in).expect("unchanged reasoning");
+    assert_eq!(item_payload(&done).continues_from, None);
 }
 
 #[test]

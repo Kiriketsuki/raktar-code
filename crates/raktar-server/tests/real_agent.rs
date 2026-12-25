@@ -10,8 +10,11 @@ use std::time::{Duration, Instant};
 
 use raktar_core::{PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ASK_FIRST};
 use real_agent_support::{
-    MODEL_THREAD_ID, RealAgentConfig, RealServer, RunObservation, ThreadSession, TranscriptLog,
-    read_conversation_record, thread_projection, thread_projection_for,
+    MODEL_THREAD_ID, RealAgentConfig, RealServer, RunObservation, SETTINGS_SAVE_ENV_NAME,
+    SETTINGS_SAVE_ENV_VALUE, SteerPrompts, ThreadSession, TranscriptLog,
+    assert_idle_projection_clean, read_conversation_record, settings_save_env_vars,
+    thread_projection, thread_projection_for, verify_settings_save_projection,
+    verify_steer_projection,
 };
 use serde_json::{Value, json};
 
@@ -26,6 +29,17 @@ const AFTER_STOP_PROMPT: &str =
 const AFTER_RESTART_PROMPT: &str = "What exact word with underscore did I ask you to reply with in the message right before this one? Reply with that word and RESTART_OK, and do not run any tool.";
 const MODEL_CHOICE_PROMPT: &str =
     "Reply with the exact word MODEL_OK and do not run any tool or command.";
+const STEER_FOLLOW_PROMPT: &str = "Stop the numbered list. Reply with the exact word STEER_OK and do not run any tool or command.";
+const STEER_EXPECTED_WORD: &str = "STEER_OK";
+const AFTER_SETTINGS_SAVE_PROMPT: &str = "What exact word with underscore did I ask you to reply with in the message right before this one? Reply with that word and SETTINGS_SAVE_OK, and do not run any tool.";
+const SETTINGS_SAVE_EXPECTED_WORD: &str = "SETTINGS_SAVE_OK";
+const STEER_INITIAL_COMMAND_ID: &str = "cmd-send-steer-long";
+const STEER_INITIAL_MESSAGE_ID: &str = "msg-steer-long";
+const STEER_FOLLOW_COMMAND_ID: &str = "cmd-send-steer-follow";
+const STEER_FOLLOW_MESSAGE_ID: &str = "msg-steer-follow";
+const SETTINGS_SAVE_COMMAND_ID: &str = "cmd-real-agent-settings-save";
+const AFTER_SETTINGS_SAVE_COMMAND_ID: &str = "cmd-send-after-settings-save";
+const AFTER_SETTINGS_SAVE_MESSAGE_ID: &str = "msg-after-settings-save";
 const ACP_WIRE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACP_INIT_ID: u64 = 1;
 const ACP_NEW_SESSION_ID: u64 = 2;
@@ -36,6 +50,7 @@ const STATUS_COMPLETED: &str = "completed";
 const STATUS_INTERRUPTED: &str = "interrupted";
 const EXPECTED_APPROVAL_COUNT: usize = 1;
 const EXPECTED_EXIT_CODE: i32 = 0;
+const AUTO_DECLINE: Option<&str> = Some("decline");
 
 #[test]
 #[ignore = "runs only by hand against the real agent"]
@@ -287,8 +302,96 @@ fn run_restart_step(config: &RealAgentConfig, log: &TranscriptLog, before_restar
     );
     assert_completed_with_text("restart_same_conversation", &resumed);
     run_optional_model_step(&server, &record, config, log);
+    run_steer_during_run_step(&server, &mut thread, log);
+    run_settings_save_while_idle_step(&server, &mut thread, config, log);
     let (exit_code, _) = server.stop_in_order(log);
     assert_server_exit("server_stop_final", exit_code, log);
+}
+
+fn run_steer_during_run_step(server: &RealServer, thread: &mut ThreadSession, log: &TranscriptLog) {
+    let prompts = SteerPrompts {
+        initial_command_id: STEER_INITIAL_COMMAND_ID,
+        initial_message_id: STEER_INITIAL_MESSAGE_ID,
+        initial_text: LONG_RUN_PROMPT,
+        steer_command_id: STEER_FOLLOW_COMMAND_ID,
+        steer_message_id: STEER_FOLLOW_MESSAGE_ID,
+        steer_text: STEER_FOLLOW_PROMPT,
+    };
+    let steered = thread.send_and_steer_during_run(server, &prompts, log);
+    let projection = thread_projection(server, log);
+    log.record("projection_after_steer", projection.clone());
+    assert!(
+        steered.steer_sent,
+        "steer message was not sent while the first run was active"
+    );
+    assert_completed_without_errors("steer_during_run", &steered.run);
+    let summary = verify_steer_projection(
+        &projection,
+        &steered.run.run_id,
+        STEER_INITIAL_MESSAGE_ID,
+        STEER_FOLLOW_MESSAGE_ID,
+        STEER_EXPECTED_WORD,
+    );
+    let detail = format!(
+        "steer_form={}, trigger={}, attempts={:?}, old_statuses={:?}, old_texts={:?}, new_texts={:?}, errors={:?}",
+        summary.steer_form,
+        steered.steer_trigger,
+        summary.attempt_summary,
+        summary.old_statuses,
+        summary.old_texts,
+        summary.new_texts,
+        steered.run.error_items
+    );
+    log.note("steer_during_run", &steered.run.status, &detail);
+}
+
+fn run_settings_save_while_idle_step(
+    server: &RealServer,
+    thread: &mut ThreadSession,
+    config: &RealAgentConfig,
+    log: &TranscriptLog,
+) {
+    let before_save = read_conversation_record(&config.data_dir);
+    log.record("conversation_before_settings_save", json!(before_save));
+    let saved_record = server.save_agent_settings_and_wait_ready(
+        SETTINGS_SAVE_COMMAND_ID,
+        &config.program,
+        &config.arguments,
+        settings_save_env_vars(),
+        log,
+    );
+    check_ready_record(&saved_record, log);
+    let idle_projection = thread_projection(server, log);
+    assert_idle_projection_clean(&idle_projection);
+    let resumed = thread.send_and_observe(
+        server,
+        AFTER_SETTINGS_SAVE_COMMAND_ID,
+        AFTER_SETTINGS_SAVE_MESSAGE_ID,
+        AFTER_SETTINGS_SAVE_PROMPT,
+        AUTO_DECLINE,
+        log,
+    );
+    let projection = thread_projection(server, log);
+    let after_save = read_conversation_record(&config.data_dir);
+    log.record("conversation_after_settings_save", json!(after_save));
+    log.record("projection_after_settings_save", projection.clone());
+    assert_completed_with_text("settings_save_while_idle", &resumed);
+    let summary = verify_settings_save_projection(
+        &projection,
+        &resumed.run_id,
+        before_save.as_deref(),
+        after_save.as_deref(),
+        SETTINGS_SAVE_EXPECTED_WORD,
+    );
+    let detail = format!(
+        "env={SETTINGS_SAVE_ENV_NAME}={SETTINGS_SAVE_ENV_VALUE}, same_record={}, reactivation={}, notices={}, texts={:?}, errors={:?}",
+        summary.same_record,
+        summary.reactivation_method,
+        summary.notice_count,
+        summary.agent_texts,
+        resumed.error_items
+    );
+    log.note("settings_save_while_idle", &resumed.status, &detail);
 }
 
 fn run_optional_model_step(

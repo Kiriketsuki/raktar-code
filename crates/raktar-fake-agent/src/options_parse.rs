@@ -85,6 +85,8 @@ const PROMPT_ERROR_DATA_FLAG: &str = "--prompt-error-data";
 const STREAM_PARTS_FLAG: &str = "--stream-parts";
 const STREAM_PART_BYTES_FLAG: &str = "--stream-part-bytes";
 const STREAM_FIRST_BLOCK_FLAG: &str = "--stream-first-block";
+const STREAM_SECOND_WAIT_FOR_FLAG: &str = "--stream-second-wait-for";
+const STREAM_END_WAIT_FOR_FLAG: &str = "--stream-end-wait-for";
 const PERMISSION_OUTCOME_FILE_FLAG: &str = "--permission-outcome-file";
 const BY_HAND_GROWTH_FLAG: &str = "--by-hand-growth-ms";
 
@@ -449,6 +451,14 @@ fn apply_misc_flag(
             options.stream_part_bytes = parse_count_arg(STREAM_PART_BYTES_FLAG, args.next())?;
         }
         STREAM_FIRST_BLOCK_FLAG => options.stream_first_block = true,
+        STREAM_SECOND_WAIT_FOR_FLAG => {
+            options.stream_second_wait_for =
+                Some(parse_text_arg(STREAM_SECOND_WAIT_FOR_FLAG, args.next())?);
+        }
+        STREAM_END_WAIT_FOR_FLAG => {
+            options.stream_end_wait_for =
+                Some(parse_text_arg(STREAM_END_WAIT_FOR_FLAG, args.next())?);
+        }
         REMOVE_MODEL_ON_PROMPT_FLAG => {
             parse_models_arg_into(&mut options.remove_model_on_prompt, args.next())?;
         }

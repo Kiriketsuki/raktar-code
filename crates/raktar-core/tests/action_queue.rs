@@ -2,7 +2,7 @@ use raktar_core::{
     ActionQueue, ActionQueueError, MAX_ACTION_ATTEMPTS, PROCESS_ENDED_REASON, QueueKinds,
     QueuedAction, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, STEER_ACTION_KIND, STOP_ACTION_KIND,
     cancel_action, claim, enqueue, fail_unknown_kind, next_eligible_action, record_failure,
-    record_success, retry_delay_ms, startup_recovery, stop_exception,
+    record_success, retry_delay_ms, startup_recovery,
 };
 use raktar_messages::{ActionStatus, Value};
 
@@ -117,8 +117,6 @@ fn a10_b23_stop_waits_for_earlier_ordinary_action() {
         action("other", ORDINARY_KIND, NOW + 1),
         action("stop", STOP_KIND, NOW + 2),
     ]);
-    let (state, stop) = stop_exception(state.clone(), THREAD, NOW + 3);
-    assert_eq!(stop, None);
     let (state, next) = next_eligible_action(state, THREAD, NOW + 3);
     assert_eq!(next.expect("earliest pending action").action_id, "steer");
 
@@ -129,6 +127,8 @@ fn a10_b23_stop_waits_for_earlier_ordinary_action() {
     assert_eq!(next.expect("ordinary action").action_id, "other");
 
     let state = claim_ok(state, "other", WORKER, NOW + 5);
+    let (state, waiting) = next_eligible_action(state, THREAD, NOW + 5);
+    assert_eq!(waiting, None);
     let (state, result) = record_success(state, "other", WORKER, NOW + 5);
     result.expect("other success");
     let (_state, next) = next_eligible_action(state, THREAD, NOW + 5);
@@ -143,15 +143,13 @@ fn a10_b22_b23_stop_passes_steer_and_waits_for_other_actions() {
         action("steer", STEER_KIND, NOW + 1),
         action("stop", STOP_KIND, NOW + 2),
     ]);
-    let (_state, blocked_stop) = stop_exception(state.clone(), THREAD, NOW + 3);
-    assert_eq!(blocked_stop, None);
     let (state, first) = next_eligible_action(state, THREAD, NOW + 3);
     assert_eq!(first.expect("earlier ordinary action").action_id, "other");
     let state = claim_ok(state, "other", WORKER, NOW + 3);
+    let (state, waiting) = next_eligible_action(state, THREAD, NOW + 3);
+    assert_eq!(waiting, None);
     let (state, result) = record_success(state, "other", WORKER, NOW + 4);
     result.expect("success");
-    let (state, stop) = stop_exception(state.clone(), THREAD, NOW + 4);
-    assert_eq!(stop.expect("stop exception").action_id, "stop");
     let (state, next) = next_eligible_action(state, THREAD, NOW + 4);
     assert_eq!(next.expect("stop passes pending steer").action_id, "stop");
     let state = claim_ok(state, "stop", WORKER, NOW + 4);
@@ -166,10 +164,8 @@ fn a10_b22_b23_stop_passes_steer_and_waits_for_other_actions() {
         action("stop", STOP_KIND, NOW + 1),
     ]);
     let state = claim_ok(state, "steer", WORKER, NOW + 2);
-    let (_state, stop) = stop_exception(state.clone(), THREAD, NOW + 3);
-    assert_eq!(stop.expect("stop passes running steer").action_id, "stop");
-    let (_state, next) = next_eligible_action(state.clone(), THREAD, NOW + 3);
-    assert_eq!(next.expect("stop while steer runs").action_id, "stop");
+    let (state, next) = next_eligible_action(state, THREAD, NOW + 3);
+    assert_eq!(next.expect("stop passes running steer").action_id, "stop");
     let (_state, result) = claim(state, "stop", OTHER_WORKER, NOW + 3);
     result.expect("claim stop while steer runs");
 

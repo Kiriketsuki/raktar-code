@@ -73,7 +73,8 @@ pub(super) fn tool_row(id: &str, kind: ToolRowKind, status: &str, label: &str) -
         state_mark: match status {
             "running" => Some(ToolStateMark::Running),
             "failed" => Some(ToolStateMark::Failed),
-            "cancelled" | "interrupted" | "stopped" | "declined" => Some(ToolStateMark::Stopped),
+            "cancelled" | "interrupted" | "stopped" => Some(ToolStateMark::Stopped),
+            "declined" => Some(ToolStateMark::Declined),
             _ => None,
         },
         has_detail: false,
@@ -500,10 +501,10 @@ fn b78_active_group_display_table() {
     );
     assert_call_case(
         "declined",
-        ToolStateMark::Stopped,
+        ToolStateMark::Declined,
         "Run tests",
         Some("Check the plan."),
-        Some(ToolStateMark::Stopped),
+        Some(ToolStateMark::Declined),
         false,
     );
     assert_call_case(
@@ -670,4 +671,110 @@ fn b12_empty_message_shows_no_row_while_a_later_one_still_grows() {
     ];
     let rows = base(&runs, &items);
     assert_eq!(assistant_ids(&rows), vec![("a2".to_string(), false)]);
+}
+
+#[test]
+fn b78_linked_decline_keeps_declined_mark_note_and_count() {
+    for status in ["failed", "completed"] {
+        let runs = vec![active_run("r1", 1)];
+        let items = vec![
+            message("u1", "r1", 1, "user", "completed", "start"),
+            item(
+                "t1",
+                "r1",
+                2,
+                "reasoning",
+                "completed",
+                json!({"text": "First sentence."}),
+            ),
+            item("c1", "r1", 3, "command", status, json!({"title": "Run"})),
+            item(
+                "q1",
+                "r1",
+                4,
+                "approval_request",
+                "cancelled",
+                json!({
+                    "request_id": "q1",
+                    "tool_item_id": "c1",
+                    "approval_decision": "decline"
+                }),
+            ),
+        ];
+        let rows = base(&runs, &items);
+        assert!(has_tool_kind(&rows, ToolRowKind::Thinking), "{status}");
+        let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
+        let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
+        assert_eq!(fold.label, "Run", "{status}");
+        assert_eq!(fold.state_mark, Some(ToolStateMark::Declined), "{status}");
+        assert!(!fold.activity_note, "{status}");
+        assert!(fold.aria_label.contains("1 command"), "{status}");
+        assert!(
+            fold.aria_label.ends_with(texts::STATE_DECLINED),
+            "{status}: {}",
+            fold.aria_label
+        );
+        assert!(
+            has_tool_kind(&outcome.rows, ToolRowKind::Thinking),
+            "{status}"
+        );
+    }
+}
+
+fn declined_req(id: &str, ordinal: u64, link: Option<&str>) -> Value {
+    let mut body = json!({"request_id": id, "kind": "command", "approval_decision": "decline"});
+    if let Some(target) = link {
+        body["tool_item_id"] = json!(target);
+    }
+    item(id, "r1", ordinal, "approval_request", "cancelled", body)
+}
+
+fn group_of(runs: &[Value], items: &[Value]) -> (String, String) {
+    let rows = folded(runs, items, &BTreeSet::new()).rows;
+    let fold = fold_row(&rows, FoldKind::Group).expect("group");
+    (fold.label.clone(), fold.aria_label.clone())
+}
+
+#[test]
+fn b19_declined_request_below_final_shows_only_without_call_row() {
+    let runs = vec![ended("r1", 12)];
+    let orphan = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a1", "r1", 2, "assistant", "completed", "final"),
+        declined_req("q1", 3, Some("missing")),
+    ];
+    assert!(has_id(&folded(&runs, &orphan, &BTreeSet::new()).rows, "q1"));
+    let linked = vec![
+        message("u1", "r1", 1, "user", "completed", "start"),
+        message("a1", "r1", 2, "assistant", "completed", "final"),
+        item("c1", "r1", 3, "command", "cancelled", json!({"title": "c"})),
+        declined_req("q1", 4, Some("c1")),
+    ];
+    let rows = folded(&runs, &linked, &BTreeSet::new()).rows;
+    assert!(has_id(&rows, "c1") && !has_id(&rows, "q1"));
+}
+
+#[test]
+fn b18_group_aria_uses_last_row_or_active_mark_and_counts_calls_only() {
+    let r = vec![active_run("r1", 1)];
+    let tail = message("a1", "r1", 3, "assistant", "running", "x");
+    let (lbl, aria) = group_of(
+        &r,
+        &[cmd("c1", 1), declined_req("q1", 2, None), tail.clone()],
+    );
+    assert_eq!(lbl, "1 command");
+    assert!(aria.ends_with(texts::STATE_DECLINED));
+    let done = json!({"request_id": "q2", "kind": "command"});
+    let q2 = item("q2", "r1", 2, "approval_request", "completed", done);
+    let (_, aria) = group_of(&r, &[failed_cmd("c1", 1), q2, tail.clone()]);
+    assert!(!aria.contains(texts::STATE_FAILED));
+    let c1 = item("c1", "r1", 1, "command", "cancelled", json!({"title": "c"}));
+    assert_eq!(
+        group_of(&r, &[c1, declined_req("q1", 2, Some("c1")), tail]).0,
+        "1 command"
+    );
+    let run_c = item("c1", "r1", 1, "command", "running", json!({"title": "run"}));
+    let dec_c = item("c2", "r1", 2, "command", "declined", json!({"title": "no"}));
+    let (_, aria) = group_of(&r, &[run_c, dec_c]);
+    assert!(aria.ends_with(texts::STATE_RUNNING), "{aria}");
 }

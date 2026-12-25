@@ -7,6 +7,7 @@ $TimelineStopLightDataRelativePath = 'crates\raktar-app\examples\timeline_stop_l
 $TimelineStopDarkDataRelativePath = 'crates\raktar-app\examples\timeline_stop_dark.json'
 $TimelineToolsLightDataRelativePath = 'crates\raktar-app\examples\timeline_tools_light.json'
 $TimelineToolsDarkDataRelativePath = 'crates\raktar-app\examples\timeline_tools_dark.json'
+$TimelineDeclinedDataRelativePath = 'crates\raktar-app\examples\timeline_declined.json'
 $TimelineFoldsLightDataRelativePath = 'crates\raktar-app\examples\timeline_folds_light.json'
 $TimelineFoldsDarkDataRelativePath = 'crates\raktar-app\examples\timeline_folds_dark.json'
 $TimelineSplitFoldsLightDataRelativePath = 'crates\raktar-app\examples\timeline_split_folds_light.json'
@@ -144,6 +145,8 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'dark' -Tag 'stop-composer-dark' -WindowName 'stop-composer-dark.png' -ScreenName 'stop-composer-screen-dark.png' -DataRelativePath $TimelineStopDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-tools-light' -WindowName 'timeline-tools-light.png' -ScreenName 'timeline-tools-screen-light.png' -DataRelativePath $TimelineToolsLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-tools-dark' -WindowName 'timeline-tools-dark.png' -ScreenName 'timeline-tools-screen-dark.png' -DataRelativePath $TimelineToolsDarkDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-declined-light' -WindowName 'timeline-declined-light.png' -ScreenName 'timeline-declined-screen-light.png' -DataRelativePath $TimelineDeclinedDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'timeline-declined-dark' -WindowName 'timeline-declined-dark.png' -ScreenName 'timeline-declined-screen-dark.png' -DataRelativePath $TimelineDeclinedDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-folds-light' -WindowName 'timeline-folds-light.png' -ScreenName 'timeline-folds-screen-light.png' -DataRelativePath $TimelineFoldsLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-folds-dark' -WindowName 'timeline-folds-dark.png' -ScreenName 'timeline-folds-screen-dark.png' -DataRelativePath $TimelineFoldsDarkDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-split-folds-light' -WindowName 'timeline-split-folds-light.png' -ScreenName 'timeline-split-folds-screen-light.png' -DataRelativePath $TimelineSplitFoldsLightDataRelativePath -ArtifactRoot $ArtifactRoot

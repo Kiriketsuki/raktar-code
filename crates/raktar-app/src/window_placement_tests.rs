@@ -478,7 +478,8 @@ fn b7_linux_preserve_normal_bounds_survives_maximize_race_and_three_starts() {
     .with_preserve_normal_bounds(true);
     first.bounds_changed(screen, false, Duration::from_secs(2));
     first.bounds_changed(screen, true, Duration::from_millis(2_020));
-    let saved1 = first.saved_record(first.close_record(screen, true));
+    let closed1 = first.close_record(screen, true);
+    let saved1 = first.saved_record(closed1);
     assert_eq!(saved1, saved(Some(40), Some(50), 1000, 700, true));
 
     let restored2 = initial_placement_for_mode(
@@ -492,7 +493,8 @@ fn b7_linux_preserve_normal_bounds_survives_maximize_race_and_three_starts() {
     let mut second = PlacementTracker::new_with_mode(restored2, PlacementMode::PositionAndSize)
         .with_preserve_normal_bounds(true);
     second.bounds_changed(screen, true, Duration::from_millis(100));
-    let saved2 = second.saved_record(second.close_record(screen, true));
+    let closed2 = second.close_record(screen, true);
+    let saved2 = second.saved_record(closed2);
     assert_eq!(saved2, saved1);
 
     let restored3 = initial_placement_for_mode(
@@ -505,6 +507,7 @@ fn b7_linux_preserve_normal_bounds_survives_maximize_race_and_three_starts() {
     let mut third = PlacementTracker::new_with_mode(restored3, PlacementMode::PositionAndSize)
         .with_preserve_normal_bounds(true);
     third.bounds_changed(normal, false, Duration::from_millis(200));
-    let saved3 = third.saved_record(third.close_record(normal, false));
+    let closed3 = third.close_record(normal, false);
+    let saved3 = third.saved_record(closed3);
     assert_eq!(saved3, saved(Some(40), Some(50), 1000, 700, false));
 }

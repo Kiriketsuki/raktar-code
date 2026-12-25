@@ -37,7 +37,7 @@ fn b15_b16_b17_b22_b66_tool_rows_have_label_mark_detail_and_pictures() {
         "completed",
         json!({"title": "Run\nchecks", "input": "cargo\u{1B}test", "output": "ok", "created_at": "t"}),
     );
-    let row = tool_row_from_item(&item, KnownItemType::Command, false).expect("row");
+    let row = tool_row_from_item(&item, KnownItemType::Command, false, false).expect("row");
     assert_eq!(row.label, "Run checks");
     assert!(row.has_detail);
     assert_eq!(row.state_mark, None);
@@ -46,12 +46,12 @@ fn b15_b16_b17_b22_b66_tool_rows_have_label_mark_detail_and_pictures() {
     assert!(detail.contains("ok"));
 
     let failed = tool_item("c2", "command", "failed", json!({"title": ""}));
-    let row = tool_row_from_item(&failed, KnownItemType::Command, false).expect("row");
+    let row = tool_row_from_item(&failed, KnownItemType::Command, false, false).expect("row");
     assert_eq!(row.label, texts::KIND_COMMAND);
     assert_eq!(row.state_mark, Some(ToolStateMark::Failed));
 
     let running = tool_item("c3", "command", "running", json!({"title": "wait"}));
-    let row = tool_row_from_item(&running, KnownItemType::Command, true).expect("row");
+    let row = tool_row_from_item(&running, KnownItemType::Command, true, false).expect("row");
     assert_eq!(row.state_mark, Some(ToolStateMark::Waiting));
 }
 
@@ -59,10 +59,10 @@ fn b15_b16_b17_b22_b66_tool_rows_have_label_mark_detail_and_pictures() {
 fn b66_a18_g3_command_title_shows_control_pictures_and_other_kinds_use_spaces() {
     let title = "echo\u{001B}test\nnext\ttab\u{007F}";
     let command = tool_item("c1", "command", "completed", json!({"title": title}));
-    let row = tool_row_from_item(&command, KnownItemType::Command, false).expect("row");
+    let row = tool_row_from_item(&command, KnownItemType::Command, false, false).expect("row");
     assert_eq!(row.label, "echo\u{241B}test next tab\u{2421}");
     let other = tool_item("c2", "other_tool", "completed", json!({"title": title}));
-    let row = tool_row_from_item(&other, KnownItemType::OtherTool, false).expect("row");
+    let row = tool_row_from_item(&other, KnownItemType::OtherTool, false, false).expect("row");
     assert_eq!(row.label, "echo test next tab");
 }
 
@@ -74,7 +74,7 @@ fn g7_long_title_and_step_labels_cut_at_the_named_limit() {
         "completed",
         json!({"title": "x".repeat(LABEL_MAX_CHARS + 50)}),
     );
-    let row = tool_row_from_item(&command, KnownItemType::Command, false).expect("row");
+    let row = tool_row_from_item(&command, KnownItemType::Command, false, false).expect("row");
     assert_eq!(row.label.chars().count(), LABEL_MAX_CHARS);
     assert!(row.label.ends_with('…'));
     let plan = tool_item(
@@ -83,7 +83,7 @@ fn g7_long_title_and_step_labels_cut_at_the_named_limit() {
         "running",
         json!({"steps": [{"text": "y".repeat(1000), "state": "pending"}]}),
     );
-    let row = tool_row_from_item(&plan, KnownItemType::Plan, false).expect("row");
+    let row = tool_row_from_item(&plan, KnownItemType::Plan, false, false).expect("row");
     assert_eq!(row.label.chars().count(), LABEL_MAX_CHARS);
     assert!(row.label.ends_with('…'));
 }
@@ -91,7 +91,7 @@ fn g7_long_title_and_step_labels_cut_at_the_named_limit() {
 #[test]
 fn b14_b22_b67_reasoning_error_and_notice_rows() {
     let reasoning = tool_item("r1", "reasoning", "running", json!({"text": "**think**"}));
-    let row = tool_row_from_item(&reasoning, KnownItemType::Reasoning, false).expect("row");
+    let row = tool_row_from_item(&reasoning, KnownItemType::Reasoning, false, false).expect("row");
     assert_eq!(row.kind, ToolRowKind::Reasoning);
     assert!(row.has_detail);
     assert_eq!(
@@ -105,7 +105,7 @@ fn b14_b22_b67_reasoning_error_and_notice_rows() {
         "failed",
         json!({"tag": "transport-closed", "message": "gone"}),
     );
-    let row = tool_row_from_item(&error, KnownItemType::Error, false).expect("row");
+    let row = tool_row_from_item(&error, KnownItemType::Error, false, false).expect("row");
     assert_eq!(row.label, "Connection closed");
     assert_eq!(row.text.as_deref(), Some("gone"));
     let unknown = tool_item(
@@ -114,11 +114,11 @@ fn b14_b22_b67_reasoning_error_and_notice_rows() {
         "failed",
         json!({"tag": "x", "message": "bad"}),
     );
-    let row = tool_row_from_item(&unknown, KnownItemType::Error, false).expect("row");
+    let row = tool_row_from_item(&unknown, KnownItemType::Error, false, false).expect("row");
     assert_eq!(row.label, texts::ERROR_GENERAL_LABEL);
 
     let notice = tool_item("n1", "notice", "completed", json!({"text": "Restarted"}));
-    let row = tool_row_from_item(&notice, KnownItemType::Notice, false).expect("row");
+    let row = tool_row_from_item(&notice, KnownItemType::Notice, false, false).expect("row");
     assert_eq!(row.kind, ToolRowKind::Notice);
     assert!(!row.has_detail);
     assert_eq!(row.text.as_deref(), Some("Restarted"));
@@ -148,7 +148,7 @@ fn b17_open_row_detail_is_lazy_and_a_live_update_keeps_it_open() {
         json!({"title": "cmd", "output": output}),
     );
     let rows = vec![TimelineRow::Tool(
-        tool_row_from_item(&item, KnownItemType::Command, false).expect("row"),
+        tool_row_from_item(&item, KnownItemType::Command, false, false).expect("row"),
     )];
     crate::timeline_rows::reset_copied_text_bytes();
     let mut open = BTreeSet::new();
@@ -179,7 +179,7 @@ fn b17_open_row_detail_is_lazy_and_a_live_update_keeps_it_open() {
     assert!(open.contains("c1"));
     let gone = tool_item("c1", "command", "completed", json!({"title": "cmd"}));
     let rows = vec![TimelineRow::Tool(
-        tool_row_from_item(&gone, KnownItemType::Command, false).expect("row"),
+        tool_row_from_item(&gone, KnownItemType::Command, false, false).expect("row"),
     )];
     sync_tool_details(
         &mut open,
@@ -202,7 +202,7 @@ fn b17_changed_files_stay_separate_and_skip_plain_detail_duplication() {
         "completed",
         json!({"title": "Edit", "changed_files": ["src/a.rs", "src/\u{1b}b.rs"]}),
     );
-    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false, false).expect("row");
     assert_eq!(row.changed_files, vec!["src/a.rs", "src/\u{1b}b.rs"]);
     assert!(row.has_detail);
     assert!(build_detail(&item, ToolRowKind::FileChange).is_none());
@@ -211,7 +211,7 @@ fn b17_changed_files_stay_separate_and_skip_plain_detail_duplication() {
 #[test]
 fn b17_older_file_change_without_list_has_no_paths_or_detail() {
     let item = tool_item("f1", "file_change", "completed", json!({"title": "Edit"}));
-    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false, false).expect("row");
     assert!(row.changed_files.is_empty());
     assert!(!row.has_detail);
     assert!(build_detail(&item, ToolRowKind::FileChange).is_none());
@@ -228,7 +228,7 @@ fn b17_long_changed_files_row_stays_open_without_copying_text() {
         "completed",
         json!({"title": "Edit", "changed_files": paths}),
     );
-    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false, false).expect("row");
     assert_eq!(row.changed_files.len(), 4_000);
     let rows = vec![TimelineRow::Tool(row)];
     crate::timeline_rows::reset_copied_text_bytes();
@@ -269,7 +269,7 @@ fn tool_row_debug_omits_paths_and_agent_text() {
         "completed",
         json!({"title": "private title text", "changed_files": [secret_path]}),
     );
-    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false, false).expect("row");
     let debug = format!("{row:?}");
     assert!(!debug.contains(secret_path));
     assert!(!debug.contains("private title text"));
@@ -295,7 +295,7 @@ fn b213_non_file_change_rows_ignore_changed_files_and_empty_paths() {
         "completed",
         json!({"title": "ls", "changed_files": ["src/a.rs"]}),
     );
-    let row = tool_row_from_item(&command, KnownItemType::Command, false).expect("row");
+    let row = tool_row_from_item(&command, KnownItemType::Command, false, false).expect("row");
     assert!(row.changed_files.is_empty());
     assert!(!row.has_detail);
 
@@ -305,7 +305,8 @@ fn b213_non_file_change_rows_ignore_changed_files_and_empty_paths() {
         "completed",
         json!({"title": "Edit", "changed_files": [""]}),
     );
-    let row = tool_row_from_item(&empty_entry, KnownItemType::FileChange, false).expect("row");
+    let row =
+        tool_row_from_item(&empty_entry, KnownItemType::FileChange, false, false).expect("row");
     assert!(row.changed_files.is_empty());
     assert!(!row.has_detail);
 }
@@ -397,4 +398,207 @@ fn b17_detail_height_counts_the_texts_fonts_and_gaps_of_the_parts() {
         expected.map(|(text, code)| (text.to_string(), code))
     );
     assert_eq!(height, 45.0);
+}
+
+fn tool_item_at(id: &str, ordinal: u64, kind: &str, status: &str, body: Value) -> Value {
+    json!({
+        "item_id": id,
+        "run_id": "r1",
+        "ordinal": ordinal,
+        "type": kind,
+        "status": status,
+        "body": body,
+        "updated_at": "t"
+    })
+}
+
+fn request_item(id: &str, ordinal: u64, status: &str, body: Value) -> Value {
+    tool_item_at(id, ordinal, "approval_request", status, body)
+}
+
+fn waits_of(items: &[Value], pending: &[Value]) -> ApprovalWaits {
+    let refs: Vec<&Value> = items.iter().collect();
+    approval_waits(&refs, pending)
+}
+
+#[test]
+fn b16_declined_request_marks_only_its_named_tool_row() {
+    let items = vec![
+        tool_item_at("c1", 1, "command", "cancelled", json!({"title": "one"})),
+        tool_item_at("c2", 2, "command", "cancelled", json!({"title": "two"})),
+        request_item(
+            "q1",
+            3,
+            "cancelled",
+            json!({
+                "request_id": "req-1",
+                "tool_item_id": "c1",
+                "approval_decision": "decline"
+            }),
+        ),
+    ];
+    let waits = waits_of(&items, &[]);
+    let first = tool_row_from_item(
+        &items[0],
+        KnownItemType::Command,
+        waits.tool_rows.contains("c1"),
+        waits.declined_tool_rows.contains("c1"),
+    )
+    .expect("first row");
+    let second = tool_row_from_item(
+        &items[1],
+        KnownItemType::Command,
+        waits.tool_rows.contains("c2"),
+        waits.declined_tool_rows.contains("c2"),
+    )
+    .expect("second row");
+    assert_eq!(first.state_mark, Some(ToolStateMark::Declined));
+    assert_eq!(first.state_mark.map(ToolStateMark::word), Some("Declined"));
+    assert_eq!(second.state_mark, Some(ToolStateMark::Stopped));
+}
+
+#[test]
+fn b16_declined_row_keeps_its_mark_across_later_tool_statuses() {
+    for status in ["interrupted", "failed", "completed", "cancelled", "running"] {
+        let item = tool_item_at("c1", 1, "command", status, json!({"title": "one"}));
+        let row = tool_row_from_item(&item, KnownItemType::Command, false, true).expect("row");
+        assert_eq!(row.state_mark, Some(ToolStateMark::Declined), "{status}");
+    }
+}
+
+#[test]
+fn b16_newer_approve_or_wait_overrides_an_older_decline() {
+    let approved_items = vec![
+        tool_item_at("c1", 1, "command", "completed", json!({"title": "one"})),
+        request_item(
+            "q1",
+            2,
+            "cancelled",
+            json!({
+                "request_id": "req-1",
+                "tool_item_id": "c1",
+                "approval_decision": "decline"
+            }),
+        ),
+        request_item(
+            "q2",
+            3,
+            "completed",
+            json!({
+                "request_id": "req-2",
+                "tool_item_id": "c1",
+                "approval_decision": "approve"
+            }),
+        ),
+    ];
+    let waits = waits_of(&approved_items, &[]);
+    assert!(!waits.declined_tool_rows.contains("c1"));
+
+    let waiting_items = vec![
+        tool_item_at("c1", 1, "command", "running", json!({"title": "one"})),
+        request_item(
+            "q1",
+            2,
+            "cancelled",
+            json!({
+                "request_id": "req-1",
+                "tool_item_id": "c1",
+                "approval_decision": "decline"
+            }),
+        ),
+        request_item(
+            "q2",
+            3,
+            "waiting",
+            json!({"request_id": "req-2", "tool_item_id": "c1"}),
+        ),
+    ];
+    let pending = vec![json!({"request_id": "req-2"})];
+    let waits = waits_of(&waiting_items, &pending);
+    let row = tool_row_from_item(
+        &waiting_items[0],
+        KnownItemType::Command,
+        waits.tool_rows.contains("c1"),
+        waits.declined_tool_rows.contains("c1"),
+    )
+    .expect("row");
+    assert_eq!(row.state_mark, Some(ToolStateMark::Waiting));
+}
+
+#[test]
+fn b16_ended_request_without_decision_leaves_row_stopped() {
+    for status in ["interrupted", "cancelled"] {
+        let items = vec![
+            tool_item_at("c1", 1, "command", status, json!({"title": "one"})),
+            request_item(
+                "q1",
+                2,
+                status,
+                json!({"request_id": "req-1", "tool_item_id": "c1"}),
+            ),
+        ];
+        let waits = waits_of(&items, &[]);
+        assert!(!waits.declined_tool_rows.contains("c1"));
+        let row = tool_row_from_item(&items[0], KnownItemType::Command, false, false).expect("row");
+        assert_eq!(row.state_mark, Some(ToolStateMark::Stopped), "{status}");
+    }
+}
+
+#[test]
+fn b16_older_request_without_link_or_decision_keeps_existing_behavior() {
+    let items = vec![
+        tool_item_at("c1", 1, "command", "cancelled", json!({"title": "one"})),
+        request_item("q1", 2, "cancelled", json!({"request_id": "req-1"})),
+    ];
+    let waits = waits_of(&items, &[]);
+    assert!(waits.declined_tool_rows.is_empty());
+    assert!(waits.tool_rows.is_empty());
+    let row = tool_row_from_item(&items[0], KnownItemType::Command, false, false).expect("row");
+    assert_eq!(row.state_mark, Some(ToolStateMark::Stopped));
+}
+
+#[test]
+fn b16_waiting_request_with_link_marks_only_that_running_row() {
+    let items = vec![
+        tool_item_at("c1", 1, "command", "running", json!({"title": "one"})),
+        tool_item_at("c2", 2, "command", "running", json!({"title": "two"})),
+        request_item(
+            "q1",
+            3,
+            "waiting",
+            json!({"request_id": "req-1", "tool_item_id": "c1"}),
+        ),
+    ];
+    let pending = vec![json!({"request_id": "req-1"})];
+    let waits = waits_of(&items, &pending);
+    assert!(waits.runs.contains("r1"));
+    assert!(waits.tool_rows.contains("c1"));
+    assert!(!waits.tool_rows.contains("c2"));
+    let first = tool_row_from_item(&items[0], KnownItemType::Command, true, false).expect("first");
+    let second =
+        tool_row_from_item(&items[1], KnownItemType::Command, false, false).expect("second");
+    assert_eq!(first.state_mark, Some(ToolStateMark::Waiting));
+    assert_eq!(second.state_mark, Some(ToolStateMark::Running));
+}
+
+#[test]
+fn b16_waiting_request_without_present_link_falls_back_to_newest_running_row() {
+    let cases = [
+        ("missing link", json!({"request_id": "req-1"})),
+        (
+            "absent tool row",
+            json!({"request_id": "req-1", "tool_item_id": "missing"}),
+        ),
+    ];
+    let pending = vec![json!({"request_id": "req-1"})];
+    for (name, body) in cases {
+        let items = vec![
+            tool_item_at("c1", 1, "command", "running", json!({"title": "one"})),
+            tool_item_at("c2", 2, "command", "running", json!({"title": "two"})),
+            request_item("q1", 3, "waiting", body),
+        ];
+        let waits = waits_of(&items, &pending);
+        assert!(waits.tool_rows.contains("c2"), "{name}");
+        assert!(!waits.tool_rows.contains("c1"), "{name}");
+    }
 }

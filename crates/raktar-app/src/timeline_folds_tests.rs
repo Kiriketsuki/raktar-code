@@ -73,7 +73,8 @@ pub(super) fn tool_row(id: &str, kind: ToolRowKind, status: &str, label: &str) -
         state_mark: match status {
             "running" => Some(ToolStateMark::Running),
             "failed" => Some(ToolStateMark::Failed),
-            "cancelled" | "interrupted" | "stopped" | "declined" => Some(ToolStateMark::Stopped),
+            "cancelled" | "interrupted" | "stopped" => Some(ToolStateMark::Stopped),
+            "declined" => Some(ToolStateMark::Declined),
             _ => None,
         },
         has_detail: false,
@@ -500,10 +501,10 @@ fn b78_active_group_display_table() {
     );
     assert_call_case(
         "declined",
-        ToolStateMark::Stopped,
+        ToolStateMark::Declined,
         "Run tests",
         Some("Check the plan."),
-        Some(ToolStateMark::Stopped),
+        Some(ToolStateMark::Declined),
         false,
     );
     assert_call_case(
@@ -670,4 +671,52 @@ fn b12_empty_message_shows_no_row_while_a_later_one_still_grows() {
     ];
     let rows = base(&runs, &items);
     assert_eq!(assistant_ids(&rows), vec![("a2".to_string(), false)]);
+}
+
+#[test]
+fn b78_linked_decline_keeps_declined_mark_note_and_count() {
+    for status in ["failed", "completed"] {
+        let runs = vec![active_run("r1", 1)];
+        let items = vec![
+            message("u1", "r1", 1, "user", "completed", "start"),
+            item(
+                "t1",
+                "r1",
+                2,
+                "reasoning",
+                "completed",
+                json!({"text": "First sentence."}),
+            ),
+            item("c1", "r1", 3, "command", status, json!({"title": "Run"})),
+            item(
+                "q1",
+                "r1",
+                4,
+                "approval_request",
+                "cancelled",
+                json!({
+                    "request_id": "q1",
+                    "tool_item_id": "c1",
+                    "approval_decision": "decline"
+                }),
+            ),
+        ];
+        let rows = base(&runs, &items);
+        assert!(has_tool_kind(&rows, ToolRowKind::Thinking), "{status}");
+        let outcome = apply_folds(&rows, &runs, &BTreeSet::new());
+        let fold = fold_row(&outcome.rows, FoldKind::Group).expect("group fold");
+        assert_eq!(fold.label, "Run", "{status}");
+        assert_eq!(fold.state_mark, Some(ToolStateMark::Declined), "{status}");
+        assert!(!fold.activity_note, "{status}");
+        assert!(fold.aria_label.contains("1 command"), "{status}");
+        assert!(
+            fold.aria_label.ends_with(texts::STATE_DECLINED),
+            "{status}: {}",
+            fold.aria_label
+        );
+        assert!(
+            has_tool_kind(&outcome.rows, ToolRowKind::Thinking),
+            "{status}"
+        );
+    }
 }

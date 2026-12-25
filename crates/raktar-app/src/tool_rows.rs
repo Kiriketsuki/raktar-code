@@ -32,6 +32,11 @@ const CREATED_AT_FIELD: &str = "created_at";
 const TAG_FIELD: &str = "tag";
 const MESSAGE_FIELD: &str = "message";
 const REQUEST_ID_FIELD: &str = "request_id";
+const TOOL_ITEM_ID_FIELD: &str = "tool_item_id";
+const APPROVAL_DECISION_FIELD: &str = "approval_decision";
+const DECISION_APPROVE: &str = "approve";
+const DECISION_DECLINE: &str = "decline";
+const STATUS_DECLINED: &str = "declined";
 const ITEM_TYPE_APPROVAL_REQUEST: &str = "approval_request";
 const PLAN_ENDED_STATUSES: [&str; 4] = [
     STATUS_COMPLETED,
@@ -114,6 +119,7 @@ pub enum ToolStateMark {
     Waiting,
     Failed,
     Stopped,
+    Declined,
 }
 
 impl ToolStateMark {
@@ -123,6 +129,7 @@ impl ToolStateMark {
             Self::Waiting => texts::STATE_WAITING,
             Self::Failed => texts::STATE_FAILED,
             Self::Stopped => texts::STATE_STOPPED,
+            Self::Declined => texts::STATE_DECLINED,
         }
     }
 }
@@ -168,67 +175,117 @@ impl std::fmt::Debug for ToolRow {
 pub(crate) struct ApprovalWaits {
     pub(crate) runs: HashSet<String>,
     pub(crate) tool_rows: HashSet<String>,
+    pub(crate) declined_tool_rows: HashSet<String>,
 }
 
-pub(crate) fn approval_waits(items: &[Value], pending_requests: &[Value]) -> ApprovalWaits {
+pub(crate) fn approval_waits(items: &[&Value], pending_requests: &[Value]) -> ApprovalWaits {
     let pending: HashSet<&str> = pending_requests
         .iter()
         .filter_map(|value| text_field(value, REQUEST_ID_FIELD))
         .collect();
-    let mut runs = HashSet::new();
-    for item in items {
-        if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_APPROVAL_REQUEST)
-            || text_field(item, STATUS_FIELD) != Some(STATUS_WAITING)
-        {
-            continue;
-        }
-        let Some(request_id) = item
-            .get(BODY_FIELD)
-            .and_then(|body| text_field(body, REQUEST_ID_FIELD))
-        else {
-            continue;
-        };
-        if pending.contains(request_id)
-            && let Some(run_id) = text_field(item, RUN_ID_FIELD)
-        {
-            runs.insert(run_id.to_string());
+    let existing_tool_items: HashSet<&str> = items
+        .iter()
+        .copied()
+        .filter(|item| is_tool_activity_item(item))
+        .filter_map(|item| non_empty_text_field(item, ITEM_ID_FIELD))
+        .collect();
+    let mut waits = ApprovalWaits {
+        runs: HashSet::new(),
+        tool_rows: HashSet::new(),
+        declined_tool_rows: HashSet::new(),
+    };
+    let mut fallback_runs = HashSet::new();
+    for item in items.iter().copied() {
+        collect_approval_item(
+            item,
+            &pending,
+            &existing_tool_items,
+            &mut waits,
+            &mut fallback_runs,
+        );
+    }
+    for run_id in &fallback_runs {
+        if let Some(item_id) = newest_running_tool_id(items, run_id) {
+            waits.tool_rows.insert(item_id.to_string());
         }
     }
-    let mut tool_rows = HashSet::new();
-    for run_id in &runs {
-        let newest = items
-            .iter()
-            .filter(|item| text_field(item, RUN_ID_FIELD) == Some(run_id.as_str()))
-            .filter(|item| text_field(item, STATUS_FIELD) == Some(STATUS_RUNNING))
-            .filter(|item| {
-                text_field(item, TYPE_FIELD)
-                    .and_then(KnownItemType::from_wire)
-                    .is_some_and(|kind| {
-                        matches!(
-                            kind,
-                            KnownItemType::Command
-                                | KnownItemType::FileRead
-                                | KnownItemType::FileChange
-                                | KnownItemType::Search
-                                | KnownItemType::WebSearch
-                                | KnownItemType::OtherTool
-                        )
-                    })
-            })
-            .max_by_key(|item| item.get("ordinal").and_then(Value::as_u64).unwrap_or(0));
-        if let Some(item) = newest
-            && let Some(item_id) = text_field(item, ITEM_ID_FIELD)
-        {
-            tool_rows.insert(item_id.to_string());
+    waits
+}
+
+fn collect_approval_item(
+    item: &Value,
+    pending: &HashSet<&str>,
+    existing_tool_items: &HashSet<&str>,
+    waits: &mut ApprovalWaits,
+    fallback_runs: &mut HashSet<String>,
+) {
+    if text_field(item, TYPE_FIELD) != Some(ITEM_TYPE_APPROVAL_REQUEST) {
+        return;
+    }
+    let Some(body) = item.get(BODY_FIELD) else {
+        return;
+    };
+    let tool_item_id = non_empty_text_field(body, TOOL_ITEM_ID_FIELD);
+    if text_field(item, STATUS_FIELD) == Some(STATUS_WAITING)
+        && let Some(request_id) = text_field(body, REQUEST_ID_FIELD)
+        && pending.contains(request_id)
+        && let Some(run_id) = text_field(item, RUN_ID_FIELD)
+    {
+        waits.runs.insert(run_id.to_string());
+        match tool_item_id {
+            Some(id) if existing_tool_items.contains(id) => {
+                waits.tool_rows.insert(id.to_string());
+            }
+            _ => {
+                fallback_runs.insert(run_id.to_string());
+            }
         }
     }
-    ApprovalWaits { runs, tool_rows }
+    if let Some(id) = tool_item_id {
+        match text_field(body, APPROVAL_DECISION_FIELD) {
+            Some(DECISION_DECLINE) => {
+                waits.declined_tool_rows.insert(id.to_string());
+            }
+            Some(DECISION_APPROVE) => {
+                waits.declined_tool_rows.remove(id);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn newest_running_tool_id<'a>(items: &[&'a Value], run_id: &str) -> Option<&'a str> {
+    items
+        .iter()
+        .copied()
+        .filter(|item| text_field(item, RUN_ID_FIELD) == Some(run_id))
+        .filter(|item| text_field(item, STATUS_FIELD) == Some(STATUS_RUNNING))
+        .filter(|item| is_tool_activity_item(item))
+        .max_by_key(|item| item.get("ordinal").and_then(Value::as_u64).unwrap_or(0))
+        .and_then(|item| text_field(item, ITEM_ID_FIELD))
+}
+
+fn is_tool_activity_item(item: &Value) -> bool {
+    text_field(item, TYPE_FIELD)
+        .and_then(KnownItemType::from_wire)
+        .is_some_and(|kind| {
+            matches!(
+                kind,
+                KnownItemType::Command
+                    | KnownItemType::FileRead
+                    | KnownItemType::FileChange
+                    | KnownItemType::Search
+                    | KnownItemType::WebSearch
+                    | KnownItemType::OtherTool
+            )
+        })
 }
 
 pub(crate) fn tool_row_from_item(
     item: &Value,
     kind: KnownItemType,
     waiting_for_approval: bool,
+    declined: bool,
 ) -> Option<ToolRow> {
     let item_id = text_field(item, ITEM_ID_FIELD)?;
     let body = item.get(BODY_FIELD)?;
@@ -261,6 +318,7 @@ pub(crate) fn tool_row_from_item(
                 row_kind,
                 status,
                 waiting_for_approval,
+                declined,
                 time,
             )
         }
@@ -284,7 +342,7 @@ fn reasoning_row(
         kind: ToolRowKind::Reasoning,
         icon: ToolRowKind::Reasoning.icon(),
         label: texts::KIND_REASONING.to_string(),
-        state_mark: tool_state_mark(status, false),
+        state_mark: tool_state_mark(status, false, false),
         has_detail: has_text,
         time,
         text: None,
@@ -310,7 +368,7 @@ fn error_row(
         kind: ToolRowKind::Error,
         icon: ToolRowKind::Error.icon(),
         label: texts::error_label(tag).to_string(),
-        state_mark: tool_state_mark(status, false),
+        state_mark: tool_state_mark(status, false, false),
         has_detail: false,
         time,
         text: (!message.is_empty()).then(|| Arc::from(message)),
@@ -383,6 +441,7 @@ fn tool_activity_row(
     kind: ToolRowKind,
     status: &str,
     waiting_for_approval: bool,
+    declined: bool,
     time: Option<String>,
 ) -> ToolRow {
     let label = label_from_title(text_field(body, TITLE_FIELD), kind.fallback_label(), kind);
@@ -397,7 +456,7 @@ fn tool_activity_row(
         kind,
         icon: kind.icon(),
         label,
-        state_mark: tool_state_mark(status, waiting_for_approval),
+        state_mark: tool_state_mark(status, waiting_for_approval, declined),
         has_detail: has_tool_detail(body, !changed_files.is_empty()),
         time,
         text: None,
@@ -422,13 +481,19 @@ fn changed_file_values(body: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn tool_state_mark(status: &str, waiting_for_approval: bool) -> Option<ToolStateMark> {
+fn tool_state_mark(
+    status: &str,
+    waiting_for_approval: bool,
+    declined: bool,
+) -> Option<ToolStateMark> {
+    if waiting_for_approval && matches!(status, STATUS_RUNNING | STATUS_PENDING | STATUS_WAITING) {
+        return Some(ToolStateMark::Waiting);
+    }
+    if declined || status == STATUS_DECLINED {
+        return Some(ToolStateMark::Declined);
+    }
     match status {
-        STATUS_RUNNING => Some(if waiting_for_approval {
-            ToolStateMark::Waiting
-        } else {
-            ToolStateMark::Running
-        }),
+        STATUS_RUNNING => Some(ToolStateMark::Running),
         STATUS_PENDING | STATUS_WAITING => Some(ToolStateMark::Waiting),
         STATUS_FAILED => Some(ToolStateMark::Failed),
         STATUS_INTERRUPTED | STATUS_CANCELLED => Some(ToolStateMark::Stopped),
@@ -489,6 +554,10 @@ fn command_label(text: &str) -> String {
 
 fn text_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
+}
+
+fn non_empty_text_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    text_field(value, field).filter(|text| !text.is_empty())
 }
 
 #[cfg(test)]

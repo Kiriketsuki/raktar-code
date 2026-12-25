@@ -529,12 +529,14 @@ use group::fold_tool_groups;
 pub(crate) use group::{group_key_first_item, migrate_open_group_keys};
 
 fn tool_failed(tool: &ToolRow) -> bool {
-    tool.item_status.as_deref() == Some(STATUS_FAILED)
-        || tool.state_mark == Some(ToolStateMark::Failed)
+    !tool_declined(tool)
+        && (tool.item_status.as_deref() == Some(STATUS_FAILED)
+            || tool.state_mark == Some(ToolStateMark::Failed))
 }
 
 fn tool_declined(tool: &ToolRow) -> bool {
-    tool.item_status.as_deref() == Some(STATUS_DECLINED)
+    tool.state_mark == Some(ToolStateMark::Declined)
+        || tool.item_status.as_deref() == Some(STATUS_DECLINED)
 }
 
 fn row_run_id(row: &TimelineRow) -> Option<&str> {

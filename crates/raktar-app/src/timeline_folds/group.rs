@@ -414,7 +414,7 @@ pub(super) fn build_group_fold(
 
 // The screen shows no mark, so the name alone tells how the last call ended.
 fn with_end_state(name: String, group: &[GroupMember<'_>]) -> String {
-    let word = match group.last().and_then(GroupMember::as_tool) {
+    let word = match group.iter().rev().find_map(GroupMember::as_tool) {
         Some(tool) if tool_failed(tool) => texts::STATE_FAILED,
         Some(tool) if tool_declined(tool) => texts::STATE_DECLINED,
         _ => return name,
@@ -444,7 +444,7 @@ pub(crate) fn active_group_display(
     let selected = tools
         .iter()
         .rev()
-        .find(|row| row.item_status.as_deref() == Some(STATUS_RUNNING))
+        .find(|row| row.item_status.as_deref() == Some(STATUS_RUNNING) && !tool_declined(row))
         .copied()
         .unwrap_or(last_tool);
     if selected.kind == ToolRowKind::Reasoning {
@@ -481,10 +481,13 @@ fn thought_group_display(selected: &ToolRow) -> ActiveGroupDisplay {
 }
 
 fn selected_mark(selected: &ToolRow) -> Option<ToolStateMark> {
+    if tool_declined(selected) {
+        return Some(ToolStateMark::Declined);
+    }
     match selected.item_status.as_deref() {
         Some(STATUS_RUNNING) => selected.state_mark.or(Some(ToolStateMark::Running)),
         Some(STATUS_COMPLETED) => Some(ToolStateMark::Running),
-        Some(STATUS_CANCELLED | STATUS_INTERRUPTED | STATUS_DECLINED | STATUS_STOPPED) => {
+        Some(STATUS_CANCELLED | STATUS_INTERRUPTED | STATUS_STOPPED) => {
             Some(ToolStateMark::Stopped)
         }
         Some(STATUS_FAILED) => Some(ToolStateMark::Failed),

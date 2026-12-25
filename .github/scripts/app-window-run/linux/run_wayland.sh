@@ -58,6 +58,21 @@ wayland_find_window_node() {
     ' | head -n 1 || true
 }
 
+wayland_window_rect() {
+    local ipc_sock="$1"
+    local app_pid="$2"
+    local rect=''
+    rect="$(SWAYSOCK="$ipc_sock" swaymsg -t get_tree 2>/dev/null | jq -r --argjson pid "$app_pid" --arg title "$EXPECTED_TITLE" '
+        .. | objects | select((.pid? == $pid or .name? == $title) and (.type? == "con" or .type? == "floating_con"))
+        | "\(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height)"
+    ' | head -n 1 || true)"
+    if [ -n "$rect" ]; then
+        printf '%s' "$rect"
+    else
+        printf '0 0 1280 800'
+    fi
+}
+
 wayland_wait_for_window() {
     local ipc_sock="$1"
     local app_pid="$2"
@@ -91,12 +106,63 @@ wayland_capture_windows() {
 
 wayland_take_screenshot() {
     local wl_runtime="$1"
+    local out_file="$2"
+    local log_file="$3"
     (
         unset DISPLAY
         export XDG_RUNTIME_DIR="$wl_runtime"
         export WAYLAND_DISPLAY="$WAYLAND_SOCKET_NAME"
-        grim "$OUT_DIR/wayland-screen.png"
-    ) >"$LOG_DIR/wayland-grim.log" 2>&1 || true
+        grim "$out_file"
+    ) >"$log_file" 2>&1 || true
+}
+
+wayland_click_start_without_agent() {
+    local app_pid="$1"
+    local wl_runtime="$2"
+    local rect='' wx=0 wy=0 ww=1280 wh=800 btn='' bx=640 by=321
+
+    rect="$(wayland_window_rect "$WAYLAND_SWAY_SOCK" "$app_pid")"
+    read -r wx wy ww wh <<< "$rect"
+    btn="$(find_welcome_button_center "$OUT_DIR/wayland-welcome.png" "$wx" "$wy" "$ww" "$wh")"
+    read -r bx by <<< "$btn"
+    {
+        printf 'window_rect=%s %s %s %s\n' "$wx" "$wy" "$ww" "$wh"
+        printf 'click_target=%s %s\n' "$bx" "$by"
+        printf '=== swaymsg seat cursor click ===\n'
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $bx $by" 2>&1 || true
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor press button1" 2>&1 || true
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor release button1" 2>&1 || true
+    } > "$LOG_DIR/wayland-click.log" 2>&1
+
+    sleep "$HOME_SETTLE_SECONDS"
+    wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-home.png" "$LOG_DIR/wayland-grim-home.log"
+    if check_picture_pixels "$OUT_DIR/wayland-home.png" "$LOG_DIR/wayland-home-stats.txt" \
+        && check_picture_changed "$OUT_DIR/wayland-welcome.png" "$OUT_DIR/wayland-home.png" "$LOG_DIR/wayland-home-diff.txt"; then
+        summary_add "- Wayland pointer click via swaymsg at ($bx, $by) opened home view ($(head -n 1 "$LOG_DIR/wayland-home-diff.txt"))."
+        return 0
+    fi
+
+    {
+        printf '=== pointer click did not change view, trying wtype Return ===\n'
+        (
+            unset DISPLAY
+            export XDG_RUNTIME_DIR="$wl_runtime"
+            export WAYLAND_DISPLAY="$WAYLAND_SOCKET_NAME"
+            wtype -k Return
+        ) 2>&1 || true
+    } >> "$LOG_DIR/wayland-click.log" 2>&1
+
+    sleep "$HOME_SETTLE_SECONDS"
+    wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-home.png" "$LOG_DIR/wayland-grim-home.log"
+    if check_picture_pixels "$OUT_DIR/wayland-home.png" "$LOG_DIR/wayland-home-stats.txt" \
+        && check_picture_changed "$OUT_DIR/wayland-welcome.png" "$OUT_DIR/wayland-home.png" "$LOG_DIR/wayland-home-diff.txt"; then
+        summary_add "- Wayland keyboard Return via wtype opened home view ($(head -n 1 "$LOG_DIR/wayland-home-diff.txt"))."
+        return 0
+    fi
+
+    summary_add "- Wayland click and Return did not change view ($(head -n 1 "$LOG_DIR/wayland-home-diff.txt" 2>/dev/null || printf 'no diff'))."
+    failure_add 'Wayland: press on Start without an agent did not open the home view.'
+    return 1
 }
 
 wayland_check_opened_window() {
@@ -116,14 +182,15 @@ wayland_check_opened_window() {
         ok=1
     fi
     wayland_capture_windows "$WAYLAND_SWAY_SOCK"
-    wayland_take_screenshot "$wl_runtime"
-    if check_picture_pixels "$OUT_DIR/wayland-screen.png" "$LOG_DIR/wayland-picture-stats.txt"; then
-        summary_add "- Wayland picture check passed ($(head -n 1 "$LOG_DIR/wayland-picture-stats.txt"))."
+    wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-welcome.png" "$LOG_DIR/wayland-grim.log"
+    if check_picture_pixels "$OUT_DIR/wayland-welcome.png" "$LOG_DIR/wayland-picture-stats.txt"; then
+        summary_add "- Wayland welcome picture check passed ($(head -n 1 "$LOG_DIR/wayland-picture-stats.txt"))."
     else
-        summary_add "- Wayland picture check failed ($(head -n 1 "$LOG_DIR/wayland-picture-stats.txt"))."
-        failure_add 'Wayland: picture is missing or of one colour only.'
+        summary_add "- Wayland welcome picture check failed ($(head -n 1 "$LOG_DIR/wayland-picture-stats.txt"))."
+        failure_add 'Wayland: welcome picture is missing or of one colour only.'
         ok=1
     fi
+    wayland_click_start_without_agent "$app_pid" "$wl_runtime" || ok=1
     SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "[pid=$app_pid] kill" >/dev/null 2>&1 || true
     if wait_for_process_exit "$app_pid" "$CLOSE_WAIT_SECONDS"; then
         wait "$app_pid" || app_rc=$?
@@ -151,7 +218,7 @@ wayland_handle_missing_window() {
     local app_rc=0
 
     wayland_capture_windows "$WAYLAND_SWAY_SOCK"
-    wayland_take_screenshot "$wl_runtime"
+    wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-welcome.png" "$LOG_DIR/wayland-grim.log"
     if [ "$wait_rc" -eq 2 ]; then
         wait "$app_pid" || app_rc=$?
         summary_add "- Wayland app exited before opening a window (code $app_rc)."

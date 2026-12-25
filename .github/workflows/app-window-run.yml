@@ -115,6 +115,7 @@ jobs:
             scrot \
             sway \
             grim \
+            wtype \
             jq \
             python3 \
             python3-pil

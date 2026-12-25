@@ -4,6 +4,7 @@ set -euo pipefail
 EXPECTED_TITLE='Raktar Code'
 WINDOW_WAIT_SECONDS=60
 SETTLE_SECONDS=5
+HOME_SETTLE_SECONDS=3
 SERVER_READY_EXTRA_SECONDS=10
 CLOSE_WAIT_SECONDS=15
 POLL_INTERVAL='0.25'
@@ -84,6 +85,84 @@ print(f"size={width}x{height} unique_colors={color_count_text}")
 for count, rgb in top:
     print(f"color_rgb={rgb} pixels={count}")
 if width <= 0 or height <= 0 or not unique_enough:
+    sys.exit(1)
+PY
+}
+
+find_welcome_button_center() {
+    local image_path="$1"
+    local win_x="$2"
+    local win_y="$3"
+    local win_w="$4"
+    local win_h="$5"
+    python3 - "$image_path" "$win_x" "$win_y" "$win_w" "$win_h" <<'PY'
+import sys
+from PIL import Image
+
+path = sys.argv[1]
+win_x, win_y, win_w, win_h = (int(v) for v in sys.argv[2:6])
+img = Image.open(path).convert("RGB")
+width, height = img.size
+cx = max(0, min(width - 1, win_x + win_w // 2))
+border = (216, 218, 223)
+
+lines = []
+y_start = max(0, win_y + 150)
+y_end = min(height, win_y + min(win_h, 600))
+for y in range(y_start, y_end):
+    if img.getpixel((cx, y)) != border:
+        continue
+    run = 0
+    for dx in range(-100, 101, 10):
+        px = cx + dx
+        if 0 <= px < width and img.getpixel((px, y)) == border:
+            run += 1
+    if run >= 18:
+        lines.append(y)
+
+boxes = []
+idx = 0
+while idx + 1 < len(lines):
+    top = lines[idx]
+    bottom = lines[idx + 1]
+    if 24 <= (bottom - top) <= 50:
+        boxes.append((top, bottom))
+        idx += 2
+    else:
+        idx += 1
+
+if len(boxes) >= 2:
+    top, bottom = boxes[1]
+    print(f"{cx} {(top + bottom) // 2}")
+else:
+    print(f"{cx} {win_y + 321}")
+PY
+}
+
+check_picture_changed() {
+    local before_path="$1"
+    local after_path="$2"
+    local stats_path="$3"
+    if [ ! -s "$before_path" ] || [ ! -s "$after_path" ]; then
+        printf 'missing picture for diff\n' > "$stats_path"
+        return 1
+    fi
+    python3 - "$before_path" "$after_path" > "$stats_path" 2>&1 <<'PY'
+import sys
+from PIL import Image, ImageChops
+
+before = Image.open(sys.argv[1]).convert("RGB")
+after = Image.open(sys.argv[2]).convert("RGB")
+if before.size != after.size:
+    print(f"size_changed={before.size}->{after.size}")
+    sys.exit(0)
+
+diff = ImageChops.difference(before, after)
+changed = sum(1 for r, g, b in diff.getdata() if r > 8 or g > 8 or b > 8)
+total = before.size[0] * before.size[1]
+pct = (changed * 100.0) / total if total else 0.0
+print(f"changed_pixels={changed} total_pixels={total} changed_percent={pct:.2f}")
+if pct < 1.0:
     sys.exit(1)
 PY
 }

@@ -46,12 +46,35 @@ x11_wait_for_wm() {
 }
 
 x11_capture_windows() {
+    local win_id="${1:-}"
     {
+        printf '=== wmctrl -m ===\n'
+        DISPLAY="$X11_DISPLAY" wmctrl -m 2>&1 || true
         printf '=== wmctrl -l -p -G ===\n'
         DISPLAY="$X11_DISPLAY" wmctrl -l -p -G 2>&1 || true
+        printf '=== xprop -root _NET_CLIENT_LIST _NET_SUPPORTED ===\n'
+        DISPLAY="$X11_DISPLAY" xprop -root _NET_CLIENT_LIST _NET_SUPPORTED 2>&1 || true
+        if [ -n "$win_id" ]; then
+            printf '=== xprop -id %s ===\n' "$win_id"
+            DISPLAY="$X11_DISPLAY" xprop -id "$win_id" 2>&1 || true
+        fi
         printf '=== xwininfo -root -tree ===\n'
         DISPLAY="$X11_DISPLAY" xwininfo -root -tree 2>&1 || true
     } > "$LOG_DIR/x11-windows.txt"
+}
+
+x11_window_geometry() {
+    local win_id="$1"
+    DISPLAY="$X11_DISPLAY" xwininfo -id "$win_id" 2>/dev/null | awk '
+        /Absolute upper-left X:/ { x=$4 }
+        /Absolute upper-left Y:/ { y=$4 }
+        /Width:/ { w=$2 }
+        /Height:/ { h=$2 }
+        END {
+            if (w == "" || h == "") { print "0 0 1100 780" }
+            else { print x, y, w, h }
+        }
+    '
 }
 
 x11_wait_for_window() {
@@ -74,6 +97,35 @@ x11_wait_for_window() {
     return 1
 }
 
+x11_click_start_without_agent() {
+    local win_id="$1"
+    local geom='' wx=0 wy=0 ww=1100 wh=780 btn='' bx=551 by=341
+    geom="$(x11_window_geometry "$win_id")"
+    read -r wx wy ww wh <<< "$geom"
+    btn="$(find_welcome_button_center "$OUT_DIR/x11-welcome.png" "$wx" "$wy" "$ww" "$wh")"
+    read -r bx by <<< "$btn"
+    {
+        printf 'window_geom=%s %s %s %s\n' "$wx" "$wy" "$ww" "$wh"
+        printf 'click_target=%s %s\n' "$bx" "$by"
+        DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" 2>&1 || true
+        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$bx" "$by" click 1 2>&1
+    } > "$LOG_DIR/x11-click.log" 2>&1
+    sleep "$HOME_SETTLE_SECONDS"
+    DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-home.png" >"$LOG_DIR/x11-scrot-home.log" 2>&1 || true
+    if ! check_picture_pixels "$OUT_DIR/x11-home.png" "$LOG_DIR/x11-home-stats.txt"; then
+        summary_add "- X11 home picture check failed ($(head -n 1 "$LOG_DIR/x11-home-stats.txt"))."
+        failure_add 'X11: home picture is missing or of one colour only.'
+        return 1
+    fi
+    if check_picture_changed "$OUT_DIR/x11-welcome.png" "$OUT_DIR/x11-home.png" "$LOG_DIR/x11-home-diff.txt"; then
+        summary_add "- X11 click at ($bx, $by) opened home view ($(head -n 1 "$LOG_DIR/x11-home-diff.txt"))."
+        return 0
+    fi
+    summary_add "- X11 click at ($bx, $by) did not change view ($(head -n 1 "$LOG_DIR/x11-home-diff.txt"))."
+    failure_add 'X11: click on Start without an agent did not open the home view.'
+    return 1
+}
+
 x11_close_window() {
     local win_id="$1"
     local app_pid="$2"
@@ -91,8 +143,7 @@ x11_check_opened_window() {
     local win_id="$1"
     local app_pid="$2"
     local x11_data="$3"
-    local app_rc=0
-    local ok=0
+    local app_rc=0 ok=0
 
     summary_add "- Window opened on X11: id=$win_id"
     sleep "$SETTLE_SECONDS"
@@ -103,15 +154,16 @@ x11_check_opened_window() {
         failure_add 'X11: local server did not report ready.'
         ok=1
     fi
-    x11_capture_windows
-    DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-screen.png" >"$LOG_DIR/x11-scrot.log" 2>&1 || true
-    if check_picture_pixels "$OUT_DIR/x11-screen.png" "$LOG_DIR/x11-picture-stats.txt"; then
-        summary_add "- X11 picture check passed ($(head -n 1 "$LOG_DIR/x11-picture-stats.txt"))."
+    x11_capture_windows "$win_id"
+    DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-welcome.png" >"$LOG_DIR/x11-scrot.log" 2>&1 || true
+    if check_picture_pixels "$OUT_DIR/x11-welcome.png" "$LOG_DIR/x11-picture-stats.txt"; then
+        summary_add "- X11 welcome picture check passed ($(head -n 1 "$LOG_DIR/x11-picture-stats.txt"))."
     else
-        summary_add "- X11 picture check failed ($(head -n 1 "$LOG_DIR/x11-picture-stats.txt"))."
-        failure_add 'X11: picture is missing or of one colour only.'
+        summary_add "- X11 welcome picture check failed ($(head -n 1 "$LOG_DIR/x11-picture-stats.txt"))."
+        failure_add 'X11: welcome picture is missing or of one colour only.'
         ok=1
     fi
+    x11_click_start_without_agent "$win_id" || ok=1
     if x11_close_window "$win_id" "$app_pid"; then
         wait "$app_pid" || app_rc=$?
         summary_add "- X11 app closed with exit code $app_rc."
@@ -136,8 +188,8 @@ x11_handle_missing_window() {
     local app_pid="$2"
     local app_rc=0
 
-    x11_capture_windows
-    DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-screen.png" >"$LOG_DIR/x11-scrot.log" 2>&1 || true
+    x11_capture_windows ''
+    DISPLAY="$X11_DISPLAY" scrot -o "$OUT_DIR/x11-welcome.png" >"$LOG_DIR/x11-scrot.log" 2>&1 || true
     if [ "$wait_rc" -eq 2 ]; then
         wait "$app_pid" || app_rc=$?
         summary_add "- X11 app exited before opening a window (code $app_rc)."

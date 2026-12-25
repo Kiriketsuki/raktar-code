@@ -214,7 +214,9 @@ impl SettingsScreen {
             return;
         }
         let open_parts = self.open_parts.clone();
-        let props = TextFieldProps::new(search_texts::SEARCH_FIELD_LABEL).width(width);
+        let props = TextFieldProps::new(search_texts::SEARCH_FIELD_LABEL)
+            .placeholder(search_texts::SEARCH_FIELD_LABEL)
+            .width(width);
         let model = TextModel::new(TextConfig::single_line());
         let field = cx.new(|cx| TextFieldView::new(window, cx, open_parts, model, props));
         let subscription = cx.subscribe_in(
@@ -522,7 +524,7 @@ impl SettingsScreen {
                 handle: self.search.trigger_focus.clone(),
                 scroll: None,
             });
-            self.push_nav_focus_entries(&mut entries);
+            self.push_nav_focus_entries(&mut entries, 0);
         } else {
             self.push_wide_search_focus_entries(&mut entries, cx);
         }
@@ -566,21 +568,22 @@ impl SettingsScreen {
             });
         }
         match self.search.outcome {
-            SearchOutcome::Inactive => self.push_nav_focus_entries(entries),
+            SearchOutcome::Inactive => self.push_nav_focus_entries(entries, 0),
             SearchOutcome::Matches(_) => {
-                for (index, handle) in self.search.result_focus.iter().enumerate() {
+                for handle in &self.search.result_focus {
                     entries.push(FocusEntry {
                         handle: handle.clone(),
-                        scroll: Some(ScrollTarget::Nav(index)),
+                        scroll: Some(ScrollTarget::Nav(0)),
                     });
                 }
+                self.push_nav_focus_entries(entries, 1);
             }
-            SearchOutcome::NoMatch => {}
+            SearchOutcome::NoMatch => self.push_nav_focus_entries(entries, 1),
         }
     }
 
-    fn push_nav_focus_entries(&self, entries: &mut Vec<FocusEntry>) {
-        let mut nav_child = 0;
+    fn push_nav_focus_entries(&self, entries: &mut Vec<FocusEntry>, start_child: usize) {
+        let mut nav_child = start_child;
         for group in SettingsGroup::ALL {
             let pages = pages_in_group(group);
             if pages.is_empty() {

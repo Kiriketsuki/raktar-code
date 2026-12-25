@@ -54,11 +54,6 @@ impl SettingsScreen {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(results) =
-            self.render_wide_search_scroll_column(theme, narrow, scroll, window, cx)
-        {
-            return results;
-        }
         let mut column = div()
             .id("settings-nav-scroll")
             .flex()
@@ -69,6 +64,9 @@ impl SettingsScreen {
             .pb(px(SETTINGS_CONTENT_PADDING))
             .overflow_y_scroll()
             .track_scroll(scroll);
+        if !narrow && !matches!(self.search.outcome, SearchOutcome::Inactive) {
+            column = column.child(self.render_wide_results_section(theme, window, cx));
+        }
         for group in SettingsGroup::ALL {
             let pages = pages_in_group(group);
             if pages.is_empty() {
@@ -83,6 +81,49 @@ impl SettingsScreen {
         column.into_any_element()
     }
 
+    fn render_wide_results_section(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content = self.render_results_content(theme, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .pb(px(CONTENT_GAP))
+            .border_b_1()
+            .border_color(rgb(theme.palette.border))
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_results_content(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if matches!(self.search.outcome, SearchOutcome::NoMatch) {
+            return self.render_empty_message(theme);
+        }
+        let mut list = div()
+            .debug_selector(|| search_texts::SEARCH_RESULTS_ID.to_string())
+            .role(Role::List)
+            .aria_label(search_texts::SEARCH_RESULTS_LABEL)
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(SETTINGS_SEARCH_RESULTS_GAP));
+        for (index, result) in self.search.results.iter().copied().enumerate() {
+            if let Some(focus) = self.search.result_focus.get(index) {
+                list = list.child(self.render_result_row(theme, result, focus, window, cx));
+            }
+        }
+        list.into_any_element()
+    }
+
     fn render_search_nav_header(
         &self,
         theme: &Theme,
@@ -94,27 +135,6 @@ impl SettingsScreen {
             return self.render_narrow_search_trigger(theme, window, cx);
         }
         self.render_search_box()
-    }
-
-    pub(crate) fn render_wide_search_scroll_column(
-        &self,
-        theme: &Theme,
-        narrow: bool,
-        scroll: &ScrollHandle,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if narrow || matches!(self.search.outcome, SearchOutcome::Inactive) {
-            return None;
-        }
-        Some(self.render_scrollable_results(
-            theme,
-            "settings-nav-scroll",
-            scroll,
-            SETTINGS_CONTENT_PADDING,
-            window,
-            cx,
-        ))
     }
 
     fn render_search_box(&self) -> AnyElement {

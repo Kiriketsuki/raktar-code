@@ -61,6 +61,8 @@ const NAV_ID: &str = "settings-nav";
 const PAGE_BASIC_ID: &str = "settings-page-basic";
 const PAGE_LOOK_ID: &str = "settings-page-look";
 const PAGE_PROVIDERS_ID: &str = "settings-page-providers";
+const NAV_PROVIDERS_ID: &str = "settings-nav-providers";
+const PLACEHOLDER_ID: &str = "text-field-placeholder";
 const CLOCK_SYSTEM_ID: &str = "settings-clock-system";
 const APPEARANCE_SYSTEM_ID: &str = "settings-appearance-system";
 const RESTORE_BUTTON_ID: &str = "settings-restore-defaults";
@@ -449,6 +451,24 @@ fn assert_pointer_selection_then_tab_mark(visual: &mut VisualTestContext) {
     )));
 }
 
+fn assert_page_list_stays_below_results(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    query: &str,
+    row_id: &str,
+) {
+    let result_box = support::bounds_of(visual, &search_texts::result_element_id(row_id))
+        .expect("result bounds");
+    let providers_nav = support::bounds_of(visual, NAV_PROVIDERS_ID).expect("providers nav");
+    assert!(
+        providers_nav.origin.y >= result_box.bottom() - px(PLACE_TOLERANCE),
+        "providers nav above result: nav={providers_nav:?} result={result_box:?}",
+    );
+    click_selector(visual, NAV_PROVIDERS_ID);
+    assert!(support::bounds_of(visual, PAGE_PROVIDERS_ID).is_some());
+    assert_eq!(search_query(visual, window), query);
+}
+
 #[gpui::test]
 fn a2_b5_b6_e7_search_matches_page_name_setting_name_description_and_empty_message(
     cx: &mut TestAppContext,
@@ -461,6 +481,7 @@ fn a2_b5_b6_e7_search_matches_page_name_setting_name_description_and_empty_messa
         count_a11y_nodes(&tree, "TextInput", search_texts::SEARCH_FIELD_LABEL),
         1
     );
+    assert!(support::bounds_of(&mut visual, PLACEHOLDER_ID).is_some());
 
     assert_result_selects_page(
         &mut visual,
@@ -469,9 +490,13 @@ fn a2_b5_b6_e7_search_matches_page_name_setting_name_description_and_empty_messa
         ROW_APPEARANCE_ID,
         PAGE_LOOK_ID,
     );
+    assert!(support::bounds_of(&mut visual, PLACEHOLDER_ID).is_none());
+    assert_page_list_stays_below_results(&mut visual, window, QUERY_LOOK, ROW_APPEARANCE_ID);
+
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     assert_eq!(search_query(&mut visual, window), "");
+    assert!(support::bounds_of(&mut visual, PLACEHOLDER_ID).is_some());
 
     assert_result_selects_page(
         &mut visual,
@@ -566,6 +591,7 @@ fn a67_b218_b6_narrow_767_and_wide_768_overlay_clear_escape_and_outside_press(
     click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
     assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
     assert!(search_field_focused(&mut visual, window));
+    assert!(support::bounds_of(&mut visual, PLACEHOLDER_ID).is_some());
     assert_narrow_escape_and_clear(&mut visual, window);
     assert_narrow_outside_press(&mut visual, window);
 }
@@ -583,8 +609,10 @@ fn assert_narrow_escape_and_clear(visual: &mut VisualTestContext, window: AnyWin
 
     reopen_settings(visual, window);
     click_selector(visual, search_texts::SEARCH_TRIGGER_ID);
+    assert!(support::bounds_of(visual, PLACEHOLDER_ID).is_some());
     visual.simulate_input(QUERY_CLOCK);
     support::draw(visual);
+    assert!(support::bounds_of(visual, PLACEHOLDER_ID).is_none());
     let result_id = search_texts::result_element_id(ROW_CLOCK_ID);
     click_selector(visual, &result_id);
     support::draw_requested_frames(visual, FRAME_DRAW_LIMIT);

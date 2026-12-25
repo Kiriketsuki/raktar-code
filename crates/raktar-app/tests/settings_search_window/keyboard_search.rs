@@ -1,14 +1,14 @@
 //! GPUI window tests for keyboard bindings search, recording cancel and shortcut blocking.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, KeyDownEvent, Keystroke, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px,
 };
 use raktar_app::binding_dispatch::default_binding_rules;
-use raktar_app::catalog_data::ProjectRow;
+use raktar_app::catalog_data::{ProjectRow, ThreadRow};
 use raktar_app::control_look::window_focus_origin;
 use raktar_app::control_look_rule::FocusOrigin;
 use raktar_app::environment_bindings::{
@@ -27,19 +27,25 @@ use raktar_app::settings_texts;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
 use raktar_app::shortcuts::Platform;
 use raktar_app::sidebar_view::SIDEBAR_PANEL_ID;
+use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::theme::LIGHT_PALETTE;
 use raktar_client::ConnectionState;
 use serde_json::json;
 
 use super::{
     FRAME_DRAW_LIMIT, HEADER_ID, SCREEN_ID, SHORT_WIDTH, THRESHOLD_HEIGHT, THRESHOLD_NARROW,
-    WIDE_HEIGHT, WIDE_WIDTH, assert_below_header_in_screen, click_selector, has_focus_mark_quad,
-    open_app, open_settings, resize_and_draw, search_field_focused, search_query, support,
-    type_in_search_box, with_main_view,
+    TempDir, WIDE_HEIGHT, WIDE_WIDTH, assert_below_header_in_screen, click_selector,
+    has_focus_mark_quad, open_app, open_settings, resize_and_draw, search_field_focused,
+    search_query, support, type_in_search_box, with_main_view,
 };
 
 const SHORT_KB_HEIGHT: i32 = 340;
 const SCROLL_WHEEL_DOWN_PX: f32 = -900.0;
+const WAIT_LIMIT: Duration = Duration::from_secs(5);
+const WAIT_STEP: Duration = Duration::from_millis(10);
+const ENV_ID: &str = "env-1";
+const PROJECT_ID: &str = "p1";
+const THREAD_ID: &str = "t1";
 const QUERY_KB_DESCRIPTION: &str = "creating a new thread";
 const QUERY_NEW_THREAD: &str = kb_texts::SECTION_NEW_THREAD;
 const EXTRA_CHORDS: [&str; 4] = ["primary+1", "primary+2", "primary+3", "primary+4"];
@@ -288,12 +294,130 @@ fn assert_command_sidebar_toggle_with_query(
     assert!(support::bounds_of(visual, SIDEBAR_PANEL_ID).is_some());
 }
 
+fn connect_on_thread(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    rules: Vec<KeyboardBindingRule>,
+) {
+    let snapshot = ShellSnapshot {
+        view: LocalConnectionView {
+            state: ConnectionState::Connected,
+            reason: None,
+            identity: Some(ENV_ID.to_string()),
+            startup_notice: None,
+            caches: Default::default(),
+        },
+        server_ready: true,
+        readiness_seen: true,
+    };
+    let catalog = CatalogData {
+        phase: raktar_client::CatalogPhase::Live,
+        projects: Arc::new(vec![ProjectRow {
+            project_id: PROJECT_ID.to_string(),
+            title: "Harbor".to_string(),
+            workspace_root: "/work".to_string(),
+            updated_at: "2027-01-01T00:00:00Z".parse().ok(),
+        }]),
+        threads: Arc::new(vec![ThreadRow::plain(THREAD_ID, PROJECT_ID, "One")]),
+    };
+    with_main_view(visual, window, |view, window, cx| {
+        view.open_route(
+            Route::Thread {
+                environment_id: ENV_ID.to_string(),
+                thread_id: THREAD_ID.to_string(),
+            },
+            window,
+            cx,
+        );
+        view.apply_shell_event(ShellEvent::Snapshot(snapshot), Duration::ZERO, cx);
+        view.apply_environment_data(live_keyboard_env(rules), cx);
+        view.apply_catalog_data(catalog, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(visual);
+}
+
+fn saved_draft_ids(
+    dir: &TempDir,
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+) -> Vec<String> {
+    with_main_view(visual, window, |view, _window, cx| {
+        view.poll_state_writes_due(cx);
+    });
+    FileStateStore::new(dir.path())
+        .load_state()
+        .drafts
+        .into_keys()
+        .collect()
+}
+
+fn wait_for_saved_draft(
+    dir: &TempDir,
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    draft_id: &str,
+) -> Vec<String> {
+    let started = Instant::now();
+    while started.elapsed() < WAIT_LIMIT {
+        let ids = saved_draft_ids(dir, visual, window);
+        if ids.iter().any(|id| id == draft_id) {
+            return ids;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    panic!("draft {draft_id} was not saved in time");
+}
+
+fn assert_plain_n_blocked_on_draft_route(
+    dir: &TempDir,
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+) {
+    support::press(visual, "escape");
+    support::draw(visual);
+    support::press(visual, "escape");
+    support::draw(visual);
+    assert!(support::bounds_of(visual, SCREEN_ID).is_none());
+
+    with_main_view(visual, window, |view, window, cx| {
+        view.open_route(Route::Home, window, cx);
+    });
+    support::draw(visual);
+    let route_before = with_main_view(visual, window, |view, _, _| view.route().clone());
+    let Route::Draft { ref draft_id } = route_before else {
+        panic!("expected home draft route, got {route_before:?}");
+    };
+    let drafts_before = wait_for_saved_draft(dir, visual, window, draft_id);
+    assert_eq!(drafts_before.len(), 1);
+
+    open_settings(visual);
+    click_selector(visual, search_texts::SEARCH_BOX_ID);
+    assert!(search_field_focused(visual, window));
+    support::press(visual, "n");
+    visual.simulate_input("n");
+    support::draw(visual);
+
+    let route_after = with_main_view(visual, window, |view, _, _| view.route().clone());
+    assert_eq!(route_after, route_before);
+    assert_eq!(saved_draft_ids(dir, visual, window), drafts_before);
+    assert_eq!(search_query(visual, window), "n");
+}
+
 #[gpui::test]
 fn b5_b222_plain_key_shortcut_blocked_when_search_focused_while_command_sidebar_works(
     cx: &mut TestAppContext,
 ) {
-    let (_dir, window, mut visual) = open_app(cx, "kb-plain-search", WIDE_WIDTH, WIDE_HEIGHT);
-    connect_with_bindings(&mut visual, window, plain_and_command_rules());
+    let (dir, window, mut visual) = open_app(cx, "kb-plain-search", WIDE_WIDTH, WIDE_HEIGHT);
+    connect_on_thread(&mut visual, window, plain_and_command_rules());
+    let thread_route = Route::Thread {
+        environment_id: ENV_ID.to_string(),
+        thread_id: THREAD_ID.to_string(),
+    };
+    let route_before = with_main_view(&mut visual, window, |view, _, _| view.route().clone());
+    assert_eq!(route_before, thread_route);
+    assert!(saved_draft_ids(&dir, &mut visual, window).is_empty());
+
     open_settings(&mut visual);
     click_selector(&mut visual, search_texts::SEARCH_BOX_ID);
     assert!(search_field_focused(&mut visual, window));
@@ -309,9 +433,11 @@ fn b5_b222_plain_key_shortcut_blocked_when_search_focused_while_command_sidebar_
     support::press(&mut visual, "n");
     visual.simulate_input("n");
     support::draw(&mut visual);
-    let route = with_main_view(&mut visual, window, |view, _, _| view.route().clone());
-    assert!(!matches!(route, Route::Draft { .. }));
+    let route_after = with_main_view(&mut visual, window, |view, _, _| view.route().clone());
+    assert_eq!(route_after, thread_route);
+    assert!(saved_draft_ids(&dir, &mut visual, window).is_empty());
     assert_eq!(search_query(&mut visual, window), "kn");
 
     assert_command_sidebar_toggle_with_query(&mut visual, window, "kn");
+    assert_plain_n_blocked_on_draft_route(&dir, &mut visual, window);
 }

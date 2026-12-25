@@ -28,6 +28,7 @@ use crate::scroll_bar_view::{
 use crate::theme;
 
 const FIELD_DEBUG_SELECTOR: &str = "text-field";
+const FIELD_PLACEHOLDER_SELECTOR: &str = "text-field-placeholder";
 
 struct FieldLook {
     palette: theme::Palette,
@@ -47,13 +48,17 @@ impl Render for TextFieldView {
             let layout = self.layout.borrow();
             field_height(&layout)
         };
-        let (role, description, value, enabled) = {
+        let (role, description, value, enabled, placeholder) = {
             let model = self.model.borrow();
+            let show_placeholder = model.value().is_empty() && model.composition_range().is_none();
             (
                 field_role(&model),
                 accessibility_description(&model, &self.props),
                 accessibility_value(&model, window),
                 model.mode() != FieldMode::Disabled,
+                show_placeholder
+                    .then(|| self.props.placeholder.clone())
+                    .flatten(),
             )
         };
         let mut stats = self.stats.borrow_mut();
@@ -74,6 +79,7 @@ impl Render for TextFieldView {
             role,
             description,
             value,
+            placeholder,
             look,
         )
     }
@@ -88,6 +94,7 @@ fn field_element(
     role: Role,
     description: Option<String>,
     value: Option<String>,
+    placeholder: Option<String>,
     look: FieldLook,
 ) -> Stateful<Div> {
     let selector = format!("text-field-{:x}", cx.entity_id().as_u64());
@@ -124,7 +131,15 @@ fn field_element(
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.on_scroll(event, window, cx)
             }));
-    style_field(element, view, shared, total_height, disabled_reason, look)
+    style_field(
+        element,
+        view,
+        shared,
+        total_height,
+        disabled_reason,
+        placeholder,
+        look,
+    )
 }
 
 fn style_field(
@@ -133,9 +148,11 @@ fn style_field(
     shared: PaintShared,
     total_height: f32,
     disabled_reason: Option<String>,
+    placeholder: Option<String>,
     look: FieldLook,
 ) -> Stateful<Div> {
-    let styled = element
+    let mut styled = element
+        .relative()
         .w(px(view.props.width))
         .h(px(total_height))
         .bg(rgb(look.palette.panel))
@@ -145,8 +162,11 @@ fn style_field(
         } else {
             rgb(look.palette.border)
         })
-        .overflow_hidden()
-        .child(field_canvas(shared));
+        .overflow_hidden();
+    if let Some(text) = placeholder {
+        styled = styled.child(placeholder_element(text, look.palette));
+    }
+    let styled = styled.child(field_canvas(shared));
     apply_control_look(
         styled,
         Some(&view.focus_handle),
@@ -158,6 +178,17 @@ fn style_field(
         )
         .with_disabled_reason(disabled_reason),
     )
+}
+
+fn placeholder_element(text: String, palette: theme::Palette) -> Div {
+    div()
+        .debug_selector(|| FIELD_PLACEHOLDER_SELECTOR.to_string())
+        .absolute()
+        .left(px(theme::TEXT_FIELD_PADDING_X))
+        .top(px(theme::TEXT_FIELD_PADDING_Y))
+        .text_size(px(theme::TEXT_SIZE_BODY))
+        .text_color(rgb(palette.muted_foreground))
+        .child(text)
 }
 
 fn field_canvas(shared: PaintShared) -> Canvas<()> {

@@ -8,16 +8,13 @@ use raktar_provider_acp::{AcpError, AcpOptions, PermissionMode};
 
 use super::super::config::ProviderWorkerConfig;
 use super::super::policy;
-use super::model_error::model_not_advertised_failure;
+use super::start_retry::{acp_failure, is_fatal_connection_error};
 use super::state::failure;
 use super::{
-    DriverStartOutcome, MSG_EXECUTABLE_EMPTY, MSG_FOLDER_MISSING, MSG_RESOLVE_FAILED,
-    MSG_RESOLVE_TIMEOUT, TAG_AGENT_START_FAILED, TAG_CONVERSATION_OPEN_FAILED,
-    TAG_CONVERSATION_RESUME_FAILED,
+    MSG_EXECUTABLE_EMPTY, MSG_FOLDER_MISSING, MSG_RESOLVE_FAILED, MSG_RESOLVE_TIMEOUT,
+    TAG_AGENT_START_FAILED, TAG_CONVERSATION_OPEN_FAILED, TAG_CONVERSATION_RESUME_FAILED,
 };
 use crate::host_link::environment_variables;
-
-const TAG_STARTUP_TIMEOUT: &str = "startup-timeout";
 
 #[derive(Clone, Copy)]
 pub(super) enum StartStepKind {
@@ -143,16 +140,6 @@ pub(super) fn acp_options(config: &ProviderWorkerConfig, program: String) -> Acp
     }
 }
 
-pub(super) fn start_result_outcome(result: Result<(), AcpError>) -> DriverStartOutcome {
-    match result {
-        Ok(()) => DriverStartOutcome::Started,
-        Err(AcpError::ModelNotAdvertised { model }) => {
-            DriverStartOutcome::Failed(model_not_advertised_failure(&model, false))
-        }
-        Err(error) => DriverStartOutcome::Failed(acp_failure(&error)),
-    }
-}
-
 pub(super) fn can_open_new_after_load_error(error: &AcpError) -> bool {
     matches!(
         error,
@@ -173,30 +160,6 @@ pub(super) fn load_error_log_text(error: &AcpError, agent_text: Option<&str>) ->
         }
         None => policy::clean_error_message(&error.message()),
     }
-}
-
-pub(super) fn acp_failure(error: &AcpError) -> FailureItem {
-    match error {
-        AcpError::ModelNotAdvertised { model } => model_not_advertised_failure(model, false),
-        AcpError::InitializeTimeout
-        | AcpError::SessionNewTimeout
-        | AcpError::SessionLoadTimeout
-        | AcpError::SessionResumeTimeout => failure(TAG_STARTUP_TIMEOUT, &error.message()),
-        other => failure(other.tag(), &error.message()),
-    }
-}
-
-pub(super) fn is_fatal_connection_error(error: &AcpError) -> bool {
-    matches!(
-        error,
-        AcpError::InitializeTimeout
-            | AcpError::SessionNewTimeout
-            | AcpError::SessionLoadTimeout
-            | AcpError::SessionResumeTimeout
-            | AcpError::TransportClosed
-            | AcpError::MalformedFrame
-            | AcpError::ProtocolVersion2
-    )
 }
 
 pub(super) fn map_permission_mode(mode: raktar_messages::PermissionMode) -> PermissionMode {

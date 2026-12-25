@@ -534,10 +534,7 @@ fn q6_real_typing_switch_edit_blank_save_click_copy_and_no_hold_mark(cx: &mut Te
     );
     h.click(queue_texts::EDIT_NOTICE_COPY_ID);
     let copied = h.visual.read_from_clipboard().and_then(|item| item.text());
-    assert_eq!(
-        copied.as_deref(),
-        Some(queue_texts::edit_refused_text("copy me").as_str())
-    );
+    assert_eq!(copied.as_deref(), Some("copy me"));
     h.click_q(queue_texts::QUEUE_CANCEL_PREFIX, Q2);
     assert_eq!(h.text().as_deref(), Some(PRIOR_TEXT));
 }

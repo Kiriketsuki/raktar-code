@@ -161,6 +161,7 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'dark' -Tag 'queue-notice-dark' -WindowName 'queue-notice-dark.png' -ScreenName 'queue-notice-screen-dark.png' -DataRelativePath $TimelineQueueNoticeDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-HistoryPictureRun -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-HintsAndNoticesPictures -ArtifactRoot $ArtifactRoot
 }
 
 function Invoke-HistoryPictureRun {

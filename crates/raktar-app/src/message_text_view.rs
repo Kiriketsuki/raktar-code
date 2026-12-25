@@ -38,6 +38,7 @@ impl EventEmitter<MessageTextEvent> for MessageTextView {}
 pub(crate) struct BlockControls {
     pub(crate) wrap: FocusHandle,
     pub(crate) copy: FocusHandle,
+    pub(crate) scroll: ScrollHandle,
 }
 
 pub struct MessageTextView {
@@ -105,6 +106,18 @@ impl MessageTextView {
     #[cfg(test)]
     pub(crate) fn handle_walk_count(&self) -> u64 {
         self.handle_walks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn code_scroll_metrics(&self, block_id: usize) -> Option<(f32, f32)> {
+        let handle = &self.controls.get(&block_id)?.scroll;
+        Some((-handle.offset().x.as_f32(), handle.max_offset().x.as_f32()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn table_scroll_metrics(&self, block_id: usize) -> Option<(f32, f32)> {
+        let handle = self.table_scrolls.get(&block_id)?;
+        Some((-handle.offset().x.as_f32(), handle.max_offset().x.as_f32()))
     }
 
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
@@ -197,6 +210,7 @@ impl MessageTextView {
             self.controls.entry(id).or_insert_with(|| BlockControls {
                 wrap: control_focus_handle(cx),
                 copy: control_focus_handle(cx),
+                scroll: ScrollHandle::new(),
             });
         }
         self.table_scrolls.retain(|id, _| table_ids.contains(id));

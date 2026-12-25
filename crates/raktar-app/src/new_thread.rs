@@ -21,6 +21,7 @@ pub fn new_thread_failed_notice(reason: &str) -> Notice {
         NoticeKind::Error,
         format!("{}{}", texts::NEW_THREAD_OPEN_ERROR_TEXT, reason),
     )
+    .with_reason(reason)
 }
 
 pub fn new_thread_allowed(

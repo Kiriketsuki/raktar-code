@@ -11,6 +11,7 @@ pub(super) struct WorkerSlot {
     pub(super) configured_provider: String,
     pub(super) alive: Arc<AtomicBool>,
     pub(super) commands: mpsc::Sender<WorkerCommand>,
+    pub(super) close_signal: watch::Sender<bool>,
 }
 
 pub(super) struct ClosingSlot {
@@ -38,6 +39,7 @@ impl RouterState {
         configured_provider: String,
         alive: Arc<AtomicBool>,
         commands: mpsc::Sender<WorkerCommand>,
+        close_signal: watch::Sender<bool>,
     ) {
         self.thread_slot
             .insert(thread_id.clone(), worker_id.clone());
@@ -48,12 +50,14 @@ impl RouterState {
                 configured_provider,
                 alive,
                 commands,
+                close_signal,
             },
         );
     }
 
     pub(super) fn remove_worker(&mut self, worker_id: &str) -> Option<mpsc::Sender<WorkerCommand>> {
         let slot = self.slots.remove(worker_id)?;
+        slot.close_signal.send_replace(true);
         self.clear_thread_slot(&slot.thread_id, worker_id);
         Some(slot.commands)
     }
@@ -88,6 +92,7 @@ impl RouterState {
             return None;
         }
         let slot = self.slots.remove(&worker_id)?;
+        slot.close_signal.send_replace(true);
         self.clear_thread_slot(thread_id, &worker_id);
         Some(self.register_closing_slot(slot))
     }
@@ -111,6 +116,7 @@ impl RouterState {
             let Some(slot) = self.slots.remove(&worker_id) else {
                 continue;
             };
+            slot.close_signal.send_replace(true);
             self.clear_thread_slot(&slot.thread_id, &worker_id);
             if slot.alive.load(Ordering::SeqCst) {
                 closing.push(self.register_closing_slot(slot));
@@ -202,12 +208,14 @@ mod tests {
         alive: bool,
     ) {
         let (commands, _) = mpsc::channel(1);
+        let (close_signal, _) = watch::channel(false);
         router.insert_worker(
             worker_id.to_string(),
             thread_id.to_string(),
             provider_id.to_string(),
             Arc::new(AtomicBool::new(alive)),
             commands,
+            close_signal,
         );
     }
 
@@ -252,6 +260,7 @@ mod tests {
     #[tokio::test]
     async fn b207_b128_close_removes_closing_entry_before_waking_waiter() {
         let (commands, mut inbox) = mpsc::channel(1);
+        let (close_signal, _) = watch::channel(false);
         let mut initial_router = RouterState::default();
         initial_router.insert_worker(
             "worker-1".to_string(),
@@ -259,6 +268,7 @@ mod tests {
             "local".to_string(),
             Arc::new(AtomicBool::new(true)),
             commands,
+            close_signal,
         );
         let mut taken = initial_router.take_provider_workers("local");
         assert_eq!(taken.len(), 1);

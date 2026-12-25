@@ -134,6 +134,7 @@ fn failed_projection(run_id: &str, tag: &str, message: &str) -> Value {
 fn b47_a15_reason_close_switch_new_failure_and_run_start(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_failed_window(cx, "failure-flow");
     assert!(support::a11y_tree(&mut visual).contains(texts::NO_REASON_TEXT));
+    assert!(visual.debug_bounds(texts::COPY_ID).is_none());
     apply_projection(
         &mut visual,
         window,
@@ -219,7 +220,8 @@ fn b47_plain_copy_control_pictures_and_bounded_display(cx: &mut TestAppContext) 
         .read_from_clipboard()
         .and_then(|item| item.text())
         .expect("copy");
-    assert!(copied.starts_with("The run failed: Agent error: first\u{2400}line "));
+    assert!(copied.starts_with("Agent error: first\u{2400}line "));
+    assert!(!copied.starts_with("The run failed:"));
     assert!(copied.len() > 100_000);
 }
 

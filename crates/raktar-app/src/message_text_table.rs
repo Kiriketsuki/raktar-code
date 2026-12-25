@@ -9,6 +9,7 @@ use crate::message_text_prepared::{PreparedLeaf, PreparedText};
 use crate::message_text_table_widths::column_widths;
 use crate::message_text_texts as texts;
 use crate::message_text_view::{MessageTextView, RenderState, run_highlight};
+use crate::nested_wheel_view::apply_horizontal_wheel;
 use crate::theme::{self, Palette};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +63,7 @@ pub(crate) fn render_table(
         .w_full()
         .overflow_x_scroll();
     if let Some(handle) = state.tables.get(&block_id) {
-        scroll = scroll.track_scroll(handle);
+        scroll = apply_horizontal_wheel(scroll, handle);
     }
     scroll.child(inner).into_any_element()
 }

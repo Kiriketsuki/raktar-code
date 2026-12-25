@@ -11,8 +11,8 @@ use crate::store_task::StoreHandle;
 
 use super::ProviderWorkerHandle;
 use super::config::{CONNECTION_CLOSE_TIMEOUT, ProviderWorkerConfig};
-use super::data::ProviderSnapshot;
 use super::router::RouterState;
+use super::worker::ProviderMemory;
 
 const EVENT_CAPACITY: usize = 256;
 pub(super) const SHUTDOWN_WAIT: Duration = Duration::from_secs(6);
@@ -82,7 +82,7 @@ impl ProviderWorkerSystem {
             store,
             config,
             links,
-            state: Arc::new(Mutex::new(ProviderSnapshot::default())),
+            state: Arc::new(Mutex::new(ProviderMemory::default())),
             events,
             router: Arc::new(tokio::sync::Mutex::new(RouterState::default())),
             commands,

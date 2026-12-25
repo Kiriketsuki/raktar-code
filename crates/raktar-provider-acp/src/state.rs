@@ -26,6 +26,11 @@ use crate::turn::TurnSignal;
 /// Maximum early updates held before a session reply (spec 05 B183).
 const MAX_EARLY_UPDATES: usize = 32;
 const CONFIG_UPDATE_VERSION_STEP: u64 = 1;
+const RAW_PLAN_UPDATE: &str = "plan";
+const RAW_ITEMIZED_PLAN_UPDATE: &str = "plan_update";
+const RAW_PLAN_ITEMS_TYPE: &str = "items";
+const RAW_STEP_COMPLETED: &str = "completed";
+const RAW_STEP_CANCELLED: &str = "cancelled";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionCallId(u64);
@@ -68,6 +73,7 @@ struct ActiveTurnShared {
     tx: mpsc::UnboundedSender<TurnSignal>,
     pending: HashMap<String, PendingApproval>,
     changed_paths: ToolPathTracker,
+    last_raw_plan_all_closed: Option<bool>,
 }
 
 struct PendingApproval {
@@ -265,6 +271,7 @@ impl SharedState {
             tx,
             pending: HashMap::new(),
             changed_paths: ToolPathTracker::with_marks(marks),
+            last_raw_plan_all_closed: None,
         });
         Ok(())
     }
@@ -449,6 +456,7 @@ impl SharedState {
                 crate::raw_paths::record_bad_session_update(&mut turn.changed_paths, params, true);
             } else {
                 crate::raw_paths::record_update(&mut turn.changed_paths, params);
+                turn.last_raw_plan_all_closed = raw_plan_all_closed(params);
             }
         } else {
             if permission {
@@ -519,17 +527,19 @@ impl SharedInner {
         if self.phase != SessionPhase::Idle || !self.matches_session(session_id) {
             return;
         }
-        let Some(turn) = self.active_turn.as_ref() else {
+        let Some(turn) = self.active_turn.as_mut() else {
             return;
         };
         let changed_files = update_tool_call_id(&notification.update)
             .map(|call_id| turn.changed_paths.activity_files(&call_id))
             .unwrap_or_default();
+        let raw_plan_all_closed = turn.last_raw_plan_all_closed.take();
         if turn
             .tx
             .unbounded_send(TurnSignal::Update {
                 notification: Box::new(notification.clone()),
                 changed_files,
+                raw_plan_all_closed,
             })
             .is_err()
         {
@@ -647,6 +657,33 @@ fn update_tool_call_id(update: &SessionUpdate) -> Option<String> {
         SessionUpdate::ToolCallUpdate(update) => Some(update.tool_call_id.to_string()),
         _ => None,
     }
+}
+
+/// Read step closure before the SDK drops cancelled entries during decoding.
+fn raw_plan_all_closed(params: &serde_json::Value) -> Option<bool> {
+    let update = params.get("update")?.as_object()?;
+    let entries = match update
+        .get("sessionUpdate")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(RAW_PLAN_UPDATE) => update.get("entries")?.as_array()?,
+        Some(RAW_ITEMIZED_PLAN_UPDATE) => {
+            let plan = update.get("plan")?.as_object()?;
+            if plan.get("type").and_then(serde_json::Value::as_str) != Some(RAW_PLAN_ITEMS_TYPE) {
+                return None;
+            }
+            plan.get("entries")?.as_array()?
+        }
+        _ => return None,
+    };
+    let all_closed = !entries.is_empty()
+        && entries.iter().all(|entry| {
+            matches!(
+                entry.get("status").and_then(serde_json::Value::as_str),
+                Some(RAW_STEP_COMPLETED | RAW_STEP_CANCELLED)
+            )
+        });
+    Some(all_closed)
 }
 
 #[cfg(test)]

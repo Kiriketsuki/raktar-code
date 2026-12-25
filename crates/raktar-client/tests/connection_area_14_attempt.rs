@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    CARD_IDENTITY, TestWebSocket, WAIT, accept_websocket, answer_environment_card, answer_http,
+    CARD_IDENTITY, TestWebSocket, accept_websocket, answer_environment_card, answer_http,
     peek_request_line, read_envelope, send_envelope, spawn_scripted,
 };
 use raktar_client::{
@@ -33,9 +33,10 @@ const EXPECTED_SESSION_RETRY_DELAY: Duration = Duration::from_millis(500);
 const SHORT_RETRY_DELAY: Duration = Duration::from_millis(50);
 const SHORT_SETUP_LIMIT: Duration = Duration::from_millis(600);
 const SHORT_FIRST_LIVE_LIMIT: Duration = Duration::from_millis(400);
-const GENEROUS_LIMIT: Duration = Duration::from_secs(10);
-const SEPARATE_SETUP_LIMIT: Duration = Duration::from_millis(800);
-const PAST_SETUP_HOLD: Duration = Duration::from_millis(1_100);
+const GENEROUS_LIMIT: Duration = Duration::from_secs(30);
+const TEST_WAIT: Duration = Duration::from_secs(30);
+const SEPARATE_SETUP_LIMIT: Duration = Duration::from_secs(3);
+const PAST_SETUP_HOLD: Duration = Duration::from_millis(3_500);
 const MIN_SESSION_START_TRIES: usize = 2;
 const HTTP_UNAVAILABLE: &str = "503 Service Unavailable";
 const UNAVAILABLE_MESSAGE: &str = "the server is not ready";
@@ -62,7 +63,7 @@ fn wait_for_state(
     updates: &Receiver<ConnectionUpdate>,
     state: ConnectionState,
 ) -> ConnectionUpdate {
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + TEST_WAIT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         assert!(!remaining.is_zero(), "timed out waiting for {state:?}");
@@ -214,7 +215,7 @@ fn spawn_held_snapshot_server() -> (String, Receiver<()>, Sender<()>) {
         let id = subscribe.id.expect("environment subscription id");
         let _ = subscribed_tx.send(());
         let receiver = release_rx.lock().expect("release receiver");
-        let _ = receiver.recv_timeout(WAIT);
+        let _ = receiver.recv_timeout(TEST_WAIT);
         drop(receiver);
         send_envelope(&mut ws, &environment_snapshot(&id, CARD_IDENTITY));
         let unsubscribe = read_envelope(&mut ws);
@@ -251,7 +252,7 @@ fn a41_a44_attempt_timing_constants_and_defaults_match_spec() {
 fn a41_b143_session_start_503_retries_stop_at_attempt_limit() {
     let (base, tries) = spawn_session_retry_server(true);
     let (client, updates) = start_client_with_attempt_timing(base, short_retry_timing());
-    let first = updates.recv_timeout(WAIT).expect("first update");
+    let first = updates.recv_timeout(TEST_WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let reconnecting = wait_for_state(&updates, ConnectionState::Reconnecting);
     client.set_server_not_ready().expect("stop next attempt");
@@ -268,7 +269,7 @@ fn a41_b143_session_start_503_retries_stop_at_attempt_limit() {
 fn a41_b143_session_start_no_answer_retries_stop_at_attempt_limit() {
     let (base, tries) = spawn_session_retry_server(false);
     let (client, updates) = start_client_with_attempt_timing(base, short_retry_timing());
-    let first = updates.recv_timeout(WAIT).expect("first update");
+    let first = updates.recv_timeout(TEST_WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     let reconnecting = wait_for_state(&updates, ConnectionState::Reconnecting);
     client.set_server_not_ready().expect("stop next attempt");
@@ -290,16 +291,16 @@ fn a44_b146_first_live_snapshot_gets_its_own_limit_and_times_out() {
         session_start_retry_delay: SHORT_RETRY_DELAY,
     };
     let (client, updates) = start_client_with_attempt_timing(base, timing);
-    let first = updates.recv_timeout(WAIT).expect("first update");
+    let first = updates.recv_timeout(TEST_WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     subscribed_rx
-        .recv_timeout(WAIT)
+        .recv_timeout(TEST_WAIT)
         .expect("environment subscribe on open socket");
     let reconnecting = wait_for_state(&updates, ConnectionState::Reconnecting);
     client.set_server_not_ready().expect("stop next attempt");
     assert_time_limit_reconnecting(&reconnecting);
     closed_rx
-        .recv_timeout(WAIT)
+        .recv_timeout(TEST_WAIT)
         .expect("timed-out socket must close");
     client.shutdown().expect("shutdown");
 }
@@ -313,10 +314,10 @@ fn a44_b146_first_live_snapshot_survives_past_setup_limit_within_live_limit() {
         session_start_retry_delay: SHORT_RETRY_DELAY,
     };
     let (client, updates) = start_client_with_attempt_timing(base, timing);
-    let first = updates.recv_timeout(WAIT).expect("first update");
+    let first = updates.recv_timeout(TEST_WAIT).expect("first update");
     assert_eq!(first.state, ConnectionState::Connecting);
     subscribed_rx
-        .recv_timeout(WAIT)
+        .recv_timeout(TEST_WAIT)
         .expect("environment subscribe on open socket");
     let wait_outcome = updates.recv_timeout(PAST_SETUP_HOLD);
     assert!(

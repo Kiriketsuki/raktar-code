@@ -435,19 +435,23 @@ impl AddStepModel {
 }
 
 pub fn local_refusal_notice(refusal: &AddStepRefusal) -> Notice {
+    let words = local_refusal_words(refusal);
     Notice::timed(
         ADD_STEP_ERROR_NOTICE_ID,
         NoticeKind::Error,
-        no_project_notice_text(&local_refusal_words(refusal)),
+        no_project_notice_text(&words),
     )
+    .with_reason(words)
 }
 
 pub fn create_error_notice(error: &ClientError) -> Notice {
+    let words = create_error_words(error);
     Notice::timed(
         ADD_STEP_ERROR_NOTICE_ID,
         NoticeKind::Error,
-        no_project_notice_text(&create_error_words(error)),
+        no_project_notice_text(&words),
     )
+    .with_reason(words)
 }
 
 pub fn project_workspaces(catalog: &CatalogData) -> Vec<ProjectWorkspace> {

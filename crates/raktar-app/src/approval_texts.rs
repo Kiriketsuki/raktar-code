@@ -5,7 +5,7 @@ pub const APPROVAL_PATHS_UNKNOWN_NOTE: &str =
     "The server could not read one or more paths of this change.";
 pub const APPROVAL_STALE_NOTICE: &str =
     "The connection to the agent is gone. Stop or restart the run before you answer.";
-pub const APPROVAL_REASON_LABEL: &str = "Reason";
+pub const APPROVAL_REASON_LABEL: &str = "Agent reason";
 pub const APPROVAL_NO_TEXT: &str = "The agent gave no text for this call.";
 pub const APPROVAL_MISSING_RIGHT_REASON: &str =
     "This session lacks the right to answer the request.";

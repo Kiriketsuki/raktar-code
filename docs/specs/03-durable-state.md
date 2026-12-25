@@ -237,6 +237,7 @@ Area 04 owns the attempt record and its fields. Only a run with the status queue
 - item id: text, required, visible, unique id.
 - thread id: text, required, visible, owning thread.
 - run id: text, optional, visible, owning run.
+- attempt id: text, optional, visible, attempt of the run that made the item. A record with no attempt has no such field.
 - ordinal: integer, required, visible, position in the thread.
 - type: text, required, visible, activity item kind from area 11.
 - status: text, required, visible, item status from areas 05 and 11.

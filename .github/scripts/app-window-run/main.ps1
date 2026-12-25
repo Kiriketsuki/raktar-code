@@ -49,6 +49,7 @@ function Invoke-ExamplePictures {
         return
     }
     Invoke-TimelinePictures -ArtifactRoot $ArtifactRoot
+    Invoke-ScrollBarsPicturesRun -ArtifactRoot $ArtifactRoot
     Invoke-WorkPanelPictures -ArtifactRoot $ArtifactRoot
 }
 

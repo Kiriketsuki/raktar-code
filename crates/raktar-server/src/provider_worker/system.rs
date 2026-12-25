@@ -11,8 +11,8 @@ use crate::store_task::StoreHandle;
 
 use super::ProviderWorkerHandle;
 use super::config::{CONNECTION_CLOSE_TIMEOUT, ProviderWorkerConfig};
-use super::data::ProviderSnapshot;
 use super::router::RouterState;
+use super::worker::ProviderMemory;
 
 const EVENT_CAPACITY: usize = 256;
 pub(super) const SHUTDOWN_WAIT: Duration = Duration::from_secs(6);
@@ -82,7 +82,7 @@ impl ProviderWorkerSystem {
             store,
             config,
             links,
-            state: Arc::new(Mutex::new(ProviderSnapshot::default())),
+            state: Arc::new(Mutex::new(ProviderMemory::default())),
             events,
             router: Arc::new(tokio::sync::Mutex::new(RouterState::default())),
             commands,
@@ -103,12 +103,19 @@ impl ProviderWorkerSystem {
             .map(|tasks| tasks.links.force_handle())
     }
 
+    pub(crate) fn begin_host_shutdown(&self) {
+        if let Some(tasks) = self.host_tasks.as_ref() {
+            tasks.links.begin_shutdown();
+        }
+    }
+
     pub async fn shutdown(mut self) {
         self.shutdown_in_place().await;
     }
 
     pub(crate) async fn shutdown_in_place(&mut self) {
         self.handle.close_all_workers().await;
+        self.begin_host_shutdown();
         if let Ok(mut links) = self.handle.links.lock() {
             *links = None;
         }

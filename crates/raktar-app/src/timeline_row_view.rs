@@ -487,8 +487,6 @@ pub(crate) fn measure_count() -> usize {
 }
 
 pub(crate) fn measured_text_height(window: &Window, text: &str, width: f32) -> f32 {
-    #[cfg(test)]
-    MEASURE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     let font = window.text_style().font();
     measured_text_height_in_font(window, text, width, &font)
 }
@@ -499,6 +497,8 @@ pub(crate) fn measured_text_height_in_font(
     width: f32,
     font: &Font,
 ) -> f32 {
+    #[cfg(test)]
+    MEASURE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     if text.is_empty() || width <= 0.0 {
         return 0.0;
     }

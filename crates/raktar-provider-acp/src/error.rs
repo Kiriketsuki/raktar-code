@@ -23,6 +23,7 @@ pub enum AcpError {
     TransportClosed,
     ProtocolVersion2,
     ModelNotAdvertised { model: String },
+    ModelRefused { model: String },
     TurnAlreadyActive,
     NoActiveTurn,
     RequestNotFound,
@@ -66,7 +67,7 @@ impl AcpError {
             Self::MalformedFrame => "malformed-frame",
             Self::TransportClosed => "transport-closed",
             Self::ProtocolVersion2 => "protocol-version-2",
-            Self::ModelNotAdvertised { .. } => "model-not-advertised",
+            Self::ModelNotAdvertised { .. } | Self::ModelRefused { .. } => "model-not-advertised",
             Self::TurnAlreadyActive => "turn-already-active",
             Self::NoActiveTurn => "no-active-turn",
             Self::RequestNotFound => "request-not-found",
@@ -98,7 +99,9 @@ impl AcpError {
             Self::ProtocolVersion2 => {
                 "agent answered initialize in the protocol version 2 form".to_owned()
             }
-            Self::ModelNotAdvertised { model } => Self::unstarted_thread_model_message(model),
+            Self::ModelNotAdvertised { model } | Self::ModelRefused { model } => {
+                Self::unstarted_thread_model_message(model)
+            }
             Self::TurnAlreadyActive => "a turn is already active".to_owned(),
             Self::NoActiveTurn => "no turn is active".to_owned(),
             Self::RequestNotFound => "approval request is not pending".to_owned(),

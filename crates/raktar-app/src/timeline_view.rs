@@ -36,6 +36,8 @@ use crate::timeline_view_parts::{
 use timeline_place::{CapturedPlace, ScrollAnchor};
 use timeline_text::TextSource;
 
+pub use tool_row_host::TimelineEvent;
+
 pub struct TimelineView {
     pub(crate) model: TimelineModel,
     pub(crate) approval: ApprovalViewState,
@@ -590,6 +592,14 @@ mod tests;
 #[cfg(test)]
 #[path = "timeline_view_tool_tests.rs"]
 mod tool_tests;
+
+#[cfg(test)]
+#[path = "timeline_wheel_boxes_tests.rs"]
+mod wheel_boxes_tests;
+
+#[cfg(test)]
+#[path = "timeline_wheel_horizontal_tests.rs"]
+mod wheel_horizontal_tests;
 
 mod timeline_chrome;
 mod timeline_history_host;

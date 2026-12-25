@@ -239,6 +239,7 @@ pub struct MainWindow {
     retry_focus: FocusHandle,
     pub(crate) home_focus: FocusHandle,
     pub(crate) notice_focus: FocusHandle,
+    pub(crate) notice_copy_focus: FocusHandle,
     pub(crate) root_focus: FocusHandle,
     pub(crate) last_focus_area: FocusArea,
     pub(crate) last_focused_handle: Option<FocusHandle>,
@@ -295,6 +296,7 @@ impl MainWindow {
             retry_focus: control_focus_handle(cx),
             home_focus: control_focus_handle(cx),
             notice_focus: control_focus_handle(cx),
+            notice_copy_focus: control_focus_handle(cx),
             root_focus: r,
             last_focus_area: FocusArea::Other,
             last_focused_handle: None,
@@ -321,14 +323,7 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
-        let timeline = self.timeline.clone();
-        let timeline_answer = cx.subscribe(
-            &timeline,
-            |view, _timeline, event: &crate::approval_view::ApprovalAnswerStarted, cx| {
-                view.on_other_approval_answer_started(&event.thread_id, &event.request_id, cx);
-            },
-        );
-        self._subscriptions.push(timeline_answer);
+        self.install_timeline_events(window, cx);
         self.install_drafts(window, cx);
         self.install_chooser_events(cx);
         self.install_thread_actions(cx);
@@ -354,6 +349,7 @@ impl MainWindow {
     }
 
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
             self.sync_composer_focus_for_approvals(window, cx);

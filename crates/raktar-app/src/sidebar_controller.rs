@@ -18,7 +18,11 @@ use crate::sidebar_view::{
 };
 use crate::theme::{TOP_BAR_TEXT_SIZE, Theme};
 use crate::thread_rename_model::RenameTarget;
-use crate::top_bar::{TopBarFocus, TopBarMiddle, render_top_bar};
+use crate::top_bar::{
+    TOP_BAR_THREAD_TITLE_ID, TopBarFocus, TopBarMiddle, main_window_top_bar_actions,
+    render_top_bar_for_platform,
+};
+use crate::top_bar_rule::TopBarPlatform;
 
 const OVERLAY_PART_ID: &str = "sidebar-overlay";
 
@@ -159,13 +163,46 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn render_top_bar_leading(
+    pub(crate) fn render_top_bar_with_control(
         &self,
         theme: &Theme,
-        view: &crate::sidebar_frame::SidebarFrameView,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let origin = window_focus_origin(window, cx);
+        let leading = self.top_bar_leading_control(theme, origin, cx);
+        let focus = TopBarFocus {
+            minimize: &self.minimize_focus,
+            maximize: &self.maximize_focus,
+            close: &self.close_focus,
+            origin,
+        };
+        let overlay_open = self.frame.overlay_open();
+        let top_content = self.top_bar_content(cx);
+        let title_slot =
+            self.render_top_bar_thread_title_slot(theme, &top_content, overlay_open, cx);
+        let actions = main_window_top_bar_actions(overlay_open);
+        render_top_bar_for_platform(
+            TopBarPlatform::current(),
+            theme,
+            cfg!(not(target_os = "macos")),
+            &focus,
+            leading,
+            TopBarMiddle {
+                content: &top_content,
+                title_slot,
+            },
+            actions,
+        )
+    }
+
+    fn top_bar_leading_control(
+        &self,
+        theme: &Theme,
         origin: crate::control_look_rule::FocusOrigin,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let view = self.frame.view();
         if view.control != ControlPlace::TopBarLeft {
             return div().into_any_element();
         }
@@ -176,7 +213,7 @@ impl MainWindow {
         });
         render_sidebar_control(
             theme,
-            view,
+            &view,
             platform,
             &chord,
             &self.sidebar_toggle_focus,
@@ -184,44 +221,6 @@ impl MainWindow {
             click,
         )
         .into_any_element()
-    }
-
-    pub(crate) fn render_top_bar_with_control(
-        &self,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let view = self.frame.view();
-        let origin = window_focus_origin(window, cx);
-        let leading = self.render_top_bar_leading(theme, &view, origin, cx);
-        let focus = TopBarFocus {
-            minimize: &self.minimize_focus,
-            maximize: &self.maximize_focus,
-            close: &self.close_focus,
-            origin,
-        };
-        let overlay_open = self.frame.overlay_open();
-        let start_move = !overlay_open;
-        let top_content = self.top_bar_content(cx);
-        let title_slot =
-            self.render_top_bar_thread_title_slot(theme, &top_content, overlay_open, cx);
-        render_top_bar(
-            theme,
-            cfg!(not(target_os = "macos")),
-            &focus,
-            leading,
-            TopBarMiddle {
-                content: &top_content,
-                title_slot,
-                overlay_open,
-            },
-            move |window| {
-                if start_move {
-                    window.start_window_move();
-                }
-            },
-        )
     }
 
     fn render_top_bar_thread_title_slot(
@@ -238,9 +237,9 @@ impl MainWindow {
         let title = content.thread_title.as_deref()?;
         let label = title.to_string();
         let mut element = div()
-            .id("top-bar-thread-title")
-            .accessibility_id("top-bar-thread-title")
-            .debug_selector(|| "top-bar-thread-title".to_string())
+            .id(TOP_BAR_THREAD_TITLE_ID)
+            .accessibility_id(TOP_BAR_THREAD_TITLE_ID)
+            .debug_selector(|| TOP_BAR_THREAD_TITLE_ID.to_string())
             .role(Role::Label)
             .aria_label(label.clone())
             .aria_value(label.clone())
@@ -254,6 +253,7 @@ impl MainWindow {
             .child(label);
         if !overlay_open {
             element = element
+                .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, event: &MouseDownEvent, _, cx| {

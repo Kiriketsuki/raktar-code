@@ -49,6 +49,7 @@ pub fn resolve_b50(
 pub struct QueueEditNotice {
     pub thread_id: String,
     pub run_id: String,
+    pub reason: Option<String>,
     pub text: String,
     pub display: String,
 }
@@ -59,6 +60,7 @@ impl fmt::Debug for QueueEditNotice {
             .debug_struct("QueueEditNotice")
             .field("thread_id", &self.thread_id)
             .field("run_id", &self.run_id)
+            .field("has_reason", &self.reason.is_some())
             .field("text_len", &self.text.len())
             .finish()
     }
@@ -162,6 +164,7 @@ pub enum QueueEditAction {
         id: String,
         kind: NoticeKind,
         text: String,
+        reason: Option<String>,
     },
     MoveFocusAfterRemove {
         run_id: String,
@@ -198,10 +201,13 @@ impl fmt::Debug for QueueEditAction {
                 thread_id,
                 run_id,
             } => fmt_send_remove(f, command_id, thread_id, run_id),
-            Self::PushTimedNotice { id, kind, .. } => f
+            Self::PushTimedNotice {
+                id, kind, reason, ..
+            } => f
                 .debug_struct("PushTimedNotice")
                 .field("id", id)
                 .field("kind", kind)
+                .field("has_reason", &reason.is_some())
                 .finish(),
             Self::MoveFocusAfterRemove { run_id, plan } => f
                 .debug_struct("MoveFocusAfterRemove")

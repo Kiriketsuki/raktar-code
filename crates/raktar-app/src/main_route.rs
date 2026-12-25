@@ -59,6 +59,7 @@ impl MainWindow {
 
     pub fn open_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
+        crate::control_hint::dismiss_window_hints(window, cx);
         self.close_overlay_for_navigation(window, cx);
         self.commit_rename_for_route_change(Some(window), cx);
         let popup_open = self.chooser_popup_open(cx);
@@ -69,6 +70,7 @@ impl MainWindow {
 
     pub fn replace_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.set_app_shown();
+        crate::control_hint::dismiss_window_hints(window, cx);
         self.close_overlay_for_navigation(window, cx);
         self.commit_rename_for_route_change(Some(window), cx);
         let popup_open = self.chooser_popup_open(cx);
@@ -102,10 +104,14 @@ impl MainWindow {
     pub fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
         self.welcome_gate.record_catalog_data();
         self.set_app_shown();
+        let before_route = self.view.route().clone();
         let before = self.current_thread_id();
         let before_route = self.view.route().clone();
         let delete_route = self.handle_delete_catalog_update(&data, cx);
         self.view = self.view.clone().apply_catalog(data);
+        if *self.view.route() != before_route {
+            crate::control_hint::dismiss_all_window_hints(cx);
+        }
         self.prune_discard_undo_for_catalog(cx);
         self.prune_queue_removes_for_catalog();
         self.sync_rename_for_catalog(cx);
@@ -133,6 +139,7 @@ impl MainWindow {
 
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.set_app_shown();
+        let before_route = self.view.route().clone();
         let before = self.current_thread_id();
         let before_route = self.view.route().clone();
         let deleted_thread_id = data
@@ -146,6 +153,9 @@ impl MainWindow {
         let delete_route = self.handle_delete_thread_update(data.as_ref(), cx);
         self.sync_rename_for_thread(data.as_ref(), cx);
         self.view = self.view.clone().apply_thread(data);
+        if *self.view.route() != before_route {
+            crate::control_hint::dismiss_all_window_hints(cx);
+        }
         if let Some(thread_id) = deleted_thread_id {
             let env_id = self.state.connection.identity.clone().unwrap_or_default();
             let key = crate::local_state::ThreadTextKey::new(env_id, thread_id);
@@ -221,24 +231,31 @@ impl MainWindow {
         if self.current_notice == notice {
             return;
         }
-        let next = notice
-            .as_ref()
-            .map(|item| (item.kind, item.label(), item.retry_visible));
+        let next = notice.as_ref().map(|item| {
+            (
+                item.kind,
+                item.label(),
+                item.copy_reason(),
+                item.retry_visible,
+            )
+        });
         self.current_notice = notice;
         self.notice_view = match next {
-            Some((kind, label, retry_visible)) => {
+            Some((kind, label, copy_reason, retry_visible)) => {
                 let retry_focus = self.notice_focus.clone();
-                let view = StandingNoticeView::new(kind, label);
-                let view = if retry_visible {
-                    view.with_retry(
+                let copy_focus = self.notice_copy_focus.clone();
+                let mut view = StandingNoticeView::new(kind, label);
+                if let Some(reason) = copy_reason {
+                    view = view.with_reason(reason, copy_focus);
+                }
+                if retry_visible {
+                    view = view.with_retry(
                         retry_focus,
                         texts::RETRY_LABEL,
                         texts::RETRY_ARIA_LABEL,
                         retry_click,
-                    )
-                } else {
-                    view
-                };
+                    );
+                }
                 Some(cx.new(move |_cx: &mut Context<StandingNoticeView>| view))
             }
             None => None,

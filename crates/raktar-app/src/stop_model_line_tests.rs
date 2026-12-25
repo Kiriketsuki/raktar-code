@@ -147,8 +147,11 @@ fn b20_failed_stop_ends_pending_and_shows_notice_with_reason() {
             id: stop_texts::STOP_FAILED_NOTICE_ID,
             kind: NoticeKind::Error,
             text: stop_texts::stop_failed_notice_text("missing the right to stop"),
+            reason: Some("missing the right to stop".to_string()),
         })]
     );
+    let debug = format!("{outputs:?}");
+    assert!(!debug.contains("missing the right to stop"));
     assert!(matches!(
         model.composer_button("t1", false),
         ComposerButton::Stop { enabled: true, .. }

@@ -75,6 +75,12 @@ impl NoticeLayer {
         host.read_with(cx, |host, _| host.tab_stops())
     }
 
+    pub(crate) fn has_text_focus(&self, window: &Window, cx: &App) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|host| host.read_with(cx, |host, _| host.has_text_focus(window)))
+    }
+
     pub(crate) fn with_layer(
         &mut self,
         root: Stateful<Div>,

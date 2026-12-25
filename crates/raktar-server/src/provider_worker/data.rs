@@ -132,6 +132,7 @@ pub enum ProviderInput {
         run_id: String,
         native_conversation_id: String,
         capability_report: Option<raktar_messages::CapabilityReport>,
+        replace_existing: bool,
     },
     CapabilitiesReported {
         thread_id: String,
@@ -192,6 +193,7 @@ pub(super) struct TurnContext {
     pub turn_id: String,
     pub conversation_id: String,
     pub ordinal: u64,
+    pub started_at: String,
 }
 
 pub(super) fn map_capability_report(

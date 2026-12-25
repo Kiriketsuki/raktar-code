@@ -155,11 +155,18 @@ impl ReadyCheckSystem {
             .map(|tasks| tasks.links.force_handle())
     }
 
+    pub(crate) fn begin_host_shutdown(&self) {
+        if let Some(tasks) = self.host_tasks.as_ref() {
+            tasks.links.begin_shutdown();
+        }
+    }
+
     pub async fn shutdown(mut self) {
         self.shutdown_in_place().await;
     }
 
     pub(crate) async fn shutdown_in_place(&mut self) {
+        self.begin_host_shutdown();
         if let Some(sender) = self.shutdown.take() {
             // The task may have already stopped before this shutdown.
             let _ = sender.send(());

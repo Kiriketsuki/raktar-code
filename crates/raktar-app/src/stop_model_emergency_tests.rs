@@ -49,6 +49,7 @@ fn a6_b23_b27_emergency_press_uses_line_run_and_is_busy_until_reply() {
             id: stop_texts::EMERGENCY_OUTCOME_NOTICE_ID,
             kind: NoticeKind::Info,
             text: stop_texts::EMERGENCY_RELEASED_TEXT.to_string(),
+            reason: None,
         })]
     );
     assert!(!model.line("t1").expect("line").emergency_busy);
@@ -101,6 +102,7 @@ fn a6_b25_b26_emergency_outcomes_have_own_texts() {
                 id: stop_texts::EMERGENCY_OUTCOME_NOTICE_ID,
                 kind,
                 text: text.to_string(),
+                reason: None,
             })]
         );
         assert!(model.line("t1").expect("line").emergency_enabled);
@@ -130,6 +132,7 @@ fn a6_b27_e8_e10_emergency_superseded_and_failure_give_notice_and_keep_line() {
             id: stop_texts::EMERGENCY_FAILED_NOTICE_ID,
             kind: NoticeKind::Error,
             text: stop_texts::EMERGENCY_SUPERSEDED_TEXT.to_string(),
+            reason: None,
         })]
     );
     let line = model.line("t1").expect("line");
@@ -154,8 +157,11 @@ fn a6_b27_e8_e10_emergency_superseded_and_failure_give_notice_and_keep_line() {
             id: stop_texts::EMERGENCY_FAILED_NOTICE_ID,
             kind: NoticeKind::Error,
             text: stop_texts::emergency_failed_notice_text("server failed"),
+            reason: Some("server failed".to_string()),
         })]
     );
+    let debug = format!("{outputs:?}");
+    assert!(!debug.contains("server failed"));
 }
 
 #[test]

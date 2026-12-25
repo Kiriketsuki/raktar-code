@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     PermissionOptionKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOption, SessionConfigSelectOptions, ToolKind,
+    SessionConfigSelectOption, SessionConfigSelectOptions, SessionMode, SessionModeState, ToolKind,
 };
 
 const MODEL_CONFIG_ID: &str = "model";
@@ -32,7 +32,11 @@ pub enum TurnScript {
     AskThenEnd,
     StreamText,
     OpenItems,
+    FileChange,
     RealShape,
+    PlanA84,
+    PlanEmpty,
+    PlanRemoved,
 }
 
 impl TurnScript {
@@ -56,7 +60,11 @@ impl TurnScript {
             "ask-then-end" => Ok(Self::AskThenEnd),
             "stream-text" => Ok(Self::StreamText),
             "open-items" => Ok(Self::OpenItems),
+            "file-change" => Ok(Self::FileChange),
             "real-shape" => Ok(Self::RealShape),
+            "plan-a84" => Ok(Self::PlanA84),
+            "plan-empty" => Ok(Self::PlanEmpty),
+            "plan-removed" => Ok(Self::PlanRemoved),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -94,6 +102,7 @@ pub struct ScriptOptions {
     pub close_session_delay: Option<Duration>,
     pub request_log: Option<String>,
     pub fail_load: bool,
+    pub fail_load_runs: Option<usize>,
     pub load_error_message: Option<String>,
     pub exit_on_load: bool,
     pub session_id: Option<String>,
@@ -126,9 +135,20 @@ pub struct ScriptOptions {
     pub hang_first_set_config: bool,
     pub fail_set_config: bool,
     pub fail_set_config_on: Option<usize>,
+    pub fail_set_config_runs: Option<usize>,
     pub exit_on_set_config: Option<usize>,
+    pub exit_on_set_config_runs: Option<usize>,
     pub set_config_arrived: Option<String>,
     pub set_config_wait_for: Option<String>,
+    pub modes: Option<(String, Vec<(String, String)>)>,
+    pub fail_set_mode: bool,
+    pub fail_set_mode_on: Option<usize>,
+    pub fail_set_mode_runs: Option<usize>,
+    pub exit_on_set_mode: Option<usize>,
+    pub exit_on_set_mode_runs: Option<usize>,
+    pub set_mode_wait_for: Option<String>,
+    pub remove_model_on_prompt: Vec<ModelEntry>,
+    pub plan_gate_dir: Option<String>,
     pub log_env_name: Option<String>,
     pub log_env_file: Option<String>,
     pub close_arrived_file: Option<String>,
@@ -180,6 +200,15 @@ impl ScriptOptions {
         Self::config_options_for(&self.update_models)
     }
 
+    pub fn session_modes(&self) -> Option<SessionModeState> {
+        let (current, entries) = self.modes.as_ref()?;
+        let available = entries
+            .iter()
+            .map(|(id, name)| SessionMode::new(id.clone(), name.clone()))
+            .collect();
+        Some(SessionModeState::new(current.clone(), available))
+    }
+
     pub fn permission_option_list(
         &self,
         default: Vec<PermissionOptionKind>,
@@ -206,7 +235,7 @@ impl ScriptOptions {
 
 #[cfg(test)]
 mod tests {
-    use super::ScriptOptions;
+    use super::{ScriptOptions, TurnScript};
 
     fn parse(args: &[&str]) -> Result<ScriptOptions, String> {
         ScriptOptions::from_args(args.iter().map(|arg| (*arg).to_owned()))
@@ -250,5 +279,28 @@ mod tests {
             assert!(parse(&[flag]).is_err(), "{flag} must require a value");
             assert!(parse(&[flag, ""]).is_err(), "{flag} must reject empty text");
         }
+    }
+
+    #[test]
+    fn from_args_parses_file_change_turn_script() {
+        let args = [
+            "--turn-script",
+            "file-change",
+            "--tool-call-title",
+            "Update src/report.rs",
+            "--tool-call-locations",
+            "src/report.rs",
+        ]
+        .into_iter()
+        .map(str::to_owned);
+
+        let options = ScriptOptions::from_args(args).expect("parse file-change options");
+
+        assert_eq!(options.turn_script, TurnScript::FileChange);
+        assert_eq!(
+            options.tool_call_title.as_deref(),
+            Some("Update src/report.rs")
+        );
+        assert_eq!(options.tool_call_locations, vec!["src/report.rs"]);
     }
 }

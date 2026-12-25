@@ -7,6 +7,9 @@ use gpui::{Context, FocusHandle, ScrollStrategy, Window};
 use crate::control_look::record_keyboard_focus_step;
 use crate::control_look_rule::{FocusArea, nearest_visible_row_index};
 use crate::main_window::MainWindow;
+use crate::sidebar_focus_rule::{
+    SidebarOverlayFocus, SidebarOverlayState, SidebarOverlayStep, next_sidebar_overlay_step,
+};
 use crate::sidebar_frame::SidebarMode;
 use crate::theme::SIDEBAR_ROW_HEIGHT;
 use crate::thread_list_view::thread_row_id;
@@ -16,6 +19,12 @@ pub(crate) struct SidebarRowEntry {
     pub(crate) list_index: usize,
 }
 
+struct OverlayFocusHandles<'a> {
+    new_thread: &'a FocusHandle,
+    settings: &'a FocusHandle,
+    undo: Option<&'a FocusHandle>,
+}
+
 impl MainWindow {
     pub(crate) fn cycle_sidebar_overlay_tab(
         &mut self,
@@ -23,138 +32,76 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let new_enabled = self.new_thread_enabled(cx);
         let new_focus = self.new_thread_button_focus().clone();
         let settings_focus = self.settings_ui.sidebar_focus.clone();
         let undo_focus = self.discard_undo_focus_if_rendered(window);
-        let row_count = self.sidebar_interactive_count();
+        let handles = OverlayFocusHandles {
+            new_thread: &new_focus,
+            settings: &settings_focus,
+            undo: undo_focus.as_ref(),
+        };
+        let state = SidebarOverlayState {
+            new_enabled: self.new_thread_enabled(cx),
+            row_count: self.sidebar_interactive_count(),
+            has_undo: undo_focus.is_some(),
+        };
         let focused = window.focused(cx);
-        if let Some(ref handle) = focused {
-            let row_pos = self
-                .sidebar_row_position(handle)
-                .map(|(index, _)| (index, false))
-                .or_else(|| {
-                    self.sidebar_discard_row_position(handle)
-                        .map(|(index, _)| (index, true))
-                });
-            if let Some((index, from_discard)) = row_pos {
-                return self.step_inside_sidebar_overlay_rows(
-                    index,
-                    from_discard,
-                    backwards,
-                    new_enabled,
-                    &new_focus,
-                    &settings_focus,
-                    undo_focus.as_ref(),
-                    row_count,
-                    window,
-                    cx,
-                );
-            }
-        }
-        self.step_from_sidebar_overlay_edge(
-            focused.as_ref(),
-            backwards,
-            new_enabled,
-            &new_focus,
-            &settings_focus,
-            undo_focus.as_ref(),
-            row_count,
-            window,
-            cx,
-        )
+        let (current, can_discard) = self.current_sidebar_overlay_focus(focused.as_ref(), &handles);
+        let step = next_sidebar_overlay_step(current, can_discard, backwards, state);
+        self.apply_sidebar_overlay_step(step, &handles, window, cx)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn step_inside_sidebar_overlay_rows(
-        &mut self,
-        index: usize,
-        from_discard: bool,
-        backwards: bool,
-        new_enabled: bool,
-        new_focus: &FocusHandle,
-        settings_focus: &FocusHandle,
-        undo_focus: Option<&FocusHandle>,
-        row_count: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !from_discard
-            && !backwards
-            && let Some(entry) = self.sidebar_entry_at(index)
-            && self.sidebar_row_can_discard(&entry.row_key)
-        {
-            return self.focus_sidebar_discard_and_mark(&entry, window, cx);
-        }
-        if from_discard
-            && backwards
-            && let Some(entry) = self.sidebar_entry_at(index)
-        {
-            return self.focus_sidebar_row_and_mark(&entry, window, cx);
-        }
-        let next_index = if backwards {
-            index.checked_sub(1)
-        } else if index + 1 < row_count {
-            Some(index + 1)
-        } else {
-            None
-        };
-        if let Some(entry) = next_index.and_then(|next| self.sidebar_entry_at(next)) {
-            return self.focus_sidebar_row_and_mark(&entry, window, cx);
-        }
-        let edge = if backwards {
-            if new_enabled {
-                new_focus
-            } else {
-                undo_focus.unwrap_or(settings_focus)
-            }
-        } else {
-            settings_focus
-        };
-        focus_and_mark_key(edge, window, cx)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn step_from_sidebar_overlay_edge(
-        &mut self,
+    fn current_sidebar_overlay_focus(
+        &self,
         focused: Option<&FocusHandle>,
-        backwards: bool,
-        new_enabled: bool,
-        new_focus: &FocusHandle,
-        settings_focus: &FocusHandle,
-        undo_focus: Option<&FocusHandle>,
-        row_count: usize,
+        handles: &OverlayFocusHandles<'_>,
+    ) -> (SidebarOverlayFocus, bool) {
+        let Some(handle) = focused else {
+            return (SidebarOverlayFocus::Other, false);
+        };
+        if let Some((index, _)) = self.sidebar_row_position(handle) {
+            let can_discard = self
+                .sidebar_entry_at(index)
+                .is_some_and(|entry| self.sidebar_row_can_discard(&entry.row_key));
+            return (SidebarOverlayFocus::Row(index), can_discard);
+        }
+        if let Some((index, _)) = self.sidebar_discard_row_position(handle) {
+            return (SidebarOverlayFocus::Discard(index), false);
+        }
+        let kind = if handle == handles.new_thread {
+            SidebarOverlayFocus::NewThread
+        } else if handle == handles.settings {
+            SidebarOverlayFocus::Settings
+        } else if handles.undo == Some(handle) {
+            SidebarOverlayFocus::Undo
+        } else {
+            SidebarOverlayFocus::Other
+        };
+        (kind, false)
+    }
+
+    fn apply_sidebar_overlay_step(
+        &mut self,
+        step: SidebarOverlayStep,
+        handles: &OverlayFocusHandles<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let first = (row_count > 0).then(|| self.sidebar_entry_at(0)).flatten();
-        let last = row_count
-            .checked_sub(1)
-            .and_then(|idx| self.sidebar_entry_at(idx));
-        let tail = undo_focus.unwrap_or(settings_focus);
-        if focused == Some(new_focus) {
-            if backwards {
-                return focus_and_mark_key(tail, window, cx);
+        match step {
+            SidebarOverlayStep::NewThread => focus_and_mark_key(handles.new_thread, window, cx),
+            SidebarOverlayStep::Settings => focus_and_mark_key(handles.settings, window, cx),
+            SidebarOverlayStep::Undo => {
+                focus_and_mark_key(handles.undo.unwrap_or(handles.settings), window, cx)
             }
-            return self.focus_entry_or_handle(first.as_ref(), settings_focus, window, cx);
-        }
-        if focused == Some(settings_focus) {
-            if backwards {
-                let fallback = if new_enabled { new_focus } else { tail };
-                return self.focus_entry_or_handle(last.as_ref(), fallback, window, cx);
+            SidebarOverlayStep::Row(index) => {
+                let entry = self.sidebar_entry_at(index);
+                self.focus_entry_or_handle(entry.as_ref(), handles.settings, window, cx)
             }
-            if let Some(undo) = undo_focus {
-                return focus_and_mark_key(undo, window, cx);
-            }
-        } else if undo_focus.is_some() && focused == undo_focus && backwards {
-            return focus_and_mark_key(settings_focus, window, cx);
-        } else if backwards {
-            return focus_and_mark_key(tail, window, cx);
+            SidebarOverlayStep::Discard(index) => match self.sidebar_entry_at(index) {
+                Some(entry) => self.focus_sidebar_discard_and_mark(&entry, window, cx),
+                None => focus_and_mark_key(handles.settings, window, cx),
+            },
         }
-        if new_enabled {
-            return focus_and_mark_key(new_focus, window, cx);
-        }
-        self.focus_entry_or_handle(first.as_ref(), settings_focus, window, cx)
     }
 
     fn focus_entry_or_handle(

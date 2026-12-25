@@ -109,6 +109,7 @@ pub struct ComposerHost {
     pub(crate) notice_check_focus: FocusHandle,
     pub(crate) notice_settings_focus: FocusHandle,
     pub(crate) notice_close_focus: FocusHandle,
+    pub(crate) agent_notice: crate::agent_notice_host::AgentNoticeHostState,
     pub(crate) approval_decline: crate::approval_decline_host::ApprovalDeclineHost,
     pub send_focus: FocusHandle,
     pub area_width: f32,
@@ -145,6 +146,7 @@ impl ComposerHost {
             notice_check_focus: control_focus_handle(cx),
             notice_settings_focus: control_focus_handle(cx),
             notice_close_focus: control_focus_handle(cx),
+            agent_notice: crate::agent_notice_host::AgentNoticeHostState::new(cx),
             approval_decline,
             send_focus: control_focus_handle(cx),
             area_width: 0.0,
@@ -347,8 +349,18 @@ impl MainWindow {
             Some(handle) if self.is_sidebar_row_focus_from_key(&handle) => {
                 ActivationFocus::SidebarRowFromKey
             }
+            Some(_) if self.notice_text_has_focus(window, cx) => ActivationFocus::NoticeText,
             Some(_) => ActivationFocus::Control,
         }
+    }
+
+    fn notice_text_has_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let standing = self.notice_view.as_ref();
+        self.notice_layer.has_text_focus(window, cx)
+            || self.run_failure.text_focus.is_focused(window)
+            || self.queue.notice.has_text_focus(window)
+            || self.composer.agent_notice.has_text_focus(window)
+            || standing.is_some_and(|view| view.read(cx).has_text_focus(window))
     }
 
     pub(crate) fn handle_unfocused_composer_key(

@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use crate::app_lifecycle::{fatal_shown, thread_texts_revision, with_drafts, with_sidebar_visits};
 use crate::catalog_data::ThreadRow;
 use crate::control_look::{
-    ControlLook, apply_control_look, control_focus_handle, window_focus_origin,
+    ControlLook, apply_control_look, control_focus_handle, window_focus_origin, with_control_hint,
 };
 use crate::draft_rows_view::DraftRowsView;
 use crate::main_window::MainWindow;
@@ -25,7 +25,7 @@ use crate::route_view::Route;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::shortcuts::{Platform, effective_new_thread_chords, shortcut_label};
 use crate::sidebar_discard_host::{DiscardControlKind, render_thread_draft_mark};
-use crate::sidebar_view::{SIDEBAR_LIST_ID, SidebarContent, sidebar_tooltip_entity};
+use crate::sidebar_view::{SIDEBAR_LIST_ID, SidebarContent};
 use crate::texts;
 use crate::theme::{
     CONTROL_PADDING_X, CONTROL_PADDING_Y, SIDEBAR_DISCARD_GAP, SIDEBAR_OPEN_BAR_WIDTH,
@@ -152,24 +152,28 @@ impl MainWindow {
         let enabled = self.new_thread_enabled(cx);
         let focus = self.thread_list.new_thread_focus.clone();
         let origin = window_focus_origin(window, cx);
-        let tooltip_for_view = tooltip.clone();
-        let mut button = div()
-            .id(SIDEBAR_NEW_THREAD_ID)
-            .debug_selector(|| SIDEBAR_NEW_THREAD_ID.to_string())
-            .role(Role::Button)
-            .aria_label(texts::SIDEBAR_NEW_THREAD_LABEL)
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(CONTROL_PADDING_X))
-            .py(px(CONTROL_PADDING_Y))
-            .border_1()
-            .border_color(rgb(theme.palette.border))
-            .rounded_sm()
-            .text_size(px(TEXT_SIZE_BODY))
-            .text_color(rgb(theme.palette.foreground))
-            .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
-            .child(texts::SIDEBAR_NEW_THREAD_LABEL);
+        let mut button = with_control_hint(
+            div()
+                .id(SIDEBAR_NEW_THREAD_ID)
+                .debug_selector(|| SIDEBAR_NEW_THREAD_ID.to_string())
+                .role(Role::Button)
+                .aria_label(texts::SIDEBAR_NEW_THREAD_LABEL)
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(CONTROL_PADDING_X))
+                .py(px(CONTROL_PADDING_Y))
+                .border_1()
+                .border_color(rgb(theme.palette.border))
+                .rounded_sm()
+                .text_size(px(TEXT_SIZE_BODY))
+                .text_color(rgb(theme.palette.foreground))
+                .child(texts::SIDEBAR_NEW_THREAD_LABEL),
+            SIDEBAR_NEW_THREAD_ID,
+            tooltip.clone(),
+            Some(&focus),
+            enabled,
+        );
         let disabled_reason = (!enabled).then(|| format!("{tooltip}, {DISABLED_DESCRIPTION}"));
         if enabled {
             button = button.aria_description(tooltip).on_click(cx.listener(

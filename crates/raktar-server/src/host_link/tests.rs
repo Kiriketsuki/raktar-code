@@ -9,14 +9,15 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use futures::io::AsyncRead;
+use futures::io::{AsyncRead, AsyncWriteExt};
 use raktar_host::{HostEvent, OutputStream, ProcessId, StartProcess};
 use tokio::sync::mpsc;
 use tracing_subscriber::fmt::MakeWriter;
 
 use super::routes::{
-    DROP_NO_ROUTE, EVENT_HOST_EVENT_DROPPED, PENDING_EVENT_LIMIT, Routes, StartGuard, lock_routes,
-    remove_route, route_event,
+    CLOSED_ROUTE_LIMIT, DROP_NO_ROUTE, DROP_NORMAL_END, DROP_ROUTE_CLOSED,
+    EVENT_HOST_EVENT_DROPPED, PENDING_EVENT_LIMIT, Routes, StartGuard, begin_shutdown, close_route,
+    lock_routes, remove_route, route_event,
 };
 use super::{HostLinkTasks, HostOutputReader, HostProcess, spawn_host_link};
 
@@ -25,6 +26,10 @@ const PID_FILE_WAIT: Duration = Duration::from_secs(2);
 const REAP_LIMIT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
+const LOST_EVENT_WAIT: Duration = Duration::from_secs(5);
+const CLOSED_CAP_OVERFLOW: u64 = 5;
+const INITIALIZE_REQUEST_LINE: &str =
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n";
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -55,25 +60,58 @@ impl io::Write for CaptureWriter {
     }
 }
 
-fn capture_logs(f: impl FnOnce()) -> String {
-    let buffer = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = tracing_subscriber::fmt()
+fn build_log_subscriber(
+    buffer: Arc<Mutex<Vec<u8>>>,
+    max_level: tracing::Level,
+) -> impl tracing::Subscriber {
+    tracing_subscriber::fmt()
         .json()
         .flatten_event(true)
         .with_current_span(false)
         .with_span_list(false)
         .with_target(false)
         .with_ansi(false)
-        .with_writer(CaptureWriter {
-            buffer: Arc::clone(&buffer),
-        })
-        .finish();
-    tracing::subscriber::with_default(subscriber, f);
+        .with_max_level(max_level)
+        .with_writer(CaptureWriter { buffer })
+        .finish()
+}
+
+fn read_captured_logs(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
     let bytes = match buffer.lock() {
         Ok(buffer) => buffer.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),
     };
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn capture_logs_at(max_level: tracing::Level, f: impl FnOnce()) -> String {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = build_log_subscriber(Arc::clone(&buffer), max_level);
+    tracing::subscriber::with_default(subscriber, f);
+    read_captured_logs(&buffer)
+}
+
+fn capture_logs(f: impl FnOnce()) -> String {
+    capture_logs_at(tracing::Level::INFO, f)
+}
+
+async fn wait_for_log_match(
+    buffer: &Arc<Mutex<Vec<u8>>>,
+    first: &str,
+    second: &str,
+    limit: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        let logs = read_captured_logs(buffer);
+        if logs.contains(first) && logs.contains(second) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 fn output_event(process_id: ProcessId, bytes: Vec<u8>) -> HostEvent {
@@ -401,5 +439,126 @@ fn second_agent_start_and_end_while_first_registers_keeps_first_output() {
     assert_eq!(
         first_receiver.try_recv().ok(),
         Some(output_event(first_id, b"first\n".to_vec()))
+    );
+}
+
+#[test]
+fn lost_event_when_route_closes_while_process_runs_still_logs_warning() {
+    let routes = Routes::default();
+    let process_id = ProcessId(11);
+    let start = StartGuard::begin(&routes);
+    let (sender, receiver) = mpsc::unbounded_channel();
+    start.register(process_id, sender);
+    drop(receiver);
+    let secret = "SECRET_LOST_ROUTE_VALUE";
+    let logs = capture_logs(|| {
+        route_event(
+            &routes,
+            output_event(process_id, secret.as_bytes().to_vec()),
+        );
+    });
+    assert_eq!(logs.matches(EVENT_HOST_EVENT_DROPPED).count(), 1);
+    assert!(logs.contains("\"level\":\"WARN\""));
+    assert!(logs.contains(DROP_ROUTE_CLOSED));
+    assert!(!logs.contains(secret));
+}
+
+#[test]
+fn closed_route_drops_late_events_at_debug_level_and_caps_history() {
+    let routes = Routes::default();
+    let process_id = ProcessId(1);
+    let start = StartGuard::begin(&routes);
+    let (sender, _receiver) = mpsc::unbounded_channel();
+    start.register(process_id, sender);
+    close_route(&routes, process_id);
+    let secret = "SECRET_CLOSED_VALUE";
+    let info_logs = capture_logs(|| {
+        route_event(
+            &routes,
+            output_event(process_id, secret.as_bytes().to_vec()),
+        );
+        route_event(
+            &routes,
+            HostEvent::Exited {
+                process_id,
+                exit_code: Some(0),
+            },
+        );
+    });
+    assert!(info_logs.is_empty());
+    let debug_logs = capture_logs_at(tracing::Level::DEBUG, || {
+        route_event(
+            &routes,
+            output_event(process_id, secret.as_bytes().to_vec()),
+        );
+    });
+    assert_eq!(debug_logs.matches(EVENT_HOST_EVENT_DROPPED).count(), 1);
+    assert!(debug_logs.contains("\"level\":\"DEBUG\""));
+    assert!(debug_logs.contains(DROP_NORMAL_END));
+    assert!(!debug_logs.contains(secret));
+    let total = CLOSED_ROUTE_LIMIT as u64 + CLOSED_CAP_OVERFLOW;
+    for id in 2..=total {
+        close_route(&routes, ProcessId(id));
+    }
+    let inner = lock_routes(&routes);
+    assert_eq!(inner.closed.len(), CLOSED_ROUTE_LIMIT);
+    assert_eq!(inner.closed_order.len(), CLOSED_ROUTE_LIMIT);
+}
+
+#[test]
+fn host_shutdown_drops_late_events_at_debug_level() {
+    let routes = Routes::default();
+    let process_id = ProcessId(9);
+    let start = StartGuard::begin(&routes);
+    let (sender, receiver) = mpsc::unbounded_channel();
+    start.register(process_id, sender);
+    begin_shutdown(&routes);
+    drop(receiver);
+    let info_logs = capture_logs(|| {
+        route_event(&routes, output_event(process_id, b"late\n".to_vec()));
+    });
+    assert!(info_logs.is_empty());
+}
+
+#[tokio::test]
+async fn real_process_lost_output_while_running_still_logs_warning() {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = build_log_subscriber(Arc::clone(&buffer), tracing::Level::INFO);
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let request = StartProcess {
+        program: fake_agent_path().to_string_lossy().into_owned(),
+        arguments: Vec::new(),
+        environment: Vec::new(),
+        remove_environment: Vec::new(),
+        working_folder: std::env::temp_dir().to_string_lossy().into_owned(),
+    };
+    let tasks = spawn_host_link();
+    let mut process = HostProcess::start(&tasks.links, request, START_TASK_STOP_GRACE_MS)
+        .await
+        .expect("start fake agent");
+    let (mut writer, reader) = process.take_io().expect("take io");
+    drop(reader);
+    writer
+        .write_all(INITIALIZE_REQUEST_LINE.as_bytes())
+        .await
+        .expect("write initialize request");
+    let saw_warning = wait_for_log_match(
+        &buffer,
+        EVENT_HOST_EVENT_DROPPED,
+        DROP_ROUTE_CLOSED,
+        LOST_EVENT_WAIT,
+    )
+    .await;
+    let logs_before_stop = read_captured_logs(&buffer);
+    let warnings_before_stop = logs_before_stop.matches(EVENT_HOST_EVENT_DROPPED).count();
+    process.stop().await;
+    shutdown_host_link(tasks).await;
+    let logs_after_stop = read_captured_logs(&buffer);
+    assert!(saw_warning, "lost output while running must log a warning");
+    assert!(logs_before_stop.contains("\"level\":\"WARN\""));
+    assert_eq!(
+        logs_after_stop.matches(EVENT_HOST_EVENT_DROPPED).count(),
+        warnings_before_stop,
+        "normal process stop must not add drop warnings: {logs_after_stop}"
     );
 }

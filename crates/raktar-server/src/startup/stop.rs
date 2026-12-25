@@ -264,6 +264,7 @@ async fn stop_after_app_end(
     if finished {
         return finish_clean(home_path, identity);
     }
+    command_system.begin_agent_host_shutdown();
     force_end_agents(command_system.agent_hosts(), identity).await;
     command_system.release_agent_hosts();
     finish_forced(home_path, identity)
@@ -293,6 +294,7 @@ async fn stop_orderly_work(
     .is_err();
     if cut {
         let cut_stage = stage_label(stage.load(Ordering::Acquire));
+        command_system.begin_agent_host_shutdown();
         force_end_agents(command_system.agent_hosts(), identity).await;
         command_system.release_agent_hosts();
         command_system.shutdown_command_task().await;

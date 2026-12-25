@@ -8,9 +8,9 @@ use agent_client_protocol::v1::schema::{
     DeleteSessionResponse, LoadSessionRequest, LoadSessionResponse, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PlanUpdate, PlanUpdateContent, PromptResponse, ResumeSessionRequest,
     ResumeSessionResponse, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, TextContent,
-    ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
-    ToolKind,
+    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, StopReason,
+    TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
+    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
@@ -19,6 +19,7 @@ use crate::options::ScriptOptions;
 use crate::{log_request, message_chunk, send_updates};
 
 const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
+const MODE_REFUSED_MESSAGE: &str = "mode refused";
 const CLOSE_MARKER_POLL: Duration = Duration::from_millis(2);
 const CLOSE_MARKER_CONTENT: &[u8] = b"close";
 const CLOSE_MARKER_LINE: &str = "close\n";
@@ -41,13 +42,26 @@ const OPEN_ITEMS_PENDING_TOOL_INPUT: &str = "read open";
 const OPEN_ITEMS_PENDING_PLAN_ID: &str = "pending-plan";
 const OPEN_ITEMS_PENDING_PLAN_STEP_ONE: &str = "Pending plan step one";
 const OPEN_ITEMS_PENDING_PLAN_STEP_TWO: &str = "Pending plan step two";
+const FILE_CHANGE_TOOL_ID: &str = "file-change-1";
+const FILE_CHANGE_DEFAULT_TITLE: &str = "Update file";
+const FILE_CHANGE_MESSAGE: &str = "Updated the report file.";
 
 static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
+static SET_MODE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn run_counter_count(options: &ScriptOptions) -> usize {
+    let Some(path) = &options.run_counter else {
+        return 1;
+    };
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().count().max(1))
+        .unwrap_or(1)
+}
 
 pub(crate) async fn handle_set_config(
     _request: SetSessionConfigOptionRequest,
     responder: Responder<SetSessionConfigOptionResponse>,
-    _cx: ConnectionTo<Client>,
+    cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/set_config_option");
@@ -57,14 +71,38 @@ pub(crate) async fn handle_set_config(
         SET_CONFIG_ARRIVED_CONTENT,
         SET_CONFIG_MARKER_ERROR,
     )?;
-    if let Some(path) = &options.set_config_wait_for {
-        wait_for_path(path).await?;
+    if let Some(path) = options.set_config_wait_for.clone()
+        && count == 1
+    {
+        let opts = options.clone();
+        return cx.spawn(async move {
+            wait_for_path(&path).await?;
+            finish_set_config(responder, &opts, count).await
+        });
     }
-    if options.fail_set_config || options.fail_set_config_on == Some(count) {
+    finish_set_config(responder, options, count).await
+}
+
+async fn finish_set_config(
+    responder: Responder<SetSessionConfigOptionResponse>,
+    options: &ScriptOptions,
+    count: usize,
+) -> Result<()> {
+    let run = run_counter_count(options);
+    if options.fail_set_config
+        || options.fail_set_config_on == Some(count)
+        || options
+            .fail_set_config_runs
+            .is_some_and(|limit| run <= limit)
+    {
         return responder
             .respond_with_error(Error::invalid_params().data(SET_CONFIG_REFUSED_MESSAGE));
     }
-    if options.exit_on_set_config == Some(count) {
+    if options.exit_on_set_config == Some(count)
+        || options
+            .exit_on_set_config_runs
+            .is_some_and(|limit| run <= limit)
+    {
         std::process::exit(0);
     }
     if options.hang_first_set_config && count == 1 {
@@ -78,10 +116,42 @@ pub(crate) async fn handle_set_config(
 pub(crate) async fn handle_set_mode(
     _request: SetSessionModeRequest,
     responder: Responder<SetSessionModeResponse>,
-    _cx: ConnectionTo<Client>,
+    cx: ConnectionTo<Client>,
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/set_mode");
+    let count = SET_MODE_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(path) = options.set_mode_wait_for.clone()
+        && count == 1
+    {
+        let opts = options.clone();
+        return cx.spawn(async move {
+            wait_for_path(&path).await?;
+            finish_set_mode(responder, &opts, count)
+        });
+    }
+    finish_set_mode(responder, options, count)
+}
+
+fn finish_set_mode(
+    responder: Responder<SetSessionModeResponse>,
+    options: &ScriptOptions,
+    count: usize,
+) -> Result<()> {
+    let run = run_counter_count(options);
+    if options.fail_set_mode
+        || options.fail_set_mode_on == Some(count)
+        || options.fail_set_mode_runs.is_some_and(|limit| run <= limit)
+    {
+        return responder.respond_with_error(Error::invalid_params().data(MODE_REFUSED_MESSAGE));
+    }
+    if options.exit_on_set_mode == Some(count)
+        || options
+            .exit_on_set_mode_runs
+            .is_some_and(|limit| run <= limit)
+    {
+        std::process::exit(0);
+    }
     responder.respond(SetSessionModeResponse::new())
 }
 
@@ -99,7 +169,11 @@ pub(crate) async fn handle_load_session(
     if !options.load_session && options.by_hand.is_none() {
         return responder.respond_with_error(Error::method_not_found());
     }
-    if options.fail_load {
+    if options.fail_load
+        || options
+            .fail_load_runs
+            .is_some_and(|limit| run_counter_count(options) <= limit)
+    {
         let message = options
             .load_error_message
             .as_deref()
@@ -112,7 +186,11 @@ pub(crate) async fn handle_load_session(
     if let Some(folder) = &options.by_hand {
         return crate::by_hand::handle_load_session(request, responder, cx, folder);
     }
-    responder.respond(LoadSessionResponse::new().config_options(options.model_config_options()))
+    responder.respond(
+        LoadSessionResponse::new()
+            .config_options(options.model_config_options())
+            .modes(options.session_modes()),
+    )
 }
 
 pub(crate) async fn handle_resume_session(
@@ -132,7 +210,11 @@ pub(crate) async fn handle_resume_session(
     if !options.resume_session {
         return responder.respond_with_error(Error::method_not_found());
     }
-    if options.fail_load {
+    if options.fail_load
+        || options
+            .fail_load_runs
+            .is_some_and(|limit| run_counter_count(options) <= limit)
+    {
         let message = options
             .load_error_message
             .as_deref()
@@ -142,7 +224,11 @@ pub(crate) async fn handle_resume_session(
     if options.sign_in_method.is_some() {
         return responder.respond_with_error(Error::auth_required());
     }
-    responder.respond(ResumeSessionResponse::new().config_options(options.model_config_options()))
+    responder.respond(
+        ResumeSessionResponse::new()
+            .config_options(options.model_config_options())
+            .modes(options.session_modes()),
+    )
 }
 
 pub(crate) async fn handle_close_session(
@@ -348,4 +434,35 @@ pub(crate) fn handle_open_items_prompt(
         std::future::pending::<()>().await;
         Ok(())
     })
+}
+
+pub(crate) fn handle_file_change_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    let title = options
+        .tool_call_title
+        .clone()
+        .unwrap_or_else(|| FILE_CHANGE_DEFAULT_TITLE.to_owned());
+    let locations: Vec<ToolCallLocation> = options
+        .tool_call_locations
+        .iter()
+        .map(|path| ToolCallLocation::new(path.as_str()))
+        .collect();
+    let updates = [
+        SessionUpdate::ToolCall(
+            ToolCall::new(FILE_CHANGE_TOOL_ID, title)
+                .kind(ToolKind::Edit)
+                .status(ToolCallStatus::InProgress)
+                .locations(locations),
+        ),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            ToolCallId::new(FILE_CHANGE_TOOL_ID),
+            ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+        )),
+        message_chunk(FILE_CHANGE_MESSAGE),
+    ];
+    send_updates(&cx, &updates)?;
+    responder.respond(PromptResponse::new(StopReason::EndTurn))
 }

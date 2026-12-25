@@ -263,6 +263,7 @@ impl QueueEditModel {
                         id: queue_texts::QUEUE_COMMAND_ID_NOTICE_ID.to_string(),
                         kind: NoticeKind::Error,
                         text: queue_texts::command_id_failed_text(&reason),
+                        reason: non_empty_reason(&reason),
                     }];
                 }
             },
@@ -418,6 +419,7 @@ impl QueueEditModel {
             id: queue_texts::EDIT_LOST_NOTICE_ID.to_string(),
             kind: NoticeKind::Warning,
             text: queue_texts::EDIT_LOST_NOTICE_TEXT.to_string(),
+            reason: None,
         }]
     }
 
@@ -444,6 +446,7 @@ impl QueueEditModel {
                     id: queue_texts::QUEUE_COMMAND_ID_NOTICE_ID.to_string(),
                     kind: NoticeKind::Error,
                     text: queue_texts::command_id_failed_text(&reason),
+                    reason: non_empty_reason(&reason),
                 }];
             }
         };
@@ -494,6 +497,7 @@ impl QueueEditModel {
                     id: queue_texts::REMOVE_FAILED_NOTICE_ID.to_string(),
                     kind: NoticeKind::Error,
                     text: queue_texts::remove_failed_text(&reason),
+                    reason: non_empty_reason(&reason),
                 }]
             }
         }
@@ -533,6 +537,7 @@ impl QueueEditModel {
                 id: queue_texts::REMOVE_FAILED_NOTICE_ID.to_string(),
                 kind: NoticeKind::Error,
                 text: queue_texts::remove_failed_text(composer_texts::SEND_DISABLED_CONNECTION),
+                reason: Some(composer_texts::SEND_DISABLED_CONNECTION.to_string()),
             });
         }
         let active_call = match &self.phase {
@@ -708,6 +713,7 @@ fn finish_with_b50(
                 id: queue_texts::B50_MOVED_NOTICE_ID.to_string(),
                 kind: NoticeKind::Info,
                 text: queue_texts::B50_MOVED_NOTICE_TEXT.to_string(),
+                reason: None,
             },
         ],
         B50Outcome::Dropped => vec![
@@ -719,6 +725,7 @@ fn finish_with_b50(
                 id: queue_texts::B50_DROPPED_NOTICE_ID.to_string(),
                 kind: NoticeKind::Warning,
                 text: queue_texts::B50_DROPPED_NOTICE_TEXT.to_string(),
+                reason: None,
             },
         ],
     }
@@ -729,6 +736,11 @@ fn reuse_lost_command_id(lost: Option<&LostEditAttempt>, submitted_text: &str) -
         .map(|attempt| attempt.command_id.clone())
 }
 
+fn non_empty_reason(reason: &str) -> Option<String> {
+    let trimmed = reason.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 fn build_standing_notice(thread_id: &str, run_id: &str, reason: &str) -> QueueEditNotice {
     let safe_reason = control_pictures(reason);
     let text = queue_texts::edit_refused_text(&safe_reason);
@@ -736,6 +748,7 @@ fn build_standing_notice(thread_id: &str, run_id: &str, reason: &str) -> QueueEd
     QueueEditNotice {
         thread_id: thread_id.to_string(),
         run_id: run_id.to_string(),
+        reason: non_empty_reason(&safe_reason),
         text,
         display,
     }

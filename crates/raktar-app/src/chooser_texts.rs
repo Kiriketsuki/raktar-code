@@ -42,6 +42,7 @@ pub const MODE_OTHER_THREAD_REASON: &str =
 pub const AGENT_NOTICE_ID: &str = "agent-notice";
 pub const AGENT_NOTICE_NAME_ID: &str = "agent-notice-name";
 pub const AGENT_NOTICE_MESSAGE_ID: &str = "agent-notice-message";
+pub const AGENT_NOTICE_COPY_ID: &str = "agent-notice-copy";
 pub const AGENT_NOTICE_CHECK_ID: &str = "agent-notice-check";
 pub const AGENT_NOTICE_SETTINGS_ID: &str = "agent-notice-settings";
 pub const AGENT_NOTICE_CLOSE_ID: &str = "agent-notice-close";

@@ -216,6 +216,7 @@ fn b50_in_flight_update_waits_for_reply_when_message_leaves_queue() {
             id: queue_texts::B50_DROPPED_NOTICE_ID.to_string(),
             kind: NoticeKind::Warning,
             text: queue_texts::B50_DROPPED_NOTICE_TEXT.to_string(),
+            reason: None,
         }
     );
     assert!(model.standing_notice(THREAD_ID).is_none());
@@ -255,6 +256,7 @@ fn b50_editing_without_in_flight_update_handles_unchanged_empty_prior_and_filled
                 id: queue_texts::B50_MOVED_NOTICE_ID.to_string(),
                 kind: NoticeKind::Info,
                 text: queue_texts::B50_MOVED_NOTICE_TEXT.to_string(),
+                reason: None,
             },
         ]
     );
@@ -271,6 +273,7 @@ fn b50_editing_without_in_flight_update_handles_unchanged_empty_prior_and_filled
                 id: queue_texts::B50_DROPPED_NOTICE_ID.to_string(),
                 kind: NoticeKind::Warning,
                 text: queue_texts::B50_DROPPED_NOTICE_TEXT.to_string(),
+                reason: None,
             },
         ]
     );
@@ -300,6 +303,7 @@ fn e19_refused_update_shows_closable_standing_notice_and_keeps_edit_open() {
     assert!(!model.is_updating());
     let notice = model.standing_notice(THREAD_ID).expect("E19 notice");
     assert!(notice.text.contains("bad state"));
+    assert_eq!(notice.reason.as_deref(), Some("bad state"));
 
     // Closing the notice keeps it away until the next failure.
     model.close_standing_notice();
@@ -448,8 +452,14 @@ fn b31_b57_e17_remove_sends_once_reports_refusal_and_suppresses_scope_denied() {
     assert_eq!(refused.len(), 1);
     assert!(matches!(
         &refused[0],
-        QueueEditAction::PushTimedNotice { id, text, .. }
-            if id == queue_texts::REMOVE_FAILED_NOTICE_ID && text.contains("server busy")
+        QueueEditAction::PushTimedNotice {
+            id,
+            text,
+            reason,
+            ..
+        } if id == queue_texts::REMOVE_FAILED_NOTICE_ID
+            && text.contains("server busy")
+            && reason.as_deref() == Some("server busy")
     ));
     assert!(!model.is_removing("r2"));
 
@@ -580,6 +590,7 @@ fn q2_typing_while_updating_keeps_new_text_and_allocates_new_command_id() {
                 id: queue_texts::B50_MOVED_NOTICE_ID.to_string(),
                 kind: NoticeKind::Info,
                 text: queue_texts::B50_MOVED_NOTICE_TEXT.to_string(),
+                reason: None,
             },
         ]
     );

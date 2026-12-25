@@ -26,8 +26,34 @@ impl TurnStartError {
     pub fn message(&self) -> &str {
         match self {
             Self::Store(error) => error.message(),
-            Self::Core(_) => "the turn start inputs could not be read",
+            Self::Core(error) => unreadable_reason(error),
         }
+    }
+}
+
+/// Return a plain reason for an unreadable turn start input error.
+pub fn unreadable_reason(error: &CoreError) -> &'static str {
+    match error {
+        CoreError::Run(RunError::MessageNotFound) => {
+            "The user message for this turn could not be read."
+        }
+        CoreError::Message(_) => "The stored turn input could not be decoded.",
+        CoreError::Run(RunError::MalformedStartAction) => {
+            "The turn start action inputs do not match the run."
+        }
+        CoreError::Thread(raktar_core::ThreadError::InvalidPermissionMode) => {
+            "The thread permission mode is not valid."
+        }
+        CoreError::Thread(raktar_core::ThreadError::InvalidWorkStyle) => {
+            "The thread work style is not valid."
+        }
+        CoreError::Thread(raktar_core::ThreadError::ThreadNotFound) => {
+            "The thread for this turn was not found."
+        }
+        CoreError::Run(
+            RunError::RunNotFound | RunError::AttemptNotFound | RunError::AttemptNotActive,
+        ) => "The run or attempt for this turn is not active.",
+        _ => "The turn start inputs could not be read.",
     }
 }
 

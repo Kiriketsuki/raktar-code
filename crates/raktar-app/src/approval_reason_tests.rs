@@ -43,6 +43,8 @@ const WHEEL_INSET_X: f32 = 24.0;
 const WHEEL_STEP_DOWN: f32 = -80.0;
 const FIRST_REVISION: u64 = 1;
 const SECOND_REVISION: u64 = 2;
+const THIRD_REVISION: u64 = 3;
+const EIGHT_LINES: usize = 8;
 const INITIAL_OFFSET_ZERO: f32 = 0.0;
 
 const SELECTOR_REASON_BOX: &str = "timeline-approval-reason-req-1";
@@ -130,21 +132,29 @@ fn approval_item(reason: Option<&str>, ordinal: u64) -> Value {
     })
 }
 
-fn pending_request() -> Value {
-    json!({
+fn pending_request_with_reason(reason: Option<&str>) -> Value {
+    let mut entry = json!({
         "request_id": REQUEST_ID,
         "kind": KIND_COMMAND,
         "state": "pending",
         "answer_state": "live",
         "created_at": SAMPLE_TIME,
-    })
+    });
+    if let (Some(text), Some(map)) = (reason, entry.as_object_mut()) {
+        map.insert("reason".to_string(), json!(text));
+    }
+    entry
 }
 
-fn build_thread(revision: u64, items: Vec<Value>) -> ThreadData {
+fn build_thread_with_pending(
+    revision: u64,
+    pending_reason: Option<&str>,
+    items: Vec<Value>,
+) -> ThreadData {
     let projection = json!({
         "thread": {"thread_id": THREAD_ID, "title": "Alpha"},
         "runs": [],
-        "pending_requests": [pending_request()],
+        "pending_requests": [pending_request_with_reason(pending_reason)],
         "items": items,
     });
     ThreadData {
@@ -161,16 +171,31 @@ fn build_thread(revision: u64, items: Vec<Value>) -> ThreadData {
     }
 }
 
-fn single_card_thread(revision: u64, reason: Option<&str>) -> ThreadData {
-    build_thread(revision, vec![approval_item(reason, 1)])
+fn build_thread(revision: u64, items: Vec<Value>) -> ThreadData {
+    build_thread_with_pending(revision, None, items)
+}
+
+fn single_card_thread(
+    revision: u64,
+    pending_reason: Option<&str>,
+    body_reason: Option<&str>,
+) -> ThreadData {
+    build_thread_with_pending(
+        revision,
+        pending_reason,
+        vec![approval_item(body_reason, 1)],
+    )
+}
+
+fn reason_with_lines(count: usize) -> String {
+    (1..=count)
+        .map(|line| format!("Reason line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn long_reason() -> String {
-    let mut text = String::from("Reason line 1\n");
-    for line in 2..=REASON_LINES {
-        text.push_str(&format!("Reason line {line}\n"));
-    }
-    text
+    reason_with_lines(REASON_LINES)
 }
 
 fn thread_with_card_in_middle(reason: &str) -> ThreadData {
@@ -382,32 +407,7 @@ fn b1_b4_late_reason_by_projection_update_shows_without_timeline_jump(cx: &mut T
     );
 }
 
-#[gpui::test]
-fn b4_clearing_overflowing_reason_removes_scroll_bar_and_focus_stop(cx: &mut TestAppContext) {
-    let (view, visual) = open_view(cx);
-    visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
-    draw(visual);
-    set_thread(
-        &view,
-        visual,
-        single_card_thread(FIRST_REVISION, Some(&long_reason())),
-    );
-    assert!(
-        visual.debug_bounds(SELECTOR_REASON_BAR).is_some(),
-        "overflowing reason must show a scroll bar"
-    );
-    assert!(
-        view.read_with(visual, |view, _| {
-            view.approval_focus_handle(FOCUS_KEY_REASON)
-        })
-        .is_some(),
-        "overflowing reason must register a focus stop"
-    );
-    apply_update(
-        &view,
-        visual,
-        single_card_thread(SECOND_REVISION, Some(BLANK_REASON_TEXT)),
-    );
+fn assert_reason_box_cleared(view: &Entity<TimelineView>, visual: &mut VisualTestContext) {
     assert!(
         visual.debug_bounds(SELECTOR_REASON_BOX).is_none(),
         "blank reason must hide reason box"
@@ -426,5 +426,70 @@ fn b4_clearing_overflowing_reason_removes_scroll_bar_and_focus_stop(cx: &mut Tes
         })
         .is_none(),
         "blank reason must remove reason focus stop"
+    );
+}
+
+#[gpui::test]
+fn b4_clearing_overflowing_reason_removes_scroll_bar_and_focus_stop(cx: &mut TestAppContext) {
+    let (view, visual) = open_view(cx);
+    visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
+    draw(visual);
+    let initial = long_reason();
+    set_thread(
+        &view,
+        visual,
+        single_card_thread(FIRST_REVISION, Some(&initial), Some(&initial)),
+    );
+    let box_bounds = visual
+        .debug_bounds(SELECTOR_REASON_BOX)
+        .expect("reason box bounds");
+    wheel_over(
+        visual,
+        point(box_bounds.left() + px(WHEEL_INSET_X), box_bounds.center().y),
+        WHEEL_STEP_DOWN,
+    );
+    assert!(reason_metrics(&view, visual).0 > 0.0);
+    apply_update(
+        &view,
+        visual,
+        single_card_thread(SECOND_REVISION, Some(&initial), Some(BLANK_REASON_TEXT)),
+    );
+    assert_reason_box_cleared(&view, visual);
+    let replacement = format!("Fresh\n{}", long_reason());
+    apply_update(
+        &view,
+        visual,
+        single_card_thread(THIRD_REVISION, Some(&replacement), Some(&replacement)),
+    );
+    let (offset_after, max_after) = reason_metrics(&view, visual);
+    assert!(
+        offset_after.abs() <= SCROLL_OFFSET_EPSILON,
+        "new reason opened at stale scroll offset {offset_after} (max {max_after})"
+    );
+}
+
+#[gpui::test]
+fn b4_b29_eight_line_reason_stays_within_160_px_and_scrolls(cx: &mut TestAppContext) {
+    let (view, visual) = open_view(cx);
+    visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
+    draw(visual);
+    let reason = reason_with_lines(EIGHT_LINES);
+    set_thread(
+        &view,
+        visual,
+        single_card_thread(FIRST_REVISION, Some(&reason), Some(&reason)),
+    );
+    let box_bounds = visual
+        .debug_bounds(SELECTOR_REASON_BOX)
+        .expect("eight-line reason box");
+    let height = box_bounds.size.height.as_f32();
+    assert!(
+        height <= REASON_BOX_MAX_HEIGHT + PIXEL_TOLERANCE,
+        "eight-line reason box height {height} exceeded {}",
+        REASON_BOX_MAX_HEIGHT + PIXEL_TOLERANCE
+    );
+    assert!(
+        visual.debug_bounds(SELECTOR_REASON_HINT).is_some(),
+        "eight-line reason must show scroll hint"
     );
 }

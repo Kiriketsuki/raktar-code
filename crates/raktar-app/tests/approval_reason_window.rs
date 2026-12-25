@@ -11,10 +11,11 @@ use raktar_app::approval_card::{
 use raktar_app::approval_text::ApprovalText;
 use raktar_app::approval_texts::{APPROVAL_REASON_LABEL, hidden_units_text};
 use raktar_app::route_view::ThreadData;
+use raktar_app::settings_model::SettingsPageId;
 use raktar_app::timeline_rows::{TimelineRow, timeline_rows};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
-use support::composer::{THREAD_ID, open_window, setup_thread, with_main_view};
+use support::composer::{THREAD_ID, composer_focused, open_window, setup_thread, with_main_view};
 
 const PIXEL_TOLERANCE: f32 = 1.0;
 const DRAW_PASSES: usize = 3;
@@ -52,12 +53,16 @@ const NAME_ZWSP: &str = "U+200B";
 
 const SELECTOR_CARD: &str = "timeline-approval-card-r1";
 const SELECTOR_DETAIL: &str = "timeline-approval-text-r1";
+const SELECTOR_DETAIL_HINT: &str = "timeline-approval-hint-r1";
 const SELECTOR_REASON_LABEL: &str = "timeline-approval-reason-label-r1";
 const SELECTOR_REASON_BOX: &str = "timeline-approval-reason-r1";
 const SELECTOR_REASON_HINT: &str = "timeline-approval-reason-hint-r1";
 const SELECTOR_APPROVE: &str = "timeline-approval-approve-r1";
 const SELECTOR_DECLINE: &str = "timeline-approval-decline-r1";
 const SELECTOR_DONE: &str = "timeline-approval-done-r1";
+const TAB_LIMIT: usize = 40;
+const LATE_FOCUS_REASON: &str = "Late reason added during overlay";
+const CHANGED_FOCUS_REASON: &str = "Changed reason during overlay";
 
 fn draw_frames(visual: &mut VisualTestContext) {
     for _ in 0..DRAW_PASSES {
@@ -439,6 +444,114 @@ fn b19_b21_b29_b30_a10_one_mib_reason_keeps_height_actions_visible_and_fast(
         "dropped middle marker leaked"
     );
     assert!(!raw.contains('\u{202E}') && !raw.contains('\u{200B}'));
+}
+
+fn focused_element_id(visual: &mut VisualTestContext) -> Option<String> {
+    let (_raw, root) = parse_a11y(visual);
+    let focus_key = root.get("gpui_focus")?.as_str()?;
+    root.get("nodes")?
+        .get(focus_key)?
+        .get("element_id")?
+        .as_str()
+        .map(|raw| support::normalize_element_id(raw).to_string())
+}
+
+fn tab_until_selector(visual: &mut VisualTestContext, selector: &str) {
+    for _ in 0..TAB_LIMIT {
+        if focused_element_id(visual).as_deref() == Some(selector) {
+            return;
+        }
+        support::press(visual, "tab");
+        draw_frames(visual);
+    }
+    panic!("Tab did not reach {selector} within {TAB_LIMIT} presses");
+}
+
+fn assert_box_within_cap(visual: &mut VisualTestContext, selector: &'static str) {
+    let height = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing bounds {selector}"))
+        .size
+        .height
+        .as_f32();
+    assert!(
+        height <= SPEC_REASON_BOX_MAX_HEIGHT + PIXEL_TOLERANCE,
+        "{selector} height {height} exceeded {}",
+        SPEC_REASON_BOX_MAX_HEIGHT + PIXEL_TOLERANCE
+    );
+}
+
+#[gpui::test]
+fn b19_b29_dual_one_mib_detail_and_reason_keep_heights_and_actions_in_view(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual) = open_window(cx, "reason-dual-one-mib", |_| {});
+    let detail = "d".repeat(ONE_MIB_BYTES);
+    let (reason, _hidden) = build_one_mib_reason();
+    let body = make_projection(
+        vec![pending_entry(None)],
+        approval_item(&detail, Some(&reason), STATUS_WAITING),
+    );
+    let started = Instant::now();
+    setup_thread(&mut visual, window, body);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < ONE_MIB_TIMEOUT,
+        "dual 1 MiB render took {elapsed:?}, limit {ONE_MIB_TIMEOUT:?}"
+    );
+    assert_box_within_cap(&mut visual, SELECTOR_DETAIL);
+    assert_box_within_cap(&mut visual, SELECTOR_REASON_BOX);
+    assert!(visual.debug_bounds(SELECTOR_DETAIL_HINT).is_some());
+    assert!(visual.debug_bounds(SELECTOR_REASON_HINT).is_some());
+    let viewport_height = visual.update(|win, _| win.viewport_size().height.as_f32());
+    assert_action_in_viewport(&mut visual, SELECTOR_APPROVE, viewport_height);
+    assert_action_in_viewport(&mut visual, SELECTOR_DECLINE, viewport_height);
+}
+
+fn assert_overlay_close_moves_to_composer(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    revision: u64,
+    next_reason: &str,
+) {
+    tab_until_selector(visual, SELECTOR_APPROVE);
+    with_main_view(visual, window, |view, win, cx| {
+        view.open_settings(Some(SettingsPageId::BasicPreferences), win, cx);
+    });
+    draw_frames(visual);
+    let updated = make_projection(
+        vec![pending_entry(Some(next_reason))],
+        approval_item(SAMPLE_DETAIL, Some(next_reason), STATUS_WAITING),
+    );
+    push_revision(visual, window, revision, updated);
+    support::press(visual, "escape");
+    draw_frames(visual);
+    assert!(
+        composer_focused(visual, window),
+        "focus must move to composer when reason changes to {next_reason:?}"
+    );
+    assert_ne!(
+        focused_element_id(visual).as_deref(),
+        Some(SELECTOR_APPROVE),
+        "focus must not return to Approve after reason change"
+    );
+}
+
+#[gpui::test]
+fn b4_changed_or_late_reason_moves_focus_return_from_approve_to_composer(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "reason-focus-return", |_| {});
+    let initial = make_projection(
+        vec![pending_entry(None)],
+        approval_item(SAMPLE_DETAIL, None, STATUS_WAITING),
+    );
+    setup_thread(&mut visual, window, initial);
+    assert_overlay_close_moves_to_composer(&mut visual, window, REVISION_TWO, LATE_FOCUS_REASON);
+    assert_overlay_close_moves_to_composer(
+        &mut visual,
+        window,
+        REVISION_THREE,
+        CHANGED_FOCUS_REASON,
+    );
 }
 
 #[gpui::test]

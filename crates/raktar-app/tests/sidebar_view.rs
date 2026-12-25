@@ -589,6 +589,7 @@ fn spec14_b27_quit_flushes_the_pending_sidebar_write(cx: &mut TestAppContext) {
 fn b30_b236_binding_change_updates_open_window_keys_and_labels(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_at(cx, "binding-change", 1100, 700, |_, _| {});
     with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(support::connected_snapshot("env-1"), Duration::ZERO, cx);
         view.apply_shell_event(
             ShellEvent::Environment(environment_data(&["primary+k"])),
             Duration::ZERO,
@@ -615,6 +616,7 @@ fn b30_b236_binding_change_updates_open_window_keys_and_labels(cx: &mut TestAppC
 fn y2_sidebar_uses_all_bindings_and_labels_first(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_at(cx, "multi-bindings", 1100, 700, |_, _| {});
     with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(support::connected_snapshot("env-1"), Duration::ZERO, cx);
         view.apply_shell_event(
             ShellEvent::Environment(environment_data(&["primary+k", "primary+j"])),
             Duration::ZERO,
@@ -640,6 +642,7 @@ fn b12_reopened_window_gets_last_data_and_working_shortcut(cx: &mut TestAppConte
     let data = environment_data(&["primary+k"]);
     let (_dir, window, mut visual) = open_at(cx, "reopen", 1100, 700, |_, _| {});
     with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(support::connected_snapshot("env-1"), Duration::ZERO, cx);
         view.apply_shell_event(ShellEvent::Environment(data.clone()), Duration::ZERO, cx);
     });
     support::draw(&mut visual);
@@ -657,6 +660,7 @@ fn b12_reopened_window_gets_last_data_and_working_shortcut(cx: &mut TestAppConte
     with_main_view(&mut next_visual, next_window, |view, _window, cx| {
         view.welcome_start_without_agent(cx);
         view.poll_at(Duration::ZERO, cx);
+        view.apply_shell_event(support::connected_snapshot("env-1"), Duration::ZERO, cx);
         view.apply_catalog_data(CatalogData::default(), cx);
         view.apply_shell_event(ShellEvent::Environment(data.clone()), Duration::ZERO, cx);
     });

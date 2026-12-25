@@ -19,7 +19,8 @@ use raktar_app::texts::{
 use raktar_client::{ApprovalDecision, ThreadPhase};
 use serde_json::{Value, json};
 use support::composer::{
-    THREAD_ID, connected_snapshot, open_window, reconnecting_snapshot, setup_thread, with_main_view,
+    ENVIRONMENT_ID, THREAD_ID, connected_snapshot, open_window, reconnecting_snapshot,
+    setup_thread, with_main_view,
 };
 
 type RecordedCalls = Rc<RefCell<Vec<ApprovalAnswerCall>>>;
@@ -171,6 +172,7 @@ fn projection(pending: Vec<Value>, items: Vec<Value>) -> Value {
 
 fn thread_data_rev(revision: u64, body: Value) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Live,

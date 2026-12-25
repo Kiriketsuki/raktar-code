@@ -70,6 +70,7 @@ fn build_thread_data(
     older_token: Option<&str>,
 ) -> ThreadData {
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision,
         phase: ThreadPhase::Live,

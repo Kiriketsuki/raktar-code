@@ -72,6 +72,7 @@ fn thread_data(
     older_token: Option<&str>,
 ) -> ThreadData {
     ThreadData {
+        environment_id: Some("env-1".to_string()),
         thread_id: "t1".to_string(),
         revision,
         phase: ThreadPhase::Live,
@@ -406,6 +407,7 @@ fn b27_b62_a14_11_a14_07_lost_mouse_up_stops_drag_and_edge_scroll(cx: &mut TestA
     support::draw(&mut visual);
     start_top_edge_drag(&mut visual, "timeline-assistant-text-m-35");
     let loading = ThreadData {
+        environment_id: Some("env-1".to_string()),
         thread_id: "t1".to_string(),
         revision: 2,
         phase: ThreadPhase::Synchronizing,
@@ -433,6 +435,7 @@ fn b27_b62_a14_11_a14_07_lost_mouse_up_stops_drag_and_edge_scroll(cx: &mut TestA
     }
     start_top_edge_drag(&mut visual, "timeline-assistant-text-m-35");
     let failed = ThreadData {
+        environment_id: Some("env-1".to_string()),
         thread_id: "t1".to_string(),
         revision: 4,
         phase: ThreadPhase::Synchronizing,

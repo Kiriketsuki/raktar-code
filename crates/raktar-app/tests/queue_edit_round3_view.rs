@@ -336,6 +336,7 @@ fn catalog_without_thread(with_project: bool) -> CatalogData {
 
 fn absent_thread(revision: u64) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Synchronizing,

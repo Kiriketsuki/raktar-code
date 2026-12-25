@@ -187,7 +187,7 @@ fn seed_project_and_thread(shell: &ShellHandle, events: &mut Vec<ShellEvent>, wo
     wait_shell_event(shell, events, "live catalog", |event| {
         matches!(
             event,
-            ShellEvent::Catalog(data)
+            ShellEvent::Catalog { data, .. }
                 if data.phase == CatalogPhase::Live && data.thread(THREAD_ID).is_some()
         )
     });

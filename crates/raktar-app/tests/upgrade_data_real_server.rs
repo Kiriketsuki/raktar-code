@@ -25,6 +25,7 @@ const FIXTURE_98E89CEE: &str = "main_98e89cee";
 const FIXTURE_V010: &str = "v0_1_0";
 
 const ENV_98E89CEE: &str = "fca5c6cb-fcbb-4dff-a6d9-d0195a7256da";
+const DISPLAY_NAME_98E89CEE: &str = "Sample 98e89cee Environment";
 const PROJECT_98E89CEE: &str = "project-fixture-98e8";
 const PROJECT_TITLE_98E89CEE: &str = "Sample Fixture Project";
 const THREAD_98E89CEE: &str = "thread-fixture-98e8";
@@ -43,6 +44,8 @@ const PLACEMENT_WIDTH: i32 = 1_120;
 const PLACEMENT_HEIGHT: i32 = 740;
 const EXPECTED_DRAFTS_AFTER_HOME_OPEN: usize = 2;
 
+const ENV_V010: &str = "932b5a73-e3ee-44e4-ba10-e7fdf900cc29";
+const DISPLAY_NAME_V010: &str = "Sample v0.1.0 Environment";
 const PROJECT_V010: &str = "project-v010-sample";
 const THREAD_V010: &str = "thread-v010-sample";
 const DRAFT_ID_V010: &str = "draft-v010-1";
@@ -199,6 +202,7 @@ fn main_98e89cee_app_shows_project_thread_messages_and_keeps_drafts_across_two_s
     let mut first = LiveSession::start(cx, home.path());
     first.wait_live_catalog_and_environment();
     assert_eq!(first.environment_id, ENV_98E89CEE);
+    assert_eq!(first.server_display_name(), Some(DISPLAY_NAME_98E89CEE));
     let home_draft_first = wait_home_draft_opened(&mut first);
     assert_ne!(home_draft_first, DRAFT_ID_98E89CEE);
     assert_98e89cee_sidebar_visible(&mut first);
@@ -215,6 +219,8 @@ fn main_98e89cee_app_shows_project_thread_messages_and_keeps_drafts_across_two_s
 
     let mut second = LiveSession::start(cx, home.path());
     second.wait_live_catalog_and_environment();
+    assert_eq!(second.environment_id, ENV_98E89CEE);
+    assert_eq!(second.server_display_name(), Some(DISPLAY_NAME_98E89CEE));
     let home_draft_second = wait_home_draft_opened(&mut second);
     assert_eq!(home_draft_second, home_draft_first);
     assert_98e89cee_sidebar_visible(&mut second);
@@ -267,20 +273,26 @@ fn v0_1_0_app_connects_and_keeps_drafts_and_preferences_across_two_starts(cx: &m
 
     let mut first = LiveSession::start(cx, home.path());
     first.wait_live_catalog_and_environment();
+    assert_eq!(first.environment_id, ENV_V010);
+    assert_eq!(first.server_display_name(), Some(DISPLAY_NAME_V010));
     wait_welcome_gate_shown(&mut first);
     first.assert_no_rejected_or_write_notices();
     first.assert_no_error_dialog();
     first.flush_state_writes(home.path(), None);
+    assert_loaded_v010_store(home.path());
     first.shutdown();
     let snapshot_first = DiskSnapshot::capture(home.path());
     assert!(snapshot_first.sensitive_values.is_empty());
 
     let mut second = LiveSession::start(cx, home.path());
     second.wait_live_catalog_and_environment();
+    assert_eq!(second.environment_id, ENV_V010);
+    assert_eq!(second.server_display_name(), Some(DISPLAY_NAME_V010));
     wait_welcome_gate_shown(&mut second);
     second.assert_no_rejected_or_write_notices();
     second.assert_no_error_dialog();
     second.flush_state_writes(home.path(), None);
+    assert_loaded_v010_store(home.path());
     second.shutdown();
     let snapshot_second = DiskSnapshot::capture(home.path());
     assert_snapshots_equal(&snapshot_first, &snapshot_second);

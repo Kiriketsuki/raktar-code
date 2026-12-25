@@ -67,6 +67,18 @@ pub fn durable_state_snapshot(path: &Path) -> Result<String, StoreError> {
             "SELECT name FROM data_migrations ORDER BY name ASC",
         ),
         (
+            "projection_state",
+            "SELECT id, position = (SELECT COALESCE(MAX(seq), 0) FROM events) \
+             FROM projection_state ORDER BY id ASC",
+        ),
+        (
+            "command_records",
+            "SELECT command_id, target_kind, target, command_name, status, outcome_sequence, error, reply_text \
+             FROM command_records \
+             WHERE command_name NOT IN ('environment-startup-report', 'provider-record-check') \
+             ORDER BY command_id ASC",
+        ),
+        (
             "read_models",
             "SELECT kind, \"key\", record_text, thread_id, place FROM read_models \
              WHERE kind NOT IN ('startup_report', 'provider_record') \

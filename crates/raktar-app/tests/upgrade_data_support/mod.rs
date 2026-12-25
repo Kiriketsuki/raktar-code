@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use raktar_app::environment_data::EnvironmentViewData;
+use raktar_app::environment_parts::EnvironmentParts;
 use raktar_app::error_window::ErrorDialog;
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::local_state::LOCAL_STATE_WRITE_FAILED_NOTICE_ID;
@@ -324,7 +325,7 @@ pub struct LiveSession {
     started: Instant,
     pub environment_id: String,
     catalog_live: bool,
-    environment_live: bool,
+    environment_parts: Option<Arc<EnvironmentParts>>,
     loaded_thread_id: Option<String>,
 }
 
@@ -340,11 +341,17 @@ impl LiveSession {
             started: Instant::now(),
             environment_id,
             catalog_live: false,
-            environment_live: false,
+            environment_parts: None,
             loaded_thread_id: None,
         };
         session.apply_events(initial_events);
         session
+    }
+
+    pub fn server_display_name(&self) -> Option<&str> {
+        self.environment_parts
+            .as_ref()
+            .and_then(|parts| parts.server_settings["display_name"].as_str())
     }
 
     fn record_event(&mut self, event: &ShellEvent) {
@@ -352,8 +359,8 @@ impl LiveSession {
             ShellEvent::Catalog(data) if data.phase == CatalogPhase::Live => {
                 self.catalog_live = true;
             }
-            ShellEvent::Environment(EnvironmentViewData::Live(_)) => {
-                self.environment_live = true;
+            ShellEvent::Environment(EnvironmentViewData::Live(parts)) => {
+                self.environment_parts = Some(Arc::clone(parts));
             }
             ShellEvent::Thread(Some(data)) if data.has_projection => {
                 self.loaded_thread_id = Some(data.thread_id.clone());
@@ -400,7 +407,7 @@ impl LiveSession {
 
     pub fn wait_live_catalog_and_environment(&mut self) {
         self.wait_until("live catalog and environment", |session| {
-            session.catalog_live && session.environment_live
+            session.catalog_live && session.environment_parts.is_some()
         });
     }
 

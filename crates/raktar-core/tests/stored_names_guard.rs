@@ -31,7 +31,7 @@ const STR_TYPE_MARKER: &str = ": &str =";
 const EVENT_CONST_SUFFIX: &str = "_EVENT";
 const KIND_CONST_SUFFIX: &str = "_KIND";
 
-const NON_ROW_KIND_CONSTANTS: [&str; 7] = [
+const NON_ROW_KIND_CONSTANTS: &[&str] = &[
     "ANSWER_REQUEST_ACTION_KIND",
     "BINDING_PROBLEM_UNREADABLE_RULE_KIND",
     "EMERGENCY_STOP_ACTION_KIND",
@@ -41,7 +41,7 @@ const NON_ROW_KIND_CONSTANTS: [&str; 7] = [
     "STOP_ACTION_KIND",
 ];
 
-const STORED_EVENT_TYPES: [(&str, &str, &str); 25] = [
+const STORED_EVENT_TYPES: &[(&str, &str, &str)] = &[
     (
         "ACTIVITY_ITEM_CHANGED_EVENT",
         ACTIVITY_ITEM_CHANGED_EVENT,
@@ -161,7 +161,7 @@ const STORED_EVENT_TYPES: [(&str, &str, &str); 25] = [
     ),
 ];
 
-const STORED_ROW_KINDS: [(&str, &str, &str); 15] = [
+const STORED_ROW_KINDS: &[(&str, &str, &str)] = &[
     (
         "ACTIVITY_ITEM_RECORD_KIND",
         ACTIVITY_ITEM_RECORD_KIND,
@@ -267,7 +267,7 @@ fn collect_constants_in_file(path: &Path, suffix: &str, found: &mut BTreeSet<Str
 
 #[test]
 fn stored_event_types_and_row_kinds_are_guarded_against_renames() {
-    for (name, actual, expected) in STORED_EVENT_TYPES {
+    for &(name, actual, expected) in STORED_EVENT_TYPES {
         assert_eq!(
             actual, expected,
             "stored event type {name} changed from {expected:?} to {actual:?}: {RENAME_GUARD_NOTICE}"
@@ -279,7 +279,7 @@ fn stored_event_types_and_row_kinds_are_guarded_against_renames() {
         );
     }
 
-    for (name, actual, expected) in STORED_ROW_KINDS {
+    for &(name, actual, expected) in STORED_ROW_KINDS {
         assert_eq!(
             actual, expected,
             "stored row kind {name} changed from {expected:?} to {actual:?}: {RENAME_GUARD_NOTICE}"

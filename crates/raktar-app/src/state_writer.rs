@@ -16,8 +16,8 @@ use crate::local_state::{
 use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::saved_text::{
-    SaveBeforeSendError, SavedTextEffect, SendSave, accept_send_copy, dismiss_send_copy, fail_send,
-    record_send_copy, save_before_send, set_thread_text_owned,
+    SaveBeforeSendError, SavedTextEffect, SendSave, accept_send_copy, delete_thread_texts,
+    dismiss_send_copy, fail_send, record_send_copy, save_before_send, set_thread_text_owned,
 };
 use crate::storage::{LocalStateStore, StorageError, StorageErrorKind};
 
@@ -103,6 +103,7 @@ impl StateWriteRunner {
     {
         let saved_preferences = store.load_preferences();
         let store = shared_store(store);
+        let mut runner = Self::without_worker(state, saved_preferences, None, false);
         let (command_sender, command_receiver) = mpsc::channel();
         let (outcome_sender, outcomes) = mpsc::channel();
         let (save_sender, save_outcomes) = mpsc::channel();
@@ -124,62 +125,23 @@ impl StateWriteRunner {
                 // A closed done receiver only means the runner let the thread go.
                 let _ = done_sender.send(());
             });
-        let (commands, join, done, inline_store) = match spawned {
-            Ok(join) => (Some(command_sender), Some(join), Some(done), None),
-            Err(_error) => (None, None, None, Some(store)),
-        };
-        Self {
-            state,
-            drafts_revision: 0,
-            thread_texts_revision: 0,
-            schedule: WriteSchedule::default(),
-            write_failure_notices: DueWrites::default(),
-            commands,
-            outcomes,
-            save_outcomes,
-            pending_save_outcomes: Vec::new(),
-            preference_outcomes,
-            preference_reads,
-            pending_read_outcomes: Vec::new(),
-            preferences_writable: true,
-            preferences: PreferenceWrites::default(),
-            saved_preferences,
-            join,
-            done,
-            inline_store,
-            memory_only: false,
-            in_flight_writes: 0,
+        runner.outcomes = outcomes;
+        runner.save_outcomes = save_outcomes;
+        runner.preference_outcomes = preference_outcomes;
+        runner.preference_reads = preference_reads;
+        match spawned {
+            Ok(join) => {
+                runner.commands = Some(command_sender);
+                runner.join = Some(join);
+                runner.done = Some(done);
+            }
+            Err(_error) => runner.inline_store = Some(store),
         }
+        runner
     }
 
     pub fn memory_only(state: LocalState) -> Self {
-        let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
-        let (_outcome_sender, outcomes) = mpsc::channel::<(DueWrites, DueWrites)>();
-        let (_save_sender, save_outcomes) = mpsc::channel();
-        let (_preference_sender, preference_outcomes) = mpsc::channel();
-        let (_preference_read_sender, preference_reads) = mpsc::channel();
-        Self {
-            state,
-            drafts_revision: 0,
-            thread_texts_revision: 0,
-            schedule: WriteSchedule::default(),
-            write_failure_notices: DueWrites::default(),
-            commands: None,
-            outcomes,
-            save_outcomes,
-            pending_save_outcomes: Vec::new(),
-            preference_outcomes,
-            preference_reads,
-            pending_read_outcomes: Vec::new(),
-            preferences_writable: true,
-            preferences: PreferenceWrites::default(),
-            saved_preferences: DevicePreferences::default(),
-            join: None,
-            done: None,
-            inline_store: None,
-            memory_only: true,
-            in_flight_writes: 0,
-        }
+        Self::without_worker(state, DevicePreferences::default(), None, true)
     }
 
     #[cfg(test)]
@@ -188,12 +150,19 @@ impl StateWriteRunner {
         S: LocalStateStore + Send + 'static,
     {
         let saved_preferences = store.load_preferences();
-        let store = shared_store(store);
-        let (_command_sender, _command_receiver) = mpsc::channel::<WriteCommand>();
-        let (_outcome_sender, outcomes) = mpsc::channel::<(DueWrites, DueWrites)>();
-        let (_save_sender, save_outcomes) = mpsc::channel();
-        let (_preference_sender, preference_outcomes) = mpsc::channel();
-        let (_preference_read_sender, preference_reads) = mpsc::channel();
+        Self::without_worker(state, saved_preferences, Some(shared_store(store)), false)
+    }
+
+    fn without_worker(
+        state: LocalState,
+        saved_preferences: DevicePreferences,
+        inline_store: Option<SharedStore>,
+        memory_only: bool,
+    ) -> Self {
+        let (_, outcomes) = mpsc::channel();
+        let (_, save_outcomes) = mpsc::channel();
+        let (_, preference_outcomes) = mpsc::channel();
+        let (_, preference_reads) = mpsc::channel();
         Self {
             state,
             drafts_revision: 0,
@@ -212,8 +181,8 @@ impl StateWriteRunner {
             saved_preferences,
             join: None,
             done: None,
-            inline_store: Some(store),
-            memory_only: false,
+            inline_store,
+            memory_only,
             in_flight_writes: 0,
         }
     }
@@ -265,11 +234,7 @@ impl StateWriteRunner {
             return;
         }
         if let Some(store) = self.inline_store.clone() {
-            let outcome = match store.lock() {
-                Ok(guard) => guard.read_preferences_checked(),
-                Err(_) => Err(StorageError::new(StorageErrorKind::Read)),
-            };
-            self.record_read_outcome(outcome);
+            self.record_read_outcome(store_read_preferences(&store));
             return;
         }
         self.record_read_outcome(Err(StorageError::new(StorageErrorKind::Read)));
@@ -355,6 +320,17 @@ impl StateWriteRunner {
             self.thread_texts_revision = self.thread_texts_revision.wrapping_add(1);
         }
         self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+    }
+
+    /// Delete all saved texts for a deleted thread under spec 14 B166.
+    pub fn delete_thread_texts(&mut self, key: &ThreadTextKey, now_ms: i64) {
+        let before = self.state.thread_texts.clone();
+        let state = std::mem::take(&mut self.state);
+        self.state = delete_thread_texts(state, key);
+        if self.state.thread_texts != before {
+            self.thread_texts_revision = self.thread_texts_revision.wrapping_add(1);
+            self.schedule = schedule_thread_text_write(self.schedule, now_ms);
+        }
     }
 
     /// Ask the background writer to save thread texts right away without blocking.
@@ -640,10 +616,9 @@ impl StateWriteRunner {
         let pending = std::mem::take(&mut self.preferences.inline);
         let store = self.inline_store.clone();
         for mut entry in pending {
-            let succeeded = match store.as_ref().map(|store| store.lock()) {
-                Some(Ok(guard)) => guard.save_preferences(&entry.preferences).is_ok(),
-                _ => false,
-            };
+            let succeeded = store
+                .as_ref()
+                .is_some_and(|store| store_save_preferences(store, &entry.preferences));
             entry.outcome.succeeded = succeeded;
             if succeeded {
                 self.saved_preferences = entry.preferences;
@@ -695,6 +670,45 @@ impl Drop for StateWriteRunner {
     }
 }
 
+fn store_save_before_send(
+    store: &SharedStore,
+    state: &LocalState,
+    save: SendSave,
+) -> Result<(), SaveBeforeSendError> {
+    store
+        .lock()
+        .map_or(Err(SaveBeforeSendError::WriterStopped), |g| {
+            save_before_send(&**g, state, save).map(|_| ())
+        })
+}
+
+fn store_save_preferences(store: &SharedStore, preferences: &DevicePreferences) -> bool {
+    store
+        .lock()
+        .is_ok_and(|g| g.save_preferences(preferences).is_ok())
+}
+
+fn store_read_preferences(store: &SharedStore) -> PreferenceReadOutcome {
+    store.lock().map_or_else(
+        |_| Err(StorageError::new(StorageErrorKind::Read)),
+        |g| g.read_preferences_checked(),
+    )
+}
+
+fn send_write_outcome(
+    outcome: (DueWrites, DueWrites),
+    reply: Option<Sender<(DueWrites, DueWrites)>>,
+    outcomes: &Sender<(DueWrites, DueWrites)>,
+) -> bool {
+    if let Some(reply) = reply {
+        // A closed reply receiver means the flush caller stopped waiting.
+        let _ = reply.send(outcome);
+        true
+    } else {
+        outcomes.send(outcome).is_ok()
+    }
+}
+
 fn run_writer(
     store: SharedStore,
     commands: Receiver<WriteCommand>,
@@ -704,51 +718,32 @@ fn run_writer(
     preference_reads: Sender<PreferenceReadOutcome>,
 ) {
     while let Ok(command) = commands.recv() {
-        match command {
+        let keep = match command {
             WriteCommand::Write { task, reply } => {
-                let outcome = write_task(&store, task);
-                if let Some(reply) = reply {
-                    // A closed reply receiver means the flush caller stopped waiting.
-                    let _ = reply.send(outcome);
-                } else if outcomes.send(outcome).is_err() {
-                    break;
-                }
+                send_write_outcome(write_task(&store, task), reply, &outcomes)
             }
             WriteCommand::SaveBeforeSend {
                 message_id,
                 state,
                 save,
             } => {
-                let result = match store.lock() {
-                    Ok(guard) => save_before_send(&**guard, &state, save).map(|_| ()),
-                    Err(_) => Err(SaveBeforeSendError::WriterStopped),
-                };
-                if save_outcomes.send((message_id, result)).is_err() {
-                    break;
-                }
+                let result = store_save_before_send(&store, &state, save);
+                save_outcomes.send((message_id, result)).is_ok()
             }
             WriteCommand::Preferences {
                 preferences,
                 mut outcome,
             } => {
-                outcome.succeeded = match store.lock() {
-                    Ok(guard) => guard.save_preferences(&preferences).is_ok(),
-                    Err(_) => false,
-                };
-                if preference_outcomes.send(outcome).is_err() {
-                    break;
-                }
+                outcome.succeeded = store_save_preferences(&store, &preferences);
+                preference_outcomes.send(outcome).is_ok()
             }
-            WriteCommand::ReadPreferences => {
-                let outcome = match store.lock() {
-                    Ok(guard) => guard.read_preferences_checked(),
-                    Err(_) => Err(StorageError::new(StorageErrorKind::Read)),
-                };
-                if preference_reads.send(outcome).is_err() {
-                    break;
-                }
-            }
-            WriteCommand::Stop => break,
+            WriteCommand::ReadPreferences => preference_reads
+                .send(store_read_preferences(&store))
+                .is_ok(),
+            WriteCommand::Stop => false,
+        };
+        if !keep {
+            break;
         }
     }
 }

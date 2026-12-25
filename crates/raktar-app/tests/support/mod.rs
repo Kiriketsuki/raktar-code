@@ -5,6 +5,7 @@ pub mod composer;
 pub mod file_preview;
 pub mod queue;
 pub mod stop;
+pub mod thread_actions_fix;
 pub mod timeline_model;
 
 use std::path::{Path, PathBuf};

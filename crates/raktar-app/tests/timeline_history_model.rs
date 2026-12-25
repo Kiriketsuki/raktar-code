@@ -1,7 +1,9 @@
 //! Pure unit tests for older history paging under spec 11 A9.
 
+use std::sync::Arc;
 use std::time::Instant;
 
+use raktar_app::route_view::ThreadData;
 use raktar_app::stream_controller::StreamController;
 use raktar_app::timeline_history::{
     ANCHOR_GAP_EPSILON, ANCHOR_GAP_MAX_PASSES, AnchorGapAction, AnchorGapSample, AnchorGapTarget,
@@ -12,7 +14,8 @@ use raktar_app::timeline_history_texts::{
     HISTORY_FAILED_NOTE, HISTORY_INVALID_CURSOR_REASON, HISTORY_UNKNOWN_THREAD_REASON,
     history_failed_notice,
 };
-use raktar_client::{ClientError, FailureReason, ThreadStreamEvent};
+use raktar_app::timeline_model::TimelineModel;
+use raktar_client::{ClientError, FailureReason, ThreadPhase, ThreadStreamEvent};
 use raktar_wire::{ErrorPayload, ErrorTag, ThreadSnapshot};
 use serde_json::{Map, Value, json};
 
@@ -455,4 +458,145 @@ fn a9_e14_empty_page_without_cursor_hides_control() {
     assert_eq!(outcome, HistoryFinishOutcome::AppliedNoRows);
     assert_eq!(state.phase(), &HistoryPhase::Hidden);
     assert!(!state.phase().is_visible());
+}
+
+fn empty_page_snapshot(
+    thread_id: &str,
+    revision: u64,
+    has_older_items: bool,
+    older_page_token: Option<&str>,
+) -> ThreadData {
+    let projection = json!({
+        "thread": {"thread_id": thread_id},
+        "runs": [],
+        "pending_requests": [],
+        "items": [],
+        "has_older_items": has_older_items,
+        "older_page_token": older_page_token,
+    });
+    ThreadData {
+        thread_id: thread_id.to_string(),
+        revision,
+        phase: ThreadPhase::Live,
+        has_projection: true,
+        failure: None,
+        absent: false,
+        title: None,
+        note: None,
+        projection: Some(Arc::new(projection)),
+        item_overrides: None,
+    }
+}
+
+fn user_message_item(item_id: &str, ordinal: u64, text: &str) -> Value {
+    json!({
+        "item_id": item_id,
+        "thread_id": "t1",
+        "run_id": "r-older",
+        "ordinal": ordinal,
+        "type": "message",
+        "status": "completed",
+        "body": {
+            "role": "user",
+            "maker": "user",
+            "text": text,
+            "created_at": "2026-12-25T00:00:00Z"
+        },
+        "updated_at": "2026-12-25T00:00:00Z"
+    })
+}
+
+fn open_hidden_first_page_model(token: &str) -> TimelineModel {
+    let mut model = TimelineModel::new();
+    let _ = model.open_thread(Some("t1".to_string()));
+    let data = empty_page_snapshot("t1", 1, true, Some(token));
+    let _ = model.apply_thread_data(Some(&data));
+    model
+}
+
+#[test]
+fn b30_b36_hidden_first_page_suppresses_empty_note_while_history_visible() {
+    let mut model = open_hidden_first_page_model("501");
+    assert!(model.rows().is_empty());
+    assert!(model.history_phase().is_visible());
+    assert!(!model.shows_empty_note());
+
+    let req = model.request_older_history().expect("manual request");
+    assert!(model.history_phase().is_loading());
+    assert!(model.history_phase().is_visible());
+    assert!(!model.shows_empty_note());
+
+    let _ = model.finish_older_history(
+        req.request_id,
+        "t1",
+        &req.token,
+        Err("network down".to_string()),
+    );
+    assert!(model.history_phase().is_failed());
+    assert!(model.history_phase().is_visible());
+    assert!(!model.shows_empty_note());
+}
+
+#[test]
+fn b30_b36_empty_next_page_without_token_shows_empty_note_and_stops_requests() {
+    let mut model = open_hidden_first_page_model("501");
+    let req = model.request_older_history().expect("manual request");
+    let _ = model.finish_older_history(
+        req.request_id,
+        "t1",
+        &req.token,
+        Ok(HistoryPageOutcome {
+            items: Vec::new(),
+            next_cursor: None,
+            has_older_items: false,
+        }),
+    );
+    assert_eq!(model.history_phase(), &HistoryPhase::Hidden);
+    assert!(model.shows_empty_note());
+    assert!(model.request_older_history().is_none());
+    assert!(model.request_older_history_near_top(0.0).is_none());
+}
+
+#[test]
+fn b30_b34_b36_empty_page_repeating_same_cursor_hides_control_and_shows_empty_note() {
+    let mut model = open_hidden_first_page_model("501");
+    let req = model.request_older_history().expect("manual request");
+    let _ = model.finish_older_history(
+        req.request_id,
+        "t1",
+        &req.token,
+        Ok(HistoryPageOutcome {
+            items: Vec::new(),
+            next_cursor: Some("501".to_string()),
+            has_older_items: true,
+        }),
+    );
+    assert_eq!(model.history_phase(), &HistoryPhase::Hidden);
+    assert!(model.shows_empty_note());
+    assert!(model.request_older_history().is_none());
+    assert!(model.request_older_history_near_top(0.0).is_none());
+}
+
+#[test]
+fn b30_b33_b36_older_visible_items_keep_empty_note_hidden_and_populate_rows() {
+    let mut model = open_hidden_first_page_model("501");
+    assert!(!model.shows_empty_note());
+    let req = model.request_older_history().expect("manual request");
+    let older = vec![
+        user_message_item("older-1", 1, "First older message"),
+        user_message_item("older-2", 2, "Second older message"),
+    ];
+    let _ = model.finish_older_history(
+        req.request_id,
+        "t1",
+        &req.token,
+        Ok(HistoryPageOutcome {
+            items: older,
+            next_cursor: None,
+            has_older_items: false,
+        }),
+    );
+    assert_eq!(model.history_phase(), &HistoryPhase::Hidden);
+    assert!(!model.shows_empty_note());
+    assert_eq!(model.rows().len(), 2);
 }

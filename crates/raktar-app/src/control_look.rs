@@ -24,13 +24,35 @@ use crate::theme::{
     DISABLED_CONTROL_OPACITY, FOCUS_MARK_BORDERLESS_SPREAD, FOCUS_MARK_RING_SPREAD, Palette,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ApprovalActionStamp {
     pub item_id: String,
     pub request_id: String,
     pub kind_word: &'static str,
     pub detail: String,
     pub reason: Option<String>,
+}
+
+impl std::fmt::Debug for ApprovalActionStamp {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ApprovalActionStamp")
+            .field("item_id", &self.item_id)
+            .field("request_id", &self.request_id)
+            .field("kind_word", &self.kind_word)
+            .field(
+                "detail_len",
+                &crate::local_state::debug_text_len(&self.detail),
+            )
+            .field(
+                "reason_len",
+                &self
+                    .reason
+                    .as_deref()
+                    .map(crate::local_state::debug_text_len),
+            )
+            .finish()
+    }
 }
 
 #[derive(Default)]

@@ -233,3 +233,7 @@ mod approval_card_tests;
 #[cfg(test)]
 #[path = "approval_wheel_tests.rs"]
 mod approval_wheel_tests;
+
+#[cfg(test)]
+#[path = "approval_reason_tests.rs"]
+mod approval_reason_tests;

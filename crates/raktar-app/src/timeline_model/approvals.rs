@@ -36,9 +36,14 @@ impl TimelineModel {
         true
     }
 
+    pub(crate) fn approval_card_indices(&self) -> &[usize] {
+        &self.approval_card_indices
+    }
+
     pub fn visible_live_approval_count(&self) -> usize {
-        self.rows
+        self.approval_card_indices
             .iter()
+            .filter_map(|&index| self.rows.get(index))
             .filter(|row| match row {
                 TimelineRow::Approval(approval) => {
                     approval.shows_card()
@@ -57,8 +62,8 @@ impl TimelineModel {
     pub fn approval_send_snapshot(&self, held: &BTreeSet<String>) -> Vec<PendingRequestSnapshot> {
         let mut snapshots = Vec::new();
         let mut seen = BTreeSet::new();
-        for row in &self.rows {
-            let TimelineRow::Approval(approval) = row else {
+        for &index in &self.approval_card_indices {
+            let Some(TimelineRow::Approval(approval)) = self.rows.get(index) else {
                 continue;
             };
             if !approval.shows_card() {

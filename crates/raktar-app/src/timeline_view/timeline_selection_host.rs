@@ -97,10 +97,9 @@ impl TimelineView {
 
     pub(super) fn sync_selection_snapshot_full(&mut self, cx: &mut Context<Self>) {
         let had_selection = self.selection.snapshot.borrow().selection.has_selection();
-        let positions = Rc::new(self.row_positions.clone());
         let mut snap = self.selection.snapshot.borrow_mut();
         snap.selection = self.model.selection().clone();
-        snap.row_positions = positions;
+        snap.row_positions = Rc::clone(&self.row_positions);
         drop(snap);
         self.sync_drag_flags();
         self.selection.painted.retain_rows(&self.row_positions);
@@ -523,23 +522,9 @@ impl TimelineView {
         };
         if let Some((start, end)) = combined {
             let rows = self.rows.borrow();
-            let header = self.header_offset();
-            let capped_end = end.min(rows.len().saturating_sub(1));
-            for row_idx in start..=capped_end {
-                if !self.is_row_in_viewport(row_idx, header) {
-                    continue;
-                }
-                let Some(row) = rows.get(row_idx) else {
-                    continue;
-                };
-                let id = row.item_id();
-                if let Some(source) = self.text_sources.get(id) {
-                    for block in &source.blocks {
-                        block.update(cx, |_, cx| cx.notify());
-                    }
-                }
-                if let Some(reasoning) = self.tool_views.reasoning.get(id) {
-                    reasoning.entity.update(cx, |_, cx| cx.notify());
+            for row_idx in self.visible_row_indices() {
+                if row_idx >= start && row_idx <= end {
+                    self.notify_row_selection_blocks(row_idx, &rows, cx);
                 }
             }
         }
@@ -548,36 +533,67 @@ impl TimelineView {
 
     fn notify_visible_selection_blocks(&self, cx: &mut Context<Self>) {
         let rows = self.rows.borrow();
-        let header = self.header_offset();
-        for row_idx in 0..rows.len() {
-            if !self.is_row_in_viewport(row_idx, header) {
-                continue;
-            }
-            let Some(row) = rows.get(row_idx) else {
-                continue;
-            };
-            let id = row.item_id();
-            if let Some(source) = self.text_sources.get(id) {
-                for block in &source.blocks {
-                    block.update(cx, |_, cx| cx.notify());
-                }
-            }
-            if let Some(reasoning) = self.tool_views.reasoning.get(id) {
-                reasoning.entity.update(cx, |_, cx| cx.notify());
-            }
+        for row_idx in self.visible_row_indices() {
+            self.notify_row_selection_blocks(row_idx, &rows, cx);
         }
         cx.notify();
     }
 
-    fn is_row_in_viewport(&self, row_idx: usize, header: usize) -> bool {
-        let Some(range) = self.entry_ranges.get(row_idx) else {
-            return false;
+    fn notify_row_selection_blocks(
+        &self,
+        row_idx: usize,
+        rows: &[TimelineRow],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = rows.get(row_idx) else {
+            return;
         };
-        (range.start..range.end).any(|entry_ix| {
-            self.list
-                .bounds_for_item(entry_ix.saturating_add(header))
-                .is_some()
-        })
+        let id = row.item_id();
+        if let Some(source) = self.text_sources.get(id) {
+            for block in &source.blocks {
+                block.update(cx, |_, cx| cx.notify());
+            }
+        }
+        if let Some(reasoning) = self.tool_views.reasoning.get(id) {
+            reasoning.entity.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    pub(super) fn visible_row_indices(&self) -> Vec<usize> {
+        let count = self.list_item_count();
+        let entries = self.entries.borrow();
+        if count == 0 || entries.is_empty() {
+            return Vec::new();
+        }
+        let header = self.header_offset();
+        let top_ix = self.list.logical_scroll_top().item_ix;
+        let mut row_indices = Vec::new();
+        let mut push_entry = |list_ix: usize| {
+            let entry_ix = list_ix.checked_sub(header)?;
+            let row_ix = entries.get(entry_ix)?.row_index;
+            if row_indices.last() != Some(&row_ix) {
+                row_indices.push(row_ix);
+            }
+            Some(())
+        };
+        if top_ix >= count {
+            let mut ix = count;
+            while ix > 0 && self.list.bounds_for_item(ix - 1).is_some() {
+                ix -= 1;
+                let _ = push_entry(ix);
+            }
+            row_indices.reverse();
+            return row_indices;
+        }
+        let mut ix = top_ix;
+        while ix > 0 && self.list.bounds_for_item(ix - 1).is_some() {
+            ix -= 1;
+        }
+        while ix < count && self.list.bounds_for_item(ix).is_some() {
+            let _ = push_entry(ix);
+            ix = ix.saturating_add(1);
+        }
+        row_indices
     }
 }
 

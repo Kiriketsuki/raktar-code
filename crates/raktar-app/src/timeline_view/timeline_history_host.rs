@@ -290,8 +290,10 @@ impl TimelineView {
         let entries = self.entries.clone();
         let tail = self.queue_tail.data.clone();
         let tail_focus = self.queue_tail.focus.clone();
+        let frame_work = self.frame_work.clone();
         let header_offset = usize::from(header.is_some());
         list(self.list.clone(), move |index, window, cx| {
+            frame_work.add_rows_rendered(1);
             if let Some(header) = header.as_ref()
                 && index == 0
             {

@@ -340,11 +340,95 @@ impl TimelineModel {
         self.write_rows(None, FoldEvents::default())
     }
 
+    pub(crate) fn refresh_status_labels_at_counted(
+        &mut self,
+        now: PresentTime,
+    ) -> (Option<usize>, usize) {
+        if self.base_status_indices.is_empty() && self.status_indices.is_empty() {
+            return (None, 0);
+        }
+        let Some(content) = self.content.clone() else {
+            return (None, 0);
+        };
+        let runs = array_field(&content, RUNS_FIELD);
+        let now_s = now.unix_seconds();
+        let _ = crate::run_status_row::refresh_status_labels_at_indices(
+            &mut self.base_rows,
+            &self.base_status_indices,
+            runs,
+            now_s,
+        );
+        let (changed, visited) = crate::run_status_row::refresh_status_labels_at_indices(
+            &mut self.rows,
+            &self.status_indices,
+            runs,
+            now_s,
+        );
+        if let Some(index) = changed
+            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
+        {
+            self.reconcile_selection_for_row(&id);
+        }
+        (changed, visited)
+    }
+
+    pub(crate) fn refresh_thinking_labels_at_counted(
+        &mut self,
+        now: PresentTime,
+    ) -> (Option<usize>, usize) {
+        if self.base_thinking_indices.is_empty() && self.thinking_indices.is_empty() {
+            return (None, 0);
+        }
+        let Some(content) = self.content.clone() else {
+            return (None, 0);
+        };
+        let runs = array_field(&content, RUNS_FIELD);
+        let now_s = now.unix_seconds();
+        let _ = crate::run_status_row::refresh_thinking_labels_at_indices(
+            &mut self.base_rows,
+            &self.base_thinking_indices,
+            runs,
+            now_s,
+        );
+        let Some(run) = crate::run_status_row::active_work_run(runs) else {
+            return (None, 0);
+        };
+        let label = crate::run_status_row::thinking_label(crate::run_status_row::provider_state(
+            run, now_s,
+        ));
+        let (mut changed, mut visited) = (None, 0usize);
+        for &index in &self.thinking_indices {
+            if let Some(row) = self.rows.get_mut(index) {
+                visited = visited.saturating_add(1);
+                if crate::run_status_row::apply_thinking_label(row, label) {
+                    changed = Some(index);
+                }
+            }
+        }
+        if let Some(index) = changed
+            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
+        {
+            self.reconcile_selection_for_row(&id);
+        }
+        (changed, visited)
+    }
+
     fn rebuild_base_positions(&mut self) {
         self.base_row_positions.clear();
+        self.base_status_indices.clear();
+        self.base_thinking_indices.clear();
         for (index, row) in self.base_rows.iter().enumerate() {
             self.base_row_positions
                 .insert(row.item_id().to_string(), index);
+            if let TimelineRow::Tool(tool) = row {
+                match tool.kind {
+                    crate::tool_rows::ToolRowKind::Status => self.base_status_indices.push(index),
+                    crate::tool_rows::ToolRowKind::Thinking => {
+                        self.base_thinking_indices.push(index)
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 }

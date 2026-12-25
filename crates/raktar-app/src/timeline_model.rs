@@ -83,6 +83,11 @@ pub struct TimelineModel {
     fold_owners: HashMap<String, String>,
     base_row_positions: HashMap<String, usize>,
     row_positions: HashMap<String, usize>,
+    base_status_indices: Vec<usize>,
+    status_indices: Vec<usize>,
+    base_thinking_indices: Vec<usize>,
+    thinking_indices: Vec<usize>,
+    approval_card_indices: Vec<usize>,
     row_context: RowContext,
     empty_note: bool,
     follow: FollowState,
@@ -125,6 +130,11 @@ impl TimelineModel {
             fold_owners: HashMap::new(),
             base_row_positions: HashMap::new(),
             row_positions: HashMap::new(),
+            base_status_indices: Vec::new(),
+            status_indices: Vec::new(),
+            base_thinking_indices: Vec::new(),
+            thinking_indices: Vec::new(),
+            approval_card_indices: Vec::new(),
             row_context: RowContext::default(),
             empty_note: false,
             follow: FollowState::new(),
@@ -240,10 +250,13 @@ impl TimelineModel {
     }
 
     pub fn has_active_run_status(&self) -> bool {
-        self.rows.iter().any(|row| match row {
-            TimelineRow::Tool(tool) => tool.kind == crate::tool_rows::ToolRowKind::Status,
-            _ => false,
-        })
+        !self.status_indices.is_empty()
+    }
+
+    pub(crate) fn row_by_id(&self, id: &str) -> Option<&TimelineRow> {
+        self.row_positions
+            .get(id)
+            .and_then(|&index| self.rows.get(index))
     }
 
     pub fn time_display(&self, server_time: &str) -> Option<TimeDisplay> {
@@ -306,67 +319,6 @@ impl TimelineModel {
         self.open_rows = open_rows;
     }
 
-    pub(crate) fn refresh_status_labels_at(&mut self, now: PresentTime) -> Option<usize> {
-        let content = self.content.clone()?;
-        let runs = array_field(&content, RUNS_FIELD);
-        let _ = crate::run_status_row::refresh_status_labels(
-            &mut self.base_rows,
-            runs,
-            now.unix_seconds(),
-        );
-        let changed =
-            crate::run_status_row::refresh_status_labels(&mut self.rows, runs, now.unix_seconds());
-        if let Some(index) = changed
-            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
-        {
-            self.reconcile_selection_for_row(&id);
-        }
-        changed
-    }
-
-    pub(crate) fn refresh_thinking_labels_at(&mut self, now: PresentTime) -> Option<usize> {
-        let content = self.content.clone()?;
-        let runs = array_field(&content, RUNS_FIELD);
-        let _ = crate::run_status_row::refresh_thinking_labels(
-            &mut self.base_rows,
-            runs,
-            now.unix_seconds(),
-        );
-        let run = crate::run_status_row::active_work_run(runs)?;
-        let label = crate::run_status_row::thinking_label(crate::run_status_row::provider_state(
-            run,
-            now.unix_seconds(),
-        ))
-        .to_string();
-        let mut changed = None;
-        for (index, row) in self.rows.iter_mut().enumerate() {
-            match row {
-                TimelineRow::Tool(tool)
-                    if tool.kind == crate::tool_rows::ToolRowKind::Thinking
-                        && tool.label != label =>
-                {
-                    tool.label = label.clone();
-                    changed = Some(index);
-                }
-                TimelineRow::Fold(fold) if fold.activity_note && fold.label != label => {
-                    let old_label = std::mem::replace(&mut fold.label, label.clone());
-                    fold.aria_label = match fold.aria_label.strip_prefix(&old_label) {
-                        Some(rest) => format!("{label}{rest}"),
-                        None => label.clone(),
-                    };
-                    changed = Some(index);
-                }
-                _ => {}
-            }
-        }
-        if let Some(index) = changed
-            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
-        {
-            self.reconcile_selection_for_row(&id);
-        }
-        changed
-    }
-
     pub fn leave_thread(&mut self, first_row: &str, block_index: Option<usize>, offset: i32) {
         let Some(thread_id) = self.thread_id.clone() else {
             return;
@@ -405,6 +357,11 @@ impl TimelineModel {
         self.fold_owners.clear();
         self.base_row_positions.clear();
         self.row_positions.clear();
+        self.base_status_indices.clear();
+        self.status_indices.clear();
+        self.base_thinking_indices.clear();
+        self.thinking_indices.clear();
+        self.approval_card_indices.clear();
         self.tool_details.clear();
         self.row_context = RowContext::default();
         self.empty_note = false;
@@ -525,8 +482,26 @@ impl TimelineModel {
 
     fn rebuild_row_positions(&mut self) {
         self.row_positions.clear();
+        self.status_indices.clear();
+        self.thinking_indices.clear();
+        self.approval_card_indices.clear();
         for (index, row) in self.rows.iter().enumerate() {
             self.row_positions.insert(row.item_id().to_string(), index);
+            match row {
+                TimelineRow::Tool(tool) if tool.kind == crate::tool_rows::ToolRowKind::Status => {
+                    self.status_indices.push(index);
+                }
+                TimelineRow::Tool(tool) if tool.kind == crate::tool_rows::ToolRowKind::Thinking => {
+                    self.thinking_indices.push(index);
+                }
+                TimelineRow::Fold(fold) if fold.activity_note => {
+                    self.thinking_indices.push(index);
+                }
+                TimelineRow::Approval(approval) if approval.shows_card() => {
+                    self.approval_card_indices.push(index);
+                }
+                _ => {}
+            }
         }
     }
 

@@ -638,8 +638,8 @@ fn b34_debug_redacts_detail_and_reason_across_approval_types() {
         item_id: entry.item_id.clone(),
         request_id: entry.request_id.clone(),
         kind_word: card.kind_word,
-        detail: detail_secret.to_string(),
-        reason: Some(reason_secret.to_string()),
+        detail: std::sync::Arc::from(detail_secret),
+        reason: Some(std::sync::Arc::from(reason_secret)),
     };
     let stamp_debug = format!("{stamp:?}");
 

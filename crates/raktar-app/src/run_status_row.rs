@@ -364,28 +364,55 @@ pub fn refresh_status_labels(
 ) -> Option<usize> {
     let mut changed = None;
     for (index, row) in rows.iter_mut().enumerate() {
-        let Tool(tool) = row else {
-            continue;
-        };
-        if tool.kind != ToolRowKind::Status {
-            continue;
-        }
-        let Some(run_id) = tool.item_id.strip_prefix(STATUS_ID_PREFIX) else {
-            continue;
-        };
-        let Some(run) = runs
-            .iter()
-            .find(|run| field(run, RUN_ID_FIELD) == Some(run_id))
-        else {
-            continue;
-        };
-        let label = status_label_for(run_started_seconds(run), now_seconds);
-        if tool.label != label {
-            tool.label = label;
+        if update_status_row_label(row, runs, now_seconds) {
             changed = Some(index);
         }
     }
     changed
+}
+
+pub fn refresh_status_labels_at_indices(
+    rows: &mut [TimelineRow],
+    indices: &[usize],
+    runs: &[Value],
+    now_seconds: i64,
+) -> (Option<usize>, usize) {
+    let mut changed = None;
+    let mut visited = 0usize;
+    for &index in indices {
+        let Some(row) = rows.get_mut(index) else {
+            continue;
+        };
+        visited = visited.saturating_add(1);
+        if update_status_row_label(row, runs, now_seconds) {
+            changed = Some(index);
+        }
+    }
+    (changed, visited)
+}
+
+fn update_status_row_label(row: &mut TimelineRow, runs: &[Value], now_seconds: i64) -> bool {
+    let Tool(tool) = row else {
+        return false;
+    };
+    if tool.kind != ToolRowKind::Status {
+        return false;
+    }
+    let Some(run_id) = tool.item_id.strip_prefix(STATUS_ID_PREFIX) else {
+        return false;
+    };
+    let Some(run) = runs
+        .iter()
+        .find(|run| field(run, RUN_ID_FIELD) == Some(run_id))
+    else {
+        return false;
+    };
+    let label = status_label_for(run_started_seconds(run), now_seconds);
+    if tool.label != label {
+        tool.label = label;
+        return true;
+    }
+    false
 }
 
 pub fn refresh_thinking_labels(
@@ -395,28 +422,70 @@ pub fn refresh_thinking_labels(
 ) -> Option<usize> {
     let mut changed = None;
     for (index, row) in rows.iter_mut().enumerate() {
-        let Tool(tool) = row else {
-            continue;
-        };
-        if tool.kind != ToolRowKind::Thinking {
-            continue;
-        }
-        let Some(run_id) = tool.item_id.strip_prefix(THINKING_ID_PREFIX) else {
-            continue;
-        };
-        let Some(run) = runs
-            .iter()
-            .find(|run| field(run, RUN_ID_FIELD) == Some(run_id))
-        else {
-            continue;
-        };
-        let label = thinking_label(provider_state(run, now_seconds)).to_string();
-        if tool.label != label {
-            tool.label = label;
+        if update_thinking_row_label(row, runs, now_seconds) {
             changed = Some(index);
         }
     }
     changed
+}
+
+pub fn refresh_thinking_labels_at_indices(
+    rows: &mut [TimelineRow],
+    indices: &[usize],
+    runs: &[Value],
+    now_seconds: i64,
+) -> (Option<usize>, usize) {
+    let mut changed = None;
+    let mut visited = 0usize;
+    for &index in indices {
+        let Some(row) = rows.get_mut(index) else {
+            continue;
+        };
+        visited = visited.saturating_add(1);
+        if update_thinking_row_label(row, runs, now_seconds) {
+            changed = Some(index);
+        }
+    }
+    (changed, visited)
+}
+
+fn update_thinking_row_label(row: &mut TimelineRow, runs: &[Value], now_seconds: i64) -> bool {
+    let run_id = match row {
+        Tool(tool) if tool.kind == ToolRowKind::Thinking => {
+            tool.item_id.strip_prefix(THINKING_ID_PREFIX)
+        }
+        TimelineRow::Fold(fold) if fold.activity_note => Some(fold.run_id.as_str()),
+        _ => None,
+    };
+    let Some(run_id) = run_id else {
+        return false;
+    };
+    let Some(run) = runs
+        .iter()
+        .find(|run| field(run, RUN_ID_FIELD) == Some(run_id))
+    else {
+        return false;
+    };
+    let label = thinking_label(provider_state(run, now_seconds));
+    apply_thinking_label(row, label)
+}
+
+pub fn apply_thinking_label(row: &mut TimelineRow, label: &str) -> bool {
+    match row {
+        Tool(tool) if tool.kind == ToolRowKind::Thinking && tool.label != label => {
+            tool.label = label.to_string();
+            true
+        }
+        TimelineRow::Fold(fold) if fold.activity_note && fold.label != label => {
+            let old_label = std::mem::replace(&mut fold.label, label.to_string());
+            fold.aria_label = match fold.aria_label.strip_prefix(&old_label) {
+                Some(rest) => format!("{label}{rest}"),
+                None => label.to_string(),
+            };
+            true
+        }
+        _ => false,
+    }
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {

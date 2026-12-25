@@ -35,6 +35,7 @@ use crate::timeline_view_parts::{
     distance_from_end, place_from_top, prune_focus, restore_parsed_place, restore_place, row_id,
 };
 
+pub use frame_work::TimelineFrameWork;
 pub use timeline_bar::TIMELINE_SCROLL_BAR_ID;
 use timeline_bar::TimelineScrollTarget;
 use timeline_place::{CapturedPlace, ScrollAnchor};
@@ -76,13 +77,19 @@ pub struct TimelineView {
     bar_target: Rc<TimelineScrollTarget>,
     pub(super) scroll: ScrollRuntimeState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
+    pub(super) rows_generation: u64,
+    pub(super) frame_work: Rc<frame_work::FrameWorkCounter>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
     entry_ranges: Vec<Range<usize>>,
-    row_positions: HashMap<String, usize>,
+    row_positions: Rc<HashMap<String, usize>>,
     expanded: Rc<BTreeSet<String>>,
     // Count of timeline row entries plus queue tail entries, excluding the history header slot.
     pub(crate) entry_count: usize,
     text_sources: HashMap<String, TextSource>,
+    pub(super) hovered_link_sources:
+        Vec<gpui::WeakEntity<crate::message_text_view::MessageTextView>>,
+    pub(super) focused_link_source:
+        RefCell<Option<gpui::WeakEntity<crate::message_text_view::MessageTextView>>>,
     text_blocks: TextBlocks,
     text_heights: TextHeights,
     dirty_sources: BTreeSet<String>,
@@ -134,12 +141,16 @@ impl TimelineView {
             bar_target,
             scroll: ScrollRuntimeState::default(),
             rows: Rc::new(RefCell::new(Vec::new())),
+            rows_generation: 0,
+            frame_work: Rc::new(frame_work::FrameWorkCounter::new()),
             entries: Rc::new(RefCell::new(Vec::new())),
             entry_ranges: Vec::new(),
-            row_positions: HashMap::new(),
+            row_positions: Rc::new(HashMap::new()),
             expanded: Rc::new(BTreeSet::new()),
             entry_count: 0,
             text_sources: HashMap::new(),
+            hovered_link_sources: Vec::new(),
+            focused_link_source: RefCell::new(None),
             text_blocks: Rc::new(RefCell::new(HashMap::new())),
             text_heights: Rc::new(RefCell::new(TextHeightCache::new())),
             dirty_sources: BTreeSet::new(),
@@ -214,12 +225,15 @@ impl TimelineView {
         self.pending_place = saved;
         self.pinned_to_end = false;
         self.rows = Rc::new(RefCell::new(Vec::new()));
+        self.rows_generation = self.rows_generation.wrapping_add(1);
         self.entries = Rc::new(RefCell::new(Vec::new()));
         self.entry_ranges.clear();
-        self.row_positions.clear();
+        self.row_positions = Rc::new(HashMap::new());
         self.expanded = Rc::new(BTreeSet::new());
         self.entry_count = 0;
         self.text_sources.clear();
+        self.hovered_link_sources.clear();
+        *self.focused_link_source.borrow_mut() = None;
         self.text_blocks = Rc::new(RefCell::new(HashMap::new()));
         self.text_heights.borrow_mut().clear();
         self.dirty_sources.clear();
@@ -466,6 +480,7 @@ impl TimelineView {
             None
         };
         let (next_entries, next_ranges) = self.rebuild_row_entries(cx);
+        self.rows_generation = self.rows_generation.wrapping_add(1);
         let new = next_entries
             .len()
             .saturating_add(self.queue_tail.entry_count());
@@ -504,10 +519,11 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) -> (Vec<TimelineEntry>, Vec<Range<usize>>) {
         let next_rows = self.model.rows().to_vec();
-        self.row_positions.clear();
+        let mut positions = HashMap::with_capacity(next_rows.len());
         for (index, row) in next_rows.iter().enumerate() {
-            self.row_positions.insert(row_id(row), index);
+            positions.insert(row_id(row), index);
         }
+        self.row_positions = Rc::new(positions);
         *self.rows.borrow_mut() = next_rows;
         self.sync_text_sources_full(cx);
         let block_counts: HashMap<String, usize> = self
@@ -561,6 +577,7 @@ impl TimelineView {
                 *slot = next_row.clone();
             }
         }
+        self.rows_generation = self.rows_generation.wrapping_add(1);
         self.ensure_row_source(index, &next_row, cx);
         let _ = self.sync_selection_snapshot_after_model_change(cx);
         self.remeasure_row(index);
@@ -574,7 +591,7 @@ impl TimelineView {
         }
     }
 
-    pub(super) fn sync_row_at(&self, index: usize) {
+    pub(super) fn sync_row_at(&mut self, index: usize) {
         let Some(next_row) = self.model.rows().get(index).cloned() else {
             return;
         };
@@ -584,6 +601,7 @@ impl TimelineView {
                 *slot = next_row;
             }
         }
+        self.rows_generation = self.rows_generation.wrapping_add(1);
         self.remeasure_row(index);
     }
 
@@ -663,17 +681,31 @@ impl TimelineView {
             self.observe_area_width(width, cx);
         }
     }
-}
 
-impl Render for TimelineView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = current_theme(cx);
+    fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_selection_activation(window, cx);
         self.selection.render_count = self.selection.render_count.saturating_add(1);
         self.selection.painted.next_frame();
         self.sync_clock(cx);
         self.prepare_tool_rows(cx);
         self.flush_dirty_sources(cx);
+    }
+
+    pub fn last_frame_work(&self) -> TimelineFrameWork {
+        let mut work = self.frame_work.snapshot();
+        work.approval_text_bytes_copied = work
+            .approval_text_bytes_copied
+            .saturating_add(self.approval.frame_copied_bytes());
+        work
+    }
+}
+
+impl Render for TimelineView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frame_work.reset();
+        self.approval.reset_frame_copied_bytes();
+        let theme = current_theme(cx);
+        self.prepare_frame(window, cx);
         let column_width = self.sync_column_width(window);
         let focus = self.focus.clone();
         let notice = self.model.notice().map(|item| item.reason.clone());
@@ -735,6 +767,7 @@ mod wheel_boxes_tests;
 #[path = "timeline_wheel_horizontal_tests.rs"]
 mod wheel_horizontal_tests;
 
+mod frame_work;
 mod timeline_bar;
 mod timeline_chrome;
 mod timeline_drag_text;

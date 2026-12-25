@@ -8,6 +8,7 @@ use std::sync::Arc;
 use gpui::{App, Global};
 
 use crate::app_log_writer::log_event;
+use crate::message_text_link_lists::is_unsafe_link_char;
 
 const HTTP_PREFIX: &str = "http:";
 const HTTPS_PREFIX: &str = "https:";
@@ -75,7 +76,7 @@ impl AppUrlOpener {
     }
 }
 
-/// Check that one address uses `http:` or `https:` with no control character, white space or quote.
+/// Check that one address uses `http:` or `https:` with no white space or unsafe link character.
 pub fn is_allowed_web_url(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.len() != url.len() {
@@ -83,7 +84,7 @@ pub fn is_allowed_web_url(url: &str) -> bool {
     }
     if url
         .chars()
-        .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '"')
+        .any(|ch| ch.is_whitespace() || is_unsafe_link_char(ch))
     {
         return false;
     }
@@ -174,6 +175,18 @@ mod tests {
         assert!(opener.open_url("https://example.com/a\nb").is_err());
         assert!(opener.open_url("https://example.com/a b").is_err());
         assert!(opener.open_url("https://example.com/a\"b").is_err());
+        assert!(opener.open_url("https://example.com/a<b").is_err());
+        assert!(opener.open_url("https://example.com/a>b").is_err());
+        assert!(opener.open_url("https://example.com/a`b").is_err());
+        assert!(opener.open_url("https://evil.com/\u{200B}a").is_err());
+        assert!(opener.open_url("https://evil.com/\u{FEFF}a").is_err());
+        assert!(
+            opener
+                .open_url("https://evil.com/\u{202E}moc.efas")
+                .is_err()
+        );
+        assert!(opener.open_url("https://evil.com/\u{2066}a").is_err());
+        assert!(opener.open_url("\u{0000}https://x").is_err());
         assert!(opener.open_url("-https://example.com").is_err());
         assert!(opener.open_url("-flag").is_err());
         assert!(opener.open_url("").is_err());
@@ -189,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn b50_f2_system_command_handles_ampersand_leading_dash_and_quotes() {
+    fn b50_f2_r2_n1_system_command_handles_ampersand_dash_quotes_and_encoded_quote() {
         let url = "https://example.com/a&b=1";
         let command = build_system_command(url);
         let program = command.get_program().to_string_lossy().into_owned();
@@ -205,6 +218,9 @@ mod tests {
 
         assert!(!is_allowed_web_url("-https://example.com"));
         assert!(!is_allowed_web_url("https://example.com/a\"b"));
+        assert!(!is_allowed_web_url("https://example.com/a<b"));
+        assert!(!is_allowed_web_url("https://example.com/a>b"));
+        assert!(!is_allowed_web_url("https://example.com/a`b"));
         let quoted_command = build_system_command("https://example.com/a\"b");
         let quoted_args: Vec<String> = quoted_command
             .get_args()
@@ -213,6 +229,18 @@ mod tests {
         assert_eq!(
             quoted_args.last().map(String::as_str),
             Some("https://example.com/a%22b")
+        );
+
+        let pre_encoded = "https://example.com/a%22b";
+        assert!(is_allowed_web_url(pre_encoded));
+        let pre_encoded_cmd = build_system_command(pre_encoded);
+        let pre_encoded_args: Vec<String> = pre_encoded_cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            pre_encoded_args.last().map(String::as_str),
+            Some(pre_encoded)
         );
     }
 }

@@ -495,3 +495,62 @@ fn b50_b52_f1_parser_blocks_entity_obfuscated_and_control_schemes() {
         );
     }
 }
+
+#[test]
+fn b50_b51_b52_b55_r2_f1_r2_f2_r2_f3_parser_format_chars_entities_and_spaced_paths() {
+    let blocked_text = "[u1](&#x0000;javascript:alert(1)) \
+                        [u2](&#x007F;javascript:alert(1)) \
+                        [u3](&#x0085;javascript:alert(1)) \
+                        [u4](&#X200B;javascript:alert(1)) \
+                        [u5](&#X200B;data:text/html,hi) \
+                        [u6](&#xFEFF;data:text/html,hi) \
+                        [u7](&#X202E;javascript:alert(1)) \
+                        [u8](&#X202E;data:text/html,hi) \
+                        [u9](&#x2066;javascript:alert(1)) \
+                        [u10](https://evil.com/&#X202E;moc.efas) \
+                        [u11](JAVASCRIPT:) \
+                        [u12](&#x0000;https://x) \
+                        [u13](https://example.com/a&lt;b) \
+                        [u14](https://example.com/a&gt;b) \
+                        [u15](https://example.com/a`b) \
+                        `java\u{200B}script:foo/bar.rs`";
+    let parsed_blocked = parse_message_text(blocked_text, false);
+    let mut blocked_spans = Vec::new();
+    collect_all_spans(&parsed_blocked.blocks, &mut blocked_spans);
+    assert!(
+        blocked_spans.iter().all(|span| span.target.is_none()),
+        "format, control and unsafe web chars must stay plain text: {blocked_spans:?}"
+    );
+    let rendered = paragraph_text(&parsed_blocked);
+    for label in [
+        "u1", "u4", "u5", "u6", "u7", "u10", "u11", "u12", "u13", "u15",
+    ] {
+        assert!(
+            rendered.contains(label),
+            "expected label {label} in {rendered:?}"
+        );
+    }
+
+    let spaced = "Open [Read guide](<my guide.md:12>), [Notes](<release notes.txt:5>), \
+                  and [Report](<my report.md:12-20>).";
+    let parsed_spaced = parse_message_text(spaced, false);
+    let mut spaced_spans = Vec::new();
+    collect_all_spans(&parsed_spaced.blocks, &mut spaced_spans);
+    let paths: Vec<(&str, &str, Option<u32>)> = spaced_spans
+        .iter()
+        .filter_map(|span| match &span.target {
+            Some(SpanTarget::PathReference { path, line, .. }) => {
+                Some((span.text.as_str(), path.as_str(), *line))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            ("Read guide", "my guide.md", Some(12)),
+            ("Notes", "release notes.txt", Some(5)),
+            ("Report", "my report.md", Some(12)),
+        ]
+    );
+}

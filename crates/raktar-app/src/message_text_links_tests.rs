@@ -584,3 +584,107 @@ fn b52_b54_f5_known_file_names_case_sensitive() {
         Some(expected_path("makefile", Some(3), ":3"))
     );
 }
+
+#[test]
+fn b50_b51_b52_b55_r2_f1_r2_f3_invisible_format_and_unsafe_web_chars() {
+    let options = unix_options();
+    for blocked in [
+        "\u{0000}javascript:alert(1)",
+        "\u{007F}javascript:alert(1)",
+        "\u{0085}javascript:alert(1)",
+        "\u{200B}javascript:alert(1)",
+        "\u{200B}data:text/html,hi",
+        "\u{FEFF}javascript:alert(1)",
+        "\u{FEFF}data:text/html,hi",
+        "\u{202E}javascript:alert(1)",
+        "\u{202E}data:text/html,hi",
+        "\u{2066}javascript:alert(1)",
+        "java\u{200B}script:alert(1)//x",
+        "https://evil.com/\u{202E}moc.efas",
+        "https://evil.com/\u{2066}safe",
+        "JAVASCRIPT:",
+        "JAVASCRIPT:alert(1)",
+        "\u{0000}https://x",
+        "https://example.com/a<b",
+        "https://example.com/a>b",
+        "https://example.com/a`b",
+    ] {
+        assert_eq!(
+            classify_markdown_link(blocked, options),
+            LinkClassification::PlainText,
+            "expected plain text for {blocked:?}"
+        );
+    }
+    for bad_code in [
+        "java\u{200B}script:foo/bar.rs",
+        "src/\u{FEFF}main.rs:12",
+        "src/\u{202E}main.rs:12",
+        "src/\u{2066}main.rs:12",
+        "src/a<b.rs",
+        "src/a>b.rs",
+        "src/a`b.rs",
+    ] {
+        assert_eq!(
+            parse_inline_code_path(bad_code, options),
+            None,
+            "expected None for {bad_code:?}"
+        );
+    }
+    assert_eq!(
+        scan_plain_text("See https://example.com/a<b", options),
+        vec![
+            PlainTextPiece::Text("See ".to_owned()),
+            PlainTextPiece::WebLink("https://example.com/a".to_owned()),
+            PlainTextPiece::Text("<b".to_owned()),
+        ]
+    );
+    assert_eq!(
+        scan_plain_text("See https://example.com/a>b", options),
+        vec![
+            PlainTextPiece::Text("See ".to_owned()),
+            PlainTextPiece::WebLink("https://example.com/a".to_owned()),
+            PlainTextPiece::Text(">b".to_owned()),
+        ]
+    );
+    assert_eq!(
+        scan_plain_text("See https://example.com/a`b", options),
+        vec![
+            PlainTextPiece::Text("See ".to_owned()),
+            PlainTextPiece::WebLink("https://example.com/a".to_owned()),
+            PlainTextPiece::Text("`b".to_owned()),
+        ]
+    );
+    assert_eq!(
+        scan_plain_text("See https://evil.com/ok\u{202E}moc.efas", options),
+        vec![
+            PlainTextPiece::Text("See ".to_owned()),
+            PlainTextPiece::WebLink("https://evil.com/ok".to_owned()),
+            PlainTextPiece::Text("\u{202E}moc.efas".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn b56_b57_r2_f2_spaced_filenames_with_line_targets_stay_paths() {
+    let options = unix_options();
+    assert_eq!(
+        classify_markdown_link("my guide.md:12", options),
+        LinkClassification::Path(expected_path("my guide.md", Some(12), ":12"))
+    );
+    assert_eq!(
+        classify_markdown_link("release notes.txt:5", options),
+        LinkClassification::Path(expected_path("release notes.txt", Some(5), ":5"))
+    );
+    assert_eq!(
+        classify_markdown_link("my report.md:12-20", options),
+        LinkClassification::Path(expected_path("my report.md", Some(12), ":12-20"))
+    );
+    assert_eq!(
+        classify_markdown_link("java script:12", options),
+        LinkClassification::PlainText
+    );
+    assert_eq!(
+        classify_markdown_link("java script:alert(1)", options),
+        LinkClassification::PlainText
+    );
+}

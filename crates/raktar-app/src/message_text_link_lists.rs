@@ -1,4 +1,19 @@
-//! Named word lists for path reference and host name recognition (spec 11 B53 to B56).
+//! Named word lists and lookup rules for path reference and host name recognition (spec 11 B53 to B56).
+
+use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
+use icu_properties::{CodePointMapData, CodePointSetData};
+
+pub const DISALLOWED_WEB_URL_CHARS: &[char] = &['"', '<', '>', '`'];
+
+/// Returns true for control, Unicode Format, Default_Ignorable_Code_Point and unsafe link delimiter characters.
+pub fn is_unsafe_link_char(ch: char) -> bool {
+    if ch.is_control() || DISALLOWED_WEB_URL_CHARS.contains(&ch) {
+        return true;
+    }
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    categories.get(ch) == GeneralCategory::Format || ignorable.contains(ch)
+}
 
 #[rustfmt::skip]
 pub const KNOWN_TOP_FOLDERS: &[&str] = &[

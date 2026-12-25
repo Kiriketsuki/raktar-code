@@ -1,7 +1,7 @@
 //! Pure parsing rules for web links, inert addresses and path references.
 
 pub use crate::message_text_link_lists::{
-    KNOWN_FILE_ENDINGS, KNOWN_FILE_NAMES, KNOWN_HOST_TLDS, KNOWN_TOP_FOLDERS,
+    KNOWN_FILE_ENDINGS, KNOWN_FILE_NAMES, KNOWN_HOST_TLDS, KNOWN_TOP_FOLDERS, is_unsafe_link_char,
 };
 use crate::message_text_link_lists::{has_known_host_tld, is_known_file_name, is_known_top_folder};
 
@@ -87,10 +87,11 @@ pub fn split_line_target(input: &str) -> (&str, Option<u32>, &str) {
 
 /// Classifies a Markdown link destination under B50, B52, B53, B56 and B57.
 pub fn classify_markdown_link(destination: &str, options: LinkParseOptions) -> LinkClassification {
-    if destination.chars().any(char::is_control) {
+    if destination.chars().any(is_unsafe_link_char) {
         return LinkClassification::PlainText;
     }
-    let trimmed = destination.trim_matches(|ch: char| ch.is_whitespace() || ch.is_control());
+    let trimmed =
+        destination.trim_matches(|ch: char| ch.is_whitespace() || is_unsafe_link_char(ch));
     if trimmed.is_empty() {
         return LinkClassification::Inert {
             address: String::new(),
@@ -129,7 +130,11 @@ pub fn classify_markdown_link(destination: &str, options: LinkParseOptions) -> L
 
 /// Parses inline code as a path target under B53, B54, B55 and B57.
 pub fn parse_inline_code_path(code: &str, options: LinkParseOptions) -> Option<PathTarget> {
-    if code.is_empty() || code.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+    if code.is_empty()
+        || code
+            .chars()
+            .any(|ch| ch.is_whitespace() || is_unsafe_link_char(ch))
+    {
         return None;
     }
     if starts_with_host_name(code) || starts_with_env_var(code) {
@@ -197,7 +202,7 @@ pub fn words_look_like_path(words: &str, options: LinkParseOptions) -> bool {
     if trimmed.is_empty()
         || trimmed
             .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
+            .any(|ch| ch.is_whitespace() || is_unsafe_link_char(ch))
     {
         return false;
     }
@@ -218,6 +223,9 @@ fn classify_file_uri(raw: &str) -> LinkClassification {
             address: raw.to_owned(),
         };
     };
+    if decoded.chars().any(is_unsafe_link_char) {
+        return LinkClassification::PlainText;
+    }
     let (path, line, line_suffix) = split_line_target(&decoded);
     if path.is_empty() {
         return LinkClassification::Inert {
@@ -315,7 +323,7 @@ fn match_bare_web_url(rest: &str) -> Option<usize> {
         .copied()
         .find(|candidate| starts_with_ci(rest, candidate))?;
     let end = rest
-        .find(|ch: char| ch.is_whitespace() || ch.is_control() || ch == '"')
+        .find(|ch: char| ch.is_whitespace() || is_unsafe_link_char(ch))
         .unwrap_or(rest.len());
     let raw = rest.get(..end)?;
     let trimmed = strip_trailing_punctuation(raw);
@@ -332,7 +340,7 @@ fn match_plain_text_path(rest: &str, options: LinkParseOptions) -> Option<(PathT
         return None;
     }
     let end = rest
-        .find(|ch: char| ch.is_whitespace() || ch.is_control())
+        .find(|ch: char| ch.is_whitespace() || is_unsafe_link_char(ch))
         .unwrap_or(rest.len());
     let raw = rest.get(..end)?;
     let trimmed = strip_trailing_punctuation(raw);
@@ -548,32 +556,36 @@ fn starts_with_disallowed_scheme(text: &str) -> bool {
         return true;
     }
     // Keep known file names with line suffixes such as Makefile:3 and foo.rs:12.
+    !is_known_file_with_line_target(text)
+}
+
+fn is_known_file_with_line_target(text: &str) -> bool {
     let (path, line, _suffix) = split_line_target(text);
-    !(line.is_some()
-        && !has_path_separator(path)
-        && !path.contains(':')
-        && is_known_file_name(path))
+    line.is_some() && !has_path_separator(path) && !path.contains(':') && is_known_file_name(path)
 }
 
 fn is_valid_web_destination(text: &str) -> bool {
     !text
         .chars()
-        .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '"')
+        .any(|ch| ch.is_whitespace() || is_unsafe_link_char(ch))
 }
 
 fn has_obfuscated_scheme(text: &str) -> bool {
+    if is_known_file_with_line_target(text) {
+        return false;
+    }
     let Some((before_colon, _)) = text.split_once(':') else {
         return false;
     };
     if !before_colon
         .chars()
-        .any(|ch| ch.is_whitespace() || ch.is_control())
+        .any(|ch| ch.is_whitespace() || is_unsafe_link_char(ch))
     {
         return false;
     }
     let mut cleaned = String::new();
     for ch in before_colon.chars() {
-        if ch.is_whitespace() || ch.is_control() {
+        if ch.is_whitespace() || is_unsafe_link_char(ch) {
             continue;
         }
         cleaned.push(ch);

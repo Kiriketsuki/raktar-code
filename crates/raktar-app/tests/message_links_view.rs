@@ -595,3 +595,80 @@ fn b62_f6_drag_selection_and_copy_beside_link(cx: &mut TestAppContext) {
         "expected copied text beside link to include details, got {copied:?}"
     );
 }
+
+#[gpui::test]
+fn b51_r2_n2_standalone_message_text_view_shows_own_tooltip_on_hover(cx: &mut TestAppContext) {
+    let (_view, visual) = cx.add_window_view(|_window, cx| {
+        MessageTextView::new(
+            "Check [https://safe.example.com](https://real.example.org/standalone).",
+            false,
+            cx,
+        )
+    });
+    for _ in 0..4 {
+        support::draw(visual);
+    }
+
+    let link = support::bounds_of(visual, "message-text-link-0").expect("standalone link");
+    visual.simulate_mouse_move(link.center(), None::<MouseButton>, Modifiers::none());
+    support::draw(visual);
+
+    let tooltips = a11y_nodes_with_role(&support::a11y_tree(visual), "Tooltip");
+    assert_eq!(tooltips.len(), 1, "standalone view must show one tooltip");
+    assert_eq!(tooltips[0].0, "https://real.example.org/standalone");
+
+    visual.simulate_mouse_move(
+        point(px(2.0), px(2.0)),
+        None::<MouseButton>,
+        Modifiers::none(),
+    );
+    support::draw(visual);
+    assert!(a11y_nodes_with_role(&support::a11y_tree(visual), "Tooltip").is_empty());
+}
+
+#[gpui::test]
+fn b62_r2_n3_drag_selection_and_copy_beside_link_with_cjk_and_emoji(cx: &mut TestAppContext) {
+    let _opened = install_recording_opener(cx);
+    let message = "日本🚀 [docs](https://example.com) café🎉";
+    let (_dir, _window, mut visual) = open_thread_window(cx, "drag-cjk-emoji", message);
+
+    let before = support::bounds_of(&mut visual, "message-text-part-0-0")
+        .expect("CJK and emoji text before link");
+    let start_before = point(before.origin.x + px(DRAG_INSET), before.center().y);
+    let end_before = point(before.right() - px(DRAG_INSET), before.center().y);
+    visual.simulate_mouse_down(start_before, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(end_before, Some(MouseButton::Left), Modifiers::none());
+    visual.simulate_mouse_up(end_before, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+    visual.simulate_keystrokes(copy_shortcut());
+    support::draw(&mut visual);
+    let copied_before = visual
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("copied CJK and emoji before link");
+    assert!(
+        copied_before.contains('日')
+            || copied_before.contains('本')
+            || copied_before.contains('🚀'),
+        "expected copied text before link to come from 日本🚀, got {copied_before:?}"
+    );
+
+    let after = support::bounds_of(&mut visual, "message-text-part-0-2")
+        .expect("accented and emoji text after link");
+    let start_after = point(after.origin.x + px(DRAG_INSET), after.center().y);
+    let end_after = point(after.right() - px(DRAG_INSET), after.center().y);
+    visual.simulate_mouse_down(start_after, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(end_after, Some(MouseButton::Left), Modifiers::none());
+    visual.simulate_mouse_up(end_after, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+    visual.simulate_keystrokes(copy_shortcut());
+    support::draw(&mut visual);
+    let copied_after = visual
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("copied accented and emoji after link");
+    assert!(
+        copied_after.contains("café") || copied_after.contains("fé") || copied_after.contains('🎉'),
+        "expected copied text after link to come from café🎉, got {copied_after:?}"
+    );
+}

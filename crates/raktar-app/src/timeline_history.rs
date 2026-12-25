@@ -185,7 +185,8 @@ impl HistoryState {
         }
         match result {
             Ok(page) => {
-                let next_token = normalize_token(page.has_older_items, page.next_cursor.as_deref());
+                let next_token = normalize_token(page.has_older_items, page.next_cursor.as_deref())
+                    .filter(|next| !(page.items.is_empty() && next == request_token));
                 self.phase = ready_or_hidden(next_token);
                 if page.items.is_empty() {
                     HistoryFinishOutcome::AppliedNoRows

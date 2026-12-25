@@ -199,6 +199,7 @@ pub(crate) fn log_pair_lookup_failure(thread_id: &str, error_tag: &'static str) 
 }
 
 /// Resolve older pair links for the cut run using bounded primary-key lookups.
+/// Missing calls for on-page requests run first within the shared read limit.
 /// Return None on any lookup failure so the caller keeps the untrimmed page.
 pub(crate) async fn resolve_cut_run_links(
     store: &StoreHandle,
@@ -206,10 +207,10 @@ pub(crate) async fn resolve_cut_run_links(
 ) -> Option<Vec<PairLink>> {
     let (mut links, mut known_ids) = seed_known_links(input);
     let mut remaining = MAX_PAIR_LOOKUP_READS;
-    if !fetch_older_requests(store, input, &mut links, &mut known_ids, &mut remaining).await {
+    if !fetch_missing_calls(store, input, &mut links, &mut known_ids, &mut remaining).await {
         return None;
     }
-    if !fetch_missing_calls(store, input, &mut links, &mut known_ids, &mut remaining).await {
+    if !fetch_older_requests(store, input, &mut links, &mut known_ids, &mut remaining).await {
         return None;
     }
     Some(links)

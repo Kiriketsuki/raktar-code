@@ -104,7 +104,11 @@ fn push_run_items(
     runs.push(make_run(tid, run_id, run_ord, start_id, status));
 }
 
-async fn seed(store: &StoreHandle, tid: &str, items: &[ActivityItemRecord], runs: &[RunRecord]) {
+fn seed_changes(
+    tid: &str,
+    items: &[ActivityItemRecord],
+    runs: &[RunRecord],
+) -> Vec<ReadModelChange> {
     let mut changes = Vec::with_capacity(items.len() + runs.len());
     for entry in items {
         let place = Some(i64::try_from(entry.ordinal).expect("place fits"));
@@ -126,6 +130,10 @@ async fn seed(store: &StoreHandle, tid: &str, items: &[ActivityItemRecord], runs
             place,
         });
     }
+    changes
+}
+
+async fn seed(store: &StoreHandle, tid: &str, items: &[ActivityItemRecord], runs: &[RunRecord]) {
     let event = NewEvent {
         event_id: format!("evt-seed-{tid}"),
         stream: thread_stream(tid),
@@ -148,7 +156,7 @@ async fn seed(store: &StoreHandle, tid: &str, items: &[ActivityItemRecord], runs
         error: None,
         reply_text: None,
         events: vec![event],
-        read_model_changes: changes,
+        read_model_changes: seed_changes(tid, items, runs),
         queued_actions: Vec::new(),
     };
     tokio::time::timeout(WAIT_TIMEOUT, store.commit(request))
@@ -177,38 +185,30 @@ async fn read_history(store: &StoreHandle, tid: &str, cursor: &PageToken) -> His
         .expect("history page")
 }
 
+async fn seed_runs(store: &StoreHandle, tid: &str, specs: &[(u64, u64, &str)]) {
+    let (mut items, mut runs) = (Vec::new(), Vec::new());
+    for &(run_ord, count, status) in specs {
+        push_run_items(tid, run_ord, count, status, &mut items, &mut runs);
+    }
+    seed(store, tid, &items, &runs).await;
+}
+
 #[tokio::test]
 async fn first_page_with_hidden_rows_keeps_older_history_reachable_without_extra_scan() {
     let (_home, mut system, handle, _) = setup_ready("hidden-older-partial").await;
     let tid = "hidden-partial-older";
     new_thread(&handle, tid).await;
-    let (mut items, mut runs) = (Vec::new(), Vec::new());
-    push_run_items(
-        tid,
-        1,
-        VISIBLE_OLDER_COUNT,
-        THREAD_STATUS_COMPLETED,
-        &mut items,
-        &mut runs,
-    );
-    push_run_items(
-        tid,
-        2,
-        PARTIAL_VISIBLE_COUNT,
-        THREAD_STATUS_COMPLETED,
-        &mut items,
-        &mut runs,
-    );
-    push_run_items(
-        tid,
-        3,
-        PARTIAL_HIDDEN_COUNT,
-        THREAD_STATUS_QUEUED,
-        &mut items,
-        &mut runs,
-    );
     let store = system.store_handle();
-    seed(&store, tid, &items, &runs).await;
+    seed_runs(
+        &store,
+        tid,
+        &[
+            (1, VISIBLE_OLDER_COUNT, THREAD_STATUS_COMPLETED),
+            (2, PARTIAL_VISIBLE_COUNT, THREAD_STATUS_COMPLETED),
+            (3, PARTIAL_HIDDEN_COUNT, THREAD_STATUS_QUEUED),
+        ],
+    )
+    .await;
     store.reset_thread_row_read_count();
     let projection = read_projection(&store, tid).await;
     assert_eq!(store.thread_row_read_count(), 0);
@@ -235,25 +235,16 @@ async fn first_page_at_501_raw_rows_with_no_older_visible_ends_cleanly_on_next_p
     let (_home, mut system, handle, _) = setup_ready("hidden-older-empty").await;
     let tid = "hidden-partial-empty";
     new_thread(&handle, tid).await;
-    let (mut items, mut runs) = (Vec::new(), Vec::new());
-    push_run_items(
-        tid,
-        1,
-        PARTIAL_VISIBLE_COUNT,
-        THREAD_STATUS_COMPLETED,
-        &mut items,
-        &mut runs,
-    );
-    push_run_items(
-        tid,
-        2,
-        PARTIAL_HIDDEN_COUNT,
-        THREAD_STATUS_QUEUED,
-        &mut items,
-        &mut runs,
-    );
     let store = system.store_handle();
-    seed(&store, tid, &items, &runs).await;
+    seed_runs(
+        &store,
+        tid,
+        &[
+            (1, PARTIAL_VISIBLE_COUNT, THREAD_STATUS_COMPLETED),
+            (2, PARTIAL_HIDDEN_COUNT, THREAD_STATUS_QUEUED),
+        ],
+    )
+    .await;
     let projection = read_projection(&store, tid).await;
     assert_eq!(
         projection.items.len(),
@@ -274,26 +265,17 @@ async fn first_page_with_all_501_raw_rows_hidden_exposes_older_visible_rows() {
     let (_home, mut system, handle, _) = setup_ready("hidden-older-all").await;
     let tid = "hidden-all-501";
     new_thread(&handle, tid).await;
-    let (mut items, mut runs) = (Vec::new(), Vec::new());
-    push_run_items(
-        tid,
-        1,
-        ALL_HIDDEN_OLDER_VISIBLE,
-        THREAD_STATUS_COMPLETED,
-        &mut items,
-        &mut runs,
-    );
-    let hidden_count = u64::from(FIRST_PAGE_ROW_READ_LIMIT);
-    push_run_items(
-        tid,
-        2,
-        hidden_count,
-        THREAD_STATUS_QUEUED,
-        &mut items,
-        &mut runs,
-    );
     let store = system.store_handle();
-    seed(&store, tid, &items, &runs).await;
+    let hidden_count = u64::from(FIRST_PAGE_ROW_READ_LIMIT);
+    seed_runs(
+        &store,
+        tid,
+        &[
+            (1, ALL_HIDDEN_OLDER_VISIBLE, THREAD_STATUS_COMPLETED),
+            (2, hidden_count, THREAD_STATUS_QUEUED),
+        ],
+    )
+    .await;
     let projection = read_projection(&store, tid).await;
     assert!(projection.items.is_empty());
     assert!(projection.has_older_items);

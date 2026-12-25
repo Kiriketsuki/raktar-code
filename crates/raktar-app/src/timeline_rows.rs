@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::approval_card::{ApprovalRow, PendingApprovalRequest};
+use crate::approval_card::{ApprovalRow, PendingApprovalRequest, normalize_reason};
 use crate::route_view::{ItemOverride, ItemOverrides};
 use crate::run_status_row::{
     StatusPlace, active_work_run, append_thinking_row, interrupted_run_row, interrupted_runs,
@@ -635,6 +635,7 @@ fn pending_request_map(pending_requests: &[Value]) -> HashMap<String, PendingApp
                 request_id: request_id.to_string(),
                 kind: kind.to_string(),
                 answer_state: answer_state.to_string(),
+                reason: normalize_reason(text_field(value, REASON_FIELD)).map(str::to_string),
             },
         );
     }
@@ -649,6 +650,13 @@ fn approval_row(
     let body = item.get(BODY_FIELD)?;
     let request_id = text_field(body, REQUEST_ID_FIELD)?;
     let pending = pending_requests.get(request_id).cloned();
+    let reason = match body.get(REASON_FIELD) {
+        Some(raw) => normalize_reason(raw.as_str()),
+        None => pending
+            .as_ref()
+            .and_then(|record| normalize_reason(record.reason.as_deref())),
+    }
+    .map(str::to_string);
     Some(ApprovalRow {
         item_id: item_id.to_string(),
         run_id: text_field(item, RUN_ID_FIELD).map(str::to_string),
@@ -661,7 +669,7 @@ fn approval_row(
             .get(PATHS_UNKNOWN_FIELD)
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        reason: text_field(body, REASON_FIELD).map(str::to_string),
+        reason,
         status: text_field(item, STATUS_FIELD)
             .unwrap_or_default()
             .to_string(),

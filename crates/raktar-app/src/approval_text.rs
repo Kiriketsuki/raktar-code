@@ -1,5 +1,7 @@
 //! Visible text of an approval card. Spec 12 B29 to B31 and B34.
 
+use std::fmt;
+
 use icu_properties::props::{
     DefaultIgnorableCodePoint, EmojiModifier, ExtendedPictographic, GeneralCategory,
 };
@@ -35,37 +37,56 @@ pub(crate) fn parse_count() -> usize {
     PARSE_COUNT.with(std::cell::Cell::get)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ApprovalTextPart {
     Plain(String),
     Named(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Debug for ApprovalTextPart {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Plain(text) => formatter
+                .debug_tuple("Plain")
+                .field(&crate::local_state::debug_text_len(text))
+                .finish(),
+            Self::Named(name) => formatter.debug_tuple("Named").field(name).finish(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApprovalText {
     pub parts: Vec<ApprovalTextPart>,
     pub cut_after_part: Option<usize>,
     pub hidden_code_units: usize,
 }
 
+impl fmt::Debug for ApprovalText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ApprovalText")
+            .field("parts_len", &self.parts.len())
+            .field("cut_after_part", &self.cut_after_part)
+            .field("hidden_code_units", &self.hidden_code_units)
+            .finish()
+    }
+}
+
 impl ApprovalText {
     pub fn parse(text: &str) -> Self {
         #[cfg(test)]
         note_parse();
-        let chars: Vec<char> = text.chars().collect();
-        let names: Vec<Option<String>> = classify_names(&chars);
-        let spans = grapheme_spans(text, &names);
-        let total_units: usize = spans.iter().map(|span| span.utf16).sum();
-        let total_names: usize = spans.iter().map(|span| span.named).sum();
-        let cut = total_units > MAX_UTF16_UNITS || total_names > START_MAX_NAMES;
-        if !cut {
+        let total_units = utf16_len(text);
+        let classifier = CharClassifier::new();
+        if total_units <= MAX_UTF16_UNITS && !exceeds_start_names(text, &classifier) {
             return Self {
-                parts: parts_for(&chars, &names, 0, chars.len()),
+                parts: parts_for_range(text, 0, text.len(), &classifier),
                 cut_after_part: None,
                 hidden_code_units: 0,
             };
         }
-        cut_parts(&chars, &names, &spans, total_units)
+        cut_text(text, total_units, &classifier)
     }
 
     pub fn plain_text(&self) -> String {
@@ -87,127 +108,103 @@ impl ApprovalText {
     }
 }
 
-struct CharSpan {
-    char_start: usize,
-    char_end: usize,
-    utf16: usize,
-    named: usize,
+struct CharClassifier {
+    categories: icu_properties::CodePointMapDataBorrowed<'static, GeneralCategory>,
+    ignorable: icu_properties::CodePointSetDataBorrowed<'static>,
+    pictographic: icu_properties::CodePointSetDataBorrowed<'static>,
+    modifiers: icu_properties::CodePointSetDataBorrowed<'static>,
 }
 
-fn classify_names(chars: &[char]) -> Vec<Option<String>> {
-    let categories = CodePointMapData::<GeneralCategory>::new();
-    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
-    let pictographic = CodePointSetData::new::<ExtendedPictographic>();
-    let modifiers = CodePointSetData::new::<EmojiModifier>();
-    chars
-        .iter()
-        .enumerate()
-        .map(|(index, ch)| {
-            if is_named(
-                chars,
-                index,
-                &categories,
-                &ignorable,
-                &pictographic,
-                &modifiers,
-            ) {
-                Some(name_of(*ch))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
+impl CharClassifier {
+    fn new() -> Self {
+        Self {
+            categories: CodePointMapData::<GeneralCategory>::new(),
+            ignorable: CodePointSetData::new::<DefaultIgnorableCodePoint>(),
+            pictographic: CodePointSetData::new::<ExtendedPictographic>(),
+            modifiers: CodePointSetData::new::<EmojiModifier>(),
+        }
+    }
 
-fn is_named(
-    chars: &[char],
-    index: usize,
-    categories: &icu_properties::CodePointMapDataBorrowed<'static, GeneralCategory>,
-    ignorable: &icu_properties::CodePointSetDataBorrowed<'static>,
-    pictographic: &icu_properties::CodePointSetDataBorrowed<'static>,
-    modifiers: &icu_properties::CodePointSetDataBorrowed<'static>,
-) -> bool {
-    let Some(ch) = chars.get(index).copied() else {
-        return false;
-    };
-    if ch == '\n' || ch == '\t' {
-        return false;
+    fn is_named_at(&self, text: &str, byte_index: usize, ch: char) -> bool {
+        if ch.is_ascii() {
+            return is_named_ascii(ch);
+        }
+        if ch == ZERO_WIDTH_JOINER {
+            return !(self.pictograph_before_byte(text, byte_index)
+                && self.next_is_pictograph(text, byte_index, ch));
+        }
+        if ch == VARIATION_SELECTOR_TEXT || ch == VARIATION_SELECTOR_EMOJI {
+            return !(self.previous_is_pictograph(text, byte_index)
+                || is_keycap_selector_at(text, byte_index, ch));
+        }
+        self.is_invisible_property(ch)
     }
-    if ch == ZERO_WIDTH_JOINER {
-        return !(pictograph_before_joiner(chars, index, pictographic, modifiers)
-            && next_is_pictograph(chars, index, pictographic));
-    }
-    if ch == VARIATION_SELECTOR_TEXT || ch == VARIATION_SELECTOR_EMOJI {
-        return !(previous_is_pictograph(chars, index, pictographic)
-            || is_keycap_selector(chars, index));
-    }
-    is_invisible_property(ch, categories, ignorable)
-}
 
-fn pictograph_before_joiner(
-    chars: &[char],
-    index: usize,
-    pictographic: &icu_properties::CodePointSetDataBorrowed<'static>,
-    modifiers: &icu_properties::CodePointSetDataBorrowed<'static>,
-) -> bool {
-    let mut cursor = index;
-    while cursor > 0 {
-        cursor = cursor.saturating_sub(1);
-        let Some(ch) = chars.get(cursor).copied() else {
+    fn pictograph_before_byte(&self, text: &str, byte_index: usize) -> bool {
+        let Some(before) = text.get(..byte_index) else {
             return false;
         };
-        if ch == VARIATION_SELECTOR_EMOJI || ch == VARIATION_SELECTOR_TEXT || modifiers.contains(ch)
-        {
-            continue;
+        for ch in before.chars().rev() {
+            if ch == VARIATION_SELECTOR_EMOJI
+                || ch == VARIATION_SELECTOR_TEXT
+                || self.modifiers.contains(ch)
+            {
+                continue;
+            }
+            return self.pictographic.contains(ch);
         }
-        return pictographic.contains(ch);
+        false
     }
-    false
+
+    fn previous_is_pictograph(&self, text: &str, byte_index: usize) -> bool {
+        text.get(..byte_index)
+            .and_then(|before| before.chars().next_back())
+            .is_some_and(|ch| self.pictographic.contains(ch))
+    }
+
+    fn next_is_pictograph(&self, text: &str, byte_index: usize, ch: char) -> bool {
+        let after_index = byte_index.saturating_add(ch.len_utf8());
+        text.get(after_index..)
+            .and_then(|after| after.chars().next())
+            .is_some_and(|next| self.pictographic.contains(next))
+    }
+
+    fn is_invisible_property(&self, ch: char) -> bool {
+        matches!(
+            self.categories.get(ch),
+            GeneralCategory::Control
+                | GeneralCategory::Format
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+        ) || self.ignorable.contains(ch)
+    }
 }
 
-fn previous_is_pictograph(
-    chars: &[char],
-    index: usize,
-    pictographic: &icu_properties::CodePointSetDataBorrowed<'static>,
-) -> bool {
-    index
-        .checked_sub(1)
-        .and_then(|at| chars.get(at))
-        .is_some_and(|ch| pictographic.contains(*ch))
+fn utf16_len(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.chars().map(char::len_utf16).sum()
+    }
 }
 
-fn next_is_pictograph(
-    chars: &[char],
-    index: usize,
-    pictographic: &icu_properties::CodePointSetDataBorrowed<'static>,
-) -> bool {
-    chars
-        .get(index.saturating_add(1))
-        .is_some_and(|ch| pictographic.contains(*ch))
+fn is_named_ascii(ch: char) -> bool {
+    ch.is_ascii_control() && ch != '\n' && ch != '\t'
 }
 
-fn is_keycap_selector(chars: &[char], index: usize) -> bool {
-    let previous = index.checked_sub(1).and_then(|at| chars.get(at)).copied();
-    let next = chars.get(index.saturating_add(1)).copied();
+fn is_keycap_selector_at(text: &str, byte_index: usize, ch: char) -> bool {
+    let previous = text
+        .get(..byte_index)
+        .and_then(|before| before.chars().next_back());
+    let after_index = byte_index.saturating_add(ch.len_utf8());
+    let next = text
+        .get(after_index..)
+        .and_then(|after| after.chars().next());
     previous.is_some_and(is_keycap_base) && next == Some(COMBINING_KEYCAP)
 }
 
 fn is_keycap_base(ch: char) -> bool {
     matches!(ch, '0'..='9' | '#' | '*')
-}
-
-fn is_invisible_property(
-    ch: char,
-    categories: &icu_properties::CodePointMapDataBorrowed<'static, GeneralCategory>,
-    ignorable: &icu_properties::CodePointSetDataBorrowed<'static>,
-) -> bool {
-    matches!(
-        categories.get(ch),
-        GeneralCategory::Control
-            | GeneralCategory::Format
-            | GeneralCategory::LineSeparator
-            | GeneralCategory::ParagraphSeparator
-    ) || ignorable.contains(ch)
 }
 
 fn name_of(ch: char) -> String {
@@ -219,87 +216,234 @@ fn name_of(ch: char) -> String {
     }
 }
 
-fn grapheme_spans(text: &str, names: &[Option<String>]) -> Vec<CharSpan> {
-    let mut spans = Vec::new();
-    let mut char_cursor = 0usize;
-    for (_byte, grapheme) in text.grapheme_indices(true) {
-        let count = grapheme.chars().count();
-        let utf16: usize = grapheme.chars().map(char::len_utf16).sum();
-        let named = names
-            .iter()
-            .skip(char_cursor)
-            .take(count)
-            .filter(|name| name.is_some())
-            .count();
-        let char_end = char_cursor.saturating_add(count);
-        if named > END_MAX_NAMES || utf16 > END_UTF16_UNITS {
-            push_char_spans(&mut spans, grapheme, char_cursor, names);
-        } else {
-            spans.push(CharSpan {
-                char_start: char_cursor,
-                char_end,
+fn exceeds_start_names(text: &str, classifier: &CharClassifier) -> bool {
+    let mut named = 0usize;
+    for (byte_index, ch) in text.char_indices() {
+        if classifier.is_named_at(text, byte_index, ch) {
+            named = named.saturating_add(1);
+            if named > START_MAX_NAMES {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct GraphemeMeasure {
+    utf16: usize,
+    named: usize,
+    oversized: bool,
+}
+
+fn measure_grapheme(
+    text: &str,
+    byte_start: usize,
+    grapheme: &str,
+    classifier: &CharClassifier,
+) -> GraphemeMeasure {
+    let mut utf16 = 0usize;
+    let mut named = 0usize;
+    for (rel, ch) in grapheme.char_indices() {
+        utf16 = utf16.saturating_add(ch.len_utf16());
+        if classifier.is_named_at(text, byte_start.saturating_add(rel), ch) {
+            named = named.saturating_add(1);
+        }
+        if utf16 > END_UTF16_UNITS || named > END_MAX_NAMES {
+            return GraphemeMeasure {
                 utf16,
                 named,
-            });
+                oversized: true,
+            };
         }
-        char_cursor = char_end;
     }
-    spans
+    GraphemeMeasure {
+        utf16,
+        named,
+        oversized: false,
+    }
 }
 
-fn push_char_spans(
-    spans: &mut Vec<CharSpan>,
+struct EndCut {
+    byte_start: usize,
+    units: usize,
+    split_grapheme_start: Option<usize>,
+}
+
+fn end_cut_boundary(text: &str, classifier: &CharClassifier) -> EndCut {
+    let mut byte_start = text.len();
+    let mut units = 0usize;
+    let mut named = 0usize;
+    for (grapheme_start, grapheme) in text.grapheme_indices(true).rev() {
+        let measure = measure_grapheme(text, grapheme_start, grapheme, classifier);
+        if measure.oversized {
+            let split = take_end_chars(
+                text,
+                grapheme_start,
+                grapheme,
+                units,
+                named,
+                byte_start,
+                classifier,
+            );
+            return EndCut {
+                byte_start: split.0,
+                units: split.1,
+                split_grapheme_start: Some(grapheme_start),
+            };
+        }
+        let next_units = units.saturating_add(measure.utf16);
+        let next_named = named.saturating_add(measure.named);
+        if next_units > END_UTF16_UNITS || next_named > END_MAX_NAMES {
+            break;
+        }
+        units = next_units;
+        named = next_named;
+        byte_start = grapheme_start;
+    }
+    EndCut {
+        byte_start,
+        units,
+        split_grapheme_start: None,
+    }
+}
+
+fn take_end_chars(
+    text: &str,
+    grapheme_start: usize,
     grapheme: &str,
-    start_char: usize,
-    names: &[Option<String>],
-) {
-    for (offset, ch) in grapheme.chars().enumerate() {
-        let char_start = start_char.saturating_add(offset);
-        let named = if names.get(char_start).is_some_and(|name| name.is_some()) {
-            1
-        } else {
-            0
-        };
-        spans.push(CharSpan {
-            char_start,
-            char_end: char_start.saturating_add(1),
-            utf16: ch.len_utf16(),
-            named,
-        });
+    mut units: usize,
+    mut named: usize,
+    mut byte_start: usize,
+    classifier: &CharClassifier,
+) -> (usize, usize) {
+    for (rel, ch) in grapheme.char_indices().rev() {
+        let ch_byte = grapheme_start.saturating_add(rel);
+        let ch_named = usize::from(classifier.is_named_at(text, ch_byte, ch));
+        let next_units = units.saturating_add(ch.len_utf16());
+        let next_named = named.saturating_add(ch_named);
+        if next_units > END_UTF16_UNITS || next_named > END_MAX_NAMES {
+            break;
+        }
+        units = next_units;
+        named = next_named;
+        byte_start = ch_byte;
+    }
+    (byte_start, units)
+}
+
+#[derive(Default)]
+struct StartCut {
+    byte_end: usize,
+    units: usize,
+    named: usize,
+    prev_byte_end: Option<usize>,
+    prev_units: usize,
+}
+
+impl StartCut {
+    fn try_accept(
+        &mut self,
+        next_end: usize,
+        add_units: usize,
+        add_named: usize,
+        max_units: usize,
+    ) -> bool {
+        let next_units = self.units.saturating_add(add_units);
+        let next_named = self.named.saturating_add(add_named);
+        if next_units > max_units || next_named > START_MAX_NAMES {
+            return false;
+        }
+        self.prev_byte_end = Some(self.byte_end);
+        self.prev_units = self.units;
+        self.byte_end = next_end;
+        self.units = next_units;
+        self.named = next_named;
+        true
     }
 }
 
-fn cut_parts(
-    chars: &[char],
-    names: &[Option<String>],
-    spans: &[CharSpan],
-    total_units: usize,
-) -> ApprovalText {
-    let (end_start, end_units) = end_suffix(spans);
-    let end_char_start = spans
-        .get(end_start)
-        .map_or(chars.len(), |span| span.char_start);
-    let max_start_units = MAX_UTF16_UNITS
-        .saturating_sub(end_units)
-        .min(total_units.saturating_sub(end_units));
-    let mut start_count = start_prefix(spans, end_start, max_start_units);
-    let start_units = units_before(spans, start_count);
-    let mut hidden = total_units
-        .saturating_sub(start_units)
-        .saturating_sub(end_units);
-    if hidden == 0 && start_count > 0 {
-        start_count = start_count.saturating_sub(1);
-        hidden = total_units
-            .saturating_sub(units_before(spans, start_count))
-            .saturating_sub(end_units);
+fn start_cut_prefix(
+    text: &str,
+    end_cut: &EndCut,
+    max_units: usize,
+    classifier: &CharClassifier,
+) -> StartCut {
+    let mut start = StartCut::default();
+    let grapheme_end = end_cut.split_grapheme_start.unwrap_or(end_cut.byte_start);
+    let Some(region) = text.get(..grapheme_end) else {
+        return start;
+    };
+    for (grapheme_start, grapheme) in region.grapheme_indices(true) {
+        let measure = measure_grapheme(text, grapheme_start, grapheme, classifier);
+        if measure.oversized {
+            if !take_start_chars(
+                text,
+                grapheme_start,
+                grapheme,
+                max_units,
+                classifier,
+                &mut start,
+            ) {
+                return start;
+            }
+            continue;
+        }
+        let next_end = grapheme_start.saturating_add(grapheme.len());
+        if !start.try_accept(next_end, measure.utf16, measure.named, max_units) {
+            return start;
+        }
     }
-    let start_char_end = start_count
-        .checked_sub(1)
-        .and_then(|last| spans.get(last))
-        .map_or(0, |span| span.char_end);
-    let mut parts = parts_for(chars, names, 0, start_char_end);
+    if let Some(tail) = text.get(grapheme_end..end_cut.byte_start) {
+        let _ = take_start_chars(text, grapheme_end, tail, max_units, classifier, &mut start);
+    }
+    start
+}
+
+fn take_start_chars(
+    text: &str,
+    slice_start: usize,
+    slice: &str,
+    max_units: usize,
+    classifier: &CharClassifier,
+    start: &mut StartCut,
+) -> bool {
+    for (rel, ch) in slice.char_indices() {
+        let ch_byte = slice_start.saturating_add(rel);
+        let ch_named = usize::from(classifier.is_named_at(text, ch_byte, ch));
+        let next_end = ch_byte.saturating_add(ch.len_utf8());
+        if !start.try_accept(next_end, ch.len_utf16(), ch_named, max_units) {
+            return false;
+        }
+    }
+    true
+}
+
+fn cut_text(text: &str, total_units: usize, classifier: &CharClassifier) -> ApprovalText {
+    let end_cut = end_cut_boundary(text, classifier);
+    let max_start_units = MAX_UTF16_UNITS
+        .saturating_sub(end_cut.units)
+        .min(total_units.saturating_sub(end_cut.units));
+    let start_cut = start_cut_prefix(text, &end_cut, max_start_units, classifier);
+    let mut start_byte_end = start_cut.byte_end;
+    let mut hidden = total_units
+        .saturating_sub(start_cut.units)
+        .saturating_sub(end_cut.units);
+    if hidden == 0
+        && let Some(prev_end) = start_cut.prev_byte_end
+    {
+        start_byte_end = prev_end;
+        hidden = total_units
+            .saturating_sub(start_cut.prev_units)
+            .saturating_sub(end_cut.units);
+    }
+    let mut parts = parts_for_range(text, 0, start_byte_end, classifier);
     let cut_after_part = parts.len();
-    parts.extend(parts_for(chars, names, end_char_start, chars.len()));
+    parts.extend(parts_for_range(
+        text,
+        end_cut.byte_start,
+        text.len(),
+        classifier,
+    ));
     ApprovalText {
         parts,
         cut_after_part: Some(cut_after_part),
@@ -307,76 +451,42 @@ fn cut_parts(
     }
 }
 
-fn end_suffix(spans: &[CharSpan]) -> (usize, usize) {
-    let mut units = 0usize;
-    let mut named = 0usize;
-    let mut count = 0usize;
-    for span in spans.iter().rev() {
-        let next_units = units.saturating_add(span.utf16);
-        let next_named = named.saturating_add(span.named);
-        if next_units > END_UTF16_UNITS || next_named > END_MAX_NAMES {
-            break;
-        }
-        units = next_units;
-        named = next_named;
-        count = count.saturating_add(1);
-    }
-    (spans.len().saturating_sub(count), units)
-}
-
-fn start_prefix(spans: &[CharSpan], end_start: usize, max_units: usize) -> usize {
-    let mut units = 0usize;
-    let mut named = 0usize;
-    let mut count = 0usize;
-    for span in spans.iter().take(end_start) {
-        let next_units = units.saturating_add(span.utf16);
-        let next_named = named.saturating_add(span.named);
-        if next_units > max_units || next_named > START_MAX_NAMES {
-            break;
-        }
-        units = next_units;
-        named = next_named;
-        count = count.saturating_add(1);
-    }
-    count
-}
-
-fn units_before(spans: &[CharSpan], count: usize) -> usize {
-    spans
-        .iter()
-        .take(count)
-        .map(|span| span.utf16)
-        .sum::<usize>()
-}
-
-fn parts_for(
-    chars: &[char],
-    names: &[Option<String>],
-    start: usize,
-    end: usize,
+fn parts_for_range(
+    text: &str,
+    start_byte: usize,
+    end_byte: usize,
+    classifier: &CharClassifier,
 ) -> Vec<ApprovalTextPart> {
+    let Some(slice) = text.get(start_byte..end_byte) else {
+        return Vec::new();
+    };
     let mut parts = Vec::new();
-    let mut plain = String::new();
-    for (index, ch) in chars
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(end.saturating_sub(start))
-    {
-        match names.get(index).and_then(|name| name.as_ref()) {
-            Some(name) => {
-                if !plain.is_empty() {
-                    parts.push(ApprovalTextPart::Plain(std::mem::take(&mut plain)));
-                }
-                parts.push(ApprovalTextPart::Named(name.clone()));
-            }
-            None => plain.push(*ch),
+    let mut plain_start: Option<usize> = None;
+    for (rel, ch) in slice.char_indices() {
+        let byte_index = start_byte.saturating_add(rel);
+        if classifier.is_named_at(text, byte_index, ch) {
+            push_plain_slice(&mut parts, text, plain_start.take(), byte_index);
+            parts.push(ApprovalTextPart::Named(name_of(ch)));
+        } else if plain_start.is_none() {
+            plain_start = Some(byte_index);
         }
     }
-    if !plain.is_empty() {
-        parts.push(ApprovalTextPart::Plain(plain));
-    }
+    push_plain_slice(&mut parts, text, plain_start, end_byte);
     parts
+}
+
+fn push_plain_slice(
+    parts: &mut Vec<ApprovalTextPart>,
+    text: &str,
+    plain_start: Option<usize>,
+    plain_end: usize,
+) {
+    if let Some(start) = plain_start
+        && start < plain_end
+        && let Some(slice) = text.get(start..plain_end)
+    {
+        parts.push(ApprovalTextPart::Plain(slice.to_string()));
+    }
 }
 
 #[cfg(test)]
@@ -550,5 +660,98 @@ mod tests {
         );
         assert_eq!(parsed.cut_after_part, None);
         assert_eq!(parsed.hidden_code_units, 0);
+    }
+
+    #[test]
+    fn b30_parses_one_mib_ascii_reason_fast_with_exact_cut() {
+        const TOTAL_BYTES: usize = 1_048_576;
+        const PREFIX_BYTES: usize = MAX_UTF16_UNITS - END_UTF16_UNITS;
+        let mut text = String::with_capacity(TOTAL_BYTES);
+        text.push_str(&"p".repeat(PREFIX_BYTES));
+        text.push_str(&"m".repeat(TOTAL_BYTES - MAX_UTF16_UNITS));
+        text.push_str(&"t".repeat(END_UTF16_UNITS));
+        assert_eq!(text.len(), TOTAL_BYTES);
+
+        let started = std::time::Instant::now();
+        let parsed = ApprovalText::parse(&text);
+        let elapsed = started.elapsed();
+
+        assert_eq!(parsed.cut_after_part, Some(1));
+        assert_eq!(parsed.hidden_code_units, TOTAL_BYTES - MAX_UTF16_UNITS);
+        assert_eq!(parsed.parts.len(), 2);
+        assert_eq!(
+            parsed.parts.first().map(part_text),
+            Some("p".repeat(PREFIX_BYTES))
+        );
+        assert_eq!(
+            parsed.parts.get(1).map(part_text),
+            Some("t".repeat(END_UTF16_UNITS))
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "1 MiB ASCII parse took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn b31_parses_one_mib_invisible_chars_fast_with_exact_cut() {
+        const REPEAT_COUNT: usize = 349_525;
+        let text = "\u{200B}".repeat(REPEAT_COUNT);
+        assert!(text.len() >= 1_048_575);
+
+        let started = std::time::Instant::now();
+        let parsed = ApprovalText::parse(&text);
+        let elapsed = started.elapsed();
+
+        assert_eq!(parsed.cut_after_part, Some(START_MAX_NAMES));
+        assert_eq!(parsed.named_count(), START_MAX_NAMES + END_MAX_NAMES);
+        assert_eq!(
+            parsed.hidden_code_units,
+            REPEAT_COUNT - START_MAX_NAMES - END_MAX_NAMES
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "1 MiB invisible parse took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn b31_zero_hidden_cut_drops_last_start_span() {
+        let text = "\u{200B}".repeat(START_MAX_NAMES + 1);
+        let parsed = ApprovalText::parse(&text);
+        assert_eq!(parsed.cut_after_part, Some(START_MAX_NAMES - END_MAX_NAMES));
+        assert_eq!(parsed.hidden_code_units, 1);
+        assert_eq!(parsed.named_count(), START_MAX_NAMES);
+    }
+
+    #[test]
+    fn b30_b31_debug_redacts_agent_text() {
+        let parsed = ApprovalText::parse("secret-reason-659");
+        let debug = format!("{parsed:?}");
+        let parts_debug = format!("{:?}", parsed.parts);
+        assert!(!debug.contains("secret-reason-659"));
+        assert!(!parts_debug.contains("secret-reason-659"));
+        assert!(debug.contains("parts_len"));
+        assert!(debug.contains("cut_after_part"));
+        assert!(debug.contains("hidden_code_units"));
+    }
+
+    #[test]
+    fn b31_oversized_start_grapheme_continues_scanning_prefix() {
+        let mut text = String::from("a");
+        text.push_str(&"\u{200D}".repeat(END_MAX_NAMES + 1));
+        text.push_str(&"b".repeat(MAX_UTF16_UNITS));
+        let parsed = ApprovalText::parse(&text);
+        let prefix_len: usize = parsed
+            .parts
+            .iter()
+            .take(parsed.cut_after_part.unwrap_or(0))
+            .map(|part| match part {
+                ApprovalTextPart::Plain(plain) => plain.chars().map(char::len_utf16).sum::<usize>(),
+                ApprovalTextPart::Named(_) => 1,
+            })
+            .sum();
+        assert_eq!(prefix_len, MAX_UTF16_UNITS - END_UTF16_UNITS);
+        assert_eq!(parsed.named_count(), END_MAX_NAMES + 1);
     }
 }

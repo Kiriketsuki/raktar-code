@@ -82,7 +82,7 @@ pub struct SettingsScreen {
     pub(crate) page_scroll: ScrollHandle,
     nav_scroll: ScrollHandle,
     pub(crate) page_bar: Entity<ScrollBarView>,
-    nav_bar: Entity<ScrollBarView>,
+    pub(crate) nav_bar: Entity<ScrollBarView>,
     pub(crate) pending_scroll: PendingRowScroll,
     pub(crate) search: SettingsSearchState,
     fallback_focus: FocusHandle,
@@ -495,14 +495,7 @@ impl SettingsScreen {
             SETTINGS_NAV_WIDTH
         };
         let body = self.render_search_nav_body(theme, narrow, &self.nav_scroll, window, cx);
-        settings_scroll::nav_wrapper(
-            theme,
-            width,
-            body,
-            ScrollSource::Handle(self.nav_scroll.clone()),
-            self.nav_bar.clone(),
-            cx,
-        )
+        settings_scroll::nav_wrapper(theme, width, body)
     }
 
     pub(crate) fn render_nav_item(

@@ -140,21 +140,12 @@ pub(crate) fn page_wrapper(
         .into_any_element()
 }
 
-pub(crate) fn nav_wrapper(
-    theme: &Theme,
-    width: f32,
-    column: impl IntoElement,
-    source: ScrollSource,
-    bar: Entity<ScrollBarView>,
-    cx: &mut Context<SettingsScreen>,
-) -> AnyElement {
-    let key_bar = bar.clone();
+pub(crate) fn nav_wrapper(theme: &Theme, width: f32, column: impl IntoElement) -> AnyElement {
     div()
         .id(SETTINGS_NAV_ID)
         .debug_selector(|| SETTINGS_NAV_ID.to_string())
         .role(Role::Navigation)
         .aria_label(texts::SCREEN_TITLE)
-        .relative()
         .flex()
         .flex_col()
         .flex_none()
@@ -163,14 +154,6 @@ pub(crate) fn nav_wrapper(
         .min_h(px(0.0))
         .border_r_1()
         .border_color(rgb(theme.palette.border))
-        .on_key_down(cx.listener(
-            move |_this: &mut SettingsScreen, event: &KeyDownEvent, window, cx| {
-                if handle_scroll_key(&source, &key_bar, event, window, cx) {
-                    cx.stop_propagation();
-                }
-            },
-        ))
         .child(column)
-        .child(bar)
         .into_any_element()
 }

@@ -35,6 +35,24 @@ impl SettingsScreen {
     ) -> AnyElement {
         let header = self.render_search_nav_header(theme, narrow, window, cx);
         let column = self.render_nav_scroll_column(theme, narrow, scroll, window, cx);
+        let source = ScrollSource::Handle(scroll.clone());
+        let key_bar = self.nav_bar.clone();
+        let scroll_area = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.0))
+            .on_key_down(cx.listener(
+                move |_this: &mut SettingsScreen, event: &KeyDownEvent, window, cx| {
+                    if handle_scroll_key(&source, &key_bar, event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                },
+            ))
+            .child(column)
+            .child(self.nav_bar.clone());
         div()
             .flex()
             .flex_col()
@@ -42,7 +60,7 @@ impl SettingsScreen {
             .w_full()
             .min_h(px(0.0))
             .child(header)
-            .child(column)
+            .child(scroll_area)
             .into_any_element()
     }
 
@@ -56,6 +74,7 @@ impl SettingsScreen {
     ) -> AnyElement {
         let mut column = div()
             .id("settings-nav-scroll")
+            .debug_selector(|| "settings-nav-scroll".to_string())
             .flex()
             .flex_col()
             .flex_1()

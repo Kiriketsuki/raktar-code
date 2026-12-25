@@ -61,6 +61,11 @@ fn select_all_shortcut() -> &'static str {
     }
 }
 
+fn try_read_drafts_file(root: &Path) -> Option<BTreeMap<String, Draft>> {
+    let raw = fs::read_to_string(root.join(DRAFTS_FILE)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
 fn read_drafts_file(root: &Path) -> BTreeMap<String, Draft> {
     let raw = fs::read_to_string(root.join(DRAFTS_FILE)).expect("read drafts file");
     serde_json::from_str(&raw).expect("parse drafts file")
@@ -129,7 +134,7 @@ fn a14_b29_b30_clearing_saved_draft_removes_it_from_drafts_file(cx: &mut TestApp
 
     let cleared = wait_for(|| {
         settle_poll(&mut visual, window);
-        !read_drafts_file(dir.path()).contains_key(DRAFT_ID)
+        try_read_drafts_file(dir.path()).is_some_and(|drafts| !drafts.contains_key(DRAFT_ID))
     });
     assert!(cleared, "drafts.json drops the cleared draft on save");
 
@@ -200,13 +205,17 @@ fn b30_clearing_draft_with_stored_choice_keeps_it_in_drafts_file(cx: &mut TestAp
 
     let saved = wait_for(|| {
         settle_poll(&mut visual, window);
-        read_drafts_file(dir.path())
-            .get(CHOICE_DRAFT_ID)
-            .is_some_and(|draft| {
+        try_read_drafts_file(dir.path()).is_some_and(|drafts| {
+            drafts.get(CHOICE_DRAFT_ID).is_some_and(|draft| {
                 draft.text.is_empty() && draft.permission_mode.as_deref() == Some(STORED_MODE)
             })
+        })
     });
     assert!(saved, "draft with stored choice stays in drafts.json");
+    let on_disk = read_drafts_file(dir.path());
+    assert!(on_disk.get(CHOICE_DRAFT_ID).is_some_and(|draft| {
+        draft.text.is_empty() && draft.permission_mode.as_deref() == Some(STORED_MODE)
+    }));
 }
 
 #[gpui::test]
@@ -218,7 +227,7 @@ fn b29_b30_open_cleared_draft_keeps_working_and_new_text_saves_it_again(cx: &mut
 
     let cleared = wait_for(|| {
         settle_poll(&mut visual, window);
-        !read_drafts_file(dir.path()).contains_key(DRAFT_ID)
+        try_read_drafts_file(dir.path()).is_some_and(|drafts| !drafts.contains_key(DRAFT_ID))
     });
     assert!(cleared, "cleared open draft leaves drafts.json");
 
@@ -240,11 +249,16 @@ fn b29_b30_open_cleared_draft_keeps_working_and_new_text_saves_it_again(cx: &mut
 
     let resaved = wait_for(|| {
         settle_poll(&mut visual, window);
-        read_drafts_file(dir.path())
-            .get(DRAFT_ID)
-            .is_some_and(|draft| draft.text == NEW_TEXT)
+        try_read_drafts_file(dir.path())
+            .is_some_and(|drafts| drafts.get(DRAFT_ID).is_some_and(|d| d.text == NEW_TEXT))
     });
     assert!(resaved, "new text in the open draft saves it again");
+    assert_eq!(
+        read_drafts_file(dir.path())
+            .get(DRAFT_ID)
+            .map(|draft| draft.text.as_str()),
+        Some(NEW_TEXT)
+    );
 }
 
 #[gpui::test]
@@ -266,7 +280,8 @@ fn b29_b72_discard_and_undo_removes_then_restores_draft_in_file(cx: &mut TestApp
 
     let removed = wait_for(|| {
         settle_poll(&mut visual, window);
-        !read_drafts_file(dir.path()).contains_key(DISCARD_DRAFT_ID)
+        try_read_drafts_file(dir.path())
+            .is_some_and(|drafts| !drafts.contains_key(DISCARD_DRAFT_ID))
     });
     assert!(removed, "discarded draft leaves drafts.json");
 
@@ -278,11 +293,19 @@ fn b29_b72_discard_and_undo_removes_then_restores_draft_in_file(cx: &mut TestApp
 
     let restored = wait_for(|| {
         settle_poll(&mut visual, window);
-        read_drafts_file(dir.path())
-            .get(DISCARD_DRAFT_ID)
-            .is_some_and(|draft| draft.text == DISCARD_TEXT)
+        try_read_drafts_file(dir.path()).is_some_and(|drafts| {
+            drafts
+                .get(DISCARD_DRAFT_ID)
+                .is_some_and(|draft| draft.text == DISCARD_TEXT)
+        })
     });
     assert!(restored, "undo restores the discarded draft to drafts.json");
+    assert_eq!(
+        read_drafts_file(dir.path())
+            .get(DISCARD_DRAFT_ID)
+            .map(|draft| draft.text.as_str()),
+        Some(DISCARD_TEXT)
+    );
 }
 
 #[gpui::test]
@@ -311,7 +334,7 @@ fn e12_failed_clear_save_keeps_previous_file_and_clears_after_retry(cx: &mut Tes
     fs::remove_dir(&blocker).expect("free draft temp");
     let cleared = wait_for(|| {
         settle_poll(&mut visual, window);
-        !read_drafts_file(dir.path()).contains_key(DRAFT_ID)
+        try_read_drafts_file(dir.path()).is_some_and(|drafts| !drafts.contains_key(DRAFT_ID))
     });
     assert!(cleared, "retry removes the cleared draft after disk frees");
 }

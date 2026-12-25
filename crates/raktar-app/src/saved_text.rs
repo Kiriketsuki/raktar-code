@@ -5,7 +5,7 @@ use std::fmt;
 
 use crate::local_state::{
     Draft, LocalState, PromotionTarget, SavedThreadTexts, ThreadTextEntry, ThreadTextKey,
-    debug_text_len, drafts_for_storage, link_draft_for_send,
+    debug_text_len, link_draft_for_send,
 };
 use crate::storage::{LocalStateStore, StorageError};
 
@@ -212,8 +212,7 @@ pub fn save_before_send<S: LocalStateStore + ?Sized>(
                 return Err(SaveBeforeSendError::DraftNotFound);
             }
             let next = link_draft_for_send(state.clone(), &draft_id, target, &message_id);
-            let kept = drafts_for_storage(&next.drafts);
-            store.save_drafts(&kept)?;
+            store.save_drafts(&next.drafts)?;
             Ok(next)
         }
     }

@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use crate::local_state::{
     Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, ThreadTextKey, WriteSchedule,
-    cancel_thread_text_write, drafts_for_storage, flush_writes, link_draft_for_send,
-    record_write_outcomes, reschedule_thread_text_now, schedule_draft_write,
-    schedule_last_choice_write, schedule_sidebar_write, schedule_thread_text_write,
-    set_draft_text as set_draft_text_in_state, take_due_writes,
+    cancel_thread_text_write, flush_writes, link_draft_for_send, record_write_outcomes,
+    reschedule_thread_text_now, schedule_draft_write, schedule_last_choice_write,
+    schedule_sidebar_write, schedule_thread_text_write, set_draft_text as set_draft_text_in_state,
+    take_due_writes,
 };
 use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
@@ -655,7 +655,7 @@ impl StateWriteRunner {
     fn task_for(&self, due: DueWrites) -> WriteTask {
         WriteTask {
             sidebar: due.sidebar.then(|| self.state.sidebar.clone()),
-            drafts: due.drafts.then(|| drafts_for_storage(&self.state.drafts)),
+            drafts: due.drafts.then(|| self.state.drafts.clone()),
             thread_texts: due.thread_texts.then(|| self.state.thread_texts.clone()),
             last_choice: due
                 .last_choice

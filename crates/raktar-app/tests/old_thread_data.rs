@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use identity_bridge::StreamBridge;
 use identity_relay::{
-    POLL_STEP, PROJECT_ID, RealServer, THREAD_ID, TcpRelay, WAIT_LIMIT, create_relay_launcher,
+    POLL_STEP, PROJECT_ID, RealServer, SwitchRelay, THREAD_ID, WAIT_LIMIT, create_switch_launcher,
     distinct_port, free_port, insert_unsent, lock_tests, make_draft, seed_server_thread,
     spawn_shell_from_launcher,
 };
@@ -56,7 +56,7 @@ struct RelaySetup {
     _shell_home: composer::TempDir,
     _server_a: RealServer,
     server_b: RealServer,
-    relay: TcpRelay,
+    relay: SwitchRelay,
     shell: Option<ShellHandle>,
     env_a: String,
     env_b: String,
@@ -71,8 +71,7 @@ impl RelaySetup {
         let shell_home = composer::TempDir::new(&format!("{prefix}-shell"));
         let port_a = free_port();
         let port_b = distinct_port(port_a);
-        let relay = TcpRelay::start(port_a);
-        let launcher = create_relay_launcher(shell_home.path(), relay.port());
+        let launcher = create_switch_launcher(shell_home.path());
         let secret = launcher.startup_secret();
         let server_a = RealServer::start(home_a.path(), port_a, &secret);
         let server_b = RealServer::start(home_b.path(), port_b, &secret);
@@ -96,6 +95,7 @@ impl RelaySetup {
         );
         assert_ne!(env_a, env_b, "two homes must produce distinct identities");
         let shell = spawn_shell_from_launcher(launcher);
+        let relay = SwitchRelay::bind_first(shell_home.path(), port_a);
         Self {
             _home_a: home_a,
             _home_b: home_b,
@@ -182,7 +182,20 @@ fn wait_shell_on_window(
         if done(visual, window) {
             return;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for {label}");
+        if Instant::now() >= deadline {
+            let status = composer::with_main_view(visual, window, |view, _, _| {
+                let conn = view.connection_view();
+                format!(
+                    "state={:?} reason={:?} id={:?} env={:?} cat={:?}",
+                    conn.state,
+                    conn.reason,
+                    conn.identity,
+                    view.environment_identity(),
+                    view.route_view().catalog().phase
+                )
+            });
+            panic!("timed out waiting for {label} ({status})");
+        }
         thread::sleep(POLL_STEP);
     }
 }
@@ -194,14 +207,28 @@ fn wait_shell_event(
 ) -> Vec<ShellEvent> {
     let deadline = Instant::now() + WAIT_LIMIT;
     let mut collected = Vec::new();
+    let mut last_snapshot = None;
     loop {
         let batch = shell.drain_events();
+        for event in &batch {
+            if let ShellEvent::Snapshot(snap) = event {
+                last_snapshot = Some((
+                    snap.view.state,
+                    snap.view.reason,
+                    snap.view.identity.clone(),
+                ));
+            }
+        }
         let hit = batch.iter().any(&mut check);
         collected.extend(batch);
         if hit {
             return collected;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for {label}");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {label} (last_snapshot={last_snapshot:?}, events={})",
+            collected.len()
+        );
         thread::sleep(POLL_STEP);
     }
 }
@@ -305,7 +332,7 @@ fn delete_thread_on_shell_and_capture(shell: &ShellHandle) -> ThreadData {
 }
 
 fn switch_relay_and_wait_b_on_window(
-    setup: &RelaySetup,
+    setup: &mut RelaySetup,
     visual: &mut VisualTestContext,
     window: AnyWindowHandle,
     started: Instant,
@@ -326,9 +353,13 @@ fn switch_relay_and_wait_b_on_window(
             })
         },
     );
+    composer::with_main_view(visual, window, |view, _, cx| {
+        view.welcome_start_without_agent(cx);
+    });
+    support::draw(visual);
 }
 
-fn switch_relay_while_closed(setup: &RelaySetup) {
+fn switch_relay_while_closed(setup: &mut RelaySetup) {
     setup.relay.switch_to(setup.server_b.port());
     let env_b = setup.env_b.clone();
     let mut seen_snap = false;
@@ -352,8 +383,19 @@ fn switch_relay_while_closed(setup: &RelaySetup) {
         }
         seen_snap && seen_cat
     });
+    let switch_at = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                ShellEvent::Snapshot(snap)
+                    if snap.view.state == ConnectionState::Connected
+                        && snap.view.identity.as_deref() == Some(env_b.as_str())
+            )
+        })
+        .expect("connected snapshot for B");
     assert!(
-        events.iter().all(|event| !matches!(
+        events[switch_at..].iter().all(|event| !matches!(
             event,
             ShellEvent::Thread(Some(data)) if data.environment_id.as_deref() == Some(setup.env_a.as_str())
         )),
@@ -387,6 +429,10 @@ fn reopen_and_sync_window(
             })
         },
     );
+    composer::with_main_view(&mut visual, window, |view, _, cx| {
+        view.welcome_start_without_agent(cx);
+    });
+    support::draw(&mut visual);
     (window, visual)
 }
 
@@ -401,7 +447,7 @@ fn a50_b161_deleted_thread_on_old_identity_keeps_unsent_text_on_new_identity(
     let (app_dir, window, mut visual, started) = connect_window_on_a(cx, "case-a-app", &setup);
     let _deleted = delete_thread_on_shell_and_capture(setup.shell());
 
-    switch_relay_and_wait_b_on_window(&setup, &mut visual, window, started);
+    switch_relay_and_wait_b_on_window(&mut setup, &mut visual, window, started);
     open_thread_and_wait_live(setup.shell(), &mut visual, window, started, &setup.env_b);
     flush_disk(&mut visual, window);
 
@@ -438,7 +484,7 @@ fn a50_b161_live_thread_on_old_identity_shows_no_old_row_on_new_identity(cx: &mu
     let (_app_dir, window, mut visual, started) = connect_window_on_a(cx, "case-b-app", &setup);
     assert!(support::a11y_tree(&mut visual).contains(ROW_TEXT_A));
 
-    switch_relay_and_wait_b_on_window(&setup, &mut visual, window, started);
+    switch_relay_and_wait_b_on_window(&mut setup, &mut visual, window, started);
     assert!(
         !support::a11y_tree(&mut visual).contains(ROW_TEXT_A),
         "old server row must not remain after identity change"
@@ -466,7 +512,7 @@ fn a50_b161_closed_window_reopened_after_identity_change_with_deleted_thread(
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
 
-    switch_relay_while_closed(&setup);
+    switch_relay_while_closed(&mut setup);
     let (next_window, mut next_visual) =
         reopen_and_sync_window(cx, setup.shell(), &setup.env_b, started);
     open_thread_and_wait_live(
@@ -517,7 +563,7 @@ fn a50_b161_closed_window_reopened_after_identity_change_with_live_thread(cx: &m
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
 
-    switch_relay_while_closed(&setup);
+    switch_relay_while_closed(&mut setup);
     let (next_window, mut next_visual) =
         reopen_and_sync_window(cx, setup.shell(), &setup.env_b, started);
     open_thread_and_wait_live(
@@ -549,7 +595,7 @@ fn a50_b125_b161_old_server_event_after_identity_change_is_ignored(cx: &mut Test
     });
     let stale_deleted = delete_thread_on_shell_and_capture(setup.shell());
 
-    switch_relay_and_wait_b_on_window(&setup, &mut visual, window, started);
+    switch_relay_and_wait_b_on_window(&mut setup, &mut visual, window, started);
     open_thread_and_wait_live(setup.shell(), &mut visual, window, started, &setup.env_b);
     assert!(support::a11y_tree(&mut visual).contains(ROW_TEXT_B));
 

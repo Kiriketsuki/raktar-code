@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px, size};
 use identity_relay::{
-    POLL_STEP, PROJECT_TITLE, RealServer, THREAD_ID, TcpRelay, WAIT_LIMIT, create_relay_launcher,
-    distinct_port, free_port, insert_unsent, lock_tests, make_draft, run_future,
-    seed_server_thread, spawn_shell_from_launcher, start_raw_client, wait_client_identity,
+    POLL_STEP, PROJECT_TITLE, RealServer, SwitchRelay, THREAD_ID, WAIT_LIMIT,
+    create_switch_launcher, distinct_port, free_port, insert_unsent, lock_tests, make_draft,
+    run_future, seed_server_thread, spawn_shell_from_launcher, start_raw_client,
+    wait_client_identity,
 };
 use raktar_app::add_step;
 use raktar_app::add_step_model::{ProjectCreateCall, ProjectCreateRequest};
@@ -55,7 +56,7 @@ struct LiveWindowRig {
     app_dir: composer::TempDir,
     _server_a: RealServer,
     server_b: RealServer,
-    relay: TcpRelay,
+    relay: SwitchRelay,
     env_a: String,
     env_b: String,
     window: AnyWindowHandle,
@@ -135,8 +136,7 @@ fn start_rig(
     let app_dir = composer::TempDir::new(&format!("{prefix}-app"));
     let port_a = free_port();
     let port_b = distinct_port(port_a);
-    let relay = TcpRelay::start(port_a);
-    let launcher = create_relay_launcher(shell_home.path(), relay.port());
+    let launcher = create_switch_launcher(shell_home.path());
     let secret = launcher.startup_secret();
     let server_a = RealServer::start(home_a.path(), port_a, &secret);
     let server_b = RealServer::start(home_b.path(), port_b, &secret);
@@ -145,6 +145,7 @@ fn start_rig(
     assert_ne!(env_a, env_b);
     prep_store(app_dir.path(), &env_a, &env_b);
     let shell = spawn_shell_from_launcher(launcher);
+    let relay = SwitchRelay::bind_first(shell_home.path(), port_a);
     let (window, visual) = open_window_with_shell(cx, app_dir.path(), shell);
     LiveWindowRig {
         _home_a: home_a,
@@ -180,14 +181,35 @@ impl LiveWindowRig {
             if done(&mut self.visual, self.window) {
                 return;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            if Instant::now() >= deadline {
+                let status = composer::with_main_view(&mut self.visual, self.window, |v, _, _| {
+                    let conn = v.connection_view();
+                    format!(
+                        "state={:?} reason={:?} id={:?} env={:?} cat={:?}",
+                        conn.state,
+                        conn.reason,
+                        conn.identity,
+                        v.environment_identity(),
+                        v.route_view().catalog().phase
+                    )
+                });
+                panic!("timed out waiting for {label} ({status})");
+            }
             thread::sleep(POLL_STEP);
         }
     }
 
-    fn wait_live_env(&mut self, expected_env: &str, require_t1: bool) {
+    fn dismiss_welcome(&mut self) {
+        composer::with_main_view(&mut self.visual, self.window, |view, _, cx| {
+            view.welcome_start_without_agent(cx);
+        });
+        support::draw(&mut self.visual);
+    }
+
+    fn wait_live_env(&mut self, server_label: &str, expected_env: &str, require_t1: bool) {
         let expected = expected_env.to_string();
-        self.wait_until("live environment and catalog", |vis, win| {
+        let label = format!("live environment and catalog on {server_label}");
+        self.wait_until(&label, |vis, win| {
             composer::with_main_view(vis, win, |view, _, _| {
                 let id_ok = view.connection_identity() == Some(expected.as_str());
                 let env_ok = view.environment_identity() == Some(expected.as_str());
@@ -196,6 +218,7 @@ impl LiveWindowRig {
                 id_ok && env_ok && cat_ok
             })
         });
+        self.dismiss_welcome();
     }
 
     fn open_thread_a_and_wait(&mut self) {
@@ -261,7 +284,7 @@ fn b161_open_thread_t1_on_both_servers_replaces_window_and_click_loads_b(cx: &mu
             store.save_thread_texts(&texts).expect("save texts");
         },
     );
-    rig.wait_live_env(&rig.env_a.clone(), true);
+    rig.wait_live_env("server A", &rig.env_a.clone(), true);
     rig.open_thread_a_and_wait();
     assert!(support::a11y_tree(&mut rig.visual).contains(ROW_TEXT_A));
     assert_eq!(
@@ -270,7 +293,7 @@ fn b161_open_thread_t1_on_both_servers_replaces_window_and_click_loads_b(cx: &mu
     );
 
     rig.relay.switch_to(rig.server_b.port());
-    rig.wait_live_env(&rig.env_b.clone(), true);
+    rig.wait_live_env("server B", &rig.env_b.clone(), true);
 
     let route_after =
         composer::with_main_view(&mut rig.visual, rig.window, |v, _, _| v.route().clone());
@@ -325,12 +348,12 @@ fn b161_open_thread_t1_absent_on_b_shows_home_not_loading(cx: &mut TestAppContex
         |url, sec, _| read_identity(url, sec),
         |_, _, _| {},
     );
-    rig.wait_live_env(&rig.env_a.clone(), true);
+    rig.wait_live_env("server A", &rig.env_a.clone(), true);
     rig.open_thread_a_and_wait();
     assert!(support::a11y_tree(&mut rig.visual).contains(ROW_TEXT_A));
 
     rig.relay.switch_to(rig.server_b.port());
-    rig.wait_live_env(&rig.env_b.clone(), false);
+    rig.wait_live_env("server B", &rig.env_b.clone(), false);
 
     let (route, result) = composer::with_main_view(&mut rig.visual, rig.window, |v, _, _| {
         (v.route().clone(), v.route_view().result())
@@ -360,7 +383,7 @@ fn b161_open_draft_of_a_is_removed_with_no_project_a_draft_on_b(cx: &mut TestApp
             store.save_drafts(&drafts).expect("save draft A");
         },
     );
-    rig.wait_live_env(&rig.env_a.clone(), false);
+    rig.wait_live_env("server A", &rig.env_a.clone(), false);
     composer::with_main_view(&mut rig.visual, rig.window, |view, win, cx| {
         view.open_route(
             Route::Draft {
@@ -377,7 +400,7 @@ fn b161_open_draft_of_a_is_removed_with_no_project_a_draft_on_b(cx: &mut TestApp
     );
 
     rig.relay.switch_to(rig.server_b.port());
-    rig.wait_live_env(&rig.env_b.clone(), false);
+    rig.wait_live_env("server B", &rig.env_b.clone(), false);
 
     let settled = composer::wait_for(|| {
         let pending = composer::with_main_view(&mut rig.visual, rig.window, |v, _, cx| {

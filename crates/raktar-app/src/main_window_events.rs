@@ -20,6 +20,10 @@ use crate::shell_runner::{ShellEvent, ShellSnapshot};
 use crate::thread_data::{non_empty_identity, thread_data_fits_identity};
 
 impl MainWindow {
+    pub fn connection_view(&self) -> &crate::local_connection::LocalConnectionView {
+        &self.state.connection
+    }
+
     pub fn connection_identity(&self) -> Option<&str> {
         self.state.connection.identity.as_deref()
     }

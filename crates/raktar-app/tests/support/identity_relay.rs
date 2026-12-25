@@ -1,4 +1,4 @@
-//! Real-server and TCP-relay helpers for testing `LocalConnectionShell` identity switches.
+//! Real-server and two-address TCP-relay helpers for `LocalConnectionShell` identity switches.
 
 use std::fs;
 use std::future::Future;
@@ -9,7 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
     Arc, Mutex, MutexGuard,
     mpsc::{self, Receiver},
@@ -39,6 +39,7 @@ pub const STOP_WAIT_LIMIT: Duration = Duration::from_secs(5);
 pub const POLL_STEP: Duration = Duration::from_millis(25);
 const EXIT_POLL_STEP: Duration = Duration::from_millis(10);
 const RELAY_ACCEPT_STEP: Duration = Duration::from_millis(10);
+const BIND_WAIT_LIMIT: Duration = Duration::from_secs(5);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const PROJECT_ID: &str = "p1";
@@ -163,65 +164,65 @@ fn wait_child_exit(child: &mut Child, limit: Duration) -> bool {
     !matches!(child.try_wait(), Ok(None))
 }
 
-/// Local TCP relay on one fixed port so a real `LocalConnectionShell` can switch servers.
-pub struct TcpRelay {
+struct PortRelay {
     port: u16,
-    target_port: Arc<AtomicU16>,
     stopped: Arc<AtomicBool>,
     sockets: Arc<Mutex<Vec<TcpStream>>>,
 }
 
-impl TcpRelay {
-    pub fn start(initial_target_port: u16) -> Self {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind relay");
-        let port = listener.local_addr().expect("relay addr").port();
+impl PortRelay {
+    fn start_on_port(listen_port: u16, target_port: u16) -> Self {
+        let listener = bind_port_with_retry(listen_port);
         listener.set_nonblocking(true).expect("relay nonblocking");
-        let target_port = Arc::new(AtomicU16::new(initial_target_port));
         let stopped = Arc::new(AtomicBool::new(false));
         let sockets = Arc::new(Mutex::new(Vec::new()));
-        let accept_target = Arc::clone(&target_port);
         let accept_stop = Arc::clone(&stopped);
         let accept_sockets = Arc::clone(&sockets);
         thread::spawn(move || {
-            relay_accept_loop(listener, accept_target, accept_stop, accept_sockets)
+            relay_accept_loop(listener, target_port, accept_stop, accept_sockets)
         });
         Self {
-            port,
-            target_port,
+            port: listen_port,
             stopped,
             sockets,
         }
     }
 
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
-    pub fn switch_to(&self, next_target_port: u16) {
-        self.target_port.store(next_target_port, Ordering::SeqCst);
+    fn close_active_sockets(&self) {
         close_all_sockets(&self.sockets);
     }
 }
 
-impl Drop for TcpRelay {
+impl Drop for PortRelay {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::SeqCst);
         close_all_sockets(&self.sockets);
     }
 }
 
+fn bind_port_with_retry(port: u16) -> TcpListener {
+    let deadline = Instant::now() + BIND_WAIT_LIMIT;
+    loop {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => return listener,
+            Err(error) if Instant::now() < deadline => {
+                let _ = error;
+                thread::sleep(EXIT_POLL_STEP);
+            }
+            Err(error) => panic!("bind relay port {port} failed: {error}"),
+        }
+    }
+}
+
 fn relay_accept_loop(
     listener: TcpListener,
-    target_port: Arc<AtomicU16>,
+    target_port: u16,
     stopped: Arc<AtomicBool>,
     sockets: Arc<Mutex<Vec<TcpStream>>>,
 ) {
     while !stopped.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((client, _)) => {
-                let target = target_port.load(Ordering::SeqCst);
-                spawn_relay_pair(client, target, Arc::clone(&sockets));
-            }
+            Ok((client, _)) => spawn_relay_pair(client, target_port, Arc::clone(&sockets)),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(RELAY_ACCEPT_STEP);
             }
@@ -267,10 +268,109 @@ fn close_all_sockets(sockets: &Mutex<Vec<TcpStream>>) {
     }
 }
 
+/// Two-address launcher relay that switches servers via a real restart and new readiness report.
+pub struct SwitchRelay {
+    signal_dir: PathBuf,
+    first: Option<PortRelay>,
+    second: Option<PortRelay>,
+}
+
+impl SwitchRelay {
+    pub fn bind_first(signal_dir: &Path, target_a: u16) -> Self {
+        let port_1 = wait_launch_port(&signal_dir.join("launch1.json"), "launch 1");
+        let first = PortRelay::start_on_port(port_1, target_a);
+        touch_file(&signal_dir.join("ready1"));
+        Self {
+            signal_dir: signal_dir.to_path_buf(),
+            first: Some(first),
+            second: None,
+        }
+    }
+
+    pub fn switch_to(&mut self, target_b: u16) {
+        let port_1 = self.first.as_ref().map(|relay| relay.port);
+        if let Some(relay) = self.first.as_ref() {
+            relay.close_active_sockets();
+        }
+        // Keep port_1 bound until launch 2 picks its port so the launcher chooses a new address.
+        touch_file(&self.signal_dir.join("exit1"));
+        let port_2 = wait_launch_port(&self.signal_dir.join("launch2.json"), "launch 2");
+        assert_ne!(
+            Some(port_2),
+            port_1,
+            "second server launch must pick a distinct local port"
+        );
+        self.second = Some(PortRelay::start_on_port(port_2, target_b));
+        self.first = None;
+        touch_file(&self.signal_dir.join("ready2"));
+    }
+}
+
+impl Drop for SwitchRelay {
+    fn drop(&mut self) {
+        let _ = fs::write(self.signal_dir.join("ready1"), b"1");
+        let _ = fs::write(self.signal_dir.join("exit1"), b"1");
+        let _ = fs::write(self.signal_dir.join("ready2"), b"1");
+        self.first = None;
+        self.second = None;
+    }
+}
+
+fn touch_file(path: &Path) {
+    fs::write(path, b"1").expect("write signal file");
+}
+
+fn wait_launch_port(path: &Path, label: &str) -> u16 {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(text.trim())
+            && let Some(port) = value.get("port").and_then(serde_json::Value::as_u64)
+            && let Ok(port) = u16::try_from(port)
+        {
+            return port;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {label}");
+        thread::sleep(POLL_STEP);
+    }
+}
+
 #[cfg(windows)]
 fn write_probe_script(home: &Path) -> PathBuf {
     let path = home.join("probe.cmd");
-    let script = "@echo off\r\nset /p _=\r\necho {\"protocol_version\":1,\"state\":\"ready\"}\r\nset /p _=\r\n";
+    let sig = home.to_string_lossy();
+    let script = format!(
+        "@echo off\r\n\
+         setlocal EnableDelayedExpansion\r\n\
+         set \"SIG={sig}\"\r\n\
+         set /p \"line=\"\r\n\
+         if exist \"%SIG%\\launch1.json\" goto second\r\n\
+         >\"%SIG%\\launch1.tmp\" echo !line!\r\n\
+         move /y \"%SIG%\\launch1.tmp\" \"%SIG%\\launch1.json\" >nul\r\n\
+         :wait_r1\r\n\
+         if not exist \"%SIG%\\ready1\" (\r\n\
+           ping -n 2 127.0.0.1 >nul\r\n\
+           goto wait_r1\r\n\
+         )\r\n\
+         echo {{\"protocol_version\":1,\"state\":\"ready\"}}\r\n\
+         :wait_e1\r\n\
+         if not exist \"%SIG%\\exit1\" (\r\n\
+           ping -n 2 127.0.0.1 >nul\r\n\
+           goto wait_e1\r\n\
+         )\r\n\
+         exit /b 1\r\n\
+         :second\r\n\
+         >\"%SIG%\\launch2.tmp\" echo !line!\r\n\
+         move /y \"%SIG%\\launch2.tmp\" \"%SIG%\\launch2.json\" >nul\r\n\
+         :wait_r2\r\n\
+         if not exist \"%SIG%\\ready2\" (\r\n\
+           ping -n 2 127.0.0.1 >nul\r\n\
+           goto wait_r2\r\n\
+         )\r\n\
+         echo {{\"protocol_version\":1,\"state\":\"ready\"}}\r\n\
+         set /p \"_=\"\r\n\
+         exit /b 0\r\n"
+    );
     fs::write(&path, script).expect("write probe script");
     path
 }
@@ -280,7 +380,27 @@ fn write_probe_script(home: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
     let path = home.join("probe.sh");
-    let script = "#!/bin/sh\nIFS= read -r _\nprintf '{\"protocol_version\":1,\"state\":\"ready\"}\\n'\nIFS= read -r _\n";
+    let sig = home.to_string_lossy();
+    let script = format!(
+        "#!/bin/sh\n\
+         SIG='{sig}'\n\
+         IFS= read -r line\n\
+         if [ ! -f \"$SIG/launch1.json\" ]; then\n\
+           printf '%s\\n' \"$line\" > \"$SIG/launch1.tmp\"\n\
+           mv \"$SIG/launch1.tmp\" \"$SIG/launch1.json\"\n\
+           while [ ! -f \"$SIG/ready1\" ]; do sleep 0.02; done\n\
+           printf '{{\"protocol_version\":1,\"state\":\"ready\"}}\\n'\n\
+           while [ ! -f \"$SIG/exit1\" ]; do sleep 0.02; done\n\
+           exit 1\n\
+         else\n\
+           printf '%s\\n' \"$line\" > \"$SIG/launch2.tmp\"\n\
+           mv \"$SIG/launch2.tmp\" \"$SIG/launch2.json\"\n\
+           while [ ! -f \"$SIG/ready2\" ]; do sleep 0.02; done\n\
+           printf '{{\"protocol_version\":1,\"state\":\"ready\"}}\\n'\n\
+           IFS= read -r _\n\
+           exit 0\n\
+         fi\n"
+    );
     fs::write(&path, script).expect("write probe script");
     let mut perms = fs::metadata(&path).expect("probe metadata").permissions();
     perms.set_mode(0o755);
@@ -288,9 +408,8 @@ fn write_probe_script(home: &Path) -> PathBuf {
     path
 }
 
-pub fn create_relay_launcher(home: &Path, relay_port: u16) -> LocalServerLauncher {
-    let mut config = LauncherConfig::new(home.to_path_buf());
-    config.configured_port = Some(relay_port);
+pub fn create_switch_launcher(home: &Path) -> LocalServerLauncher {
+    let config = LauncherConfig::new(home.to_path_buf());
     LocalServerLauncher::with_binary(config, write_probe_script(home)).expect("relay launcher")
 }
 

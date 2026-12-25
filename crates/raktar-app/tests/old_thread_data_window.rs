@@ -518,6 +518,21 @@ fn b161_late_project_create_and_send_message_answers_do_nothing_in_new_window(
     assert_eq!(project_call.ids.lock().expect("ids").len(), 1);
 }
 
+fn open_and_type_rename(rig: &mut LiveWindowRig, target: RenameTarget, text: &str) {
+    composer::with_main_view(&mut rig.visual, rig.window, |v, win, cx| {
+        v.start_thread_rename(THREAD_ID, target, win, cx);
+    });
+    support::draw(&mut rig.visual);
+    support::draw(&mut rig.visual);
+    let focused = composer::with_main_view(&mut rig.visual, rig.window, |v, win, cx| {
+        let field = v.thread_rename_field().expect("rename field");
+        field.read(cx).focus_handle().is_focused(win)
+    });
+    assert!(focused, "rename field must exist and hold focus");
+    rig.visual.simulate_input(text);
+    support::draw(&mut rig.visual);
+}
+
 /// Review 2 test 1: gate in app_lifecycle blocks rename commands and composer saves until replace_root.
 #[gpui::test]
 fn b161_pending_replacement_gate_blocks_rename_and_composer_writes(cx: &mut TestAppContext) {
@@ -525,12 +540,11 @@ fn b161_pending_replacement_gate_blocks_rename_and_composer_writes(cx: &mut Test
     let mut rig = seed_both_t1_rig(cx);
     rig.wait_live_env("server A", &rig.env_a.clone(), true);
     rig.open_thread_a_and_wait();
-    composer::with_main_view(&mut rig.visual, rig.window, |v, win, cx| {
+    composer::with_main_view(&mut rig.visual, rig.window, |v, _, cx| {
         v.replace_composer_text("typed on A", cx);
-        v.start_thread_rename(THREAD_ID, RenameTarget::TopBar, win, cx);
-        let field = v.thread_rename_field().expect("rename field");
-        field.update(cx, |f, cx| f.set_value("Leaked Title A", win, cx));
-        // Switch A -> B in one step and immediately attempt rename commit + composer save before replace_root.
+    });
+    open_and_type_rename(&mut rig, RenameTarget::TopBar, "Leaked Title A");
+    composer::with_main_view(&mut rig.visual, rig.window, |v, win, cx| {
         v.apply_shell_event(
             support::connected_snapshot("env-pending-b"),
             Duration::ZERO,
@@ -543,7 +557,7 @@ fn b161_pending_replacement_gate_blocks_rename_and_composer_writes(cx: &mut Test
     settle_writes(&mut rig.visual, rig.window);
     let saved = FileStateStore::new(rig.app_dir.path()).load_state();
     assert!(!saved.thread_texts.environments.contains_key(&rig.env_a));
-    // Prove server A never received the blocked rename, and a command after replacement goes out.
+
     rig.wait_live_env("server A", &rig.env_a.clone(), true);
     let title_unchanged = composer::with_main_view(&mut rig.visual, rig.window, |v, _, _| {
         v.route_view()
@@ -552,12 +566,7 @@ fn b161_pending_replacement_gate_blocks_rename_and_composer_writes(cx: &mut Test
             .map(|t| t.title.clone())
     });
     assert_eq!(title_unchanged.as_deref(), Some(TITLE_A));
-    composer::with_main_view(&mut rig.visual, rig.window, |v, win, cx| {
-        v.start_thread_rename(THREAD_ID, RenameTarget::SidebarRow, win, cx);
-        let field = v.thread_rename_field().expect("rename field after replace");
-        field.update(cx, |f, cx| f.set_value("After Replace Title", win, cx));
-    });
-    support::draw(&mut rig.visual);
+    open_and_type_rename(&mut rig, RenameTarget::SidebarRow, "After Replace Title");
     support::press(&mut rig.visual, "enter");
     rig.wait_until("rename after replacement applied", |vis, win| {
         composer::with_main_view(vis, win, |v, _, _| {

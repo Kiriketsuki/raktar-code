@@ -19,7 +19,7 @@ use crate::chooser_model::{
     ChoiceContext, ChooserInput, ChooserViewModel, ComposerTextState, chooser_view_model,
 };
 use crate::chooser_texts;
-use crate::chooser_view::{ChooserEvent, ComposerRowTargets, render_composer_row};
+use crate::chooser_view::{ChooserEvent, ComposerRowTargets, PopupAnchor, render_composer_row};
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::{TextCheck, thread_provider};
 use crate::composer_row_layout::composer_row_layout;
@@ -31,8 +31,8 @@ use crate::model_choice::{
 };
 use crate::notices::{Notice, NoticeKind};
 use crate::permission_mode_view::{
-    ModeCommandOutcome, ModePlacement, ModeSendDecision, PermissionModeCommand,
-    SetPermissionModeCall, ThreadModeState, failure_notice, thread_record_mode, uncertain_notice,
+    ModeCommandOutcome, ModeSendDecision, PermissionModeCommand, SetPermissionModeCall,
+    ThreadModeState, failure_notice, thread_record_mode, uncertain_notice,
     with_draft_permission_mode,
 };
 use crate::route_view::Route;
@@ -427,7 +427,8 @@ impl MainWindow {
         let Some(popup) = self.composer.popup.clone() else {
             return div();
         };
-        let layout = composer_row_layout(width, view.mode_placement != ModePlacement::ChooserOnly);
+        let layout = composer_row_layout(width, view.mode_placement);
+        let row_popup = (self.composer.chooser_anchor != PopupAnchor::BelowMode).then_some(popup);
         let changing = self.composer_mode_changing();
         let (stop, stop_click) = self.stop_action(cx);
         let targets = ComposerRowTargets {
@@ -460,7 +461,7 @@ impl MainWindow {
             popup_anchor: self.composer.chooser_anchor,
             focus_origin: window_focus_origin(window, cx),
         };
-        render_composer_row(theme, view, layout, changing, popup, targets)
+        render_composer_row(theme, view, layout, changing, row_popup, targets)
     }
 
     fn stop_action(

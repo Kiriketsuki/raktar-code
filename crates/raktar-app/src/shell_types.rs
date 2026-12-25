@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use raktar_client::{ClientError, FileContentResult, FileDiffResult};
+use raktar_client::{ClientError, FileContentResult, FileDiffResult, HistoryPageReply};
 
 use crate::local_connection::LocalConnectionView;
 
@@ -57,5 +57,15 @@ pub struct FileDiffReply(pub Result<FileDiffResult, ClientError>);
 impl fmt::Debug for FileDiffReply {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("FileDiffReply(<redacted>)")
+    }
+}
+
+/// Reply of one thread history page read without item text in Debug output.
+#[derive(Clone, PartialEq)]
+pub struct HistoryPageResult(pub Result<HistoryPageReply, ClientError>);
+
+impl fmt::Debug for HistoryPageResult {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("HistoryPageResult(<redacted>)")
     }
 }

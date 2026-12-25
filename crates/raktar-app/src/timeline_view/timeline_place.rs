@@ -10,14 +10,20 @@ use crate::timeline_view_parts::{entry_identity, entry_position, row_id};
 impl TimelineView {
     pub(super) fn scroll_identity(&self) -> Option<(String, Option<usize>, gpui::Pixels)> {
         let top = self.list.logical_scroll_top();
+        let header = self.header_offset();
+        let (entry_ix, offset_in_item) = if top.item_ix < header {
+            (0, px(0.0))
+        } else {
+            (top.item_ix - header, top.offset_in_item)
+        };
         let entries = self.entries.borrow();
         let tail_count = self.queue_tail.entry_count();
-        if top.item_ix >= entries.len() && tail_count > 0 {
-            let tail_index = top.item_ix.saturating_sub(entries.len());
+        if entry_ix >= entries.len() && tail_count > 0 {
+            let tail_index = entry_ix.saturating_sub(entries.len());
             let (clamped, offset) = if tail_index >= tail_count {
                 (tail_count - 1, px(0.0))
             } else {
-                (tail_index, top.offset_in_item)
+                (tail_index, offset_in_item)
             };
             return self
                 .queue_tail
@@ -25,20 +31,21 @@ impl TimelineView {
                 .map(|id| (id, None, offset));
         }
         let rows = self.rows.borrow();
-        let offset = if top.item_ix >= entries.len() {
+        let offset = if entry_ix >= entries.len() {
             px(0.0)
         } else {
-            top.offset_in_item
+            offset_in_item
         };
-        entry_identity(&entries, &rows, top.item_ix, offset)
+        entry_identity(&entries, &rows, entry_ix, offset)
     }
 
     pub(super) fn previous_visible_rows(&self) -> Vec<String> {
         let top = self.list.logical_scroll_top();
+        let start = top.item_ix.saturating_sub(self.header_offset());
         let entries = self.entries.borrow();
         let rows = self.rows.borrow();
         let mut ids = Vec::new();
-        for entry in entries.iter().skip(top.item_ix) {
+        for entry in entries.iter().skip(start) {
             let Some(row) = rows.get(entry.row_index) else {
                 continue;
             };
@@ -47,7 +54,7 @@ impl TimelineView {
                 ids.push(id);
             }
         }
-        let tail_start = top.item_ix.saturating_sub(entries.len());
+        let tail_start = start.saturating_sub(entries.len());
         ids.extend(self.queue_tail.entry_ids_from(tail_start));
         ids
     }
@@ -93,7 +100,10 @@ impl TimelineView {
         let base_len = self.entries.borrow().len();
         if let Some(tail_ix) = self.queue_tail.entry_index(&place.first_row) {
             self.list.scroll_to(ListOffset {
-                item_ix: base_len + tail_ix,
+                item_ix: self
+                    .header_offset()
+                    .saturating_add(base_len)
+                    .saturating_add(tail_ix),
                 offset_in_item: px(place.offset.max(0) as f32),
             });
             return Some(true);
@@ -109,16 +119,22 @@ impl TimelineView {
         if self.queue_tail.entry_count() > 0 {
             let base_len = self.entries.borrow().len();
             self.list.scroll_to(ListOffset {
-                item_ix: base_len,
+                item_ix: self.header_offset().saturating_add(base_len),
                 offset_in_item: px(0.0),
             });
-        } else if self.entry_count > 0 {
+        } else if self.list_item_count() > 0 {
             self.pinned_to_end = true;
+            self.clear_pending_anchor_gap();
             self.list.scroll_to_end();
         }
     }
 
-    fn scroll_to_row(&mut self, row: &str, block: Option<usize>, offset: gpui::Pixels) -> bool {
+    pub(super) fn scroll_to_row(
+        &mut self,
+        row: &str,
+        block: Option<usize>,
+        offset: gpui::Pixels,
+    ) -> bool {
         let index = {
             let entries = self.entries.borrow();
             let rows = self.rows.borrow();
@@ -132,7 +148,7 @@ impl TimelineView {
             return false;
         };
         self.list.scroll_to(ListOffset {
-            item_ix: index,
+            item_ix: index.saturating_add(self.header_offset()),
             offset_in_item: offset,
         });
         true

@@ -1,14 +1,12 @@
 //! Timeline tail integration for the queued message list and stop line.
 
-use gpui::{Context, FocusHandle, IntoElement, Styled, Window, div, list, px};
+use gpui::{Context, FocusHandle, Window, px};
 
 use super::TimelineView;
 use crate::queue_view::TimelineTailUpdate;
 use crate::route_view::ThreadData;
 use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
 use crate::timeline_layout::column_layout;
-use crate::timeline_row_view::{RenderContext, render_row};
-use crate::timeline_view_parts::{FocusMap, ensure_focus_in};
 
 impl TimelineView {
     pub(crate) fn apply_thread_data_and_tail(
@@ -31,14 +29,19 @@ impl TimelineView {
         let next_note = data.as_ref().and_then(|value| value.note);
         let note_changed = self.note != next_note;
         self.note = next_note;
+        let before_history = self.model.history_phase().clone();
         let change = self.model.apply_thread_data_change(data.as_ref());
+        let history_changed = *self.model.history_phase() != before_history;
         if tail_grew && !change.first_load {
             self.model.note_tail_grew();
         }
         let live_changed = if change.rows_reset {
-            self.sync_rows_full_with_place(previous_entry, previous_visible, cx);
+            self.sync_rows_with_policy_and_place(false, previous_entry, previous_visible, cx);
             false
         } else {
+            if history_changed {
+                self.sync_history_header_slot();
+            }
             if let Some(index) = change.changed_row {
                 self.update_changed_row(index, cx);
             }
@@ -48,7 +51,8 @@ impl TimelineView {
             self.sync_live_run_labels()
         };
         self.ensure_run_status_timer(cx);
-        if change.rows_changed() || live_changed || note_changed || tail_changed {
+        if change.rows_changed() || live_changed || note_changed || tail_changed || history_changed
+        {
             cx.notify();
         }
     }
@@ -100,7 +104,8 @@ impl TimelineView {
         previous_visible: Vec<String>,
     ) {
         let base_count = self.entries.borrow().len();
-        let new_total = base_count.saturating_add(new_tail);
+        let new_entries = base_count.saturating_add(new_tail);
+        let new_total = new_entries.saturating_add(self.header_offset());
         match new_total {
             0 => self.list.reset(0),
             new_total if old_tail != new_tail => {
@@ -108,37 +113,17 @@ impl TimelineView {
                 self.list
                     .reset_with_uniform_height(new_total, px(TIMELINE_ROW_HEIGHT_HINT));
             }
-            new_total if new_tail > 0 => {
-                self.remeasure_entries(base_count..new_total);
+            _ if new_tail > 0 => {
+                self.remeasure_entries(base_count..new_entries);
             }
             _ => {}
         }
-        self.entry_count = new_total;
-        self.restore_or_follow(previous_entry, previous_visible);
-    }
-
-    pub(super) fn list_element(&self, context: RenderContext) -> gpui::List {
-        let (rows, entries) = (self.rows.clone(), self.entries.clone());
-        let tail = self.queue_tail.data.clone();
-        let tail_focus = self.queue_tail.focus.clone();
-        list(self.list.clone(), move |index, window, cx| {
-            let base_len = entries.borrow().len();
-            if index >= base_len {
-                return crate::queue_view::render_tail_entry(
-                    index.saturating_sub(base_len),
-                    &tail,
-                    &tail_focus,
-                    &context,
-                    cx,
-                );
-            }
-            let Some(entry) = entries.borrow().get(index).cloned() else {
-                return div().into_any_element();
-            };
-            render_row(&entry, rows.borrow().as_slice(), &context, window, cx)
-        })
-        .flex_1()
-        .w_full()
+        self.entry_count = new_entries;
+        if self.has_pending_anchor_gap() {
+            self.reanchor_pending_gap();
+        } else {
+            self.restore_or_follow(previous_entry, previous_visible);
+        }
     }
 
     pub(super) fn sync_column_width(&mut self, window: &Window) -> f32 {
@@ -151,32 +136,16 @@ impl TimelineView {
         let column = column_layout(window_width, area_width);
         if (column.width - self.last_column_width).abs() > f32::EPSILON {
             self.last_column_width = column.width;
+            if self.history.header {
+                self.list.remeasure_items(0..1);
+            }
             if self.entry_count > 0 {
                 self.remeasure_entries(0..self.entry_count);
-                if self.pinned_to_end {
-                    self.list.scroll_to_end();
-                }
+            }
+            if self.pinned_to_end && self.list_item_count() > 0 {
+                self.list.scroll_to_end();
             }
         }
         column.width
-    }
-
-    pub(super) fn ensure_controls(
-        &self,
-        focus: &FocusMap,
-        cx: &mut Context<Self>,
-        notice: bool,
-        scroll: bool,
-    ) {
-        if scroll {
-            let _ = ensure_focus_in(focus, "scroll-end", cx);
-        } else {
-            focus.borrow_mut().remove("scroll-end");
-        }
-        if notice {
-            let _ = ensure_focus_in(focus, "notice-close", cx);
-        } else {
-            focus.borrow_mut().remove("notice-close");
-        }
     }
 }

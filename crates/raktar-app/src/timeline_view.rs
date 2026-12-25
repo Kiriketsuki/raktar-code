@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ListAlignment,
-    ListState, ParentElement, Render, Styled, Subscription, Window, div, px,
+    App, Context, FocusHandle, InteractiveElement, IntoElement, ListState, ParentElement, Render,
+    Styled, Window, div,
 };
 use raktar_client::ThreadNote;
 
@@ -18,40 +18,33 @@ use crate::control_look::window_focus_origin;
 #[cfg(test)]
 use crate::local_time::PresentTime;
 use crate::main_window::current_theme;
-use crate::message_text_view::{MessageTextBlockView, MessageTextView};
 #[cfg(test)]
 use crate::route_view::ThreadData;
-use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_follow::KeptPlace;
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
 use crate::timeline_row_view::TimelineEntry;
-use crate::timeline_rows::{EarlyMessage, TimelineRow, TimelineRow::Assistant};
+use crate::timeline_rows::{EarlyMessage, TimelineRow};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
-    GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_blocks,
-    build_entries_and_ranges, clock_style, distance_from_end, place_from_top, prune_focus,
-    restore_parsed_place, restore_place, row_entries, row_id, text_message,
+    GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_entries_and_ranges, clock_style,
+    distance_from_end, place_from_top, prune_focus, restore_parsed_place, restore_place, row_id,
 };
 
-struct TextSource {
-    source: Entity<MessageTextView>,
-    text: Arc<str>,
-    block_count: usize,
-    blocks: Vec<Entity<MessageTextBlockView>>,
-    _subscription: Subscription,
-}
+use timeline_text::TextSource;
 
 pub struct TimelineView {
     pub(crate) model: TimelineModel,
     pub(crate) approval: ApprovalViewState,
     pub(crate) tool_views: crate::tool_row_view::ToolViewState,
     pub(crate) queue_tail: crate::queue_view::TimelineTailState,
+    pub(crate) history: timeline_history_host::HistoryViewHost,
     pub(crate) list: ListState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
     entry_ranges: Vec<Range<usize>>,
     row_positions: HashMap<String, usize>,
     expanded: Rc<BTreeSet<String>>,
+    // Count of timeline row entries plus queue tail entries, excluding the history header slot.
     pub(crate) entry_count: usize,
     text_sources: HashMap<String, TextSource>,
     text_blocks: TextBlocks,
@@ -92,22 +85,13 @@ impl TimelineView {
 
     fn new_inner(free_focus: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
         let started = cx.background_executor().now();
-        let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_END_BAND))
-            .with_uniform_item_height(px(TIMELINE_ROW_HEIGHT_HINT));
-        let weak = cx.weak_entity();
-        let state = list.clone();
-        list.set_scroll_handler(move |_event, window, cx| {
-            let state = state.clone();
-            let weak = weak.clone();
-            window.defer(cx, move |_window, cx| {
-                let _ = weak.update(cx, |view, cx| view.on_list_scrolled(&state, cx));
-            });
-        });
+        let list = Self::new_scroll_list(cx);
         Self {
             model: TimelineModel::new(),
             approval: ApprovalViewState::new(),
             tool_views: crate::tool_row_view::ToolViewState::new(),
             queue_tail: crate::queue_view::TimelineTailState::new(),
+            history: timeline_history_host::HistoryViewHost::default(),
             list,
             rows: Rc::new(RefCell::new(Vec::new())),
             entries: Rc::new(RefCell::new(Vec::new())),
@@ -183,6 +167,8 @@ impl TimelineView {
         self.queue_tail.clear();
         self.hovered = None;
         self.note = None;
+        self.history.header = false;
+        self.clear_pending_anchor_gap();
         self.list.reset(0);
         cx.notify();
     }
@@ -193,18 +179,23 @@ impl TimelineView {
         let next_note = data.as_ref().and_then(|value| value.note);
         let note_changed = self.note != next_note;
         self.note = next_note;
+        let before_history = self.model.history_phase().clone();
         let change = self.model.apply_thread_data_change(data.as_ref());
+        let history_changed = *self.model.history_phase() != before_history;
         let live_changed = if change.rows_reset {
             self.sync_rows_full(cx);
             false
         } else {
+            if history_changed {
+                self.sync_history_header_slot();
+            }
             if let Some(index) = change.changed_row {
                 self.update_changed_row(index, cx);
             }
             self.sync_live_run_labels()
         };
         self.ensure_run_status_timer(cx);
-        if change.rows_changed() || live_changed || note_changed {
+        if change.rows_changed() || live_changed || note_changed || history_changed {
             cx.notify();
         }
     }
@@ -246,12 +237,14 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_fold(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        self.pinned_to_end = false;
+        self.clear_pending_anchor_gap();
         self.model.toggle_expanded(item_id);
         self.expanded = Rc::new(self.model.expanded_rows().clone());
         if self.entry_count > 0 {
             self.remeasure_entries(0..self.entry_count);
         }
-        if self.model.follow().is_following() {
+        if self.model.follow().is_following() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
         }
         cx.notify();
@@ -260,6 +253,7 @@ impl TimelineView {
     pub(crate) fn jump_to_end(&mut self, cx: &mut Context<Self>) {
         self.pending_place = None;
         self.pinned_to_end = false;
+        self.clear_pending_anchor_gap();
         self.model.jump_to_end();
         self.list.scroll_to_end();
         cx.notify();
@@ -294,11 +288,13 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
+    pub(super) fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
         self.pending_place = None;
         self.pinned_to_end = false;
-        let distance = distance_from_end(list, self.entry_count);
+        self.clear_pending_anchor_gap();
+        let distance = distance_from_end(list, self.list_item_count());
         self.model.person_scrolled(distance);
+        self.maybe_auto_load_older(list, cx);
         cx.notify();
     }
 
@@ -336,20 +332,25 @@ impl TimelineView {
             None => {
                 let entries = self.entries.borrow();
                 let rows = self.rows.borrow();
-                place_from_top(&entries, &rows, self.list.logical_scroll_top())
+                place_from_top(&entries, &rows, self.adjusted_scroll_top())
             }
         };
         self.model.leave_thread(&first_row, block_index, offset);
     }
 
     pub(crate) fn sync_rows_full(&mut self, cx: &mut Context<Self>) {
-        let previous_entry = self.scroll_identity();
-        let previous_visible = self.previous_visible_rows();
-        self.sync_rows_full_with_place(previous_entry, previous_visible, cx);
+        self.sync_rows_with_policy(false, cx);
     }
 
-    pub(crate) fn sync_rows_full_with_place(
+    pub(super) fn sync_rows_with_policy(&mut self, preserve_anchor: bool, cx: &mut Context<Self>) {
+        let previous_entry = self.scroll_identity();
+        let previous_visible = self.previous_visible_rows();
+        self.sync_rows_with_policy_and_place(preserve_anchor, previous_entry, previous_visible, cx);
+    }
+
+    pub(super) fn sync_rows_with_policy_and_place(
         &mut self,
+        preserve_anchor: bool,
         previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
         previous_visible: Vec<String>,
         cx: &mut Context<Self>,
@@ -358,6 +359,39 @@ impl TimelineView {
         {
             self.full_sync_count = self.full_sync_count.saturating_add(1);
         }
+        let header_gap = if preserve_anchor {
+            self.capture_header_gap()
+        } else {
+            None
+        };
+        let (next_entries, next_ranges) = self.rebuild_row_entries(cx);
+        let new = next_entries
+            .len()
+            .saturating_add(self.queue_tail.entry_count());
+        self.reset_list_for_entries(new);
+        *self.entries.borrow_mut() = next_entries;
+        self.entry_ranges = next_ranges;
+        self.expanded = Rc::new(self.model.expanded_rows().clone());
+        self.entry_count = new;
+        prune_focus(&self.focus, &self.row_positions);
+        let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
+        self.approval.retain_ids(&keep_ids);
+        self.text_heights.borrow_mut().retain_ids(&keep_ids);
+        if preserve_anchor {
+            self.pending_place = None;
+            self.pinned_to_end = false;
+            self.restore_previous_place(previous_entry, previous_visible);
+            self.apply_header_gap(header_gap);
+        } else {
+            self.clear_pending_anchor_gap();
+            self.restore_or_follow(previous_entry, previous_visible);
+        }
+    }
+
+    fn rebuild_row_entries(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (Vec<TimelineEntry>, Vec<Range<usize>>) {
         let next_rows = self.model.rows().to_vec();
         self.row_positions.clear();
         for (index, row) in next_rows.iter().enumerate() {
@@ -370,35 +404,11 @@ impl TimelineView {
             .iter()
             .map(|(id, state)| (id.clone(), state.block_count))
             .collect();
-        let (next_entries, next_ranges) = {
-            let rows = self.rows.borrow();
-            build_entries_and_ranges(&rows, &block_counts)
-        };
-        let next_expanded = Rc::new(self.model.expanded_rows().clone());
-        let old = self.entry_count;
-        let new = next_entries
-            .len()
-            .saturating_add(self.queue_tail.entry_count());
-        match (old, new) {
-            (_, 0) => self.list.reset(0),
-            (old, new) if old != new => {
-                self.list
-                    .reset_with_uniform_height(new, px(TIMELINE_ROW_HEIGHT_HINT));
-            }
-            (_, new) => self.remeasure_entries(0..new),
-        }
-        *self.entries.borrow_mut() = next_entries;
-        self.entry_ranges = next_ranges;
-        self.expanded = next_expanded;
-        self.entry_count = new;
-        prune_focus(&self.focus, &self.row_positions);
-        let keep_ids: HashSet<String> = self.row_positions.keys().cloned().collect();
-        self.approval.retain_ids(&keep_ids);
-        self.text_heights.borrow_mut().retain_ids(&keep_ids);
-        self.restore_or_follow(previous_entry, previous_visible);
+        let rows = self.rows.borrow();
+        build_entries_and_ranges(&rows, &block_counts)
     }
 
-    fn resolve_parsed_place(&mut self, id: &str) {
+    pub(super) fn resolve_parsed_place(&mut self, id: &str) {
         let Some(place) = self.pending_place.clone() else {
             return;
         };
@@ -407,13 +417,13 @@ impl TimelineView {
         }
         let entries = self.entries.borrow();
         let rows = self.rows.borrow();
-        restore_parsed_place(&self.list, &entries, &rows, &place);
+        restore_parsed_place(&self.list, &entries, &rows, self.header_offset(), &place);
         drop(rows);
         drop(entries);
         self.pending_place = None;
     }
 
-    fn restore_or_follow(
+    pub(super) fn restore_or_follow(
         &mut self,
         previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
         previous_visible: Vec<String>,
@@ -421,7 +431,7 @@ impl TimelineView {
         self.pinned_to_end = false;
         if self.model.follow().is_following() {
             self.pending_place = None;
-            if self.entry_count > 0 {
+            if self.list_item_count() > 0 {
                 self.list.scroll_to_end();
             }
         } else if let Some(place) = self.pending_place.clone() {
@@ -433,71 +443,7 @@ impl TimelineView {
         }
     }
 
-    fn sync_text_sources_full(&mut self, cx: &mut Context<Self>) {
-        let messages: Vec<(String, Arc<str>, bool)> = {
-            let rows = self.rows.borrow();
-            rows.iter()
-                .filter_map(|row| {
-                    text_message(row).map(|(id, text, preserve)| (id.to_string(), text, preserve))
-                })
-                .collect()
-        };
-        let mut keep = BTreeSet::new();
-        for (id, text, preserve) in messages {
-            keep.insert(id.clone());
-            self.ensure_source(&id, &text, preserve, cx);
-        }
-        let removed: Vec<String> = self
-            .text_sources
-            .keys()
-            .filter(|id| !keep.contains(*id))
-            .cloned()
-            .collect();
-        for id in removed {
-            self.text_sources.remove(&id);
-            self.text_blocks.borrow_mut().remove(&id);
-            self.dirty_sources.remove(&id);
-        }
-    }
-
-    fn ensure_source(&mut self, id: &str, text: &Arc<str>, preserve: bool, cx: &mut Context<Self>) {
-        if let Some(state) = self.text_sources.get_mut(id) {
-            if !Arc::ptr_eq(&state.text, text) && state.text.as_ref() != text.as_ref() {
-                let next = text.to_string();
-                crate::timeline_rows::note_text_copy(next.len());
-                state.source.update(cx, |view, cx| view.set_text(next, cx));
-                state.text = text.clone();
-            }
-            return;
-        }
-        let source = cx.new(|cx| MessageTextView::new(text.to_string(), preserve, cx));
-        let key = id.to_string();
-        let subscription = cx.observe(&source, move |view: &mut TimelineView, _source, cx| {
-            view.on_text_source_changed(&key, cx);
-        });
-        self.text_sources.insert(
-            id.to_string(),
-            TextSource {
-                source,
-                text: text.clone(),
-                block_count: 0,
-                blocks: Vec::new(),
-                _subscription: subscription,
-            },
-        );
-        self.text_blocks
-            .borrow_mut()
-            .insert(id.to_string(), Vec::new());
-    }
-
-    pub(crate) fn on_text_source_changed(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.text_sources.contains_key(id) {
-            self.dirty_sources.insert(id.to_string());
-        }
-        cx.notify();
-    }
-
-    fn update_changed_row(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn update_changed_row(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(next_row) = self.model.rows().get(index).cloned() else {
             return;
         };
@@ -509,7 +455,7 @@ impl TimelineView {
         }
         self.ensure_row_source(index, &next_row, cx);
         self.remeasure_row(index);
-        if self.model.follow().is_following() {
+        if self.model.follow().is_following() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
         }
         if let Some(place) = self.pending_place.clone()
@@ -517,141 +463,6 @@ impl TimelineView {
         {
             self.pending_place = None;
         }
-    }
-
-    fn ensure_row_source(&mut self, index: usize, row: &TimelineRow, cx: &mut Context<Self>) {
-        if let Some((id, text, preserve)) = text_message(row) {
-            let id = id.to_string();
-            self.ensure_source(&id, &text, preserve, cx);
-            return;
-        }
-        let id = row_id(row);
-        if self.text_sources.remove(&id).is_some() {
-            self.text_blocks.borrow_mut().remove(&id);
-            self.dirty_sources.remove(&id);
-            self.resync_row_entries(index);
-        }
-    }
-
-    fn flush_dirty_sources(&mut self, cx: &mut Context<Self>) {
-        if self.dirty_sources.is_empty() {
-            return;
-        }
-        #[cfg(test)]
-        {
-            self.flush_batches = self.flush_batches.saturating_add(1);
-        }
-        let ids: Vec<String> = std::mem::take(&mut self.dirty_sources)
-            .into_iter()
-            .collect();
-        #[cfg(test)]
-        {
-            self.last_flush_batch = ids.len();
-        }
-        let mut updated = false;
-        for id in ids {
-            updated |= self.flush_source(&id, cx);
-        }
-        if updated {
-            if self.model.follow().is_following() || self.pinned_to_end {
-                self.list.scroll_to_end();
-            }
-            if let Some(place) = self.pending_place.clone()
-                && self.try_restore_place(&place)
-            {
-                self.pending_place = None;
-            }
-        }
-    }
-
-    fn flush_source(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let Some((source, existing, old_count)) = self.text_sources.get(id).map(|state| {
-            (
-                state.source.clone(),
-                state.blocks.clone(),
-                state.block_count,
-            )
-        }) else {
-            return false;
-        };
-        let count = {
-            let app: &App = cx;
-            source.read_with(app, |view, _| view.top_level_block_count())
-        };
-        if count != old_count {
-            let blocks = build_blocks(&source, &existing, count, cx);
-            if let Some(state) = self.text_sources.get_mut(id) {
-                state.block_count = count;
-                state.blocks = blocks.clone();
-            }
-            self.text_blocks.borrow_mut().insert(id.to_string(), blocks);
-            if let Some(&row_index) = self.row_positions.get(id) {
-                self.resync_row_entries(row_index);
-            }
-            self.resolve_parsed_place(id);
-            return true;
-        }
-        if let Some(&row_index) = self.row_positions.get(id) {
-            self.remeasure_row(row_index);
-            self.resolve_parsed_place(id);
-            return true;
-        }
-        false
-    }
-
-    fn resync_row_entries(&mut self, index: usize) {
-        let Some(row) = self.rows.borrow().get(index).cloned() else {
-            return;
-        };
-        let count = match &row {
-            Assistant(message) if !message.empty_response => self
-                .text_sources
-                .get(&message.item_id)
-                .map_or(0, |state| state.block_count),
-            _ => 0,
-        };
-        let entries = row_entries(index, &row, count);
-        self.replace_row_entries(index, entries);
-    }
-
-    fn replace_row_entries(&mut self, index: usize, new_entries: Vec<TimelineEntry>) {
-        let Some(old_range) = self.entry_ranges.get(index).cloned() else {
-            return;
-        };
-        let unchanged = {
-            let entries = self.entries.borrow();
-            entries.get(old_range.clone()) == Some(new_entries.as_slice())
-        };
-        if unchanged {
-            self.remeasure_row(index);
-            return;
-        }
-        let old_len = old_range.len();
-        let new_len = new_entries.len();
-        self.list.splice(old_range.clone(), new_len);
-        self.entries
-            .borrow_mut()
-            .splice(old_range.clone(), new_entries);
-        let new_end = old_range.start.saturating_add(new_len);
-        if let Some(range) = self.entry_ranges.get_mut(index) {
-            *range = old_range.start..new_end;
-        }
-        for range in self.entry_ranges.iter_mut().skip(index.saturating_add(1)) {
-            if new_len >= old_len {
-                let delta = new_len - old_len;
-                range.start = range.start.saturating_add(delta);
-                range.end = range.end.saturating_add(delta);
-            } else {
-                let delta = old_len - new_len;
-                range.start = range.start.saturating_sub(delta);
-                range.end = range.end.saturating_sub(delta);
-            }
-        }
-        self.entry_count = if new_len >= old_len {
-            self.entry_count.saturating_add(new_len - old_len)
-        } else {
-            self.entry_count.saturating_sub(old_len - new_len)
-        };
     }
 
     pub(super) fn sync_row_at(&self, index: usize) {
@@ -667,7 +478,7 @@ impl TimelineView {
         self.remeasure_row(index);
     }
 
-    fn remeasure_row(&self, index: usize) {
+    pub(super) fn remeasure_row(&self, index: usize) {
         let Some(range) = self.entry_ranges.get(index).cloned() else {
             return;
         };
@@ -676,33 +487,37 @@ impl TimelineView {
         }
     }
 
-    fn remeasure_entries(&self, range: Range<usize>) {
+    pub(super) fn remeasure_entries(&self, range: Range<usize>) {
         #[cfg(test)]
         {
             self.remeasure_log
                 .borrow_mut()
                 .push((range.start, range.end));
         }
-        self.list.remeasure_items(range);
+        let header = self.header_offset();
+        self.list
+            .remeasure_items(range.start.saturating_add(header)..range.end.saturating_add(header));
     }
 
-    fn try_restore_place(&mut self, place: &KeptPlace) -> bool {
+    pub(super) fn try_restore_place(&mut self, place: &KeptPlace) -> bool {
         if let Some(done) = self.try_restore_tail_place(place) {
             return done;
         }
         let thread_loaded = self.model.has_loaded_thread();
+        let header = self.header_offset();
         let entries = self.entries.borrow();
         let rows = self.rows.borrow();
-        if restore_place(&self.list, &entries, &rows, thread_loaded, place) {
+        if restore_place(&self.list, &entries, &rows, thread_loaded, header, place) {
             if place.at_end && !rows.iter().any(|row| row_id(row) == place.first_row) {
                 self.pinned_to_end = true;
+                self.clear_pending_anchor_gap();
             }
             return true;
         }
         if !thread_loaded || self.text_sources.contains_key(&place.first_row) {
             return false;
         }
-        restore_parsed_place(&self.list, &entries, &rows, place)
+        restore_parsed_place(&self.list, &entries, &rows, header, place)
     }
 }
 
@@ -717,27 +532,14 @@ impl Render for TimelineView {
         let notice = self.model.notice().map(|item| item.reason.clone());
         let show_scroll = self.model.follow().shows_scroll_to_end();
         self.ensure_controls(&focus, cx, notice.is_some(), show_scroll);
+        self.ensure_history_focus(cx);
         let focus_origin = window_focus_origin(window, cx);
         let weak = cx.weak_entity();
         self.publish_approval_actions(window, cx);
         let context = self.render_context(&theme, column_width, &focus, &weak, window, cx);
-        let list_el = self.list_element(context);
-        let free_focus = self.free_focus.clone();
-        let inner = div()
-            .debug_selector(|| "timeline-list".to_string())
-            .relative()
-            .flex()
-            .flex_col()
-            .size_full()
-            // Keep K4: a press in empty timeline space never moves focus to container_focus.
-            .on_any_mouse_down(move |_event, window, cx| {
-                if !window.default_prevented() {
-                    if let Some(free) = free_focus.as_ref() {
-                        window.focus(free, cx);
-                    }
-                    window.prevent_default();
-                }
-            });
+        let header = self.history_header_render(&theme, focus_origin, column_width, &weak);
+        let list_el = self.render_list_with_header(context, header);
+        let inner = self.timeline_inner_container();
         let inner = self.add_notice(inner, &theme, focus_origin, notice, &focus, &weak);
         let inner = self.add_body(inner, &theme, list_el);
         let inner = self.add_note(inner, &theme);
@@ -756,9 +558,12 @@ impl Render for TimelineView {
                     .iter()
                     .map(|bounds| bounds.size.width.as_f32())
                     .fold(0.0, f32::max);
-                if width > 0.0 {
-                    let _ = area_weak.update(cx, |view, cx| view.observe_area_width(width, cx));
-                }
+                let _ = area_weak.update(cx, |view, cx| {
+                    view.settle_anchor_gap(cx);
+                    if width > 0.0 {
+                        view.observe_area_width(width, cx);
+                    }
+                });
             })
     }
 }
@@ -772,9 +577,10 @@ mod tests;
 mod tool_tests;
 
 mod timeline_chrome;
+mod timeline_history_host;
 mod timeline_place;
+mod timeline_queue;
 mod timeline_render;
 mod timeline_scroll;
+mod timeline_text;
 mod tool_row_host;
-
-mod timeline_queue;

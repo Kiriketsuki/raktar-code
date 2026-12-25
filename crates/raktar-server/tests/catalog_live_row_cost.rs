@@ -2,10 +2,11 @@ mod common;
 
 use common::TempHome;
 use common::catalog::{
-    BASE_SECONDS, PROJECT_ID, SUBSCRIPTION_ID, attach_catalog_socket, create_project,
-    create_thread_with_cursor, expect_frame, seed_ready_project, subscribe_catalog,
+    BASE_SECONDS, PROJECT_ID, SUBSCRIPTION_ID, create_project, create_thread_with_cursor,
+    expect_frame, open_socket, seed_ready_project, subscribe_catalog,
 };
-use common::rig::{Rig, TestClock};
+use common::http::{issue_pass, start_session};
+use common::rig::{Rig, TestClock, token_for_seconds};
 use common::thread_support::rename_thread;
 use common::ws::WebSocketClient;
 use raktar_wire::{CATALOG_CHANGE_THREAD_CHANGED, EnvelopeKind};
@@ -14,6 +15,25 @@ use serde_json::json;
 const THREAD_ID: &str = "thread-1";
 const THREAD_SUB_ID: &str = "thread-sub";
 const SECOND_PROJECT_ID: &str = "project-2";
+
+fn start_session_token(rig: &Rig) -> String {
+    let response = start_session(rig.port, &token_for_seconds(BASE_SECONDS));
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["session_token"]
+        .as_str()
+        .expect("session token")
+        .to_string()
+}
+
+fn attach_socket_for_session(rig: &Rig, session: &str) -> WebSocketClient {
+    let response = issue_pass(rig.port, session);
+    assert_eq!(response.status, 200);
+    let pass = response.json()["payload"]["pass"]
+        .as_str()
+        .expect("pass")
+        .to_string();
+    open_socket(rig.port, &pass)
+}
 
 fn subscribe_thread(client: &mut WebSocketClient, thread_id: &str) {
     client.send_envelope(
@@ -27,8 +47,8 @@ fn subscribe_thread(client: &mut WebSocketClient, thread_id: &str) {
     assert_eq!(snapshot.name, "thread");
 }
 
-fn open_catalog_subscription(rig: &Rig) -> WebSocketClient {
-    let mut client = attach_catalog_socket(rig);
+fn open_catalog_subscription(rig: &Rig, session: &str) -> WebSocketClient {
+    let mut client = attach_socket_for_session(rig, session);
     subscribe_catalog(&mut client, SUBSCRIPTION_ID, json!({}));
     let snapshot = expect_frame(&mut client);
     assert_eq!(snapshot.kind, EnvelopeKind::Snapshot);
@@ -49,7 +69,8 @@ async fn task_515_socket_without_catalog_subscription_skips_store_row_reads() {
     let handle = rig.system.handle();
     create_thread_with_cursor(&handle, "cmd-thread", THREAD_ID, PROJECT_ID, "First").await;
 
-    let mut thread_socket = attach_catalog_socket(&rig);
+    let session = start_session_token(&rig);
+    let mut thread_socket = attach_socket_for_session(&rig, &session);
     subscribe_thread(&mut thread_socket, THREAD_ID);
 
     let store = rig.system.store_handle();
@@ -61,7 +82,7 @@ async fn task_515_socket_without_catalog_subscription_skips_store_row_reads() {
     assert_eq!(thread_update.name, "thread");
     assert_eq!(store.row_snapshot_read_count(), 0);
 
-    let mut catalog_socket = open_catalog_subscription(&rig);
+    let mut catalog_socket = open_catalog_subscription(&rig, &session);
     store.reset_thread_row_read_count();
     rename_thread(&handle, "cmd-rename-2", THREAD_ID, "Third").await;
     let thread_update = expect_frame(&mut thread_socket);

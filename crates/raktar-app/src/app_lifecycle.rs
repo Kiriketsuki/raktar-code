@@ -313,7 +313,7 @@ pub(crate) fn start_create_thread(cx: &App, command_id: String, input: CreateThr
     with_shell(cx, |shell| shell.start_create_thread(command_id, input))
 }
 
-fn with_shell(
+pub(crate) fn with_shell(
     cx: &App,
     run: impl FnOnce(
         &crate::shell_runner::ShellHandle,

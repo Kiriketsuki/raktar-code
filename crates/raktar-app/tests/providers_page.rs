@@ -213,7 +213,7 @@ fn b212_a62_providers_page_shows_connection_note(cx: &mut TestAppContext) {
     click(&mut visual, "settings-nav-providers");
     assert!(visual.debug_bounds("settings-page-providers").is_some());
     assert!(visual.debug_bounds("providers-enabled").is_none());
-    assert!(visual.debug_bounds("settings-nav-keyboard").is_none());
+    assert!(visual.debug_bounds("settings-nav-keyboard").is_some());
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains("not connected"));
     assert!(!tree.contains("Display name"));

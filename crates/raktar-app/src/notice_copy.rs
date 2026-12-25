@@ -103,6 +103,7 @@ pub fn render_selectable_notice_text(
     actions: SelectableNoticeTextActions,
 ) -> Stateful<Div> {
     let highlights = selection_highlights(&props.text, props.selection, props.palette);
+    let has_selection = !highlights.is_empty();
     let aria_text = SharedString::from(props.text);
     let styled = StyledText::new(aria_text.clone()).with_highlights(highlights);
     let debug_id = props.debug_id;
@@ -115,24 +116,35 @@ pub fn render_selectable_notice_text(
     if props.expose_label && !aria_text.is_empty() {
         element = as_accessible_label(element, aria_text);
     }
-    element = attach_text_handlers(element, styled, props.focus.clone(), actions);
+    element = attach_text_handlers(element, styled, props.focus.clone(), has_selection, actions);
     if props.single_line {
         element = element.overflow_hidden().whitespace_nowrap();
     }
     apply_selectable_text_cursor(element)
 }
 
+pub(crate) fn is_primary_copy_key(event: &KeyDownEvent, cx: &gpui::App) -> bool {
+    let modifiers = event.keystroke.modifiers;
+    event.keystroke.key.eq_ignore_ascii_case("c")
+        && modifiers.secondary(cx)
+        && !modifiers.shift
+        && !modifiers.alt
+        && !modifiers.function
+        && (modifiers.control ^ modifiers.platform)
+}
+
 fn attach_text_handlers(
     element: Stateful<Div>,
     styled: StyledText,
     focus: FocusHandle,
+    has_selection: bool,
     actions: SelectableNoticeTextActions,
 ) -> Stateful<Div> {
     let down_layout = styled.layout().clone();
     let move_layout = styled.layout().clone();
     let on_finish_move = Rc::clone(&actions.on_finish);
     let on_finish_out = Rc::clone(&actions.on_finish);
-    element
+    let element = element
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, window, cx| {
@@ -159,15 +171,21 @@ fn attach_text_handlers(
         })
         .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
             on_finish_out(window, cx)
-        })
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key.eq_ignore_ascii_case("c")
-                && event.keystroke.modifiers.secondary(cx)
-            {
-                (actions.on_copy)(window, cx);
-            }
-        })
-        .child(styled)
+        });
+    attach_copy_key_handler(element, has_selection, actions.on_copy).child(styled)
+}
+
+fn attach_copy_key_handler(
+    element: Stateful<Div>,
+    has_selection: bool,
+    on_copy: TextUnitAction,
+) -> Stateful<Div> {
+    element.on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if has_selection && is_primary_copy_key(event, cx) {
+            on_copy(window, cx);
+            cx.stop_propagation();
+        }
+    })
 }
 
 fn selection_highlights(

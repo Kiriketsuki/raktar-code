@@ -330,11 +330,11 @@ impl MessageTextView {
         if self.selection_host.is_some() {
             return;
         }
-        if event.keystroke.key.eq_ignore_ascii_case("c")
-            && event.keystroke.modifiers.secondary(cx)
+        if crate::notice_copy::is_primary_copy_key(event, cx)
             && let Some(text) = self.model.selected_text().map(str::to_string)
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.stop_propagation();
         }
     }
 

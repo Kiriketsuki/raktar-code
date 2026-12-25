@@ -46,7 +46,9 @@ pub struct HostConfig {
     pub input_capacity: usize,
     pub git_executable: String,
     pub git_timeout_ms: u64,
-    #[cfg(test)]
+    #[cfg(feature = "test-support")]
+    pub refuse_job_object: bool,
+    #[cfg(all(test, not(feature = "test-support")))]
     pub(crate) refuse_job_object: bool,
     #[cfg(all(test, windows))]
     pub(crate) tree_end_tool_program: Option<(String, Vec<String>)>,
@@ -64,7 +66,7 @@ impl Default for HostConfig {
             input_capacity: DEFAULT_INPUT_CAPACITY,
             git_executable: DEFAULT_GIT_EXECUTABLE.to_string(),
             git_timeout_ms: crate::git::DEFAULT_GIT_TIMEOUT_MS,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             refuse_job_object: false,
             #[cfg(all(test, windows))]
             tree_end_tool_program: None,
@@ -84,10 +86,18 @@ impl HostConfig {
             input_capacity: self.input_capacity.max(MIN_CAPACITY),
             git_executable: self.git_executable,
             git_timeout_ms: self.git_timeout_ms.max(MIN_GIT_TIMEOUT_MS),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             refuse_job_object: self.refuse_job_object,
             #[cfg(all(test, windows))]
             tree_end_tool_program: self.tree_end_tool_program,
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn with_refuse_job_object(self, refuse_job_object: bool) -> Self {
+        Self {
+            refuse_job_object,
+            ..self
         }
     }
 }

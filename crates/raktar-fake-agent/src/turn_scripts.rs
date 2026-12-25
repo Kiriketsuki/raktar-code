@@ -78,6 +78,11 @@ pub(crate) fn dispatch_turn_script(
         TurnScript::PlanA84 => plan_scripts::handle_plan_a84_prompt(responder, cx, options),
         TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),
         TurnScript::PlanRemoved => plan_scripts::handle_plan_removed_prompt(responder, cx),
+        TurnScript::BreakTransport => {
+            crate::transport_faults::handle_break_transport(responder, cx)
+        }
+        TurnScript::OverlongLine => crate::transport_faults::handle_overlong_line(responder, cx),
+        TurnScript::TwoApprovals => handle_end_turn(responder, cx),
     }
 }
 

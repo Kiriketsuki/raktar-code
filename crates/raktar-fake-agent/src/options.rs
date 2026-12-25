@@ -38,6 +38,9 @@ pub enum TurnScript {
     PlanA84,
     PlanEmpty,
     PlanRemoved,
+    BreakTransport,
+    OverlongLine,
+    TwoApprovals,
 }
 
 impl TurnScript {
@@ -67,6 +70,9 @@ impl TurnScript {
             "plan-a84" => Ok(Self::PlanA84),
             "plan-empty" => Ok(Self::PlanEmpty),
             "plan-removed" => Ok(Self::PlanRemoved),
+            "break-transport" => Ok(Self::BreakTransport),
+            "overlong-line" => Ok(Self::OverlongLine),
+            "two-approvals" => Ok(Self::TwoApprovals),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -159,6 +165,7 @@ pub struct ScriptOptions {
     pub close_wait_for: Option<String>,
     pub close_wait_count: Option<usize>,
     pub close_replied_file: Option<String>,
+    pub ask_permission_on_close: bool,
     pub prompt_error_message: Option<String>,
     pub prompt_error_code: Option<i32>,
     pub prompt_error_data: Option<String>,
@@ -168,6 +175,7 @@ pub struct ScriptOptions {
     pub stream_second_wait_for: Option<String>,
     pub stream_end_wait_for: Option<String>,
     pub permission_outcome_file: Option<String>,
+    pub second_wait_for: Option<String>,
     pub by_hand: Option<String>,
     pub by_hand_growth: Option<Duration>,
 }

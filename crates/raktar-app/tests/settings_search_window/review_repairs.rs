@@ -31,7 +31,7 @@ fn m2_tab_in_cleared_narrow_overlay_stays_on_search_field_never_stale_result(
 ) {
     let (_dir, window, mut visual) =
         open_app(cx, "m2-stale-tab", THRESHOLD_NARROW, THRESHOLD_HEIGHT);
-    open_settings(&mut visual);
+    super::reopen_settings(&mut visual, window);
     click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
     visual.simulate_input(QUERY_CLOCK);
     support::draw(&mut visual);
@@ -313,9 +313,9 @@ const DRAG_OUTSIDE_OFFSET: f32 = 80.0;
 
 #[gpui::test]
 fn l2_drag_off_narrow_search_trigger_does_not_drop_next_activation(cx: &mut TestAppContext) {
-    let (_dir, _window, mut visual) =
+    let (_dir, window, mut visual) =
         open_app(cx, "l2-trigger-drag", THRESHOLD_NARROW, THRESHOLD_HEIGHT);
-    open_settings(&mut visual);
+    super::reopen_settings(&mut visual, window);
     click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
     assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
 
@@ -364,9 +364,9 @@ fn count_status_nodes(tree_json: &str, label: &str) -> usize {
 
 #[gpui::test]
 fn l3_narrow_trigger_aria_expanded_and_single_status_announcements(cx: &mut TestAppContext) {
-    let (_dir, _window, mut visual) =
+    let (_dir, window, mut visual) =
         open_app(cx, "l3-a11y-status", THRESHOLD_NARROW, THRESHOLD_HEIGHT);
-    open_settings(&mut visual);
+    super::reopen_settings(&mut visual, window);
     let closed_tree = support::a11y_tree(&mut visual);
     assert_eq!(
         a11y_button_expanded(&closed_tree, search_texts::SEARCH_TRIGGER_LABEL),

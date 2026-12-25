@@ -352,17 +352,28 @@ fn b49_wsl_blank_distribution_name_uses_plain_wsl_mark() {
 }
 
 #[test]
-fn b49_wsl_marks_linux_pretty_host_name_when_both_are_present() {
-    let mut lookup = FakeLookup::new(MachinePlatform::Linux);
-    lookup.machine_info = Some("PRETTY_HOSTNAME=\"Work Linux Box\"\n".to_string());
-    lookup.wsl = WslInfo::Wsl {
+fn b49_wsl_leaves_mark_off_linux_pretty_host_name() {
+    let mut machine_info_lookup = FakeLookup::new(MachinePlatform::Linux);
+    machine_info_lookup.machine_info = Some("PRETTY_HOSTNAME=\"Work Linux Box\"\n".to_string());
+    machine_info_lookup.system_host = QueryOutcome::Value("WORKSTATION".to_string());
+    machine_info_lookup.wsl = WslInfo::Wsl {
         distribution: Some("Ubuntu".to_string()),
     };
+    assert_eq!(resolve_machine_name(&machine_info_lookup), "Work Linux Box");
 
-    assert_eq!(
-        resolve_machine_name(&lookup),
-        "Work Linux Box (WSL: Ubuntu)"
-    );
+    let mut no_distro_lookup = FakeLookup::new(MachinePlatform::Linux);
+    no_distro_lookup.machine_info = Some("PRETTY_HOSTNAME=\"Work Linux Box\"\n".to_string());
+    no_distro_lookup.system_host = QueryOutcome::Value("WORKSTATION".to_string());
+    no_distro_lookup.wsl = WslInfo::Wsl { distribution: None };
+    assert_eq!(resolve_machine_name(&no_distro_lookup), "Work Linux Box");
+
+    let mut hostnamectl_lookup = FakeLookup::new(MachinePlatform::Linux);
+    hostnamectl_lookup.hostnamectl = QueryOutcome::Value("Field Laptop\n".to_string());
+    hostnamectl_lookup.system_host = QueryOutcome::Value("WORKSTATION".to_string());
+    hostnamectl_lookup.wsl = WslInfo::Wsl {
+        distribution: Some("Ubuntu".to_string()),
+    };
+    assert_eq!(resolve_machine_name(&hostnamectl_lookup), "Field Laptop");
 }
 
 #[test]

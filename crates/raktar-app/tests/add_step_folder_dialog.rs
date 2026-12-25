@@ -1,10 +1,9 @@
 mod support;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -58,17 +57,22 @@ impl ProjectCreateCall for RecordingCall {
     }
 }
 
+thread_local! {
+    static PENDING_CALLBACK: RefCell<Option<FolderDialogCallback>> = const { RefCell::new(None) };
+}
+
 #[derive(Clone, Default)]
 struct PendingDialog {
-    calls: Rc<Cell<usize>>,
-    callback: Rc<RefCell<Option<FolderDialogCallback>>>,
+    calls: Arc<AtomicUsize>,
 }
 impl PendingDialog {
     fn calls(&self) -> usize {
-        self.calls.get()
+        self.calls.load(Ordering::SeqCst)
     }
     fn resolve(&self, visual: &mut VisualTestContext, w: AnyWindowHandle, o: FolderDialogOutcome) {
-        let cb = self.callback.borrow_mut().take().expect("pending callback");
+        let cb = PENDING_CALLBACK
+            .with(|slot| slot.borrow_mut().take())
+            .expect("pending callback");
         visual
             .update_window(w, |_, w, cx| cb(o, w, cx))
             .expect("resolve dialog");
@@ -83,8 +87,10 @@ impl FolderDialogPort for PendingDialog {
         _: &mut Context<AddStepView>,
         on_result: FolderDialogCallback,
     ) {
-        self.calls.set(self.calls.get() + 1);
-        *self.callback.borrow_mut() = Some(on_result);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        PENDING_CALLBACK.with(|slot| {
+            *slot.borrow_mut() = Some(on_result);
+        });
     }
 }
 
@@ -117,7 +123,9 @@ fn with_main<R>(
 ) -> R {
     visual
         .update_window(window, |root, window, cx| {
-            let view = root.downcast::<MainWindow>().ok().expect("main view");
+            let Ok(view) = root.downcast::<MainWindow>() else {
+                panic!("main view");
+            };
             view.update(cx, |view, cx| change(view, window, cx))
         })
         .expect("update main window")

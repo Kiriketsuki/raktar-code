@@ -61,7 +61,9 @@ fn with_main<R>(
 ) -> R {
     visual
         .update_window(window, |root, window, cx| {
-            let view = root.downcast::<MainWindow>().ok().expect("main view");
+            let Ok(view) = root.downcast::<MainWindow>() else {
+                panic!("main view");
+            };
             view.update(cx, |view, cx| change(view, window, cx))
         })
         .expect("update main window")

@@ -17,7 +17,10 @@ use super::{
     TAG_AGENT_START_FAILED, TAG_CONVERSATION_RECORD_FAILED, TAG_WORKER_CLOSED, WorkerActor,
 };
 use crate::command_task::ProviderInputReply;
-use crate::host_link::{HostProcess, environment_variables};
+use crate::host_link::{
+    HostProcess, STEP_CONNECT, STEP_INITIALIZE, STEP_SESSION_NEW, STEP_SPAWN,
+    environment_variables, log_agent_start_failed,
+};
 
 impl WorkerActor {
     pub(super) async fn ensure_agent(&mut self, folder: &str) -> Result<(), FailureItem> {
@@ -51,6 +54,7 @@ impl WorkerActor {
             match HostProcess::start(&self.links, request, self.config.stop_grace_ms).await {
                 Ok(process) => process,
                 Err(message) => {
+                    log_agent_start_failed(&self.provider.id, STEP_SPAWN, None);
                     return Err(self.fail_worker(failure(TAG_AGENT_START_FAILED, &message)));
                 }
             };
@@ -78,6 +82,7 @@ impl WorkerActor {
             Ok(connection) => connection,
             Err(error) => {
                 let exit = process.exit_code();
+                process.log_start_failure(&self.provider.id, STEP_CONNECT, exit.flatten());
                 process.stop().await;
                 return Err(self.fail_worker(failed_start(
                     StartStepKind::OpenConversation,
@@ -111,13 +116,13 @@ impl WorkerActor {
                 Ok(())
             }
             Err(error) => {
-                let exit = self
-                    .agent
-                    .as_ref()
-                    .and_then(|agent| agent.process.exit_code());
-                if let Some(runtime) = self.agent.take() {
-                    self.close_runtime(runtime).await;
-                }
+                let exit = match self.agent.take() {
+                    Some(runtime) => {
+                        self.close_failed_start_runtime(runtime, STEP_INITIALIZE)
+                            .await
+                    }
+                    None => None,
+                };
                 Err(self.fail_worker(failed_start(StartStepKind::OpenConversation, &error, exit)))
             }
         }
@@ -157,6 +162,8 @@ impl WorkerActor {
         let Some(agent) = self.agent.as_mut() else {
             return Err(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
         };
+        // Disable start failure log before the agent receives a session to load or resume.
+        agent.process.disable_start_failure_log();
         let result = agent
             .connection
             .reactivate_session_detailed(native, Path::new(folder), opens_new_worker)
@@ -173,9 +180,9 @@ impl WorkerActor {
                     .agent
                     .as_ref()
                     .and_then(|agent| agent.process.exit_code());
-                let log_text = load_error_log_text(&failure.error, failure.agent_text.as_deref());
                 let error = failure.error;
-                self.log_conversation_load_failed(error.tag(), &log_text);
+                let log_text = load_error_log_text(&error);
+                self.log_conversation_load_failed(error.tag(), log_text);
                 if can_open_new_after_load_error(&error) {
                     self.open_new_conversation(folder, replace_existing).await
                 } else {
@@ -184,7 +191,8 @@ impl WorkerActor {
                     } else {
                         StartStepKind::ResumeConversation
                     };
-                    self.handle_session_error(&error, step, exit).await
+                    self.handle_session_error(&error, step, STEP_SESSION_NEW, exit)
+                        .await
                 }
             }
         }
@@ -214,8 +222,13 @@ impl WorkerActor {
                     .agent
                     .as_ref()
                     .and_then(|agent| agent.process.exit_code());
-                self.handle_session_error(&error, StartStepKind::OpenConversation, exit)
-                    .await
+                self.handle_session_error(
+                    &error,
+                    StartStepKind::OpenConversation,
+                    STEP_SESSION_NEW,
+                    exit,
+                )
+                .await
             }
         }
     }
@@ -288,17 +301,26 @@ impl WorkerActor {
         &mut self,
         error: &AcpError,
         step: StartStepKind,
+        log_step: &str,
         exit: Option<Option<i32>>,
     ) -> Result<(), FailureItem> {
         self.conversation.status = ConversationStatus::Error;
         self.publish_conversation();
-        let failure_item = failed_start(step, error, exit);
         if is_fatal_connection_error(error) {
-            if let Some(runtime) = self.agent.take() {
-                self.close_runtime(runtime).await;
-            }
+            let exit = match self.agent.take() {
+                Some(runtime) => self.close_failed_start_runtime(runtime, log_step).await,
+                None => exit,
+            };
+            let failure_item = failed_start(step, error, exit);
             return Err(self.fail_worker(failure_item));
         }
-        Err(failure_item)
+        if let Some(agent) = self.agent.as_ref() {
+            agent.process.log_start_failure(
+                &self.provider.id,
+                log_step,
+                agent.process.exit_code().flatten(),
+            );
+        }
+        Err(failed_start(step, error, exit))
     }
 }

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use raktar_host::{HostEvent, ProcessId};
+use raktar_host::{HostEvent, OutputStream, ProcessId};
 use tokio::sync::mpsc;
 
 pub(super) const PENDING_EVENT_LIMIT: usize = 256;
@@ -43,6 +43,16 @@ impl RoutesInner {
 pub(super) type Routes = Arc<Mutex<RoutesInner>>;
 
 pub(super) fn route_event(routes: &Routes, event: HostEvent) {
+    // Drop agent stderr before routing so pipe draining never queues or warns.
+    if matches!(
+        event,
+        HostEvent::Output {
+            stream: OutputStream::StandardError,
+            ..
+        }
+    ) {
+        return;
+    }
     let process_id = event_process_id(&event);
     let mut inner = lock_routes(routes);
     if let Some(sender) = inner.active.get(&process_id) {

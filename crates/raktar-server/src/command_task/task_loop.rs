@@ -187,10 +187,12 @@ fn handle_seed_test_turn(
     let previous = state.clone();
     match super::test_turn::seed_test_turn(state, thread_id, run_id, attempt_id) {
         Ok(next) => {
+            // Test caller may drop the reply receiver if it stops waiting early.
             let _ = reply.send(Ok(()));
             next
         }
         Err(_) => {
+            // Test caller may drop the reply receiver if it stops waiting early.
             let _ = reply.send(Err(CommandError::TaskClosed));
             previous
         }
@@ -207,10 +209,12 @@ fn handle_seed_test_unavailable_request(
     let previous = state.clone();
     match super::test_turn::seed_test_unavailable_request(state, thread_id, request_id) {
         Ok(next) => {
+            // Test caller may drop the reply receiver if it stops waiting early.
             let _ = reply.send(Ok(()));
             next
         }
         Err(_) => {
+            // Test caller may drop the reply receiver if it stops waiting early.
             let _ = reply.send(Err(CommandError::TaskClosed));
             previous
         }
@@ -227,10 +231,12 @@ fn handle_finish_test_turn(
     let previous = state.clone();
     match super::test_turn::finish_test_turn(state, run_id, attempt_id) {
         Ok(next) => {
+            // Test caller may drop the reply receiver if it stops waiting early.
             let _ = reply.send(Ok(()));
             next
         }
         Err(_) => {
+            // Test caller may drop the reply receiver if it stops waiting early.
             let _ = reply.send(Err(CommandError::TaskClosed));
             previous
         }

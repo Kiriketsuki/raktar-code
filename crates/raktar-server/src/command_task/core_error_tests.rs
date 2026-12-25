@@ -8,6 +8,7 @@ use super::core_error::{
     binding_rule_error_text, core_error_text, project_error_text, rejection_for_command_core,
     rejection_for_provider_core, run_error_text, thread_error_text,
 };
+use super::types::CommandError;
 
 const CORE_TAG: &str = "core-rejection";
 const CORE_MSG: &str = "command failed a core check";
@@ -23,7 +24,7 @@ fn sample_message_error() -> MessageError {
 }
 
 #[test]
-fn core_error_variants_keep_exact_tag_and_message() {
+fn core_error_settings_and_provider_variants_keep_exact_text() {
     let cases = [
         (
             CoreError::DisplayNameTooLong {
@@ -58,6 +59,15 @@ fn core_error_variants_keep_exact_tag_and_message() {
             "invalid-provider-id",
             "provider id is invalid",
         ),
+    ];
+    for (error, tag, message) in cases {
+        assert_eq!(core_error_text(&error), (tag, message));
+    }
+}
+
+#[test]
+fn core_error_stream_and_message_variants_keep_exact_text() {
+    let cases = [
         (
             CoreError::StreamPositionOverflow,
             "stream-position-overflow",
@@ -280,6 +290,16 @@ fn run_error_input_and_conflict_variants_keep_exact_text() {
             "conflict",
             "the provider cannot steer this run",
         ),
+    ];
+    for (error, tag, message) in cases {
+        assert_eq!(run_error_text(&error), (tag, message));
+        assert_eq!(core_error_text(&CoreError::Run(error)), (tag, message));
+    }
+}
+
+#[test]
+fn run_error_request_variants_keep_exact_text() {
+    let cases = [
         (
             RunError::RequestNotFound,
             "unknown-request",
@@ -353,7 +373,10 @@ fn retire_blocked_variants_keep_exact_tag_and_message() {
     ];
     for (blocker, tag, message) in cases {
         let error = CoreError::Run(RunError::RetireBlocked { blocker });
-        assert_eq!(core_error_text(&error), (tag, message));
+        assert_eq!(core_error_text(&error), (CORE_TAG, CORE_MSG));
+        let command_error = CommandError::WorkspaceReady(error.clone());
+        assert_eq!(command_error.tag(), CORE_TAG);
+        assert_eq!(command_error.message(), CORE_MSG);
         let rejection = rejection_for_command_core(&error);
         assert_eq!(rejection.tag, tag);
         assert_eq!(rejection.message, message);

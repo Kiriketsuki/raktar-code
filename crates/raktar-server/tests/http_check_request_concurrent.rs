@@ -18,8 +18,8 @@ const SLOW_HANDSHAKE_MS: &str = "1000";
 const SIMULTANEOUS_HANDSHAKE_MS: &str = "600";
 
 struct SlowCheckProcess {
-    _home: common::TempHome,
     process: common::ServerProcess,
+    _home: common::TempHome,
     port: u16,
     session: String,
     request_log: String,
@@ -59,8 +59,8 @@ fn spawn_slow_check_process(test_name: &str, handshake_ms: &str) -> SlowCheckPro
         slow_agent_settings(&request_log, handshake_ms),
     );
     SlowCheckProcess {
-        _home: home,
         process,
+        _home: home,
         port,
         session,
         request_log,

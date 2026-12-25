@@ -175,8 +175,8 @@ pub(super) fn run_error_text(error: &RunError) -> (&'static str, &'static str) {
         RunError::RunNotFound | RunError::AttemptNotFound | RunError::MessageNotFound => {
             (NOT_FOUND_TAG, RUN_NOT_FOUND_MESSAGE)
         }
-        RunError::RetireBlocked { blocker } => retire_blocked_text(*blocker),
-        RunError::AttemptNotActive
+        RunError::RetireBlocked { .. }
+        | RunError::AttemptNotActive
         | RunError::OrdinalOverflow
         | RunError::MalformedStartAction
         | RunError::ThreadDeleted => (CORE_REJECTION_TAG, DEFAULT_REJECTION_MESSAGE),
@@ -200,8 +200,8 @@ pub(super) fn rejection_for_command_core(error: &CoreError) -> Rejection {
         | CoreError::SettingsFileNotRejected
         | CoreError::BindingRule(_)
         | CoreError::Project(_)
-        | CoreError::Thread(_)
-        | CoreError::Run(RunError::RetireBlocked { .. }) => core_error_text(error),
+        | CoreError::Thread(_) => core_error_text(error),
+        CoreError::Run(RunError::RetireBlocked { blocker }) => retire_blocked_text(*blocker),
         CoreError::UnreadableProviderRecord
         | CoreError::InvalidLocalAgentSettings
         | CoreError::InvalidProviderId

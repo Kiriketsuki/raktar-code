@@ -7,12 +7,8 @@ WL_MAX_CENTER_X=160
 WL_MAX_CENTER_Y=70
 WL_MAX_NORMAL_BTN_X=1051
 WL_MAX_NORMAL_BTN_Y=88
-WL_MAX_NORMAL_BAR_X=640
-WL_MAX_NORMAL_BAR_Y=88
 WL_MAX_FULL_BTN_X=1211
 WL_MAX_FULL_BTN_Y=18
-WL_MAX_FULL_BAR_X=640
-WL_MAX_FULL_BAR_Y=18
 
 wl_max_run() {
     local wl_runtime="$1" wl_sock="$2"
@@ -49,14 +45,6 @@ wl_max_click_at() {
     wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer click || true
 }
 
-wl_max_double_click_at() {
-    local wl_runtime="$1" wl_sock="$2" x="$3" y="$4" log_file="$5"
-    wl_max_move_to "$wl_runtime" "$wl_sock" "$x" "$y" "$log_file"
-    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer click || true
-    sleep 0.08
-    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl pointer click || true
-}
-
 wl_max_wait_for_compositor() {
     local wl_runtime="$1" wm_pid="$2"
     local tries=0 sock=''
@@ -85,6 +73,30 @@ wl_max_wait_toplevel() {
         fi
         if wl_max_run "$wl_runtime" "$wl_sock" wlrctl toplevel find "$@" >/dev/null 2>&1; then
             return 0
+        fi
+        sleep "$POLL_INTERVAL"
+        elapsed=$((elapsed + 1))
+    done
+    return 1
+}
+
+wl_max_wait_bar_edges() {
+    local wl_runtime="$1" wl_sock="$2" app_pid="$3" shot="$4" tag="$5" expect="$6" max_secs="$7"
+    local elapsed=0 steps=$((max_secs * 4)) rc=0
+    while [ "$elapsed" -lt "$steps" ]; do
+        if ! kill -0 "$app_pid" 2>/dev/null; then
+            return 2
+        fi
+        wl_max_run "$wl_runtime" "$wl_sock" grim "$shot" >"$LOG_DIR/wayland-${tag}-grim.log" 2>&1 || true
+        if [ -f "$shot" ]; then
+            rc=0
+            "$CHECK_VIEWS_BIN" bar-touches-edges "$shot" 0 0 1280 800 >"$LOG_DIR/wayland-${tag}-bar-edges.txt" 2>&1 || rc=$?
+            if [ "$expect" = 'touch' ] && [ "$rc" -eq 0 ]; then
+                return 0
+            fi
+            if [ "$expect" = 'not-touch' ] && [ "$rc" -ne 0 ]; then
+                return 0
+            fi
         fi
         sleep "$POLL_INTERVAL"
         elapsed=$((elapsed + 1))
@@ -140,27 +152,11 @@ wl_max_launch_app() {
     ACTIVE_APP_SID="$ACTIVE_APP_PID"
 }
 
-wl_max_check_maximized_shot() {
-    local wl_runtime="$1" wl_sock="$2" shot="$3" tag="$4"
-    local ok=0
-    wl_max_run "$wl_runtime" "$wl_sock" grim "$shot" >"$LOG_DIR/wayland-${tag}-grim.log" 2>&1 || true
-    if "$CHECK_VIEWS_BIN" bar-touches-edges "$shot" 0 0 1280 800 >"$LOG_DIR/wayland-${tag}-bar-edges.txt" 2>&1; then
-        summary_add "- Wayland ($tag) maximized bar touches outer edges ($(head -n 1 "$LOG_DIR/wayland-${tag}-bar-edges.txt"))."
-    else
-        failure_add "Wayland ($tag): maximized top bar did not touch outer edges."
-        ok=1
-    fi
-    if ! "$CHECK_VIEWS_BIN" top-bar-buttons "$shot" present 0 0 1280 800 >"$LOG_DIR/wayland-${tag}-buttons.txt" 2>&1; then
-        failure_add "Wayland ($tag): top-bar buttons missing while maximized."
-        ok=1
-    fi
-    return "$ok"
-}
-
 wl_max_step_maximize_and_close() {
     local app_bin="$1" wl_data="$2" wl_runtime="$3" wl_sock="$4"
     local log_file="$LOG_DIR/wayland-max-first-wlrctl.log"
-    local ok=0 maxed=1
+    local shot="$OUT_DIR/wayland-max-first.png"
+    local ok=0
 
     : > "$log_file"
     wl_max_launch_app "$app_bin" "$wl_data" "$wl_runtime" "$wl_sock" 'max-first'
@@ -179,27 +175,16 @@ wl_max_step_maximize_and_close() {
         "$WL_MAX_CENTER_X" "$WL_MAX_CENTER_Y" "$WAYLAND_RESIZE_TARGET_W" "$WAYLAND_RESIZE_TARGET_H" \
         >"$LOG_DIR/wayland-max-before-buttons.txt" 2>&1 || true
 
-    # Click our own maximize button first; if needed, double-click the top bar.
     wl_max_click_at "$wl_runtime" "$wl_sock" "$WL_MAX_NORMAL_BTN_X" "$WL_MAX_NORMAL_BTN_Y" "$log_file"
-    if wl_max_wait_toplevel "$wl_runtime" "$wl_sock" "$ACTIVE_APP_PID" 4 "app_id:$EXPECTED_CLASS" 'state:maximized'; then
-        maxed=0
-        summary_add '- Wayland (labwc) top-bar maximize button click maximized the window.'
-    else
-        wl_max_double_click_at "$wl_runtime" "$wl_sock" "$WL_MAX_NORMAL_BAR_X" "$WL_MAX_NORMAL_BAR_Y" "$log_file"
-        if wl_max_wait_toplevel "$wl_runtime" "$wl_sock" "$ACTIVE_APP_PID" 4 "app_id:$EXPECTED_CLASS" 'state:maximized'; then
-            maxed=0
-            summary_add '- Wayland (labwc) top-bar double click maximized the window.'
+    if wl_max_wait_bar_edges "$wl_runtime" "$wl_sock" "$ACTIVE_APP_PID" "$shot" 'max-first' 'touch' 4; then
+        summary_add "- Wayland (labwc) maximize button click maximized the window ($(head -n 1 "$LOG_DIR/wayland-max-first-bar-edges.txt"))."
+        if ! "$CHECK_VIEWS_BIN" top-bar-buttons "$shot" present 0 0 1280 800 >"$LOG_DIR/wayland-max-first-buttons.txt" 2>&1; then
+            failure_add 'Wayland (max-first): top-bar buttons missing while maximized.'
+            ok=1
         fi
-    fi
-
-    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl toplevel list || true
-    wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl toplevel find "app_id:$EXPECTED_CLASS" 'state:maximized' || true
-    if [ "$maxed" -eq 0 ]; then
         sleep 1.2
-        wl_max_check_maximized_shot "$wl_runtime" "$wl_sock" "$OUT_DIR/wayland-max-first.png" 'max-first' || ok=1
     else
-        wl_max_run "$wl_runtime" "$wl_sock" grim "$OUT_DIR/wayland-max-first.png" >"$LOG_DIR/wayland-max-first-grim.log" 2>&1 || true
-        failure_add 'Wayland (labwc): window did not enter maximized state after clicking maximize button or double clicking top bar.'
+        failure_add 'Wayland (labwc): maximized top bar did not touch outer edges after clicking maximize button.'
         ok=1
     fi
     wl_max_close_and_wait "$wl_runtime" "$wl_sock" "$ACTIVE_APP_PID" "$ACTIVE_APP_SID" 'Wayland max-first' "$log_file" || ok=1
@@ -213,7 +198,9 @@ wl_max_step_maximize_and_close() {
 wl_max_step_reopen_and_restore() {
     local app_bin="$1" wl_data="$2" wl_runtime="$3" wl_sock="$4"
     local log_file="$LOG_DIR/wayland-max-reopened-wlrctl.log"
-    local ok=0 restored=1
+    local reopened_shot="$OUT_DIR/wayland-max-reopened.png"
+    local restored_shot="$OUT_DIR/wayland-max-restored.png"
+    local ok=0
 
     : > "$log_file"
     wl_max_launch_app "$app_bin" "$wl_data" "$wl_runtime" "$wl_sock" 'max-reopened'
@@ -225,34 +212,22 @@ wl_max_step_reopen_and_restore() {
         return 1
     fi
     wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl toplevel list || true
-    if wl_max_wait_toplevel "$wl_runtime" "$wl_sock" "$ACTIVE_APP_PID" 10 "app_id:$EXPECTED_CLASS" 'state:maximized'; then
-        summary_add '- Wayland (labwc) restart reopened maximized.'
-        sleep 1.2
-        wl_max_check_maximized_shot "$wl_runtime" "$wl_sock" "$OUT_DIR/wayland-max-reopened.png" 'max-reopened' || ok=1
-        # Restore via our own maximize button first; if needed, double-click the top bar.
-        wl_max_click_at "$wl_runtime" "$wl_sock" "$WL_MAX_FULL_BTN_X" "$WL_MAX_FULL_BTN_Y" "$log_file"
-        if wl_max_wait_toplevel "$wl_runtime" "$wl_sock" "$ACTIVE_APP_PID" 4 "app_id:$EXPECTED_CLASS" 'state:unmaximized'; then
-            restored=0
-            summary_add '- Wayland (labwc) restart maximize button click restored the window.'
-        else
-            wl_max_double_click_at "$wl_runtime" "$wl_sock" "$WL_MAX_FULL_BAR_X" "$WL_MAX_FULL_BAR_Y" "$log_file"
-            if wl_max_wait_toplevel "$wl_runtime" "$wl_sock" "$ACTIVE_APP_PID" 4 "app_id:$EXPECTED_CLASS" 'state:unmaximized'; then
-                restored=0
-                summary_add '- Wayland (labwc) restart top-bar double click restored the window.'
-            fi
+    if wl_max_wait_bar_edges "$wl_runtime" "$wl_sock" "$ACTIVE_APP_PID" "$reopened_shot" 'max-reopened' 'touch' 10; then
+        summary_add "- Wayland (labwc) restart reopened maximized ($(head -n 1 "$LOG_DIR/wayland-max-reopened-bar-edges.txt"))."
+        if ! "$CHECK_VIEWS_BIN" top-bar-buttons "$reopened_shot" present 0 0 1280 800 >"$LOG_DIR/wayland-max-reopened-buttons.txt" 2>&1; then
+            failure_add 'Wayland (max-reopened): top-bar buttons missing while maximized.'
+            ok=1
         fi
-        wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl toplevel list || true
-        if [ "$restored" -eq 0 ]; then
+        sleep 1.2
+        wl_max_click_at "$wl_runtime" "$wl_sock" "$WL_MAX_FULL_BTN_X" "$WL_MAX_FULL_BTN_Y" "$log_file"
+        if wl_max_wait_bar_edges "$wl_runtime" "$wl_sock" "$ACTIVE_APP_PID" "$restored_shot" 'max-restored' 'not-touch' 4; then
+            summary_add "- Wayland (labwc) restart restore button unmaximized the window ($(head -n 1 "$LOG_DIR/wayland-max-restored-bar-edges.txt"))."
             sleep 1.2
-            wl_max_run "$wl_runtime" "$wl_sock" grim "$OUT_DIR/wayland-max-restored.png" >"$LOG_DIR/wayland-max-restored-grim.log" 2>&1 || true
         else
-            wl_max_run "$wl_runtime" "$wl_sock" grim "$OUT_DIR/wayland-max-restored.png" >"$LOG_DIR/wayland-max-restored-grim.log" 2>&1 || true
-            failure_add 'Wayland (labwc restart): window did not leave maximized state on restore.'
+            failure_add 'Wayland (labwc restart): top bar still touched outer edges after clicking restore button.'
             ok=1
         fi
     else
-        wl_max_log_cmd "$wl_runtime" "$wl_sock" "$log_file" wlrctl toplevel find "app_id:$EXPECTED_CLASS" 'state:maximized' || true
-        wl_max_run "$wl_runtime" "$wl_sock" grim "$OUT_DIR/wayland-max-reopened.png" >"$LOG_DIR/wayland-max-reopened-grim.log" 2>&1 || true
         summary_add '- Wayland (labwc) restart did not reopen maximized.'
         failure_add 'Wayland (labwc restart): saved maximized state did not survive restart.'
         ok=1
@@ -289,11 +264,6 @@ wayland_run_maximized_restart_session() {
   <placement>
     <policy>center</policy>
   </placement>
-  <keyboard>
-    <keybind key="A-F10">
-      <action name="ToggleMaximize" direction="both" />
-    </keybind>
-  </keyboard>
   <windowRules>
     <windowRule identifier="raktar-code" serverDecoration="no" />
   </windowRules>

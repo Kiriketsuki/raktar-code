@@ -23,6 +23,7 @@ const PLAN_FOUR_REMOVED_ID: &str = "plan-four-removed";
 const PLAN_FOUR_EMPTY_ID: &str = "plan-four-empty";
 const PLAN_FOUR_CANCELLED_ID: &str = "plan-four-cancelled";
 const PLAN_FIRST_CANCELLED_ID: &str = "plan-first-cancelled";
+const PLAN_COMPLETED_EMPTY_ID: &str = "plan-completed-empty";
 const FINAL_ANSWER_TEXT: &str = "Final answer.";
 const STAGE_1_DONE: &str = "stage-1.done";
 const STAGE_2_GO: &str = "stage-2.go";
@@ -130,6 +131,68 @@ pub(crate) fn handle_plan_first_cancelled_prompt(
     send_updates(&cx, &[final_answer_chunk()])?;
     cx.send_notification(all_cancelled_raw_update(PLAN_FIRST_CANCELLED_ID)?)?;
     responder.respond(PromptResponse::new(StopReason::EndTurn))
+}
+
+pub(crate) fn handle_plan_completed_then_empty_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    let gate_dir = options.plan_gate_dir.clone();
+    let task_cx = cx.clone();
+    cx.spawn(async move {
+        run_plan_completed_then_empty(&task_cx, responder, gate_dir.as_deref()).await
+    })
+}
+
+async fn run_plan_completed_then_empty(
+    cx: &ConnectionTo<Client>,
+    responder: Responder<PromptResponse>,
+    gate_dir: Option<&str>,
+) -> Result<()> {
+    send_updates(
+        cx,
+        &[all_completed_four_steps_update(PLAN_COMPLETED_EMPTY_ID)],
+    )?;
+    write_stage_done(gate_dir, STAGE_1_DONE)?;
+    if wait_for_gate_or_cancel(gate_dir, STAGE_2_GO).await {
+        return responder.respond(PromptResponse::new(StopReason::Cancelled));
+    }
+    let empty = SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
+        PLAN_COMPLETED_EMPTY_ID,
+        Vec::new(),
+    )));
+    send_updates(cx, &[empty])?;
+    write_stage_done(gate_dir, STAGE_2_DONE)?;
+    finish_after_gate(responder, gate_dir).await
+}
+
+fn all_completed_four_steps_update(plan_id: &str) -> SessionUpdate {
+    SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
+        plan_id.to_owned(),
+        vec![
+            PlanEntry::new(
+                STEP_FOUR_ONE,
+                PlanEntryPriority::High,
+                PlanEntryStatus::Completed,
+            ),
+            PlanEntry::new(
+                STEP_FOUR_TWO,
+                PlanEntryPriority::High,
+                PlanEntryStatus::Completed,
+            ),
+            PlanEntry::new(
+                STEP_FOUR_THREE,
+                PlanEntryPriority::Medium,
+                PlanEntryStatus::Completed,
+            ),
+            PlanEntry::new(
+                STEP_FOUR_FOUR,
+                PlanEntryPriority::Low,
+                PlanEntryStatus::Completed,
+            ),
+        ],
+    )))
 }
 
 async fn run_plan_four_removed(

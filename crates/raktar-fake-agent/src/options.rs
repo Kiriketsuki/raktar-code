@@ -42,6 +42,7 @@ pub enum TurnScript {
     PlanFourThenEmpty,
     PlanFourThenCancelled,
     PlanFirstCancelled,
+    PlanCompletedThenEmpty,
 }
 
 impl TurnScript {
@@ -75,6 +76,7 @@ impl TurnScript {
             "plan-four-then-empty" => Ok(Self::PlanFourThenEmpty),
             "plan-four-then-cancelled" => Ok(Self::PlanFourThenCancelled),
             "plan-first-cancelled" => Ok(Self::PlanFirstCancelled),
+            "plan-completed-then-empty" => Ok(Self::PlanCompletedThenEmpty),
             other => Err(format!("unknown turn script: {other}")),
         }
     }

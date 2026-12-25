@@ -288,6 +288,52 @@ async fn spec05_b25_b63_first_all_cancelled_plan_has_empty_steps_and_completes()
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 B25. A completed plan that receives an empty step list moves back to running with no steps.
+async fn spec05_b25_completed_plan_reopens_to_running_with_no_steps_on_empty_update() {
+    let rig = start_rig("worker-end-plan-completed-empty", fast_config()).await;
+    let gate_dir = rig.home.path.join(GATE_DIR_NAME);
+    fs::create_dir_all(&gate_dir).expect("create gate dir");
+    let gate_text = path_string(&gate_dir);
+    save_agent(
+        &rig,
+        AGENT_COMMAND_ID,
+        agent_settings(
+            &fake_agent_path(),
+            &args(&[
+                "--turn-script",
+                "plan-completed-then-empty",
+                "--plan-gate-dir",
+                &gate_text,
+            ]),
+        ),
+    )
+    .await;
+    turn_support::seed_ready(&rig, PROJECT_ID, THREAD_ID).await;
+    let handle = rig.system.handle();
+    let run_id = turn_support::send_run_id(
+        &handle,
+        "cmd-send-completed-empty",
+        THREAD_ID,
+        "message-completed-empty",
+        "Complete plan then clear",
+        DeliveryChoice::Automatic,
+    )
+    .await;
+    wait_file_exists(&gate_dir.join(STAGE_1_DONE)).await;
+    let completed = wait_plan_status(&rig, &run_id, ACTIVITY_ITEM_STATUS_COMPLETED).await;
+    assert_eq!(plan_steps(find_plan_item(&completed, &run_id)).len(), 4);
+    write_gate(&gate_dir, STAGE_2_GO);
+    wait_file_exists(&gate_dir.join(STAGE_2_DONE)).await;
+    write_gate(&gate_dir, STAGE_3_GO);
+    let final_state =
+        turn_support::wait_run_status(&rig, THREAD_ID, &run_id, THREAD_STATUS_COMPLETED).await;
+    let item = find_plan_item(&final_state, &run_id);
+    assert_eq!(item.status, ACTIVITY_ITEM_STATUS_RUNNING);
+    assert!(plan_steps(item).is_empty());
+    stop_rig(rig).await;
+}
+
 async fn run_first_turn_and_check_ready(rig: &WorkerRig, pid_file: &Path) -> u32 {
     let handle = rig.system.handle();
     let run_id = turn_support::send_run_id(

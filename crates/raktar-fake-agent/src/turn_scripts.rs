@@ -90,6 +90,9 @@ pub(crate) fn dispatch_turn_script(
         TurnScript::PlanFirstCancelled => {
             plan_scripts::handle_plan_first_cancelled_prompt(responder, cx)
         }
+        TurnScript::PlanCompletedThenEmpty => {
+            plan_scripts::handle_plan_completed_then_empty_prompt(responder, cx, options)
+        }
     }
 }
 

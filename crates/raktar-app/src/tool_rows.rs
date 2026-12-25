@@ -605,3 +605,7 @@ fn non_empty_text_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
 #[cfg(test)]
 #[path = "tool_rows_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tool_rows_plan_tests.rs"]
+mod plan_tests;

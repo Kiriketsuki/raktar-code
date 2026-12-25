@@ -213,20 +213,36 @@ fn b63_b18_b19_a18_a25_empty_plan_update_shows_zero_of_zero_closes_detail_and_st
     assert!(!visible.iter().any(|row| row.item_id == "c2"));
 }
 
+fn opened_plan_model(items: Vec<Value>) -> support::timeline_model::TimelineModel {
+    let mut model = model_with(thread_data(
+        1,
+        vec![run(RUN_ID, STATUS_RUNNING)],
+        items.clone(),
+    ));
+    model.toggle_open_row("p1");
+    model.apply_thread_data(Some(&thread_data(
+        2,
+        vec![run(RUN_ID, STATUS_RUNNING)],
+        items,
+    )));
+    assert!(model.is_row_open("p1"));
+    assert!(model.tool_detail("p1").is_some());
+    model
+}
+
 #[test]
 fn b63_b18_b19_a18_all_cancelled_plan_shows_zero_of_zero_and_folds_at_run_end() {
     let before = vec![
         assistant_final(1),
         plan_item("p1", 2, STATUS_RUNNING, four_steps_body()),
     ];
-    let mut model = model_with(thread_data(1, vec![run(RUN_ID, STATUS_RUNNING)], before));
-    model.toggle_open_row("p1");
+    let mut model = opened_plan_model(before);
     let cancelled = vec![
         assistant_final(1),
         plan_item("p1", 2, STATUS_COMPLETED, empty_steps_body()),
     ];
     model.apply_thread_data(Some(&thread_data(
-        2,
+        3,
         vec![run(RUN_ID, STATUS_RUNNING)],
         cancelled.clone(),
     )));
@@ -238,9 +254,9 @@ fn b63_b18_b19_a18_all_cancelled_plan_shows_zero_of_zero_and_folds_at_run_end() 
     assert!(!plan.has_detail);
     assert!(!plan.plan_open);
     assert!(!model.is_row_open("p1"));
-
+    assert!(model.tool_detail("p1").is_none());
     model.apply_thread_data(Some(&thread_data(
-        3,
+        4,
         vec![run(RUN_ID, STATUS_COMPLETED)],
         cancelled,
     )));

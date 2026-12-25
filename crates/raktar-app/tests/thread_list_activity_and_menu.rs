@@ -745,31 +745,36 @@ fn b12_a8_staggered_activity_rows_tick_at_their_own_boundaries(cx: &mut TestAppC
 #[gpui::test]
 fn b73_a37_row_has_no_menu_button_and_keys_open_row_menu(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_at_clock(cx, "row-menu-keys", BASE_UNIX_SEC);
-    let ids = ["t1", "t2", "t3"];
+    let ids = ["row-a", "row-b", "row-c"];
     let rows = vec![
-        thread_row("t1", "First row", BASE_UNIX_SEC - 10, BASE_UNIX_SEC - 10),
-        thread_row("t2", "Second row", BASE_UNIX_SEC - 20, BASE_UNIX_SEC - 20),
-        thread_row("t3", "Third row", BASE_UNIX_SEC - 30, BASE_UNIX_SEC - 30),
+        thread_row("row-a", "First row", BASE_UNIX_SEC - 10, BASE_UNIX_SEC - 10),
+        thread_row(
+            "row-b",
+            "Second row",
+            BASE_UNIX_SEC - 20,
+            BASE_UNIX_SEC - 20,
+        ),
+        thread_row("row-c", "Third row", BASE_UNIX_SEC - 30, BASE_UNIX_SEC - 30),
     ];
     apply_catalog(&mut visual, window, rows);
     support::activate(&mut visual);
     assert_only_expected_sidebar_buttons(&mut visual, &ids);
 
-    let target = row_bounds(&mut visual, "t2");
+    let target = row_bounds(&mut visual, "row-b");
     visual.simulate_mouse_move(target.center(), None::<MouseButton>, Modifiers::none());
     draw_settled(&mut visual);
     assert_only_expected_sidebar_buttons(&mut visual, &ids);
 
     with_main_view(&mut visual, window, |view, window, cx| {
-        let handle = view.thread_row_focus_handle("t2").expect("row handle");
+        let handle = view.thread_row_focus_handle("row-b").expect("row handle");
         window.focus(&handle, cx);
     });
     draw_settled(&mut visual);
     let focused = with_main_view(&mut visual, window, |view, window, _| {
-        view.thread_row_focus_handle("t2")
+        view.thread_row_focus_handle("row-b")
             .is_some_and(|handle| handle.is_focused(window))
     });
-    assert!(focused, "expected row t2 to hold keyboard focus");
+    assert!(focused, "expected row-b to hold keyboard focus");
     assert_only_expected_sidebar_buttons(&mut visual, &ids);
 
     #[cfg(not(target_os = "macos"))]

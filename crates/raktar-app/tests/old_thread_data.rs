@@ -638,9 +638,8 @@ fn a50_b160_b161_same_identity_at_new_address_keeps_views_and_drafts(cx: &mut Te
     let _guard = lock_tests();
     let home_a = composer::TempDir::new("case-e-home-a");
     let ws_a = composer::TempDir::new("case-e-ws-a");
-    let port_a = free_port();
+    let (port_a, secret) = (free_port(), StartupSecret::generate().expect("secret"));
     let port_b = distinct_port(port_a);
-    let secret = StartupSecret::generate().expect("startup secret");
     let server_1 = RealServer::start(home_a.path(), port_a, &secret);
     let env_a = seed_server_thread(
         &server_1.base_url(),
@@ -651,8 +650,10 @@ fn a50_b160_b161_same_identity_at_new_address_keeps_views_and_drafts(cx: &mut Te
         TITLE_A,
         Some((MSG_ID_A, ROW_TEXT_A)),
     );
-    let mut bridge = StreamBridge::start(&server_1.base_url(), secret.clone());
-    let started = Instant::now();
+    let (mut bridge, started) = (
+        StreamBridge::start(&server_1.base_url(), secret.clone()),
+        Instant::now(),
+    );
     bridge.wait_connected_live(&env_a);
     let env_seed = env_a.clone();
     let (app_dir, window, mut visual) = composer::open_window(cx, "case-e-app", move |dir| {
@@ -667,14 +668,25 @@ fn a50_b160_b161_same_identity_at_new_address_keeps_views_and_drafts(cx: &mut Te
     let switch_events = bridge.switch_to(&server_2.base_url(), &env_a);
     apply_events(&mut visual, window, started, switch_events);
     flush_disk(&mut visual, window);
+    assert_same_identity_kept(&bridge, &mut visual, window, app_dir.path(), &env_a);
+    bridge.shutdown();
+    drop(server_2);
+}
 
+fn assert_same_identity_kept(
+    bridge: &StreamBridge,
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    app_dir: &Path,
+    env_a: &str,
+) {
     assert!(bridge.streams.thread_data().is_some());
-    assert!(support::a11y_tree(&mut visual).contains(ROW_TEXT_A));
+    assert!(support::a11y_tree(visual).contains(ROW_TEXT_A));
     assert_eq!(
-        composer::composer_text(&mut visual, window).as_deref(),
+        composer::composer_text(visual, window).as_deref(),
         Some(UNSENT_TEXT_A)
     );
-    let saved = FileStateStore::new(app_dir.path()).load_state();
+    let saved = FileStateStore::new(app_dir).load_state();
     assert_eq!(
         saved.drafts.get(DRAFT_ID_A).map(|d| d.text.as_str()),
         Some(DRAFT_TEXT_A)
@@ -682,11 +694,9 @@ fn a50_b160_b161_same_identity_at_new_address_keeps_views_and_drafts(cx: &mut Te
     assert_eq!(
         saved
             .thread_texts
-            .unsent_text(&ThreadTextKey::new(&env_a, THREAD_ID)),
+            .unsent_text(&ThreadTextKey::new(env_a, THREAD_ID)),
         Some(UNSENT_TEXT_A)
     );
-    bridge.shutdown();
-    drop(server_2);
 }
 
 fn seed_same_identity_state(dir: &Path, env_a: &str) {

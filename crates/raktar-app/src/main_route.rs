@@ -106,8 +106,23 @@ impl MainWindow {
     }
 
     pub fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
-        self.welcome_gate.record_catalog_data();
         self.set_app_shown();
+        self.apply_catalog_data_inner(data, cx);
+    }
+
+    pub(crate) fn apply_catalog_data_from_shell(
+        &mut self,
+        data: CatalogData,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.app_ready() || data.phase == raktar_client::CatalogPhase::Live {
+            self.set_app_shown();
+        }
+        self.apply_catalog_data_inner(data, cx);
+    }
+
+    fn apply_catalog_data_inner(&mut self, data: CatalogData, cx: &mut Context<Self>) {
+        self.welcome_gate.record_catalog_data();
         let before = self.current_thread_key();
         let before_route = self.view.route().clone();
         let delete_route = self.handle_delete_catalog_update(&data, cx);
@@ -149,23 +164,38 @@ impl MainWindow {
         {
             return;
         }
-        self.set_app_shown();
+        if self.state.app_ready() || data.is_some() {
+            self.set_app_shown();
+        }
         let before = self.current_thread_key();
         let before_route = self.view.route().clone();
-        let deleted_thread_id = data
-            .as_ref()
-            .filter(|thread| {
-                thread.phase == raktar_client::ThreadPhase::Deleted
-                    && !thread.absent
-                    && self.view.route().thread_id() == Some(thread.thread_id.as_str())
-            })
-            .map(|thread| thread.thread_id.clone());
+        let deleted_thread_id = self.active_deleted_thread_id(data.as_ref());
         let delete_route = self.handle_delete_thread_update(data.as_ref(), cx);
         self.sync_rename_for_thread(data.as_ref(), cx);
         self.view = self.view.clone().apply_thread(data);
         if *self.view.route() != before_route {
             crate::control_hint::dismiss_all_window_hints(cx);
         }
+        self.finish_apply_thread_data(before, before_route, deleted_thread_id, delete_route, cx);
+    }
+
+    fn active_deleted_thread_id(&self, data: Option<&ThreadData>) -> Option<String> {
+        data.filter(|thread| {
+            thread.phase == raktar_client::ThreadPhase::Deleted
+                && !thread.absent
+                && self.view.route().thread_id() == Some(thread.thread_id.as_str())
+        })
+        .map(|thread| thread.thread_id.clone())
+    }
+
+    fn finish_apply_thread_data(
+        &mut self,
+        before: Option<crate::local_state::ThreadTextKey>,
+        before_route: Route,
+        deleted_thread_id: Option<String>,
+        delete_route: Option<Route>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(thread_id) = deleted_thread_id {
             let env_id = self.state.connection.identity.clone().unwrap_or_default();
             let key = crate::local_state::ThreadTextKey::new(env_id, thread_id);

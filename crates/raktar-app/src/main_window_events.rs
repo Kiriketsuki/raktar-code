@@ -4,13 +4,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, Context, Task, Window};
+use gpui::{AnyView, App, Context, Task, Window};
 
 use crate::app_lifecycle::{
     last_environment_identity, local_state, set_drafts, set_last_environment_identity,
-    set_thread_texts, take_save_outcomes, write_thread_texts_now,
+    set_shortcut_bindings, set_thread_texts, set_window_replacement_pending, snapshot_error,
+    take_save_outcomes, write_drafts_now, write_thread_texts_now,
 };
 use crate::composer_model::changed_environment_identity;
+use crate::environment_view::default_shortcuts;
 use crate::error_notice::ErrorOrigin;
 use crate::main_window::{MainWindow, QueuedReplacementEvents, open_error_window};
 use crate::promoting_draft_recovery::PromotingAnswer;
@@ -195,6 +197,7 @@ impl MainWindow {
         }
         if had_pending_save {
             write_thread_texts_now(cx);
+            write_drafts_now(cx);
         }
         if let Some(current) = new_identity {
             set_last_environment_identity(cx, current);
@@ -205,11 +208,13 @@ impl MainWindow {
         let Some(handle) = self.internals.window_handle else {
             return;
         };
+        set_window_replacement_pending(cx, true);
         cx.defer(move |cx| {
-            // If the window already closed before replacement ran, nothing remains to update.
-            let _ = handle.update(cx, |_old, window, cx| {
-                install_replacement_main_window(window, snapshot, now, queue, cx);
+            // If the window already closed before replacement ran, clear the gate anyway.
+            let _ = handle.update(cx, |old, window, cx| {
+                install_replacement_main_window(window, old, snapshot, now, queue, cx);
             });
+            set_window_replacement_pending(cx, false);
         });
     }
 
@@ -222,7 +227,7 @@ impl MainWindow {
         if !self.event_fits_identity(environment_id.as_deref()) {
             return false;
         }
-        self.apply_catalog_data(data, cx);
+        self.apply_catalog_data_from_shell(data, cx);
         true
     }
 
@@ -334,6 +339,7 @@ impl MainWindow {
 
 fn install_replacement_main_window(
     window: &mut Window,
+    old: AnyView,
     snapshot: ShellSnapshot,
     now: Duration,
     queued: QueuedReplacementEvents,
@@ -341,9 +347,19 @@ fn install_replacement_main_window(
 ) {
     crate::control_hint::dismiss_window_hints(window, cx);
     crate::control_look::update_window_composer_focus(window, None, cx);
-    window.replace_root(cx, |window, cx| {
+    crate::control_look::remove_window_focus_state(window.window_handle(), cx);
+    set_shortcut_bindings(cx, default_shortcuts());
+    let next = window.replace_root(cx, |window, cx| {
         let mut next = MainWindow::new(cx);
         next.install_window(window, cx);
+        next
+    });
+    drop(old);
+    set_window_replacement_pending(cx, false);
+    if let Some(message) = snapshot_error(cx) {
+        open_error_window(cx, ErrorOrigin::Running, message);
+    }
+    next.update(cx, |next, cx| {
         next.apply_shell_event(ShellEvent::Snapshot(snapshot), now, cx);
         for (event, event_now) in queued.borrow_mut().drain(..) {
             next.apply_shell_event(event, event_now, cx);
@@ -352,6 +368,5 @@ fn install_replacement_main_window(
             next.set_app_shown();
         }
         next.refresh_connection_notice(now, cx);
-        next
     });
 }

@@ -529,7 +529,6 @@ fn run_worker(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        poll_calls(&mut calls, &events);
         match shell.step(origin.elapsed()) {
             Ok(effects) => {
                 if shell.take_identity_changed() {
@@ -549,6 +548,7 @@ fn run_worker(
                 break;
             }
         }
+        poll_calls(&mut calls, &events);
     }
     finish_worker(&mut shell, &mut calls, origin, &events);
 }
@@ -784,3 +784,7 @@ fn handle_history_command(
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "shell_runner_tests.rs"]
+mod tests;

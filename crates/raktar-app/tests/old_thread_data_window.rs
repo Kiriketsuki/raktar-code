@@ -28,6 +28,8 @@ use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_app::startup_secret::StartupSecret;
 use raktar_app::storage::{FileStateStore, LocalStateStore};
 use raktar_app::thread_list_view::thread_row_id;
+use raktar_app::thread_rename_model::RenameTarget;
+use raktar_app::welcome_gate_view::WELCOME_RELOAD_ID;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{CatalogPhase, ClientError, CreateProjectInput, ThreadPhase};
 use support::composer;
@@ -246,12 +248,8 @@ impl LiveWindowRig {
     }
 }
 
-/// Review test 1: stay on open thread t1 of A across the change when t1 exists on B too.
-/// Window starts new with no row or text of A; clicking t1 loads the thread and text of B.
-#[gpui::test]
-fn b161_open_thread_t1_on_both_servers_replaces_window_and_click_loads_b(cx: &mut TestAppContext) {
-    let _guard = lock_tests();
-    let mut rig = start_rig(
+fn seed_both_t1_rig(cx: &mut TestAppContext) -> LiveWindowRig {
+    start_rig(
         cx,
         "stay-t1-both",
         |url, sec, ws| {
@@ -283,7 +281,27 @@ fn b161_open_thread_t1_on_both_servers_replaces_window_and_click_loads_b(cx: &mu
             insert_unsent(&mut texts, env_b, UNSENT_B);
             store.save_thread_texts(&texts).expect("save texts");
         },
-    );
+    )
+}
+
+fn settle_writes(visual: &mut VisualTestContext, window: AnyWindowHandle) {
+    let settled = composer::wait_for(|| {
+        let pending = composer::with_main_view(visual, window, |v, _, cx| {
+            v.poll_state_writes_due(cx);
+            v.state_writes_pending(cx)
+        });
+        visual.run_until_parked();
+        !pending
+    });
+    assert!(settled, "state writes did not settle");
+}
+
+/// Review test 1: stay on open thread t1 of A across the change when t1 exists on B too.
+/// Window starts new with no row or text of A; clicking t1 loads the thread and text of B.
+#[gpui::test]
+fn b161_open_thread_t1_on_both_servers_replaces_window_and_click_loads_b(cx: &mut TestAppContext) {
+    let _guard = lock_tests();
+    let mut rig = seed_both_t1_rig(cx);
     rig.wait_live_env("server A", &rig.env_a.clone(), true);
     rig.open_thread_a_and_wait();
     assert!(support::a11y_tree(&mut rig.visual).contains(ROW_TEXT_A));
@@ -294,22 +312,19 @@ fn b161_open_thread_t1_on_both_servers_replaces_window_and_click_loads_b(cx: &mu
 
     rig.relay.switch_to(rig.server_b.port());
     rig.wait_live_env("server B", &rig.env_b.clone(), true);
-
     let route_after =
         composer::with_main_view(&mut rig.visual, rig.window, |v, _, _| v.route().clone());
     assert!(!matches!(route_after, Route::Thread { .. }));
     let tree_after = support::a11y_tree(&mut rig.visual);
-    assert!(!tree_after.contains(ROW_TEXT_A));
-    assert!(!tree_after.contains(UNSENT_A));
+    assert!(!tree_after.contains(ROW_TEXT_A) && !tree_after.contains(UNSENT_A));
 
-    let row_sel = thread_row_id(THREAD_ID);
-    let bounds = support::bounds_of(&mut rig.visual, &row_sel).expect("sidebar row t1 on B");
+    let bounds = support::bounds_of(&mut rig.visual, &thread_row_id(THREAD_ID)).expect("row t1");
     rig.visual
         .simulate_click(bounds.center(), Modifiers::none());
     let env_b = rig.env_b.clone();
     rig.wait_until("clicked thread B live", |vis, win| {
-        composer::with_main_view(vis, win, |view, _, _| {
-            view.route_view().thread().is_some_and(|d| {
+        composer::with_main_view(vis, win, |v, _, _| {
+            v.route_view().thread().is_some_and(|d| {
                 d.thread_id == THREAD_ID
                     && d.phase == ThreadPhase::Live
                     && d.environment_id.as_deref() == Some(env_b.as_str())
@@ -317,8 +332,7 @@ fn b161_open_thread_t1_on_both_servers_replaces_window_and_click_loads_b(cx: &mu
         })
     });
     let tree_b = support::a11y_tree(&mut rig.visual);
-    assert!(tree_b.contains(ROW_TEXT_B));
-    assert!(!tree_b.contains(ROW_TEXT_A));
+    assert!(tree_b.contains(ROW_TEXT_B) && !tree_b.contains(ROW_TEXT_A));
     assert_eq!(
         composer::composer_text(&mut rig.visual, rig.window).as_deref(),
         Some(UNSENT_B)
@@ -374,13 +388,14 @@ fn b161_open_draft_of_a_is_removed_with_no_project_a_draft_on_b(cx: &mut TestApp
         |url, sec, ws| seed_project_only(url, sec, ws, "pa", PROJ_A),
         |url, sec, ws| seed_project_only(url, sec, ws, "pb", PROJ_B),
         |dir, env_a, _| {
-            let store = FileStateStore::new(dir);
             let mut drafts = BTreeMap::new();
             drafts.insert(
                 DRAFT_ID_A.to_string(),
                 make_draft(DRAFT_ID_A, env_a, PROJ_A, DRAFT_TEXT_A),
             );
-            store.save_drafts(&drafts).expect("save draft A");
+            FileStateStore::new(dir)
+                .save_drafts(&drafts)
+                .expect("save draft A");
         },
     );
     rig.wait_live_env("server A", &rig.env_a.clone(), false);
@@ -401,21 +416,11 @@ fn b161_open_draft_of_a_is_removed_with_no_project_a_draft_on_b(cx: &mut TestApp
 
     rig.relay.switch_to(rig.server_b.port());
     rig.wait_live_env("server B", &rig.env_b.clone(), false);
-
-    let settled = composer::wait_for(|| {
-        let pending = composer::with_main_view(&mut rig.visual, rig.window, |v, _, cx| {
-            v.poll_state_writes_due(cx);
-            v.state_writes_pending(cx)
-        });
-        rig.visual.run_until_parked();
-        !pending
-    });
-    assert!(settled);
+    settle_writes(&mut rig.visual, rig.window);
     let saved = FileStateStore::new(rig.app_dir.path()).load_state();
     assert!(
         saved.drafts.values().all(|d| d.project_id != PROJ_A),
-        "no draft with project of A may remain: {:?}",
-        saved.drafts
+        "draft of A remained"
     );
     assert!(!support::a11y_tree(&mut rig.visual).contains(DRAFT_TEXT_A));
     cx.update(|app| app.shutdown());
@@ -432,6 +437,33 @@ impl ProjectCreateCall for RecordingProjectCall {
             .expect("project ids")
             .push(request.command_id);
     }
+}
+
+fn apply_late_replies(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    old_project_cmd: String,
+    old_send_cmd: String,
+) {
+    composer::with_main_view(visual, window, |view, _, cx| {
+        view.apply_shell_event(
+            ShellEvent::ProjectCreate {
+                command_id: old_project_cmd,
+                result: Ok("proj-late-from-a".to_string()),
+            },
+            Duration::ZERO,
+            cx,
+        );
+        view.apply_shell_event(
+            ShellEvent::SendMessage {
+                command_id: old_send_cmd,
+                result: Err(ClientError::runtime("stale send failure from A")),
+            },
+            Duration::ZERO,
+            cx,
+        );
+    });
+    support::draw(visual);
 }
 
 /// Review test 4: late `ProjectCreate` and `SendMessage` answers of A find no command id in the new window.
@@ -460,33 +492,9 @@ fn b161_late_project_create_and_send_message_answers_do_nothing_in_new_window(
     );
     let old_send_cmd = start_in_flight_send(&mut visual, window, &send_call);
     let old_project_cmd = start_in_flight_project(&mut visual, window, dir.path(), &project_call);
-
-    composer::with_main_view(&mut visual, window, |view, _, cx| {
-        view.apply_shell_event(support::connected_snapshot("env-2"), Duration::ZERO, cx);
-    });
-    support::draw(&mut visual);
-
+    send_snapshot_at(&mut visual, window, "env-2", Duration::ZERO);
     let route_before = composer::with_main_view(&mut visual, window, |v, _, _| v.route().clone());
-    composer::with_main_view(&mut visual, window, |view, _, cx| {
-        view.apply_shell_event(
-            ShellEvent::ProjectCreate {
-                command_id: old_project_cmd,
-                result: Ok("proj-late-from-a".to_string()),
-            },
-            Duration::ZERO,
-            cx,
-        );
-        view.apply_shell_event(
-            ShellEvent::SendMessage {
-                command_id: old_send_cmd,
-                result: Err(ClientError::runtime("stale send failure from A")),
-            },
-            Duration::ZERO,
-            cx,
-        );
-    });
-    support::draw(&mut visual);
-
+    apply_late_replies(&mut visual, window, old_project_cmd, old_send_cmd);
     let (route_after, notices, add_open, early) =
         composer::with_main_view(&mut visual, window, |v, _, cx| {
             (
@@ -499,16 +507,124 @@ fn b161_late_project_create_and_send_message_answers_do_nothing_in_new_window(
     assert_eq!(route_after, route_before);
     assert!(
         notices.is_empty(),
-        "late answers must raise no notices: {notices:?}"
+        "late answers raised notices: {notices:?}"
     );
-    assert!(!add_open);
-    assert!(early.is_none());
+    assert!(!add_open && early.is_none());
     assert_eq!(
         composer::composer_text(&mut visual, window).as_deref(),
         Some("")
     );
     assert_eq!(send_call.requests().len(), 1);
     assert_eq!(project_call.ids.lock().expect("ids").len(), 1);
+}
+
+/// Review 2 test 1: gate in app_lifecycle blocks rename commands and composer saves until replace_root.
+#[gpui::test]
+fn b161_pending_replacement_gate_blocks_rename_and_composer_writes(cx: &mut TestAppContext) {
+    let _guard = lock_tests();
+    let mut rig = seed_both_t1_rig(cx);
+    rig.wait_live_env("server A", &rig.env_a.clone(), true);
+    rig.open_thread_a_and_wait();
+    composer::with_main_view(&mut rig.visual, rig.window, |v, win, cx| {
+        v.replace_composer_text("typed on A", cx);
+        v.start_thread_rename(THREAD_ID, RenameTarget::TopBar, win, cx);
+        let field = v.thread_rename_field().expect("rename field");
+        field.update(cx, |f, cx| f.set_value("Leaked Title A", win, cx));
+        // Switch A -> B in one step and immediately attempt rename commit + composer save before replace_root.
+        v.apply_shell_event(
+            support::connected_snapshot("env-pending-b"),
+            Duration::ZERO,
+            cx,
+        );
+        v.replace_composer_text("leaked after switch", cx);
+        v.open_route(Route::Home, win, cx);
+    });
+    support::draw(&mut rig.visual);
+    settle_writes(&mut rig.visual, rig.window);
+    let saved = FileStateStore::new(rig.app_dir.path()).load_state();
+    assert!(!saved.thread_texts.environments.contains_key(&rig.env_a));
+    // Prove server A never received the blocked rename, and a command after replacement goes out.
+    rig.wait_live_env("server A", &rig.env_a.clone(), true);
+    let title_unchanged = composer::with_main_view(&mut rig.visual, rig.window, |v, _, _| {
+        v.route_view()
+            .catalog()
+            .thread(THREAD_ID)
+            .map(|t| t.title.clone())
+    });
+    assert_eq!(title_unchanged.as_deref(), Some(TITLE_A));
+    composer::with_main_view(&mut rig.visual, rig.window, |v, win, cx| {
+        v.start_thread_rename(THREAD_ID, RenameTarget::SidebarRow, win, cx);
+        let field = v.thread_rename_field().expect("rename field after replace");
+        field.update(cx, |f, cx| f.set_value("After Replace Title", win, cx));
+    });
+    support::draw(&mut rig.visual);
+    support::press(&mut rig.visual, "enter");
+    rig.wait_until("rename after replacement applied", |vis, win| {
+        composer::with_main_view(vis, win, |v, _, _| {
+            v.route_view()
+                .catalog()
+                .thread(THREAD_ID)
+                .is_some_and(|t| t.title == "After Replace Title")
+        })
+    });
+    cx.update(|app| app.shutdown());
+}
+
+fn send_snapshot_at(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    env_id: &str,
+    now: Duration,
+) {
+    composer::with_main_view(visual, window, |v, _, cx| {
+        v.apply_shell_event(support::connected_snapshot(env_id), now, cx);
+    });
+    support::draw(visual);
+}
+
+fn poll_at_and_draw(visual: &mut VisualTestContext, window: AnyWindowHandle, now: Duration) {
+    composer::with_main_view(visual, window, |v, _, cx| v.poll_at(now, cx));
+    support::draw(visual);
+}
+
+/// Review 2 test 2: WelcomeGateHost uses runtime_now(cx), so replacement at 5s does not show Reload at once.
+#[gpui::test]
+fn b161_replaced_window_welcome_gate_uses_runtime_now_at_five_seconds(cx: &mut TestAppContext) {
+    let _guard = lock_tests();
+    let dir = composer::TempDir::new("welcome-5s");
+    let placement = Placement {
+        x: 0,
+        y: 0,
+        width: WIN_W,
+        height: WIN_H,
+        maximized: false,
+    };
+    cx.update(|app| {
+        app.set_global(AppRuntime::new(
+            None,
+            PlacementTracker::new(placement),
+            Some(FileStateStore::new(dir.path())),
+            Instant::now() - Duration::from_secs(5),
+        ));
+        install_quit_observer(app);
+        open_main_window(app);
+    });
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let mut visual = VisualTestContext::from_window(window, cx);
+    let at_5s = Duration::from_secs(5);
+    send_snapshot_at(&mut visual, window, "env-1", at_5s);
+    send_snapshot_at(&mut visual, window, "env-2", at_5s);
+    poll_at_and_draw(&mut visual, window, at_5s);
+    assert!(
+        visual.debug_bounds(WELCOME_RELOAD_ID).is_none(),
+        "reload must not show at once at 5s"
+    );
+    poll_at_and_draw(&mut visual, window, Duration::from_secs(10));
+    assert!(
+        visual.debug_bounds(WELCOME_RELOAD_ID).is_some(),
+        "reload must show after 4s delay"
+    );
 }
 
 fn start_in_flight_send(

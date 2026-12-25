@@ -172,6 +172,7 @@ fn thread_data(
         "older_page_token": token,
     });
     ThreadData {
+        environment_id: None,
         thread_id: THREAD_ONE.to_string(),
         revision,
         phase: ThreadPhase::Live,

@@ -526,19 +526,14 @@ impl StreamController {
         *thread_revision = thread_revision.wrapping_add(1);
         let projection =
             next_projection(previous, view.projection(), content_changed, thread_copies);
-        *thread_cache = Some(ThreadData {
-            environment_id: identity.clone(),
-            thread_id: stream.thread_id.clone(),
-            revision: *thread_revision,
-            phase: view.phase(),
+        *thread_cache = Some(build_thread_data(
+            identity.clone(),
+            stream,
+            *thread_revision,
             has_projection,
-            failure: stream.failure.clone(),
-            absent: stream.absent,
-            title: stream.title.clone(),
-            note: view.note(),
             projection,
             item_overrides,
-        });
+        ));
     }
 
     fn apply_catalog(
@@ -726,6 +721,29 @@ fn map_thread_action(
             stream.retry.clear();
             actions.push(StreamAction::UnsubscribeThread);
         }
+    }
+}
+
+fn build_thread_data(
+    environment_id: Option<String>,
+    stream: &ThreadStream,
+    revision: u64,
+    has_projection: bool,
+    projection: Option<Arc<Value>>,
+    item_overrides: Option<ItemOverrides>,
+) -> ThreadData {
+    ThreadData {
+        environment_id,
+        thread_id: stream.thread_id.clone(),
+        revision,
+        phase: stream.view.phase(),
+        has_projection,
+        failure: stream.failure.clone(),
+        absent: stream.absent,
+        title: stream.title.clone(),
+        note: stream.view.note(),
+        projection,
+        item_overrides,
     }
 }
 

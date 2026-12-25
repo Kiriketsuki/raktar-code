@@ -32,10 +32,11 @@ use crate::shell_call_helpers::{
     start_remove_queued_message_call, start_rename_call, start_send_call,
     start_server_settings_reset_call, start_stop_call, start_visit_call,
 };
-use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
+use crate::shell_connection::{LocalConnectionShell, ShellConnectionError};
 pub use crate::shell_types::{
     FileContentReply, FileDiffReply, HistoryPageResult, ShellSnapshot, ShellWorkerError,
 };
+use crate::shell_types::{emit, emit_step_outcome, emit_stream_notices, snapshot};
 use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -752,55 +753,4 @@ fn handle_history_command(
         ),
         _ => {}
     }
-}
-
-fn emit_step_outcome(
-    shell: &mut LocalConnectionShell,
-    last_snapshot: &mut ShellSnapshot,
-    effects: Vec<SupervisionEffect>,
-    process_ended: bool,
-    events: &Sender<ShellEvent>,
-) {
-    for report in shell.take_migration_reports() {
-        emit(events, ShellEvent::Migration(report));
-    }
-    if process_ended {
-        emit(events, ShellEvent::ProcessEnded);
-    }
-    if !effects.is_empty() {
-        emit(events, ShellEvent::Effects(effects));
-    }
-    emit_stream_notices(shell, events);
-    let next = snapshot(shell);
-    if next != *last_snapshot {
-        emit(events, ShellEvent::Snapshot(next.clone()));
-        *last_snapshot = next;
-    }
-}
-
-fn emit_stream_notices(shell: &mut LocalConnectionShell, events: &Sender<ShellEvent>) {
-    for notice in shell.take_stream_notices() {
-        match notice {
-            StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
-            StreamNotice::ThreadsDeleted(ids) => emit(events, ShellEvent::ThreadsDeleted(ids)),
-            StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
-            StreamNotice::Environment(data) => emit(events, ShellEvent::Environment(data)),
-            StreamNotice::ThreadLookup { thread_id, answer } => {
-                emit(events, ShellEvent::ThreadLookup { thread_id, answer })
-            }
-        }
-    }
-}
-
-fn snapshot(shell: &LocalConnectionShell) -> ShellSnapshot {
-    ShellSnapshot {
-        view: shell.view().clone(),
-        server_ready: shell.launcher().readiness_report().is_some(),
-        readiness_seen: shell.readiness_seen(),
-    }
-}
-
-fn emit(events: &Sender<ShellEvent>, event: ShellEvent) {
-    // A closed receiver only means the app dropped its handle.
-    let _ = events.send(event);
 }

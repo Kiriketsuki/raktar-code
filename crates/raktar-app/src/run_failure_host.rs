@@ -87,15 +87,6 @@ impl MainWindow {
         self.run_failure.notice.as_ref()
     }
 
-    pub(crate) fn reset_run_failure_for_environment_change(&mut self, cx: &mut Context<Self>) {
-        self.run_failure.model = RunFailureNoticeModel::new();
-        self.run_failure.notice = None;
-        self.run_failure.column.forget_thread();
-        self.run_failure.copy_feedback.clear();
-        self.run_failure.text_selection.clear();
-        cx.notify();
-    }
-
     pub(crate) fn sync_run_failure_notice(&mut self, cx: &mut Context<Self>) {
         let view = &self.view;
         let model = &mut self.run_failure.model;

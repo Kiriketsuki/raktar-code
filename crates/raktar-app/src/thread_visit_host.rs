@@ -75,16 +75,6 @@ impl MainWindow {
             .saturating_duration_since(self.visits.clock_start)
     }
 
-    pub(crate) fn reset_visits_for_environment_change(&mut self) {
-        self.visits.thread_id = None;
-        self.visits.machine = ThreadVisits::new();
-        self.visits.seen = None;
-        self.visits.outbox = VisitOutbox::new();
-        self.visits.timer = None;
-        self.visits.timer_due = None;
-        self.visits.timer_generation = self.visits.timer_generation.wrapping_add(1);
-    }
-
     pub(crate) fn sync_thread_visit_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = window.is_window_active();
         self.apply_visit_focus(focused, cx);

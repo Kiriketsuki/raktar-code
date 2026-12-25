@@ -10,6 +10,7 @@ In scope for Slice 1:
 
 - The settings screen as a modal with a close control, grouped left navigation and search.
 - The basic preferences page with interface language and clock format.
+- The clock preference of a Linux system.
 - The look settings page with the System, Light and Dark appearance modes.
 - The environment display name setting of the server. Its control waits.
 - The composer preferences page with the send shortcut.
@@ -140,7 +141,7 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 - B16. System default interface language follows the language of the operating system. Slice 1 has English only, so System default shows English there. This rule starts to count with the second language.
 - B17. The basic preferences page offers clock format values System default, 12 hour and 24 hour.
 - B18. The default clock format is System default.
-- B19. System default clock format follows the clock preference of the operating system.
+- B19. System default clock format follows the clock preference of the operating system. B238 to B241 and E29 give the rules on Linux.
 - B20. The composer preferences page offers these send shortcut values: Enter, primary modifier plus Enter for multiline prompts and primary modifier plus Enter always.
 - B21. The default send shortcut is Enter.
 - B22. With the Enter value, Enter sends a prompt. The primary modifier plus Enter then does nothing in Slice 1. The baseline has other send actions on it, and they wait.
@@ -429,6 +430,13 @@ Use the terms in `00-overview.md`. This spec also uses the terms of `18-environm
 
 - B237. While a run of the local agent is in flight in the environment of the page, the form shows a note. The note says that a change here ends this run, and it names the number of such runs. The app takes this number from the thread rows of the catalog. The note stands there the whole time, and not only after a change, because B207 and B208 save at once. A change of the display name ends no run, as `05-provider-engine.md` B206 says. This is a rule of Raktar Code, not baseline behaviour.
 
+### Slice 1 clarification: Clock preference of a Linux system
+
+- B238. On Linux, the clock preference of B19 has two sources, the GNOME desktop and the locale. In a GNOME session, the time format in the settings of GNOME decides, whatever the locale is. A GNOME session is one in which the list of `XDG_CURRENT_DESKTOP` holds the name GNOME, in any letter case. The locale decides in each other session. It also decides when GNOME gives no answer within 2 seconds, or an answer that is neither 12 nor 24 hours. The app reads both sources at its start. This is baseline behaviour. The way to read the setting of GNOME is a build choice. A new read while the app runs is a build choice too. Docs: https://help.gnome.org/gnome-help/clock-set.html and https://specifications.freedesktop.org/desktop-entry/latest/recognized-keys.html.
+- B239. The locale is the value of the first of `LC_ALL`, `LC_TIME` and `LANG` that is not empty. Only its language and its territory count, as in `de_DE`. The character set after a dot and the modifier after an at sign do not count, as in `de_DE.UTF-8@euro`. The name alone counts, so the system need not have this locale. This is baseline behaviour. Docs: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html.
+- B240. The time data in the public locale data of Unicode (CLDR) gives the preferred hour form of a language in a territory. So `en_US` and `en_CA` give 12 hours, and `en_GB`, `de_DE` and `fr_CA` give 24 hours. A locale can have no territory, or one that the data does not know. Then the main territory of the language counts, so `en` gives 12 hours and `de` gives 24 hours. This is baseline behaviour. The territory decides for a small language too, so `wa_BE` gives 24 hours. This sentence is a rule of Raktar Code. The baseline shows 12 hours for a language that its library does not know. The version of the data is a build choice. Docs: https://www.unicode.org/reports/tr35/tr35-dates.html#Time_Data.
+- B241. The names `C` and `POSIX` stand for no language and no territory. A character set after them changes nothing, as in `C.UTF-8`. In `LC_ALL` and in `LANG` these names give 12 hours. In `LC_TIME` they pass the choice to `LANG`, and they give 12 hours when `LANG` has no value. The app writes no log line for them, because this is a normal state of a system. This is baseline behaviour.
+
 ## States and transitions
 
 Settings screen:
@@ -679,6 +687,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - E26. A reset fails for another reason, such as a missing scope, a failed commit or a lost connection. The app shows an error notice with the cause. The dialog stays open, and its controls work again. After a lost connection, the next snapshot shows if the reset worked. When it worked, B187 closes the dialog.
 - E27. The server cannot read a value record. An absent value record is no such case, and B192 holds for it. The start of the server goes on, and the server does not reject the settings file. It starts no agent without the value. The detection fails under `06-provider-onboarding.md` B22, and the message names the variable. A save with a new value replaces the record. In the baseline no provider shows in this case and a save of a new value fails, so this is a rule of Raktar Code.
 - E28. The server refuses a save of the form of the local agent. The app shows an error notice with the reason. A single text field and the switch show their stored value again. The lists of the arguments and of the environment variables stay as the person left them. This holds for a changed, an added and a removed row and for a changed flag. This is baseline behaviour. The list with the refused save also shows a note. The note says that the changes of this list are not saved, and it gives the reason. It goes away when the server accepts a save of this list. When the person leaves the page and comes back, the form shows the stored values and no note. The note is a rule of Raktar Code, not baseline behaviour.
+- E29. On Linux the app finds no hour form. The three variables of B239 have no value, or the app cannot read the locale. Examples are `en_USA`, only spaces and a value that is not valid text. The app then shows 12 hours, and no notice shows. It does not look at the next variable. This is baseline behaviour. The app also writes one line to its log in each such start. The line can name the variable, and it never holds the value. This line is a rule of Raktar Code, not baseline behaviour.
 
 ## Acceptance criteria
 
@@ -689,7 +698,7 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A5. (B12) Change the operating system appearance while System is active. Check the live update with no restart.
 - A6. (B13) Check the window chrome color against the resolved appearance for each mode.
 - A7. (B14, B15, B16) Read language values and default. Select System default and check that the app shows English. With a second language, select it under two operating system languages.
-- A8. (B17, B18, B19) Read clock format values and default. Change the operating system clock preference under System default.
+- A8. (B17, B18, B19) Read clock format values and default. Change the operating system clock preference under System default. On Linux, do A78 and A79 for this change.
 - A9. (B20, B21, B22, B23, B24, B25) Read send shortcut values and default. Check all three values in the composer.
 - A10. (B26, B27, B28) Change each device preference and restart. Check the value on the same device only.
 - A11. (B29, B30) Save a new thread override from one client. Check that another client of the environment receives it.
@@ -759,6 +768,8 @@ The record lives on the client device. Exposure mode belongs to area 18. Access 
 - A75. (B29, B30, B233, B236) Connect a second environment with another binding for the new thread action. Check that a new thread opens with the binding of the local environment, also from a thread of the second one. Open the keyboard bindings page and save a new binding for all environments. Check that both servers hold it. Take `settings-update` away on the second one. Check that the page is read only and says why. Choose the local environment. Check that a save works and that the second server keeps its bindings.
 - A76. (B212, B235) Choose the second environment on the providers page and end its connection. Check a note with its name in place of the form. Check that the menu still shows. Choose the local environment. Check that the form shows.
 - A77. (B237) Open the form of the local agent while no run is in flight. Check that it shows no note. Start a run in two threads. Check that the note shows and names two runs. Change nothing. Check that the note stays. Save another argument. Check that both runs end as failed and that the note goes away.
+- A78. (B19, B239, B240, B241, E29) On Linux, use a session without GNOME and a thread with a message from the afternoon. Select System default. Start the app with `LANG` only, once with each value. Check that the time of the message has the 12 hour form with `en_US.UTF-8`, `en`, `C.UTF-8` and `en_USA`. Check the 24 hour form with `en_GB.UTF-8`, `fr_CA.UTF-8`, `de_DE.UTF-8@euro`, `de` and `wa_BE.UTF-8`. Check one line in the log after the start with `en_USA`. Check that this line does not hold the value. Check that the start with `C.UTF-8` writes no such line. Start the app with none of the three variables. Check the 12 hour form and one line in the log. Set `LANG` to `en_US.UTF-8` and `LC_TIME` to `de_DE.UTF-8`. Start the app and check the 24 hour form. Set `LC_ALL` to `en_US.UTF-8` too. Start the app and check the 12 hour form. Set `LANG` to `de_DE.UTF-8`, `LC_TIME` to `C` and `LC_ALL` to an empty text. Start the app and check the 24 hour form.
+- A79. (B238) On Linux, use a GNOME session with `en_US.UTF-8` in `LANG`. Select System default. Set the time format in the settings of GNOME to 24 hours and start the app. Check that a message time from the afternoon has the 24 hour form. Set the time format to 12 hours and `LANG` to `de_DE.UTF-8`. Start the app and check the 12 hour form. Let the read of the setting fail and start the app. Check the 24 hour form. Check that no notice shows.
 
 ## Open questions
 

@@ -74,7 +74,10 @@ function Invoke-PictureRun {
     }
     if ($Tag -eq 'timeline-light') {
         Test-TimelinePictureLabelNames -Handle $run.Handle -Label 'Timeline light labels'
-        Invoke-TimelineSelectionPicture -Handle $run.Handle -ArtifactRoot $ArtifactRoot
+        Invoke-TimelineSelectionPicture -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Tag $Tag -FirstText 'The next section is still arriving.' -SecondText 'The build stopped on a missing input.' -WindowName 'timeline-selection-two-messages.png' -ScreenName 'screen-timeline-selection-two-messages.png'
+    }
+    if ($Tag -eq 'timeline-dark') {
+        Invoke-TimelineSelectionPicture -Handle $run.Handle -ArtifactRoot $ArtifactRoot -Tag $Tag -FirstText 'Show me the release steps for the harbor build.' -SecondText 'Run the checks before you tag the release. Keep the log file with the build.' -WindowName 'timeline-selection-two-messages-dark.png' -ScreenName 'screen-timeline-selection-two-messages-dark.png'
     }
     if ($Tag -eq 'timeline-approval-light') {
         Test-RealWindowTabFocus -Handle $run.Handle -ProcessId $run.Process.Id -Label 'thread-approval-card' -PressCount 20 -MinDistinct 3 -RequiredPatterns @('Approve', 'Decline') -ArtifactRoot $ArtifactRoot -WindowImageName 'timeline-approval-tab-focus.png' -ScreenImageName 'screen-timeline-approval-tab-focus.png'
@@ -153,17 +156,27 @@ function Invoke-TimelineLinksPictures {
 }
 
 function Invoke-TimelineSelectionPicture {
-    param([IntPtr]$Handle, [string]$ArtifactRoot)
-    $first = Wait-WindowElementByName -Handle $Handle -Name 'The next section is still arriving.' -ControlTypeName 'Text' -TimeoutSeconds $TimelineLabelTimeoutSeconds
-    $second = Wait-WindowElementByName -Handle $Handle -Name 'The build stopped on a missing input.' -ControlTypeName 'Text' -TimeoutSeconds $TimelineLabelTimeoutSeconds
+    param(
+        [IntPtr]$Handle,
+        [string]$ArtifactRoot,
+        [string]$Tag,
+        [string]$FirstText,
+        [string]$SecondText,
+        [string]$WindowName,
+        [string]$ScreenName
+    )
+    Initialize-UiAutomationApi
+    Initialize-HintsWindowUia -Handle $Handle
+    $first = Wait-WindowElementByName -Handle $Handle -Name $FirstText -ControlTypeName 'Text' -TimeoutSeconds $TimelineLabelTimeoutSeconds
+    $second = Wait-WindowElementByName -Handle $Handle -Name $SecondText -ControlTypeName 'Text' -TimeoutSeconds $TimelineLabelTimeoutSeconds
     if ($null -eq $first -or $null -eq $second) {
-        Add-SummaryLine '- Timeline selection picture: skipped because target message elements were not found.'
+        Add-Failure "Timeline selection picture ($Tag): target message elements were not found."
         return
     }
     $r1 = $first.Current.BoundingRectangle
     $r2 = $second.Current.BoundingRectangle
     if ($r1.IsEmpty -or $r2.IsEmpty -or $r1.Width -le 0 -or $r2.Width -le 0) {
-        Add-SummaryLine '- Timeline selection picture: skipped because target bounds were empty.'
+        Add-Failure "Timeline selection picture ($Tag): target bounds were empty."
         return
     }
     $startX = [int][Math]::Round($r1.Left + 4)
@@ -172,12 +185,12 @@ function Invoke-TimelineSelectionPicture {
     $endY = [int][Math]::Round($r2.Top + ($r2.Height / 2.0))
     $dragged = Send-ScreenDrag -Handle $Handle -StartX $startX -StartY $startY -EndX $endX -EndY $endY
     if (-not $dragged) {
-        Add-SummaryLine '- Timeline selection picture: skipped because the runner did not send the drag.'
+        Add-Failure "Timeline selection picture ($Tag): the runner did not send the drag."
         return
     }
     Start-Sleep -Milliseconds 300
-    Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName 'screen-timeline-selection-two-messages.png' -WindowName 'timeline-selection-two-messages.png'
-    Add-SummaryLine '- Timeline picture (timeline-light): saved timeline-selection-two-messages.png.'
+    Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName $ScreenName -WindowName $WindowName
+    Add-SummaryLine "- Timeline picture ($Tag): saved $WindowName."
 }
 
 function Test-TimelinePictureLabelNames {

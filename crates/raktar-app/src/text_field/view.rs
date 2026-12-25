@@ -121,6 +121,7 @@ pub struct RenderStats {
 pub struct PaintMarks {
     pub caret: Option<Bounds<Pixels>>,
     pub selection: Option<Bounds<Pixels>>,
+    pub selection_color: Option<Hsla>,
     pub composition: Option<Bounds<Pixels>>,
 }
 

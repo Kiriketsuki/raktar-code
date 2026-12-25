@@ -6,7 +6,7 @@ use gpui::{Bounds, HighlightStyle, Hsla, Pixels, Point, TextLayout, point, rgb};
 
 use crate::file_preview_model::PreviewToken;
 use crate::file_preview_selection::PreviewPoint;
-use crate::theme::{Palette, TEXT_FIELD_SELECTION_OPACITY, code_color};
+use crate::theme::{Palette, code_color, selected_text_background};
 
 const EDGE_TOLERANCE: f32 = 0.5;
 const ZERO_DELTA: f32 = 0.0;
@@ -169,10 +169,6 @@ fn vertical_distance(y: f32, bounds: Bounds<Pixels>) -> f32 {
     }
 }
 
-pub(crate) fn selection_fill_color(palette: Palette) -> Hsla {
-    Hsla::from(rgb(palette.accent)).opacity(TEXT_FIELD_SELECTION_OPACITY)
-}
-
 pub(crate) fn build_line_highlights(
     tokens: &[PreviewToken],
     selection: Option<Range<usize>>,
@@ -180,7 +176,7 @@ pub(crate) fn build_line_highlights(
 ) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
     let mut text = String::new();
     let mut highlights = Vec::new();
-    let fill = selection_fill_color(palette);
+    let fill = selected_text_background(palette);
     for token in tokens {
         let start = text.len();
         text.push_str(&token.text);

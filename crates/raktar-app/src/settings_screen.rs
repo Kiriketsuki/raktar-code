@@ -68,6 +68,16 @@ pub(crate) struct FocusEntry {
     pub(crate) scroll: Option<ScrollTarget>,
 }
 
+fn focus_entries_at(
+    handles: &[FocusHandle],
+    index: usize,
+) -> impl Iterator<Item = FocusEntry> + '_ {
+    handles.iter().map(move |handle| FocusEntry {
+        handle: handle.clone(),
+        scroll: Some(ScrollTarget::Page(index)),
+    })
+}
+
 fn page_entries() -> Vec<SettingsPageEntry> {
     available_pages()
         .iter()
@@ -465,16 +475,10 @@ impl SettingsScreen {
     }
 
     pub(crate) fn page_focus_entries(&self, preferences: &DevicePreferences) -> Vec<FocusEntry> {
-        let page_entries = |handles: &[FocusHandle], index: usize| {
-            handles.iter().map(move |handle| FocusEntry {
-                handle: handle.clone(),
-                scroll: Some(ScrollTarget::Page(index)),
-            })
-        };
         match self.model.page() {
             SettingsPageId::BasicPreferences => {
-                let mut entries: Vec<FocusEntry> = page_entries(&self.language_focus, 1)
-                    .chain(page_entries(&self.clock_focus, 2))
+                let mut entries: Vec<FocusEntry> = focus_entries_at(&self.language_focus, 1)
+                    .chain(focus_entries_at(&self.clock_focus, 2))
                     .collect();
                 if preferences.can_restore_defaults() {
                     entries.push(FocusEntry {
@@ -484,8 +488,8 @@ impl SettingsScreen {
                 }
                 entries
             }
-            SettingsPageId::LookSettings => page_entries(&self.look_focus, 1).collect(),
-            SettingsPageId::ComposerPreferences => page_entries(&self.send_focus, 1).collect(),
+            SettingsPageId::LookSettings => focus_entries_at(&self.look_focus, 1).collect(),
+            SettingsPageId::ComposerPreferences => focus_entries_at(&self.send_focus, 1).collect(),
             SettingsPageId::KeyboardBindings | SettingsPageId::Providers => Vec::new(),
         }
     }

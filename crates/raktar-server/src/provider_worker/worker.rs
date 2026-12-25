@@ -2,6 +2,8 @@ mod approvals;
 mod close;
 mod model_error;
 mod start;
+mod start_conversation;
+mod start_retry;
 mod start_support;
 mod state;
 mod text;
@@ -9,19 +11,22 @@ mod turn;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_messages::{
     ConfiguredProviderRecord, FailureItem, RequestAnswer, RequestAnswerReply, TurnStartReply,
     TurnStartRequest, TurnStopReply, TurnStopRequest,
 };
 use raktar_provider_acp::{AcpConnection, AcpError, ActivityStatus, CapabilityReport, TurnEvent};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use super::config::ProviderWorkerConfig;
+use super::config::{
+    PROVIDER_INPUT_RETRY_BASE_DELAY, PROVIDER_INPUT_RETRY_MAX_DELAY, ProviderWorkerConfig,
+};
 use super::data::{
     ApprovalRequestRecord, ApprovalStatus, ConversationStatus, ProviderConversationRecord,
-    ProviderEvent, ProviderInput, ProviderSnapshot, ProviderTurnStatus, ProviderWorkerRecord,
-    TurnContext, WorkerStatus,
+    ProviderEvent, ProviderInput, ProviderTurnStatus, ProviderWorkerRecord, TurnContext,
+    WorkerStatus,
 };
 use crate::command_task::{CommandHandle, ProviderInputReply};
 use crate::host_link::{HostLink, HostProcess};
@@ -67,11 +72,13 @@ const MSG_RESOLVE_FAILED: &str = "The agent executable check did not finish.";
 const MSG_EXECUTABLE_EMPTY: &str = "The agent executable is not set.";
 const MSG_FOLDER_MISSING: &str = "The workspace folder does not exist or is not a directory: ";
 const MSG_INTERRUPTED: &str = "The turn start was stopped.";
+const PROVIDER_INPUT_RETRY_FACTOR: u32 = 2;
 const MSG_CONVERSATION_RECORD_FAILED: &str = "The conversation record could not be saved.";
 pub(super) const MSG_SETTINGS_CHANGED: &str =
     "The agent settings changed and the server closed the worker.";
 
-pub(crate) type SharedState = Arc<std::sync::Mutex<ProviderSnapshot>>;
+pub(crate) use self::state::ProviderMemory;
+pub(crate) type SharedState = Arc<std::sync::Mutex<ProviderMemory>>;
 
 pub(super) struct WorkerInit {
     pub(super) worker_id: String,
@@ -85,6 +92,7 @@ pub(super) struct WorkerInit {
     pub(super) state: SharedState,
     pub(super) events: broadcast::Sender<ProviderEvent>,
     pub(super) commands: Option<CommandHandle>,
+    pub(super) close_signal: watch::Receiver<bool>,
 }
 
 pub(super) enum WorkerStartReply {
@@ -147,6 +155,13 @@ struct PendingEntry {
     driver_request_id: String,
 }
 
+#[derive(Clone)]
+pub(super) struct PendingConversationOpen {
+    pub(super) native_conversation_id: String,
+    pub(super) capability_report: Option<raktar_messages::CapabilityReport>,
+    pub(super) replace_existing: bool,
+}
+
 struct WorkerActor {
     worker_id: String,
     conversation_id: String,
@@ -163,7 +178,10 @@ struct WorkerActor {
     pending: HashMap<String, PendingEntry>,
     active_turn: Option<TurnContext>,
     conversation_open_attempted: bool,
+    pending_conversation_open: Option<PendingConversationOpen>,
     commands: Option<CommandHandle>,
+    close_signal: watch::Receiver<bool>,
+    closing: bool,
     streaming_text: StreamingText,
 }
 
@@ -190,7 +208,10 @@ enum StartStep {
 
 enum DriverStartOutcome {
     Started,
-    Failed(FailureItem),
+    Failed {
+        error: FailureItem,
+        retryable: bool,
+    },
     Interrupted,
     CloseRequested {
         reply: oneshot::Sender<()>,
@@ -202,7 +223,18 @@ struct FinishedTurn {
     transport_closed: bool,
 }
 
-pub(super) async fn run_worker(
+pub(super) fn spawn_worker(
+    init: WorkerInit,
+    inbox: mpsc::Receiver<WorkerCommand>,
+    alive: Arc<AtomicBool>,
+) {
+    tokio::spawn(async move {
+        let _record = run_worker(init, inbox).await;
+        alive.store(false, Ordering::SeqCst);
+    });
+}
+
+async fn run_worker(
     init: WorkerInit,
     mut inbox: mpsc::Receiver<WorkerCommand>,
 ) -> ProviderWorkerRecord {
@@ -226,41 +258,8 @@ pub(super) async fn run_worker(
 
 impl WorkerActor {
     fn new(init: WorkerInit) -> Self {
-        let timestamp = timestamp(&init.config);
-        let record = ProviderWorkerRecord {
-            id: init.worker_id.clone(),
-            configured_provider: init.provider.id.clone(),
-            driver: DRIVER_NAME.to_string(),
-            status: WorkerStatus::Error,
-            folder: init.folder.clone(),
-            model: None,
-            capability_report: CapabilityReport::base(),
-            last_error: None,
-            created_at: timestamp.clone(),
-            updated_at: timestamp,
-        };
-        let existing_conversation = {
-            let state = lock_state(&init.state);
-            state
-                .conversations
-                .iter()
-                .find(|conversation| conversation.id == init.conversation_id)
-                .cloned()
-        };
-        let mut conversation =
-            existing_conversation.unwrap_or_else(|| ProviderConversationRecord {
-                id: init.conversation_id.clone(),
-                thread_id: init.thread_id.clone(),
-                configured_provider: init.provider.id.clone(),
-                worker_id: None,
-                native_conversation_id: None,
-                status: ConversationStatus::Reserved,
-            });
-        conversation.worker_id = Some(init.worker_id.clone());
-        conversation.configured_provider = init.provider.id.clone();
-        if conversation.native_conversation_id.is_none() {
-            conversation.native_conversation_id = init.native_conversation_id;
-        }
+        let record = init_worker_record(&init);
+        let conversation = init_conversation_record(&init);
         Self {
             worker_id: init.worker_id,
             conversation_id: init.conversation_id,
@@ -277,28 +276,110 @@ impl WorkerActor {
             pending: HashMap::new(),
             active_turn: None,
             conversation_open_attempted: false,
+            pending_conversation_open: None,
             commands: init.commands,
+            close_signal: init.close_signal,
+            closing: false,
             streaming_text: StreamingText::default(),
         }
     }
 
+    pub(super) fn has_live_worker(&self) -> bool {
+        self.agent.as_ref().is_some_and(|agent| {
+            agent.initialized
+                && agent.loaded_conversation
+                && !agent.connection.is_transport_closed()
+        })
+    }
+
+    pub(super) fn is_closing(&self) -> bool {
+        self.closing || *self.close_signal.borrow()
+    }
+
     pub(super) async fn send_provider_input(&self, input: ProviderInput) -> ProviderInputReply {
+        self.send_provider_input_inner(input, None).await
+    }
+
+    pub(super) async fn send_provider_input_bounded(
+        &self,
+        input: ProviderInput,
+        max_attempts: usize,
+    ) -> ProviderInputReply {
+        self.send_provider_input_inner(input, Some(max_attempts))
+            .await
+    }
+
+    async fn send_provider_input_inner(
+        &self,
+        input: ProviderInput,
+        max_attempts: Option<usize>,
+    ) -> ProviderInputReply {
         let Some(commands) = &self.commands else {
             return ProviderInputReply::Accepted;
         };
-        match commands.submit_provider_input(input).await {
-            Ok(reply) => reply,
-            Err(error) => {
-                tracing::debug!(
-                    component = crate::logging::COMPONENT,
-                    event = "provider_input_dropped",
-                    error_tag = error.tag(),
-                    worker_id = self.worker_id.as_str(),
-                    message = "provider input was not accepted"
-                );
-                ProviderInputReply::Refused
+        let mut attempts = 0usize;
+        let mut delay = PROVIDER_INPUT_RETRY_BASE_DELAY;
+        let mut close_signal = self.close_signal.clone();
+        loop {
+            attempts = attempts.saturating_add(1);
+            match commands.submit_provider_input(input.clone()).await {
+                Ok(ProviderInputReply::Accepted) => return ProviderInputReply::Accepted,
+                Ok(ProviderInputReply::Refused) => return ProviderInputReply::Refused,
+                Ok(ProviderInputReply::CommitFailed) => {
+                    if self.is_closing() || max_attempts.is_some_and(|limit| attempts >= limit) {
+                        self.log_commit_stopped(attempts);
+                        return ProviderInputReply::CommitFailed;
+                    }
+                    self.log_commit_retry(attempts, delay);
+                    tokio::select! {
+                        () = tokio::time::sleep(delay) => {
+                            delay = delay
+                                .saturating_mul(PROVIDER_INPUT_RETRY_FACTOR)
+                                .min(PROVIDER_INPUT_RETRY_MAX_DELAY);
+                        }
+                        _ = close_signal.wait_for(|closing| *closing) => {
+                            self.log_commit_stopped(attempts);
+                            return ProviderInputReply::CommitFailed;
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.log_input_dropped(error.tag());
+                    return ProviderInputReply::Refused;
+                }
             }
         }
+    }
+
+    fn log_commit_retry(&self, attempts: usize, delay: std::time::Duration) {
+        tracing::warn!(
+            component = crate::logging::COMPONENT,
+            event = "provider_input_commit_retry",
+            worker_id = self.worker_id.as_str(),
+            attempts,
+            delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            message = "provider input commit failed and will retry"
+        );
+    }
+
+    fn log_commit_stopped(&self, attempts: usize) {
+        tracing::warn!(
+            component = crate::logging::COMPONENT,
+            event = "provider_input_commit_stopped",
+            worker_id = self.worker_id.as_str(),
+            attempts,
+            message = "provider input commit retries stopped"
+        );
+    }
+
+    fn log_input_dropped(&self, error_tag: &str) {
+        tracing::debug!(
+            component = crate::logging::COMPONENT,
+            event = "provider_input_dropped",
+            error_tag,
+            worker_id = self.worker_id.as_str(),
+            message = "provider input was not accepted"
+        );
     }
 
     async fn handle_command(
@@ -436,6 +517,48 @@ impl WorkerActor {
         self.publish_worker();
         failure_item
     }
+}
+
+fn init_worker_record(init: &WorkerInit) -> ProviderWorkerRecord {
+    let timestamp = timestamp(&init.config);
+    ProviderWorkerRecord {
+        id: init.worker_id.clone(),
+        configured_provider: init.provider.id.clone(),
+        driver: DRIVER_NAME.to_string(),
+        status: WorkerStatus::Error,
+        folder: init.folder.clone(),
+        model: None,
+        capability_report: CapabilityReport::base(),
+        last_error: None,
+        created_at: timestamp.clone(),
+        updated_at: timestamp,
+    }
+}
+
+fn init_conversation_record(init: &WorkerInit) -> ProviderConversationRecord {
+    let existing = {
+        let state = lock_state(&init.state);
+        state
+            .snapshot
+            .conversations
+            .iter()
+            .find(|conversation| conversation.id == init.conversation_id)
+            .cloned()
+    };
+    let mut conversation = existing.unwrap_or_else(|| ProviderConversationRecord {
+        id: init.conversation_id.clone(),
+        thread_id: init.thread_id.clone(),
+        configured_provider: init.provider.id.clone(),
+        worker_id: None,
+        native_conversation_id: None,
+        status: ConversationStatus::Reserved,
+    });
+    conversation.worker_id = Some(init.worker_id.clone());
+    conversation.configured_provider = init.provider.id.clone();
+    if conversation.native_conversation_id.is_none() {
+        conversation.native_conversation_id = init.native_conversation_id.clone();
+    }
+    conversation
 }
 
 enum TurnExit {

@@ -3,6 +3,7 @@
 mod run;
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -141,11 +142,25 @@ pub struct StopEvent {
     pub input: StopInput,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StopNotice {
     pub id: &'static str,
     pub kind: NoticeKind,
     pub text: String,
+    pub reason: Option<String>,
+}
+
+impl fmt::Debug for StopNotice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print failure reasons or user text in debug output.
+        formatter
+            .debug_struct("StopNotice")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("text_len", &self.text.len())
+            .field("has_reason", &self.reason.is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -563,6 +578,7 @@ impl StopModel {
                 id: stop_texts::STOP_FAILED_NOTICE_ID,
                 kind: NoticeKind::Error,
                 text: stop_texts::stop_failed_notice_text(&reason),
+                reason: Some(reason),
             }));
         }
     }
@@ -689,16 +705,19 @@ fn emergency_notice(result: Result<EmergencyStopOutcome, EmergencyStopFailure>) 
                 NoticeKind::Info
             },
             text: stop_texts::emergency_outcome_text(outcome).to_string(),
+            reason: None,
         },
         Err(failure) if failure.superseded => StopNotice {
             id: stop_texts::EMERGENCY_FAILED_NOTICE_ID,
             kind: NoticeKind::Error,
             text: stop_texts::EMERGENCY_SUPERSEDED_TEXT.to_string(),
+            reason: None,
         },
         Err(failure) => StopNotice {
             id: stop_texts::EMERGENCY_FAILED_NOTICE_ID,
             kind: NoticeKind::Error,
             text: stop_texts::emergency_failed_notice_text(&failure.reason),
+            reason: Some(failure.reason),
         },
     }
 }

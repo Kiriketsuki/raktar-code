@@ -1,7 +1,9 @@
 mod by_hand;
 mod child_proc;
 mod options;
+mod options_parse_values;
 mod permissions;
+mod plan_scripts;
 mod prompt_error;
 mod real_shape;
 mod updates;
@@ -59,7 +61,7 @@ const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
 const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
 const AGENT_STACK_SIZE: usize = 8 * 1024 * 1024;
 
-static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
+pub(crate) static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PROMPT_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn main() -> Result<()> {
@@ -265,7 +267,8 @@ async fn handle_new_session(
     }
     responder.respond(
         NewSessionResponse::new(current_session_id())
-            .config_options(options.model_config_options()),
+            .config_options(options.model_config_options())
+            .modes(options.session_modes()),
     )?;
     if options.early_model_update {
         return Ok(());
@@ -330,6 +333,13 @@ async fn handle_prompt(
     if let Some(folder) = &options.by_hand {
         return by_hand::handle_prompt(request, responder, cx, options, folder);
     }
+    if count == 1
+        && let Some(config_options) =
+            ScriptOptions::config_options_for(&options.remove_model_on_prompt)
+    {
+        let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
+        send_updates(&cx, &[update])?;
+    }
     dispatch_turn_script(responder, cx, options)
 }
 
@@ -341,31 +351,11 @@ fn dispatch_turn_script(
     match options.turn_script {
         TurnScript::Legacy => handle_legacy_prompt(responder, cx, options),
         TurnScript::Full => handle_full_prompt(responder, cx, options),
-        TurnScript::EndTurn => handle_simple_prompt(
-            responder,
-            cx,
-            &[message_chunk("Done.")],
-            StopReason::EndTurn,
-        ),
-        TurnScript::Reasoning => handle_simple_prompt(
-            responder,
-            cx,
-            &[
-                thought_chunk("Thinking "),
-                thought_chunk("through the turn."),
-                message_chunk("Done."),
-            ],
-            StopReason::EndTurn,
-        ),
+        TurnScript::EndTurn | TurnScript::ExitPermission => handle_end_turn(responder, cx),
+        TurnScript::Reasoning => handle_reasoning_prompt(responder, cx),
         TurnScript::Plan => handle_plan_prompt(responder, cx),
         TurnScript::ToolFailure => handle_tool_failure_prompt(responder, cx),
         TurnScript::ExitDuringTurn => handle_exit_prompt(responder, cx),
-        TurnScript::ExitPermission => handle_simple_prompt(
-            responder,
-            cx,
-            &[message_chunk("Done.")],
-            StopReason::EndTurn,
-        ),
         TurnScript::AnswerThenExit => handle_answer_then_exit(responder, cx, options),
         TurnScript::AskThenEnd => handle_ask_then_end(responder, cx, options),
         TurnScript::WaitCancel => handle_wait_cancel(responder, cx, options),
@@ -380,7 +370,31 @@ fn dispatch_turn_script(
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
         TurnScript::FileChange => handle_file_change_prompt(responder, cx, options),
         TurnScript::RealShape => real_shape::unexpected_prompt(responder),
+        TurnScript::PlanA84 => plan_scripts::handle_plan_a84_prompt(responder, cx, options),
+        TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),
+        TurnScript::PlanRemoved => plan_scripts::handle_plan_removed_prompt(responder, cx),
     }
+}
+
+fn handle_end_turn(responder: Responder<PromptResponse>, cx: ConnectionTo<Client>) -> Result<()> {
+    handle_simple_prompt(
+        responder,
+        cx,
+        &[message_chunk("Done.")],
+        StopReason::EndTurn,
+    )
+}
+
+fn handle_reasoning_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+) -> Result<()> {
+    let updates = [
+        thought_chunk("Thinking "),
+        thought_chunk("through the turn."),
+        message_chunk("Done."),
+    ];
+    handle_simple_prompt(responder, cx, &updates, StopReason::EndTurn)
 }
 
 fn next_prompt_count(options: &ScriptOptions) -> usize {

@@ -401,6 +401,7 @@ fn text_box(
                 .id(format!("{selector}-scroll"))
                 .size_full()
                 .overflow_y_scroll()
+                .restrict_scroll_to_axis()
                 .track_scroll(handle)
                 .px(px(CONTROL_PADDING_X))
                 .py(px(CONTROL_PADDING_Y))

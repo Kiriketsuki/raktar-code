@@ -19,7 +19,7 @@ use raktar_server::provider_worker::{
 use raktar_server::state_home;
 use raktar_server::timestamp::SystemClock;
 use raktar_store::Store;
-use tokio::sync::broadcast;
+use tokio::sync::broadcast::{self, error::RecvError};
 
 pub const WAIT: Duration = crate::common::WAIT_TIMEOUT;
 pub const POLL: Duration = Duration::from_millis(5);
@@ -272,6 +272,62 @@ pub async fn wait_turn_end(
                 panic!("provider event channel closed")
             }
             Err(_) => panic!("timed out waiting for turn end"),
+        }
+    }
+}
+
+pub struct TurnEndResult {
+    pub status: ProviderTurnStatus,
+    pub error: Option<FailureItem>,
+    pub items: Vec<ProviderActivityItem>,
+    pub resolved: bool,
+}
+
+pub async fn wait_turn_end_and_approval(
+    events: &mut broadcast::Receiver<ProviderEvent>,
+    turn_id: &str,
+    expected_request: Option<&str>,
+) -> TurnEndResult {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut items = Vec::new();
+    let mut resolved = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for turn end");
+        let event = match tokio::time::timeout(remaining, events.recv()).await {
+            Ok(Ok(event)) => event,
+            Ok(Err(RecvError::Lagged(_))) => continue,
+            Ok(Err(RecvError::Closed)) => panic!("provider event channel closed"),
+            Err(_) => panic!("timed out waiting for turn end"),
+        };
+        match event {
+            ProviderEvent::Activity {
+                turn_id: id, item, ..
+            } if id == turn_id => items.push(item),
+            ProviderEvent::ApprovalRequested(record)
+                if expected_request.is_none() && record.turn_id == turn_id =>
+            {
+                panic!("unexpected approval request for turn {turn_id}")
+            }
+            ProviderEvent::ApprovalResolved { request_id }
+                if expected_request == Some(request_id.as_str()) =>
+            {
+                resolved = true
+            }
+            ProviderEvent::TurnEnded {
+                turn_id: id,
+                status,
+                error,
+                ..
+            } if id == turn_id => {
+                return TurnEndResult {
+                    status,
+                    error,
+                    items,
+                    resolved,
+                };
+            }
+            _ => {}
         }
     }
 }

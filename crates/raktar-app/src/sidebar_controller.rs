@@ -16,7 +16,10 @@ use crate::sidebar_view::{
     render_sidebar_settings_control,
 };
 use crate::theme::Theme;
-use crate::top_bar::{TopBarFocus, render_top_bar, render_top_bar_content};
+use crate::top_bar::{
+    TopBarFocus, main_window_top_bar_actions, render_top_bar_content, render_top_bar_for_platform,
+};
+use crate::top_bar_rule::TopBarPlatform;
 
 const OVERLAY_PART_ID: &str = "sidebar-overlay";
 
@@ -158,46 +161,52 @@ impl MainWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let view = self.frame.view();
         let origin = window_focus_origin(window, cx);
-        let leading: AnyElement = if view.control == ControlPlace::TopBarLeft {
-            let platform = Platform::current();
-            let chord = self.sidebar_shortcut_chord();
-            let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
-                this.toggle_sidebar(window, cx);
-            });
-            render_sidebar_control(
-                theme,
-                &view,
-                platform,
-                &chord,
-                &self.sidebar_toggle_focus,
-                origin,
-                click,
-            )
-            .into_any_element()
-        } else {
-            div().into_any_element()
-        };
+        let leading = self.top_bar_leading_control(theme, origin, cx);
         let focus = TopBarFocus {
             minimize: &self.minimize_focus,
             maximize: &self.maximize_focus,
             close: &self.close_focus,
             origin,
         };
-        let start_move = !self.frame.overlay_open();
-        render_top_bar(
+        let overlay_open = self.frame.overlay_open();
+        let actions = main_window_top_bar_actions(overlay_open);
+        render_top_bar_for_platform(
+            TopBarPlatform::current(),
             theme,
             cfg!(not(target_os = "macos")),
             &focus,
             leading,
-            render_top_bar_content(theme, &self.top_bar_content(cx)),
-            move |window| {
-                if start_move {
-                    window.start_window_move();
-                }
-            },
+            render_top_bar_content(theme, &self.top_bar_content(cx), overlay_open),
+            actions,
         )
+    }
+
+    fn top_bar_leading_control(
+        &self,
+        theme: &Theme,
+        origin: crate::control_look_rule::FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = self.frame.view();
+        if view.control != ControlPlace::TopBarLeft {
+            return div().into_any_element();
+        }
+        let platform = Platform::current();
+        let chord = self.sidebar_shortcut_chord();
+        let click = cx.listener(|this: &mut MainWindow, _: &ClickEvent, window, cx| {
+            this.toggle_sidebar(window, cx);
+        });
+        render_sidebar_control(
+            theme,
+            &view,
+            platform,
+            &chord,
+            &self.sidebar_toggle_focus,
+            origin,
+            click,
+        )
+        .into_any_element()
     }
 
     pub(crate) fn render_frame_content(

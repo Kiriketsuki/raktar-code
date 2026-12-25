@@ -260,10 +260,15 @@ impl MainWindow {
             || focused == &self.composer.notice_check_focus
             || focused == &self.composer.notice_settings_focus
             || focused == &self.composer.notice_close_focus
+            || focused == &self.composer.agent_notice.copy_focus
+            || focused == &self.composer.agent_notice.text_focus
             || focused == &self.run_failure.close_focus
             || focused == &self.run_failure.copy_focus
-            || focused == &self.queue.notice_close_focus
-            || focused == &self.queue.notice_copy_focus
+            || focused == &self.run_failure.text_focus
+            || focused == &self.notice_copy_focus
+            || focused == &self.queue.notice.close_focus
+            || focused == &self.queue.notice.copy_focus
+            || focused == &self.queue.notice.text_focus
             || focused == &self.stop.emergency_focus
     }
 

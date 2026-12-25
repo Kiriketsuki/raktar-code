@@ -14,3 +14,6 @@ pub use config::{ActionExecutor, FollowUpConfig, UNKNOWN_ACTION_KIND_ERROR};
 pub use error::FollowUpTaskError;
 pub use system::{FollowUpHandle, FollowUpSystem};
 pub(crate) use turn_executor::{ProviderSlot, combined_executor};
+
+#[cfg(test)]
+mod turn_executor_tests;

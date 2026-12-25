@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, actions, div, px, rgb, rgba,
 };
 
-use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look::{ControlLook, apply_control_look, with_sign_control_hint};
 use crate::control_look_rule::FocusOrigin;
 use crate::shortcuts::{Chord, Platform, shortcut_label};
 use crate::sidebar_frame::{SidebarFrameView, SidebarMode};
@@ -81,9 +81,8 @@ pub fn render_sidebar_control(
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = sidebar_control_label(view);
-    let tooltip = sidebar_control_tooltip(view, platform, chord);
-    let tooltip_for_view = tooltip.clone();
-    let mut control = apply_control_look(
+    let shortcut = shortcut_label(chord, platform);
+    let button = with_sign_control_hint(
         div()
             .id(SIDEBAR_TOGGLE_ID)
             .debug_selector(|| SIDEBAR_TOGGLE_ID.to_string())
@@ -93,13 +92,18 @@ pub fn render_sidebar_control(
             .h_full()
             .w(px(WINDOW_CONTROL_WIDTH))
             .role(Role::Button)
-            .aria_label(label)
-            .aria_description(tooltip)
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
             .on_click(click)
-            .tooltip(move |_window, cx| sidebar_tooltip_entity(tooltip_for_view.clone(), cx).into())
             .child(texts::SIDEBAR_TOGGLE_SYMBOL),
+        SIDEBAR_TOGGLE_ID,
+        label,
+        Some(shortcut),
+        Some(focus),
+        true,
+    );
+    let mut control = apply_control_look(
+        button,
         Some(focus),
         ControlLook::borderless_button(theme.palette, origin, true),
     );

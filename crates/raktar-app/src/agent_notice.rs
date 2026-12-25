@@ -93,11 +93,13 @@ pub struct AgentNoticeView {
     pub notice_id: &'static str,
     pub name_id: &'static str,
     pub message_id: &'static str,
+    pub copy_id: &'static str,
     pub check_id: &'static str,
     pub settings_id: &'static str,
     pub close_id: &'static str,
     pub agent_name: String,
     pub message: String,
+    pub copy_reason: Option<String>,
     pub check_label: &'static str,
     pub check_enabled: bool,
     pub settings_enabled: bool,
@@ -110,6 +112,7 @@ impl fmt::Debug for AgentNoticeView {
             .debug_struct("AgentNoticeView")
             .field("agent_name", &self.agent_name)
             .field("message_len", &self.message.chars().count())
+            .field("has_copy_reason", &self.copy_reason.is_some())
             .field("check_enabled", &self.check_enabled)
             .finish()
     }
@@ -165,6 +168,18 @@ fn resolved_name(agent_name: &str) -> String {
     }
 }
 
+fn copy_reason_for(record: &ProviderRecord) -> Option<String> {
+    if record.status != ProviderStatus::Error {
+        return None;
+    }
+    record
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
 fn build_view(
     record: &ProviderRecord,
     key: AgentNoticeKey,
@@ -180,12 +195,14 @@ fn build_view(
         notice_id: chooser_texts::AGENT_NOTICE_ID,
         name_id: chooser_texts::AGENT_NOTICE_NAME_ID,
         message_id: chooser_texts::AGENT_NOTICE_MESSAGE_ID,
+        copy_id: chooser_texts::AGENT_NOTICE_COPY_ID,
         check_id: chooser_texts::AGENT_NOTICE_CHECK_ID,
         settings_id: chooser_texts::AGENT_NOTICE_SETTINGS_ID,
         close_id: chooser_texts::AGENT_NOTICE_CLOSE_ID,
         aria_label: chooser_texts::agent_notice_aria(&name, &message),
         agent_name: name,
         message,
+        copy_reason: copy_reason_for(record),
         check_label: if busy {
             chooser_texts::AGENT_NOTICE_CHECK_BUSY_LABEL
         } else {
@@ -397,5 +414,16 @@ mod tests {
             )
             .expect("view");
         assert_eq!(view.message, "one two three");
+        assert_eq!(view.copy_reason.as_deref(), Some(text));
+        assert!(!format!("{view:?}").contains("one"));
+        let warn = AgentNoticeState::new()
+            .view(
+                Some(&record(ProviderStatus::Warning, false, Some(text))),
+                "Agent",
+                false,
+                true,
+            )
+            .expect("warn view");
+        assert_eq!(warn.copy_reason, None);
     }
 }

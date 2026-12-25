@@ -56,6 +56,7 @@ async fn handle_session_provider_input(
             run_id,
             native_conversation_id,
             capability_report,
+            replace_existing,
         } => {
             super::provider_conversation::handle_conversation_opened(
                 state,
@@ -64,6 +65,7 @@ async fn handle_session_provider_input(
                 run_id,
                 native_conversation_id,
                 capability_report,
+                replace_existing,
             )
             .await
         }
@@ -193,7 +195,7 @@ async fn handle_capabilities_reported(
     capability_report: CapabilityReport,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok((state, ProviderInputReply::Refused));
+        return Ok((state, ProviderInputReply::CommitFailed));
     };
     let result = decide_record_thread_capabilities(
         &state,
@@ -229,7 +231,7 @@ async fn handle_turn_started(
     provider_conversation_id: String,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok((state, ProviderInputReply::Refused));
+        return Ok((state, ProviderInputReply::CommitFailed));
     };
     let Some(run_thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_STARTED_COMMAND_NAME);
@@ -241,7 +243,7 @@ async fn handle_turn_started(
     }
     let Some(open_items) = load_turn_started_open_items(&state, context, &run_thread_id).await
     else {
-        return Ok((state, ProviderInputReply::Refused));
+        return Ok((state, ProviderInputReply::CommitFailed));
     };
     let result = decide_turn_started(
         &state,
@@ -298,14 +300,14 @@ async fn handle_activity(
     item: crate::provider_worker::ProviderActivityItem,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok((state, ProviderInputReply::Refused));
+        return Ok((state, ProviderInputReply::CommitFailed));
     };
     let item_id = namespaced_item_id(&turn_id, &item.item_id);
     let previous = match previous_item(context, &item_id).await {
         Ok(previous) => previous,
         Err(error) => {
             log_provider_store_error(ACTIVITY_ITEM_COMMAND_NAME, error.tag());
-            return Ok((state, ProviderInputReply::Refused));
+            return Ok((state, ProviderInputReply::CommitFailed));
         }
     };
     let update = activity_update(&ActivityRequest {
@@ -341,7 +343,7 @@ async fn handle_turn_ended(
     status: ProviderTurnStatus,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok((state, ProviderInputReply::Refused));
+        return Ok((state, ProviderInputReply::CommitFailed));
     };
     let Some(end_state) = turn_end_state(status) else {
         log_provider_skipped(TURN_ENDED_COMMAND_NAME);
@@ -386,7 +388,7 @@ async fn handle_turn_start_failed(
     error: raktar_messages::FailureItem,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok((state, ProviderInputReply::Refused));
+        return Ok((state, ProviderInputReply::CommitFailed));
     };
     let Some(thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(TURN_START_FAILED_COMMAND_NAME);
@@ -428,7 +430,7 @@ async fn handle_approval_requested(
     reason: Option<String>,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok((state, ProviderInputReply::Refused));
+        return Ok((state, ProviderInputReply::CommitFailed));
     };
     let Some(run_thread_id) = run_thread(&state, &run_id) else {
         log_provider_skipped(APPROVAL_REQUESTED_COMMAND_NAME);
@@ -470,7 +472,7 @@ async fn handle_approval_ended(
     reason: raktar_core::ApprovalRequestEndReason,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok((state, ProviderInputReply::Refused));
+        return Ok((state, ProviderInputReply::CommitFailed));
     };
     let input = CoreApprovalRequestEnded {
         command_id: stamp.command_id.clone(),
@@ -543,7 +545,7 @@ async fn commit_provider_decision(
         Ok(result) => result,
         Err(error) => {
             log_provider_commit_error(command_name, error.tag());
-            return Ok((state, ProviderInputReply::Refused));
+            return Ok((state, ProviderInputReply::CommitFailed));
         }
     };
     if result.repeat {
@@ -605,7 +607,7 @@ pub(super) fn log_provider_store_error(command_name: &str, error_tag: &str) {
         event = "provider_input_store_failed",
         command_name = command_name,
         error_tag = error_tag,
-        message = "the previous activity item could not be read"
+        message = "the stored record could not be read"
     );
 }
 

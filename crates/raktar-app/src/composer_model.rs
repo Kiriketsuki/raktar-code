@@ -84,6 +84,7 @@ pub enum ActivationFocus {
     Control,
     SidebarRowFromKey,
     TimelineSelection,
+    NoticeText,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

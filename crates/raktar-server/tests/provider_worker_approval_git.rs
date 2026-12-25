@@ -9,8 +9,33 @@ use raktar_core::{RequestKind, ToolKind};
 use raktar_messages::{
     ApprovalDecision, PermissionMode, RequestAnswer, RequestAnswerReply, WorkStyle,
 };
-use raktar_server::provider_worker::{ApprovalStatus, ProviderEvent, ProviderTurnStatus};
+use raktar_server::provider_worker::{ProviderEvent, ProviderTurnStatus};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+async fn answer_git_card(
+    rig: &WorkerRig,
+    events: &mut broadcast::Receiver<ProviderEvent>,
+) -> String {
+    let event = next_event(events, |event| {
+        matches!(event, ProviderEvent::ApprovalRequested(_))
+    })
+    .await;
+    let ProviderEvent::ApprovalRequested(record) = event else {
+        panic!("expected approval card");
+    };
+    assert_eq!(record.kind, RequestKind::FileChange);
+    assert_eq!(record.tool_kind, ToolKind::Edit);
+    let reply = rig
+        .workers
+        .answer_request(RequestAnswer {
+            request_id: record.request_id.clone(),
+            decision: ApprovalDecision::Decline,
+        })
+        .await;
+    assert_eq!(reply, RequestAnswerReply::Answered);
+    record.request_id
+}
 
 const SCRIPTED_TOOL: &str = "scripted-tool";
 
@@ -101,45 +126,23 @@ async fn run_git_case(rig: &WorkerRig, name: &str, tool_call: Value, expect_pend
     let mut events = rig.workers.subscribe();
     let (turn_id, _) = start_accepted(rig, &mut events, request).await;
     let pending_id = if expect_pending {
-        let event = next_event(&mut events, |event| {
-            matches!(event, ProviderEvent::ApprovalRequested(_))
-        })
-        .await;
-        let ProviderEvent::ApprovalRequested(record) = event else {
-            panic!("expected approval card");
-        };
-        assert_eq!(record.kind, RequestKind::FileChange);
-        assert_eq!(record.tool_kind, ToolKind::Edit);
-        let reply = rig
-            .workers
-            .answer_request(RequestAnswer {
-                request_id: record.request_id.clone(),
-                decision: ApprovalDecision::Decline,
-            })
-            .await;
-        assert_eq!(reply, RequestAnswerReply::Answered);
-        Some(record.request_id)
+        Some(answer_git_card(rig, &mut events).await)
     } else {
         None
     };
-    let (status, error, items) = wait_turn_end(&mut events, &turn_id).await;
-    assert_eq!(status, ProviderTurnStatus::Completed);
-    assert!(error.is_none());
+    let outcome = wait_turn_end_and_approval(&mut events, &turn_id, pending_id.as_deref()).await;
+    assert_eq!(outcome.status, ProviderTurnStatus::Completed);
+    assert!(outcome.error.is_none());
     let expected = if expect_pending {
         "Permission choice: reject-once"
     } else {
         "Permission choice: allow-once"
     };
-    assert!(has_text(&items, expected));
-    if let Some(request_id) = pending_id {
-        let snapshot = rig.workers.snapshot();
-        let record = snapshot
-            .approvals
-            .iter()
-            .find(|entry| entry.request_id == request_id)
-            .expect("approval record");
-        assert_eq!(record.status, ApprovalStatus::Resolved);
+    assert!(has_text(&outcome.items, expected));
+    if pending_id.is_some() {
+        assert!(outcome.resolved);
     }
+    assert!(rig.workers.snapshot().approvals.is_empty());
 }
 
 fn inside_path(rig: &WorkerRig, name: &str) -> String {

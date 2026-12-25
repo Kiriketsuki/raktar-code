@@ -29,6 +29,8 @@ use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{EarlyMessage, TimelineRow};
 use crate::timeline_scroll_model::PersonScrollKind;
 pub(crate) use crate::timeline_view_parts::FocusMap;
+#[cfg(test)]
+use crate::timeline_view_parts::distance_from_end;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_entries_and_ranges, clock_style,
     place_from_top, prune_focus, restore_parsed_place, restore_place, row_id,

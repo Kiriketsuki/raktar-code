@@ -34,6 +34,7 @@ pub struct AppRuntime {
     local_settings: LocalSettingsState,
     local_settings_path: Option<PathBuf>,
     shortcut_bindings: AppliedShortcuts,
+    last_environment_identity: Option<String>,
 }
 
 impl Global for AppRuntime {}
@@ -68,8 +69,21 @@ impl AppRuntime {
             local_settings,
             local_settings_path,
             shortcut_bindings: default_shortcuts(),
+            last_environment_identity: None,
         }
     }
+}
+
+pub(crate) fn last_environment_identity(cx: &App) -> Option<String> {
+    cx.try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.last_environment_identity.clone())
+}
+
+pub(crate) fn set_last_environment_identity(cx: &mut App, identity: String) {
+    if !cx.has_global::<AppRuntime>() {
+        return;
+    }
+    cx.global_mut::<AppRuntime>().last_environment_identity = Some(identity);
 }
 
 pub(crate) fn initial_local_settings(cx: &App) -> LocalSettingsState {
@@ -184,13 +198,7 @@ pub(crate) fn start_project_create(
     command_id: String,
     input: CreateProjectInput,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_project_create(command_id, input).is_ok()
+    with_shell(cx, |shell| shell.start_project_create(command_id, input))
 }
 
 pub(crate) fn start_file_content_read(
@@ -199,15 +207,9 @@ pub(crate) fn start_file_content_read(
     folder: String,
     file_path: String,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell
-        .start_file_content_read(read_id, folder, file_path)
-        .is_ok()
+    with_shell(cx, |shell| {
+        shell.start_file_content_read(read_id, folder, file_path)
+    })
 }
 
 pub(crate) fn start_file_diff_read(
@@ -218,21 +220,15 @@ pub(crate) fn start_file_diff_read(
     previous_path: Option<String>,
     ignore_white_space: bool,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell
-        .start_file_diff_read(
+    with_shell(cx, |shell| {
+        shell.start_file_diff_read(
             read_id,
             folder,
             file_path,
             previous_path,
             ignore_white_space,
         )
-        .is_ok()
+    })
 }
 
 pub(crate) fn start_history_page_read(
@@ -241,25 +237,13 @@ pub(crate) fn start_history_page_read(
     thread_id: String,
     token: String,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell
-        .start_history_page_read(request_id, thread_id, token)
-        .is_ok()
+    with_shell(cx, |shell| {
+        shell.start_history_page_read(request_id, thread_id, token)
+    })
 }
 
 pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_send_message(command_id, input).is_ok()
+    with_shell(cx, |shell| shell.start_send_message(command_id, input))
 }
 
 pub(crate) fn start_set_thread_permission_mode(

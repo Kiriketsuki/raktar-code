@@ -317,7 +317,7 @@ impl MainWindow {
         request: &DraftSendRequest,
         cx: &mut gpui::Context<Self>,
     ) {
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         self.set_app_shown();
         self.commit_rename_for_route_change(None, cx);
         self.composer.preserve_thread_bind = Some(request.key.clone());
@@ -416,6 +416,8 @@ fn thread_data_from_reply(key: &ThreadTextKey, projection: &Value) -> ThreadData
         .and_then(Value::as_str)
         .map(str::to_string);
     ThreadData {
+        environment_id: crate::thread_data::non_empty_identity(Some(&key.environment_id))
+            .map(str::to_string),
         thread_id: key.thread_id.clone(),
         revision: 1,
         phase: ThreadPhase::Live,

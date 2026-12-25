@@ -290,6 +290,7 @@ fn connect_and_open_thread_route(
 
 fn failed_thread_data(thread_id: &str, cause: &str) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision: 1,
         phase: ThreadPhase::Synchronizing,

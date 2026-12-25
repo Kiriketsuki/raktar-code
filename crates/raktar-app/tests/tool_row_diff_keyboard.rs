@@ -192,6 +192,7 @@ fn show_two_files_thread(visual: &mut VisualTestContext, window: AnyWindowHandle
         view.apply_catalog_data(catalog_for(WORK_FOLDER), cx);
         view.apply_thread_data(
             Some(ThreadData {
+                environment_id: Some(ENVIRONMENT_ID.to_string()),
                 thread_id: THREAD_ID.to_string(),
                 revision: 1,
                 phase: ThreadPhase::Live,

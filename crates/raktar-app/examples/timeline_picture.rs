@@ -264,6 +264,7 @@ fn picture_catalog(file: &PictureFile) -> CatalogData {
 
 fn picture_thread(file: &PictureFile) -> ThreadData {
     ThreadData {
+        environment_id: None,
         thread_id: file.thread.thread_id.clone(),
         revision: 1,
         phase: ThreadPhase::Live,

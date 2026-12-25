@@ -488,10 +488,10 @@ impl MainWindow {
                 true
             }
             ShellEvent::Snapshot(snapshot) => self.apply_snapshot_event(snapshot, cx),
-            ShellEvent::Catalog(data) => {
-                self.apply_catalog_data(data, cx);
-                true
-            }
+            ShellEvent::Catalog {
+                environment_id,
+                data,
+            } => self.apply_catalog_shell_event(environment_id, data, cx),
             ShellEvent::Thread(data) => {
                 self.apply_thread_data(data, cx);
                 true
@@ -519,9 +519,8 @@ impl MainWindow {
     ) -> bool {
         match event {
             ShellEvent::ProjectCreate { command_id, result } => {
-                self.add_step.update(cx, |step, cx| {
-                    step.apply_project_result(&command_id, result, cx);
-                });
+                self.add_step
+                    .update(cx, |s, cx| s.apply_project_result(&command_id, result, cx));
                 true
             }
             ShellEvent::FileContent { read_id, result } => {
@@ -532,12 +531,6 @@ impl MainWindow {
                 self.apply_file_diff_event(read_id, result, cx);
                 true
             }
-            ShellEvent::HistoryPage {
-                request_id,
-                thread_id,
-                token,
-                result,
-            } => self.apply_history_page_result(request_id, thread_id, token, result, cx),
             event => self.apply_settings_or_thread_event(event, cx),
         }
     }

@@ -139,4 +139,12 @@ impl TimelineModel {
         self.history_data.merged_items.clear();
         self.history_data.bump_version();
     }
+
+    /// Drop cached thread content, scroll places, history and approvals on identity change.
+    pub fn reset_for_environment_change(&mut self) {
+        self.kept = KeptPlaces::new();
+        self.answers = ApprovalAnswers::new();
+        self.held_approvals.clear();
+        let _ = self.open_thread(None);
+    }
 }

@@ -208,6 +208,7 @@ pub fn thread_route(thread_id: &str) -> Route {
 
 pub fn thread_data(thread_id: &str, projection: Value) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

@@ -29,11 +29,18 @@ const CLIENT_STILL_BUSY_MESSAGE: &str = "the connection client still has a runni
 /// One plain update of the catalog or thread stream for the main window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamNotice {
-    Catalog(CatalogData),
-    ThreadsDeleted(Vec<String>),
+    Catalog {
+        environment_id: Option<String>,
+        data: CatalogData,
+    },
+    ThreadsDeleted {
+        environment_id: Option<String>,
+        thread_ids: Vec<String>,
+    },
     Thread(Option<ThreadData>),
     Environment(EnvironmentViewData),
     ThreadLookup {
+        environment_id: Option<String>,
         thread_id: String,
         answer: PromotingAnswer,
     },
@@ -87,7 +94,7 @@ pub struct LocalConnectionShell {
     thread_subscription: Option<Subscription<ThreadStreamEvent>>,
     thread_lookups: std::collections::BTreeMap<String, ThreadLookup>,
     last_connection: ConnectionState,
-    last_catalog: Option<CatalogData>,
+    last_catalog: Option<(Option<String>, CatalogData)>,
     last_catalog_revision: Option<u64>,
     last_thread_revision: Option<u64>,
     last_thread: Option<ThreadData>,
@@ -226,19 +233,27 @@ impl LocalConnectionShell {
         let Some(client) = self.client.as_ref() else {
             return;
         };
+        let environment_id = self.view.identity.clone();
         match client.subscribe_thread(&thread_id, None, false) {
             Ok(subscription) => {
-                self.thread_lookups
-                    .insert(thread_id, ThreadLookup { subscription });
+                self.thread_lookups.insert(
+                    thread_id,
+                    ThreadLookup {
+                        environment_id,
+                        subscription,
+                    },
+                );
             }
             Err(error) if is_unknown_thread_client(&error) => {
                 self.stream_notices.push(StreamNotice::ThreadLookup {
+                    environment_id,
                     thread_id,
                     answer: PromotingAnswer::UnknownThread,
                 });
             }
             Err(_) => {
                 self.stream_notices.push(StreamNotice::ThreadLookup {
+                    environment_id,
                     thread_id,
                     answer: PromotingAnswer::NoAnswerYet,
                 });
@@ -253,8 +268,11 @@ impl LocalConnectionShell {
 
     /// Queue the current stream data for a window that opens again.
     pub fn resend_notices(&mut self) {
-        if let Some(catalog) = self.last_catalog.clone() {
-            self.stream_notices.push(StreamNotice::Catalog(catalog));
+        if let Some((environment_id, catalog)) = self.last_catalog.clone() {
+            self.stream_notices.push(StreamNotice::Catalog {
+                environment_id,
+                data: catalog,
+            });
         }
         if let Some(thread) = self.last_thread.clone() {
             self.stream_notices.push(StreamNotice::Thread(Some(thread)));
@@ -267,6 +285,7 @@ impl LocalConnectionShell {
 
     /// Drain the client update channel into the view.
     pub fn poll_updates(&mut self) {
+        let old_identity = self.view.identity.clone();
         let mut pending = Vec::new();
         if let Some(receiver) = self.updates.as_ref() {
             while let Ok(update) = receiver.try_recv() {
@@ -276,9 +295,46 @@ impl LocalConnectionShell {
         for update in pending {
             self.view = self.view.clone().apply_update(update);
         }
+        let new_identity = self.view.identity.clone();
+        if crate::composer_model::changed_environment_identity(
+            old_identity.as_deref(),
+            new_identity.as_deref(),
+        )
+        .is_some()
+        {
+            self.reset_streams_for_identity_change();
+        } else if let Some(controller) = self.streams.as_mut() {
+            controller.set_identity(new_identity.as_deref());
+        }
+    }
+
+    fn reset_streams_for_identity_change(&mut self) {
+        if let Some(subscription) = self.catalog_subscription.take() {
+            let _ = subscription.unsubscribe();
+        }
+        if let Some(subscription) = self.thread_subscription.take() {
+            let _ = subscription.unsubscribe();
+        }
+        for (_, lookup) in std::mem::take(&mut self.thread_lookups) {
+            let _ = lookup.subscription.unsubscribe();
+        }
+        self.last_catalog = None;
+        self.last_catalog_revision = None;
+        self.last_thread = None;
+        self.last_thread_revision = None;
+        self.desired_thread_id = None;
+        self.stream_notices.clear();
+        if let Some(link) = self.environment.as_mut() {
+            link.reset_for_identity_change();
+        }
         if let Some(controller) = self.streams.as_mut() {
             controller.set_identity(self.view.identity.as_deref());
         }
+        if self.last_connection == ConnectionState::Connected {
+            self.last_connection = ConnectionState::Connecting;
+        }
+        self.refresh_stream_notices();
+        self.push_environment_notice();
     }
 
     fn sync_readiness(&mut self) -> Result<(), ShellConnectionError> {
@@ -378,11 +434,20 @@ impl LocalConnectionShell {
             match outcome {
                 LookupOutcome::Keep => {}
                 LookupOutcome::Answer(answer) => {
-                    if let Some(lookup) = self.thread_lookups.remove(&thread_id) {
-                        let _ = lookup.subscription.unsubscribe();
-                    }
-                    self.stream_notices
-                        .push(StreamNotice::ThreadLookup { thread_id, answer });
+                    let environment_id = self
+                        .thread_lookups
+                        .remove(&thread_id)
+                        .map(|lookup| {
+                            let env = lookup.environment_id;
+                            let _ = lookup.subscription.unsubscribe();
+                            env
+                        })
+                        .unwrap_or_else(|| self.view.identity.clone());
+                    self.stream_notices.push(StreamNotice::ThreadLookup {
+                        environment_id,
+                        thread_id,
+                        answer,
+                    });
                 }
                 LookupOutcome::Drop => {
                     if let Some(lookup) = self.thread_lookups.remove(&thread_id) {
@@ -587,10 +652,13 @@ impl LocalConnectionShell {
         let Some(controller) = self.streams.as_mut() else {
             return;
         };
+        let environment_id = controller.identity().map(str::to_string);
         let deleted = controller.take_deleted_threads();
         if !deleted.is_empty() {
-            self.stream_notices
-                .push(StreamNotice::ThreadsDeleted(deleted));
+            self.stream_notices.push(StreamNotice::ThreadsDeleted {
+                environment_id: environment_id.clone(),
+                thread_ids: deleted,
+            });
         }
         let revision = controller.catalog_revision();
         let catalog = if self.last_catalog_revision == Some(revision) {
@@ -600,9 +668,13 @@ impl LocalConnectionShell {
         };
         if let Some(catalog) = catalog {
             self.last_catalog_revision = Some(revision);
-            if self.last_catalog.as_ref() != Some(&catalog) {
-                self.last_catalog = Some(catalog.clone());
-                self.stream_notices.push(StreamNotice::Catalog(catalog));
+            let stamped = (environment_id, catalog.clone());
+            if self.last_catalog.as_ref() != Some(&stamped) {
+                self.last_catalog = Some(stamped.clone());
+                self.stream_notices.push(StreamNotice::Catalog {
+                    environment_id: stamped.0,
+                    data: stamped.1,
+                });
             }
         }
         let thread_revision = controller.thread_revision();
@@ -622,6 +694,7 @@ enum Polled<T> {
 }
 
 struct ThreadLookup {
+    environment_id: Option<String>,
     subscription: Subscription<ThreadStreamEvent>,
 }
 
@@ -716,3 +789,7 @@ fn token_source(secret: StartupSecret) -> StartupTokenSource {
         Ok(StartupToken::new(token))
     })
 }
+
+#[cfg(test)]
+#[path = "shell_connection_tests.rs"]
+mod tests;

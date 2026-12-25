@@ -102,6 +102,7 @@ fn build_thread(
 ) -> ThreadData {
     let projection = json!({"thread": {"thread_id": thread_id, "title": "Alpha"}, "runs": [], "pending_requests": pending, "items": items});
     ThreadData {
+        environment_id: None,
         thread_id: thread_id.to_string(),
         revision,
         phase: ThreadPhase::Live,

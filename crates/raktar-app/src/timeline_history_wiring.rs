@@ -46,12 +46,19 @@ impl MainWindow {
 
     pub(crate) fn apply_history_page_result(
         &mut self,
+        environment_id: Option<String>,
         request_id: u64,
         thread_id: String,
         token: String,
         result: HistoryPageResult,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !crate::thread_data::thread_data_fits_identity(
+            self.state.connection.identity.as_deref(),
+            environment_id.as_deref(),
+        ) {
+            return false;
+        }
         let outcome = match result.0 {
             Ok(reply) => Ok(HistoryPageOutcome {
                 items: reply.items,

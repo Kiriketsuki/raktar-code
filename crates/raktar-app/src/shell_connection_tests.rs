@@ -1,0 +1,141 @@
+//! Unit tests for LocalConnectionShell identity-change stream cleanup.
+
+use std::sync::mpsc;
+use std::time::Instant;
+
+use raktar_client::{CatalogPhase, ConnectionState, ConnectionUpdate, ThreadPhase};
+use raktar_wire::{CatalogSnapshot, ThreadSnapshot};
+use serde_json::json;
+
+use super::*;
+use crate::launcher::LauncherConfig;
+
+fn test_shell() -> LocalConnectionShell {
+    let dir = std::env::temp_dir().join(format!("raktar-shell-conn-test-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let binary = std::env::current_exe().expect("current exe");
+    let launcher =
+        LocalServerLauncher::with_binary(LauncherConfig::new(dir), binary).expect("launcher");
+    LocalConnectionShell::new(launcher)
+}
+
+fn seed_old_identity(shell: &mut LocalConnectionShell) -> mpsc::Sender<ConnectionUpdate> {
+    let (tx, rx) = mpsc::channel();
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    let _ = controller.start(now);
+    controller.set_identity(Some("env-a"));
+    let _ = controller.catalog_event(
+        CatalogStreamEvent::Snapshot(CatalogSnapshot {
+            cursor: 1,
+            projects: vec![json!({"id": "p1", "title": "Work"})],
+            threads: vec![json!({"id": "t1", "project_id": "p1", "title": "Old"})],
+            retired_threads: Vec::new(),
+        }),
+        now,
+    );
+    let _ = controller.catalog_event(CatalogStreamEvent::Marker(None), now);
+    let _ = controller.route_changed(Some("t1".to_string()), now);
+    let _ = controller.thread_event(
+        ThreadStreamEvent::Snapshot(ThreadSnapshot {
+            cursor: 2,
+            projection: json!({"thread": {"thread_id": "t1", "title": "Old"}}),
+            older_page_token: None,
+            has_older_items: None,
+        }),
+        now,
+    );
+    let _ = controller.thread_event(ThreadStreamEvent::Marker, now);
+    shell.updates = Some(rx);
+    shell.view = shell.view.clone().apply_update(ConnectionUpdate {
+        state: ConnectionState::Connected,
+        failure: None,
+        retry_delay: None,
+        identity: Some("env-a".to_string()),
+    });
+    shell.last_connection = ConnectionState::Connected;
+    shell.desired_thread_id = Some("t1".to_string());
+    shell.streams = Some(controller);
+    shell.refresh_stream_notices();
+    let _ = shell.take_stream_notices();
+    tx
+}
+
+#[test]
+fn b161_identity_change_drops_last_thread_last_catalog_and_queued_notices() {
+    let mut shell = test_shell();
+    let tx = seed_old_identity(&mut shell);
+    assert!(shell.last_thread.is_some());
+    assert!(shell.last_catalog.is_some());
+
+    // Queue a stale notice from env-a before the identity update arrives.
+    shell.resend_notices();
+    assert!(!shell.stream_notices.is_empty());
+
+    tx.send(ConnectionUpdate {
+        state: ConnectionState::Connected,
+        failure: None,
+        retry_delay: None,
+        identity: Some("env-b".to_string()),
+    })
+    .expect("send identity change");
+    shell.poll_updates();
+
+    assert!(shell.last_thread.is_none());
+    assert!(shell.desired_thread_id.is_none());
+    assert_eq!(shell.last_connection, ConnectionState::Connecting);
+    let notices = shell.take_stream_notices();
+    assert!(
+        notices.iter().all(|notice| !matches!(
+            notice,
+            StreamNotice::Thread(Some(data)) if data.environment_id.as_deref() == Some("env-a")
+        )),
+        "old thread notice must be dropped on identity change"
+    );
+    assert!(
+        notices.iter().all(|notice| !matches!(
+            notice,
+            StreamNotice::Catalog { environment_id, .. } if environment_id.as_deref() == Some("env-a")
+        )),
+        "old catalog notice must be dropped on identity change"
+    );
+
+    // Reopening a window via resend_notices sends no old thread or old catalog.
+    shell.resend_notices();
+    let resent = shell.take_stream_notices();
+    assert!(
+        resent
+            .iter()
+            .all(|notice| !matches!(notice, StreamNotice::Thread(Some(_)))),
+        "new window must receive no old thread data"
+    );
+    assert!(
+        resent.iter().all(|notice| !matches!(
+            notice,
+            StreamNotice::Catalog { data, .. } if data.phase != CatalogPhase::Empty
+        )),
+        "new window must receive no old catalog rows"
+    );
+}
+
+#[test]
+fn b160_b161_same_identity_keeps_last_thread_and_last_catalog() {
+    let mut shell = test_shell();
+    let tx = seed_old_identity(&mut shell);
+    tx.send(ConnectionUpdate {
+        state: ConnectionState::Connected,
+        failure: None,
+        retry_delay: None,
+        identity: Some("env-a".to_string()),
+    })
+    .expect("send same identity");
+    shell.poll_updates();
+
+    let kept = shell.last_thread.as_ref().expect("kept thread");
+    assert_eq!(kept.environment_id.as_deref(), Some("env-a"));
+    assert_eq!(kept.phase, ThreadPhase::Live);
+    assert_eq!(shell.desired_thread_id.as_deref(), Some("t1"));
+    let (env, catalog) = shell.last_catalog.as_ref().expect("kept catalog");
+    assert_eq!(env.as_deref(), Some("env-a"));
+    assert_eq!(catalog.phase, CatalogPhase::Live);
+}

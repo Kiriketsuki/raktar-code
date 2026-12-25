@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Instant;
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
-use raktar_app::local_state::{SavedThreadTexts, ThreadTextKey};
+use raktar_app::local_state::{SavedThreadTexts, ThreadTextEntry, ThreadTextKey};
 use raktar_app::main_window::reopen_main_window;
 use raktar_app::route_view::{Route, ThreadData};
 use raktar_app::shell_runner::ShellEvent;
@@ -98,17 +98,27 @@ fn start_two_servers(
     }
 }
 
+fn insert_unsent(texts: &mut SavedThreadTexts, env_id: &str, text: &str) {
+    texts
+        .environments
+        .entry(env_id.to_string())
+        .or_default()
+        .insert(
+            THREAD_ID.to_string(),
+            vec![ThreadTextEntry {
+                text: text.to_string(),
+                message_id: None,
+                notice_offered: false,
+                sent_this_run: false,
+            }],
+        );
+}
+
 fn seed_disk_state(dir: &Path, env_a: &str, env_b: &str) {
     let store = FileStateStore::new(dir);
     let mut texts = SavedThreadTexts::default();
-    texts.set_unsent_text(
-        &ThreadTextKey::new(env_a, THREAD_ID),
-        UNSENT_TEXT_A.to_string(),
-    );
-    texts.set_unsent_text(
-        &ThreadTextKey::new(env_b, THREAD_ID),
-        UNSENT_TEXT_B.to_string(),
-    );
+    insert_unsent(&mut texts, env_a, UNSENT_TEXT_A);
+    insert_unsent(&mut texts, env_b, UNSENT_TEXT_B);
     store.save_thread_texts(&texts).expect("save thread texts");
     let mut drafts = BTreeMap::new();
     drafts.insert(
@@ -413,7 +423,7 @@ fn a50_b161_closed_window_reopened_after_identity_change_with_live_thread(cx: &m
         Some((MSG_ID_A, ROW_TEXT_A)),
         Some((MSG_ID_B, ROW_TEXT_B)),
     );
-    let (_app_dir, window, mut visual, mut bridge, started) =
+    let (_app_dir, _window, mut visual, mut bridge, started) =
         connect_window_on_a(cx, "case-c-live-app", &setup);
     assert!(support::a11y_tree(&mut visual).contains(ROW_TEXT_A));
 
@@ -482,6 +492,10 @@ fn a50_b125_b161_old_server_event_after_identity_change_is_ignored(cx: &mut Test
         vec![
             ShellEvent::Thread(Some(stale_live)),
             ShellEvent::Thread(Some(stale_deleted)),
+            ShellEvent::ThreadsDeleted {
+                environment_id: Some(setup.env_a.clone()),
+                thread_ids: vec![THREAD_ID.to_string()],
+            },
         ],
     );
     flush_disk(&mut visual, window);
@@ -530,10 +544,7 @@ fn a50_b160_b161_same_identity_at_new_address_keeps_views_and_drafts(cx: &mut Te
     let (app_dir, window, mut visual) = composer::open_window(cx, "case-e-app", move |dir| {
         let store = FileStateStore::new(dir.path());
         let mut texts = SavedThreadTexts::default();
-        texts.set_unsent_text(
-            &ThreadTextKey::new(&env_seed, THREAD_ID),
-            UNSENT_TEXT_A.to_string(),
-        );
+        insert_unsent(&mut texts, &env_seed, UNSENT_TEXT_A);
         store.save_thread_texts(&texts).expect("save text");
         let mut drafts = BTreeMap::new();
         drafts.insert(

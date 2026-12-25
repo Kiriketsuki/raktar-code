@@ -83,6 +83,7 @@ fn run_failure_catalog(run_id: &str, status: &str) -> CatalogData {
 
 fn apply_failure_projection(visual: &mut VisualTestContext, window: AnyWindowHandle, value: Value) {
     let data = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 2,
         phase: ThreadPhase::Live,

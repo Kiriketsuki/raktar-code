@@ -182,6 +182,7 @@ fn approval_thread_data() -> ThreadData {
         "items": items
     });
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -220,6 +221,7 @@ fn failed_run_thread_data() -> ThreadData {
         "items": []
     });
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 2,
         phase: ThreadPhase::Live,

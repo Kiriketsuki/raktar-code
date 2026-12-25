@@ -198,6 +198,11 @@ impl RouteView {
         self.settle()
     }
 
+    pub fn clear_thread(mut self) -> Self {
+        self.thread = None;
+        self
+    }
+
     pub fn apply_thread(mut self, thread: Option<ThreadData>) -> Self {
         match thread {
             Some(data) => {
@@ -354,6 +359,7 @@ mod tests {
 
     fn thread_data(thread_id: &str, phase: ThreadPhase) -> ThreadData {
         ThreadData {
+            environment_id: None,
             thread_id: thread_id.to_string(),
             revision: 0,
             phase,
@@ -555,6 +561,7 @@ mod tests {
             RouteResult::Ready(RouteContent::Thread { thread_id, .. }) if thread_id == "t2"
         ));
         let late = view.apply_thread(Some(ThreadData {
+            environment_id: None,
             thread_id: "t1".to_string(),
             revision: 0,
             phase: ThreadPhase::Live,
@@ -641,6 +648,7 @@ mod tests {
             .open(thread_route("t1"))
             .apply_catalog(catalog(CatalogPhase::Live))
             .apply_thread(Some(ThreadData {
+                environment_id: None,
                 thread_id: "t1".to_string(),
                 revision: 0,
                 phase: ThreadPhase::Live,
@@ -712,6 +720,7 @@ mod tests {
             cause: "server error".to_string(),
         };
         let never = ThreadData {
+            environment_id: None,
             thread_id: "t1".to_string(),
             revision: 0,
             phase: ThreadPhase::Synchronizing,

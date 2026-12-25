@@ -124,6 +124,7 @@ fn catalog_for(root: &str) -> CatalogData {
 
 fn thread_data_with_projection(revision: u64, projection: Value) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Live,

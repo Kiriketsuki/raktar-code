@@ -94,6 +94,14 @@ impl EnvironmentLink {
         self.controller.view().clone()
     }
 
+    /// Drop the active subscription and cached environment data on identity change.
+    pub fn reset_for_identity_change(&mut self) {
+        if let Some((_, subscription)) = self.subscription.take() {
+            let _ = subscription.unsubscribe();
+        }
+        self.controller.reset_for_identity_change();
+    }
+
     fn apply(&mut self, event: EnvironmentEvent, client: Option<&ConnectionClient>, now: Instant) {
         let controller = std::mem::take(&mut self.controller);
         let (controller, actions) = controller.apply(event, now);

@@ -67,7 +67,7 @@ impl MainWindow {
         self.close_overlay_for_navigation(window, cx);
         self.commit_rename_for_route_change(Some(window), cx);
         let popup_open = self.chooser_popup_open(cx);
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         self.view = self.view.clone().open(route);
         self.finish_route_change(before, popup_open, window, cx);
     }
@@ -78,14 +78,14 @@ impl MainWindow {
         self.close_overlay_for_navigation(window, cx);
         self.commit_rename_for_route_change(Some(window), cx);
         let popup_open = self.chooser_popup_open(cx);
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         self.view = self.view.clone().replace(route);
         self.finish_route_change(before, popup_open, window, cx);
     }
 
     fn finish_route_change(
         &mut self,
-        before: Option<String>,
+        before: Option<crate::local_state::ThreadTextKey>,
         popup_open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -105,10 +105,26 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub(crate) fn apply_catalog_shell_event(
+        &mut self,
+        environment_id: Option<String>,
+        data: CatalogData,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !crate::thread_data::thread_data_fits_identity(
+            self.state.connection.identity.as_deref(),
+            environment_id.as_deref(),
+        ) {
+            return false;
+        }
+        self.apply_catalog_data(data, cx);
+        true
+    }
+
     pub fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
         self.welcome_gate.record_catalog_data();
         self.set_app_shown();
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         let before_route = self.view.route().clone();
         let delete_route = self.handle_delete_catalog_update(&data, cx);
         self.view = self.view.clone().apply_catalog(data);
@@ -132,7 +148,7 @@ impl MainWindow {
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before.clone(), cx);
-        if before != self.current_thread_id() {
+        if before != self.current_thread_key() {
             self.sync_composer_for_route(cx);
         }
         self.sync_run_failure_notice(cx);
@@ -141,8 +157,16 @@ impl MainWindow {
     }
 
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
+        if let Some(thread) = data.as_ref()
+            && !crate::thread_data::thread_data_fits_identity(
+                self.state.connection.identity.as_deref(),
+                thread.environment_id.as_deref(),
+            )
+        {
+            return;
+        }
         self.set_app_shown();
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         let before_route = self.view.route().clone();
         let deleted_thread_id = data
             .as_ref()
@@ -164,7 +188,7 @@ impl MainWindow {
             self.prune_discard_undo_for_deleted_thread(&key, cx);
             self.on_queue_thread_deleted(&key, cx);
         }
-        if let Some(gone) = before.as_deref()
+        if let Some(gone) = before.as_ref().map(|key| key.thread_id.as_str())
             && self.view.route() == &Route::Home
         {
             self.drop_queue_removes_for_thread(gone);
@@ -182,7 +206,7 @@ impl MainWindow {
         }
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before.clone(), cx);
-        if before != self.current_thread_id() {
+        if before != self.current_thread_key() {
             self.sync_composer_for_route(cx);
         }
         self.apply_saved_text_recovery(cx);
@@ -362,7 +386,7 @@ impl MainWindow {
 
     fn run_home_draft_request(&mut self, request: HomeDraftRequest, cx: &mut Context<Self>) {
         let result = self.open_project_draft(&request.project_id, cx);
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         let before_route = self.view.route().clone();
         self.view = self
             .view
@@ -412,20 +436,25 @@ impl MainWindow {
         Ok(draft.draft_id)
     }
 
-    pub(crate) fn sync_thread(&mut self, before: Option<String>, cx: &mut Context<Self>) {
-        let after = self.current_thread_id();
+    pub(crate) fn sync_thread(
+        &mut self,
+        before: Option<crate::local_state::ThreadTextKey>,
+        cx: &mut Context<Self>,
+    ) {
+        let after = self.current_thread_key();
         if before != after {
+            let before_id = before.as_ref().map(|key| key.thread_id.as_str());
+            let after_id = after.as_ref().map(|key| key.thread_id.clone());
             self.sync_queue_for_route_change(cx);
             self.run_failure.column.forget_thread();
-            self.on_thread_left_for_mode(before.as_deref());
-            self.prune_thread_mode_state(before.as_deref());
-            self.on_active_thread_changed_for_approvals(after.clone(), cx);
-            if let Some(message) = set_shell_thread(cx, after.clone()) {
+            self.on_thread_left_for_mode(before_id);
+            self.prune_thread_mode_state(before_id);
+            self.on_active_thread_changed_for_approvals(after_id.clone(), cx);
+            if let Some(message) = set_shell_thread(cx, after_id.clone()) {
                 open_error_window(cx, ErrorOrigin::Running, message);
             }
-            let route = after;
             self.timeline
-                .update(cx, |timeline, cx| timeline.set_thread_route(route, cx));
+                .update(cx, |timeline, cx| timeline.set_thread_route(after_id, cx));
         }
         let data = self.view.thread().cloned();
         self.prepare_approval_hold_for_thread_data(data.as_ref(), cx);
@@ -632,6 +661,20 @@ impl MainWindow {
     ) -> bool {
         use crate::shell_runner::ShellEvent;
         match event {
+            ShellEvent::HistoryPage {
+                environment_id,
+                request_id,
+                thread_id,
+                token,
+                result,
+            } => self.apply_history_page_result(
+                environment_id,
+                request_id,
+                thread_id,
+                token,
+                result,
+                cx,
+            ),
             ShellEvent::SendMessage { command_id, result } => {
                 self.apply_send_result(&command_id, result, cx);
                 true
@@ -643,7 +686,17 @@ impl MainWindow {
                 self.apply_create_thread_result(&command_id, result, cx);
                 true
             }
-            ShellEvent::ThreadLookup { thread_id, answer } => {
+            ShellEvent::ThreadLookup {
+                environment_id,
+                thread_id,
+                answer,
+            } => {
+                if !crate::thread_data::thread_data_fits_identity(
+                    self.state.connection.identity.as_deref(),
+                    environment_id.as_deref(),
+                ) {
+                    return false;
+                }
                 self.apply_thread_lookup(&thread_id, answer, cx);
                 true
             }
@@ -684,8 +737,17 @@ impl MainWindow {
             ShellEvent::DeleteThread { command_id, result } => {
                 self.apply_delete_result(&command_id, result, cx)
             }
-            ShellEvent::ThreadsDeleted(ids) => {
-                self.apply_catalog_threads_deleted(&ids, cx);
+            ShellEvent::ThreadsDeleted {
+                environment_id,
+                thread_ids,
+            } => {
+                if !crate::thread_data::thread_data_fits_identity(
+                    self.state.connection.identity.as_deref(),
+                    environment_id.as_deref(),
+                ) {
+                    return false;
+                }
+                self.apply_catalog_threads_deleted(&thread_ids, cx);
                 true
             }
             ShellEvent::EmergencyStop {

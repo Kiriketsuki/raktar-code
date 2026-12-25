@@ -51,8 +51,14 @@ pub enum ShellEvent {
     ProcessEnded,
     Effects(Vec<SupervisionEffect>),
     Snapshot(ShellSnapshot),
-    Catalog(CatalogData),
-    ThreadsDeleted(Vec<String>),
+    Catalog {
+        environment_id: Option<String>,
+        data: CatalogData,
+    },
+    ThreadsDeleted {
+        environment_id: Option<String>,
+        thread_ids: Vec<String>,
+    },
     Thread(Option<ThreadData>),
     Environment(EnvironmentViewData),
     ProjectCreate {
@@ -73,6 +79,7 @@ pub enum ShellEvent {
         result: Result<CreateThreadReply, ClientError>,
     },
     ThreadLookup {
+        environment_id: Option<String>,
         thread_id: String,
         answer: PromotingAnswer,
     },
@@ -126,6 +133,7 @@ pub enum ShellEvent {
         result: FileDiffReply,
     },
     HistoryPage {
+        environment_id: Option<String>,
         request_id: u64,
         thread_id: String,
         token: String,
@@ -557,8 +565,9 @@ fn handle_shell_command(
     match command {
         ShellCommand::Quit => return false,
         ShellCommand::Sync => {
-            shell.resend_notices();
             emit(events, ShellEvent::Snapshot(snapshot(shell)));
+            shell.resend_notices();
+            emit_stream_notices(shell, events);
         }
         ShellCommand::Retry => {
             if let Err(error) = shell.retry() {

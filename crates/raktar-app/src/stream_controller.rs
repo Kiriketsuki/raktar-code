@@ -6,28 +6,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use raktar_client::{
-    CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ClientError, ClientErrorKind,
-    ThreadAction, ThreadEvent, ThreadPhase, ThreadStreamEvent, ThreadView,
-    default_event_classifier,
+    CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ClientError, ThreadAction,
+    ThreadEvent, ThreadPhase, ThreadStreamEvent, ThreadView, default_event_classifier,
 };
-use raktar_wire::{ErrorPayload, ErrorTag};
+use raktar_wire::ErrorPayload;
 use serde_json::Value;
 
-use crate::catalog_adapter::{ID_FIELD, TITLE_FIELD, project_row, removed_thread_ids, thread_row};
+use crate::catalog_adapter::{ID_FIELD, project_row, removed_thread_ids, thread_row};
 use crate::route_view::{CatalogData, ItemOverride, ThreadData, ThreadFailure};
 use crate::stream_thread_cache::{
-    item_from_projection, next_item_overrides, next_projection, same_override,
+    failure_from_client, failure_from_payload, is_authorization_client, is_authorization_payload,
+    is_unknown_thread_client, is_unknown_thread_payload, item_from_projection, next_item_overrides,
+    next_projection, same_override, stamp_snapshot_history, thread_title,
 };
-use crate::thread_data::{HAS_OLDER_ITEMS_FIELD, OLDER_PAGE_TOKEN_FIELD};
 use crate::thread_view_keep::ClosedThreadViews;
 
 // The local server binary keeps its version and migration head for one app run.
 // raktar-client does not expose the environment profile here, so one stamp is enough.
 const CATALOG_SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CATALOG_MIGRATION_HEAD: Option<i64> = None;
-const PROJECTION_THREAD_FIELD: &str = "thread";
-const DETAILS_REASON_FIELD: &str = "reason";
-const UNKNOWN_THREAD_REASON: &str = "unknown-thread";
 const EVENT_TYPE_FIELD: &str = "type";
 const UNKNOWN_EVENT_TYPE: &str = "unknown";
 const UNKNOWN_THREAD_EVENT_LOG_EVENT: &str = "unknown_thread_event";
@@ -156,14 +153,40 @@ impl StreamController {
         }
     }
 
-    /// Drop closed views of an earlier server identity.
+    /// Current server identity tracked by the stream controller.
+    pub fn identity(&self) -> Option<&str> {
+        self.identity.as_deref()
+    }
+
+    /// Drop stream state of an earlier server identity. Spec 14 B160 and B161.
     pub fn set_identity(&mut self, identity: Option<&str>) {
-        let next = identity.map(str::to_string);
-        if self.identity.is_some() && next.is_some() && self.identity != next {
-            self.closed_threads = ClosedThreadViews::new();
-            self.deleted_threads.clear();
+        let Some(next) = crate::thread_data::non_empty_identity(identity).map(str::to_string)
+        else {
+            return;
+        };
+        let changed = self
+            .identity
+            .as_deref()
+            .is_some_and(|current| current != next);
+        self.identity = Some(next);
+        if changed {
+            self.reset_for_identity_change();
+            return;
         }
-        self.identity = next;
+        self.refresh_thread_cache(false, None);
+    }
+
+    fn reset_for_identity_change(&mut self) {
+        self.catalog = CatalogView::new();
+        self.catalog_subscription_open = false;
+        self.catalog_retry.clear();
+        self.catalog_revision = self.catalog_revision.wrapping_add(1);
+        self.thread = None;
+        self.thread_cache = None;
+        self.thread_revision = self.thread_revision.wrapping_add(1);
+        self.logged_unknown_events.clear();
+        self.closed_threads = ClosedThreadViews::new();
+        self.deleted_threads.clear();
     }
 
     pub fn take_deleted_threads(&mut self) -> Vec<String> {
@@ -463,6 +486,7 @@ impl StreamController {
             thread_cache,
             thread_revision,
             thread_copies,
+            identity,
             ..
         } = self;
         let Some(stream) = thread.as_ref() else {
@@ -481,7 +505,7 @@ impl StreamController {
         );
         if !content_changed
             && !override_changed
-            && !thread_cache_changed(previous, stream, view, has_projection)
+            && !thread_cache_changed(previous, identity.as_deref(), stream, view, has_projection)
         {
             return;
         }
@@ -489,6 +513,7 @@ impl StreamController {
         let projection =
             next_projection(previous, view.projection(), content_changed, thread_copies);
         *thread_cache = Some(ThreadData {
+            environment_id: identity.clone(),
             thread_id: stream.thread_id.clone(),
             revision: *thread_revision,
             phase: view.phase(),
@@ -655,13 +680,15 @@ fn apply_thread_failure_client(
 
 fn thread_cache_changed(
     previous: Option<&ThreadData>,
+    identity: Option<&str>,
     stream: &ThreadStream,
     view: &ThreadView,
     has_projection: bool,
 ) -> bool {
     match previous {
         Some(cached) => {
-            cached.thread_id != stream.thread_id
+            cached.environment_id.as_deref() != identity
+                || cached.thread_id != stream.thread_id
                 || cached.phase != view.phase()
                 || cached.has_projection != has_projection
                 || cached.failure != stream.failure
@@ -725,72 +752,6 @@ fn map_thread_action(
             actions.push(StreamAction::UnsubscribeThread);
         }
     }
-}
-
-fn is_unknown_thread_payload(payload: &ErrorPayload) -> bool {
-    payload.tag == ErrorTag::NotFound
-        && payload
-            .details
-            .as_ref()
-            .and_then(|details| details.get(DETAILS_REASON_FIELD))
-            .and_then(Value::as_str)
-            == Some(UNKNOWN_THREAD_REASON)
-}
-
-fn is_authorization_payload(payload: &ErrorPayload) -> bool {
-    matches!(
-        payload.tag,
-        ErrorTag::ScopeDenied | ErrorTag::Unauthenticated
-    )
-}
-
-fn is_unknown_thread_client(error: &ClientError) -> bool {
-    matches!(error.kind(), ClientErrorKind::Server(p) if is_unknown_thread_payload(p))
-}
-
-fn is_authorization_client(error: &ClientError) -> bool {
-    matches!(error.kind(), ClientErrorKind::Server(p) if is_authorization_payload(p))
-}
-
-fn failure_from_payload(payload: &ErrorPayload) -> ThreadFailure {
-    let cause = if payload.message.trim().is_empty() {
-        payload.tag.as_str().to_string()
-    } else {
-        payload.message.clone()
-    };
-    ThreadFailure { cause }
-}
-
-fn failure_from_client(error: &ClientError) -> ThreadFailure {
-    let cause = if error.message().trim().is_empty() {
-        error.tag().to_string()
-    } else {
-        error.message().to_string()
-    };
-    ThreadFailure { cause }
-}
-
-fn stamp_snapshot_history(snapshot: &mut raktar_wire::ThreadSnapshot) {
-    let Some(object) = snapshot.projection.as_object_mut() else {
-        return;
-    };
-    if let Some(has_older) = snapshot.has_older_items {
-        object.insert(HAS_OLDER_ITEMS_FIELD.to_string(), Value::Bool(has_older));
-    }
-    let token_value = match snapshot.older_page_token.clone() {
-        Some(token) => Value::String(token),
-        None => Value::Null,
-    };
-    object.insert(OLDER_PAGE_TOKEN_FIELD.to_string(), token_value);
-}
-
-fn thread_title(projection: Option<&Value>) -> Option<String> {
-    projection
-        .and_then(|value| value.get(PROJECTION_THREAD_FIELD))
-        .and_then(|thread| thread.get(TITLE_FIELD))
-        .and_then(Value::as_str)
-        .filter(|title| !title.trim().is_empty())
-        .map(str::to_string)
 }
 
 #[cfg(test)]

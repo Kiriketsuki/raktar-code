@@ -681,6 +681,7 @@ impl MainWindow {
             .deferred
             .retain(|(key, _, _)| key.environment_id != environment_id);
         self.composer.recovery_facts = None;
+        self.composer.promoting_recovery = PromotingRecovery::new();
         self.composer.mode_states.clear();
         if had_early {
             let timeline = self.timeline.clone();

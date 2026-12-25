@@ -320,7 +320,7 @@ impl MainWindow {
             },
         };
         let is_unknown = matches!(outcome, DeleteCommandOutcome::OutcomeUnknown);
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         let route = self.view.route().clone();
         let catalog = self.view.catalog().clone();
         let model = std::mem::take(&mut self.thread_delete.model);
@@ -347,7 +347,7 @@ impl MainWindow {
             return;
         }
         let confirming = self.thread_delete.model.confirming().map(|p| p.key());
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
         let route = self.view.route().clone();
         let catalog = self.view.catalog().clone();
@@ -421,7 +421,7 @@ impl MainWindow {
     pub(crate) fn apply_delete_replacement_route(
         &mut self,
         route: Route,
-        before: Option<String>,
+        before: Option<ThreadTextKey>,
         cx: &mut Context<Self>,
     ) -> bool {
         if let Some(reason) = self.thread_delete.navigation_error.take() {

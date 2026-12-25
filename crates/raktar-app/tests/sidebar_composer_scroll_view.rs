@@ -131,6 +131,7 @@ fn live_catalog(rows: Vec<ThreadRow>) -> CatalogData {
 
 fn thread_data(id: &str, title: &str) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: id.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

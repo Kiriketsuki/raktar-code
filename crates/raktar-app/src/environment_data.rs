@@ -15,6 +15,7 @@ use crate::stream_controller::{STREAM_RETRY_FIRST, STREAM_RETRY_MAX};
 pub const BINDING_UNREADABLE_LOG_EVENT: &str = "binding_unreadable";
 pub const SNAPSHOT_INVALID_LOG_EVENT: &str = "environment_snapshot_invalid";
 pub const UPDATE_INVALID_LOG_EVENT: &str = "environment_update_invalid";
+const ENVIRONMENT_IDENTITY_FIELD: &str = "environment_identity";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubscriptionToken(u64);
@@ -51,6 +52,16 @@ impl EnvironmentViewData {
 
     pub fn keyboard_bindings(&self) -> Option<&KeyboardBindings> {
         self.parts().map(|parts| parts.keyboard_bindings.as_ref())
+    }
+
+    /// Environment identity reported in the environment profile, when present.
+    pub fn environment_identity(&self) -> Option<&str> {
+        let value = self
+            .parts()?
+            .environment_profile
+            .get(ENVIRONMENT_IDENTITY_FIELD)
+            .and_then(serde_json::Value::as_str);
+        crate::thread_data::non_empty_identity(value)
     }
 }
 
@@ -187,6 +198,16 @@ impl EnvironmentDataController {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Drop cached environment data and pending retries for an earlier server identity.
+    pub fn reset_for_identity_change(&mut self) {
+        self.view = EnvironmentViewData::NotReadYet;
+        self.connected = false;
+        self.active = None;
+        self.snapshot_received = false;
+        self.retry.clear();
+        self.bump_revision();
     }
 
     pub fn apply(
@@ -335,4 +356,52 @@ fn binding_logs(bindings: &KeyboardBindings) -> Vec<EnvironmentAction> {
             ))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn snapshot_with_identity(identity: &str) -> EnvironmentSnapshot {
+        EnvironmentSnapshot {
+            environment_profile: json!({
+                "environment_identity": identity,
+                "display_name": "Host",
+                "platform": {"os": "linux", "architecture": "x86_64"},
+                "server_version": "0.2.0",
+                "protocol_version": 1,
+                "capabilities": {}
+            }),
+            server_settings: json!({}),
+            keyboard_bindings: json!({"overrides": []}),
+            provider_records: json!([]),
+            local_agent_settings: json!([]),
+            startup_report: None,
+        }
+    }
+
+    #[test]
+    fn b161_environment_controller_reset_drops_old_view_and_retry() {
+        let now = Instant::now();
+        let (controller, actions) =
+            EnvironmentDataController::new().apply(EnvironmentEvent::Connected, now);
+        let token = match actions.as_slice() {
+            [EnvironmentAction::Subscribe(token)] => *token,
+            other => panic!("expected subscribe action, got {other:?}"),
+        };
+        let (mut controller, _) = controller.apply(
+            EnvironmentEvent::Snapshot(token, Box::new(snapshot_with_identity("env-a"))),
+            now,
+        );
+        assert_eq!(controller.view().environment_identity(), Some("env-a"));
+        let rev_before = controller.revision();
+
+        controller.reset_for_identity_change();
+        assert_eq!(controller.view(), &EnvironmentViewData::NotReadYet);
+        assert_eq!(controller.view().environment_identity(), None);
+        assert_ne!(controller.revision(), rev_before);
+        let (_, tick_actions) = controller.tick(now + STREAM_RETRY_MAX);
+        assert!(tick_actions.is_empty());
+    }
 }

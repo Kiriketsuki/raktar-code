@@ -353,6 +353,7 @@ impl CreateThreadCall for RecordingCreate {
 
 fn deleted_td(id: &str) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENV_ONE.into()),
         thread_id: id.into(),
         revision: 9,
         phase: ThreadPhase::Deleted,
@@ -368,6 +369,7 @@ fn deleted_td(id: &str) -> ThreadData {
 
 fn absent_td(id: &str) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENV_ONE.into()),
         thread_id: id.into(),
         revision: 8,
         phase: ThreadPhase::Synchronizing,
@@ -564,7 +566,10 @@ fn send_same_tick_pair(fix: &mut Fix, cmd: String, id: &str, unknown_first: bool
         command_id: cmd,
         result: Err(drop_err()),
     };
-    let deleted = ShellEvent::ThreadsDeleted(vec![id.to_string()]);
+    let deleted = ShellEvent::ThreadsDeleted {
+        environment_id: Some(ENV_ONE.into()),
+        thread_ids: vec![id.to_string()],
+    };
     fix.with(|v, _, cx| {
         if unknown_first {
             let _ = v.apply_shell_event(unknown, ZERO, cx);
@@ -609,7 +614,14 @@ fn q6_unknown_notice_dismissed_in_both_same_tick_orders_and_later(cx: &mut TestA
     ));
     let ids = vec![TH_C.to_string()];
     fix.with(|v, _, cx| {
-        let _ = v.apply_shell_event(ShellEvent::ThreadsDeleted(ids), ZERO, cx);
+        let _ = v.apply_shell_event(
+            ShellEvent::ThreadsDeleted {
+                environment_id: Some(ENV_ONE.into()),
+                thread_ids: ids,
+            },
+            ZERO,
+            cx,
+        );
     });
     fix.draw();
     assert!(!has_notice_prefix(
@@ -760,7 +772,14 @@ fn q10_stream_threads_deleted_reaches_main_window(cx: &mut TestAppContext) {
     let deleted = stream.take_deleted_threads();
     assert_eq!(deleted, vec![T1.to_string()]);
     fix.with(|v, _, cx| {
-        let _ = v.apply_shell_event(ShellEvent::ThreadsDeleted(deleted), ZERO, cx);
+        let _ = v.apply_shell_event(
+            ShellEvent::ThreadsDeleted {
+                environment_id: Some(ENV_ONE.into()),
+                thread_ids: deleted,
+            },
+            ZERO,
+            cx,
+        );
     });
     fix.draw();
     fix.wait_writes();

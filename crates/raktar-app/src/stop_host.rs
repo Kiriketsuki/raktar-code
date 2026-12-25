@@ -99,6 +99,14 @@ impl MainWindow {
         }
     }
 
+    pub(crate) fn reset_stop_for_environment_change(&mut self) {
+        self.stop.model = StopModel::new();
+        self.stop.line = None;
+        self.stop.timer = None;
+        self.stop.timer_generation = self.stop.timer_generation.wrapping_add(1);
+        self.stop.timer_active = false;
+    }
+
     pub(crate) fn sync_stop_connection(&mut self, cx: &mut Context<Self>) {
         let state = self.state.connection.state;
         self.apply_stop_input(StopInput::Connection { state }, cx);

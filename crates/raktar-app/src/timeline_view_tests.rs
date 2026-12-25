@@ -38,6 +38,7 @@ pub(super) fn thread_data(
         "items": items
     });
     ThreadData {
+        environment_id: None,
         thread_id: thread_id.to_string(),
         revision,
         phase: ThreadPhase::Live,

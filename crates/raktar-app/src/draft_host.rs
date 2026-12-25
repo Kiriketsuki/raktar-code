@@ -76,10 +76,12 @@ impl MainWindow {
             .drafts
             .last_environment_identity
             .clone()
+            .or_else(|| crate::app_lifecycle::last_environment_identity(cx))
             .or_else(|| self.state.connection.identity.clone());
         self.state.apply_snapshot(snapshot);
         if let Some(current) = self.state.connection.identity.clone() {
-            self.drafts.last_environment_identity = Some(current);
+            self.drafts.last_environment_identity = Some(current.clone());
+            crate::app_lifecycle::set_last_environment_identity(cx, current);
         }
         self.on_environment_identity_changed(old_identity, cx);
     }
@@ -250,6 +252,12 @@ impl MainWindow {
         self.on_queue_environment_identity_changed(&old_identity, cx);
         let had_pending_save = self.clear_composer_work_for_environment(&old_identity, cx);
         self.on_thread_actions_environment_changed(cx);
+        self.view = self.view.clone().clear_thread();
+        self.timeline
+            .update(cx, |timeline, cx| timeline.reset_for_environment_change(cx));
+        self.reset_stop_for_environment_change();
+        self.reset_run_failure_for_environment_change(cx);
+        self.reset_visits_for_environment_change();
         let Some(next) =
             local_state(cx).map(|state| delete_environment_saved_data(state, &old_identity))
         else {

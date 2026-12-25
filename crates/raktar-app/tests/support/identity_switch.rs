@@ -312,6 +312,7 @@ pub struct StreamBridge {
     thr_sub: Option<Subscription<ThreadStreamEvent>>,
     cat_rev: Option<u64>,
     thr_rev: Option<u64>,
+    seen_updates: Vec<ConnectionUpdate>,
 }
 
 impl StreamBridge {
@@ -327,6 +328,7 @@ impl StreamBridge {
             thr_sub: None,
             cat_rev: None,
             thr_rev: None,
+            seen_updates: Vec::new(),
         };
         let actions = bridge.streams.start(Instant::now());
         bridge.run_actions(actions);
@@ -348,6 +350,7 @@ impl StreamBridge {
     pub fn poll(&mut self, now: Instant) -> Vec<ShellEvent> {
         let mut events = Vec::new();
         while let Ok(update) = self.updates.try_recv() {
+            self.seen_updates.push(update.clone());
             self.view = self.view.clone().apply_update(update);
             self.streams.set_identity(self.view.identity.as_deref());
             self.apply_conn(self.view.state, now);
@@ -465,7 +468,10 @@ impl StreamBridge {
             self.streams.thread_revision(),
         );
         if self.cat_rev.replace(cat) != Some(cat) {
-            events.push(ShellEvent::Catalog(self.streams.catalog_data()));
+            events.push(ShellEvent::Catalog {
+                environment_id: self.streams.identity().map(str::to_string),
+                data: self.streams.catalog_data(),
+            });
         }
         if self.thr_rev.replace(thr) != Some(thr) {
             events.push(ShellEvent::Thread(self.streams.thread_data()));
@@ -476,7 +482,10 @@ impl StreamBridge {
     pub fn resync_events(&self) -> Vec<ShellEvent> {
         let mut events = vec![
             ShellEvent::Snapshot(self.snapshot()),
-            ShellEvent::Catalog(self.streams.catalog_data()),
+            ShellEvent::Catalog {
+                environment_id: self.streams.identity().map(str::to_string),
+                data: self.streams.catalog_data(),
+            },
         ];
         if let Some(thread) = self.streams.thread_data() {
             events.push(ShellEvent::Thread(Some(thread)));
@@ -505,6 +514,7 @@ impl StreamBridge {
     }
 
     pub fn switch_to(&mut self, base_url: &str, expected_identity: &str) -> Vec<ShellEvent> {
+        self.seen_updates.clear();
         self.client()
             .set_server_address(base_url)
             .expect("set server address");
@@ -512,11 +522,13 @@ impl StreamBridge {
         let mut all = Vec::new();
         loop {
             all.extend(self.poll(Instant::now()));
-            let connected = self.view.state == ConnectionState::Connected
-                && self.view.identity.as_deref() == Some(expected_identity);
+            let saw_connected = self.seen_updates.iter().any(|update| {
+                update.state == ConnectionState::Connected
+                    && update.identity.as_deref() == Some(expected_identity)
+            });
             let live_catalog = self.streams.catalog_data().phase == CatalogPhase::Live
                 && self.streams.catalog_data().thread(THREAD_ID).is_some();
-            if connected && live_catalog {
+            if saw_connected && live_catalog {
                 return all;
             }
             assert!(Instant::now() < deadline, "did not connect to new server");

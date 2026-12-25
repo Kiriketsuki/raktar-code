@@ -101,6 +101,7 @@ pub fn catalog(root: &str) -> CatalogData {
 
 pub fn thread_data(thread_id: &str) -> ThreadData {
     ThreadData {
+        environment_id: None,
         thread_id: thread_id.to_string(),
         revision: 0,
         phase: ThreadPhase::Live,

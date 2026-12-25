@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use raktar_host::FileIdentity;
 
 #[cfg(not(windows))]
-use super::super::file_paths::{normalize_lexical, path_is_within};
+use super::super::file_paths::normalize_lexical;
+use super::super::file_paths::path_is_within;
 use super::rules::{
     FileReadReason, MAX_FILE_PATH_CHARS, PostOpenComparison, RelativeResolution, SessionKind,
     check_folder, classify_relative_resolution, compare_post_open, decode_text,
@@ -120,6 +121,32 @@ fn area_16_b58_b59_e6_16_a20_03_network_path_against_local_folder_is_refused() {
         plan_request_paths("/tmp/project", "control.txt", None).expect("local relative path");
     assert!(control.is_relative);
     assert_eq!(control.reply_path, "control.txt");
+    assert!(!path_is_within(Path::new("/tmp/project"), Path::new("")));
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(not(windows))]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_unix_degenerated_network_folders_are_refused() {
+    let cases = [
+        (r"\/..", "//tmp/project/control.txt"),
+        (r"\\server\share/..", "//tmp/project/control.txt"),
+        (r"\\server\share/..", "//server/share/a.md"),
+        (r"/\/..", r"/\/../tmp/project/control.txt"),
+        ("//", "//tmp/project/control.txt"),
+        ("//..", "//tmp/project/control.txt"),
+        ("//server", "//server/share/a.md"),
+    ];
+    for (folder, file) in cases {
+        let failure = plan_request_paths(folder, file, None)
+            .expect_err("degenerated unix network folder must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+    assert!(!path_is_within(
+        Path::new("//tmp/project/control.txt"),
+        &normalize_lexical(Path::new(r"\/.."))
+    ));
 }
 
 // Area 16, A20, B58, B59, E6 (row 16-A20-03).
@@ -225,6 +252,59 @@ fn b59_b63_windows_network_inside_and_drive_form() {
         Some(r"C:\")
     );
     assert_eq!(super::rules::windows_drive_form("/work/a.md"), None);
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(windows)]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_windows_degenerated_network_folders_are_refused() {
+    let cases = [
+        (r"\\", "///Windows/win.ini"),
+        (r"\\", r"\\\Windows\win.ini"),
+        ("//", "///Windows/win.ini"),
+        (r"\\..", "///Windows/win.ini"),
+        (r"\\server", r"\\server\share\a.md"),
+    ];
+    for (folder, file) in cases {
+        let failure = plan_request_paths(folder, file, None)
+            .expect_err("degenerated windows network folder must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+    assert!(!path_is_within(
+        Path::new(r"C:\Windows\win.ini"),
+        Path::new("")
+    ));
+}
+
+// Area 16, A20, B59, B63, E6 (row 16-A20-03).
+#[cfg(windows)]
+#[test]
+fn area_16_b59_b63_e6_16_a20_03_windows_network_folder_rooted_paths() {
+    let folder = r"\\server\share\project";
+    for outside in [
+        r"\other\secret.txt",
+        "/other/secret.txt",
+        r"\project\..\other\secret.txt",
+    ] {
+        let failure = plan_request_paths(folder, outside, None)
+            .expect_err("rooted path outside network folder must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+    let inside = plan_request_paths(folder, r"\project\a.md", None)
+        .expect("rooted path inside network folder");
+    assert_eq!(inside.target, PathBuf::from(r"\\server\share\project\a.md"));
+    assert!(!inside.is_relative);
+    let drive = plan_request_paths(folder, r"C:\other\a.md", None)
+        .expect("local drive absolute path stays allowed");
+    assert_eq!(drive.target, PathBuf::from(r"C:\other\a.md"));
+    let slash_drive = plan_request_paths(folder, "/c/other/a.md", None)
+        .expect("drive form absolute path stays allowed");
+    assert_eq!(slash_drive.target, PathBuf::from(r"C:\other\a.md"));
+    let local = plan_request_paths(r"C:\work\project", "control.txt", None)
+        .expect("local relative path inside local folder");
+    assert!(local.is_relative);
 }
 
 #[test]

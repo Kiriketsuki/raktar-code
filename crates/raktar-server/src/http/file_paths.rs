@@ -1,9 +1,13 @@
 //! Pure path rules shared by the file routes of spec 16 and spec 19.
 
+#[cfg(windows)]
+use std::path::Prefix;
 use std::path::{Component, Path, PathBuf};
 
 #[cfg(not(windows))]
 const UNIX_DOUBLE_SLASH_ROOT: &str = "//";
+#[cfg(not(windows))]
+const MIN_UNIX_NETWORK_PARTS: usize = 2;
 const ROOT_COMPONENT_KEY: &str = "root";
 const UNIX_NETWORK_ROOT_KEY: &str = "network-root";
 const PARENT_COMPONENT_KEY: &str = "..";
@@ -126,13 +130,43 @@ pub(super) fn path_is_same(left: &Path, right: &Path) -> bool {
 }
 
 pub(super) fn path_is_within(candidate: &Path, base: &Path) -> bool {
-    component_keys(candidate).starts_with(&component_keys(base))
+    let base_keys = component_keys(base);
+    !base_keys.is_empty() && component_keys(candidate).starts_with(&base_keys)
 }
 
 pub(super) fn path_is_strictly_within(candidate: &Path, base: &Path) -> bool {
     let candidate_keys = component_keys(candidate);
     let base_keys = component_keys(base);
-    candidate_keys.len() > base_keys.len() && candidate_keys.starts_with(&base_keys)
+    !base_keys.is_empty()
+        && candidate_keys.len() > base_keys.len()
+        && candidate_keys.starts_with(&base_keys)
+}
+
+pub(super) fn is_host_network_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if match prefix.kind() {
+                    Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                        !server.is_empty() && !share.is_empty()
+                    }
+                    _ => false,
+                }
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        has_unix_double_slash_root(path) && unix_normal_count(path) >= MIN_UNIX_NETWORK_PARTS
+    }
+}
+
+#[cfg(not(windows))]
+fn unix_normal_count(path: &Path) -> usize {
+    path.components()
+        .filter(|component| matches!(component, Component::Normal(_)))
+        .count()
 }
 
 pub(super) fn relative_path_from_root(root: &Path, target: &Path) -> Option<String> {

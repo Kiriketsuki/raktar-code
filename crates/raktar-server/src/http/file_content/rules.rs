@@ -8,8 +8,8 @@ use crate::workspace_folders::AllowedWorkspaceFolders;
 #[cfg(all(windows, test))]
 pub(super) use super::super::file_paths::windows_drive_form;
 use super::super::file_paths::{
-    convert_windows_drive_form, is_absolute_host_path, normalize_lexical, normalized_key,
-    path_is_same, path_is_strictly_within, path_is_within, relative_into_folder,
+    convert_windows_drive_form, is_absolute_host_path, is_host_network_path, normalize_lexical,
+    normalized_key, path_is_same, path_is_strictly_within, path_is_within, relative_into_folder,
 };
 
 pub(super) const MAX_FILE_PATH_CHARS: usize = 4096;
@@ -138,8 +138,12 @@ pub(super) fn plan_request_paths(
     let converted = convert_windows_drive_form(&expanded.to_string_lossy());
     let candidate = PathBuf::from(converted);
     if is_absolute_host_path(&candidate) {
+        let target = folder.join(&candidate);
+        if is_request_network_path(&target.to_string_lossy()) {
+            return plan_network_path(folder_text, &target, &folder, file_path);
+        }
         return Ok(PathPlan {
-            target: folder.join(&candidate),
+            target,
             folder,
             reply_path: file_path.to_string(),
             is_relative: false,
@@ -305,6 +309,9 @@ fn plan_network_path(
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
     let target = normalize_lexical(expanded);
+    if !is_valid_host_network_path(folder) || !is_valid_host_network_path(&target) {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    }
     if !path_is_within(&target, folder) {
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
@@ -314,6 +321,10 @@ fn plan_network_path(
         reply_path: reply_path.to_string(),
         is_relative: false,
     })
+}
+
+fn is_valid_host_network_path(path: &Path) -> bool {
+    is_host_network_path(path) && is_request_network_path(&path.to_string_lossy())
 }
 
 fn decode_utf8_prefix(prefix: &[u8], is_truncated: bool, limit_bytes: usize) -> Option<&str> {

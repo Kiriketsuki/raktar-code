@@ -73,6 +73,20 @@ const SHARE_LARGE_CANONICAL: &str = r"\\?\unc\server-476\share-476\project\notes
 const SHARE_ESCAPE_FULL: &str =
     r"\\server-476\share-476\project\..\escape-476-dir\escape-secret-476.txt";
 #[cfg(windows)]
+const SHARE_ROOTED_INSIDE: &str = r"\project\notes\a.md";
+#[cfg(windows)]
+const SHARE_ROOTED_OUTSIDE_CASES: [&str; 3] = [
+    r"\other-742-dir\secret-742.txt",
+    "/other-742-dir/secret-742.txt",
+    r"\project\..\other-742-dir\secret-742.txt",
+];
+#[cfg(windows)]
+const DEGENERATED_WINDOWS_CASES: [(&str, &str); 3] = [
+    (r"\\", "///Windows/win.ini"),
+    ("//", "///Windows/win.ini"),
+    (r"\\..", r"\\\Windows\win.ini"),
+];
+#[cfg(windows)]
 const SHARE_DEVICE_ID: u64 = 7;
 #[cfg(windows)]
 const SHARE_NOTE_FILE_ID: u64 = 101;
@@ -418,6 +432,57 @@ async fn task_476_16_a20_05_windows_network_share_project_reads_relative_and_ful
     assert_share_large_reply(&large);
 
     assert_share_escape(rig.port, &counters);
+    rig.shutdown().await;
+}
+
+#[cfg(windows)]
+fn assert_zero_calls(counters: &raktar_server::http::FileContentCounters) {
+    assert_eq!(counters.resolve_calls(), 0);
+    assert_eq!(counters.read_calls(), 0);
+    assert_eq!(counters.identity_calls(), 0);
+    assert_eq!(counters.total_calls(), 0);
+}
+
+// Area 16, A20, B58, B59, B63, E6 (recount row 16-A20-03).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b58_b59_b63_e6_16_a20_03_windows_network_folder_refuses_escape_and_bare_roots() {
+    install_log_capture();
+    let hook = FileContentHook::counting().with_backend(Arc::new(WindowsShareBackend));
+    let counters = hook.counters();
+    let rig = spawn_rig("bug-742-f2-16-a20-03", hook).await;
+
+    for file_path in SHARE_ROOTED_OUTSIDE_CASES {
+        let response = post_content(rig.port, SESSION_TOKEN, SHARE_PROJECT_FOLDER, file_path);
+        let payload = assert_error_payload(
+            &response,
+            "path-outside-folder",
+            &["other-742-dir", "secret-742.txt"],
+        );
+        assert!(payload["details"].get("resolved_path").is_none());
+        assert_zero_calls(&counters);
+    }
+
+    for (folder, file_path) in DEGENERATED_WINDOWS_CASES {
+        let response = post_content(rig.port, SESSION_TOKEN, folder, file_path);
+        let payload =
+            assert_error_payload(&response, "path-outside-folder", &[file_path, "win.ini"]);
+        assert!(payload["details"].get("resolved_path").is_none());
+        assert_zero_calls(&counters);
+    }
+
+    for file_path in [
+        SHARE_NOTE_FULL,
+        SHARE_NOTE_FORWARD_SLASH,
+        SHARE_ROOTED_INSIDE,
+    ] {
+        counters.reset();
+        let response = post_content(rig.port, SESSION_TOKEN, SHARE_PROJECT_FOLDER, file_path);
+        assert_share_note_reply(&response, file_path);
+        assert!(counters.resolve_calls() > 0);
+        assert_eq!(counters.read_calls(), 1);
+        assert_eq!(counters.identity_calls(), 1);
+    }
     rig.shutdown().await;
 }
 

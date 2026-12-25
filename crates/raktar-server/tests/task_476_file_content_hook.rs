@@ -34,6 +34,12 @@ const UNIX_ROOT_NETWORK_PATH: &str = "//server/share/a.md";
 const UNIX_LOCAL_CONTROL_FILE: &str = "control.txt";
 #[cfg(unix)]
 const UNIX_LOCAL_CONTROL_SENTINEL: &str = "raktar-742-unix-local-control-body";
+#[cfg(unix)]
+const UNIX_F1_CONTROL_SENTINEL: &str = "raktar-742-f1-unix-control-body";
+#[cfg(unix)]
+const UNIX_F1_EMPTY_FOLDERS: [&str; 3] = [r"\/..", r"\\server\share/..", "//"];
+#[cfg(unix)]
+const UNIX_F1_MIXED_FOLDER: &str = r"/\/..";
 
 static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
 
@@ -288,14 +294,20 @@ fn assert_unix_double_slash_refused(
     assert_zero_calls(counters);
 }
 
-// Area 16, A20, B58, B59, E6 (recount row 16-A20-03).
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn area_16_b58_b59_e6_16_a20_03_unix_local_folder_refuses_double_slash_paths() {
+async fn spawn_unix_control_rig(
+    name: &str,
+    sentinel: &str,
+) -> (
+    Rig,
+    raktar_server::http::FileContentCounters,
+    String,
+    String,
+) {
     install_log_capture();
     let hook = FileContentHook::counting();
     let counters = hook.counters();
-    let rig = Rig::spawn_with_file_content_hook("bug-742-16-a20-03", test_clock(), hook)
+    let rig = Rig::spawn_with_file_content_hook(name, test_clock(), hook)
         .await
         .ready()
         .await;
@@ -305,17 +317,29 @@ async fn area_16_b58_b59_e6_16_a20_03_unix_local_folder_refuses_double_slash_pat
     let project = rig.home.path.join("project");
     fs::create_dir_all(&project).expect("create project folder");
     let control_file = project.join(UNIX_LOCAL_CONTROL_FILE);
-    fs::write(&control_file, UNIX_LOCAL_CONTROL_SENTINEL).expect("write control file");
-    let folder = path_text(&project);
-    let control_path = path_text(&control_file);
+    fs::write(&control_file, sentinel).expect("write control file");
+    (rig, counters, path_text(&project), path_text(&control_file))
+}
+
+// Area 16, A20, B58, B59, E6 (recount row 16-A20-03).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b58_b59_e6_16_a20_03_unix_local_folder_refuses_double_slash_paths() {
+    let (rig, counters, folder, control_path) =
+        spawn_unix_control_rig("bug-742-16-a20-03", UNIX_LOCAL_CONTROL_SENTINEL).await;
     let same_folder_double_slash = format!("/{control_path}");
     assert!(same_folder_double_slash.starts_with("//"));
+    let leaked = [
+        UNIX_LOCAL_CONTROL_SENTINEL,
+        &same_folder_double_slash,
+        &control_path,
+    ];
 
     assert_unix_double_slash_refused(
         rig.port,
         &folder,
         &same_folder_double_slash,
-        &[UNIX_LOCAL_CONTROL_SENTINEL, &same_folder_double_slash],
+        &leaked,
         &counters,
     );
     assert_unix_double_slash_refused(
@@ -329,10 +353,47 @@ async fn area_16_b58_b59_e6_16_a20_03_unix_local_folder_refuses_double_slash_pat
         rig.port,
         UNIX_ROOT_FOLDER,
         &same_folder_double_slash,
-        &[UNIX_LOCAL_CONTROL_SENTINEL, &same_folder_double_slash],
+        &leaked,
         &counters,
     );
     assert_unix_local_positive_controls(rig.port, &folder, &control_path, &counters);
+    rig.shutdown().await;
+}
+
+// Area 16, A20, B58, B59, E6 (recount row 16-A20-03).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b58_b59_e6_16_a20_03_unix_degenerated_folders_make_zero_calls() {
+    let (rig, counters, folder, control_path) =
+        spawn_unix_control_rig("bug-742-f1-16-a20-03", UNIX_F1_CONTROL_SENTINEL).await;
+    let double_slash = format!("/{control_path}");
+    let mixed_slash = format!("{UNIX_F1_MIXED_FOLDER}{control_path}");
+
+    for bad_folder in UNIX_F1_EMPTY_FOLDERS {
+        assert_unix_double_slash_refused(
+            rig.port,
+            bad_folder,
+            &double_slash,
+            &[UNIX_F1_CONTROL_SENTINEL, &double_slash, &control_path],
+            &counters,
+        );
+    }
+    assert_unix_double_slash_refused(
+        rig.port,
+        UNIX_F1_MIXED_FOLDER,
+        &mixed_slash,
+        &[UNIX_F1_CONTROL_SENTINEL, &mixed_slash, &control_path],
+        &counters,
+    );
+    let control = post_content(rig.port, SESSION_TOKEN, &folder, UNIX_LOCAL_CONTROL_FILE);
+    assert_eq!(control.status, 200);
+    assert_eq!(
+        control.json()["payload"]["contents"],
+        UNIX_F1_CONTROL_SENTINEL
+    );
+    assert!(counters.resolve_calls() > 0);
+    assert_eq!(counters.read_calls(), 1);
+    assert_eq!(counters.identity_calls(), 1);
     rig.shutdown().await;
 }
 

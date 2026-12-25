@@ -12,12 +12,15 @@ use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px, si
 use raktar_app::add_step;
 use raktar_app::add_step_view::ADD_STEP_ADD_ID;
 use raktar_app::approval_decline_texts;
+use raktar_app::approval_texts;
 use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadRow};
 use raktar_app::environment_bindings::KeyboardBindings;
 use raktar_app::environment_data::EnvironmentViewData;
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings, LocalAgentVariable};
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::error_window::ErrorDialog;
+use raktar_app::file_diff_texts;
+use raktar_app::file_preview_texts;
 use raktar_app::main_window::{AppRuntime, open_main_window};
 use raktar_app::notice_view::{NoticeHost, StandingNoticeView};
 use raktar_app::notices::{Notice, NoticeKind};
@@ -28,6 +31,7 @@ use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_app::storage::FileStateStore;
 use raktar_app::texts;
 use raktar_app::theme::Theme;
+use raktar_app::tool_row_texts;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{FileChange, FileChangeKind, FileContentResult, FileDiffResult, ThreadPhase};
 use serde_json::{Value, json};
@@ -37,7 +41,7 @@ use support::composer::{
 };
 
 const TALL_WIDTH: f32 = 1280.0;
-const TALL_HEIGHT: f32 = 1600.0;
+const TALL_HEIGHT: f32 = 2000.0;
 const LONG_TEXT_BYTES: usize = 100_000;
 const ALLOWED_ROLE_LABEL_FILE: &str = "a11y_label.rs";
 const HAND_LABEL_TOKEN: &str = "Role::Label";
@@ -158,16 +162,33 @@ fn assert_label_nodes_valid(screen: &str, tree_json: &str) -> usize {
     count
 }
 
-fn has_label_with_value(tree_json: &str, expected: &str) -> bool {
+fn collect_label_values(tree_json: &str) -> Vec<String> {
     let root: Value = serde_json::from_str(tree_json).expect("valid a11y tree json");
-    root.get("nodes")
+    let mut values: Vec<String> = root
+        .get("nodes")
         .and_then(Value::as_object)
-        .is_some_and(|nodes| {
-            nodes.values().any(|node| {
-                node_role(node) == Some("Label")
-                    && node.pointer("/aria/value").and_then(Value::as_str) == Some(expected)
-            })
-        })
+        .into_iter()
+        .flat_map(serde_json::Map::values)
+        .filter(|node| node_role(node) == Some("Label"))
+        .filter_map(|node| node.pointer("/aria/value").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    values.sort();
+    values.dedup();
+    values
+}
+
+fn assert_all_expected_labels(screen: &str, tree_json: &str, expected: &[&str]) {
+    let found = collect_label_values(tree_json);
+    let missing: Vec<&str> = expected
+        .iter()
+        .copied()
+        .filter(|item| !found.iter().any(|value| value == item))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{screen}: missing Label values {missing:?}; found Label values: {found:?}"
+    );
 }
 
 fn env_data(status: &str, found: bool, message: Option<&str>) -> EnvironmentViewData {
@@ -264,21 +285,29 @@ fn rich_thread_projection() -> Value {
         ],
         "pending_requests": [{
             "request_id": "req-wait",
-            "run_id": "r4",
-            "attempt_id": "a1",
-            "kind": "command",
-            "status": "pending",
-            "payload": {"detail": long_cmd, "reason": "Check build"}
+            "kind": "file change",
+            "state": "pending",
+            "answer_state": "live",
+            "created_at": "2027-01-01T00:00:06Z"
         }],
         "items": [
             {"item_id": "m-fail", "thread_id": THREAD_ID, "run_id": "r1", "ordinal": 1, "type": "message", "status": "failed", "body": {"role": "assistant", "maker": "agent", "text": "Build failed.", "created_at": "2027-01-01T00:00:01Z"}, "updated_at": "2027-01-01T00:00:01Z"},
-            {"item_id": "e-fail", "thread_id": THREAD_ID, "run_id": "r1", "ordinal": 2, "type": "error", "status": "failed", "body": {"tag": "agent-error", "message": "Missing input"}, "updated_at": "2027-01-01T00:00:02Z"},
-            {"item_id": "m-stop", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 3, "type": "message", "status": "interrupted", "body": {"role": "assistant", "maker": "agent", "text": "Stopped part.", "created_at": "2027-01-01T00:00:03Z"}, "updated_at": "2027-01-01T00:00:03Z"},
-            {"item_id": "c-decl", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 4, "type": "command", "status": "declined", "body": {"title": "Run clean", "output": "declined"}, "updated_at": "2027-01-01T00:00:04Z"},
-            {"item_id": "m-empty", "thread_id": THREAD_ID, "run_id": "r3", "ordinal": 5, "type": "message", "status": "completed", "body": {"role": "assistant", "maker": "agent", "text": "", "created_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
-            {"item_id": "request:req-decl", "thread_id": THREAD_ID, "run_id": "r4", "ordinal": 6, "type": "approval_request", "status": "cancelled", "body": {"request_id": "req-decl", "kind": "command", "detail": "rm -rf tmp", "started_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
-            {"item_id": "request:req-wait", "thread_id": THREAD_ID, "run_id": "r4", "ordinal": 7, "type": "approval_request", "status": "waiting", "body": {"request_id": "req-wait", "kind": "command", "detail": long_cmd, "reason": "Check build", "paths_unknown": true, "started_at": "2027-01-01T00:00:06Z"}, "updated_at": "2027-01-01T00:00:06Z"}
+            {"item_id": "m-stop", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 2, "type": "message", "status": "interrupted", "body": {"role": "assistant", "maker": "agent", "text": "Stopped part.", "created_at": "2027-01-01T00:00:03Z"}, "updated_at": "2027-01-01T00:00:03Z"},
+            {"item_id": "m-empty", "thread_id": THREAD_ID, "run_id": "r3", "ordinal": 3, "type": "message", "status": "completed", "body": {"role": "assistant", "maker": "agent", "text": "", "created_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
+            {"item_id": "request:req-cancel", "thread_id": THREAD_ID, "run_id": "r4", "ordinal": 4, "type": "approval_request", "status": "cancelled", "body": {"request_id": "req-cancel", "kind": "command", "detail": "rm -rf tmp", "started_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
+            {"item_id": "u-mid", "thread_id": THREAD_ID, "run_id": "r4", "ordinal": 5, "type": "message", "status": "completed", "body": {"role": "user", "maker": "user", "text": "Continue", "created_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
+            {"item_id": "request:req-decl", "thread_id": THREAD_ID, "run_id": "r4", "ordinal": 6, "type": "approval_request", "status": "cancelled", "body": {"request_id": "req-decl", "kind": "command", "detail": "git reset", "approval_decision": "decline", "started_at": "2027-01-01T00:00:05Z", "completed_at": "2027-01-01T00:00:06Z"}, "updated_at": "2027-01-01T00:00:06Z"},
+            {"item_id": "request:req-wait", "thread_id": THREAD_ID, "run_id": "r4", "ordinal": 7, "type": "approval_request", "status": "waiting", "body": {"request_id": "req-wait", "kind": "file change", "detail": long_cmd, "reason": "Check build", "paths_unknown": true, "started_at": "2027-01-01T00:00:06Z"}, "updated_at": "2027-01-01T00:00:06Z"}
         ]
+    })
+}
+
+fn empty_thread_projection() -> Value {
+    json!({
+        "thread": {"thread_id": THREAD_ID, "title": "Release plan"},
+        "runs": [],
+        "pending_requests": [],
+        "items": []
     })
 }
 
@@ -418,9 +447,9 @@ fn b70_no_source_file_sets_role_label_by_hand() {
 }
 
 #[gpui::test]
-fn b70_a36_main_window_thread_marks_notes_preview_and_diff_labels(cx: &mut TestAppContext) {
+fn b70_a36_main_window_thread_marks_and_notes_labels(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) =
-        open_connected_main(cx, "thread-preview", env_data("ready", true, None));
+        open_connected_main(cx, "thread-marks", env_data("ready", true, None));
     with_main_view(&mut visual, window, |view, window, cx| {
         view.apply_catalog_data(sample_catalog(true), cx);
         view.open_route(thread_route(THREAD_ID), window, cx);
@@ -429,25 +458,66 @@ fn b70_a36_main_window_thread_marks_notes_preview_and_diff_labels(cx: &mut TestA
             cx,
         );
     });
-    load_preview_in_panel(&mut visual, window);
+    support::draw(&mut visual);
+    support::draw(&mut visual);
     let tree = support::a11y_tree(&mut visual);
-    assert!(assert_label_nodes_valid("main window thread and preview", &tree) > 0);
-    for expected in [
-        texts::TIMELINE_STATUS_FAILED,
-        texts::TIMELINE_STATUS_INTERRUPTED,
-        texts::TIMELINE_STATUS_CANCELLED,
-        texts::TIMELINE_EMPTY_RESPONSE_NOTE,
-        approval_decline_texts::COMPOSER_APPROVAL_NOTE_ONE,
-        "pub fn ok() {}",
-    ] {
-        assert!(
-            has_label_with_value(&tree, expected),
-            "missing Label value {expected:?}"
+    assert!(assert_label_nodes_valid("main window thread marks and notes", &tree) > 0);
+    assert_all_expected_labels(
+        "main window thread marks and notes",
+        &tree,
+        &[
+            texts::TIMELINE_STATUS_FAILED,
+            texts::TIMELINE_STATUS_INTERRUPTED,
+            texts::TIMELINE_STATUS_CANCELLED,
+            tool_row_texts::STATE_DECLINED,
+            texts::TIMELINE_EMPTY_RESPONSE_NOTE,
+            approval_texts::APPROVAL_SCROLL_HINT,
+            approval_texts::APPROVAL_REASON_LABEL,
+            approval_texts::APPROVAL_PATHS_UNKNOWN_NOTE,
+            approval_decline_texts::COMPOSER_APPROVAL_NOTE_ONE,
+        ],
+    );
+}
+
+#[gpui::test]
+fn b70_a36_work_panel_preview_and_diff_labels(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) =
+        open_connected_main(cx, "work-panel-labels", env_data("ready", true, None));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_catalog_data(sample_catalog(false), cx);
+        view.open_route(thread_route(THREAD_ID), window, cx);
+        view.apply_thread_data(
+            Some(thread_data_with_projection(empty_thread_projection())),
+            cx,
         );
-    }
+    });
+    support::draw(&mut visual);
+    load_preview_in_panel(&mut visual, window);
+    let preview_tree = support::a11y_tree(&mut visual);
+    assert!(assert_label_nodes_valid("work panel file preview", &preview_tree) > 0);
+    assert_all_expected_labels(
+        "work panel file preview",
+        &preview_tree,
+        &[
+            file_preview_texts::LIMIT_NOTICE_TEXT,
+            "pub fn ok() {}",
+            "pub fn next() {}",
+        ],
+    );
     load_diff_in_panel(&mut visual, window);
     let diff_tree = support::a11y_tree(&mut visual);
-    assert!(assert_label_nodes_valid("main window file diff", &diff_tree) > 0);
+    assert!(assert_label_nodes_valid("work panel file diff", &diff_tree) > 0);
+    assert_all_expected_labels(
+        "work panel file diff",
+        &diff_tree,
+        &[
+            "src/lib.rs",
+            file_diff_texts::HEADER_SINCE_COMMIT_TEXT,
+            "old",
+            "new",
+            "ctx",
+        ],
+    );
 }
 
 #[gpui::test]
@@ -462,10 +532,11 @@ fn b70_a36_notices_avoid_duplicate_reading(cx: &mut TestAppContext) {
     support::draw(visual);
     let floating_tree = support::a11y_tree(visual);
     assert!(assert_label_nodes_valid("floating notice", &floating_tree) > 0);
-    assert!(has_label_with_value(
+    assert_all_expected_labels(
+        "floating notice",
         &floating_tree,
-        "Rename failed: locked"
-    ));
+        &["Rename failed: locked"],
+    );
 
     let (_standing, standing_visual) = cx.add_window_view(|_, _| {
         StandingNoticeView::new(NoticeKind::Warning, "Reconnecting to local server")
@@ -473,10 +544,11 @@ fn b70_a36_notices_avoid_duplicate_reading(cx: &mut TestAppContext) {
     support::activate(standing_visual);
     let standing_tree = support::a11y_tree(standing_visual);
     assert!(assert_label_nodes_valid("standing notice", &standing_tree) > 0);
-    assert!(has_label_with_value(
+    assert_all_expected_labels(
+        "standing notice",
         &standing_tree,
-        "Reconnecting to local server"
-    ));
+        &["Reconnecting to local server"],
+    );
 }
 
 #[gpui::test]
@@ -490,12 +562,7 @@ fn b70_a36_agent_notice_avoids_duplicate_reading(cx: &mut TestAppContext) {
         view.apply_catalog_data(sample_catalog(false), cx);
         view.open_route(thread_route(THREAD_ID), window, cx);
         view.apply_thread_data(
-            Some(thread_data_with_projection(json!({
-                "thread": {"thread_id": THREAD_ID, "title": "Release plan"},
-                "runs": [],
-                "pending_requests": [],
-                "items": []
-            }))),
+            Some(thread_data_with_projection(empty_thread_projection())),
             cx,
         );
     });
@@ -532,10 +599,7 @@ fn b70_a36_long_100kb_label_keeps_full_value(cx: &mut TestAppContext) {
     support::draw(&mut visual);
     let tree = support::a11y_tree(&mut visual);
     assert_label_nodes_valid("long 100 KB message", &tree);
-    assert!(
-        has_label_with_value(&tree, &long_text),
-        "expected full 100 KB text in Label value"
-    );
+    assert_all_expected_labels("long 100 KB message", &tree, &[&long_text]);
 }
 
 #[gpui::test]
@@ -561,18 +625,18 @@ fn b70_a36_settings_pages_labels(cx: &mut TestAppContext) {
         let tree = support::a11y_tree(&mut visual);
         assert_label_nodes_valid(page.key(), &tree);
         if page == SettingsPageId::BasicPreferences {
-            assert!(has_label_with_value(
+            assert_all_expected_labels(
+                page.key(),
                 &tree,
-                settings_texts::SETTING_LANGUAGE
-            ));
-            assert!(has_label_with_value(&tree, settings_texts::SETTING_CLOCK));
+                &[
+                    settings_texts::SETTING_LANGUAGE,
+                    settings_texts::SETTING_CLOCK,
+                ],
+            );
         } else if page == SettingsPageId::LookSettings {
-            assert!(has_label_with_value(
-                &tree,
-                settings_texts::SETTING_APPEARANCE
-            ));
+            assert_all_expected_labels(page.key(), &tree, &[settings_texts::SETTING_APPEARANCE]);
         } else if page == SettingsPageId::ComposerPreferences {
-            assert!(has_label_with_value(&tree, settings_texts::SETTING_SEND));
+            assert_all_expected_labels(page.key(), &tree, &[settings_texts::SETTING_SEND]);
         }
     }
 }

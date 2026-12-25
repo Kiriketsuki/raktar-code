@@ -7,6 +7,7 @@ use gpui::{
     ScrollHandle, Window, div, px, rgb,
 };
 
+use crate::control_hint::with_sign_control_hint;
 use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::settings_controls::render_group_heading;
@@ -182,6 +183,26 @@ impl SettingsScreen {
             .into_any_element()
     }
 
+    fn on_narrow_trigger_mouse_down(
+        &mut self,
+        _: &gpui::MouseDownEvent,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        if self.search.overlay_open {
+            self.search.suppress_trigger_click = true;
+        }
+    }
+
+    fn on_narrow_trigger_mouse_up_out(
+        &mut self,
+        _: &gpui::MouseUpEvent,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        self.search.suppress_trigger_click = false;
+    }
+
     fn render_narrow_search_trigger(
         &self,
         theme: &Theme,
@@ -193,7 +214,6 @@ impl SettingsScreen {
             .id(search_texts::SEARCH_TRIGGER_ID)
             .debug_selector(|| search_texts::SEARCH_TRIGGER_ID.to_string())
             .role(Role::Button)
-            .aria_label(search_texts::SEARCH_TRIGGER_LABEL)
             .aria_expanded(self.search.overlay_open)
             .flex()
             .items_center()
@@ -206,20 +226,22 @@ impl SettingsScreen {
             .text_color(rgb(theme.palette.foreground))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    if this.search.overlay_open {
-                        this.search.suppress_trigger_click = true;
-                    }
-                }),
+                cx.listener(Self::on_narrow_trigger_mouse_down),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.search.suppress_trigger_click = false;
-                }),
+                cx.listener(Self::on_narrow_trigger_mouse_up_out),
             )
             .on_click(cx.listener(SettingsScreen::on_narrow_trigger_click))
             .child(search_texts::SEARCH_ICON);
+        let element = with_sign_control_hint(
+            element,
+            search_texts::SEARCH_TRIGGER_ID,
+            search_texts::SEARCH_TRIGGER_LABEL,
+            None,
+            Some(&self.search.trigger_focus),
+            true,
+        );
         apply_control_look(
             element,
             Some(&self.search.trigger_focus),

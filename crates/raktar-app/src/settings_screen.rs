@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::app_lifecycle::save_preferences_now;
 use crate::appearance::apply_theme;
+use crate::control_hint::with_sign_control_hint;
 use crate::control_look::{
     ControlLook, apply_control_look, control_focus_handle, cycle_focus_handles, is_plain_tab_key,
     restore_pending_focus_if_returned, sync_focus_origin, window_focus_origin,
@@ -531,7 +532,6 @@ impl SettingsScreen {
             .id(format!("settings-nav-{key}"))
             .debug_selector(move || format!("settings-nav-{key}"))
             .role(Role::Button)
-            .aria_label(page.title)
             .aria_selected(selected)
             .relative()
             .flex()
@@ -547,6 +547,7 @@ impl SettingsScreen {
             }))
             .child(nav_item_content(page, narrow))
             .child(self.nav_item_scroll_probe(page.id));
+        let element = label_nav_item(element, key, page.title, focus, narrow);
         let origin = window_focus_origin(window, cx);
         apply_control_look(
             element,
@@ -742,6 +743,27 @@ impl Render for SettingsScreen {
             .expire_after_layout_of(self.model.page(), window, cx);
         self.nav_pending_scroll.expire_after_nav_layout(window, cx);
         self.render_layer(&theme, &prefs, frame, narrow, window, cx)
+    }
+}
+
+fn label_nav_item(
+    element: gpui::Stateful<gpui::Div>,
+    key: &str,
+    title: &'static str,
+    focus: &FocusHandle,
+    narrow: bool,
+) -> gpui::Stateful<gpui::Div> {
+    if narrow {
+        with_sign_control_hint(
+            element,
+            format!("settings-nav-{key}"),
+            title,
+            None,
+            Some(focus),
+            true,
+        )
+    } else {
+        element.aria_label(title)
     }
 }
 

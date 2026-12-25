@@ -1,9 +1,12 @@
 //! GPUI window tests for review repairs M2 to M6, L2 and L3.
 
-use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{AnyWindowHandle, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use raktar_app::catalog_data::{ProjectRow, ThreadRow};
+use raktar_app::control_hint::active_control_hint_text;
+use raktar_app::control_hint_rule::HINT_HOVER_DELAY;
 use raktar_app::route_view::{CatalogData, Route};
 use raktar_app::settings_search_texts as search_texts;
+use raktar_app::settings_texts;
 use raktar_app::work_panel_view::WORK_PANEL_TOGGLE_ID;
 use raktar_client::CatalogPhase;
 
@@ -475,4 +478,35 @@ fn r2_m2_resize_with_open_work_panel_keeps_escape_on_search_and_work_panel_open(
     support::draw(&mut visual);
     assert!(search_query(&mut visual, window).is_empty());
     assert!(work_panel_is_open(&mut visual, window));
+}
+
+#[gpui::test]
+fn r2_l2_narrow_search_trigger_and_nav_icons_show_sign_control_hints(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) =
+        open_app(cx, "r2-l2-sign-hints", THRESHOLD_NARROW, THRESHOLD_HEIGHT);
+    super::reopen_settings(&mut visual, window);
+
+    let trigger = support::bounds_of(&mut visual, search_texts::SEARCH_TRIGGER_ID)
+        .expect("narrow trigger bounds");
+    visual.simulate_mouse_move(trigger.center(), None::<MouseButton>, Modifiers::none());
+    support::draw(&mut visual);
+    visual.executor().advance_clock(HINT_HOVER_DELAY);
+    visual.run_until_parked();
+    support::draw(&mut visual);
+    assert_eq!(
+        visual.update(|w, cx| active_control_hint_text(w, cx)),
+        Some(search_texts::SEARCH_TRIGGER_LABEL.to_string()),
+    );
+
+    let nav_basic = support::bounds_of(&mut visual, "settings-nav-basic")
+        .expect("narrow basic nav icon bounds");
+    visual.simulate_mouse_move(nav_basic.center(), None::<MouseButton>, Modifiers::none());
+    support::draw(&mut visual);
+    visual.executor().advance_clock(HINT_HOVER_DELAY);
+    visual.run_until_parked();
+    support::draw(&mut visual);
+    assert_eq!(
+        visual.update(|w, cx| active_control_hint_text(w, cx)),
+        Some(settings_texts::PAGE_BASIC_TITLE.to_string()),
+    );
 }

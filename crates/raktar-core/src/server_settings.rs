@@ -6,6 +6,9 @@ use raktar_messages::{
 
 /// Spec 15 B172: the setting prefix marks this event as a settings file event.
 pub const DISPLAY_NAME_SET_EVENT: &str = "setting.display_name_set";
+/// Tag v0.1.0 wrote this event type before the setting prefix rename.
+/// Keep it for replay and settings reset rules while new saves write `DISPLAY_NAME_SET_EVENT`.
+pub const LEGACY_DISPLAY_NAME_SET_EVENT: &str = "environment.display_name_set";
 pub const ENVIRONMENT_SETTING_KIND: &str = "environment_setting";
 pub const DISPLAY_NAME_KEY: &str = "display_name";
 pub const DISPLAY_NAME_LIMIT: usize = 64;
@@ -111,4 +114,101 @@ fn payload_display_name(payload: &Value) -> Result<String, CoreError> {
         .map_err(|error| CoreError::Message(MessageError::Value(error)))?;
     String::from_value(field.clone())
         .map_err(|error| CoreError::Message(MessageError::Value(error)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings_file::{
+        SETTINGS_FILE_RESET_EVENT, is_known_setting_event_type, is_setting_event_type,
+    };
+    use crate::{Command, apply, decide, rebuild};
+    use raktar_messages::to_text;
+
+    const TEST_STREAM: &str = "environment:env-legacy";
+    const TEST_TIME: &str = "2026-12-25T10:00:00Z";
+    const SAMPLE_NAME: &str = "Sample Desk";
+
+    fn display_name_event(event_type: &str, name: &str, position: u64) -> Event {
+        Event {
+            event_sequence: 0,
+            event_id: format!("evt-{position}"),
+            command_id: Some(format!("cmd-{position}")),
+            stream: TEST_STREAM.to_string(),
+            stream_position: position,
+            event_type: event_type.to_string(),
+            occurred_at: TEST_TIME.to_string(),
+            run_id: None,
+            turn_step_id: None,
+            payload: display_name_record(name),
+        }
+    }
+
+    fn reset_event(position: u64) -> Event {
+        Event {
+            event_sequence: 0,
+            event_id: format!("evt-reset-{position}"),
+            command_id: Some(format!("cmd-reset-{position}")),
+            stream: TEST_STREAM.to_string(),
+            stream_position: position,
+            event_type: SETTINGS_FILE_RESET_EVENT.to_string(),
+            occurred_at: TEST_TIME.to_string(),
+            run_id: None,
+            turn_step_id: None,
+            payload: Value::Record(Vec::new()),
+        }
+    }
+
+    fn event_text(event: &Event) -> String {
+        to_text(event).expect("encode event")
+    }
+
+    #[test]
+    fn legacy_v0_1_0_display_name_event_replays_and_applies_like_current_event() {
+        let old_event = display_name_event(LEGACY_DISPLAY_NAME_SET_EVENT, SAMPLE_NAME, 1);
+        let new_event = display_name_event(DISPLAY_NAME_SET_EVENT, SAMPLE_NAME, 1);
+        assert_eq!(
+            apply(DecisionState::default(), &old_event),
+            apply(DecisionState::default(), &new_event)
+        );
+        let from_old = rebuild(&[event_text(&old_event)]).expect("replay old event");
+        let from_new = rebuild(&[event_text(&new_event)]).expect("replay new event");
+        assert_eq!(from_old, from_new);
+        assert_eq!(from_old.display_name(), Some(SAMPLE_NAME));
+
+        let save = Command::SaveServerSettings(SaveServerSettings {
+            command_id: "cmd-new".to_string(),
+            event_id: "evt-new".to_string(),
+            stream: TEST_STREAM.to_string(),
+            occurred_at: TEST_TIME.to_string(),
+            display_name: Some("Updated Desk".to_string()),
+        });
+        let decision = decide(&from_old, &save).expect("decide save");
+        assert_eq!(decision.events[0].event_type, DISPLAY_NAME_SET_EVENT);
+    }
+
+    #[test]
+    fn legacy_v0_1_0_display_name_event_shares_setting_key_and_reset_rules() {
+        assert!(is_setting_event_type(LEGACY_DISPLAY_NAME_SET_EVENT));
+        assert!(is_known_setting_event_type(LEGACY_DISPLAY_NAME_SET_EVENT));
+        let over_limit = "x".repeat(DISPLAY_NAME_LIMIT + 1);
+        let bad_old = event_text(&display_name_event(
+            LEGACY_DISPLAY_NAME_SET_EVENT,
+            &over_limit,
+            1,
+        ));
+        let rejected = rebuild(std::slice::from_ref(&bad_old)).expect("bad last old rejects file");
+        assert!(rejected.settings_file_rejected());
+
+        let good_new = event_text(&display_name_event(DISPLAY_NAME_SET_EVENT, SAMPLE_NAME, 2));
+        let superseded = rebuild(&[bad_old.clone(), good_new]).expect("new supersedes old");
+        assert!(!superseded.settings_file_rejected());
+        assert_eq!(superseded.display_name(), Some(SAMPLE_NAME));
+
+        let reset = event_text(&reset_event(2));
+        let after_reset = rebuild(&[bad_old, reset]).expect("reset clears old display name");
+        assert!(!after_reset.settings_file_rejected());
+        assert_eq!(after_reset.display_name(), None);
+        assert_eq!(after_reset.environment_stream_position(), 2);
+    }
 }

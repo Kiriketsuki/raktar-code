@@ -10,6 +10,7 @@ use raktar_wire::{
 };
 use serde_json::{Map, Value};
 
+use crate::catalog_view::ProfileStamp;
 use crate::error::{ClientError, ClientErrorKind};
 use crate::failure::FailureReason;
 use crate::http::HttpClient;
@@ -57,6 +58,7 @@ pub(super) type AttemptResult = Result<ReadyConnection, ClientError>;
 pub(super) struct ReadyConnection {
     pub(super) socket: Socket,
     pub(super) session: SessionToken,
+    pub(super) profile_stamp: Option<ProfileStamp>,
 }
 
 pub(super) fn spawn_attempt(
@@ -107,7 +109,11 @@ async fn attempt_connection(
     let live_limit = AttemptLimit::start(timing.first_live_limit);
     let snapshot = first_environment_snapshot(&mut socket, &identity);
     match live_limit.run(snapshot).await {
-        Ok(Ok(())) => Ok(ReadyConnection { socket, session }),
+        Ok(Ok(profile_stamp)) => Ok(ReadyConnection {
+            socket,
+            session,
+            profile_stamp,
+        }),
         Ok(Err(error)) => Err(error),
         Err(_) => Err(ClientError::transport(
             FailureReason::TimeLimit,
@@ -182,7 +188,7 @@ async fn read_card_identity(
 async fn first_environment_snapshot(
     socket: &mut Socket,
     expected_identity: &str,
-) -> Result<(), ClientError> {
+) -> Result<Option<ProfileStamp>, ClientError> {
     let request = SubscribeRequest::default();
     socket
         .subscribe(ENVIRONMENT_CONNECTION_ID, ENVIRONMENT_STREAM, &request)
@@ -196,6 +202,7 @@ async fn first_environment_snapshot(
             ENVIRONMENT_MISMATCH_MESSAGE,
         ));
     }
+    let profile_stamp = ProfileStamp::from_environment_profile(&snapshot.environment_profile);
     let unsubscribe = Envelope::new(
         EnvelopeKind::Unsubscribe,
         Some(ENVIRONMENT_CONNECTION_ID.to_string()),
@@ -203,7 +210,7 @@ async fn first_environment_snapshot(
         Value::Object(Map::new()),
     )?;
     socket.send(&unsubscribe).await?;
-    Ok(())
+    Ok(profile_stamp)
 }
 
 async fn start_session_with_retry(

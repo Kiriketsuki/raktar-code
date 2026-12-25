@@ -2,7 +2,7 @@ use raktar_messages::{Event, Value};
 
 use crate::local_agent_settings::LOCAL_AGENT_SETTINGS_SAVED_EVENT;
 use crate::provider::PROVIDER_RECORD_SAVED_EVENT;
-use crate::server_settings::DISPLAY_NAME_SET_EVENT;
+use crate::server_settings::{DISPLAY_NAME_SET_EVENT, LEGACY_DISPLAY_NAME_SET_EVENT};
 use crate::{CoreError, Decision, DecisionState, Reply};
 
 /// Spec 15 B172: every setting event starts with this prefix.
@@ -96,7 +96,7 @@ pub(crate) fn decide_reset_server_settings(
 
 /// Spec 15 B171 and B172: true when the event type marks a setting of the settings file.
 pub fn is_setting_event_type(event_type: &str) -> bool {
-    event_type.starts_with(SETTING_EVENT_PREFIX)
+    event_type.starts_with(SETTING_EVENT_PREFIX) || event_type == LEGACY_DISPLAY_NAME_SET_EVENT
 }
 
 /// Spec 15 B171 and B174: true when this version can apply the setting event type.
@@ -104,7 +104,10 @@ pub fn is_setting_event_type(event_type: &str) -> bool {
 pub fn is_known_setting_event_type(event_type: &str) -> bool {
     matches!(
         event_type,
-        DISPLAY_NAME_SET_EVENT | PROVIDER_RECORD_SAVED_EVENT | LOCAL_AGENT_SETTINGS_SAVED_EVENT
+        DISPLAY_NAME_SET_EVENT
+            | LEGACY_DISPLAY_NAME_SET_EVENT
+            | PROVIDER_RECORD_SAVED_EVENT
+            | LOCAL_AGENT_SETTINGS_SAVED_EVENT
     )
 }
 

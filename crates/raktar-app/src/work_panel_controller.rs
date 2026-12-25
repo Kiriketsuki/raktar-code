@@ -661,7 +661,7 @@ impl MainWindow {
         )
     }
 
-    fn work_panel_has_project(&self) -> bool {
+    pub(crate) fn work_panel_has_project(&self) -> bool {
         self.work_panel_thread_ready() && self.route_view().top_bar().project_title.is_some()
     }
 }

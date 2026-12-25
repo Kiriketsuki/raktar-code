@@ -159,27 +159,35 @@ fn open_fresh_window(
     (window, visual)
 }
 
-#[test]
-fn b63_b18_b19_a18_a25_empty_plan_update_shows_zero_of_zero_closes_detail_and_stays_below_final() {
-    let before = vec![
+fn items_with_plan(body: Value) -> Vec<Value> {
+    vec![
         assistant_final(1),
         command_item("c1", 2, "first"),
-        plan_item("p1", 3, STATUS_RUNNING, four_steps_body()),
+        plan_item("p1", 3, STATUS_RUNNING, body),
         command_item("c2", 4, "second"),
-    ];
-    let mut model = model_with(thread_data(1, vec![run(RUN_ID, STATUS_RUNNING)], before));
+    ]
+}
+
+#[test]
+fn b63_b18_b19_a18_a25_empty_plan_update_shows_zero_of_zero_closes_detail_and_stays_below_final() {
+    let before = items_with_plan(four_steps_body());
+    let mut model = model_with(thread_data(
+        1,
+        vec![run(RUN_ID, STATUS_RUNNING)],
+        before.clone(),
+    ));
     model.toggle_open_row("p1");
+    model.apply_thread_data(Some(&thread_data(
+        2,
+        vec![run(RUN_ID, STATUS_RUNNING)],
+        before,
+    )));
     assert!(model.is_row_open("p1"));
     assert!(model.tool_detail("p1").is_some());
 
-    let cleared = vec![
-        assistant_final(1),
-        command_item("c1", 2, "first"),
-        plan_item("p1", 3, STATUS_RUNNING, empty_steps_body()),
-        command_item("c2", 4, "second"),
-    ];
+    let cleared = items_with_plan(empty_steps_body());
     model.apply_thread_data(Some(&thread_data(
-        2,
+        3,
         vec![run(RUN_ID, STATUS_RUNNING)],
         cleared.clone(),
     )));
@@ -195,7 +203,7 @@ fn b63_b18_b19_a18_a25_empty_plan_update_shows_zero_of_zero_closes_detail_and_st
     assert!(model.tool_detail("p1").is_none());
 
     model.apply_thread_data(Some(&thread_data(
-        3,
+        4,
         vec![run(RUN_ID, STATUS_COMPLETED)],
         cleared,
     )));

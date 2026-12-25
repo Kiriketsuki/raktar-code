@@ -33,6 +33,7 @@ use crate::timeline_view_parts::{
     distance_from_end, place_from_top, prune_focus, restore_parsed_place, restore_place, row_id,
 };
 
+use timeline_place::{CapturedPlace, ScrollAnchor};
 use timeline_text::TextSource;
 
 pub struct TimelineView {
@@ -331,8 +332,14 @@ impl TimelineView {
             return;
         }
         let (first_row, block_index, offset) = match self.scroll_identity() {
-            Some((id, block, offset)) => (id, block, offset.as_f32().round() as i32),
-            None => {
+            Some(ScrollAnchor::Item { row, block, offset }) => {
+                (row, block, offset.as_f32().round() as i32)
+            }
+            Some(ScrollAnchor::Header {
+                first_item: Some((row, block)),
+                ..
+            }) => (row, block, 0),
+            _ => {
                 let entries = self.entries.borrow();
                 let rows = self.rows.borrow();
                 place_from_top(&entries, &rows, self.adjusted_scroll_top())
@@ -346,16 +353,14 @@ impl TimelineView {
     }
 
     pub(super) fn sync_rows_with_policy(&mut self, preserve_anchor: bool, cx: &mut Context<Self>) {
-        let previous_entry = self.scroll_identity();
-        let previous_visible = self.previous_visible_rows();
-        self.sync_rows_with_policy_and_place(preserve_anchor, previous_entry, previous_visible, cx);
+        let previous = self.capture_place();
+        self.sync_rows_with_policy_and_place(preserve_anchor, previous, cx);
     }
 
     pub(super) fn sync_rows_with_policy_and_place(
         &mut self,
         preserve_anchor: bool,
-        previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
-        previous_visible: Vec<String>,
+        previous: CapturedPlace,
         cx: &mut Context<Self>,
     ) {
         #[cfg(test)]
@@ -383,11 +388,15 @@ impl TimelineView {
         if preserve_anchor {
             self.pending_place = None;
             self.pinned_to_end = false;
-            self.restore_previous_place(previous_entry, previous_visible);
+            let anchor = previous.anchor.and_then(ScrollAnchor::into_item_anchor);
+            self.restore_previous_place(CapturedPlace {
+                anchor,
+                visible: previous.visible,
+            });
             self.apply_header_gap(header_gap);
         } else {
             self.clear_pending_anchor_gap();
-            self.restore_or_follow(previous_entry, previous_visible);
+            self.restore_or_follow(previous);
         }
     }
 
@@ -426,11 +435,7 @@ impl TimelineView {
         self.pending_place = None;
     }
 
-    pub(super) fn restore_or_follow(
-        &mut self,
-        previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
-        previous_visible: Vec<String>,
-    ) {
+    pub(super) fn restore_or_follow(&mut self, previous: CapturedPlace) {
         self.pinned_to_end = false;
         if self.model.follow().is_following() {
             self.pending_place = None;
@@ -442,7 +447,7 @@ impl TimelineView {
                 self.pending_place = None;
             }
         } else {
-            self.restore_previous_place(previous_entry, previous_visible);
+            self.restore_previous_place(previous);
         }
     }
 

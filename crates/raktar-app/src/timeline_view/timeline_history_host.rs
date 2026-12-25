@@ -362,11 +362,15 @@ impl TimelineView {
         if want == self.history.header {
             if want {
                 self.list.remeasure_items(0..1);
+                if (self.model.follow().is_following() || self.pinned_to_end)
+                    && self.list_item_count() > 0
+                {
+                    self.list.scroll_to_end();
+                }
             }
             return;
         }
-        let anchor = self.scroll_identity();
-        let visible = self.previous_visible_rows();
+        let previous = self.capture_place();
         if want {
             self.history.header = true;
             self.list.splice(0..0, 1);
@@ -379,7 +383,7 @@ impl TimelineView {
                 self.list.scroll_to_end();
             }
         } else if self.pending_place.is_none() {
-            self.restore_previous_place(anchor, visible);
+            self.restore_previous_place(previous);
         }
     }
 

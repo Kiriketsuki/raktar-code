@@ -147,8 +147,8 @@ impl TimelineView {
             if self.try_restore_place(&place) {
                 self.pending_place = None;
             }
-        } else if let Some((row, block, offset)) = anchor {
-            let _ = self.scroll_to_row(&row, block, offset);
+        } else if let Some(anchor) = anchor {
+            let _ = self.restore_scroll_anchor(&anchor);
         }
     }
 

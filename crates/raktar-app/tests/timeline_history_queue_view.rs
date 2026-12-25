@@ -5,6 +5,7 @@ mod support;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
@@ -12,10 +13,12 @@ use gpui::{
 };
 use raktar_app::queue_texts;
 use raktar_app::route_view::ThreadData;
+use raktar_app::shell_runner::ShellEvent;
 use raktar_app::timeline_history::{
     HistoryLoadPort, HistoryLoadRequest, HistoryPageOutcome, HistoryPhase,
 };
 use raktar_app::timeline_history_texts as history_texts;
+use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 use support::composer::*;
 use support::queue::*;
@@ -90,15 +93,36 @@ impl HistoryQueueHarness {
         }
     }
 
-    fn apply_proj(&mut self, projection: Value) {
+    fn next_revision(&mut self) -> u64 {
         let rev = self.revision;
         self.revision = self.revision.saturating_add(1);
+        rev
+    }
+
+    fn apply_proj(&mut self, projection: Value) {
         let mut data: ThreadData = thread_data(THREAD_ID, projection);
-        data.revision = rev;
+        data.revision = self.next_revision();
+        self.apply_raw_thread(Some(data));
+    }
+
+    fn apply_raw_thread(&mut self, data: Option<ThreadData>) {
         with_main_view(&mut self.visual, self.window, |view, _window, cx| {
-            view.apply_thread_data(Some(data), cx);
+            view.apply_thread_data(data, cx);
         });
         draw_settled(&mut self.visual);
+    }
+
+    fn apply_event(&mut self, event: ShellEvent) {
+        with_main_view(&mut self.visual, self.window, |view, _window, cx| {
+            view.apply_shell_event(event, Duration::ZERO, cx);
+        });
+        draw_settled(&mut self.visual);
+    }
+
+    fn scroll_to_very_top(&mut self) {
+        for _ in 0..50 {
+            self.scroll_pixels(360.0);
+        }
     }
 
     fn open_thread_route(&mut self, thread_id: &str) {
@@ -341,7 +365,7 @@ fn v3_2_queue_add_and_remove_with_header_keep_place_and_follow_end(cx: &mut Test
     let after_remove = h.expect_bounds(&q10).origin.y.as_f32();
     assert!((after_remove - before_q).abs() <= PIXEL_TOLERANCE);
 
-    // Scrolled up in the rows with the header visible, add and remove keep the place.
+    // Scrolled up in the rows while the header is active, add and remove keep the place.
     h.scroll_row_to_top("timeline-row-m28");
     let before_row = h.expect_bounds("timeline-row-m28").origin.y.as_f32();
     h.apply_proj(grown);
@@ -412,6 +436,19 @@ fn v3_4_leave_and_return_with_top_item_in_tail_and_header(cx: &mut TestAppContex
 
     h.open_thread_route(OTHER_THREAD_ID);
     h.open_thread_route(THREAD_ID);
+    let rev = h.next_revision();
+    h.apply_raw_thread(Some(ThreadData {
+        thread_id: THREAD_ID.to_string(),
+        revision: rev,
+        phase: ThreadPhase::Synchronizing,
+        has_projection: false,
+        failure: None,
+        absent: false,
+        title: Some("Release plan".to_string()),
+        note: None,
+        projection: None,
+        item_overrides: None,
+    }));
     h.apply_proj(initial);
 
     assert!(h.bounds("timeline-row-m21").is_none());
@@ -469,4 +506,219 @@ fn v3_6_scroll_to_end_with_header_shows_last_tail_item(cx: &mut TestAppContext) 
         "last tail item q25 must be visible after scroll to end"
     );
     assert!(h.bounds(SCROLL_TO_END_ID).is_none());
+}
+
+#[gpui::test]
+fn w1_header_at_top_keeps_top_edge_across_queue_connection_and_row_updates(
+    cx: &mut TestAppContext,
+) {
+    let items = page_items(21, 40);
+    let initial = history_proj(many_queued_runs(25), items.clone(), true, Some("p1"));
+    let mut h = HistoryQueueHarness::open(cx, "w1-header-top", initial.clone());
+
+    h.scroll_to_very_top();
+    let req = h.history.last();
+    h.finish_older_history(&req, Err("temporary error".to_string()));
+    let before_y = h
+        .expect_bounds(history_texts::HISTORY_RETRY_CONTROL_ID)
+        .origin
+        .y
+        .as_f32();
+
+    // One queue item more keeps the header at the exact same top edge.
+    h.apply_proj(history_proj(
+        many_queued_runs(26),
+        items.clone(),
+        true,
+        Some("p1"),
+    ));
+    let y_more = h
+        .expect_bounds(history_texts::HISTORY_RETRY_CONTROL_ID)
+        .origin
+        .y
+        .as_f32();
+    assert!((y_more - before_y).abs() <= PIXEL_TOLERANCE);
+
+    // One queue item less keeps the header at the exact same top edge.
+    h.apply_proj(initial);
+    let y_less = h
+        .expect_bounds(history_texts::HISTORY_RETRY_CONTROL_ID)
+        .origin
+        .y
+        .as_f32();
+    assert!((y_less - before_y).abs() <= PIXEL_TOLERANCE);
+
+    // Changed queued text with the same count keeps the header at the exact same top edge.
+    let mut edited_runs = many_queued_runs(25);
+    edited_runs[1] = queued_run(Q1, 2, M1, "changed queued entry text", false);
+    h.apply_proj(history_proj(edited_runs, items.clone(), true, Some("p1")));
+    let y_text = h
+        .expect_bounds(history_texts::HISTORY_RETRY_CONTROL_ID)
+        .origin
+        .y
+        .as_f32();
+    assert!((y_text - before_y).abs() <= PIXEL_TOLERANCE);
+
+    // A new row in the timeline keeps the header at the exact same top edge.
+    let more_items = page_items(21, 41);
+    h.apply_proj(history_proj(
+        many_queued_runs(25),
+        more_items.clone(),
+        true,
+        Some("p1"),
+    ));
+    let y_row = h
+        .expect_bounds(history_texts::HISTORY_RETRY_CONTROL_ID)
+        .origin
+        .y
+        .as_f32();
+    assert!((y_row - before_y).abs() <= PIXEL_TOLERANCE);
+
+    // Connected state changes with an empty queue keep the header at the exact same top edge.
+    h.apply_proj(history_proj(
+        vec![active_run()],
+        more_items,
+        true,
+        Some("p1"),
+    ));
+    let y_empty = h
+        .expect_bounds(history_texts::HISTORY_RETRY_CONTROL_ID)
+        .origin
+        .y
+        .as_f32();
+    assert!((y_empty - before_y).abs() <= PIXEL_TOLERANCE);
+    h.apply_event(reconnecting_snapshot());
+    let y_reconn = h
+        .expect_bounds(history_texts::HISTORY_RETRY_CONTROL_ID)
+        .origin
+        .y
+        .as_f32();
+    assert!((y_reconn - before_y).abs() <= PIXEL_TOLERANCE);
+    h.apply_event(connected_snapshot());
+    let y_conn = h
+        .expect_bounds(history_texts::HISTORY_RETRY_CONTROL_ID)
+        .origin
+        .y
+        .as_f32();
+    assert!((y_conn - before_y).abs() <= PIXEL_TOLERANCE);
+}
+
+#[gpui::test]
+fn w1_header_disappears_while_in_view_puts_first_row_at_top(cx: &mut TestAppContext) {
+    let initial = history_proj(many_queued_runs(25), page_items(21, 40), true, Some("p1"));
+    let mut h = HistoryQueueHarness::open(cx, "w1-header-gone", initial);
+
+    h.scroll_to_very_top();
+    let req = h.history.last();
+    assert!(h.bounds(history_texts::HISTORY_LOADING_ID).is_some());
+    h.finish_older_history(
+        &req,
+        Ok(HistoryPageOutcome {
+            items: Vec::new(),
+            next_cursor: None,
+            has_older_items: false,
+        }),
+    );
+    assert_eq!(h.history_phase(), HistoryPhase::Hidden);
+    assert!(h.bounds(history_texts::HISTORY_LOADING_ID).is_none());
+    let list_top = h.expect_bounds("timeline-list").origin.y.as_f32();
+    let m21 = h.expect_bounds("timeline-row-m21");
+    assert!(
+        m21.origin.y.as_f32() <= list_top + 12.0 && m21.bottom().as_f32() > list_top,
+        "first row m21 must sit at the top after header disappears: list_top={list_top} m21={m21:?}"
+    );
+}
+
+#[gpui::test]
+fn w2_same_rows_new_header_and_tail_in_one_update(cx: &mut TestAppContext) {
+    let items = page_items(21, 40);
+    let initial = history_proj(many_queued_runs(25), items.clone(), false, None);
+    let mut h = HistoryQueueHarness::open(cx, "w2-same-rows", initial);
+
+    let q10 = qid(queue_texts::QUEUE_ROW_PREFIX, "q10");
+    h.scroll_row_to_top(&q10);
+    let before_y = h.expect_bounds(&q10).origin.y.as_f32();
+
+    // Same rows with header appearing and tail growing in one update.
+    h.apply_proj(history_proj(
+        many_queued_runs(26),
+        items.clone(),
+        true,
+        Some("p1"),
+    ));
+    assert!(matches!(h.history_phase(), HistoryPhase::Ready { .. }));
+    let after_grow = h.expect_bounds(&q10).origin.y.as_f32();
+    assert!((after_grow - before_y).abs() <= PIXEL_TOLERANCE);
+
+    // Same rows with header disappearing and tail shrinking in one update.
+    h.apply_proj(history_proj(many_queued_runs(24), items, false, None));
+    assert_eq!(h.history_phase(), HistoryPhase::Hidden);
+    let after_shrink = h.expect_bounds(&q10).origin.y.as_f32();
+    assert!((after_shrink - before_y).abs() <= PIXEL_TOLERANCE);
+}
+
+#[gpui::test]
+fn w2_empty_rows_empty_tail_gains_header_and_multiple_queue_items_in_one_update(
+    cx: &mut TestAppContext,
+) {
+    let initial = history_proj(Vec::new(), Vec::new(), false, None);
+    let mut h = HistoryQueueHarness::open(cx, "w2-empty-growth", initial);
+
+    let runs = vec![
+        queued_run(Q1, 2, M1, TEXT_1, false),
+        queued_run(Q2, 3, M2, TEXT_2, false),
+        queued_run(Q3, 4, M3, TEXT_3, false),
+    ];
+    h.apply_proj(history_proj(runs, Vec::new(), true, Some("p1")));
+    assert!(matches!(h.history_phase(), HistoryPhase::Ready { .. }));
+    assert!(h.bounds(history_texts::HISTORY_LOAD_CONTROL_ID).is_some());
+    assert!(h.bounds(queue_texts::QUEUE_HEADER_ID).is_some());
+    assert!(h.bounds(&qid(queue_texts::QUEUE_ROW_PREFIX, Q1)).is_some());
+    assert!(h.bounds(&qid(queue_texts::QUEUE_ROW_PREFIX, Q2)).is_some());
+    assert!(h.bounds(&qid(queue_texts::QUEUE_ROW_PREFIX, Q3)).is_some());
+}
+
+#[gpui::test]
+fn w5f_queue_change_while_anchor_gap_still_settles_keeps_row_place(cx: &mut TestAppContext) {
+    let items = page_items(21, 40);
+    let initial = history_proj(many_queued_runs(25), items.clone(), true, Some("p1"));
+    let mut h = HistoryQueueHarness::open(cx, "w5f-gap-queue", initial);
+
+    h.scroll_to_very_top();
+    let req = h.history.last();
+    let before_m21 = h.expect_bounds("timeline-row-m21").origin.y.as_f32();
+
+    let rev = h.next_revision();
+    let mut grown_data = thread_data(
+        THREAD_ID,
+        history_proj(many_queued_runs(26), items, true, Some("p1")),
+    );
+    grown_data.revision = rev;
+    with_main_view(&mut h.visual, h.window, |view, _window, cx| {
+        let applied = view.finish_timeline_history_load(
+            req.request_id,
+            &req.thread_id,
+            &req.token,
+            Ok(HistoryPageOutcome {
+                items: page_items(11, 20),
+                next_cursor: Some("p2".to_string()),
+                has_older_items: true,
+            }),
+            cx,
+        );
+        assert!(applied);
+        view.apply_thread_data(Some(grown_data), cx);
+    });
+    for _ in 0..3 {
+        draw_settled(&mut h.visual);
+    }
+    let after_m21 = h.expect_bounds("timeline-row-m21").origin.y.as_f32();
+    assert!(
+        (after_m21 - before_m21).abs() <= PIXEL_TOLERANCE,
+        "queue update during anchor gap settle moved m21: before={before_m21} after={after_m21}"
+    );
+    let queue_len = with_main_view(&mut h.visual, h.window, |view, _window, _cx| {
+        view.queued_messages().len()
+    });
+    assert_eq!(queue_len, 26);
 }

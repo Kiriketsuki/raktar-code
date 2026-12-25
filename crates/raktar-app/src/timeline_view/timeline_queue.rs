@@ -3,6 +3,7 @@
 use gpui::{Context, FocusHandle, Window, px};
 
 use super::TimelineView;
+use super::timeline_place::CapturedPlace;
 use crate::queue_view::TimelineTailUpdate;
 use crate::route_view::ThreadData;
 use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
@@ -15,16 +16,13 @@ impl TimelineView {
         tail: TimelineTailUpdate,
         cx: &mut Context<Self>,
     ) {
-        let previous_entry = self.scroll_identity();
-        let previous_visible = self.previous_visible_rows();
+        let previous = self.capture_place();
         let old_tail = self.queue_tail.entry_count();
         let old_runs = self.queue_tail.row_ids();
         let tail_grew = tail
             .rows
             .iter()
             .any(|row| !old_runs.contains(row.run_id.as_str()));
-        let tail_changed = self.queue_tail.apply_update(tail);
-        let new_tail = self.queue_tail.entry_count();
         self.sync_clock(cx);
         let next_note = data.as_ref().and_then(|value| value.note);
         let note_changed = self.note != next_note;
@@ -35,20 +33,19 @@ impl TimelineView {
         if tail_grew && !change.first_load {
             self.model.note_tail_grew();
         }
-        let live_changed = if change.rows_reset {
-            self.sync_rows_with_policy_and_place(false, previous_entry, previous_visible, cx);
-            false
+        let (tail_changed, live_changed) = if change.rows_reset {
+            let tail_changed = self.queue_tail.apply_update(tail);
+            self.sync_rows_with_policy_and_place(false, previous, cx);
+            (tail_changed, false)
         } else {
-            if history_changed {
-                self.sync_history_header_slot();
-            }
-            if let Some(index) = change.changed_row {
-                self.update_changed_row(index, cx);
-            }
-            if tail_changed || old_tail != new_tail {
-                self.apply_tail_count_change(old_tail, new_tail, previous_entry, previous_visible);
-            }
-            self.sync_live_run_labels()
+            self.apply_incremental_tail_and_history(
+                history_changed,
+                change.changed_row,
+                old_tail,
+                tail,
+                previous,
+                cx,
+            )
         };
         self.ensure_run_status_timer(cx);
         if change.rows_changed() || live_changed || note_changed || tail_changed || history_changed
@@ -57,9 +54,31 @@ impl TimelineView {
         }
     }
 
+    fn apply_incremental_tail_and_history(
+        &mut self,
+        history_changed: bool,
+        changed_row: Option<usize>,
+        old_tail: usize,
+        tail: TimelineTailUpdate,
+        previous: CapturedPlace,
+        cx: &mut Context<Self>,
+    ) -> (bool, bool) {
+        if history_changed {
+            self.sync_history_header_slot();
+        }
+        if let Some(index) = changed_row {
+            self.update_changed_row(index, cx);
+        }
+        let tail_changed = self.queue_tail.apply_update(tail);
+        let new_tail = self.queue_tail.entry_count();
+        if tail_changed || old_tail != new_tail {
+            self.apply_tail_count_change(old_tail, new_tail, previous);
+        }
+        (tail_changed, self.sync_live_run_labels())
+    }
+
     pub(crate) fn set_queue_tail(&mut self, tail: TimelineTailUpdate, cx: &mut Context<Self>) {
-        let previous_entry = self.scroll_identity();
-        let previous_visible = self.previous_visible_rows();
+        let previous = self.capture_place();
         let old_tail = self.queue_tail.entry_count();
         let old_runs = self.queue_tail.row_ids();
         let tail_grew = tail
@@ -74,7 +93,7 @@ impl TimelineView {
         if tail_grew {
             self.model.note_tail_grew();
         }
-        self.apply_tail_count_change(old_tail, new_tail, previous_entry, previous_visible);
+        self.apply_tail_count_change(old_tail, new_tail, previous);
         cx.notify();
     }
 
@@ -100,9 +119,11 @@ impl TimelineView {
         &mut self,
         old_tail: usize,
         new_tail: usize,
-        previous_entry: Option<(String, Option<usize>, gpui::Pixels)>,
-        previous_visible: Vec<String>,
+        previous: CapturedPlace,
     ) {
+        if old_tail == 0 && new_tail == 0 {
+            return;
+        }
         let base_count = self.entries.borrow().len();
         let new_entries = base_count.saturating_add(new_tail);
         let new_total = new_entries.saturating_add(self.header_offset());
@@ -122,7 +143,7 @@ impl TimelineView {
         if self.has_pending_anchor_gap() {
             self.reanchor_pending_gap();
         } else {
-            self.restore_or_follow(previous_entry, previous_visible);
+            self.restore_or_follow(previous);
         }
     }
 

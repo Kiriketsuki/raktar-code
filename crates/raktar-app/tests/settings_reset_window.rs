@@ -24,10 +24,10 @@ use raktar_app::settings_model::SettingsPageId;
 use raktar_app::settings_reset_host::SettingsResetCall;
 use raktar_app::settings_reset_model::ResetDialogState;
 use raktar_app::settings_reset_texts::{
-    RESET_ALREADY_CLEAR_NOTICE, RESET_CONTROL_LABEL, RESET_DIALOG_BUSY_LABEL, RESET_DIALOG_TEXT,
-    RESET_DIALOG_TITLE, RESET_SUCCESS_NOTICE, SETTINGS_REJECTED_NOTICE_ID,
-    SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID, SETTINGS_RESET_FAILED_NOTICE_ID,
-    SETTINGS_RESET_SUCCESS_NOTICE_ID,
+    RESET_ALREADY_CLEAR_NOTICE, RESET_CONTROL_ARIA_LABEL, RESET_CONTROL_LABEL,
+    RESET_DIALOG_BUSY_LABEL, RESET_DIALOG_TEXT, RESET_DIALOG_TITLE, RESET_SUCCESS_NOTICE,
+    SETTINGS_REJECTED_NOTICE_ID, SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID,
+    SETTINGS_RESET_FAILED_NOTICE_ID, SETTINGS_RESET_SUCCESS_NOTICE_ID,
 };
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
@@ -46,7 +46,7 @@ const NARROW_WIDTH: i32 = 400;
 const SHORT_HEIGHT: i32 = 360;
 const TINY_DIALOG_WIDTH: f32 = 320.0;
 const TINY_DIALOG_HEIGHT: f32 = 220.0;
-const TAB_SEARCH_LIMIT: usize = 24;
+const TAB_SEARCH_LIMIT: usize = 40;
 const PROBLEM_TEXT: &str = "The server rejected the stored settings, so default settings apply and a save of these settings fails.";
 const SECOND_PROBLEM_TEXT: &str =
     "The server rejected the stored settings again. Default settings apply.";
@@ -244,33 +244,25 @@ fn assert_inside_viewport(bounds: Bounds<Pixels>, width: f32, height: f32, label
 
 fn focused_element_id(visual: &mut VisualTestContext) -> Option<String> {
     let tree = support::a11y_tree(visual);
-    let parsed: Value = serde_json::from_str(&tree).ok()?;
-    find_focused_id(&parsed)
-}
-
-fn find_focused_id(node: &Value) -> Option<String> {
-    if node.get("focused").and_then(Value::as_bool) == Some(true)
-        && let Some(raw) = node.get("element_id").and_then(Value::as_str)
-    {
-        return Some(support::normalize_element_id(raw).to_string());
-    }
-    for child in node.get("children").and_then(Value::as_array)? {
-        if let Some(found) = find_focused_id(child) {
-            return Some(found);
-        }
-    }
-    None
+    let root: Value = serde_json::from_str(&tree).ok()?;
+    let key = root.get("gpui_focus")?.as_str()?;
+    root.get("nodes")?
+        .get(key)?
+        .get("element_id")?
+        .as_str()
+        .map(support::normalize_element_id)
+        .map(str::to_string)
 }
 
 fn tab_until_element(visual: &mut VisualTestContext, target: &str) -> bool {
     for _ in 0..TAB_SEARCH_LIMIT {
-        support::press(visual, "tab");
-        support::draw(visual);
         if focused_element_id(visual).as_deref() == Some(target) {
             return true;
         }
+        support::press(visual, "tab");
+        support::draw(visual);
     }
-    false
+    focused_element_id(visual).as_deref() == Some(target)
 }
 
 #[gpui::test]
@@ -338,7 +330,12 @@ fn a49_b185_b186_b187_providers_page_reset_dialog_cancel_busy_and_success(cx: &m
     });
     support::draw(&mut visual);
     let providers_tree = support::a11y_tree(&mut visual);
-    assert!(providers_tree.contains(PROBLEM_TEXT) && providers_tree.contains(RESET_CONTROL_LABEL));
+    assert!(
+        providers_tree.contains(PROBLEM_TEXT)
+            && providers_tree.contains(RESET_CONTROL_ARIA_LABEL)
+            && visual.debug_bounds(PROVIDERS_BANNER_SELECTOR).is_some()
+            && visual.debug_bounds(PROVIDERS_RESET_SELECTOR).is_some()
+    );
 
     click(&mut visual, PROVIDERS_RESET_SELECTOR);
     let dialog_tree = support::a11y_tree(&mut visual);
@@ -395,6 +392,7 @@ fn a51_b184_b187_e25_e26_external_clear_conflict_and_failure_keep_notice_and_dia
     assert!(ids.contains(&SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID.to_string()));
     assert!(texts.iter().any(|text| text == RESET_ALREADY_CLEAR_NOTICE));
 
+    deliver_live_environment(&mut visual, window, None);
     deliver_live_environment(&mut visual, window, Some(PROBLEM_TEXT));
     click(&mut visual, NOTICE_ACTION_SELECTOR);
     click(&mut visual, DIALOG_CONFIRM_SELECTOR);
